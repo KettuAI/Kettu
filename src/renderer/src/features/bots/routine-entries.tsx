@@ -22,6 +22,12 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { Project } from '@shared/agent-host'
+import {
+  botRoutineRunSessionPath,
+  botRoutineWorkspaceName,
+  botRoutineWorkspaces,
+  botRoutineWorkspaceValue,
+} from '@shared/bot-routine-workspace'
 import type { BotView } from '@shared/bots'
 import {
   DEFAULT_KEPT_RUN_SESSIONS,
@@ -91,9 +97,7 @@ import {
   ItemRow,
   RowGroup,
 } from '@renderer/features/settings/rows'
-import { basename } from '@renderer/lib/format'
 import { errorMessage, routineHost } from '@renderer/lib/host'
-import { hostOfPath, hostPath, onHost } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentName } from '@renderer/stores/agents'
@@ -155,48 +159,6 @@ function useRoutineAgentSummary(routine: RoutineView, home: string | null): stri
           ?.choices?.find((c) => c.value === modelValue)?.name ?? modelValue)
       : null
   return [agentName(routine.agentId, home), modelName].filter(Boolean).join(' · ')
-}
-
-interface WorkspaceChoice {
-  path: string
-  name: string
-}
-
-/** Local authorized projects and folders on the Bot's home host for routine workspace selection. */
-function botRoutineWorkspaces(
-  bot: BotView,
-  projects: readonly Project[],
-  home: string | null,
-  currentPath: string | null,
-): WorkspaceChoice[] {
-  const out: WorkspaceChoice[] = []
-  const seen = new Set<string>()
-  const add = (rawPath: string, label?: string) => {
-    const clean = hostPath(rawPath)
-    if (!clean || seen.has(clean)) return
-    seen.add(clean)
-    out.push({ path: clean, name: label || basename(clean) || clean })
-  }
-  if (currentPath !== null) {
-    const matched = projects.find((p) => hostPath(p.path) === hostPath(currentPath))
-    add(currentPath, matched?.name)
-  }
-  const hasHomeComputerGrant = bot.grants.some(
-    (grant) => grant.kind === 'computer' && grant.hostId === home,
-  )
-  if (hasHomeComputerGrant) {
-    for (const project of projects) {
-      if (hostOfPath(project.path) !== home) continue
-      add(project.path, project.name)
-    }
-  }
-  for (const grant of bot.grants) {
-    if ((grant.kind === 'project' || grant.kind === 'folder') && grant.hostId === home) {
-      const matched = projects.find((p) => hostPath(p.path) === hostPath(grant.path))
-      add(grant.path, grant.name ?? matched?.name)
-    }
-  }
-  return out
 }
 
 function RoutineStatePill({ routine }: { routine: RoutineView }) {
@@ -274,10 +236,7 @@ export function BotRoutineRows({
   const workspaceLabel = (routine: RoutineView): string => {
     if (routine.projectPath === null)
       return t('manage.routineWorkspaceOwnShort', { name: bot.name })
-    const matched = projects.find(
-      (p) => hostOfPath(p.path) === home && hostPath(p.path) === hostPath(routine.projectPath!),
-    )
-    return matched?.name ?? basename(routine.projectPath)
+    return botRoutineWorkspaceName(routine.projectPath, projects, home, bot.grants)
   }
 
   return (
@@ -541,7 +500,7 @@ export function NewBotRoutinePage({
           >
             <SettingSelect
               label={t('manage.routineWorkspace')}
-              value={projectPath ?? ''}
+              value={botRoutineWorkspaceValue(projectPath)}
               className="kbm-select"
               options={[
                 { value: '', label: t('manage.routineWorkspaceOwn', { name: bot.name }) },
@@ -995,7 +954,7 @@ function BotRoutineBody({
           >
             <SettingSelect
               label={t('manage.routineWorkspace')}
-              value={routine.projectPath ?? ''}
+              value={botRoutineWorkspaceValue(routine.projectPath)}
               className="kbm-select"
               options={[
                 { value: '', label: t('manage.routineWorkspaceOwn', { name: bot.name }) },
@@ -1206,9 +1165,12 @@ function BotRoutineRunRow({
           tile={mark}
           name={summary}
           onOpen={() => {
-            useSessionsStore.getState().upsert(session)
+            const projectPath = botRoutineRunSessionPath(home, session.projectPath)
+            useSessionsStore
+              .getState()
+              .upsert(projectPath === session.projectPath ? session : { ...session, projectPath })
             closeBotManage()
-            openSession(session.id, onHost(home, session.projectPath))
+            openSession(session.id, projectPath)
           }}
         >
           <ItemLine>{line}</ItemLine>

@@ -11,12 +11,31 @@ export const SOURCE =
   'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json'
 export const TARGET = resolve(import.meta.dirname, '../../src/agent-host/usage/prices.json')
 
-const EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'none'])
+const EFFORTS = new Set([
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'x-high',
+  'extra-high',
+  'max',
+  'persistent',
+  'none',
+  'off',
+])
+
+const TRAILING_TAG =
+  /(?:\s*\[[^\]]*\]|\s*\((?:extra-high|x-high|minimal|low|medium|high|xhigh|max|persistent|thinking|tiered|none|off)\))$/
 
 /** The app's `normalizeModel`; it stays here so the tool runs from a checkout with plain Node. */
 function normalizeModel(name) {
   let model = (name ?? '').trim().toLowerCase()
-  model = model.replace(/\[[^\]]*\]$/, '')
+  for (let i = 0; i < 3; i++) {
+    const next = model.replace(TRAILING_TAG, '').trim()
+    if (next === model) break
+    model = next
+  }
   const parts = model.split('/').filter(Boolean)
   if (parts.length > 1 && EFFORTS.has(parts[parts.length - 1])) parts.pop()
   model = parts[parts.length - 1] ?? ''

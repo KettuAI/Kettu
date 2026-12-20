@@ -33,7 +33,6 @@ import {
   resolveShownSessionId,
   type ShownAgentTarget,
 } from '@renderer/lib/plan-ring-agent'
-import { readJson, writeJson } from '@renderer/lib/storage'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { isSelect } from '@renderer/features/session/composer/options'
@@ -45,9 +44,10 @@ import { useAgentSwitchStore } from '@renderer/stores/agent-switch'
 import { agentsOn, planReadingsOf, useAgentsStore, usePlanReadings } from '@renderer/stores/agents'
 import { botEmptyStartKey, resolveBotEmptyStart, useBotsStore } from '@renderer/stores/bots'
 import { useOverlayPresence } from '@renderer/stores/overlays'
+import { movePlanCard, usePlanOrderStore } from '@renderer/stores/plan-order'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { planLimitWays, readLimitsThrough } from '@renderer/stores/usage'
+import { planLimitWays, readLimitsThrough, setUsageView } from '@renderer/stores/usage'
 import { ONLINE_HOSTS, openUsage, useViewStore } from '@renderer/stores/view'
 import {
   activeHostId,
@@ -70,13 +70,6 @@ import {
   type RingCardRef,
 } from './model'
 import { PlanLimitCard, PlanLimitCardDetails } from './plan-limit-card'
-
-const PLAN_CARD_ORDER = 'plan-card-order'
-
-function readCardOrder(): string[] {
-  const stored = readJson<unknown>(PLAN_CARD_ORDER, [])
-  return Array.isArray(stored) ? stored.filter((key): key is string => typeof key === 'string') : []
-}
 
 /**
  * Reads the plan limits the popover lists again, each account once through one of its hosts; the
@@ -498,7 +491,7 @@ function PlanPopover({ currentKey, close }: { currentKey: string | null; close: 
   const { t } = useTranslation('sidebar')
   const cards = planCards(useAccountsWithLimits(), useNow())
   const current = cards.find((card) => card.key === currentKey) ?? null
-  const [order, setOrder] = useState(readCardOrder)
+  const order = usePlanOrderStore((s) => s.order)
   const [draggedCards, setDraggedCards] = useState<PlanCard[] | null>(null)
   const shown = draggedCards ?? popoverCards(cards, current, order)
   const wide = fullWidthCards(shown)
@@ -518,22 +511,16 @@ function PlanPopover({ currentKey, close }: { currentKey: string | null; close: 
 
   const open = () => {
     close()
+    setUsageView('quota')
     openUsage()
   }
   const moveCard = (from: number, to: number) => {
     if (from === to || !shown[from] || !shown[to]) return
-    const visible = shown.map((card) => card.key)
-    const reordered = [...visible]
-    const [moved] = reordered.splice(from, 1)
-    reordered.splice(to, 0, moved)
-    const visibleKeys = new Set(visible)
-    const nextVisible = reordered.values()
-    // Reordering in a host's view keeps the slots of accounts on other hosts.
-    const next = [...new Set([...order, ...visible])].map((key) =>
-      visibleKeys.has(key) ? (nextVisible.next().value ?? key) : key,
+    movePlanCard(
+      shown.map((card) => card.key),
+      from,
+      to,
     )
-    setOrder(next)
-    writeJson(PLAN_CARD_ORDER, next)
     setAnnouncement(t('account.cardMoved', { name: shown[from].name, position: to + 1 }))
   }
   const finishDrag = (event: DragEndEvent) => {

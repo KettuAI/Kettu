@@ -45,6 +45,13 @@ const FAILURES: Record<HostPairingFailure, string> = {
   ssh_install: 'Installing or updating the Kettu daemon over SSH failed.',
   ssh_not_running: 'Kettu is installed there, but the daemon is not running.',
   ssh_failed: 'Adding the host over SSH failed.',
+  wsl_missing: 'wsl.exe is not available on this computer.',
+  wsl_unsupported_version: 'This WSL distribution uses WSL 1; upgrade it to WSL 2 first.',
+  wsl_uninitialized: 'This WSL distribution has not finished first-time Linux user setup.',
+  wsl_unsupported: 'This WSL distribution is not supported by the Kettu daemon.',
+  wsl_install: 'Installing or updating the Kettu daemon inside WSL failed.',
+  wsl_not_running: 'Kettu is installed in this WSL distribution, but its daemon is not running.',
+  wsl_failed: 'Adding the local WSL distribution failed.',
 }
 
 const REVERSE_NOTES: Record<ReverseOutcome, string> = {

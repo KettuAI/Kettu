@@ -13,7 +13,7 @@ import type { MediaFile, MediaGrant, MediaOpenResult } from '@shared/media'
 import type { PortError } from '@shared/port-rpc'
 import { DEVICE_ID } from '@shared/remote/device'
 import type { HostStatus } from '@shared/remote/hosts'
-import type { MediaReadParams } from '@shared/remote/streams'
+import { MAX_MEDIA_STREAMS, type MediaReadParams } from '@shared/remote/streams'
 import { t } from './i18n'
 import { createLogger } from './log'
 
@@ -24,6 +24,12 @@ export const HOLD_MS = 20_000
 
 /** Requests held for one host while it connects; more fail at once. */
 const MAX_HELD = 500
+
+/**
+ * Per-host concurrency cap on outgoing `media.read` RPCs, kept below `MAX_MEDIA_STREAMS` so
+ * multi-window or multi-image bursts queue cleanly instead of hitting remote host `busy` errors.
+ */
+export const MAX_CONCURRENT_MEDIA_READS = Math.max(1, MAX_MEDIA_STREAMS - 4)
 
 /** The main end of a window's port, or what tests use in its place. */
 export interface RelayPort {
@@ -59,6 +65,18 @@ interface Held {
   timer: ReturnType<typeof setTimeout>
 }
 
+interface QueuedMediaRead {
+  asker: Asker
+  params: unknown
+  probe: boolean
+}
+
+function isMediaProbe(params: unknown): boolean {
+  return (
+    typeof params === 'object' && params !== null && (params as { length?: unknown }).length === 0
+  )
+}
+
 /** A file of another host's, as its media URL reads it again from the host. */
 export interface HostMediaFile {
   hostId: string
@@ -66,6 +84,8 @@ export interface HostMediaFile {
   path: string
   /** The session that names it; null for a file of the project, as the Files pane opens one. */
   sessionId: string | null
+  /** Optional Bot session id authorizing reads from a Bot-granted directory without thread-mention bypass. */
+  grantSessionId?: string | null
 }
 
 /** Grants the window a URL for media on another host. */
@@ -121,6 +141,10 @@ export class HostSessions {
   /** Methods an older host refused with `unknown_method` on the current connection. */
   private readonly unsupportedMethods = new Map<string, Set<string>>()
   private readonly held = new Map<string, Held[]>()
+  /** In-flight `media.read` request ids per host (kept across window detach until the host replies). */
+  private readonly mediaReadsInFlight = new Map<string, Set<number>>()
+  /** Queued `media.read` requests waiting for a concurrency slot on a connected host. */
+  private readonly mediaReadQueue = new Map<string, QueuedMediaRead[]>()
   /** The hosts whose first try is under way, where requests wait rather than fail. */
   private connecting = new Set<string>()
   private nextId = 1
@@ -241,22 +265,26 @@ export class HostSessions {
   private ended(hostId: string, port: RelayPort): void {
     this.hosts.delete(hostId)
     this.unsupportedMethods.delete(hostId)
+    this.mediaReadsInFlight.delete(hostId)
+    const queuedMedia = this.mediaReadQueue.get(hostId) ?? []
+    this.mediaReadQueue.delete(hostId)
     port.close()
     for (const [mainId, request] of [...this.own]) {
       if (request.hostId === hostId) this.own.delete(mainId)
     }
     this.options.ended?.(hostId)
+    const endedError: PortError = {
+      code: 'host_restarted',
+      message: t('hostSessions.ended'),
+      log: 'The connection to the host ended',
+    }
     for (const [mainId, request] of [...this.inFlight]) {
       if (request.hostId !== hostId) continue
       this.inFlight.delete(mainId)
-      request.asker.answer({
-        type: 'error',
-        error: {
-          code: 'host_restarted',
-          message: t('hostSessions.ended'),
-          log: 'The connection to the host ended',
-        },
-      })
+      request.asker.answer({ type: 'error', error: endedError })
+    }
+    for (const queued of queuedMedia) {
+      queued.asker.answer({ type: 'error', error: endedError })
     }
     for (const window of this.windows) this.post(window, { kind: 'closed', hostId })
   }
@@ -274,6 +302,11 @@ export class HostSessions {
       })
       if (kept.length > 0) this.held.set(hostId, kept)
       else this.held.delete(hostId)
+    }
+    for (const [hostId, list] of this.mediaReadQueue) {
+      const kept = list.filter((entry) => entry.asker.window !== window)
+      if (kept.length > 0) this.mediaReadQueue.set(hostId, kept)
+      else this.mediaReadQueue.delete(hostId)
     }
   }
 
@@ -392,19 +425,85 @@ export class HostSessions {
     }
   }
 
+  private enqueueMediaRead(hostId: string, asker: Asker, params: unknown): void {
+    let queue = this.mediaReadQueue.get(hostId)
+    if (!queue) {
+      queue = []
+      this.mediaReadQueue.set(hostId, queue)
+    }
+    const entry: QueuedMediaRead = { asker, params, probe: isMediaProbe(params) }
+    if (entry.probe) {
+      let at = queue.length
+      for (let i = 0; i < queue.length; i++) {
+        if (!queue[i]!.probe) {
+          at = i
+          break
+        }
+      }
+      queue.splice(at, 0, entry)
+    } else {
+      queue.push(entry)
+    }
+  }
+
+  private releaseMediaRead(hostId: string, mainId: number): boolean {
+    const active = this.mediaReadsInFlight.get(hostId)
+    if (!active || !active.delete(mainId)) return false
+    if (active.size === 0) this.mediaReadsInFlight.delete(hostId)
+    return true
+  }
+
+  private drainMediaReads(hostId: string): void {
+    while (
+      this.hosts.has(hostId) &&
+      (this.mediaReadsInFlight.get(hostId)?.size ?? 0) < MAX_CONCURRENT_MEDIA_READS
+    ) {
+      const queue = this.mediaReadQueue.get(hostId)
+      const next = queue?.shift()
+      if (!next) {
+        this.mediaReadQueue.delete(hostId)
+        break
+      }
+      if (queue && queue.length === 0) this.mediaReadQueue.delete(hostId)
+      this.sendNow(next.asker, hostId, 'media.read', next.params)
+    }
+  }
+
   private send(asker: Asker, hostId: string, method: string, params: unknown): void {
+    if (!this.hosts.has(hostId)) return asker.answer({ type: 'error', error: offline() })
+    if (
+      method === 'media.read' &&
+      (this.mediaReadsInFlight.get(hostId)?.size ?? 0) >= MAX_CONCURRENT_MEDIA_READS
+    ) {
+      this.enqueueMediaRead(hostId, asker, params)
+      return
+    }
+    this.sendNow(asker, hostId, method, params)
+  }
+
+  private sendNow(asker: Asker, hostId: string, method: string, params: unknown): void {
     const port = this.hosts.get(hostId)
     if (!port) return asker.answer({ type: 'error', error: offline() })
     const mainId = this.nextId++
     this.inFlight.set(mainId, { hostId, method, asker })
+    if (method === 'media.read') {
+      let active = this.mediaReadsInFlight.get(hostId)
+      if (!active) {
+        active = new Set()
+        this.mediaReadsInFlight.set(hostId, active)
+      }
+      active.add(mainId)
+    }
     try {
       port.postMessage({ type: 'request', id: mainId, method, params })
     } catch (error) {
       this.inFlight.delete(mainId)
+      const released = method === 'media.read' && this.releaseMediaRead(hostId, mainId)
       asker.answer({
         type: 'error',
         error: { code: 'invalid_params', message: (error as Error).message },
       })
+      if (released) this.drainMediaReads(hostId)
     }
   }
 
@@ -442,17 +541,24 @@ export class HostSessions {
         }
         return
       }
+      const releasedMediaRead =
+        typeof message.id === 'number' ? this.releaseMediaRead(hostId, message.id) : false
       const request = typeof message.id === 'number' ? this.inFlight.get(message.id) : undefined
-      if (!request || request.hostId !== hostId) return
+      if (!request || request.hostId !== hostId) {
+        if (releasedMediaRead) this.drainMediaReads(hostId)
+        return
+      }
       this.inFlight.delete(message.id as number)
       if (message.type === 'response') {
         this.learnSessionsFromResponse(hostId, request.method, message.result)
       }
-      return request.asker.answer(
+      request.asker.answer(
         message.type === 'response'
           ? { type: 'response', result: message.result }
           : { type: 'error', error: message.error as PortError },
       )
+      if (releasedMediaRead) this.drainMediaReads(hostId)
+      return
     }
     const passed =
       message.type === 'event' ||
@@ -602,13 +708,22 @@ function openFailure(kind: unknown): Exclude<MediaOpenResult['kind'], 'granted'>
 
 /** A window's `files.read`, whose media the host describes and main grants a URL for. */
 function fileMedia(media: HostMediaGrants, asker: Asker, hostId: string, params: unknown): Asker {
-  const projectPath = (params as { projectPath?: unknown } | null)?.projectPath
+  const fields = params as { projectPath?: unknown; sessionId?: unknown } | null
+  const projectPath = fields?.projectPath
+  const grantSessionId =
+    typeof fields?.sessionId === 'string' && fields.sessionId.length > 0 ? fields.sessionId : null
   return {
     window: asker.window,
     answer: (answer) => {
       const content = answer.type === 'response' ? (answer.result as DeviceFileContent) : null
       if (content?.kind !== 'media' || typeof projectPath !== 'string') return asker.answer(answer)
-      const file = { hostId, projectPath, path: content.path, sessionId: null }
+      const file: HostMediaFile = {
+        hostId,
+        projectPath,
+        path: content.path,
+        sessionId: null,
+        ...(grantSessionId ? { grantSessionId } : {}),
+      }
       const result: FileContent = {
         kind: 'media',
         path: content.path,

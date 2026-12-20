@@ -3,6 +3,7 @@
 // the text is what is sent, with a ref for each terminal it mentions.
 
 import { findSessionMentionTokens, type SessionMentionRef } from '@shared/bot-session-mentions'
+import { findModelMentionTokens, type ModelMentionRef } from '@shared/model-mentions'
 import type { BotAvatar } from '@shared/bots'
 import {
   matchAttachmentForMention,
@@ -85,6 +86,13 @@ export type Chip =
       session: SessionMentionRef
       label: string
     }
+  | {
+      kind: 'model'
+      from: number
+      to: number
+      model: ModelMentionRef
+      label: string
+    }
 
 export interface ChipContext {
   /** Exclusive leading slash command names (matched only at position 0). */
@@ -99,6 +107,8 @@ export interface ChipContext {
   resolveQuote?: (id: string) => DraftQuote | null
   /** Resolves an inline project session token id (`[[session:<id>]]`) in a Bot composer draft. */
   resolveSession?: (id: string) => SessionMentionRef | null
+  /** Resolves an inline agent & model assignment token id (`[[model:<id>]]`) in a composer draft or thread. */
+  resolveModel?: (id: string) => ModelMentionRef | null
   /** Current session `cwd` GitHub repository for resolving bare `#123` references; null keeps plain text. */
   githubRepo?: GitHubRepository | null
   /** All GitHub repositories in a multi-repo project so qualified `owner/repo#123` refs resolve even when `cwd` is a plain root folder. */
@@ -251,6 +261,13 @@ export function findChips(text: string, context: ChipContext): Chip[] {
     for (const session of findSessionMentionTokens(text, context.resolveSession)) {
       if (!taken(session.from, session.to)) {
         chips.push({ kind: 'session', ...session })
+      }
+    }
+  }
+  if (context.resolveModel) {
+    for (const model of findModelMentionTokens(text, context.resolveModel)) {
+      if (!taken(model.from, model.to)) {
+        chips.push({ kind: 'model', ...model })
       }
     }
   }

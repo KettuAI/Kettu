@@ -11,14 +11,21 @@ export interface ScanRequest {
   agents: AgentId[]
   // Each agent's own environment, which carries the configuration folder picked for it.
   envs: Partial<Record<AgentId, Record<string, string | undefined>>>
+  /** Optional extra user-configured local log paths per agent. */
+  extraPaths?: Partial<Record<AgentId, readonly string[]>>
+  /** Agents whose saved file cursors should be ignored on this scan (e.g. after ownership transfer). */
+  ignoreCursors?: readonly AgentId[]
   home: string
   platform: Platform
 }
 
-/** How one agent's part of a scan went; `found` is false when its logs are not there. */
+/**
+ * How one agent's part of a scan went; `found` is false when its logs are not there, or null when
+ * scanning failed before it could tell.
+ */
 export interface ScanResult {
   agentId: AgentId
-  found: boolean
+  found: boolean | null
   error: string | null
 }
 
@@ -37,6 +44,7 @@ export type UsageRequest =
   | { id: number; op: 'projects' }
   | { id: number; op: 'totals'; from: number; to: number; sources: SourceMap }
   | { id: number; op: 'sessionTurnUsage'; sessionId: string; turnEntryIds?: string[] }
+  | { id: number; op: 'subagentTurnUsage'; agentId: AgentId; acpSessionId: string }
   | { id: number; op: 'stats' }
   | ({ id: number; op: 'scan' } & ScanRequest)
   | { id: number; op: 'cancel' }

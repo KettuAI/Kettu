@@ -1,0 +1,554 @@
+// Pure logic for installing across several computers: which computers a picker offers and why one
+// is greyed, how many computers have an item, what the item page says about each computer, how
+// Installed lines computers up side by side, and what "Set up like" copies.
+
+import type { Platform } from './platform'
+
+/** What the picker knows about one computer. */
+export interface ComputerFacts {
+  /** The host id, or null for this computer. */
+  id: string | null
+  name: string
+  platform: Platform
+  /** This computer: the one the window runs on. */
+  thisComputer: boolean
+  online: boolean
+  connecting: boolean
+  lastOnlineAt: number | null
+  /** Whether it runs the desktop app; null while it has not said. */
+  desktop: boolean | null
+  /** False for a computer that belongs to someone else. */
+  owned: boolean
+}
+
+/** What decides whether a computer can take an item. */
+export interface ItemFacts {
+  /** Only the desktop app can run it; a computer running Kettu without the app cannot. */
+  desktopOnly?: boolean
+  /** The systems it runs on; absent means every system. */
+  platforms?: readonly Platform[]
+  /** Whether Kettu can put it on another computer from here; false means this computer alone. */
+  remoteInstallable?: boolean
+  /** It is set up on one computer at a time, so a picker lets only one be chosen. */
+  oneAtATime?: boolean
+}
+
+/** Why a computer cannot be picked, most telling first. */
+export type ComputerWhy =
+  | { kind: 'not-yours' }
+  | { kind: 'connecting' }
+  | { kind: 'offline'; lastOnlineAt: number | null }
+  | { kind: 'needs-desktop' }
+  | { kind: 'platform'; platforms: readonly Platform[] }
+  | { kind: 'from-there' }
+  | { kind: 'installed' }
+  /** A reason the caller words itself, such as a name another item already has there. */
+  | { kind: 'conflict'; text: string }
+
+export interface ComputerChoice {
+  id: string | null
+  /** Why it cannot be picked; empty when it can. */
+  why: ComputerWhy[]
+  /** Picked when the picker opens: online, runs it, and does not have it yet. */
+  picked: boolean
+  /** The computer cannot run the item at all, whatever its state. */
+  cannotRun: boolean
+}
+
+/** Whether `computer` can run `item`, apart from being online or having it. */
+export function canRunOn(computer: ComputerFacts, item: ItemFacts): boolean {
+  if (item.desktopOnly && computer.desktop === false) return false
+  if (item.platforms && item.platforms.length > 0 && !item.platforms.includes(computer.platform)) {
+    return false
+  }
+  return true
+}
+
+/**
+ * One choice per computer, in the order given: every online computer that runs the item and does
+ * not have it is picked, and each other computer says why it is not. `conflicts` holds the words
+ * for a computer the caller knows cannot take it, such as one where its name is already used.
+ */
+export function resolveComputerChoices(
+  computers: readonly ComputerFacts[],
+  item: ItemFacts,
+  installedOn: ReadonlySet<string | null>,
+  conflicts?: ReadonlyMap<string | null, string>,
+): ComputerChoice[] {
+  const choices = computers.map((computer) => {
+    const why: ComputerWhy[] = []
+    const cannotRun = !canRunOn(computer, item)
+    if (!computer.owned) why.push({ kind: 'not-yours' })
+    if (computer.connecting) why.push({ kind: 'connecting' })
+    else if (!computer.online) why.push({ kind: 'offline', lastOnlineAt: computer.lastOnlineAt })
+    if (cannotRun) {
+      if (item.desktopOnly && computer.desktop === false) why.push({ kind: 'needs-desktop' })
+      else why.push({ kind: 'platform', platforms: item.platforms ?? [] })
+    } else if (item.remoteInstallable === false && !computer.thisComputer) {
+      why.push({ kind: 'from-there' })
+    }
+    if (installedOn.has(computer.id)) why.push({ kind: 'installed' })
+    else if (computer.online && !cannotRun) {
+      const text = conflicts?.get(computer.id)
+      if (text) why.push({ kind: 'conflict', text })
+    }
+    return { id: computer.id, why, picked: why.length === 0, cannotRun }
+  })
+  if (item.oneAtATime) {
+    // Only the first computer that can take it starts picked.
+    const first = choices.find((choice) => choice.picked)
+    for (const choice of choices) choice.picked = choice === first
+  }
+  return choices
+}
+
+/** The ids of the computers a picker starts with picked. */
+export function defaultPickedIds(choices: readonly ComputerChoice[]): (string | null)[] {
+  return choices.filter((choice) => choice.picked).map((choice) => choice.id)
+}
+
+export interface Presence {
+  /** Computers that have it. */
+  installed: number
+  /** Computers that could have it: the ones that run it and are the person's own. */
+  total: number
+  state: 'none' | 'some' | 'all'
+}
+
+/** How many computers have an item, for the pill beside it. */
+export function summarizePresence(
+  computers: readonly ComputerFacts[],
+  item: ItemFacts,
+  installedOn: ReadonlySet<string | null>,
+): Presence {
+  let installed = 0
+  let total = 0
+  for (const computer of computers) {
+    if (!computer.owned || !canRunOn(computer, item)) continue
+    total += 1
+    if (installedOn.has(computer.id)) installed += 1
+  }
+  const state = installed === 0 ? 'none' : installed >= total ? 'all' : 'some'
+  return { installed, total, state }
+}
+
+export type ThingState = 'ok' | 'off' | 'update' | 'review' | 'failed' | 'sign-in' | 'setup'
+
+/**
+ * The states that need the person, as opposed to a routine update or a switch turned off. A
+ * review is an update, or a change of tools, that waits for the person to look at it.
+ */
+export type AttentionState = 'failed' | 'sign-in' | 'setup' | 'review'
+
+export function isAttention(state: ThingState): state is AttentionState {
+  return state === 'failed' || state === 'sign-in' || state === 'setup' || state === 'review'
+}
+
+/** What one computer has of an item, as the item page's list of computers shows it. */
+export interface RailInput {
+  installed: boolean
+  version: string | null
+  /** A newer version Kettu knows of for this computer's copy. */
+  latest: string | null
+  /** Who is signed in there, when the item signs in. */
+  account: string | null
+  /** What needs the person on an installed copy: a sign-in, a setting, or a broken connection. */
+  attention?: AttentionState | null
+  /** The last install that failed there, with its cause. */
+  failure: { reason: string | null } | null
+  busy: boolean
+}
+
+export type RailRow =
+  | { kind: 'connecting' }
+  | { kind: 'busy' }
+  | { kind: 'ready'; version: string | null; account: string | null }
+  | { kind: 'update'; version: string | null; latest: string }
+  | { kind: 'attention'; state: AttentionState; version: string | null }
+  | { kind: 'failed'; reason: string | null }
+  | { kind: 'offline'; installed: boolean; version: string | null; lastOnlineAt: number | null }
+  | { kind: 'cannot'; why: ComputerWhy }
+  | { kind: 'missing' }
+
+/** The state of one row of "On your computers". */
+export function shapeRailRow(
+  choice: ComputerChoice,
+  computer: ComputerFacts,
+  input: RailInput,
+): RailRow {
+  if (computer.connecting) return { kind: 'connecting' }
+  if (!computer.online) {
+    return {
+      kind: 'offline',
+      installed: input.installed,
+      version: input.version,
+      lastOnlineAt: computer.lastOnlineAt,
+    }
+  }
+  if (input.busy) return { kind: 'busy' }
+  if (input.installed) {
+    if (input.attention) {
+      return { kind: 'attention', state: input.attention, version: input.version }
+    }
+    if (input.latest && input.latest !== input.version) {
+      return { kind: 'update', version: input.version, latest: input.latest }
+    }
+    return { kind: 'ready', version: input.version, account: input.account }
+  }
+  if (input.failure) return { kind: 'failed', reason: input.failure.reason }
+  const blocking = choice.why.find(
+    (reason) =>
+      reason.kind === 'not-yours' ||
+      reason.kind === 'needs-desktop' ||
+      reason.kind === 'platform' ||
+      reason.kind === 'from-there' ||
+      reason.kind === 'conflict',
+  )
+  if (blocking) return { kind: 'cannot', why: blocking }
+  return { kind: 'missing' }
+}
+
+/** The kinds the side-by-side table groups by, in the order it shows them. */
+export const MATRIX_KINDS = ['plugins', 'mcp', 'skills', 'workflows'] as const
+export type MatrixKind = (typeof MATRIX_KINDS)[number]
+
+/** One installed thing on one computer. */
+export interface ComputerThing extends ItemFacts {
+  /** The same on every computer for the same thing. */
+  key: string
+  kind: MatrixKind
+  name: string
+  /** The second line: the publisher, or a short fact about it. */
+  meta: string
+  state: ThingState
+  version: string | null
+  /** A Marketplace item Kettu can put on another computer; false for what only one holds. */
+  portable: boolean
+  /** It needs its own token on each computer, so Set up like leaves it for the person. */
+  ownToken?: boolean
+  /** The newer version Kettu knows of for this copy; null or absent when it is current. */
+  latest?: string | null
+  /** Who is signed in there, for a thing that signs in. */
+  account?: string | null
+  /** What putting it on another computer asks the person, which its card in Set up like says. */
+  ask?: 'consent' | 'sign-in' | 'key'
+}
+
+export type MatrixCell =
+  | { kind: 'has'; state: ThingState; version: string | null }
+  | { kind: 'add' }
+  | { kind: 'cannot' }
+  | { kind: 'none' }
+
+export interface MatrixRow {
+  key: string
+  kind: MatrixKind
+  name: string
+  meta: string
+  cells: Map<string | null, MatrixCell>
+}
+
+export interface MatrixGroup {
+  kind: MatrixKind
+  rows: MatrixRow[]
+}
+
+/**
+ * The side-by-side table: a row per thing, a cell per computer. A computer with the thing shows
+ * how it is doing; one without it shows + when it is online, runs it and Kettu can put it there,
+ * and a dash when it cannot run it. An offline computer never shows +, since nothing is queued for
+ * it.
+ */
+export function buildMatrix(
+  computers: readonly ComputerFacts[],
+  thingsByComputer: ReadonlyMap<string | null, readonly ComputerThing[]>,
+  kinds: readonly MatrixKind[] = MATRIX_KINDS,
+): MatrixGroup[] {
+  const rows = new Map<string, MatrixRow>()
+  const facts = new Map<string, ComputerThing>()
+  for (const computer of computers) {
+    for (const thing of thingsByComputer.get(computer.id) ?? []) {
+      if (!rows.has(thing.key)) {
+        rows.set(thing.key, {
+          key: thing.key,
+          kind: thing.kind,
+          name: thing.name,
+          meta: thing.meta,
+          cells: new Map(),
+        })
+        facts.set(thing.key, thing)
+      }
+      rows.get(thing.key)!.cells.set(computer.id, {
+        kind: 'has',
+        state: thing.state,
+        version: thing.version,
+      })
+    }
+  }
+  for (const row of rows.values()) {
+    const thing = facts.get(row.key)!
+    for (const computer of computers) {
+      if (row.cells.has(computer.id)) continue
+      if (!canRunOn(computer, thing)) {
+        row.cells.set(computer.id, { kind: 'cannot' })
+      } else if (
+        thing.portable &&
+        computer.online &&
+        computer.owned &&
+        (thing.remoteInstallable !== false || computer.thisComputer)
+      ) {
+        row.cells.set(computer.id, { kind: 'add' })
+      } else {
+        row.cells.set(computer.id, { kind: 'none' })
+      }
+    }
+  }
+  const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
+  return kinds
+    .map((kind) => ({
+      kind,
+      rows: [...rows.values()]
+        .filter((row) => row.kind === kind)
+        .sort((a, b) => collator.compare(a.name, b.name)),
+    }))
+    .filter((group) => group.rows.length > 0)
+}
+
+/** How many things the table shows and how many computers they sit on, for the summary line. */
+export function countMatrix(
+  groups: readonly MatrixGroup[],
+  computers: readonly ComputerFacts[],
+): { things: number; computers: number } {
+  let things = 0
+  for (const group of groups) things += group.rows.length
+  return { things, computers: computers.length }
+}
+
+/** How many copies, on computers that are online, have an update waiting. */
+export function countUpdates(
+  groups: readonly MatrixGroup[],
+  computers: readonly ComputerFacts[],
+): number {
+  const online = new Set(
+    computers.filter((computer) => computer.online && computer.owned).map((c) => c.id),
+  )
+  let count = 0
+  for (const group of groups) {
+    for (const row of group.rows) {
+      for (const [id, cell] of row.cells) {
+        if (online.has(id) && cell.kind === 'has' && cell.state === 'update') count += 1
+      }
+    }
+  }
+  return count
+}
+
+/** An install that failed on a computer, as kept while the window is open. */
+export interface AttentionFailure {
+  hostId: string | null
+  key: string
+  kind: MatrixKind
+  name: string
+  meta: string
+  reason: string | null
+}
+
+/** One card of Installed's Needs you: a thing that is not working on one computer. */
+export interface NeedsYouItem {
+  /** Unique per computer and thing. */
+  id: string
+  hostId: string | null
+  key: string
+  kind: MatrixKind
+  name: string
+  meta: string
+  why: AttentionState
+  /** The cause an install gave when it failed. */
+  reason: string | null
+  /** The thing is not on that computer: its install failed there. */
+  notInstalled: boolean
+}
+
+/**
+ * What needs the person across computers, each with the computer it is on: a copy that has to
+ * sign in again or be set up, one whose connection fails, and an install that did not go through.
+ * Only computers that are online count, since nothing can be done on one that is away.
+ */
+export function collectNeedsYou(
+  computers: readonly ComputerFacts[],
+  thingsByComputer: ReadonlyMap<string | null, readonly ComputerThing[]>,
+  failures: readonly AttentionFailure[],
+): NeedsYouItem[] {
+  const items: NeedsYouItem[] = []
+  for (const computer of computers) {
+    if (!computer.online || !computer.owned) continue
+    const things = thingsByComputer.get(computer.id) ?? []
+    const here = new Set(things.map((thing) => thing.key))
+    for (const thing of things) {
+      if (!isAttention(thing.state)) continue
+      items.push({
+        id: `${computer.id ?? ''}|${thing.key}`,
+        hostId: computer.id,
+        key: thing.key,
+        kind: thing.kind,
+        name: thing.name,
+        meta: thing.meta,
+        why: thing.state,
+        reason: null,
+        notInstalled: false,
+      })
+    }
+    for (const failure of failures) {
+      if (failure.hostId !== computer.id || here.has(failure.key)) continue
+      items.push({
+        id: `${computer.id ?? ''}|${failure.key}`,
+        hostId: computer.id,
+        key: failure.key,
+        kind: failure.kind,
+        name: failure.name,
+        meta: failure.meta,
+        why: 'failed',
+        reason: failure.reason,
+        notInstalled: true,
+      })
+    }
+  }
+  return items
+}
+
+/** What `to` lacks that `from` has, and can take. */
+export interface SetUpGap {
+  from: string | null
+  to: string | null
+  missing: ComputerThing[]
+}
+
+/** The things `from` has that `to` does not and can run, which Kettu can put there. */
+export function missingOn(
+  from: readonly ComputerThing[],
+  to: readonly ComputerThing[],
+  target: ComputerFacts,
+): ComputerThing[] {
+  if (!target.online || !target.owned) return []
+  const have = new Set(to.map((thing) => thing.key))
+  return from.filter(
+    (thing) =>
+      thing.portable &&
+      !have.has(thing.key) &&
+      canRunOn(target, thing) &&
+      (thing.remoteInstallable !== false || target.thisComputer),
+  )
+}
+
+/**
+ * The pair the "Set up like" banner offers: the online computer missing the most of what another
+ * has. Ties go to the one the other has the most of, then to the order given.
+ */
+export function pickSetUpGap(
+  computers: readonly ComputerFacts[],
+  thingsByComputer: ReadonlyMap<string | null, readonly ComputerThing[]>,
+): SetUpGap | null {
+  let best: (SetUpGap & { fromCount: number }) | null = null
+  for (const to of computers) {
+    for (const from of computers) {
+      if (from.id === to.id || !from.online) continue
+      const fromThings = thingsByComputer.get(from.id) ?? []
+      const missing = missingOn(fromThings, thingsByComputer.get(to.id) ?? [], to)
+      if (missing.length === 0) continue
+      if (
+        !best ||
+        missing.length > best.missing.length ||
+        (missing.length === best.missing.length && fromThings.length > best.fromCount)
+      ) {
+        best = { from: from.id, to: to.id, missing, fromCount: fromThings.length }
+      }
+    }
+  }
+  return best ? { from: best.from, to: best.to, missing: best.missing } : null
+}
+
+/** The keys of the missing things "Set up like" picks at first: all but those needing a token. */
+export function defaultSetUpPicks(missing: readonly ComputerThing[]): string[] {
+  return missing.filter((thing) => !thing.ownToken).map((thing) => thing.key)
+}
+
+/**
+ * The key a thing has on every computer that holds it, so the table lines the copies up: its
+ * kind and the id its listing or registry entry carries, which does not change between computers.
+ */
+export function thingKey(kind: MatrixKind | 'native', id: string): string {
+  return `${kind}:${id}`
+}
+
+/** Whether a plugin install keeps the caller on its current page instead of opening the plugin page. */
+export type PluginInstallStay = boolean | (() => boolean)
+
+/** One interactive install waiting in `useThingInstaller`'s queue. */
+export interface ThingAskEntry<T> {
+  id: number
+  value: T
+}
+
+/** FIFO queue state for interactive installs (plugins and OAuth/key MCPs) in InstalledComputersView. */
+export interface ThingAskQueueState<T> {
+  entries: readonly ThingAskEntry<T>[]
+  /** Number of active multi-item install batches (such as "Set up like") still enqueueing items. */
+  pendingBatches: number
+  nextId: number
+}
+
+export function createThingAskQueue<T>(): ThingAskQueueState<T> {
+  return { entries: [], pendingBatches: 0, nextId: 0 }
+}
+
+export function beginThingAskBatch<T>(state: ThingAskQueueState<T>): ThingAskQueueState<T> {
+  return { ...state, pendingBatches: state.pendingBatches + 1 }
+}
+
+export function endThingAskBatch<T>(state: ThingAskQueueState<T>): ThingAskQueueState<T> {
+  return state.pendingBatches === 0 ? state : { ...state, pendingBatches: state.pendingBatches - 1 }
+}
+
+export function enqueueThingAsk<T>(
+  state: ThingAskQueueState<T>,
+  value: NoInfer<T>,
+): { state: ThingAskQueueState<T>; entry: ThingAskEntry<T> } {
+  const id = state.nextId + 1
+  const entry: ThingAskEntry<T> = { id, value }
+  return {
+    entry,
+    state: {
+      ...state,
+      nextId: id,
+      entries: [...state.entries, entry],
+    },
+  }
+}
+
+export function finishThingAsk<T>(state: ThingAskQueueState<T>, id: number): ThingAskQueueState<T> {
+  const entries = state.entries.filter((entry) => entry.id !== id)
+  return entries.length === state.entries.length ? state : { ...state, entries }
+}
+
+/**
+ * Whether installing the active queued plugin (`activeId`) must stay on the current page so the
+ * queue stays mounted. Returns true while any other queued ask waits or a multi-item batch is still
+ * enqueueing targets, and false once the queue has no remaining items.
+ */
+export function shouldStayAfterPluginAsk<T>(
+  state: ThingAskQueueState<T>,
+  activeId: number,
+): boolean {
+  if (state.pendingBatches > 0) return true
+  return state.entries.some((entry) => entry.id !== activeId)
+}
+
+/**
+ * Whether a single-host plugin install should navigate to the plugin's page after finishing.
+ * Non-queued installs land by default; queued installs pass a live `stay` guard that returns true
+ * until the queue finishes.
+ */
+export function shouldLandAfterPluginInstall(stay?: PluginInstallStay): boolean {
+  const keepCurrentPage = typeof stay === 'function' ? stay() : Boolean(stay)
+  return !keepCurrentPage
+}

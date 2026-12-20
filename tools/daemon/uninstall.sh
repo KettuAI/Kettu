@@ -114,7 +114,7 @@ if [ -L "$link" ]; then
   case $target in
     */../* | */.. | */./* | */.) foreign "$link" ;;
     "$versions"/*/bin/kettu) kettu=$target ;;
-    /*/kettu/versions/[0-9]*.[0-9]*.[0-9]*/bin/kettu)
+    /*/kettu/versions/[0-9]*.[0-9]*.[0-9]*/bin/kettu | /*/kettu/versions/current/bin/kettu)
       kettu=$target
       versions=${target%/bin/kettu}
       versions=${versions%/*}

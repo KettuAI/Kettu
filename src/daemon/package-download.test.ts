@@ -8,8 +8,10 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs'
+import type { FileHandle } from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
@@ -20,7 +22,9 @@ import {
   PackageDownloadError,
   RESUME_CACHE_DIR_NAME,
   STAGE_DIR_PREFIX,
+  writeAll,
   type PackageDownloadProgress,
+  type PackagePartHandle,
 } from './package-download'
 import { partFilePaths, UnsafeResumePathError, writePartMeta } from '../main/update-range-resume'
 
@@ -1031,5 +1035,423 @@ describe('downloadVerifiedPackage resume directory security (#6384)', () => {
       }),
     ).rejects.toThrow(UnsafeResumePathError)
     expect(readFileSync(victimFile, 'utf8')).toBe('do-not-truncate')
+  })
+})
+
+function wrapHandle(
+  rawHandle: FileHandle,
+  overrides: Partial<PackagePartHandle>,
+): PackagePartHandle {
+  return {
+    write: (buffer, offset, length, position) =>
+      overrides.write
+        ? overrides.write(buffer, offset, length, position)
+        : rawHandle.write(buffer, offset, length, position),
+    truncate: (len) => (overrides.truncate ? overrides.truncate(len) : rawHandle.truncate(len)),
+    sync: () => (overrides.sync ? overrides.sync() : rawHandle.sync()),
+    stat: () => (overrides.stat ? overrides.stat() : rawHandle.stat()),
+    close: () => (overrides.close ? overrides.close() : rawHandle.close()),
+  }
+}
+
+describe('writeAll (#7683)', () => {
+  it('loops across partial FileHandle.write calls including subarray views and skips empty chunks', async () => {
+    const writes: Array<{ chunk: string; position: number | null | undefined }> = []
+    const handle = {
+      write: async (
+        buffer: Uint8Array,
+        offset = 0,
+        length = buffer.byteLength - offset,
+        position?: number | null,
+      ) => {
+        const take = Math.min(length, 3)
+        writes.push({
+          chunk: Buffer.from(buffer.subarray(offset, offset + take)).toString('utf8'),
+          position,
+        })
+        return { bytesWritten: take }
+      },
+    }
+
+    expect(await writeAll(handle, Buffer.alloc(0), 4)).toBe(0)
+    expect(writes).toEqual([])
+
+    const framed = Buffer.from('PREFIX:abcdefgh', 'utf8')
+    const slice = framed.subarray(7)
+    expect(await writeAll(handle, slice, 10)).toBe(8)
+    expect(writes).toEqual([
+      { chunk: 'abc', position: 10 },
+      { chunk: 'def', position: 13 },
+      { chunk: 'gh', position: 16 },
+    ])
+  })
+
+  it('rejects zero-progress, invalid bytesWritten, invalid startOffset, and aborted signals', async () => {
+    for (const bad of [0, -1, 1.5, Number.NaN, 9]) {
+      await expect(
+        writeAll(
+          { write: async () => ({ bytesWritten: bad }) },
+          Buffer.from('abcdefgh', 'utf8'),
+          0,
+        ),
+      ).rejects.toThrow(PackageDownloadError)
+    }
+
+    // Returning more than the remaining slice on a subsequent iteration must also fail.
+    let calls = 0
+    await expect(
+      writeAll(
+        {
+          write: async () => {
+            calls++
+            return { bytesWritten: calls === 1 ? 6 : 3 }
+          },
+        },
+        Buffer.from('abcdefgh', 'utf8'),
+        0,
+      ),
+    ).rejects.toThrow(/Invalid bytesWritten/)
+
+    for (const badOffset of [-1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER]) {
+      await expect(
+        writeAll(
+          { write: async () => ({ bytesWritten: 1 }) },
+          Buffer.from('ab', 'utf8'),
+          badOffset,
+        ),
+      ).rejects.toThrow(RangeError)
+    }
+
+    const abort = new AbortController()
+    let writeCalls = 0
+    await expect(
+      writeAll(
+        {
+          write: async () => {
+            writeCalls++
+            abort.abort(new Error('write aborted'))
+            return { bytesWritten: 3 }
+          },
+        },
+        Buffer.from('abcdefgh', 'utf8'),
+        0,
+        abort.signal,
+      ),
+    ).rejects.toThrow(/write aborted/)
+    expect(writeCalls).toBe(1)
+  })
+})
+
+describe('downloadVerifiedPackage short-write and on-disk verification (#7683)', () => {
+  it('loops short FileHandle.write calls to completion, fsyncs, and stages an intact archive', async () => {
+    const tmpDir = makeTmpRoot()
+    const chunks = [
+      PAYLOAD.subarray(0, 100),
+      PAYLOAD.subarray(100, 333),
+      PAYLOAD.subarray(333, 1200),
+      PAYLOAD.subarray(1200),
+    ]
+    let writeCalls = 0
+    let syncCalls = 0
+    let statCalls = 0
+
+    const mockFetch = (async () =>
+      chunkedResponse(chunks, { 'content-length': String(PAYLOAD.byteLength) })) as typeof fetch
+
+    const result = await downloadVerifiedPackage({
+      version: '0.2.0',
+      fileName: FILE_NAME,
+      expectedSha256: PAYLOAD_SHA256,
+      sources: [SOURCE_A],
+      userAgent: 'test',
+      fetch: mockFetch,
+      tmpDir,
+      wrapPartHandle: (rawHandle) =>
+        wrapHandle(rawHandle, {
+          write: async (buffer, offset = 0, length = buffer.byteLength - offset, position) => {
+            writeCalls++
+            const take = Math.min(length, 61)
+            return rawHandle.write(buffer, offset, take, position)
+          },
+          sync: async () => {
+            syncCalls++
+            await rawHandle.sync()
+          },
+          stat: async () => {
+            statCalls++
+            return rawHandle.stat()
+          },
+        }),
+    })
+
+    expect(writeCalls).toBeGreaterThan(chunks.length)
+    expect(syncCalls).toBe(1)
+    expect(statCalls).toBe(1)
+    expect(result.bytes).toBe(PAYLOAD.byteLength)
+    expect(result.sha256).toBe(PAYLOAD_SHA256)
+    expect(readFileSync(result.filePath).equals(PAYLOAD)).toBe(true)
+    expect(readdirSync(result.stageDir)).toEqual([FILE_NAME])
+    expect(existsSync(path.join(tmpDir, RESUME_CACHE_DIR_NAME))).toBe(false)
+  })
+
+  it('loops short FileHandle.write calls on resumed 206 downloads and verifies full on-disk hash', async () => {
+    const tmpDir = makeTmpRoot()
+    const resumeDir = path.join(tmpDir, RESUME_CACHE_DIR_NAME)
+    const splitAt = 512
+    const { partPath, metaPath } = partFilePaths(resumeDir, {
+      version: '0.2.0',
+      fileName: FILE_NAME,
+      expectedHash: PAYLOAD_SHA256,
+    })
+    mkdirSync(resumeDir, { recursive: true, mode: 0o700 })
+    writeFileSync(partPath, PAYLOAD.subarray(0, splitAt))
+    await writePartMeta(metaPath, {
+      version: '0.2.0',
+      fileName: FILE_NAME,
+      expectedHash: PAYLOAD_SHA256,
+      hashAlgorithm: 'sha256',
+      hashEncoding: 'hex',
+      totalLength: PAYLOAD.byteLength,
+      etag: '"v0.2.0-etag"',
+      sourceUrl: `${SOURCE_A}/download/v0.2.0/${FILE_NAME}`,
+      updatedAt: Date.now(),
+    })
+
+    const tail = PAYLOAD.subarray(splitAt)
+    let writeCalls = 0
+    const mockFetch = (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(tail.subarray(0, 1024))
+            controller.enqueue(tail.subarray(1024))
+            controller.close()
+          },
+        }),
+        {
+          status: 206,
+          headers: {
+            'content-range': `bytes ${splitAt}-${PAYLOAD.byteLength - 1}/${PAYLOAD.byteLength}`,
+            'content-length': String(tail.byteLength),
+            etag: '"v0.2.0-etag"',
+          },
+        },
+      )) as typeof fetch
+
+    const result = await downloadVerifiedPackage({
+      version: '0.2.0',
+      fileName: FILE_NAME,
+      expectedSha256: PAYLOAD_SHA256,
+      sources: [SOURCE_A],
+      userAgent: 'test',
+      fetch: mockFetch,
+      tmpDir,
+      wrapPartHandle: (rawHandle) =>
+        wrapHandle(rawHandle, {
+          write: async (buffer, offset = 0, length = buffer.byteLength - offset, position) => {
+            writeCalls++
+            const take = Math.min(length, 73)
+            return rawHandle.write(buffer, offset, take, position)
+          },
+        }),
+    })
+
+    expect(writeCalls).toBeGreaterThan(2)
+    expect(readFileSync(result.filePath).equals(PAYLOAD)).toBe(true)
+    expect(existsSync(partPath)).toBe(false)
+    expect(existsSync(metaPath)).toBe(false)
+  })
+
+  it('rejects zero-progress or out-of-range short writes, cleans temp files, and falls back to backup source', async () => {
+    const tmpDir = makeTmpRoot()
+    const { partPath, metaPath } = partFilePaths(path.join(tmpDir, RESUME_CACHE_DIR_NAME), {
+      version: '0.2.0',
+      fileName: FILE_NAME,
+      expectedHash: PAYLOAD_SHA256,
+    })
+
+    // Case 1: Zero progress after writing a partial prefix fails and removes all temporary files.
+    let zeroProgressCalls = 0
+    const singleFetch = (async () =>
+      chunkedResponse([PAYLOAD.subarray(0, 256), PAYLOAD.subarray(256)], {
+        'content-length': String(PAYLOAD.byteLength),
+      })) as typeof fetch
+
+    await expect(
+      downloadVerifiedPackage({
+        version: '0.2.0',
+        fileName: FILE_NAME,
+        expectedSha256: PAYLOAD_SHA256,
+        sources: [SOURCE_A],
+        userAgent: 'test',
+        fetch: singleFetch,
+        tmpDir,
+        wrapPartHandle: (rawHandle) =>
+          wrapHandle(rawHandle, {
+            write: async (buffer, offset = 0, length = buffer.byteLength - offset, position) => {
+              zeroProgressCalls++
+              if (zeroProgressCalls === 1) {
+                return rawHandle.write(buffer, offset, Math.min(length, 32), position)
+              }
+              return { bytesWritten: 0 }
+            },
+          }),
+      }),
+    ).rejects.toThrow(/Short write made no progress/)
+    expect(existsSync(partPath)).toBe(false)
+    expect(existsSync(metaPath)).toBe(false)
+    expect(readdirSync(tmpDir)).toEqual([])
+
+    // Case 2: Out-of-range bytesWritten on source A wipes .part and lets source B complete cleanly.
+    let attempt = 0
+    const dualFetch = (async () =>
+      new Response(PAYLOAD, {
+        headers: { 'content-length': String(PAYLOAD.byteLength) },
+      })) as typeof fetch
+
+    const recovered = await downloadVerifiedPackage({
+      version: '0.2.0',
+      fileName: FILE_NAME,
+      expectedSha256: PAYLOAD_SHA256,
+      sources: [SOURCE_A, SOURCE_B],
+      userAgent: 'test',
+      fetch: dualFetch,
+      tmpDir,
+      wrapPartHandle: (rawHandle) => {
+        attempt++
+        if (attempt === 1) {
+          return wrapHandle(rawHandle, {
+            write: async (_buffer, _offset, length = 0) => ({ bytesWritten: length + 1 }),
+          })
+        }
+        return rawHandle
+      },
+    })
+    expect(recovered.source).toBe(SOURCE_B)
+    expect(readFileSync(recovered.filePath).equals(PAYLOAD)).toBe(true)
+    rmSync(recovered.stageDir, { recursive: true, force: true })
+    expect(readdirSync(tmpDir)).toEqual([])
+  })
+
+  it('hashes the actual persisted .part file on fresh downloads and rejects silent on-disk corruption', async () => {
+    const tmpDir = makeTmpRoot()
+    const { partPath, metaPath } = partFilePaths(path.join(tmpDir, RESUME_CACHE_DIR_NAME), {
+      version: '0.2.0',
+      fileName: FILE_NAME,
+      expectedHash: PAYLOAD_SHA256,
+    })
+
+    // Stream delivers the exact valid PAYLOAD (in-memory hash matches PAYLOAD_SHA256), while the
+    // disk handle leaves a zero-filled hole of identical byte length and claims full bytesWritten.
+    let firstWrite = true
+    const mockFetch = (async () =>
+      chunkedResponse([PAYLOAD.subarray(0, 512), PAYLOAD.subarray(512)], {
+        'content-length': String(PAYLOAD.byteLength),
+      })) as typeof fetch
+
+    await expect(
+      downloadVerifiedPackage({
+        version: '0.2.0',
+        fileName: FILE_NAME,
+        expectedSha256: PAYLOAD_SHA256,
+        sources: [SOURCE_A],
+        userAgent: 'test',
+        fetch: mockFetch,
+        tmpDir,
+        wrapPartHandle: (rawHandle) =>
+          wrapHandle(rawHandle, {
+            write: async (buffer, offset = 0, length = buffer.byteLength - offset, position) => {
+              if (firstWrite) {
+                firstWrite = false
+                const zeroHole = Buffer.alloc(length, 0)
+                await rawHandle.write(zeroHole, 0, length, position)
+                return { bytesWritten: length }
+              }
+              return rawHandle.write(buffer, offset, length, position)
+            },
+          }),
+      }),
+    ).rejects.toThrow(/Checksum mismatch/)
+
+    expect(existsSync(partPath)).toBe(false)
+    expect(existsSync(metaPath)).toBe(false)
+    expect(readdirSync(tmpDir)).toEqual([])
+  })
+
+  it('rejects silently truncated persisted .part files and sync failures without leaving temp files', async () => {
+    const tmpDir = makeTmpRoot()
+    const mockFetch = (async () =>
+      new Response(PAYLOAD, {
+        headers: { 'content-length': String(PAYLOAD.byteLength) },
+      })) as typeof fetch
+
+    // Case 1: Storage silently drops tail bytes while claiming full bytesWritten; stat catches it.
+    await expect(
+      downloadVerifiedPackage({
+        version: '0.2.0',
+        fileName: FILE_NAME,
+        expectedSha256: PAYLOAD_SHA256,
+        sources: [SOURCE_A],
+        userAgent: 'test',
+        fetch: mockFetch,
+        tmpDir,
+        wrapPartHandle: (rawHandle) =>
+          wrapHandle(rawHandle, {
+            write: async (buffer, offset = 0, length = buffer.byteLength - offset, position) => {
+              const truncatedLen = Math.max(1, length - 64)
+              await rawHandle.write(buffer, offset, truncatedLen, position)
+              return { bytesWritten: length }
+            },
+          }),
+      }),
+    ).rejects.toThrow(/Persisted download size mismatch/)
+    expect(readdirSync(tmpDir)).toEqual([])
+
+    // Case 2: File is truncated on disk right after close() before hashFile(); on-disk SHA-256 catches it.
+    await expect(
+      downloadVerifiedPackage({
+        version: '0.2.0',
+        fileName: FILE_NAME,
+        expectedSha256: PAYLOAD_SHA256,
+        sources: [SOURCE_A],
+        userAgent: 'test',
+        fetch: mockFetch,
+        tmpDir,
+        wrapPartHandle: (rawHandle, partPath) =>
+          wrapHandle(rawHandle, {
+            close: async () => {
+              await rawHandle.close()
+              truncateSync(partPath, PAYLOAD.byteLength - 128)
+            },
+          }),
+      }),
+    ).rejects.toThrow(/Checksum mismatch/)
+    expect(readdirSync(tmpDir)).toEqual([])
+
+    // Case 3: fsync fails during finalize; handle is closed and temporary files are removed.
+    let closed = false
+    await expect(
+      downloadVerifiedPackage({
+        version: '0.2.0',
+        fileName: FILE_NAME,
+        expectedSha256: PAYLOAD_SHA256,
+        sources: [SOURCE_A],
+        userAgent: 'test',
+        fetch: mockFetch,
+        tmpDir,
+        wrapPartHandle: (rawHandle) =>
+          wrapHandle(rawHandle, {
+            sync: async () => {
+              throw new Error('EIO: simulated flush failure')
+            },
+            close: async () => {
+              closed = true
+              await rawHandle.close()
+            },
+          }),
+      }),
+    ).rejects.toThrow(/Could not finalize downloaded file/)
+    expect(closed).toBe(true)
+    expect(readdirSync(tmpDir)).toEqual([])
   })
 })

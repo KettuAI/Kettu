@@ -154,7 +154,84 @@ export interface InstallBinaryOptions {
   preferBundled?: boolean
   fetcher?: NativePluginFetcher
   signal?: AbortSignal
+  /**
+   * 可选磁盘提交临界区包装器：用于在将暂存目录原子切换至正式版本目录前，
+   * 与并发卸载串行化并复核取消状态。
+   */
+  withCommitLock?: <T>(fn: () => Promise<T>) => Promise<T>
   onProgress?: (progress: NativePluginInstallProgress) => void
+}
+
+function abortReasonError(signal: AbortSignal): Error {
+  const reason = signal.reason
+  if (reason instanceof Error) return reason
+  const message = typeof reason === 'string' && reason.trim() ? reason : '原生插件操作已取消'
+  const error = new Error(message)
+  error.name = 'AbortError'
+  return error
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw abortReasonError(signal)
+}
+
+function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal,
+  onLateResolve?: (value: T) => void,
+): Promise<T> {
+  if (!signal) return promise
+  if (signal.aborted) {
+    void promise.then(
+      (value) => onLateResolve?.(value),
+      () => {},
+    )
+    return Promise.reject(abortReasonError(signal))
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false
+    const onAbort = (): void => {
+      if (settled) return
+      settled = true
+      reject(abortReasonError(signal))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        if (settled) {
+          onLateResolve?.(value)
+          return
+        }
+        settled = true
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort)
+        if (settled) return
+        settled = true
+        reject(error)
+      },
+    )
+  })
+}
+
+function destroyStreamAndWaitClose(stream: Writable): Promise<void> {
+  if (stream.closed) {
+    if (!stream.destroyed) stream.destroy()
+    return Promise.resolve()
+  }
+  return new Promise<void>((resolve) => {
+    let settled = false
+    const finish = (): void => {
+      if (settled) return
+      settled = true
+      resolve()
+    }
+    stream.once('close', finish)
+    if (!stream.destroyed) stream.destroy()
+    if (stream.closed) finish()
+  })
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -542,14 +619,28 @@ export async function fetchSignedReleaseManifest(options: {
   let untrustedError: NativePluginError | null = null
   let lastError: unknown = null
 
+  throwIfAborted(options.signal)
+
   for (const candidate of candidates) {
+    throwIfAborted(options.signal)
     try {
-      const response = await fetcher(candidate.url, { headers, signal: options.signal })
+      const response = await raceWithAbort(
+        fetcher(candidate.url, { headers, signal: options.signal }),
+        options.signal,
+        (res) => {
+          void res.body?.cancel().catch(() => {})
+        },
+      )
+      if (options.signal?.aborted) {
+        void response.body?.cancel().catch(() => {})
+        throw abortReasonError(options.signal)
+      }
       if (!response.ok) {
         lastError = new Error(`HTTP ${response.status} (${candidate.url})`)
         continue
       }
-      const text = await response.text()
+      const text = await raceWithAbort(response.text(), options.signal)
+      throwIfAborted(options.signal)
       if (Buffer.byteLength(text, 'utf8') > MAX_MANIFEST_BYTES) {
         lastError = new NativePluginError('invalid', '发版清单体积超过上限')
         continue
@@ -575,7 +666,11 @@ export async function fetchSignedReleaseManifest(options: {
       }
       return { manifest: verified.manifest, source: candidate.source }
     } catch (error) {
-      if (options.signal?.aborted) throw error
+      if (options.signal?.aborted) {
+        throw error instanceof Error && error.name === 'AbortError'
+          ? error
+          : abortReasonError(options.signal)
+      }
       lastError = error
     }
   }
@@ -779,14 +874,28 @@ export async function fetchSignedChannelManifest(options: {
   let untrustedError: NativePluginError | null = null
   let lastError: unknown = null
 
+  throwIfAborted(options.signal)
+
   for (const candidate of candidates) {
+    throwIfAborted(options.signal)
     try {
-      const response = await fetcher(candidate.url, { headers, signal: options.signal })
+      const response = await raceWithAbort(
+        fetcher(candidate.url, { headers, signal: options.signal }),
+        options.signal,
+        (res) => {
+          void res.body?.cancel().catch(() => {})
+        },
+      )
+      if (options.signal?.aborted) {
+        void response.body?.cancel().catch(() => {})
+        throw abortReasonError(options.signal)
+      }
       if (!response.ok) {
         lastError = new Error(`HTTP ${response.status} (${candidate.url})`)
         continue
       }
-      const text = await response.text()
+      const text = await raceWithAbort(response.text(), options.signal)
+      throwIfAborted(options.signal)
       if (Buffer.byteLength(text, 'utf8') > MAX_MANIFEST_BYTES) {
         lastError = new NativePluginError('invalid', '频道清单体积超过上限')
         continue
@@ -812,7 +921,11 @@ export async function fetchSignedChannelManifest(options: {
       }
       return { manifest: verified.manifest, source: candidate.source }
     } catch (error) {
-      if (options.signal?.aborted) throw error
+      if (options.signal?.aborted) {
+        throw error instanceof Error && error.name === 'AbortError'
+          ? error
+          : abortReasonError(options.signal)
+      }
       lastError = error
     }
   }
@@ -914,6 +1027,7 @@ export async function canReadFile(filePath: string): Promise<boolean> {
 
 export interface DownloadToTempFileOptions {
   createWriteStream?: (filePath: string, options: { mode: number }) => Writable
+  signal?: AbortSignal
 }
 
 /** 将 HTTP 响应流式写入临时文件，同时实时计算 SHA-256 并执行体积上限保护。 */
@@ -925,13 +1039,17 @@ export async function downloadToTempFile(
   onProgress?: (progress: NativePluginInstallProgress) => void,
   options?: DownloadToTempFileOptions,
 ): Promise<{ sha256: string; sizeBytes: number }> {
+  const signal = options?.signal
+  throwIfAborted(signal)
   await mkdir(dirname(tempFilePath), { recursive: true })
+  throwIfAborted(signal)
   const openWriteStream = options?.createWriteStream ?? createWriteStream
   const hash = createHash('sha256')
   let receivedBytes = 0
   const maxAllowed = Math.min(expectedSizeBytes, MAX_NATIVE_BINARY_BYTES)
 
   const report = (): void => {
+    if (signal?.aborted) return
     const percent =
       expectedSizeBytes > 0
         ? Math.min(99, Math.floor((receivedBytes / expectedSizeBytes) * 100))
@@ -951,6 +1069,7 @@ export async function downloadToTempFile(
     const reader = response.body.getReader()
     const out = openWriteStream(tempFilePath, { mode: 0o600 })
     let writeError: Error | null = null
+    let abortedError: Error | null = signal?.aborted ? abortReasonError(signal) : null
     let activeWaiterReject: ((err: Error) => void) | null = null
 
     const onError = (raw: unknown): void => {
@@ -960,14 +1079,28 @@ export async function downloadToTempFile(
       }
       const rejectWaiter = activeWaiterReject
       activeWaiterReject = null
-      rejectWaiter?.(writeError)
+      rejectWaiter?.(abortedError ?? writeError)
+    }
+
+    const onAbort = (): void => {
+      if (!signal) return
+      if (!abortedError) {
+        abortedError = abortReasonError(signal)
+      }
+      const rejectWaiter = activeWaiterReject
+      activeWaiterReject = null
+      rejectWaiter?.(abortedError)
     }
 
     // Attach a single persistent error listener immediately so async open/write failures
     // never become uncaught EventEmitter errors and drain cycles never accumulate listeners.
     out.on('error', onError)
+    if (signal && !abortedError) {
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
 
     const throwIfStreamFailed = (): void => {
+      if (abortedError) throw abortedError
       const existing = writeError ?? out.errored
       if (existing) throw existing
       if (out.destroyed) {
@@ -976,6 +1109,7 @@ export async function downloadToTempFile(
     }
 
     const readNext = (): ReturnType<typeof reader.read> => {
+      if (abortedError) return Promise.reject(abortedError)
       if (writeError) return Promise.reject(writeError)
       if (out.errored) return Promise.reject(out.errored)
       if (out.destroyed) {
@@ -996,20 +1130,22 @@ export async function downloadToTempFile(
             if (activeWaiterReject === rejectOnStreamError) activeWaiterReject = null
             if (settled) return
             settled = true
-            if (writeError) reject(writeError)
+            if (abortedError) reject(abortedError)
+            else if (writeError) reject(writeError)
             else resolve(result)
           },
           (err) => {
             if (activeWaiterReject === rejectOnStreamError) activeWaiterReject = null
             if (settled) return
             settled = true
-            reject(writeError ?? err)
+            reject(abortedError ?? writeError ?? err)
           },
         )
       })
     }
 
     const waitForDrain = (): Promise<void> => {
+      if (abortedError) return Promise.reject(abortedError)
       if (writeError) return Promise.reject(writeError)
       if (out.errored) return Promise.reject(out.errored)
       if (out.destroyed) {
@@ -1028,7 +1164,8 @@ export async function downloadToTempFile(
           if (settled) return
           settled = true
           cleanup()
-          if (writeError) reject(writeError)
+          if (abortedError) reject(abortedError)
+          else if (writeError) reject(writeError)
           else resolve()
         }
         const onClose = (): void => {
@@ -1036,7 +1173,8 @@ export async function downloadToTempFile(
           settled = true
           cleanup()
           reject(
-            writeError ??
+            abortedError ??
+              writeError ??
               out.errored ??
               new NativePluginError('io', 'Download write stream closed before drain'),
           )
@@ -1056,6 +1194,7 @@ export async function downloadToTempFile(
     try {
       while (true) {
         const { done, value } = await readNext()
+        if (abortedError) throw abortedError
         if (done) break
         if (!value || value.byteLength === 0) continue
         receivedBytes += value.byteLength
@@ -1068,6 +1207,7 @@ export async function downloadToTempFile(
         hash.update(value)
         throwIfStreamFailed()
         const ok = out.write(value)
+        if (abortedError) throw abortedError
         if (writeError) throw writeError
         if (!ok) {
           await waitForDrain()
@@ -1086,7 +1226,8 @@ export async function downloadToTempFile(
           if (settled) return
           settled = true
           cleanup()
-          if (writeError) reject(writeError)
+          if (abortedError) reject(abortedError)
+          else if (writeError) reject(writeError)
           else resolve()
         }
         const onClose = (): void => {
@@ -1094,7 +1235,8 @@ export async function downloadToTempFile(
           settled = true
           cleanup()
           reject(
-            writeError ??
+            abortedError ??
+              writeError ??
               out.errored ??
               new NativePluginError('io', 'Download write stream closed before finish'),
           )
@@ -1113,12 +1255,16 @@ export async function downloadToTempFile(
       out.off('error', onError)
     } catch (error) {
       activeWaiterReject = null
-      out.destroy()
+      await destroyStreamAndWaitClose(out)
       await reader.cancel().catch(() => {})
       throw error
+    } finally {
+      signal?.removeEventListener('abort', onAbort)
     }
   } else {
-    const buf = Buffer.from(await response.arrayBuffer())
+    const rawBuffer = await raceWithAbort(response.arrayBuffer(), signal)
+    throwIfAborted(signal)
+    const buf = Buffer.from(rawBuffer)
     receivedBytes = buf.byteLength
     if (receivedBytes > maxAllowed) {
       throw new NativePluginError(
@@ -1134,18 +1280,21 @@ export async function downloadToTempFile(
         out.off('finish', onFinish)
         out.off('close', onClose)
         out.off('error', onError)
+        signal?.removeEventListener('abort', onAbort)
       }
       const onFinish = (): void => {
         if (settled) return
         settled = true
         cleanup()
-        resolve()
+        if (signal?.aborted) reject(abortReasonError(signal))
+        else resolve()
       }
       const onError = (raw: unknown): void => {
         if (settled) return
         settled = true
         out.off('finish', onFinish)
         out.off('close', onClose)
+        signal?.removeEventListener('abort', onAbort)
         reject(raw instanceof Error ? raw : new Error(String(raw)))
       }
       const onClose = (): void => {
@@ -1153,14 +1302,34 @@ export async function downloadToTempFile(
         settled = true
         cleanup()
         reject(
-          out.errored ?? new NativePluginError('io', 'Download write stream closed before finish'),
+          signal?.aborted
+            ? abortReasonError(signal)
+            : (out.errored ??
+                new NativePluginError('io', 'Download write stream closed before finish')),
         )
+      }
+      const onAbort = (): void => {
+        if (settled || !signal) return
+        settled = true
+        out.off('finish', onFinish)
+        out.off('close', onClose)
+        signal.removeEventListener('abort', onAbort)
+        const err = abortReasonError(signal)
+        void destroyStreamAndWaitClose(out).finally(() => reject(err))
       }
       out.on('error', onError)
       out.once('finish', onFinish)
       out.once('close', onClose)
+      if (signal) {
+        if (signal.aborted) {
+          onAbort()
+          return
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
       out.end(buf)
     })
+    throwIfAborted(signal)
     report()
   }
 
@@ -1173,9 +1342,13 @@ async function copyFileToTemp(
   tempFilePath: string,
   pluginId: string,
   onProgress?: (progress: NativePluginInstallProgress) => void,
+  signal?: AbortSignal,
 ): Promise<{ sha256: string; sizeBytes: number }> {
+  throwIfAborted(signal)
   await mkdir(dirname(tempFilePath), { recursive: true })
+  throwIfAborted(signal)
   const info = await stat(sourcePath)
+  throwIfAborted(signal)
   if (!info.isFile() || info.size <= 0 || info.size > MAX_NATIVE_BINARY_BYTES) {
     throw new NativePluginError('integrity', `本地随包文件体积异常: ${sourcePath}`)
   }
@@ -1184,7 +1357,23 @@ async function copyFileToTemp(
   await new Promise<void>((resolve, reject) => {
     const input = createReadStream(sourcePath)
     const output = createWriteStream(tempFilePath, { mode: 0o600 })
+    let settled = false
+    const cleanup = (): void => {
+      signal?.removeEventListener('abort', onAbort)
+    }
+    const fail = (err: Error): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      input.destroy()
+      void destroyStreamAndWaitClose(output).finally(() => reject(err))
+    }
+    const onAbort = (): void => {
+      if (!signal) return
+      fail(abortReasonError(signal))
+    }
     input.on('data', (chunk: Buffer | string) => {
+      if (settled || signal?.aborted) return
       const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
       receivedBytes += buf.length
       hash.update(buf)
@@ -1197,11 +1386,25 @@ async function copyFileToTemp(
         percent,
       })
     })
-    input.on('error', reject)
-    output.on('error', reject)
-    output.on('finish', () => resolve())
+    input.on('error', (err) => fail(err instanceof Error ? err : new Error(String(err))))
+    output.on('error', (err) => fail(err instanceof Error ? err : new Error(String(err))))
+    output.on('finish', () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (signal?.aborted) reject(abortReasonError(signal))
+      else resolve()
+    })
+    if (signal) {
+      if (signal.aborted) {
+        onAbort()
+        return
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
     input.pipe(output)
   })
+  throwIfAborted(signal)
   return { sha256: hash.digest('hex'), sizeBytes: receivedBytes }
 }
 
@@ -1270,6 +1473,7 @@ export async function installNativePluginBinary(
   if (!isSafeNativeBinaryName(entry.binaryName)) {
     throw new NativePluginError('invalid', '原生插件条目 binaryName 非法')
   }
+  throwIfAborted(options.signal)
 
   const platform = options.platform ?? process.platform
   const arch = options.arch ?? process.arch
@@ -1284,6 +1488,7 @@ export async function installNativePluginBinary(
     source: InstalledBinaryResult['source'],
     skipDigestCheck: boolean,
   ): Promise<InstalledBinaryResult> => {
+    throwIfAborted(options.signal)
     options.onProgress?.({
       id: entry.id,
       stage: 'verifying',
@@ -1304,6 +1509,7 @@ export async function installNativePluginBinary(
       }
       if (entry.signature) {
         const bytes = await readFile(tempBinary)
+        throwIfAborted(options.signal)
         const ok = verifyEntryBinarySignature(
           entry.binaryName,
           bytes,
@@ -1320,8 +1526,20 @@ export async function installNativePluginBinary(
       await chmod(tempBinary, 0o755)
     }
 
-    await commitVersionDirectoryAtomically(stagingDir, targetDir)
-    await pruneOldVersions(options.baseDir, entry.id, [entry.version, options.keepPreviousVersion])
+    throwIfAborted(options.signal)
+    const commit = async (): Promise<void> => {
+      throwIfAborted(options.signal)
+      await commitVersionDirectoryAtomically(stagingDir, targetDir)
+      await pruneOldVersions(options.baseDir, entry.id, [
+        entry.version,
+        options.keepPreviousVersion,
+      ])
+    }
+    if (options.withCommitLock) {
+      await options.withCommitLock(commit)
+    } else {
+      await commit()
+    }
 
     return {
       version: entry.version,
@@ -1333,9 +1551,11 @@ export async function installNativePluginBinary(
   }
 
   const tryInstallFromBundled = async (): Promise<InstalledBinaryResult | null> => {
+    throwIfAborted(options.signal)
     if (!options.bundledSourcePath || !(await canReadFile(options.bundledSourcePath))) {
       return null
     }
+    throwIfAborted(options.signal)
     const stagingDir = join(
       tmpRoot,
       `${entry.id}-${entry.version}-${randomBytes(6).toString('hex')}`,
@@ -1347,6 +1567,7 @@ export async function installNativePluginBinary(
         tempBinary,
         entry.id,
         options.onProgress,
+        options.signal,
       )
       return await finalizeTempBinary(
         stagingDir,
@@ -1375,13 +1596,24 @@ export async function installNativePluginBinary(
   let lastError: unknown = null
 
   for (const candidate of candidates) {
+    throwIfAborted(options.signal)
     const stagingDir = join(
       tmpRoot,
       `${entry.id}-${entry.version}-${randomBytes(6).toString('hex')}`,
     )
     const tempBinary = join(stagingDir, entry.binaryName)
     try {
-      const response = await fetcher(candidate.url, { headers, signal: options.signal })
+      const response = await raceWithAbort(
+        fetcher(candidate.url, { headers, signal: options.signal }),
+        options.signal,
+        (res) => {
+          void res.body?.cancel().catch(() => {})
+        },
+      )
+      if (options.signal?.aborted) {
+        void response.body?.cancel().catch(() => {})
+        throw abortReasonError(options.signal)
+      }
       if (!response.ok) {
         lastError = new Error(`HTTP ${response.status} (${candidate.url})`)
         continue
@@ -1392,10 +1624,15 @@ export async function installNativePluginBinary(
         entry.sizeBytes,
         entry.id,
         options.onProgress,
+        { signal: options.signal },
       )
       return await finalizeTempBinary(stagingDir, tempBinary, actual, candidate.source, false)
     } catch (error) {
-      if (options.signal?.aborted) throw error
+      if (options.signal?.aborted) {
+        throw error instanceof Error && error.name === 'AbortError'
+          ? error
+          : abortReasonError(options.signal)
+      }
       if (
         error instanceof NativePluginError &&
         (error.code === 'integrity' || error.code === 'untrusted')
@@ -1408,6 +1645,8 @@ export async function installNativePluginBinary(
       await rm(stagingDir, { recursive: true, force: true }).catch(() => {})
     }
   }
+
+  throwIfAborted(options.signal)
 
   // 若网络均不可达（非签名或哈希篡改失败），允许开发/离线环境回退至本地受信任随包文件。
   if (!integrityOrTrustError && !options.preferBundled) {

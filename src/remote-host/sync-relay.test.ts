@@ -6,7 +6,11 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { SyncKeyHandoffEnvelope, SyncPeerChangeNotification } from '@shared/config-sync'
+import {
+  LOCAL_SYNC_ACCOUNT_ID,
+  type SyncKeyHandoffEnvelope,
+  type SyncPeerChangeNotification,
+} from '@shared/config-sync'
 import { generateKeyPair } from '@shared/remote/noise'
 import { generateMasterKey, masterKeyFingerprint } from '../main/sync/crypto'
 import { ActivityLog } from './activity'
@@ -368,5 +372,280 @@ describe('Noise 通道同步主密钥交接 (core:sync key-handoff)', () => {
     expect(Buffer.from(imported[0]!.masterKey).equals(Buffer.from(masterKey))).toBe(true)
     expect(imported[0]!.envelope.sourceDeviceId).toBe('device-source')
     expect(imported[0]!.envelope.targetDeviceId).toBe('device-target')
+  })
+
+  it('allows Pull and Push key handoff in local unauthenticated mode with __local__ while preserving owner confirmation and account isolation', async () => {
+    const masterKey = generateMasterKey()
+    let confirmDecision = false
+    let getMasterKeyCalls = 0
+    const confirmRequests: SyncKeyHandoffConfirmRequest[] = []
+
+    // Both source host and requesting device are unauthenticated (local mode: getAccountId() === null).
+    const localEnv = await setupSyncEnv({
+      hostAccount: null,
+      clientAccount: null,
+      hostRelayOptions: {
+        getMasterKey: async (accountId) => {
+          getMasterKeyCalls++
+          return accountId === LOCAL_SYNC_ACCOUNT_ID ? masterKey : null
+        },
+        confirmKeyHandoff: async (req) => {
+          confirmRequests.push(req)
+          return confirmDecision
+        },
+      },
+    })
+
+    // 1) Local mode still fails closed when the source host owner declines confirmation.
+    await expect(
+      localEnv.clientRelay.requestKeyHandoff(localEnv.knownHost.id, {
+        accountId: LOCAL_SYNC_ACCOUNT_ID,
+        targetDeviceId: 'device-new-laptop',
+      }),
+    ).rejects.toMatchObject({ code: 'forbidden' })
+    expect(confirmRequests).toHaveLength(1)
+    expect(confirmRequests[0]?.accountId).toBe(LOCAL_SYNC_ACCOUNT_ID)
+    expect(getMasterKeyCalls).toBe(0)
+
+    // 2) Unauthenticated host must still reject cloud account handoff requests without prompting or reading keys.
+    await expect(
+      localEnv.clientRelay.requestKeyHandoff(localEnv.knownHost.id, {
+        accountId: 'acct_cloud_1',
+        targetDeviceId: 'device-new-laptop',
+      }),
+    ).rejects.toMatchObject({ code: 'forbidden' })
+    expect(confirmRequests).toHaveLength(1)
+    expect(getMasterKeyCalls).toBe(0)
+
+    // 3) Once approved by the source host owner, local unauthenticated Pull handoff succeeds.
+    confirmDecision = true
+    const pulled = await localEnv.clientRelay.requestKeyHandoff(localEnv.knownHost.id, {
+      accountId: LOCAL_SYNC_ACCOUNT_ID,
+      targetDeviceId: 'device-new-laptop',
+    })
+    expect(getMasterKeyCalls).toBe(1)
+    expect(Buffer.from(pulled.masterKey).equals(Buffer.from(masterKey))).toBe(true)
+    expect(pulled.envelope.accountId).toBe(LOCAL_SYNC_ACCOUNT_ID)
+    expect(pulled.envelope.keyFingerprint).toBe(masterKeyFingerprint(masterKey))
+
+    // 4) Unauthenticated host without confirmKeyHandoff must still fail closed.
+    const unconfirmedLocalEnv = await setupSyncEnv({
+      hostAccount: null,
+      clientAccount: null,
+      hostRelayOptions: {
+        getMasterKey: async () => masterKey,
+        confirmKeyHandoff: undefined,
+      },
+    })
+    await expect(
+      unconfirmedLocalEnv.clientRelay.requestKeyHandoff(unconfirmedLocalEnv.knownHost.id, {
+        accountId: LOCAL_SYNC_ACCOUNT_ID,
+        targetDeviceId: 'device-new-laptop',
+      }),
+    ).rejects.toMatchObject({ code: 'forbidden' })
+
+    // 5) Local unauthenticated Push mode succeeds when both sides are local and owner approves.
+    let pushAllowed = false
+    const importedLocal: Array<{ masterKey: Uint8Array; envelope: SyncKeyHandoffEnvelope }> = []
+    const localPushEnv = await setupSyncEnv({
+      hostAccount: null,
+      clientAccount: null,
+      hostRelayOptions: {
+        getLocalDeviceId: () => 'device-target-local',
+        onKeyHandoffReceived: ({ masterKey: key, envelope }) => {
+          importedLocal.push({ masterKey: key, envelope })
+        },
+      },
+      clientRelayOptions: {
+        getAccountId: () => null,
+        getLocalDeviceId: () => 'device-source-local',
+        getMasterKey: async (accountId) => (accountId === LOCAL_SYNC_ACCOUNT_ID ? masterKey : null),
+        confirmKeyHandoff: async () => pushAllowed,
+      },
+    })
+
+    await expect(
+      localPushEnv.clientRelay.sendKeyHandoff(localPushEnv.knownHost.id, {
+        accountId: LOCAL_SYNC_ACCOUNT_ID,
+        targetDeviceId: 'device-target-local',
+      }),
+    ).rejects.toMatchObject({ code: 'forbidden' })
+    expect(importedLocal).toHaveLength(0)
+
+    pushAllowed = true
+    await expect(
+      localPushEnv.clientRelay.sendKeyHandoff(localPushEnv.knownHost.id, {
+        accountId: 'acct_cloud_1',
+        targetDeviceId: 'device-target-local',
+      }),
+    ).rejects.toMatchObject({ code: 'forbidden' })
+    expect(importedLocal).toHaveLength(0)
+
+    const pushed = await localPushEnv.clientRelay.sendKeyHandoff(localPushEnv.knownHost.id, {
+      accountId: LOCAL_SYNC_ACCOUNT_ID,
+      targetDeviceId: 'device-target-local',
+    })
+    expect(pushed.fingerprint).toBe(masterKeyFingerprint(masterKey))
+    expect(importedLocal).toHaveLength(1)
+    expect(Buffer.from(importedLocal[0]!.masterKey).equals(Buffer.from(masterKey))).toBe(true)
+    expect(importedLocal[0]!.envelope.accountId).toBe(LOCAL_SYNC_ACCOUNT_ID)
+  })
+
+  it('strictly isolates signed-in cloud hosts from __local__ handoffs and notifications in both directions', async () => {
+    const masterKey = generateMasterKey()
+    let confirmCalls = 0
+    let getMasterKeyCalls = 0
+
+    // Signed-in host must reject __local__ Pull handoff and __local__ peer notifications.
+    const signedInHostEnv = await setupSyncEnv({
+      hostAccount: 'acct_signed_in',
+      clientAccount: null,
+      hostRelayOptions: {
+        getMasterKey: async () => {
+          getMasterKeyCalls++
+          return masterKey
+        },
+        confirmKeyHandoff: async () => {
+          confirmCalls++
+          return true
+        },
+      },
+    })
+
+    await expect(
+      signedInHostEnv.clientRelay.requestKeyHandoff(signedInHostEnv.knownHost.id, {
+        accountId: LOCAL_SYNC_ACCOUNT_ID,
+        targetDeviceId: 'device-new-laptop',
+      }),
+    ).rejects.toMatchObject({ code: 'forbidden' })
+    expect(confirmCalls).toBe(0)
+    expect(getMasterKeyCalls).toBe(0)
+
+    const signedInReceived: SyncPeerChangeNotification[] = []
+    signedInHostEnv.hostRelay.peerNotifier.subscribe((n) => signedInReceived.push(n))
+    const signedInNotifyErrors: string[] = []
+    const localNotifierToSignedIn = new SyncRelayService({
+      openDataStream: (hostId, target, meta, opts) =>
+        signedInHostEnv.client.openDataStream(hostId, target, meta, opts),
+      listPeerHostIds: () => [signedInHostEnv.knownHost.id],
+      onDeliveryError: (hostId) => signedInNotifyErrors.push(hostId),
+    }).peerNotifier
+    await localNotifierToSignedIn.notify({
+      accountId: LOCAL_SYNC_ACCOUNT_ID,
+      sourceDeviceId: 'device-local',
+      vaultGeneration: 1,
+      sentAt: Date.now(),
+      changes: [
+        {
+          domain: 'settings',
+          itemId: 'general',
+          revision: 1,
+          deleted: false,
+          updatedAt: Date.now(),
+        },
+      ],
+    })
+    expect(signedInReceived).toHaveLength(0)
+    expect(signedInNotifyErrors).toEqual([signedInHostEnv.knownHost.id])
+
+    // Signed-in target host must reject Push handoff carrying __local__ envelope.
+    const signedInImported: SyncKeyHandoffEnvelope[] = []
+    const pushLocalToSignedInEnv = await setupSyncEnv({
+      hostAccount: 'acct_signed_in',
+      clientAccount: null,
+      hostRelayOptions: {
+        getLocalDeviceId: () => 'device-signed-in',
+        onKeyHandoffReceived: ({ envelope }) => {
+          signedInImported.push(envelope)
+        },
+      },
+      clientRelayOptions: {
+        getAccountId: () => null,
+        getLocalDeviceId: () => 'device-local-source',
+        getMasterKey: async () => masterKey,
+        confirmKeyHandoff: async () => true,
+      },
+    })
+    await expect(
+      pushLocalToSignedInEnv.clientRelay.sendKeyHandoff(pushLocalToSignedInEnv.knownHost.id, {
+        accountId: LOCAL_SYNC_ACCOUNT_ID,
+        targetDeviceId: 'device-signed-in',
+      }),
+    ).rejects.toMatchObject({ code: 'forbidden' })
+    expect(signedInImported).toHaveLength(0)
+
+    // Local unauthenticated target host must reject Push handoff carrying a cloud account envelope
+    // and reject cloud account peer notifications while accepting __local__ peer notifications.
+    const localImported: SyncKeyHandoffEnvelope[] = []
+    const pushCloudToLocalEnv = await setupSyncEnv({
+      hostAccount: null,
+      clientAccount: 'acct_signed_in',
+      hostRelayOptions: {
+        getLocalDeviceId: () => 'device-local-target',
+        onKeyHandoffReceived: ({ envelope }) => {
+          localImported.push(envelope)
+        },
+      },
+      clientRelayOptions: {
+        getAccountId: () => 'acct_signed_in',
+        getLocalDeviceId: () => 'device-cloud-source',
+        getMasterKey: async () => masterKey,
+        confirmKeyHandoff: async () => true,
+      },
+    })
+    await expect(
+      pushCloudToLocalEnv.clientRelay.sendKeyHandoff(pushCloudToLocalEnv.knownHost.id, {
+        accountId: 'acct_signed_in',
+        targetDeviceId: 'device-local-target',
+      }),
+    ).rejects.toMatchObject({ code: 'forbidden' })
+    expect(localImported).toHaveLength(0)
+
+    const localReceived: SyncPeerChangeNotification[] = []
+    pushCloudToLocalEnv.hostRelay.peerNotifier.subscribe((n) => localReceived.push(n))
+    const localNotifyErrors: string[] = []
+    const notifierToLocal = new SyncRelayService({
+      openDataStream: (hostId, target, meta, opts) =>
+        pushCloudToLocalEnv.client.openDataStream(hostId, target, meta, opts),
+      listPeerHostIds: () => [pushCloudToLocalEnv.knownHost.id],
+      onDeliveryError: (hostId) => localNotifyErrors.push(hostId),
+    }).peerNotifier
+    await notifierToLocal.notify({
+      accountId: 'acct_signed_in',
+      sourceDeviceId: 'device-cloud-source',
+      vaultGeneration: 1,
+      sentAt: Date.now(),
+      changes: [
+        {
+          domain: 'settings',
+          itemId: 'general',
+          revision: 1,
+          deleted: false,
+          updatedAt: Date.now(),
+        },
+      ],
+    })
+    expect(localReceived).toHaveLength(0)
+    expect(localNotifyErrors).toEqual([pushCloudToLocalEnv.knownHost.id])
+
+    localNotifyErrors.length = 0
+    await notifierToLocal.notify({
+      accountId: LOCAL_SYNC_ACCOUNT_ID,
+      sourceDeviceId: 'device-local-peer',
+      vaultGeneration: 1,
+      sentAt: Date.now(),
+      changes: [
+        {
+          domain: 'settings',
+          itemId: 'general',
+          revision: 2,
+          deleted: false,
+          updatedAt: Date.now(),
+        },
+      ],
+    })
+    expect(localReceived).toHaveLength(1)
+    expect(localReceived[0]?.accountId).toBe(LOCAL_SYNC_ACCOUNT_ID)
+    expect(localNotifyErrors).toEqual([])
   })
 })

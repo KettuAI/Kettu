@@ -15,6 +15,13 @@ import {
 import { useTranslation } from 'react-i18next'
 import { isProviderKeyQuota, resolveConvertedProtocolProbe } from '@shared/agent-providers'
 import {
+  applyProviderModelDelete,
+  applyProviderModelToggle,
+  applyProviderModelUpsert,
+  applyProviderModelsBatchInvert,
+  applyProviderModelsBatchSet,
+} from '@shared/provider-mutation-queue'
+import {
   PROVIDER_PROTOCOLS,
   providerProtocols,
   type ModelProvider,
@@ -52,6 +59,7 @@ import { openProviderSettings } from '@renderer/stores/view'
 import { ControlError, IconAction, SetButton, WindowRevokedNotice } from '../controls'
 import { EmptyCard, PendingCard } from '../rows'
 import {
+  activePresetEndpointHint,
   enabledModelsCount,
   filterProviderModels,
   formatCurrencyAmount,
@@ -67,7 +75,7 @@ import {
   type ModelPickerFilterTab,
 } from './helpers'
 import { ModelFamilyPicker } from './model-family-picker'
-import { ConvertedProtocolStatus, ProviderErrorAlert } from './provider-alert'
+import { ConvertedProtocolStatus, EndpointHintTooltip, ProviderErrorAlert } from './provider-alert'
 import {
   EditEndpointsDialog,
   ModelMetaDialog,
@@ -169,6 +177,7 @@ function ProviderDetailBody({
   const currency =
     provider.currency ?? provider.balance?.currency ?? provider.budget?.currency ?? 'USD'
   const hostLabel = hostOfEndpoints(provider.endpoints)
+  const endpointHint = activePresetEndpointHint(preset, provider.endpoints)
   const isPreset = provider.kind === 'preset' || provider.presetId !== null
   const enabledCount = enabledModelsCount(provider.models)
   const totalCount = provider.models.length
@@ -267,47 +276,51 @@ function ProviderDetailBody({
 
   const toggleModelEnabled = (modelId: string, enabled: boolean) => {
     setActionError(null)
-    const nextModels = provider.models.map((m) =>
-      m.id === modelId ? { ...m, enabled, isNew: undefined, userModified: true } : m,
-    )
     void actions
-      .updateProvider(provider.id, { models: nextModels })
+      .updateProviderModels(
+        provider.id,
+        (models) => applyProviderModelToggle(models, modelId, enabled),
+        provider,
+      )
       .catch((e: unknown) => setActionError(errorMessage(e)))
   }
 
   const batchSetModelsEnabled = (modelIds: readonly string[], enabled: boolean) => {
     setActionError(null)
-    const target = new Set(modelIds)
-    const nextModels = provider.models.map((m) =>
-      target.has(m.id) ? { ...m, enabled, isNew: undefined, userModified: true } : m,
-    )
     void actions
-      .updateProvider(provider.id, { models: nextModels })
+      .updateProviderModels(
+        provider.id,
+        (models) => applyProviderModelsBatchSet(models, modelIds, enabled),
+        provider,
+      )
       .catch((e: unknown) => setActionError(errorMessage(e)))
   }
 
   const batchInvertModels = (modelIds: readonly string[]) => {
     setActionError(null)
-    const target = new Set(modelIds)
-    const nextModels = provider.models.map((m) =>
-      target.has(m.id) ? { ...m, enabled: !m.enabled, isNew: undefined, userModified: true } : m,
-    )
     void actions
-      .updateProvider(provider.id, { models: nextModels })
+      .updateProviderModels(
+        provider.id,
+        (models) => applyProviderModelsBatchInvert(models, modelIds),
+        provider,
+      )
       .catch((e: unknown) => setActionError(errorMessage(e)))
   }
 
   const upsertModel = async (nextModel: ProviderModel) => {
-    const exists = provider.models.some((m) => m.id === nextModel.id)
-    const nextModels = exists
-      ? provider.models.map((m) => (m.id === nextModel.id ? nextModel : m))
-      : [...provider.models, nextModel]
-    await actions.updateProvider(provider.id, { models: nextModels })
+    await actions.updateProviderModels(
+      provider.id,
+      (models) => applyProviderModelUpsert(models, nextModel),
+      provider,
+    )
   }
 
   const deleteModel = async (modelId: string) => {
-    const nextModels = provider.models.filter((m) => m.id !== modelId)
-    await actions.updateProvider(provider.id, { models: nextModels })
+    await actions.updateProviderModels(
+      provider.id,
+      (models) => applyProviderModelDelete(models, modelId),
+      provider,
+    )
   }
 
   const maskedKey = (() => {
@@ -375,8 +388,9 @@ function ProviderDetailBody({
         <div className="kmp-hero__t">
           <h1>{provider.name}</h1>
           {hostLabel && (
-            <p>
-              <span className="k-mono">{hostLabel}</span>
+            <p className="kmp-host-line">
+              <span className="k-mono kmp-host-line__text">{hostLabel}</span>
+              {endpointHint && <EndpointHintTooltip hint={endpointHint} />}
             </p>
           )}
         </div>

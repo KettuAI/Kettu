@@ -598,6 +598,7 @@ export type BlockedReason =
   | { kind: 'picking'; roundId: string } // waits for that round's agent to pick
   | { kind: 'host_offline'; host: string; hostId: string | null } // 目标远端主机当前离线
   | { kind: 'host_unknown'; host: string } // 目标远端主机未找到或未配对
+  | { kind: 'project_unknown'; host: string; project: string } // Explicit remote project did not match on target host
   | { kind: 'pool_unavailable'; empty: boolean; issues: PoolCandidateDiagnostic[] }
   | {
       kind: 'pool_conflict'
@@ -1284,12 +1285,15 @@ export function isStepOutput(value: unknown): value is StepOutput {
   return typeof value === 'string' && (STEP_OUTPUTS as readonly string[]).includes(value)
 }
 
+const STEP_INPUT_ATTACHMENT_ID = /^[A-Za-z0-9_-]{1,128}$/
+
 export function isStepInputAttachment(value: unknown): value is StepInputAttachment {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const item = value as Record<string, unknown>
   if (item.kind !== 'image' && item.kind !== 'file') return false
   if (
     typeof item.name !== 'string' ||
+    item.name.includes('\0') ||
     item.name.trim().length === 0 ||
     item.name.length > STEP_INPUT_ATTACHMENT_NAME_CHARS
   ) {
@@ -1298,6 +1302,7 @@ export function isStepInputAttachment(value: unknown): value is StepInputAttachm
   if (
     item.path !== undefined &&
     (typeof item.path !== 'string' ||
+      item.path.includes('\0') ||
       item.path.trim().length === 0 ||
       item.path.length > STEP_INPUT_ATTACHMENT_PATH_CHARS)
   ) {
@@ -1305,7 +1310,9 @@ export function isStepInputAttachment(value: unknown): value is StepInputAttachm
   }
   if (
     item.mimeType !== undefined &&
-    (typeof item.mimeType !== 'string' || item.mimeType.length > 120)
+    (typeof item.mimeType !== 'string' ||
+      item.mimeType.includes('\0') ||
+      item.mimeType.length > 120)
   ) {
     return false
   }
@@ -1319,9 +1326,7 @@ export function isStepInputAttachment(value: unknown): value is StepInputAttachm
   }
   if (
     item.attachmentId !== undefined &&
-    (typeof item.attachmentId !== 'string' ||
-      item.attachmentId.trim().length === 0 ||
-      item.attachmentId.length > 128)
+    (typeof item.attachmentId !== 'string' || !STEP_INPUT_ATTACHMENT_ID.test(item.attachmentId))
   ) {
     return false
   }

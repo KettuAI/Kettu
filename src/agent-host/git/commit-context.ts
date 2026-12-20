@@ -53,13 +53,16 @@ export async function readCommitContext(
       fresh
         ? ['diff', '--no-index', '--no-ext-diff', '--no-color', '--', '/dev/null', file.path]
         : [
+            // Paths come from git status and must be matched literally, never as pathspec globs
+            // or magic (e.g. `[id].ts`, `a*b.ts`, `:foo.ts`).
+            '--literal-pathspecs',
             'diff',
             '--no-ext-diff',
             '--no-color',
             '-M',
             'HEAD',
             '--',
-            ...(file.oldPath === null ? [] : [file.oldPath]),
+            ...(file.status === 'renamed' && file.oldPath !== null ? [file.oldPath] : []),
             file.path,
           ],
     )

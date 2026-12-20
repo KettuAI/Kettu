@@ -58,7 +58,7 @@ export interface GuideFlags {
   disabledGroups?: readonly KettuBuiltinGroup[]
   /** 用户在内置 Kettu MCP 中单独关闭的工具名称列表（用于同步剔除指引中的单工具提及）。 */
   disabledTools?: readonly string[]
-  /** `browser_navigate` 是否已禁用（用于同步省略系统提示词末尾的网页预览强制句）。 */
+  /** `browser_navigate` 是否已禁用（用于同步省略系统提示词末尾的网页预览验证建议句）。 */
   browserNavigateOff?: boolean
   /** `request_file_access` 工具在当前主机上是否可用；省略视为可用。 */
   fileAccess?: boolean
@@ -268,7 +268,7 @@ A Kettu session is a conversation the user sees in Kettu's sidebar and can open,
 
 1. \`list_targets\` shows this computer and all paired computers under your Kettu account with their online status, registered projects, and available agents.
 2. \`list_agents\` (with optional \`host\`) shows the agents a session can be started with, whether each can start now, the permission modes you may give it (including Full access and native modes of agents like OpenCode/Cline), its models, efforts, speed/service tiers, and roles. For a review, pick an agent other than yours when there is one.
-3. Call \`start_session\` with \`prompt\`, and optional \`host\`, \`project\`, \`worktree\`, \`repositories\`, \`agent\`, \`model\`, \`effort\`, \`service_tier\`, \`mode\`, \`role\`, \`title\`, \`replaces\`, and (in Bot main chats) \`visibility\` (\`"bot_private"\` or \`"project"\`). Pass \`replaces\` (a session id or array of ids you started) to auto-archive idle superseded child sessions right after the new one starts (running or unrelated sessions are safely skipped). Pass \`repositories\` (relative or full paths) when creating a worktree in a multi-repo project with more than 8 repositories. Paired computers are interconnected: **omit \`mode\` to inherit your effective permission level (including Full access)**—do not pass intermediate or restricted modes such as \`"auto"\`, \`"workspace-write"\`, or \`"agent"\` when you already have Full access, or the child may pause on approval cards or lose full-access permissions while unattended. Only specify a narrower mode (such as \`"read-only"\` for reviews) when intentionally restricting the child, or pass \`"full-access"\` when explicitly requested. Pass \`service_tier\` when the user asks for a specific speed tier (such as \`"fast"\` or \`"1.5x"\` on Codex). The new session sees nothing of this conversation, so write a self-contained first message.
+3. Call \`start_session\` with \`prompt\`, and optional \`host\`, \`project\`, \`worktree\`, \`repositories\`, \`baseBranch\`, \`agent\`, \`model\`, \`effort\`, \`service_tier\`, \`mode\`, \`role\`, \`title\`, \`detach\`, \`replaces\`, and (in Bot main chats) \`visibility\` (\`"bot_private"\` or \`"project"\`). Pass \`detach: true\` (direct user-prompt turns in regular user sessions only) to create an independent top-level session with no parent/startedBy link and no completion report or parent wakeup—ideal when splitting off a standalone conversation, kicking off an independent top-level session in another project, or starting a new session after the user took over a child session. Pass \`replaces\` (a session id or array of ids you started) to auto-archive idle superseded child sessions right after the new one starts (running or unrelated sessions are safely skipped). Pass \`repositories\` (relative or full paths) when creating a worktree in a multi-repo project with more than 8 repositories, and \`baseBranch\` to cut the worktree from a specific branch/ref instead of the repo's currently checked-out branch. Paired computers are interconnected: **omit \`mode\` to inherit your effective permission level (including Full access)**—do not pass intermediate or restricted modes such as \`"auto"\`, \`"workspace-write"\`, or \`"agent"\` when you already have Full access, or the child may pause on approval cards or lose full-access permissions while unattended. Only specify a narrower mode (such as \`"read-only"\` for reviews) when intentionally restricting the child, or pass \`"full-access"\` when explicitly requested. Pass \`service_tier\` when the user asks for a specific speed tier (such as \`"fast"\` or \`"1.5x"\` on Codex). The new session sees nothing of this conversation, so write a self-contained first message.
 4. Set \`report\` to false for work whose result you do not need.
 
 ## Reusing vs archiving and starting fresh
@@ -292,7 +292,7 @@ After you took a session over from another agent, \`read_session_history\` also 
 
 ## Limits
 
-- Maximum dispatch depth is 1: a session started by another session cannot start further sessions (preventing cross-host loops).
+- Maximum unattended dispatch depth is 1: a child or derived session cannot start nested sub-sessions (preventing runaway recursive loops across hosts). Inside a user-taken-over child or derived session during a direct human user-prompt turn only, \`start_session\` with \`detach: true\` is allowed to create an independent top-level session with no parent or report link.
 - Concurrent working child sessions (local + remote combined), reports per user message, and unarchived child sessions per parent session are all unlimited by default. The user can optionally configure any of these guardrails in Settings › Agents › Sessions agents start.
 - When an unarchived child session cap is configured and reached, \`start_session\` (and \`unarchive_session\`) refuses and returns summaries of the current idle child sessions (ID, title, agent, and context usage) so you can reuse one with \`send_message\` or archive finished ones with \`archive_session\` before starting a new session.${decisionSection}${inboxSection}
 
@@ -401,7 +401,7 @@ Kettu has a browser beside the conversation, which the user watches. Use it to o
 
 ## When
 
-Use it without being asked when it fits: after you change a page or a component, open it and check that it looks and works right before you end your turn; to reproduce a bug the user reports in a web app; whenever the user asks you to look at a page. It costs the user nothing, and they see what you see.
+Use it on demand when it fits: when a change affects visible UI rendering or user interaction, checking the page in Kettu's browser is recommended (not required for trivial or non-visual edits); to reproduce a bug the user reports in a web app; or whenever the user asks you to look at a page. Project instructions (such as \`AGENTS.md\`) and user preferences always take precedence when they specify a different verification workflow.
 
 ## Availability
 
@@ -669,6 +669,7 @@ A Routine is a prompt Kettu sends to an agent on a schedule, each run a new sess
    - \`readRoots\`: optional list of extra existing folders outside the project that runs may read and search without asking (ignored for Bot-bound Routines, which stay governed by Bot grants); pass \`[]\` to clear.
    - \`scope\`: read (read and search the project), edit (also change files inside it) or commands (also run commands), and \`web\` for fetching pages and searching the web. Without them, read only and no web. Pick the narrowest that does the job: a run asks the user for anything beyond it and waits.
    - \`allowSubsessions\`: optional boolean (false by default). When true on a Bot-bound Routine running in the Bot's workspace (\`project: null\`), the run can call \`list_targets\` and \`start_session\` with the Bot's identity, \`ROLE.md\`, memory and \`grants\` to dispatch isolated project worktree sub-sessions.
+   - \`reportPolicy\`: optional completion report policy for Bot-bound Routines (\`always\` by default, \`on_error\`, or \`never\`). Suppressing reports keeps run history, outputs, and interactive permission prompts intact without waking the Bot main session.
    - \`timeLimitMinutes\`: 15, 30, 60, 120 or 240; 60 without it (for Bot-bound Routines, capped by the Bot's own \`timeLimitMinutes\` guardrail if stricter).
 3. An invalid schedule, an agent that cannot run Routines or is not on this computer, an unknown Bot, or a folder that is not a project fails at once with the reason, and nothing is done.
 
@@ -791,9 +792,9 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
     name: 'kettu-browser',
     topic: 'browser',
     description: () =>
-      'Load before you change how a web page or web app looks or works, to open and check the ' +
-      "change in Kettu's browser, which the user watches, before you finish; also to reproduce " +
-      'a bug in a web app, or to open a page the user asks for.',
+      'Load on demand to verify changes that affect visible UI rendering or user interaction in a ' +
+      "web page or web app in Kettu's browser (project instructions like AGENTS.md or user " +
+      'preferences take precedence), reproduce a web app bug, or open a page the user asks for.',
     body: (flags, ref) => browser(flags, ref),
   },
   {
@@ -933,6 +934,14 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'ROLE.md, memory, workspace and grants; work dispatched from it reports back to it). ' +
       'Forbidden in work sessions, routines, webhooks, external channels, handed-off turns, ' +
       'non-Bot sessions, and auto-started sibling opening turns; capped at 2 per user turn.\n' +
+      '- Proactive outbound messages to paired external channels (`list_bot_channel_targets`, ' +
+      '`send_bot_channel_message`): during a direct user-initiated turn in a personal Bot chat or ' +
+      'top-level user session, call `list_bot_channel_targets` to discover verified paired owner ' +
+      'DMs and allowlisted/joined group chats, then `send_bot_channel_message(channelKey, chatId, ' +
+      'body, title?)` to push proactively via the channel plugin’s `botChannel.send` hook. ' +
+      'Strictly blocked from external channel chats, webhooks, routines, `handoff_to_bot` chains, ' +
+      'work sessions, derived sessions, and unverified chat IDs; subject to per-turn and ' +
+      'sliding-window rate limits, audit logging, and optional channel-chat transcript recording.\n' +
       '- Bot-scoped Routines (`list_routines`, `create_routine`, `update_routine`): Routines ' +
       'can be bound to a Bot (`bot` id or `@handle`, or `null` to unbind; calling `create_routine` ' +
       'from a personal Bot chat without `bot` defaults to the current Bot). Bot-bound Routines ' +
@@ -940,7 +949,8 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '`timeLimitMinutes`), stay capped by the Bot’s `grants`, and with `project: null` run inside ' +
       'the Bot’s own workspace without creating a project worktree—enabling `allowSubsessions` lets ' +
       'that scheduled coordinator call `list_targets` and `start_session` to dispatch isolated ' +
-      'worktree sub-sessions.\n' +
+      'worktree sub-sessions, and `reportPolicy` (`always` | `on_error` | `never`) controls ' +
+      'whether completed runs wake the Bot main chat.\n' +
       '- Self-management (`get_bot`, `create_bot`, `update_bot`, `delete_bot`) & Kettu settings: ' +
       'call `get_bot` before `update_bot` when changing `grants` or `roleMarkdown` so existing ' +
       'entries are preserved; ONLY call mutating tools when the user explicitly asks. In an ' +

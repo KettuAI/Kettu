@@ -13,7 +13,7 @@ import {
 } from '@shared/agent-host'
 import { ARCHIVED_SESSIONS_LAZY_FEATURE } from '@shared/remote/protocol'
 import type { AgentId } from '@shared/thread'
-import { errorMessage, hostAt, learnSessionHosts, sessionHost } from '@renderer/lib/host'
+import { errorCode, errorMessage, hostAt, learnSessionHosts, sessionHost } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { loadHosts, useHostsStore } from './hosts'
 import { registerSessionsArchiveBridge, useSessionsStore } from './sessions'
@@ -307,6 +307,57 @@ export function hydrateSessionSummary(
   })
 }
 
+const DISCONNECT_ERROR_CODES = new Set(['host_restarted', 'host_offline', 'window_revoked'])
+
+export interface HostSessionsSnapshot {
+  summaries: SessionSummary[]
+  lazy: boolean
+  stats: ArchivedSessionsStats | null
+}
+
+/**
+ * Fetches one host's session list (and archived stats when supported) without mutating stores yet,
+ * so callers can discard stale responses before committing them.
+ */
+export async function fetchHostSessions(
+  hostId: string | null,
+  options?: { shouldContinue?: () => boolean },
+): Promise<HostSessionsSnapshot | null> {
+  if (hostId !== null) await ensureRemoteHostFeatures(hostId)
+  if (options?.shouldContinue && !options.shouldContinue()) return null
+  const lazy = hostSupportsArchivedLazy(hostId)
+  if (lazy) {
+    const [summaries, stats] = await Promise.all([
+      hostAt(hostId, 'sessions.list', { excludeArchived: true }),
+      hostAt(hostId, 'sessions.archivedStats', undefined).catch((error: unknown) => {
+        const code = errorCode(error)
+        if (code !== null && DISCONNECT_ERROR_CODES.has(code)) throw error
+        return null
+      }),
+    ])
+    return { summaries, lazy: true, stats }
+  }
+  const summaries = await hostAt(hostId, 'sessions.list', {})
+  return { summaries, lazy: false, stats: null }
+}
+
+/** Commits a fetched session snapshot into `useArchivedStatsStore` and `useSessionsStore`. */
+export function applyHostSessionsSnapshot(
+  hostId: string | null,
+  snapshot: HostSessionsSnapshot,
+  options?: { clearHydrated?: boolean },
+): SessionSummary[] {
+  if (snapshot.lazy) {
+    if (snapshot.stats !== null) {
+      useArchivedStatsStore.getState().setStats(hostId, snapshot.stats)
+    }
+  } else {
+    useArchivedStatsStore.getState().setStats(hostId, null)
+  }
+  useSessionsStore.getState().setAll(snapshot.summaries, hostId, options)
+  return snapshot.summaries
+}
+
 /**
  * Syncs one host's sessions into `useSessionsStore`:
  * - Capable hosts fetch `sessions.list({ excludeArchived: true })` and `sessions.archivedStats`
@@ -317,23 +368,9 @@ export async function refreshHostSessions(
   hostId: string | null,
   options?: { clearHydrated?: boolean },
 ): Promise<SessionSummary[]> {
-  if (hostId !== null) await ensureRemoteHostFeatures(hostId)
-  const lazy = hostSupportsArchivedLazy(hostId)
-  if (lazy) {
-    const [summaries, stats] = await Promise.all([
-      hostAt(hostId, 'sessions.list', { excludeArchived: true }),
-      hostAt(hostId, 'sessions.archivedStats', undefined).catch(() => null),
-    ])
-    if (stats !== null) {
-      useArchivedStatsStore.getState().setStats(hostId, stats)
-    }
-    useSessionsStore.getState().setAll(summaries, hostId, options)
-    return summaries
-  }
-  const summaries = await hostAt(hostId, 'sessions.list', {})
-  useArchivedStatsStore.getState().setStats(hostId, null)
-  useSessionsStore.getState().setAll(summaries, hostId, options)
-  return summaries
+  const snapshot = await fetchHostSessions(hostId)
+  if (!snapshot) return []
+  return applyHostSessionsSnapshot(hostId, snapshot, options)
 }
 
 registerSessionsArchiveBridge({

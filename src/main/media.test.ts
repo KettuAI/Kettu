@@ -1,4 +1,4 @@
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -218,5 +218,50 @@ describe('HostMedia.grant cache invalidation', () => {
     expect(first.done).toBe(false)
     await reader.cancel()
     expect(calls).toBeLessThanOrEqual(2)
+  })
+
+  it('saveTo preserves an existing target file and leaves no temp file when remote transfer fails mid-stream', async () => {
+    const folder = await realpath(await mkdtemp(path.join(tmpdir(), 'kettu-host-media-save-')))
+    try {
+      const existing = path.join(folder, 'image.png')
+      await writeFile(existing, 'original-image', 'utf8')
+
+      let partCalls = 0
+      const totalSize = 2 * 1024 * 1024
+      const hostMedia = new HostMedia(async (_hostId, params) => {
+        partCalls++
+        if (partCalls === 2) return { kind: 'not_found' }
+        const len = params.length ?? 0
+        return {
+          kind: 'granted',
+          media: { size: totalSize },
+          offset: params.offset ?? 0,
+          length: len,
+          bytes: new ArrayBuffer(len),
+        }
+      })
+      const grant = hostMedia.grant(
+        { hostId: 'remote-1', projectPath: '/work', path: 'image.png', sessionId: 'sess-1' },
+        {
+          name: 'image.png',
+          kind: 'image',
+          mimeType: 'image/png',
+          size: totalSize,
+        },
+      )
+      const record = hostMedia.byUrl(grant.url)!
+
+      await expect(hostMedia.saveTo(record, existing)).rejects.toThrow()
+      expect(await readFile(existing, 'utf8')).toBe('original-image')
+      expect(await readdir(folder)).toEqual(['image.png'])
+
+      // When saving to a new path fails, neither the destination nor any temp file remains.
+      partCalls = 0
+      const fresh = path.join(folder, 'fresh.png')
+      await expect(hostMedia.saveTo(record, fresh)).rejects.toThrow()
+      expect(await readdir(folder)).toEqual(['image.png'])
+    } finally {
+      await rm(folder, { recursive: true, force: true })
+    }
   })
 })

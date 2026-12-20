@@ -14,6 +14,7 @@ import {
   isBotPrivate,
   normalizeBotChannelConfig,
   type Bot,
+  type BotChat,
   type BotChannelConfig,
   type BotChannelConnectionState,
   type BotChannelConnectionView,
@@ -25,6 +26,7 @@ import {
   type BotPairingCode,
   type BotRequest,
 } from '@shared/bots'
+import type { PluginHookReply } from '@shared/plugin-host'
 import {
   botChannelKey,
   botChannelMode,
@@ -46,9 +48,14 @@ import {
   parseExternalHandleMention,
   type ChannelInboundFile,
   type ChannelInboundMessage,
+  type ChannelOutboundAuditEntry,
+  type ChannelOutboundPayload,
+  type ChannelPairedTarget,
   type ChannelQuotedMessage,
   type ChannelReplyPayload,
   type ChannelReplyTarget,
+  type ChannelSendErrorCode,
+  type ChannelSendResult,
 } from './types'
 
 export const PAIRING_TTL_MS = 5 * 60_000
@@ -57,6 +64,18 @@ export const PAIRING_TRIES = 5
 const DEDUP_TTL_MS = 24 * 60 * 60_000
 /** The most groups one connection keeps; the oldest declined or asking ones go first. */
 export const MAX_CHANNEL_GROUPS = 200
+/** Character caps for proactive outbound `botChannel.send` messages. */
+export const BOT_CHANNEL_SEND_MAX_BODY_CHARS = 4_000
+export const BOT_CHANNEL_SEND_MAX_TITLE_CHARS = 200
+export const BOT_CHANNEL_SEND_MAX_META_CHARS = 200
+/** Anti-abuse sliding-window rate limits for proactive outbound sends. */
+export const BOT_CHANNEL_SEND_TARGET_WINDOW_MS = 60_000
+export const BOT_CHANNEL_SEND_TARGET_MAX = 5
+export const BOT_CHANNEL_SEND_BOT_WINDOW_MS = 10 * 60_000
+export const BOT_CHANNEL_SEND_BOT_MAX = 20
+/** Maximum number of proactive outbound audit entries retained on disk and in memory. */
+export const BOT_CHANNEL_OUTBOUND_AUDIT_LIMIT = 100
+const AUDIT_PREVIEW_CHARS = 160
 const MAX_CREDENTIAL_CHARS = 4096
 /** 路由回调返回这些确定性策略原因时按规则忽略并落盘去重，避免平台重推反复触发。 */
 const POLICY_IGNORED_ROUTE_REASONS: ReadonlySet<string> = new Set([
@@ -122,6 +141,8 @@ interface PersistedChannelStore {
   dedup: Record<string, number>
   /** Owner private chats, by connection id or a shared channel's key, so alerts reach the owner. */
   ownerDmChats: Record<string, { channelKey: string; chatId: string }>
+  /** Bounded secret-free audit log of proactive outbound push attempts. */
+  outboundAudit?: ChannelOutboundAuditEntry[]
 }
 
 /** The key store as the channels see it: each connection's credentials, by connection id. */
@@ -160,6 +181,16 @@ export interface BotChannelPluginTransport {
   deliver(pluginId: string, trigger: string, event: string, payload: unknown): Promise<void>
   /** Activates a plugin (if needed) and invokes a hook returning listener answers. */
   hook(pluginId: string, trigger: string, event: string, payload: unknown): Promise<unknown[]>
+  /**
+   * Activates a plugin (if needed) and invokes a hook returning both listener answers and captured
+   * listener error messages (used by `botChannel.send` to separate unsupported plugins from errors).
+   */
+  hookReply?(
+    pluginId: string,
+    trigger: string,
+    event: string,
+    payload: unknown,
+  ): Promise<PluginHookReply>
 }
 
 export interface BotChannelManagerDeps {
@@ -398,6 +429,61 @@ function parseGroups(
   return out
 }
 
+function parseOutboundAudit(raw: unknown): ChannelOutboundAuditEntry[] {
+  if (!Array.isArray(raw)) return []
+  const out: ChannelOutboundAuditEntry[] = []
+  for (const item of raw.slice(-BOT_CHANNEL_OUTBOUND_AUDIT_LIMIT)) {
+    if (!isRecord(item)) continue
+    const id = shortString(item.id, 80)
+    const botId = shortString(item.botId, 128)
+    const channelKey = shortString(item.channelKey, 300)
+    const chatId = shortString(item.chatId, 200)
+    if (!id || !botId || !channelKey || !chatId) continue
+    const at = typeof item.at === 'number' && Number.isFinite(item.at) ? item.at : 0
+    const bodyPreview =
+      typeof item.bodyPreview === 'string' ? item.bodyPreview.slice(0, AUDIT_PREVIEW_CHARS) : ''
+    const bodyChars =
+      typeof item.bodyChars === 'number' && Number.isFinite(item.bodyChars) && item.bodyChars >= 0
+        ? item.bodyChars
+        : bodyPreview.length
+    const titlePreview = shortString(item.titlePreview, AUDIT_PREVIEW_CHARS)
+    const error = shortString(item.error, MAX_REPLY_ERROR_CHARS)
+    const code = shortString(item.code, 64) as ChannelSendErrorCode | null
+    out.push({
+      id,
+      at,
+      botId,
+      channelKey,
+      chatId,
+      threadId: shortString(item.threadId, 200),
+      isDirect: typeof item.isDirect === 'boolean' ? item.isDirect : null,
+      callerSessionId: shortString(item.callerSessionId, 200),
+      ...(titlePreview ? { titlePreview } : {}),
+      bodyPreview,
+      bodyChars,
+      ok: item.ok === true,
+      messageId: shortString(item.messageId, 200),
+      ...(code ? { code } : {}),
+      ...(error ? { error } : {}),
+    })
+  }
+  return out
+}
+
+function newOutboundAuditId(): string {
+  return `push_${randomBytes(8).toString('base64url')}`
+}
+
+function hasControlChars(value: string): boolean {
+  return /[\r\n\0]/.test(value)
+}
+
+function parsePluginMessageId(value: unknown): string | null {
+  if (typeof value === 'string') return shortString(value, 200)
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return String(value)
+  return null
+}
+
 function parseConnection(id: string, raw: unknown): StoredConnection | null {
   if (!isRecord(raw)) return null
   const botId = shortString(raw.botId, 128)
@@ -474,6 +560,12 @@ export class BotChannelManager {
   /** 最近一次出站回执失败摘要（按连接 ID 或共享通道键索引），成功投递后清空。 */
   private readonly lastReplyErrors = new Map<string, string>()
   private readonly ownerDmChats = new Map<string, { channelKey: string; chatId: string }>()
+  /** Bounded secret-free audit log of proactive outbound push attempts. */
+  private readonly outboundAudit: ChannelOutboundAuditEntry[] = []
+  /** Sliding-window timestamps for proactive sends, keyed by `${botId}\0${channelKey}\0${chatId}`. */
+  private readonly proactiveTargetHistory = new Map<string, { at: number; token: string }[]>()
+  /** Sliding-window timestamps for proactive sends, keyed by `botId`. */
+  private readonly proactiveBotHistory = new Map<string, { at: number; token: string }[]>()
   private readonly now: () => number
   private disposed = false
   private syncChain: Promise<void> = Promise.resolve()
@@ -538,6 +630,13 @@ export class BotChannelManager {
             this.ownerDmChats.set(key, { channelKey: entry.channelKey, chatId: entry.chatId })
           }
         }
+      }
+      if (parsed.outboundAudit !== undefined) {
+        this.outboundAudit.splice(
+          0,
+          this.outboundAudit.length,
+          ...parseOutboundAudit(parsed.outboundAudit),
+        )
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
@@ -798,16 +897,25 @@ export class BotChannelManager {
   async unbindOwner(botId: string, channelKey: string, ownerId: string): Promise<void> {
     const conn = this.connectionOf(botId, channelKey)
     if (!conn) throw new BotChannelError('invalid', t('bot.channel.connectFirst'))
-    this.connections.set(conn.id, {
+    const updated: StoredConnection = {
       ...conn,
       owners: conn.owners.filter((owner) => owner.id !== ownerId),
       updatedAt: this.now(),
-    })
+    }
+    this.connections.set(conn.id, updated)
     const shared = this.platformOwners.get(channelKey)
     if (shared) {
       const left = shared.filter((owner) => owner.id !== ownerId)
       if (left.length > 0) this.platformOwners.set(channelKey, left)
       else this.platformOwners.delete(channelKey)
+    }
+    const spec = this.findInstalled(channelKey)?.channel.connection
+    if (spec) {
+      for (const item of this.connections.values()) {
+        if (item.channelKey === channelKey && this.ownersOf(item, spec).length === 0) {
+          this.ownerDmChats.delete(item.id)
+        }
+      }
     }
     await this.persist()
     this.emitChanged()
@@ -1028,6 +1136,10 @@ export class BotChannelManager {
       this.forgetConnection(conn.id)
       changed = true
     }
+    this.proactiveBotHistory.delete(botId)
+    for (const key of [...this.proactiveTargetHistory.keys()]) {
+      if (key.startsWith(`${botId}\0`)) this.proactiveTargetHistory.delete(key)
+    }
     if (changed) await this.persist()
     await this.syncAll()
   }
@@ -1183,6 +1295,802 @@ export class BotChannelManager {
       )
     }
     return false
+  }
+
+  /**
+   * Lists verified paired owner direct chats and allowlisted/joined group chats for `botId`.
+   * Excludes legacy channels, unapproved (`asking` / `declined`) groups, and groups on private Bots.
+   */
+  listPairedTargets(botId: string, knownChats: readonly BotChat[] = []): ChannelPairedTarget[] {
+    const bot = this.deps.botById(botId)
+    if (!bot) return []
+    const targets: ChannelPairedTarget[] = []
+    const openChannelChats = knownChats.filter(
+      (chat) => chat.kind === 'channel' && !chat.archived && chat.channel !== undefined,
+    )
+    for (const item of this.deps.plugins.installedChannels()) {
+      const mode = botChannelMode(item.channel)
+      if (mode === 'legacy') continue
+      const channelKey = item.channelKey
+      const channelTitle = pluginText(item.channel.title, item.pluginTitle, this.deps.locale())
+      const channelShortLabel = defaultShortLabel(item)
+      const caps = item.channel.capabilities ?? {}
+      const usesPairing = caps.pairing !== false
+      const proactiveSend = typeof caps.proactiveSend === 'boolean' ? caps.proactiveSend : null
+
+      if (mode === 'connections') {
+        const spec = item.channel.connection!
+        const conn = this.connectionOf(botId, channelKey)
+        if (!conn) continue
+        const owners = this.ownersOf(conn, spec)
+        if (usesPairing && owners.length === 0) continue
+        const active = this.runningConnections.has(conn.id)
+        const sendAs = conn.identity?.label ?? null
+        const seen = new Set<string>()
+
+        if (caps.direct !== false) {
+          const dm = this.ownerDmChats.get(conn.id)
+          if (dm && dm.channelKey === channelKey) {
+            seen.add(dm.chatId)
+            const matched = openChannelChats.find(
+              (chat) =>
+                chat.channel!.channelKey === channelKey && chat.channel!.chatId === dm.chatId,
+            )
+            targets.push({
+              botId,
+              channelKey,
+              channelId: item.channel.id,
+              channelTitle,
+              channelShortLabel,
+              connectionId: conn.id,
+              sendAs,
+              chatId: dm.chatId,
+              threadId: null,
+              chatTitle: owners[0]?.label ?? matched?.channel?.chatTitle ?? null,
+              isDirect: true,
+              active,
+              proactiveSend,
+            })
+          }
+          for (const chat of openChannelChats) {
+            const info = chat.channel!
+            if (
+              info.channelKey !== channelKey ||
+              info.direct !== true ||
+              (info.connectionId && info.connectionId !== conn.id) ||
+              seen.has(info.chatId)
+            ) {
+              continue
+            }
+            seen.add(info.chatId)
+            targets.push({
+              botId,
+              channelKey,
+              channelId: item.channel.id,
+              channelTitle,
+              channelShortLabel,
+              connectionId: conn.id,
+              sendAs,
+              chatId: info.chatId,
+              threadId: null,
+              chatTitle: info.chatTitle ?? owners[0]?.label ?? null,
+              isDirect: true,
+              active,
+              proactiveSend,
+            })
+          }
+        }
+
+        if (!isBotPrivate(bot) && caps.group !== false) {
+          for (const [chatId, group] of Object.entries(conn.groups)) {
+            if (group.state !== 'joined' || seen.has(chatId)) continue
+            seen.add(chatId)
+            const matched = openChannelChats.find(
+              (chat) => chat.channel!.channelKey === channelKey && chat.channel!.chatId === chatId,
+            )
+            targets.push({
+              botId,
+              channelKey,
+              channelId: item.channel.id,
+              channelTitle,
+              channelShortLabel,
+              connectionId: conn.id,
+              sendAs,
+              chatId,
+              threadId: matched?.channel?.topicId ?? null,
+              chatTitle: group.title || matched?.channel?.chatTitle || chatId,
+              isDirect: false,
+              active,
+              proactiveSend,
+            })
+          }
+        }
+        continue
+      }
+
+      const cfg = this.configOf(channelKey)
+      if (!cfg.enabled || !botAllowsSharedChannel(bot, channelKey, cfg.defaultBotId)) continue
+      if (usesPairing && cfg.ownerIds.length === 0) continue
+      const active = this.runningKeys.has(channelKey)
+      const seen = new Set<string>()
+
+      if (caps.direct === true) {
+        const dm = this.ownerDmChats.get(channelKey)
+        if (dm && dm.channelKey === channelKey) {
+          seen.add(dm.chatId)
+          targets.push({
+            botId,
+            channelKey,
+            channelId: item.channel.id,
+            channelTitle,
+            channelShortLabel,
+            connectionId: null,
+            sendAs: null,
+            chatId: dm.chatId,
+            threadId: null,
+            chatTitle: null,
+            isDirect: true,
+            active,
+            proactiveSend,
+          })
+        }
+      }
+
+      if (caps.group === true && cfg.allowGroupMention) {
+        for (const chatId of cfg.allowedChatIds) {
+          if (!chatId || seen.has(chatId)) continue
+          seen.add(chatId)
+          targets.push({
+            botId,
+            channelKey,
+            channelId: item.channel.id,
+            channelTitle,
+            channelShortLabel,
+            connectionId: null,
+            sendAs: null,
+            chatId,
+            threadId: null,
+            chatTitle: chatId,
+            isDirect: false,
+            active,
+            proactiveSend,
+          })
+        }
+      }
+    }
+    return targets
+  }
+
+  /** Returns recent secret-free proactive outbound audit records, optionally filtered by `botId`. */
+  recentOutboundAudit(botId?: string): ChannelOutboundAuditEntry[] {
+    const list = botId
+      ? this.outboundAudit.filter((entry) => entry.botId === botId)
+      : this.outboundAudit
+    return list.map((entry) => ({ ...entry }))
+  }
+
+  /**
+   * Proactively pushes an outbound message to a verified paired/allowlisted target via the
+   * Tier 2 `botChannel.send` hook, enforcing allowlist, anti-abuse rate limits, unsupported-plugin
+   * fallback, and mandatory audit logging.
+   */
+  async sendProactive(params: {
+    botId: string
+    channelKey: string
+    chatId: string
+    threadId?: string | null
+    payload: ChannelOutboundPayload
+    callerSessionId?: string | null
+    knownChats?: readonly BotChat[]
+  }): Promise<ChannelSendResult> {
+    const rawChannelKey = typeof params.channelKey === 'string' ? params.channelKey.trim() : ''
+    const rawChatId = typeof params.chatId === 'string' ? params.chatId.trim() : ''
+    const rawThreadId =
+      params.threadId === undefined || params.threadId === null
+        ? null
+        : typeof params.threadId === 'string'
+          ? params.threadId.trim() || null
+          : ''
+    const rawBody = typeof params.payload?.body === 'string' ? params.payload.body.trim() : ''
+    const rawTitle =
+      params.payload?.title === undefined
+        ? undefined
+        : typeof params.payload.title === 'string'
+          ? params.payload.title.trim() || undefined
+          : null
+    const rawMeta =
+      params.payload?.meta === undefined
+        ? undefined
+        : typeof params.payload.meta === 'string'
+          ? params.payload.meta.trim() || undefined
+          : null
+    const callerSessionId = shortString(params.callerSessionId, 200)
+
+    const auditAndFail = (
+      code: ChannelSendErrorCode,
+      error: string,
+      opts?: {
+        target?: ChannelPairedTarget
+        unsupported?: boolean
+        retryAfterSeconds?: number
+        isDirect?: boolean | null
+        threadId?: string | null
+      },
+    ): ChannelSendResult => {
+      const auditId = this.recordOutboundAudit({
+        botId: params.botId || 'unknown',
+        channelKey: rawChannelKey || 'unknown',
+        chatId: rawChatId || 'unknown',
+        threadId: opts?.threadId ?? rawThreadId,
+        isDirect: opts?.isDirect ?? opts?.target?.isDirect ?? null,
+        callerSessionId,
+        title: typeof rawTitle === 'string' ? rawTitle : undefined,
+        body: rawBody,
+        ok: false,
+        messageId: null,
+        code,
+        error,
+      })
+      return {
+        ok: false,
+        messageId: null,
+        code,
+        error,
+        ...(opts?.unsupported ? { unsupported: true } : {}),
+        ...(opts?.retryAfterSeconds !== undefined
+          ? { retryAfterSeconds: opts.retryAfterSeconds }
+          : {}),
+        ...(opts?.target ? { target: opts.target } : {}),
+        auditId,
+      }
+    }
+
+    if (!rawChannelKey || rawChannelKey.length > 300 || hasControlChars(rawChannelKey)) {
+      return auditAndFail('invalid', 'channelKey must be a valid plugin channel key.')
+    }
+    if (!rawChatId || rawChatId.length > 200 || hasControlChars(rawChatId)) {
+      return auditAndFail('invalid', 'chatId must be a non-empty target chat identifier.')
+    }
+    if (
+      rawThreadId !== null &&
+      (rawThreadId === '' || rawThreadId.length > 200 || hasControlChars(rawThreadId))
+    ) {
+      return auditAndFail('invalid', 'threadId must be a non-empty string up to 200 characters.')
+    }
+    if (!rawBody) {
+      return auditAndFail('invalid', 'body must be a non-empty message string.')
+    }
+    if (rawBody.length > BOT_CHANNEL_SEND_MAX_BODY_CHARS) {
+      return auditAndFail(
+        'invalid',
+        `body must be at most ${BOT_CHANNEL_SEND_MAX_BODY_CHARS} characters.`,
+      )
+    }
+    if (
+      rawTitle === null ||
+      (rawTitle !== undefined && rawTitle.length > BOT_CHANNEL_SEND_MAX_TITLE_CHARS)
+    ) {
+      return auditAndFail(
+        'invalid',
+        `title must be a string of at most ${BOT_CHANNEL_SEND_MAX_TITLE_CHARS} characters.`,
+      )
+    }
+    if (
+      rawMeta === null ||
+      (rawMeta !== undefined && rawMeta.length > BOT_CHANNEL_SEND_MAX_META_CHARS)
+    ) {
+      return auditAndFail(
+        'invalid',
+        `meta must be a string of at most ${BOT_CHANNEL_SEND_MAX_META_CHARS} characters.`,
+      )
+    }
+    if (this.disposed) {
+      return auditAndFail('not_connected', 'Bot channel manager is stopped.')
+    }
+
+    const bot = this.deps.botById(params.botId)
+    if (!bot) {
+      return auditAndFail('invalid', `Bot "${params.botId}" was not found.`)
+    }
+    if (bot.paused) {
+      return auditAndFail(
+        'paused',
+        `Bot "${bot.name}" (@${bot.handle}) is paused and cannot send proactive channel messages.`,
+      )
+    }
+
+    const installed = this.findInstalled(rawChannelKey)
+    if (!installed) {
+      return auditAndFail(
+        'not_installed',
+        `Bot channel "${rawChannelKey}" is not installed or enabled.`,
+      )
+    }
+    const mode = botChannelMode(installed.channel)
+    if (mode === 'legacy') {
+      return auditAndFail('needs_update', t('bot.channel.needsUpdate'))
+    }
+
+    const resolved = this.verifyProactiveTarget(
+      bot,
+      installed,
+      rawChatId,
+      rawThreadId,
+      params.knownChats ?? [],
+    )
+    if (!resolved.ok) {
+      return auditAndFail(resolved.code, resolved.error, { isDirect: resolved.isDirect ?? null })
+    }
+    const { target, runtimeKey, connectionId } = resolved
+
+    if (installed.channel.capabilities?.proactiveSend === false) {
+      return auditAndFail(
+        'unsupported',
+        `Channel "${target.channelTitle}" does not support proactive outbound messaging (botChannel.send).`,
+        { target, unsupported: true, threadId: target.threadId },
+      )
+    }
+
+    const rate = this.reserveProactiveRateSlot(bot.id, target.channelKey, target.chatId)
+    if (!rate.ok) {
+      return auditAndFail('rate_limited', rate.error, {
+        target,
+        retryAfterSeconds: rate.retryAfterSeconds,
+        threadId: target.threadId,
+      })
+    }
+
+    const cleanPayload: ChannelOutboundPayload = {
+      ...(rawTitle ? { title: rawTitle } : {}),
+      body: rawBody,
+      ...(rawMeta ? { meta: rawMeta } : {}),
+    }
+    const eventPayload = {
+      channel: installed.channel.id,
+      ...(connectionId ? { connection: connectionId } : {}),
+      botId: bot.id,
+      botName: bot.name,
+      botHandle: bot.handle,
+      chatId: target.chatId,
+      threadId: target.threadId,
+      isDirect: target.isDirect,
+      payload: cleanPayload,
+    }
+
+    let reply: PluginHookReply
+    try {
+      reply = this.deps.plugins.hookReply
+        ? await this.deps.plugins.hookReply(
+            installed.pluginId,
+            botChannelTrigger(installed.channel.id),
+            PLUGIN_BOT_CHANNEL_EVENTS.send,
+            eventPayload,
+          )
+        : {
+            answers: await this.deps.plugins.hook(
+              installed.pluginId,
+              botChannelTrigger(installed.channel.id),
+              PLUGIN_BOT_CHANNEL_EVENTS.send,
+              eventPayload,
+            ),
+            errors: [],
+          }
+    } catch (error) {
+      const msg = errorMessage(error).slice(0, MAX_REPLY_ERROR_CHARS)
+      this.lastReplyErrors.set(runtimeKey, msg)
+      return auditAndFail('plugin_error', msg, { target, threadId: target.threadId })
+    }
+
+    const answer = reply.answers.find(isRecord)
+    if (!answer) {
+      if (reply.errors.length > 0) {
+        const msg = reply.errors[0]!.trim().slice(0, MAX_REPLY_ERROR_CHARS) || 'Plugin hook failed.'
+        this.lastReplyErrors.set(runtimeKey, msg)
+        return auditAndFail('plugin_error', msg, { target, threadId: target.threadId })
+      }
+      // Existing channel plugins that do not register a `botChannel.send` listener return no record.
+      rate.release()
+      return auditAndFail(
+        'unsupported',
+        `Channel "${target.channelTitle}" does not implement proactive outbound messaging (botChannel.send) yet.`,
+        { target, unsupported: true, threadId: target.threadId },
+      )
+    }
+
+    if (answer.ok === true) {
+      const messageId = parsePluginMessageId(answer.messageId)
+      this.lastReplyErrors.delete(runtimeKey)
+      const auditId = this.recordOutboundAudit({
+        botId: bot.id,
+        channelKey: target.channelKey,
+        chatId: target.chatId,
+        threadId: target.threadId,
+        isDirect: target.isDirect,
+        callerSessionId,
+        title: rawTitle,
+        body: rawBody,
+        ok: true,
+        messageId,
+      })
+      return { ok: true, messageId, target, auditId }
+    }
+
+    if (answer.ok === false) {
+      const pluginCode = shortString(answer.code, 64)
+      const msg =
+        shortString(answer.error, MAX_REPLY_ERROR_CHARS) ??
+        `Channel "${target.channelTitle}" failed to deliver the message.`
+      if (pluginCode === 'unsupported') {
+        rate.release()
+        return auditAndFail('unsupported', msg, {
+          target,
+          unsupported: true,
+          threadId: target.threadId,
+        })
+      }
+      this.lastReplyErrors.set(runtimeKey, msg)
+      return auditAndFail('delivery_failed', msg, { target, threadId: target.threadId })
+    }
+
+    const msg = 'Channel plugin returned an invalid botChannel.send result (missing boolean ok).'
+    this.lastReplyErrors.set(runtimeKey, msg)
+    return auditAndFail('plugin_error', msg, { target, threadId: target.threadId })
+  }
+
+  /**
+   * Authoritatively verifies that `(bot, installed, chatId)` is a paired owner direct chat or an
+   * allowlisted/joined group chat for proactive delivery, deriving `isDirect` from host state.
+   */
+  private verifyProactiveTarget(
+    bot: Bot,
+    installed: InstalledBotChannel,
+    chatId: string,
+    requestedThreadId: string | null,
+    knownChats: readonly BotChat[],
+  ):
+    | { ok: true; target: ChannelPairedTarget; runtimeKey: string; connectionId: string | null }
+    | { ok: false; code: ChannelSendErrorCode; error: string; isDirect?: boolean } {
+    const channelKey = installed.channelKey
+    const mode = botChannelMode(installed.channel)
+    const caps = installed.channel.capabilities ?? {}
+    const usesPairing = caps.pairing !== false
+    const channelTitle = pluginText(
+      installed.channel.title,
+      installed.pluginTitle,
+      this.deps.locale(),
+    )
+    const channelShortLabel = defaultShortLabel(installed)
+    const proactiveSend = typeof caps.proactiveSend === 'boolean' ? caps.proactiveSend : null
+    const openChannelChats = knownChats.filter(
+      (chat) => chat.kind === 'channel' && !chat.archived && chat.channel !== undefined,
+    )
+
+    if (mode === 'connections') {
+      const spec = installed.channel.connection!
+      const conn = this.connectionOf(bot.id, channelKey)
+      if (!conn || !this.runningConnections.has(conn.id)) {
+        return {
+          ok: false,
+          code: 'not_connected',
+          error: `Bot "${bot.name}" does not have an active connection on "${channelTitle}".`,
+        }
+      }
+      const owners = this.ownersOf(conn, spec)
+      if (usesPairing && owners.length === 0) {
+        return {
+          ok: false,
+          code: 'not_paired',
+          error: `No owner is paired on "${channelTitle}" for Bot "${bot.name}". Pair with /pair first.`,
+        }
+      }
+      const dm = this.ownerDmChats.get(conn.id)
+      const matchedDirectChat = openChannelChats.find(
+        (chat) =>
+          chat.channel!.channelKey === channelKey &&
+          chat.channel!.chatId === chatId &&
+          chat.channel!.direct === true &&
+          (!chat.channel!.connectionId || chat.channel!.connectionId === conn.id),
+      )
+      const isPairedDm =
+        caps.direct !== false &&
+        ((dm !== undefined && dm.channelKey === channelKey && dm.chatId === chatId) ||
+          matchedDirectChat !== undefined)
+
+      if (isPairedDm) {
+        if (requestedThreadId !== null) {
+          return {
+            ok: false,
+            code: 'invalid',
+            error: 'threadId cannot be specified when sending to a direct owner chat.',
+            isDirect: true,
+          }
+        }
+        return {
+          ok: true,
+          runtimeKey: conn.id,
+          connectionId: conn.id,
+          target: {
+            botId: bot.id,
+            channelKey,
+            channelId: installed.channel.id,
+            channelTitle,
+            channelShortLabel,
+            connectionId: conn.id,
+            sendAs: conn.identity?.label ?? null,
+            chatId,
+            threadId: null,
+            chatTitle: owners[0]?.label ?? matchedDirectChat?.channel?.chatTitle ?? null,
+            isDirect: true,
+            active: true,
+            proactiveSend,
+          },
+        }
+      }
+
+      const group = conn.groups[chatId]
+      if (isBotPrivate(bot)) {
+        return {
+          ok: false,
+          code: 'private_bot',
+          error: `Private Bot "${bot.name}" can only send proactive messages to paired private chats.`,
+          isDirect: false,
+        }
+      }
+      if (caps.group === false || !group || group.state !== 'joined') {
+        return {
+          ok: false,
+          code: 'target_not_allowed',
+          error: `Target chat "${chatId}" on "${channelTitle}" is not a paired owner DM or an approved/joined group for Bot "${bot.name}".`,
+          isDirect: false,
+        }
+      }
+      const matchedGroupChat = openChannelChats.find(
+        (chat) => chat.channel!.channelKey === channelKey && chat.channel!.chatId === chatId,
+      )
+      return {
+        ok: true,
+        runtimeKey: conn.id,
+        connectionId: conn.id,
+        target: {
+          botId: bot.id,
+          channelKey,
+          channelId: installed.channel.id,
+          channelTitle,
+          channelShortLabel,
+          connectionId: conn.id,
+          sendAs: conn.identity?.label ?? null,
+          chatId,
+          threadId: requestedThreadId ?? matchedGroupChat?.channel?.topicId ?? null,
+          chatTitle: group.title || matchedGroupChat?.channel?.chatTitle || chatId,
+          isDirect: false,
+          active: true,
+          proactiveSend,
+        },
+      }
+    }
+
+    if (isBotPrivate(bot)) {
+      return {
+        ok: false,
+        code: 'private_bot',
+        error: `Private Bot "${bot.name}" cannot use shared channel "${channelTitle}".`,
+      }
+    }
+    const cfg = this.configOf(channelKey)
+    if (
+      !cfg.enabled ||
+      !this.runningKeys.has(channelKey) ||
+      !botAllowsSharedChannel(bot, channelKey, cfg.defaultBotId)
+    ) {
+      return {
+        ok: false,
+        code: 'not_connected',
+        error: `Shared channel "${channelTitle}" is not active for Bot "${bot.name}".`,
+      }
+    }
+    if (usesPairing && cfg.ownerIds.length === 0) {
+      return {
+        ok: false,
+        code: 'not_paired',
+        error: `No owner is paired on shared channel "${channelTitle}". Pair with /pair first.`,
+      }
+    }
+    const dm = this.ownerDmChats.get(channelKey)
+    if (caps.direct === true && dm && dm.channelKey === channelKey && dm.chatId === chatId) {
+      if (requestedThreadId !== null) {
+        return {
+          ok: false,
+          code: 'invalid',
+          error: 'threadId cannot be specified when sending to a direct owner chat.',
+          isDirect: true,
+        }
+      }
+      return {
+        ok: true,
+        runtimeKey: channelKey,
+        connectionId: null,
+        target: {
+          botId: bot.id,
+          channelKey,
+          channelId: installed.channel.id,
+          channelTitle,
+          channelShortLabel,
+          connectionId: null,
+          sendAs: null,
+          chatId,
+          threadId: null,
+          chatTitle: null,
+          isDirect: true,
+          active: true,
+          proactiveSend,
+        },
+      }
+    }
+    if (caps.group === true && cfg.allowGroupMention && cfg.allowedChatIds.includes(chatId)) {
+      return {
+        ok: true,
+        runtimeKey: channelKey,
+        connectionId: null,
+        target: {
+          botId: bot.id,
+          channelKey,
+          channelId: installed.channel.id,
+          channelTitle,
+          channelShortLabel,
+          connectionId: null,
+          sendAs: null,
+          chatId,
+          threadId: requestedThreadId,
+          chatTitle: chatId,
+          isDirect: false,
+          active: true,
+          proactiveSend,
+        },
+      }
+    }
+    return {
+      ok: false,
+      code: 'target_not_allowed',
+      error: `Target chat "${chatId}" on "${channelTitle}" is not a paired owner DM or allowlisted chat.`,
+    }
+  }
+
+  /**
+   * Checks and synchronously reserves both per-target and per-Bot sliding-window rate-limit slots.
+   * Callers invoke `release()` only when the plugin reports `unsupported` (nothing went on the wire).
+   */
+  private reserveProactiveRateSlot(
+    botId: string,
+    channelKey: string,
+    chatId: string,
+  ): { ok: true; release: () => void } | { ok: false; error: string; retryAfterSeconds: number } {
+    const now = this.now()
+    const targetKey = `${botId}\0${channelKey}\0${chatId}`
+    const targetCutoff = now - BOT_CHANNEL_SEND_TARGET_WINDOW_MS
+    const targetList = (this.proactiveTargetHistory.get(targetKey) ?? []).filter(
+      (item) => item.at > targetCutoff,
+    )
+    if (targetList.length >= BOT_CHANNEL_SEND_TARGET_MAX) {
+      this.proactiveTargetHistory.set(targetKey, targetList)
+      const oldest = targetList[0]!.at
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((oldest + BOT_CHANNEL_SEND_TARGET_WINDOW_MS - now) / 1000),
+      )
+      return {
+        ok: false,
+        retryAfterSeconds,
+        error:
+          `Rate limit exceeded for target chat "${chatId}" (max ${BOT_CHANNEL_SEND_TARGET_MAX} proactive sends per ` +
+          `${Math.round(BOT_CHANNEL_SEND_TARGET_WINDOW_MS / 1000)}s). Try again in ${retryAfterSeconds}s.`,
+      }
+    }
+
+    const botCutoff = now - BOT_CHANNEL_SEND_BOT_WINDOW_MS
+    const botList = (this.proactiveBotHistory.get(botId) ?? []).filter(
+      (item) => item.at > botCutoff,
+    )
+    if (botList.length >= BOT_CHANNEL_SEND_BOT_MAX) {
+      this.proactiveBotHistory.set(botId, botList)
+      const oldest = botList[0]!.at
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((oldest + BOT_CHANNEL_SEND_BOT_WINDOW_MS - now) / 1000),
+      )
+      return {
+        ok: false,
+        retryAfterSeconds,
+        error:
+          `Rate limit exceeded for Bot "${botId}" (max ${BOT_CHANNEL_SEND_BOT_MAX} proactive sends per ` +
+          `${Math.round(BOT_CHANNEL_SEND_BOT_WINDOW_MS / 60_000)} minutes). Try again in ${retryAfterSeconds}s.`,
+      }
+    }
+
+    const token = newOutboundAuditId()
+    targetList.push({ at: now, token })
+    botList.push({ at: now, token })
+    this.proactiveTargetHistory.set(targetKey, targetList)
+    this.proactiveBotHistory.set(botId, botList)
+    return {
+      ok: true,
+      release: () => {
+        const curTarget = this.proactiveTargetHistory.get(targetKey)
+        if (curTarget) {
+          const next = curTarget.filter((item) => item.token !== token)
+          if (next.length > 0) this.proactiveTargetHistory.set(targetKey, next)
+          else this.proactiveTargetHistory.delete(targetKey)
+        }
+        const curBot = this.proactiveBotHistory.get(botId)
+        if (curBot) {
+          const next = curBot.filter((item) => item.token !== token)
+          if (next.length > 0) this.proactiveBotHistory.set(botId, next)
+          else this.proactiveBotHistory.delete(botId)
+        }
+      },
+    }
+  }
+
+  private recordOutboundAudit(input: {
+    botId: string
+    channelKey: string
+    chatId: string
+    threadId: string | null
+    isDirect: boolean | null
+    callerSessionId: string | null
+    title?: string
+    body: string
+    ok: boolean
+    messageId: string | null
+    code?: ChannelSendErrorCode
+    error?: string
+  }): string {
+    const id = newOutboundAuditId()
+    const bodyPreview = input.body.replace(/\s+/g, ' ').slice(0, AUDIT_PREVIEW_CHARS)
+    const titlePreview = input.title
+      ? input.title.replace(/\s+/g, ' ').slice(0, AUDIT_PREVIEW_CHARS)
+      : undefined
+    const entry: ChannelOutboundAuditEntry = {
+      id,
+      at: this.now(),
+      botId: input.botId,
+      channelKey: input.channelKey,
+      chatId: input.chatId,
+      threadId: input.threadId,
+      isDirect: input.isDirect,
+      callerSessionId: input.callerSessionId,
+      ...(titlePreview ? { titlePreview } : {}),
+      bodyPreview,
+      bodyChars: input.body.length,
+      ok: input.ok,
+      messageId: input.messageId,
+      ...(input.code ? { code: input.code } : {}),
+      ...(input.error ? { error: input.error.slice(0, MAX_REPLY_ERROR_CHARS) } : {}),
+    }
+    this.outboundAudit.push(entry)
+    if (this.outboundAudit.length > BOT_CHANNEL_OUTBOUND_AUDIT_LIMIT) {
+      this.outboundAudit.splice(0, this.outboundAudit.length - BOT_CHANNEL_OUTBOUND_AUDIT_LIMIT)
+    }
+    void this.persist()
+    const ctx = [
+      `audit=${id}`,
+      `bot=${entry.botId}`,
+      `channel=${entry.channelKey}`,
+      `chat=${entry.chatId}`,
+      ...(entry.threadId ? [`thread=${entry.threadId}`] : []),
+      ...(entry.isDirect !== null ? [`direct=${entry.isDirect}`] : []),
+      ...(entry.callerSessionId ? [`caller=${entry.callerSessionId}`] : []),
+      ...(entry.messageId ? [`messageId=${entry.messageId}`] : []),
+      `chars=${entry.bodyChars}`,
+    ].join(' ')
+    if (entry.ok) {
+      this.deps.log('info', `Proactive bot channel message sent (${ctx})`)
+    } else {
+      this.deps.log(
+        'warn',
+        `Proactive bot channel message rejected/failed (${ctx} code=${entry.code ?? 'failed'}): ${entry.error ?? 'unknown error'}`,
+      )
+    }
+    return id
   }
 
   // ---------------------------------------------------------------------------
@@ -2451,6 +3359,7 @@ export class BotChannelManager {
         migrated: Object.fromEntries(this.migrated.entries()),
         dedup: Object.fromEntries(this.dedup.entries()),
         ownerDmChats: Object.fromEntries(this.ownerDmChats.entries()),
+        ...(this.outboundAudit.length > 0 ? { outboundAudit: this.outboundAudit } : {}),
       }
       await writeFileAtomic(this.metaFile, JSON.stringify(payload, null, 2))
     } catch (error) {

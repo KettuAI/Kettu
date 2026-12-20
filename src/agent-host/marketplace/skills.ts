@@ -43,11 +43,13 @@ import {
   type MarketSkills,
   type SkillFileEntry,
   type SkillFilesResult,
+  type SkillRecentUpdate,
   type SkillRepository,
   type SkillSource,
   type SkillUpdateInfo,
   type SkillUpdatesResult,
 } from '@shared/marketplace'
+import { RECENT_UPDATE_WINDOW_MS } from '@shared/skill-usage'
 import type { Platform } from '@shared/platform'
 import { harnessOf, type AgentId } from '@shared/thread'
 import type { SkillsListResponse } from '../codex/protocol'
@@ -287,6 +289,103 @@ export function skillsCatalogFile(userDataPath: string, log: LogFn): JsonFile<Sk
   })
 }
 
+interface StoredSkillRollback {
+  id: string
+  dir: string
+  previous: MarketSkill
+  toVersion: string | null
+  updatedAt: number
+  automatic?: boolean
+}
+
+interface SkillRollbacksFile {
+  version: 1
+  entries: Record<string, StoredSkillRollback>
+}
+
+const ROLLBACK_RETENTION_MS = 14 * 24 * 60 * 60 * 1000
+const SKILL_SOURCES = new Set<MarketSkill['source']>([
+  'catalog',
+  'github',
+  'local',
+  'kettu',
+  'plugin',
+])
+
+function parseStoredSkill(raw: unknown): MarketSkill | null {
+  if (!isRecord(raw)) return null
+  if (
+    typeof raw.id !== 'string' ||
+    !raw.id ||
+    typeof raw.name !== 'string' ||
+    !SKILL_NAME.test(raw.name) ||
+    typeof raw.description !== 'string' ||
+    typeof raw.source !== 'string' ||
+    !SKILL_SOURCES.has(raw.source as MarketSkill['source']) ||
+    typeof raw.origin !== 'string' ||
+    (raw.version !== null && typeof raw.version !== 'string') ||
+    typeof raw.on !== 'boolean'
+  ) {
+    return null
+  }
+  const agents =
+    raw.agents === 'all'
+      ? 'all'
+      : Array.isArray(raw.agents) && raw.agents.every((a) => typeof a === 'string')
+        ? (raw.agents as AgentId[])
+        : null
+  if (!agents) return null
+  return {
+    id: raw.id,
+    name: raw.name,
+    description: raw.description,
+    source: raw.source as MarketSkill['source'],
+    origin: raw.origin,
+    version: raw.version,
+    agents,
+    on: raw.on,
+  }
+}
+
+function parseSkillRollbacksFile(data: Record<string, unknown>): SkillRollbacksFile | string {
+  if (!isRecord(data.entries)) return 'entries is not an object'
+  const entries: Record<string, StoredSkillRollback> = {}
+  for (const [id, raw] of Object.entries(data.entries)) {
+    if (!id || !isRecord(raw)) continue
+    if (
+      typeof raw.dir !== 'string' ||
+      !/^[a-z0-9-]+$/.test(raw.dir) ||
+      typeof raw.updatedAt !== 'number' ||
+      !Number.isFinite(raw.updatedAt) ||
+      (raw.toVersion !== null && typeof raw.toVersion !== 'string')
+    ) {
+      continue
+    }
+    const previous = parseStoredSkill(raw.previous)
+    if (!previous || previous.id !== id) continue
+    entries[id] = {
+      id,
+      dir: raw.dir,
+      previous,
+      toVersion: raw.toVersion,
+      updatedAt: raw.updatedAt,
+      ...(raw.automatic === true ? { automatic: true } : {}),
+    }
+  }
+  return { version: 1, entries }
+}
+
+function skillRollbacksFile(userDataPath: string, log: LogFn): JsonFile<SkillRollbacksFile> {
+  return new JsonFile<SkillRollbacksFile>({
+    file: path.join(userDataPath, 'state', 'market-skill-rollbacks.json'),
+    version: 1,
+    migrations: {},
+    parse: parseSkillRollbacksFile,
+    empty: () => ({ version: 1, entries: {} }),
+    log,
+  })
+}
+
 /** The folder a kept skill lives under, from its id alone: one root that holds that one skill. */
 export function skillFolder(id: string): string {
   const slug = id
@@ -452,9 +551,13 @@ export class MarketSkillsService {
   private readonly handedOwn = new Set<string>()
   private syncing: Promise<void> = Promise.resolve()
   private readonly now: () => number
+  private readonly rollbackFile: JsonFile<SkillRollbacksFile>
+  private rollbacks: SkillRollbacksFile | null = null
+  private loadingRollbacks: Promise<SkillRollbacksFile> | null = null
 
   constructor(private readonly deps: SkillsDeps) {
     this.now = deps.now ?? Date.now
+    this.rollbackFile = skillRollbacksFile(deps.userDataPath, deps.log)
   }
 
   private get root(): string {
@@ -463,6 +566,33 @@ export class MarketSkillsService {
 
   private get store(): string {
     return path.join(this.root, 'skills')
+  }
+
+  private get rollbackStore(): string {
+    return path.join(this.root, 'skill-rollbacks')
+  }
+
+  private loadRollbacks(): Promise<SkillRollbacksFile> {
+    if (this.rollbacks) return Promise.resolve(this.rollbacks)
+    if (!this.loadingRollbacks) {
+      this.loadingRollbacks = this.rollbackFile.load().then((loaded) => {
+        this.rollbacks = loaded
+        return loaded
+      })
+    }
+    return this.loadingRollbacks
+  }
+
+  private saveRollbacks(data: SkillRollbacksFile): void {
+    this.rollbackFile.save({
+      version: 1,
+      entries: Object.fromEntries(
+        Object.entries(data.entries).map(([id, entry]) => [
+          id,
+          { ...entry, previous: { ...entry.previous } },
+        ]),
+      ),
+    })
   }
 
   /** 返回托管技能库的磁盘根目录，供终端受管软链同步核验归属使用。 */
@@ -1319,8 +1449,85 @@ export class MarketSkillsService {
     return this.syncing
   }
 
-  flush(): Promise<void> {
-    return this.deps.file.flush()
+  async flush(): Promise<void> {
+    await Promise.all([this.deps.file.flush(), this.rollbackFile.flush()])
+  }
+
+  /** Recent skill updates within `windowMs` whose rollback backup is still on disk. */
+  async recentUpdates(windowMs = RECENT_UPDATE_WINDOW_MS): Promise<SkillRecentUpdate[]> {
+    const installed = new Map(this.deps.settings().map((skill) => [skill.id, skill]))
+    const data = await this.loadRollbacks()
+    const now = this.now()
+    const out: SkillRecentUpdate[] = []
+    for (const entry of Object.values(data.entries)) {
+      const current = installed.get(entry.id)
+      if (!current) continue
+      const age = now - entry.updatedAt
+      if (age < -60_000 || age > windowMs) continue
+      const backupDir = path.join(this.rollbackStore, entry.dir)
+      const exists = await stat(backupDir).catch(() => null)
+      if (!exists?.isDirectory()) continue
+      out.push({
+        id: entry.id,
+        name: current.name,
+        fromVersion: entry.previous.version,
+        toVersion: entry.toVersion ?? current.version,
+        updatedAt: entry.updatedAt,
+        ...(entry.automatic ? { automatic: true } : {}),
+      })
+    }
+    return out.sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
+  /** Restores the previous version of a recently updated skill on disk. */
+  async rollBackSkill(id: string): Promise<MarketSkill> {
+    const current = this.deps.settings().find((skill) => skill.id === id)
+    if (!current) {
+      throw new HostError('not_found', t('marketSkills.noSuchSkill', { name: id }))
+    }
+    const data = await this.loadRollbacks()
+    const entry = data.entries[id]
+    if (!entry) {
+      throw new HostError('not_found', t('marketSkills.noSuchSkill', { name: id }))
+    }
+    const backupDir = path.join(this.rollbackStore, entry.dir)
+    const backupStat = await stat(backupDir).catch(() => null)
+    if (!backupStat?.isDirectory()) {
+      delete data.entries[id]
+      this.saveRollbacks(data)
+      throw new HostError('not_found', t('marketSkills.noSuchSkill', { name: id }))
+    }
+
+    const dir = skillFolder(id)
+    const target = path.join(this.store, dir)
+    const staged = path.join(this.store, `${PARTIAL}${randomUUID()}`)
+    let movedCurrent = false
+    try {
+      await mkdir(this.store, { recursive: true })
+      const currentStat = await stat(target).catch(() => null)
+      if (currentStat?.isDirectory()) {
+        await rename(target, staged)
+        movedCurrent = true
+      }
+      await rename(backupDir, target)
+      if (movedCurrent) {
+        await rm(staged, { recursive: true, force: true }).catch(() => {})
+      }
+    } catch (error) {
+      if (movedCurrent) {
+        await rename(staged, target).catch(() => {})
+      }
+      throw error
+    }
+
+    this.present.add(dir)
+    delete data.entries[id]
+    this.saveRollbacks(data)
+    return {
+      ...entry.previous,
+      agents: current.agents,
+      on: current.on,
+    }
   }
 
   private async syncNow(): Promise<void> {
@@ -1352,6 +1559,7 @@ export class MarketSkillsService {
           .map((folder) => folder.name)
           .filter((name) => kept.has(name) && !name.startsWith(PARTIAL)),
       )
+      await this.pruneRollbacks()
       for (const agentId of this.deps.agents()) {
         if (harnessOf(agentId) === 'claude-code') await this.writeClaudePlugins(agentId)
       }
@@ -1453,7 +1661,7 @@ export class MarketSkillsService {
     }
     const files = await readFolder(path.join(this.catalogDir(spec, copy.dir), listed.name))
     const info = skillInfo(skillText(files), listed.name)
-    await this.keep(id, info.name, files)
+    await this.keep(id, info.name, files, { nextVersion: copy.commit })
     return {
       id,
       name: info.name,
@@ -1486,15 +1694,16 @@ export class MarketSkillsService {
     const files = await this.within(() => folderFiles(tarball, folder, SKILL_LIMITS))
     const info = skillInfo(skillText(files), folder.split('/').pop() || source.repo)
     const id = `github:${source.owner}/${source.repo}${folder ? `/${folder}` : ''}`
-    await this.keep(id, info.name, files)
+    const nextVersion =
+      tarball.commit ?? (source.ref && source.ref !== DEFAULT_GITHUB_REF ? source.ref : null)
+    await this.keep(id, info.name, files, { nextVersion })
     return {
       id,
       name: info.name,
       description: info.description,
       source: 'github',
       origin: githubOriginUrl(source, folder),
-      version:
-        tarball.commit ?? (source.ref && source.ref !== DEFAULT_GITHUB_REF ? source.ref : null),
+      version: nextVersion,
       agents: 'all',
       on: true,
     }
@@ -1506,7 +1715,7 @@ export class MarketSkillsService {
     const copied = files.map((file) => ({ ...file, mode: modeOf(file.data) }))
     const info = skillInfo(skillText(copied), listing.slug)
     const id = kettuId(listing.id)
-    await this.keep(id, info.name, copied)
+    await this.keep(id, info.name, copied, { nextVersion: listing.version })
     return {
       id,
       name: info.name,
@@ -1551,22 +1760,88 @@ export class MarketSkillsService {
    * Writes a skill's files as `<store>/<folder of id>/<name>/`, in place of any copy before; none
    * when another skill Kettu keeps has its name, since an agent keeps only one of the two.
    */
-  private async keep(id: string, name: string, files: SkillFiles): Promise<void> {
+  private async keep(
+    id: string,
+    name: string,
+    files: SkillFiles,
+    update?: { nextVersion: string | null; automatic?: boolean },
+  ): Promise<void> {
     const other = sameName(this.deps.settings(), id, name)
     if (other) {
       throw new HostError('conflict', t('marketSkills.nameTaken', { name, from: other.origin }))
     }
     const dir = skillFolder(id)
+    const target = path.join(this.store, dir)
     const partial = path.join(this.store, `${PARTIAL}${randomUUID()}`)
+    const existing = this.deps.settings().find((skill) => skill.id === id)
+    const shouldBackup = Boolean(
+      existing &&
+      update &&
+      existing.version !== update.nextVersion &&
+      (await stat(target).catch(() => null))?.isDirectory(),
+    )
+    const backupDir = path.join(this.rollbackStore, dir)
+    let backedUp = false
     try {
       await writeFiles(path.join(partial, name), files)
-      await rm(path.join(this.store, dir), { recursive: true, force: true })
-      await rename(partial, path.join(this.store, dir))
+      if (shouldBackup && existing) {
+        await mkdir(this.rollbackStore, { recursive: true })
+        await rm(backupDir, { recursive: true, force: true })
+        await rename(target, backupDir)
+        backedUp = true
+      } else {
+        await rm(target, { recursive: true, force: true })
+      }
+      await rename(partial, target)
     } catch (error) {
       await rm(partial, { recursive: true, force: true })
+      if (backedUp) {
+        await rename(backupDir, target).catch(() => {})
+      }
       throw error
     }
+    if (backedUp && existing && update) {
+      const data = await this.loadRollbacks()
+      data.entries[id] = {
+        id,
+        dir,
+        previous: { ...existing },
+        toVersion: update.nextVersion,
+        updatedAt: this.now(),
+        ...(update.automatic ? { automatic: true } : {}),
+      }
+      this.saveRollbacks(data)
+    }
     this.present.add(dir)
+  }
+
+  private async pruneRollbacks(): Promise<void> {
+    const installedIds = new Set(this.deps.settings().map((skill) => skill.id))
+    const data = await this.loadRollbacks()
+    const now = this.now()
+    let changed = false
+    const activeDirs = new Set<string>()
+    for (const [id, entry] of Object.entries(data.entries)) {
+      if (!installedIds.has(id) || now - entry.updatedAt > ROLLBACK_RETENTION_MS) {
+        delete data.entries[id]
+        await rm(path.join(this.rollbackStore, entry.dir), { recursive: true, force: true }).catch(
+          () => {},
+        )
+        changed = true
+      } else {
+        activeDirs.add(entry.dir)
+      }
+    }
+    if (changed) this.saveRollbacks(data)
+    const dirs = await readdir(this.rollbackStore, { withFileTypes: true }).catch(() => [])
+    for (const entry of dirs) {
+      if (entry.isDirectory() && !activeDirs.has(entry.name)) {
+        await rm(path.join(this.rollbackStore, entry.name), {
+          recursive: true,
+          force: true,
+        }).catch(() => {})
+      }
+    }
   }
 
   private async download(url: string): Promise<Tarball> {

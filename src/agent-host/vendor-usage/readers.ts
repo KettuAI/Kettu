@@ -1,5 +1,6 @@
 import type { HarnessId } from '@shared/thread'
 import { readClineUsage } from './cline'
+import { readCodebuddyUsage } from './codebuddy'
 import { readCursorUsage } from './cursor'
 import { readDevinUsage } from './devin'
 import { readFactoryLimits } from './droid'
@@ -16,6 +17,7 @@ const READERS: Partial<Record<HarnessId, StoredSignInReader>> = {
   minimax: { version: '0.7.0', read: readMiniMaxCodeUsage },
   droid: { version: '0.251.0', read: readFactoryLimits },
   cline: { version: '3.0.74', read: readClineUsage },
+  codebuddy: { version: '2.189.0', read: readCodebuddyUsage },
   devin: { version: '3000.11.228', read: readDevinUsage },
   // Its version carries the build, which semver would read as a prerelease of 2026.10.22.
   cursor: { version: '2026.10.22-27dcf5f', read: readCursorUsage },

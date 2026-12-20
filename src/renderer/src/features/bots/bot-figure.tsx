@@ -144,7 +144,7 @@ const Drawing = memo(function Drawing({
 })
 
 /** The state's mark in the tile's top-left corner, for avatars of 28 px and up. */
-function Mark({ state }: { state: FigureState }) {
+export function BotFigureMark({ state }: { state: FigureState }) {
   if (state === 'working') {
     return (
       <span className="kbf-mark kbf-mark--run">
@@ -264,7 +264,7 @@ export function BotFigure({
     >
       <span className="kbf__glow" />
       <Drawing preset={preset} small={small} />
-      {marks && <Mark state={state} />}
+      {marks && <BotFigureMark state={state} />}
     </span>
   )
 }

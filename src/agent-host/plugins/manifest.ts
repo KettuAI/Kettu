@@ -847,7 +847,14 @@ export function parseBotChannels(
     if (raw.capabilities !== undefined) {
       if (!isRecord(raw.capabilities)) throw badField(`${at}.capabilities`)
       const caps: PluginBotChannelCapabilities = {}
-      for (const flag of ['direct', 'group', 'pairing', 'scopes', 'sharedApp'] as const) {
+      for (const flag of [
+        'direct',
+        'group',
+        'pairing',
+        'scopes',
+        'sharedApp',
+        'proactiveSend',
+      ] as const) {
         if (raw.capabilities[flag] !== undefined) {
           if (typeof raw.capabilities[flag] !== 'boolean') {
             throw badField(`${at}.capabilities.${flag}`)

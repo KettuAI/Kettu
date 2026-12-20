@@ -539,6 +539,67 @@ describe('dispatchRemoteBotSession', () => {
       expect(errRes.message).not.toContain('Upgrade Kettu')
     }
   })
+
+  it('forwards explicit baseBranch, returns normalized worktree baseBranch, and preserves remote base errors (#7492)', async () => {
+    const callHost = vi.fn(async () => ({
+      id: 'remote-dev-1',
+      branch: 'kettu/dev-fix',
+      worktree: {
+        path: '/srv/Projects-worktrees/dev-fix',
+        branch: 'kettu/dev-fix',
+        base: 'origin/dev',
+        baseOid: 'a'.repeat(40),
+        state: 'ready',
+      },
+    }))
+
+    const okRes = await dispatchRemoteBotSession({
+      call: makeCall({
+        projectPath: '/srv/api',
+        scope: { level: 'edit', web: true },
+        worktree: true,
+        baseBranch: 'dev',
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost,
+    })
+    expect(okRes).toEqual({
+      ok: true,
+      data: {
+        sessionId: 'remote-dev-1',
+        branch: 'kettu/dev-fix',
+        worktree: true,
+        baseBranch: 'dev',
+      },
+    })
+    expect(callHost).toHaveBeenCalledWith(
+      expect.any(String),
+      'sessions.create',
+      expect.objectContaining({
+        worktree: { base: 'dev' },
+      }),
+    )
+
+    // Remote invalid baseBranch errors must stay verbatim rather than being wrapped as Upgrade Kettu.
+    const badBaseHost = vi.fn(async () => {
+      throw { code: 'invalid_params', message: 'Base branch "nope" not found in repository.' }
+    })
+    const badBaseRes = await dispatchRemoteBotSession({
+      call: makeCall({
+        projectPath: '/srv/api',
+        scope: { level: 'edit', web: true },
+        worktree: true,
+        baseBranch: 'nope',
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost: badBaseHost,
+    })
+    expect(badBaseRes.ok).toBe(false)
+    if (!badBaseRes.ok) {
+      expect(badBaseRes.message).toContain('nope')
+      expect(badBaseRes.message).not.toContain('Upgrade Kettu')
+    }
+  })
 })
 
 describe('checkRemoteBotFolder (#3472)', () => {
@@ -1520,7 +1581,81 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     })
     expect(gitRes).toEqual({
       ok: true,
-      data: { sessionId: 'remote-git-1', branch: 'kettu/remote-fix', worktree: true },
+      data: {
+        sessionId: 'remote-git-1',
+        branch: 'kettu/remote-fix',
+        worktree: true,
+        baseBranch: 'dev',
+      },
     })
+  })
+
+  it('exposes multi-repo metadata and default worktree hints in listRemoteBotTargets (#7726)', async () => {
+    const repoNames = Array.from({ length: 12 }, (_, i) => `svc-${String(i + 1).padStart(2, '0')}`)
+    const host: HostStatus = { ...makeHost(), id: 'host-mono', name: 'Mono Box' }
+    const callHost = vi.fn(async (_hostId: string, method: string, payload: unknown) => {
+      if (method === 'projects.list') {
+        return [
+          {
+            path: '/srv/mono',
+            name: 'mono',
+            missing: false,
+            repositories: [
+              { path: '/srv/mono', name: 'mono', source: 'root', git: false },
+              ...repoNames.map((name) => ({
+                path: `/srv/mono/${name}`,
+                name,
+                source: 'discovered',
+                git: true,
+              })),
+            ],
+          },
+          {
+            path: '/srv/mono-all',
+            name: 'mono-all',
+            missing: false,
+            repositories: [
+              { path: '/srv/mono-all', name: 'mono-all', source: 'root', git: false },
+              ...repoNames.map((name) => ({
+                path: `/srv/mono-all/${name}`,
+                name,
+                source: 'discovered',
+                git: true,
+              })),
+            ],
+            worktreeRepositories: 'all',
+          },
+        ]
+      }
+      if (method === 'projects.worktreeSettings') {
+        expect(payload).toEqual({ path: '/srv/mono' })
+        return { branchTemplate: 'kettu/{slug}', copy: [], setup: null, waitForSetup: true }
+      }
+      return []
+    })
+
+    const targets = await listRemoteBotTargets({
+      hosts: [host],
+      openHostIds: new Set([host.id]),
+      callHost,
+    })
+    expect(targets[0]?.projects).toEqual([
+      {
+        path: '/srv/mono',
+        name: 'mono',
+        multiRepo: true,
+        repositories: repoNames,
+        defaultWorktreeRepositories: 'explicit_required',
+      },
+      {
+        path: '/srv/mono-all',
+        name: 'mono-all',
+        multiRepo: true,
+        repositories: repoNames,
+        defaultWorktreeRepositories: 'all',
+      },
+    ])
+    // Only /srv/mono (which omitted worktreeRepositories) triggers the fallback settings probe.
+    expect(callHost.mock.calls.filter(([, m]) => m === 'projects.worktreeSettings')).toHaveLength(1)
   })
 })

@@ -10,7 +10,7 @@ import path from 'node:path'
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { LastRequest } from '@shared/model-requests'
 import { addSpeedSample, agentTimedRequest, latestTime, timeRequest } from '@shared/output-speed'
-import { addTurnCacheSample } from '@shared/prompt-cache'
+import { patchTurnCache } from '@shared/prompt-cache'
 import type { SessionTarget } from '../connection'
 import { scanBackwards } from '../prompt-cache'
 import { isAgyPlaceholderModel, resolveAgyModelName } from './agy-proto'
@@ -338,12 +338,14 @@ export class AgyMetrics {
   }
 
   /** 开始一轮 prompt 前调用：先确保历史基线已就绪，再记录请求发出时刻，彻底避免读写竞态。 */
-  async preparePrompt(sessionId: string): Promise<void> {
+  async preparePrompt(sessionId: string, isAborted?: () => boolean): Promise<void> {
+    if (isAborted?.()) return
     const state = this.stateOf(sessionId)
     if (state.lastStepIndex === null && !state.baseline) {
       this.onExistingSession(sessionId)
     }
     if (state.baseline) await state.baseline
+    if (isAborted?.()) return
     const now = this.now()
     state.captureSeq++
     state.sentAt = now
@@ -576,7 +578,7 @@ export class AgyMetrics {
       output: step.output,
       ms: nativeTotalMs ?? observedTotalMs,
     }
-    const turnCache = addTurnCacheSample(session.turnCache, lastRequest, turnSince)
+    const turnCache = patchTurnCache(session.turnCache, lastRequest, turnSince)
     const latestSeq = state.captureSeq === seq
     state.pendingContextRefreshStep = latestSeq ? null : step.stepIndex
     target.apply({
@@ -586,7 +588,7 @@ export class AgyMetrics {
           changes: {
             ...(speed ? { speed } : {}),
             lastRequest,
-            ...(turnCache ? { turnCache } : {}),
+            ...(turnCache !== undefined ? { turnCache } : {}),
           },
         },
       ],

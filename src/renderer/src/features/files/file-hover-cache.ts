@@ -4,13 +4,14 @@ import type { FileContent, FolderList } from '@shared/files'
 import { host } from '@renderer/lib/host'
 
 export type FilePreviewSource =
-  | { kind: 'project'; projectPath: string; path: string; asText?: boolean }
+  | { kind: 'project'; projectPath: string; path: string; asText?: boolean; sessionId?: string }
   | { kind: 'agent'; sessionId: string; path: string }
 
-/** 项目内文件夹悬浮预览的读取来源。 */
+/** Folder hover preview source within an authorized project or Bot-granted root. */
 export interface FolderPreviewSource {
   projectPath: string
   path: string
+  sessionId?: string
 }
 
 interface CacheEntry {
@@ -40,12 +41,14 @@ let generation = 0
 
 export function previewSourceKey(source: FilePreviewSource): string {
   if (source.kind === 'agent') return `agent\0${source.sessionId}\0${source.path}`
-  return `project\0${source.projectPath}\0${source.path}\0${source.asText ? 'text' : 'auto'}`
+  const base = `project\0${source.projectPath}\0${source.path}\0${source.asText ? 'text' : 'auto'}`
+  return source.sessionId ? `${base}\0${source.sessionId}` : base
 }
 
-/** 构造项目目录预览缓存键，保持 `project\0<projectPath>\0` 前缀以复用项目级失效逻辑。 */
+/** Builds the folder preview cache key, preserving the `project\0<projectPath>\0` prefix for invalidation. */
 export function folderPreviewKey(source: FolderPreviewSource): string {
-  return `project\0${source.projectPath}\0folder\0${source.path}`
+  const base = `project\0${source.projectPath}\0folder\0${source.path}`
+  return source.sessionId ? `${base}\0${source.sessionId}` : base
 }
 
 function detectedDirectoryKey(source: FilePreviewSource): string {
@@ -113,6 +116,7 @@ function defaultFetcher(source: FilePreviewSource): Promise<FileContent> {
     projectPath: source.projectPath,
     path: source.path,
     ...(source.asText && { asText: true }),
+    ...(source.sessionId && { sessionId: source.sessionId }),
   })
 }
 
@@ -181,7 +185,11 @@ export function getCachedFolderPreview(
 }
 
 function defaultFolderFetcher(source: FolderPreviewSource): Promise<FolderList> {
-  return host('files.listFolder', { projectPath: source.projectPath, path: source.path })
+  return host('files.listFolder', {
+    projectPath: source.projectPath,
+    path: source.path,
+    ...(source.sessionId && { sessionId: source.sessionId }),
+  })
 }
 
 /** 通过 `files.listFolder` 读取目录直接子项，复用短期 LRU 缓存与并发请求去重。 */

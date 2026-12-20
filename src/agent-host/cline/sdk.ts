@@ -8,6 +8,8 @@ export interface SdkProviderSettings {
   model?: string
   apiKey?: string
   baseUrl?: string
+  headers?: Record<string, string>
+  contextWindow?: number
   reasoning?: { enabled?: boolean; effort?: string }
 }
 
@@ -25,6 +27,7 @@ export interface SdkModelInfo {
   description?: string
   contextWindow?: number
   maxInputTokens?: number
+  maxTokens?: number
   capabilities?: string[]
 }
 

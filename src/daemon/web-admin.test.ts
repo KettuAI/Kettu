@@ -73,6 +73,8 @@ async function startControl(overrides: Partial<ControlHandlers>): Promise<string
     'mcp.external.get': stub,
     'mcp.external.set': stub,
     'mcp.external.rotateToken': stub,
+    'agents.cli.get': stub,
+    'agents.cli.set': stub,
     'sync.status': stub,
     'sync.init': stub,
     'sync.restore': stub,

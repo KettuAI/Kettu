@@ -6,14 +6,16 @@ import {
   hostDisplayName,
   hostOriginalName,
   isHostOnline,
-  normalizeHostDisplayName,
   resolveHostDisplayLabel,
   type HostConnection,
   type HostsStatus,
   type HostStatus,
   type SshManageResult,
   type SshRoute,
+  type WslManageResult,
+  type WslRoute,
 } from '@shared/remote/hosts'
+import { resolveLocalHostNameCommit } from '@shared/settings-draft-input'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
@@ -38,6 +40,8 @@ export interface OtherHost {
   lastOnlineAt: number | null
   /** Added over SSH, and reached through it. */
   ssh?: SshRoute
+  /** Local WSL 2 distribution on Windows. */
+  wsl?: WslRoute
 }
 
 interface HostsStore {
@@ -51,11 +55,17 @@ interface HostsStore {
   connecting: DiscoveredHost | DiscoveredHost[] | null
   /** Updates of hosts added over SSH, by host id: under way to a version, or how one failed. */
   sshUpdates: Record<string, SshUpdate>
+  /** Updates of local WSL 2 hosts, by host id. */
+  wslUpdates: Record<string, WslUpdate>
 }
 
 export type SshUpdate =
   | { state: 'updating'; version: string }
   | { state: 'failed'; version: string; result: Extract<SshManageResult, { ok: false }> }
+
+export type WslUpdate =
+  | { state: 'updating'; version: string }
+  | { state: 'failed'; version: string; result: Extract<WslManageResult, { ok: false }> }
 
 const KEPT_KEY = 'hosts.known'
 
@@ -87,6 +97,7 @@ export const useHostsStore = create<HostsStore>()(() => ({
   discovered: null,
   connecting: null,
   sshUpdates: {},
+  wslUpdates: {},
 }))
 
 function syncKnownHostPlatforms(state: Pick<HostsStore, 'status' | 'kept'>): void {
@@ -124,6 +135,28 @@ export async function updateSshHost(id: string, version: string): Promise<void> 
 
 export const dismissSshUpdate = (id: string): void => setSshUpdate(id, null)
 
+const setWslUpdate = (id: string, update: WslUpdate | null): void =>
+  useHostsStore.setState((s) => {
+    const rest = Object.fromEntries(Object.entries(s.wslUpdates).filter(([key]) => key !== id))
+    return { wslUpdates: update ? { ...rest, [id]: update } : rest }
+  })
+
+/** Installs this computer's `version` inside a local WSL 2 host, keeping progress across page navigation. */
+export async function updateWslHost(id: string, version: string): Promise<void> {
+  if (useHostsStore.getState().wslUpdates[id]?.state === 'updating') return
+  setWslUpdate(id, { state: 'updating', version })
+  let result: WslManageResult
+  try {
+    result = await window.kettu.hosts.updateWsl(id)
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    result = { ok: false, reason: 'wsl_failed', detail }
+  }
+  setWslUpdate(id, result.ok ? null : { state: 'failed', version, result })
+}
+
+export const dismissWslUpdate = (id: string): void => setWslUpdate(id, null)
+
 const otherHostByStatus = new WeakMap<HostStatus, OtherHost>()
 const lastOtherHostById = new Map<string, OtherHost>()
 
@@ -142,7 +175,8 @@ function toOtherHost(host: HostStatus): OtherHost {
     prev.version === host.version &&
     prev.lastOnlineAt === host.lastOnlineAt &&
     mergeStructural(prev.connection, host.connection) === prev.connection &&
-    mergeStructural(prev.ssh, host.ssh) === prev.ssh
+    mergeStructural(prev.ssh, host.ssh) === prev.ssh &&
+    mergeStructural(prev.wsl, host.wsl) === prev.wsl
   ) {
     otherHostByStatus.set(host, prev)
     return prev
@@ -156,6 +190,7 @@ function toOtherHost(host: HostStatus): OtherHost {
     connection: host.connection,
     lastOnlineAt: host.lastOnlineAt,
     ...(host.ssh ? { ssh: host.ssh } : {}),
+    ...(host.wsl ? { wsl: host.wsl } : {}),
   }
   otherHostByStatus.set(host, next)
   lastOtherHostById.set(host.id, next)
@@ -192,9 +227,8 @@ export function nextLocalHostName(
   systemName: string,
   draft: string,
 ): { changed: boolean; value: string | null } {
-  const normalized = normalizeHostDisplayName(draft)
-  const value = normalized === null || normalized === systemName ? null : normalized
-  return { changed: value !== currentCustomName, value }
+  const { changed, value } = resolveLocalHostNameCommit(currentCustomName, systemName, draft)
+  return { changed, value }
 }
 
 /** Reactive label for this computer across sidebar headers and host selectors. */

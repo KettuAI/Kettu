@@ -1,5 +1,5 @@
 import { parseDiffFromFile } from '@pierre/diffs'
-import type { ChangedFile, FileDiff } from '@shared/git'
+import { changeEntryKey, type ChangedFile, type FileDiff } from '@shared/git'
 
 /** Maximum diff lines rendered inside a file row's inline preview before truncating. */
 export const INLINE_DIFF_MAX_LINES = 200
@@ -37,24 +37,30 @@ export function toggleExpandedPath(open: ReadonlySet<string>, path: string): Rea
   return next
 }
 
-/** Drops expanded paths that are no longer present in the current change list. */
+/** Drops expanded paths/entry keys that are no longer present in the current change list. */
 export function pruneExpandedPaths(
   open: ReadonlySet<string>,
-  files: readonly Pick<ChangedFile, 'path'>[],
+  files: readonly (Pick<ChangedFile, 'path'> & Partial<Pick<ChangedFile, 'status'>>)[],
 ): ReadonlySet<string> {
   if (open.size === 0) return open
-  const present = new Set(files.map((file) => file.path))
+  const present = new Set<string>()
+  for (const file of files) {
+    present.add(file.path)
+    if (file.status !== undefined) {
+      present.add(changeEntryKey({ path: file.path, status: file.status }))
+    }
+  }
   let changed = false
-  for (const path of open) {
-    if (!present.has(path)) {
+  for (const key of open) {
+    if (!present.has(key)) {
       changed = true
       break
     }
   }
   if (!changed) return open
   const next = new Set<string>()
-  for (const path of open) {
-    if (present.has(path)) next.add(path)
+  for (const key of open) {
+    if (present.has(key)) next.add(key)
   }
   return next
 }

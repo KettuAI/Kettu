@@ -2,14 +2,23 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ConfigOption } from '@shared/thread'
 import type { AgentManager } from './agents'
-import { AgentRequestError, type SessionOptions, type SessionTarget } from './connection'
+import { deliveryContext } from './bots/delivery'
+import { CodexConnection } from './codex/connection'
+import {
+  AgentRequestError,
+  type ConnectionHooks,
+  type SessionOptions,
+  type SessionTarget,
+} from './connection'
 import { Diagnostics } from './diagnostics'
 import type { Projects } from './projects'
 import { hashPromptPrefixPayload, PromptPrefixStore } from './prompt-prefix-store'
 import type { ScratchFolders } from './scratch'
 import { SessionManager, type SessionEvents, type SessionManagerDeps } from './sessions'
 import { returnedFile, sessionsFile, type PromptPrefixPayload, type SessionRecord } from './storage'
+import { FakeAppServer, threadResponse, turn } from './testing/fake-app-server'
 import type { ThreadStore } from './threads/store'
 
 let dir: string
@@ -713,5 +722,903 @@ describe('SessionManager prompt prefix externalization and lifecycle', () => {
     await olderApp.load()
     await olderApp.flush()
     expect(await readdir(prefixDir)).toEqual(healedFiles)
+  })
+})
+
+describe('Bot frozen prompt prefix validation on upgrade and resume (#6863)', () => {
+  const LEGACY_INPLACE_BOT_CONTEXT = [
+    '<kettu-bot-work>',
+    'You are doing work for Kettu Bot "Ops" (@ops). This session changes code in its own git worktree on branch kettu/legacy-work; keep every change there and commit it.',
+    'Before delivering, run the checks the role file names.',
+    'When the checks pass, call report_delivery once with a one-line summary of what was done.',
+    '',
+    '## Role instructions (ROLE.md)',
+    '你只负责统筹调度和结果验证。收到新会话先读 `rules/triage.md`，再把具体任务分派给工作会话执行。',
+    '',
+    '## Delivery rules',
+    '- Run `pnpm test` before opening a PR into `dev`.',
+    '</kettu-bot-work>',
+  ].join('\n')
+
+  const MODERN_WORKTREE_BOT_CONTEXT = deliveryContext({
+    botName: 'Ops',
+    botHandle: 'ops',
+    branch: 'kettu/active-wt',
+    role: '## Delivery rules\n- Run `pnpm test` before opening a PR into `dev`.',
+  })
+
+  const MAIN_BOT_CONTEXT = [
+    '<kettu-bot-context>',
+    'You are Kettu Bot "Ops" (@ops, id=bot-ops).',
+    'This is your main chat.',
+    '',
+    '## Role instructions (ROLE.md)',
+    '你只负责统筹调度和结果验证。收到新会话先读 `rules/triage.md`，再把具体任务分派给工作会话执行。',
+    '</kettu-bot-context>',
+  ].join('\n')
+
+  function makeMemoryThreads(): ThreadStore {
+    const stored = new Map<
+      string,
+      { head: unknown; session: unknown; entries: Map<number, unknown> }
+    >()
+    return {
+      load: async (id: string) => {
+        const saved = stored.get(id)
+        if (!saved || !saved.head) return null
+        const entries = [...saved.entries.entries()]
+          .sort((a, b) => a[0] - b[0])
+          .map(([pos, entry]) => ({ pos, entry }))
+        return {
+          head: saved.head,
+          session: saved.session,
+          entries,
+          setAside: [],
+        } as never
+      },
+      write: async (id: string, change: unknown) => {
+        const delta = change as {
+          head?: unknown
+          session?: unknown
+          replace?: boolean
+          cut?: number
+          entries?: Array<{ pos: number; entry: unknown }>
+        }
+        let saved = stored.get(id)
+        if (!saved || delta.replace) {
+          saved = { head: delta.head, session: delta.session, entries: new Map() }
+          stored.set(id, saved)
+        }
+        if (delta.head !== undefined) saved.head = delta.head
+        if (delta.session !== undefined) saved.session = delta.session
+        if (delta.cut !== undefined) {
+          for (const pos of [...saved.entries.keys()]) {
+            if (pos >= delta.cut) saved.entries.delete(pos)
+          }
+        }
+        for (const item of delta.entries ?? []) {
+          saved.entries.set(item.pos, item.entry)
+        }
+      },
+      remove: async (ids: string[]) => {
+        for (const id of ids) stored.delete(id)
+      },
+      origins: async () => [],
+      usages: async () => ({}),
+    } as unknown as ThreadStore
+  }
+
+  function makeRecord(repoDir: string, overrides: Partial<SessionRecord>): SessionRecord {
+    return {
+      id: 'bot-work-1',
+      agentId: 'codex',
+      acpSessionId: 'thread-legacy-1',
+      projectPath: repoDir,
+      title: 'In-place Bot work',
+      createdAt: 1,
+      updatedAt: 2,
+      lastViewedAt: null,
+      parentId: null,
+      origin: 'bot_work',
+      bot: {
+        botId: 'bot-ops',
+        role: 'work',
+        requestId: 'req-1',
+        botName: 'Ops',
+        botHandle: 'ops',
+        sourceKind: 'main',
+      },
+      description: null,
+      branch: null,
+      ...overrides,
+    }
+  }
+
+  it('drops stale frozen botContext on Codex thread/resume for legacy in-place bot_work sessions on both direct resume and model switch', async () => {
+    const repoDir = path.join(dir, 'repo-codex-inplace')
+    await mkdir(repoDir, { recursive: true })
+    const prefixDir = path.join(dir, 'state', 'prompt-prefixes')
+    const store = new PromptPrefixStore(prefixDir, { log })
+
+    const legacyPayload: PromptPrefixPayload = {
+      memory: { text: '<kettu-memory>legacy-mem-v1</kettu-memory>' },
+      botContext: LEGACY_INPLACE_BOT_CONTEXT,
+    }
+    const controlPayload: PromptPrefixPayload = {
+      memory: { text: '<kettu-memory>control-mem-v1</kettu-memory>' },
+      botContext: null,
+    }
+    const { hash: legacyHash } = await store.put(legacyPayload)
+    const { hash: controlHash } = await store.put(controlPayload)
+
+    const seed = sessionsFile(dir, log)
+    seed.save({
+      version: 1,
+      sessions: [
+        // 1. Persisted v0.1.80 in-place Bot work session referencing stale external blob (direct resume).
+        makeRecord(repoDir, {
+          id: 'inplace-direct',
+          acpSessionId: 'thread-inplace-direct',
+          promptPrefixRef: { acpSessionId: 'thread-inplace-direct', hash: legacyHash },
+        }),
+        // 2. Persisted v0.1.80 in-place Bot work session with legacy inline snapshot (model switch before prompt).
+        makeRecord(repoDir, {
+          id: 'inplace-model-switch',
+          acpSessionId: 'thread-inplace-switch',
+          model: 'gpt-6.1-sol',
+          promptPrefixSnapshot: {
+            acpSessionId: 'thread-inplace-switch',
+            ...legacyPayload,
+          },
+        }),
+        // 3. Normal in-place Bot work control sample with botContext: null (must keep frozen memory).
+        makeRecord(repoDir, {
+          id: 'inplace-control',
+          acpSessionId: 'thread-inplace-control',
+          promptPrefixRef: { acpSessionId: 'thread-inplace-control', hash: controlHash },
+        }),
+      ],
+    })
+    await seed.flush()
+
+    const server = new FakeAppServer()
+    server.on('thread/resume', (params) =>
+      threadResponse(params.threadId as string, { cwd: repoDir }),
+    )
+    server.on('turn/start', (params, srv) => {
+      const started = turn(srv.nextTurnId())
+      queueMicrotask(() => {
+        srv.notify('turn/completed', {
+          threadId: params.threadId,
+          turn: { ...started, status: 'completed' },
+        })
+      })
+      return { turn: started }
+    })
+    const codexHooks: ConnectionHooks = {
+      traffic: () => {},
+      account: () => {},
+      balances: () => {},
+      codexCredits: () => {},
+      ignored: () => {},
+      log: () => {},
+    }
+    const codexConnection = new CodexConnection(server.transport, codexHooks, {
+      spec: {
+        command: '/opt/codex/bin/codex',
+        args: ['app-server'],
+        env: {},
+        shell: false,
+        display: { command: '/opt/codex/bin/codex', args: ['app-server'], env: {} },
+      },
+      env: { HOME: dir },
+      platform: 'darwin',
+    })
+    const init = await codexConnection.initialize('1.0.0')
+    const runtime = {
+      agentId: 'codex' as const,
+      kettu: true,
+      init,
+      connection: codexConnection,
+      harnessVersion: '1.0.0',
+    }
+
+    let liveMemory = '<kettu-memory>fresh-mem-v2</kettu-memory>'
+    const botWorkContextSpy = vi.fn(async () => MODERN_WORKTREE_BOT_CONTEXT)
+    const sessions = new SessionManager({
+      platform: 'darwin',
+      agents: {
+        has: () => true,
+        assertEnabled: () => {},
+        runningConfig: () => null,
+        environmentConfig: () => null,
+        sessionsChanged: () => {},
+        restoreConfig: (_agentId: string, config: ConfigOption[]) => config,
+        status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+        whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+        runtime: () => runtime,
+        ensureReady: async () => runtime,
+        name: () => 'Codex',
+        signedIn: () => {},
+        authRequired: () => {},
+        hasContext: () => false,
+        refreshLimits: async () => {},
+      } as unknown as AgentManager,
+      projects: {
+        list: () => [{ path: repoDir, name: 'repo', addedAt: 1, lastOpenedAt: 1 }],
+        find: (p: string) =>
+          p === repoDir ? { path: repoDir, name: 'repo', addedAt: 1, lastOpenedAt: 1 } : undefined,
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false } as unknown as ScratchFolders,
+      file: sessionsFile(dir, log),
+      returned: returnedFile(dir, log),
+      portOpen: () => false,
+      threads: makeMemoryThreads(),
+      reportsDir: path.join(dir, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events: new Proxy({} as SessionEvents, { get: () => () => {} }),
+      settings: () => ({ startModes: {} }) as never,
+      timings: { releaseHiddenMs: 20, releaseShownMs: 20, releaseUnusedMs: 20 },
+      memory: {
+        enabled: true,
+        index: async () => liveMemory,
+        save: async () => ({ id: 'm1', written: true }),
+        remove: async () => false,
+        undo: async () => false,
+      } as unknown as SessionManagerDeps['memory'],
+      botWorkContext: botWorkContextSpy,
+      mcp: {
+        servers: () => [
+          {
+            type: 'http',
+            name: 'kettu',
+            url: 'http://127.0.0.1:1/mcp',
+            headers: [],
+            prompt: ['<kettu-guide>Static Codex guide.</kettu-guide>'],
+          },
+        ],
+        library: () => [],
+        detached: () => {},
+        turnEnded: () => {},
+        guide: () => 'Static Codex guide.',
+      } as unknown as SessionManagerDeps['mcp'],
+    })
+    managers.push(sessions)
+
+    await sessions.load()
+    await sessions.flush()
+
+    // Startup migration proactively dropped stale bot_work refs/snapshots and swept the legacy blob,
+    // while keeping the clean control blob untouched.
+    expect(await readdir(prefixDir)).toEqual([`${controlHash}.json`])
+
+    // 1. Direct resume of the legacy in-place session: thread/resume developerInstructions MUST NOT
+    //    contain either coordinator ROLE.md directives or git worktree delivery instructions.
+    await sessions.prompt('inplace-direct', [{ type: 'text', text: 'Continue in place' }])
+    await vi.waitFor(() => expect(sessions.summary('inplace-direct').status).toBe('closed'))
+    await sessions.flush()
+
+    const directResume = server
+      .sent('thread/resume')
+      .find((params) => params.threadId === 'thread-inplace-direct')
+    expect(directResume).toBeDefined()
+    const directInstructions = String(directResume!.developerInstructions ?? '')
+    expect(directInstructions).toContain('<kettu-guide>Static Codex guide.</kettu-guide>')
+    expect(directInstructions).toContain('<kettu-memory>fresh-mem-v2</kettu-memory>')
+    expect(directInstructions).not.toContain('<kettu-bot-work>')
+    expect(directInstructions).not.toContain('report_delivery')
+    expect(directInstructions).not.toContain('## Role instructions (ROLE.md)')
+    expect(directInstructions).not.toContain('rules/triage.md')
+    expect(directInstructions).not.toContain('统筹调度')
+    expect(botWorkContextSpy).not.toHaveBeenCalled()
+
+    // Verify a clean prefix (botContext: null) was re-frozen and reused on the next follow-up turn.
+    liveMemory = '<kettu-memory>mutated-after-refreeze</kettu-memory>'
+    await sessions.prompt('inplace-direct', [{ type: 'text', text: 'Second turn in place' }])
+    await vi.waitFor(() => expect(sessions.summary('inplace-direct').status).toBe('closed'))
+    const directResumes = server
+      .sent('thread/resume')
+      .filter((params) => params.threadId === 'thread-inplace-direct')
+    expect(directResumes.length).toBeGreaterThanOrEqual(2)
+    const secondDirectInstructions = String(directResumes.at(-1)!.developerInstructions ?? '')
+    expect(secondDirectInstructions).toContain('<kettu-memory>fresh-mem-v2</kettu-memory>')
+    expect(secondDirectInstructions).not.toContain('mutated-after-refreeze')
+    expect(secondDirectInstructions).not.toContain('<kettu-bot-work>')
+    liveMemory = '<kettu-memory>fresh-mem-v2</kettu-memory>'
+
+    // 2. Model switch before follow-up on the second legacy in-place session: neither the resume
+    //    triggered by switching models nor the follow-up turn carries stale botContext.
+    await sessions.setConfigOption('inplace-model-switch', 'model', 'gpt-5.6-luna')
+    await sessions.prompt('inplace-model-switch', [
+      { type: 'text', text: 'Continue after model switch' },
+    ])
+    await vi.waitFor(() => expect(sessions.summary('inplace-model-switch').status).toBe('closed'))
+
+    const switchResumes = server
+      .sent('thread/resume')
+      .filter((params) => params.threadId === 'thread-inplace-switch')
+    expect(switchResumes.length).toBeGreaterThanOrEqual(1)
+    for (const resumeParams of switchResumes) {
+      const instructions = String(resumeParams.developerInstructions ?? '')
+      expect(instructions).not.toContain('<kettu-bot-work>')
+      expect(instructions).not.toContain('report_delivery')
+      expect(instructions).not.toContain('## Role instructions (ROLE.md)')
+      expect(instructions).not.toContain('rules/triage.md')
+      expect(instructions).not.toContain('统筹调度')
+    }
+
+    // 3. Normal control in-place session (botContext: null) retains its frozen v1 memory byte-for-byte
+    //    even though live memory changed to mutated-mem-v3.
+    liveMemory = '<kettu-memory>mutated-mem-v3</kettu-memory>'
+    await sessions.prompt('inplace-control', [{ type: 'text', text: 'Control follow-up' }])
+    await vi.waitFor(() => expect(sessions.summary('inplace-control').status).toBe('closed'))
+
+    const controlResume = server
+      .sent('thread/resume')
+      .find((params) => params.threadId === 'thread-inplace-control')
+    expect(controlResume).toBeDefined()
+    const controlInstructions = String(controlResume!.developerInstructions ?? '')
+    expect(controlInstructions).toContain('<kettu-memory>control-mem-v1</kettu-memory>')
+    expect(controlInstructions).not.toContain('mutated-mem-v3')
+    expect(controlInstructions).not.toContain('<kettu-bot-work>')
+    expect(botWorkContextSpy).not.toHaveBeenCalled()
+
+    server.close()
+  })
+
+  it('rejects stale frozen botContext directly in loadFrozenPromptPrefix and attachOptions without startup migration (including after model mutation and worktree removal)', async () => {
+    const repoDir = path.join(dir, 'repo-direct-check')
+    const removedWtDir = path.join(dir, 'wt-removed')
+    await mkdir(repoDir, { recursive: true })
+    await mkdir(removedWtDir, { recursive: true })
+    const prefixDir = path.join(dir, 'state', 'prompt-prefixes')
+    const store = new PromptPrefixStore(prefixDir, { log })
+
+    const legacyPayload: PromptPrefixPayload = {
+      memory: { text: '<kettu-memory>v1</kettu-memory>' },
+      botContext: LEGACY_INPLACE_BOT_CONTEXT,
+      systemPromptAppend: `<kettu-guide>\nStatic guide.\n</kettu-guide>\n\n<kettu-memory>v1</kettu-memory>\n\n${LEGACY_INPLACE_BOT_CONTEXT}`,
+    }
+    const cleanInPlacePayload: PromptPrefixPayload = {
+      memory: { text: '<kettu-memory>clean-v1</kettu-memory>' },
+      botContext: null,
+      systemPromptAppend:
+        '<kettu-guide>\nStatic guide.\n</kettu-guide>\n\n<kettu-memory>clean-v1</kettu-memory>',
+    }
+    const modernWorktreePayload: PromptPrefixPayload = {
+      memory: { text: '<kettu-memory>wt-v1</kettu-memory>' },
+      botContext: MODERN_WORKTREE_BOT_CONTEXT,
+      systemPromptAppend: `<kettu-guide>\nStatic guide.\n</kettu-guide>\n\n<kettu-memory>wt-v1</kettu-memory>\n\n${MODERN_WORKTREE_BOT_CONTEXT}`,
+    }
+    const { hash: legacyHash } = await store.put(legacyPayload)
+    const { hash: cleanHash } = await store.put(cleanInPlacePayload)
+    const { hash: modernWtHash } = await store.put(modernWorktreePayload)
+
+    const connection = {
+      isClosed: false,
+      systemPromptAppend: true,
+      ownInstructions: true,
+      closed: new Promise<void>(() => {}),
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+    }
+    const runtime = {
+      agentId: 'codex' as const,
+      kettu: true,
+      init: { capabilities: { resumeSession: true, mcpHttp: true } },
+      connection,
+      harnessVersion: '1.0.0',
+    }
+    const sessions = new SessionManager({
+      platform: 'darwin',
+      agents: {
+        has: () => true,
+        assertEnabled: () => {},
+        runningConfig: () => null,
+        environmentConfig: () => null,
+        sessionsChanged: () => {},
+        restoreConfig: (_agentId: string, config: ConfigOption[]) => config,
+        status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+        whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+        runtime: () => runtime,
+        ensureReady: async () => runtime,
+        name: () => 'Codex',
+        signedIn: () => {},
+        authRequired: () => {},
+        hasContext: () => false,
+        refreshLimits: async () => {},
+      } as unknown as AgentManager,
+      projects: {
+        list: () => [{ path: repoDir, name: 'repo', addedAt: 1, lastOpenedAt: 1 }],
+        find: (p: string) =>
+          p === repoDir ? { path: repoDir, name: 'repo', addedAt: 1, lastOpenedAt: 1 } : undefined,
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false } as unknown as ScratchFolders,
+      file: sessionsFile(dir, log),
+      returned: returnedFile(dir, log),
+      portOpen: () => false,
+      threads: makeMemoryThreads(),
+      reportsDir: path.join(dir, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events: new Proxy({} as SessionEvents, { get: () => () => {} }),
+      settings: () => ({ startModes: {} }) as never,
+      memory: {
+        enabled: true,
+        index: async () => '<kettu-memory>live-v2</kettu-memory>',
+        save: async () => ({ id: 'm1', written: true }),
+        remove: async () => false,
+        undo: async () => false,
+      } as unknown as SessionManagerDeps['memory'],
+      botWorkContext: async () => MODERN_WORKTREE_BOT_CONTEXT,
+      mcp: {
+        servers: () => [{ type: 'http', name: 'kettu', url: 'http://127.0.0.1:1/mcp' }],
+        library: () => [],
+        detached: () => {},
+        turnEnded: () => {},
+        guide: () => 'Static guide.',
+      } as unknown as SessionManagerDeps['mcp'],
+    })
+    managers.push(sessions)
+
+    type InternalPrefixApi = {
+      loadFrozenPromptPrefix(
+        record: SessionRecord,
+        freshPrefix: boolean,
+      ): Promise<PromptPrefixPayload | null>
+      attachOptions(
+        sessionId: string,
+        record: SessionRecord,
+        rt: typeof runtime,
+        options?: { freshPrefix?: boolean },
+      ): Promise<SessionOptions>
+    }
+    const internal = sessions as unknown as InternalPrefixApi
+
+    // 1. Offline/direct call on stale in-place record (before and after changing record.model):
+    //    loadFrozenPromptPrefix returns null and attachOptions emits no botContext or <kettu-bot-work>.
+    const staleRecordBefore = makeRecord(repoDir, {
+      id: 'offline-stale',
+      acpSessionId: 'thread-offline-stale',
+      model: 'gpt-6.1-sol',
+      promptPrefixRef: { acpSessionId: 'thread-offline-stale', hash: legacyHash },
+    })
+    expect(await internal.loadFrozenPromptPrefix(staleRecordBefore, false)).toBeNull()
+    expect(staleRecordBefore.promptPrefixRef).toBeUndefined()
+
+    const staleRecordAfterModelSwitch = makeRecord(repoDir, {
+      id: 'offline-stale-model',
+      acpSessionId: 'thread-offline-stale',
+      model: 'gpt-5.6-luna',
+      promptPrefixRef: { acpSessionId: 'thread-offline-stale', hash: legacyHash },
+    })
+    const attachAfterSwitch = await internal.attachOptions(
+      staleRecordAfterModelSwitch.id,
+      staleRecordAfterModelSwitch,
+      runtime,
+    )
+    expect(attachAfterSwitch.botContext).toBeUndefined()
+    expect(attachAfterSwitch.systemPromptAppend ?? '').not.toContain('<kettu-bot-work>')
+    expect(attachAfterSwitch.systemPromptAppend ?? '').not.toContain('report_delivery')
+    expect(attachAfterSwitch.systemPromptAppend ?? '').not.toContain(
+      '## Role instructions (ROLE.md)',
+    )
+
+    // 2. Trailing <kettu-bot-work> embedded only in systemPromptAppend (botContext: null) on an
+    //    in-place bot_work session is also rejected.
+    const appendOnlyStale = makeRecord(repoDir, {
+      id: 'offline-append-only',
+      acpSessionId: 'thread-append-only',
+      promptPrefixSnapshot: {
+        acpSessionId: 'thread-append-only',
+        memory: { text: '<kettu-memory>v1</kettu-memory>' },
+        botContext: null,
+        systemPromptAppend: `<kettu-guide>\nStatic guide.\n</kettu-guide>\n\n${MODERN_WORKTREE_BOT_CONTEXT}`,
+      },
+    })
+    expect(await internal.loadFrozenPromptPrefix(appendOnlyStale, false)).toBeNull()
+
+    // 3. Previously active worktree bot_work session whose worktree was removed must not reuse
+    //    its old frozen <kettu-bot-work> prefix.
+    const removedWorktreeRecord = makeRecord(repoDir, {
+      id: 'removed-wt-work',
+      acpSessionId: 'thread-removed-wt',
+      branch: 'kettu/active-wt',
+      worktree: {
+        path: removedWtDir,
+        branch: 'kettu/active-wt',
+        base: 'dev',
+        baseOid: 'a'.repeat(40),
+        removed: 'worktree',
+      },
+      promptPrefixRef: { acpSessionId: 'thread-removed-wt', hash: modernWtHash },
+    })
+    const attachRemovedWt = await internal.attachOptions(
+      removedWorktreeRecord.id,
+      removedWorktreeRecord,
+      runtime,
+    )
+    expect(attachRemovedWt.botContext).toBeUndefined()
+    expect(attachRemovedWt.systemPromptAppend ?? '').not.toContain('<kettu-bot-work>')
+    expect(removedWorktreeRecord.promptPrefixRef).toBeUndefined()
+
+    // 4. Mismatched Bot tags across roles (bot_main with <kettu-bot-work>, or active-worktree
+    //    bot_work with <kettu-bot-context>) are also rejected.
+    const mainWithWorkTag = makeRecord(repoDir, {
+      id: 'offline-main-wrong-tag',
+      acpSessionId: 'thread-main-wrong-tag',
+      origin: 'bot_main',
+      bot: { botId: 'bot-ops', role: 'main', botName: 'Ops', botHandle: 'ops' },
+      promptPrefixRef: { acpSessionId: 'thread-main-wrong-tag', hash: modernWtHash },
+    })
+    expect(await internal.loadFrozenPromptPrefix(mainWithWorkTag, false)).toBeNull()
+
+    const workWithMainTag = makeRecord(repoDir, {
+      id: 'offline-work-wrong-tag',
+      acpSessionId: 'thread-work-wrong-tag',
+      branch: 'kettu/active-wt',
+      worktree: {
+        path: removedWtDir,
+        branch: 'kettu/active-wt',
+        base: 'dev',
+        baseOid: 'b'.repeat(40),
+      },
+      promptPrefixSnapshot: {
+        acpSessionId: 'thread-work-wrong-tag',
+        memory: { text: '<kettu-memory>v1</kettu-memory>' },
+        botContext: MAIN_BOT_CONTEXT,
+      },
+    })
+    expect(await internal.loadFrozenPromptPrefix(workWithMainTag, false)).toBeNull()
+
+    // 5. Normal in-place control sample (botContext: null) hits frozen cache byte-for-byte before
+    //    and after model change.
+    const cleanRecord = makeRecord(repoDir, {
+      id: 'offline-clean',
+      acpSessionId: 'thread-offline-clean',
+      model: 'gpt-5.6-luna',
+      promptPrefixRef: { acpSessionId: 'thread-offline-clean', hash: cleanHash },
+    })
+    const loadedClean = await internal.loadFrozenPromptPrefix(cleanRecord, false)
+    expect(loadedClean).toEqual(cleanInPlacePayload)
+    const attachClean = await internal.attachOptions(cleanRecord.id, cleanRecord, runtime)
+    expect(attachClean.botContext).toBeUndefined()
+    expect(attachClean.memory).toEqual(cleanInPlacePayload.memory)
+    expect(attachClean.systemPromptAppend).toBe(cleanInPlacePayload.systemPromptAppend)
+  })
+
+  it('keeps valid active-worktree bot_work, bot_main, and user memory caches intact while upgrading legacy ROLE.md worktree prefixes', async () => {
+    const repoDir = path.join(dir, 'repo-preserve-valid')
+    const activeWtDir = path.join(dir, 'wt-active')
+    const legacyLocalWtDir = path.join(dir, 'wt-legacy-local')
+    const legacyRemoteWtDir = path.join(dir, 'wt-legacy-remote')
+    await Promise.all([
+      mkdir(repoDir, { recursive: true }),
+      mkdir(activeWtDir, { recursive: true }),
+      mkdir(legacyLocalWtDir, { recursive: true }),
+      mkdir(legacyRemoteWtDir, { recursive: true }),
+    ])
+    const prefixDir = path.join(dir, 'state', 'prompt-prefixes')
+    const store = new PromptPrefixStore(prefixDir, { log })
+
+    const modernWtPayload: PromptPrefixPayload = {
+      memory: { text: '<kettu-memory>wt-frozen-v1</kettu-memory>' },
+      botContext: MODERN_WORKTREE_BOT_CONTEXT,
+      systemPromptAppend: `<kettu-guide>\nStatic guide.\n</kettu-guide>\n\n<kettu-memory>wt-frozen-v1</kettu-memory>\n\n${MODERN_WORKTREE_BOT_CONTEXT}`,
+    }
+    const legacyWtPayload: PromptPrefixPayload = {
+      memory: { text: '<kettu-memory>legacy-wt-v1</kettu-memory>' },
+      botContext: LEGACY_INPLACE_BOT_CONTEXT,
+      systemPromptAppend: `<kettu-guide>\nStatic guide.\n</kettu-guide>\n\n<kettu-memory>legacy-wt-v1</kettu-memory>\n\n${LEGACY_INPLACE_BOT_CONTEXT}`,
+    }
+    const mainBotPayload: PromptPrefixPayload = {
+      memory: { text: '<kettu-memory>main-frozen-v1</kettu-memory>' },
+      botContext: MAIN_BOT_CONTEXT,
+      systemPromptAppend: `<kettu-guide>\nStatic guide.\n</kettu-guide>\n\n<kettu-memory>main-frozen-v1</kettu-memory>\n\n${MAIN_BOT_CONTEXT}`,
+    }
+    const userMentioningTagsPayload: PromptPrefixPayload = {
+      memory: {
+        text: '<kettu-memory>\nNote: fixed <kettu-bot-work> and <kettu-bot-context> leakage.\n</kettu-memory>',
+      },
+      botContext: null,
+      systemPromptAppend:
+        '<kettu-guide>\nStatic guide.\n</kettu-guide>\n\n<kettu-memory>\nNote: fixed <kettu-bot-work> and <kettu-bot-context> leakage.\n</kettu-memory>',
+    }
+    const leakedUserPayload: PromptPrefixPayload = {
+      memory: { text: '<kettu-memory>leaked-user-v1</kettu-memory>' },
+      botContext: MODERN_WORKTREE_BOT_CONTEXT,
+      systemPromptAppend: `<kettu-guide>\nStatic guide.\n</kettu-guide>\n\n${MODERN_WORKTREE_BOT_CONTEXT}`,
+    }
+
+    const { hash: modernWtHash } = await store.put(modernWtPayload)
+    const { hash: legacyWtHash } = await store.put(legacyWtPayload)
+    const { hash: mainBotHash } = await store.put(mainBotPayload)
+    const { hash: userTagsHash } = await store.put(userMentioningTagsPayload)
+    const { hash: leakedUserHash } = await store.put(leakedUserPayload)
+
+    const seed = sessionsFile(dir, log)
+    seed.save({
+      version: 1,
+      sessions: [
+        // 1. Valid active-worktree bot_work (post-#6628): MUST preserve frozen prefix byte-for-byte.
+        makeRecord(repoDir, {
+          id: 'wt-valid',
+          agentId: 'claude-code',
+          acpSessionId: 'acp-wt-valid',
+          branch: 'kettu/active-wt',
+          worktree: {
+            path: activeWtDir,
+            branch: 'kettu/active-wt',
+            base: 'dev',
+            baseOid: 'b'.repeat(40),
+          },
+          promptPrefixRef: { acpSessionId: 'acp-wt-valid', hash: modernWtHash },
+        }),
+        // 2. Legacy pre-#6628 active-worktree local bot_work: MUST upgrade to clean delivery context.
+        makeRecord(repoDir, {
+          id: 'wt-legacy-local',
+          agentId: 'claude-code',
+          acpSessionId: 'acp-wt-legacy-local',
+          branch: 'kettu/legacy-work',
+          worktree: {
+            path: legacyLocalWtDir,
+            branch: 'kettu/legacy-work',
+            base: 'dev',
+            baseOid: 'c'.repeat(40),
+          },
+          promptPrefixRef: { acpSessionId: 'acp-wt-legacy-local', hash: legacyWtHash },
+        }),
+        // 3. Legacy pre-#6628 active-worktree remote bot_work: MUST sanitize persisted record.botContext.
+        makeRecord(repoDir, {
+          id: 'wt-legacy-remote',
+          agentId: 'claude-code',
+          acpSessionId: 'acp-wt-legacy-remote',
+          branch: 'kettu/legacy-work',
+          bot: {
+            botId: 'bot-ops',
+            role: 'work',
+            requestId: 'req-remote',
+            homeHostId: 'host-home',
+            botName: 'Ops',
+            botHandle: 'ops',
+            sourceKind: 'main',
+          },
+          botContext: LEGACY_INPLACE_BOT_CONTEXT,
+          worktree: {
+            path: legacyRemoteWtDir,
+            branch: 'kettu/legacy-work',
+            base: 'dev',
+            baseOid: 'd'.repeat(40),
+          },
+          promptPrefixRef: { acpSessionId: 'acp-wt-legacy-remote', hash: legacyWtHash },
+        }),
+        // 4. Normal bot_main session with ROLE.md inside <kettu-bot-context>: MUST keep frozen prefix.
+        makeRecord(repoDir, {
+          id: 'bot-main-valid',
+          agentId: 'claude-code',
+          acpSessionId: 'acp-bot-main',
+          origin: 'bot_main',
+          bot: {
+            botId: 'bot-ops',
+            role: 'main',
+            botName: 'Ops',
+            botHandle: 'ops',
+          },
+          promptPrefixRef: { acpSessionId: 'acp-bot-main', hash: mainBotHash },
+        }),
+        // 5. Normal user session whose memory mentions `<kettu-bot-work>`: MUST NOT false-positive.
+        {
+          id: 'user-mentioning-tags',
+          agentId: 'claude-code',
+          acpSessionId: 'acp-user-tags',
+          projectPath: repoDir,
+          title: 'User discussing tags',
+          createdAt: 1,
+          updatedAt: 2,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: 'dev',
+          promptPrefixRef: { acpSessionId: 'acp-user-tags', hash: userTagsHash },
+        },
+        // 6. Regular user session with a leaked frozen botContext: MUST drop it on resume.
+        {
+          id: 'user-leaked-bot',
+          agentId: 'claude-code',
+          acpSessionId: 'acp-user-leaked',
+          projectPath: repoDir,
+          title: 'Legacy copied user session',
+          createdAt: 1,
+          updatedAt: 2,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: 'dev',
+          promptPrefixRef: { acpSessionId: 'acp-user-leaked', hash: leakedUserHash },
+        },
+      ],
+    })
+    await seed.flush()
+
+    const resumeCalls = new Map<string, SessionOptions[]>()
+    const connection = {
+      isClosed: false,
+      systemPromptAppend: true,
+      ownInstructions: true,
+      closed: new Promise<void>(() => {}),
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: vi.fn(async () => ({ sessionId: 'acp-unused', config: [] })),
+      resumeSession: vi.fn(async (sid: string, _cwd: string, options: SessionOptions) => {
+        const list = resumeCalls.get(sid) ?? []
+        list.push(options)
+        resumeCalls.set(sid, list)
+        return { config: [] }
+      }),
+      closeSession: vi.fn(async () => {}),
+      prompt: vi.fn(async () => ({ stopReason: 'end_turn' as const, tokens: null })),
+      cancel: async () => {},
+    }
+    const runtime = {
+      agentId: 'claude-code' as const,
+      kettu: true,
+      init: { capabilities: { resumeSession: true, closeSession: true, mcpHttp: true } },
+      connection,
+      harnessVersion: '1.0.0',
+    }
+    let liveMemory = '<kettu-memory>changed-live-v2</kettu-memory>'
+    let liveMainBotContext = '<kettu-bot-context>changed-main-v2</kettu-bot-context>'
+    let liveWorkContext = deliveryContext({
+      botName: 'Ops',
+      botHandle: 'ops',
+      branch: 'kettu/legacy-work',
+      role: '## Delivery rules\n- Run `pnpm lint` and open a PR into `dev`.',
+    })
+
+    const sessions = new SessionManager({
+      platform: 'darwin',
+      agents: {
+        has: () => true,
+        assertEnabled: () => {},
+        runningConfig: () => null,
+        environmentConfig: () => null,
+        sessionsChanged: () => {},
+        restoreConfig: (_agentId: string, config: ConfigOption[]) => config,
+        status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+        whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+        runtime: () => runtime,
+        ensureReady: async () => runtime,
+        name: () => 'Claude Code',
+        signedIn: () => {},
+        authRequired: () => {},
+        hasContext: () => false,
+        refreshLimits: async () => {},
+      } as unknown as AgentManager,
+      projects: {
+        list: () => [{ path: repoDir, name: 'repo', addedAt: 1, lastOpenedAt: 1 }],
+        find: (p: string) =>
+          p === repoDir ? { path: repoDir, name: 'repo', addedAt: 1, lastOpenedAt: 1 } : undefined,
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false } as unknown as ScratchFolders,
+      file: sessionsFile(dir, log),
+      returned: returnedFile(dir, log),
+      portOpen: () => false,
+      threads: makeMemoryThreads(),
+      reportsDir: path.join(dir, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events: new Proxy({} as SessionEvents, { get: () => () => {} }),
+      settings: () => ({ startModes: {} }) as never,
+      timings: { releaseHiddenMs: 20, releaseShownMs: 20, releaseUnusedMs: 20 },
+      memory: {
+        enabled: true,
+        index: async () => liveMemory,
+        save: async () => ({ id: 'm1', written: true }),
+        remove: async () => false,
+        undo: async () => false,
+      } as unknown as SessionManagerDeps['memory'],
+      botMainContext: async () => liveMainBotContext,
+      botWorkContext: async (_botId: string, sessionId: string) =>
+        sessionId === 'wt-legacy-remote' ? null : liveWorkContext,
+      mcp: {
+        servers: () => [{ type: 'http', name: 'kettu', url: 'http://127.0.0.1:1/mcp' }],
+        library: () => [],
+        detached: () => {},
+        turnEnded: () => {},
+        guide: () => 'Static guide.',
+      } as unknown as SessionManagerDeps['mcp'],
+    })
+    managers.push(sessions)
+
+    await sessions.load()
+    await sessions.flush()
+
+    // 1. Valid active-worktree bot_work preserves its frozen prefix byte-for-byte.
+    await sessions.prompt('wt-valid', [{ type: 'text', text: 'Resume valid worktree' }])
+    await vi.waitFor(() => expect(sessions.summary('wt-valid').status).toBe('closed'))
+    const wtValidCall = resumeCalls.get('acp-wt-valid')![0]!
+    expect(wtValidCall.botContext).toBe(modernWtPayload.botContext)
+    expect(wtValidCall.memory).toEqual(modernWtPayload.memory)
+    expect(wtValidCall.systemPromptAppend).toBe(modernWtPayload.systemPromptAppend)
+
+    // 2. Legacy pre-#6628 active-worktree local bot_work upgrades to clean post-#6628 delivery
+    //    context, re-freezes it, and keeps the newly frozen prefix stable on subsequent resumes.
+    await sessions.prompt('wt-legacy-local', [{ type: 'text', text: 'Resume legacy local wt' }])
+    await vi.waitFor(() => expect(sessions.summary('wt-legacy-local').status).toBe('closed'))
+    const localUpgradeCall = resumeCalls.get('acp-wt-legacy-local')![0]!
+    expect(localUpgradeCall.botContext).toBe(liveWorkContext)
+    expect(localUpgradeCall.botContext).toContain('<kettu-bot-work>')
+    expect(localUpgradeCall.botContext).not.toContain('## Role instructions (ROLE.md)')
+    expect(localUpgradeCall.botContext).not.toContain('rules/triage.md')
+    expect(localUpgradeCall.systemPromptAppend).not.toContain('## Role instructions (ROLE.md)')
+
+    // Mutate live work context & memory, then resume again: must hit newly re-frozen cache.
+    const frozenAfterLocalUpgrade = localUpgradeCall.botContext
+    liveWorkContext = '<kettu-bot-work>\nmutated-after-upgrade\n</kettu-bot-work>'
+    liveMemory = '<kettu-memory>mutated-after-upgrade</kettu-memory>'
+    await sessions.prompt('wt-legacy-local', [{ type: 'text', text: 'Second turn after upgrade' }])
+    await vi.waitFor(() => expect(resumeCalls.get('acp-wt-legacy-local')).toHaveLength(2))
+    await vi.waitFor(() => expect(sessions.summary('wt-legacy-local').status).toBe('closed'))
+    expect(resumeCalls.get('acp-wt-legacy-local')![1]!.botContext).toBe(frozenAfterLocalUpgrade)
+    expect(resumeCalls.get('acp-wt-legacy-local')![1]!.memory).toEqual(localUpgradeCall.memory)
+
+    // 3. Legacy pre-#6628 active-worktree remote bot_work sanitizes persisted record.botContext,
+    //    re-freezes it, and does not cache-miss on subsequent resumes.
+    await sessions.prompt('wt-legacy-remote', [{ type: 'text', text: 'Resume legacy remote wt' }])
+    await vi.waitFor(() => expect(sessions.summary('wt-legacy-remote').status).toBe('closed'))
+    const remoteUpgradeCall = resumeCalls.get('acp-wt-legacy-remote')![0]!
+    expect(remoteUpgradeCall.botContext).toContain('<kettu-bot-work>')
+    expect(remoteUpgradeCall.botContext).toContain(
+      '## Delivery & check rules (apply only when changing code)',
+    )
+    expect(remoteUpgradeCall.botContext).toContain(
+      'Run `pnpm test` before opening a PR into `dev`.',
+    )
+    expect(remoteUpgradeCall.botContext).not.toContain('## Role instructions (ROLE.md)')
+    expect(remoteUpgradeCall.botContext).not.toContain('rules/triage.md')
+
+    liveMemory = '<kettu-memory>mutated-again-v4</kettu-memory>'
+    await sessions.prompt('wt-legacy-remote', [{ type: 'text', text: 'Second remote turn' }])
+    await vi.waitFor(() => expect(resumeCalls.get('acp-wt-legacy-remote')).toHaveLength(2))
+    await vi.waitFor(() => expect(sessions.summary('wt-legacy-remote').status).toBe('closed'))
+    expect(resumeCalls.get('acp-wt-legacy-remote')![1]!.botContext).toBe(
+      remoteUpgradeCall.botContext,
+    )
+    expect(resumeCalls.get('acp-wt-legacy-remote')![1]!.memory).toEqual(remoteUpgradeCall.memory)
+
+    // 4. Normal bot_main session preserves its frozen <kettu-bot-context> (with ROLE.md) byte-for-byte.
+    liveMainBotContext = '<kettu-bot-context>mutated-main-v3</kettu-bot-context>'
+    await sessions.prompt('bot-main-valid', [{ type: 'text', text: 'Resume bot main' }])
+    await vi.waitFor(() => expect(sessions.summary('bot-main-valid').status).toBe('closed'))
+    const mainCall = resumeCalls.get('acp-bot-main')![0]!
+    expect(mainCall.botContext).toBe(mainBotPayload.botContext)
+    expect(mainCall.memory).toEqual(mainBotPayload.memory)
+    expect(mainCall.systemPromptAppend).toBe(mainBotPayload.systemPromptAppend)
+
+    // 5. Normal user session whose memory mentions `<kettu-bot-work>` preserves its frozen prefix.
+    await sessions.prompt('user-mentioning-tags', [{ type: 'text', text: 'Resume user tags' }])
+    await vi.waitFor(() => expect(sessions.summary('user-mentioning-tags').status).toBe('closed'))
+    const userTagsCall = resumeCalls.get('acp-user-tags')![0]!
+    expect(userTagsCall.botContext).toBeUndefined()
+    expect(userTagsCall.memory).toEqual(userMentioningTagsPayload.memory)
+    expect(userTagsCall.systemPromptAppend).toBe(userMentioningTagsPayload.systemPromptAppend)
+
+    // 6. Regular user session with a leaked frozen botContext drops it and never injects it.
+    await sessions.prompt('user-leaked-bot', [{ type: 'text', text: 'Resume leaked user' }])
+    await vi.waitFor(() => expect(sessions.summary('user-leaked-bot').status).toBe('closed'))
+    const leakedUserCall = resumeCalls.get('acp-user-leaked')![0]!
+    expect(leakedUserCall.botContext).toBeUndefined()
+    expect(leakedUserCall.systemPromptAppend ?? '').not.toContain('<kettu-bot-work>')
   })
 })

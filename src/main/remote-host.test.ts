@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MainToRemoteHost, RemoteHostToMain } from '@shared/host-control'
+import { deviceId } from '@shared/remote/device'
 import type { ClientRelayNodes } from '@shared/remote/hosts'
+import { importKeyPair } from '@shared/remote/noise'
 import type { UtilityHostConfig } from './utility-host'
 
 const fakeHosts = vi.hoisted(() => ({
@@ -991,6 +993,109 @@ describe('RemoteHost change queue failure isolation (#6938)', () => {
       })
     }
     await expect(closeErr).rejects.toThrow('Tunnel still busy')
+
+    await host.stop()
+  })
+
+  it('derives and exposes hostId while remote access is enabled and clears it when disabled or reset (#7686)', async () => {
+    const keyA = Buffer.alloc(32, 11)
+    const keyB = Buffer.alloc(32, 22)
+    const expectedA = await deviceId((await importKeyPair(keyA)).publicKey)
+    const expectedB = await deviceId((await importKeyPair(keyB)).publicKey)
+    let activeKey = keyA.toString('base64')
+    const hostsChanged = vi.fn()
+
+    const host = new RemoteHost({
+      userDataPath: '/tmp/kettu-test',
+      appVersion: '0.1.86',
+      relayUrl: 'https://relay.kettu.test',
+      pushUrl: 'https://push.kettu.test',
+      identity: vi.fn(async () => ({ privateKey: activeKey, plainText: false })),
+      newIdentity: vi.fn(async () => {
+        activeKey = keyB.toString('base64')
+      }),
+      relayKey: vi.fn(async () => ({ privateKey: 'relay-key', plainText: false })),
+      newRelayKey: vi.fn(async () => {}),
+      deviceKey: vi.fn(async () => ({
+        privateKey: Buffer.alloc(32, 7).toString('base64'),
+        plainText: false,
+      })),
+      devicePlatform: vi.fn(async () => 'macOS 27.0'),
+      hostsKnown: vi.fn(async () => true),
+      hostName: () => 'Test Host',
+      devices: vi.fn(async () => ({
+        list: () => [],
+        remove: async () => false,
+        rename: async () => false,
+        activity: () => [],
+        flush: async () => {},
+      })),
+      direct: () => ({ enabled: false, mode: 'lan', port: 0 }) as never,
+      terminal: () => true,
+      relay: () => ({ enabled: true, own: null }) as never,
+      useOwnRelay: vi.fn(),
+      discoverable: () => false,
+      openPort: () => null,
+      openTerminalPort: () => null,
+      hostsChanged,
+    })
+
+    expect(host.hostId).toBeNull()
+
+    await host.setEnabled(true)
+    expect(host.hostId).toBe(expectedA)
+    expect(host.deviceId).not.toBe(expectedA)
+    expect(hostsChanged).toHaveBeenCalled()
+
+    // Turning Remote access off immediately clears hostId and notifies hostsChanged.
+    hostsChanged.mockClear()
+    const disablePromise = host.setEnabled(false)
+    await vi.waitFor(() => {
+      const child = fakeHosts.instances[0]!
+      const stopReq = child.posted.find((m) => m.type === 'remote-host:stop-serving')
+      expect(stopReq).toBeDefined()
+      if (stopReq?.type === 'remote-host:stop-serving') {
+        child.emit({ type: 'remote-host:stop-serving', requestId: stopReq.requestId })
+      }
+    })
+    await disablePromise
+    expect(host.hostId).toBeNull()
+    expect(hostsChanged).toHaveBeenCalled()
+
+    // Re-enabling restores hostId; resetting identity rotates it to the new key's id.
+    await host.setEnabled(true)
+    expect(host.hostId).toBe(expectedA)
+    const child = fakeHosts.instances[0]!
+    child.emit({
+      type: 'remote-host:status',
+      status: {
+        publicKey: Buffer.from((await importKeyPair(keyA)).publicKey).toString('base64'),
+        plainTextKey: false,
+        devices: [],
+        online: [],
+        refused: 0,
+        direct: { state: 'off' },
+        relays: [],
+      },
+    })
+    const resetPromise = host.reset()
+    await vi.waitFor(() => {
+      const resetReq = child.posted.find((m) => m.type === 'remote-host:reset')
+      expect(resetReq).toBeDefined()
+      if (resetReq?.type === 'remote-host:reset') {
+        child.emit({ type: 'remote-host:reset', requestId: resetReq.requestId })
+      }
+    })
+    await vi.waitFor(() => {
+      const stopReqs = child.posted.filter((m) => m.type === 'remote-host:stop-serving')
+      expect(stopReqs.length).toBeGreaterThanOrEqual(2)
+      const latestStop = stopReqs[stopReqs.length - 1]!
+      if (latestStop.type === 'remote-host:stop-serving') {
+        child.emit({ type: 'remote-host:stop-serving', requestId: latestStop.requestId })
+      }
+    })
+    await resetPromise
+    expect(host.hostId).toBe(expectedB)
 
     await host.stop()
   })

@@ -91,7 +91,8 @@ export function daemonUserAgent(version: string, platform: string, arch: string)
 
 /**
  * The versions folder of a package the install script installed, which runs from
- * `<versions>/<version>/daemon`; null for a daemon run from a build, such as a checkout's out/.
+ * `<versions>/<version>/daemon` (or `<versions>/current/daemon` on macOS); null for a daemon run
+ * from a build, such as a checkout's out/.
  */
 export function installedVersions(bundleDir: string): string | null {
   const versions = path.dirname(path.dirname(bundleDir))

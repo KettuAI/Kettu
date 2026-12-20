@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   formatCatalogPublisher,
+  inferMcpCategory,
   inferSkillScenario,
   scoreSearchCandidate,
   splitHighlightSegments,
@@ -17,15 +18,59 @@ describe('formatCatalogPublisher', () => {
     expect(formatCatalogPublisher('www.notion.so')).toBe('Notion')
     expect(formatCatalogPublisher('stripe.com')).toBe('Stripe')
     expect(formatCatalogPublisher('upstash')).toBe('Upstash')
+    expect(formatCatalogPublisher('klingai-dev')).toBe('Kling AI')
+    expect(formatCatalogPublisher('kling.ai')).toBe('Kling AI')
+    expect(formatCatalogPublisher('klingai.com')).toBe('Kling AI')
   })
 
   it('falls back to github owner from server id when publisher is blank', () => {
     expect(formatCatalogPublisher('', 'io.github.getsentry/sentry-mcp')).toBe('Sentry')
+    expect(formatCatalogPublisher('', 'io.github.klingai-dev/kling-ai')).toBe('Kling AI')
     expect(formatCatalogPublisher('', 'io.github.acme/custom-mcp')).toBe('acme')
   })
 
   it('preserves unknown publisher names verbatim', () => {
     expect(formatCatalogPublisher('Acme Labs')).toBe('Acme Labs')
+  })
+})
+
+describe('inferMcpCategory', () => {
+  it('classifies MCP servers into the five kind-page use categories', () => {
+    expect(
+      inferMcpCategory({
+        id: 'io.github.github/github-mcp-server',
+        title: 'GitHub',
+        sectionId: 'development',
+      }),
+    ).toBe('development')
+    expect(
+      inferMcpCategory({
+        id: 'com.figma.mcp/mcp',
+        title: 'Figma MCP Server',
+        sectionId: 'design',
+      }),
+    ).toBe('design')
+    expect(
+      inferMcpCategory({
+        id: 'com.supabase/mcp',
+        title: 'Supabase',
+        sectionId: 'data',
+      }),
+    ).toBe('data')
+    expect(
+      inferMcpCategory({
+        id: 'com.notion/mcp',
+        title: 'Notion',
+        sectionId: 'productivity',
+      }),
+    ).toBe('productivity')
+    expect(
+      inferMcpCategory({
+        id: 'com.slack/mcp',
+        title: 'Slack alerts',
+        description: 'Send channel notifications and bot alerts',
+      }),
+    ).toBe('bots')
   })
 })
 

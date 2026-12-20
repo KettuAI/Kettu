@@ -1,5 +1,7 @@
 // 对外开放 Kettu 内置 MCP 的共享契约：配置、状态、归属标识与端口校验常量。
 
+import { CLI_AGENTS_STARTER } from './cli-agents'
+
 /** 外部 MCP 客户端通过 `kettu mcp connect kettu` 连接时使用的保留服务器名。 */
 export const EXTERNAL_MCP_SERVER_NAME = 'kettu'
 
@@ -61,11 +63,13 @@ export interface ExternalMcpStatus {
   activeConnections: number
 }
 
-/** 判断一个 `startedBy` 或 `sessionId` 是否属于外部 MCP 调用方。 */
+/** 判断一个 `startedBy` 或 `sessionId` 是否属于外部调用方（外部 MCP 或本机 CLI）。 */
 export function isExternalStarter(value: string | null | undefined): boolean {
   return (
     typeof value === 'string' &&
-    (value === EXTERNAL_MCP_STARTER || value.startsWith(EXTERNAL_MCP_CONN_PREFIX))
+    (value === EXTERNAL_MCP_STARTER ||
+      value === CLI_AGENTS_STARTER ||
+      value.startsWith(EXTERNAL_MCP_CONN_PREFIX))
   )
 }
 

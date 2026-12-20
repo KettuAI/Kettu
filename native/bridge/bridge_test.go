@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 )
 
@@ -39,6 +41,24 @@ func TestLoopbackListenHostValidation(t *testing.T) {
 		if isLoopbackListenHost(denied) {
 			t.Fatalf("expected non-loopback host %q to be rejected", denied)
 		}
+	}
+}
+
+func TestPortBindConflictDetection(t *testing.T) {
+	if !isAddrInUse(syscall.EADDRINUSE) {
+		t.Fatalf("expected syscall.EADDRINUSE to be classified as addr in use")
+	}
+	if !isAddrInUse(errors.New("listen tcp 127.0.0.1:42001: bind: Only one usage of each socket address is normally permitted.")) {
+		t.Fatalf("expected Windows bind conflict message to be classified as addr in use")
+	}
+	if !isBindPermissionDenied(syscall.EACCES) {
+		t.Fatalf("expected syscall.EACCES to be classified as bind permission denied")
+	}
+	if !isBindPermissionDenied(errors.New("listen tcp 127.0.0.1:42001: bind: An attempt was made to access a socket in a way forbidden by its access permissions.")) {
+		t.Fatalf("expected Windows WSAEACCES message to be classified as bind permission denied")
+	}
+	if isBindPermissionDenied(errors.New("transient startup crash")) {
+		t.Fatalf("expected generic error not to be classified as bind permission denied")
 	}
 }
 

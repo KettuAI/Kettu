@@ -6,15 +6,19 @@ import type { AgentId } from '@shared/thread'
 import type { AgentInit, SessionOptions } from '../connection'
 import { compareVersions } from '../versions'
 import { JUNIE_USAGE_VERSION } from '../vendor-usage/junie'
-import { SESSION_FLAG_META } from './agy-access'
+import { SESSION_FLAG_META, SESSION_FLAG_PENDING_META } from './agy-access'
 
 /** CodeBuddy CLI flag that keeps hidden probe sessions in memory without writing `.jsonl` files. */
 export const CODEBUDDY_NO_PERSIST_FLAG = '--no-session-persistence'
 
-/** Whether the session router advertised `flag` in `initialize._meta` after checking `--help`. */
+/**
+ * Whether the session router advertised `flag` in `initialize._meta` (or marked it pending after a
+ * transient `--help` probe timeout; the router still verifies `--help` before launching a child).
+ */
 export function offersSessionFlag(meta: unknown, flag: string): boolean {
   if (typeof meta !== 'object' || meta === null) return false
-  return (meta as Record<string, unknown>)[SESSION_FLAG_META] === flag
+  const record = meta as Record<string, unknown>
+  return record[SESSION_FLAG_META] === flag || record[SESSION_FLAG_PENDING_META] === flag
 }
 
 /**

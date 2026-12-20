@@ -6,6 +6,7 @@ export const GROK: AgentDefinition = {
   name: 'Grok',
   registryId: 'grok-build',
   reportsAccount: true,
+  protocol: 'acp-providers',
   launch: {
     kind: 'package',
     package: '@xai-official/grok',

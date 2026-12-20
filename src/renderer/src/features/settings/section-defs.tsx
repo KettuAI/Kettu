@@ -114,7 +114,7 @@ import {
   HarnessPage,
 } from './harness-section'
 import { ArchivedSection } from './archived-section'
-import { CloudSwitchRow, OtherConnections } from './cloud-section'
+import { CloudSwitchRow, MarketplaceCatalogRow, OtherConnections } from './cloud-section'
 import { useCloudOffHere } from './use-cloud-off-here'
 import { useGitHubOnly } from './use-github-only'
 import { FontFamily, FontsCard } from './font-family'
@@ -238,6 +238,8 @@ import {
   UsageIndicatorsChoice,
 } from './usage-section'
 import { BrowserNameField, ForgetHost, OtherWebHosts, WebHostRow } from './web-host-section'
+import { WebLockAutoLockRow, WebLockPasswordRow } from './web-lock-section'
+import { useWebLockStore } from '@renderer/stores/web-lock'
 
 // The sections of the Settings page as data, so search and the match counts read the same rows
 // the page draws.
@@ -279,6 +281,10 @@ export function useGeneralSection(): SectionDef {
   const cloud = group('cloud', t('general.groups.cloud'), {
     note: <GroupNote>{t('general.cloud.note')}</GroupNote>,
   })
+  const cloudOn = useSettingsStore((s) => s.settings.cloud.enabled)
+  const security = group('security', t('general.groups.security'))
+  const webLockAvailable = useWebLockStore((s) => s.available)
+  const webLockEnabled = useWebLockStore((s) => s.enabled)
   const loginItem = useLoginItemStatus()
   const openAtLoginDescription = loginItem
     ? !loginItem.available
@@ -293,6 +299,26 @@ export function useGeneralSection(): SectionDef {
     description: t('pages.general'),
     icon: Settings02Icon,
     rows: [
+      ...(isWeb && webLockAvailable
+        ? ([
+            {
+              id: 'web-lock',
+              setting: 'general.web-lock',
+              group: security,
+              render: () => <WebLockPasswordRow />,
+            },
+            ...(webLockEnabled
+              ? ([
+                  {
+                    id: 'web-lock-timeout',
+                    setting: 'general.web-lock-timeout',
+                    group: security,
+                    render: () => <WebLockAutoLockRow />,
+                  },
+                ] satisfies RowDef[])
+              : []),
+          ] satisfies RowDef[])
+        : []),
       {
         id: 'language',
         setting: 'general.language',
@@ -423,6 +449,17 @@ export function useGeneralSection(): SectionDef {
         layout: 'custom',
         render: () => <CloudSwitchRow />,
       },
+      ...(!cloudOn
+        ? ([
+            {
+              id: 'marketplace-catalog',
+              setting: 'general.marketplace-catalog',
+              group: cloud,
+              layout: 'custom',
+              render: () => <MarketplaceCatalogRow />,
+            },
+          ] as const)
+        : []),
       {
         id: 'other-connections',
         setting: 'general.other-connections',
@@ -647,6 +684,12 @@ export function useAppearanceSection(): SectionDef {
         }),
         layout: 'custom',
         render: () => <AppIconTiles />,
+      },
+      {
+        id: 'mac-sync-app-bundle-icon',
+        setting: 'appearance.mac-sync-app-bundle-icon',
+        searchOnly: true,
+        render: () => null,
       },
       {
         id: 'tray-icon-style',

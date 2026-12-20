@@ -303,7 +303,7 @@ export function droidAskContent(
     }
     if (field.kind === 'choice') {
       const value = content[field.key]
-      if (value === undefined || value === '') {
+      if (value === undefined) {
         if (field.other === null) return null
         content[field.key] = 'other'
         content[field.other] = SKIPPED_ANSWER

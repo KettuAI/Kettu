@@ -6,12 +6,13 @@ import { signIn, useAccountStore } from '@renderer/stores/account'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSettings } from '@renderer/stores/view'
 
-type Action = 'signIn' | 'account' | 'update' | 'reconnect'
+type Action = 'signIn' | 'account' | 'update' | 'reconnect' | 'wakeWsl'
 
 /** What this computer can do about a host it does not reach, by why; null when nothing here. */
-function actionFor(connection: HostConnection, cloudOn: boolean): Action | null {
+function actionFor(connection: HostConnection, cloudOn: boolean, isWsl: boolean): Action | null {
   if (connection.state === 'stopped') return connection.reason === 'update_client' ? 'update' : null
   if (connection.state !== 'offline') return null
+  if (isWsl) return 'wakeWsl'
   if (cloudOn && connection.relay === 'signed_out') return 'signIn'
   if (cloudOn && connection.relay === 'wrong_account') return 'account'
   return 'reconnect'
@@ -20,15 +21,19 @@ function actionFor(connection: HostConnection, cloudOn: boolean): Action | null 
 /** The button of a host's offline line that acts on why it is not reached. */
 export function HostAwayAction({
   connection,
+  hostId,
+  isWsl = false,
   className,
 }: {
   connection: HostConnection
+  hostId?: string
+  isWsl?: boolean
   className?: string
 }) {
   const { t } = useTranslation('settings')
   const cloudOn = useSettingsStore((s) => s.settings.cloud.enabled)
   const signingIn = useAccountStore((s) => s.status?.state === 'signing-in')
-  const action = isWeb ? null : actionFor(connection, cloudOn)
+  const action = isWeb ? null : actionFor(connection, cloudOn, isWsl && Boolean(hostId))
   if (!action) return null
   const props = {
     variant: 'outline',
@@ -52,6 +57,12 @@ export function HostAwayAction({
       return (
         <Button {...props} onClick={() => openSettings('updates')}>
           {t('about.updates.update')}
+        </Button>
+      )
+    case 'wakeWsl':
+      return (
+        <Button {...props} onClick={() => void window.kettu.hosts.wakeWsl(hostId!)}>
+          {t('hosts.away.wakeWsl')}
         </Button>
       )
     case 'reconnect':

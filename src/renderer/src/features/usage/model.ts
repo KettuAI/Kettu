@@ -14,7 +14,16 @@ import {
 export type RangeKind = '1' | '7' | '30' | '90' | '365' | 'all'
 /** A custom range holds local day starts, both ends included. */
 export type RangeChoice = { kind: RangeKind } | { kind: 'custom'; from: number; to: number }
-export type AgentFilter = AgentId | 'all'
+export type AgentFilter = AgentId | 'all' | readonly AgentId[]
+
+export function isSingleAgentFilter(filter: AgentFilter): filter is AgentId {
+  return filter !== 'all' && !Array.isArray(filter)
+}
+
+export function matchesAgentFilter(agentId: AgentId, filter: AgentFilter): boolean {
+  if (filter === 'all') return true
+  return Array.isArray(filter) ? filter.includes(agentId) : filter === agentId
+}
 
 /** What the figures, the trend and the breakdowns count. */
 export type Metric = 'tokens' | 'requests' | 'cost'
@@ -244,7 +253,7 @@ export function dayTotals(
     .slice(0, -1)
     .map((day) => ({ day, total: 0, parts: { ...ZERO }, byAgent: {}, agentParts: {} }))
   for (const row of summary.days) {
-    if (agent !== 'all' && row.agentId !== agent) continue
+    if (!matchesAgentFilter(row.agentId, agent)) continue
     const day = days[row.day]
     if (!day) continue
     const total = partsTotal(row)
@@ -629,7 +638,7 @@ export function modelRows(
 ): BreakdownRow[] {
   const rows = new Map<string, RowSum>()
   for (const row of summary.models) {
-    if (agent !== 'all' && row.agentId !== agent) continue
+    if (!matchesAgentFilter(row.agentId, agent)) continue
     addRow(rows, row.model, row.model || null, null, row, metric, scope)
   }
   return ranked(rows)
@@ -644,7 +653,7 @@ export function agentRows(
 ): BreakdownRow[] {
   const rows = new Map<string, RowSum>()
   for (const row of summary.models) {
-    if (agent !== 'all' && row.agentId !== agent) continue
+    if (!matchesAgentFilter(row.agentId, agent)) continue
     addRow(rows, row.agentId, null, null, row, metric, scope)
   }
   return ranked(rows)
@@ -689,7 +698,7 @@ export function projectRows(
 ): BreakdownRow[] {
   const rows = new Map<string, RowSum>()
   for (const row of summary.projects) {
-    if (agent !== 'all' && row.agentId !== agent) continue
+    if (!matchesAgentFilter(row.agentId, agent)) continue
     const named = row.project !== null && !row.scratch
     const key = named ? row.project! : ''
     addRow(
@@ -767,7 +776,7 @@ export function detailedModelRows(
 ): DetailedBreakdownRow[] {
   const rows = new Map<string, DetailedRowSum>()
   for (const row of summary.models) {
-    if (agent !== 'all' && row.agentId !== agent) continue
+    if (!matchesAgentFilter(row.agentId, agent)) continue
     addDetailedRow(rows, row.model, row.model || null, null, row, metric, scope)
   }
   return rankDetailed(rows)
@@ -782,7 +791,7 @@ export function detailedProjectRows(
 ): DetailedBreakdownRow[] {
   const rows = new Map<string, DetailedRowSum>()
   for (const row of summary.projects) {
-    if (agent !== 'all' && row.agentId !== agent) continue
+    if (!matchesAgentFilter(row.agentId, agent)) continue
     const named = row.project !== null && !row.scratch
     const key = named ? row.project! : ''
     addDetailedRow(
@@ -806,7 +815,7 @@ export function detailedAgentRows(
 ): DetailedBreakdownRow[] {
   const rows = new Map<string, DetailedRowSum>()
   for (const row of summary.models) {
-    if (agent !== 'all' && row.agentId !== agent) continue
+    if (!matchesAgentFilter(row.agentId, agent)) continue
     addDetailedRow(rows, row.agentId, null, null, row, metric, scope)
   }
   return rankDetailed(rows)
@@ -901,7 +910,7 @@ export function hourValues(
 ): number[] {
   const values = Array.from({ length: 24 }, () => 0)
   for (const row of clock) {
-    if (agent !== 'all' && row.agentId !== agent) continue
+    if (!matchesAgentFilter(row.agentId, agent)) continue
     values[row.hour] = values[row.hour]! + (metricValue(row, metric, scope) ?? 0)
   }
   return values
@@ -934,4 +943,38 @@ export function quietestHour(values: readonly number[]): number | null {
     if (values[hour]! < values[best]!) best = hour
   }
   return best
+}
+
+/** Today's tokens and last-30-day totals/sparkline for the Usage summary tile. */
+export interface UsageTileStats {
+  todayTokens: number
+  /** 30 daily token totals ending at `today` (oldest first, today last). */
+  bars: number[]
+  last30Tokens: number
+  last30Cost: number | null
+}
+
+export const TILE_SPARK_DAYS = 30
+
+export function usageTileStats(days: readonly DayTotal[], today: number): UsageTileStats {
+  const firstDay = addDays(today, 1 - TILE_SPARK_DAYS)
+  const byDay = new Map<number, DayTotal>()
+  for (const day of days) {
+    if (day.day >= firstDay && day.day <= today) byDay.set(day.day, day)
+  }
+  const bars: number[] = []
+  let last30Tokens = 0
+  let last30Cost: number | null = null
+  for (let i = 0; i < TILE_SPARK_DAYS; i++) {
+    const start = addDays(firstDay, i)
+    const entry = byDay.get(start)
+    const total = entry?.total ?? 0
+    bars.push(total)
+    last30Tokens += total
+    if (entry?.parts.cost !== null && entry?.parts.cost !== undefined) {
+      last30Cost = (last30Cost ?? 0) + entry.parts.cost
+    }
+  }
+  const todayTokens = byDay.get(today)?.total ?? 0
+  return { todayTokens, bars, last30Tokens, last30Cost }
 }

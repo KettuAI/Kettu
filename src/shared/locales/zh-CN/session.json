@@ -777,6 +777,8 @@
       "listLabel": "已结束的会话列表",
       "archiveAll": "全部归档",
       "archived_other": "已归档 {{count}} 个已结束会话",
+      "archivedWithSkipped_other": "已归档 {{count}} 个已结束会话，已跳过 {{skipped}} 个仍有运行中或无法确认终端的会话",
+      "skippedOnly_other": "已跳过 {{count}} 个仍有运行中或无法确认终端的会话",
       "undo": "撤销",
       "filterPlaceholder": "筛选已结束会话…",
       "filterLabel": "筛选已结束会话",
@@ -905,6 +907,18 @@
     "stopped": "{{agent}} 被停止了",
     "failed": "{{agent}} 出错了",
     "failedWith": "{{agent}} 出错了 · {{reason}}",
+    "failedRetry": "{{agent}} 出错了 · {{reason}} · 可于 {{time}} 重试",
+    "failureReason": {
+      "usage_limit": "用量限额已用尽",
+      "out_of_credit": "额度已用尽",
+      "rate_limit": "触发速率限制",
+      "auth_required": "需要重新登录",
+      "context_overflow": "上下文已满",
+      "service_unavailable": "服务暂时不可用",
+      "agent_stopped": "智能体意外退出",
+      "timeout": "请求超时",
+      "network_error": "网络异常"
+    },
     "round": "第 {{round}} 轮",
     "openSession": "打开 {{title}}",
     "openRound": "打开 {{title}} 的第 {{round}} 轮"
@@ -2513,7 +2527,8 @@
       "mcp-server": "MCP 服务器",
       "agent-plugin": "插件",
       "workflow": "工作流",
-      "theme": "主题"
+      "theme": "主题",
+      "avatar-pack": "Bot 头像包"
     },
     "visibility": {
       "public": "所有人",
@@ -3148,6 +3163,7 @@
       "allow": "允许访问",
       "revoke": "撤销",
       "revokedToast": "已撤销 SSH 授权并强制断开连接。",
+      "revokeNotFoundToast": "未撤销 SSH 授权，该租约可能已过期或已结束。",
       "settledGranted_other": "已授予 {{count}} 台服务器的 SSH {{level}} 访问（{{duration}}）",
       "settledRevoked_other": "已撤销 {{count}} 台服务器的 SSH 访问",
       "settledDenied_other": "已拒绝 {{count}} 台服务器的 SSH 访问",

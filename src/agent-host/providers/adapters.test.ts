@@ -25,6 +25,7 @@ import {
   terminalConfigPath,
   writeTerminalProviderConfig,
 } from './adapters'
+import { validateBaseUrl } from './backup'
 import { deriveProtocolEndpointsFromBaseUrl } from './probe'
 
 const tempDirs: string[] = []
@@ -359,6 +360,151 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     expect(written.provider['kettu_custom-gw'].options.baseURL).toBe(
       'https://gateway.example.com/v1',
     )
+  })
+
+  it('strips pasted protocol operation suffixes in validateBaseUrl, OpenCode, Codex, Claude Code, and Gemini launches (#7915)', () => {
+    expect(validateBaseUrl('https://gateway.example.com/v1/responses/', 'responses')).toBe(
+      'https://gateway.example.com/v1',
+    )
+    expect(validateBaseUrl('https://gateway.example.com/responses', 'responses')).toBe(
+      'https://gateway.example.com',
+    )
+    expect(validateBaseUrl('https://gateway.example.com/v1/chat/completions', 'chat')).toBe(
+      'https://gateway.example.com/v1',
+    )
+    expect(validateBaseUrl('https://gateway.example.com/v1/messages', 'anthropic')).toBe(
+      'https://gateway.example.com',
+    )
+    expect(validateBaseUrl('https://gateway.example.com/anthropic/v1/messages', 'anthropic')).toBe(
+      'https://gateway.example.com/anthropic',
+    )
+    expect(
+      validateBaseUrl(
+        'https://gateway.example.com/v1beta/models/gemini-2.5-pro:generateContent',
+        'gemini',
+      ),
+    ).toBe('https://gateway.example.com/v1beta')
+
+    const provider = makeProvider({
+      id: 'suffix-gw',
+      name: 'Suffix Gateway',
+      endpoints: {
+        anthropic: 'https://gateway.example.com/v1/messages',
+        chat: 'https://gateway.example.com/v1/chat/completions',
+        responses: 'https://gateway.example.com/v1/responses',
+        gemini: 'https://gateway.example.com/v1beta/models/gemini-2.5-pro:generateContent',
+      },
+      models: [
+        {
+          id: 'gpt-5.4',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'claude-sonnet-4-5',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'gemini-2.5-pro',
+          contextWindow: 1_000_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const binding = { providerId: 'suffix-gw', mainModel: 'gpt-5.4' }
+
+    const ocResponses = buildOpenCodeProviderEntry({
+      provider,
+      binding,
+      protocol: 'responses',
+      baseUrl: 'https://gateway.example.com/v1/responses',
+      apiKey: 'sk-test',
+      model: 'gpt-5.4',
+    })
+    expect((ocResponses.config.options as Record<string, unknown>).baseURL).toBe(
+      'https://gateway.example.com/v1',
+    )
+
+    const ocBareResponses = buildOpenCodeProviderEntry({
+      provider,
+      binding,
+      protocol: 'responses',
+      baseUrl: 'https://gateway.example.com/responses',
+      apiKey: 'sk-test',
+      model: 'gpt-5.4',
+    })
+    expect((ocBareResponses.config.options as Record<string, unknown>).baseURL).toBe(
+      'https://gateway.example.com',
+    )
+
+    const ocChat = buildOpenCodeProviderEntry({
+      provider,
+      binding,
+      protocol: 'chat',
+      baseUrl: 'https://gateway.example.com/v1/chat/completions',
+      apiKey: 'sk-test',
+      model: 'gpt-5.4',
+    })
+    expect((ocChat.config.options as Record<string, unknown>).baseURL).toBe(
+      'https://gateway.example.com/v1',
+    )
+
+    const ocAnthropic = buildOpenCodeProviderEntry({
+      provider,
+      binding,
+      protocol: 'anthropic',
+      baseUrl: 'https://gateway.example.com/anthropic/v1/messages',
+      apiKey: 'sk-test',
+      model: 'claude-sonnet-4-5',
+    })
+    expect((ocAnthropic.config.options as Record<string, unknown>).baseURL).toBe(
+      'https://gateway.example.com/anthropic/v1',
+    )
+
+    const claudeSpec = buildSessionProviderLaunch({
+      harnessId: 'claude-code',
+      provider,
+      binding,
+      protocol: 'anthropic',
+      model: 'claude-sonnet-4-5',
+      baseUrl: 'https://gateway.example.com/v1/messages',
+      apiKey: 'sk-test',
+    })
+    expect(claudeSpec.env.ANTHROPIC_BASE_URL).toBe('https://gateway.example.com')
+
+    const codexSpec = buildSessionProviderLaunch({
+      harnessId: 'codex',
+      provider,
+      binding,
+      protocol: 'responses',
+      model: 'gpt-5.4',
+      baseUrl: 'https://gateway.example.com/v1/responses',
+      apiKey: 'sk-test',
+    })
+    const codexProviders = codexSpec.codexThreadConfig?.config.model_providers as Record<
+      string,
+      Record<string, unknown>
+    >
+    expect(codexProviders['kettu_suffix-gw'].base_url).toBe('https://gateway.example.com/v1')
+
+    const geminiSpec = buildSessionProviderLaunch({
+      harnessId: 'gemini',
+      provider,
+      binding,
+      protocol: 'gemini',
+      model: 'gemini-2.5-pro',
+      baseUrl: 'https://gateway.example.com/v1beta/models/gemini-2.5-pro:generateContent',
+      apiKey: 'sk-test',
+    })
+    expect(geminiSpec.env.GOOGLE_GEMINI_BASE_URL).toBe('https://gateway.example.com')
+    expect(geminiSpec.env.GOOGLE_GENAI_API_VERSION).toBe('v1beta')
   })
 
   it('只读发现完整保留本机 Magpie 短令牌与 authKind，绝不清空或修改原文件', async () => {
@@ -1552,6 +1698,49 @@ describe('buildSessionProviderLaunch on plain ACP harnesses', () => {
     expect(spec.files).toBeUndefined()
   })
 
+  it('preserves query parameters in validateBaseUrl and session launches for Junie and Goose', () => {
+    const queryUrl = 'https://example.org/proxy/v1?api-version=2025-01-01'
+    expect(validateBaseUrl(queryUrl)).toBe(queryUrl)
+    expect(validateBaseUrl('https://example.org/proxy/v1/?api-version=2025-01-01')).toBe(queryUrl)
+    expect(validateBaseUrl('https://example.org/proxy/v1?scope=a/')).toBe(
+      'https://example.org/proxy/v1?scope=a/',
+    )
+
+    const provider = makeProvider({
+      endpoints: { chat: queryUrl },
+      authKind: 'none',
+      headers: {},
+    })
+
+    const junieSpec = buildSessionProviderLaunch({
+      harnessId: 'junie',
+      provider,
+      binding: { providerId: provider.id, mainModel: 'demo' },
+      protocol: 'chat',
+      model: 'demo',
+      baseUrl: queryUrl,
+      apiKey: null,
+    })
+    const junieProfile = JSON.parse(junieSpec.files?.['models/kettu.json'] ?? '{}') as {
+      baseUrl?: string
+    }
+    expect(junieProfile.baseUrl).toBe(
+      'https://example.org/proxy/v1/chat/completions?api-version=2025-01-01',
+    )
+
+    const gooseSpec = buildSessionProviderLaunch({
+      harnessId: 'goose',
+      provider,
+      binding: { providerId: provider.id, mainModel: 'demo' },
+      protocol: 'chat',
+      model: 'demo',
+      baseUrl: queryUrl,
+      apiKey: null,
+    })
+    expect(gooseSpec.env.OPENAI_HOST).toBe('https://example.org')
+    expect(gooseSpec.env.OPENAI_BASE_PATH).toBe('proxy/v1/chat/completions?api-version=2025-01-01')
+  })
+
   it('hands over the files of a harness that reads its endpoint from one', () => {
     const spec = buildSessionProviderLaunch({
       harnessId: 'codewhale',
@@ -1600,7 +1789,7 @@ describe('buildSessionProviderLaunch on plain ACP harnesses', () => {
   it('adds nothing for a harness that takes no provider', () => {
     expect(
       buildSessionProviderLaunch({
-        harnessId: 'qwen',
+        harnessId: 'kiro',
         provider: makeProvider(),
         binding,
         protocol: 'chat',

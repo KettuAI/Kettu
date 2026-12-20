@@ -318,8 +318,12 @@ export function setHostAgents(hostId: string, statuses: AgentStatus[]): void {
 }
 
 /** Reads another host's agents, as when a connection to it opens. */
-export async function readHostAgents(hostId: string): Promise<void> {
+export async function readHostAgents(
+  hostId: string,
+  options?: { shouldApply?: () => boolean },
+): Promise<void> {
   const statuses = await hostAt(hostId, 'agents.list', undefined)
+  if (options?.shouldApply && !options.shouldApply()) return
   setHostAgents(hostId, statuses)
 }
 

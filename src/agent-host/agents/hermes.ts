@@ -5,6 +5,7 @@ export const HERMES: AgentDefinition = {
   limitsReason: 'not-yet-supported',
   name: 'Hermes Agent',
   registryId: 'hermes-agent',
+  protocol: 'acp-providers',
   launch: { kind: 'binary', command: 'hermes', args: ['acp'] },
   install: {
     hint: 'detect.hint.hermes',

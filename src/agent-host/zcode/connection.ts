@@ -27,6 +27,7 @@ import {
 import type { HostedContext } from '../driver'
 import { deleteEnv, getEnv, type Env } from '../find-command'
 import { t } from '../i18n'
+import { createPrivateRun, PRIVATE_DIR_TOKEN, type PrivateRun } from '../providers/private-run'
 import {
   formatZCodeError,
   isZCodeAuthError,
@@ -43,8 +44,18 @@ import {
   resolveZCodeConfigEnv,
   zcodeAccountCacheFile,
   zcodeCredentialsFile,
+  zcodeDataBaseDir,
+  ZCODE_BUILTIN_PROVIDER_CONFIG_VAR,
+  ZCODE_PERSONAL_PROVIDER_CONFIG_VAR,
 } from './credentials'
 import { ZCodeTurnMapper } from './mapper'
+import {
+  redactSecret,
+  renderZCodeProviderFile,
+  ZCODE_PROVIDER_FILE,
+  type ZCodeProviderPayload,
+} from './provider-file'
+import { zcodeSessionMapFile, ZCodeSessionStore } from './session-store'
 
 const ZCODE_MODES = ['build', 'edit', 'plan', 'guarded', 'yolo'] as const
 type ZCodeMode = (typeof ZCODE_MODES)[number]
@@ -65,6 +76,20 @@ interface SessionState {
   mode: ZCodeMode
   activeTurn: AbortController | null
   hidden: boolean
+  /** True once `deleteSession` or `removeHidden` ran so an in-flight turn never re-persists it. */
+  deleted: boolean
+  /**
+   * The model API the session runs on: ZCode reads its endpoint, key and model from a file in a
+   * folder of the session's own, which every turn's process is pointed at.
+   */
+  provider: ProviderRun | null
+}
+
+interface ProviderRun {
+  payload: ZCodeProviderPayload
+  /** The model the file starts the next turn on. */
+  model: string
+  run: PrivateRun
 }
 
 function isZCodeMode(value: string): value is ZCodeMode {
@@ -94,6 +119,47 @@ function modeConfigOption(current: ZCodeMode): ConfigOption {
       { value: 'yolo', name: t('zcode.mode.yolo'), description: t('zcode.mode.yoloDescription') },
     ],
   }
+}
+
+/**
+ * The options of a session on a model API: its mode, and the models its provider offers. A
+ * resumed ZCode conversation keeps the model it began on, so once it has begun only that one is.
+ */
+function providerConfigOptions(
+  provider: ProviderRun,
+  mode: ZCodeMode,
+  begun: boolean,
+): ConfigOption[] {
+  const { models } = provider.payload
+  const offered = begun
+    ? [
+        models.find((item) => item.id === provider.model) ?? {
+          id: provider.model,
+          name: provider.model,
+        },
+      ]
+    : models.some((item) => item.id === provider.model)
+      ? models
+      : [{ id: provider.model, name: provider.model }, ...models]
+  return [
+    modeConfigOption(mode),
+    {
+      id: 'model',
+      name: t('zcode.model.name'),
+      category: 'model',
+      type: 'select',
+      value: provider.model,
+      choices: offered.map((item) => ({ value: item.id, name: item.name, modelId: item.id })),
+    },
+  ]
+}
+
+/** A failed turn of a session on a model API, with the API's key kept out of the words. */
+function providerFailure(text: string, provider: ProviderRun): AgentRequestError {
+  return new AgentRequestError(
+    'agent_error',
+    redactSecret(formatZCodeError(text), provider.payload.apiKey),
+  )
 }
 
 /** Builds ZCode's mode option and active default model option directly from `provider_config.json`. */
@@ -186,6 +252,7 @@ export class ZCodeConnection implements AgentConnection {
   private readonly platform: Platform
   private readonly home: string
   private readonly cacheFile: string | null
+  private readonly sessionStore: ZCodeSessionStore
   private readonly sessions = new Map<string, SessionState>()
   private readonly targets = new Map<string, SessionTarget>()
 
@@ -203,6 +270,13 @@ export class ZCodeConnection implements AgentConnection {
     this.cacheFile = context.kettuDir
       ? zcodeAccountCacheFile(context.kettuDir, credsFile, this.platform)
       : null
+    const dataBaseDir = zcodeDataBaseDir(context.env, this.home, this.platform)
+    const sessionMapFile = context.kettuDir
+      ? zcodeSessionMapFile(context.kettuDir, dataBaseDir, this.platform)
+      : null
+    this.sessionStore = new ZCodeSessionStore(sessionMapFile, (level, message) =>
+      this.context.hooks.log(level, message),
+    )
     this.closed = new Promise<void>((resolve) => {
       this.resolveClosed = resolve
     })
@@ -218,6 +292,8 @@ export class ZCodeConnection implements AgentConnection {
     for (const session of this.sessions.values()) {
       session.activeTurn?.abort()
       session.activeTurn = null
+      void session.provider?.run.remove().catch(() => {})
+      session.provider = null
     }
     this.sessions.clear()
     this.targets.clear()
@@ -236,7 +312,7 @@ export class ZCodeConnection implements AgentConnection {
    * `ELECTRON_RUN_AS_NODE=1` 与内置/个人 provider config 路径）和实例自身 `context.env`，
    * 同时确保多账号隔离实例不串用默认主目录的 `provider_config.json`。
    */
-  private launchEnv(): Env {
+  private launchEnv(session?: SessionState): Env {
     const specEnv = this.context.spec.env ?? {}
     const merged = resolveZCodeConfigEnv({
       env: this.context.env,
@@ -250,10 +326,23 @@ export class ZCodeConnection implements AgentConnection {
       deleteEnv(merged, 'ELECTRON_RUN_AS_NODE', this.platform)
       merged.ELECTRON_RUN_AS_NODE = specElectronAsNode
     }
-    return applyZCodeEnvCompat(merged, this.platform)
+    const env = applyZCodeEnvCompat(merged, this.platform)
+    // A session on a model API reads its file in place of the user's own personal provider file.
+    const run = session?.provider?.run
+    const file = run?.env[ZCODE_PERSONAL_PROVIDER_CONFIG_VAR]
+    if (file) {
+      deleteEnv(env, ZCODE_PERSONAL_PROVIDER_CONFIG_VAR, this.platform)
+      env[ZCODE_PERSONAL_PROVIDER_CONFIG_VAR] = file
+    }
+    return env
   }
 
-  private buildConfig(mode: ZCodeMode): Promise<ConfigOption[]> {
+  private buildConfig(mode: ZCodeMode, session?: SessionState): Promise<ConfigOption[]> {
+    if (session?.provider) {
+      return Promise.resolve(
+        providerConfigOptions(session.provider, mode, session.remoteSessionId !== null),
+      )
+    }
     return buildZCodeConfigOptions({
       env: this.launchEnv(),
       home: this.home,
@@ -262,18 +351,57 @@ export class ZCodeConnection implements AgentConnection {
     })
   }
 
+  /**
+   * Gives the session the model API its launch names, or takes it away when the session goes back
+   * to the user's own account. ZCode reads the file at every turn's start, so a file written
+   * before the turn is what the turn runs on.
+   */
+  private async useProvider(
+    session: SessionState,
+    payload: ZCodeProviderPayload | null,
+    model: string = payload?.model ?? '',
+  ): Promise<void> {
+    const before = session.provider
+    if (!payload) {
+      session.provider = null
+      await before?.run.remove()
+      return
+    }
+    if (!this.context.providerRuns) {
+      throw new AgentRequestError(
+        'agent_error',
+        'This host has no folder for the files of a session on a model API',
+      )
+    }
+    // ZCode refuses a personal provider file without its built-in one beside it.
+    if (!getEnv(this.launchEnv(), ZCODE_BUILTIN_PROVIDER_CONFIG_VAR, this.platform)?.trim()) {
+      throw new AgentRequestError('agent_error', t('zcode.provider.noBuiltIn'))
+    }
+    const run = await createPrivateRun(this.context.providerRuns, {
+      files: { [ZCODE_PROVIDER_FILE]: renderZCodeProviderFile(payload, model) },
+      env: { [ZCODE_PERSONAL_PROVIDER_CONFIG_VAR]: `${PRIVATE_DIR_TOKEN}/${ZCODE_PROVIDER_FILE}` },
+      args: [],
+      platform: this.platform,
+    })
+    session.provider = { payload, model, run }
+    await before?.run.remove()
+  }
+
   async initialize(): Promise<AgentInit> {
     this.assertOpen()
-    await ensureZCodeIsolatedSecret({
-      env: this.context.env,
-      home: this.home,
-      platform: this.platform,
-    }).catch((error: unknown) => {
-      this.context.hooks.log(
-        'warn',
-        `ZCode isolated credential secret setup failed: ${(error as Error).message}`,
-      )
-    })
+    await Promise.all([
+      ensureZCodeIsolatedSecret({
+        env: this.context.env,
+        home: this.home,
+        platform: this.platform,
+      }).catch((error: unknown) => {
+        this.context.hooks.log(
+          'warn',
+          `ZCode isolated credential secret setup failed: ${(error as Error).message}`,
+        )
+      }),
+      this.sessionStore.load(),
+    ])
     await this.readAuthStatus()
     return {
       name: 'ZCode',
@@ -359,15 +487,26 @@ export class ZCodeConnection implements AgentConnection {
     this.assertOpen()
     const id = `zcode-${randomUUID()}`
     const mode: ZCodeMode = options?.fullAccess ? 'yolo' : 'build'
-    this.sessions.set(id, {
+    const session: SessionState = {
       id,
       remoteSessionId: null,
       cwd,
       mode,
       activeTurn: null,
       hidden: options?.hidden !== undefined,
-    })
-    const config = await this.buildConfig(mode)
+      deleted: false,
+      provider: null,
+    }
+    this.sessions.set(id, session)
+    let config: ConfigOption[]
+    try {
+      await this.useProvider(session, options?.providerLaunch?.zcodeProvider ?? null)
+      config = await this.buildConfig(mode, session)
+    } catch (error) {
+      this.sessions.delete(id)
+      await session.provider?.run.remove().catch(() => {})
+      throw error
+    }
     return {
       sessionId: id,
       config,
@@ -389,21 +528,36 @@ export class ZCodeConnection implements AgentConnection {
     options?: SessionOptions,
   ): Promise<SessionSetup> {
     this.assertOpen()
-    const existing = this.sessions.get(sessionId)
+    let existing = this.sessions.get(sessionId)
+    const persistedRemoteId = existing ? null : await this.sessionStore.get(sessionId)
+    this.assertOpen()
+    existing = this.sessions.get(sessionId)
     const mode: ZCodeMode = existing?.mode ?? (options?.fullAccess ? 'yolo' : 'build')
-    if (!existing) {
-      this.sessions.set(sessionId, {
-        id: sessionId,
-        remoteSessionId: sessionId.startsWith('zcode-') ? null : sessionId,
-        cwd,
-        mode,
-        activeTurn: null,
-        hidden: options?.hidden !== undefined,
-      })
-    } else {
-      existing.cwd = cwd
+    const session: SessionState = existing ?? {
+      id: sessionId,
+      remoteSessionId: persistedRemoteId ?? (sessionId.startsWith('zcode-') ? null : sessionId),
+      cwd,
+      mode,
+      activeTurn: null,
+      hidden: options?.hidden !== undefined,
+      deleted: false,
+      provider: null,
     }
-    const config = await this.buildConfig(mode)
+    session.cwd = cwd
+    if (!existing) this.sessions.set(sessionId, session)
+    try {
+      // A session attached again keeps the model API it is on until its launch names another.
+      if (options?.providerLaunch || !existing) {
+        await this.useProvider(session, options?.providerLaunch?.zcodeProvider ?? null)
+      }
+    } catch (error) {
+      if (!existing) {
+        this.sessions.delete(sessionId)
+        await session.provider?.run.remove().catch(() => {})
+      }
+      throw error
+    }
+    const config = await this.buildConfig(mode, session)
     return {
       config,
       ...(this.context.cliVersion ? { harnessVersion: this.context.cliVersion } : {}),
@@ -420,12 +574,17 @@ export class ZCodeConnection implements AgentConnection {
       session.activeTurn?.abort()
       session.activeTurn = null
       this.sessions.delete(sessionId)
+      await session.provider?.run.remove().catch(() => {})
+      session.provider = null
     }
     this.targets.delete(sessionId)
   }
 
   async deleteSession(sessionId: string): Promise<void> {
+    const session = this.sessions.get(sessionId)
+    if (session) session.deleted = true
     await this.closeSession(sessionId)
+    await this.sessionStore.delete(sessionId)
   }
 
   async listSessions(): Promise<{ sessions: ListedSession[]; nextCursor: string | null }> {
@@ -479,6 +638,7 @@ export class ZCodeConnection implements AgentConnection {
       return Promise.race([work, aborted])
     }
     let materialized: Awaited<ReturnType<typeof materializePrompt>> | null = null
+    let observedRemoteSessionId: string | null = null
 
     try {
       const matPromise = materializePrompt(prompt)
@@ -519,7 +679,7 @@ export class ZCodeConnection implements AgentConnection {
       }
 
       const { command, baseArgs } = programResult
-      const env = this.launchEnv()
+      const env = this.launchEnv(session)
       const args = [
         ...baseArgs,
         '--prompt',
@@ -545,6 +705,16 @@ export class ZCodeConnection implements AgentConnection {
       let nonJsonStdout = ''
       let stderr = ''
 
+      const recordRemoteSessionId = (candidate: string | null | undefined): void => {
+        const remoteId = candidate?.trim()
+        if (!remoteId) return
+        observedRemoteSessionId = remoteId
+        session.remoteSessionId = remoteId
+        if (this.shouldPersistRemoteSessionId(session, remoteId)) {
+          this.sessionStore.remember(session.id, remoteId)
+        }
+      }
+
       const processLine = (rawLine: string): void => {
         const line = rawLine.trim()
         if (!line) return
@@ -557,11 +727,10 @@ export class ZCodeConnection implements AgentConnection {
         }
         this.context.hooks.traffic('in', parsed)
         if (!target) {
-          // 无视图目标时（如 collect）仍需解析 result 行提取 sessionId 与最终文本。
           if (typeof parsed === 'object' && parsed !== null) {
             const obj = parsed as Record<string, unknown>
             if (obj.type === 'result' && typeof obj.sessionId === 'string') {
-              session.remoteSessionId = obj.sessionId
+              recordRemoteSessionId(obj.sessionId)
             }
           }
           return
@@ -569,7 +738,7 @@ export class ZCodeConnection implements AgentConnection {
         const out = mapper.mapLine(parsed, target.context())
         if (out) target.apply(out)
         if (mapper.summary?.sessionId) {
-          session.remoteSessionId = mapper.summary.sessionId
+          recordRemoteSessionId(mapper.summary.sessionId)
         }
       }
 
@@ -621,6 +790,8 @@ export class ZCodeConnection implements AgentConnection {
             `zcode exited with code ${exitCode ?? 'unknown'}`
           : null)
       if (failureText) {
+        // A refusal of the model API's key says nothing of the user's own ZCode sign-in.
+        if (session.provider) throw providerFailure(failureText, session.provider)
         if (isZCodeAuthError(failureText)) {
           this.context.hooks.authState?.('unauthenticated')
           throw new AgentRequestError('auth_required', formatZCodeError(failureText))
@@ -642,6 +813,12 @@ export class ZCodeConnection implements AgentConnection {
       throw error
     } finally {
       if (session.activeTurn === abort) session.activeTurn = null
+      if (
+        observedRemoteSessionId &&
+        this.shouldPersistRemoteSessionId(session, observedRemoteSessionId)
+      ) {
+        await this.persistRemoteSessionId(session.id, observedRemoteSessionId)
+      }
       await materialized?.cleanup()
     }
   }
@@ -660,7 +837,7 @@ export class ZCodeConnection implements AgentConnection {
     try {
       if (!materialized.text) return []
       const { command, baseArgs } = await this.resolveProgram()
-      const env = this.launchEnv()
+      const env = this.launchEnv(session)
       const args = [
         ...baseArgs,
         '--prompt',
@@ -698,6 +875,10 @@ export class ZCodeConnection implements AgentConnection {
           }
           const detail =
             stderr.trim() || stdout.trim() || `zcode exited with code ${code ?? 'unknown'}`
+          if (session.provider) {
+            reject(providerFailure(detail, session.provider))
+            return
+          }
           if (isZCodeAuthError(detail)) {
             this.context.hooks.authState?.('unauthenticated')
             reject(new AgentRequestError('auth_required', formatZCodeError(detail)))
@@ -706,17 +887,24 @@ export class ZCodeConnection implements AgentConnection {
           reject(new AgentRequestError('agent_error', formatZCodeError(detail)))
         })
       })
+      let parsed: { response?: unknown; sessionId?: unknown }
       try {
-        const parsed = JSON.parse(stdout.trim()) as { response?: unknown; sessionId?: unknown }
-        if (typeof parsed.sessionId === 'string' && parsed.sessionId) {
-          session.remoteSessionId = parsed.sessionId
-        }
-        return typeof parsed.response === 'string' && parsed.response.trim()
-          ? [parsed.response.trim()]
-          : []
+        parsed = JSON.parse(stdout.trim()) as { response?: unknown; sessionId?: unknown }
       } catch {
         return stdout.trim() ? [stdout.trim()] : []
       }
+      if (typeof parsed.sessionId === 'string') {
+        const remoteId = parsed.sessionId.trim()
+        if (remoteId) {
+          session.remoteSessionId = remoteId
+          if (this.shouldPersistRemoteSessionId(session, remoteId)) {
+            await this.persistRemoteSessionId(session.id, remoteId)
+          }
+        }
+      }
+      return typeof parsed.response === 'string' && parsed.response.trim()
+        ? [parsed.response.trim()]
+        : []
     } finally {
       await materialized.cleanup()
     }
@@ -754,13 +942,47 @@ export class ZCodeConnection implements AgentConnection {
         throw new AgentRequestError('agent_error', `Unsupported ZCode mode: ${String(value)}`)
       }
       session.mode = value
-      return this.buildConfig(session.mode)
+      return this.buildConfig(session.mode, session)
     }
-    return this.buildConfig(session.mode)
+    if (optionId === 'model' && session.provider) {
+      if (typeof value !== 'string' || value.trim() === '') {
+        throw new AgentRequestError('agent_error', `Unsupported ZCode model: ${String(value)}`)
+      }
+      if (session.remoteSessionId && value !== session.provider.model) {
+        throw new AgentRequestError('agent_error', t('zcode.provider.modelFixed'))
+      }
+      // ZCode reads its file as a turn starts, so the model of the next turn is what the file names.
+      const { payload, run } = session.provider
+      await run.write(ZCODE_PROVIDER_FILE, renderZCodeProviderFile(payload, value))
+      session.provider.model = value
+    }
+    return this.buildConfig(session.mode, session)
   }
 
   async removeHidden(sessionId: string): Promise<void> {
+    const session = this.sessions.get(sessionId)
+    if (session) session.deleted = true
     await this.closeSession(sessionId)
+    await this.sessionStore.delete(sessionId)
+  }
+
+  private shouldPersistRemoteSessionId(session: SessionState, remoteId: string): boolean {
+    if (session.hidden || session.deleted) return false
+    if (!session.id.startsWith('zcode-') && remoteId === session.id) {
+      return this.sessionStore.has(session.id)
+    }
+    return true
+  }
+
+  private async persistRemoteSessionId(sessionId: string, remoteSessionId: string): Promise<void> {
+    try {
+      await this.sessionStore.set(sessionId, remoteSessionId)
+    } catch (error) {
+      this.context.hooks.log(
+        'warn',
+        `Could not persist ZCode session mapping for ${sessionId}: ${(error as Error).message}`,
+      )
+    }
   }
 
   private assertOpen(): void {

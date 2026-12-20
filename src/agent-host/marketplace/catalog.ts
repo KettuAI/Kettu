@@ -69,6 +69,16 @@ export const LISTINGS: Readonly<Record<string, Listing>> = {
   'com.canva.mcp/mcp': { official: true },
   'io.github.miroapp/mcp-server': { official: true, brand: 'miro' },
   'com.webflow/mcp': { official: true, brand: 'webflow', title: 'Webflow' },
+  'io.github.klingai-dev/kling-ai': {
+    official: true,
+    brand: 'kling',
+    title: 'Kling AI',
+  },
+  'io.github.klingai-dev/kling-ai-cn': {
+    official: true,
+    brand: 'kling',
+    title: 'Kling AI (China)',
+  },
 }
 
 /**
@@ -97,6 +107,7 @@ export const SECTIONS: readonly { id: string; ids: readonly string[] }[] = [
       'io.github.upstash/context7',
       'io.github.getsentry/sentry-mcp',
       'com.stripe/mcp',
+      'io.github.klingai-dev/kling-ai',
     ],
   },
   {
@@ -142,6 +153,8 @@ export const SECTIONS: readonly { id: string; ids: readonly string[] }[] = [
       'com.canva.mcp/mcp',
       'io.github.miroapp/mcp-server',
       'com.webflow/mcp',
+      'io.github.klingai-dev/kling-ai',
+      'io.github.klingai-dev/kling-ai-cn',
     ],
   },
 ]

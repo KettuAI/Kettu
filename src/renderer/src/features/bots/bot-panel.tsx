@@ -153,6 +153,7 @@ import {
 } from './bot-tasks'
 import { CopyWorkSessionDialog } from './copy-work-session-dialog'
 import { revealBotRequest } from './reveal-request'
+import { useBotMemoryAccess } from './use-bot-memory-access'
 
 type T = TFunction<'bots'>
 
@@ -165,19 +166,40 @@ function focusPage(focus: BotTaskFocus | null): TasksPage | null {
     : { kind: 'workflow', id: focus.id }
 }
 
-function focusSpaceEntry(botId: string, focus: BotSpaceFileFocus | null): BotWorkspaceEntry | null {
+interface BotPreviewTarget {
+  entry: BotWorkspaceEntry
+  root?: string
+  sessionId?: string
+}
+
+function focusSpaceEntry(botId: string, focus: BotSpaceFileFocus | null): BotPreviewTarget | null {
   if (!focus) return null
+  if (focus.root) {
+    return {
+      entry: {
+        name: basename(focus.path) || focus.path,
+        path: focus.path,
+        kind: 'file',
+        size: 0,
+        updatedAt: 0,
+      },
+      root: focus.root,
+      ...(focus.sessionId && { sessionId: focus.sessionId }),
+    }
+  }
   const list = useSpaceStore.getState().lists[botId]
   const existing = list
     ? [...list.notes, ...list.inbox, ...list.temp].find((entry) => entry.path === focus.path)
     : undefined
-  if (existing && existing.kind === 'file') return existing
+  if (existing && existing.kind === 'file') return { entry: existing }
   return {
-    name: basename(focus.path) || focus.path,
-    path: focus.path,
-    kind: 'file',
-    size: 0,
-    updatedAt: 0,
+    entry: {
+      name: basename(focus.path) || focus.path,
+      path: focus.path,
+      kind: 'file',
+      size: 0,
+      updatedAt: 0,
+    },
   }
 }
 
@@ -244,7 +266,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   )
   const [spaceFolder, setSpaceFolder] = useState<string | null>(() => folderFocus?.path ?? null)
   const [spaceRefreshSeq, setSpaceRefreshSeq] = useState(0)
-  const [previewFile, setPreviewFile] = useState<BotWorkspaceEntry | null>(() =>
+  const [previewFile, setPreviewFile] = useState<BotPreviewTarget | null>(() =>
     focusSpaceEntry(bot.id, fileFocus),
   )
   const [seenFileFocus, setSeenFileFocus] = useState(fileFocus)
@@ -279,7 +301,8 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   const idRef = useRef<HTMLDivElement>(null)
   const scrollFrame = useRef(0)
 
-  const home = useBotsStore((s) => s.homes?.[bot.id] ?? null)
+  const memoryAccess = useBotMemoryAccess(bot.id, { offlineHint: Boolean(offlineHost) })
+  const home = memoryAccess.homeHostId
   const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
   const proposals = useBotsStore((s) => s.memoryProposals[bot.id])
   const addToSpace = useBotsStore((s) => s.addToSpace)
@@ -302,9 +325,10 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   )
 
   useEffect(() => {
+    if (!memoryAccess.canAccessHost) return
     // 仅预热轻量记忆列表（命中同版本缓存时零 RPC）；记忆提案由 BotWorkbench 统一拉取，工作区文件清单延迟至切入「文件」Tab 后按需扫描。
     void refreshBotMemory(bot.id, { home }).catch(() => {})
-  }, [bot.id, home])
+  }, [bot.id, home, memoryAccess.canAccessHost])
 
   const actions = useTaskActions(bot, setCopy)
 
@@ -596,7 +620,9 @@ export const BotProfileColumn = memo(function BotProfileColumn({
         <div className="kbp-body">
           <BotSpacePreview
             bot={bot}
-            entry={previewFile}
+            entry={previewFile.entry}
+            root={previewFile.root}
+            sessionId={previewFile.sessionId}
             currentFolder={spaceFolder}
             onBack={() => setPreviewFile(null)}
           />
@@ -690,14 +716,18 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                     actions={actions}
                   />
                 ) : view === 'memory' ? (
-                  <BotMemorySection bot={bot} proposals={proposals ?? []} />
+                  <BotMemorySection
+                    bot={bot}
+                    proposals={proposals ?? []}
+                    offlineHost={offlineHost}
+                  />
                 ) : (
                   <BotSpaceSection
                     bot={bot}
                     currentFolder={spaceFolder}
                     refreshKey={spaceRefreshSeq}
                     onOpenFolder={setSpaceFolder}
-                    onSelectFile={setPreviewFile}
+                    onSelectFile={(entry) => setPreviewFile({ entry })}
                   />
                 )}
               </div>

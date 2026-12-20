@@ -5,14 +5,20 @@ import type { LimitView } from '@renderer/lib/plan-limit'
 import { useSettingsStore } from '@renderer/stores/settings'
 
 /** The switch between Used and Left that every plan limit follows, kept in the settings. */
-export function LimitViewSwitch({ className }: { className?: string }) {
+export function LimitViewSwitch({
+  className,
+  size = 'sm',
+}: {
+  className?: string
+  size?: 'sm' | 'md'
+}) {
   const { t } = useTranslation('common')
   const view = useLimitView()
   return (
     <SegmentedControl<LimitView>
       aria-label={t('planView.label')}
       variant="tray"
-      size="sm"
+      size={size}
       value={view}
       onChange={(limits) => void useSettingsStore.getState().update({ usage: { limits } })}
       options={[

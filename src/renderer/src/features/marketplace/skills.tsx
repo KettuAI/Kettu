@@ -1,7 +1,7 @@
 // Skills Kettu keeps on the host and hands to the agents it is given to: their rows, the install
 // form and their listing.
 
-import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import {
   Alert02Icon,
   ArrowReloadHorizontalIcon,
@@ -30,13 +30,17 @@ import {
   toggleAgentCardChoice,
 } from '@shared/marketplace-item'
 import { displayTitle } from '@shared/marketplace'
+import { thingKey } from '@shared/marketplace-computers'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Markdown } from '@renderer/features/session/markdown'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { SettingSwitch } from '@renderer/features/settings/controls'
-import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
+import {
+  useCloudOffHere,
+  useMarketplaceCatalogOffHere,
+} from '@renderer/features/settings/use-cloud-off-here'
 import { bytes } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
@@ -56,6 +60,7 @@ import {
 } from './actions'
 import { ConfirmDialog, SkillAgentsDialog } from './dialogs'
 import { checkInstalledSkillUpdate } from './detail-update-check'
+import { ComputerRail } from './computer-rail'
 import { DiscoverEntryItem } from './discover-views'
 import { useAgentName, useBusy, useChoosableAgents, useKeptSkill } from './hooks'
 import { AgentPicker } from './install'
@@ -65,7 +70,6 @@ import {
   InstalledStatePill,
   ItemFactsStrip,
   ItemHero,
-  ItemHostsSection,
   PublisherBox,
   SingleColumnMoreSection,
   TryAskingSection,
@@ -76,11 +80,8 @@ import { MultiHostInstallAction } from './multi-host-ui'
 import { requestQuickAgents } from './quick-agents'
 import { BUILTIN_SKILL_PREFIX, catalogSkill, itemKey, keptItemKey } from './model'
 import { ListingFrame, ListingSkeleton, Missing } from './parts'
-import type { FolderChoice } from './published-hooks'
-
-const PublishFolderDialog = lazy(() =>
-  import('./publish-dialogs').then((module) => ({ default: module.PublishFolderDialog })),
-)
+import { openPublishFolder } from './publish-flow'
+import { PublisherField } from './market-card'
 import { AddControl, ItemRow, KindTag, OfficialBadge, Publisher } from './rows'
 import { skillSubject } from './tile-art'
 import { ItemTile } from './tiles'
@@ -101,12 +102,12 @@ export function SkillRow({
   const open = () => openMarketplace({ item: itemKey({ kind: 'skill', id: skill.id }), tab })
   const kept = useKeptSkill(skill.id)
   const busy = useBusy(busyKey('skill', skill.id))
-  const isOfficial = skill.official || skill.trust === 'official'
+  const verified = skill.official || skill.trust === 'official' || skill.trust === 'verified'
   return (
     <ItemRow
       title={displayTitle(skill.name)}
       subject={skillSubject(skill.name)}
-      tag={isOfficial ? <OfficialBadge /> : undefined}
+      tag={verified ? <OfficialBadge /> : undefined}
       meta={
         <>
           <KindTag kind="skill" />
@@ -278,7 +279,15 @@ const EMPTY_DISABLED_MCP_GROUPS: readonly KettuBuiltinGroup[] = []
 const EMPTY_BUILTIN_SKILLS: readonly BuiltinSkill[] = []
 
 /** 内置 kettu-* 技能专属详情页：可浏览 SKILL.md 与文件树，并可独立开关（#3002）及与内置 MCP 能力组联动。 */
-function BuiltinSkillListing({ name, back }: { name: string; back: () => void }) {
+function BuiltinSkillListing({
+  name,
+  tab,
+  back,
+}: {
+  name: string
+  tab: MarketplaceTab
+  back: () => void
+}) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const disabledList = scope.useSettingsStore(
@@ -295,8 +304,9 @@ function BuiltinSkillListing({ name, back }: { name: string; back: () => void })
   const enabled = !disabledByGroup && !disabledList.includes(name)
   const allAgents = useChoosableAgents()
 
+  const backLabel = backLabelForTab(tab, t)
   return (
-    <ListingFrame back={back} rise>
+    <ListingFrame back={back} label={backLabel} crumb={displayTitle(name)} rise>
       <header className="k-mkt-head">
         <ItemTile subject={skillSubject(name)} size="big" />
         <span className="k-mkt-head__title">
@@ -309,11 +319,7 @@ function BuiltinSkillListing({ name, back }: { name: string; back: () => void })
             {disabledByGroup && <span className="k-v2-tag">{t('skills.disabledByMcp')}</span>}
           </span>
           <span className="k-mkt-head__pub">
-            Kettu
-            <OfficialBadge />
-            <span className="k-mkt-head__trust" aria-hidden>
-              {t('listing.official')}
-            </span>
+            <PublisherField name="Kettu" verified size={14} />
           </span>
           {item?.description && <span className="k-mkt-head__line">{item.description}</span>}
         </span>
@@ -382,7 +388,9 @@ export function SkillListing({
   back: () => void
 }) {
   if (id.startsWith(BUILTIN_SKILL_PREFIX)) {
-    return <BuiltinSkillListing name={id.slice(BUILTIN_SKILL_PREFIX.length)} back={back} />
+    return (
+      <BuiltinSkillListing name={id.slice(BUILTIN_SKILL_PREFIX.length)} tab={tab} back={back} />
+    )
   }
   return <ManagedSkillListing id={id} tab={tab} back={back} />
 }
@@ -551,16 +559,9 @@ function ManagedSkillListing({
   const busy = useBusy(busyKey('skill', id))
   const backLabel = backLabelForTab(tab, t)
 
-  const skillsCrumb = t('page.tabs.skills')
-  const openSkillsCrumb = () =>
-    openMarketplace({
-      tab: tab === 'installed' ? 'installed' : 'skills',
-      ...(tab === 'installed' ? { subtab: 'skills' as const } : {}),
-    })
-
   if (!entry && !kept) {
     return (
-      <ListingFrame back={back} label={backLabel} crumb={skillsCrumb} onCrumb={openSkillsCrumb}>
+      <ListingFrame back={back} label={backLabel}>
         {loading || !loaded ? <ListingSkeleton /> : <Missing back={back} />}
       </ListingFrame>
     )
@@ -656,16 +657,22 @@ function ManagedSkillListing({
 
   const installSkillAllOnline = (hostIds: (string | null)[]) => {
     if (!entry) return
-    void runBatchHostInstall(title, targetHosts, hostIds, (targetScope) =>
-      installSkill(targetScope, { kind: 'catalog', id: entry.id }, 'all', entry.id, {
-        silentToast: true,
-        silentError: true,
-      }),
+    void runBatchHostInstall(
+      title,
+      targetHosts,
+      hostIds,
+      (targetScope, _host, fail) =>
+        installSkill(targetScope, { kind: 'catalog', id: entry.id }, 'all', entry.id, {
+          silentToast: true,
+          silentError: true,
+          onError: fail,
+        }),
+      { key: thingKey('skills', entry.id), kind: 'skills' },
     )
   }
 
   return (
-    <ListingFrame back={back} label={backLabel} crumb={skillsCrumb} onCrumb={openSkillsCrumb} rise>
+    <ListingFrame back={back} label={backLabel} crumb={title} rise>
       <ItemHero
         tile={<ItemTile subject={skillSubject(name)} size="big" />}
         name={title}
@@ -677,12 +684,10 @@ function ManagedSkillListing({
           showMultiHost ? (
             <MultiHostInstallAction
               itemName={title}
-              hosts={targetHosts}
               summary={multi.summary}
               busy={multi.busy}
               size="md"
               heroPrimary
-              allowInstallAllOnline
               hostReason={(hostId) => {
                 const clash = multi.conflictNameForHost(hostId)
                 return clash ? t('multiHost.detail.nameTaken', { name: clash }) : null
@@ -736,26 +741,6 @@ function ManagedSkillListing({
         }
       />
 
-      {showMultiHost && (
-        <ItemHostsSection
-          hosts={targetHosts}
-          isHostInstalled={multi.isHostInstalled}
-          isHostBusy={multi.isHostBusy}
-          hostReason={(hostId) => {
-            const clash = multi.conflictNameForHost(hostId)
-            return clash ? t('multiHost.detail.nameTaken', { name: clash }) : null
-          }}
-          onInstallHost={installSkillOnHost}
-          onManageHost={(targetHostId) =>
-            openMarketplace({
-              item: keptItemKey('skill', id),
-              tab,
-              hostId: targetHostId,
-            })
-          }
-        />
-      )}
-
       {!showMultiHost && sameName && !kept && (
         <div className="mx-note" data-tone="warn">
           <Icon icon={Alert02Icon} size={15} />
@@ -805,6 +790,30 @@ function ManagedSkillListing({
         </div>
 
         <aside className="mx-side">
+          {showMultiHost && (
+            <ComputerRail
+              itemKey={thingKey('skills', id)}
+              facts={{}}
+              installedKey={(hostId) =>
+                multi.isHostInstalled(hostId) ? thingKey('skills', id) : null
+              }
+              isBusy={multi.isHostBusy}
+              conflicts={
+                new Map(
+                  targetHosts.flatMap((host): [string | null, string][] => {
+                    const clash = multi.conflictNameForHost(host.id)
+                    return clash
+                      ? [[host.id, t('multiHost.detail.nameTaken', { name: clash })]]
+                      : []
+                  }),
+                )
+              }
+              onInstall={installSkillOnHost}
+              onManage={(hostId) =>
+                openMarketplace({ item: keptItemKey('skill', id), tab, hostId })
+              }
+            />
+          )}
           {kept && <SkillAgentsRailCard skill={kept} />}
           <BeforeYouInstallBox
             title={kept ? t('redesign.item.whatItNeeds') : t('redesign.item.beforeYouInstall')}
@@ -814,7 +823,13 @@ function ManagedSkillListing({
             <PublisherBox
               name={publisher}
               verified={verified}
-              subtitle={repoSlug ?? (verified ? t('itemPage.verifiedPublisher') : null)}
+              subtitle={
+                verified
+                  ? repoSlug
+                    ? `${repoSlug} · ${t('itemPage.verifiedPublisher')}`
+                    : t('itemPage.verifiedPublisher')
+                  : repoSlug
+              }
               repository={repository}
             />
           )}
@@ -848,12 +863,13 @@ export function KeptSkillControls({
   const scope = useHostScope()
   const agentName = useAgentName()
   const cloudOff = useCloudOffHere()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const [dialog, setDialog] = useState<'agents' | 'remove' | null>(null)
-  const [publishChoice, setPublishChoice] = useState<FolderChoice | null>(null)
   const [checkingUpdates, setCheckingUpdates] = useState(false)
   const fromPlugin = isPluginItem(skill.id)
   const pluginOff = usePluginItemOff(skill.id)
-  const canPublish = !isWeb && !fromPlugin && skill.source === 'local' && Boolean(skill.origin)
+  const canPublish =
+    !isWeb && !cloudOff && !fromPlugin && skill.source === 'local' && Boolean(skill.origin)
   const stateLabel = !skill.on
     ? t('itemPage.state.off')
     : skill.agents === 'all'
@@ -869,7 +885,7 @@ export function KeptSkillControls({
         scope,
         skill,
         name: displayTitle(skill.name),
-        cloudOff,
+        cloudOff: catalogOff,
       })
     } finally {
       setCheckingUpdates(false)
@@ -908,7 +924,7 @@ export function KeptSkillControls({
                 {
                   label: t('v2.publishHere'),
                   icon: Upload04Icon,
-                  onSelect: () => setPublishChoice({ path: skill.origin, draftId: null }),
+                  onSelect: () => openPublishFolder({ path: skill.origin, draftId: null }),
                 },
               ]
             : []),
@@ -943,11 +959,6 @@ export function KeptSkillControls({
         open={dialog === 'agents'}
         onOpenChange={(open) => !open && setDialog(null)}
       />
-      {publishChoice !== null && (
-        <Suspense fallback={null}>
-          <PublishFolderDialog choice={publishChoice} onClose={() => setPublishChoice(null)} />
-        </Suspense>
-      )}
       <ConfirmDialog
         open={dialog === 'remove'}
         onOpenChange={(open) => !open && setDialog(null)}

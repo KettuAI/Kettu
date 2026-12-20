@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
+import { shouldBringModalToFront } from '@renderer/lib/protected-surface-core'
 import { activateTopLayer, deactivateTopLayer, nextTopLayerId } from '@renderer/lib/top-layer'
 import { useProtectedContainer, useProtectedHostMode } from './protected-surface-context'
 import { HostModalLayerContext, useHostModalLayerId } from './top-layer-context'
@@ -44,6 +45,7 @@ function ModalPortalPresenceProbe({ onChange }: { onChange: (mounted: boolean) =
 export function useHostModalContainer(
   enabled: boolean,
   open: boolean,
+  activationKey?: string | number | null,
 ): {
   container: HTMLElement | null
   layerId: string
@@ -53,10 +55,14 @@ export function useHostModalContainer(
   const [container, setContainer] = useState<HTMLElement | null>(null)
   const [portalMounted, setPortalMounted] = useState(false)
   const hostRef = useRef<HTMLDivElement | null>(null)
+  const prevOpenRef = useRef(false)
+  const prevActivationKeyRef = useRef<string | number | null | undefined>(undefined)
   const shouldLive = enabled && (open || portalMounted)
 
   useLayoutEffect(() => {
     if (!shouldLive || typeof document === 'undefined' || !document.body) {
+      prevOpenRef.current = false
+      prevActivationKeyRef.current = undefined
       const existing = hostRef.current
       if (existing) {
         deactivateTopLayer(layerId)
@@ -80,13 +86,24 @@ export function useHostModalContainer(
       setContainer(host)
     }
 
+    const bringToFront = shouldBringModalToFront(
+      open,
+      prevOpenRef.current,
+      activationKey,
+      prevActivationKeyRef.current,
+    )
+    prevOpenRef.current = open
+    prevActivationKeyRef.current = activationKey
+
     if (open) {
-      activateTopLayer({ id: layerId, element: host, tier: 'modal' })
+      activateTopLayer({ id: layerId, element: host, tier: 'modal', bringToFront })
     }
-  }, [shouldLive, open, layerId])
+  }, [shouldLive, open, layerId, activationKey])
 
   useEffect(() => {
     return () => {
+      prevOpenRef.current = false
+      prevActivationKeyRef.current = undefined
       const existing = hostRef.current
       if (!existing) return
       deactivateTopLayer(layerId)

@@ -92,6 +92,8 @@ export interface MarketplaceUpdateSummary {
   attentionCount: number
   /** Routine updates ready to install with one click (quiet blue dot / count). */
   updateCount: number
+  /** Total updates ready on the Updates page, including held updates that ask for review. */
+  readyUpdateCount: number
   /** Native plugin updates queued to run automatically after active sessions end. */
   deferredUpdateCount: number
   /** Display names of items with routine available updates (for compact summary rows). */
@@ -114,6 +116,7 @@ export interface MarketplaceUpdateSummary {
   nativePluginsUpdates: number
   nativePluginsError: number
   workflowsAttention: number
+  workflowsHeld: number
   workflowsUpdates: number
   themesFailed: number
   themesUpdates: number
@@ -268,6 +271,7 @@ export function deriveMarketplaceUpdateSummary(
   }
 
   let workflowsAttention = 0
+  let workflowsHeld = 0
   let workflowsUpdates = 0
   for (const entry of workflows) {
     const name = entry.workflow ? workflowText(entry.workflow, locale).name : entry.name
@@ -289,6 +293,7 @@ export function deriveMarketplaceUpdateSummary(
       if (nextVer) {
         if (workflowUpdateRisks[entry.id] === 'review') {
           workflowsAttention++
+          workflowsHeld++
           attentionNames.push(name)
         } else {
           workflowsUpdates++
@@ -347,9 +352,12 @@ export function deriveMarketplaceUpdateSummary(
     byKind.workflows.updates +
     byKind.themes.updates
 
+  const readyUpdateCount = updateCount + pluginsHeld + workflowsHeld
+
   return {
     attentionCount,
     updateCount,
+    readyUpdateCount,
     deferredUpdateCount,
     updateNames,
     attentionNames,
@@ -367,6 +375,7 @@ export function deriveMarketplaceUpdateSummary(
     nativePluginsUpdates,
     nativePluginsError,
     workflowsAttention,
+    workflowsHeld,
     workflowsUpdates,
     themesFailed,
     themesUpdates,

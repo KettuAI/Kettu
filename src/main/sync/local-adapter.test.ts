@@ -24,7 +24,13 @@ import {
   type SyncRemoteStatus,
   type SyncStorageBackend,
 } from '@shared/config-sync'
-import type { HostConfigSyncBridge } from '@shared/config-sync-bridge'
+import {
+  type HostConfigSyncBridge,
+  type HostSyncApplyItemOutcome,
+  type HostSyncApplyRequest,
+  type HostSyncMemoryEntry,
+  type SyncUnavailableScope,
+} from '@shared/config-sync-bridge'
 import type { CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
@@ -50,7 +56,7 @@ import type { ThreadStore } from '../../agent-host/threads/store'
 import { emptyWorkflowsFile, WorkflowLibrary } from '../../agent-host/workflow/library'
 import { NO_SYSTEM_ENCRYPTION } from '../../daemon/key'
 import { createLogger } from '../log'
-import type { MarketKeys } from '../market-keys'
+import { MarketKeys, marketKeysFile } from '../market-keys'
 import { loadAccessKey, saveAccessKey } from '../remote-identity'
 import { SettingsStore } from '../settings'
 import { Sharing } from '../sharing'
@@ -60,7 +66,8 @@ import { readPluginThemes, readThemeFolder, readThemeSources, ThemeStore } from 
 import { SyncBackendError } from './cloud-backend'
 import { InMemorySyncKeyStore } from './crypto'
 import { DesktopLocalSyncAdapter } from './local-adapter'
-import { ConfigSyncManager } from './manager'
+import { ConfigSyncManager, SyncRollbackError, type SyncApplyBatch } from './manager'
+import type { ExportedSyncItems } from './provider'
 import { ConfigSyncService } from './service'
 
 const SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
@@ -753,6 +760,7 @@ async function createDesktopDevice(params: {
     routines,
     providers,
     adapter,
+    keyStore,
     service,
     pluginSecrets,
     providerKeys,
@@ -1173,6 +1181,102 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
       expect(stateAfter.pendingApprovals).toEqual([])
       const afterBoth = await devB.plugins.listForSync()
       expect(afterBoth.map((p) => p.contents.name).sort()).toEqual(['native-mcp', 'script-runner'])
+    } finally {
+      await devA.dispose()
+      await devB.dispose()
+    }
+  })
+
+  it('S6 门禁与跨机同步：仅声明 contents.native（无 stdio MCP 与特定二进制后缀）的 Tier-3 插件导出 hasNativeBinary 并在批准后正常安装 (#7611)', async () => {
+    const vault = new FakeSyncVaultServer()
+    const packages: Record<string, MarketPackageSpec> = {
+      'pkg-tier3-manifest': {
+        id: 'pkg-tier3-manifest',
+        name: 'tier3-manifest',
+        version: '1.0.0',
+        files: {
+          'plugin.json': JSON.stringify({
+            $schema: SCHEMA,
+            name: 'tier3-manifest',
+            version: '1.0.0',
+            extensions: {
+              'sh.kettu': {
+                format: 1,
+                native: { platforms: ['darwin', 'linux', 'win32'] },
+              },
+            },
+          }),
+          'bin/helper': '#!/bin/sh\necho ok\n',
+        },
+      },
+      'pkg-tier3-json': {
+        id: 'pkg-tier3-json',
+        name: 'tier3-json',
+        version: '1.0.0',
+        files: {
+          'plugin.json': JSON.stringify({
+            $schema: SCHEMA,
+            name: 'tier3-json',
+            version: '1.0.0',
+            extensions: { 'sh.kettu': { format: 1 } },
+          }),
+          'native.json': JSON.stringify({ entry: './bin/helper' }),
+        },
+      },
+    }
+    const devA = await createDesktopDevice({
+      deviceId: 'tier3-a',
+      deviceName: 'Mac A',
+      vault,
+      marketPackages: packages,
+    })
+    const devB = await createDesktopDevice({
+      deviceId: 'tier3-b',
+      deviceName: 'Mac B',
+      vault,
+      marketPackages: packages,
+    })
+
+    try {
+      const planManifest = await devA.plugins.inspect({ kind: 'kettu', id: 'pkg-tier3-manifest' })
+      await devA.plugins.install(planManifest.token)
+      const planJson = await devA.plugins.inspect({ kind: 'kettu', id: 'pkg-tier3-json' })
+      await devA.plugins.install(planJson.token)
+
+      const exportedA = await devA.plugins.listForSync()
+      expect(exportedA.map((p) => [p.contents.name, p.hasNativeBinary])).toEqual([
+        ['tier3-json', true],
+        ['tier3-manifest', true],
+      ])
+
+      const { recovery } = await devA.service.enableFresh()
+
+      await devB.service.setRequireExecutableGate(true)
+      const beforeApprove = await devB.service.restoreWithRecoveryCode(recovery.recoveryCode)
+      expect(beforeApprove.pendingApprovals.map((p) => p.itemId).sort()).toEqual([
+        'kettu:pkg-tier3-json',
+        'kettu:pkg-tier3-manifest',
+      ])
+      for (const pending of beforeApprove.pendingApprovals) {
+        expect(pending.kind).toBe('plugin_code')
+        expect(pending.domain).toBe('plugins')
+      }
+      expect(await devB.plugins.listForSync()).toEqual([])
+
+      const afterApprove = await devB.service.resolveGateItems({
+        approveIds: beforeApprove.pendingApprovals.map((p) => p.id),
+        rejectIds: [],
+      })
+      expect(afterApprove.pendingApprovals).toEqual([])
+      expect(afterApprove.error).toBeNull()
+
+      const installedB = await devB.plugins.listForSync()
+      expect(
+        installedB.map((p) => [p.contents.name, p.contents.native, p.hasNativeBinary]),
+      ).toEqual([
+        ['tier3-json', true, true],
+        ['tier3-manifest', true, true],
+      ])
     } finally {
       await devA.dispose()
       await devB.dispose()
@@ -2545,6 +2649,13 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
     const unavailableAdapter = new DesktopLocalSyncAdapter({
       userDataPath: dir,
       settings,
+      ownRelayKeys: {
+        read: async () => {
+          throw new Error('Keychain locked')
+        },
+        set: async () => {},
+        delete: async () => {},
+      },
       cloudflareToken: {
         read: async () => {
           throw new Error('Sharing service is not ready')
@@ -2557,8 +2668,25 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
       },
     })
     const unavailableInput = await unavailableAdapter.readLocalInput()
+    expect(unavailableInput.unavailableScopes).toContain('secrets.ownRelay')
+    expect(unavailableInput.secretsVault?.ownRelayKeys).toBeUndefined()
     expect(unavailableInput.unavailableScopes).toContain('secrets.cloudflare')
     expect(unavailableInput.unavailableScopes).toContain('hostsNetwork.hostAliases')
+
+    // Legacy single ownRelayKey reader rejecting also marks secrets.ownRelay unavailable.
+    const unavailableLegacyAdapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+      ownRelayKey: {
+        read: async () => {
+          throw new Error('DPAPI decrypt failed')
+        },
+        write: async () => {},
+      },
+    })
+    const unavailableLegacyInput = await unavailableLegacyAdapter.readLocalInput()
+    expect(unavailableLegacyInput.unavailableScopes).toContain('secrets.ownRelay')
+    expect(unavailableLegacyInput.secretsVault?.ownRelayKey).toBeUndefined()
 
     await sharing.flush()
   })
@@ -3940,5 +4068,3164 @@ describe('Single-host cross-device Bot sync (#6194)', () => {
       serviceA.stop()
       serviceB.stop()
     }
+  })
+})
+
+describe('DesktopLocalSyncAdapter SSH secrets read-only isolation (#7539)', () => {
+  it('marks secrets.ssh unavailable when SshSecretsStore degrades to read-only, protecting remote SSH secrets and local encrypted file', async () => {
+    const vault = new FakeSyncVaultServer()
+    const devA = await createDesktopDevice({
+      deviceId: 'dev-ssh-ro-a',
+      deviceName: 'MacBook-SSH-RO',
+      vault,
+      marketPackages: {},
+      enableNewDomains: true,
+    })
+    const devB = await createDesktopDevice({
+      deviceId: 'dev-ssh-ro-b',
+      deviceName: 'Linux-SSH-RO',
+      vault,
+      marketPackages: {},
+      enableNewDomains: true,
+    })
+
+    const fakeCipher = (failDecrypt: boolean): import('../remote-identity').IdentityCipher => ({
+      available: async () => true,
+      encrypt: async (plain) => Buffer.from(`ENC:${plain}`, 'utf8'),
+      decrypt: async (buf) => {
+        if (failDecrypt) throw new Error('Keychain locked')
+        const text = buf.toString('utf8')
+        if (!text.startsWith('ENC:')) throw new Error('Bad ciphertext')
+        return { result: text.slice(4), shouldReEncrypt: false }
+      },
+      plainText: () => false,
+    })
+
+    try {
+      // 1. Seed a synced SSH secret from Device A and verify Device B receives it.
+      await devA.sshSecrets.set('cred-ro-1', { password: 'ssh-secret-keep-intact' })
+      const { state: stateA, recovery } = await devA.service.enableFresh()
+      expect(stateA.error).toBeNull()
+      const stateB = await devB.service.restoreWithRecoveryCode(recovery.recoveryCode)
+      expect(stateB.error).toBeNull()
+      expect(devB.sshSecrets.get('cred-ro-1')).toEqual({ password: 'ssh-secret-keep-intact' })
+
+      // 2. Replace Device A's ssh-secrets.json with an encrypted file whose decryption fails.
+      const encryptedPath = path.join(devA.userDataPath, 'ssh-secrets.json')
+      const seeded = await SshSecretsStore.load({
+        file: encryptedPath,
+        cipher: fakeCipher(false),
+        changed: () => {},
+        log: testLogger,
+      })
+      await seeded.set('cred-ro-1', { password: 'ssh-secret-keep-intact' })
+      const originalEncryptedText = await readFile(encryptedPath, 'utf8')
+
+      const degradedSecrets = await SshSecretsStore.load({
+        file: encryptedPath,
+        cipher: fakeCipher(true),
+        changed: () => {},
+        log: testLogger,
+      })
+      expect(degradedSecrets.isReadOnly()).toBe(true)
+
+      const degradedWarnings: string[] = []
+      const degradedAdapter = new DesktopLocalSyncAdapter({
+        userDataPath: devA.userDataPath,
+        settings: devA.settings,
+        sshVault: devA.sshVault,
+        sshSecrets: degradedSecrets,
+        log: {
+          info: () => {},
+          warn: (msg) => degradedWarnings.push(msg),
+          error: (msg) => degradedWarnings.push(msg),
+        },
+      })
+
+      const degradedInput = await degradedAdapter.readLocalInput()
+      expect(degradedInput.unavailableScopes).toContain('secrets.ssh')
+      expect(degradedInput.secretsVault?.sshSecrets).toBeUndefined()
+
+      // 3. Restarting Device A with the existing sync state while degraded must NOT tombstone remote secrets.
+      devA.service.stop()
+      const degradedService = new ConfigSyncService({
+        userDataPath: devA.userDataPath,
+        getDeviceId: () => 'dev-ssh-ro-a',
+        getDeviceName: () => 'MacBook-SSH-RO',
+        getAccountStatus: () => PRO_ACCOUNT,
+        isCloudEnabled: () => true,
+        getAccessToken: async () => 'fake-access-token',
+        keyStore: devA.keyStore,
+        adapter: degradedAdapter,
+        createBackend: () => vault,
+        log: {
+          info: () => {},
+          warn: (msg) => degradedWarnings.push(msg),
+          error: (msg) => degradedWarnings.push(msg),
+        },
+      })
+      await degradedService.start()
+      try {
+        expect((await degradedService.syncNow()).error).toBeNull()
+
+        // Device B adds another SSH secret and syncs; cred-ro-1 must still exist untouched.
+        await devB.sshSecrets.set('cred-ro-2', { password: 'ssh-secret-from-b' })
+        expect((await devB.service.syncNow()).error).toBeNull()
+        expect(devB.sshSecrets.get('cred-ro-1')).toEqual({ password: 'ssh-secret-keep-intact' })
+
+        // Device A syncs again while still read-only: remote updates must not overwrite disk file.
+        expect((await degradedService.syncNow()).error).toBeNull()
+        expect(await readFile(encryptedPath, 'utf8')).toBe(originalEncryptedText)
+      } finally {
+        degradedService.stop()
+      }
+
+      // 4. Direct applyRemoteChanges with ssh_secret upserts/deletes reports failed outcome and preserves disk.
+      const applyRes = await degradedAdapter.applyRemoteChanges({
+        settings: {},
+        upserts: [
+          {
+            domain: 'secrets',
+            itemId: 'ssh-secret:cred-ro-2',
+            value: {
+              kind: 'ssh_secret',
+              credentialId: 'cred-ro-2',
+              secret: { password: 'ssh-secret-from-b' },
+            },
+          },
+        ],
+        deletes: [{ domain: 'secrets', itemId: 'ssh-secret:cred-ro-1' }],
+      })
+      expect(applyRes.upserts).toContainEqual({
+        domain: 'secrets',
+        itemId: 'ssh-secret:cred-ro-2',
+        status: 'failed',
+        reason: 'ssh_secrets_read_only',
+      })
+      expect(applyRes.deletes).toContainEqual({
+        domain: 'secrets',
+        itemId: 'ssh-secret:cred-ro-1',
+        status: 'failed',
+        reason: 'ssh_secrets_read_only',
+      })
+      expect(await readFile(encryptedPath, 'utf8')).toBe(originalEncryptedText)
+
+      // 5. Once keychain recovers on restart, Device A restores cred-ro-1 and pulls cred-ro-2 cleanly.
+      const recoveredSecrets = await SshSecretsStore.load({
+        file: encryptedPath,
+        cipher: fakeCipher(false),
+        changed: () => {},
+        log: testLogger,
+      })
+      expect(recoveredSecrets.isReadOnly()).toBe(false)
+      expect(recoveredSecrets.get('cred-ro-1')).toEqual({ password: 'ssh-secret-keep-intact' })
+      const recoveredAdapter = new DesktopLocalSyncAdapter({
+        userDataPath: devA.userDataPath,
+        settings: devA.settings,
+        sshVault: devA.sshVault,
+        sshSecrets: recoveredSecrets,
+      })
+      const recoveredService = new ConfigSyncService({
+        userDataPath: devA.userDataPath,
+        getDeviceId: () => 'dev-ssh-ro-a',
+        getDeviceName: () => 'MacBook-SSH-RO',
+        getAccountStatus: () => PRO_ACCOUNT,
+        isCloudEnabled: () => true,
+        getAccessToken: async () => 'fake-access-token',
+        keyStore: devA.keyStore,
+        adapter: recoveredAdapter,
+        createBackend: () => vault,
+      })
+      await recoveredService.start()
+      try {
+        expect((await recoveredService.syncNow()).error).toBeNull()
+        expect(recoveredSecrets.get('cred-ro-1')).toEqual({ password: 'ssh-secret-keep-intact' })
+        expect(recoveredSecrets.get('cred-ro-2')).toEqual({ password: 'ssh-secret-from-b' })
+      } finally {
+        recoveredService.stop()
+      }
+
+      // 6. Newer-version ssh-secrets.json also marks secrets.ssh unavailable and preserves disk.
+      const newerDir = path.join(root, 'ssh-secrets-newer')
+      await mkdir(newerDir, { recursive: true })
+      const newerFile = path.join(newerDir, 'ssh-secrets.json')
+      const newerPayload = '{"version":2,"encrypted":true,"plainText":false,"payload":"eA=="}\n'
+      await writeFile(newerFile, newerPayload, 'utf8')
+      const newerSecrets = await SshSecretsStore.load({
+        file: newerFile,
+        cipher: fakeCipher(false),
+        changed: () => {},
+        log: testLogger,
+      })
+      expect(newerSecrets.isReadOnly()).toBe(true)
+      const newerAdapter = new DesktopLocalSyncAdapter({
+        userDataPath: newerDir,
+        settings: devA.settings,
+        sshSecrets: newerSecrets,
+      })
+      const newerInput = await newerAdapter.readLocalInput()
+      expect(newerInput.unavailableScopes).toContain('secrets.ssh')
+      expect(newerInput.secretsVault?.sshSecrets).toBeUndefined()
+      expect(await readFile(newerFile, 'utf8')).toBe(newerPayload)
+    } finally {
+      devA.service.stop()
+      devB.service.stop()
+    }
+  })
+})
+
+describe('DesktopLocalSyncAdapter secret apply failure reporting (#7672)', () => {
+  it('reports failed outcomes for marketKeys, ownRelayKeys, legacy ownRelayKey, and cloudflareToken on read-only, write error, or missing store', async () => {
+    const dir = path.join(root, 'secret-outcomes-7672')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+
+    const marketUpserts = [
+      {
+        domain: 'secrets' as const,
+        itemId: 'provider-key:openai',
+        value: { kind: 'provider_key', providerId: 'openai', apiKey: 'sk-openai-7672' },
+      },
+      {
+        domain: 'secrets' as const,
+        itemId: 'mcp-values:srv-1',
+        value: { kind: 'mcp_values', serverId: 'srv-1', values: { TOKEN: 'mcp-tok' } },
+      },
+      {
+        domain: 'secrets' as const,
+        itemId: 'mcp-oauth:srv-oauth',
+        value: {
+          kind: 'mcp_oauth',
+          serverId: 'srv-oauth',
+          state: JSON.stringify({ tokens: { access_token: 'oa-tok' } }),
+        },
+      },
+      {
+        domain: 'secrets' as const,
+        itemId: 'agent-env:codex',
+        value: { kind: 'agent_env', agentId: 'codex', env: { API_KEY: 'env-tok' } },
+      },
+      {
+        domain: 'secrets' as const,
+        itemId: 'plugin-secret:p0123456789ab',
+        value: { kind: 'plugin_secret', pluginId: 'p0123456789ab', values: { token: 'pl-tok' } },
+      },
+      {
+        domain: 'secrets' as const,
+        itemId: 'bot-webhook-secret:Wh0123456789abcdefABCD',
+        value: {
+          kind: 'bot_webhook_secret',
+          entryId: 'Wh0123456789abcdefABCD',
+          secret: 'whsec-tok',
+        },
+      },
+      {
+        domain: 'secrets' as const,
+        itemId: 'bot-channel-secret:bcc_0123456789abcdefABCD',
+        value: {
+          kind: 'bot_channel_secret',
+          connectionId: 'bcc_0123456789abcdefABCD',
+          values: { botToken: 'chan-tok' },
+        },
+      },
+    ]
+
+    // 1. Read-only marketKeys skips applySyncSecrets and reports market_keys_read_only for every item.
+    const applySpy = vi.fn(async () => {})
+    const readOnlyAdapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+      marketKeys: {
+        isReadOnly: () => true,
+        contentsForHost: () => ({ values: {}, oauth: {}, agentEnv: {}, pluginSecrets: {} }),
+        applySyncSecrets: applySpy,
+      },
+      ownRelayKeys: {
+        read: async () => ({}),
+        set: async (id) => {
+          if (id === 'lab') throw new Error('DPAPI encrypt failed')
+        },
+        delete: async () => {},
+      },
+      cloudflareToken: {
+        read: async () => null,
+        write: async () => {
+          throw new Error('Sharing service is not ready')
+        },
+      },
+    })
+
+    const encodedLabId = encodeSyncItemId('service:own-relay-key:lab')
+    const roRes = await readOnlyAdapter.applyRemoteChanges({
+      settings: {},
+      upserts: [
+        ...marketUpserts,
+        {
+          domain: 'secrets',
+          itemId: 'service:own-relay-key:home',
+          value: { kind: 'own_relay_key', relayId: 'home', accessKey: 'krk_home_ok' },
+        },
+        {
+          domain: 'secrets',
+          itemId: encodedLabId,
+          value: { kind: 'own_relay_key', relayId: 'lab', accessKey: 'krk_lab_fail' },
+        },
+        {
+          domain: 'secrets',
+          itemId: 'service:cloudflare-token',
+          value: { kind: 'cloudflare_token', apiToken: 'cf_token_7672_1234567890abcdef' },
+        },
+      ],
+      deletes: [],
+    })
+    expect(applySpy).not.toHaveBeenCalled()
+    for (const u of marketUpserts) {
+      expect(roRes.upserts).toContainEqual({
+        domain: 'secrets',
+        itemId: u.itemId,
+        status: 'failed',
+        reason: 'market_keys_read_only',
+      })
+    }
+    expect(roRes.upserts?.find((o) => o.itemId === 'service:own-relay-key:home')).toBeUndefined()
+    expect(roRes.upserts).toContainEqual({
+      domain: 'secrets',
+      itemId: encodedLabId,
+      status: 'failed',
+      reason: 'DPAPI encrypt failed',
+    })
+    expect(roRes.upserts).toContainEqual({
+      domain: 'secrets',
+      itemId: 'service:cloudflare-token',
+      status: 'failed',
+      reason: 'Sharing service is not ready',
+    })
+
+    // 2. Writable marketKeys throwing on write + real Sharing failing Cloudflare connect/encryption.
+    let cfEncryptionAvailable = false
+    const cfAccountId = '0123456789abcdef0123456789abcdef'
+    const sharing = await Sharing.load({
+      userDataPath: dir,
+      contentDir: path.join(dir, 'artifacts'),
+      host: {
+        content: async () => {
+          throw new Error('unused')
+        },
+        artifacts: async () => [],
+      },
+      kettu: {
+        base: 'https://account.kettu.invalid',
+        account: () => null,
+        withToken: async () => {
+          throw new Error('unused')
+        },
+      },
+      viewerFiles: async () => [],
+      locale: () => 'en',
+      cipher: {
+        encrypt: async (t) => t,
+        decrypt: async (t) => t,
+      },
+      encryptionAvailable: async () => cfEncryptionAvailable,
+      plainText: () => false,
+      fetch: async (url) => {
+        if (url.includes('/accounts?')) {
+          return new Response(
+            JSON.stringify({
+              success: true,
+              result: [
+                { id: cfAccountId, name: 'No Sub 1' },
+                { id: 'fedcba9876543210fedcba9876543210', name: 'No Sub 2' },
+              ],
+              result_info: { total_pages: 1 },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        return new Response(JSON.stringify({ success: false }), { status: 404 })
+      },
+    })
+
+    const writeErrorAdapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+      marketKeys: {
+        isReadOnly: () => false,
+        contentsForHost: () => ({ values: {}, oauth: {}, agentEnv: {}, pluginSecrets: {} }),
+        applySyncSecrets: async () => {
+          throw new Error('EIO disk write failed')
+        },
+      },
+      ownRelayKey: {
+        read: async () => null,
+        write: async () => {
+          throw new Error('Keychain write rejected')
+        },
+      },
+      cloudflareToken: {
+        read: () => sharing.cloudflareToken(),
+        write: (token) => sharing.applySyncedCloudflareToken(token),
+      },
+    })
+
+    const writeErrRes = await writeErrorAdapter.applyRemoteChanges({
+      settings: {},
+      upserts: [
+        marketUpserts[0]!,
+        {
+          domain: 'secrets',
+          itemId: 'service:own-relay-key',
+          value: { kind: 'own_relay_key', accessKey: 'krk_legacy_fail' },
+        },
+        {
+          domain: 'secrets',
+          itemId: 'service:own-relay-key:lab',
+          value: { kind: 'own_relay_key', relayId: 'lab', accessKey: 'krk_non_default' },
+        },
+        {
+          domain: 'secrets',
+          itemId: 'service:cloudflare-token',
+          value: { kind: 'cloudflare_token', apiToken: 'cf_test_token_1234567890abcdef1234567890' },
+        },
+      ],
+      deletes: [],
+    })
+    expect(writeErrRes.upserts).toContainEqual({
+      domain: 'secrets',
+      itemId: 'provider-key:openai',
+      status: 'failed',
+      reason: 'EIO disk write failed',
+    })
+    expect(writeErrRes.upserts).toContainEqual({
+      domain: 'secrets',
+      itemId: 'service:own-relay-key',
+      status: 'failed',
+      reason: 'Keychain write rejected',
+    })
+    expect(writeErrRes.upserts).toContainEqual({
+      domain: 'secrets',
+      itemId: 'service:own-relay-key:lab',
+      status: 'failed',
+      reason: 'own_relay_keys_unavailable',
+    })
+    expect(writeErrRes.upserts).toContainEqual({
+      domain: 'secrets',
+      itemId: 'service:cloudflare-token',
+      status: 'failed',
+      reason: 'This system cannot encrypt the token.',
+    })
+
+    // Also verify Sharing multi-account with no workers.dev subdomain reports failed instead of silent success.
+    cfEncryptionAvailable = true
+    const noSubRes = await writeErrorAdapter.applyRemoteChanges({
+      settings: {},
+      upserts: [
+        {
+          domain: 'secrets',
+          itemId: 'service:cloudflare-token',
+          value: { kind: 'cloudflare_token', apiToken: 'cf_test_token_1234567890abcdef1234567890' },
+        },
+      ],
+      deletes: [],
+    })
+    expect(noSubRes.upserts).toContainEqual({
+      domain: 'secrets',
+      itemId: 'service:cloudflare-token',
+      status: 'failed',
+      reason: 'Synced Cloudflare token matched accounts with no workers.dev subdomain',
+    })
+
+    // 3. Missing secret dependencies report *_unavailable instead of clearing pendingApply.
+    const bareAdapter = new DesktopLocalSyncAdapter({ userDataPath: dir, settings })
+    const bareRes = await bareAdapter.applyRemoteChanges({
+      settings: {},
+      upserts: [
+        marketUpserts[0]!,
+        {
+          domain: 'secrets',
+          itemId: 'ssh-secret:cred-1',
+          value: { kind: 'ssh_secret', credentialId: 'cred-1', secret: { password: 'pw' } },
+        },
+        {
+          domain: 'secrets',
+          itemId: 'service:own-relay-key:home',
+          value: { kind: 'own_relay_key', relayId: 'home', accessKey: 'krk_home' },
+        },
+        {
+          domain: 'secrets',
+          itemId: 'service:cloudflare-token',
+          value: { kind: 'cloudflare_token', apiToken: 'cf_test_token_1234567890abcdef1234567890' },
+        },
+      ],
+      deletes: [],
+    })
+    expect(bareRes.upserts).toEqual(
+      expect.arrayContaining([
+        {
+          domain: 'secrets',
+          itemId: 'provider-key:openai',
+          status: 'failed',
+          reason: 'market_keys_unavailable',
+        },
+        {
+          domain: 'secrets',
+          itemId: 'ssh-secret:cred-1',
+          status: 'failed',
+          reason: 'ssh_secrets_unavailable',
+        },
+        {
+          domain: 'secrets',
+          itemId: 'service:own-relay-key:home',
+          status: 'failed',
+          reason: 'own_relay_keys_unavailable',
+        },
+        {
+          domain: 'secrets',
+          itemId: 'service:cloudflare-token',
+          status: 'failed',
+          reason: 'cloudflare_token_unavailable',
+        },
+      ]),
+    )
+  })
+
+  it('never pushes DELETE tombstones when marketKeys, ownRelayKeys, or cloudflareToken fail to apply, and retries cleanly after recovery', async () => {
+    const vault = new FakeSyncVaultServer()
+    const dirA = path.join(root, 'dev-a-7672')
+    const dirB = path.join(root, 'dev-b-7672')
+    await mkdir(dirA, { recursive: true })
+    await mkdir(dirB, { recursive: true })
+
+    const settingsA = await SettingsStore.load(dirA)
+    const settingsB = await SettingsStore.load(dirB)
+
+    let allowEncryptB = false
+    const flip = (bytes: Buffer): Buffer => Buffer.from(bytes.map((b) => b ^ 0x5a))
+    const cipherA: import('../remote-identity').IdentityCipher = {
+      available: async () => true,
+      encrypt: async (text) => flip(Buffer.from(text, 'utf8')),
+      decrypt: async (buf) => ({ result: flip(buf).toString('utf8'), shouldReEncrypt: false }),
+      plainText: () => false,
+    }
+    const cipherB: import('../remote-identity').IdentityCipher = {
+      available: async () => allowEncryptB,
+      encrypt: async (text) => {
+        if (!allowEncryptB) throw new Error('Keychain unavailable')
+        return flip(Buffer.from(text, 'utf8'))
+      },
+      decrypt: async (buf) => ({ result: flip(buf).toString('utf8'), shouldReEncrypt: false }),
+      plainText: () => false,
+    }
+
+    const marketKeysA = await MarketKeys.load({
+      file: marketKeysFile(dirA),
+      cipher: cipherA,
+      plainTextAllowed: false,
+      servers: () => [],
+      changed: () => {},
+      log: testLogger,
+    })
+    const marketKeysB = await MarketKeys.load({
+      file: marketKeysFile(dirB),
+      cipher: cipherB,
+      plainTextAllowed: false,
+      servers: () => [],
+      changed: () => {},
+      log: testLogger,
+    })
+
+    // Seed Device A with marketKeys, multi-ID ownRelayKeys, and cloudflareToken.
+    await marketKeysA.setProviderKey('deepseek', 'sk-deepseek-keep-7672')
+    await marketKeysA.setPluginSecret('p0123456789ab', 'apiToken', 'pl-secret-keep-7672')
+    await marketKeysA.setBotWebhookSecret('Wh0123456789abcdefABCD', 'whsec-keep-7672')
+
+    const relayKeysA: Record<string, string> = {
+      home: 'krk_home_keep_7672',
+      lab: 'krk_lab_keep_7672',
+    }
+    let cfTokenA: string | null = 'cf_token_keep_7672_1234567890abcdef1234'
+
+    const relayKeysB: Record<string, string> = {}
+    let cfTokenB: string | null = null
+    let failOwnRelayLabWrite = true
+    let failCloudflareWrite = true
+
+    const adapterA = new DesktopLocalSyncAdapter({
+      userDataPath: dirA,
+      settings: settingsA,
+      marketKeys: marketKeysA,
+      ownRelayKeys: {
+        read: async () => ({ ...relayKeysA }),
+        set: async (id, key) => {
+          relayKeysA[id] = key
+        },
+        delete: async (id) => {
+          delete relayKeysA[id]
+        },
+      },
+      cloudflareToken: {
+        read: async () => cfTokenA,
+        write: async (token) => {
+          cfTokenA = token
+        },
+      },
+    })
+
+    const makeAdapterB = (mk: MarketKeys): DesktopLocalSyncAdapter =>
+      new DesktopLocalSyncAdapter({
+        userDataPath: dirB,
+        settings: settingsB,
+        marketKeys: mk,
+        ownRelayKeys: {
+          read: async () => ({ ...relayKeysB }),
+          set: async (id, key) => {
+            if (id === 'lab' && failOwnRelayLabWrite) {
+              throw new Error('Transient disk write error on lab key')
+            }
+            relayKeysB[id] = key
+          },
+          delete: async (id) => {
+            delete relayKeysB[id]
+          },
+        },
+        cloudflareToken: {
+          read: async () => cfTokenB,
+          write: async (token) => {
+            if (failCloudflareWrite) throw new Error('Sharing service is not ready')
+            cfTokenB = token
+          },
+        },
+      })
+
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    const serviceA = new ConfigSyncService({
+      userDataPath: dirA,
+      getDeviceId: () => 'dev-a-7672',
+      getDeviceName: () => 'Device-A',
+      getAccountStatus: () => PRO_ACCOUNT,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'fake-token',
+      keyStore: keyStoreA,
+      adapter: adapterA,
+      createBackend: () => vault,
+    })
+    const serviceB = new ConfigSyncService({
+      userDataPath: dirB,
+      getDeviceId: () => 'dev-b-7672',
+      getDeviceName: () => 'Device-B',
+      getAccountStatus: () => PRO_ACCOUNT,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'fake-token',
+      keyStore: keyStoreB,
+      adapter: makeAdapterB(marketKeysB),
+      createBackend: () => vault,
+    })
+
+    await serviceA.start()
+    await serviceB.start()
+    try {
+      const { state: stateA, recovery } = await serviceA.enableFresh()
+      expect(stateA.error).toBeNull()
+
+      // Device B restores while marketKeys encryption, ownRelayKeys['lab'], and cloudflareToken writes fail.
+      // Notice reads succeed (empty/null), so unavailableScopes does NOT shield these items.
+      const stateB = await serviceB.restoreWithRecoveryCode(recovery.recoveryCode)
+      expect(stateB.error).toBeNull()
+
+      // 'home' succeeded while failed secrets remained unapplied on Device B.
+      expect(relayKeysB.home).toBe('krk_home_keep_7672')
+      expect(relayKeysB.lab).toBeUndefined()
+      expect(cfTokenB).toBeNull()
+      expect(marketKeysB.contentsForHost().providerKeys).toBeUndefined()
+
+      // Trigger another sync on Device B while writes still fail, then sync Device A.
+      expect((await serviceB.syncNow()).error).toBeNull()
+      expect((await serviceA.syncNow()).error).toBeNull()
+
+      // Zero DELETE tombstones were pushed: Device A and the cloud vault must remain completely intact.
+      expect(marketKeysA.contentsForHost().providerKeys).toEqual({
+        deepseek: 'sk-deepseek-keep-7672',
+      })
+      expect(marketKeysA.contentsForHost().pluginSecrets).toEqual({
+        p0123456789ab: { apiToken: 'pl-secret-keep-7672' },
+      })
+      expect(marketKeysA.contentsForHost().botWebhookSecrets).toEqual({
+        Wh0123456789abcdefABCD: 'whsec-keep-7672',
+      })
+      expect(relayKeysA).toEqual({
+        home: 'krk_home_keep_7672',
+        lab: 'krk_lab_keep_7672',
+      })
+      expect(cfTokenA).toBe('cf_token_keep_7672_1234567890abcdef1234')
+
+      // Simulate restart of Device B with recovered encryption/disk/sharing readiness.
+      serviceB.stop()
+      allowEncryptB = true
+      failOwnRelayLabWrite = false
+      failCloudflareWrite = false
+
+      const recoveredServiceB = new ConfigSyncService({
+        userDataPath: dirB,
+        getDeviceId: () => 'dev-b-7672',
+        getDeviceName: () => 'Device-B',
+        getAccountStatus: () => PRO_ACCOUNT,
+        isCloudEnabled: () => true,
+        getAccessToken: async () => 'fake-token',
+        keyStore: keyStoreB,
+        adapter: makeAdapterB(marketKeysB),
+        createBackend: () => vault,
+      })
+      await recoveredServiceB.start()
+      try {
+        expect((await recoveredServiceB.syncNow()).error).toBeNull()
+        expect(marketKeysB.contentsForHost().providerKeys).toEqual({
+          deepseek: 'sk-deepseek-keep-7672',
+        })
+        expect(marketKeysB.contentsForHost().pluginSecrets).toEqual({
+          p0123456789ab: { apiToken: 'pl-secret-keep-7672' },
+        })
+        expect(marketKeysB.contentsForHost().botWebhookSecrets).toEqual({
+          Wh0123456789abcdefABCD: 'whsec-keep-7672',
+        })
+        expect(relayKeysB).toEqual({
+          home: 'krk_home_keep_7672',
+          lab: 'krk_lab_keep_7672',
+        })
+        expect(cfTokenB).toBe('cf_token_keep_7672_1234567890abcdef1234')
+
+        // Final sync on Device A confirms complete convergence without any deletions.
+        expect((await serviceA.syncNow()).error).toBeNull()
+        expect(marketKeysA.contentsForHost().providerKeys).toEqual({
+          deepseek: 'sk-deepseek-keep-7672',
+        })
+        expect(relayKeysA).toEqual({
+          home: 'krk_home_keep_7672',
+          lab: 'krk_lab_keep_7672',
+        })
+        expect(cfTokenA).toBe('cf_token_keep_7672_1234567890abcdef1234')
+      } finally {
+        recoveredServiceB.stop()
+      }
+    } finally {
+      serviceA.stop()
+      serviceB.stop()
+    }
+  })
+
+  it('protects remote marketKeys and read-only disk file when MarketKeys degrades to read-only and recovers on reload', async () => {
+    const vault = new FakeSyncVaultServer()
+    const dirA = path.join(root, 'mk-ro-a-7672')
+    const dirB = path.join(root, 'mk-ro-b-7672')
+    await mkdir(dirA, { recursive: true })
+    await mkdir(dirB, { recursive: true })
+
+    const settingsA = await SettingsStore.load(dirA)
+    const settingsB = await SettingsStore.load(dirB)
+
+    const flip = (bytes: Buffer): Buffer => Buffer.from(bytes.map((b) => b ^ 0x5a))
+    const makeCipher = (available: boolean): import('../remote-identity').IdentityCipher => ({
+      available: async () => available,
+      encrypt: async (text) => flip(Buffer.from(text, 'utf8')),
+      decrypt: async (buf) => {
+        if (!available) throw new Error('Keychain locked')
+        return { result: flip(buf).toString('utf8'), shouldReEncrypt: false }
+      },
+      plainText: () => false,
+    })
+
+    const keysA = await MarketKeys.load({
+      file: marketKeysFile(dirA),
+      cipher: makeCipher(true),
+      plainTextAllowed: false,
+      servers: () => [],
+      changed: () => {},
+      log: testLogger,
+    })
+    const keysB = await MarketKeys.load({
+      file: marketKeysFile(dirB),
+      cipher: makeCipher(true),
+      plainTextAllowed: false,
+      servers: () => [],
+      changed: () => {},
+      log: testLogger,
+    })
+
+    await keysA.setProviderKey('openai', 'sk-ro-existing-7672')
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+
+    const serviceA = new ConfigSyncService({
+      userDataPath: dirA,
+      getDeviceId: () => 'mk-ro-a',
+      getDeviceName: () => 'Mac-A',
+      getAccountStatus: () => PRO_ACCOUNT,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'fake-token',
+      keyStore: keyStoreA,
+      adapter: new DesktopLocalSyncAdapter({
+        userDataPath: dirA,
+        settings: settingsA,
+        marketKeys: keysA,
+      }),
+      createBackend: () => vault,
+    })
+    const serviceB = new ConfigSyncService({
+      userDataPath: dirB,
+      getDeviceId: () => 'mk-ro-b',
+      getDeviceName: () => 'Mac-B',
+      getAccountStatus: () => PRO_ACCOUNT,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'fake-token',
+      keyStore: keyStoreB,
+      adapter: new DesktopLocalSyncAdapter({
+        userDataPath: dirB,
+        settings: settingsB,
+        marketKeys: keysB,
+      }),
+      createBackend: () => vault,
+    })
+
+    await serviceA.start()
+    await serviceB.start()
+    try {
+      const { recovery } = await serviceA.enableFresh()
+      await serviceB.restoreWithRecoveryCode(recovery.recoveryCode)
+      expect(keysB.contentsForHost().providerKeys).toEqual({ openai: 'sk-ro-existing-7672' })
+
+      // Reload Device B's MarketKeys while keychain encryption is unavailable (read-only).
+      const encryptedBefore = await readFile(marketKeysFile(dirB), 'utf8')
+      const degradedB = await MarketKeys.load({
+        file: marketKeysFile(dirB),
+        cipher: makeCipher(false),
+        plainTextAllowed: false,
+        servers: () => [],
+        changed: () => {},
+        log: testLogger,
+      })
+      expect(degradedB.isReadOnly()).toBe(true)
+
+      // Device A adds a new provider key and syncs.
+      await keysA.setProviderKey('anthropic', 'sk-ro-added-7672')
+      expect((await serviceA.syncNow()).error).toBeNull()
+
+      serviceB.stop()
+      const degradedAdapterB = new DesktopLocalSyncAdapter({
+        userDataPath: dirB,
+        settings: settingsB,
+        marketKeys: degradedB,
+      })
+      const degradedServiceB = new ConfigSyncService({
+        userDataPath: dirB,
+        getDeviceId: () => 'mk-ro-b',
+        getDeviceName: () => 'Mac-B',
+        getAccountStatus: () => PRO_ACCOUNT,
+        isCloudEnabled: () => true,
+        getAccessToken: async () => 'fake-token',
+        keyStore: keyStoreB,
+        adapter: degradedAdapterB,
+        createBackend: () => vault,
+      })
+      await degradedServiceB.start()
+      try {
+        expect((await degradedServiceB.syncNow()).error).toBeNull()
+        expect(await readFile(marketKeysFile(dirB), 'utf8')).toBe(encryptedBefore)
+      } finally {
+        degradedServiceB.stop()
+      }
+
+      // Direct applyRemoteChanges against read-only MarketKeys reports failed and preserves disk.
+      const directRes = await degradedAdapterB.applyRemoteChanges({
+        settings: {},
+        upserts: [
+          {
+            domain: 'secrets',
+            itemId: 'provider-key:anthropic',
+            value: { kind: 'provider_key', providerId: 'anthropic', apiKey: 'sk-ro-added-7672' },
+          },
+        ],
+        deletes: [{ domain: 'secrets', itemId: 'provider-key:openai' }],
+      })
+      expect(directRes.upserts).toContainEqual({
+        domain: 'secrets',
+        itemId: 'provider-key:anthropic',
+        status: 'failed',
+        reason: 'market_keys_read_only',
+      })
+      expect(directRes.deletes).toContainEqual({
+        domain: 'secrets',
+        itemId: 'provider-key:openai',
+        status: 'failed',
+        reason: 'market_keys_read_only',
+      })
+      expect(await readFile(marketKeysFile(dirB), 'utf8')).toBe(encryptedBefore)
+
+      // Recover Device B's MarketKeys and verify both keys converge intact on A and B.
+      const recoveredB = await MarketKeys.load({
+        file: marketKeysFile(dirB),
+        cipher: makeCipher(true),
+        plainTextAllowed: false,
+        servers: () => [],
+        changed: () => {},
+        log: testLogger,
+      })
+      expect(recoveredB.isReadOnly()).toBe(false)
+      const recoveredServiceB = new ConfigSyncService({
+        userDataPath: dirB,
+        getDeviceId: () => 'mk-ro-b',
+        getDeviceName: () => 'Mac-B',
+        getAccountStatus: () => PRO_ACCOUNT,
+        isCloudEnabled: () => true,
+        getAccessToken: async () => 'fake-token',
+        keyStore: keyStoreB,
+        adapter: new DesktopLocalSyncAdapter({
+          userDataPath: dirB,
+          settings: settingsB,
+          marketKeys: recoveredB,
+        }),
+        createBackend: () => vault,
+      })
+      await recoveredServiceB.start()
+      try {
+        expect((await recoveredServiceB.syncNow()).error).toBeNull()
+        expect((await serviceA.syncNow()).error).toBeNull()
+        expect(recoveredB.contentsForHost().providerKeys).toEqual({
+          openai: 'sk-ro-existing-7672',
+          anthropic: 'sk-ro-added-7672',
+        })
+        expect(keysA.contentsForHost().providerKeys).toEqual({
+          openai: 'sk-ro-existing-7672',
+          anthropic: 'sk-ro-added-7672',
+        })
+      } finally {
+        recoveredServiceB.stop()
+      }
+    } finally {
+      serviceA.stop()
+      serviceB.stop()
+    }
+  })
+})
+
+describe('DesktopLocalSyncAdapter remote delete failure reporting and anti-resurrection (#7775)', () => {
+  it('reports failed delete outcomes across local stores, filesystem rm, secrets, hosts-network, and stage-2 agent-host deletes', async () => {
+    const dir = path.join(root, 'delete-outcomes-7775')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+
+    // 1. Missing optional store dependencies report *_unavailable for every domain delete.
+    const bareAdapter = new DesktopLocalSyncAdapter({ userDataPath: dir, settings })
+    const encodedRelayKeyId = encodeSyncItemId('service:own-relay-key:lab')
+    const bareDeletes = [
+      { domain: 'themes' as const, itemId: 'ocean-dark' },
+      { domain: 'themes' as const, itemId: 'tweak:ocean-dark' },
+      { domain: 'optional' as const, itemId: 'ssh-bookmark:srv-1' },
+      { domain: 'optional' as const, itemId: 'ssh-credential:cred-1' },
+      { domain: 'hosts-network' as const, itemId: 'ssh-bookmark:srv-2' },
+      { domain: 'hosts-network' as const, itemId: 'ssh-credential:cred-2' },
+      { domain: 'hosts-network' as const, itemId: 'host-alias:host-1' },
+      { domain: 'secrets' as const, itemId: 'provider-key:openai' },
+      { domain: 'secrets' as const, itemId: 'ssh-secret:cred-1' },
+      { domain: 'secrets' as const, itemId: encodedRelayKeyId },
+      { domain: 'secrets' as const, itemId: 'service:cloudflare-token' },
+      { domain: 'skills' as const, itemId: 'custom:local:00000000-0000-4000-8000-000000000001' },
+      { domain: 'plugins' as const, itemId: 'kettu:acme/demo' },
+      { domain: 'optional' as const, itemId: 'bot-persona:bot-1' },
+      { domain: 'optional' as const, itemId: 'routine:r-1' },
+      { domain: 'optional' as const, itemId: 'model-provider:prov-1' },
+      { domain: 'memory' as const, itemId: 'global:fact-1' },
+    ]
+    const bareRes = await bareAdapter.applyRemoteChanges({
+      settings: {},
+      upserts: [],
+      deletes: bareDeletes,
+    })
+    expect(bareRes.deletes).toEqual(
+      expect.arrayContaining([
+        {
+          domain: 'themes',
+          itemId: 'ocean-dark',
+          status: 'failed',
+          reason: 'theme_store_unavailable',
+        },
+        {
+          domain: 'themes',
+          itemId: 'tweak:ocean-dark',
+          status: 'failed',
+          reason: 'theme_store_unavailable',
+        },
+        {
+          domain: 'optional',
+          itemId: 'ssh-bookmark:srv-1',
+          status: 'failed',
+          reason: 'ssh_vault_unavailable',
+        },
+        {
+          domain: 'optional',
+          itemId: 'ssh-credential:cred-1',
+          status: 'failed',
+          reason: 'ssh_vault_unavailable',
+        },
+        {
+          domain: 'hosts-network',
+          itemId: 'ssh-bookmark:srv-2',
+          status: 'failed',
+          reason: 'ssh_vault_unavailable',
+        },
+        {
+          domain: 'hosts-network',
+          itemId: 'ssh-credential:cred-2',
+          status: 'failed',
+          reason: 'ssh_vault_unavailable',
+        },
+        {
+          domain: 'hosts-network',
+          itemId: 'host-alias:host-1',
+          status: 'failed',
+          reason: 'host_aliases_unavailable',
+        },
+        {
+          domain: 'secrets',
+          itemId: 'provider-key:openai',
+          status: 'failed',
+          reason: 'market_keys_unavailable',
+        },
+        {
+          domain: 'secrets',
+          itemId: 'ssh-secret:cred-1',
+          status: 'failed',
+          reason: 'ssh_secrets_unavailable',
+        },
+        {
+          domain: 'secrets',
+          itemId: encodedRelayKeyId,
+          status: 'failed',
+          reason: 'own_relay_keys_unavailable',
+        },
+        {
+          domain: 'secrets',
+          itemId: 'service:cloudflare-token',
+          status: 'failed',
+          reason: 'cloudflare_token_unavailable',
+        },
+        {
+          domain: 'skills',
+          itemId: 'custom:local:00000000-0000-4000-8000-000000000001',
+          status: 'failed',
+          reason: 'agent_host_unavailable',
+        },
+        {
+          domain: 'plugins',
+          itemId: 'kettu:acme/demo',
+          status: 'failed',
+          reason: 'agent_host_unavailable',
+        },
+        {
+          domain: 'optional',
+          itemId: 'bot-persona:bot-1',
+          status: 'failed',
+          reason: 'agent_host_unavailable',
+        },
+        {
+          domain: 'optional',
+          itemId: 'routine:r-1',
+          status: 'failed',
+          reason: 'agent_host_unavailable',
+        },
+        {
+          domain: 'optional',
+          itemId: 'model-provider:prov-1',
+          status: 'failed',
+          reason: 'agent_host_unavailable',
+        },
+        {
+          domain: 'memory',
+          itemId: 'global:fact-1',
+          status: 'failed',
+          reason: 'agent_host_unavailable',
+        },
+      ]),
+    )
+
+    // 2. Throwing delete handlers, filesystem rm errors (non-recursive rm on directory path),
+    //    legacy ownRelayKey failure, and stage-2 agent-host per-item delete outcomes are reported.
+    await mkdir(path.join(dir, USER_COMMANDS_DIR, 'locked-cmd.md'), { recursive: true })
+    await mkdir(path.join(dir, 'workflows', 'locked-wf.yaml'), { recursive: true })
+    const removeOwnRelaySpy = vi
+      .spyOn(settings, 'removeOwnRelay')
+      .mockImplementation((id: string) => {
+        if (id === 'bad-relay') throw new Error('relay settings locked')
+        return null
+      })
+
+    try {
+      const failingAdapter = new DesktopLocalSyncAdapter({
+        userDataPath: dir,
+        settings,
+        themes: {
+          removeSyncedTheme: async () => {
+            throw new Error('theme rm EBUSY')
+          },
+          removeSyncedThemeTweak: async () => {
+            throw new Error('tweak rm EBUSY')
+          },
+        } as unknown as ThemeStore,
+        sshVault: {
+          deleteServers: async () => {
+            throw new Error('ssh vault write failed')
+          },
+          deleteSyncedCredentials: async () => {
+            throw new Error('ssh cred delete failed')
+          },
+        } as unknown as SshVault,
+        marketKeys: {
+          isReadOnly: () => false,
+          contentsForHost: () => ({ values: {}, oauth: {}, agentEnv: {}, pluginSecrets: {} }),
+          applySyncSecrets: async () => {
+            throw new Error('market keys persist EIO')
+          },
+        },
+        sshSecrets: {
+          isReadOnly: () => false,
+          pushPayload: () => ({ byId: {}, plainText: true }),
+          set: async () => {},
+          delete: async () => {
+            throw new Error('ssh secrets persist EIO')
+          },
+        },
+        ownRelayKey: {
+          read: async () => null,
+          write: async () => {
+            throw new Error('legacy relay key delete denied')
+          },
+        },
+        cloudflareToken: {
+          read: async () => null,
+          write: async () => {
+            throw new Error('cloudflare disconnect failed')
+          },
+        },
+        hostAliases: {
+          list: () => [],
+          apply: () => {},
+          remove: () => {
+            throw new Error('host alias store locked')
+          },
+        },
+        agentHost: {
+          readSnapshot: async () => null,
+          applyChanges: async () => ({
+            appliedCustomSkills: [],
+            warnings: [],
+            outcomes: {
+              customSkillDeletes: [{ status: 'failed', reason: 'skill rm EBUSY' }],
+              pluginDeletes: [{ status: 'failed', reason: 'plugin uninstall locked' }],
+              botDeletes: [{ status: 'failed', reason: 'bot delete locked' }],
+              routineDeletes: [{ status: 'failed', reason: 'routine delete locked' }],
+              providerDeletes: [{ status: 'failed', reason: 'provider delete locked' }],
+              memoryDeletes: [
+                { status: 'deferred', reason: 'unmapped_project' },
+                { status: 'failed', reason: 'memory delete EIO' },
+              ],
+            },
+          }),
+        },
+      })
+
+      const failRes = await failingAdapter.applyRemoteChanges({
+        settings: {},
+        upserts: [],
+        deletes: [
+          { domain: 'themes', itemId: 'sunset' },
+          { domain: 'themes', itemId: 'tweak:sunset' },
+          { domain: 'commands-roles', itemId: 'command:locked-cmd' },
+          { domain: 'workflows', itemId: 'locked-wf' },
+          { domain: 'hosts-network', itemId: 'own-relay:bad-relay' },
+          { domain: 'hosts-network', itemId: 'host-alias:host-err' },
+          { domain: 'hosts-network', itemId: 'ssh-bookmark:srv-err' },
+          { domain: 'hosts-network', itemId: 'ssh-credential:cred-err' },
+          { domain: 'secrets', itemId: 'provider-key:anthropic' },
+          { domain: 'secrets', itemId: 'ssh-secret:cred-err' },
+          { domain: 'secrets', itemId: 'service:own-relay-key' },
+          { domain: 'secrets', itemId: 'service:own-relay-key:lab' },
+          { domain: 'secrets', itemId: 'service:cloudflare-token' },
+          { domain: 'skills', itemId: 'custom:local:00000000-0000-4000-8000-000000000002' },
+          { domain: 'plugins', itemId: 'kettu:acme/fail' },
+          { domain: 'optional', itemId: 'bot-persona:bot-fail' },
+          { domain: 'optional', itemId: 'routine:r-fail' },
+          { domain: 'optional', itemId: 'model-provider:prov-fail' },
+          { domain: 'memory', itemId: 'project:alpha:m1' },
+          { domain: 'memory', itemId: 'global:m2' },
+        ],
+      })
+
+      expect(failRes.deletes).toEqual(
+        expect.arrayContaining([
+          { domain: 'themes', itemId: 'sunset', status: 'failed', reason: 'theme rm EBUSY' },
+          { domain: 'themes', itemId: 'tweak:sunset', status: 'failed', reason: 'tweak rm EBUSY' },
+          expect.objectContaining({
+            domain: 'commands-roles',
+            itemId: 'command:locked-cmd',
+            status: 'failed',
+          }),
+          expect.objectContaining({
+            domain: 'workflows',
+            itemId: 'locked-wf',
+            status: 'failed',
+          }),
+          {
+            domain: 'hosts-network',
+            itemId: 'own-relay:bad-relay',
+            status: 'failed',
+            reason: 'relay settings locked',
+          },
+          {
+            domain: 'hosts-network',
+            itemId: 'host-alias:host-err',
+            status: 'failed',
+            reason: 'host alias store locked',
+          },
+          {
+            domain: 'hosts-network',
+            itemId: 'ssh-bookmark:srv-err',
+            status: 'failed',
+            reason: 'ssh vault write failed',
+          },
+          {
+            domain: 'hosts-network',
+            itemId: 'ssh-credential:cred-err',
+            status: 'failed',
+            reason: 'ssh cred delete failed',
+          },
+          {
+            domain: 'secrets',
+            itemId: 'provider-key:anthropic',
+            status: 'failed',
+            reason: 'market keys persist EIO',
+          },
+          {
+            domain: 'secrets',
+            itemId: 'ssh-secret:cred-err',
+            status: 'failed',
+            reason: 'ssh secrets persist EIO',
+          },
+          {
+            domain: 'secrets',
+            itemId: 'service:own-relay-key',
+            status: 'failed',
+            reason: 'legacy relay key delete denied',
+          },
+          {
+            domain: 'secrets',
+            itemId: 'service:own-relay-key:lab',
+            status: 'failed',
+            reason: 'own_relay_keys_unavailable',
+          },
+          {
+            domain: 'secrets',
+            itemId: 'service:cloudflare-token',
+            status: 'failed',
+            reason: 'cloudflare disconnect failed',
+          },
+          {
+            domain: 'skills',
+            itemId: 'custom:local:00000000-0000-4000-8000-000000000002',
+            status: 'failed',
+            reason: 'skill rm EBUSY',
+          },
+          {
+            domain: 'plugins',
+            itemId: 'kettu:acme/fail',
+            status: 'failed',
+            reason: 'plugin uninstall locked',
+          },
+          {
+            domain: 'optional',
+            itemId: 'bot-persona:bot-fail',
+            status: 'failed',
+            reason: 'bot delete locked',
+          },
+          {
+            domain: 'optional',
+            itemId: 'routine:r-fail',
+            status: 'failed',
+            reason: 'routine delete locked',
+          },
+          {
+            domain: 'optional',
+            itemId: 'model-provider:prov-fail',
+            status: 'failed',
+            reason: 'provider delete locked',
+          },
+          {
+            domain: 'memory',
+            itemId: 'project:alpha:m1',
+            status: 'deferred',
+            reason: 'unmapped_project',
+          },
+          {
+            domain: 'memory',
+            itemId: 'global:m2',
+            status: 'failed',
+            reason: 'memory delete EIO',
+          },
+        ]),
+      )
+    } finally {
+      removeOwnRelaySpy.mockRestore()
+    }
+  })
+
+  it('prevents deleted themes, relay keys, and host-managed memories from resurrecting when Device B fails to delete locally', async () => {
+    const vault = new FakeSyncVaultServer()
+    const dirA = path.join(root, 'e2e-7775-a')
+    const dirB = path.join(root, 'e2e-7775-b')
+    await mkdir(dirA, { recursive: true })
+    await mkdir(dirB, { recursive: true })
+
+    const settingsA = await SettingsStore.load(dirA)
+    const settingsB = await SettingsStore.load(dirB)
+    const makeThemeStore = async (userDataPath: string): Promise<ThemeStore> => {
+      const dir = path.join(userDataPath, 'themes')
+      const sourcesFile = path.join(userDataPath, 'theme-sources.json')
+      const pluginFile = path.join(userDataPath, 'plugin-themes.json')
+      return new ThemeStore(
+        await readThemeFolder(dir),
+        await readThemeSources(sourcesFile),
+        await readPluginThemes(pluginFile),
+        BUILTIN_THEME_ID,
+        {
+          dir,
+          sourcesFile,
+          pluginFile,
+          select: () => {},
+          changed: () => {},
+        },
+      )
+    }
+    const themesA = await makeThemeStore(dirA)
+    const themesB = await makeThemeStore(dirB)
+
+    const sampleTheme: Theme = {
+      name: 'Nordic Slate',
+      author: 'Kettu Test',
+      version: '1.0.0',
+      light: {
+        colors: {
+          'bg-app': '#f8fafc',
+          'bg-sidebar': '#eef2f6',
+          'text-primary': '#0f172a',
+        },
+      },
+      dark: {
+        colors: {
+          'bg-app': '#0f172a',
+          'bg-sidebar': '#1e293b',
+          'text-primary': '#f8fafc',
+        },
+      },
+    }
+    await themesA.applySyncedTheme({ id: 'nordic-slate', kind: 'custom', theme: sampleTheme })
+
+    const relayKeysA: Record<string, string> = { lab: 'krk_lab_7775_1234567890abcdef' }
+    const relayKeysB: Record<string, string> = {}
+    const memoriesA = new Map<string, { title: string; description: string; body: string }>([
+      ['rule-1', { title: 'Rule 1', description: 'Keep clean', body: 'Do not resurrect' }],
+    ])
+    const memoriesB = new Map<string, { title: string; description: string; body: string }>()
+
+    let failThemeDeleteB = false
+    let failRelayKeyDeleteB = false
+    let failMemoryDeleteB = false
+
+    const makeMemoryBridge = (
+      store: Map<string, { title: string; description: string; body: string }>,
+      shouldFailDelete: () => boolean,
+    ): HostConfigSyncBridge =>
+      new AgentHostSyncBridge({
+        plugins: {
+          listForSync: async () => [],
+          syncUpsert: async () => ({ status: 'skipped' }),
+          syncRemove: async () => ({ removed: false }),
+        },
+        marketSkills: {
+          exportCustomSkillsForSync: async () => [],
+          syncUpsertCustomSkill: async () => {
+            throw new Error('unused')
+          },
+          syncDeleteCustomSkill: async () => false,
+          sync: async () => {},
+        },
+        bots: {
+          exportPersonasForSync: async () => [],
+          syncUpsertPersona: async () => ({ status: 'skipped' }),
+          syncDeletePersona: async () => false,
+        },
+        routines: {
+          listRawForSync: async () => [],
+          syncUpsertTemplate: async () => ({ status: 'skipped' }),
+          syncDeleteTemplate: async () => false,
+        },
+        providers: {
+          list: () => [],
+          syncUpsertStructure: async () => ({ status: 'skipped' }),
+          syncRemoveStructure: async () => false,
+        },
+        memory: {
+          list: async (scope) => {
+            if (scope.layer !== 'global') return []
+            return [...store.entries()].map(([id, val]) => ({
+              id,
+              layer: 'global' as const,
+              title: val.title,
+              description: val.description,
+              body: val.body,
+              source: { agentId: null, sessionId: null },
+              updatedAt: 1_706_200_000_000,
+              createdAt: 1_706_200_000_000,
+            }))
+          },
+          syncUpsert: async (_scope, entry) => {
+            store.set(entry.id, {
+              title: entry.title,
+              description: entry.description,
+              body: entry.body,
+            })
+          },
+          syncDelete: async (_scope, id) => {
+            if (shouldFailDelete()) throw new Error('memory store EBUSY')
+            store.delete(id)
+          },
+        },
+        listProjects: () => [],
+      })
+
+    const origRemoveThemeB = themesB.removeSyncedTheme.bind(themesB)
+    const removeThemeSpyB = vi
+      .spyOn(themesB, 'removeSyncedTheme')
+      .mockImplementation(async (id: string) => {
+        if (failThemeDeleteB) throw new Error('theme file locked EBUSY')
+        return origRemoveThemeB(id)
+      })
+
+    const adapterA = new DesktopLocalSyncAdapter({
+      userDataPath: dirA,
+      settings: settingsA,
+      themes: themesA,
+      ownRelayKeys: {
+        read: async () => ({ ...relayKeysA }),
+        set: async (id, key) => {
+          relayKeysA[id] = key
+        },
+        delete: async (id) => {
+          delete relayKeysA[id]
+        },
+      },
+      agentHost: makeMemoryBridge(memoriesA, () => false),
+    })
+
+    const adapterB = new DesktopLocalSyncAdapter({
+      userDataPath: dirB,
+      settings: settingsB,
+      themes: themesB,
+      ownRelayKeys: {
+        read: async () => ({ ...relayKeysB }),
+        set: async (id, key) => {
+          relayKeysB[id] = key
+        },
+        delete: async (id) => {
+          if (failRelayKeyDeleteB) throw new Error('keychain locked on delete')
+          delete relayKeysB[id]
+        },
+      },
+      agentHost: makeMemoryBridge(memoriesB, () => failMemoryDeleteB),
+    })
+
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-e2e-7775',
+      deviceId: 'dev-a-7775',
+      dataDir: path.join(dirA, 'sync'),
+      keyStore: keyStoreA,
+      backend: vault,
+      adapter: adapterA,
+      enabledDomains: ['themes', 'secrets', 'memory'],
+      requireExecutableGate: false,
+    })
+    const makeManagerB = () =>
+      new ConfigSyncManager({
+        accountId: 'acc-e2e-7775',
+        deviceId: 'dev-b-7775',
+        dataDir: path.join(dirB, 'sync'),
+        keyStore: keyStoreB,
+        backend: vault,
+        adapter: adapterB,
+        enabledDomains: ['themes', 'secrets', 'memory'],
+        requireExecutableGate: false,
+      })
+
+    try {
+      const { recoveryCode } = await managerA.initializeNewKey()
+      const managerB = makeManagerB()
+      await managerB.importRecoveryCode(recoveryCode)
+
+      expect((await managerA.sync()).status).toBe('ok')
+      expect((await managerB.sync()).status).toBe('ok')
+      expect((await themesB.syncInputs()).some((t) => t.id === 'nordic-slate')).toBe(true)
+      expect(relayKeysB.lab).toBe('krk_lab_7775_1234567890abcdef')
+      expect(memoriesB.has('rule-1')).toBe(true)
+      const cursorBeforeDelete = (await managerB.getStatus()).cursor
+
+      // Device A deletes theme, relay key, and memory, then pushes tombstones.
+      await themesA.removeSyncedTheme('nordic-slate')
+      delete relayKeysA.lab
+      memoriesA.delete('rule-1')
+      const delA = await managerA.sync()
+      expect(delA.status).toBe('ok')
+      expect(delA.deleted).toBe(3)
+
+      // Device B fails all three local deletes -> cursor stays back, items stay locally undeleted.
+      failThemeDeleteB = true
+      failRelayKeyDeleteB = true
+      failMemoryDeleteB = true
+      const failB1 = await managerB.sync()
+      expect(failB1.status).toBe('ok')
+      expect(failB1.pushed).toBe(0)
+      expect((await managerB.getStatus()).cursor).toBe(cursorBeforeDelete)
+      expect((await themesB.syncInputs()).some((t) => t.id === 'nordic-slate')).toBe(true)
+      expect(relayKeysB.lab).toBe('krk_lab_7775_1234567890abcdef')
+      expect(memoriesB.has('rule-1')).toBe(true)
+
+      // Restart Device B while local deletes still fail -> zero pushes, zero resurrection on Device A.
+      const restartedB = makeManagerB()
+      const failB2 = await restartedB.sync()
+      expect(failB2.status).toBe('ok')
+      expect(failB2.pushed).toBe(0)
+      expect((await restartedB.getStatus()).cursor).toBe(cursorBeforeDelete)
+
+      const checkA = await managerA.sync()
+      expect(checkA.status).toBe('ok')
+      expect((await themesA.syncInputs()).some((t) => t.id === 'nordic-slate')).toBe(false)
+      expect(relayKeysA.lab).toBeUndefined()
+      expect(memoriesA.has('rule-1')).toBe(false)
+
+      // Recover local stores on Device B -> pending deletes apply, cursor advances, full convergence.
+      failThemeDeleteB = false
+      failRelayKeyDeleteB = false
+      failMemoryDeleteB = false
+      const recoverB = await restartedB.sync()
+      expect(recoverB.status).toBe('ok')
+      expect(recoverB.pushed).toBe(0)
+      expect((await restartedB.getStatus()).cursor).toBeGreaterThan(cursorBeforeDelete)
+      expect((await themesB.syncInputs()).some((t) => t.id === 'nordic-slate')).toBe(false)
+      expect(relayKeysB.lab).toBeUndefined()
+      expect(memoriesB.has('rule-1')).toBe(false)
+
+      // Follow-up sync confirms zero uploads and permanent deletion on both devices.
+      expect((await restartedB.sync()).pushed).toBe(0)
+      expect((await managerA.sync()).pushed).toBe(0)
+      expect((await themesA.syncInputs()).some((t) => t.id === 'nordic-slate')).toBe(false)
+      expect(relayKeysA.lab).toBeUndefined()
+      expect(memoriesA.has('rule-1')).toBe(false)
+    } finally {
+      removeThemeSpyB.mockRestore()
+    }
+  })
+})
+
+describe('DesktopLocalSyncAdapter settings and client-prefs field-level merge (#7774)', () => {
+  it('merges same-batch settings and client-prefs per field across appearance, general, and usage without dropping sibling preferences', async () => {
+    const dir = path.join(root, 'merge-7774-disjoint')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+    settings.update({
+      appearance: {
+        theme: 'light',
+        colorTheme: BUILTIN_THEME_ID,
+        themeMix: {},
+        effortStyle: 'morph',
+        effortGlow: false,
+        textSize: 'default',
+        codeSize: 'default',
+        conversationWidth: 'standard',
+        zoom: 1,
+        reduceMotion: 'system',
+        sidebarActivityTime: true,
+        sidebarHover: true,
+      },
+      general: {
+        language: 'en',
+        defaultAgent: null,
+        sendKey: 'enter',
+        sessionTitles: true,
+      },
+      usage: {
+        sidebar: 'today',
+        tokenUnit: 'locale',
+        indicators: ['context', 'quota', 'reset'],
+      },
+    })
+
+    const adapter = new DesktopLocalSyncAdapter({ userDataPath: dir, settings })
+    await adapter.applyRemoteChanges({
+      settings: {
+        'appearance.sidebarHover': false,
+        'general.sessionTitles': false,
+        'usage.sidebar': 'cost',
+      },
+      upserts: [
+        {
+          domain: 'client-prefs',
+          itemId: 'prefs:default',
+          value: {
+            kind: 'client_prefs',
+            fields: {
+              'appearance.theme': 'dark',
+              'appearance.colorTheme': 'nordic-slate',
+              'appearance.themeMix': { code: BUILTIN_THEME_ID },
+              'appearance.effortStyle': 'vernier',
+              'appearance.effortGlow': true,
+              'appearance.textSize': 'large',
+              'appearance.codeSize': 'small',
+              'appearance.conversationWidth': 'wide',
+              'appearance.zoom': 1.1,
+              'appearance.reduceMotion': 'always',
+              'appearance.sidebarActivityTime': false,
+              'general.language': 'zh-CN',
+              'general.defaultAgent': 'codex',
+              'general.sendKey': 'mod-enter',
+              'usage.tokenUnit': 'kmb',
+              'usage.indicators': ['context', 'quota'],
+            },
+          },
+        },
+      ],
+      deletes: [],
+    })
+
+    const updated = settings.get()
+    expect(updated.appearance.sidebarHover).toBe(false)
+    expect(updated.appearance.theme).toBe('dark')
+    expect(updated.appearance.colorTheme).toBe('nordic-slate')
+    expect(updated.appearance.themeMix).toEqual({ code: BUILTIN_THEME_ID })
+    expect(updated.appearance.effortStyle).toBe('vernier')
+    expect(updated.appearance.effortGlow).toBe(true)
+    expect(updated.appearance.textSize).toBe('large')
+    expect(updated.appearance.codeSize).toBe('small')
+    expect(updated.appearance.conversationWidth).toBe('wide')
+    expect(updated.appearance.zoom).toBe(1.1)
+    expect(updated.appearance.reduceMotion).toBe('always')
+    expect(updated.appearance.sidebarActivityTime).toBe(false)
+    expect(updated.general.sessionTitles).toBe(false)
+    expect(updated.general.language).toBe('zh-CN')
+    expect(updated.general.defaultAgent).toBe('codex')
+    expect(updated.general.sendKey).toBe('mod-enter')
+    expect(updated.usage.sidebar).toBe('cost')
+    expect(updated.usage.tokenUnit).toBe('kmb')
+    expect(updated.usage.indicators).toEqual(['context', 'quota'])
+  })
+
+  it('keeps explicit batch.settings precedence on overlapping fields and whole-replaced objects while applying remaining client-prefs fields', async () => {
+    const dir = path.join(root, 'merge-7774-precedence')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+    settings.update({
+      appearance: {
+        theme: 'system',
+        themeMix: { code: BUILTIN_THEME_ID },
+        textSize: 'default',
+        zoom: 1,
+        sidebarHover: true,
+      },
+      startModes: {},
+    })
+
+    const adapter = new DesktopLocalSyncAdapter({ userDataPath: dir, settings })
+    await adapter.applyRemoteChanges({
+      settings: {
+        'appearance.sidebarHover': false,
+        'appearance.theme': 'light',
+        'appearance.themeMix': {},
+        'appearance.zoom': undefined,
+        startModes: { 'claude-code': 'acceptEdits' },
+      },
+      upserts: [
+        {
+          domain: 'client-prefs',
+          itemId: 'prefs:default',
+          value: {
+            kind: 'client_prefs',
+            fields: {
+              'appearance.theme': 'dark',
+              'appearance.themeMix': { code: 'nordic-slate' },
+              'appearance.textSize': 'large',
+              'appearance.zoom': 1.25,
+              startModes: { 'claude-code': 'plan', codex: 'auto' },
+            },
+          },
+        },
+      ],
+      deletes: [],
+    })
+
+    const updated = settings.get()
+    expect(updated.appearance.sidebarHover).toBe(false)
+    // Explicit batch.settings field wins over client-prefs on the same key.
+    expect(updated.appearance.theme).toBe('light')
+    // Whole-replaced object field in batch.settings is not deep-merged with stale client-prefs keys.
+    expect(updated.appearance.themeMix).toEqual({})
+    // Top-level atomic portable key in batch.settings is not merged with client-prefs keys.
+    expect(updated.startModes).toEqual({ 'claude-code': 'acceptEdits' })
+    // Non-overlapping and undefined-omitted keys still apply from client-prefs.
+    expect(updated.appearance.textSize).toBe('large')
+    expect(updated.appearance.zoom).toBe(1.25)
+  })
+
+  it('end-to-end: prevents Desktop B from dropping Web/Mobile client-prefs and reverse-overwriting them on the next sync', async () => {
+    const dirA = path.join(root, 'e2e-7774-a')
+    const dirB = path.join(root, 'e2e-7774-b')
+    const dirW = path.join(root, 'e2e-7774-web')
+    await mkdir(dirA, { recursive: true })
+    await mkdir(dirB, { recursive: true })
+    await mkdir(dirW, { recursive: true })
+
+    const vault = new FakeSyncVaultServer()
+    const settingsA = await SettingsStore.load(dirA)
+    const settingsB = await SettingsStore.load(dirB)
+    const settingsW = await SettingsStore.load(dirW)
+
+    const baseline = {
+      appearance: {
+        theme: 'light' as const,
+        textSize: 'default' as const,
+        zoom: 1 as const,
+        sidebarHover: true,
+      },
+      general: {
+        language: 'en' as const,
+        sendKey: 'enter' as const,
+        sessionTitles: true,
+      },
+      usage: {
+        sidebar: 'today' as const,
+        tokenUnit: 'locale' as const,
+      },
+    }
+    settingsA.update(baseline)
+    settingsB.update(baseline)
+    settingsW.update(baseline)
+
+    let clock = 1_700_000_000_000
+    const nextClock = () => (clock += 1_000)
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-e2e-7774',
+      deviceId: 'desktop-a-7774',
+      dataDir: path.join(dirA, 'sync'),
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: new DesktopLocalSyncAdapter({ userDataPath: dirA, settings: settingsA }),
+      enabledDomains: ['settings', 'client-prefs'],
+      requireExecutableGate: false,
+      now: nextClock,
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-e2e-7774',
+      deviceId: 'desktop-b-7774',
+      dataDir: path.join(dirB, 'sync'),
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: new DesktopLocalSyncAdapter({ userDataPath: dirB, settings: settingsB }),
+      enabledDomains: ['settings', 'client-prefs'],
+      requireExecutableGate: false,
+      now: nextClock,
+    })
+    const managerW = new ConfigSyncManager({
+      accountId: 'acc-e2e-7774',
+      deviceId: 'web-client-7774',
+      dataDir: path.join(dirW, 'sync'),
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: new DesktopLocalSyncAdapter({ userDataPath: dirW, settings: settingsW }),
+      enabledDomains: ['client-prefs'],
+      requireExecutableGate: false,
+      now: nextClock,
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+    await managerW.importRecoveryCode(recoveryCode)
+
+    // Baseline convergence across Desktop A, Desktop B, and Web client.
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+    expect((await managerW.sync()).status).toBe('ok')
+
+    // Desktop A changes desktop-only settings in appearance, general, and usage.
+    settingsA.update({
+      appearance: { sidebarHover: false },
+      general: { sessionTitles: false },
+      usage: { sidebar: 'cost' },
+    })
+    expect((await managerA.sync()).status).toBe('ok')
+
+    // Concurrently, Web/Mobile client updates cross-client prefs in the same three groups.
+    settingsW.update({
+      appearance: { theme: 'dark', textSize: 'large', zoom: 1.1 },
+      general: { language: 'zh-CN', sendKey: 'mod-enter' },
+      usage: { tokenUnit: 'kmb' },
+    })
+    const pushW = await managerW.sync()
+    expect(pushW.status).toBe('ok')
+    expect(pushW.pushed).toBe(1)
+
+    const clientPrefsRevAfterWeb = vault.store.get(
+      `client-prefs\0${encodeSyncItemId('prefs:default')}`,
+    )?.revision
+    expect(clientPrefsRevAfterWeb).toBeTypeOf('number')
+
+    // Desktop B pulls both settings (from Desktop A) and client-prefs (from Web) in one batch.
+    const pullB = await managerB.sync()
+    expect(pullB.status).toBe('ok')
+    expect(settingsB.get().appearance.sidebarHover).toBe(false)
+    expect(settingsB.get().appearance.theme).toBe('dark')
+    expect(settingsB.get().appearance.textSize).toBe('large')
+    expect(settingsB.get().appearance.zoom).toBe(1.1)
+    expect(settingsB.get().general.sessionTitles).toBe(false)
+    expect(settingsB.get().general.language).toBe('zh-CN')
+    expect(settingsB.get().general.sendKey).toBe('mod-enter')
+    expect(settingsB.get().usage.sidebar).toBe('cost')
+    expect(settingsB.get().usage.tokenUnit).toBe('kmb')
+
+    // Next sync on Desktop B must NOT overwrite cloud client-prefs with stale values.
+    const nextB = await managerB.sync()
+    expect(nextB.status).toBe('ok')
+    expect(vault.store.get(`client-prefs\0${encodeSyncItemId('prefs:default')}`)?.revision).toBe(
+      clientPrefsRevAfterWeb,
+    )
+
+    // Web client and Desktop A converge with all changes intact.
+    expect((await managerW.sync()).status).toBe('ok')
+    expect(settingsW.get().appearance.theme).toBe('dark')
+    expect(settingsW.get().appearance.textSize).toBe('large')
+    expect(settingsW.get().appearance.zoom).toBe(1.1)
+    expect(settingsW.get().general.language).toBe('zh-CN')
+    expect(settingsW.get().general.sendKey).toBe('mod-enter')
+    expect(settingsW.get().usage.tokenUnit).toBe('kmb')
+
+    expect((await managerA.sync()).status).toBe('ok')
+    expect(settingsA.get().appearance.sidebarHover).toBe(false)
+    expect(settingsA.get().appearance.theme).toBe('dark')
+    expect(settingsA.get().appearance.textSize).toBe('large')
+    expect(settingsA.get().appearance.zoom).toBe(1.1)
+    expect(settingsA.get().general.sessionTitles).toBe(false)
+    expect(settingsA.get().general.language).toBe('zh-CN')
+    expect(settingsA.get().general.sendKey).toBe('mod-enter')
+    expect(settingsA.get().usage.sidebar).toBe('cost')
+    expect(settingsA.get().usage.tokenUnit).toBe('kmb')
+  })
+})
+
+describe('DesktopLocalSyncAdapter restoreBackupState unavailableScopes protection (#7568)', () => {
+  function emptyExportedState(overrides: Partial<ExportedSyncItems> = {}): ExportedSyncItems {
+    return {
+      settings: {},
+      themes: {},
+      skills: {},
+      mcp: {},
+      workflows: {},
+      'commands-roles': {},
+      plugins: {},
+      optional: {},
+      memory: {},
+      secrets: {},
+      'hosts-network': {},
+      'tasks-board': {},
+      'client-prefs': {},
+      warnings: [],
+      ...overrides,
+    }
+  }
+
+  it('excludes capture-time unavailable hostAliases from destructive rollback while rolling back other hosts-network changes', async () => {
+    const dir = path.join(root, 'rollback-7568-capture-unavailable')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+    settings.update({ remote: { allowLanForwards: true } })
+    settings.addOwnRelay({
+      id: 'added-after-backup',
+      name: 'Added Relay',
+      url: 'https://added-relay.example',
+      pin: null,
+      enabled: true,
+    })
+
+    const hostAliasesState = new Map<
+      string,
+      { displayName?: string | null; relayRoute?: HostRelayRoute }
+    >([['dev', { displayName: 'Laptop' }]])
+    const removeHostAlias = vi.fn((hostId: string) => {
+      hostAliasesState.delete(hostId)
+    })
+
+    const adapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+      hostAliases: {
+        list: () =>
+          [...hostAliasesState.entries()].map(([hostId, val]) => ({
+            hostId,
+            ...val,
+          })),
+        apply: (alias) => {
+          hostAliasesState.set(alias.hostId, {
+            ...(alias.displayName !== undefined ? { displayName: alias.displayName } : {}),
+            ...(alias.relayRoute !== undefined ? { relayRoute: alias.relayRoute } : {}),
+          })
+        },
+        remove: removeHostAlias,
+      },
+    })
+
+    const capturedBatches: SyncApplyBatch[] = []
+    const origApply = adapter.applyRemoteChanges.bind(adapter)
+    const applySpy = vi.spyOn(adapter, 'applyRemoteChanges').mockImplementation(async (batch) => {
+      capturedBatches.push(structuredClone(batch))
+      return origApply(batch)
+    })
+
+    try {
+      const snapshot = emptyExportedState({
+        'hosts-network': {
+          'relay-prefs:default': {
+            kind: 'relay_prefs',
+            relayRegions: null,
+            relayMode: 'auto',
+            officialRelay: true,
+            communityRelay: true,
+            relayOrder: ['official', 'community'],
+            webhookRelayId: null,
+            allowUserForwards: true,
+            allowLanForwards: false,
+            inboxRequireConfirm: true,
+            inboxMinFreeBytes: 0,
+          },
+        },
+        unavailableScopes: ['hostsNetwork.hostAliases'],
+      })
+
+      await adapter.restoreBackupState(snapshot, { domains: ['hosts-network'] })
+
+      expect(capturedBatches).toHaveLength(1)
+      expect(capturedBatches[0]!.deletes).not.toContainEqual({
+        domain: 'hosts-network',
+        itemId: 'host-alias:dev',
+      })
+      expect(capturedBatches[0]!.deletes).toContainEqual({
+        domain: 'hosts-network',
+        itemId: 'own-relay:added-after-backup',
+      })
+      expect(removeHostAlias).not.toHaveBeenCalled()
+      expect(hostAliasesState.get('dev')).toEqual({ displayName: 'Laptop' })
+      expect(settings.get().remote.allowLanForwards).toBe(false)
+      expect(settings.get().remote.ownRelays.some((r) => r.id === 'added-after-backup')).toBe(false)
+    } finally {
+      applySpy.mockRestore()
+    }
+  })
+
+  it('excludes restore-time unavailable hostAliases from destructive rollback', async () => {
+    const dir = path.join(root, 'rollback-7568-restore-unavailable')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+
+    const hostAliasesState = new Map<
+      string,
+      { displayName?: string | null; relayRoute?: HostRelayRoute }
+    >([['dev', { displayName: 'Laptop' }]])
+    const removeHostAlias = vi.fn((hostId: string) => {
+      hostAliasesState.delete(hostId)
+    })
+
+    const adapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+      hostAliases: {
+        list: () => null,
+        apply: () => {},
+        remove: removeHostAlias,
+      },
+    })
+
+    const capturedBatches: SyncApplyBatch[] = []
+    const origApply = adapter.applyRemoteChanges.bind(adapter)
+    const applySpy = vi.spyOn(adapter, 'applyRemoteChanges').mockImplementation(async (batch) => {
+      capturedBatches.push(structuredClone(batch))
+      return origApply(batch)
+    })
+
+    try {
+      const genuinelyEmptySnapshot = emptyExportedState({
+        'hosts-network': {},
+      })
+
+      // 1. Real unavailable list() returning null at restore time.
+      await adapter.restoreBackupState(genuinelyEmptySnapshot, { domains: ['hosts-network'] })
+      expect(capturedBatches).toHaveLength(1)
+      expect(capturedBatches[0]!.deletes).not.toContainEqual({
+        domain: 'hosts-network',
+        itemId: 'host-alias:dev',
+      })
+      expect(removeHostAlias).not.toHaveBeenCalled()
+      expect(hostAliasesState.get('dev')).toEqual({ displayName: 'Laptop' })
+
+      // 2. Restore-time readLocalInput reporting unavailableScopes alongside a present alias.
+      const readSpy = vi.spyOn(adapter, 'readLocalInput').mockResolvedValue({
+        settings: settings.get(),
+        themes: [],
+        skills: { disabledBuiltinSkills: [], refs: [] },
+        mcp: {
+          kettuBuiltin: { off: [], disabledGroups: [], disabledTools: [] },
+          servers: [],
+        },
+        workflows: [],
+        commandsRoles: [],
+        hostsNetwork: {
+          sshBookmarks: [],
+          sshCredentials: [],
+          ownRelays: [],
+          hostAliases: [{ hostId: 'dev', displayName: 'Laptop' }],
+        },
+        unavailableScopes: ['hostsNetwork.hostAliases'],
+      })
+      try {
+        await adapter.restoreBackupState(genuinelyEmptySnapshot, { domains: ['hosts-network'] })
+      } finally {
+        readSpy.mockRestore()
+      }
+
+      expect(capturedBatches).toHaveLength(2)
+      expect(capturedBatches[1]!.deletes).not.toContainEqual({
+        domain: 'hosts-network',
+        itemId: 'host-alias:dev',
+      })
+      expect(removeHostAlias).not.toHaveBeenCalled()
+      expect(hostAliasesState.get('dev')).toEqual({ displayName: 'Laptop' })
+    } finally {
+      applySpy.mockRestore()
+    }
+  })
+
+  it('deletes existing local host aliases when the backup snapshot was genuinely empty and available', async () => {
+    const dir = path.join(root, 'rollback-7568-genuinely-empty')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+
+    const hostAliasesState = new Map<
+      string,
+      { displayName?: string | null; relayRoute?: HostRelayRoute }
+    >([['dev', { displayName: 'Laptop' }]])
+    const removeHostAlias = vi.fn((hostId: string) => {
+      hostAliasesState.delete(hostId)
+    })
+
+    const adapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+      hostAliases: {
+        list: () =>
+          [...hostAliasesState.entries()].map(([hostId, val]) => ({
+            hostId,
+            ...val,
+          })),
+        apply: () => {},
+        remove: removeHostAlias,
+      },
+    })
+
+    const capturedBatches: SyncApplyBatch[] = []
+    const origApply = adapter.applyRemoteChanges.bind(adapter)
+    const applySpy = vi.spyOn(adapter, 'applyRemoteChanges').mockImplementation(async (batch) => {
+      capturedBatches.push(structuredClone(batch))
+      return origApply(batch)
+    })
+
+    try {
+      const genuinelyEmptySnapshot = emptyExportedState({
+        'hosts-network': {},
+      })
+
+      await adapter.restoreBackupState(genuinelyEmptySnapshot, { domains: ['hosts-network'] })
+
+      expect(capturedBatches).toHaveLength(1)
+      expect(capturedBatches[0]!.deletes).toContainEqual({
+        domain: 'hosts-network',
+        itemId: 'host-alias:dev',
+      })
+      expect(removeHostAlias).toHaveBeenCalledTimes(1)
+      expect(removeHostAlias).toHaveBeenCalledWith('dev')
+      expect(hostAliasesState.has('dev')).toBe(false)
+    } finally {
+      applySpy.mockRestore()
+    }
+  })
+
+  it('excludes other capture-time unavailableScopes across domains while still reconciling available sibling scopes', async () => {
+    const dir = path.join(root, 'rollback-7568-other-scopes')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+    settings.update({
+      marketplace: {
+        skills: [
+          {
+            id: 'kettu:abcdefgh23',
+            name: 'skill-ref-1',
+            description: 'Available skill ref',
+            source: 'kettu',
+            origin: '@kettu/skill-ref-1',
+            version: '1.0.0',
+            agents: 'all',
+            on: true,
+          },
+        ],
+      },
+    })
+
+    const agentHost: HostConfigSyncBridge = {
+      readSnapshot: async () => ({
+        plugins: [
+          {
+            id: 'kettu:plugin-a',
+            source: { kind: 'kettu', id: 'plugin-a' },
+            development: false,
+            enabled: true,
+            installedAt: 1,
+            updatedAt: 1,
+            revision: null,
+            origin: '@kettu/plugin-a',
+            kept: { skills: [], servers: [], workflows: [] },
+            previous: null,
+            held: null,
+            updateError: null,
+            values: {},
+            contents: {
+              name: 'plugin-a',
+              title: 'Plugin A',
+              description: 'Test plugin',
+              version: '1.0.0',
+              author: null,
+              homepage: null,
+              repository: null,
+              license: null,
+              titles: {},
+              descriptions: {},
+              kettu: null,
+              icon: null,
+              skills: [],
+              servers: [],
+              commands: [],
+              roles: [],
+              workflows: [],
+              themes: [],
+              templates: [],
+              script: null,
+              permissions: [],
+              events: [],
+              settings: [],
+              tools: [],
+              views: [],
+              mentions: [],
+              links: [],
+              hooks: false,
+              warnings: [],
+            },
+          },
+        ],
+        customSkills: [
+          {
+            id: 'custom-skill-a',
+            name: 'custom-skill-a',
+            description: 'Local custom skill',
+            agents: 'all',
+            on: true,
+            files: [{ relativePath: 'SKILL.md', content: '# Custom Skill' }],
+          },
+        ],
+        botPersonas: [],
+        routines: [
+          {
+            id: 'routine-a',
+            name: 'Routine A',
+            prompt: 'Check status',
+            agentId: 'codex',
+            projectPath: null,
+            options: [],
+            trigger: { kind: 'schedule', schedule: { kind: 'cron', expression: '0 9 * * *' } },
+            scope: { level: 'read', web: false },
+            timeLimitMinutes: 15,
+            keptRunSessions: 10,
+            enabled: false,
+            createdAt: 1,
+            updatedAt: 1,
+            checkedThrough: 0,
+          },
+        ],
+        modelProviders: [
+          {
+            id: 'provider-a',
+            name: 'Provider A',
+            icon: 'sparkles',
+            kind: 'custom',
+            presetId: null,
+            followPresetUpdates: false,
+            isLocal: false,
+            endpoints: { chat: 'https://api.example.com/v1' },
+            authKind: 'bearer',
+            headers: {},
+            key: { set: false, last4: null },
+            currency: null,
+            balanceSpec: null,
+            balance: null,
+            budget: null,
+            status: { state: 'unknown', checkedAt: null, latencyMs: null, error: null },
+            models: [],
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ],
+        memories: [
+          {
+            kind: 'memory',
+            layer: 'global',
+            id: 'mem-global-1',
+            title: 'Global Note',
+            description: 'Global scope memory',
+            body: 'Keep this global memory',
+            source: { agentId: null, sessionId: null },
+            updatedAt: 100,
+          },
+          {
+            kind: 'memory',
+            layer: 'project',
+            id: 'mem-proj-1',
+            projectKey: 'proj-a',
+            title: 'Project Note',
+            description: 'Project scope memory',
+            body: 'Available project memory',
+            source: { agentId: null, sessionId: null },
+            updatedAt: 100,
+          },
+        ],
+        projectMetas: [
+          {
+            kind: 'project_meta',
+            key: 'proj-a',
+            name: 'Project A',
+          },
+        ],
+        unavailableScopes: [],
+        warnings: [],
+      }),
+      applyChanges: async () => ({ appliedCustomSkills: [], warnings: [] }),
+    }
+
+    const adapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+      agentHost,
+      ownRelayKeys: {
+        read: async () => ({ lab: 'lab-relay-key' }),
+        set: async () => {},
+        delete: async () => {},
+      },
+      cloudflareToken: {
+        read: async () => 'cf-token-value',
+        write: async () => {},
+      },
+    })
+
+    const capturedBatches: SyncApplyBatch[] = []
+    const applySpy = vi.spyOn(adapter, 'applyRemoteChanges').mockImplementation(async (batch) => {
+      capturedBatches.push(structuredClone(batch))
+      return { upserts: [] }
+    })
+
+    try {
+      const captureUnavailableScopes: SyncUnavailableScope[] = [
+        'plugins',
+        'skills.custom',
+        'optional.routines',
+        'memory.global',
+        'tasksBoard',
+        'secrets.ownRelay',
+      ]
+      const snapshot = emptyExportedState({
+        unavailableScopes: captureUnavailableScopes,
+      })
+
+      await adapter.restoreBackupState(snapshot, {
+        domains: ['plugins', 'skills', 'optional', 'memory', 'tasks-board', 'secrets'],
+        optionalDomains: {
+          botPersonas: true,
+          routines: true,
+          sshBookmarks: true,
+          modelProviders: true,
+        },
+      })
+
+      expect(capturedBatches).toHaveLength(1)
+      const deletes = capturedBatches[0]!.deletes
+
+      // Items whose scope was unavailable at capture time must survive.
+      expect(deletes).not.toContainEqual({ domain: 'plugins', itemId: 'kettu:plugin-a' })
+      expect(deletes).not.toContainEqual({ domain: 'skills', itemId: 'custom:custom-skill-a' })
+      expect(deletes).not.toContainEqual({ domain: 'optional', itemId: 'routine:routine-a' })
+      expect(deletes).not.toContainEqual({ domain: 'memory', itemId: 'global:mem-global-1' })
+      expect(deletes).not.toContainEqual({ domain: 'tasks-board', itemId: 'project:proj-a' })
+      expect(deletes).not.toContainEqual({
+        domain: 'secrets',
+        itemId: 'service:own-relay-key:lab',
+      })
+
+      // Sibling items whose scope WAS available at capture time must still be deleted.
+      expect(deletes).toContainEqual({ domain: 'skills', itemId: 'ref:kettu:abcdefgh23' })
+      expect(deletes).toContainEqual({
+        domain: 'optional',
+        itemId: 'model-provider:provider-a',
+      })
+      expect(deletes).toContainEqual({
+        domain: 'memory',
+        itemId: 'project:proj-a:mem-proj-1',
+      })
+      expect(deletes).toContainEqual({
+        domain: 'secrets',
+        itemId: 'service:cloudflare-token',
+      })
+    } finally {
+      applySpy.mockRestore()
+    }
+  })
+
+  it('end-to-end via ConfigSyncManager: rollback preserves local host aliases when hostAliases.list() returned null during backup capture', async () => {
+    const dirA = path.join(root, 'e2e-7568-a')
+    const dirB = path.join(root, 'e2e-7568-b')
+    await mkdir(dirA, { recursive: true })
+    await mkdir(dirB, { recursive: true })
+
+    const vault = new FakeSyncVaultServer()
+    const settingsA = await SettingsStore.load(dirA)
+    const settingsB = await SettingsStore.load(dirB)
+    settingsA.update({ remote: { allowLanForwards: false } })
+    settingsB.update({ remote: { allowLanForwards: false } })
+
+    const hostAliasesB = new Map<
+      string,
+      { displayName?: string | null; relayRoute?: HostRelayRoute }
+    >([['dev', { displayName: 'Laptop' }]])
+    let hostAliasesReadyB = true
+    const removeHostAliasB = vi.fn((hostId: string) => {
+      hostAliasesB.delete(hostId)
+    })
+
+    let clock = 1_700_000_000_000
+    const nextClock = () => (clock += 1_000)
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-e2e-7568',
+      deviceId: 'desktop-a-7568',
+      dataDir: path.join(dirA, 'sync'),
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: new DesktopLocalSyncAdapter({ userDataPath: dirA, settings: settingsA }),
+      enabledDomains: ['hosts-network'],
+      requireExecutableGate: false,
+      now: nextClock,
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-e2e-7568',
+      deviceId: 'desktop-b-7568',
+      dataDir: path.join(dirB, 'sync'),
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: new DesktopLocalSyncAdapter({
+        userDataPath: dirB,
+        settings: settingsB,
+        hostAliases: {
+          list: () =>
+            hostAliasesReadyB
+              ? [...hostAliasesB.entries()].map(([hostId, val]) => ({ hostId, ...val }))
+              : null,
+          apply: (alias) => {
+            hostAliasesB.set(alias.hostId, {
+              ...(alias.displayName !== undefined ? { displayName: alias.displayName } : {}),
+              ...(alias.relayRoute !== undefined ? { relayRoute: alias.relayRoute } : {}),
+            })
+          },
+          remove: removeHostAliasB,
+        },
+      }),
+      enabledDomains: ['hosts-network'],
+      requireExecutableGate: false,
+      now: nextClock,
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    // Initial sync with Device B's host aliases unavailable, while Device A pushes a relay pref change.
+    expect((await managerA.sync()).status).toBe('ok')
+    hostAliasesReadyB = false
+    expect((await managerB.sync()).status).toBe('ok')
+
+    settingsA.update({ remote: { allowLanForwards: true } })
+    expect((await managerA.sync()).status).toBe('ok')
+
+    // Device B pulls the relay preference change while hostAliases.list() still returns null,
+    // creating a pre-sync backup whose unavailableScopes includes hostsNetwork.hostAliases.
+    const pullRes = await managerB.sync()
+    expect(pullRes.status).toBe('ok')
+    expect(pullRes.backupCreated).not.toBeNull()
+    expect(settingsB.get().remote.allowLanForwards).toBe(true)
+
+    // Host aliases become readable again before the user rolls back the relay change.
+    hostAliasesReadyB = true
+    await managerB.rollback(pullRes.backupCreated!.id)
+
+    expect(settingsB.get().remote.allowLanForwards).toBe(false)
+    expect(removeHostAliasB).not.toHaveBeenCalled()
+    expect(hostAliasesB.get('dev')).toEqual({ displayName: 'Laptop' })
+  })
+})
+
+describe('DesktopLocalSyncAdapter restoreBackupState outcome propagation and retry (#7569)', () => {
+  function emptyExportedState(overrides: Partial<ExportedSyncItems> = {}): ExportedSyncItems {
+    return {
+      settings: {},
+      themes: {},
+      skills: {},
+      mcp: {},
+      workflows: {},
+      'commands-roles': {},
+      plugins: {},
+      optional: {},
+      memory: {},
+      secrets: {},
+      'hosts-network': {},
+      'tasks-board': {},
+      'client-prefs': {},
+      warnings: [],
+      ...overrides,
+    }
+  }
+
+  function makeMemoryEntry(
+    overrides: Partial<HostSyncMemoryEntry> & Pick<HostSyncMemoryEntry, 'id' | 'layer'>,
+  ): HostSyncMemoryEntry {
+    return {
+      kind: 'memory',
+      title: `Title ${overrides.id}`,
+      description: `Description ${overrides.id}`,
+      body: `Body ${overrides.id}`,
+      source: { agentId: null, sessionId: null },
+      updatedAt: 100,
+      ...overrides,
+    }
+  }
+
+  function memoryKey(
+    entry: Pick<HostSyncMemoryEntry, 'layer' | 'id' | 'projectKey' | 'botId'>,
+  ): string {
+    if (entry.layer === 'global') return `global:${entry.id}`
+    if (entry.layer === 'project') return `project:${entry.projectKey ?? 'default'}:${entry.id}`
+    return `bot:${entry.botId ?? 'default'}:${entry.id}`
+  }
+
+  it('rejects with SyncRollbackError on a fully failed memory batch (mocked apply and unavailable agentHost)', async () => {
+    const dir = path.join(root, 'rollback-7569-fully-failed')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+
+    const adapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+    })
+
+    const itemM = makeMemoryEntry({ layer: 'global', id: 'm' })
+    const snapshot = emptyExportedState({
+      memory: {
+        'global:m': itemM,
+      },
+    })
+
+    // 1. Real unavailable agentHost branch (no agentHost bridge).
+    let realErr: unknown = null
+    try {
+      await adapter.restoreBackupState(snapshot, { domains: ['memory'] })
+    } catch (error) {
+      realErr = error
+    }
+    expect(realErr).toBeInstanceOf(SyncRollbackError)
+    const realRollbackErr = realErr as SyncRollbackError
+    expect(realRollbackErr.code).toBe('sync_rollback_failed')
+    expect(realRollbackErr.status).toBe('failed')
+    expect(realRollbackErr.appliedCount).toBe(0)
+    expect(realRollbackErr.applied).toEqual([])
+    expect(realRollbackErr.failed).toEqual([
+      {
+        operation: 'upsert',
+        domain: 'memory',
+        itemId: 'global:m',
+        status: 'failed',
+        reason: 'agent_host_unavailable',
+      },
+    ])
+    expect(realRollbackErr.deferred).toEqual([])
+    expect(realRollbackErr.retryItems).toEqual(realRollbackErr.failed)
+
+    // 2. Controlled adapter-level reproduction with mocked applyRemoteChanges outcome.
+    const applySpy = vi.spyOn(adapter, 'applyRemoteChanges').mockResolvedValueOnce({
+      upserts: [
+        {
+          domain: 'memory',
+          itemId: 'global:m',
+          status: 'failed',
+          reason: 'agent_host_unavailable',
+        },
+      ],
+    })
+    try {
+      let mockedErr: unknown = null
+      try {
+        await adapter.restoreBackupState(snapshot, { domains: ['memory'] })
+      } catch (error) {
+        mockedErr = error
+      }
+      expect(mockedErr).toBeInstanceOf(SyncRollbackError)
+      const rollbackErr = mockedErr as SyncRollbackError
+      expect(rollbackErr.code).toBe('sync_rollback_failed')
+      expect(rollbackErr.status).toBe('failed')
+      expect(rollbackErr.appliedCount).toBe(0)
+      expect(rollbackErr.failed).toEqual([
+        {
+          operation: 'upsert',
+          domain: 'memory',
+          itemId: 'global:m',
+          status: 'failed',
+          reason: 'agent_host_unavailable',
+        },
+      ])
+      expect(rollbackErr.retryItems).toEqual(rollbackErr.failed)
+    } finally {
+      applySpy.mockRestore()
+    }
+  })
+
+  it('rejects with deferred status when every rollback operation reports deferred', async () => {
+    const dir = path.join(root, 'rollback-7569-fully-deferred')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+
+    const projItem = makeMemoryEntry({
+      layer: 'project',
+      projectKey: 'proj-unmapped',
+      id: 'note-1',
+    })
+    const agentHost: HostConfigSyncBridge = {
+      readSnapshot: async () => ({
+        plugins: [],
+        customSkills: [],
+        botPersonas: [],
+        routines: [],
+        modelProviders: [],
+        memories: [],
+        projectMetas: [],
+        unavailableScopes: [],
+        warnings: [],
+      }),
+      applyChanges: async (request) => ({
+        appliedCustomSkills: [],
+        warnings: [],
+        outcomes: {
+          memoryUpserts: (request.memoryUpserts ?? []).map(() => ({
+            status: 'deferred' as const,
+            reason: 'unmapped_project',
+          })),
+        },
+      }),
+    }
+
+    const adapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+      agentHost,
+    })
+
+    const snapshot = emptyExportedState({
+      memory: {
+        'project:proj-unmapped:note-1': projItem,
+      },
+    })
+
+    let caught: unknown = null
+    try {
+      await adapter.restoreBackupState(snapshot, { domains: ['memory'] })
+    } catch (error) {
+      caught = error
+    }
+
+    expect(caught).toBeInstanceOf(SyncRollbackError)
+    const err = caught as SyncRollbackError
+    expect(err.code).toBe('sync_rollback_deferred')
+    expect(err.status).toBe('deferred')
+    expect(err.appliedCount).toBe(0)
+    expect(err.applied).toEqual([])
+    expect(err.failed).toEqual([])
+    expect(err.deferred).toEqual([
+      {
+        operation: 'upsert',
+        domain: 'memory',
+        itemId: 'project:proj-unmapped:note-1',
+        status: 'deferred',
+        reason: 'unmapped_project',
+      },
+    ])
+    expect(err.retryItems).toEqual(err.deferred)
+  })
+
+  it('distinguishes partial completion on a mixed batch and retries only failed/deferred items without reapplying applied ones', async () => {
+    const dir = path.join(root, 'rollback-7569-mixed-retry-items')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+
+    const itemOk = makeMemoryEntry({ layer: 'global', id: 'ok' })
+    const itemFail = makeMemoryEntry({ layer: 'global', id: 'fail' })
+    const itemDeferred = makeMemoryEntry({
+      layer: 'project',
+      projectKey: 'proj-1',
+      id: 'deferred',
+    })
+    const extraDeleteOk = makeMemoryEntry({ layer: 'global', id: 'extra-ok' })
+    const extraDeleteDeferred = makeMemoryEntry({ layer: 'global', id: 'extra-deferred' })
+
+    const localMemories = new Map<string, HostSyncMemoryEntry>([
+      [memoryKey(extraDeleteOk), extraDeleteOk],
+      [memoryKey(extraDeleteDeferred), extraDeleteDeferred],
+    ])
+    const applyCalls: HostSyncApplyRequest[] = []
+    let failMode = true
+
+    const agentHost: HostConfigSyncBridge = {
+      readSnapshot: async () => ({
+        plugins: [],
+        customSkills: [],
+        botPersonas: [],
+        routines: [],
+        modelProviders: [],
+        memories: [...localMemories.values()],
+        projectMetas: [],
+        unavailableScopes: [],
+        warnings: [],
+      }),
+      applyChanges: async (request) => {
+        applyCalls.push(structuredClone(request))
+        const memoryUpsertOutcomes: HostSyncApplyItemOutcome[] = []
+        for (const entry of request.memoryUpserts ?? []) {
+          const key = memoryKey(entry)
+          if (failMode && key === 'global:fail') {
+            memoryUpsertOutcomes.push({ status: 'failed', reason: 'disk_error' })
+          } else if (failMode && key === 'project:proj-1:deferred') {
+            memoryUpsertOutcomes.push({ status: 'deferred', reason: 'unmapped_project' })
+          } else {
+            localMemories.set(key, structuredClone(entry))
+            memoryUpsertOutcomes.push({ status: 'applied' })
+          }
+        }
+        const memoryDeleteOutcomes: HostSyncApplyItemOutcome[] = []
+        for (const del of request.memoryDeletes ?? []) {
+          const key = memoryKey(del)
+          if (failMode && key === 'global:extra-deferred') {
+            memoryDeleteOutcomes.push({ status: 'deferred', reason: 'external_memory_backend' })
+          } else {
+            localMemories.delete(key)
+            memoryDeleteOutcomes.push({ status: 'applied' })
+          }
+        }
+        return {
+          appliedCustomSkills: [],
+          warnings: [],
+          outcomes: {
+            ...(memoryUpsertOutcomes.length > 0 ? { memoryUpserts: memoryUpsertOutcomes } : {}),
+            ...(memoryDeleteOutcomes.length > 0 ? { memoryDeletes: memoryDeleteOutcomes } : {}),
+          },
+        }
+      },
+    }
+
+    const adapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+      agentHost,
+    })
+
+    const snapshot = emptyExportedState({
+      memory: {
+        'global:ok': itemOk,
+        'global:fail': itemFail,
+        'project:proj-1:deferred': itemDeferred,
+      },
+    })
+
+    // Attempt 1: mixed outcomes (2 applied, 1 failed upsert, 1 deferred upsert, 1 deferred delete).
+    let attempt1Err: unknown = null
+    try {
+      await adapter.restoreBackupState(snapshot, { domains: ['memory'] })
+    } catch (error) {
+      attempt1Err = error
+    }
+    expect(attempt1Err).toBeInstanceOf(SyncRollbackError)
+    const partial = attempt1Err as SyncRollbackError
+    expect(partial.code).toBe('sync_rollback_partial')
+    expect(partial.status).toBe('partial')
+    expect(partial.appliedCount).toBe(2)
+    expect(partial.applied).toEqual([
+      { operation: 'upsert', domain: 'memory', itemId: 'global:ok' },
+      { operation: 'delete', domain: 'memory', itemId: 'global:extra-ok' },
+    ])
+    expect(partial.failed).toEqual([
+      {
+        operation: 'upsert',
+        domain: 'memory',
+        itemId: 'global:fail',
+        status: 'failed',
+        reason: 'disk_error',
+      },
+    ])
+    expect(partial.deferred).toEqual([
+      {
+        operation: 'upsert',
+        domain: 'memory',
+        itemId: 'project:proj-1:deferred',
+        status: 'deferred',
+        reason: 'unmapped_project',
+      },
+      {
+        operation: 'delete',
+        domain: 'memory',
+        itemId: 'global:extra-deferred',
+        status: 'deferred',
+        reason: 'external_memory_backend',
+      },
+    ])
+    expect(partial.retryItems).toEqual([...partial.failed, ...partial.deferred])
+
+    // Attempt 2: retry explicitly via retryItems once transient failure/deferrals clear.
+    failMode = false
+    await adapter.restoreBackupState(snapshot, {
+      domains: ['memory'],
+      retryItems: partial.retryItems,
+    })
+
+    expect(applyCalls).toHaveLength(2)
+    const retryReq = applyCalls[1]!
+    expect((retryReq.memoryUpserts ?? []).map((entry) => memoryKey(entry))).toEqual([
+      'global:fail',
+      'project:proj-1:deferred',
+    ])
+    expect((retryReq.memoryDeletes ?? []).map((entry) => memoryKey(entry))).toEqual([
+      'global:extra-deferred',
+    ])
+    expect([...localMemories.keys()].sort()).toEqual([
+      'global:fail',
+      'global:ok',
+      'project:proj-1:deferred',
+    ])
+  })
+
+  it('skips already-applied items and settings on plain re-invocation after partial cross-domain rollback', async () => {
+    const dir = path.join(root, 'rollback-7569-plain-retry')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+    settings.update({ appearance: { theme: 'dark' } })
+
+    const itemOk = makeMemoryEntry({ layer: 'global', id: 'ok' })
+    const itemFail = makeMemoryEntry({ layer: 'global', id: 'fail' })
+    const localMemories = new Map<string, HostSyncMemoryEntry>()
+    let failSecond = true
+
+    const agentHost: HostConfigSyncBridge = {
+      readSnapshot: async () => ({
+        plugins: [],
+        customSkills: [],
+        botPersonas: [],
+        routines: [],
+        modelProviders: [],
+        memories: [...localMemories.values()],
+        projectMetas: [],
+        unavailableScopes: [],
+        warnings: [],
+      }),
+      applyChanges: async (request) => {
+        const memoryUpserts: HostSyncApplyItemOutcome[] = []
+        for (const entry of request.memoryUpserts ?? []) {
+          const key = memoryKey(entry)
+          if (failSecond && key === 'global:fail') {
+            memoryUpserts.push({ status: 'failed', reason: 'agent_host_unavailable' })
+          } else {
+            localMemories.set(key, structuredClone(entry))
+            memoryUpserts.push({ status: 'applied' })
+          }
+        }
+        return {
+          appliedCustomSkills: [],
+          warnings: [],
+          outcomes: { memoryUpserts },
+        }
+      },
+    }
+
+    const adapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+      agentHost,
+    })
+
+    const capturedBatches: SyncApplyBatch[] = []
+    const origApply = adapter.applyRemoteChanges.bind(adapter)
+    const applySpy = vi.spyOn(adapter, 'applyRemoteChanges').mockImplementation(async (batch) => {
+      capturedBatches.push(structuredClone(batch))
+      return origApply(batch)
+    })
+
+    try {
+      const snapshot = emptyExportedState({
+        settings: { 'appearance.theme': 'light' },
+        'commands-roles': {
+          'command:deploy': {
+            kind: 'command',
+            id: 'deploy',
+            name: 'deploy',
+            content: '# Deploy\n',
+          },
+        },
+        memory: {
+          'global:ok': itemOk,
+          'global:fail': itemFail,
+        },
+      })
+
+      // Attempt 1: settings, implicit-outcome command upsert, and global:ok apply; global:fail fails.
+      let attempt1Err: unknown = null
+      try {
+        await adapter.restoreBackupState(snapshot, {
+          domains: ['settings', 'commands-roles', 'memory'],
+        })
+      } catch (error) {
+        attempt1Err = error
+      }
+      expect(attempt1Err).toBeInstanceOf(SyncRollbackError)
+      const partial = attempt1Err as SyncRollbackError
+      expect(partial.status).toBe('partial')
+      // 1 setting key + 1 commands-roles upsert + 1 memory upsert = 3 applied.
+      expect(partial.appliedCount).toBe(3)
+      expect(partial.applied).toEqual([
+        { operation: 'upsert', domain: 'commands-roles', itemId: 'command:deploy' },
+        { operation: 'upsert', domain: 'memory', itemId: 'global:ok' },
+      ])
+      expect(partial.failed).toEqual([
+        {
+          operation: 'upsert',
+          domain: 'memory',
+          itemId: 'global:fail',
+          status: 'failed',
+          reason: 'agent_host_unavailable',
+        },
+      ])
+
+      // Attempt 2: plain retry without retryItems skips already-matching settings, command, and global:ok.
+      failSecond = false
+      await adapter.restoreBackupState(snapshot, {
+        domains: ['settings', 'commands-roles', 'memory'],
+      })
+
+      expect(capturedBatches).toHaveLength(2)
+      expect(capturedBatches[1]!.settings).toEqual({})
+      expect(capturedBatches[1]!.deletes).toEqual([])
+      expect(capturedBatches[1]!.upserts.map((u) => `${u.domain}/${u.itemId}`)).toEqual([
+        'memory/global:fail',
+      ])
+      expect(settings.get().appearance.theme).toBe('light')
+      expect([...localMemories.keys()].sort()).toEqual(['global:fail', 'global:ok'])
+    } finally {
+      applySpy.mockRestore()
+    }
+  })
+
+  it('re-attempts explicit retry deletes and keeps failing if the host is still unavailable', async () => {
+    const dir = path.join(root, 'rollback-7569-retry-delete-unavailable')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+
+    const extraItem = makeMemoryEntry({ layer: 'global', id: 'extra' })
+    const localMemories = new Map<string, HostSyncMemoryEntry>([[memoryKey(extraItem), extraItem]])
+    let readAvailable = true
+    let applyAvailable = false
+
+    const agentHost: HostConfigSyncBridge = {
+      readSnapshot: async () =>
+        readAvailable
+          ? {
+              plugins: [],
+              customSkills: [],
+              botPersonas: [],
+              routines: [],
+              modelProviders: [],
+              memories: [...localMemories.values()],
+              projectMetas: [],
+              unavailableScopes: [],
+              warnings: [],
+            }
+          : null,
+      applyChanges: async (request) => {
+        if (!applyAvailable) return null
+        const memoryDeletes: HostSyncApplyItemOutcome[] = []
+        for (const del of request.memoryDeletes ?? []) {
+          localMemories.delete(memoryKey(del))
+          memoryDeletes.push({ status: 'applied' })
+        }
+        return {
+          appliedCustomSkills: [],
+          warnings: [],
+          outcomes: { memoryDeletes },
+        }
+      },
+    }
+
+    const adapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+      agentHost,
+    })
+    const emptySnapshot = emptyExportedState({ memory: {} })
+
+    // Attempt 1: read succeeds, delete fails because applyChanges returns null.
+    let err1: unknown = null
+    try {
+      await adapter.restoreBackupState(emptySnapshot, { domains: ['memory'] })
+    } catch (error) {
+      err1 = error
+    }
+    expect(err1).toBeInstanceOf(SyncRollbackError)
+    const firstFailure = err1 as SyncRollbackError
+    expect(firstFailure.status).toBe('failed')
+    expect(firstFailure.retryItems).toEqual([
+      {
+        operation: 'delete',
+        domain: 'memory',
+        itemId: 'global:extra',
+        status: 'failed',
+        reason: 'agent_host_unavailable',
+      },
+    ])
+
+    // Attempt 2: both readSnapshot and applyChanges are now unavailable; retrying must still fail.
+    readAvailable = false
+    let err2: unknown = null
+    try {
+      await adapter.restoreBackupState(emptySnapshot, {
+        domains: ['memory'],
+        retryItems: firstFailure.retryItems,
+      })
+    } catch (error) {
+      err2 = error
+    }
+    expect(err2).toBeInstanceOf(SyncRollbackError)
+    expect((err2 as SyncRollbackError).status).toBe('failed')
+    expect((err2 as SyncRollbackError).failed).toEqual(firstFailure.retryItems)
+
+    // Attempt 3: host recovers and explicit retry deletes global:extra cleanly.
+    readAvailable = true
+    applyAvailable = true
+    await adapter.restoreBackupState(emptySnapshot, {
+      domains: ['memory'],
+      retryItems: firstFailure.retryItems,
+    })
+    expect(localMemories.size).toBe(0)
+  })
+
+  it('end-to-end via ConfigSyncManager: rollback rejects on partial failure with snapshot metadata and retries without reapplying applied items', async () => {
+    const dirA = path.join(root, 'e2e-7569-a')
+    const dirB = path.join(root, 'e2e-7569-b')
+    await mkdir(dirA, { recursive: true })
+    await mkdir(dirB, { recursive: true })
+
+    const vault = new FakeSyncVaultServer()
+    const settingsA = await SettingsStore.load(dirA)
+    const settingsB = await SettingsStore.load(dirB)
+
+    const memOkV1 = makeMemoryEntry({ layer: 'global', id: 'ok', body: 'ok-v1', updatedAt: 100 })
+    const memRetryV1 = makeMemoryEntry({
+      layer: 'global',
+      id: 'retry',
+      body: 'retry-v1',
+      updatedAt: 100,
+    })
+    const memOkV2 = makeMemoryEntry({ layer: 'global', id: 'ok', body: 'ok-v2', updatedAt: 200 })
+    const memRetryV2 = makeMemoryEntry({
+      layer: 'global',
+      id: 'retry',
+      body: 'retry-v2',
+      updatedAt: 200,
+    })
+
+    const memoriesA = new Map<string, HostSyncMemoryEntry>([
+      ['global:ok', structuredClone(memOkV1)],
+      ['global:retry', structuredClone(memRetryV1)],
+    ])
+    const memoriesB = new Map<string, HostSyncMemoryEntry>()
+    const bApplyRequests: HostSyncApplyRequest[] = []
+    let failRetryItemOnB = false
+
+    const makeMemoryHost = (
+      store: Map<string, HostSyncMemoryEntry>,
+      opts?: { record?: HostSyncApplyRequest[]; shouldFailRetry?: () => boolean },
+    ): HostConfigSyncBridge => ({
+      readSnapshot: async () => ({
+        plugins: [],
+        customSkills: [],
+        botPersonas: [],
+        routines: [],
+        modelProviders: [],
+        memories: [...store.values()],
+        projectMetas: [],
+        unavailableScopes: [],
+        warnings: [],
+      }),
+      applyChanges: async (request) => {
+        opts?.record?.push(structuredClone(request))
+        const memoryUpserts: HostSyncApplyItemOutcome[] = []
+        for (const entry of request.memoryUpserts ?? []) {
+          const key = memoryKey(entry)
+          if (opts?.shouldFailRetry?.() && key === 'global:retry') {
+            memoryUpserts.push({ status: 'failed', reason: 'agent_host_unavailable' })
+          } else {
+            store.set(key, structuredClone(entry))
+            memoryUpserts.push({ status: 'applied' })
+          }
+        }
+        const memoryDeletes: HostSyncApplyItemOutcome[] = []
+        for (const del of request.memoryDeletes ?? []) {
+          store.delete(memoryKey(del))
+          memoryDeletes.push({ status: 'applied' })
+        }
+        return {
+          appliedCustomSkills: [],
+          warnings: [],
+          outcomes: {
+            ...(memoryUpserts.length > 0 ? { memoryUpserts } : {}),
+            ...(memoryDeletes.length > 0 ? { memoryDeletes } : {}),
+          },
+        }
+      },
+    })
+
+    let clock = 1_700_000_000_000
+    const nextClock = () => (clock += 1_000)
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-e2e-7569',
+      deviceId: 'desktop-a-7569',
+      dataDir: path.join(dirA, 'sync'),
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: new DesktopLocalSyncAdapter({
+        userDataPath: dirA,
+        settings: settingsA,
+        agentHost: makeMemoryHost(memoriesA),
+      }),
+      enabledDomains: ['memory'],
+      requireExecutableGate: false,
+      now: nextClock,
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-e2e-7569',
+      deviceId: 'desktop-b-7569',
+      dataDir: path.join(dirB, 'sync'),
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: new DesktopLocalSyncAdapter({
+        userDataPath: dirB,
+        settings: settingsB,
+        agentHost: makeMemoryHost(memoriesB, {
+          record: bApplyRequests,
+          shouldFailRetry: () => failRetryItemOnB,
+        }),
+      }),
+      enabledDomains: ['memory'],
+      requireExecutableGate: false,
+      now: nextClock,
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    // Baseline sync: both devices hold ok-v1 and retry-v1.
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(memoriesB.get('global:ok')?.body).toBe('ok-v1')
+    expect(memoriesB.get('global:retry')?.body).toBe('retry-v1')
+
+    // Device A updates both memories to v2; Device B pulls and creates a v1 pre-sync backup.
+    memoriesA.set('global:ok', structuredClone(memOkV2))
+    memoriesA.set('global:retry', structuredClone(memRetryV2))
+    expect((await managerA.sync()).status).toBe('ok')
+    const pullV2 = await managerB.sync()
+    expect(pullV2.status).toBe('ok')
+    expect(pullV2.backupCreated).not.toBeNull()
+    expect(memoriesB.get('global:ok')?.body).toBe('ok-v2')
+    expect(memoriesB.get('global:retry')?.body).toBe('retry-v2')
+
+    const snapshotId = pullV2.backupCreated!.id
+    bApplyRequests.length = 0
+
+    // Rollback Attempt 1: global:ok reverts to v1, global:retry fails -> rejects with SyncRollbackError.
+    failRetryItemOnB = true
+    let rollbackErr: unknown = null
+    try {
+      await managerB.rollback(snapshotId)
+    } catch (error) {
+      rollbackErr = error
+    }
+    expect(rollbackErr).toBeInstanceOf(SyncRollbackError)
+    const partial = rollbackErr as SyncRollbackError
+    expect(partial.status).toBe('partial')
+    expect(partial.snapshot?.id).toBe(snapshotId)
+    expect(partial.appliedCount).toBe(1)
+    expect(partial.applied).toEqual([
+      { operation: 'upsert', domain: 'memory', itemId: 'global:ok' },
+    ])
+    expect(partial.failed).toEqual([
+      {
+        operation: 'upsert',
+        domain: 'memory',
+        itemId: 'global:retry',
+        status: 'failed',
+        reason: 'agent_host_unavailable',
+      },
+    ])
+    expect(partial.retryItems).toEqual(partial.failed)
+    expect(memoriesB.get('global:ok')?.body).toBe('ok-v1')
+    expect(memoriesB.get('global:retry')?.body).toBe('retry-v2')
+
+    // Rollback Attempt 2: retry only failed items via managerB.rollback(snapshotId, { retryItems }).
+    failRetryItemOnB = false
+    const rolledSnapshot = await managerB.rollback(snapshotId, { retryItems: partial.retryItems })
+    expect(rolledSnapshot.id).toBe(snapshotId)
+    expect(bApplyRequests).toHaveLength(2)
+    expect((bApplyRequests[1]!.memoryUpserts ?? []).map((entry) => memoryKey(entry))).toEqual([
+      'global:retry',
+    ])
+    expect(memoriesB.get('global:ok')?.body).toBe('ok-v1')
+    expect(memoriesB.get('global:retry')?.body).toBe('retry-v1')
   })
 })

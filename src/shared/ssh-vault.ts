@@ -248,6 +248,17 @@ export interface SshAccessLease {
   approvedByDevice: string
 }
 
+/** Parameters for `ssh.revokeLease`: revoke one lease by id, or revoke all active leases. */
+export type SshRevokeLeaseParams =
+  { leaseId: string; all?: false } | { all: true; leaseId?: undefined }
+
+/** Builds the `ssh.revokeLease` RPC payload for revoking one lease or all active leases. */
+export function buildSshRevokeLeaseParams(
+  lease?: Pick<SshAccessLease, 'id'> | null,
+): SshRevokeLeaseParams {
+  return lease ? { leaseId: lease.id } : { all: true }
+}
+
 /** 远端 SSH 主机上探测到的活跃 TCP LISTEN 监听端口。 */
 export interface SshRemoteListeningPort {
   port: number
@@ -384,6 +395,8 @@ export interface SshCredentialUpsertInput {
   authType: SshAuthType
   privateKey?: string
   passphrase?: string
+  /** Explicitly removes a saved passphrase when editing an existing `key_file` credential. */
+  clearPassphrase?: boolean
   password?: string
   keyFilePath?: string
   agentProvider?: SshAgentProvider
@@ -633,6 +646,7 @@ export function isSameQuickSshCredentialInput(
     a.authType === b.authType &&
     a.privateKey === b.privateKey &&
     (a.passphrase ?? '') === (b.passphrase ?? '') &&
+    Boolean(a.clearPassphrase) === Boolean(b.clearPassphrase) &&
     a.password === b.password &&
     a.keyFilePath === b.keyFilePath &&
     a.agentProvider === b.agentProvider &&

@@ -2,6 +2,7 @@ import type { AgentDefinition } from '../catalog'
 
 export const AUGGIE: AgentDefinition = {
   id: 'auggie',
+  modelApi: { unsupported: 'vendor-models-only' },
   name: 'Auggie CLI',
   registryId: 'auggie',
   reportsAccount: true,

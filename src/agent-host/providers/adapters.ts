@@ -17,6 +17,7 @@ import type {
   AgentProviderBinding,
   DiscoveredConfigProvider,
   ProviderRoute,
+  RouteModel,
 } from '@shared/agent-providers'
 import {
   checkHarnessProviderCompatibility,
@@ -26,6 +27,7 @@ import {
 import type { Platform } from '@shared/platform'
 import {
   isLoopbackUrl,
+  normalizeProtocolEndpointUrl,
   splitGeminiEndpoint,
   type ModelProvider,
   type ModelReasoningLevel,
@@ -60,7 +62,11 @@ import {
   validateSecretToken,
 } from './backup'
 import { buildAcpProviderLaunch, type ProviderUserContext } from './acp-launch'
+import type { ProviderDaemon } from './hermes-gateway'
 import { PRIVATE_DIR_TOKEN, type PrivateRunCheck, type PrivateRunMirror } from './private-run'
+import type { ClineApiProvider, ClineModelApi } from '../cline/protocol'
+import { zcodeApiType, type ZCodeProviderPayload } from '../zcode/provider-file'
+import { appendUrlPath, KEYLESS, withVersion } from './acp-launch-common'
 import {
   PROVIDER_EXTENSION_FILE,
   PROVIDER_EXTENSION_SOURCE,
@@ -153,6 +159,14 @@ export interface DshProviderLaunchPayload {
 export interface SessionBridgeLease {
   readonly token: string
   readonly upstreamProtocol: ProviderProtocol
+  /** Bridge origin baked into the session launch configuration when the lease was issued. */
+  readonly launchOrigin?: string
+  /** Live loopback origin of the local protocol bridge; updates if an unavoidable port fallback happens. */
+  readonly origin?: string
+  /** Live protocol-formatted base URL on the local bridge; updates alongside `origin`. */
+  readonly baseUrl?: string
+  /** Subscribes to unavoidable bridge origin changes while this lease remains active. */
+  onOriginChange?: (listener: (nextOrigin: string, previousOrigin: string) => void) => () => void
   release(): void
 }
 
@@ -175,6 +189,8 @@ export interface SessionProviderLaunchSpec {
   checks?: PrivateRunCheck[]
   /** The model to select over ACP once a session opens, for a harness whose launch cannot name it. */
   acpModel?: string
+  /** A process the harness starts on its own and leaves running, which the session stops as it ends. */
+  daemon?: ProviderDaemon
   /** Claude Code `--settings` 标志级环境变量覆盖（优先级高于用户 settings.json）。 */
   claudeFlagEnv?: Record<string, string>
   /** Codex `thread/start` / `thread/resume` 的 `config` 覆盖与 provider 标识。 */
@@ -193,6 +209,10 @@ export interface SessionProviderLaunchSpec {
   piProvider?: PiRegisteredProviderPayload
   /** DeepSeek Harness 会话级临时 `--patch` 服务商直连负载（零侵入，不改写用户原 `cordis.patch.yml`）。 */
   dshProvider?: DshProviderLaunchPayload
+  /** The model API a ZCode session runs on, which its connection writes to a private file. */
+  zcodeProvider?: ZCodeProviderPayload
+  /** The model API a Cline session runs on, which stays in the memory of the process that runs its SDK. */
+  clineProvider?: ClineModelApi
   /** Tunable reasoning effort levels for the chosen provider model on this harness (`[]` when explicitly disabled). */
   effortLevels?: readonly string[]
   /** Present only when this launch routes through Kettu's local protocol conversion sidecar. */
@@ -321,12 +341,13 @@ function openCodeNpmForProtocol(protocol: ProviderProtocol): string {
 // for `@anthropic-ai/sdk` consumers (Claude Code, Pi, DeepSeek Harness). Append `/v1`
 // unless the path already ends with a version segment so gateways receive `/v1/messages`.
 function normalizeOpenCodeBaseUrl(baseUrl: string, protocol: ProviderProtocol): string {
-  if (protocol !== 'anthropic') return baseUrl
-  const parsed = new URL(baseUrl)
+  const normalized = normalizeProtocolEndpointUrl(baseUrl, protocol)
+  if (protocol !== 'anthropic') return normalized
+  const parsed = new URL(normalized)
   const cleanPath = parsed.pathname.replace(/\/+$/, '')
-  if (/\/v\d+(?:(?:alpha|beta)\d*)?$/i.test(cleanPath)) return baseUrl
+  if (/\/v\d+(?:(?:alpha|beta)\d*)?$/i.test(cleanPath)) return normalized
   parsed.pathname = `${cleanPath}/v1`
-  return parsed.toString().replace(/\/+$/, '')
+  return parsed.toString()
 }
 
 const OPENCODE_ANTHROPIC_THINKING_BUDGETS: Readonly<Record<string, number>> = {
@@ -461,7 +482,10 @@ export function buildOpenCodeProviderEntry(params: {
   modelRef: { providerID: string; id: string }
   config: Record<string, unknown>
 } {
-  const baseUrl = normalizeOpenCodeBaseUrl(validateBaseUrl(params.baseUrl), params.protocol)
+  const baseUrl = normalizeOpenCodeBaseUrl(
+    validateBaseUrl(params.baseUrl, params.protocol),
+    params.protocol,
+  )
   const fallbackModel =
     params.provider.models.find((m) => m.enabled)?.id ?? params.provider.models[0]?.id ?? ''
   const model = validateModelId(params.model || params.binding.mainModel || fallbackModel)
@@ -654,7 +678,7 @@ function buildExtensionLaunch(params: {
   if (protocol === 'gemini') {
     // Its Google client takes the version as part of the base.
     const { base, version } = splitGeminiEndpoint(baseUrl)
-    baseUrl = `${base}/${version}`
+    baseUrl = appendUrlPath(base, version)
   }
   const payload: ExtensionProviderPayload = {
     providerKey,
@@ -701,7 +725,7 @@ export function buildSessionProviderLaunch(
     ? validateModelId(input.binding.subagentModel)
     : model
   const token = input.apiKey ? validateSecretToken(input.apiKey) : null
-  const baseUrl = validateBaseUrl(input.baseUrl)
+  const baseUrl = validateBaseUrl(input.baseUrl, input.protocol)
   const contextWindow = resolveBindingContextWindow(input.provider, input.binding, model)
   const modelMeta = input.provider.models.find((m) => m.id === model) ?? null
   const effortLevels = providerModelEffortLevels(input.harnessId, modelMeta)
@@ -1015,6 +1039,99 @@ export function buildSessionProviderLaunch(
       }
     }
 
+    case 'cline': {
+      const headers: Record<string, string> = { ...customHeaders }
+      let providerId: ClineApiProvider
+      let url = baseUrl
+      switch (input.protocol) {
+        case 'chat':
+          providerId = 'openai-compatible'
+          break
+        case 'responses':
+          providerId = 'openai-native'
+          break
+        case 'anthropic':
+          providerId = 'anthropic'
+          // The SDK joins `/messages` to the base as it is.
+          url = withVersion(baseUrl)
+          break
+        case 'gemini': {
+          const { base, version } = splitGeminiEndpoint(baseUrl)
+          providerId = 'gemini'
+          url = appendUrlPath(base, version)
+          break
+        }
+      }
+      // The SDK sends its key as a bearer token, `x-api-key` for Anthropic and `x-goog-api-key` for
+      // Gemini, and refuses to start without one, so a placeholder stands in for a missing key.
+      if (token && providerId === 'anthropic' && input.provider.authKind === 'bearer') {
+        if (!findHeaderInsensitive(headers, 'authorization')) {
+          headers.Authorization = `Bearer ${token}`
+        }
+      } else if (
+        token &&
+        providerId !== 'anthropic' &&
+        providerId !== 'gemini' &&
+        input.provider.authKind === 'x-api-key' &&
+        !findHeaderInsensitive(headers, 'x-api-key')
+      ) {
+        headers['x-api-key'] = token
+      }
+      const listed = input.provider.models.filter((m) => m.enabled || m.id === model)
+      return {
+        env: {},
+        clineProvider: {
+          providerId,
+          name: input.provider.name.trim() || providerKey,
+          baseUrl: url,
+          apiKey: token ?? KEYLESS,
+          headers,
+          model,
+          models: listed.map((m) => {
+            const window = m.id === model && contextWindow ? contextWindow : m.contextWindow
+            return {
+              id: m.id,
+              name: m.name?.trim() || m.id,
+              ...(window ? { contextWindow: window } : {}),
+              ...(m.maxOutputTokens ? { maxTokens: m.maxOutputTokens } : {}),
+              reasoning: m.reasoning === true,
+              images: true,
+            }
+          }),
+        },
+      }
+    }
+
+    case 'zcode': {
+      const api = zcodeApiType(input.protocol)
+      if (!api) throw new Error(`ZCode cannot use a ${input.protocol} endpoint directly`)
+      const headers: Record<string, string> = { ...customHeaders }
+      // ZCode sends its key as a bearer token; the Anthropic protocol also as `x-api-key`.
+      if (
+        input.provider.authKind === 'x-api-key' &&
+        token &&
+        api !== 'anthropic-messages' &&
+        !findHeaderInsensitive(headers, 'x-api-key')
+      ) {
+        headers['x-api-key'] = token
+      }
+      const models = input.provider.models
+        .filter((m) => m.enabled || m.id === model)
+        .map((m) => ({ id: m.id, name: m.name?.trim() || m.id }))
+      return {
+        env: {},
+        zcodeProvider: {
+          api,
+          providerName: input.provider.name.trim() || providerKey,
+          baseUrl,
+          apiKey: token ?? KEYLESS,
+          headers,
+          model,
+          models,
+        },
+      }
+    }
+
     default: {
       const launch = buildAcpProviderLaunch({
         harnessId: input.harnessId,
@@ -1201,7 +1318,7 @@ export async function writeTerminalProviderConfig(
   const file = terminalConfigPath(params)
   if (!file) throw new Error(`Terminal configuration is not supported for ${params.harnessId}`)
 
-  const baseUrl = validateBaseUrl(params.baseUrl)
+  const baseUrl = validateBaseUrl(params.baseUrl, params.protocol)
   const fallbackModel =
     params.provider.models.find((m) => m.enabled)?.id ?? params.provider.models[0]?.id ?? ''
   const model = validateModelId(params.binding.mainModel || fallbackModel)
@@ -1917,7 +2034,7 @@ export function resolveRequiredProviderRoute(
   harnessId: HarnessId,
   provider: ModelProvider,
   binding?: Pick<AgentProviderBinding, 'convert'> | null,
-  model?: Pick<ProviderModel, 'protocols'> | null,
+  model?: RouteModel | null,
 ): Exclude<ProviderRoute, { kind: 'unavailable' }> {
   const route = resolveProviderRoute(harnessId, provider, binding, model)
   if (route.kind === 'unavailable') {

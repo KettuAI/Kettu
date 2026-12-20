@@ -67,6 +67,19 @@ export function syncBackendTrigger(backendId: string): string {
   return `${PLUGIN_SYNC_TRIGGER_PREFIX}${backendId}`
 }
 
+/** Whether an activation trigger belongs to a plugin's `syncBackend` declaration. */
+export function isSyncBackendTrigger(trigger: string): boolean {
+  return (
+    trigger.startsWith(PLUGIN_SYNC_TRIGGER_PREFIX) &&
+    PLUGIN_SYNC_BACKEND_ID.test(trigger.slice(PLUGIN_SYNC_TRIGGER_PREFIX.length))
+  )
+}
+
+/** Whether a plugin script's activation list declares a `syncBackend` capability. */
+export function hasSyncBackendActivation(activation: readonly string[]): boolean {
+  return activation.some(isSyncBackendTrigger)
+}
+
 /** 构造防碰撞的规范化同步后端 ID：`plugin:<pluginId>:<backendId>`。 */
 export function pluginSyncBackendId(pluginId: string, backendId: string): string {
   return `${SYNC_BACKEND_PREFIX}${pluginId}:${backendId}`

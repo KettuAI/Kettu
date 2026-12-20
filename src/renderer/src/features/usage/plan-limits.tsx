@@ -1,834 +1,1216 @@
-import { useEffect, useRef, useState } from 'react'
+// Plan quota view, summary tile, toolbar, and bar account cards for the Usage page.
+
+import {
+  useCallback,
+  useId,
+  useMemo,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react'
+import { DragDropProvider, PointerSensor, type DragEndEvent } from '@dnd-kit/react'
+import { isSortable, useSortable } from '@dnd-kit/react/sortable'
 import {
   ArrowDown01Icon,
-  ArrowReloadHorizontalIcon,
+  ArrowRight01Icon,
   Clock01Icon,
+  ComputerIcon,
+  DashboardSpeed02Icon,
   InformationCircleIcon,
+  SortingDownIcon,
 } from '@hugeicons/core-free-icons'
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
-import type { ProviderBalance } from '@shared/agent-host'
-import {
-  associatedProfilesSummary,
-  EMPTY_REQUESTED_PLAN_LIMITS,
-  mergeRequestedPlanLimits,
-  selectPlanLimitReads,
-  type PlanLimitReadWay,
-  type RequestedPlanLimitReads,
-} from '@shared/plan-accounts'
-import type { AgentId } from '@shared/thread'
-import { Icon } from '@renderer/components/affect/app-shell'
+import { Trans } from '@renderer/components/trans'
+import type { PlanLimit, ProviderBalance } from '@shared/agent-host'
+import { associatedProfilesSummary } from '@shared/plan-accounts'
+import type { QuotaSortMode, QuotaWindowGroup } from '@shared/plan-quota'
+import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { LimitViewSwitch } from '@renderer/components/plan-limit-view'
 import { PlanRings } from '@renderer/components/plan-rings'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { useHostInfo } from '@renderer/features/session/composer/host-info'
-import { HostIcon } from '@renderer/features/settings/remote-parts'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { countdown, planReset, planResetShort } from '@renderer/features/sidebar/plan-usage'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import {
   balanceLabel,
-  fullTime,
-  limitLabel,
+  calendarDate,
+  clockTime,
   limitLength,
-  limitShort,
-  limitShortScope,
   longAgo,
+  monthDay,
   monthDayTime,
   planAmount,
   planBalance,
   shortAgo,
 } from '@renderer/lib/format'
-import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
-import { shownPercent } from '@renderer/lib/plan-limit'
-import { useNow } from '@renderer/lib/use-now'
+import { shownPercent, type LimitView } from '@renderer/lib/plan-limit'
+import { agentsOn, isRunnableHarness, useAgentsStore } from '@renderer/stores/agents'
+import { useOverlayPresence } from '@renderer/stores/overlays'
 import {
-  agentsOn,
-  isRunnableHarness,
-  useAgentsStore,
-  usePlanReadings,
-} from '@renderer/stores/agents'
-import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
-import {
-  planLimitWays,
-  readLimitsThrough,
-  useUsageHost,
-  useUsageHostAgents,
-  useUsageHostAway,
-} from '@renderer/stores/usage'
+  movePlanCard,
+  setPlanCardOrder,
+  setPlanQuotaSort,
+  usePlanOrderStore,
+} from '@renderer/stores/plan-order'
+import { prefersReducedMotion } from '@renderer/stores/settings'
+import { openUsageAccount } from '@renderer/stores/usage'
+import { openSettings } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
-import {
-  PLAN_CARD_DETAIL_WINDOW_LIMIT,
-  planCardResetPlan,
-  planColumns,
-  resetsAhead,
-  ringStroke,
-  usageCards,
-  windowPace,
-  type LimitRead,
-  type UsageCard,
-  type WindowPace,
-  type WindowResetSlot,
-} from './plan-cards'
+import { ringStroke, type UsageCard } from './plan-cards'
 import { SpendResetDialog } from './spend-reset'
-import { wholePercent } from './text'
+import type { PlanQuotaState, QuotaCardModel, QuotaWindowItem } from './use-plan-quota'
 
-const RINGS = 80
-/** A reading this old says on its card how long ago it was taken. */
+/** A reading older than this displays its age in the card header. */
 const STALE = 60 * 60_000
 const HOUR = 60 * 60_000
-const EMPTY_LIMIT_WAYS: ReadonlyMap<string, readonly PlanLimitReadWay[]> = new Map()
+const MAX_TILE_RINGS = 5
 
-/** A time ahead in one unit or two at most, rounded to the hour past one: "42m", "2h", "1d 5h". */
+const pointerDefaults = PointerSensor.defaults.activationConstraints
+const CARD_DRAG_SENSORS = [
+  PointerSensor.configure({
+    activationConstraints: (event, source) => {
+      const constraints =
+        typeof pointerDefaults === 'function' ? pointerDefaults(event, source) : pointerDefaults
+      // Distance-only for mouse so clicking buttons inside a card never triggers a drag.
+      return event.pointerType === 'mouse' ? constraints?.slice(1) : constraints
+    },
+  }),
+]
+
+/** A time ahead in one or two units, rounded to the hour past one: "37m", "2h", "4d 12h". */
 function roughly(ms: number): string {
   return (ms < HOUR ? countdown(ms) : countdown(Math.round(ms / HOUR) * HOUR)) ?? ''
 }
 
-/**
- * The plans as they stand, across the page: a card per account that reports limits, as many to
- * a row as leave the last row fullest, then one line for the agents with usage that report none.
- * Past two full rows the rest folds away, so the page's own figures stay in view. They are the
- * shown hosts', an account once however many computers it is signed in on, with its newest
- * reading from any of them.
- */
-export function PlanLimits({ used }: { used: Readonly<Record<string, readonly AgentId[]>> }) {
-  const host = useUsageHost()
-  // 用量页切换设备筛选后重新读取目标范围的计划限额。
-  return <HostPlanLimits key={host.kind === 'all' ? '*' : (host.hostId ?? '')} used={used} />
+function sameLocalDay(a: number, b: number): boolean {
+  const da = new Date(a)
+  const db = new Date(b)
+  return (
+    da.getFullYear() === db.getFullYear() &&
+    da.getMonth() === db.getMonth() &&
+    da.getDate() === db.getDate()
+  )
 }
 
-function HostPlanLimits({ used }: { used: Readonly<Record<string, readonly AgentId[]>> }) {
-  const { t } = useTranslation('usage')
-  const now = useNow()
-  const shownHosts = useUsageHostAgents()
-  const readings = usePlanReadings()
-  const away = useUsageHostAway() !== null
-  const onlineHosts = useHostsStore((s) =>
-    otherHosts(s)
-      .filter((h) => h.connection.state === 'online')
-      .map((h) => h.id)
-      .join('\0'),
-  )
-  // Read afresh when the page opens and reactively as async `used`, agents, or host reachability
-  // populate: each visible account once per mount, through one of its computers.
-  const [requested, setRequested] = useState<RequestedPlanLimitReads>(EMPTY_REQUESTED_PLAN_LIMITS)
-  const [reads, setReads] = useState<Partial<Record<string, LimitRead>>>({})
-  const [open, setOpen] = useState(false)
-
-  const nextReads = away
-    ? EMPTY_LIMIT_WAYS
-    : selectPlanLimitReads({
-        away,
-        shownHosts,
-        readings,
-        used,
-        waysByKey: (() => {
-          const online = new Set(onlineHosts ? onlineHosts.split('\0') : [])
-          return planLimitWays((hostId) => hostId === null || online.has(hostId))
-        })(),
-        requested,
-      })
-  if (nextReads.size > 0) {
-    setRequested((was) => mergeRequestedPlanLimits(was, nextReads))
-    setReads((was) => {
-      const next = { ...was }
-      for (const key of nextReads.keys()) next[key] = 'reading'
-      return next
-    })
+/** Exact reset timestamp with weekday in the active locale. */
+function resetWithWeekday(at: number, locale: string): string {
+  if (locale.startsWith('zh')) {
+    const wd = new Intl.DateTimeFormat(locale, { weekday: 'short' }).format(at)
+    return `${monthDay(at)}（${wd}）${clockTime(at)}`
   }
+  return new Intl.DateTimeFormat(locale, {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(at)
+}
 
-  const dispatchedRef = useRef<Set<string>>(new Set())
-  const mountedRef = useRef(true)
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-    }
-  }, [])
-  useEffect(() => {
-    for (const [key, ways] of requested.entries) {
-      if (dispatchedRef.current.has(key)) continue
-      dispatchedRef.current.add(key)
-      readLimitsThrough(ways).then(
-        () => {
-          if (!mountedRef.current) return
-          setReads((was) => {
-            if (!(key in was)) return was
-            const next = { ...was }
-            delete next[key]
-            return next
-          })
-        },
-        (error: unknown) => {
-          console.warn(`Could not read the plan limits: ${errorMessage(error)}`)
-          if (!mountedRef.current) return
-          setReads((was) => ({ ...was, [key]: 'failed' }))
-        },
+function miniRingStroke(count: number): { stroke: number; gap: number } {
+  if (count > 4) return ringStroke(count, 34)
+  return count > 2 ? { stroke: 2.6, gap: 1.3 } : { stroke: 3.2, gap: 2 }
+}
+
+function formatUnit(unit: string, t: TFunction<'usage'>): string {
+  if (unit === 'credits') return t('limits.units.credits')
+  if (unit === 'requests') return t('limits.units.premiumRequests')
+  return unit
+}
+
+/** Quota summary tile sitting beside the Usage summary tile as a tab switch. */
+export function QuotaSummaryTile({
+  quota,
+  selected,
+  id,
+  panelId,
+  buttonRef,
+  onSelect,
+  onKeyDown,
+}: {
+  quota: PlanQuotaState
+  selected: boolean
+  id: string
+  panelId: string
+  buttonRef?: RefObject<HTMLButtonElement | null>
+  onSelect: () => void
+  onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void
+}) {
+  const { t } = useTranslation('usage')
+  const { summary, cards, now } = quota
+
+  let num: ReactNode
+  let foot: ReactNode
+  let viz: ReactNode
+
+  if (summary.kind === 'none') {
+    num = (
+      <span className="k-u-tile__word" data-muted="">
+        {t('quota.tile.none')}
+      </span>
+    )
+    foot = t('quota.tile.noneFoot')
+    viz = <span aria-hidden className="k-u-tile__ghost" />
+  } else if (summary.kind === 'loading') {
+    num = <span aria-hidden className="k-u-tile__sknum" />
+    foot = <span aria-hidden className="k-u-tile__skfoot" />
+    const slots = Math.min(Math.max(summary.count, 4), MAX_TILE_RINGS)
+    viz = (
+      <span aria-hidden className="k-u-clus">
+        {Array.from({ length: slots }, (_, i) => (
+          <span key={i} className="k-u-tile__skmini" />
+        ))}
+      </span>
+    )
+  } else {
+    const resetShort = summary.nextResetAt ? planResetShort(summary.nextResetAt, now) : null
+    if (summary.kind === 'reached') {
+      num = (
+        <>
+          <span data-tone="bad">{summary.reachedCount}</span>
+          <em>{t('quota.tile.reachedUnit', { count: summary.reachedCount })}</em>
+        </>
       )
-    }
-  }, [requested.entries])
-  const { cards, unreported, limitsOff } = usageCards(shownHosts, readings, used, reads, now)
-  // 停留 Usage 页期间若任意卡片的重置窗口到期，立即按窗口签名去重触发补刷。
-  const expiredRef = useRef<Map<string, string>>(new Map())
-  const expiredTokens = cards
-    .map((card) => {
-      const expired = card.rings
-        .filter(
-          (ring) =>
-            ring.limit.resetsAt !== null &&
-            ring.limit.resetsAt <= now &&
-            ring.limit.observedAt < ring.limit.resetsAt,
+      const parts: ReactNode[] = []
+      if (summary.outCount > 0) {
+        parts.push(
+          <Trans
+            key="out"
+            t={t}
+            i18nKey="quota.tile.outShort"
+            values={{ count: summary.outCount }}
+            components={{ b: <b /> }}
+          />,
         )
-        .map((ring) => `${ring.limit.window}@${ring.limit.resetsAt}`)
-      return expired.length > 0 ? `${card.key}=${expired.join(',')}` : null
-    })
-    .filter((entry): entry is string => entry !== null)
-    .join('\n')
-  useEffect(() => {
-    if (away || !expiredTokens) {
-      if (!expiredTokens) expiredRef.current.clear()
-      return
-    }
-    const waysByKey = planLimitWays()
-    const currentKeys = new Set<string>()
-    for (const line of expiredTokens.split('\n')) {
-      const sep = line.indexOf('=')
-      if (sep <= 0) continue
-      const cardKey = line.slice(0, sep)
-      const sig = line.slice(sep + 1)
-      currentKeys.add(cardKey)
-      if (expiredRef.current.get(cardKey) === sig) continue
-      const matchedWays = [...waysByKey].find(
-        ([wayKey]) => wayKey === cardKey || cardKey.startsWith(`${wayKey}:`),
-      )?.[1]
-      if (!matchedWays || matchedWays.length === 0) continue
-      expiredRef.current.set(cardKey, sig)
-      void readLimitsThrough(matchedWays).catch((error: unknown) =>
-        console.warn(`Could not read the plan limits: ${errorMessage(error)}`),
-      )
-    }
-    for (const key of expiredRef.current.keys()) {
-      if (!currentKeys.has(key)) expiredRef.current.delete(key)
-    }
-  }, [away, expiredTokens])
-  const view = useLimitView()
-  const named = shownHosts.length > 1
-  const read = Math.max(0, ...cards.map((card) => card.readAt ?? 0))
-  const locale = currentLocale()
-  const listFormat = new Intl.ListFormat(locale, { type: 'conjunction' })
-  const notReportedNote =
-    unreported.length > 0
-      ? t('limits.notReported', {
-          name: listFormat.format(unreported.map((a) => a.name)),
-          count: unreported.length,
-        })
-      : null
-  const limitsOffNote =
-    limitsOff.length > 0
-      ? t('limits.limitsOff', { name: listFormat.format(limitsOff.map((a) => a.name)) })
-      : null
-  const note = [notReportedNote, limitsOffNote]
-    .filter(Boolean)
-    .join(locale.startsWith('zh') ? '' : ' ')
-  // The resets after the cards are one more card, while any card has a window.
-  const resets = cards.some((card) => card.rings.length > 0) ? resetsAhead(cards, now) : null
-  const columns = planColumns(cards.length + (resets ? 1 : 0))
-  const fold = columns * 2 - (resets ? 1 : 0)
-  const shown = open || cards.length <= fold ? cards : cards.slice(0, fold)
-  const hidden = cards.slice(fold)
-  const near = hidden.filter((card) =>
-    card.rings.some((ring) => ring.level === 'warn' || ring.level === 'bad'),
-  ).length
-  const paced =
-    view === 'used' &&
-    cards.some((card) => card.rings.some((ring) => windowPace(ring.limit, now) !== null))
-  const head = [
-    cards.length > 0 ? t('limits.accounts', { count: cards.length }) : null,
-    read > 0 ? t('limits.read', { ago: longAgo(read, now) }) : null,
-  ].filter(Boolean)
-  return (
-    <section className="k-u-sec k-u-span-12" aria-labelledby="plan-limits-title">
-      <header className="k-u-sec__head">
-        <h2 id="plan-limits-title">{t('limits.title')}</h2>
-        {head.length > 0 && <span className="k-u-meta">{head.join(' · ')}</span>}
-        <span className="k-u-sec__keys">
-          {paced && (
-            <span className="k-u-key">
-              <PassedKey />
-              {t('limits.passedKey')}
-            </span>
-          )}
-          {note && (
-            <span className="k-u-key" title={note}>
-              <Icon icon={InformationCircleIcon} size={13} />
-              <span className="k-u-key__text">{note}</span>
-            </span>
-          )}
-          {cards.length > 0 && <LimitViewSwitch />}
-        </span>
-      </header>
-      {cards.length === 0 ? (
-        <div className="k-u-card k-u-pad">
-          <p className="k-u-none">{t('limits.none')}</p>
-        </div>
-      ) : (
-        <div className="k-u-plans" data-cols={columns}>
-          {shown.map((card) => (
-            <PlanCard key={card.key} card={card} named={named} now={now} />
-          ))}
-          {resets && <ResetsAhead resets={resets} now={now} />}
-        </div>
-      )}
-      {hidden.length > 0 && (
-        <button
-          type="button"
-          className="k-u-plans__more"
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-        >
-          {open ? t('limits.showFewer') : t('limits.showMore', { count: hidden.length })}
-          {!open && near > 0 && (
-            <span className="k-u-plans__near">{t('limits.near', { count: near })}</span>
-          )}
-          <Icon icon={ArrowDown01Icon} size={13} />
-        </button>
-      )}
-    </section>
-  )
-}
-
-/** The legend's ring: its track, the part passed a step darker, and a short use. */
-function PassedKey() {
-  return (
-    <PlanRings
-      rings={[{ id: 'key', percent: 25, level: 'ok', passed: 0.62 }]}
-      size={13}
-      stroke={2.6}
-      gap={0}
-      className="k-u-key__ring"
-    />
-  )
-}
-
-/**
- * The windows that reset within the next week, the soonest first, each with its account and how
- * much of it is used; a used-up one in the error color.
- */
-function ResetsAhead({ resets, now }: { resets: ReturnType<typeof resetsAhead>; now: number }) {
-  const { t } = useTranslation('usage')
-  const view = useLimitView()
-  const hostName = useHostName()
-  return (
-    <section className="k-u-card k-u-resets" aria-labelledby="resets-ahead-title">
-      <header className="k-u-card__head">
-        <h3 id="resets-ahead-title">{t('limits.resets.title')}</h3>
-        <span className="k-u-meta">{t('limits.resets.next')}</span>
-      </header>
-      {resets.length === 0 ? (
-        <p className="k-u-resets__none">{t('limits.resets.none')}</p>
-      ) : (
-        <ol className="k-u-resets__list">
-          {resets.map(({ key, card, ring, at }) => {
-            const when = planResetShort(at, now)
-            const window = limitShort(ring.limit, ' · ')
-            const percent = shownPercent(ring.percent, view)
-            const host = card.showHostLabel ? hostName(card.hostId) : null
-            const whoLabel = host ? `${card.name} (${host})` : card.name
-            return (
-              <Tooltip key={key}>
-                <TooltipTrigger
-                  render={
-                    <li
-                      className="k-u-resets__row"
-                      data-level={ring.level}
-                      data-host={host !== null || undefined}
-                      aria-label={t('limits.resets.row', {
-                        window: `${whoLabel} · ${limitLabel(ring.limit)}`,
-                        time: monthDayTime(at),
-                        percent: t(view === 'left' ? 'limits.percentLeft' : 'limits.percentUsed', {
-                          percent,
-                        }),
-                      })}
-                    />
-                  }
-                >
-                  <span aria-hidden className="k-u-resets__pin" />
-                  <b aria-hidden className="k-num">
-                    {when}
-                  </b>
-                  {host ? (
-                    <span aria-hidden className="k-u-resets__who k-u-resets__who--stacked">
-                      <AgentMark agent={card.agentId} hostId={card.hostId} size={13} />
-                      <span className="k-u-resets__stack">
-                        <span>{`${card.name} · ${window}`}</span>
-                        <span className="k-u-resets__sub">{host}</span>
-                      </span>
-                    </span>
-                  ) : (
-                    <span aria-hidden className="k-u-resets__who">
-                      <AgentMark agent={card.agentId} hostId={card.hostId} size={13} />
-                      <span>{`${card.name} · ${window}`}</span>
-                    </span>
-                  )}
-                  <span aria-hidden className="k-num k-u-resets__pct" data-level={ring.level}>
-                    {percent}%
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent>
-                  {`${host ? `${host} · ` : ''}${limitLabel(ring.limit)} · ${monthDayTime(at)}`}
-                </TooltipContent>
-              </Tooltip>
-            )
-          })}
-        </ol>
-      )}
-    </section>
-  )
-}
-
-/**
- * An account's card: its mark, name and tier, then a ring per window beside a line per window,
- * the longest outside and first; then a line of the next reset and what the account holds beyond
- * its windows, and with several computers shown, a line of those it is on. A reading over an hour
- * old says how long ago it was taken, on that line or else beside the name. Hovered or focused,
- * it lists when each window resets and what each computer calls the account.
- */
-function PlanCard({ card, named, now }: { card: UsageCard; named: boolean; now: number }) {
-  const { t } = useTranslation('usage')
-  const hostName = useHostName()
-  const hostInfo = useHostInfo(card.hostId)
-  const host = hostName(card.hostId)
-  const installed = useAgentsStore((s) => {
-    const agent = agentsOn(s, card.hostId).byId[card.agentId]
-    return agent ? isRunnableHarness(agent) : true
-  })
-  const failed = card.state === 'failed'
-  const [spending, setSpending] = useState(false)
-  const resets = card.resets
-  const view = useLimitView()
-  const where = [...new Set(card.places.map((place) => hostName(place.hostId)))]
-  const profiles = associatedProfilesSummary(card.places, hostName)
-  const profilesText = profiles
-    ? t('limits.profiles', {
-        count: profiles.count,
-        names: profiles.entries
-          .map((entry) =>
-            entry.hostName
-              ? t('limits.profileOnHost', { name: entry.name, host: entry.hostName })
-              : entry.name,
-          )
-          .join(' · '),
-      })
-    : null
-  const cardLabel = [card.name, card.showHostLabel ? host : null, card.plan, profilesText]
-    .filter(Boolean)
-    .join(', ')
-  const hoverTitle = [card.name, card.showHostLabel ? host : null, card.plan]
-    .filter(Boolean)
-    .join(' · ')
-  const amountOf = (balance: ProviderBalance): string =>
-    planBalance(
-      balance.amount,
-      balance.currency,
-      balance.currency === 'credits'
-        ? t('limits.units.credits')
-        : balance.currency === 'requests'
-          ? t('limits.units.premiumRequests')
-          : balance.currency,
-    )
-  const balanceRows = (card.balances ?? []).map((balance) => (
-    <span key={`${balance.label}/${balance.currency}`} className="k-u-plan__balance">
-      <span>{balanceLabel(balance.label)}</span>
-      <b>{amountOf(balance)}</b>
-    </span>
-  ))
-  // With windows, balances leave their lines for the card's end line; without, they stay by the ring.
-  const holds = card.rings.length > 0 ? (card.balances ?? []) : []
-  const credits = resets && resets.count > 0 ? resets : null
-  const creditsText =
-    credits &&
-    `${t('resets.count', { count: credits.count })} · ${
-      credits.each === null
-        ? t('resets.unknown')
-        : credits.each[0]!.until === null
-          ? t('resets.never')
-          : t('resets.until', { time: monthDayTime(credits.each[0]!.until) })
-    }`
-  // 统一规划单卡内各窗口与底栏的重置时间归宿，确保同一窗口倒计时整卡只展示一次。
-  const resetPlan = planCardResetPlan(card.rings, now)
-  const hasInlineReset = resetPlan.windows.some((slot) => slot.resetPlacement === 'inline-wide')
-  const footerReset = resetPlan.footerReset
-  const next = footerReset.kind === 'compact-next' ? footerReset.ring.limit : null
-  const nextText =
-    next &&
-    t('limits.nextReset', {
-      window: limitLabel(next),
-      time: fullTime(next.resetsAt!),
-    })
-  const hasExtras = holds.length > 0 || credits !== null
-  const showEnd = footerReset.kind !== 'none' || hasExtras
-  const compactOnlyEnd = footerReset.kind === 'compact-next' && !hasExtras
-  const extrasOnlyEnd = footerReset.kind === 'none' && hasExtras
-  const age = !failed && card.readAt !== null && now - card.readAt > STALE && (
-    <span className="k-u-plan__age" title={t('limits.read', { ago: longAgo(card.readAt, now) })}>
-      <Icon icon={Clock01Icon} size={12} />
-      <span aria-hidden>{shortAgo(card.readAt, now)}</span>
-      <span className="sr-only">{t('limits.read', { ago: longAgo(card.readAt, now) })}</span>
-    </span>
-  )
-  const face = (
-    <>
-      <div className="k-u-plan__head">
-        <header>
-          <AgentMark agent={card.agentId} hostId={card.hostId} size={16} mono={!installed} />
-          <b>{card.name}</b>
-          {!named && age}
-          {failed ? (
-            <span className="k-u-tier k-u-tier--bad">{t('limits.failed')}</span>
-          ) : (
-            card.tier && <span className="k-u-tier">{card.tier}</span>
-          )}
-        </header>
-        {card.showHostLabel && (
-          <span className="k-u-plan__host">
-            <HostIcon platform={hostInfo.platform} className="k-u-plan__host-icon" />
-            <span>{host}</span>
-          </span>
-        )}
-        {profilesText && (
-          <span className="k-u-plan__profiles" title={profilesText}>
-            {profilesText}
-          </span>
-        )}
-      </div>
-      {card.state === 'reading' ? (
-        <div aria-busy className="k-u-plan__body">
-          <span className="sr-only">{t('limits.reading')}</span>
-          <span aria-hidden className="k-u-rings--empty" data-reading />
-          <span aria-hidden className="k-u-plan__reading">
-            <span className="k-u-bone" style={{ width: '80%' }} />
-            <span className="k-u-bone" style={{ width: '60%' }} />
-            {balanceRows}
-          </span>
-        </div>
-      ) : card.rings.length === 0 ? (
-        <div className="k-u-plan__body">
-          <span aria-hidden className="k-u-rings--empty" />
-          <span className="flex min-w-0 flex-1 flex-col gap-1">
-            {(failed || balanceRows.length === 0) && (
-              <span className="k-u-plan__none" data-failed={failed || undefined}>
-                {failed ? t('limits.neverRead') : t('limits.notYet')}
-              </span>
-            )}
-            {balanceRows}
-          </span>
-        </div>
-      ) : (
-        <div className="k-u-plan__body">
-          <PlanRings
-            rings={[...card.rings].reverse().map((ring) => ({
-              id: ring.limit.window,
-              percent: shownPercent(ring.percent, view),
-              level: ring.level,
-              passed: view === 'used' ? windowPace(ring.limit, now)?.passed : null,
-            }))}
-            size={RINGS}
-            {...ringStroke(card.rings.length, RINGS)}
-            className="k-u-rings"
-          />
-          <div
-            className="k-u-plan__lines"
-            data-two={card.rings.length <= PLAN_CARD_DETAIL_WINDOW_LIMIT || undefined}
-            data-inline-reset={hasInlineReset || undefined}
-          >
-            {resetPlan.windows.map((slot) => (
-              <WindowLine key={slot.ring.limit.window} slot={slot} now={now} />
-            ))}
-            {failed && card.readAt !== null && (
-              <span className="k-u-plan__last">
-                {t('limits.lastRead', { ago: longAgo(card.readAt, now) })}
-              </span>
-            )}
-          </div>
-        </div>
-      )}
-      {resets?.error && <span className="k-u-plan__last">{t(`resets.error.${resets.error}`)}</span>}
-      {showEnd && (
-        <div
-          className="k-u-plan__end"
-          data-compact-only={compactOnlyEnd || undefined}
-          data-extras-only={extrasOnlyEnd || undefined}
-        >
-          {next ? (
-            <span className="k-u-plan__next" data-compact-only title={nextText ?? undefined}>
-              <Icon icon={Clock01Icon} size={13} />
-              <b aria-hidden className="k-num">
-                {planResetShort(next.resetsAt!, now)}
-              </b>
-              <span aria-hidden>· {limitShort(next, ' · ')}</span>
-              <span className="sr-only">{nextText}</span>
-            </span>
-          ) : (
-            footerReset.kind === 'not-started' && (
-              <span className="k-u-plan__next">
-                <Icon icon={Clock01Icon} size={13} />
-                <span>{t('limits.notStarted')}</span>
-              </span>
-            )
-          )}
-          {hasExtras && (
-            <span className="k-u-plan__extras">
-              {holds.map((balance) => (
-                <span
-                  key={`${balance.label}/${balance.currency}`}
-                  className="k-u-plan__extra"
-                  title={`${balanceLabel(balance.label)} ${amountOf(balance)}`}
-                >
-                  <span>{balanceLabel(balance.label)}</span>
-                  <b className="k-num">{amountOf(balance)}</b>
-                </span>
-              ))}
-              {credits && (
-                <span className="k-u-plan__extra" title={creditsText!}>
-                  <Icon icon={ArrowReloadHorizontalIcon} size={13} />
-                  <b aria-hidden className="k-num">
-                    {credits.count}
-                  </b>
-                  <span className="sr-only">{creditsText}</span>
-                </span>
-              )}
-              {credits?.each && (
-                <button
-                  type="button"
-                  className="k-u-plan__use"
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    setSpending(true)
-                  }}
-                >
-                  {t('resets.use')}
-                </button>
-              )}
-            </span>
-          )}
-        </div>
-      )}
-      {named && (
-        <footer className="k-u-plan__foot">
-          <span className="k-u-plan__where">
-            {card.showHostLabel ? t('limits.perHost') : where.join(' · ')}
-          </span>
-          {age}
-        </footer>
-      )}
-    </>
-  )
-  const dialog = spending && resets?.each && resets.each.length > 0 && (
-    <SpendResetDialog
-      account={card.email ?? card.name}
-      resets={resets}
-      each={resets.each}
-      onClose={() => setSpending(false)}
-    />
-  )
-  if (card.rings.length === 0) {
-    return (
-      <article
-        aria-label={cardLabel}
-        className="k-u-card k-u-plan"
-        data-failed={failed || undefined}
-      >
-        {face}
-        {dialog}
-      </article>
-    )
-  }
-  return (
-    <>
-      {dialog}
-      <HoverCard>
-        <HoverCardTrigger
-          delay={150}
-          closeDelay={100}
-          render={
-            <article
-              tabIndex={0}
-              aria-label={cardLabel}
-              className="k-u-card k-u-plan"
-              data-failed={failed || undefined}
-            />
-          }
-        >
-          {face}
-        </HoverCardTrigger>
-        <HoverCardContent side="bottom" align="start" sideOffset={6} className="w-80">
-          <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-baseline gap-x-3 gap-y-1.5 text-hint">
-            <span className="col-span-3 truncate font-medium text-primary">{hoverTitle}</span>
-            {resetPlan.windows.map(({ ring, pace }) => (
-              <span key={ring.limit.window} className="contents">
-                <span className="text-tertiary">{limitLabel(ring.limit)}</span>
-                <span className="text-right font-medium text-primary tabular-nums">
-                  {shownPercent(ring.percent, view)}%
-                </span>
-                <span
-                  className="text-right whitespace-nowrap text-secondary"
-                  title={
-                    ring.limit.resetsAt !== null && ring.limit.resetsAt > now
-                      ? fullTime(ring.limit.resetsAt)
-                      : undefined
-                  }
-                >
-                  {ring.limit.resetsAt === null ? '' : (planReset(ring.limit.resetsAt, now) ?? '')}
-                </span>
-                {pace && !ring.reached && (
-                  <span
-                    className="col-span-3 -mt-1 truncate text-tertiary data-out:text-(--warning)"
-                    data-out={pace.outAt !== null || undefined}
-                  >
-                    <PaceText pace={pace} now={now} />
-                  </span>
-                )}
-              </span>
-            ))}
-            {resets?.each?.map((credit, index) => (
-              <span key={credit.id} className="contents">
-                <span className="col-span-2 truncate text-tertiary">
-                  {index === 0 ? t('resets.count', { count: resets.count }) : ''}
-                </span>
-                <span className="text-right whitespace-nowrap text-secondary">
-                  {credit.until === null
-                    ? t('resets.never')
-                    : t('resets.until', { time: monthDayTime(credit.until) })}
-                </span>
-              </span>
-            ))}
-            {card.places.length > 1 &&
-              card.places.map((place) => (
-                <span
-                  key={`${place.hostId ?? ''}/${place.agentId}`}
-                  className="col-span-3 truncate text-tertiary"
-                >
-                  {`${hostName(place.hostId)} · ${place.agentName}`}
-                </span>
-              ))}
-          </div>
-        </HoverCardContent>
-      </HoverCard>
-    </>
-  )
-}
-
-/**
- * 单个配额窗口行：主行展示窗口名与用量百分比（已用完时显示“已用完”而非重复倒计时）；
- * 若触发预计提前用完，先以警示色独立展示“预计用完”预测行，再以中性色展示唯一的实际重置时间。
- */
-function WindowLine({ slot, now }: { slot: WindowResetSlot; now: number }) {
-  const { t } = useTranslation('usage')
-  const view = useLimitView()
-  const { ring } = slot
-  const name = limitLabel(ring.limit)
-  const length = limitLength(ring.limit)
-  const scope = limitShortScope(ring.limit)
-  const resetsAt = ring.limit.resetsAt
-  const reset = resetsAt === null ? null : planReset(resetsAt, now)
-  const exactReset = resetsAt === null ? null : fullTime(resetsAt)
-  const outTime = slot.projectedOutAt !== null ? roughly(slot.projectedOutAt - now) : ''
-  const paceText = outTime ? t('limits.outIn', { time: outTime }) : null
-  const unit =
-    ring.limit.amount?.unit === 'credits'
-      ? t('limits.units.credits')
-      : ring.limit.amount?.unit === 'requests'
-        ? t('limits.units.premiumRequests')
-        : ring.limit.amount?.unit
-  const srText = [
-    t(view === 'left' ? 'limits.windowLeft' : 'limits.windowUsed', {
-      window: name,
-      percent: shownPercent(ring.percent, view),
-    }),
-    paceText,
-    reset,
-  ]
-    .filter(Boolean)
-    .join(' ')
-  return (
-    <div className="k-u-plan__window">
-      <span className="k-u-plan__line">
-        {scope ? (
+      }
+      if (resetShort) {
+        parts.push(
+          <Trans
+            key="reset"
+            t={t}
+            i18nKey="quota.tile.nextReset"
+            values={{ time: resetShort }}
+            components={{ b: <b /> }}
+          />,
+        )
+      }
+      foot =
+        parts.length === 2 ? (
           <>
-            <span aria-hidden className="k-u-plan__period">
-              {length}
-            </span>
-            <span aria-hidden className="k-u-plan__sep">
-              ·
-            </span>
-            <span aria-hidden className="k-u-plan__scope">
-              {scope}
-            </span>
+            {parts[0]} · {parts[1]}
           </>
         ) : (
-          <span aria-hidden className="k-u-plan__win">
-            {length}
-          </span>
-        )}
-        <b aria-hidden className="k-num" data-level={ring.level}>
-          {slot.primaryKind === 'reached'
-            ? t('limits.reached')
-            : `${shownPercent(ring.percent, view)}%`}
-        </b>
-        {slot.resetPlacement === 'inline-wide' && reset && exactReset && (
-          <Tooltip>
-            <TooltipTrigger render={<small aria-hidden />}>{reset}</TooltipTrigger>
-            <TooltipContent>{exactReset}</TooltipContent>
-          </Tooltip>
-        )}
-        <span className="sr-only">{srText}</span>
+          (parts[0] ?? t('limits.accounts', { count: cards.length }))
+        )
+    } else if (summary.kind === 'paceOut') {
+      num = (
+        <>
+          <span data-tone="warn">{summary.outCount}</span>
+          <em>{t('quota.tile.paceOutUnit', { count: summary.outCount })}</em>
+        </>
+      )
+      foot = resetShort ? (
+        <Trans
+          t={t}
+          i18nKey="quota.tile.nextReset"
+          values={{ time: resetShort }}
+          components={{ b: <b /> }}
+        />
+      ) : (
+        t('limits.accounts', { count: cards.length })
+      )
+    } else {
+      num = <span className="k-u-tile__word">{t('quota.tile.ok')}</span>
+      const parts: ReactNode[] = []
+      if (summary.tightestPercent !== null) {
+        parts.push(
+          <Trans
+            key="tight"
+            t={t}
+            i18nKey="quota.tile.tightest"
+            values={{ percent: summary.tightestPercent }}
+            components={{ b: <b /> }}
+          />,
+        )
+      }
+      if (resetShort) {
+        parts.push(
+          <Trans
+            key="reset"
+            t={t}
+            i18nKey="quota.tile.nextReset"
+            values={{ time: resetShort }}
+            components={{ b: <b /> }}
+          />,
+        )
+      }
+      foot =
+        parts.length === 2 ? (
+          <>
+            {parts[0]} · {parts[1]}
+          </>
+        ) : (
+          (parts[0] ?? t('limits.accounts', { count: summary.accountCount }))
+        )
+    }
+
+    const shown = cards.slice(0, MAX_TILE_RINGS)
+    const extra = cards.length - shown.length
+    viz = (
+      <span className="k-u-clus">
+        {shown.map((item) => (
+          <MiniAccountRing key={item.key} model={item} view="used" now={now} />
+        ))}
+        {extra > 0 && <span className="k-u-clus__more">+{extra}</span>}
       </span>
-      {paceText && (
-        <span aria-hidden className="k-u-plan__pace" title={paceText}>
-          {paceText}
+    )
+  }
+
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      role="tab"
+      id={id}
+      aria-selected={selected}
+      aria-controls={panelId}
+      tabIndex={selected ? 0 : -1}
+      className="k-u-tile"
+      onClick={onSelect}
+      onKeyDown={onKeyDown}
+    >
+      <span className="k-u-tile__txt">
+        <span className="k-u-tile__head">
+          <Icon icon={DashboardSpeed02Icon} size={15} />
+          <b>{t('quota.title')}</b>
+        </span>
+        <span className="k-u-tile__num k-num">{num}</span>
+        <span className="k-u-tile__foot">{foot}</span>
+      </span>
+      <span className="k-u-tile__viz">{viz}</span>
+      {!selected && (
+        <span aria-hidden className="k-u-tile__go">
+          <Icon icon={ArrowRight01Icon} size={14} />
         </span>
       )}
-      {slot.resetPlacement === 'below' && reset && exactReset && (
-        <Tooltip>
-          <TooltipTrigger render={<span aria-hidden className="k-u-plan__below" />}>
-            {reset}
-          </TooltipTrigger>
-          <TooltipContent>{exactReset}</TooltipContent>
-        </Tooltip>
-      )}
-      {ring.limit.amount && (
-        <span className="k-u-plan__amount">
-          {planAmount(
-            ring.limit.amount.used,
-            ring.limit.amount.total,
-            ring.limit.amount.unit,
-            unit ?? ring.limit.amount.unit,
+    </button>
+  )
+}
+
+/** One 34px concentric mini ring inside the Quota summary tile, with hover details for its account. */
+function MiniAccountRing({
+  model,
+  view,
+  now,
+}: {
+  model: QuotaCardModel
+  view: LimitView
+  now: number
+}) {
+  const { t } = useTranslation('usage')
+  const { card, windows, groups } = model
+  const [hovered, setHovered] = useState(false)
+  const ringEntries = useMemo(
+    () =>
+      [...windows].reverse().map((w) => ({
+        id: w.ring.limit.window,
+        percent: shownPercent(w.percent, view),
+        level: w.analysis.ringLevel,
+        passed: view === 'used' && !w.analysis.idle ? w.analysis.passed : null,
+      })),
+    [windows, view],
+  )
+
+  return (
+    <HoverCard open={hovered} onOpenChange={setHovered}>
+      <HoverCardTrigger
+        delay={80}
+        closeDelay={60}
+        render={<span className="k-u-clus__i" data-hover={hovered || undefined} />}
+      >
+        {ringEntries.length > 0 ? (
+          <PlanRings rings={ringEntries} size={34} {...miniRingStroke(ringEntries.length)} />
+        ) : (
+          <span
+            aria-hidden
+            className={card.state === 'reading' ? 'k-u-tile__skmini' : 'k-u-tile__ghost'}
+          />
+        )}
+      </HoverCardTrigger>
+      <HoverCardContent
+        side="bottom"
+        align="end"
+        sideOffset={8}
+        className="pointer-events-none w-auto min-w-[268px] max-w-[340px] p-2.5"
+      >
+        <div className="k-u-qtip">
+          <div className="k-u-qtip__title">
+            <AgentMark agent={card.agentId} hostId={card.hostId} size={13} />
+            <span className="truncate">{card.name}</span>
+            {card.tier && <span className="k-u-qtip__tier">· {card.tier}</span>}
+          </div>
+          {windows.length === 0 ? (
+            <div className="k-u-qtip__empty">
+              {card.state === 'reading'
+                ? t('limits.readingShort')
+                : card.state === 'failed'
+                  ? t('limits.failedNote')
+                  : t('limits.notYet')}
+            </div>
+          ) : (
+            <div className="k-u-qtip__rows" data-grouped={model.showGroupHeadings || undefined}>
+              {groups.map((group) =>
+                group.items.map((item, idx) => {
+                  const groupText =
+                    model.showGroupHeadings && idx === 0 ? groupHeadingText(group, t) : ''
+                  const winName = item.analysis.isOverage
+                    ? t('quota.thisMonth')
+                    : limitLength(item.ring.limit)
+                  const status = formatRowStatus(item, now, t)
+                  const pctTone =
+                    item.analysis.tone === 'bad' || item.analysis.tone === 'warn'
+                      ? item.analysis.tone
+                      : undefined
+                  return (
+                    <div key={item.ring.limit.window} className="k-u-qtip__mrow">
+                      {model.showGroupHeadings && <span className="k-u-qtip__mg">{groupText}</span>}
+                      <b className="k-u-qtip__mp k-num" data-tone={pctTone}>
+                        {shownPercent(item.percent, view)}%
+                      </b>
+                      <span className="k-u-qtip__ms">
+                        {status.text ? `${winName} · ${status.text}` : winName}
+                      </span>
+                    </div>
+                  )
+                }),
+              )}
+            </div>
           )}
+        </div>
+      </HoverCardContent>
+    </HoverCard>
+  )
+}
+
+/** Sticky toolbar for the Quota view: Used/Left switch, sort picker, and hover-for-time-gone hint. */
+export function QuotaToolbar({ quota, away }: { quota: PlanQuotaState; away: boolean }) {
+  const { t } = useTranslation('usage')
+  if (quota.summary.kind === 'none') return null
+  return (
+    <div className="k-u-bar__inner" inert={away || undefined} data-away={away || undefined}>
+      <LimitViewSwitch size="md" />
+      <span aria-hidden className="k-u-vr" />
+      <SortPicker sort={quota.sort} cards={quota.cards} />
+      <span className="k-u-bar__end">
+        <span className="k-u-key">
+          <Icon icon={InformationCircleIcon} size={13} />
+          <span>{t('quota.hoverHint')}</span>
         </span>
-      )}
+      </span>
     </div>
   )
 }
 
-/** 悬浮卡内的消耗速率说明：展示窗口已过进度与预测结论，不重复右侧已展示的重置时间。 */
-function PaceText({ pace, now }: { pace: WindowPace; now: number }) {
+function SortPicker({ sort, cards }: { sort: QuotaSortMode; cards: readonly QuotaCardModel[] }) {
   const { t } = useTranslation('usage')
-  const passed = t('limits.pace.passed', { share: wholePercent(pace.passed) })
-  if (pace.outAt !== null) {
-    const outTime = roughly(pace.outAt - now)
-    if (outTime) {
-      return (
-        <>
-          {passed} · {t('limits.pace.out', { time: outTime })}
-        </>
+  const labelOf = (mode: QuotaSortMode) => t(`quota.sort.${mode}`)
+  const select = (next: QuotaSortMode) => {
+    if (next === 'custom' && usePlanOrderStore.getState().order.length === 0 && cards.length > 0) {
+      // Seed custom order from the current visible order so cards do not jump on entry.
+      setPlanCardOrder(cards.map((c) => c.key))
+    }
+    setPlanQuotaSort(next)
+  }
+  return (
+    <Dropdown
+      align="start"
+      title={t('quota.sort.label')}
+      items={[
+        {
+          label: labelOf('risk'),
+          checked: sort === 'risk',
+          onSelect: () => select('risk'),
+        },
+        {
+          label: labelOf('reset'),
+          checked: sort === 'reset',
+          onSelect: () => select('reset'),
+        },
+        {
+          label: labelOf('name'),
+          checked: sort === 'name',
+          onSelect: () => select('name'),
+        },
+        {
+          label: labelOf('custom'),
+          description: t('quota.sort.customHint'),
+          divider: true,
+          checked: sort === 'custom',
+          onSelect: () => select('custom'),
+        },
+      ]}
+      trigger={({ open, toggle }) => (
+        <SortTrigger
+          open={open}
+          toggle={toggle}
+          ariaLabel={`${t('quota.sort.label')}: ${labelOf(sort)}`}
+          text={labelOf(sort)}
+        />
+      )}
+    />
+  )
+}
+
+function SortTrigger({
+  open,
+  toggle,
+  ariaLabel,
+  text,
+}: {
+  open: boolean
+  toggle: () => void
+  ariaLabel: string
+  text: string
+}) {
+  useOverlayPresence(open, { dismissible: true })
+  return (
+    <button
+      type="button"
+      className="k-u-qpick"
+      aria-label={ariaLabel}
+      aria-expanded={open}
+      aria-haspopup="menu"
+      data-open={open || undefined}
+      onClick={toggle}
+    >
+      <Icon icon={SortingDownIcon} size={14} />
+      <b>{text}</b>
+      <span aria-hidden className="k-u-qpick__chev">
+        <Icon icon={ArrowDown01Icon} size={13} />
+      </span>
+    </button>
+  )
+}
+
+/** Quota view body: empty state card, or 2-column grid of bar account cards + bottom info line. */
+export function QuotaView({ quota, away }: { quota: PlanQuotaState; away: boolean }) {
+  const { t } = useTranslation('usage')
+  const locale = currentLocale()
+  const [draggedCards, setDraggedCards] = useState<QuotaCardModel[] | null>(null)
+  const [announcement, setAnnouncement] = useState('')
+  const sortHintId = useId()
+  const shown = draggedCards ?? quota.cards
+  const sortable = !away && quota.sort === 'custom' && shown.length > 1
+
+  const handleMove = useCallback(
+    (from: number, to: number) => {
+      if (from === to || !shown[from] || !shown[to]) return
+      movePlanCard(
+        shown.map((c) => c.key),
+        from,
+        to,
       )
+      setAnnouncement(t('quota.cardMoved', { name: shown[from]!.name, position: to + 1 }))
+    },
+    [shown, t],
+  )
+
+  const handleDragEnd = (event: DragEndEvent) => {
+    setDraggedCards(null)
+    const source = event.operation.source
+    if (!event.canceled && isSortable(source)) {
+      handleMove(source.initialIndex, source.index)
     }
   }
-  if (pace.projected === null) return <>{passed}</>
+
+  if (quota.summary.kind === 'none') {
+    return (
+      <section className="k-u-qempty" aria-label={t('quota.title')}>
+        <span className="k-u-qempty__ic">
+          <Icon icon={DashboardSpeed02Icon} size={22} />
+        </span>
+        <h3>{t('quota.empty.title')}</h3>
+        <p>{t('quota.empty.description')}</p>
+        <div className="k-u-qempty__acts">
+          <button
+            type="button"
+            className="k-u-qbtn k-u-qbtn--lg"
+            onClick={() => openSettings('agents')}
+          >
+            {t('quota.empty.openSettings')}
+          </button>
+        </div>
+      </section>
+    )
+  }
+
+  const listFormat = new Intl.ListFormat(locale, { type: 'conjunction' })
+  const unreportedNote =
+    quota.unreported.length > 0
+      ? t('quota.footer.withUnreported', {
+          name: listFormat.format(quota.unreported.map((a) => a.name)),
+          count: quota.unreported.length,
+        })
+      : t('quota.footer.apiKeyOnly')
+  const limitsOffNote =
+    quota.limitsOff.length > 0
+      ? t('limits.limitsOff', { name: listFormat.format(quota.limitsOff.map((a) => a.name)) })
+      : null
+  const footerNote = [unreportedNote, limitsOffNote]
+    .filter(Boolean)
+    .join(locale.startsWith('zh') ? '' : ' ')
+
+  return (
+    <div className="k-u-qview">
+      {sortable && (
+        <span id={sortHintId} className="sr-only">
+          {t('quota.reorderHint')}
+        </span>
+      )}
+      <span role="status" className="sr-only">
+        {announcement}
+      </span>
+      <DragDropProvider
+        sensors={CARD_DRAG_SENSORS}
+        onDragStart={() => {
+          if (sortable) setDraggedCards(quota.cards)
+        }}
+        onDragEnd={handleDragEnd}
+      >
+        <section className="k-u-qcards" aria-label={t('quota.cardsLabel')}>
+          {shown.map((model, index) => (
+            <QuotaAccountCard
+              key={model.key}
+              model={model}
+              index={index}
+              total={shown.length}
+              named={quota.named}
+              now={quota.now}
+              away={away}
+              sortable={sortable}
+              sortHintId={sortable ? sortHintId : undefined}
+              dragging={draggedCards !== null}
+              onMove={handleMove}
+              onRetry={() => quota.retryCard(model.key)}
+            />
+          ))}
+        </section>
+      </DragDropProvider>
+      <p className="k-u-qnone">
+        <Icon icon={InformationCircleIcon} size={13} />
+        <span>{footerNote}</span>
+      </p>
+    </div>
+  )
+}
+
+function groupHeadingText(group: QuotaWindowGroup<QuotaWindowItem>, t: TFunction<'usage'>): string {
+  if (group.kind === 'overage') return t('limits.extraUsage')
+  if (group.kind === 'all') return t('quota.allModels')
+  return group.name ?? t('quota.allModels')
+}
+
+function formatRowStatus(
+  item: QuotaWindowItem,
+  now: number,
+  t: TFunction<'usage'>,
+): { text: string; tone: '' | 'idle' | 'warn' | 'bad' } {
+  const { status } = item.analysis
+  switch (status.kind) {
+    case 'idle':
+      return { text: t('limits.notStarted'), tone: 'idle' }
+    case 'covered':
+      return {
+        text: status.coveredBy === 'credits' ? t('quota.usingCredits') : t('quota.usingExtraUsage'),
+        tone: 'warn',
+      }
+    case 'amount': {
+      const amt = item.ring.limit.amount!
+      return {
+        text: planAmount(amt.used, amt.total, amt.unit, formatUnit(amt.unit, t)),
+        tone: status.tone === 'bad' ? 'bad' : '',
+      }
+    }
+    case 'recover': {
+      if (status.resetsAt !== null) {
+        const time = planResetShort(status.resetsAt, now)
+        if (time) return { text: t('limits.recoverIn', { time }), tone: 'bad' }
+      }
+      return { text: t('limits.reached'), tone: 'bad' }
+    }
+    case 'paceOut': {
+      const time = roughly(status.outAt - now)
+      return {
+        text: time
+          ? t('limits.outIn', { time })
+          : (planReset(item.ring.limit.resetsAt!, now) ?? ''),
+        tone: status.tone,
+      }
+    }
+    case 'reset':
+      return { text: planReset(status.resetsAt, now) ?? '', tone: '' }
+    default:
+      return { text: '', tone: '' }
+  }
+}
+
+/** One account card: header, model-grouped 4-column window bars, and conditional footer. */
+function QuotaAccountCard({
+  model,
+  index,
+  total,
+  named,
+  now,
+  away,
+  sortable,
+  sortHintId,
+  dragging,
+  onMove,
+  onRetry,
+}: {
+  model: QuotaCardModel
+  index: number
+  total: number
+  named: boolean
+  now: number
+  away: boolean
+  sortable: boolean
+  sortHintId: string | undefined
+  dragging: boolean
+  onMove: (from: number, to: number) => void
+  onRetry: () => void
+}) {
+  const { t } = useTranslation('usage')
+  const hostName = useHostName()
+  const { card, windows, groups } = model
+  const installed = useAgentsStore((s) => {
+    const agent = agentsOn(s, card.hostId).byId[card.agentId]
+    return agent ? isRunnableHarness(agent) : true
+  })
+  const [spending, setSpending] = useState(false)
+  const { ref: sortableRef, isDragging } = useSortable({
+    id: card.key,
+    index,
+    disabled: !sortable,
+    transition: prefersReducedMotion() ? null : undefined,
+  })
+
+  const failed = card.state === 'failed'
+  const reading = card.state === 'reading'
+  const where = [...new Set(card.places.map((place) => hostName(place.hostId)))]
+  const profiles = associatedProfilesSummary(card.places, hostName)
+  const nameTooltip = profiles
+    ? `${card.name}\n${profiles.entries
+        .map((entry) => (entry.hostName ? `${entry.hostName} · ${entry.name}` : entry.name))
+        .join('\n')}`
+    : card.places.length > 1
+      ? `${card.name}\n${card.places
+          .map((place) => `${hostName(place.hostId)} · ${place.agentName}`)
+          .join('\n')}`
+      : card.name
+  const placesTooltip =
+    card.places.length > 1
+      ? card.places.map((place) => `${hostName(place.hostId)} · ${place.agentName}`).join('\n')
+      : undefined
+  const staleAge =
+    !failed && card.readAt !== null && now - card.readAt > STALE ? shortAgo(card.readAt, now) : null
+  const canJumpUsage = !reading && !away && card.places.length > 0
+
+  const handleOpenUsage = () => {
+    openUsageAccount(
+      {
+        name: card.name,
+        tier: card.tier,
+        agentId: card.agentId,
+        hostId: card.hostId,
+      },
+      card.places.map((p) => p.agentId),
+    )
+  }
+
+  const handleCardKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (!sortable || !event.altKey || event.target !== event.currentTarget) return
+    const step = { ArrowRight: 1, ArrowDown: 2, ArrowLeft: -1, ArrowUp: -2 }[event.key]
+    if (!step) return
+    const target = Math.max(0, Math.min(total - 1, index + step))
+    if (target === index) return
+    event.preventDefault()
+    onMove(index, target)
+  }
+
+  const unmeasured = card.unmeasured ?? []
+  const balances = card.balances ?? []
+  const resets = card.resets
+  const hasUncoveredReached = windows.some((w) => w.analysis.reached && !w.analysis.covered)
+  const hasWindowBody =
+    reading || card.state === 'notYet' || windows.length > 0 || unmeasured.length > 0
+  const hasFooter = resets !== null || balances.length > 0 || failed
+
+  const cardLabel = [card.name, card.plan ?? card.tier, named ? where.join(' · ') : null]
+    .filter(Boolean)
+    .join(', ')
+
   return (
     <>
-      {passed} · {t('limits.pace.heads', { percent: Math.round(Math.min(100, pace.projected)) })}
+      {spending && resets?.each && resets.each.length > 0 && (
+        <SpendResetDialog
+          account={card.email ?? card.name}
+          resets={resets}
+          each={resets.each}
+          onSpent={onRetry}
+          onClose={() => setSpending(false)}
+        />
+      )}
+      <article
+        ref={sortable ? sortableRef : undefined}
+        tabIndex={0}
+        aria-label={cardLabel}
+        aria-describedby={sortHintId}
+        aria-keyshortcuts={
+          sortable ? 'Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight' : undefined
+        }
+        className="k-u-qcard"
+        data-sortable={sortable || undefined}
+        data-dragging={isDragging || undefined}
+        data-failed={failed || undefined}
+        onKeyDown={handleCardKeyDown}
+      >
+        <header className="k-u-qcard__head">
+          <span className="k-u-qcard__mk">
+            <AgentMark agent={card.agentId} hostId={card.hostId} size={16} mono={!installed} />
+          </span>
+          <b className="k-u-qcard__name" title={nameTooltip}>
+            {card.name}
+          </b>
+          {reading ? (
+            <span className="k-u-qreading">
+              <Spinner className="k-u-qreading__spin" />
+              <span>{t('limits.readingShort')}</span>
+            </span>
+          ) : failed ? (
+            <span className="k-u-qtier" data-tone="bad">
+              {t('limits.failed')}
+            </span>
+          ) : (
+            card.tier && <span className="k-u-qtier">{card.tier}</span>
+          )}
+          <span className="k-u-qcard__end">
+            {(named || staleAge) && (
+              <span className="k-u-qcard__meta">
+                {named && (
+                  <span className="k-u-qcard__where" title={placesTooltip}>
+                    <Icon icon={ComputerIcon} size={12} />
+                    <span>{where.join(' · ')}</span>
+                  </span>
+                )}
+                {staleAge && (
+                  <span
+                    className="k-u-qcard__age"
+                    title={t('limits.read', { ago: longAgo(card.readAt!, now) })}
+                  >
+                    <Icon icon={Clock01Icon} size={11} />
+                    <span>{staleAge}</span>
+                  </span>
+                )}
+              </span>
+            )}
+            {canJumpUsage && (
+              <button type="button" className="k-u-qcard__go" onClick={handleOpenUsage}>
+                <span>{t('quota.viewAccountUsage')}</span>
+                <Icon icon={ArrowRight01Icon} size={13} />
+              </button>
+            )}
+          </span>
+        </header>
+
+        {reading && windows.length === 0 ? (
+          <div aria-busy className="k-u-qtbl k-u-qsk">
+            <span className="sr-only">{t('limits.reading')}</span>
+            {[0, 1, 2].map((i) => (
+              <div key={i} aria-hidden className="contents">
+                <i className="k-u-qsk__n" />
+                <i className="k-u-qsk__b" />
+                <i className="k-u-qsk__p" />
+                <i className="k-u-qsk__t" />
+              </div>
+            ))}
+          </div>
+        ) : card.state === 'notYet' &&
+          windows.length === 0 &&
+          unmeasured.length === 0 &&
+          balances.length === 0 ? (
+          <p className="k-u-qnotyet">{t('quota.notYetLong')}</p>
+        ) : windows.length > 0 || unmeasured.length > 0 ? (
+          <div className="k-u-qtbl" data-faded={failed || undefined}>
+            {groups.map((group) => (
+              <div key={group.key} className="contents">
+                {model.showGroupHeadings && (
+                  <span className="k-u-qgh">{groupHeadingText(group, t)}</span>
+                )}
+                {group.items.map((item) => (
+                  <QuotaBarRow
+                    key={item.ring.limit.window}
+                    card={card}
+                    item={item}
+                    groupName={model.showGroupHeadings ? groupHeadingText(group, t) : null}
+                    now={now}
+                    dragging={dragging}
+                  />
+                ))}
+              </div>
+            ))}
+            {unmeasured.map((limit) => (
+              <RemainingOnlyRow key={limit.window} limit={limit} />
+            ))}
+          </div>
+        ) : null}
+
+        {hasFooter && (
+          <QuotaCardFooter
+            card={card}
+            resets={resets}
+            balances={balances}
+            failed={failed}
+            hasBodyAbove={hasWindowBody}
+            hasUncoveredReached={hasUncoveredReached}
+            now={now}
+            away={away}
+            onSpendReset={() => setSpending(true)}
+            onRetry={onRetry}
+          />
+        )}
+      </article>
     </>
+  )
+}
+
+/** One window row: fixed 4-column bar layout; hovering or focusing reveals time gone + tooltip. */
+function QuotaBarRow({
+  card,
+  item,
+  groupName,
+  now,
+  dragging,
+}: {
+  card: UsageCard
+  item: QuotaWindowItem
+  groupName: string | null
+  now: number
+  dragging: boolean
+}) {
+  const { t } = useTranslation('usage')
+  const locale = currentLocale()
+  const view = useLimitView()
+  const [active, setActive] = useState(false)
+  const left = view === 'left'
+  const { ring, analysis } = item
+
+  const winName = analysis.isOverage ? t('quota.thisMonth') : limitLength(ring.limit)
+  const usedShare = Math.min(100, Math.max(0, item.percent)) / 100
+  const fillShare = left ? 1 - usedShare : usedShare
+  const shownPct = shownPercent(item.percent, view)
+  const timeMark =
+    analysis.showTimeGone && analysis.passed !== null
+      ? left
+        ? 1 - analysis.passed
+        : analysis.passed
+      : null
+  const status = formatRowStatus(item, now, t)
+
+  const tipTitle = groupName ? `${groupName} · ${winName}` : winName
+  const amt = ring.limit.amount
+  const amountText = amt ? planAmount(amt.used, amt.total, amt.unit, formatUnit(amt.unit, t)) : null
+  const passedPercent =
+    analysis.passed !== null
+      ? Math.round((left ? 1 - analysis.passed : analysis.passed) * 100)
+      : null
+
+  const pace = analysis.pace
+  let paceValue: string | null = null
+  let paceTone: '' | 'warn' | 'bad' = ''
+  if (pace && !analysis.idle && !analysis.reached) {
+    if (pace.outAt !== null) {
+      const when = sameLocalDay(pace.outAt, now) ? clockTime(pace.outAt) : monthDayTime(pace.outAt)
+      paceValue = t('quota.tip.runsOutAt', { time: when })
+      paceTone = analysis.tone === 'bad' ? 'bad' : 'warn'
+    } else if (pace.projected !== null) {
+      paceValue = t('quota.tip.projectedAtReset', {
+        percent: Math.round(Math.min(100, pace.projected)),
+      })
+    }
+  }
+
+  const resetExact =
+    ring.limit.resetsAt !== null && ring.limit.resetsAt > now
+      ? resetWithWeekday(ring.limit.resetsAt, locale)
+      : null
+
+  const srText = [
+    tipTitle,
+    t(left ? 'limits.percentLeft' : 'limits.percentUsed', { percent: shownPct }),
+    status.text,
+  ]
+    .filter(Boolean)
+    .join(', ')
+
+  return (
+    <HoverCard open={active && !dragging} onOpenChange={setActive}>
+      <HoverCardTrigger
+        delay={40}
+        closeDelay={40}
+        render={
+          <div
+            role="group"
+            tabIndex={0}
+            aria-label={srText}
+            className="k-u-qrow"
+            data-active={active || undefined}
+            onPointerEnter={() => setActive(true)}
+            onPointerLeave={() => setActive(false)}
+            onFocus={() => setActive(true)}
+            onBlur={() => setActive(false)}
+          />
+        }
+      >
+        <span aria-hidden className="k-u-qrow__n">
+          {winName}
+        </span>
+        <span
+          aria-hidden
+          className="k-u-qbar"
+          data-tone={analysis.tone}
+          data-hl={active || undefined}
+        >
+          {active && timeMark !== null && (
+            <s style={{ width: `${(timeMark * 100).toFixed(1)}%` }} />
+          )}
+          {fillShare > 0.001 && <i style={{ width: `${(fillShare * 100).toFixed(1)}%` }} />}
+          {active && timeMark !== null && <b style={{ left: `${(timeMark * 100).toFixed(1)}%` }} />}
+        </span>
+        <b aria-hidden className="k-u-qrow__p k-num">
+          {shownPct}%
+        </b>
+        <span aria-hidden className="k-u-qrow__t k-num" data-tone={status.tone || undefined}>
+          {status.text}
+        </span>
+      </HoverCardTrigger>
+      <HoverCardContent
+        side="bottom"
+        align="center"
+        sideOffset={6}
+        className="pointer-events-none w-auto min-w-[236px] max-w-[320px] p-2.5"
+      >
+        <div className="k-u-qtip">
+          <div className="k-u-qtip__title">
+            <AgentMark agent={card.agentId} hostId={card.hostId} size={13} />
+            <span>{tipTitle}</span>
+          </div>
+          <div className="k-u-qtip__r">
+            <span>{t(left ? 'quota.tip.left' : 'quota.tip.used')}</span>
+            <b className="k-num">{amountText ? `${shownPct}% · ${amountText}` : `${shownPct}%`}</b>
+          </div>
+          {passedPercent !== null && !analysis.idle && !analysis.reached && (
+            <div className="k-u-qtip__r">
+              <span>{t(left ? 'quota.tip.windowLeft' : 'quota.tip.windowPassed')}</span>
+              <b className="k-num">{passedPercent}%</b>
+            </div>
+          )}
+          {paceValue && (
+            <div className="k-u-qtip__r" data-tone={paceTone || undefined}>
+              <span>{t('quota.tip.atPace')}</span>
+              <b className="k-num">{paceValue}</b>
+            </div>
+          )}
+          {analysis.idle && (
+            <div className="k-u-qtip__r">
+              <span>{t('quota.tip.status')}</span>
+              <b>{t('limits.notStarted')}</b>
+            </div>
+          )}
+          {analysis.covered && (
+            <div className="k-u-qtip__r" data-tone="warn">
+              <span>{t('quota.tip.status')}</span>
+              <b>{status.text}</b>
+            </div>
+          )}
+          {resetExact && (
+            <div className="k-u-qtip__r">
+              <span>{t('quota.tip.resets')}</span>
+              <b className="k-num">{resetExact}</b>
+            </div>
+          )}
+        </div>
+      </HoverCardContent>
+    </HoverCard>
+  )
+}
+
+/** Remaining-only window without a total/percentage: no bar, just the window name and remaining amount. */
+function RemainingOnlyRow({ limit }: { limit: PlanLimit }) {
+  const { t } = useTranslation('usage')
+  const winName = limitLength(limit)
+  const amt = limit.amount
+  if (!amt) return null
+  const remaining = Math.max(0, amt.total > 0 ? amt.total - amt.used : amt.used)
+  const text = planBalance(remaining, amt.unit, formatUnit(amt.unit, t))
+  return (
+    <div className="k-u-qrow k-u-qrow--plain">
+      <span className="k-u-qrow__n">{winName}</span>
+      <span className="k-u-qrow__rem k-num">{t('quota.remainingOnly', { amount: text })}</span>
+    </div>
+  )
+}
+
+/** Card footer below a hairline: reset cards, balances, and failed-read retry. */
+function QuotaCardFooter({
+  card,
+  resets,
+  balances,
+  failed,
+  hasBodyAbove,
+  hasUncoveredReached,
+  now,
+  away,
+  onSpendReset,
+  onRetry,
+}: {
+  card: UsageCard
+  resets: UsageCard['resets']
+  balances: readonly ProviderBalance[]
+  failed: boolean
+  hasBodyAbove: boolean
+  hasUncoveredReached: boolean
+  now: number
+  away: boolean
+  onSpendReset: () => void
+  onRetry: () => void
+}) {
+  const { t } = useTranslation('usage')
+  const locale = currentLocale()
+  const decimalFormat = useMemo(
+    () => new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }),
+    [locale],
+  )
+
+  return (
+    <footer className="k-u-qfoot" data-bare={!hasBodyAbove || undefined}>
+      {resets && <ResetFooterRow resets={resets} away={away} onSpend={onSpendReset} />}
+      {balances.map((balance) => {
+        const isCredits = balance.currency === 'credits'
+        const isGenericCredits = balance.label === 'Balance' && isCredits
+        const label = isGenericCredits ? t('limits.units.credits') : balanceLabel(balance.label)
+        const value = isGenericCredits
+          ? decimalFormat.format(balance.amount)
+          : planBalance(balance.amount, balance.currency, formatUnit(balance.currency, t))
+        const depleted = balance.amount <= 0
+        const expiryNote =
+          balance.expiresAt != null && balance.expiresAt > 0
+            ? t(balance.expiresAt <= now ? 'limits.expiredOn' : 'limits.expiresOn', {
+                date: calendarDate(balance.expiresAt),
+              })
+            : null
+        let statusNote: string | null = null
+        if (card.harnessId === 'codex' && isCredits) {
+          if (depleted) {
+            statusNote = hasUncoveredReached ? t('quota.creditsOutWaiting') : t('limits.reached')
+          } else {
+            statusNote = t('quota.creditsNote')
+          }
+        }
+        const note = [statusNote, expiryNote].filter(Boolean).join(' · ') || null
+        return (
+          <div key={`${balance.label}/${balance.currency}`} className="contents">
+            <span className="k-u-qfoot__l">{label}</span>
+            <span className="k-u-qfoot__v">
+              <b className="k-num" data-tone={depleted ? 'bad' : undefined}>
+                {value}
+              </b>
+              {note && <span title={note}>{note}</span>}
+            </span>
+            <span aria-hidden />
+          </div>
+        )
+      })}
+      {failed && (
+        <div className="contents">
+          <span className="k-u-qfoot__v" data-wide="">
+            <span data-tone="bad">{t('limits.failedNote')}</span>
+            {card.readAt !== null && (
+              <span>
+                {card.rings.length > 0
+                  ? t('quota.failedLastReadKept', { ago: longAgo(card.readAt, now) })
+                  : t('limits.lastRead', { ago: longAgo(card.readAt, now) })}
+              </span>
+            )}
+          </span>
+          {!away ? (
+            <button type="button" className="k-u-qbtn" onClick={onRetry}>
+              {t('error.retry')}
+            </button>
+          ) : (
+            <span aria-hidden />
+          )}
+        </div>
+      )}
+    </footer>
+  )
+}
+
+function ResetFooterRow({
+  resets,
+  away,
+  onSpend,
+}: {
+  resets: NonNullable<UsageCard['resets']>
+  away: boolean
+  onSpend: () => void
+}) {
+  const { t } = useTranslation('usage')
+  const countText = resets.count > 0 ? t('resets.cardsCount', { count: resets.count }) : null
+  let note: ReactNode = null
+  let canSpend = false
+
+  if (resets.error === 'sign-in-expired') {
+    note = <span data-tone="warn">{t('resets.error.sign-in-expired')}</span>
+  } else if (resets.error === 'details') {
+    note = <span>{t('resets.error.detailsShort')}</span>
+  } else if (resets.error === 'failed') {
+    note = <span>{t('resets.error.failed')}</span>
+    canSpend = Boolean(resets.each && resets.each.length > 0)
+  } else if (resets.each && resets.each.length > 0) {
+    const first = resets.each[0]!
+    note = (
+      <span>
+        {first.until === null
+          ? t('resets.never')
+          : resets.count > 1
+            ? t('resets.earliestUntil', { time: monthDayTime(first.until) })
+            : t('resets.until', { time: monthDayTime(first.until) })}
+      </span>
+    )
+    canSpend = true
+  } else if (resets.count > 0) {
+    note = <span>{t('resets.error.detailsShort')}</span>
+  }
+
+  return (
+    <div className="contents">
+      <span className="k-u-qfoot__l">{t('resets.label')}</span>
+      <span className="k-u-qfoot__v">
+        {countText && <b className="k-num">{countText}</b>}
+        {note}
+      </span>
+      {canSpend && !away ? (
+        <button type="button" className="k-u-qbtn" onClick={onSpend}>
+          {t('resets.use')}
+        </button>
+      ) : (
+        <span aria-hidden />
+      )}
+    </div>
   )
 }

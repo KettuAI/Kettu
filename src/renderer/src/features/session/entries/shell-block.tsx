@@ -9,7 +9,16 @@ import { ToolCallAction, ToolCallSection } from '@renderer/components/affect/too
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { Clamp } from '../clamp'
-import { ansiRuns, exitOf, splitShellTail } from './shell'
+import {
+  ansiRuns,
+  exitOf,
+  getShellChunkRuns,
+  updateShellOutputStream,
+  type AnsiRun,
+  type AnsiTone,
+  type ShellOutputChunk,
+  type ShellOutputStreamState,
+} from './shell'
 import { useToolCallLabels } from './tool-call-model'
 
 const TONE = {
@@ -24,8 +33,7 @@ const LONG_COMMAND = 60
 // Ten lines of the command; a longer one folds behind "Show all".
 const COMMAND_MAX_HEIGHT = 200
 
-export const Printed = memo(function Printed({ text }: { text: string }) {
-  const runs = useMemo(() => ansiRuns(text), [text])
+const PrintedRuns = memo(function PrintedRuns({ runs }: { runs: readonly AnsiRun[] }) {
   return runs.map((run, i) =>
     run.tone ? (
       <span key={i} className={TONE[run.tone]}>
@@ -36,6 +44,29 @@ export const Printed = memo(function Printed({ text }: { text: string }) {
     ),
   )
 })
+
+const PrintedChunk = memo(function PrintedChunk({ chunk }: { chunk: ShellOutputChunk }) {
+  const runs = useMemo(() => getShellChunkRuns(chunk), [chunk])
+  return <PrintedRuns runs={runs} />
+})
+
+export const Printed = memo(function Printed({
+  text,
+  initialTone = null,
+}: {
+  text: string
+  initialTone?: AnsiTone
+}) {
+  const runs = useMemo(() => ansiRuns(text, initialTone), [text, initialTone])
+  return <PrintedRuns runs={runs} />
+})
+
+function useShellOutputStream(text: string, parseRuns: boolean): ShellOutputStreamState {
+  const [state, setState] = useState(() => updateShellOutputStream(null, text, parseRuns))
+  const next = updateShellOutputStream(state, text, parseRuns)
+  if (next !== state) setState(next)
+  return next
+}
 
 /**
  * A command and what it printed, as sections of its step's card: the command only when the row
@@ -83,11 +114,7 @@ export function ShellBlock({
     () => (exit.output?.endsWith('\n') ? exit.output.slice(0, -1) : (exit.output ?? '')),
     [exit.output],
   )
-  const { shown, earlier, splitAt } = useMemo(() => splitShellTail(printed), [printed])
-  const earlierText = useMemo(
-    () => (all && splitAt >= 0 ? printed.slice(0, splitAt) : ''),
-    [all, printed, splitAt],
-  )
+  const stream = useShellOutputStream(printed, all)
   const terminal = useTerminalAllowed(projectPath)
   const whole = command.includes('\n') || command.length > LONG_COMMAND
   const failed = (exit.code !== null && exit.code !== 0) || status === 'failed'
@@ -138,23 +165,28 @@ export function ShellBlock({
             <p className="ks-shell-none">{t('toolCall.noOutput')}</p>
           ) : (
             <div className="ks-shell-output">
-              {earlier > 0 && !all && (
+              {stream.earlier > 0 && !all && (
                 <button type="button" className="ks-shell-earlier" onClick={() => setAll(true)}>
                   <HugeiconsIcon icon={ArrowUp01Icon} strokeWidth={1.9} aria-hidden />
-                  {t('toolCall.earlierLines', { count: earlier })}
+                  {t('toolCall.earlierLines', { count: stream.earlier })}
                 </button>
               )}
-              {all && earlier > 0 && (
+              {all && stream.earlier > 0 && (
                 <div className="ks-fold-in">
                   <div>
                     <pre data-search-body="">
-                      <Printed text={earlierText} />
+                      {stream.frozenChunks.map((chunk) => (
+                        <PrintedChunk key={`${stream.generation}:${chunk.id}`} chunk={chunk} />
+                      ))}
+                      {stream.activeEarlierRuns !== null && stream.activeEarlierRuns.length > 0 && (
+                        <PrintedRuns runs={stream.activeEarlierRuns} />
+                      )}
                     </pre>
                   </div>
                 </div>
               )}
               <pre data-search-body="">
-                <Printed text={shown} />
+                <Printed text={stream.shown} initialTone={stream.shownStartTone} />
               </pre>
             </div>
           )}

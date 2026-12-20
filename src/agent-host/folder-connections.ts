@@ -25,6 +25,7 @@ import {
   type SignInClient,
 } from './connection'
 import type { ConfigOption } from '@shared/thread'
+import type { ProviderDaemon } from './providers/hermes-gateway'
 import type { PrivateRunCheck, PrivateRunMirror } from './providers/private-run'
 
 /** What the process of a session on a model provider is started with, beside the harness's own launch. */
@@ -39,6 +40,8 @@ export interface ProviderProcessLaunch {
   mirrors?: readonly PrivateRunMirror[]
   /** Files of the user's the start is refused over. */
   checks?: readonly PrivateRunCheck[]
+  /** A process the harness starts on its own and leaves running, which stops as the session ends. */
+  daemon?: ProviderDaemon
 }
 
 function carriesLaunch(launch: ProviderProcessLaunch): boolean {
@@ -96,31 +99,58 @@ export interface FolderConnectionsOptions<C extends AgentConnection> {
 
 type Optional<K extends keyof AgentConnection> = NonNullable<AgentConnection[K]>
 
+type Members = Record<string, ((...args: unknown[]) => unknown) | undefined>
+
+/** The members the held connection answers outside any session. */
+const HELD_ANSWERS = ['readAuthStatus', 'answerQuestion', 'readLimits', 'readLiveLimits', 'request']
+
+/** The members whose first argument is a session, which the connection that runs it answers. */
+const SESSION_ANSWERS = [
+  'copySession',
+  'canRewind',
+  'canForkRewind',
+  'rewindSession',
+  'stageRewind',
+  'unstageRewind',
+  'stopTask',
+  'cancelTaskPrompt',
+  'taskOutput',
+  'taskLog',
+  'sideQuestion',
+  'injectHistory',
+  'readContext',
+  'readContextEstimates',
+  'isAgySessionPoisoned',
+]
+
+/** The members whose second argument is the session the connection that runs it answers for. */
+const PARENT_ANSWERS = ['ensureSubagentLoaded']
+
 export class FolderConnections<C extends AgentConnection> implements AgentConnection {
   readonly closed: Promise<void>
-  readonly ownInstructions?: boolean
-  readonly systemPromptAppend?: boolean
-  readonly reportsBack?: boolean
-  readonly rewindsOpen?: boolean
-  readAuthStatus?: Optional<'readAuthStatus'>
-  copySession?: Optional<'copySession'>
-  canRewind?: Optional<'canRewind'>
-  canForkRewind?: Optional<'canForkRewind'>
-  rewindSession?: Optional<'rewindSession'>
-  stageRewind?: Optional<'stageRewind'>
-  unstageRewind?: Optional<'unstageRewind'>
-  stopTask?: Optional<'stopTask'>
-  cancelTaskPrompt?: Optional<'cancelTaskPrompt'>
-  taskOutput?: Optional<'taskOutput'>
-  taskLog?: Optional<'taskLog'>
-  sideQuestion?: Optional<'sideQuestion'>
-  injectHistory?: Optional<'injectHistory'>
-  answerQuestion?: Optional<'answerQuestion'>
-  readLimits?: Optional<'readLimits'>
-  readLiveLimits?: Optional<'readLiveLimits'>
-  request?: Optional<'request'>
-  readContext?: Optional<'readContext'>
-  readContextEstimates?: Optional<'readContextEstimates'>
+  // What the held connection offers, read as it is asked, since one that negotiates its protocol
+  // only has these once it has initialized.
+  declare readAuthStatus?: Optional<'readAuthStatus'>
+  declare copySession?: Optional<'copySession'>
+  declare canRewind?: Optional<'canRewind'>
+  declare canForkRewind?: Optional<'canForkRewind'>
+  declare rewindSession?: Optional<'rewindSession'>
+  declare stageRewind?: Optional<'stageRewind'>
+  declare unstageRewind?: Optional<'unstageRewind'>
+  declare stopTask?: Optional<'stopTask'>
+  declare cancelTaskPrompt?: Optional<'cancelTaskPrompt'>
+  declare taskOutput?: Optional<'taskOutput'>
+  declare taskLog?: Optional<'taskLog'>
+  declare sideQuestion?: Optional<'sideQuestion'>
+  declare injectHistory?: Optional<'injectHistory'>
+  declare answerQuestion?: Optional<'answerQuestion'>
+  declare readLimits?: Optional<'readLimits'>
+  declare readLiveLimits?: Optional<'readLiveLimits'>
+  declare request?: Optional<'request'>
+  declare readContext?: Optional<'readContext'>
+  declare readContextEstimates?: Optional<'readContextEstimates'>
+  declare isAgySessionPoisoned?: Optional<'isAgySessionPoisoned'>
+  declare ensureSubagentLoaded?: Optional<'ensureSubagentLoaded'>
   protected readonly held: C
   protected open: C | null = null
   private opening: Promise<C> | null = null
@@ -132,7 +162,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
   private readonly on = new Map<string, C>()
   /** The connections that each run one session on a model provider. */
   private readonly own = new Set<C>()
-  /** Own connections closed on purpose, whose end does not end the others. */
+  /** Own connections being closed on purpose, whose process signal aborts and mappings clear on close. */
   private readonly ending = new Set<C>()
   /** Sessions on an own connection the host just let go, stopped unless it takes them back. */
   private readonly leaving = new Map<string, C>()
@@ -147,36 +177,52 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     void held.closed.then(() => {
       this.close()
     })
-    if (held.ownInstructions !== undefined) this.ownInstructions = held.ownInstructions
-    if (held.systemPromptAppend !== undefined) this.systemPromptAppend = held.systemPromptAppend
-    if (held.reportsBack !== undefined) this.reportsBack = held.reportsBack
-    if (held.rewindsOpen !== undefined) this.rewindsOpen = held.rewindsOpen
     // What the process answers for itself, outside any session, comes from the held one.
-    if (held.readAuthStatus) this.readAuthStatus = () => held.readAuthStatus!()
-    if (held.answerQuestion) this.answerQuestion = (...a) => held.answerQuestion!(...a)
-    if (held.readLimits) this.readLimits = () => held.readLimits!()
-    if (held.readLiveLimits) this.readLiveLimits = (existing) => held.readLiveLimits!(existing)
-    if (held.request)
-      this.request = <T>(method: string, params?: unknown) => held.request!<T>(method, params)
+    for (const name of HELD_ANSWERS) this.forward(name, null)
     // What a session asks goes to the connection that runs it.
-    if (held.copySession) this.copySession = (id, ...a) => this.of(id).copySession!(id, ...a)
-    if (held.canRewind) this.canRewind = (id, ...a) => this.of(id).canRewind!(id, ...a)
-    if (held.canForkRewind) this.canForkRewind = (id, ...a) => this.of(id).canForkRewind!(id, ...a)
-    if (held.rewindSession) this.rewindSession = (id, ...a) => this.of(id).rewindSession!(id, ...a)
-    if (held.stageRewind) this.stageRewind = (id, ...a) => this.of(id).stageRewind!(id, ...a)
-    if (held.unstageRewind) this.unstageRewind = (id, ...a) => this.of(id).unstageRewind!(id, ...a)
-    if (held.stopTask) this.stopTask = (id, ...a) => this.of(id).stopTask!(id, ...a)
-    if (held.cancelTaskPrompt) {
-      this.cancelTaskPrompt = (id, ...a) => this.of(id).cancelTaskPrompt!(id, ...a)
-    }
-    if (held.taskOutput) this.taskOutput = (id, ...a) => this.of(id).taskOutput!(id, ...a)
-    if (held.taskLog) this.taskLog = (id, ...a) => this.of(id).taskLog!(id, ...a)
-    if (held.sideQuestion) this.sideQuestion = (id, ...a) => this.of(id).sideQuestion!(id, ...a)
-    if (held.injectHistory) this.injectHistory = (id, ...a) => this.of(id).injectHistory!(id, ...a)
-    if (held.readContext) this.readContext = (id, ...a) => this.of(id).readContext!(id, ...a)
-    if (held.readContextEstimates) {
-      this.readContextEstimates = (id, ...a) => this.of(id).readContextEstimates!(id, ...a)
-    }
+    for (const name of SESSION_ANSWERS) this.forward(name, 0)
+    for (const name of PARENT_ANSWERS) this.forward(name, 1)
+  }
+
+  /**
+   * Makes `name` answer as the connection it stands for does, when that has it: for a session's
+   * question the connection that runs the session, named by the argument at `sessionAt`, else the
+   * held one.
+   */
+  private forward(name: string, sessionAt: number | null): void {
+    Object.defineProperty(this, name, {
+      configurable: true,
+      enumerable: true,
+      get: (): ((...args: unknown[]) => unknown) | undefined => {
+        if (typeof (this.held as unknown as Members)[name] !== 'function') return undefined
+        return (...args: unknown[]) => {
+          const target: C = sessionAt === null ? this.held : this.of(String(args[sessionAt]))
+          return (target as unknown as Members)[name]?.(...args)
+        }
+      },
+    })
+  }
+
+  get ownInstructions(): boolean | undefined {
+    return this.held.ownInstructions
+  }
+
+  get systemPromptAppend(): boolean | undefined {
+    return this.held.systemPromptAppend
+  }
+
+  get reportsBack(): boolean | undefined {
+    return this.held.reportsBack
+  }
+
+  get rewindsOpen(): boolean | undefined {
+    return this.held.rewindsOpen
+  }
+
+  /** Whether the harness offers full access; the held connection knows once it has initialized. */
+  get offersFullAccess(): (() => boolean) | undefined {
+    const offers = this.held.offersFullAccess
+    return offers ? () => offers.call(this.held) : undefined
   }
 
   get isClosed(): boolean {
@@ -205,6 +251,8 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
       if (this.stops.has(pending)) this.stopOwn(pending)
       else if (!pending.isClosed) pending.close()
     }
+    this.on.clear()
+    this.leaving.clear()
     if (this.open && !this.open.isClosed) this.open.close()
     if (!this.held.isClosed) this.held.close()
   }
@@ -314,9 +362,21 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     this.own.add(own)
     void own.closed.then(() => {
       this.own.delete(own)
+      const expected = this.ending.delete(own)
+      const stop = this.stops.get(own)
       this.stops.delete(own)
-      // One that ends by itself ends the sessions, as the second one's end does.
-      if (!this.ending.delete(own)) this.close()
+      // An own connection serves a single provider session, so its exit stays isolated from
+      // held, trusted, and other provider sessions.
+      if (expected) {
+        stop?.abort()
+        for (const [id, on] of this.on) if (on === own) this.on.delete(id)
+      }
+      for (const [id, left] of this.leaving) {
+        if (left === own) {
+          this.leaving.delete(id)
+          if (this.on.get(id) === own) this.on.delete(id)
+        }
+      }
     })
     return own
   }
@@ -327,13 +387,19 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     this.stops.delete(own)
   }
 
+  private ownsOtherSession(connection: C): boolean {
+    for (const on of this.on.values()) if (on === connection) return true
+    return false
+  }
+
   /** Stops an own connection once its session is gone; the shared ones keep running. */
   private release(connection: C): void {
-    if (!this.own.has(connection)) return
-    this.own.delete(connection)
-    this.ending.add(connection)
+    if (connection === this.held || connection === this.open) return
+    const had = this.own.delete(connection)
+    if (had) this.ending.add(connection)
     for (const [id, on] of this.on) if (on === connection) this.on.delete(id)
-    this.stopOwn(connection)
+    for (const [id, left] of this.leaving) if (left === connection) this.leaving.delete(id)
+    if (had || this.stops.has(connection)) this.stopOwn(connection)
   }
 
   protected of(sessionId: string): C {
@@ -431,28 +497,38 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     return opened
   }
 
-  async closeSession(sessionId: string): Promise<void> {
+  private async finishSession(
+    sessionId: string,
+    run: (connection: C) => Promise<void>,
+    options?: { fallbackClosedOwnToHeld?: boolean },
+  ): Promise<void> {
     const connection = this.of(sessionId)
     this.on.delete(sessionId)
+    this.leaving.delete(sessionId)
+    const releaseOwn =
+      connection !== this.held && connection !== this.open && !this.ownsOtherSession(connection)
+    if (releaseOwn && this.own.has(connection)) this.ending.add(connection)
+    const target =
+      options?.fallbackClosedOwnToHeld && releaseOwn && connection.isClosed ? this.held : connection
     try {
-      return await connection.closeSession(sessionId)
+      return await run(target)
     } finally {
-      this.release(connection)
+      if (releaseOwn) this.release(connection)
     }
   }
 
-  async deleteSession(sessionId: string): Promise<void> {
-    const connection = this.of(sessionId)
-    this.on.delete(sessionId)
-    try {
-      return await connection.deleteSession(sessionId)
-    } finally {
-      this.release(connection)
-    }
+  closeSession(sessionId: string): Promise<void> {
+    return this.finishSession(sessionId, (connection) => connection.closeSession(sessionId))
+  }
+
+  deleteSession(sessionId: string): Promise<void> {
+    return this.finishSession(sessionId, (connection) => connection.deleteSession(sessionId), {
+      fallbackClosedOwnToHeld: true,
+    })
   }
 
   removeHidden(sessionId: string, log: (message: string) => void): Promise<void> {
-    return this.of(sessionId).removeHidden(sessionId, log)
+    return this.finishSession(sessionId, (connection) => connection.removeHidden(sessionId, log))
   }
 
   listSessions(
@@ -478,7 +554,13 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     this.open?.unregister(sessionId, target, options)
     for (const own of this.own) own.unregister(sessionId, target, options)
     const connection = this.on.get(sessionId)
-    if (!current || !connection || !this.own.has(connection)) return
+    if (!current || !connection) return
+    if (connection !== this.held && connection !== this.open && !this.own.has(connection)) {
+      connection.unregister(sessionId, target, options)
+      this.on.delete(sessionId)
+      return
+    }
+    if (!this.own.has(connection)) return
     // The host lets a session go without session/close when the harness has none; a quiet load
     // unregisters its replay and reopens the session in the same step, so wait for that.
     this.leaving.set(sessionId, connection)

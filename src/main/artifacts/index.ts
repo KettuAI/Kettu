@@ -1,6 +1,5 @@
 // Main's side of artifacts: the protocol, its guards, and the origins each window opened.
 
-import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   app,
@@ -23,6 +22,7 @@ import type { ArtifactContentResult, ArtifactExportResult } from '@shared/host-c
 import type { ArtifactOpenResult } from '@shared/ipc'
 import type { CustomShortcutOverrides } from '@shared/shortcuts'
 import { sendEvent } from '../events'
+import { writeExportFileAtomic } from '../export-write'
 import { locale, t } from '../i18n'
 import { ArtifactFiles, parseVersion } from './files'
 import { filterArtifactRequests, guardArtifactFrames } from './guards'
@@ -277,7 +277,7 @@ export class Artifacts {
       ? await dialog.showSaveDialog(window, options)
       : await dialog.showSaveDialog(options)
     if (result.canceled || !result.filePath) return false
-    await writeFile(result.filePath, image)
+    await writeExportFileAtomic(result.filePath, image)
     return true
   }
 

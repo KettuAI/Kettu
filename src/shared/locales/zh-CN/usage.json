@@ -48,6 +48,7 @@
     "allAgents": "全部智能体",
     "scopeNotes": {
       "computer": "Kettu 和各智能体自己的日志",
+      "enableComputer": "开启后同时读取本机各智能体的外部日志",
       "kettu": "只算 Kettu 运行的轮次"
     },
     "computer": "电脑"
@@ -180,12 +181,15 @@
     "profileOnHost": "{{name}}（{{host}}）",
     "perHost": "按电脑分别读取",
     "reading": "正在读取套餐用量",
+    "readingShort": "正在读取",
     "failed": "读取失败",
+    "failedNote": "读不到套餐用量",
     "neverRead": "读不到套餐用量。",
     "lastRead": "上次读取：{{ago}}",
     "nextReset": "下次重置：{{window}}，{{time}}",
     "notStarted": "还没开始",
     "reached": "已用完",
+    "recoverIn": "{{time}}后恢复",
     "windowUsed": "{{window}}：已用 {{percent}}%。",
     "windowLeft": "{{window}}：剩余 {{percent}}%。",
     "prepaidBalance": "预付余额",
@@ -195,6 +199,8 @@
     "workspaceAiCredits": "Workspace AI 积分",
     "rechargeBalance": "充值余额",
     "bonusBalance": "赠送余额",
+    "expiresOn": "{{date}} 到期",
+    "expiredOn": "已于 {{date}} 过期",
     "units": {
       "credits": "积分",
       "premiumRequests": "高级请求"
@@ -216,6 +222,71 @@
       "next": "未来 7 天",
       "none": "未来 7 天没有窗口重置。",
       "row": "{{window}}：{{time}}重置，{{percent}}"
+    }
+  },
+  "tabs": {
+    "label": "用量统计和套餐额度",
+    "usage": "用量统计",
+    "todayTokens": "今天的 token",
+    "last30": "近 30 天 <b>{{tokens}}</b>",
+    "last30Cost": "近 30 天 <b>{{tokens}}</b> · 约 <b>{{cost}}</b>",
+    "noRecentUsage": "近 30 天没有用量"
+  },
+  "quota": {
+    "title": "套餐额度",
+    "refresh": "重新读取额度",
+    "readingTime": "正在读取…",
+    "allModels": "所有模型",
+    "thisMonth": "本月",
+    "hoverHint": "悬停一行，看窗口的时间过去了多少",
+    "viewAccountUsage": "看这个账号的用量",
+    "usingCredits": "正在用积分",
+    "usingExtraUsage": "正在用额外用量",
+    "creditsNote": "用完的窗口先用积分",
+    "creditsOutWaiting": "积分也用完了，等窗口恢复",
+    "failedLastReadKept": "上次读取 {{ago}}，上面是那时的数",
+    "notYetLong": "还没有报告套餐用量。这个 Agent 下次发请求后就会读到。",
+    "remainingOnly": "剩余 {{amount}}",
+    "cardsLabel": "各账号的套餐额度",
+    "reorderHint": "拖动卡片调整顺序，也可以按住 Alt 键并按方向键。",
+    "cardMoved": "已将 {{name}} 移到第 {{position}} 位。",
+    "tile": {
+      "none": "没有套餐账号",
+      "noneFoot": "用订阅登录的 Agent 会显示在这里",
+      "reachedUnit_other": "个窗口已用完",
+      "paceOutUnit_other": "个窗口会提前用完",
+      "outShort_other": "<b>{{count}}</b> 个会提前用完",
+      "nextReset": "<b>{{time}}</b>后有重置",
+      "ok": "都够用",
+      "tightest": "最紧的窗口 <b>{{percent}}%</b>"
+    },
+    "sort": {
+      "label": "排序",
+      "risk": "风险最高",
+      "reset": "最快恢复",
+      "name": "账号名称",
+      "custom": "自定义顺序",
+      "customHint": "拖动卡片排，左下角弹层里也按这个顺序"
+    },
+    "tip": {
+      "used": "已用",
+      "left": "剩余",
+      "windowPassed": "窗口已过去",
+      "windowLeft": "窗口还剩",
+      "atPace": "照现在的速度",
+      "runsOutAt": "约 {{time}} 用完",
+      "projectedAtReset": "重置时约 {{percent}}%",
+      "status": "状态",
+      "resets": "重置"
+    },
+    "empty": {
+      "title": "还没有用订阅登录的 Agent",
+      "description": "用 Claude、ChatGPT 或 Google 的订阅登录后，这里会显示每个账号 5 小时和 7 天的窗口还剩多少、什么时候重置。用 API key 的 Agent 按量计费，没有套餐额度，在用量统计里看。",
+      "openSettings": "打开设置 › Agents"
+    },
+    "footer": {
+      "withUnreported_other": "{{name}} 不报告套餐额度；用 API key 或自定义服务商的 Agent 没有套餐，只在用量统计里。",
+      "apiKeyOnly": "用 API key 或自定义服务商的 Agent 没有套餐额度，只在用量统计里。"
     }
   },
   "activity": {
@@ -292,6 +363,7 @@
     "model": "模型",
     "project": "项目",
     "remove": "取消{{kind}}筛选：{{name}}",
+    "clearAgent": "清除智能体筛选",
     "clearAll": "清除筛选"
   },
   "export": {
@@ -305,6 +377,18 @@
   "noUsage": "这段时间没有用量。",
   "noCost": "这段时间没有费用。",
   "noPrice": "无价格",
+  "banner": {
+    "dismiss": "关闭提示",
+    "externalOff": {
+      "title": "当前仅统计 Kettu 内对话",
+      "description": "在终端、IDE 或其他客户端运行的用量尚未计入。开启本机日志统计后将自动补齐全部历史与外部用量（仅读 token、模型与时间，不读内容）。",
+      "description_web": "在 {{host}} 的终端、IDE 或其他客户端运行的用量尚未计入。开启日志统计后将自动补齐全部历史与外部用量（仅读 token、模型与时间，不读内容）。"
+    },
+    "partialHosts": {
+      "title": "部分电脑未开启本机日志统计",
+      "description": "{{hosts}} 当前仅统计 Kettu 内对话，这些电脑上在 Kettu 之外运行的用量尚未计入。"
+    }
+  },
   "empty": {
     "title": "还没有用量",
     "description": "从现在起，Kettu 会记下它运行的每一轮对话的 token。要算上安装前和在终端里的使用，可以从本机的智能体日志统计。",
@@ -360,9 +444,17 @@
     "fromComputer": {
       "name": "统计本机用量",
       "name_web": "统计 {{host}} 上的用量",
-      "description": "同时统计 Claude Code、Codex、opencode、Pi 和 Google Antigravity 在 Kettu 之外的日志。只读 token 数、模型和时间，不读内容。",
-      "description_web": "同时统计 Claude Code、Codex、opencode、Pi 和 Google Antigravity 在 {{host}} 上、Kettu 之外的日志。只读 token 数、模型和时间，不读内容。",
+      "description": "同时统计 Claude Code、Codex、opencode、Pi、Google Antigravity、Grok 和 ZCode 在 Kettu 之外的日志。只读 token 数、模型和时间，不读内容。",
+      "description_web": "同时统计 Claude Code、Codex、opencode、Pi、Google Antigravity、Grok 和 ZCode 在 {{host}} 上、Kettu 之外的日志。只读 token 数、模型和时间，不读内容。",
       "keywords": "日志 历史 导入 token 统计"
+    },
+    "logToggle": "扫描 {{agent}} 的本地日志",
+    "logDisabled": "已关闭扫描",
+    "customPaths": {
+      "add": "添加路径",
+      "save": "添加",
+      "placeholder": "输入自定义日志目录或数据库路径",
+      "remove": "移除路径 {{path}}"
     },
     "notFound": "没有找到日志",
     "notRead": "尚未读取",
@@ -421,8 +513,11 @@
     "quietest": "最闲 <b>{{hour}}</b>"
   },
   "resets": {
+    "label": "重置卡",
     "count_other": "{{count}} 张重置卡",
+    "cardsCount_other": "{{count}} 张",
     "until": "{{time}} 到期",
+    "earliestUntil": "最早 {{time}} 到期",
     "never": "不会过期",
     "neverTile": "不会过期",
     "unknown": "到期时间未知",
@@ -431,6 +526,7 @@
     "error": {
       "sign-in-expired": "登录已过期，运行一次 Codex 让它续期。",
       "details": "没能读到重置卡的到期时间。",
+      "detailsShort": "没能读到到期时间",
       "failed": "没能读到重置卡，这里是上次读到的。"
     },
     "confirm": {

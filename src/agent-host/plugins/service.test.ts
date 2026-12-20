@@ -83,6 +83,7 @@ afterEach(async () => {
 async function host(
   data: PluginsFile = emptyPluginsFile(),
   options: {
+    userDataPath?: string
     autoUpdateSafeExtensions?: boolean
     removeDir?: (dir: string) => Promise<void>
     onRemoved?: (id: string) => void | Promise<void>
@@ -90,6 +91,7 @@ async function host(
     onLog?: (level: string, message: string) => void
   } = {},
 ) {
+  const dir = options.userDataPath ?? root
   const settings = { skills: [] as MarketSkill[], servers: [] as MarketServer[] }
   let autoUpdateSafe = options.autoUpdateSafeExtensions ?? true
   let saved = structuredClone(data)
@@ -99,11 +101,11 @@ async function host(
   // What the host is told of a plugin's settings and removal, and the secrets its store holds.
   const told = { removed: [] as string[], settings: [] as string[], secrets: [] as string[] }
   const skills = new MarketSkillsService({
-    userDataPath: root,
-    file: skillsCatalogFile(root, log),
+    userDataPath: dir,
+    file: skillsCatalogFile(dir, log),
     log,
     platform: process.platform === 'win32' ? 'win32' : 'darwin',
-    home: root,
+    home: dir,
     settings: () => settings.skills,
     agents: () => [],
     configFolder: () => null,
@@ -112,7 +114,7 @@ async function host(
       throw new Error('not used')
     },
   })
-  const workflowDir = path.join(root, 'workflows')
+  const workflowDir = path.join(dir, 'workflows')
   let workflowsSaved = emptyWorkflowsFile()
   const library: WorkflowLibrary = new WorkflowLibrary({
     dir: workflowDir,
@@ -144,7 +146,7 @@ async function host(
     mine: false,
   })
   const plugins: PluginsService = new PluginsService({
-    userDataPath: root,
+    userDataPath: dir,
     file: {
       load: async () => structuredClone(saved),
       save: (value) => {
@@ -197,7 +199,7 @@ async function host(
   })
   await plugins.load()
   const skillFile = (id: string, name: string): string =>
-    path.join(root, 'marketplace', 'skills', skillFolder(id), name, 'SKILL.md')
+    path.join(dir, 'marketplace', 'skills', skillFolder(id), name, 'SKILL.md')
   return {
     plugins,
     settings,
@@ -2159,5 +2161,111 @@ describe("a plugin's tools, settings and storage", () => {
     expect(typeof parsed).not.toBe('string')
     if (typeof parsed === 'string') throw new Error(parsed)
     expect(parsed.pendingRemovals).toEqual([`${activeId}/v-333333333333`, uninstalledId])
+  })
+
+  it('marks contents.native plugins with hasNativeBinary in listForSync() and allows approved syncUpsert() (#7611)', async () => {
+    const manifestNativeFiles: Files = {
+      'plugin.json': JSON.stringify({
+        $schema: SCHEMA,
+        name: 'native-manifest-only',
+        version: '1.0.0',
+        extensions: {
+          'sh.kettu': {
+            format: 1,
+            native: { platforms: ['darwin', 'linux', 'win32'] },
+          },
+        },
+      }),
+      'bin/helper': '#!/bin/sh\necho ok\n',
+    }
+    const nativeJsonFiles: Files = {
+      'plugin.json': JSON.stringify({
+        $schema: SCHEMA,
+        name: 'native-json-only',
+        version: '1.0.0',
+        extensions: { 'sh.kettu': { format: 1 } },
+      }),
+      'native.json': JSON.stringify({ entry: './bin/helper' }),
+    }
+    const plainFiles: Files = {
+      'plugin.json': JSON.stringify({
+        $schema: SCHEMA,
+        name: 'plain-no-native',
+        version: '1.0.0',
+        extensions: { 'sh.kettu': { format: 1, native: false } },
+      }),
+      'skills/review/SKILL.md': '---\nname: review\ndescription: Plain.\n---\nPlain.\n',
+    }
+
+    for (const [label, files] of [
+      ['manifest-native', manifestNativeFiles],
+      ['native-json', nativeJsonFiles],
+    ] as const) {
+      const dirA = path.join(root, `${label}-a`)
+      const dirB = path.join(root, `${label}-b`)
+      const hA = await host(emptyPluginsFile(), { userDataPath: dirA })
+      const hB = await host(emptyPluginsFile(), { userDataPath: dirB })
+      try {
+        hA.market.files = files
+        hB.market.files = files
+
+        const plan = await hA.plugins.inspect(fromMarket)
+        expect(plan.contents.native, label).toBe(true)
+        await hA.plugins.install(plan.token)
+
+        const exported = await hA.plugins.listForSync()
+        expect(exported, label).toHaveLength(1)
+        expect(exported[0]?.contents.native, label).toBe(true)
+        expect(exported[0]?.hasNativeBinary, label).toBe(true)
+
+        const baseItem = {
+          id: `kettu:${LISTING}`,
+          source: fromMarket,
+          name: exported[0]!.contents.name,
+          title: exported[0]!.contents.title,
+          version: exported[0]!.contents.version,
+          revision: exported[0]!.revision,
+          origin: exported[0]!.origin,
+          enabled: true,
+          values: {},
+          hasScript: false,
+          permissions: [],
+          needsCredentials: false,
+        }
+
+        // Defense-in-depth: unapproved manifest without hasNativeBinary must still be refused.
+        const refused = await hB.plugins.syncUpsert(baseItem)
+        expect(refused.status, label).toBe('skipped')
+        expect(refused.warning, label).toContain('package capabilities exceed approved manifest')
+
+        // Approved item carrying hasNativeBinary: true from listForSync() installs cleanly.
+        const installed = await hB.plugins.syncUpsert({
+          ...baseItem,
+          hasNativeBinary: exported[0]!.hasNativeBinary,
+        })
+        expect(installed, label).toEqual({ status: 'installed' })
+        const syncedB = await hB.plugins.listForSync()
+        expect(syncedB, label).toHaveLength(1)
+        expect(syncedB[0]?.contents.native, label).toBe(true)
+        expect(syncedB[0]?.hasNativeBinary, label).toBe(true)
+      } finally {
+        hA.plugins.stop()
+        hB.plugins.stop()
+      }
+    }
+
+    // Control: plugin without native declaration, stdio MCP, or binary extensions omits hasNativeBinary.
+    const hPlain = await host(emptyPluginsFile(), { userDataPath: path.join(root, 'plain') })
+    try {
+      hPlain.market.files = plainFiles
+      const plainPlan = await hPlain.plugins.inspect(fromMarket)
+      await hPlain.plugins.install(plainPlan.token)
+      const plainExported = await hPlain.plugins.listForSync()
+      expect(plainExported).toHaveLength(1)
+      expect(plainExported[0]?.contents.native).toBeUndefined()
+      expect(plainExported[0]?.hasNativeBinary).toBeUndefined()
+    } finally {
+      hPlain.plugins.stop()
+    }
   })
 })

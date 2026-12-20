@@ -3,10 +3,12 @@ import { createHash } from 'node:crypto'
 import net from 'node:net'
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -368,8 +370,12 @@ describe.skipIf(!system.supported)('the install script rollback when service ins
 
     expect(run.status).toBe(1)
     expect(run.stdout).toContain('service setup reported a warning')
-    expect(readlinkSync(t.linkPath)).toBe(path.join(t.versionsDir, '0.2.0', 'bin', 'kettu'))
-    expect(existsSync(path.join(t.versionsDir, '0.2.0'))).toBe(true)
+    const installedDir = path.join(
+      t.versionsDir,
+      process.platform === 'darwin' ? 'current' : '0.2.0',
+    )
+    expect(readlinkSync(t.linkPath)).toBe(path.join(installedDir, 'bin', 'kettu'))
+    expect(existsSync(installedDir)).toBe(true)
   })
 
   it('restores the previous service when a failed upgrade stopped the old service without starting the new one', () => {
@@ -445,7 +451,11 @@ describe.skipIf(!system.supported)('the install script rollback when service ins
       XDG_DATA_HOME: dotfilesData,
     })
     expect(run.status).toBe(0)
-    expect(readlinkSync(t.linkPath)).toBe(path.join(t.versionsDir, '0.2.0', 'bin', 'kettu'))
+    const installedDir = path.join(
+      t.versionsDir,
+      process.platform === 'darwin' ? 'current' : '0.2.0',
+    )
+    expect(readlinkSync(t.linkPath)).toBe(path.join(installedDir, 'bin', 'kettu'))
     expect(existsSync(path.join(dotfilesData, 'kettu'))).toBe(false)
 
     const removed = sh(null, [UNINSTALL], t.home, { XDG_DATA_HOME: dotfilesData })
@@ -536,6 +546,216 @@ describe.skipIf(!system.supported || process.platform !== 'linux')(
       } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()))
       }
+    })
+  },
+)
+
+describe.skipIf(!system.supported || process.platform !== 'darwin')(
+  'stable macOS versions/current layout across upgrades (#7469)',
+  () => {
+    /** Builds a tar.gz release package under an existing release root so multiple versions share one home. */
+    function addRelease(root: string, version: string, kettuScript: string) {
+      const stage = path.join(root, `pkg-${version}`)
+      const pkgBin = path.join(stage, system.name, 'bin')
+      mkdirSync(pkgBin, { recursive: true })
+      writeFileSync(path.join(pkgBin, 'kettu'), kettuScript, { mode: 0o755 })
+      const folder = path.join(root, 'releases', 'download', `v${version}`)
+      mkdirSync(folder, { recursive: true })
+      const file = `${system.name}.tar.gz`
+      const tar = spawnSync('tar', ['-czf', path.join(folder, file), '-C', stage, system.name])
+      expect(tar.status).toBe(0)
+      const hash = createHash('sha256')
+        .update(readFileSync(path.join(folder, file)))
+        .digest('hex')
+      return { file, hash }
+    }
+
+    it('migrates legacy versions/<ver> to a real versions/current dir and keeps realpath identical across upgrades', () => {
+      const root = mkdtempSync(path.join(tmpdir(), 'kettu-mac-upgrade-'))
+      folders.push(root)
+      const home = path.join(root, 'home')
+      mkdirSync(home)
+      const releases = `file://${path.join(root, 'releases')}`
+      const versionsDir = path.join(home, '.local', 'share', 'kettu', 'versions')
+      const currentDir = path.join(versionsDir, 'current')
+      const linkPath = path.join(home, '.local', 'bin', 'kettu')
+      const recordedInvocations = path.join(root, 'service-install-paths.log')
+
+      const makeKettu = (ver: string) =>
+        [
+          '#!/bin/sh',
+          'case $1 in',
+          `  --version) echo ${ver} ;;`,
+          `  status) echo 'Kettu daemon ${ver} is running as a service (pid 100)' ;;`,
+          `  service) printf '%s|%s\\n' '${ver}' "$(cd "$(dirname "$0")/.." && pwd -P)" >> '${recordedInvocations}' ;;`,
+          'esac',
+          '',
+        ].join('\n')
+
+      // Start from a legacy versioned install (0.1.85) with an older 0.1.84 backup.
+      installPrevious(home, '0.1.85', makeKettu('0.1.85'), ['0.1.84'])
+
+      const rel1 = addRelease(root, '0.2.0', makeKettu('0.2.0'))
+      const rel2 = addRelease(root, '0.2.1', makeKettu('0.2.1'))
+
+      // Upgrade 1: migrate legacy versions/0.1.85 -> versions/current (0.2.0).
+      const run1 = sh(
+        installRun('0.2.0', `${rel1.hash}  ${rel1.file}\n`, { [RELEASES_ENV]: releases }),
+        [],
+        home,
+        {},
+      )
+      expect(run1.status).toBe(0)
+      expect(lstatSync(currentDir).isDirectory()).toBe(true)
+      expect(lstatSync(currentDir).isSymbolicLink()).toBe(false)
+      expect(readlinkSync(linkPath)).toBe(path.join(currentDir, 'bin', 'kettu'))
+      const realCurrentAfter1 = realpathSync(path.join(currentDir, 'bin', 'kettu'))
+      expect(realCurrentAfter1).toContain('/versions/current/bin/kettu')
+      expect(realCurrentAfter1).not.toContain('0.2.0')
+      expect(existsSync(path.join(versionsDir, '0.1.85'))).toBe(true)
+      expect(existsSync(path.join(versionsDir, '0.1.84'))).toBe(false)
+
+      // Upgrade 2: upgrade versions/current (0.2.0) -> versions/current (0.2.1).
+      const run2 = sh(
+        installRun('0.2.1', `${rel2.hash}  ${rel2.file}\n`, { [RELEASES_ENV]: releases }),
+        [],
+        home,
+        {},
+      )
+      expect(run2.status).toBe(0)
+      expect(lstatSync(currentDir).isDirectory()).toBe(true)
+      expect(lstatSync(currentDir).isSymbolicLink()).toBe(false)
+      expect(readlinkSync(linkPath)).toBe(path.join(currentDir, 'bin', 'kettu'))
+      const realCurrentAfter2 = realpathSync(path.join(currentDir, 'bin', 'kettu'))
+      // Canonical realpath MUST remain identical across upgrades for macOS TCC.
+      expect(realCurrentAfter2).toBe(realCurrentAfter1)
+      // Previous version (0.2.0) is kept as rollback backup and older 0.1.85 is pruned.
+      expect(existsSync(path.join(versionsDir, '0.2.0'))).toBe(true)
+      expect(existsSync(path.join(versionsDir, '0.1.85'))).toBe(false)
+
+      // Both service installs ran from the exact same canonical versions/current package root.
+      const invocations = readFileSync(recordedInvocations, 'utf8').trim().split('\n')
+      expect(invocations).toEqual([
+        `0.2.0|${realpathSync(currentDir)}`,
+        `0.2.1|${realpathSync(currentDir)}`,
+      ])
+    })
+
+    it('rolls back versions/current, restores the previous service, and reports kept version on failed upgrade', () => {
+      const root = mkdtempSync(path.join(tmpdir(), 'kettu-mac-rollback-'))
+      folders.push(root)
+      const home = path.join(root, 'home')
+      mkdirSync(home)
+      const releases = `file://${path.join(root, 'releases')}`
+      const versionsDir = path.join(home, '.local', 'share', 'kettu', 'versions')
+      const currentDir = path.join(versionsDir, 'current')
+      const linkPath = path.join(home, '.local', 'bin', 'kettu')
+      const restoredFlag = path.join(root, 'restored')
+
+      const v1Kettu = [
+        '#!/bin/sh',
+        '# original-0.2.0',
+        'case $1 in',
+        '  --version) echo 0.2.0 ;;',
+        "  status) echo 'Kettu daemon 0.2.0 is running as a service (pid 42)' ;;",
+        `  service) printf '%s\\n' "$*" > '${restoredFlag}' ;;`,
+        'esac',
+        '',
+      ].join('\n')
+      const v2Kettu = [
+        '#!/bin/sh',
+        'case $1 in',
+        '  --version) echo 0.2.1 ;;',
+        "  status) echo 'Kettu daemon is not running'; exit 3 ;;",
+        '  service) exit 1 ;;',
+        'esac',
+        '',
+      ].join('\n')
+
+      // Install 0.2.0 cleanly into versions/current first.
+      const rel1 = addRelease(root, '0.2.0', v1Kettu)
+      const run1 = sh(
+        installRun('0.2.0', `${rel1.hash}  ${rel1.file}\n`, { [RELEASES_ENV]: releases }),
+        [],
+        home,
+        {},
+      )
+      expect(run1.status).toBe(0)
+      rmSync(restoredFlag, { force: true })
+
+      // Attempt upgrade to 0.2.1 whose service install stops the old service then fails.
+      const rel2 = addRelease(root, '0.2.1', v2Kettu)
+      const run2 = sh(
+        installRun('0.2.1', `${rel2.hash}  ${rel2.file}\n`, { [RELEASES_ENV]: releases }),
+        [],
+        home,
+        {},
+      )
+      expect(run2.status).toBe(1)
+      expect(run2.stdout).toContain('Could not set up the service for 0.2.1; kept 0.2.0')
+      expect(readlinkSync(linkPath)).toBe(path.join(currentDir, 'bin', 'kettu'))
+      expect(readFileSync(path.join(currentDir, 'bin', 'kettu'), 'utf8')).toContain(
+        '# original-0.2.0',
+      )
+      expect(readFileSync(restoredFlag, 'utf8').trim()).toBe('service install')
+    })
+
+    it('replaces a pre-existing versions/current symlink with a real directory without clobbering its target and uninstalls under differing XDG_DATA_HOME', () => {
+      const root = mkdtempSync(path.join(tmpdir(), 'kettu-mac-symlink-'))
+      folders.push(root)
+      const home = path.join(root, 'home')
+      mkdirSync(home)
+      const releases = `file://${path.join(root, 'releases')}`
+      const versionsDir = path.join(home, '.local', 'share', 'kettu', 'versions')
+      const legacyDir = path.join(versionsDir, '0.1.85')
+      const currentDir = path.join(versionsDir, 'current')
+      const binDir = path.join(home, '.local', 'bin')
+      const linkPath = path.join(binDir, 'kettu')
+
+      mkdirSync(path.join(legacyDir, 'bin'), { recursive: true })
+      writeFileSync(
+        path.join(legacyDir, 'bin', 'kettu'),
+        '#!/bin/sh\n# legacy-0.1.85\necho 0.1.85\n',
+        { mode: 0o755 },
+      )
+      symlinkSync(legacyDir, currentDir)
+      mkdirSync(binDir, { recursive: true })
+      symlinkSync(path.join(currentDir, 'bin', 'kettu'), linkPath)
+
+      const newKettu = [
+        '#!/bin/sh',
+        'case $1 in',
+        '  --version) echo 0.2.0 ;;',
+        '  service) exit 0 ;;',
+        '  logout) exit 0 ;;',
+        '  status) exit 3 ;;',
+        'esac',
+        '',
+      ].join('\n')
+      const rel = addRelease(root, '0.2.0', newKettu)
+      const dotfilesData = path.join(root, 'dotfiles-data')
+
+      const upgraded = sh(null, [INSTALL, '--no-service', '--version', '0.2.0'], home, {
+        [CHECKSUMS_ENV]: `${rel.hash}  ${rel.file}\n`,
+        [RELEASES_ENV]: releases,
+        XDG_DATA_HOME: dotfilesData,
+      })
+      expect(upgraded.status).toBe(0)
+      expect(lstatSync(currentDir).isDirectory()).toBe(true)
+      expect(lstatSync(currentDir).isSymbolicLink()).toBe(false)
+      expect(readlinkSync(linkPath)).toBe(path.join(currentDir, 'bin', 'kettu'))
+      // Original target of the manual symlink was not overwritten by a symlink.
+      expect(lstatSync(legacyDir).isDirectory()).toBe(true)
+      expect(lstatSync(legacyDir).isSymbolicLink()).toBe(false)
+      expect(readFileSync(path.join(legacyDir, 'bin', 'kettu'), 'utf8')).toContain(
+        '# legacy-0.1.85',
+      )
+
+      const removed = sh(null, [UNINSTALL], home, { XDG_DATA_HOME: dotfilesData })
+      expect(removed.status).toBe(0)
+      expect(removed.stdout).toContain('kettu-uninstall done')
+      expect(existsSync(linkPath)).toBe(false)
+      expect(existsSync(versionsDir)).toBe(false)
     })
   },
 )

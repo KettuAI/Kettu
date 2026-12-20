@@ -25,7 +25,7 @@ import { SUGGEST_TOOLS } from './next-message'
 import { PLAN_TOOLS } from './plan-tool'
 import { REPORT_TOOLS } from './report-tool'
 import { ROUTINE_TOOLS } from './routines/tools'
-import { SESSION_TOOLS } from './session-tools'
+import { SESSION_TOOLS, sessionToolsForRole } from './session-tools'
 import { SETTINGS_TOOLS } from './settings/tools'
 import { SSH_TOOLS } from './ssh/tools'
 import { TERMINAL_TOOLS } from './terminals/tools'
@@ -530,6 +530,22 @@ describe('built-in Kettu MCP tool catalog schema regression guard (#6548)', () =
       const projected = toGeminiCompatibleTool(tool)
       expect(tool.inputSchema, `${tool.name}.inputSchema must not be mutated`).toEqual(before)
       assertGeminiFunctionSchema(projected.inputSchema, `${tool.name}.inputSchema`)
+    }
+
+    // Role-scoped start_session variants (top-level user, derived/manual child, Bot, automated).
+    const roleVariants = [
+      { origin: 'user' as const, isDerived: false },
+      { origin: 'user' as const, isDerived: true },
+      { origin: 'user' as const, isDerived: false, isSubsession: true },
+      { origin: 'bot_main' as const, isDerived: false },
+      { origin: 'task' as const, isDerived: false },
+    ]
+    for (const role of roleVariants) {
+      const start = sessionToolsForRole(role).find((tool) => tool.name === 'start_session')
+      expect(start).toBeDefined()
+      assertCanonicalJsonSchema(start!.inputSchema, `start_session(${role.origin}).inputSchema`)
+      const projected = toGeminiCompatibleTool(start!)
+      assertGeminiFunctionSchema(projected.inputSchema, `start_session(${role.origin}).inputSchema`)
     }
   })
 

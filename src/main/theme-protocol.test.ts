@@ -58,8 +58,19 @@ describe('main theme-protocol security boundary', () => {
     expect(ok.status).toBe(200)
     expect(ok.headers.get('content-type')).toBe('image/svg+xml')
     expect(ok.headers.get('x-content-type-options')).toBe('nosniff')
-    expect(ok.headers.get('content-security-policy')).toContain("default-src 'none'")
+    expect(ok.headers.get('content-security-policy')).toBe(
+      "default-src 'none'; img-src data:; sandbox",
+    )
     expect(await ok.text()).toContain('<svg')
+
+    // Valid SVG filter fragment URL serves the SVG cleanly while non-SVG or invalid fragments fail.
+    const okFrag = await respondThemeAsset(
+      new Request('kettu-theme://frosted-glass/assets/icon.svg?v=1#refract'),
+      store,
+    )
+    expect(okFrag.status).toBe(200)
+    expect(okFrag.headers.get('content-type')).toBe('image/svg+xml')
+    expect(await okFrag.text()).toContain('<svg')
 
     // Read-only: POST/PUT/DELETE rejected with 405.
     const post = await respondThemeAsset(
@@ -109,6 +120,9 @@ describe('main theme-protocol security boundary', () => {
       'kettu-theme://frosted-glass/assets/subdir',
       'kettu-theme://frosted-glass/assets/escape.png',
       'kettu-theme://frosted-glass/assets/code.json',
+      'kettu-theme://frosted-glass/assets/icon.svg#',
+      'kettu-theme://frosted-glass/assets/icon.svg#1bad',
+      'kettu-theme://frosted-glass/assets/escape.png#refract',
     ]
     for (const url of blockedUrls) {
       const res = await respondThemeAsset(new Request(url), store)

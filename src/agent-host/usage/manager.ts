@@ -25,6 +25,8 @@ import {
 import type { LogFn } from '../storage'
 import {
   AntigravitySubagentUsageCollector,
+  type AntigravitySessionUsageSnapshot,
+  type AntigravitySessionUsageTarget,
   type AntigravitySubagentUsageTarget,
 } from './antigravity-subagents'
 import type { DbSummaryFilter, SourceMap, SourceStats, UsageDbStatus } from './db'
@@ -49,6 +51,10 @@ export interface UsageManagerDeps {
   /** Added agent ids currently configured in settings, for dynamic per-instance log readers. */
   addedAgents?: readonly AgentId[]
   fromComputer: boolean
+  /** Agents whose local log scanning is turned off by the user. */
+  disabledLogAgents?: readonly AgentId[]
+  /** Extra user-configured local log paths per agent. */
+  customLogPaths?: Readonly<Partial<Record<AgentId, readonly string[]>>>
   platform: Platform
   home: string
   /** Optional realpath override for canonical path deduplication (defaults to fs/promises realpath). */
@@ -90,6 +96,8 @@ function sameAgentMap(a: ReadonlyMap<AgentId, AgentId>, b: ReadonlyMap<AgentId, 
 
 export class UsageManager {
   private fromComputer: boolean
+  private disabledLogAgents: Set<AgentId>
+  private customLogPaths: Partial<Record<AgentId, string[]>>
   private readonly timings: UsageTimings
   private readonly now: () => number
   private progress: ScanProgress | null = null
@@ -111,6 +119,8 @@ export class UsageManager {
   private sharedWith = new Map<AgentId, AgentId>()
   /** Last canonical location keys per active reader, used to detect folder moves. */
   private canonicalKeys = new Map<AgentId, string[]>()
+  /** Agents whose next scan must ignore saved cursors to re-attribute rows after ownership changes. */
+  private readonly pendingFullScan = new Set<AgentId>()
   /** Monotonic guard so an older async deduplication never overwrites a newer one. */
   private dedupeGen = 0
   /** Antigravity subagent usage collector (records `source = 'kettu'` rows idempotently). */
@@ -118,6 +128,8 @@ export class UsageManager {
 
   constructor(private readonly deps: UsageManagerDeps) {
     this.fromComputer = deps.fromComputer
+    this.disabledLogAgents = new Set(deps.disabledLogAgents ?? [])
+    this.customLogPaths = normalizeCustomLogPaths(deps.customLogPaths)
     this.timings = { ...TIMINGS, ...deps.timings }
     this.now = deps.now ?? Date.now
     this.rebuildReaders(deps.addedAgents ?? [])
@@ -176,6 +188,7 @@ export class UsageManager {
       delete this.envs[id]
       this.sharedWith.delete(id)
       this.canonicalKeys.delete(id)
+      this.pendingFullScan.delete(id)
     }
     return { added, removed }
   }
@@ -232,6 +245,57 @@ export class UsageManager {
     this.deps.changed()
   }
 
+  /** Updates per-agent log scanning opt-outs and custom scan paths. */
+  async setLogOptions(
+    disabledLogAgents: readonly AgentId[] = [],
+    customLogPaths: Readonly<Partial<Record<AgentId, readonly string[]>>> = {},
+  ): Promise<void> {
+    const nextDisabled = new Set(disabledLogAgents)
+    const nextCustom = normalizeCustomLogPaths(customLogPaths)
+    const prevDisabled = this.disabledLogAgents
+    const prevCustom = this.customLogPaths
+    const disabledChanged =
+      prevDisabled.size !== nextDisabled.size ||
+      [...prevDisabled].some((id) => !nextDisabled.has(id))
+    const customChanged = JSON.stringify(prevCustom) !== JSON.stringify(nextCustom)
+    if (!disabledChanged && !customChanged) return
+
+    const toScan = new Set<AgentId>()
+    const reenabled: AgentId[] = []
+    for (const reader of this.activeReaders) {
+      const id = reader.agentId
+      const wasDisabled = prevDisabled.has(id)
+      const isDisabled = nextDisabled.has(id)
+      const pathsChanged =
+        JSON.stringify(prevCustom[id] ?? []) !== JSON.stringify(nextCustom[id] ?? [])
+      if (!isDisabled && (wasDisabled || pathsChanged)) toScan.add(id)
+      if (!isDisabled && wasDisabled) reenabled.push(id)
+    }
+
+    this.disabledLogAgents = nextDisabled
+    this.customLogPaths = nextCustom
+    const diff = await this.recomputeDeduplication()
+    for (const id of reenabled) {
+      const harness = harnessOf(id)
+      if (
+        !this.sharedWith.has(id) &&
+        this.activeReaders.some((r) => r.agentId !== id && harnessOf(r.agentId) === harness)
+      ) {
+        this.pendingFullScan.add(id)
+      }
+    }
+    for (const id of [...diff.changedLocations, ...diff.unshared]) {
+      if (!nextDisabled.has(id)) toScan.add(id)
+    }
+    this.publish()
+    this.deps.changed()
+    const scannable = [...toScan].filter(
+      (id) =>
+        this.readerById.has(id) && !this.sharedWith.has(id) && !this.disabledLogAgents.has(id),
+    )
+    if (this.fromComputer && scannable.length > 0) await this.scan(scannable)
+  }
+
   /** Adds Kettu's rows for a turn; a failure is logged and the turn goes on. */
   record(rows: UsageRow[]): void {
     if (rows.length === 0 || !this.deps.store) return
@@ -279,6 +343,43 @@ export class UsageManager {
         `Could not read per-turn usage for session ${sessionId}: ${(error as Error).message}`,
       )
       return {}
+    }
+  }
+
+  /**
+   * Returns aggregated Kettu-recorded usage for an Antigravity subagent stored under
+   * `ob-sub:<agentId>:<acpSessionId>:` keys.
+   */
+  async subagentTurnUsage(agentId: AgentId, acpSessionId: string): Promise<TurnUsage | null> {
+    const { store } = this.deps
+    if (!store || this.unavailable || !acpSessionId.trim()) return null
+    try {
+      return await store.subagentTurnUsage(agentId, acpSessionId)
+    } catch (error) {
+      this.deps.log(
+        'warn',
+        `Could not read subagent usage for ${agentId}/${acpSessionId}: ${(error as Error).message}`,
+      )
+      return null
+    }
+  }
+
+  /**
+   * Reads an Antigravity session's current on-disk cumulative tokens and API-estimated cost
+   * without writing to `usage.db` (used for live `waitingBackground` parents and subagent fallback).
+   */
+  async readAntigravitySessionSnapshot(
+    target: AntigravitySessionUsageTarget,
+  ): Promise<AntigravitySessionUsageSnapshot | null> {
+    if (this.stopped) return null
+    try {
+      return await this.agySubagents.readSessionSnapshot(target)
+    } catch (error) {
+      this.deps.log(
+        'warn',
+        `Could not read Antigravity session snapshot for ${target.acpSessionId}: ${(error as Error).message}`,
+      )
+      return null
     }
   }
 
@@ -334,7 +435,9 @@ export class UsageManager {
     }
     const toScan = new Set<AgentId>()
     for (const id of [...added, ...refreshAgentIds, ...diff.changedLocations, ...diff.unshared]) {
-      if (this.readerById.has(id) && !this.sharedWith.has(id)) toScan.add(id)
+      if (this.readerById.has(id) && !this.sharedWith.has(id) && !this.disabledLogAgents.has(id)) {
+        toScan.add(id)
+      }
     }
     if (this.fromComputer && toScan.size > 0) await this.scan([...toScan])
   }
@@ -350,7 +453,9 @@ export class UsageManager {
     if (diff.sharedChanged) this.deps.changed()
     const scannable = new Set<AgentId>()
     for (const id of [...targets, ...diff.changedLocations, ...diff.unshared]) {
-      if (this.readerById.has(id) && !this.sharedWith.has(id)) scannable.add(id)
+      if (this.readerById.has(id) && !this.sharedWith.has(id) && !this.disabledLogAgents.has(id)) {
+        scannable.add(id)
+      }
     }
     if (this.fromComputer && scannable.size > 0) void this.scan([...scannable])
   }
@@ -376,20 +481,35 @@ export class UsageManager {
         if (!this.fromComputer || this.stopped) return null
         if (diff.sharedChanged) this.deps.changed()
         const scanned = requested.filter(
-          (id) => this.readerById.has(id) && !this.sharedWith.has(id),
+          (id) =>
+            this.readerById.has(id) && !this.sharedWith.has(id) && !this.disabledLogAgents.has(id),
         )
         if (scanned.length === 0) {
           this.publish()
           return null
         }
         const envs: Partial<Record<AgentId, Record<string, string | undefined>>> = {}
-        for (const id of scanned) envs[id] = this.envs[id] ?? {}
+        const extraPaths: Partial<Record<AgentId, readonly string[]>> = {}
+        for (const id of scanned) {
+          envs[id] = this.envs[id] ?? {}
+          const custom = this.customLogPaths[id]
+          if (custom && custom.length > 0) extraPaths[id] = custom
+        }
+        const ignoreCursors = scanned.filter((id) => this.pendingFullScan.has(id))
+        const scanDedupeGen = this.dedupeGen
         const outcome = await store.scan({
           agents: scanned,
           envs,
+          extraPaths,
+          ...(ignoreCursors.length > 0 ? { ignoreCursors } : {}),
           home: this.deps.home,
           platform: this.deps.platform,
         })
+        if (!outcome.cancelled && this.dedupeGen === scanDedupeGen) {
+          for (const result of outcome.results) {
+            if (result.error === null) this.pendingFullScan.delete(result.agentId)
+          }
+        }
         this.applyResults(outcome.results)
         await this.refreshStats()
         return null
@@ -432,14 +552,18 @@ export class UsageManager {
 
   private async recomputeDeduplication(): Promise<DedupeDiff> {
     const gen = ++this.dedupeGen
-    const entries = this.activeReaders.map((reader) => ({
-      agentId: reader.agentId,
-      locations: reader.locations(
-        this.envs[reader.agentId] ?? {},
-        this.deps.home,
-        this.deps.platform,
-      ),
-    }))
+    // Exclude disabled instances so they never claim a shared folder and block enabled siblings.
+    const entries = this.activeReaders
+      .filter((reader) => !this.disabledLogAgents.has(reader.agentId))
+      .map((reader) => ({
+        agentId: reader.agentId,
+        locations: reader.locations(
+          this.envs[reader.agentId] ?? {},
+          this.deps.home,
+          this.deps.platform,
+          this.customLogPaths[reader.agentId],
+        ),
+      }))
     const result = await deduplicateReaderLocations(
       entries,
       this.deps.home,
@@ -452,14 +576,30 @@ export class UsageManager {
 
     const changedLocations: AgentId[] = []
     const unshared: AgentId[] = []
+    const resetLogs = new Set<AgentId>(result.sharedWith.keys())
     for (const reader of this.activeReaders) {
       const id = reader.agentId
       const prevKeys = this.canonicalKeys.get(id)
-      const nextKeys = result.canonicalKeys.get(id) ?? []
+      const nextKeys = result.canonicalKeys.get(id)
       const wasShared = this.sharedWith.has(id)
       const isShared = result.sharedWith.has(id)
-      if (wasShared && !isShared) unshared.push(id)
-      else if (!isShared && prevKeys !== undefined && !sameStringList(prevKeys, nextKeys)) {
+      if (nextKeys === undefined) {
+        this.pendingFullScan.delete(id)
+        if (wasShared || prevKeys !== undefined) resetLogs.add(id)
+        continue
+      }
+      if (wasShared && !isShared) {
+        unshared.push(id)
+        this.pendingFullScan.add(id)
+      } else if (!wasShared && isShared) {
+        const owner = result.sharedWith.get(id)
+        if (
+          owner &&
+          (prevKeys !== undefined || this.stats.some((s) => s.agentId === id && s.source === 'log'))
+        ) {
+          this.pendingFullScan.add(owner)
+        }
+      } else if (!isShared && prevKeys !== undefined && !sameStringList(prevKeys, nextKeys)) {
         changedLocations.push(id)
       }
     }
@@ -467,7 +607,7 @@ export class UsageManager {
     this.sharedWith = result.sharedWith
     this.canonicalKeys = result.canonicalKeys
 
-    for (const id of [...result.sharedWith.keys(), ...changedLocations, ...unshared]) {
+    for (const id of [...resetLogs, ...changedLocations, ...unshared]) {
       if (this.logs.has(id)) this.logs.set(id, { found: null, syncedAt: null, error: null })
     }
     return { changedLocations, unshared, sharedChanged }
@@ -476,7 +616,13 @@ export class UsageManager {
   private applyResults(results: ScanResult[]): void {
     const at = this.now()
     for (const result of results) {
-      if (!this.logs.has(result.agentId) || this.sharedWith.has(result.agentId)) continue
+      if (
+        !this.logs.has(result.agentId) ||
+        this.sharedWith.has(result.agentId) ||
+        this.disabledLogAgents.has(result.agentId)
+      ) {
+        continue
+      }
       this.logs.set(result.agentId, { found: result.found, syncedAt: at, error: result.error })
     }
   }
@@ -485,7 +631,8 @@ export class UsageManager {
   async reimport(agentId: AgentId): Promise<void> {
     const { store } = this.deps
     const reader = this.readerById.get(agentId)
-    if (!store || !reader || this.sharedWith.has(agentId)) return
+    if (!store || !reader || this.sharedWith.has(agentId) || this.disabledLogAgents.has(agentId))
+      return
     // Harnesses without per-instance readers (e.g. antigravity) scan added instances in the base
     // reader, so reimporting the base reader also clears its added instances' logs.
     const includeAdded = !agentId.includes('~') && !reader.forAgent
@@ -552,13 +699,14 @@ export class UsageManager {
 
   private countsLogs(agentId: AgentId): boolean {
     if (!this.fromComputer) return false
+    if (this.disabledLogAgents.has(agentId)) return false
     // Deduplicated instances follow their folder owner so Kettu turns are not double-counted.
     const owner = this.sharedWith.get(agentId)
     if (owner) return this.countsLogs(owner)
 
     const state = this.logs.get(agentId)
     if (state) {
-      // Before this run's first scan, logs imported earlier still count.
+      // Before this run's first scan, or after a scan failure, logs imported earlier still count.
       if (state.found === null) {
         return this.stats.some((s) => s.agentId === agentId && s.source === 'log')
       }
@@ -566,6 +714,7 @@ export class UsageManager {
     }
     const base = harnessOf(agentId)
     if (base === agentId) return false
+    if (this.disabledLogAgents.has(base)) return false
     const baseReader = this.readerById.get(base)
     if (!baseReader) return false
     // Removed dynamic instances keep counting previously imported logs regardless of default logs.
@@ -686,6 +835,7 @@ export class UsageManager {
     const record = this.stats.filter((s) => s.source === 'kettu')
     const logs: UsageLogStatus[] = this.activeReaders.map((reader) => {
       const sharedWith = this.sharedWith.get(reader.agentId)
+      const disabled = this.disabledLogAgents.has(reader.agentId)
       const state = sharedWith ? undefined : this.logs.get(reader.agentId)
       const stats = sharedWith
         ? undefined
@@ -694,7 +844,12 @@ export class UsageManager {
       const locations =
         !hasEnv && reader.agentId.includes('~')
           ? []
-          : reader.locations(this.envs[reader.agentId] ?? {}, this.deps.home, this.deps.platform)
+          : reader.locations(
+              this.envs[reader.agentId] ?? {},
+              this.deps.home,
+              this.deps.platform,
+              this.customLogPaths[reader.agentId],
+            )
       return {
         agentId: reader.agentId,
         locations,
@@ -705,6 +860,7 @@ export class UsageManager {
         syncedAt: state?.syncedAt ?? null,
         error: state?.error ?? null,
         ...(sharedWith ? { sharedWith } : {}),
+        ...(disabled ? { disabled: true } : {}),
       }
     })
     return {
@@ -715,6 +871,19 @@ export class UsageManager {
       unavailable: this.unavailable,
     }
   }
+}
+
+function normalizeCustomLogPaths(
+  raw: Readonly<Partial<Record<AgentId, readonly string[]>>> | undefined,
+): Partial<Record<AgentId, string[]>> {
+  const out: Partial<Record<AgentId, string[]>> = {}
+  if (!raw) return out
+  for (const [id, paths] of Object.entries(raw)) {
+    if (!Array.isArray(paths)) continue
+    const cleaned = [...new Set(paths.map((item) => item.trim()).filter(Boolean))]
+    if (cleaned.length > 0) out[id as AgentId] = cleaned
+  }
+  return out
 }
 
 /** Sums the rows of an agent that now name the same project, as a worktree's do its project's. */
@@ -732,6 +901,7 @@ function mergeProjects(rows: ProjectUsage[]): ProjectUsage[] {
     known.cost =
       known.cost === null && row.cost === null ? null : (known.cost ?? 0) + (row.cost ?? 0)
     known.unpricedTokens += row.unpricedTokens
+    known.cacheSaved += row.cacheSaved
     known.input += row.input
     known.output += row.output
     known.reasoning += row.reasoning

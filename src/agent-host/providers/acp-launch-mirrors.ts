@@ -10,6 +10,7 @@ import { parse } from 'jsonc-parser'
 import { isMap, parseDocument } from 'yaml'
 import type { AcpProviderLaunch, AcpProviderLaunchInput } from './acp-launch'
 import {
+  appendUrlPath,
   hasHeader,
   KEY_VARIABLE,
   keyOf,
@@ -73,7 +74,7 @@ function qoder(
       protocol = 'gemini'
       authType = 'google-api-key'
       const { base, version } = splitGeminiEndpoint(input.baseUrl)
-      baseUrl = `${base}/${version}`
+      baseUrl = appendUrlPath(base, version)
       break
     }
   }
@@ -227,7 +228,7 @@ function dimcode(input: AcpProviderLaunchInput): AcpProviderLaunch {
       // A model id with a slash is read as a resource name, and the harness adds its own version.
       const { base, version } = splitGeminiEndpoint(input.baseUrl)
       if (input.model.includes('/') || version.toLowerCase() !== 'v1beta') return unsupported(input)
-      baseUrl = `${base}/${version}`
+      baseUrl = appendUrlPath(base, version)
       break
     }
   }
@@ -317,7 +318,7 @@ function kimchi(input: AcpProviderLaunchInput): AcpProviderLaunch {
     case 'gemini': {
       api = 'google-generative-ai'
       const { base, version } = splitGeminiEndpoint(input.baseUrl)
-      baseUrl = `${base}/${version}`
+      baseUrl = appendUrlPath(base, version)
       break
     }
   }

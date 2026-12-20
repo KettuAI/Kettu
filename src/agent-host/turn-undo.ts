@@ -2,7 +2,17 @@
 
 import { createHash, randomBytes } from 'node:crypto'
 import type { Stats } from 'node:fs'
-import { lstat, mkdir, open, realpath, rename, rmdir, stat, unlink } from 'node:fs/promises'
+import {
+  lstat,
+  mkdir,
+  open,
+  realpath,
+  rename,
+  rmdir,
+  stat,
+  unlink,
+  type FileHandle,
+} from 'node:fs/promises'
 import path from 'node:path'
 import { applyReverseHunks, diffLinesMyers, hunksOfDiff, type DiffLineOp } from '@shared/diff-hunks'
 import { FILE_READ_LIMIT } from '@shared/files'
@@ -19,7 +29,7 @@ import type {
   TurnUndoResult,
   TurnUndoRootSummary,
 } from '@shared/turn-undo'
-import { preserveFileMode } from './files'
+import { preserveFileMode, writeHandleInPlace, type InPlaceHandle } from './files'
 import { folderName, isAbsolutePath, pathKey } from './paths'
 
 const BINARY_PROBE_BYTES = 8_000
@@ -218,16 +228,11 @@ export function collectTurnFileOps(
   const roots = buildLogicalRoots(workRoot, additionalRoots, platform)
   const byKey = new Map<string, CollectedFile>()
 
-  const keyFor = (rawPath: string) => {
+  const getOrAdd = (rawPath: string): CollectedFile => {
     const matched = matchLogicalPath(roots, rawPath, platform)
     const key = matched.ok
       ? `rel:${matched.root.key}\0${platform === 'win32' ? matched.rootRelative.toLowerCase() : matched.rootRelative}`
       : `raw:${rawPath}`
-    return { matched, key }
-  }
-
-  const getOrAdd = (rawPath: string): CollectedFile => {
-    const { matched, key } = keyFor(rawPath)
     let item = byKey.get(key)
     if (!item) {
       item = {
@@ -243,6 +248,19 @@ export function collectTurnFileOps(
       byKey.set(key, item)
     }
     return item
+  }
+
+  const recordUnsupportedLocations = (
+    locations: readonly { path: string }[],
+    reason: TurnUndoReason,
+  ): void => {
+    const seenKeys = new Set<string>()
+    for (const loc of locations) {
+      const file = getOrAdd(loc.path)
+      if (seenKeys.has(file.key)) continue
+      seenKeys.add(file.key)
+      file.ops.push({ kind: 'unsupported', reason })
+    }
   }
 
   for (const entry of entries) {
@@ -288,25 +306,12 @@ export function collectTurnFileOps(
       continue
     }
 
-    if (entry.toolKind === 'delete') {
-      for (const loc of entry.locations) {
-        const file = getOrAdd(loc.path)
-        file.ops.push({ kind: 'unsupported', reason: 'missing_before_snapshot' })
-      }
+    if (entry.toolKind === 'delete' || entry.toolKind === 'edit') {
+      // Completed edit/delete calls without diff payloads lack before-change snapshots, so record
+      // every touched location in chronological order rather than silently dropping them.
+      recordUnsupportedLocations(entry.locations, 'missing_before_snapshot')
     } else if (entry.toolKind === 'move') {
-      for (const loc of entry.locations) {
-        const file = getOrAdd(loc.path)
-        file.ops.push({ kind: 'unsupported', reason: 'unsupported_operation' })
-      }
-    } else if (entry.toolKind === 'edit') {
-      // An edit tool with no diff content on a file already touched in this turn makes its state incomplete.
-      for (const loc of entry.locations) {
-        const { key } = keyFor(loc.path)
-        const existing = byKey.get(key)
-        if (existing) {
-          existing.ops.push({ kind: 'unsupported', reason: 'missing_before_snapshot' })
-        }
-      }
+      recordUnsupportedLocations(entry.locations, 'unsupported_operation')
     }
   }
 
@@ -760,6 +765,13 @@ export function reverseFileOps(
   ops: readonly FileOp[],
 ): ReverseFileResult {
   const fallbackAction = inferAction(ops)
+  // Permanent unsupported ops block reversal even if disk content also diverged after the turn.
+  for (let i = ops.length - 1; i >= 0; i--) {
+    const op = ops[i]!
+    if (op.kind === 'unsupported') {
+      return { ok: false, action: fallbackAction, status: 'unsupported', reason: op.reason }
+    }
+  }
   let exists = disk.exists
   let text = disk.text
 
@@ -1140,15 +1152,25 @@ export function diffFileDigests(
   return changed
 }
 
-async function writeInPlace(targetPath: string, bytes: Buffer): Promise<void> {
-  const handle = await open(targetPath, 'r+')
+type InPlaceHandleWrapper = (handle: FileHandle, targetPath: string) => InPlaceHandle
+
+async function writeInPlace(
+  targetPath: string,
+  bytes: Buffer,
+  maxBackupBytes: number,
+  wrapInPlaceHandle?: InPlaceHandleWrapper,
+): Promise<void> {
+  const rawHandle = await open(targetPath, 'r+')
+  const handle: InPlaceHandle = wrapInPlaceHandle
+    ? wrapInPlaceHandle(rawHandle, targetPath)
+    : rawHandle
   try {
-    await handle.truncate(0)
-    await handle.write(bytes, 0, bytes.length, 0)
-    await handle.sync()
-  } finally {
-    await handle.close()
+    await writeHandleInPlace(handle, bytes, maxBackupBytes)
+  } catch (error) {
+    await rawHandle.close().catch(() => {})
+    throw error
   }
+  await rawHandle.close()
 }
 
 async function replaceFileAtomic(
@@ -1157,9 +1179,11 @@ async function replaceFileAtomic(
   mode: number,
   nlink: number,
   platform: Platform,
+  maxBackupBytes: number,
+  wrapInPlaceHandle?: InPlaceHandleWrapper,
 ): Promise<void> {
   if (nlink > 1) {
-    await writeInPlace(targetPath, bytes)
+    await writeInPlace(targetPath, bytes, maxBackupBytes, wrapInPlaceHandle)
     return
   }
   const api = platform === 'win32' ? path.win32 : path.posix
@@ -1185,7 +1209,7 @@ async function replaceFileAtomic(
     await unlink(temp).catch(() => {})
     const code = (error as NodeJS.ErrnoException | undefined)?.code ?? ''
     if (platform !== 'win32' || !RENAME_REFUSED.has(code)) throw error
-    await writeInPlace(targetPath, bytes)
+    await writeInPlace(targetPath, bytes, maxBackupBytes, wrapInPlaceHandle)
   }
 }
 
@@ -1247,6 +1271,8 @@ interface RollbackRecord {
   plan: PlannedWrite
   createdDirs: string[]
   finalPath: string
+  mode?: number
+  nlink?: number
 }
 
 async function readCurrentDigest(
@@ -1302,6 +1328,8 @@ async function fileMatchesBytes(targetPath: string, expected: Buffer): Promise<b
 async function rollbackApplied(
   records: readonly RollbackRecord[],
   platform: Platform,
+  maxBackupBytes: number,
+  wrapInPlaceHandle?: InPlaceHandleWrapper,
 ): Promise<void> {
   for (let i = records.length - 1; i >= 0; i--) {
     const record = records[i]!
@@ -1313,9 +1341,11 @@ async function rollbackApplied(
           await replaceFileAtomic(
             finalPath,
             plan.originalBytes,
-            plan.originalMode ?? 0o666,
-            plan.originalNlink,
+            record.mode ?? plan.originalMode ?? 0o666,
+            record.nlink ?? plan.originalNlink,
             platform,
+            maxBackupBytes,
+            wrapInPlaceHandle,
           )
         }
       } else if (plan.action === 'delete' && plan.originalBytes !== null) {
@@ -1354,6 +1384,8 @@ export async function applyTurnUndo(options: {
   maxBytes?: number
   /** Optional hook for testing mid-write rollback on unexpected I/O errors or TOCTOU races. */
   beforeWrite?: (relative: string, index: number) => void | Promise<void>
+  /** Wraps the open FileHandle used during in-place writes, for tests. */
+  wrapInPlaceHandle?: InPlaceHandleWrapper
 }): Promise<TurnUndoResult> {
   const { workRoot, additionalRoots, entries, expectedDigests, platform } = options
   const maxBytes = options.maxBytes ?? FILE_READ_LIMIT
@@ -1405,7 +1437,7 @@ export async function applyTurnUndo(options: {
   }
 
   const recoverMidUndoChange = async (changedRelative: string): Promise<TurnUndoResult> => {
-    await rollbackApplied(applied, platform)
+    await rollbackApplied(applied, platform, maxBytes, options.wrapInPlaceHandle)
     const refreshed = await buildPlan(buildPlanOptions)
     const refreshedChanged = diffFileDigests(expectedDigests, refreshed.preview.fileDigests)
     return {
@@ -1468,20 +1500,24 @@ export async function applyTurnUndo(options: {
         restoredFiles.push(write.relative)
         countAppliedRoot(write)
       } else {
+        const mode = recheck.info?.mode ?? write.originalMode ?? 0o666
+        const nlink = recheck.info?.nlink ?? write.originalNlink
         await replaceFileAtomic(
           recheck.targetPath,
           write.writeBytes ?? Buffer.alloc(0),
-          recheck.info?.mode ?? write.originalMode ?? 0o666,
-          recheck.info?.nlink ?? write.originalNlink,
+          mode,
+          nlink,
           platform,
+          maxBytes,
+          options.wrapInPlaceHandle,
         )
-        applied.push({ plan: write, createdDirs: [], finalPath: recheck.targetPath })
+        applied.push({ plan: write, createdDirs: [], finalPath: recheck.targetPath, mode, nlink })
         revertedFiles.push(write.relative)
         countAppliedRoot(write)
       }
     }
   } catch (error) {
-    await rollbackApplied(applied, platform)
+    await rollbackApplied(applied, platform, maxBytes, options.wrapInPlaceHandle)
     throw error
   }
 

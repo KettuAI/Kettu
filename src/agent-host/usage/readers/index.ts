@@ -7,6 +7,7 @@ import { codexReader } from './codex'
 import { grokReader } from './grok'
 import { opencodeReader } from './opencode'
 import { piReader } from './pi'
+import { zcodeReader } from './zcode'
 
 export const LOG_READERS: readonly LogReader[] = [
   claudeReader,
@@ -15,4 +16,5 @@ export const LOG_READERS: readonly LogReader[] = [
   piReader,
   antigravityReader,
   grokReader,
+  zcodeReader,
 ]

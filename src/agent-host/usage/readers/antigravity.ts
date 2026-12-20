@@ -3,7 +3,7 @@
 // 当 `.db` 缺失或尚未就绪时安全回退读取 `brain/<id>/.system_generated/logs/transcript.jsonl`。
 // 仅提取 token 数、模型、时间、会话 ID 与工作区路径，不读取对话正文。
 
-import { existsSync, realpathSync, type Dirent } from 'node:fs'
+import { existsSync, readdirSync, realpathSync, type Dirent } from 'node:fs'
 import { readdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
@@ -32,7 +32,7 @@ import {
   isSafeAgySessionId,
 } from '../../acp/agy-store'
 import { normalizeLocalPath } from '../../paths'
-import { eachLine, openLog, resumeOffset, tailHash, unchanged } from '../lines'
+import { eachLine, openLog, resumeOffset, tailHash, unchanged, type OpenedLog } from '../lines'
 import {
   normalizeModel,
   type FileCursor,
@@ -51,8 +51,6 @@ const AGENT_ID = 'antigravity'
 export const AGY_EXTRA_HOMES_ENV = 'KETTU_ANTIGRAVITY_EXTRA_HOMES'
 const SESSION_DB_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.db$/i
 const SESSION_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-/** 单个 transcript.jsonl 回退文件的最大读取上限（24 MiB），避免异常大文件拖慢扫描。 */
-const MAX_TRANSCRIPT_BYTES = 24 * 1024 * 1024
 /** 仅解析包含 token 统计字段的 JSONL 行。 */
 const TOKEN_NEEDLE = '_tokens"'
 
@@ -83,8 +81,6 @@ interface ProductRoot {
   agentId: AgentId
   root: string
 }
-
-type PendingItem = PendingDb | PendingTranscript
 
 function pathModule(platform: Platform): path.PlatformPath {
   return platform === 'win32' ? path.win32 : path.posix
@@ -132,57 +128,181 @@ function dedupeKey(dir: string, platform: Platform): string {
   return platform === 'win32' ? dir.toLowerCase() : dir
 }
 
+/** Auto-discovers third-party isolated Antigravity ACP roots (e.g. T3 Code). */
+function thirdPartyRootsSync(
+  env: ScanContext['env'],
+  home: string,
+  platform: Platform,
+): ProductRoot[] {
+  const p = pathModule(platform)
+  const t3Home = env.T3CODE_HOME?.trim()
+    ? p.resolve(home, env.T3CODE_HOME.trim())
+    : p.join(home, '.t3')
+  const t3AgyRoot = p.join(t3Home, 'userdata', 'providers', 'antigravity')
+  const out: ProductRoot[] = []
+  try {
+    for (const entry of readdirSync(t3AgyRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+      const candidate = p.join(t3AgyRoot, entry.name, 'antigravity-acp')
+      if (existsSync(candidate)) out.push({ agentId: AGENT_ID, root: candidate })
+    }
+  } catch {
+    // Missing or unreadable third-party folder is ignored.
+  }
+  return out
+}
+
+async function thirdPartyRoots(
+  env: ScanContext['env'],
+  home: string,
+  platform: Platform,
+): Promise<ProductRoot[]> {
+  const p = pathModule(platform)
+  const t3Home = env.T3CODE_HOME?.trim()
+    ? p.resolve(home, env.T3CODE_HOME.trim())
+    : p.join(home, '.t3')
+  const t3AgyRoot = p.join(t3Home, 'userdata', 'providers', 'antigravity')
+  const out: ProductRoot[] = []
+  let entries: Dirent[]
+  try {
+    entries = await readdir(t3AgyRoot, { withFileTypes: true })
+  } catch {
+    return out
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+    const candidate = p.join(t3AgyRoot, entry.name, 'antigravity-acp')
+    if (existsSync(candidate)) out.push({ agentId: AGENT_ID, root: candidate })
+  }
+  return out
+}
+
+/**
+ * Expands user-configured custom Antigravity scan paths:
+ * - direct `conversations/` or `brain/` directory -> its parent root;
+ * - single isolated root containing `conversations/` or `brain/` -> itself;
+ * - `.gemini`-like parent directory -> its `antigravity*` / `AGY_APP_DATA_DIRS` subdirectories.
+ */
+function expandExtraRootsSync(
+  extraPaths: readonly string[] | undefined,
+  home: string,
+  platform: Platform,
+): ProductRoot[] {
+  const p = pathModule(platform)
+  const out: ProductRoot[] = []
+  for (const raw of extraPaths ?? []) {
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    const resolved = p.resolve(home, trimmed)
+    const base = p.basename(resolved).toLowerCase()
+    if (base === 'conversations' || base === 'brain') {
+      out.push({ agentId: AGENT_ID, root: p.dirname(resolved) })
+      continue
+    }
+    if (existsSync(p.join(resolved, 'conversations')) || existsSync(p.join(resolved, 'brain'))) {
+      out.push({ agentId: AGENT_ID, root: resolved })
+      continue
+    }
+    let matchedChild = false
+    try {
+      for (const entry of readdirSync(resolved, { withFileTypes: true })) {
+        if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+        const child = p.join(resolved, entry.name)
+        if (
+          entry.name.toLowerCase().startsWith('antigravity') ||
+          existsSync(p.join(child, 'conversations')) ||
+          existsSync(p.join(child, 'brain'))
+        ) {
+          out.push({ agentId: AGENT_ID, root: child })
+          matchedChild = true
+        }
+      }
+    } catch {
+      // Fall through to treat as a single root candidate.
+    }
+    if (!matchedChild) out.push({ agentId: AGENT_ID, root: resolved })
+  }
+  return out
+}
+
+function dedupeProductRootsSync(roots: readonly ProductRoot[], platform: Platform): ProductRoot[] {
+  const p = pathModule(platform)
+  const seen = new Set<string>()
+  const out: ProductRoot[] = []
+  for (const item of roots) {
+    let canonical: string
+    try {
+      canonical = realpathSync(item.root)
+    } catch {
+      canonical = p.resolve(item.root)
+    }
+    const key = dedupeKey(canonical, platform)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(item)
+  }
+  return out
+}
+
+async function dedupeProductRoots(
+  roots: readonly ProductRoot[],
+  platform: Platform,
+): Promise<ProductRoot[]> {
+  const p = pathModule(platform)
+  const seen = new Set<string>()
+  const out: ProductRoot[] = []
+  for (const item of roots) {
+    const canonical = await realpath(item.root).catch(() => p.resolve(item.root))
+    const key = dedupeKey(canonical, platform)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(item)
+  }
+  return out
+}
+
 function productRootsSync(
   env: ScanContext['env'],
   home: string,
   platform: Platform,
+  extraPaths?: readonly string[],
 ): ProductRoot[] {
   const p = pathModule(platform)
   const bases: GeminiBaseEntry[] = [
     { agentId: AGENT_ID, base: geminiBaseDir(env, home, platform) },
     ...extraGeminiBaseDirs(env, platform),
   ]
-  const seen = new Set<string>()
-  const roots: ProductRoot[] = []
+  const rawRoots: ProductRoot[] = []
   for (const entry of bases) {
-    let canonical: string
-    try {
-      canonical = realpathSync(entry.base)
-    } catch {
-      canonical = p.resolve(entry.base)
-    }
-    const key = dedupeKey(canonical, platform)
-    if (seen.has(key)) continue
-    seen.add(key)
     for (const dir of AGY_APP_DATA_DIRS) {
-      roots.push({ agentId: entry.agentId, root: p.join(entry.base, dir) })
+      rawRoots.push({ agentId: entry.agentId, root: p.join(entry.base, dir) })
     }
   }
-  return roots
+  rawRoots.push(...thirdPartyRootsSync(env, home, platform))
+  rawRoots.push(...expandExtraRootsSync(extraPaths, home, platform))
+  return dedupeProductRootsSync(rawRoots, platform)
 }
 
 async function productRoots(
   env: ScanContext['env'],
   home: string,
   platform: Platform,
+  extraPaths?: readonly string[],
 ): Promise<ProductRoot[]> {
   const p = pathModule(platform)
   const bases: GeminiBaseEntry[] = [
     { agentId: AGENT_ID, base: geminiBaseDir(env, home, platform) },
     ...extraGeminiBaseDirs(env, platform),
   ]
-  const seen = new Set<string>()
-  const roots: ProductRoot[] = []
+  const rawRoots: ProductRoot[] = []
   for (const entry of bases) {
-    const canonical = await realpath(entry.base).catch(() => p.resolve(entry.base))
-    const key = dedupeKey(canonical, platform)
-    if (seen.has(key)) continue
-    seen.add(key)
     for (const dir of AGY_APP_DATA_DIRS) {
-      roots.push({ agentId: entry.agentId, root: p.join(entry.base, dir) })
+      rawRoots.push({ agentId: entry.agentId, root: p.join(entry.base, dir) })
     }
   }
-  return roots
+  rawRoots.push(...(await thirdPartyRoots(env, home, platform)))
+  rawRoots.push(...expandExtraRootsSync(extraPaths, home, platform))
+  return dedupeProductRoots(rawRoots, platform)
 }
 
 function isMissing(error: unknown): boolean {
@@ -1009,24 +1129,61 @@ function dedupeRowsAndSummarize(
   }
 }
 
-/** 读取单个 `transcript.jsonl` 文件并提取归属本会话的用量步骤。 */
-async function readTranscriptSteps(
-  file: string,
+/** 持久化在 `FileCursor.state` 中的 Antigravity `transcript.jsonl` 回退增量游标状态。 */
+interface TranscriptCursorState {
+  v: 1
+  nextLineIndex: number
+  lastResolvedModel: string | null
+  /** 存在尚未解析模型的步骤；一旦后续增量行提供真实模型则回退全量补齐。 */
+  hasUnresolved: boolean
+}
+
+function parseTranscriptCursorState(raw: string | null | undefined): TranscriptCursorState | null {
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    const obj = parsed as Record<string, unknown>
+    if (obj.v !== 1) return null
+    if (
+      typeof obj.nextLineIndex !== 'number' ||
+      !Number.isInteger(obj.nextLineIndex) ||
+      obj.nextLineIndex < 0
+    ) {
+      return null
+    }
+    if (obj.lastResolvedModel !== null && typeof obj.lastResolvedModel !== 'string') {
+      return null
+    }
+    const lastResolvedModel =
+      typeof obj.lastResolvedModel === 'string' && isResolvedUsageModel(obj.lastResolvedModel)
+        ? obj.lastResolvedModel
+        : null
+    return {
+      v: 1,
+      nextLineIndex: obj.nextLineIndex,
+      lastResolvedModel,
+      hasUnresolved: obj.hasUnresolved === true,
+    }
+  } catch {
+    return null
+  }
+}
+
+async function scanTranscriptLines(
+  log: OpenedLog,
+  start: number,
+  initialLineIndex: number,
   normCid: string,
-  cursor: FileCursor | null,
   signal?: AbortSignal,
 ): Promise<{
   steps: ExtractedStep[]
-  logSize: number
-  mtimeNs: bigint
+  nextLineIndex: number
   offset: number
-  tail: number | null
 }> {
-  const log = await openLog(file)
-  const start = await resumeOffset(log.source, cursor)
   const fallbackAt = Number(log.mtimeNs / 1_000_000n)
   const extracted: ExtractedStep[] = []
-  let lineIndex = 0
+  let lineIndex = initialLineIndex
 
   const offset = await eachLine(
     log.source,
@@ -1054,10 +1211,15 @@ async function readTranscriptSteps(
         nonNegInt(record.cache_write_tokens) || nonNegInt(record.cache_creation_tokens)
       if (input === 0 && output === 0 && cacheRead === 0 && cacheWrite === 0) return
 
-      const stepIndex =
-        typeof record.step_index === 'number' && Number.isFinite(record.step_index)
-          ? Math.trunc(record.step_index)
-          : lineIndex++
+      let stepIndex: number
+      if (typeof record.step_index === 'number' && Number.isFinite(record.step_index)) {
+        stepIndex = Math.trunc(record.step_index)
+        if (stepIndex >= 0 && stepIndex < Number.MAX_SAFE_INTEGER) {
+          lineIndex = Math.max(lineIndex, stepIndex + 1)
+        }
+      } else {
+        stepIndex = lineIndex++
+      }
       const rawModel = resolveAgyModelName({
         responseModel: typeof record.response_model === 'string' ? record.response_model : null,
         model: typeof record.model === 'string' ? record.model : null,
@@ -1081,12 +1243,47 @@ async function readTranscriptSteps(
     { contains: TOKEN_NEEDLE, ...(signal ? { signal } : {}) },
   )
 
+  return { steps: extracted, nextLineIndex: lineIndex, offset }
+}
+
+/** 读取单个 `transcript.jsonl` 文件并提取归属本会话的用量步骤。 */
+async function readTranscriptSteps(
+  file: string,
+  normCid: string,
+  cursor: FileCursor | null,
+  signal?: AbortSignal,
+): Promise<{
+  log: OpenedLog
+  steps: ExtractedStep[]
+  nextLineIndex: number
+  seedPrevModel: string | null
+  prevHasUnresolved: boolean
+  resumed: boolean
+  logSize: number
+  mtimeNs: bigint
+  offset: number
+}> {
+  const log = await openLog(file)
+  const resumedOffset = await resumeOffset(log.source, cursor)
+  const prevState = resumedOffset > 0 ? parseTranscriptCursorState(cursor?.state) : null
+  // 若游标无有效状态（如旧版遗留 state: null）或文件被截断/重写，则回退从头读取以保证行号与模型上下文完整。
+  const resumed = resumedOffset > 0 && prevState !== null
+  const start = resumed ? resumedOffset : 0
+  const initialLineIndex = resumed ? prevState.nextLineIndex : 0
+  const seedPrevModel = resumed ? prevState.lastResolvedModel : null
+
+  const scanned = await scanTranscriptLines(log, start, initialLineIndex, normCid, signal)
+
   return {
-    steps: extracted,
+    log,
+    steps: scanned.steps,
+    nextLineIndex: scanned.nextLineIndex,
+    seedPrevModel,
+    prevHasUnresolved: resumed ? prevState.hasUnresolved : false,
+    resumed,
     logSize: log.size,
     mtimeNs: log.mtimeNs,
-    offset,
-    tail: await tailHash(log.source, offset),
+    offset: scanned.offset,
   }
 }
 
@@ -1098,17 +1295,39 @@ async function readTranscriptFallback(
 ): Promise<{ rows: UsageRow[]; cursor: FileCursor }> {
   const normCid = item.sessionId.toLowerCase()
   const read = await readTranscriptSteps(item.file, normCid, item.cursor, signal)
+  let built = toUsageRowsWithStats(read.steps, item.agentId, normCid, project, read.seedPrevModel)
+  let nextLineIndex = read.nextLineIndex
+  let offset = read.offset
+  let lastResolvedModel = built.lastResolvedModel ?? read.seedPrevModel
+  let hasUnresolved = read.prevHasUnresolved || built.hasUnresolved
+
+  // 若早期增量块存在未解析模型的步骤且本次增量块解析出了真实模型，回退全量重扫以补齐早期行的模型名。
+  if (read.resumed && read.prevHasUnresolved && built.lastResolvedModel !== null) {
+    const full = await scanTranscriptLines(read.log, 0, 0, normCid, signal)
+    built = toUsageRowsWithStats(full.steps, item.agentId, normCid, project, null)
+    nextLineIndex = full.nextLineIndex
+    offset = full.offset
+    lastResolvedModel = built.lastResolvedModel
+    hasUnresolved = built.hasUnresolved
+  }
+
+  const nextState: TranscriptCursorState = {
+    v: 1,
+    nextLineIndex,
+    lastResolvedModel,
+    hasUnresolved,
+  }
 
   return {
-    rows: toUsageRows(read.steps, item.agentId, normCid, project),
+    rows: built.rows,
     cursor: {
       id: item.file,
       agentId: item.agentId,
       size: read.logSize,
       mtimeNs: read.mtimeNs,
-      offset: read.offset,
-      tail: read.tail,
-      state: null,
+      offset,
+      tail: await tailHash(read.log.source, offset),
+      state: JSON.stringify(nextState),
     },
   }
 }
@@ -1193,7 +1412,7 @@ export async function probeAntigravitySessionUsageSource(options: {
     const trStat = await stat(transcriptFile, { bigint: true }).catch(() => null)
     if (trStat?.isFile()) {
       const size = Number(trStat.size)
-      if (size > 0 && size <= MAX_TRANSCRIPT_BYTES) {
+      if (size > 0) {
         return {
           kind: 'transcript',
           appDataDir,
@@ -1284,7 +1503,7 @@ export async function readAntigravitySessionUsage(
     const trStat = await stat(transcriptFile, { bigint: true }).catch(() => null)
     if (trStat?.isFile()) {
       const size = Number(trStat.size)
-      if (size > 0 && size <= MAX_TRANSCRIPT_BYTES) {
+      if (size > 0) {
         try {
           const project = await resolveProject(root)
           const read = await readTranscriptSteps(transcriptFile, normCid, null, options.signal)
@@ -1322,14 +1541,14 @@ export async function readAntigravitySessionUsage(
 export const antigravityReader: LogReader = {
   agentId: AGENT_ID,
 
-  locations(env, home) {
-    const p = pathModule(process.platform)
-    const roots = productRootsSync(env, home, process.platform)
+  locations(env, home, platform = process.platform, extraPaths) {
+    const p = pathModule(platform)
+    const roots = productRootsSync(env, home, platform, extraPaths)
     const existing = roots
       .map((entry) => p.join(entry.root, 'conversations'))
       .filter((dir) => existsSync(dir))
     if (existing.length > 0) return existing
-    const base = geminiBaseDir(env, home, process.platform)
+    const base = geminiBaseDir(env, home, platform)
     return [
       p.join(base, DEFAULT_AGY_APP_DATA_DIR, 'conversations'),
       p.join(base, IDE_AGY_APP_DATA_DIR, 'conversations'),
@@ -1337,10 +1556,15 @@ export const antigravityReader: LogReader = {
   },
 
   async scan(context) {
-    const roots = await productRoots(context.env, context.home, context.platform)
+    const roots = await productRoots(
+      context.env,
+      context.home,
+      context.platform,
+      context.extraPaths,
+    )
     let foundAnyRoot = false
-    const pending: PendingItem[] = []
-    const readyDbSessions = new Set<string>()
+    const pendingDbs: PendingDb[] = []
+    const dbSessionsWithUsage = new Set<string>()
 
     // 1. 收集各产品目录下已就绪的 conversations/*.db 文件。
     for (const { agentId, root } of roots) {
@@ -1356,20 +1580,87 @@ export const antigravityReader: LogReader = {
         const sessionId = match[1].toLowerCase()
         const file = path.join(convDir, entry.name)
         if (!isSqliteReadyForRead(file)) continue
-        readyDbSessions.add(sessionId)
 
         const info = await statSqliteWithWal(file)
         if (!info) continue
         const cursor = context.cursor(file)
         // 若目录归属的 agentId 发生变化，忽略旧游标以重新归属历史行。
         const effectiveCursor = cursor && cursor.agentId === agentId ? cursor : null
-        if (unchanged(effectiveCursor, info.size, info.mtimeNs)) continue
-        pending.push({ kind: 'db', agentId, file, sessionId, stat: info, cursor: effectiveCursor })
+        if (unchanged(effectiveCursor, info.size, info.mtimeNs)) {
+          const prevState = parseConversationCursorState(effectiveCursor?.state)
+          if (prevState && prevState.stepCount > 0) {
+            dbSessionsWithUsage.add(sessionId)
+          }
+          continue
+        }
+        pendingDbs.push({
+          kind: 'db',
+          agentId,
+          file,
+          sessionId,
+          stat: info,
+          cursor: effectiveCursor,
+        })
       }
     }
 
-    // 2. 对没有可用 `.db` 的会话，检查 brain/<id>/.system_generated/logs/transcript.jsonl 回退源。
+    const workspaces =
+      pendingDbs.length > 0
+        ? await readWorkspaceMap(
+            roots.map((entry) => entry.root),
+            context.platform,
+            context.log,
+          )
+        : null
+
+    if (pendingDbs.length > 0) {
+      context.plan(
+        pendingDbs.length,
+        pendingDbs.reduce((sum, item) => sum + item.stat.bytes, 0),
+      )
+      for (const item of pendingDbs) {
+        if (context.signal.aborted) break
+        const project = workspaces?.get(item.sessionId) ?? null
+        try {
+          const fallbackAt = Number(item.stat.mtimeNs / 1_000_000n)
+          const read = await readConversationDb(
+            item.file,
+            item.agentId,
+            item.sessionId,
+            project,
+            fallbackAt,
+            item.cursor?.state ?? null,
+          )
+          if (read !== null) {
+            const nextState = parseConversationCursorState(read.state)
+            if (read.rows.length > 0 || (nextState !== null && nextState.stepCount > 0)) {
+              dbSessionsWithUsage.add(item.sessionId)
+            }
+            context.commit(read.rows, {
+              id: item.file,
+              agentId: item.agentId,
+              size: item.stat.size,
+              mtimeNs: item.stat.mtimeNs,
+              offset: item.stat.size,
+              tail: null,
+              state: read.state,
+            })
+          }
+        } catch (error) {
+          if (!isMissing(error) && !context.signal.aborted) {
+            context.log('warn', `Could not read ${item.file}: ${(error as Error).message}`)
+          }
+        }
+        context.done(item.stat.bytes)
+        // 每处理完一个会话库让出一次事件循环，防止多账号大库连续同步饿死 usage worker 的实时汇总查询。
+        await new Promise<void>((resolve) => setImmediate(resolve))
+      }
+    }
+
+    // 2. 对没有可用或未产出用量的 `.db` 会话，回退检查 brain/<id>/.system_generated/logs/transcript.jsonl。
+    const pendingTranscripts: PendingTranscript[] = []
     for (const { agentId, root } of roots) {
+      if (context.signal.aborted) break
       const brainDir = path.join(root, 'brain')
       const entries = await safeReaddir(brainDir, context.log)
       if (entries !== null) foundAnyRoot = true
@@ -1379,7 +1670,7 @@ export const antigravityReader: LogReader = {
         if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
         if (!SESSION_UUID_RE.test(entry.name)) continue
         const sessionId = entry.name.toLowerCase()
-        if (readyDbSessions.has(sessionId)) continue
+        if (dbSessionsWithUsage.has(sessionId)) continue
 
         const file = path.join(
           brainDir,
@@ -1396,13 +1687,16 @@ export const antigravityReader: LogReader = {
         }
         if (!info.isFile()) continue
         const size = Number(info.size)
-        if (size <= 0 || size > MAX_TRANSCRIPT_BYTES) continue
+        if (size <= 0) continue
         const cursor = context.cursor(file)
         const effectiveCursor = cursor && cursor.agentId === agentId ? cursor : null
-        if (unchanged(effectiveCursor, size, info.mtimeNs)) continue
+        const prevState = parseTranscriptCursorState(effectiveCursor?.state)
+        if (unchanged(effectiveCursor, size, info.mtimeNs) && prevState !== null) continue
         const bytes =
-          effectiveCursor && effectiveCursor.offset <= size ? size - effectiveCursor.offset : size
-        pending.push({
+          effectiveCursor && effectiveCursor.offset <= size && prevState !== null
+            ? size - effectiveCursor.offset
+            : size
+        pendingTranscripts.push({
           kind: 'transcript',
           agentId,
           file,
@@ -1414,57 +1708,32 @@ export const antigravityReader: LogReader = {
     }
 
     if (!foundAnyRoot) return false
+    if (pendingTranscripts.length === 0) return true
 
-    const totalBytes = pending.reduce(
-      (sum, item) => sum + (item.kind === 'db' ? item.stat.bytes : item.bytes),
-      0,
+    const transcriptWorkspaces =
+      workspaces ??
+      (await readWorkspaceMap(
+        roots.map((entry) => entry.root),
+        context.platform,
+        context.log,
+      ))
+
+    context.plan(
+      pendingTranscripts.length,
+      pendingTranscripts.reduce((sum, item) => sum + item.bytes, 0),
     )
-    context.plan(pending.length, totalBytes)
-    if (pending.length === 0) return true
-
-    const workspaces = await readWorkspaceMap(
-      roots.map((entry) => entry.root),
-      context.platform,
-      context.log,
-    )
-
-    for (const item of pending) {
+    for (const item of pendingTranscripts) {
       if (context.signal.aborted) break
-      const project = workspaces.get(item.sessionId) ?? null
-      const accountedBytes = item.kind === 'db' ? item.stat.bytes : item.bytes
+      const project = transcriptWorkspaces.get(item.sessionId) ?? null
       try {
-        if (item.kind === 'db') {
-          const fallbackAt = Number(item.stat.mtimeNs / 1_000_000n)
-          const read = await readConversationDb(
-            item.file,
-            item.agentId,
-            item.sessionId,
-            project,
-            fallbackAt,
-            item.cursor?.state ?? null,
-          )
-          if (read !== null) {
-            context.commit(read.rows, {
-              id: item.file,
-              agentId: item.agentId,
-              size: item.stat.size,
-              mtimeNs: item.stat.mtimeNs,
-              offset: item.stat.size,
-              tail: null,
-              state: read.state,
-            })
-          }
-        } else {
-          const { rows, cursor } = await readTranscriptFallback(item, project, context.signal)
-          if (!context.signal.aborted) context.commit(rows, cursor)
-        }
+        const { rows, cursor } = await readTranscriptFallback(item, project, context.signal)
+        if (!context.signal.aborted) context.commit(rows, cursor)
       } catch (error) {
         if (!isMissing(error) && !context.signal.aborted) {
           context.log('warn', `Could not read ${item.file}: ${(error as Error).message}`)
         }
       }
-      context.done(accountedBytes)
-      // 每处理完一个会话库让出一次事件循环，防止多账号大库连续同步饿死 usage worker 的实时汇总查询。
+      context.done(item.bytes)
       await new Promise<void>((resolve) => setImmediate(resolve))
     }
 

@@ -16,6 +16,7 @@ import {
   isModelReasoningLevel,
   isProviderAuthKind,
   isProviderProtocol,
+  normalizeProtocolEndpointUrl,
   parseBalanceJsonPath,
   type ModelPrice,
   type ModelReasoningLevel,
@@ -97,7 +98,10 @@ function validateEndpoints(value: unknown, requireAtLeastOne: boolean): Provider
   for (const protocol of PROVIDER_PROTOCOLS) {
     const raw = o[protocol]
     if (raw === undefined || raw === null || raw === '') continue
-    out[protocol] = validateHttpUrl(raw, `endpoints.${protocol}`)
+    out[protocol] = normalizeProtocolEndpointUrl(
+      validateHttpUrl(raw, `endpoints.${protocol}`),
+      protocol,
+    )
     count++
   }
   if (requireAtLeastOne && count === 0) {

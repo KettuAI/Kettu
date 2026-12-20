@@ -18,23 +18,31 @@ function makeHarness(options: {
   platform: 'win32' | 'darwin' | 'linux'
   noteMs?: number
   rows?: () => Promise<ProcessRow[]>
+  kill?: ProcessControl['kill']
+  delay?: ProcessControl['delay']
 }) {
+  const file = fakeFile()
+  const logs: { level: string; message: string }[] = []
   const list = vi.fn(async () => (options.rows ? await options.rows() : []))
+  const kill = vi.fn(options.kill ?? (() => {}))
+  const taskkill = vi.fn(async () => {})
   const control: ProcessControl = {
     platform: options.platform,
     list,
-    kill: vi.fn(),
-    taskkill: vi.fn(async () => {}),
-    delay: async () => {},
+    kill,
+    taskkill,
+    delay: options.delay ?? (async () => {}),
   }
   const trees = new AgentTrees({
-    file: fakeFile(),
+    file,
     control,
     graceMs: 100,
     ...(options.noteMs !== undefined ? { noteMs: options.noteMs } : {}),
-    log: () => {},
+    log: (level, message) => {
+      logs.push({ level, message })
+    },
   })
-  return { trees, list, control }
+  return { trees, list, kill, taskkill, control, file, logs }
 }
 
 describe('AgentTrees Windows process-tree listing backoff', () => {
@@ -212,5 +220,298 @@ describe('AgentTrees Windows process-tree listing backoff', () => {
       expect(posix.list).toHaveBeenCalledTimes(i)
     }
     await posix.trees.close()
+  })
+})
+
+describe('AgentTrees detached daemon exemption (#7430)', () => {
+  it.each(['darwin', 'linux'] as const)(
+    'exempts explicitly detached daemons and their subtrees from note() and reap() while reaping normal descendants (%s)',
+    async (platform) => {
+      const root = { pid: 100, startedAt: 10_000 }
+      let rows: ProcessRow[] = [
+        { pid: 100, ppid: 50, pgid: 100, startedAt: 10_000 },
+        // Detached broker daemon (own process group / session) and its worker child.
+        { pid: 200, ppid: 100, pgid: 200, startedAt: 11_000 },
+        { pid: 201, ppid: 200, pgid: 200, startedAt: 11_200 },
+        // Normal non-detached child and grandchild sharing the agent's process group.
+        { pid: 300, ppid: 100, pgid: 100, startedAt: 12_000 },
+        { pid: 301, ppid: 300, pgid: 100, startedAt: 12_200 },
+      ]
+      const signals: { target: number; signal: NodeJS.Signals | 0 }[] = []
+      const alivePids = new Set([200, 201, 300, 301])
+      let releaseGrace!: () => void
+      const graceDone = new Promise<void>((resolve) => {
+        releaseGrace = resolve
+      })
+      const { trees, file, logs } = makeHarness({
+        platform,
+        rows: async () => rows,
+        kill: (target, signal) => {
+          signals.push({ target, signal })
+          if (signal === 0) {
+            if (!alivePids.has(target)) {
+              throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' })
+            }
+            return
+          }
+          if (signal === 'SIGKILL' && target === -100) {
+            alivePids.delete(300)
+            alivePids.delete(301)
+          }
+        },
+        delay: async () => {
+          await graceDone
+        },
+      })
+
+      trees.launched(root)
+      await trees.note(root)
+
+      const savedAfterNote = await file.load()
+      expect(savedAfterNote.processes.map((entry) => entry.pid)).toEqual([100, 300, 301])
+      expect(savedAfterNote.processes.find((entry) => entry.pid === 300)?.pgid).toBe(100)
+      expect(savedAfterNote.processes.find((entry) => entry.pid === 301)?.pgid).toBe(100)
+
+      // Agent exits; remaining children are reparented to pid 1 while preserving their pgid.
+      rows = [
+        { pid: 200, ppid: 1, pgid: 200, startedAt: 11_000 },
+        { pid: 201, ppid: 200, pgid: 200, startedAt: 11_200 },
+        { pid: 300, ppid: 1, pgid: 100, startedAt: 12_000 },
+        { pid: 301, ppid: 300, pgid: 100, startedAt: 12_200 },
+      ]
+
+      await trees.reap(root, 'pi')
+      expect(signals).toEqual([{ target: -100, signal: 'SIGTERM' }])
+      expect(logs).toContainEqual({
+        level: 'info',
+        message: 'Stopping 2 process(es) pi left behind',
+      })
+
+      // After grace expires, surviving normal descendants receive SIGKILL, never the broker.
+      releaseGrace()
+      await vi.waitFor(() => {
+        expect(signals).toContainEqual({ target: -100, signal: 'SIGKILL' })
+      })
+      expect(
+        signals.some(
+          (entry) =>
+            entry.target === 200 ||
+            entry.target === -200 ||
+            entry.target === 201 ||
+            entry.target === -201,
+        ),
+      ).toBe(false)
+      expect(alivePids.has(200)).toBe(true)
+      expect(alivePids.has(201)).toBe(true)
+      expect(alivePids.has(300)).toBe(false)
+      expect(alivePids.has(301)).toBe(false)
+
+      await trees.close()
+    },
+  )
+
+  it('sends no signals and logs nothing when only a detached daemon remains after agent exit', async () => {
+    const root = { pid: 100, startedAt: 10_000 }
+    let rows: ProcessRow[] = [
+      { pid: 100, ppid: 50, pgid: 100, startedAt: 10_000 },
+      { pid: 200, ppid: 100, pgid: 200, startedAt: 11_000 },
+    ]
+    const { trees, kill, file, logs } = makeHarness({
+      platform: 'darwin',
+      rows: async () => rows,
+    })
+
+    trees.launched(root)
+    await trees.note(root)
+    expect((await file.load()).processes.map((entry) => entry.pid)).toEqual([100])
+
+    rows = [{ pid: 200, ppid: 1, pgid: 200, startedAt: 11_000 }]
+    await trees.reap(root, 'pi')
+
+    expect(kill).not.toHaveBeenCalled()
+    expect(logs).toEqual([])
+    expect((await file.load()).processes).toEqual([])
+    await trees.close()
+  })
+
+  it('exempts detached daemons spawned by normal children and double-forked daemons reparented to root', async () => {
+    const root = { pid: 100, startedAt: 10_000 }
+    let rows: ProcessRow[] = [
+      { pid: 100, ppid: 50, pgid: 100, startedAt: 10_000 },
+      { pid: 300, ppid: 100, pgid: 100, startedAt: 11_000 },
+      { pid: 301, ppid: 300, pgid: 100, startedAt: 11_500 },
+      // Detached daemon spawned by normal child 300, plus its own worker.
+      { pid: 200, ppid: 300, pgid: 200, startedAt: 12_000 },
+      { pid: 201, ppid: 200, pgid: 200, startedAt: 12_200 },
+      // Double-forked daemon reparented to root (e.g. Linux subreaper): pgid !== pid && pgid !== rootPgid.
+      { pid: 250, ppid: 100, pgid: 249, startedAt: 12_500 },
+    ]
+    const signals: { target: number; signal: NodeJS.Signals | 0 }[] = []
+    const { trees, file } = makeHarness({
+      platform: 'linux',
+      rows: async () => rows,
+      kill: (target, signal) => {
+        signals.push({ target, signal })
+        if (signal === 0) throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' })
+      },
+    })
+
+    trees.launched(root)
+    await trees.note(root)
+    expect((await file.load()).processes.map((entry) => entry.pid)).toEqual([100, 300, 301])
+
+    // Root exits while normal child 300 is still parent of detached daemon 200.
+    rows = [
+      { pid: 300, ppid: 1, pgid: 100, startedAt: 11_000 },
+      { pid: 301, ppid: 300, pgid: 100, startedAt: 11_500 },
+      { pid: 200, ppid: 300, pgid: 200, startedAt: 12_000 },
+      { pid: 201, ppid: 200, pgid: 200, startedAt: 12_200 },
+      { pid: 250, ppid: 1, pgid: 249, startedAt: 12_500 },
+    ]
+    await trees.reap(root, 'pi')
+
+    expect(signals.filter((entry) => entry.signal !== 0)).toEqual([
+      { target: -100, signal: 'SIGTERM' },
+    ])
+    await trees.close()
+  })
+
+  it('exempts a child that detached into its own group after note() recorded it', async () => {
+    const root = { pid: 100, startedAt: 10_000 }
+    // Initially in root's group when note() runs (e.g. between fork and setsid).
+    let rows: ProcessRow[] = [
+      { pid: 100, ppid: 50, pgid: 100, startedAt: 10_000 },
+      { pid: 200, ppid: 100, pgid: 100, startedAt: 11_000 },
+    ]
+    const { trees, kill } = makeHarness({
+      platform: 'darwin',
+      rows: async () => rows,
+    })
+
+    trees.launched(root)
+    await trees.note(root)
+
+    // Child later calls setsid() and spawns a worker before root exits.
+    rows = [
+      { pid: 200, ppid: 1, pgid: 200, startedAt: 11_000 },
+      { pid: 201, ppid: 200, pgid: 200, startedAt: 11_500 },
+    ]
+    await trees.reap(root, 'pi')
+    expect(kill).not.toHaveBeenCalled()
+    await trees.close()
+
+    // Also exempts the worker if the child detached, spawned a worker, and exited before reap().
+    const secondRoot = { pid: 400, startedAt: 20_000 }
+    let secondRows: ProcessRow[] = [
+      { pid: 400, ppid: 50, pgid: 400, startedAt: 20_000 },
+      { pid: 500, ppid: 400, pgid: 400, startedAt: 21_000 },
+    ]
+    const second = makeHarness({
+      platform: 'linux',
+      rows: async () => secondRows,
+    })
+    second.trees.launched(secondRoot)
+    await second.trees.note(secondRoot)
+    secondRows = [{ pid: 501, ppid: 1, pgid: 500, startedAt: 21_500 }]
+    await second.trees.reap(secondRoot, 'pi')
+    expect(second.kill).not.toHaveBeenCalled()
+    await second.trees.close()
+  })
+
+  it('preserves detached daemons during stopLeftovers() after a crash even if the old root still runs', async () => {
+    const rows: ProcessRow[] = [
+      { pid: 100, ppid: 1, pgid: 100, startedAt: 10_000 },
+      { pid: 300, ppid: 100, pgid: 100, startedAt: 11_000 },
+      // Detached daemon still parented by the surviving old root.
+      { pid: 210, ppid: 100, pgid: 210, startedAt: 11_500 },
+      // Previously noted member that detached before the host restarted.
+      { pid: 200, ppid: 100, pgid: 200, startedAt: 11_200 },
+    ]
+    const signals: { target: number; signal: NodeJS.Signals | 0 }[] = []
+    const { trees, file } = makeHarness({
+      platform: 'darwin',
+      rows: async () => rows,
+      kill: (target, signal) => {
+        signals.push({ target, signal })
+        if (signal === 0) throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' })
+      },
+    })
+
+    file.save({
+      version: 1,
+      processes: [
+        { pid: 100, startedAt: 10_000, seenAt: 12_000, pgid: 100 },
+        { pid: 200, startedAt: 11_200, seenAt: 12_000, pgid: 100 },
+      ],
+    })
+    await trees.load()
+    await trees.stopLeftovers()
+
+    expect(signals.filter((entry) => entry.signal !== 0)).toEqual([
+      { target: -100, signal: 'SIGTERM' },
+    ])
+    await trees.close()
+  })
+
+  it('reaps normal children by pid when root did not lead its own group without signalling the shared group', async () => {
+    const root = { pid: 100, startedAt: 10_000 }
+    let rows: ProcessRow[] = [
+      { pid: 100, ppid: 50, pgid: 50, startedAt: 10_000 },
+      { pid: 110, ppid: 100, pgid: 50, startedAt: 11_000 },
+      { pid: 200, ppid: 100, pgid: 200, startedAt: 12_000 },
+    ]
+    const signals: { target: number; signal: NodeJS.Signals | 0 }[] = []
+    const { trees, file } = makeHarness({
+      platform: 'darwin',
+      rows: async () => rows,
+      kill: (target, signal) => {
+        signals.push({ target, signal })
+        if (signal === 0) throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' })
+      },
+    })
+
+    trees.launched(root)
+    await trees.note(root)
+    expect((await file.load()).processes.map((entry) => entry.pid)).toEqual([100, 110])
+
+    rows = [
+      { pid: 110, ppid: 1, pgid: 50, startedAt: 11_000 },
+      { pid: 200, ppid: 1, pgid: 200, startedAt: 12_000 },
+    ]
+    await trees.reap(root, 'pi')
+
+    expect(signals.filter((entry) => entry.signal !== 0)).toEqual([
+      { target: 110, signal: 'SIGTERM' },
+    ])
+    await trees.close()
+  })
+
+  it('keeps tracking and reaping normal descendants on win32 where pgid equals pid', async () => {
+    const root = { pid: 100, startedAt: 10_000 }
+    let rows: ProcessRow[] = [
+      { pid: 100, ppid: 1, pgid: 100, startedAt: 10_000 },
+      { pid: 200, ppid: 100, pgid: 200, startedAt: 11_000 },
+      { pid: 201, ppid: 200, pgid: 201, startedAt: 11_500 },
+    ]
+    const { trees, taskkill, file } = makeHarness({
+      platform: 'win32',
+      rows: async () => rows,
+    })
+
+    trees.launched(root)
+    await trees.note(root)
+    const saved = await file.load()
+    expect(saved.processes.map((entry) => entry.pid)).toEqual([100, 200, 201])
+    expect(saved.processes.every((entry) => entry.pgid === undefined)).toBe(true)
+
+    rows = [
+      { pid: 200, ppid: 100, pgid: 200, startedAt: 11_000 },
+      { pid: 201, ppid: 200, pgid: 201, startedAt: 11_500 },
+    ]
+    await trees.reap(root, 'pi')
+    await trees.close()
+
+    expect(taskkill).toHaveBeenCalledTimes(1)
+    expect(taskkill).toHaveBeenCalledWith([200, 201], {})
   })
 })

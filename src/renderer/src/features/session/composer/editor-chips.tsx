@@ -30,6 +30,7 @@ import {
 import { createRoot, type Root } from 'react-dom/client'
 import { findSessionMentionTokens } from '@shared/bot-session-mentions'
 import { inlineCodeSpans } from '@shared/git'
+import { findModelMentionTokens, formatModelMentionInlineMarker } from '@shared/model-mentions'
 import { findSkillTokens } from '@shared/slash'
 import { RenderedChip, type ChipState } from './chip-view'
 import { findChips, findLinks, mentionEndingAt, type Chip, type ChipContext } from './chips'
@@ -51,8 +52,8 @@ import { findSortedSkillTokens, slashAt, sortSkillNames } from './slash'
 export interface ChipHooks extends ChipContext {
   /** The pointer rests on a chip, or left the one it was on. */
   onHover?: (chip: Chip | null, element: HTMLElement | null) => void
-  /** A chip was clicked. */
-  onOpen?: (chip: Chip) => void
+  /** A chip was clicked; `meta` carries its DOM element and optional sub-part (`model` | `mode`). */
+  onOpen?: (chip: Chip, meta?: { element: HTMLElement; part?: string }) => void
   /** One link was pasted, now at `from` to `to`. */
   onLinkPasted?: (from: number, to: number) => void
   /** The draft attachments the text's mentions stand for, by key, whenever that changes. */
@@ -419,6 +420,21 @@ function sameChip(a: Chip, b: Chip): boolean {
       a.session.hostId === b.session.hostId
     )
   }
+  if (a.kind === 'model' || b.kind === 'model') {
+    return (
+      a.kind === 'model' &&
+      b.kind === 'model' &&
+      a.model.id === b.model.id &&
+      a.model.agentId === b.model.agentId &&
+      a.model.agentName === b.model.agentName &&
+      a.model.modelId === b.model.modelId &&
+      a.model.modelName === b.model.modelName &&
+      a.model.effort === b.model.effort &&
+      a.model.effortLabel === b.model.effortLabel &&
+      a.model.mode === b.model.mode &&
+      a.model.modeLabel === b.model.modeLabel
+    )
+  }
   if (a.kind === 'bot' || b.kind === 'bot') {
     return (
       a.kind === 'bot' &&
@@ -467,6 +483,7 @@ function chipsOfLine(line: Line, hooks: ChipHooks, inCodeFence = false): Chip[] 
           resolve: hooks.resolve,
           ...(hooks.resolveQuote ? { resolveQuote: hooks.resolveQuote } : {}),
           ...(hooks.resolveSession ? { resolveSession: hooks.resolveSession } : {}),
+          ...(hooks.resolveModel ? { resolveModel: hooks.resolveModel } : {}),
           githubRepo,
           githubRepos,
         }
@@ -876,6 +893,7 @@ const chipPlugin = ViewPlugin.fromClass(
         hooks?.resolve !== before?.resolve ||
         hooks?.resolveQuote !== before?.resolveQuote ||
         hooks?.resolveSession !== before?.resolveSession ||
+        hooks?.resolveModel !== before?.resolveModel ||
         hooks?.githubRepo?.owner !== before?.githubRepo?.owner ||
         hooks?.githubRepo?.repo !== before?.githubRepo?.repo ||
         hooks?.githubRepos !== before?.githubRepos
@@ -961,17 +979,26 @@ const chipPlugin = ViewPlugin.fromClass(
       const hooks = this.view.state.facet(chipHooks)
       const resolveQuote = hooks?.resolveQuote
       const resolveSession = hooks?.resolveSession
-      if (!resolveQuote && !resolveSession) return false
+      const resolveModel = hooks?.resolveModel
+      if (!resolveQuote && !resolveSession && !resolveModel) return false
       const raw = this.view.state.doc.sliceString(sel.from, sel.to)
       const matchedQuotes = resolveQuote ? findQuoteTokens(raw, resolveQuote) : []
       const matchedSessions = resolveSession ? findSessionMentionTokens(raw, resolveSession) : []
-      if (matchedQuotes.length === 0 && matchedSessions.length === 0) return false
+      const matchedModels = resolveModel ? findModelMentionTokens(raw, resolveModel) : []
+      if (matchedQuotes.length === 0 && matchedSessions.length === 0 && matchedModels.length === 0)
+        return false
       const quotes = matchedQuotes.map((item) => item.quote)
       let plain = matchedQuotes.length > 0 ? serializeComposerQuotes(raw, quotes) : raw
       if (matchedSessions.length > 0 && resolveSession) {
         plain = plain.replace(/\[\[session:([A-Za-z0-9_-]+)\]\]/g, (full, id: string) => {
           const found = resolveSession(id)
           return found ? `"${found.title}"` : full
+        })
+      }
+      if (matchedModels.length > 0 && resolveModel) {
+        plain = plain.replace(/\[\[model:([A-Za-z0-9_-]+)\]\]/g, (full, id: string) => {
+          const found = resolveModel(id)
+          return found ? formatModelMentionInlineMarker(found) : full
         })
       }
       event.clipboardData.setData('text/plain', plain)
@@ -1006,8 +1033,9 @@ const chipPlugin = ViewPlugin.fromClass(
         }
         const hooks = this.view.state.facet(chipHooks)
         if (!hooks?.onOpen) return false
+        const part = target?.closest<HTMLElement>('[data-chip-part]')?.dataset.chipPart
         event.preventDefault()
-        hooks.onOpen(chip)
+        hooks.onOpen(chip, { element, ...(part ? { part } : {}) })
         return true
       },
       click(event) {

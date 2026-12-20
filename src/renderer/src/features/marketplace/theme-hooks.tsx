@@ -12,7 +12,7 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { useReason } from '@renderer/features/settings/theme-reason'
 import { ReplaceDialog, type Conflict } from '@renderer/features/settings/theme-section'
-import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
+import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
 import {
   getInstalledThemesForHost,
@@ -102,7 +102,7 @@ export function useMarketplaceThemeAction(listingId: string, name: string) {
   const { t } = useTranslation('marketplace')
   const reason = useReason()
   const scope = useHostScope()
-  const cloudOff = useCloudOffHere()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const installed = useInstalledListingTheme(listingId)
   const chosen = useThemesStore((s) => s.state.chosen)
   const failed = useThemesStore((s) => s.state.failed)
@@ -114,7 +114,9 @@ export function useMarketplaceThemeAction(listingId: string, name: string) {
   const isLocal = scope.hostId === null
   const inUse = Boolean(isLocal && installed && chosen === installed.id && !failed)
   const updateVersion =
-    installed?.marketplace && !cloudOff ? updateFor(standing, installed.marketplace.version) : null
+    installed?.marketplace && !catalogOff
+      ? updateFor(standing, installed.marketplace.version)
+      : null
 
   const handleInstallResult = async (
     targetHostId: string | null,
@@ -243,7 +245,7 @@ export function useMarketplaceThemeAction(listingId: string, name: string) {
     installed,
     inUse,
     updateVersion,
-    cloudOff,
+    cloudOff: catalogOff,
     busy,
     install,
     installOnHost,

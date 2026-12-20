@@ -68,6 +68,7 @@ import type { ComputerHold } from '@shared/computer-use'
 import type { SettingFacts } from '@shared/host-control'
 import {
   DEFAULT_INBOX_DIR_NAME,
+  marketplaceCatalogEnabled,
   orderedEnabledOwnRelays,
   resolveEffectiveBrowserProxy,
   stepZoom,
@@ -201,14 +202,12 @@ import { loadStoredDevices } from './remote-devices'
 import { RemoteHost } from './remote-host'
 import { RemoteOffers } from './remote-offer'
 import {
-  deleteAccessKeyFor,
-  loadAccessKeys,
   loadDeviceKey,
   loadIdentity,
   loadRelayKey,
   newIdentity,
   newRelayKey,
-  setAccessKeyFor,
+  OwnRelayAccessKeysStore,
   type IdentityCipher,
 } from './remote-identity'
 import { watchPresence } from './presence'
@@ -224,7 +223,7 @@ import {
 import { checkRelayHere, createPinnedRelayFetch } from '../remote-host/relay-net'
 import { accessKeyEnd, relayComboInit } from '@shared/remote/own-relay'
 import { relayReport } from '@shared/remote/status'
-import { readJsonFile } from './json-file'
+import { EXIT_FLUSH_OPTIONS, flushBeforeExit, readJsonFile } from './json-file'
 import { MarketKeys, marketKeysFile } from './market-keys'
 import { SshAuditLog, sshAuditFile } from './ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
@@ -239,7 +238,7 @@ import {
 } from './sync'
 import { installDiscoveredMcp } from './mcp-install'
 import { MarketUnauthorized, runMarketCall } from './market-api'
-import { computerModelForRun } from './system-model'
+import { computerModelForRun, readComputerModel as readSystemComputerModel } from './system-model'
 import { ComputerOverlay } from './computer-overlay'
 import { computerAppIcon, computerUseStatus, serveComputerCapture } from './computer-use'
 import { devicePlatformForRun, systemReleaseForRun } from './system-name'
@@ -295,6 +294,7 @@ import { addLogSecret, flushLogSync, redactLogText } from '@shared/log/process-l
 import { writeReport } from '@shared/log/report-bundle'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import {
+  appFocused,
   applyAlwaysOnTop,
   applyTheme,
   applyWindowTheme,
@@ -435,6 +435,7 @@ async function start(): Promise<void> {
       themeFolder.installed.find((item) => item.id === id) ??
       pluginThemes.installed.find((item) => item.id === id) ??
       null,
+    (id) => themeFolder.packageRoots?.get(id) ?? pluginThemes.packageRoots?.get(id) ?? null,
   )
   syncLoginItem(settings.get().general.openAtLogin)
   const start = startMode(
@@ -451,9 +452,13 @@ async function start(): Promise<void> {
   initAppIcon(appWindows, {
     onWindowTaskbarChanged: applyBadgeTo,
     initialPinnedAppId: appState.get().windowsPinnedAppId,
+    initialMacSyncAppBundleIcon: settings.get().appearance.macSyncAppBundleIcon,
     onPinnedAppIdChanged: (windowsPinnedAppId) => appState.update({ windowsPinnedAppId }),
   })
-  applyAppIcon(settings.get().appearance.appIcon, { deferShortcutSync: true })
+  applyAppIcon(settings.get().appearance.appIcon, {
+    deferShortcutSync: true,
+    macSyncAppBundleIcon: settings.get().appearance.macSyncAppBundleIcon,
+  })
   applyTheme(settings.get().appearance.theme)
   applyZoom(settings.get().appearance.zoom)
   applyAlwaysOnTop(settings.get().appearance.alwaysOnTop)
@@ -509,6 +514,7 @@ async function start(): Promise<void> {
   const systemProxyReady = systemProxySession.setProxy({ mode: 'system' })
   // Off, nothing of this computer reaches Kettu's services: the account, relay, push and sharing.
   const cloudOn = (): boolean => settings.get().cloud.enabled
+  const marketCatalogOn = (): boolean => marketplaceCatalogEnabled(settings.get().cloud)
   let accountBase = ACCOUNT_URL
   try {
     accountBase = accountBaseUrl(process.env)
@@ -526,6 +532,19 @@ async function start(): Promise<void> {
     cloudOn,
     [accountBase],
   )
+  // Anonymous public Marketplace catalog reads stay isolated from `accountSession` so Local-mode
+  // catalog calls carry no account cookies, cache, or account-fetch access.
+  const marketPublicSession = session.fromPartition('kettu-marketplace-public', { cache: false })
+  let marketPublicProxy = marketPublicSession.setProxy(sessionProxy(settings.get().proxy))
+  const marketPublicFetch = guardKettuFetch(
+    async (url, init) => {
+      await marketPublicProxy
+      return marketPublicSession.fetch(url, init) as unknown as Promise<Response>
+    },
+    cloudOn,
+    [accountBase],
+    { publicMarketplace: marketCatalogOn },
+  )
   const accountAvatars = new Avatars(accountFetch, (url) =>
     accountAvatarRequestUrl(url, accountBase),
   )
@@ -535,12 +554,13 @@ async function start(): Promise<void> {
     runMarketCall(call, {
       base: accountBase,
       fetch: accountFetch,
+      anonymousFetch: marketPublicFetch,
       withToken: (run) =>
-        accountRef
+        cloudOn() && accountRef
           ? accountRef.withAccessToken(run, (error) => error instanceof MarketUnauthorized)
           : Promise.reject(new NotSignedIn()),
       signedOut: (error) => error instanceof NotSignedIn,
-      allowAnonymous: () => cloudOn(),
+      allowAnonymous: marketCatalogOn,
     })
   // Made once sharing and the updater are, before remote access starts and a device can ask.
   let hostAdmin: HostAdmin | null = null
@@ -600,8 +620,8 @@ async function start(): Promise<void> {
       pluginFile: pluginThemesFile,
       market: {
         call: callMarket,
-        cloudEnabled: cloudOn,
-        signedIn: () => accountRef?.status().state === 'signed-in',
+        cloudEnabled: marketCatalogOn,
+        signedIn: () => cloudOn() && accountRef?.status().state === 'signed-in',
       },
       select: (id) => settings.update({ appearance: { colorTheme: id } }),
       changed: (state, chosen) => {
@@ -842,9 +862,15 @@ async function start(): Promise<void> {
     control: (sessionId) => browserTools?.control(sessionId) ?? IDLE_CONTROL,
     isInjecting: (tabId) => browserTools?.isInjecting(tabId) ?? false,
     overlayRequest: (sessionId, request) => {
-      if (request.type === 'take-over') browserTools?.takeOver(sessionId)
-      else if (request.type === 'hand-back') browserTools?.handBack(sessionId)
-      else if (request.type === 'answer') browserTools?.answerAsk(sessionId, request.outcome)
+      if (request.type === 'take-over') {
+        if (!browserTools?.takeOver(sessionId)) externalBrowser.resyncOverlay(sessionId)
+      } else if (request.type === 'hand-back') {
+        if (!browserTools?.handBack(sessionId)) externalBrowser.resyncOverlay(sessionId)
+      } else if (request.type === 'answer') {
+        if (!browserTools?.answerAsk(sessionId, request.outcome)) {
+          externalBrowser.resyncOverlay(sessionId)
+        }
+      }
     },
     settings: () => settings.get(),
     themes: () => themes.state(),
@@ -908,9 +934,11 @@ async function start(): Promise<void> {
     reattachedTarget: (tabId, target) => browserTools?.reattached(tabId, target),
     forgetTarget: (tabId) => browserTools?.forgetTab(tabId),
     dialogOpened: (tabId, type, accepted) => browserTools?.dialogOpened(tabId, type, accepted),
-    userTakeOver: (sessionId) => browserTools?.takeOver(sessionId),
-    userHandBack: (sessionId) => browserTools?.handBack(sessionId),
-    userAnswerAsk: (sessionId, outcome) => browserTools?.answerAsk(sessionId, outcome),
+    userTakeOver: (sessionId, tabId) => browserTools?.takeOver(sessionId, tabId),
+    revertUserTakeOver: (sessionId, tabId) => browserTools?.revertTakeOver(sessionId, tabId),
+    userHandBack: (sessionId, tabId) => browserTools?.handBack(sessionId, tabId),
+    userAnswerAsk: (sessionId, outcome, tabId) =>
+      browserTools?.answerAsk(sessionId, outcome, tabId),
     agentTabClosed: (sessionId) => browserTools?.agentTabClosed(sessionId),
     focusKettu: () => {
       const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())
@@ -1158,7 +1186,7 @@ async function start(): Promise<void> {
       kind === 'update'
         ? settings.get().notifications.updates
         : settings.get().notifications[ATTENTION_SETTING[kind]],
-    windowFocused: () => BrowserWindow.getFocusedWindow() !== null,
+    windowFocused: appFocused,
     colorMode,
     style: () => settings.get().notifications.islandStyle,
     version: app.getVersion(),
@@ -1447,6 +1475,10 @@ async function start(): Promise<void> {
         .filter((id) => !isDraftBrowserSession(id) && browserSessionHostOf(id) === null),
     onMarketOAuth: (serverId, state) => void marketKeys.setOAuth(serverId, state),
     openBrowser: (url) => shell.openExternal(url),
+    focusWindow: () => {
+      showMainWindow()
+      if (process.platform === 'darwin') app.focus({ steal: true })
+    },
     installMcp: (entries) => installDiscoveredMcp(settings, marketKeys, entries, log),
     mcpBackupKey: () =>
       marketKeys.ensureBackupKey().then(
@@ -1786,14 +1818,14 @@ async function start(): Promise<void> {
   // What the relay, push and the account's hosts go by: a sign-in with Kettu's services on.
   const accountInUse = (): boolean => cloudOn() && signedIn()
   // Per-entry self-hosted relay access keys, kept encrypted under OS keychain/DPAPI/0600 file.
-  let ownRelayKeys: Record<string, string> = await loadAccessKeys(
+  const ownRelayKeyStore = await OwnRelayAccessKeysStore.load(
     userDataPath,
     identityCipher,
-  ).catch((error: unknown) => {
-    log.error('The own relay access keys cannot be read', error)
-    return {}
-  })
-  ownRelayKeysRef = () => ownRelayKeys
+    (error: unknown) => {
+      log.error('The own relay access keys cannot be read', error)
+    },
+  )
+  ownRelayKeysRef = () => ownRelayKeyStore.current()
   accountSignedInRef = () => signedIn()
   void refreshOwnRelayCapabilities()
   const mainRelay = new RelayFeatures(() => readRelayFeatures(relayUrl))
@@ -1854,7 +1886,7 @@ async function start(): Promise<void> {
         version: live?.version ?? null,
         rtt: live?.rtt ?? null,
         web: live?.web ?? false,
-        keyEnd: accessKeyEnd(ownRelayKeys[config.id] ?? null),
+        keyEnd: accessKeyEnd(ownRelayKeyStore.current()[config.id] ?? null),
         ...(live?.connection ? { connection: live.connection } : {}),
         ...(features ? { features } : {}),
       }
@@ -1903,6 +1935,7 @@ async function start(): Promise<void> {
     self: {
       name: hostName(),
       systemName: hostname(),
+      ...(remoteHost.hostId ? { hostId: remoteHost.hostId } : {}),
       ...(remoteHost.deviceId ? { deviceId: remoteHost.deviceId } : {}),
       platform: process.platform,
       version: app.getVersion(),
@@ -2094,7 +2127,7 @@ async function start(): Promise<void> {
             url: entry.url,
             pin: entry.pin,
             enabled: entry.enabled,
-            key: ownRelayKeys[entry.id] ?? null,
+            key: ownRelayKeyStore.current()[entry.id] ?? null,
             features: featuresList[idx] ?? null,
           })),
           webhookRelayId: file.remote.webhookRelayId,
@@ -2180,14 +2213,13 @@ async function start(): Promise<void> {
     relayToken.update()
     configSyncRef?.onOnlinePeersChanged()
   }
-  const readComputerModel = async (): Promise<string> => {
-    const model = await computerModelForRun()
-    if (model !== computerModel) {
-      computerModel = model
-      hostsChanged()
-    }
-    return model
-  }
+  const readComputerModel = (): Promise<string> =>
+    readSystemComputerModel(computerModelForRun, (model) => {
+      if (model !== computerModel) {
+        computerModel = model
+        hostsChanged()
+      }
+    })
   const remoteLog = createLogger('remote-devices')
   const notifyOwnRelaysChanged = (): void => {
     remoteHost.relayChanged()
@@ -2197,16 +2229,12 @@ async function start(): Promise<void> {
     void configSyncRef?.onAccountChanged()
   }
   const ownRelayDeps = () => ({
-    keyOf: (id: string) => ownRelayKeys[id] ?? null,
+    keyOf: (id: string) => ownRelayKeyStore.current()[id] ?? null,
     saveKeyFor: async (id: string, key: string) => {
-      await setAccessKeyFor(userDataPath, identityCipher, id, key)
-      ownRelayKeys = { ...ownRelayKeys, [id]: key }
+      await ownRelayKeyStore.set(id, key)
     },
     deleteKeyFor: async (id: string) => {
-      await deleteAccessKeyFor(userDataPath, identityCipher, id)
-      const next = { ...ownRelayKeys }
-      delete next[id]
-      ownRelayKeys = next
+      await ownRelayKeyStore.delete(id)
     },
     list: () => settings.get().remote.ownRelays,
     add: (entry: Parameters<typeof settings.addOwnRelay>[0]) => settings.addOwnRelay(entry),
@@ -2233,7 +2261,7 @@ async function start(): Promise<void> {
     relay: () => {
       const relayGroups = account.knownRelayGroups()
       return {
-        ...relayComboInit(settings.get().remote, cloudOn(), ownRelayKeys),
+        ...relayComboInit(settings.get().remote, cloudOn(), ownRelayKeyStore.current()),
         ...(relayGroups !== null ? { relayGroups } : {}),
         regions: settings.get().remote.relayRegions,
       }
@@ -2250,11 +2278,11 @@ async function start(): Promise<void> {
         return fallback?.id ?? 'default'
       }
       return useOwnRelay(input, {
-        key: () => ownRelayKeys[resolveTargetId()] ?? primaryOwnRelayKeyOf(settings.get()),
+        key: () =>
+          ownRelayKeyStore.current()[resolveTargetId()] ?? primaryOwnRelayKeyOf(settings.get()),
         saveKey: async (key) => {
           const targetId = resolveTargetId()
-          await setAccessKeyFor(userDataPath, identityCipher, targetId, key)
-          ownRelayKeys = { ...ownRelayKeys, [targetId]: key }
+          await ownRelayKeyStore.set(targetId, key)
         },
         current: () => settings.get().remote.ownRelay,
         apply: (own) => settings.useOwnRelay(own),
@@ -2307,7 +2335,7 @@ async function start(): Promise<void> {
     },
     hostName,
     devices: () => loadStoredDevices(userDataPath, (level, message) => remoteLog[level](message)),
-    direct: () => effectiveDirect(settings.get(), accountInUse(), ownRelayKeys),
+    direct: () => effectiveDirect(settings.get(), accountInUse(), ownRelayKeyStore.current()),
     // 已配对设备默认始终允许使用主机终端，握手继续向旧客户端回报 terminal: true
     terminal: () => true,
     allowUserForwards: () => settings.get().remote.allowUserForwards,
@@ -2468,7 +2496,7 @@ async function start(): Promise<void> {
   const ownRelaySyncConfigs = () =>
     resolveOwnRelaySyncConfigs({
       ownRelays: orderedEnabledOwnRelays(settings.get().remote),
-      accessKeys: ownRelayKeys,
+      accessKeys: ownRelayKeyStore.current(),
       featuresFor: (entry) => ownRelayCaps.peek(entry.url, entry.pin),
       createFetch: createPinnedRelayFetch,
     })
@@ -2504,22 +2532,29 @@ async function start(): Promise<void> {
       marketKeys,
       sshSecrets,
       ownRelayKeys: {
-        read: async () => ({ ...ownRelayKeys }),
+        read: () =>
+          ownRelayKeyStore.readForSync((reloaded) => {
+            if (Object.keys(reloaded).length > 0) {
+              remoteHost.relayChanged()
+              remoteHost.directChanged()
+              remoteChanged()
+              agentHost.pushSettings(buildHostSettings())
+              if (orderedEnabledOwnRelays(settings.get().remote).length > 0) {
+                void refreshOwnRelayCapabilities()
+              }
+            }
+          }),
         set: async (id, key) => {
           const normalized = key.trim()
           if (!normalized) return
-          await setAccessKeyFor(userDataPath, identityCipher, id, normalized)
-          ownRelayKeys = { ...ownRelayKeys, [id]: normalized }
+          await ownRelayKeyStore.set(id, normalized)
           notifyOwnRelaysChanged()
           if (orderedEnabledOwnRelays(settings.get().remote).length > 0) {
             void refreshOwnRelayCapabilities()
           }
         },
         delete: async (id) => {
-          await deleteAccessKeyFor(userDataPath, identityCipher, id)
-          const next = { ...ownRelayKeys }
-          delete next[id]
-          ownRelayKeys = next
+          await ownRelayKeyStore.delete(id)
           notifyOwnRelaysChanged()
         },
       },
@@ -2740,19 +2775,23 @@ async function start(): Promise<void> {
     requestRestart: (confirmed, resumeAfterUpdate = true, options) =>
       quit?.request('update', confirmed, resumeAfterUpdate, options) ?? false,
     clearUpdateResume: () => clearUpdateResume(userDataPath),
-    waitableSessions: async () => {
-      const result = await agentHost.queryBusy(2000)
+    waitableSessions: async (timeoutMs = 2000) => {
+      const result = await agentHost.queryBusy(timeoutMs)
       return result.ok ? result.items.filter(restartWaitsFor).length : null
     },
-    busyTerminals: async () => {
-      const result = await terminalHost.queryBusy(2000)
+    busyTerminals: async (timeoutMs = 2000) => {
+      const result = await terminalHost.queryBusy(timeoutMs)
       return result.ok ? result.items.length : null
     },
+    confirmationBusyWork: (timeoutMs = 2000) =>
+      quit?.confirmationBusySummary(timeoutMs) ?? Promise.resolve(null),
     requestMove: (options) => quit?.request('move', false, false, options),
     respondUpdateConfirmation: (requestId, action, by) =>
       quit?.respondUpdate(requestId, action, by) ?? false,
     cancelPendingUpdateConfirmation: (requestId, code) =>
       quit?.cancelPendingUpdate(requestId, code) ?? false,
+    clearPendingUpdateConfirmation: (requestId) => quit?.clearPendingUpdate(requestId) ?? false,
+    isInitiatorOnline: (deviceId) => remoteStatus().online.includes(deviceId),
     flushRemoteEvents: () => remoteHost.flushEvents(1500),
     userDataDir: userDataPath,
     beforeCacheCleanup: waitForRunningMarked,
@@ -2794,6 +2833,8 @@ async function start(): Promise<void> {
     settings: () => settings.get(),
     busySessions: (timeoutMs) => agentHost.busy(timeoutMs),
     busyTerminals: (timeoutMs) => terminalHost.busy(timeoutMs),
+    queryBusySessions: (timeoutMs) => agentHost.queryBusy(timeoutMs),
+    queryBusyTerminals: (timeoutMs) => terminalHost.queryBusy(timeoutMs),
     captureUpdateResume: async (timeoutMs) => {
       const sessions = await agentHost.updateResumeSessions(timeoutMs)
       await saveUpdateResume(userDataPath, {
@@ -2821,19 +2862,22 @@ async function start(): Promise<void> {
         nativePlugins.dispose(),
       ])
       hostSessions.close()
-      await Promise.all([
-        settings.flush(),
-        windowState.flush(),
-        appState.flush(),
-        updater.flush(),
-        sharing.flush(),
-        marketKeys.flush(),
-        sshAudit.flush(),
-        browserOrigins.flush(),
-        signIns.store.flush(),
-        siteIcons.flush(),
-        flushAppIconSync(),
-      ])
+      await flushBeforeExit(
+        [
+          { name: 'settings', flush: () => settings.flush(EXIT_FLUSH_OPTIONS) },
+          { name: 'window-state', flush: () => windowState.flush(EXIT_FLUSH_OPTIONS) },
+          { name: 'app-state', flush: () => appState.flush(EXIT_FLUSH_OPTIONS) },
+          { name: 'updater', flush: () => updater.flush() },
+          { name: 'sharing', flush: () => sharing.flush(EXIT_FLUSH_OPTIONS) },
+          { name: 'market-keys', flush: () => marketKeys.flush() },
+          { name: 'ssh-audit', flush: () => sshAudit.flush() },
+          { name: 'browser-origins', flush: () => browserOrigins.flush(EXIT_FLUSH_OPTIONS) },
+          { name: 'sign-ins', flush: () => signIns.store.flush(EXIT_FLUSH_OPTIONS) },
+          { name: 'site-icons', flush: () => siteIcons.flush(EXIT_FLUSH_OPTIONS) },
+          { name: 'app-icon', flush: () => flushAppIconSync() },
+        ],
+        log,
+      )
     },
     onBeforeHideWindows: () => windowState.captureAll(),
     onExitCommitted: () => {
@@ -2990,6 +3034,7 @@ async function start(): Promise<void> {
       ])
     },
     rebuildSearchIndex: () => agentHost.rebuildSearchIndex(),
+    pruneArchivedBotWork: (options) => agentHost.pruneArchivedBotWork(options),
     log: createLogger('storage-cleanup'),
   })
 
@@ -3243,7 +3288,9 @@ async function start(): Promise<void> {
       computerOverlay.settingsChanged()
     }
     if (changed.has('appearance')) {
-      applyAppIcon(next.appearance.appIcon)
+      applyAppIcon(next.appearance.appIcon, {
+        macSyncAppBundleIcon: next.appearance.macSyncAppBundleIcon,
+      })
       tray.setAppearance(next.appearance)
       applyTheme(next.appearance.theme)
       applyZoom(next.appearance.zoom)
@@ -3274,6 +3321,7 @@ async function start(): Promise<void> {
       releaseNotesProxy = applySessionProxy(releaseNotesSession)
       extensionUpdatesProxy = applySessionProxy(extensionUpdatesSession)
       accountProxy = applySessionProxy(accountSession)
+      marketPublicProxy = applySessionProxy(marketPublicSession)
       // 代理切换后清空旧失败/miss 缓存并中止挂起请求，待新代理生效后立即重试账号头像、登录态刷新与中继凭证。
       avatars.resetRetryState()
       accountAvatars.resetRetryState()

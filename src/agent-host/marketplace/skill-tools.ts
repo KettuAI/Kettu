@@ -39,6 +39,8 @@ export interface SessionSkill {
 export interface SkillToolsDeps {
   /** The skills given to the session; null for a session whose agent loads skill folders itself. */
   of(sessionId: string): readonly SessionSkill[] | null
+  /** Called after a session successfully reads a skill via `read_skill`. */
+  onRead?(skillName: string, sessionId: string): void
 }
 
 export const SKILL_TOOLS: Tool[] = [
@@ -133,6 +135,7 @@ export class SkillTools {
     } catch {
       return refuse(`${skill.name} has no ${SKILL_FILE} to read.`)
     }
+    this.deps.onRead?.(skill.name, caller.sessionId)
     return {
       content: [{ type: 'text', text: `Skill folder: ${skill.dir}\n\n${text}` }],
       structuredContent: { name: skill.name, folder: skill.dir, text },

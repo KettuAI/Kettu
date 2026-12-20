@@ -16,20 +16,27 @@ interface ReplyCommentsStore {
   bySession: Record<string, ReplyComment[]>
   /** The comment whose row is pointed at, whose passage the thread marks more strongly. */
   hovered: string | null
+  clearSession(sessionId: string): void
 }
+
+const NO_COMMENTS: ReplyComment[] = []
 
 export const useReplyCommentsStore = create<ReplyCommentsStore>()(() => ({
   bySession: {},
   hovered: null,
+  clearSession(sessionId) {
+    clearReplyCommentsSession(sessionId)
+  },
 }))
 
-// Read once per session, so a selector keeps returning the same list.
+// Read once per session with saved comments, so a selector keeps returning the same list.
 const stored = new Map<string, ReplyComment[]>()
 
 function storedComments(sessionId: string): ReplyComment[] {
   let comments = stored.get(sessionId)
   if (!comments) {
     comments = readDraftComments(sessionId)
+    if (comments.length === 0) return NO_COMMENTS
     stored.set(sessionId, comments)
   }
   return comments
@@ -44,8 +51,18 @@ export function useReplyComments(sessionId: string): ReplyComment[] {
 }
 
 function setComments(sessionId: string, comments: ReplyComment[]): void {
-  useReplyCommentsStore.setState((s) => ({ bySession: { ...s.bySession, [sessionId]: comments } }))
   writeDraftComments(sessionId, comments)
+  stored.delete(sessionId)
+  if (comments.length === 0) {
+    useReplyCommentsStore.setState((s) => {
+      if (!(sessionId in s.bySession)) return s
+      const bySession = { ...s.bySession }
+      delete bySession[sessionId]
+      return { bySession }
+    })
+    return
+  }
+  useReplyCommentsStore.setState((s) => ({ bySession: { ...s.bySession, [sessionId]: comments } }))
 }
 
 /**
@@ -90,4 +107,30 @@ const hoveredId = (): string | null => useReplyCommentsStore.getState().hovered
 
 export function hoverComment(id: string | null): void {
   if (hoveredId() !== id) useReplyCommentsStore.setState({ hovered: id })
+}
+
+/**
+ * Drops in-memory reply comments and cached stored-draft references for `sessionId` without
+ * modifying persisted drafts, so archived sessions can restore on unarchive and deleted sessions
+ * leave no memory behind after `clearDraft`.
+ */
+export function clearReplyCommentsSession(sessionId: string): void {
+  const cached = stored.get(sessionId)
+  stored.delete(sessionId)
+  useReplyCommentsStore.setState((s) => {
+    const current = s.bySession[sessionId]
+    const hoveredRemoved =
+      s.hovered !== null &&
+      ((current?.some((c) => c.id === s.hovered) ?? false) ||
+        (cached?.some((c) => c.id === s.hovered) ?? false))
+    if (!current && !hoveredRemoved) return s
+    const next: Partial<ReplyCommentsStore> = {}
+    if (current) {
+      const bySession = { ...s.bySession }
+      delete bySession[sessionId]
+      next.bySession = bySession
+    }
+    if (hoveredRemoved) next.hovered = null
+    return next
+  })
 }

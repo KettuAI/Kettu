@@ -45,7 +45,13 @@ export default function HostPathDialog() {
   const [shown, setShown] = useState(asked)
   if (asked && asked !== shown) setShown(asked)
   return (
-    <Dialog open={asked !== null} onOpenChange={(open) => !open && answerHostPath(null)}>
+    <Dialog
+      protected
+      surface="confirm"
+      activationKey={asked?.id ?? null}
+      open={asked !== null}
+      onOpenChange={(open) => !open && answerHostPath(null)}
+    >
       <DialogContent className="sm:max-w-lg">
         {shown && <PathForm key={shown.id} asked={shown} />}
       </DialogContent>

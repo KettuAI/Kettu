@@ -110,6 +110,12 @@ const CONTROL_IDLE_MS = 10_000
 /** How long the program's `--help` may take, and how much of it is read. */
 const HELP_MS = 10_000
 const HELP_CHARS = 256 * 1024
+/** Delay before the first background `--help` retry after a transient `initialize` probe failure. */
+const HELP_RETRY_MS = 2_000
+/** Maximum background `--help` retry attempts (on-demand flag/arg requests still retry anytime). */
+const HELP_MAX_RETRIES = 4
+/** Grace period after SIGTERM before force-killing a hung `--help` process. */
+const HELP_KILL_GRACE_MS = 1_000
 
 // cmd.exe quoting for a `.cmd` or `.bat` child, which Node.js refuses to spawn without a shell.
 const CMD_UNSAFE = /[\s&|<>()^"%!,;=]/
@@ -126,13 +132,24 @@ const SESSION_FLAG = '--session-flag='
 const SESSION_ARG = '--session-arg='
 /** Optional router flag setting the idle timeout (in ms) before retiring the control child. */
 const CONTROL_IDLE_FLAG = '--control-idle-ms='
+/** Optional router flag setting the timeout (in ms) for probing `--help`. */
+const HELP_TIMEOUT_FLAG = '--help-timeout-ms='
+/** Optional router flag setting the base retry delay (in ms) after a transient `--help` timeout. */
+const HELP_RETRY_FLAG = '--help-retry-ms='
 // Where `initialize`'s answer names the session flag the program lists, and where `session/new`,
 // `session/load` and `session/resume` ask for it, as `SESSION_FLAG_META` in the host's connection.
 const SESSION_FLAG_META = 'sh.kettu/session-flag'
+// Set in `initialize`'s answer when `--help` failed transiently so the host does not permanently
+// lock flag-gated capabilities off while background and on-demand retries remain possible.
+const SESSION_FLAG_PENDING_META = 'sh.kettu/session-flag-pending'
 // Where `initialize`'s answer lists supported value flags, and where `session/new`, `session/load`,
 // `session/resume`, `session/fork`, or control requests like `session/list` pass per-request flag
 // values (e.g. `{ '--app-data-dir': 'antigravity' }`).
 const SESSION_ARGS_META = 'sh.kettu/session-args'
+// Set in `initialize`'s answer when `--help` failed transiently for configured value flags.
+const SESSION_ARGS_PENDING_META = 'sh.kettu/session-args-pending'
+// Router-to-host JSON-RPC notification emitted once a deferred `--help` probe finishes cleanly.
+const ROUTER_CAPABILITIES_NOTIFICATION = '_kettu/router_capabilities'
 // Where `session/load` and `session/resume` name the session whose process runs the one they open,
 // as `PARENT_SESSION_META` in the host's agy sub-agents.
 const PARENT_SESSION_META = 'sh.kettu/parent-session'
@@ -394,10 +411,16 @@ function withClose(result: unknown): unknown {
   return response
 }
 
-/** Names supported session flags and value flags in `initialize`'s answer, for the host. */
-function withFlag(result: unknown, flag: string | null, sessionArgs: readonly string[]): unknown {
+/** Names supported (or transiently unverified) session flags and value flags in `initialize`'s answer. */
+function withFlag(
+  result: unknown,
+  flag: string | null,
+  sessionArgs: readonly string[],
+  pending: { flag: string | null; sessionArgs: readonly string[] } | null = null,
+): unknown {
+  const hasPending = pending !== null && (pending.flag !== null || pending.sessionArgs.length > 0)
   if (
-    (flag === null && sessionArgs.length === 0) ||
+    (flag === null && sessionArgs.length === 0 && !hasPending) ||
     typeof result !== 'object' ||
     result === null
   ) {
@@ -412,6 +435,10 @@ function withFlag(result: unknown, flag: string | null, sessionArgs: readonly st
     ...meta,
     ...(flag !== null ? { [SESSION_FLAG_META]: flag } : {}),
     ...(sessionArgs.length > 0 ? { [SESSION_ARGS_META]: [...sessionArgs] } : {}),
+    ...(pending?.flag ? { [SESSION_FLAG_PENDING_META]: pending.flag } : {}),
+    ...(pending && pending.sessionArgs.length > 0
+      ? { [SESSION_ARGS_PENDING_META]: [...pending.sessionArgs] }
+      : {}),
   }
   return response
 }
@@ -467,7 +494,14 @@ export class SessionRouter {
   private readonly sessionArgSet: ReadonlySet<string>
   /** Idle duration before retiring the control child when no control request is active. */
   private readonly controlIdleMs: number
+  private readonly helpTimeoutMs: number
+  private readonly helpRetryDelayMs: number
   private helpOutput: Promise<string | null> | null = null
+  private resolvedHelp: string | null = null
+  private helpPendingNotified = false
+  private helpRetryTimer: ReturnType<typeof setTimeout> | null = null
+  private helpRetryAttempts = 0
+  private helpProc: ChildProcess | null = null
   private readonly children = new Set<Child>()
   /** Each live session's child, by the session id it opened. */
   private readonly sessions = new Map<string, Child>()
@@ -499,6 +533,8 @@ export class SessionRouter {
       sessionFlag?: string | null
       sessionArgs?: readonly string[]
       controlIdleMs?: number
+      helpTimeoutMs?: number
+      helpRetryDelayMs?: number
     } = {},
   ) {
     this.childCommand = command
@@ -508,6 +544,8 @@ export class SessionRouter {
     this.sessionArgs = options.sessionArgs ?? []
     this.sessionArgSet = new Set(this.sessionArgs)
     this.controlIdleMs = options.controlIdleMs ?? CONTROL_IDLE_MS
+    this.helpTimeoutMs = options.helpTimeoutMs ?? HELP_MS
+    this.helpRetryDelayMs = options.helpRetryDelayMs ?? HELP_RETRY_MS
   }
 
   start(): void {
@@ -629,21 +667,57 @@ export class SessionRouter {
         this.control = this.spawnChild()
       }
       const control = this.control
-      const [answer, help] = await Promise.all([
-        this.request(control, 'initialize', params),
-        this.readHelp(),
-      ])
+      let initSettled = false
+      const initPromise = this.request(control, 'initialize', params).finally(() => {
+        initSettled = true
+      })
+      const helpPromise = (async (): Promise<string | null> => {
+        const first = await this.readHelp()
+        // If `--help` timed out while `control`'s initialize is still running, start a second
+        // attempt immediately without extending initialize beyond `control`'s own reply.
+        if (first === null && this.needsHelp && !initSettled && !this.stopping && !this.stopped) {
+          const retry = this.readHelp()
+          return await Promise.race([
+            retry,
+            initPromise.then(
+              () => null,
+              () => null,
+            ),
+          ])
+        }
+        return first
+      })()
+      const [answer, help] = await Promise.all([initPromise, helpPromise])
       if (answer.error) return this.sendError(id, answer.error)
       this.initializeParams = params
       const negotiated = (answer.result as { protocolVersion?: unknown } | null)?.protocolVersion
       if (typeof negotiated === 'number') this.protocolVersion = negotiated
-      const listedFlag =
-        help !== null && this.sessionFlag !== null && listsFlag(help, this.sessionFlag)
-          ? this.sessionFlag
-          : null
-      const listedArgs =
-        help !== null ? this.sessionArgs.filter((flag) => listsFlag(help, flag)) : []
-      return this.sendResult(id, withFlag(withClose(answer.result), listedFlag, listedArgs))
+      const effectiveHelp = help ?? this.resolvedHelp
+      const helpPending = effectiveHelp === null && this.needsHelp
+      const { flag: listedFlag, args: listedArgs } = this.listedCapabilities(effectiveHelp)
+      this.sendResult(
+        id,
+        withFlag(
+          withClose(answer.result),
+          listedFlag,
+          listedArgs,
+          helpPending ? { flag: this.sessionFlag, sessionArgs: this.sessionArgs } : null,
+        ),
+      )
+      if (helpPending) {
+        this.helpPendingNotified = true
+        this.helpRetryAttempts = 0
+        if (this.helpOutput !== null) {
+          void this.helpOutput.then((result) => {
+            if (result === null && !this.stopping && !this.stopped && this.resolvedHelp === null) {
+              this.scheduleHelpRetry()
+            }
+          })
+        } else {
+          this.scheduleHelpRetry()
+        }
+      }
+      return
     } finally {
       this.controlActive -= 1
       this.scheduleControlIdle()
@@ -1052,7 +1126,7 @@ export class SessionRouter {
           message: 'session/new answered with no session id',
         })
       }
-      if (host.gone) {
+      if (host.ending || host.gone) {
         return this.sendError(id, {
           code: INTERNAL_ERROR,
           message: 'The agent process exited',
@@ -1087,7 +1161,7 @@ export class SessionRouter {
     try {
       const answer = await this.request(host, method, params)
       if (answer.error) return this.sendError(id, answer.error)
-      if (!host.gone) this.guests.set(sessionId, host)
+      if (!host.ending && !host.gone) this.guests.set(sessionId, host)
       this.sendResult(id, withSessionProcess(answer.result, host))
     } catch (error) {
       this.sendError(id, failureOf(error))
@@ -1103,13 +1177,18 @@ export class SessionRouter {
       this.guests.delete(sessionId)
       const shouldForwardClose = this.closeableGuests.delete(sessionId)
       if (shouldForwardClose && host && !host.ending && !host.gone) {
-        await Promise.race([
-          this.request(host, 'session/close', cleanParams).catch(() => {}),
-          new Promise<void>((resolve) => {
-            const timer = setTimeout(resolve, Math.min(CLOSE_KILL_MS, 2_000))
-            timer.unref?.()
-          }),
-        ])
+        let timer: ReturnType<typeof setTimeout> | null = null
+        try {
+          await Promise.race([
+            this.request(host, 'session/close', cleanParams).catch(() => {}),
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, Math.min(CLOSE_KILL_MS, 2_000))
+              timer.unref?.()
+            }),
+          ])
+        } finally {
+          if (timer) clearTimeout(timer)
+        }
       }
       return this.sendResult(id, {})
     }
@@ -1117,15 +1196,22 @@ export class SessionRouter {
     if (sessionId !== null && child) {
       this.sessions.delete(sessionId)
       this.dropGuests(child)
+      // Mark before sending v2 session/close so an adapter exiting on close is not treated as a crash.
+      child.ending = true
       if (this.protocolVersion >= 2 && !child.gone) {
         // In v2, let the child emit final updates and idle `cancelled` state before shutting down.
-        await Promise.race([
-          this.request(child, 'session/close', cleanParams).catch(() => {}),
-          new Promise<void>((resolve) => {
-            const timer = setTimeout(resolve, CLOSE_KILL_MS)
-            timer.unref?.()
-          }),
-        ])
+        let timer: ReturnType<typeof setTimeout> | null = null
+        try {
+          await Promise.race([
+            this.request(child, 'session/close', cleanParams).catch(() => {}),
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, CLOSE_KILL_MS)
+              timer.unref?.()
+            }),
+          ])
+        } finally {
+          if (timer) clearTimeout(timer)
+        }
       }
       if (waitExit) {
         // 等待子进程彻底退出，避免后续外部清理撞上活跃会话锁或未落盘状态。
@@ -1210,18 +1296,127 @@ export class SessionRouter {
     return out
   }
 
+  private get needsHelp(): boolean {
+    return this.sessionFlag !== null || this.sessionArgs.length > 0
+  }
+
+  private listedCapabilities(help: string | null): { flag: string | null; args: string[] } {
+    const flag =
+      help !== null && this.sessionFlag !== null && listsFlag(help, this.sessionFlag)
+        ? this.sessionFlag
+        : null
+    const args = help !== null ? this.sessionArgs.filter((entry) => listsFlag(help, entry)) : []
+    return { flag, args }
+  }
+
+  private clearHelpRetry(): void {
+    if (!this.helpRetryTimer) return
+    clearTimeout(this.helpRetryTimer)
+    this.helpRetryTimer = null
+  }
+
+  private killHelpProc(): void {
+    const proc = this.helpProc
+    this.helpProc = null
+    if (!proc || proc.exitCode !== null || proc.signalCode !== null) return
+    try {
+      proc.kill()
+    } catch {
+      // Already exited.
+    }
+  }
+
+  private notifyCapabilities(help: string): void {
+    if (this.stopping || this.stopped) return
+    const { flag, args } = this.listedCapabilities(help)
+    this.sendHost({
+      jsonrpc: '2.0',
+      method: ROUTER_CAPABILITIES_NOTIFICATION,
+      params: {
+        [SESSION_FLAG_META]: flag,
+        [SESSION_ARGS_META]: args,
+      },
+    })
+  }
+
+  private scheduleHelpRetry(): void {
+    this.clearHelpRetry()
+    if (this.stopping || this.stopped || this.resolvedHelp !== null || !this.needsHelp) return
+    if (this.helpRetryAttempts >= HELP_MAX_RETRIES) return
+    const delay = this.helpRetryDelayMs * 2 ** this.helpRetryAttempts
+    this.helpRetryAttempts += 1
+    this.helpRetryTimer = setTimeout(() => {
+      this.helpRetryTimer = null
+      void this.retryHelpInBackground()
+    }, delay)
+    this.helpRetryTimer.unref?.()
+  }
+
+  private async retryHelpInBackground(): Promise<void> {
+    if (this.stopping || this.stopped || this.resolvedHelp !== null || !this.needsHelp) return
+    const result = await this.readHelp()
+    if (result === null && !this.stopping && !this.stopped && this.resolvedHelp === null) {
+      this.scheduleHelpRetry()
+    }
+  }
+
   /**
    * Reads the program's `--help` output once when any session flag or value flag is configured.
    * Timeouts and abnormal exits clear the cache so a transient slowdown can retry later.
    */
   private readHelp(): Promise<string | null> {
-    if (this.sessionFlag === null && this.sessionArgs.length === 0) return Promise.resolve(null)
+    if (!this.needsHelp) return Promise.resolve(null)
     if (this.helpOutput) return this.helpOutput
+    let failedSync = false
     const check = new Promise<string | null>((resolve) => {
       const { command, args } = this.spawnWords(this.childCommand, [...this.childArgs, '--help'])
       let help = ''
       let timedOut = false
-      let proc: ChildProcess
+      let settled = false
+      let killTimer: ReturnType<typeof setTimeout> | null = null
+      let proc: ChildProcess | null = null
+      const finish = (value: string | null): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        if (killTimer) {
+          clearTimeout(killTimer)
+          killTimer = null
+        }
+        if (proc && this.helpProc === proc) this.helpProc = null
+        if (value === null) {
+          failedSync = true
+          if (this.helpOutput === check) this.helpOutput = null
+          resolve(null)
+          return
+        }
+        this.resolvedHelp = value
+        this.clearHelpRetry()
+        resolve(value)
+        if (this.helpPendingNotified) {
+          this.helpPendingNotified = false
+          this.notifyCapabilities(value)
+        }
+      }
+      const timer = setTimeout(() => {
+        timedOut = true
+        if (!proc) return
+        try {
+          proc.kill()
+        } catch {
+          // Already exited.
+        }
+        killTimer = setTimeout(() => {
+          killTimer = null
+          try {
+            proc?.kill('SIGKILL')
+          } catch {
+            // Already exited.
+          }
+        }, HELP_KILL_GRACE_MS)
+        killTimer.unref?.()
+      }, this.helpTimeoutMs)
+      timer.unref?.()
       try {
         proc = spawn(command, args, {
           env: this.childEnv(),
@@ -1230,10 +1425,10 @@ export class SessionRouter {
           windowsHide: true,
         })
       } catch {
-        if (this.helpOutput === check) this.helpOutput = null
-        resolve(null)
+        finish(null)
         return
       }
+      this.helpProc = proc
       const read = (data: Buffer) => {
         if (help.length < HELP_CHARS) help += data.toString()
       }
@@ -1241,29 +1436,20 @@ export class SessionRouter {
       proc.stdout?.on('error', () => {})
       proc.stderr?.on('data', read)
       proc.stderr?.on('error', () => {})
-      const timer = setTimeout(() => {
-        timedOut = true
-        proc.kill()
-      }, HELP_MS)
-      proc.on('error', () => {
-        clearTimeout(timer)
-        if (this.helpOutput === check) this.helpOutput = null
-        resolve(null)
-      })
+      proc.on('error', () => finish(null))
       proc.on('close', (code) => {
-        clearTimeout(timer)
         const declared = [...(this.sessionFlag ? [this.sessionFlag] : []), ...this.sessionArgs]
-        const foundAny = declared.some((flag) => listsFlag(help, flag))
-        // Clear cache on timeout or signal exit when no declared flag appeared so later calls retry.
-        if (!foundAny && (timedOut || code === null)) {
-          if (this.helpOutput === check) this.helpOutput = null
-          resolve(null)
+        const foundAll = declared.length > 0 && declared.every((flag) => listsFlag(help, flag))
+        // Clear cache on timeout, signal exit, or empty non-zero exit unless every declared flag
+        // already appeared, so transient slowdowns or truncated output retry later.
+        if (!foundAll && (timedOut || code === null || (code !== 0 && help.trim() === ''))) {
+          finish(null)
           return
         }
-        resolve(help)
+        finish(help)
       })
     })
-    this.helpOutput = check
+    if (!failedSync) this.helpOutput = check
     return check
   }
 
@@ -1382,8 +1568,9 @@ export class SessionRouter {
     if (message.method !== undefined) {
       if (message.id !== undefined)
         this.forwardChildRequest(child, message.id, message.method, message.params)
-      // Notifications pass as they are.
-      else this.sendHost({ jsonrpc: '2.0', method: message.method, params: message.params })
+      // Reserve router capability notifications for the router itself.
+      else if (message.method !== ROUTER_CAPABILITIES_NOTIFICATION)
+        this.sendHost({ jsonrpc: '2.0', method: message.method, params: message.params })
       return
     }
     if (message.id === undefined) return
@@ -1592,6 +1779,8 @@ export class SessionRouter {
     this.stopping = true
     this.hostInput?.close()
     this.clearControlIdle()
+    this.clearHelpRetry()
+    this.killHelpProc()
     for (const slot of this.scopedControls.values()) this.clearScopedControlIdle(slot)
     this.scopedControls.clear()
     if (this.children.size === 0) {
@@ -1724,7 +1913,7 @@ if (isDirectEntry()) {
   })
 
   // The host starts this file as
-  // `<node> <router> [--folder-per-session] [--session-flag=<flag>] [--session-arg=<flag>...] [--control-idle-ms=<ms>] <command> <args>`.
+  // `<node> <router> [--folder-per-session] [--session-flag=<flag>] [--session-arg=<flag>...] [--control-idle-ms=<ms>] [--help-timeout-ms=<ms>] [--help-retry-ms=<ms>] <command> <args>`.
   const words = process.argv.slice(2)
   let folderPerSession = false
   let sessionFlag: string | null = null
@@ -1732,6 +1921,10 @@ if (isDirectEntry()) {
   let emptySessionArg = false
   let controlIdleMs: number | undefined
   let invalidControlIdle = false
+  let helpTimeoutMs: number | undefined
+  let invalidHelpTimeout = false
+  let helpRetryDelayMs: number | undefined
+  let invalidHelpRetry = false
   for (;;) {
     if (words[0] === FOLDER_PER_SESSION) folderPerSession = true
     else if (words[0]?.startsWith(SESSION_FLAG)) sessionFlag = words[0].slice(SESSION_FLAG.length)
@@ -1744,18 +1937,40 @@ if (isDirectEntry()) {
       const parsed = /^\d+$/.test(raw) ? Number(raw) : Number.NaN
       if (Number.isSafeInteger(parsed) && parsed <= 2_147_483_647) controlIdleMs = parsed
       else invalidControlIdle = true
+    } else if (words[0]?.startsWith(HELP_TIMEOUT_FLAG)) {
+      const raw = words[0].slice(HELP_TIMEOUT_FLAG.length)
+      const parsed = /^\d+$/.test(raw) ? Number(raw) : Number.NaN
+      if (Number.isSafeInteger(parsed) && parsed > 0 && parsed <= 2_147_483_647)
+        helpTimeoutMs = parsed
+      else invalidHelpTimeout = true
+    } else if (words[0]?.startsWith(HELP_RETRY_FLAG)) {
+      const raw = words[0].slice(HELP_RETRY_FLAG.length)
+      const parsed = /^\d+$/.test(raw) ? Number(raw) : Number.NaN
+      if (Number.isSafeInteger(parsed) && parsed <= 2_147_483_647) helpRetryDelayMs = parsed
+      else invalidHelpRetry = true
     } else break
     words.shift()
   }
   const command = words[0]
-  if (!command || sessionFlag === '' || emptySessionArg || invalidControlIdle) {
+  if (
+    !command ||
+    sessionFlag === '' ||
+    emptySessionArg ||
+    invalidControlIdle ||
+    invalidHelpTimeout ||
+    invalidHelpRetry
+  ) {
     writeProcessStderr(
       `session-router: ${
         !command
           ? 'no agent command line'
           : invalidControlIdle
             ? 'an invalid control idle timeout'
-            : 'an empty session flag'
+            : invalidHelpTimeout
+              ? 'an invalid help timeout'
+              : invalidHelpRetry
+                ? 'an invalid help retry delay'
+                : 'an empty session flag'
       }\n`,
     )
     process.exit(1)
@@ -1766,5 +1981,7 @@ if (isDirectEntry()) {
     sessionFlag,
     sessionArgs,
     ...(controlIdleMs !== undefined ? { controlIdleMs } : {}),
+    ...(helpTimeoutMs !== undefined ? { helpTimeoutMs } : {}),
+    ...(helpRetryDelayMs !== undefined ? { helpRetryDelayMs } : {}),
   }).start()
 }

@@ -12,7 +12,7 @@ import {
   encodeExtensionFrames,
   packNativeFrame,
 } from './extension-framing'
-import { ExternalBrowserManager } from './external'
+import { ExternalBrowserManager, classifyExtensionDebuggerDetach } from './external'
 import { ExtensionServer, type ExtensionTabRecord } from './extension-server'
 import { nativeMessagingTargets, registerNativeMessagingHosts } from './native-messaging'
 import type { BrowserViews } from './views'
@@ -41,6 +41,7 @@ class MockExtensionClient {
   readonly protocolLog: { method: string; tabId: number; kind?: string }[] = []
   readonly receivedStates: unknown[] = []
   failNextAttachError: string | null = null
+  failNextIdleOverlayUpdates = 0
   readonly failNavigateUrls = new Map<string, string>()
   readonly redirectUrls = new Map<string, string>()
   onMouseReleased: ((tabId: number) => void) | null = null
@@ -184,6 +185,16 @@ class MockExtensionClient {
         kind,
       })
       this.protocolLog.push({ method: 'overlay.update', tabId, kind })
+      if (kind === 'idle' && this.failNextIdleOverlayUpdates > 0) {
+        this.failNextIdleOverlayUpdates -= 1
+        this.send({
+          type: 'reply',
+          id,
+          ok: false,
+          error: 'Could not establish connection. Receiving end does not exist.',
+        })
+        return
+      }
       this.send({ type: 'reply', id, ok: true, result: { ok: true } })
       return
     }
@@ -362,6 +373,8 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     checkOrigin?: (sessionId: string, url: string) => Promise<'allow' | 'deny' | 'timeout'>
     needsOriginApproval?: (sessionId: string, url: string) => boolean
     setStrictOrigins?: (sessionId: string, strict: boolean) => void
+    extensionOverlayRetryMs?: number
+    tabSwitchDetachReconcileMs?: number
   }) {
     const dir = await mkdtemp(join(tmpdir(), 'kettu-ext-test-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
@@ -405,9 +418,11 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
       forgetTarget: (tabId) => toolsRef.current!.forgetTab(tabId),
       dialogOpened: (tabId, type, accepted) =>
         toolsRef.current!.dialogOpened(tabId, type, accepted),
-      userTakeOver: (sessionId) => toolsRef.current!.takeOver(sessionId),
-      userHandBack: (sessionId) => toolsRef.current!.handBack(sessionId),
-      userAnswerAsk: (sessionId, outcome) => toolsRef.current!.answerAsk(sessionId, outcome),
+      userTakeOver: (sessionId, tabId) => toolsRef.current!.takeOver(sessionId, tabId),
+      revertUserTakeOver: (sessionId, tabId) => toolsRef.current!.revertTakeOver(sessionId, tabId),
+      userHandBack: (sessionId, tabId) => toolsRef.current!.handBack(sessionId, tabId),
+      userAnswerAsk: (sessionId, outcome, tabId) =>
+        toolsRef.current!.answerAsk(sessionId, outcome, tabId),
       agentTabClosed: (sessionId) => toolsRef.current!.agentTabClosed(sessionId),
       onSessionState: vi.fn(),
       onExternalNotice,
@@ -422,15 +437,19 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
         socketPath: join(dir, 'browser.sock'),
         connectFilePath: join(dir, 'browser-host.txt'),
       },
+      extensionOverlayRetryMs: options?.extensionOverlayRetryMs,
+      tabSwitchDetachReconcileMs: options?.tabSwitchDetachReconcileMs,
     })
     await external.startExtensionHost()
     cleanups.push(() => external.shutdown())
 
     const opened = vi.fn()
+    const handedBack = vi.fn()
     const tools = new BrowserTools({
       views,
       external,
       controlChanged: vi.fn(),
+      handedBack,
       opened,
       log: vi.fn(),
     })
@@ -440,6 +459,7 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
       tools,
       views,
       opened,
+      handedBack,
       onExternalNotice,
       server: external.getExtensionServer(),
     }
@@ -1450,17 +1470,27 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     expect(idleIdx).toBeGreaterThanOrEqual(0)
     expect(detachIdx).toBeGreaterThan(idleIdx)
 
-    // Stale Page.frameNavigated and userAction(takeOver) from prof-a must not resurrect overlay or steal s1 control.
-    const updatesBeforeStale = extA.overlayUpdates.length
+    // Stale Page.frameNavigated from prof-a must not send any overlay update.
+    const updatesBeforeNav = extA.overlayUpdates.length
     extA.send({
       type: 'cdpEvent',
       tabId: tabANumeric,
       method: 'Page.frameNavigated',
       params: { frame: { id: 'main', url: 'http://localhost:5173/a-reloaded' } },
     })
-    extA.send({ type: 'userAction', action: 'takeOver', tabId: tabANumeric })
     await new Promise((r) => setTimeout(r, 40))
-    expect(extA.overlayUpdates.slice(updatesBeforeStale)).toEqual([])
+    expect(extA.overlayUpdates.slice(updatesBeforeNav)).toEqual([])
+    expect(tools.control('s1').kind).toBe('agent')
+
+    // Stale userAction(takeOver) from prof-a must not resurrect a non-idle overlay or steal s1 control;
+    // instead it clears any lingering overlay on prof-a with idle.
+    const updatesBeforeStaleAction = extA.overlayUpdates.length
+    extA.send({ type: 'userAction', action: 'takeOver', tabId: tabANumeric })
+    await vi.waitFor(() => {
+      expect(extA.overlayUpdates.slice(updatesBeforeStaleAction)).toEqual([
+        { tabId: tabANumeric, kind: 'idle' },
+      ])
+    })
     expect(tools.control('s1').kind).toBe('agent')
 
     // s1 locks a tab in prof-b that idle s2 also shares; ending s1 sends idle to revoke s1's lock
@@ -1866,6 +1896,595 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     expect(tools.control('s-legacy').kind).toBe('agent')
     expect(legacyExt.attached.has(55)).toBe(true)
   })
+
+  it('resyncs or clears stale extension overlays on handBack/takeOver drift, missing sessions, and detached DevTools transitions (#7588)', async () => {
+    const { external, tools, server } = await setup({
+      transport: 'tcp',
+      browserSettings: { idleDetach: 'immediate' },
+    })
+
+    const ext = new MockExtensionClient()
+    ext.tabs.set(55, {
+      tabId: 55,
+      windowId: 1,
+      title: 'Workspace App',
+      url: 'https://app.example.com',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    ext.tabs.set(56, {
+      tabId: 56,
+      windowId: 1,
+      title: 'Secondary Tab',
+      url: 'https://docs.example.com',
+      active: false,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('prof-7588', 'Work')
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(1)
+    })
+
+    // 1. !targetSession: stale handBack or takeOver on an unowned tab must clear overlay to idle.
+    const updatesBeforeUnowned = ext.overlayUpdates.length
+    ext.send({ type: 'userAction', action: 'handBack', tabId: 55 })
+    await vi.waitFor(() => {
+      expect(ext.overlayUpdates.slice(updatesBeforeUnowned)).toContainEqual({
+        tabId: 55,
+        kind: 'idle',
+      })
+    })
+    const updatesBeforeUnownedTakeOver = ext.overlayUpdates.length
+    ext.send({ type: 'userAction', action: 'takeOver', tabId: 55 })
+    await vi.waitFor(() => {
+      expect(ext.overlayUpdates.slice(updatesBeforeUnownedTakeOver)).toContainEqual({
+        tabId: 55,
+        kind: 'idle',
+      })
+    })
+
+    // 2. Normal handBack works, and repeated/drifted handBack while state is already 'agent'
+    //    resyncs the overlay back to 'agent' instead of silently doing nothing.
+    external.setSessionEngine('s1', 'extension')
+    await external.shareTab('s1', 'ext:prof-7588:55', { makeActive: true })
+    expect('result' in (await tools.call(1, 's1', 'browser_snapshot', {}))).toBe(true)
+    expect(tools.control('s1').kind).toBe('agent')
+
+    ext.send({ type: 'userAction', action: 'takeOver', tabId: 55 })
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('you')
+    })
+
+    const updatesBeforeNormalHandBack = ext.overlayUpdates.length
+    ext.send({ type: 'userAction', action: 'handBack', tabId: 55 })
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('agent')
+      expect(ext.overlayUpdates.slice(updatesBeforeNormalHandBack)).toContainEqual({
+        tabId: 55,
+        kind: 'agent',
+      })
+    })
+
+    // State is now 'agent' (controls.handBack returns false): clicking a stale Hand back pill must resync to 'agent'.
+    const updatesBeforeAgentDrift = ext.overlayUpdates.length
+    ext.send({ type: 'userAction', action: 'handBack', tabId: 55 })
+    await vi.waitFor(() => {
+      expect(ext.overlayUpdates.slice(updatesBeforeAgentDrift)).toEqual([
+        { tabId: 55, kind: 'agent' },
+      ])
+    })
+    expect(tools.control('s1').kind).toBe('agent')
+
+    // 3. Stale takeOver while already in 'you' resyncs to 'you', and handBack on a non-agentTab
+    //    owned/shared by the same session clears only the stale tab without mutating s1's control.
+    ext.send({ type: 'userAction', action: 'takeOver', tabId: 55 })
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('you')
+    })
+    const updatesBeforeYouDrift = ext.overlayUpdates.length
+    ext.send({ type: 'userAction', action: 'takeOver', tabId: 55 })
+    await vi.waitFor(() => {
+      expect(ext.overlayUpdates.slice(updatesBeforeYouDrift)).toEqual([{ tabId: 55, kind: 'you' }])
+    })
+    expect(tools.control('s1').kind).toBe('you')
+
+    await external.shareTab('s1', 'ext:prof-7588:56', { makeActive: true })
+    expect(external.agentTab('s1')).toBe('ext:prof-7588:56')
+    const updatesBeforeWrongTab = ext.overlayUpdates.length
+    ext.send({ type: 'userAction', action: 'handBack', tabId: 55 })
+    await vi.waitFor(() => {
+      expect(ext.overlayUpdates.slice(updatesBeforeWrongTab)).toContainEqual({
+        tabId: 55,
+        kind: 'idle',
+      })
+    })
+    expect(tools.control('s1').kind).toBe('you')
+
+    // 4. Turn ended -> control is 'idle' and debugger detached: clicking a stale Hand back pill
+    //    must still send idle to clear the tab's floating bar.
+    tools.turnEnded('s1')
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('idle')
+      expect(ext.attached.size).toBe(0)
+    })
+    const updatesBeforeIdleDrift = ext.overlayUpdates.length
+    ext.send({ type: 'userAction', action: 'handBack', tabId: 56 })
+    await vi.waitFor(() => {
+      expect(ext.overlayUpdates.slice(updatesBeforeIdleDrift)).toEqual([
+        { tabId: 56, kind: 'idle' },
+      ])
+    })
+
+    // 5. Detached debugger via replaced_with_devtools with no pending tool call:
+    //    takeOver -> you, handBack -> agent, and turnEnded -> idle all push overlay.update even while detached.
+    expect('result' in (await tools.call(2, 's1', 'browser_snapshot', {}))).toBe(true)
+    expect(tools.control('s1').kind).toBe('agent')
+    expect(ext.attached.has(56)).toBe(true)
+
+    const updatesBeforeDevTools = ext.overlayUpdates.length
+    ext.attached.delete(56)
+    ext.send({ type: 'debuggerDetached', tabId: 56, reason: 'replaced_with_devtools' })
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('you')
+      expect(ext.overlayUpdates.slice(updatesBeforeDevTools)).toContainEqual({
+        tabId: 56,
+        kind: 'you',
+      })
+    })
+    expect(ext.attached.has(56)).toBe(false)
+
+    const updatesBeforeDetachedHandBack = ext.overlayUpdates.length
+    ext.send({ type: 'userAction', action: 'handBack', tabId: 56 })
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('agent')
+      expect(ext.overlayUpdates.slice(updatesBeforeDetachedHandBack)).toContainEqual({
+        tabId: 56,
+        kind: 'agent',
+      })
+    })
+    expect(ext.attached.has(56)).toBe(false)
+
+    const updatesBeforeDetachedTurnEnd = ext.overlayUpdates.length
+    tools.turnEnded('s1')
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('idle')
+      expect(ext.overlayUpdates.slice(updatesBeforeDetachedTurnEnd)).toContainEqual({
+        tabId: 56,
+        kind: 'idle',
+      })
+    })
+
+    // 6. Desktop UI resyncOverlay also forces the real control state onto the active extension tab.
+    const updatesBeforeResync = ext.overlayUpdates.length
+    external.resyncOverlay('s1')
+    await vi.waitFor(() => {
+      expect(ext.overlayUpdates.slice(updatesBeforeResync)).toEqual([{ tabId: 56, kind: 'idle' }])
+    })
+  })
+
+  it('retries transient extension overlay.update failures, recovers on tabUpdated, and clears stranded overlays on reconnect (#7588)', async () => {
+    const { external, tools, server } = await setup({
+      transport: 'tcp',
+      extensionOverlayRetryMs: 25,
+    })
+
+    const ext = new MockExtensionClient()
+    ext.tabs.set(70, {
+      tabId: 70,
+      windowId: 1,
+      title: 'Dashboard',
+      url: 'https://dash.example.com',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('prof-retry', 'Work')
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(1)
+    })
+
+    external.setSessionEngine('s-retry', 'extension')
+    await external.shareTab('s-retry', 'ext:prof-retry:70', { makeActive: true })
+    expect('result' in (await tools.call(1, 's-retry', 'browser_snapshot', {}))).toBe(true)
+    ext.send({ type: 'userAction', action: 'takeOver', tabId: 70 })
+    await vi.waitFor(() => {
+      expect(tools.control('s-retry').kind).toBe('you')
+    })
+
+    // 1. Transient failure on idle overlay.update automatically retries once after extensionOverlayRetryMs.
+    ext.failNextIdleOverlayUpdates = 1
+    const updatesBeforeTransient = ext.overlayUpdates.length
+    tools.turnEnded('s-retry')
+    await vi.waitFor(() => {
+      const idleAttempts = ext.overlayUpdates
+        .slice(updatesBeforeTransient)
+        .filter((u) => u.tabId === 70 && u.kind === 'idle')
+      expect(idleAttempts.length).toBe(2)
+    })
+
+    // 2. If both initial send and single timer retry fail (e.g. long navigation), next tabUpdated heals it.
+    expect('result' in (await tools.call(2, 's-retry', 'browser_snapshot', {}))).toBe(true)
+    ext.failNextIdleOverlayUpdates = 2
+    const updatesBeforeNavHeal = ext.overlayUpdates.length
+    tools.turnEnded('s-retry')
+    await vi.waitFor(() => {
+      const idleAttempts = ext.overlayUpdates
+        .slice(updatesBeforeNavHeal)
+        .filter((u) => u.tabId === 70 && u.kind === 'idle')
+      expect(idleAttempts.length).toBe(2)
+    })
+    // Wait briefly to verify no unbounded retry timer loop fires.
+    await new Promise((r) => setTimeout(r, 60))
+    expect(
+      ext.overlayUpdates
+        .slice(updatesBeforeNavHeal)
+        .filter((u) => u.tabId === 70 && u.kind === 'idle').length,
+    ).toBe(2)
+
+    ext.send({
+      type: 'tabUpdated',
+      tab: { ...ext.tabs.get(70)!, url: 'https://dash.example.com/loaded' },
+    })
+    await vi.waitFor(() => {
+      const idleAttempts = ext.overlayUpdates
+        .slice(updatesBeforeNavHeal)
+        .filter((u) => u.tabId === 70 && u.kind === 'idle')
+      expect(idleAttempts.length).toBe(3)
+    })
+
+    // 3. Extension disconnect while tab 70 holds an active overlay -> reconnect sweeps tab 70 to idle.
+    expect('result' in (await tools.call(3, 's-retry', 'browser_snapshot', {}))).toBe(true)
+    ext.send({ type: 'userAction', action: 'takeOver', tabId: 70 })
+    await vi.waitFor(() => {
+      expect(tools.control('s-retry').kind).toBe('you')
+    })
+
+    ext.close()
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(0)
+      expect(tools.control('s-retry').kind).toBe('idle')
+    })
+
+    const extReconnected = new MockExtensionClient()
+    extReconnected.tabs.set(70, {
+      tabId: 70,
+      windowId: 1,
+      title: 'Dashboard',
+      url: 'https://dash.example.com/loaded',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    await extReconnected.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => extReconnected.close())
+    extReconnected.hello('prof-retry', 'Work')
+
+    await vi.waitFor(() => {
+      expect(extReconnected.overlayUpdates).toContainEqual({ tabId: 70, kind: 'idle' })
+    })
+  })
+
+  it('classifies extension debuggerDetached reasons accurately across foreground, background, DevTools, and legacy builds (#7001)', () => {
+    expect(classifyExtensionDebuggerDetach(10, 'replaced_with_devtools')).toBe('takeover_confirmed')
+    expect(
+      classifyExtensionDebuggerDetach(10, 'canceled_by_user', {
+        devtoolsAttached: true,
+        windowFocused: false,
+      }),
+    ).toBe('takeover_confirmed')
+    expect(
+      classifyExtensionDebuggerDetach(10, 'canceled_by_user', {
+        selfInitiated: true,
+        tabActive: true,
+        windowFocused: true,
+      }),
+    ).toBe('ignore')
+    expect(
+      classifyExtensionDebuggerDetach(10, 'background_detach', {
+        rawReason: 'canceled_by_user',
+        tabActive: false,
+        windowFocused: false,
+      }),
+    ).toBe('ignore')
+    expect(
+      classifyExtensionDebuggerDetach(10, 'canceled_by_user', {
+        tabActive: false,
+        windowFocused: true,
+        activeTabId: 20,
+      }),
+    ).toBe('ignore')
+    expect(
+      classifyExtensionDebuggerDetach(10, 'canceled_by_user', {
+        tabActive: true,
+        windowFocused: false,
+      }),
+    ).toBe('ignore')
+    expect(
+      classifyExtensionDebuggerDetach(10, 'canceled_by_user', {
+        tabActive: true,
+        windowFocused: true,
+        activeTabId: 20,
+      }),
+    ).toBe('ignore')
+    expect(
+      classifyExtensionDebuggerDetach(10, 'canceled_by_user', {
+        tabActive: true,
+        windowFocused: true,
+        activeTabId: 10,
+      }),
+    ).toBe('takeover_foreground_cancel')
+    expect(classifyExtensionDebuggerDetach(10, 'canceled_by_user')).toBe('verify_legacy_active')
+    expect(classifyExtensionDebuggerDetach(10, 'target_closed')).toBe('ignore')
+    expect(classifyExtensionDebuggerDetach(10, 'self_detached')).toBe('ignore')
+  })
+
+  it('keeps agent running when user switches to other tabs in Dia/Chrome across new and legacy extensions (#7001)', async () => {
+    const { external, tools, handedBack, server } = await setup({
+      transport: 'tcp',
+      tabSwitchDetachReconcileMs: 500,
+    })
+
+    const ext = new MockExtensionClient()
+    ext.tabs.set(55, {
+      tabId: 55,
+      windowId: 1,
+      title: 'Controlled Tab',
+      url: 'https://app.example.com/compose',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    ext.tabs.set(56, {
+      tabId: 56,
+      windowId: 1,
+      title: 'Secondary Shared Tab',
+      url: 'https://docs.example.com/guide',
+      active: false,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    ext.tabs.set(60, {
+      tabId: 60,
+      windowId: 1,
+      title: 'Personal Browsing Tab',
+      url: 'https://news.example.com',
+      active: false,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('dia-work', 'Default', { browserId: 'dia', browserName: 'Dia' })
+
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(1)
+    })
+
+    external.setSessionEngine('s1', 'extension')
+    await external.shareTab('s1', 'ext:dia-work:56', { makeActive: false })
+    await external.shareTab('s1', 'ext:dia-work:55', { makeActive: true })
+
+    expect('result' in (await tools.call(1, 's1', 'browser_snapshot', {}))).toBe(true)
+    expect(tools.control('s1').kind).toBe('agent')
+    expect(external.agentTab('s1')).toBe('ext:dia-work:55')
+
+    // 1. New extension (v0.1.5): user switches to tab 60 and Dia detaches background tab 55.
+    ext.tabs.get(55)!.active = false
+    ext.tabs.get(60)!.active = true
+    ext.attached.delete(55)
+    ext.send({ type: 'tabActivated', tabId: 60, windowId: 1 })
+    ext.send({
+      type: 'debuggerDetached',
+      tabId: 55,
+      reason: 'background_detach',
+      rawReason: 'canceled_by_user',
+      tabActive: false,
+      windowFocused: false,
+      activeTabId: 60,
+      devtoolsAttached: false,
+      selfInitiated: false,
+    })
+    await new Promise((r) => setTimeout(r, 30))
+    expect(tools.control('s1').kind).toBe('agent')
+    // Next agent tool call silently reattaches in background without user_has_control.
+    expect('result' in (await tools.call(2, 's1', 'browser_snapshot', {}))).toBe(true)
+    expect(ext.attached.has(55)).toBe(true)
+    expect(tools.control('s1').kind).toBe('agent')
+
+    // 2. Raw canceled_by_user with windowFocused: false (another browser window or app focused) must not pause.
+    ext.attached.delete(55)
+    ext.send({
+      type: 'debuggerDetached',
+      tabId: 55,
+      reason: 'canceled_by_user',
+      tabActive: true,
+      windowFocused: false,
+      devtoolsAttached: false,
+      selfInitiated: false,
+    })
+    await new Promise((r) => setTimeout(r, 30))
+    expect(tools.control('s1').kind).toBe('agent')
+    expect('result' in (await tools.call(3, 's1', 'browser_snapshot', {}))).toBe(true)
+
+    // 3. Dia event-order race: canceled_by_user arrives moments before tabActivated(60) in the same window.
+    ext.attached.delete(55)
+    ext.send({
+      type: 'debuggerDetached',
+      tabId: 55,
+      reason: 'canceled_by_user',
+      tabActive: true,
+      windowFocused: true,
+      activeTabId: 55,
+      devtoolsAttached: false,
+      selfInitiated: false,
+    })
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('you')
+    })
+    ext.send({ type: 'tabActivated', tabId: 60, windowId: 1 })
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('agent')
+    })
+    expect(handedBack).not.toHaveBeenCalled()
+    expect('result' in (await tools.call(4, 's1', 'browser_snapshot', {}))).toBe(true)
+
+    // 4. Backward compatibility with legacy extension (<= 0.1.4): raw canceled_by_user with no metadata
+    //    while tab 55 is inactive must probe tabs.list and NOT pause the agent.
+    ext.tabs.get(55)!.active = false
+    ext.tabs.get(60)!.active = true
+    ext.attached.delete(55)
+    ext.send({ type: 'debuggerDetached', tabId: 55, reason: 'canceled_by_user' })
+    await new Promise((r) => setTimeout(r, 50))
+    expect(tools.control('s1').kind).toBe('agent')
+    expect('result' in (await tools.call(5, 's1', 'browser_snapshot', {}))).toBe(true)
+
+    // 5. Actions on other tabs (tabless takeOver, unrelated tab 60, secondary shared tab 56) never pause tab 55.
+    ext.send({ type: 'userAction', action: 'takeOver' })
+    ext.send({ type: 'userAction', action: 'takeOver', tabId: 60 })
+    ext.send({ type: 'userAction', action: 'takeOver', tabId: 56 })
+    ext.send({ type: 'userAction', action: 'detachTab', tabId: 56 })
+    ext.send({ type: 'debuggerDetached', tabId: 56, reason: 'replaced_with_devtools' })
+    await new Promise((r) => setTimeout(r, 40))
+    expect(tools.control('s1').kind).toBe('agent')
+
+    // 6. Legacy extension (<= 0.1.4) raw canceled_by_user while user IS actively on controlled tab 55 pauses tab 55.
+    ext.tabs.get(55)!.active = true
+    ext.tabs.get(60)!.active = false
+    ext.attached.delete(55)
+    ext.send({ type: 'debuggerDetached', tabId: 55, reason: 'canceled_by_user' })
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('you')
+    })
+    ext.send({ type: 'userAction', action: 'handBack', tabId: 55 })
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('agent')
+    })
+    expect('result' in (await tools.call(6, 's1', 'browser_snapshot', {}))).toBe(true)
+
+    // 7. Chrome 130+ DevTools takeover (canceled_by_user + devtoolsAttached: true, even with unfocused window)
+    //    marks controlled tab 55 as taken over and is NOT reverted by switching tabs afterwards.
+    ext.attached.delete(55)
+    ext.send({
+      type: 'debuggerDetached',
+      tabId: 55,
+      reason: 'canceled_by_user',
+      tabActive: true,
+      windowFocused: false,
+      devtoolsAttached: true,
+      selfInitiated: false,
+    })
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('you')
+    })
+    ext.send({ type: 'tabActivated', tabId: 60, windowId: 1 })
+    await new Promise((r) => setTimeout(r, 40))
+    expect(tools.control('s1').kind).toBe('you')
+  })
+
+  it('isolates per-tab control states in stateSync.tabControls across concurrent sessions and clears takeover on revoke (#7001)', async () => {
+    const { external, tools, server } = await setup({ transport: 'tcp' })
+
+    const ext = new MockExtensionClient()
+    ext.tabs.set(10, {
+      tabId: 10,
+      windowId: 1,
+      title: 'Session 1 Tab',
+      url: 'https://s1.example.com',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    ext.tabs.set(11, {
+      tabId: 11,
+      windowId: 1,
+      title: 'Session 1 Idle Tab',
+      url: 'https://s1-idle.example.com',
+      active: false,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    ext.tabs.set(20, {
+      tabId: 20,
+      windowId: 1,
+      title: 'Session 2 Tab',
+      url: 'https://s2.example.com',
+      active: false,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    ext.tabs.set(30, {
+      tabId: 30,
+      windowId: 1,
+      title: 'User Private Tab',
+      url: 'https://private.example.com',
+      active: false,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('dia-multi', 'Work', { browserId: 'dia', browserName: 'Dia' })
+
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(1)
+    })
+
+    external.setSessionEngine('s1', 'extension')
+    external.setSessionEngine('s2', 'extension')
+    await external.shareTab('s1', 'ext:dia-multi:11', { makeActive: false })
+    await external.shareTab('s1', 'ext:dia-multi:10', { makeActive: true })
+    await external.shareTab('s2', 'ext:dia-multi:20', { makeActive: true })
+
+    expect('result' in (await tools.call(1, 's1', 'browser_snapshot', {}))).toBe(true)
+    expect('result' in (await tools.call(2, 's2', 'browser_snapshot', {}))).toBe(true)
+
+    await vi.waitFor(() => {
+      const latest = ext.receivedStates.at(-1) as {
+        tabControls?: Array<{ tabId: number; sessionId: string; controlKind: string }>
+      }
+      expect(latest?.tabControls).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ tabId: 10, sessionId: 's1', controlKind: 'agent' }),
+          expect.objectContaining({ tabId: 20, sessionId: 's2', controlKind: 'agent' }),
+        ]),
+      )
+      // Idle owned/shared tab 11 and private tab 30 must not appear in tabControls.
+      expect(latest?.tabControls?.map((c) => c.tabId)).not.toContain(11)
+      expect(latest?.tabControls?.map((c) => c.tabId)).not.toContain(30)
+    })
+
+    // Taking over tab 10 pauses ONLY s1; s2 continues operating tab 20 uninterrupted.
+    ext.send({ type: 'userAction', action: 'takeOver', tabId: 10 })
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('you')
+      expect(tools.control('s2').kind).toBe('agent')
+      const latest = ext.receivedStates.at(-1) as {
+        tabControls?: Array<{ tabId: number; sessionId: string; controlKind: string }>
+      }
+      expect(latest?.tabControls).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ tabId: 10, sessionId: 's1', controlKind: 'you' }),
+          expect.objectContaining({ tabId: 20, sessionId: 's2', controlKind: 'agent' }),
+        ]),
+      )
+    })
+
+    expect('result' in (await tools.call(3, 's2', 'browser_snapshot', {}))).toBe(true)
+    expect(tools.control('s1').kind).toBe('you')
+    expect(tools.control('s2').kind).toBe('agent')
+
+    // Revoking taken-over tab 10 clears takeover instead of leaking 'you' onto s1's remaining tab 11.
+    await external.revokeTab('s1', 'ext:dia-multi:10')
+    expect(tools.control('s1').kind).toBe('idle')
+    expect(external.agentTab('s1')).toBe('ext:dia-multi:11')
+    expect(tools.control('s2').kind).toBe('agent')
+  })
 })
 
 describe('ExtensionServer multi-instance socket protection (#5593)', () => {
@@ -2173,5 +2792,52 @@ describe('ExtensionServer multi-instance socket protection (#5593)', () => {
       expect(ext.receivedStates.length).toBeGreaterThan(countBefore)
     })
     expect((ext.receivedStates.at(-1) as Record<string, unknown>).extensionUpdate).toBeNull()
+  })
+
+  it('logs a warning instead of silently swallowing errors when startExtensionHost registration throws (#7550)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-ext-reg-warn-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const log = vi.fn()
+    const external = new ExternalBrowserManager({
+      env: {
+        platform: 'darwin',
+        home: dir,
+        localAppData: null,
+        configHome: null,
+        programFiles: [],
+      },
+      appVersion: '0.1.85',
+      settings: () => ({ ...DEFAULT_SETTINGS }),
+      control: () => IDLE_CONTROL,
+      isInjecting: () => false,
+      gateControl: () => Promise.resolve(),
+      checkOrigin: async () => 'allow',
+      needsOriginApproval: () => false,
+      watchTarget: vi.fn(),
+      reattachedTarget: vi.fn(),
+      forgetTarget: vi.fn(),
+      dialogOpened: vi.fn(),
+      userTakeOver: vi.fn(),
+      userHandBack: vi.fn(),
+      userAnswerAsk: vi.fn(),
+      agentTabClosed: vi.fn(),
+      onSessionState: vi.fn(),
+      log,
+      registerHost: async () => {
+        throw new Error('EPERM: rename failed')
+      },
+      extensionServerOptions: {
+        transport: 'tcp',
+        connectFilePath: join(dir, 'browser-host.txt'),
+      },
+    })
+    await external.startExtensionHost()
+    cleanups.push(() => external.shutdown())
+
+    expect(log).toHaveBeenCalledWith(
+      'warn',
+      expect.stringContaining('Could not register Native Messaging host: EPERM: rename failed'),
+    )
+    expect((await external.status()).nativeHostRegistered).toBe(false)
   })
 })

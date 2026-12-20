@@ -14,6 +14,8 @@ import {
   detailedModelRows,
   detailedProjectRows,
   figures,
+  fromCache,
+  matchesAgentFilter,
   metricValue,
   oneDay,
   tokenParts,
@@ -71,7 +73,10 @@ export function isoLocalDay(timestamp: number): string {
 
 function isoLocalHour(timestamp: number): string {
   const date = new Date(timestamp)
-  return `${isoLocalDay(timestamp)} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`
+  const offset = -date.getTimezoneOffset()
+  const sign = offset >= 0 ? '+' : '-'
+  const abs = Math.abs(offset)
+  return `${isoLocalDay(timestamp)} ${pad2(date.getHours())}:${pad2(date.getMinutes())}${sign}${pad2(Math.floor(abs / 60))}:${pad2(abs % 60)}`
 }
 
 /** Suggested file stem (without extension) for the active range. */
@@ -266,7 +271,7 @@ export function formatUsageJson(input: UsageExportInput): string {
     estimatedCostUsd: null as number | null,
   }))
   for (const row of page.summary.clock) {
-    if (filters.agent !== 'all' && row.agentId !== filters.agent) continue
+    if (!matchesAgentFilter(row.agentId, filters.agent)) continue
     const bucket = clockBuckets[row.hour]
     if (!bucket) continue
     bucket.tokens += partsTotal(row)
@@ -295,6 +300,8 @@ export function formatUsageJson(input: UsageExportInput): string {
     unpricedTokens: parts.unpricedTokens,
   })
 
+  const cacheOfTotal = fromCache(data.facts.parts).share
+
   const payload = {
     schemaVersion: 1,
     exportedAt,
@@ -317,6 +324,7 @@ export function formatUsageJson(input: UsageExportInput): string {
       tokens: data.facts.tokens,
       ...formatParts(data.facts.parts),
       cacheShare: data.facts.cacheShare === null ? null : roundNumber(data.facts.cacheShare, 4),
+      cacheShareOfTotal: cacheOfTotal === null ? null : roundNumber(cacheOfTotal, 4),
       activeDays: data.facts.activeDays,
       days: data.facts.days,
     },
@@ -355,11 +363,16 @@ export function formatUsageJson(input: UsageExportInput): string {
       unit: data.seriesUnit,
       points: data.series.map((point) => ({
         at: point.at,
+        timestamp: point.timestamp,
         agents: point.agents,
         tokens: point.tokens,
         ...formatParts(point.parts),
         share: point.share === null ? null : roundNumber(point.share, 4),
       })),
+    },
+    timeOfDayRange: {
+      from: isoLocalDay(page.clock.from),
+      to: isoLocalDay(addDays(page.clock.to, -1)),
     },
     timeOfDay: clockBuckets,
   }

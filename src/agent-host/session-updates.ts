@@ -86,6 +86,8 @@ export type SubagentState =
       stopReason: string | null
       error: { message: string; detail?: string } | null
       tokens: TokenTotals | null
+      /** Model used for the completed subagent turn when the harness reports it. */
+      model?: string | null
     }
   | { kind: 'unknown' }
   | { kind: 'cleared' }

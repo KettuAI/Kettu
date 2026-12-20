@@ -84,7 +84,12 @@ export interface PluginRecord {
   skipped: PluginSkippedSkill[]
   /** The skills and servers that were on when the plugin was turned off, turned on again with it. */
   wasOn: string[]
-  previous: { dir: string; version: string | null; revision: string | null } | null
+  previous: {
+    dir: string
+    version: string | null
+    revision: string | null
+    automatic?: boolean
+  } | null
   held: PluginHeldUpdate | null
   availableUpdate?: PluginAvailableUpdate | null
   /** The revision the user declined or rolled back from, which no check installs again. */
@@ -566,6 +571,7 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
             dir: raw.previous.dir,
             version: nullableText(raw.previous.version),
             revision: nullableText(raw.previous.revision),
+            ...(raw.previous.automatic === true ? { automatic: true } : {}),
           }
         : null
     plugins[id] = {

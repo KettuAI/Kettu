@@ -109,7 +109,9 @@ export function BreakdownCard({
   const tokenUnit = useTokenUnit()
   const color = useAgentColor()
   const groupings: Grouping[] =
-    agent === 'all' ? ['model', 'project', 'agent', 'type'] : ['model', 'project', 'type']
+    agent === 'all' || (Array.isArray(agent) && agent.length > 1)
+      ? ['model', 'project', 'agent', 'type']
+      : ['model', 'project', 'type']
   const [innerGrouping, setInnerGrouping] = useState<Grouping>(defaultGrouping)
   const chosen = controlledGrouping ?? innerGrouping
   const grouping = groupings.includes(chosen) ? chosen : 'model'
@@ -166,7 +168,7 @@ export function BreakdownCard({
     )
     const nameOf = (row: BreakdownRow) =>
       grouping === 'agent'
-        ? usageAgentName(row.key as AgentId)
+        ? usageAgentName(row.key as AgentId, summary.agents)
         : grouping === 'project'
           ? (row.name ?? t('breakdown.noProject'))
           : (row.name ?? t('breakdown.unknownModel'))

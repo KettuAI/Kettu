@@ -1,5 +1,5 @@
 import { writeFileSync } from 'node:fs'
-import { access, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { access, link, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { compactDiffItem } from '@shared/diff-hunks'
@@ -8,7 +8,8 @@ import type * as acp from '@agentclientprotocol/sdk/unstable'
 import { inWholeFile } from './acp/agy-tools'
 import { toolContent } from './acp/mapper'
 import { diffHunks } from './codex/mapper'
-import { applyTurnUndo, previewTurnUndo } from './turn-undo'
+import type { InPlaceHandle } from './files'
+import { applyTurnUndo, collectTurnFileOps, previewTurnUndo } from './turn-undo'
 import { tempFolder } from './testing/temp'
 
 const dirs: string[] = []
@@ -1276,5 +1277,975 @@ describe('turn-undo engine TOCTOU digest revalidation (#6333)', () => {
     expect(result.changedPaths).toEqual(['first.ts', 'second.ts'])
     expect(await readFile(first, 'utf8')).toBe('first-external-newer\n')
     expect(await readFile(second, 'utf8')).toBe('second-external-newer\n')
+  })
+})
+
+function errno(code: string, syscall: string): NodeJS.ErrnoException {
+  const error = new Error(`${code}: ${syscall}`) as NodeJS.ErrnoException
+  error.code = code
+  error.syscall = syscall
+  return error
+}
+
+function wrapRealHandle(handle: InPlaceHandle, overrides: Partial<InPlaceHandle>): InPlaceHandle {
+  return {
+    stat: () => handle.stat(),
+    read: (buffer, offset, length, position) => handle.read(buffer, offset, length, position),
+    write: (buffer, offset, length, position) => handle.write(buffer, offset, length, position),
+    truncate: (len) => handle.truncate(len),
+    sync: () => handle.sync(),
+    ...overrides,
+  }
+}
+
+describe('turn-undo engine in-place writes (#7597)', () => {
+  it('completes chunked short writes (3+3+2) across hardlinks without pre-truncating and preserves inode', async () => {
+    const root = await makeWorkspace()
+    const pathA = path.join(root, 'a.ts')
+    const pathB = path.join(root, 'b.ts')
+    await writeFile(pathA, 'old', 'utf8')
+    await link(pathA, pathB)
+
+    const beforeStatA = await stat(pathA)
+    const beforeStatB = await stat(pathB)
+    expect(beforeStatA.ino).toBe(beforeStatB.ino)
+    expect(beforeStatA.nlink).toBe(2)
+
+    const entries = [
+      tool({
+        id: 't-short-write',
+        content: [{ type: 'diff', path: pathA, oldText: 'abcdefgh', newText: 'old' }],
+      }),
+    ]
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+
+    const events: string[] = []
+    const chunksWritten: number[] = []
+    const result = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+      wrapInPlaceHandle: (raw) =>
+        wrapRealHandle(raw, {
+          write: async (buffer, offset, length, position) => {
+            const written = await raw.write(buffer, offset, Math.min(length, 3), position)
+            chunksWritten.push(written.bytesWritten)
+            events.push(`write:${written.bytesWritten}@${position}`)
+            return written
+          },
+          truncate: async (len) => {
+            events.push(`truncate:${len}`)
+            await raw.truncate(len)
+          },
+          sync: async () => {
+            events.push('sync')
+            await raw.sync()
+          },
+        }),
+    })
+
+    expect(result).toEqual({
+      status: 'applied',
+      revertedFiles: ['a.ts'],
+      deletedFiles: [],
+      restoredFiles: [],
+    })
+    expect(chunksWritten).toEqual([3, 3, 2])
+    expect(events).toEqual(['write:3@0', 'write:3@3', 'write:2@6', 'truncate:8', 'sync'])
+    expect(await readFile(pathA, 'utf8')).toBe('abcdefgh')
+    expect(await readFile(pathB, 'utf8')).toBe('abcdefgh')
+
+    const afterStatA = await stat(pathA)
+    const afterStatB = await stat(pathB)
+    expect(afterStatA.ino).toBe(beforeStatA.ino)
+    expect(afterStatB.ino).toBe(beforeStatA.ino)
+    expect(afterStatA.nlink).toBe(2)
+  })
+
+  it('handles long-to-short, non-empty-to-empty, and empty-to-non-empty chunked overwrites across hardlinks', async () => {
+    const root = await makeWorkspace()
+    const pathA = path.join(root, 'resize-a.ts')
+    const pathB = path.join(root, 'resize-b.ts')
+    await writeFile(pathA, 'abcdefgh\n', 'utf8')
+    await link(pathA, pathB)
+    const originalIno = (await stat(pathA)).ino
+
+    // 1. Long -> short (1-byte short writes, then old tail truncated cleanly).
+    const shrinkEntries = [
+      tool({
+        id: 't-shrink',
+        content: [{ type: 'diff', path: pathA, oldText: 'xy\n', newText: 'abcdefgh\n' }],
+      }),
+    ]
+    const shrinkPreview = await previewTurnUndo({
+      workRoot: root,
+      entries: shrinkEntries,
+      platform: process.platform,
+    })
+    const shrinkChunks: number[] = []
+    const shrinkResult = await applyTurnUndo({
+      workRoot: root,
+      entries: shrinkEntries,
+      expectedDigests: shrinkPreview.fileDigests,
+      platform: process.platform,
+      wrapInPlaceHandle: (raw) =>
+        wrapRealHandle(raw, {
+          write: async (buffer, offset, length, position) => {
+            const written = await raw.write(buffer, offset, Math.min(length, 1), position)
+            shrinkChunks.push(written.bytesWritten)
+            return written
+          },
+        }),
+    })
+    expect(shrinkResult.status).toBe('applied')
+    expect(shrinkChunks).toEqual([1, 1, 1])
+    expect(await readFile(pathA, 'utf8')).toBe('xy\n')
+    expect(await readFile(pathB, 'utf8')).toBe('xy\n')
+    expect((await stat(pathA)).ino).toBe(originalIno)
+    expect((await stat(pathB)).ino).toBe(originalIno)
+
+    // 2. Non-empty -> empty.
+    const emptyEntries = [
+      tool({
+        id: 't-empty',
+        content: [{ type: 'diff', path: pathA, oldText: '', newText: 'xy\n' }],
+      }),
+    ]
+    const emptyPreview = await previewTurnUndo({
+      workRoot: root,
+      entries: emptyEntries,
+      platform: process.platform,
+    })
+    const emptyEvents: string[] = []
+    const emptyResult = await applyTurnUndo({
+      workRoot: root,
+      entries: emptyEntries,
+      expectedDigests: emptyPreview.fileDigests,
+      platform: process.platform,
+      wrapInPlaceHandle: (raw) =>
+        wrapRealHandle(raw, {
+          write: async (buffer, offset, length, position) => {
+            emptyEvents.push(`write:${length}`)
+            return raw.write(buffer, offset, length, position)
+          },
+          truncate: async (len) => {
+            emptyEvents.push(`truncate:${len}`)
+            await raw.truncate(len)
+          },
+          sync: async () => {
+            emptyEvents.push('sync')
+            await raw.sync()
+          },
+        }),
+    })
+    expect(emptyResult.status).toBe('applied')
+    expect(emptyEvents).toEqual(['truncate:0', 'sync'])
+    expect(await readFile(pathA, 'utf8')).toBe('')
+    expect(await readFile(pathB, 'utf8')).toBe('')
+    expect((await stat(pathA)).ino).toBe(originalIno)
+
+    // 3. Empty -> non-empty (chunked growth).
+    const growEntries = [
+      tool({
+        id: 't-grow',
+        content: [{ type: 'diff', path: pathA, oldText: 'restored-body\n', newText: '' }],
+      }),
+    ]
+    const growPreview = await previewTurnUndo({
+      workRoot: root,
+      entries: growEntries,
+      platform: process.platform,
+    })
+    const growChunks: number[] = []
+    const growResult = await applyTurnUndo({
+      workRoot: root,
+      entries: growEntries,
+      expectedDigests: growPreview.fileDigests,
+      platform: process.platform,
+      wrapInPlaceHandle: (raw) =>
+        wrapRealHandle(raw, {
+          write: async (buffer, offset, length, position) => {
+            const written = await raw.write(buffer, offset, Math.min(length, 4), position)
+            growChunks.push(written.bytesWritten)
+            return written
+          },
+        }),
+    })
+    expect(growResult.status).toBe('applied')
+    expect(growChunks).toEqual([4, 4, 4, 2])
+    expect(await readFile(pathA, 'utf8')).toBe('restored-body\n')
+    expect(await readFile(pathB, 'utf8')).toBe('restored-body\n')
+    expect((await stat(pathA)).ino).toBe(originalIno)
+    expect((await stat(pathB)).ino).toBe(originalIno)
+  })
+
+  it('rejects zero-progress and out-of-range bytesWritten and restores original content across hardlinks', async () => {
+    const root = await makeWorkspace()
+    const pathA = path.join(root, 'zero-a.ts')
+    const pathB = path.join(root, 'zero-b.ts')
+    await writeFile(pathA, 'original-data', 'utf8')
+    await link(pathA, pathB)
+    const originalIno = (await stat(pathA)).ino
+
+    const entries = [
+      tool({
+        id: 't-zero',
+        content: [{ type: 'diff', path: pathA, oldText: 'abcdefgh', newText: 'original-data' }],
+      }),
+    ]
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+
+    // 1. Permanent zero-progress from the first write: original content is never pre-truncated.
+    await expect(
+      applyTurnUndo({
+        workRoot: root,
+        entries,
+        expectedDigests: preview.fileDigests,
+        platform: process.platform,
+        wrapInPlaceHandle: (raw) =>
+          wrapRealHandle(raw, {
+            write: async () => ({ bytesWritten: 0 }),
+          }),
+      }),
+    ).rejects.toThrow(/no progress/i)
+    expect(await readFile(pathA, 'utf8')).toBe('original-data')
+    expect(await readFile(pathB, 'utf8')).toBe('original-data')
+    expect((await stat(pathA)).ino).toBe(originalIno)
+    expect((await stat(pathB)).ino).toBe(originalIno)
+
+    // 2. Partial write (3 bytes) followed by a one-shot zero-progress call: rollback restores original.
+    let zeroCall = 0
+    await expect(
+      applyTurnUndo({
+        workRoot: root,
+        entries,
+        expectedDigests: preview.fileDigests,
+        platform: process.platform,
+        wrapInPlaceHandle: (raw) =>
+          wrapRealHandle(raw, {
+            write: async (buffer, offset, length, position) => {
+              zeroCall++
+              if (zeroCall === 2) return { bytesWritten: 0 }
+              return raw.write(buffer, offset, Math.min(length, 3), position)
+            },
+          }),
+      }),
+    ).rejects.toThrow(/no progress/i)
+    expect(await readFile(pathA, 'utf8')).toBe('original-data')
+    expect(await readFile(pathB, 'utf8')).toBe('original-data')
+    expect((await stat(pathA)).ino).toBe(originalIno)
+
+    // 3. Out-of-range bytesWritten after partial write: rejects and rolls back cleanly.
+    for (const bad of [-1, 99, Number.NaN]) {
+      let rangeCall = 0
+      await expect(
+        applyTurnUndo({
+          workRoot: root,
+          entries,
+          expectedDigests: preview.fileDigests,
+          platform: process.platform,
+          wrapInPlaceHandle: (raw) =>
+            wrapRealHandle(raw, {
+              write: async (buffer, offset, length, position) => {
+                rangeCall++
+                if (rangeCall === 2) return { bytesWritten: bad }
+                return raw.write(buffer, offset, Math.min(length, 3), position)
+              },
+            }),
+        }),
+      ).rejects.toThrow(/invalid bytesWritten/i)
+      expect(await readFile(pathA, 'utf8')).toBe('original-data')
+      expect(await readFile(pathB, 'utf8')).toBe('original-data')
+      expect((await stat(pathA)).ino).toBe(originalIno)
+    }
+  })
+
+  it('rolls back failing in-place file and earlier applied hardlinked files on mid-write error without masking error', async () => {
+    const root = await makeWorkspace()
+    const firstA = path.join(root, 'first-a.ts')
+    const firstB = path.join(root, 'first-b.ts')
+    const secondA = path.join(root, 'second-a.ts')
+    const secondB = path.join(root, 'second-b.ts')
+    await writeFile(firstA, 'first-after\n', 'utf8')
+    await link(firstA, firstB)
+    await writeFile(secondA, 'second-after-original\n', 'utf8')
+    await link(secondA, secondB)
+
+    const firstIno = (await stat(firstA)).ino
+    const secondIno = (await stat(secondA)).ino
+
+    const entries = [
+      tool({
+        id: 't-multi-inplace',
+        content: [
+          { type: 'diff', path: firstA, oldText: 'first-before\n', newText: 'first-after\n' },
+          {
+            type: 'diff',
+            path: secondA,
+            oldText: 'second-before\n',
+            newText: 'second-after-original\n',
+          },
+        ],
+      }),
+    ]
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+
+    const enospc = errno('ENOSPC', 'write')
+    let secondCalls = 0
+    await expect(
+      applyTurnUndo({
+        workRoot: root,
+        entries,
+        expectedDigests: preview.fileDigests,
+        platform: process.platform,
+        wrapInPlaceHandle: (raw, targetPath) =>
+          wrapRealHandle(raw, {
+            write: async (buffer, offset, length, position) => {
+              if (path.basename(targetPath) === 'second-a.ts') {
+                secondCalls++
+                if (secondCalls === 2) throw enospc
+              }
+              return raw.write(buffer, offset, Math.min(length, 3), position)
+            },
+          }),
+      }),
+    ).rejects.toBe(enospc)
+
+    // Both the failing in-place file (never added to applied[]) and the earlier applied file roll back.
+    expect(await readFile(firstA, 'utf8')).toBe('first-after\n')
+    expect(await readFile(firstB, 'utf8')).toBe('first-after\n')
+    expect(await readFile(secondA, 'utf8')).toBe('second-after-original\n')
+    expect(await readFile(secondB, 'utf8')).toBe('second-after-original\n')
+    expect((await stat(firstA)).ino).toBe(firstIno)
+    expect((await stat(firstB)).ino).toBe(firstIno)
+    expect((await stat(secondA)).ino).toBe(secondIno)
+    expect((await stat(secondB)).ino).toBe(secondIno)
+
+    // Retrying with the original preview digests succeeds once the transient fault clears.
+    const retried = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+      wrapInPlaceHandle: (raw) =>
+        wrapRealHandle(raw, {
+          write: (buffer, offset, length, position) =>
+            raw.write(buffer, offset, Math.min(length, 3), position),
+        }),
+    })
+    expect(retried.status).toBe('applied')
+    expect(await readFile(firstA, 'utf8')).toBe('first-before\n')
+    expect(await readFile(firstB, 'utf8')).toBe('first-before\n')
+    expect(await readFile(secondA, 'utf8')).toBe('second-before\n')
+    expect(await readFile(secondB, 'utf8')).toBe('second-before\n')
+
+    // When rollback itself fails, the original write error is still rethrown without being masked.
+    const reverseEntries = [
+      tool({
+        id: 't-persistent-fault',
+        content: [
+          { type: 'diff', path: secondA, oldText: 'next-version\n', newText: 'second-before\n' },
+        ],
+      }),
+    ]
+    const reversePreview = await previewTurnUndo({
+      workRoot: root,
+      entries: reverseEntries,
+      platform: process.platform,
+    })
+    const saveError = errno('ENOSPC', 'write')
+    const rollbackError = errno('EIO', 'write')
+    let failCalls = 0
+    await expect(
+      applyTurnUndo({
+        workRoot: root,
+        entries: reverseEntries,
+        expectedDigests: reversePreview.fileDigests,
+        platform: process.platform,
+        wrapInPlaceHandle: (raw) =>
+          wrapRealHandle(raw, {
+            write: async (buffer, offset, length, position) => {
+              failCalls++
+              if (failCalls === 1) return raw.write(buffer, offset, Math.min(length, 3), position)
+              if (failCalls === 2) throw saveError
+              throw rollbackError
+            },
+          }),
+      }),
+    ).rejects.toBe(saveError)
+  })
+
+  it('rolls back shorter, growing, truncate-fault, empty-origin, and size-mismatch failures across hardlinks', async () => {
+    const root = await makeWorkspace()
+
+    // 1. Shorter overwrite failing on sync after truncate(2) restores full 8-byte original.
+    const shortA = path.join(root, 'sync-short-a.ts')
+    const shortB = path.join(root, 'sync-short-b.ts')
+    await writeFile(shortA, 'abcdefgh', 'utf8')
+    await link(shortA, shortB)
+    const shortEntries = [
+      tool({
+        id: 't-sync-short',
+        content: [{ type: 'diff', path: shortA, oldText: 'xy', newText: 'abcdefgh' }],
+      }),
+    ]
+    const shortPreview = await previewTurnUndo({
+      workRoot: root,
+      entries: shortEntries,
+      platform: process.platform,
+    })
+    const syncError = errno('EIO', 'fsync')
+    let failedSyncOnce = false
+    await expect(
+      applyTurnUndo({
+        workRoot: root,
+        entries: shortEntries,
+        expectedDigests: shortPreview.fileDigests,
+        platform: process.platform,
+        wrapInPlaceHandle: (raw) =>
+          wrapRealHandle(raw, {
+            sync: async () => {
+              if (!failedSyncOnce) {
+                failedSyncOnce = true
+                throw syncError
+              }
+              await raw.sync()
+            },
+          }),
+      }),
+    ).rejects.toBe(syncError)
+    expect(await readFile(shortA, 'utf8')).toBe('abcdefgh')
+    expect(await readFile(shortB, 'utf8')).toBe('abcdefgh')
+
+    // 2. Growing overwrite failing on sync restores original shorter content and trims excess bytes.
+    const growA = path.join(root, 'sync-grow-a.ts')
+    const growB = path.join(root, 'sync-grow-b.ts')
+    await writeFile(growA, 'tiny', 'utf8')
+    await link(growA, growB)
+    const growEntries = [
+      tool({
+        id: 't-sync-grow',
+        content: [{ type: 'diff', path: growA, oldText: 'much-longer-payload', newText: 'tiny' }],
+      }),
+    ]
+    const growPreview = await previewTurnUndo({
+      workRoot: root,
+      entries: growEntries,
+      platform: process.platform,
+    })
+    failedSyncOnce = false
+    await expect(
+      applyTurnUndo({
+        workRoot: root,
+        entries: growEntries,
+        expectedDigests: growPreview.fileDigests,
+        platform: process.platform,
+        wrapInPlaceHandle: (raw) =>
+          wrapRealHandle(raw, {
+            sync: async () => {
+              if (!failedSyncOnce) {
+                failedSyncOnce = true
+                throw syncError
+              }
+              await raw.sync()
+            },
+          }),
+      }),
+    ).rejects.toBe(syncError)
+    expect(await readFile(growA, 'utf8')).toBe('tiny')
+    expect(await readFile(growB, 'utf8')).toBe('tiny')
+
+    // 3. Truncate failure after shorter write still restores original content without needing truncate.
+    const truncA = path.join(root, 'trunc-a.ts')
+    const truncB = path.join(root, 'trunc-b.ts')
+    await writeFile(truncA, 'abcdefgh', 'utf8')
+    await link(truncA, truncB)
+    const truncEntries = [
+      tool({
+        id: 't-trunc-fault',
+        content: [{ type: 'diff', path: truncA, oldText: 'xy', newText: 'abcdefgh' }],
+      }),
+    ]
+    const truncPreview = await previewTurnUndo({
+      workRoot: root,
+      entries: truncEntries,
+      platform: process.platform,
+    })
+    const truncateErr = errno('EIO', 'ftruncate')
+    await expect(
+      applyTurnUndo({
+        workRoot: root,
+        entries: truncEntries,
+        expectedDigests: truncPreview.fileDigests,
+        platform: process.platform,
+        wrapInPlaceHandle: (raw) =>
+          wrapRealHandle(raw, {
+            truncate: async () => {
+              throw truncateErr
+            },
+          }),
+      }),
+    ).rejects.toBe(truncateErr)
+    expect(await readFile(truncA, 'utf8')).toBe('abcdefgh')
+    expect(await readFile(truncB, 'utf8')).toBe('abcdefgh')
+
+    // 4. Empty-origin file failing mid-write rolls back cleanly to 0 bytes.
+    const emptyA = path.join(root, 'empty-a.ts')
+    const emptyB = path.join(root, 'empty-b.ts')
+    await writeFile(emptyA, '', 'utf8')
+    await link(emptyA, emptyB)
+    const emptyEntries = [
+      tool({
+        id: 't-empty-fail',
+        content: [{ type: 'diff', path: emptyA, oldText: 'abcdefgh', newText: '' }],
+      }),
+    ]
+    const emptyPreview = await previewTurnUndo({
+      workRoot: root,
+      entries: emptyEntries,
+      platform: process.platform,
+    })
+    const writeErr = errno('EIO', 'write')
+    let emptyCalls = 0
+    await expect(
+      applyTurnUndo({
+        workRoot: root,
+        entries: emptyEntries,
+        expectedDigests: emptyPreview.fileDigests,
+        platform: process.platform,
+        wrapInPlaceHandle: (raw) =>
+          wrapRealHandle(raw, {
+            write: async (buffer, offset, length, position) => {
+              emptyCalls++
+              if (emptyCalls === 2) throw writeErr
+              return raw.write(buffer, offset, Math.min(length, 3), position)
+            },
+          }),
+      }),
+    ).rejects.toBe(writeErr)
+    expect(await readFile(emptyA, 'utf8')).toBe('')
+    expect(await readFile(emptyB, 'utf8')).toBe('')
+
+    // 5. Post-sync on-disk size mismatch fails and rolls back original content.
+    const mismatchA = path.join(root, 'mismatch-a.ts')
+    const mismatchB = path.join(root, 'mismatch-b.ts')
+    await writeFile(mismatchA, 'original', 'utf8')
+    await link(mismatchA, mismatchB)
+    const mismatchEntries = [
+      tool({
+        id: 't-mismatch',
+        content: [{ type: 'diff', path: mismatchA, oldText: 'abcdefgh', newText: 'original' }],
+      }),
+    ]
+    const mismatchPreview = await previewTurnUndo({
+      workRoot: root,
+      entries: mismatchEntries,
+      platform: process.platform,
+    })
+    let statCalls = 0
+    await expect(
+      applyTurnUndo({
+        workRoot: root,
+        entries: mismatchEntries,
+        expectedDigests: mismatchPreview.fileDigests,
+        platform: process.platform,
+        wrapInPlaceHandle: (raw) =>
+          wrapRealHandle(raw, {
+            stat: async () => {
+              statCalls++
+              const info = await raw.stat()
+              // 1st stat captures backup; 2nd stat verifies synced size.
+              if (statCalls === 2) return { size: 3 }
+              return info
+            },
+          }),
+      }),
+    ).rejects.toThrow(/size mismatch/i)
+    expect(await readFile(mismatchA, 'utf8')).toBe('original')
+    expect(await readFile(mismatchB, 'utf8')).toBe('original')
+  })
+
+  it('bounds backup memory when target grows past maxBytes before in-place open and restores overwritten prefix on error', async () => {
+    const root = await makeWorkspace()
+    const bigA = path.join(root, 'big-a.ts')
+    const bigB = path.join(root, 'big-b.ts')
+    await writeFile(bigA, 'after-turn', 'utf8')
+    await link(bigA, bigB)
+
+    const entries = [
+      tool({
+        id: 't-oversized',
+        content: [{ type: 'diff', path: bigA, oldText: 'old', newText: 'after-turn' }],
+      }),
+    ]
+    const preview = await previewTurnUndo({
+      workRoot: root,
+      entries,
+      platform: process.platform,
+      maxBytes: 16,
+    })
+    expect(preview.canApply).toBe(true)
+
+    const oversized = '0123456789abcdefghijklmnopqrstuvwxyzABCD'
+    const ioError = errno('EIO', 'write')
+    let readBytesTotal = 0
+    let writeCalls = 0
+    await expect(
+      applyTurnUndo({
+        workRoot: root,
+        entries,
+        expectedDigests: preview.fileDigests,
+        platform: process.platform,
+        maxBytes: 16,
+        wrapInPlaceHandle: (raw) => {
+          // Simulate concurrent external growth past maxBytes right before the in-place backup read.
+          writeFileSync(bigA, oversized, 'utf8')
+          return wrapRealHandle(raw, {
+            read: async (buffer, offset, length, position) => {
+              const result = await raw.read(buffer, offset, length, position)
+              readBytesTotal += result.bytesRead
+              return result
+            },
+            write: async (buffer, offset, length, position) => {
+              writeCalls++
+              if (writeCalls === 2) throw ioError
+              return raw.write(buffer, offset, Math.min(length, 1), position)
+            },
+          })
+        },
+      }),
+    ).rejects.toBe(ioError)
+
+    // Only the 3-byte overwritten prefix was buffered, never the full 40-byte file.
+    expect(readBytesTotal).toBe(3)
+    expect(await readFile(bigA, 'utf8')).toBe(oversized)
+    expect(await readFile(bigB, 'utf8')).toBe(oversized)
+  })
+})
+
+describe('turn-undo engine non-diff edit planning (#7768)', () => {
+  it('blocks undo when a non-diff edit precedes a diff edit on the same file', async () => {
+    const root = await makeWorkspace()
+    const file = path.join(root, 'same.ts')
+    await writeFile(file, 'export const v = 3\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't-nondiff',
+        toolKind: 'edit',
+        locations: [{ path: file }],
+        content: [],
+      }),
+      tool({
+        id: 't-diff',
+        toolKind: 'edit',
+        content: [
+          {
+            type: 'diff',
+            path: 'same.ts',
+            oldText: 'export const v = 2',
+            newText: 'export const v = 3',
+          },
+        ],
+      }),
+    ]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(false)
+    expect(preview.affectedFiles).toHaveLength(1)
+    expect(preview.affectedFiles[0]).toMatchObject({
+      path: 'same.ts',
+      action: 'revert',
+      status: 'unsupported',
+      reason: 'missing_before_snapshot',
+      beforeText: 'export const v = 3\n',
+      afterText: null,
+      editCount: 2,
+    })
+    expect(preview.conflicts).toEqual([{ path: 'same.ts', reason: 'missing_before_snapshot' }])
+
+    const result = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(result.status).toBe('conflict')
+    expect(await readFile(file, 'utf8')).toBe('export const v = 3\n')
+
+    // Even if disk content diverged later, the file still reports the permanent missing-snapshot limitation.
+    await writeFile(file, 'export const v = 4\n', 'utf8')
+    const laterPreview = await previewTurnUndo({
+      workRoot: root,
+      entries,
+      platform: process.platform,
+    })
+    expect(laterPreview.canApply).toBe(false)
+    expect(laterPreview.affectedFiles[0]).toMatchObject({
+      path: 'same.ts',
+      action: 'revert',
+      status: 'unsupported',
+      reason: 'missing_before_snapshot',
+    })
+    expect(laterPreview.conflicts).toEqual([{ path: 'same.ts', reason: 'missing_before_snapshot' }])
+  })
+
+  it('blocks undo across files when a turn mixes diff edits and non-diff edits in either order', async () => {
+    const root = await makeWorkspace()
+    const fileA = path.join(root, 'a.ts')
+    const fileB = path.join(root, 'b.ts')
+    await writeFile(fileA, 'export const a = 2\n', 'utf8')
+    await writeFile(fileB, 'export const b = 2\n', 'utf8')
+
+    const diffEntry = tool({
+      id: 't-diff-a',
+      toolKind: 'edit',
+      content: [
+        { type: 'diff', path: fileA, oldText: 'export const a = 1', newText: 'export const a = 2' },
+      ],
+    })
+    const nonDiffEntry = tool({
+      id: 't-nondiff-b',
+      toolKind: 'edit',
+      locations: [{ path: fileB }],
+      content: [],
+    })
+
+    // Order 1: diff edit on A, then non-diff edit on B.
+    const diffFirst = await previewTurnUndo({
+      workRoot: root,
+      entries: [diffEntry, nonDiffEntry],
+      platform: process.platform,
+    })
+    expect(diffFirst.canApply).toBe(false)
+    expect(diffFirst.affectedFiles.map((f) => [f.path, f.status, f.reason])).toEqual([
+      ['a.ts', 'ready', undefined],
+      ['b.ts', 'unsupported', 'missing_before_snapshot'],
+    ])
+    expect(diffFirst.conflicts).toEqual([{ path: 'b.ts', reason: 'missing_before_snapshot' }])
+
+    const applyDiffFirst = await applyTurnUndo({
+      workRoot: root,
+      entries: [diffEntry, nonDiffEntry],
+      expectedDigests: diffFirst.fileDigests,
+      platform: process.platform,
+    })
+    expect(applyDiffFirst.status).toBe('conflict')
+    expect(await readFile(fileA, 'utf8')).toBe('export const a = 2\n')
+    expect(await readFile(fileB, 'utf8')).toBe('export const b = 2\n')
+
+    // Order 2: non-diff edit on B, then diff edit on A.
+    const nonDiffFirst = await previewTurnUndo({
+      workRoot: root,
+      entries: [nonDiffEntry, diffEntry],
+      platform: process.platform,
+    })
+    expect(nonDiffFirst.canApply).toBe(false)
+    expect(nonDiffFirst.affectedFiles.map((f) => [f.path, f.status, f.reason])).toEqual([
+      ['b.ts', 'unsupported', 'missing_before_snapshot'],
+      ['a.ts', 'ready', undefined],
+    ])
+    expect(nonDiffFirst.conflicts).toEqual([{ path: 'b.ts', reason: 'missing_before_snapshot' }])
+
+    const applyNonDiffFirst = await applyTurnUndo({
+      workRoot: root,
+      entries: [nonDiffEntry, diffEntry],
+      expectedDigests: nonDiffFirst.fileDigests,
+      platform: process.platform,
+    })
+    expect(applyNonDiffFirst.status).toBe('conflict')
+    expect(await readFile(fileA, 'utf8')).toBe('export const a = 2\n')
+    expect(await readFile(fileB, 'utf8')).toBe('export const b = 2\n')
+  })
+
+  it('records pure non-diff edits as unsupported and deduplicates repeated locations per entry', async () => {
+    const root = await makeWorkspace()
+    const notebook = path.join(root, 'analysis.ipynb')
+    await writeFile(notebook, '{"cells":[]}\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't-notebook',
+        toolKind: 'edit',
+        locations: [
+          { path: notebook, line: 1 },
+          { path: 'analysis.ipynb', line: 10 },
+        ],
+        content: [],
+      }),
+    ]
+
+    const collected = collectTurnFileOps(entries, root, process.platform)
+    expect(collected).toHaveLength(1)
+    expect(collected[0]?.ops).toEqual([{ kind: 'unsupported', reason: 'missing_before_snapshot' }])
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(false)
+    expect(preview.affectedFiles).toHaveLength(1)
+    expect(preview.affectedFiles[0]).toMatchObject({
+      path: 'analysis.ipynb',
+      action: 'revert',
+      status: 'unsupported',
+      reason: 'missing_before_snapshot',
+      editCount: 1,
+    })
+    expect(preview.conflicts).toEqual([
+      { path: 'analysis.ipynb', reason: 'missing_before_snapshot' },
+    ])
+
+    const applied = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(applied.status).toBe('conflict')
+    expect(await readFile(notebook, 'utf8')).toBe('{"cells":[]}\n')
+  })
+
+  it('preserves chronological action inference when a non-diff edit precedes create or delete diffs', async () => {
+    const root = await makeWorkspace()
+    const overwritten = path.join(root, 'overwritten.ts')
+    const removed = path.join(root, 'removed.ts')
+    await writeFile(overwritten, 'rewritten\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't-nondiff-1',
+        toolKind: 'edit',
+        locations: [{ path: overwritten }],
+        content: [],
+      }),
+      tool({
+        id: 't-write-1',
+        toolKind: 'edit',
+        content: [{ type: 'diff', path: overwritten, oldText: null, newText: 'rewritten\n' }],
+      }),
+      tool({
+        id: 't-nondiff-2',
+        toolKind: 'edit',
+        locations: [{ path: removed }],
+        content: [],
+      }),
+      tool({
+        id: 't-delete-2',
+        toolKind: 'delete',
+        content: [{ type: 'diff', path: removed, oldText: 'before-delete\n', newText: '' }],
+      }),
+    ]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(false)
+    expect(preview.affectedFiles.map((f) => [f.path, f.action, f.status, f.reason])).toEqual([
+      ['overwritten.ts', 'revert', 'unsupported', 'missing_before_snapshot'],
+      ['removed.ts', 'restore', 'unsupported', 'missing_before_snapshot'],
+    ])
+  })
+
+  it('ignores non-completed non-diff edits and attributes multi-root or out-of-workspace non-diff edits', async () => {
+    const primary = await makeWorkspace()
+    const externalRepo = await makeWorkspace()
+    const fileA = path.join(primary, 'a.ts')
+    const extB = path.join(externalRepo, 'b.ts')
+    await writeFile(fileA, 'export const a = 2\n', 'utf8')
+    await writeFile(extB, 'export const b = 2\n', 'utf8')
+
+    // Failed non-diff edit should not block a clean diff edit.
+    const failedEntries = [
+      tool({
+        id: 't-failed',
+        toolKind: 'edit',
+        status: 'failed',
+        locations: [{ path: extB }],
+        content: [],
+      }),
+      tool({
+        id: 't-clean',
+        toolKind: 'edit',
+        content: [
+          {
+            type: 'diff',
+            path: fileA,
+            oldText: 'export const a = 1',
+            newText: 'export const a = 2',
+          },
+        ],
+      }),
+    ]
+    const cleanPreview = await previewTurnUndo({
+      workRoot: primary,
+      additionalRoots: [externalRepo],
+      entries: failedEntries,
+      platform: process.platform,
+    })
+    expect(cleanPreview.canApply).toBe(true)
+    expect(cleanPreview.affectedFiles.map((f) => f.path)).toEqual(['a.ts'])
+
+    // Completed non-diff edit in an external root plus an outside-workspace path both block undo.
+    const mixedEntries = [
+      tool({
+        id: 't-ext-nondiff',
+        toolKind: 'edit',
+        locations: [{ path: extB }, { path: '../outside.ts' }],
+        content: [],
+      }),
+      tool({
+        id: 't-clean-2',
+        toolKind: 'edit',
+        content: [
+          {
+            type: 'diff',
+            path: fileA,
+            oldText: 'export const a = 1',
+            newText: 'export const a = 2',
+          },
+        ],
+      }),
+    ]
+    const mixedPreview = await previewTurnUndo({
+      workRoot: primary,
+      additionalRoots: [externalRepo],
+      entries: mixedEntries,
+      platform: process.platform,
+    })
+    expect(mixedPreview.canApply).toBe(false)
+    expect(mixedPreview.conflicts).toEqual([
+      {
+        path: `${path.basename(externalRepo)}/b.ts`,
+        rootPath: externalRepo,
+        rootName: path.basename(externalRepo),
+        reason: 'missing_before_snapshot',
+      },
+      { path: '../outside.ts', reason: 'outside_workspace' },
+    ])
+    expect(mixedPreview.roots).toEqual([
+      {
+        rootPath: externalRepo,
+        rootName: path.basename(externalRepo),
+        fileCount: 1,
+        conflictCount: 1,
+      },
+      {
+        rootPath: primary,
+        rootName: path.basename(primary),
+        fileCount: 1,
+        conflictCount: 0,
+      },
+    ])
+
+    const applied = await applyTurnUndo({
+      workRoot: primary,
+      additionalRoots: [externalRepo],
+      entries: mixedEntries,
+      expectedDigests: mixedPreview.fileDigests,
+      platform: process.platform,
+    })
+    expect(applied.status).toBe('conflict')
+    expect(await readFile(fileA, 'utf8')).toBe('export const a = 2\n')
+    expect(await readFile(extB, 'utf8')).toBe('export const b = 2\n')
   })
 })

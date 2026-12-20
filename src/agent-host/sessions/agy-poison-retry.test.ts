@@ -1,10 +1,12 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { agent, methods } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentId, ConfigOption, PatchBatch, ThreadEntry } from '@shared/thread'
 import type { StoredThread } from '../threads/model'
 import type { ThreadStore } from '../threads/store'
+import { AcpConnection, inProcessTransport } from '../acp/connection'
 import { agentOptionsFile, AgentOptionsStore } from '../agent-options'
 import type { AgentManager } from '../agents'
 import {
@@ -59,13 +61,17 @@ const AGY_OMITTED_MODEL_CONFIG = (): ConfigOption[] => [
 
 const POISONED_MODEL_ERROR =
   'unknown model key MODEL_PLACEHOLDER_M532: model not found in available models'
+const POISONED_M535_ERROR =
+  'failed to construct executor: unknown model key MODEL_PLACEHOLDER_M535: model not found'
 
 let dir: string
 let managers: SessionManager[] = []
+let connections: AcpConnection[] = []
 
 beforeEach(async () => {
   dir = await mkdtemp(path.join(tmpdir(), 'kettu-agy-poison-retry-'))
   managers = []
+  connections = []
   setLocale('en')
 })
 
@@ -73,6 +79,9 @@ afterEach(async () => {
   for (const sessions of managers.splice(0)) {
     sessions.shutdown()
     await sessions.flush()
+  }
+  for (const connection of connections.splice(0)) {
+    connection.close()
   }
   setLocale('en')
   await rm(dir, { recursive: true, force: true })
@@ -105,6 +114,7 @@ interface HarnessOptions {
     prompt: readonly PromptBlock[]
     target: SessionTarget | undefined
   }) => Promise<PromptResult>
+  connection?: AgentConnection
   pluginAttachments?: () => ReturnType<PluginHooks['attachments']>
   mcpGuide?: string
   memoryText?: string
@@ -123,60 +133,63 @@ function createHarness(options: HarnessOptions) {
   const closedSessionIds: string[] = []
   const poisonedSessions = new Set<string>()
 
-  const connection = {
-    isClosed: false,
-    closed: new Promise<void>(() => {}),
-    ownInstructions: false,
-    rootOf: (id: string) => id,
-    register: (id: string, target: SessionTarget) => {
-      targets.set(id, target)
-    },
-    unregister: (id: string, target?: SessionTarget) => {
-      if (!target || targets.get(id) === target) targets.delete(id)
-    },
-    reopen: () => {},
-    newSession: async () => {
-      newSessionCount++
-      const state = options.onNewSession?.(newSessionCount)
-      const sessionId = state?.sessionId ?? `acp-agy-${newSessionCount}`
-      if (state?.poisoned) poisonedSessions.add(sessionId)
-      return { sessionId, config: state?.config ?? AGY_HEALTHY_CONFIG() }
-    },
-    resumeSession: async () => {
-      resumeCount++
-      const state = options.onResume?.(resumeCount) ?? {
-        config: AGY_HEALTHY_CONFIG(),
-        poisoned: false,
-      }
-      currentPoisoned = state.poisoned === true
-      return { config: state.config }
-    },
-    setConfigOption: async (_sessionId, optionId, value) => {
-      if (options.onSetConfigOption) {
-        return options.onSetConfigOption(optionId, value, resumeCount)
-      }
-      return AGY_HEALTHY_CONFIG()
-    },
-    isAgySessionPoisoned: (sessionId: string) => currentPoisoned || poisonedSessions.has(sessionId),
-    prompt: async (sessionId, prompt) => {
-      promptCount++
-      promptBlocksSent.push(prompt)
-      return options.onPrompt({
-        attempt: promptCount,
-        sessionId,
-        prompt,
-        target: targets.get(sessionId),
-      })
-    },
-    cancel: async () => {},
-    closeSession: async (sessionId: string) => {
-      closeSessionCount++
-      closedSessionIds.push(sessionId)
-      poisonedSessions.delete(sessionId)
-      currentPoisoned = false
-    },
-    close: () => {},
-  } as Partial<AgentConnection> as AgentConnection
+  const connection =
+    options.connection ??
+    ({
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      ownInstructions: false,
+      rootOf: (id: string) => id,
+      register: (id: string, target: SessionTarget) => {
+        targets.set(id, target)
+      },
+      unregister: (id: string, target?: SessionTarget) => {
+        if (!target || targets.get(id) === target) targets.delete(id)
+      },
+      reopen: () => {},
+      newSession: async () => {
+        newSessionCount++
+        const state = options.onNewSession?.(newSessionCount)
+        const sessionId = state?.sessionId ?? `acp-agy-${newSessionCount}`
+        if (state?.poisoned) poisonedSessions.add(sessionId)
+        return { sessionId, config: state?.config ?? AGY_HEALTHY_CONFIG() }
+      },
+      resumeSession: async () => {
+        resumeCount++
+        const state = options.onResume?.(resumeCount) ?? {
+          config: AGY_HEALTHY_CONFIG(),
+          poisoned: false,
+        }
+        currentPoisoned = state.poisoned === true
+        return { config: state.config }
+      },
+      setConfigOption: async (_sessionId, optionId, value) => {
+        if (options.onSetConfigOption) {
+          return options.onSetConfigOption(optionId, value, resumeCount)
+        }
+        return AGY_HEALTHY_CONFIG()
+      },
+      isAgySessionPoisoned: (sessionId: string) =>
+        currentPoisoned || poisonedSessions.has(sessionId),
+      prompt: async (sessionId, prompt) => {
+        promptCount++
+        promptBlocksSent.push(prompt)
+        return options.onPrompt({
+          attempt: promptCount,
+          sessionId,
+          prompt,
+          target: targets.get(sessionId),
+        })
+      },
+      cancel: async () => {},
+      closeSession: async (sessionId: string) => {
+        closeSessionCount++
+        closedSessionIds.push(sessionId)
+        poisonedSessions.delete(sessionId)
+        currentPoisoned = false
+      },
+      close: () => {},
+    } as Partial<AgentConnection> as AgentConnection)
 
   const runtime = {
     agentId,
@@ -285,7 +298,10 @@ function createHarness(options: HarnessOptions) {
       const prev = storedThreads.get(id)
       const map = new Map<string, { pos: number; entry: ThreadEntry }>()
       if (!change.replace && prev) {
-        for (const item of prev.entries) map.set(item.entry.id, item)
+        for (const item of prev.entries) {
+          if (change.cut !== undefined && item.pos >= change.cut) continue
+          map.set(item.entry.id, item)
+        }
       }
       for (const item of change.entries) map.set(item.entry.id, item)
       storedThreads.set(id, {
@@ -374,6 +390,7 @@ function createHarness(options: HarnessOptions) {
     patches,
     promptBlocksSent,
     closedSessionIds,
+    storedThreads,
     newSessionCount: () => newSessionCount,
     counts: () => ({ resumeCount, closeSessionCount, promptCount }),
     setPoisoned: (poisoned: boolean) => {
@@ -683,6 +700,305 @@ describe('Antigravity poisoned process eviction and bounded auto-retry (#5834)',
 
     expect(performance.now() - started).toBeLessThan(2_000)
     expect(h.counts().promptCount).toBe(1)
+  })
+
+  it('retries poisoned errors when a connection emitted an error notice entry, clearing stale notices (#7586)', async () => {
+    const h = createHarness({
+      onPrompt: async ({ attempt, target }) => {
+        if (attempt <= 2) {
+          const noticeId = `n-poison-${attempt}`
+          target?.apply({
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'notice',
+                  id: noticeId,
+                  severity: 'error',
+                  title: POISONED_M535_ERROR,
+                },
+              },
+            ],
+            effects: [],
+          })
+          throw new AgentRequestError('agent_error', POISONED_M535_ERROR, null, undefined, noticeId)
+        }
+        target?.apply({
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'agent',
+                id: 'a-recovered',
+                markdown: 'Recovered cleanly after notice cleanup.',
+                attachments: [],
+                streaming: false,
+              },
+            },
+          ],
+          effects: [],
+        })
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+    })
+    await h.sessions.load()
+
+    const created = await h.sessions.create({
+      agentId: 'antigravity',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: 'Retry after error notice' }],
+    })
+
+    await vi.waitFor(async () => {
+      const snap = await h.sessions.snapshot(created.id)
+      expect(snap.session.status).toBe('ready')
+      expect(snap.entries.some((e) => e.kind === 'turn_end' && e.stopReason === 'end_turn')).toBe(
+        true,
+      )
+    })
+    await h.sessions.flush()
+
+    expect(h.counts()).toEqual({
+      resumeCount: 2,
+      closeSessionCount: 2,
+      promptCount: 3,
+    })
+    expect(
+      h.diagnosticEvents.filter((item) => item.event === 'agy poisoned prompt retry'),
+    ).toHaveLength(2)
+
+    const snap = await h.sessions.snapshot(created.id)
+    expect(snap.session.error).toBeNull()
+    expect(snap.entries.filter((e) => e.kind === 'notice')).toEqual([])
+    expect(
+      snap.entries
+        .filter((e): e is Extract<ThreadEntry, { kind: 'agent' }> => e.kind === 'agent')
+        .map((e) => e.markdown),
+    ).toEqual(['Recovered cleanly after notice cleanup.'])
+    expect(
+      h.storedThreads.get(created.id)?.entries.filter((item) => item.entry.kind === 'notice') ?? [],
+    ).toEqual([])
+  })
+
+  async function createRealAgyAcpHarness(
+    onPrompt: (
+      attempt: number,
+      notify: (text: string) => Promise<void>,
+    ) => Promise<{ stopReason: 'end_turn' }>,
+  ) {
+    let promptCalls = 0
+    let resumeCalls = 0
+    let closeCalls = 0
+    const healthyOptions = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode' as const,
+        type: 'select' as const,
+        currentValue: 'default',
+        options: [{ value: 'default', name: 'Default' }],
+      },
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model' as const,
+        type: 'select' as const,
+        currentValue: 'gemini-4-neon',
+        options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+      },
+    ]
+
+    const fakeAgy = agent({ name: 'agy' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.6.1' },
+        agentCapabilities: {
+          loadSession: true,
+          sessionCapabilities: { resume: {}, close: {} },
+        },
+      }))
+      .onRequest(methods.agent.session.new, () => ({
+        sessionId: 'acp-real-agy-1',
+        configOptions: healthyOptions,
+      }))
+      .onRequest(methods.agent.session.resume, () => {
+        resumeCalls += 1
+        return { configOptions: healthyOptions }
+      })
+      .onRequest(methods.agent.session.close, () => {
+        closeCalls += 1
+        return {}
+      })
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        promptCalls += 1
+        const notify = async (text: string): Promise<void> => {
+          await ctx.client.notify(methods.client.session.update, {
+            sessionId: ctx.params.sessionId,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text },
+            },
+          })
+        }
+        return await onPrompt(promptCalls, notify)
+      })
+      .onNotification(methods.agent.session.cancel, () => {})
+
+    const connection = AcpConnection.connect(inProcessTransport(fakeAgy), {
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+      agyTailReader: null,
+    })
+    connections.push(connection)
+    await connection.initialize('1.0.0')
+
+    const harness = createHarness({
+      connection,
+      closeSession: true,
+      onPrompt: async () => ({ stopReason: 'end_turn', tokens: null, models: [] }),
+    })
+    await harness.sessions.load()
+
+    return {
+      ...harness,
+      acpCounts: () => ({ promptCalls, resumeCalls, closeCalls }),
+    }
+  }
+
+  it('retries agy inline agent_message_chunk M535 warning and recovers without residual notice (#7586)', async () => {
+    const h = await createRealAgyAcpHarness(async (attempt, notify) => {
+      if (attempt <= 2) {
+        await notify(`\n\u26a0 ${POISONED_M535_ERROR}\n`)
+        return { stopReason: 'end_turn' }
+      }
+      await notify('Recovered after inline M535 retry.')
+      return { stopReason: 'end_turn' }
+    })
+
+    const created = await h.sessions.create({
+      agentId: 'antigravity',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: 'Run after proxy glitch' }],
+    })
+
+    await vi.waitFor(async () => {
+      const snap = await h.sessions.snapshot(created.id)
+      expect(snap.session.status).toBe('ready')
+      expect(snap.entries.some((e) => e.kind === 'turn_end' && e.stopReason === 'end_turn')).toBe(
+        true,
+      )
+    })
+
+    expect(h.acpCounts()).toEqual({
+      promptCalls: 3,
+      resumeCalls: 2,
+      closeCalls: 2,
+    })
+    expect(
+      h.diagnosticEvents.filter((item) => item.event === 'agy poisoned prompt retry'),
+    ).toHaveLength(2)
+
+    const snap = await h.sessions.snapshot(created.id)
+    expect(snap.session.error).toBeNull()
+    expect(snap.entries.filter((e) => e.kind === 'notice')).toEqual([])
+    expect(
+      snap.entries
+        .filter((e): e is Extract<ThreadEntry, { kind: 'agent' }> => e.kind === 'agent')
+        .map((e) => e.markdown),
+    ).toEqual(['Recovered after inline M535 retry.'])
+    expect(
+      h.patches
+        .flatMap((batch) => batch.patches)
+        .filter((patch) => patch.op === 'entry.add' && patch.entry.kind === 'notice'),
+    ).toEqual([])
+  })
+
+  it('surfaces a single turn_failed notice once inline M535 retries are exhausted (#7586)', async () => {
+    const h = await createRealAgyAcpHarness(async (_attempt, notify) => {
+      await notify(`\n\u26a0 ${POISONED_M535_ERROR}\n`)
+      return { stopReason: 'end_turn' }
+    })
+
+    const created = await h.sessions.create({
+      agentId: 'antigravity',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: 'Still poisoned' }],
+    })
+
+    await vi.waitFor(async () => {
+      const snap = await h.sessions.snapshot(created.id)
+      expect(snap.session.status).toBe('ready')
+      expect(snap.session.error?.message).toContain('MODEL_PLACEHOLDER_M535')
+    })
+
+    expect(h.acpCounts().promptCalls).toBe(3)
+    expect(
+      h.diagnosticEvents.filter((item) => item.event === 'agy poisoned prompt retry'),
+    ).toHaveLength(2)
+
+    const snap = await h.sessions.snapshot(created.id)
+    const notices = snap.entries.filter(
+      (e): e is Extract<ThreadEntry, { kind: 'notice' }> => e.kind === 'notice',
+    )
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toMatchObject({
+      kind: 'notice',
+      severity: 'error',
+      cause: 'turn_failed',
+    })
+    expect(notices[0]?.description).toContain('MODEL_PLACEHOLDER_M535')
+    expect(h.sessions.takeReturned(created.id)).toEqual([
+      {
+        sessionId: created.id,
+        content: [{ type: 'text', text: 'Still poisoned' }],
+      },
+    ])
+  })
+
+  it('does not retry inline M535 warning when real output was already emitted in the turn (#7586)', async () => {
+    const h = await createRealAgyAcpHarness(async (_attempt, notify) => {
+      await notify('Partial reply before failure.')
+      await notify(`\n\u26a0 ${POISONED_M535_ERROR}\n`)
+      return { stopReason: 'end_turn' }
+    })
+
+    const created = await h.sessions.create({
+      agentId: 'antigravity',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: 'Stream then fail' }],
+    })
+
+    await vi.waitFor(async () => {
+      const snap = await h.sessions.snapshot(created.id)
+      expect(snap.session.status).toBe('ready')
+      expect(snap.session.error?.message).toContain('MODEL_PLACEHOLDER_M535')
+    })
+
+    expect(h.acpCounts().promptCalls).toBe(1)
+    expect(h.diagnosticEvents.filter((item) => item.event === 'agy poisoned prompt retry')).toEqual(
+      [],
+    )
+
+    const snap = await h.sessions.snapshot(created.id)
+    expect(
+      snap.entries
+        .filter((e): e is Extract<ThreadEntry, { kind: 'agent' }> => e.kind === 'agent')
+        .map((e) => e.markdown),
+    ).toEqual(['Partial reply before failure.'])
+    const notices = snap.entries.filter(
+      (e): e is Extract<ThreadEntry, { kind: 'notice' }> => e.kind === 'notice',
+    )
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toMatchObject({
+      kind: 'notice',
+      severity: 'error',
+      cause: 'turn_failed',
+    })
+    expect(notices[0]?.description).toContain('MODEL_PLACEHOLDER_M535')
   })
 })
 

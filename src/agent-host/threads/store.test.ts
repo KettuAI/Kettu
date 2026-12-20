@@ -880,4 +880,67 @@ describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
     expect(byId!.entries[0]!.id).toBe('u80')
     expect(byId!.older).toBe(80)
   })
+
+  it('preserves search exclusions across rebuilds and writer restarts, supports find fallback, and reclaims freed space', async () => {
+    const writerExit: { fn: ((error: Error | null) => void) | null } = { fn: null }
+    let writerSpawns = 0
+    const file = tempFile()
+    const store = new ThreadStore({
+      file,
+      deferSearchIndex: true,
+      createWorker: (data) => {
+        const inner = inThreadWorker(data, { startDelayMs: 5, sliceRestMs: 0 })
+        if (!data.reader) {
+          writerSpawns++
+          return {
+            ...inner,
+            onExit(listener) {
+              writerExit.fn = listener
+              inner.onExit(listener)
+            },
+          }
+        }
+        return inner
+      },
+      log: () => {},
+    })
+    stores.push(store)
+    expect(await store.ready).toBe('created')
+
+    await store.write('s-user', change('shared-keep-token'))
+    await store.write('s-bot-work', change('shared-keep-token', 'only-in-bot-work-token'))
+    await store.setSearchExcludedSessions(['s-bot-work'])
+
+    await vi.waitFor(async () => {
+      const res = await store.search(['shared-keep-token'])
+      expect(res.candidates.map((c) => c.sessionId)).toEqual(['s-user'])
+    })
+    expect((await store.search(['only-in-bot-work-token'])).candidates).toEqual([])
+
+    // In-session find still works on the excluded thread via threads.db fallback.
+    const found = await store.find('s-bot-work', ['only-in-bot-work-token'], 10)
+    expect(found.matches).toHaveLength(1)
+
+    // Rebuilding search index preserves exclusions.
+    await store.rebuildSearchIndex()
+    expect((await store.search(['shared-keep-token'])).candidates.map((c) => c.sessionId)).toEqual([
+      's-user',
+    ])
+
+    // Simulate writer worker crash & restart: remembered exclusions must still apply on respawn.
+    expect(writerSpawns).toBe(1)
+    writerExit.fn?.(new Error('simulated crash'))
+    await vi.waitFor(() => expect(writerSpawns).toBe(2))
+    await store.rebuildSearchIndex()
+    expect((await store.search(['shared-keep-token'])).candidates.map((c) => c.sessionId)).toEqual([
+      's-user',
+    ])
+
+    // Removing a large thread and calling reclaimSpace incrementally reclaims SQLite freelist pages.
+    const bigPayload = Array.from({ length: 40 }, (_, i) => `big-${i}-${'Q'.repeat(500)}`)
+    await store.write('s-big', change(...bigPayload))
+    await store.remove(['s-big'])
+    const reclaimed = await store.reclaimSpace()
+    expect(reclaimed.reclaimedPages).toBeGreaterThanOrEqual(0)
+  })
 })

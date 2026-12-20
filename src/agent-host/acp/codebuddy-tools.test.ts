@@ -7,7 +7,7 @@ import {
   type AnyMessage,
   type SessionUpdate,
 } from '@agentclientprotocol/sdk/unstable'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   applyPatches,
   threadEntries,
@@ -729,6 +729,58 @@ describe('CodeBuddy unprompted model probing and hidden removal (#6241)', () => 
       connection.close()
     }
   })
+
+  it('preserves CodeBuddy unpromptedSessions on pending --help timeout and updates via _kettu/router_capabilities (#7855)', async () => {
+    let clientCtx: {
+      notify: (method: `_` | `_${string}`, params?: unknown) => Promise<void>
+    } | null = null
+    const newSessionMetas: Array<Record<string, unknown> | undefined> = []
+
+    const app = agent({ name: 'codebuddy-pending' })
+      .onRequest(methods.agent.initialize, (ctx) => {
+        clientCtx = ctx.client
+        return {
+          protocolVersion: 1,
+          agentCapabilities: {
+            loadSession: true,
+            sessionCapabilities: { close: {} },
+          },
+          authMethods: [],
+          _meta: { 'sh.kettu/session-flag-pending': CODEBUDDY_NO_PERSIST_FLAG },
+        }
+      })
+      .onRequest(methods.agent.session.new, (ctx) => {
+        newSessionMetas.push(ctx.params._meta as Record<string, unknown> | undefined)
+        return { sessionId: 'cb-pending-1', configOptions: [] }
+      })
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      agentId: 'codebuddy',
+      name: 'Codebuddy Code',
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+    })
+    try {
+      await connection.initialize('0.1.85')
+      expect(connection.unpromptedSessions).toBe(true)
+      await connection.newSession('/tmp/reports', { hidden: 'options' })
+      expect(newSessionMetas[0]).toEqual({ 'sh.kettu/session-flag': true })
+
+      await clientCtx!.notify('_kettu/router_capabilities', {
+        'sh.kettu/session-flag': null,
+        'sh.kettu/session-args': [],
+      })
+      await vi.waitFor(() => {
+        expect(connection.unpromptedSessions).toBe(false)
+      })
+      await connection.newSession('/tmp/reports', { hidden: 'options' })
+      expect(newSessionMetas[1]).toBeUndefined()
+    } finally {
+      connection.close()
+    }
+  })
 })
 
 function rawJsonRpcTransport(
@@ -1095,6 +1147,7 @@ describe('CodeBuddy initial runtime model sync (#6629)', () => {
       releaseSync = resolve
     })
     const codebuddyPrompts: string[] = []
+    let codebuddyCancels = 0
 
     const cbApp = agent({ name: 'codebuddy-cancel-sync' })
       .onRequest(methods.agent.initialize, () => ({
@@ -1123,6 +1176,9 @@ describe('CodeBuddy initial runtime model sync (#6629)', () => {
         codebuddyPrompts.push(ctx.params.sessionId)
         return { stopReason: 'end_turn' as const }
       })
+      .onNotification(methods.agent.session.cancel, () => {
+        codebuddyCancels += 1
+      })
 
     const cbConn = AcpConnection.connect(inProcessTransport(cbApp), {
       agentId: 'codebuddy',
@@ -1141,6 +1197,7 @@ describe('CodeBuddy initial runtime model sync (#6629)', () => {
       const outcome = await prompting
       expect(outcome.stopReason).toBe('cancelled')
       expect(codebuddyPrompts).toEqual([])
+      expect(codebuddyCancels).toBe(0)
       releaseSync()
     } finally {
       releaseSync()

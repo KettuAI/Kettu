@@ -3,6 +3,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useMemo,
@@ -14,7 +15,6 @@ import {
 import { Popover } from '@base-ui/react/popover'
 import { SparklesIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { DelegateTargetAgent } from '@shared/agent-host'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import { SESSION_MENTION_LIMIT, type GrantedBotSessionRow } from '@shared/bot-session-mentions'
 import {
@@ -23,13 +23,20 @@ import {
 } from '@shared/composer-attachments'
 import {
   clearMentionQuery,
+  filterMentionableBots,
   mentionBrowseRestoreKey,
   parentMentionBrowseFolder,
-  removeMentionTrigger,
   resolveMentionArrowNavigation,
   resolveMentionMenuLayout,
   type MentionBrowseFolder,
+  type MentionSpan,
 } from '@shared/mention-menu'
+import {
+  MODEL_MENTION_LIMIT,
+  type MatchedModelMentionCandidate,
+  type ModelMentionRef,
+} from '@shared/model-mentions'
+import { resolvePromptBoxBotId } from '@shared/sidebar-drafts'
 import { isSkillCommand, type AgentId, type SlashCommand } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
@@ -48,6 +55,8 @@ import type { BotView } from '@shared/bots'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { HostFolderDialog } from '@renderer/features/session/new-session/host-folder-dialog'
 import { parentOf } from '@renderer/features/session/new-session/host-folders'
+import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { draftAttachments } from '@renderer/stores/attachments'
 import { sortedBots, useBotsStore } from '@renderer/stores/bots'
 import { rememberReferenceSummary, useGitStore } from '@renderer/stores/git'
@@ -70,13 +79,7 @@ import { attachHostFiles, attachHostFolder, attachMention, removeAttachment } fr
 import { BrowserAnnotationChips } from './browser-annotation-chips'
 import { HostFilePickerDialog } from './host-file-picker-dialog'
 import { DelegateAgentPickerPopover, DelegateRecipientChip } from './delegate-picker'
-import {
-  isSelectableDelegateAgent,
-  setDraftDelegateTarget,
-  useDraftDelegateTarget,
-  type DelegateTarget,
-} from './delegation'
-import { BOT_DRAFT_PREFIX } from './drafts'
+import { setDraftDelegateTarget, type DelegateTarget } from './delegation'
 import { ComposerEditor } from './editor'
 import {
   formatGitHubRefInsertion,
@@ -87,18 +90,34 @@ import {
 } from './github-picker'
 import { GitHubRefFooter, GitHubRefHeading, GitHubRefItem } from './github-ref-popover'
 import {
+  AssignModelEntryItem,
   BrowseFilesMentionItem,
   BrowserTabMentionItem,
-  DelegateAgentMentionItem,
   MentionDivider,
   MentionFooter,
   MentionHeading,
   MentionItem,
+  ModelCandidateMentionItem,
   PluginGroupHeading,
   PluginGroupNote,
   PluginItem,
   ProjectSessionMentionItem,
 } from './mention-popover'
+import {
+  ModelAssignPopover,
+  ModelChipModePopover,
+  type ModelAssignInitialValue,
+} from './model-assign-picker'
+import {
+  addDraftModelMention,
+  resolveModelMentionMetadata,
+  resolveTargetAgentModes,
+  updateDraftModelMention,
+  useModelAssignAgents,
+  useModelMentionCandidates,
+  useParentPermissionContext,
+  type AddModelMentionInput,
+} from './model-mentions'
 import { useMentionBrowserTabs, type BrowserTabMentionRow } from './mention-surfaces'
 import {
   disambiguateMentionDirs,
@@ -131,11 +150,7 @@ import {
 } from './slash'
 import { slashKeys } from './slash-list'
 import { addDraftMention } from './plugin-mentions'
-import {
-  addDraftSessionMention,
-  useBotGrantedSessions,
-  useMentionDelegateAgents,
-} from './session-mentions'
+import { addDraftSessionMention, useBotGrantedSessions } from './session-mentions'
 import { useGitHubRefPicker, type GitHubRefPickerState } from './use-github-ref-picker'
 import { useMentionList, type MentionList } from './use-mention-list'
 import {
@@ -151,15 +166,18 @@ import { useBoxText, type PromptBoxState } from './use-prompt-box'
 // What sends, and how, is each one's own.
 
 type BotMentionRow = { kind: 'bot'; bot: BotView }
-type DelegateAgentMentionRow = { kind: 'delegate_agent'; agent: DelegateTargetAgent }
+type AssignModelEntryRow = { kind: 'assign_model_entry' }
+type ModelCandidateMentionRow = { kind: 'model_candidate'; candidate: MatchedModelMentionCandidate }
 type ProjectSessionMentionRow = { kind: 'project_session'; session: GrantedBotSessionRow }
 type BrowseFilesMentionRow = { kind: 'browse_files' }
+const ASSIGN_MODEL_ENTRY_ROW: AssignModelEntryRow = { kind: 'assign_model_entry' }
 const BROWSE_FILES_ROW: BrowseFilesMentionRow = { kind: 'browse_files' }
 
 type PopoverItem =
   | SlashCommand
   | BotMentionRow
-  | DelegateAgentMentionRow
+  | AssignModelEntryRow
+  | ModelCandidateMentionRow
   | ProjectSessionMentionRow
   | BrowseFilesMentionRow
   | MentionRow
@@ -167,7 +185,7 @@ type PopoverItem =
   | PluginRow
   | GitHubRefRow
 
-/** What the `@` mention popover shows across delegation/Bot/session targets and workspace resources. */
+/** What the `@` mention popover shows across inline model assignment, Bots/sessions, and workspace resources. */
 interface MentionView extends MentionList {
   inBotChat: boolean
   fileBrowseMode: boolean
@@ -177,7 +195,8 @@ interface MentionView extends MentionList {
   showEmptySessionsNote: boolean
   hasBotGrants: boolean
   bots: BotMentionRow[]
-  delegateAgents: DelegateAgentMentionRow[]
+  hasModelAssignEntry: boolean
+  modelCandidates: ModelCandidateMentionRow[]
   browseFiles: boolean
   browserTabs: BrowserTabMentionRow[]
   plugins: PluginMentions
@@ -196,8 +215,10 @@ type PopoverView =
 export type SlashNote = 'loading' | 'chooseProject'
 
 const isBotRow = (item: PopoverItem): item is BotMentionRow => 'kind' in item && item.kind === 'bot'
-const isDelegateAgentRow = (item: PopoverItem): item is DelegateAgentMentionRow =>
-  'kind' in item && item.kind === 'delegate_agent'
+const isAssignModelEntryRow = (item: PopoverItem): item is AssignModelEntryRow =>
+  'kind' in item && item.kind === 'assign_model_entry'
+const isModelCandidateRow = (item: PopoverItem): item is ModelCandidateMentionRow =>
+  'kind' in item && item.kind === 'model_candidate'
 const isProjectSessionRow = (item: PopoverItem): item is ProjectSessionMentionRow =>
   'kind' in item && item.kind === 'project_session'
 const isBrowseFilesRow = (item: PopoverItem): item is BrowseFilesMentionRow =>
@@ -207,11 +228,8 @@ const isBrowserTabRow = (item: PopoverItem): item is BrowserTabMentionRow => 'br
 const isPluginRow = (item: PopoverItem): item is PluginRow => 'plugin' in item
 const isGitHubRefRow = (item: PopoverItem): item is GitHubRefRow => 'githubRef' in item
 
-const isPopoverItemSelectable = (item: PopoverItem): boolean =>
-  !isDelegateAgentRow(item) || isSelectableDelegateAgent(item.agent)
-
 function firstSelectablePopoverIndex(items: readonly PopoverItem[]): number {
-  return items.findIndex(isPopoverItemSelectable)
+  return items.length > 0 ? 0 : -1
 }
 
 function moveSelectablePopoverHighlight(
@@ -219,16 +237,7 @@ function moveSelectablePopoverHighlight(
   current: number,
   key: 'ArrowDown' | 'ArrowUp',
 ): number {
-  const count = items.length
-  if (count === 0) return -1
-  if (items.every(isPopoverItemSelectable)) return moveHighlight(current, count, key)
-  const delta = key === 'ArrowDown' ? 1 : -1
-  const start = current < 0 || current >= count ? (delta > 0 ? -1 : 0) : current
-  for (let step = 1; step <= count; step++) {
-    const next = (start + delta * step + count * 2) % count
-    if (isPopoverItemSelectable(items[next]!)) return next
-  }
-  return -1
+  return moveHighlight(current, items.length, key)
 }
 
 /** A source with no items still shows a line when it is searching or failed. */
@@ -274,6 +283,7 @@ export const PromptBox = memo(function PromptBox({
   agentName,
   commands,
   commandsNote = null,
+  onSlashTyped,
   placeholder,
   suggestion = null,
   label,
@@ -281,6 +291,7 @@ export const PromptBox = memo(function PromptBox({
   top,
   botId = null,
   canDelegate = false,
+  canAssignModel,
   showBotDirectHint = false,
   onDelegateSelect,
   onKeyDown,
@@ -293,6 +304,8 @@ export const PromptBox = memo(function PromptBox({
   commands: SlashCommand[]
   /** Said in the slash list while it has no commands, which then shows only this line. */
   commandsNote?: SlashNote | null
+  /** Called when the user opens a `/` slash word, allowing draft composers to refresh agent commands. */
+  onSlashTyped?: () => void
   placeholder: string
   /** A guess at the next message, offered in place of the placeholder; Tab fills it in. */
   suggestion?: string | null
@@ -303,8 +316,10 @@ export const PromptBox = memo(function PromptBox({
   top?: ReactNode
   /** Owning Bot id when this composer belongs to a Bot chat; inferred automatically if omitted. */
   botId?: string | null
-  /** Whether this composer can delegate tasks to another agent. */
+  /** Whether this composer can delegate tasks to another agent via the `+` menu. */
   canDelegate?: boolean
+  /** Whether this composer offers inline `@` agent & model assignment chips (defaults to `canDelegate`). */
+  canAssignModel?: boolean
   /** 普通会话中是否在 `@` 面板 Bots 分组标题旁展示「句首 `@` 直达 Bot」轻提示。 */
   showBotDirectHint?: boolean
   /** Called after a delegation recipient is picked from the popover. */
@@ -455,8 +470,13 @@ export const PromptBox = memo(function PromptBox({
   }, [slashKey])
   // The user's own folder is read as the list opens, since nothing tells the host it changed.
   const slashTyped = slash !== null
+  const fireSlashTyped = useEffectEvent(() => {
+    onSlashTyped?.()
+  })
   useEffect(() => {
-    if (slashTyped) void loadKettuCommands(hostId)
+    if (!slashTyped) return
+    void loadKettuCommands(hostId)
+    fireSlashTyped()
   }, [slashTyped, hostId])
   if (slashDismissed !== null && slash?.start !== slashDismissed) setSlashDismissed(null)
   const slashMatches = useMemo(
@@ -490,19 +510,16 @@ export const PromptBox = memo(function PromptBox({
   const shown = mentionShown(mention, mentionDismissed, composition)
 
   // Detect whether this composer is in a Bot chat (either an existing `bot_main` session or an
-  // empty Bot composer keyed with `bot:<botId>`).
+  // empty Bot composer keyed with `bot:<botId>` / `bot:<botId>:<chatId>`).
   const sessionBotId = useSessionsStore((s) => {
     if (!box.sessionId) return null
     const summary = s.byId[box.sessionId]
     return summary?.origin === 'bot_main' ? (summary.bot?.botId ?? null) : null
   })
-  const draftBotId = useMemo(() => {
-    if (!draft.startsWith(BOT_DRAFT_PREFIX)) return null
-    const rest = draft.slice(BOT_DRAFT_PREFIX.length)
-    const colon = rest.indexOf(':')
-    return (colon >= 0 ? rest.slice(0, colon) : rest) || null
-  }, [draft])
-  const activeBotId = botId ?? sessionBotId ?? draftBotId
+  const activeBotId = useMemo(
+    () => resolvePromptBoxBotId({ botId, sessionBotId, draft }),
+    [botId, sessionBotId, draft],
+  )
   const inBotChat = activeBotId !== null
 
   // Tracks active "Reference files" browse mode and current drilled-in folder for this `@` trigger.
@@ -530,18 +547,54 @@ export const PromptBox = memo(function PromptBox({
     browseScope.projectPath === projectPath
   const browseFolder = fileBrowseMode ? browseScope.folder : null
 
-  const currentDelegateTarget = useDraftDelegateTarget(draft)
-  const delegateAgents = useMentionDelegateAgents({
+  const effectiveCanAssignModel = (canAssignModel ?? canDelegate) && !disabled
+  const [modelAssignState, setModelAssignState] = useState<
+    | {
+        mode: 'insert'
+        mention: MentionSpan
+        initial: ModelAssignInitialValue | null
+      }
+    | {
+        mode: 'edit'
+        chipId: string
+        anchor: HTMLElement
+        initial: ModelAssignInitialValue
+      }
+    | null
+  >(null)
+  const [chipModePopover, setChipModePopover] = useState<{
+    chipId: string
+    targetAgentId: AgentId
+    selectedModeId: string | null
+    anchor: HTMLElement
+  } | null>(null)
+  const assignAgents = useModelAssignAgents({
     sessionId: box.sessionId,
     hostId,
-    currentAgentId: agentId,
-    enabled: canDelegate && !inBotChat,
-    query: shown && !fileBrowseMode ? mention!.query : null,
+    enabled:
+      effectiveCanAssignModel && (shown || modelAssignState !== null || chipModePopover !== null),
   })
-  const delegateAgentRows = useMemo<DelegateAgentMentionRow[]>(
-    () => delegateAgents.rows.map((agent) => ({ kind: 'delegate_agent', agent })),
-    [delegateAgents.rows],
+  const modelCandidates = useModelMentionCandidates({
+    hostId,
+    agents: assignAgents.agents,
+    query: shown && !fileBrowseMode ? mention!.query : null,
+    enabled: effectiveCanAssignModel,
+  })
+  const modelCandidateRows = useMemo<ModelCandidateMentionRow[]>(
+    () => modelCandidates.map((candidate) => ({ kind: 'model_candidate', candidate })),
+    [modelCandidates],
   )
+  const hasModelAssignEntry =
+    effectiveCanAssignModel &&
+    !fileBrowseMode &&
+    mention?.query === '' &&
+    assignAgents.agents.length > 0
+  const { parentAgentId, parentConfig } = useParentPermissionContext({
+    sessionId: box.sessionId,
+    agentId,
+    hostId,
+  })
+  const { providers: hostProviders, configs: hostProviderConfigs } = useHostModelProviders(hostId)
   const grantedSessions = useBotGrantedSessions(
     activeBotId,
     shown && !fileBrowseMode ? mention!.query : null,
@@ -554,23 +607,24 @@ export const PromptBox = memo(function PromptBox({
   const botsById = useBotsStore((s) => (shown && !fileBrowseMode ? s.byId : null))
   const botRows = useMemo<BotMentionRow[]>(() => {
     if (!shown || !mention || fileBrowseMode || !botsById) return []
-    const q = mention.query.trim().toLowerCase()
     const limit =
-      q === '' && (delegateAgentRows.length > 0 || projectSessionRows.length > 0) ? 4 : 6
-    return sortedBots(botsById)
-      .filter((b) => {
-        if (activeBotId && b.id === activeBotId) return false
-        return !q || b.handle.includes(q) || b.name.toLowerCase().includes(q)
-      })
-      .slice(0, limit)
-      .map((bot) => ({ kind: 'bot', bot }))
+      mention.query.trim() === '' &&
+      (hasModelAssignEntry || modelCandidateRows.length > 0 || projectSessionRows.length > 0)
+        ? 4
+        : 6
+    return filterMentionableBots(sortedBots(botsById), {
+      activeBotId,
+      query: mention.query,
+      limit,
+    }).map((bot) => ({ kind: 'bot', bot }))
   }, [
     shown,
     mention,
     fileBrowseMode,
     botsById,
     activeBotId,
-    delegateAgentRows.length,
+    hasModelAssignEntry,
+    modelCandidateRows.length,
     projectSessionRows.length,
   ])
   const files = useMentionList(
@@ -599,7 +653,8 @@ export const PromptBox = memo(function PromptBox({
       showEmptySessionsNote,
       hasBotGrants: grantedSessions.hasGrants,
       bots: botRows,
-      delegateAgents: delegateAgentRows,
+      hasModelAssignEntry,
+      modelCandidates: modelCandidateRows,
       browseFiles,
       browserTabs,
       plugins,
@@ -615,7 +670,8 @@ export const PromptBox = memo(function PromptBox({
       showEmptySessionsNote,
       grantedSessions.hasGrants,
       botRows,
-      delegateAgentRows,
+      hasModelAssignEntry,
+      modelCandidateRows,
       browseFiles,
       browserTabs,
       plugins,
@@ -624,13 +680,15 @@ export const PromptBox = memo(function PromptBox({
   const filesReady =
     !!files.files &&
     !(files.files.error && !files.files.paths.length && !files.files.folders.length)
-  // With nothing typed it shows the unified delegation/Bot/session top zone and "Reference files"
-  // entry below a divider; typed, only while something matches.
+  // With nothing typed it shows the clean assignment entry / Bot / session top zone and
+  // "Reference files" entry below a divider; typed, only while something matches.
   const mentionOpen =
     shown &&
+    modelAssignState === null &&
     (fileBrowseMode ||
       botRows.length > 0 ||
-      delegateAgentRows.length > 0 ||
+      hasModelAssignEntry ||
+      modelCandidateRows.length > 0 ||
       projectSessionRows.length > 0 ||
       showEmptySessionsNote ||
       browseFiles ||
@@ -693,7 +751,9 @@ export const PromptBox = memo(function PromptBox({
         inBotChat: listing.inBotChat,
         fileBrowseMode: listing.fileBrowseMode,
         botCount: listing.bots.length,
-        agentCount: listing.delegateAgents.length,
+        agentCount: 0,
+        hasModelAssignEntry: listing.hasModelAssignEntry,
+        modelCandidateCount: listing.modelCandidates.length,
         sessionCount: listing.projectSessions.length,
         showEmptySessionsNote: listing.showEmptySessionsNote,
         hasBrowseFilesEntry: listing.browseFiles,
@@ -710,8 +770,9 @@ export const PromptBox = memo(function PromptBox({
           ? [...listing.rows]
           : [
               ...(listing.inBotChat ? listing.projectSessions : []),
+              ...(listing.hasModelAssignEntry ? [ASSIGN_MODEL_ENTRY_ROW] : []),
+              ...listing.modelCandidates,
               ...listing.bots,
-              ...(!listing.inBotChat ? listing.delegateAgents : []),
               ...(listing.browseFiles ? [BROWSE_FILES_ROW] : []),
               ...listing.rows,
               ...listing.browserTabs,
@@ -813,9 +874,7 @@ export const PromptBox = memo(function PromptBox({
   const active =
     rows.length === 0
       ? -1
-      : highlight.index >= 0 &&
-          highlight.index < rows.length &&
-          isPopoverItemSelectable(rows[highlight.index]!)
+      : highlight.index >= 0 && highlight.index < rows.length
         ? highlight.index
         : defaultIndex
   const mentionRows = listing?.rows
@@ -893,19 +952,89 @@ export const PromptBox = memo(function PromptBox({
     const next = replaceMention(source.text, mention, row.bot.handle)
     update(next.text, next.caret)
   }
-  const chooseDelegateAgent = (row: DelegateAgentMentionRow) => {
-    if (!mention || !isSelectableDelegateAgent(row.agent)) return
-    const target: DelegateTarget = {
-      agentId: row.agent.id,
-      name: row.agent.name,
-      ...(hostId ? { hostId } : {}),
+  const insertModelChipAtMention = (span: MentionSpan, input: AddModelMentionInput): boolean => {
+    const liveText = editor.current?.text() ?? source.text
+    const token = addDraftModelMention(draft, liveText, input)
+    if (token === null) {
+      box.setError(t('mentions.modelAssignLimit', { count: MODEL_MENTION_LIMIT }))
+      return false
     }
-    setDraftDelegateTarget(draft, target)
-    onDelegateSelect?.(target)
-    const next = removeMentionTrigger(source.text, mention)
-    update(next.text, next.caret)
+    const before = `${liveText.slice(0, span.start)}${token}`
+    const after = liveText.slice(span.start + 1 + span.query.length)
+    const nextText = after.startsWith(' ') ? `${before}${after}` : `${before} ${after}`
+    update(nextText, before.length + 1)
     requestAnimationFrame(() => box.focus())
+    return true
   }
+  const openModelAssignPickerFromMention = (initial: ModelAssignInitialValue | null = null) => {
+    if (!mention || !effectiveCanAssignModel) return
+    setChipModePopover(null)
+    setModelAssignState({
+      mode: 'insert',
+      mention: { start: mention.start, query: mention.query },
+      initial,
+    })
+  }
+  const chooseModelCandidate = (row: ModelCandidateMentionRow) => {
+    if (!mention) return
+    const agent = assignAgents.agents.find((a) => a.id === row.candidate.agentId)
+    if (!agent) {
+      openModelAssignPickerFromMention({
+        agentId: row.candidate.agentId,
+        modelId: row.candidate.modelId,
+        effort: row.candidate.defaultEffort ?? null,
+      })
+      return
+    }
+    const hostOptions = optionsOn(useAgentOptionsStore.getState(), hostId)
+    const targetModes = resolveTargetAgentModes({
+      targetAgentId: agent.id,
+      targetOptions: hostOptions[agent.id],
+      delegateRow: assignAgents.delegateById.get(agent.id),
+      parentAgentId,
+      parentConfig,
+    })
+    const resolved = resolveModelMentionMetadata({
+      agent,
+      modelId: row.candidate.modelId,
+      effort: row.candidate.defaultEffort ?? null,
+      mode: null,
+      includeMode: !inBotChat,
+      agentOptions: hostOptions[agent.id],
+      providers: hostProviders,
+      providerConfig: hostProviderConfigs[agent.id],
+      targetModes,
+    })
+    insertModelChipAtMention(mention, resolved)
+  }
+  const handleOpenModelChip = useCallback(
+    (model: ModelMentionRef, element: HTMLElement, part?: string) => {
+      if (!effectiveCanAssignModel) return
+      if (part === 'mode' && !inBotChat) {
+        setModelAssignState(null)
+        setChipModePopover({
+          chipId: model.id,
+          targetAgentId: model.agentId,
+          selectedModeId: model.mode ?? null,
+          anchor: element,
+        })
+        return
+      }
+      setChipModePopover(null)
+      setModelAssignState({
+        mode: 'edit',
+        chipId: model.id,
+        anchor: element,
+        initial: {
+          agentId: model.agentId,
+          modelId: model.modelId,
+          effort: model.effort ?? null,
+          mode: model.mode ?? null,
+        },
+      })
+    },
+    [effectiveCanAssignModel, inBotChat],
+  )
   const chooseProjectSession = (row: ProjectSessionMentionRow) => {
     if (!mention) return
     const token = addDraftSessionMention(draft, source.text, {
@@ -934,8 +1063,9 @@ export const PromptBox = memo(function PromptBox({
   const chooseItem = (item: PopoverItem | undefined) => {
     if (!item) return
     if (isGitHubRefRow(item)) chooseGitHubRef(item)
+    else if (isAssignModelEntryRow(item)) openModelAssignPickerFromMention(null)
+    else if (isModelCandidateRow(item)) chooseModelCandidate(item)
     else if (isBotRow(item)) chooseBot(item)
-    else if (isDelegateAgentRow(item)) chooseDelegateAgent(item)
     else if (isProjectSessionRow(item)) chooseProjectSession(item)
     else if (isBrowseFilesRow(item)) chooseBrowseFiles()
     else if (isBrowserTabRow(item)) chooseBrowserTab(item)
@@ -978,7 +1108,8 @@ export const PromptBox = memo(function PromptBox({
     editor,
     anchor: group,
     focused,
-    popoverOpen: open,
+    popoverOpen: open || modelAssignState !== null || chipModePopover !== null,
+    onOpenModelChip: effectiveCanAssignModel ? handleOpenModelChip : undefined,
   })
 
   const trayHidden = resolveVisibleAttachmentHiddenKeys(chips.hidden, attachmentsDisabled)
@@ -1036,7 +1167,7 @@ export const PromptBox = memo(function PromptBox({
       modified,
       slashOpen,
       mentionOpen,
-      mentionRows: mentionOpen && rows.some(isPopoverItemSelectable),
+      mentionRows: mentionOpen && rows.length > 0,
       hashOpen,
       hashRows: githubRefs.rows.length > 0,
     })
@@ -1073,7 +1204,23 @@ export const PromptBox = memo(function PromptBox({
         hasBrowseFolder: browseFolder !== null,
         activeIsBrowseFiles: Boolean(row && isBrowseFilesRow(row)),
         activeIsFolder: Boolean(row && isMentionRow(row) && row.folder),
+        activeIsModelAssign: Boolean(
+          row && (isAssignModelEntryRow(row) || isModelCandidateRow(row)),
+        ),
       })
+      if (arrowAction === 'open_model_picker') {
+        event.preventDefault()
+        if (row && isModelCandidateRow(row)) {
+          openModelAssignPickerFromMention({
+            agentId: row.candidate.agentId,
+            modelId: row.candidate.modelId,
+            effort: row.candidate.defaultEffort ?? null,
+          })
+        } else {
+          openModelAssignPickerFromMention(null)
+        }
+        return true
+      }
       if (arrowAction === 'enter_folder' && row && isMentionRow(row) && row.folder) {
         event.preventDefault()
         openFolder(row)
@@ -1129,6 +1276,8 @@ export const PromptBox = memo(function PromptBox({
       disabled,
       popoverOpen:
         open ||
+        modelAssignState !== null ||
+        chipModePopover !== null ||
         box.artifactPickerOpen ||
         box.delegatePickerOpen ||
         box.remoteFolderPickerOpen ||
@@ -1168,14 +1317,18 @@ export const PromptBox = memo(function PromptBox({
   }
 
   const mentionSessionsStart = 0
-  const mentionBotsStart = listing && listing.inBotChat ? listing.projectSessions.length : 0
-  const mentionAgentsStart = mentionBotsStart + (listing ? listing.bots.length : 0)
+  const mentionModelAssignStart = listing && listing.inBotChat ? listing.projectSessions.length : 0
+  const mentionModelAssignCount =
+    !listing || listing.fileBrowseMode
+      ? 0
+      : (listing.hasModelAssignEntry ? 1 : 0) + listing.modelCandidates.length
+  const mentionBotsStart = mentionModelAssignStart + mentionModelAssignCount
   const mentionTopCount =
     !listing || listing.fileBrowseMode
       ? 0
       : (listing.inBotChat ? listing.projectSessions.length : 0) +
-        listing.bots.length +
-        (!listing.inBotChat ? listing.delegateAgents.length : 0)
+        mentionModelAssignCount +
+        listing.bots.length
   const mentionBrowseIndex = mentionTopCount
   const mentionFilesStart = mentionTopCount + (listing?.browseFiles ? 1 : 0)
   const mentionBrowserTabsStart = mentionFilesStart + (listing?.rows.length ?? 0)
@@ -1325,7 +1478,10 @@ export const PromptBox = memo(function PromptBox({
                         <div
                           role="group"
                           aria-labelledby={`${listId}-sessions`}
-                          className={cn(mentionLayout.showBotsGroup && 'mb-1')}
+                          className={cn(
+                            (mentionLayout.showModelAssignGroup || mentionLayout.showBotsGroup) &&
+                              'mb-1',
+                          )}
                         >
                           <div
                             id={`${listId}-sessions`}
@@ -1359,12 +1515,57 @@ export const PromptBox = memo(function PromptBox({
                           )}
                         </div>
                       )}
-                      {mentionLayout.showBotsGroup && (
+                      {mentionLayout.showModelAssignGroup && (
                         <div
                           role="group"
-                          aria-labelledby={`${listId}-bots`}
-                          className={cn(mentionLayout.showAgentsGroup && 'mb-1')}
+                          aria-labelledby={`${listId}-model-assign`}
+                          className={cn(mentionLayout.showBotsGroup && 'mb-1')}
                         >
+                          {listing.modelCandidates.length > 0 && (
+                            <div
+                              id={`${listId}-model-assign`}
+                              className="flex h-6.5 shrink-0 items-center justify-between gap-2 px-2 text-small font-medium text-tertiary"
+                            >
+                              <span className="shrink-0">{t('mentions.assignModelGroup')}</span>
+                              <span className="min-w-0 truncate text-caption font-normal text-tertiary">
+                                {t('mentions.assignModelGroupHint')}
+                              </span>
+                            </div>
+                          )}
+                          {listing.hasModelAssignEntry && (
+                            <AssignModelEntryItem
+                              id={optionId(mentionModelAssignStart)}
+                              highlighted={mentionModelAssignStart === active}
+                              onHighlight={() => highlightRow(mentionModelAssignStart)}
+                              onChoose={() => openModelAssignPickerFromMention(null)}
+                            />
+                          )}
+                          {listing.modelCandidates.map((row, i) => {
+                            const index =
+                              mentionModelAssignStart + (listing.hasModelAssignEntry ? 1 : 0) + i
+                            return (
+                              <ModelCandidateMentionItem
+                                key={`${row.candidate.agentId}:${row.candidate.modelId}`}
+                                id={optionId(index)}
+                                candidate={row.candidate}
+                                hostId={hostId}
+                                highlighted={index === active}
+                                onHighlight={() => highlightRow(index)}
+                                onChoose={() => chooseModelCandidate(row)}
+                                onOpenPicker={() =>
+                                  openModelAssignPickerFromMention({
+                                    agentId: row.candidate.agentId,
+                                    modelId: row.candidate.modelId,
+                                    effort: row.candidate.defaultEffort ?? null,
+                                  })
+                                }
+                              />
+                            )
+                          })}
+                        </div>
+                      )}
+                      {mentionLayout.showBotsGroup && (
+                        <div role="group" aria-labelledby={`${listId}-bots`}>
                           <div
                             id={`${listId}-bots`}
                             className="flex h-6.5 shrink-0 items-center justify-between gap-2 px-2 text-small font-medium text-tertiary"
@@ -1404,34 +1605,6 @@ export const PromptBox = memo(function PromptBox({
                                   @{row.bot.handle}
                                 </span>
                               </div>
-                            )
-                          })}
-                        </div>
-                      )}
-                      {mentionLayout.showAgentsGroup && (
-                        <div role="group" aria-labelledby={`${listId}-agents`}>
-                          <div
-                            id={`${listId}-agents`}
-                            className="flex h-6.5 shrink-0 items-center justify-between gap-2 px-2 text-small font-medium text-tertiary"
-                          >
-                            <span className="shrink-0">{t('mentions.delegateAgents')}</span>
-                            <span className="min-w-0 truncate text-caption font-normal text-tertiary">
-                              {t('mentions.delegateAgentsHint')}
-                            </span>
-                          </div>
-                          {listing.delegateAgents.map((row, i) => {
-                            const index = mentionAgentsStart + i
-                            return (
-                              <DelegateAgentMentionItem
-                                key={row.agent.id}
-                                id={optionId(index)}
-                                agent={row.agent}
-                                hostId={hostId}
-                                selected={currentDelegateTarget?.agentId === row.agent.id}
-                                highlighted={index === active}
-                                onHighlight={() => highlightRow(index)}
-                                onChoose={() => chooseDelegateAgent(row)}
-                              />
                             )
                           })}
                         </div>
@@ -1563,7 +1736,8 @@ export const PromptBox = memo(function PromptBox({
                           onChoose={chooseGitHubRef}
                         />
                       ) : !isBotRow(item) &&
-                        !isDelegateAgentRow(item) &&
+                        !isAssignModelEntryRow(item) &&
+                        !isModelCandidateRow(item) &&
                         !isProjectSessionRow(item) &&
                         !isBrowseFilesRow(item) &&
                         !isMentionRow(item) &&
@@ -1602,7 +1776,8 @@ export const PromptBox = memo(function PromptBox({
                         ? 0
                         : listing.projectSessions.length +
                           listing.bots.length +
-                          listing.delegateAgents.length +
+                          (listing.hasModelAssignEntry ? 1 : 0) +
+                          listing.modelCandidates.length +
                           (listing.browseFiles ? 1 : 0) +
                           listing.browserTabs.length +
                           listing.plugins.rows.length
@@ -1639,6 +1814,73 @@ export const PromptBox = memo(function PromptBox({
         hostId={hostId}
         onPicked={() => requestAnimationFrame(() => box.focus())}
       />
+      {effectiveCanAssignModel && (
+        <ModelAssignPopover
+          open={modelAssignState !== null}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) {
+              setModelAssignState(null)
+              requestAnimationFrame(() => box.focus())
+            }
+          }}
+          anchorRef={() =>
+            modelAssignState?.mode === 'edit' ? modelAssignState.anchor : group.current
+          }
+          hostId={hostId}
+          sessionId={box.sessionId}
+          currentAgentId={agentId}
+          agents={assignAgents.agents}
+          delegateById={assignAgents.delegateById}
+          inBotChat={inBotChat}
+          initialValue={modelAssignState?.initial ?? null}
+          editing={modelAssignState?.mode === 'edit'}
+          onBackToMenu={
+            modelAssignState?.mode === 'insert'
+              ? () => {
+                  setModelAssignState(null)
+                  setMentionDismissed(null)
+                  requestAnimationFrame(() => box.focus())
+                }
+              : undefined
+          }
+          onCommit={(resolved) => {
+            if (!modelAssignState) return
+            if (modelAssignState.mode === 'edit') {
+              updateDraftModelMention(draft, modelAssignState.chipId, resolved)
+              requestAnimationFrame(() => box.focus())
+            } else {
+              insertModelChipAtMention(modelAssignState.mention, resolved)
+            }
+          }}
+        />
+      )}
+      {effectiveCanAssignModel && !inBotChat && (
+        <ModelChipModePopover
+          open={chipModePopover !== null}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) {
+              setChipModePopover(null)
+              requestAnimationFrame(() => box.focus())
+            }
+          }}
+          anchor={chipModePopover?.anchor ?? null}
+          hostId={hostId}
+          sessionId={box.sessionId}
+          currentAgentId={agentId}
+          targetAgentId={chipModePopover?.targetAgentId ?? null}
+          selectedModeId={chipModePopover?.selectedModeId ?? null}
+          delegateById={assignAgents.delegateById}
+          onSelectMode={(choice) => {
+            if (!chipModePopover) return
+            updateDraftModelMention(draft, chipModePopover.chipId, {
+              mode: choice.id,
+              modeLabel: choice.name,
+            })
+            setChipModePopover(null)
+            requestAnimationFrame(() => box.focus())
+          }}
+        />
+      )}
       {canDelegate && (
         <DelegateAgentPickerPopover
           open={box.delegatePickerOpen}

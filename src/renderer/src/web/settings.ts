@@ -264,6 +264,10 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
   next.appearance = {
     ...next.appearance,
     appIcon: normalizeAppIcon(next.appearance.appIcon) ?? DEFAULT_SETTINGS.appearance.appIcon,
+    macSyncAppBundleIcon:
+      typeof next.appearance.macSyncAppBundleIcon === 'boolean'
+        ? next.appearance.macSyncAppBundleIcon
+        : DEFAULT_SETTINGS.appearance.macSyncAppBundleIcon,
     trayIconStyle:
       next.appearance.trayIconStyle === null
         ? null

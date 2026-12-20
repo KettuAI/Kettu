@@ -32,6 +32,7 @@ import { withHome } from './shell-env'
 import type { VendorUsage } from './vendor-usage/common'
 import {
   ANTIGRAVITY_USAGE_SUBCOMMAND_VERSION,
+  isAntigravityAdminManagedUsage,
   parseAntigravityUsage,
   replyError,
 } from './vendor-usage/antigravity'
@@ -687,6 +688,11 @@ async function askUsage(deps: AntigravityUsageDeps): Promise<UsageReplyResult> {
   })
 }
 
+export interface AntigravityUsageResult extends VendorUsage {
+  /** True when `agy usage --json` reported only an administrator-managed summary with no buckets. */
+  adminManaged?: boolean
+}
+
 /**
  * Reads the account's quota groups via `agy usage --json` (or `agy -p "/usage" --output-format
  * json` on older `agy` versions). Only intended for Google or Gemini Enterprise sign-ins.
@@ -694,7 +700,7 @@ async function askUsage(deps: AntigravityUsageDeps): Promise<UsageReplyResult> {
 export async function readAntigravityUsage(
   deps: AntigravityUsageDeps,
   now: number,
-): Promise<VendorUsage> {
+): Promise<AntigravityUsageResult> {
   const { payload: reply, effectiveHome, startedAt, outputText } = await askUsage(deps)
   const failed = replyError(reply)
   if (failed !== null) {
@@ -736,5 +742,5 @@ export async function readAntigravityUsage(
   if (!usage) {
     throw new Error(t('agent.unreadableLimits', { agent: deps.name, command: '/usage' }))
   }
-  return usage
+  return isAntigravityAdminManagedUsage(reply) ? { ...usage, adminManaged: true } : usage
 }

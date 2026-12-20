@@ -12,6 +12,8 @@ export interface PluginCallContext {
   pluginId: string
   /** What the installed version of the plugin declares, which the user agreed to. */
   permissions: readonly string[]
+  /** Whether the installed plugin declares `syncBackend`. */
+  syncBackend?: boolean
 }
 
 export interface PluginApiCall {

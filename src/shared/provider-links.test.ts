@@ -281,6 +281,202 @@ describe('resolveProviderImportTarget', () => {
       expect(untrusted.route).toBeUndefined()
     }
   })
+
+  it('auto-matches a signed preset and route by whitelisted origin when presetId is omitted', () => {
+    const partnerPreset: ProviderPreset = {
+      ...SAMPLE_PRESET,
+      id: 'yuyu',
+      name: 'YUYU.API',
+      category: 'partner',
+      endpoints: {
+        anthropic: 'https://www.anzhiyu.com',
+        chat: 'https://www.anzhiyu.com/v1',
+      },
+      routes: [
+        {
+          id: 'cn',
+          name: 'China Accelerated',
+          endpoints: {
+            anthropic: 'https://www.anzhiyu.com',
+            chat: 'https://www.anzhiyu.com/v1',
+          },
+        },
+        {
+          id: 'cf',
+          name: 'CF Accelerated',
+          endpoints: {
+            anthropic: 'https://cf.anzhiyu.com',
+            chat: 'https://cf.anzhiyu.com/v1',
+          },
+        },
+      ],
+    }
+    const codecatPreset: ProviderPreset = {
+      ...SAMPLE_PRESET,
+      id: 'codecat',
+      name: 'Codecat',
+      category: 'partner',
+      endpoints: {
+        anthropic: 'https://api.codecat.fun',
+        chat: 'https://api.codecat.fun/v1',
+      },
+    }
+
+    const single = resolveProviderImportTarget(
+      { name: 'Codecat', baseUrl: 'https://API.CODECAT.FUN/v1', apiKey: 'sk-cc' },
+      [SAMPLE_PRESET, partnerPreset, codecatPreset],
+    )
+    expect(single).toEqual({
+      kind: 'preset',
+      preset: codecatPreset,
+      name: 'Codecat',
+      apiKey: 'sk-cc',
+    })
+
+    const multiRoute = resolveProviderImportTarget(
+      { baseUrl: 'https://cf.anzhiyu.com/v1', apiKey: 'sk-yuyu' },
+      [SAMPLE_PRESET, partnerPreset, codecatPreset],
+    )
+    expect(multiRoute.kind).toBe('preset')
+    if (multiRoute.kind === 'preset') {
+      expect(multiRoute.preset.id).toBe('yuyu')
+      expect(multiRoute.route?.id).toBe('cf')
+      expect(multiRoute.apiKey).toBe('sk-yuyu')
+    }
+  })
+
+  it('refuses origin auto-match on mixed hosts, scheme/port mismatch, subdomain spoof, local presets, custom auth/balance, or unknown presetId', () => {
+    const codecatPreset: ProviderPreset = {
+      ...SAMPLE_PRESET,
+      id: 'codecat',
+      name: 'Codecat',
+      category: 'partner',
+      endpoints: {
+        anthropic: 'https://api.codecat.fun',
+        chat: 'https://api.codecat.fun/v1',
+      },
+    }
+    const localPreset: ProviderPreset = {
+      ...SAMPLE_PRESET,
+      id: 'ollama',
+      name: 'Ollama',
+      category: 'local',
+      endpoints: { chat: 'http://127.0.0.1:11434/v1' },
+      authKind: 'none',
+    }
+    const catalog = [SAMPLE_PRESET, codecatPreset, localPreset]
+
+    // Mixed signed + attacker endpoint host
+    expect(
+      resolveProviderImportTarget(
+        {
+          endpoints: {
+            chat: 'https://api.codecat.fun/v1',
+            anthropic: 'https://evil.example',
+          },
+        },
+        catalog,
+      ).kind,
+    ).toBe('custom')
+
+    // Attacker balanceUrl host
+    expect(
+      resolveProviderImportTarget(
+        {
+          baseUrl: 'https://api.codecat.fun/v1',
+          balanceSpec: { reader: 'sub2api', url: 'https://evil.example/usage' },
+        },
+        catalog,
+      ).kind,
+    ).toBe('custom')
+
+    // Explicit custom JSON balance reader stays custom
+    expect(
+      resolveProviderImportTarget(
+        {
+          baseUrl: 'https://api.codecat.fun/v1',
+          balanceSpec: {
+            reader: 'custom',
+            url: 'https://api.codecat.fun/custom-bal',
+            jsonPath: 'data.balance',
+          },
+        },
+        catalog,
+      ).kind,
+    ).toBe('custom')
+
+    // HTTP scheme downgrade, non-standard port, and subdomain spoofing
+    expect(
+      resolveProviderImportTarget({ baseUrl: 'http://api.codecat.fun/v1' }, catalog).kind,
+    ).toBe('custom')
+    expect(
+      resolveProviderImportTarget({ baseUrl: 'https://api.codecat.fun:8443/v1' }, catalog).kind,
+    ).toBe('custom')
+    expect(
+      resolveProviderImportTarget({ baseUrl: 'https://api.codecat.fun.evil.com/v1' }, catalog).kind,
+    ).toBe('custom')
+
+    // Conflicting authKind
+    expect(
+      resolveProviderImportTarget(
+        { baseUrl: 'https://api.codecat.fun/v1', authKind: 'x-api-key' },
+        catalog,
+      ).kind,
+    ).toBe('custom')
+
+    // Local presets are never auto-matched by origin
+    expect(
+      resolveProviderImportTarget({ baseUrl: 'http://127.0.0.1:11434/v1' }, catalog).kind,
+    ).toBe('custom')
+
+    // Explicit unknown presetId keeps unknownPresetId fallback rather than cross-matching
+    const explicitUnknown = resolveProviderImportTarget(
+      { presetId: 'future-partner', baseUrl: 'https://api.codecat.fun/v1' },
+      catalog,
+    )
+    expect(explicitUnknown.kind).toBe('custom')
+    if (explicitUnknown.kind === 'custom') {
+      expect(explicitUnknown.unknownPresetId).toBe('future-partner')
+    }
+  })
+
+  it('disambiguates shared-origin presets only when exact endpoint URL uniquely identifies one', () => {
+    const zhipu: ProviderPreset = {
+      ...SAMPLE_PRESET,
+      id: 'zhipu',
+      name: 'Zhipu',
+      category: 'official',
+      endpoints: {
+        anthropic: 'https://open.bigmodel.cn/api/anthropic',
+        chat: 'https://open.bigmodel.cn/api/paas/v4',
+      },
+    }
+    const zhipuCoding: ProviderPreset = {
+      ...SAMPLE_PRESET,
+      id: 'zhipu-coding',
+      name: 'Zhipu Coding',
+      category: 'coding_plan',
+      endpoints: {
+        anthropic: 'https://open.bigmodel.cn/api/anthropic',
+        chat: 'https://open.bigmodel.cn/api/coding/paas/v4',
+      },
+    }
+
+    const uniqueCoding = resolveProviderImportTarget(
+      { baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4' },
+      [zhipu, zhipuCoding],
+    )
+    expect(uniqueCoding.kind).toBe('preset')
+    if (uniqueCoding.kind === 'preset') {
+      expect(uniqueCoding.preset.id).toBe('zhipu-coding')
+    }
+
+    const ambiguousShared = resolveProviderImportTarget(
+      { baseUrl: 'https://open.bigmodel.cn/api/anthropic' },
+      [zhipu, zhipuCoding],
+    )
+    expect(ambiguousShared.kind).toBe('custom')
+  })
 })
 
 describe('redaction, secret extraction, and argv helpers', () => {

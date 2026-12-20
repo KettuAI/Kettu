@@ -805,6 +805,10 @@
       "archiveAll": "Archive all",
       "archived_one": "Archived {{count}} finished session",
       "archived_other": "Archived {{count}} finished sessions",
+      "archivedWithSkipped_one": "Archived {{count}} finished session; skipped {{skipped}} with running or unverified terminals",
+      "archivedWithSkipped_other": "Archived {{count}} finished sessions; skipped {{skipped}} with running or unverified terminals",
+      "skippedOnly_one": "Skipped {{count}} session with running or unverified terminals",
+      "skippedOnly_other": "Skipped {{count}} sessions with running or unverified terminals",
       "undo": "Undo",
       "filterPlaceholder": "Filter finished sessions…",
       "filterLabel": "Filter finished sessions",
@@ -938,6 +942,18 @@
     "stopped": "{{agent}} was stopped",
     "failed": "{{agent}} failed",
     "failedWith": "{{agent}} failed · {{reason}}",
+    "failedRetry": "{{agent}} failed · {{reason}} · Retry after {{time}}",
+    "failureReason": {
+      "usage_limit": "Usage limit reached",
+      "out_of_credit": "Out of credit",
+      "rate_limit": "Rate limited",
+      "auth_required": "Sign-in required",
+      "context_overflow": "Context limit reached",
+      "service_unavailable": "Service temporarily unavailable",
+      "agent_stopped": "Agent stopped unexpectedly",
+      "timeout": "Timed out",
+      "network_error": "Network error"
+    },
     "round": "Round {{round}}",
     "openSession": "Open {{title}}",
     "openRound": "Open Round {{round}} in {{title}}"
@@ -2612,7 +2628,8 @@
       "mcp-server": "MCP server",
       "agent-plugin": "Plugin",
       "workflow": "Workflow",
-      "theme": "Theme"
+      "theme": "Theme",
+      "avatar-pack": "Bot avatar pack"
     },
     "visibility": {
       "public": "Everyone",
@@ -3288,6 +3305,7 @@
       "allow": "Allow access",
       "revoke": "Revoke",
       "revokedToast": "SSH access revoked and connections closed.",
+      "revokeNotFoundToast": "SSH access was not revoked; the lease may have already expired or ended.",
       "settledGranted_one": "Granted {{level}} SSH access to {{count}} server ({{duration}})",
       "settledGranted_other": "Granted {{level}} SSH access to {{count}} servers ({{duration}})",
       "settledRevoked_one": "Revoked SSH access to {{count}} server",

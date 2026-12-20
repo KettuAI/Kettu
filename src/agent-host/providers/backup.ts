@@ -1,6 +1,11 @@
 // 各智能体模型服务商适配器共用的安全校验、脱敏、自定义请求头编解码与端点匹配工具。
 
-import { maskKeyLast4, type ProviderEndpoints } from '@shared/providers'
+import {
+  maskKeyLast4,
+  normalizeProtocolEndpointUrl,
+  type ProviderEndpoints,
+  type ProviderProtocol,
+} from '@shared/providers'
 import type { ProviderPresetHint } from './port'
 
 const MAX_URL_CHARS = 2048
@@ -16,8 +21,8 @@ function hasControlChar(value: string): boolean {
   return false
 }
 
-/** 校验 http(s) 上游地址，剔除末尾多余斜杠。 */
-export function validateBaseUrl(raw: string): string {
+/** Validates an http(s) base URL, strips trailing slashes, preserves queries, and strips protocol suffixes when given. */
+export function validateBaseUrl(raw: string, protocol?: ProviderProtocol): string {
   const trimmed = raw.trim()
   if (trimmed.length === 0 || trimmed.length > MAX_URL_CHARS) {
     throw new Error('Invalid provider base URL')
@@ -31,7 +36,13 @@ export function validateBaseUrl(raw: string): string {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Provider base URL must use http or https')
   }
-  return trimmed.replace(/\/+$/, '')
+  const cleanPath = parsed.pathname.replace(/\/+$/, '')
+  const auth =
+    parsed.username || parsed.password
+      ? `${parsed.username}${parsed.password ? `:${parsed.password}` : ''}@`
+      : ''
+  const validated = `${parsed.protocol}//${auth}${parsed.host}${cleanPath}${parsed.search}${parsed.hash}`
+  return protocol ? normalizeProtocolEndpointUrl(validated, protocol) : validated
 }
 
 /** 校验模型 ID 为非空、无空白与控制字符的单个标识。 */

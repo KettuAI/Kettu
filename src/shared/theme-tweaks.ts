@@ -18,6 +18,7 @@ import {
 } from './theme-css'
 import {
   classifyThemeAsset,
+  inspectSvgAsset,
   validateThemePackage,
   type ThemePackageFile,
   type ThemePackageResult,
@@ -600,6 +601,8 @@ export interface ValidateThemeTweakOptions {
   tweakAssets?: ReadonlyMap<string, ThemeAssetKind>
   /** Optional custom CSS tweak text to validate alongside `tweak.json`. */
   cssText?: string | null
+  /** Optional map of validated `<filter id="...">` ids per package-relative SVG asset path. */
+  svgFilterIds?: ReadonlyMap<string, ReadonlySet<string>>
 }
 
 export type ThemeTweakValidationResult =
@@ -1233,7 +1236,10 @@ export function validateThemeTweak(
       }
       cssAssetMap = combined
     }
-    const checkedCss = validateThemeCss(options.cssText, cssAssetMap, { file: 'theme.css' })
+    const checkedCss = validateThemeCss(options.cssText, cssAssetMap, {
+      file: 'theme.css',
+      ...(options.svgFilterIds !== undefined ? { svgFilterIds: options.svgFilterIds } : {}),
+    })
     if (!checkedCss.ok) return { ok: false, error: checkedCss.error }
     cssAssets = checkedCss.assets
   }
@@ -1946,6 +1952,25 @@ export function buildMergedThemePackage(input: BuildMergedThemePackageInput): Th
       }
     } catch {
       // Syntax issues will be reported precisely by validateThemePackage below.
+    }
+  }
+
+  const availableAssetKinds = new Map<string, ThemeAssetKind>()
+  for (const map of [input.baseAssets, input.tweakAssets]) {
+    if (!map) continue
+    for (const assetPath of map.keys()) {
+      const classified = classifyThemeAsset(assetPath)
+      if (classified.ok) availableAssetKinds.set(assetPath, classified.kind)
+    }
+  }
+  for (const assetPath of [...referencedAssets]) {
+    if (!assetPath.toLowerCase().endsWith('.svg')) continue
+    const bytes = input.tweakAssets?.get(assetPath) ?? input.baseAssets?.get(assetPath)
+    if (!bytes) continue
+    const inspected = inspectSvgAsset(assetPath, bytes, { availableAssets: availableAssetKinds })
+    if (!inspected.ok) continue
+    for (const dep of inspected.info.referencedAssets) {
+      referencedAssets.add(dep)
     }
   }
 

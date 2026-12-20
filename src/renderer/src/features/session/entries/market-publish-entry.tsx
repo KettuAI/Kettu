@@ -163,8 +163,20 @@ function WorksWith({ item }: { item: Ask['item'] }) {
   )
 }
 
-/** What the card shows of the version: what it adds and runs, its files or changes, the checks. */
-function Facts({ entry, visibility }: { entry: Ask; visibility: ReactNode }) {
+/**
+ * What the card shows of the version: what it adds and runs, its files or changes, the checks.
+ * `details` leaves out who sees it, the changes, the files and the checks, which a page that
+ * shows them itself does not repeat.
+ */
+function Facts({
+  entry,
+  visibility,
+  details = false,
+}: {
+  entry: Ask
+  visibility: ReactNode
+  details?: boolean
+}) {
   const { t } = useTranslation('session')
   const [filesOpen, setFilesOpen] = useState(false)
   const publish = entry.action === 'publish'
@@ -174,7 +186,7 @@ function Facts({ entry, visibility }: { entry: Ask; visibility: ReactNode }) {
   )
   return (
     <dl className="ks-pub-dl">
-      {visibility}
+      {!details && visibility}
       {publish && entry.converted && <Converted converted={entry.converted} />}
       {publish && entry.fromTask && <FromTask from={entry.fromTask} />}
       {adds.length > 0 && (
@@ -234,7 +246,7 @@ function Facts({ entry, visibility }: { entry: Ask; visibility: ReactNode }) {
           </dd>
         </div>
       )}
-      {publish && entry.changes && entry.changes.length > 0 && (
+      {!details && publish && entry.changes && entry.changes.length > 0 && (
         <div>
           <dt>{t('marketPublish.changes')}</dt>
           <dd className="ks-pub-files">
@@ -251,7 +263,7 @@ function Facts({ entry, visibility }: { entry: Ask; visibility: ReactNode }) {
           </dd>
         </div>
       )}
-      {publish && entry.files.length > 0 && (
+      {!details && publish && entry.files.length > 0 && (
         <div>
           <dt>{t('marketPublish.uploads')}</dt>
           <dd>
@@ -285,7 +297,7 @@ function Facts({ entry, visibility }: { entry: Ask; visibility: ReactNode }) {
           </dd>
         </div>
       )}
-      {publish && (
+      {!details && publish && (
         <div>
           <dt>{t('marketPublish.checks')}</dt>
           <dd className="ks-pub-checks">
@@ -301,6 +313,11 @@ function Facts({ entry, visibility }: { entry: Ask; visibility: ReactNode }) {
       )}
     </dl>
   )
+}
+
+/** What a version adds, runs and comes from, as the session's card shows it, for a page to reuse. */
+export function PublishDetails({ entry }: { entry: Ask }) {
+  return <Facts entry={entry} visibility={null} details />
 }
 
 /** A list that is cut at a height, with a button that shows the rest. */

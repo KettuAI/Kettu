@@ -19,6 +19,10 @@ export interface MentionMenuLayoutInput {
   botCount: number
   /** Number of matching delegatable Agent rows in the top section. */
   agentCount: number
+  /** True when the single "Assign agent & model ›" entry row is shown in the top section. */
+  hasModelAssignEntry?: boolean
+  /** Number of keyword-matched `agent × model` candidate rows in the top section. */
+  modelCandidateCount?: number
   /** Number of matching granted project session rows (Bot chat only). */
   sessionCount: number
   /** True when the Bot chat should display a muted empty note for Project sessions. */
@@ -46,6 +50,8 @@ export interface MentionMenuLayout {
   showBotsGroup: boolean
   /** Whether the "Delegate to agent" sub-group is rendered inside the upper zone. */
   showAgentsGroup: boolean
+  /** Whether the inline "Assign agent & model" sub-group is rendered inside the upper zone. */
+  showModelAssignGroup: boolean
   /** Whether the "Project sessions" sub-group is rendered inside the upper zone (Bot chat only). */
   showSessionsGroup: boolean
 }
@@ -64,6 +70,7 @@ export function resolveMentionMenuLayout(input: MentionMenuLayoutInput): Mention
       showReferenceFilesHeading: true,
       showBotsGroup: false,
       showAgentsGroup: false,
+      showModelAssignGroup: false,
       showSessionsGroup: false,
     }
   }
@@ -71,8 +78,10 @@ export function resolveMentionMenuLayout(input: MentionMenuLayoutInput): Mention
   const showSessionsGroup =
     input.inBotChat && (input.sessionCount > 0 || input.showEmptySessionsNote)
   const showBotsGroup = input.botCount > 0
+  const showModelAssignGroup =
+    Boolean(input.hasModelAssignEntry) || (input.modelCandidateCount ?? 0) > 0
   const showAgentsGroup = !input.inBotChat && input.agentCount > 0
-  const showTopZone = showSessionsGroup || showBotsGroup || showAgentsGroup
+  const showTopZone = showSessionsGroup || showBotsGroup || showModelAssignGroup || showAgentsGroup
 
   const hasFileSection = input.hasBrowseFilesEntry || input.fileCount > 0
   const showBottomZone = hasFileSection || input.browserTabCount > 0 || input.pluginVisible
@@ -85,6 +94,7 @@ export function resolveMentionMenuLayout(input: MentionMenuLayoutInput): Mention
     showReferenceFilesHeading: hasFileSection,
     showBotsGroup,
     showAgentsGroup,
+    showModelAssignGroup,
     showSessionsGroup,
   }
 }
@@ -108,6 +118,33 @@ export function removeMentionTrigger(
     return { text: `${before}${after.slice(1)}`, caret: before.length }
   }
   return { text: `${before}${after}`, caret: before.length }
+}
+
+/**
+ * Filters sorted Bots for the `@` mention popover, excluding the active chat's own Bot (matched
+ * by full renderer-scoped Bot ID so remote `kettu-host:<hostId>:<rawBotId>` Bots exclude
+ * themselves without colliding across hosts).
+ */
+export function filterMentionableBots<
+  TBot extends { readonly id: string; readonly handle: string; readonly name: string },
+>(
+  bots: readonly TBot[],
+  options: {
+    activeBotId: string | null
+    query: string
+    limit: number
+  },
+): TBot[] {
+  if (options.limit <= 0) return []
+  const q = options.query.trim().toLowerCase()
+  const out: TBot[] = []
+  for (const bot of bots) {
+    if (options.activeBotId && bot.id === options.activeBotId) continue
+    if (q && !bot.handle.toLowerCase().includes(q) && !bot.name.toLowerCase().includes(q)) continue
+    out.push(bot)
+    if (out.length >= options.limit) break
+  }
+  return out
 }
 
 /**
@@ -152,7 +189,8 @@ export interface MentionBreadcrumbTrail {
   fullPath: string
 }
 
-export type MentionArrowAction = 'none' | 'enter_browse_files' | 'enter_folder' | 'navigate_up'
+export type MentionArrowAction =
+  'none' | 'enter_browse_files' | 'enter_folder' | 'navigate_up' | 'open_model_picker'
 
 /** Normalizes a workspace-relative path to slash-separated form without leading/trailing slashes. */
 export function normalizeWorkspacePath(raw: string): string {
@@ -345,12 +383,14 @@ export function resolveMentionArrowNavigation(input: {
   hasBrowseFolder: boolean
   activeIsBrowseFiles: boolean
   activeIsFolder: boolean
+  activeIsModelAssign?: boolean
 }): MentionArrowAction {
   if (!input.mentionOpen || input.composing || input.modified) return 'none'
   if (input.key !== 'ArrowRight' && input.key !== 'ArrowLeft') return 'none'
   if (!isCaretAtMentionEnd(input.text, input.caret)) return 'none'
 
   if (input.key === 'ArrowRight') {
+    if (input.activeIsModelAssign) return 'open_model_picker'
     if (input.activeIsFolder) return 'enter_folder'
     if (input.activeIsBrowseFiles) return 'enter_browse_files'
     return 'none'
@@ -389,7 +429,10 @@ export function formatBotHandoffResources(
   for (const item of resources) {
     const trimmed = item.path.trim()
     if (!trimmed) continue
-    const formatted = item.folder && !trimmed.endsWith('/') ? `${trimmed}/` : trimmed
+    const formatted =
+      item.folder && !/[\\/]$/.test(trimmed)
+        ? `${trimmed}${trimmed.startsWith('\\\\') ? '\\' : '/'}`
+        : trimmed
     const key = `${item.folder ? 'd' : 'f'}:${formatted}`
     if (seen.has(key)) continue
     seen.add(key)

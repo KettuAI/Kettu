@@ -72,6 +72,7 @@ export function SshCredentialsPage() {
   const [authType, setAuthType] = useState<SshAuthType>('managed_key')
   const [privateKey, setPrivateKey] = useState('')
   const [passphrase, setPassphrase] = useState('')
+  const [clearPassphrase, setClearPassphrase] = useState(false)
   const [password, setPassword] = useState('')
   const [keyFilePath, setKeyFilePath] = useState('')
   const [agentProvider, setAgentProvider] = useState<SshAgentProvider>('system')
@@ -137,6 +138,7 @@ export function SshCredentialsPage() {
     setAuthType('managed_key')
     setPrivateKey('')
     setPassphrase('')
+    setClearPassphrase(false)
     setPassword('')
     setKeyFilePath('')
     setAgentProvider('system')
@@ -155,6 +157,7 @@ export function SshCredentialsPage() {
     setAuthType(cred.authType)
     setPrivateKey('')
     setPassphrase('')
+    setClearPassphrase(false)
     setPassword('')
     setKeyFilePath(cred.keyFilePath ?? '')
     setAgentProvider(cred.agentProvider ?? 'system')
@@ -242,7 +245,11 @@ export function SshCredentialsPage() {
             : authType === 'key_file'
               ? {
                   keyFilePath: normalizedKeyFilePath,
-                  ...(passphrase ? { passphrase } : {}),
+                  ...(passphrase
+                    ? { passphrase }
+                    : clearPassphrase && editing?.authType === 'key_file' && editing.hasPassphrase
+                      ? { clearPassphrase: true }
+                      : {}),
                 }
               : {
                   agentProvider,
@@ -491,6 +498,7 @@ export function SshCredentialsPage() {
                     if (kind !== 'key_file') {
                       inspectSeqRef.current += 1
                       setKeyFileInspecting(false)
+                      setClearPassphrase(false)
                     }
                     setAuthType(kind)
                     if (dialogError) setDialogError(null)
@@ -659,23 +667,49 @@ export function SshCredentialsPage() {
                     </span>
                   </div>
                 )}
-                <label className="flex flex-col gap-1 text-hint">
-                  <span className="font-medium text-secondary">
-                    {t('sshServers.credentials.passphraseLabel')}
-                  </span>
+                <div className="flex flex-col gap-1 text-hint">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="ssh-key-file-passphrase" className="font-medium text-secondary">
+                      {t('sshServers.credentials.passphraseLabel')}
+                    </label>
+                    {editing?.authType === 'key_file' && editing.hasPassphrase && !passphrase && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setClearPassphrase((prev) => !prev)
+                          if (dialogError) setDialogError(null)
+                        }}
+                        className="cursor-pointer rounded-md px-2 py-0.5 text-[12px] font-medium text-secondary transition-colors hover:bg-hover hover:text-foreground"
+                      >
+                        {clearPassphrase
+                          ? t('sshServers.credentials.keepPassphraseAction')
+                          : t('sshServers.credentials.clearPassphraseAction')}
+                      </button>
+                    )}
+                  </div>
                   <input
+                    id="ssh-key-file-passphrase"
                     type="password"
                     value={passphrase}
-                    onChange={(e) => setPassphrase(e.target.value)}
+                    onChange={(e) => {
+                      const next = e.target.value
+                      setPassphrase(next)
+                      if (next && clearPassphrase) setClearPassphrase(false)
+                      if (dialogError) setDialogError(null)
+                    }}
                     placeholder={
-                      currentKeyFileInspection?.status === 'valid' &&
-                      currentKeyFileInspection.encrypted
-                        ? tSsh('keyFile.passphraseRequiredPlaceholder')
-                        : t('sshServers.credentials.optional')
+                      editing?.authType === 'key_file' && editing.hasPassphrase
+                        ? clearPassphrase
+                          ? t('sshServers.credentials.passphraseWillClearPlaceholder')
+                          : t('sshServers.credentials.keepExistingPlaceholder')
+                        : currentKeyFileInspection?.status === 'valid' &&
+                            currentKeyFileInspection.encrypted
+                          ? tSsh('keyFile.passphraseRequiredPlaceholder')
+                          : t('sshServers.credentials.optional')
                     }
                     className="h-8.5 rounded-lg border border-border-default bg-surface px-2.5 text-ui text-foreground outline-none focus:border-(--focus)"
                   />
-                </label>
+                </div>
               </>
             )}
 

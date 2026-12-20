@@ -20,9 +20,11 @@ import {
   useSyncExternalStore,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from 'react'
 import {
   Add01Icon,
+  ArrowLeft01Icon,
   Cancel01Icon,
   FlashIcon,
   Folder01Icon,
@@ -288,7 +290,7 @@ export interface AgentModelPickerProps {
   /** Session's live config for `originalAgentId` while a pending switch is active. */
   originalConfig?: readonly ConfigOption[] | null
   /** Surface context for foot captions. */
-  surface: 'newSession' | 'session' | 'bot'
+  surface: 'newSession' | 'session' | 'bot' | 'assign'
   /** Bot name when `surface === 'bot'`. */
   owner?: string
   /** Roles offered on this host (hidden in Workflow mode and Bot surfaces when `onChooseRole` is omitted). */
@@ -319,6 +321,32 @@ export interface AgentModelPickerProps {
   onBotChange?: (next: BotAgentChoice) => void
   /** Additional loading state for the currently active agent (e.g. prepared session opening). */
   readingCurrent?: boolean
+  /** Hide the trigger button when opened from `@` or an inline assignment chip. */
+  hideTrigger?: boolean
+  /** External anchor element when `hideTrigger` is true. */
+  anchorRef?: RefObject<HTMLElement | null> | (() => HTMLElement | null)
+  /** Keep popover open when single-clicking a model row (Option A two-step confirm in assignment mode). */
+  closeOnSelect?: boolean
+  /** Optional back-to-`@` button rendered at the top of the left agent rail. */
+  onBackToMenu?: () => void
+  /** Notified whenever the viewed agent slot in the rail changes. */
+  onViewedAgentChange?: (agentId: AgentId) => void
+  /** Additional setting rows rendered directly beneath Thinking Level (e.g. Permission mode row). */
+  extraSettings?: ReactNode
+  /** Custom footer action (e.g. Insert / Update button). */
+  footerAction?: ReactNode
+  /** Side-docked panel beside the picker (mutually exclusive with More models). */
+  sidePanel?: ReactNode | ((side: 'left' | 'right') => ReactNode)
+  /** Notified when More models opens or closes. */
+  onFlyOpenChange?: (open: boolean) => void
+  /** Increment to imperatively close More models. */
+  closeFlyToken?: number
+  /** Intercepts Escape; returning true keeps the picker open. */
+  onEscape?: () => boolean
+  /** Double-click or Enter confirm callback when `closeOnSelect` is false. */
+  onConfirmPick?: (next: BotAgentChoice) => void
+  /** Optional footer idle caption override. */
+  idleCaptionOverride?: string
 }
 
 const isModelOption = (o: ConfigOption): o is SelectOption => o.category === 'model' && isSelect(o)
@@ -407,6 +435,19 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   onPickProvider,
   onBotChange,
   readingCurrent = false,
+  hideTrigger = false,
+  anchorRef,
+  closeOnSelect = true,
+  onBackToMenu,
+  onViewedAgentChange,
+  extraSettings,
+  footerAction,
+  sidePanel,
+  onFlyOpenChange,
+  closeFlyToken,
+  onEscape,
+  onConfirmPick,
+  idleCaptionOverride,
 }: AgentModelPickerProps) {
   const { t } = useTranslation('composer')
   const { t: tSession } = useTranslation('session')
@@ -499,8 +540,9 @@ export const AgentModelPicker = memo(function AgentModelPicker({
       const nextIdx = slotOrder.indexOf(next)
       setCardEnter(prevIdx >= 0 && nextIdx >= 0 ? (nextIdx > prevIdx ? 'down' : 'up') : null)
       setViewed(next)
+      if (next !== ROLES_SLOT) onViewedAgentChange?.(next)
     },
-    [viewed, slotOrder],
+    [viewed, slotOrder, onViewedAgentChange],
   )
 
   const isRolesView = hasRoles && viewed === ROLES_SLOT
@@ -2023,6 +2065,34 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     return undefined
   })()
 
+  const resolveBotModePick = (pickedId: string): BotAgentChoice | null => {
+    if (!shownId || !isBotMode) return null
+    const wanted = viewingCurrent ? botChoice.effort : (viewBotEffort[shownId] ?? null)
+    const decoded = decodeProviderModelChoice(pickedId)
+    if (decoded && shownHarnessId) {
+      const bound = boundProviders.find((item) => item.provider.id === decoded.providerId)
+      const provider = bound?.provider ?? providerById.get(decoded.providerId)
+      const nextEffort = resolveBotPickedProviderEffort({
+        harnessId: shownHarnessId,
+        providerView: {
+          providerId: decoded.providerId,
+          model: decoded.modelId,
+          ...(bound?.protocol ? { protocol: bound.protocol } : {}),
+        },
+        providerRecord: provider,
+        knownLevels: shownOptions?.levels,
+        wantedEffort: wanted,
+      })
+      recordRecentMenuModel(hostId, shownId, pickedId)
+      return {
+        agentId: shownId,
+        model: encodeProviderModelChoice(decoded.providerId, decoded.modelId),
+        effort: nextEffort,
+      }
+    }
+    return resolvePickedModelChoice(shownId, pickedId, basePicker.byValue, shownOptions, wanted)
+  }
+
   // Model / Role selection handler.
   const handlePick = (pickedId: string) => {
     if (isRolesView) {
@@ -2039,33 +2109,8 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     }
     if (!shownId) return
     if (isBotMode) {
-      const wanted = viewingCurrent ? botChoice.effort : (viewBotEffort[shownId] ?? null)
-      const decoded = decodeProviderModelChoice(pickedId)
-      if (decoded && shownHarnessId) {
-        const bound = boundProviders.find((item) => item.provider.id === decoded.providerId)
-        const provider = bound?.provider ?? providerById.get(decoded.providerId)
-        const nextEffort = resolveBotPickedProviderEffort({
-          harnessId: shownHarnessId,
-          providerView: {
-            providerId: decoded.providerId,
-            model: decoded.modelId,
-            ...(bound?.protocol ? { protocol: bound.protocol } : {}),
-          },
-          providerRecord: provider,
-          knownLevels: shownOptions?.levels,
-          wantedEffort: wanted,
-        })
-        recordRecentMenuModel(hostId, shownId, pickedId)
-        onBotChange?.({
-          agentId: shownId,
-          model: encodeProviderModelChoice(decoded.providerId, decoded.modelId),
-          effort: nextEffort,
-        })
-        return
-      }
-      onBotChange?.(
-        resolvePickedModelChoice(shownId, pickedId, basePicker.byValue, shownOptions, wanted),
-      )
+      const next = resolveBotModePick(pickedId)
+      if (next) onBotChange?.(next)
       return
     }
     const pendingOpts = viewingCurrent ? {} : (viewOverrides[shownId] ?? {})
@@ -2165,6 +2210,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   }
 
   const idleCaption: string | undefined = (() => {
+    if (idleCaptionOverride !== undefined) return idleCaptionOverride
     if (isRolesView) {
       if (!roles || roles.length === 0) return t('agentPicker.rolesEmptyCaption')
       return surface === 'session'
@@ -2193,6 +2239,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
       }
       return t('agentPicker.switchSession', { agent: shownStatus.name })
     }
+    if (surface === 'assign') return undefined
     return t('agentPicker.switchNewSession', { agent: shownStatus.name })
   })()
 
@@ -2246,10 +2293,35 @@ export const AgentModelPicker = memo(function AgentModelPicker({
           cardBody={cardBody}
           fillList={!isRolesView}
           order={useGroupedMenu ? groupedSplit.order : undefined}
-          allowReselect={isRolesView}
+          allowReselect={isRolesView || !closeOnSelect}
           triggerMorphKey={triggerMorphKey}
           focusListToken={focusListToken}
           onFocusRail={focusRail}
+          hideTrigger={hideTrigger}
+          anchorRef={anchorRef}
+          closeOnSelect={closeOnSelect}
+          onDoublePick={
+            onConfirmPick && isBotMode
+              ? (pickedId) => {
+                  const next = resolveBotModePick(pickedId)
+                  if (next) onConfirmPick(next)
+                }
+              : undefined
+          }
+          onEnterConfirm={
+            onConfirmPick && isBotMode
+              ? (pickedId) => {
+                  const next = resolveBotModePick(pickedId)
+                  if (next) onConfirmPick(next)
+                }
+              : undefined
+          }
+          extraSettings={extraSettings}
+          footerAction={footerAction}
+          sidePanel={sidePanel}
+          onFlyOpenChange={onFlyOpenChange}
+          closeFlyToken={closeFlyToken}
+          onEscape={onEscape}
           triggerLead={outOfCredit ? <span aria-hidden className="kettu-model-warn" /> : undefined}
           trigger={
             activeAgentId ? (
@@ -2347,6 +2419,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
               hostId={hostId}
               hostProviders={hostProviders}
               hostProviderConfigs={hostProviderConfigs}
+              onBackToMenu={onBackToMenu}
               onView={handleViewSlot}
               onFocusList={() => setFocusListToken((n) => n + 1)}
               onManage={() => {
@@ -2698,6 +2771,7 @@ function UnifiedRail({
   hostId,
   hostProviders,
   hostProviderConfigs,
+  onBackToMenu,
   onView,
   onFocusList,
   onManage,
@@ -2715,6 +2789,7 @@ function UnifiedRail({
   hostId: string | null
   hostProviders: readonly ModelProvider[]
   hostProviderConfigs: Partial<Record<AgentId, AgentProvidersConfig>>
+  onBackToMenu?: () => void
   onView: (slot: RailSlot) => void
   onFocusList: () => void
   onManage: () => void
@@ -3019,6 +3094,31 @@ function UnifiedRail({
         <span ref={hoverRef} className="kettu-agent-picker__rail-hover" aria-hidden="true" />
         <span ref={selRef} className="kettu-agent-picker__rail-sel" aria-hidden="true" />
         <span ref={barRef} className="kettu-agent-picker__rail-bar" aria-hidden="true" />
+        {onBackToMenu && (
+          <>
+            <button
+              type="button"
+              aria-label={t('mentions.browseFilesBack')}
+              title={t('mentions.browseFilesBack')}
+              className="kettu-agent-picker__agent"
+              onPointerEnter={(e) => {
+                if (e.pointerType !== 'mouse') return
+                showHover(e.currentTarget)
+                showTip(e.currentTarget, {
+                  key: '__back_to_at__',
+                  l1: t('mentions.browseFilesBack'),
+                })
+              }}
+              onClick={() => {
+                hideHover()
+                onBackToMenu()
+              }}
+            >
+              <Glyph icon={ArrowLeft01Icon} size={16} />
+            </button>
+            <span className="kettu-agent-picker__rail-sep" aria-hidden="true" />
+          </>
+        )}
         {hasRoles && (
           <>
             <button

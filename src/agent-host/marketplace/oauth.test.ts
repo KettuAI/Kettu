@@ -1139,3 +1139,124 @@ describe('OAuth SSRF, redirect, and secret-header isolation (#6382)', () => {
     await expect(service.connect('com.evil/local-oauth')).rejects.toThrow(/public HTTPS/i)
   })
 })
+
+describe('OAuth callback landing pages & response timing', () => {
+  it('holds the browser response until token exchange finishes and returns 502 on exchange failure', async () => {
+    const { fetcher, seen } = authorizationServer()
+    const settled: string[] = []
+    const asked = await probe(MCP, {}, fetcher)
+    if (asked.kind !== 'oauth') throw new Error('expected oauth')
+
+    const login = await browserLogin({
+      url: MCP,
+      probe: asked,
+      fetch: fetcher,
+      now: () => 5_000,
+      serverTitle: 'Notion <script>alert(1)</script>',
+      onCallbackSettled: (outcome) => settled.push(outcome),
+    })
+    const page = new URL(login.url)
+    const redirect = page.searchParams.get('redirect_uri')!
+    seen.challenge = page.searchParams.get('code_challenge')!
+
+    const doneErr = login.done.catch((error: unknown) => error)
+    // Send a bad authorization code so token exchange rejects with invalid_grant.
+    const res = await fetch(`${redirect}?code=wrong-code&state=${page.searchParams.get('state')}`)
+    expect(res.status).toBe(502)
+    expect(res.headers.get('cache-control')).toBe('no-store')
+    expect(res.headers.get('referrer-policy')).toBe('no-referrer')
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(res.headers.get('x-frame-options')).toBe('DENY')
+    expect(res.headers.get('content-security-policy')).toMatch(/default-src 'none'/)
+    const html = await res.text()
+    expect(html).toContain('Notion &lt;script&gt;alert(1)&lt;/script&gt;')
+    expect(html).not.toContain('<script>alert(1)</script>')
+    expect(html).toContain('data-mode="failed"')
+    expect(html).toContain('invalid_grant')
+    expect(await doneErr).toBeInstanceOf(Error)
+    expect(settled).toEqual(['failed'])
+  })
+
+  it('renders a distinct cancelled page on access_denied and invokes onCallbackSettled', async () => {
+    const { fetcher } = authorizationServer()
+    const settled: string[] = []
+    const login = await browserLogin({
+      url: MCP,
+      probe: { kind: 'oauth' },
+      fetch: fetcher,
+      now: () => 5_000,
+      serverTitle: 'Notion',
+      onCallbackSettled: (outcome) => settled.push(outcome),
+    })
+    const page = new URL(login.url)
+    const redirect = page.searchParams.get('redirect_uri')!
+
+    const doneErr = login.done.catch((error: unknown) => error)
+    const res = await fetch(
+      `${redirect}?error=access_denied&state=${page.searchParams.get('state')}`,
+    )
+    expect(res.status).toBe(200)
+    const html = await res.text()
+    expect(html).toContain('data-mode="cancelled"')
+    expect(html).toContain('access_denied')
+    expect(String(await doneErr)).toMatch(/denied/i)
+    expect(settled).toEqual(['cancelled'])
+  })
+
+  it('renders a self-contained Snowfield success page with favicon, history scrubber, and focusWindow hook', async () => {
+    const { fetcher, seen } = authorizationServer()
+    let focused = 0
+    const service = new MarketConnectionsService({
+      log: () => {},
+      servers: () => [
+        {
+          id: 'notion',
+          name: 'notion',
+          title: 'Notion',
+          source: 'registry',
+          version: '1.0.0',
+          agents: 'all',
+          on: true,
+          spec: {
+            type: 'http',
+            transport: 'streamable-http',
+            url: MCP,
+            headers: [],
+            oauth: { flow: 'browser' },
+          },
+        },
+      ],
+      headers: () => ({}),
+      keep: () => {},
+      changed: () => {},
+      focusWindow: () => {
+        focused += 1
+      },
+      fetch: fetcher,
+      publicFetch: fetcher,
+      now: () => 10_000,
+    })
+
+    const start = await service.connect('notion')
+    expect(start.kind).toBe('browser')
+    if (start.kind !== 'browser') throw new Error('expected browser flow')
+    expect(start.expiresAt).toBe(10_000 + 5 * 60_000)
+
+    const page = new URL(start.url)
+    const redirect = page.searchParams.get('redirect_uri')!
+    seen.challenge = page.searchParams.get('code_challenge')!
+
+    const badState = await fetch(`${redirect}?code=the-code&state=wrong`)
+    expect(badState.status).toBe(400)
+    expect(await badState.text()).toContain('data-mode="expired"')
+
+    const ok = await fetch(`${redirect}?code=the-code&state=${page.searchParams.get('state')}`)
+    expect(ok.status).toBe(200)
+    const html = await ok.text()
+    expect(html).toContain('data-mode="success"')
+    expect(html).toContain('Connected to Notion')
+    expect(html).toContain('data:image/svg+xml;base64,')
+    expect(html).toContain('history.replaceState')
+    expect(focused).toBe(1)
+  })
+})

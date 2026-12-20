@@ -1,4 +1,15 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,15 +22,20 @@ import {
 } from '@shared/memory'
 import {
   pluginMemoryBackendId,
+  type PluginMemoryBackendAnswer,
   type PluginMemoryBackendDecl,
   type PluginMemoryBackendInfo,
   type PluginMemoryBackendState,
   type PluginMemoryCapabilities,
+  type PluginMemoryCreateRequest,
   type PluginMemoryEntry,
+  type PluginMemoryListRequest,
+  type PluginMemoryListResult,
   type PluginMemoryScope,
 } from '@shared/plugin-memory'
 import type { InstalledMemoryBackend } from '../plugins/service'
-import { sha256 } from './builtin-driver'
+import { writeFileAtomicExclusive } from '../storage'
+import { BuiltinMarkdownDriver, sha256 } from './builtin-driver'
 import { ClaudeMemoryCache, claudeMemoryDir, readClaudeMemory } from './claude-import'
 import { INDEX_BYTES } from './index-text'
 import { MemoryError, MemoryService, projectDirName, type MemoryServiceDeps } from './service'
@@ -251,8 +267,395 @@ describe('MemoryService store', () => {
     await memory.save(scopeOf(), null, draft('Tabs', 'Project copy.'), BY)
     const moved = await memory.moveToGlobal(project, 'tabs')
     expect(moved.id).toBe('tabs-2')
+    expect(moved.title).toBe('Tabs')
     expect(await memory.list(scopeOf())).toEqual([])
     expect((await memory.list(GLOBAL)).map((entry) => entry.id).sort()).toEqual(['tabs', 'tabs-2'])
+
+    // Both duplicate-titled entries remain editable by id when their title is unchanged (#7563).
+    const updatedOriginal = await memory.save(
+      GLOBAL,
+      'tabs',
+      { title: 'Tabs', description: 'Updated global summary.', body: 'Updated global copy.' },
+      USER,
+    )
+    const updatedMoved = await memory.save(
+      GLOBAL,
+      moved.id,
+      { title: 'Tabs', description: 'Updated moved summary.', body: 'Updated project copy.' },
+      USER,
+    )
+    expect(updatedOriginal.entry.body).toBe('Updated global copy.')
+    expect(updatedMoved.entry.body).toBe('Updated project copy.')
+    const index = await readFile(path.join(root, 'global', 'MEMORY.md'), 'utf8')
+    expect(index).toContain('(tabs.md)')
+    expect(index).toContain('(tabs-2.md)')
+  })
+
+  it('allows body/description edits and undo on duplicate-titled entries while rejecting new title conflicts (#7563)', async () => {
+    const memory = service()
+    await memory.save(GLOBAL, null, draft('Ideas', 'Global ideas.'), USER)
+    await memory.save(GLOBAL, null, draft('Notes', 'Existing notes.'), USER)
+    await memory.save(scopeOf(), null, draft('Ideas', 'Project ideas.'), BY)
+
+    const moved = await memory.moveToGlobal(project, 'ideas')
+    expect(moved.id).toBe('ideas-2')
+    expect(moved.title).toBe('Ideas')
+
+    // 1. Pre-write check() and save() succeed for both entries when keeping their existing title.
+    expect(
+      await memory.check(GLOBAL, 'ideas', {
+        title: 'Ideas',
+        description: 'Global desc v2',
+        body: 'Global ideas v2.',
+      }),
+    ).toEqual({
+      title: 'Ideas',
+      description: 'Global desc v2',
+      body: 'Global ideas v2.',
+    })
+    const editedFirst = await memory.save(
+      GLOBAL,
+      'ideas',
+      { title: 'Ideas', description: 'Global desc v2', body: 'Global ideas v2.' },
+      USER,
+    )
+    const editedSecond = await memory.save(
+      GLOBAL,
+      'ideas-2',
+      { title: 'ideas', description: 'Project desc v2', body: 'Project ideas v2.' },
+      USER,
+    )
+    expect((await memory.get(GLOBAL, 'ideas'))?.body).toBe('Global ideas v2.')
+    expect((await memory.get(GLOBAL, 'ideas-2'))?.body).toBe('Project ideas v2.')
+
+    // 2. Direct BuiltinMarkdownDriver.saveWithRaw also allows unchanged-title updates (including whitespace normalization).
+    const driver = new BuiltinMarkdownDriver({
+      root,
+      log: () => {},
+      projects: () => projects,
+      now: () => now,
+    })
+    const directFirst = await driver.saveWithRaw(
+      driver.globalLayer(),
+      'ideas',
+      { title: '  Ideas  ', description: 'Direct desc 1', body: 'Direct body 1.' },
+      USER,
+    )
+    const directSecond = await driver.saveWithRaw(
+      driver.globalLayer(),
+      'ideas-2',
+      { title: 'Ideas', description: 'Direct desc 2', body: 'Direct body 2.' },
+      USER,
+    )
+    expect(directFirst.entry.body).toBe('Direct body 1.')
+    expect(directSecond.entry.body).toBe('Direct body 2.')
+
+    // 3. Undoing a body-only edit on duplicate-titled entries succeeds instead of reporting conflict.
+    const editForUndo1 = await memory.save(
+      GLOBAL,
+      'ideas',
+      draft('Ideas', 'Temporary global body.'),
+      USER,
+    )
+    const editForUndo2 = await memory.save(
+      GLOBAL,
+      'ideas-2',
+      draft('Ideas', 'Temporary project body.'),
+      USER,
+    )
+    expect(await memory.undo(editForUndo1.undo)).toBe('undone')
+    expect(await memory.undo(editForUndo2.undo)).toBe('undone')
+    expect((await memory.get(GLOBAL, 'ideas'))?.body).toBe('Direct body 1.')
+    expect((await memory.get(GLOBAL, 'ideas-2'))?.body).toBe('Direct body 2.')
+    // Earlier superseded undo tokens still report 'changed'.
+    expect(await memory.undo(editedFirst.undo)).toBe('changed')
+    expect(await memory.undo(editedSecond.undo)).toBe('changed')
+
+    // 4. Creating a new entry with a duplicate title or renaming onto an occupied title is still refused.
+    expect(await code(memory.save(GLOBAL, null, draft('Ideas', 'Third copy.'), USER))).toBe(
+      'conflict',
+    )
+    expect(await code(memory.save(GLOBAL, null, draft('ideas', 'Third copy.'), USER))).toBe(
+      'conflict',
+    )
+    expect(await code(memory.check(GLOBAL, null, draft('Ideas', 'Third copy.')))).toBe('conflict')
+    expect(await code(memory.save(GLOBAL, 'ideas-2', draft('Notes', 'Collision.'), USER))).toBe(
+      'conflict',
+    )
+    expect(await code(memory.check(GLOBAL, 'ideas-2', draft('notes', 'Collision.')))).toBe(
+      'conflict',
+    )
+
+    // 5. Renaming to an unused title succeeds, but renaming back or undoing that rename onto a taken title conflicts.
+    const renamed = await memory.save(
+      GLOBAL,
+      'ideas-2',
+      draft('Project ideas', 'Now distinct.'),
+      USER,
+    )
+    expect(renamed.entry.id).toBe('ideas-2')
+    expect(renamed.entry.title).toBe('Project ideas')
+    expect(await code(memory.save(GLOBAL, 'ideas-2', draft('Ideas', 'Back again.'), USER))).toBe(
+      'conflict',
+    )
+    expect(await code(memory.undo(renamed.undo))).toBe('conflict')
+
+    // Removing the other entry unblocks undoing the rename.
+    await memory.remove(GLOBAL, 'ideas', USER)
+    expect(await memory.undo(renamed.undo)).toBe('undone')
+    expect((await memory.get(GLOBAL, 'ideas-2'))?.title).toBe('Ideas')
+  })
+
+  it('supports editing pre-existing duplicate-titled entries from hand-edited files, syncUpsert, and unreadable id collisions (#7563)', async () => {
+    const memory = service()
+    const globalDir = path.join(root, 'global')
+    await mkdir(globalDir, { recursive: true })
+    await writeFile(path.join(globalDir, 'alpha.md'), '---\ntitle: "Guide"\n---\nFirst copy.\n')
+    await writeFile(path.join(globalDir, 'beta.md'), '---\ntitle: "guide"\n---\nSecond copy.\n')
+    await memory.syncUpsert(GLOBAL, {
+      id: 'gamma',
+      title: 'Guide',
+      description: 'Synced copy',
+      body: 'Third copy.',
+      source: USER,
+      updatedAt: now,
+    })
+
+    // Updating each existing entry by id without changing its title succeeds.
+    await memory.save(GLOBAL, 'alpha', draft('Guide', 'First edited.'), USER)
+    await memory.save(GLOBAL, 'beta', draft('guide', 'Second edited.'), USER)
+    await memory.save(GLOBAL, 'gamma', draft('Guide', 'Third edited.'), USER)
+    expect((await memory.get(GLOBAL, 'alpha'))?.body).toBe('First edited.')
+    expect((await memory.get(GLOBAL, 'beta'))?.body).toBe('Second edited.')
+    expect((await memory.get(GLOBAL, 'gamma'))?.body).toBe('Third edited.')
+
+    // Adding another entry with that title is still rejected.
+    expect(await code(memory.save(GLOBAL, null, draft('Guide', 'Fourth copy.'), USER))).toBe(
+      'conflict',
+    )
+
+    // moveToGlobal avoids colliding with an unreadable on-disk `<id>.md` directory.
+    await mkdir(path.join(globalDir, 'occupied.md'))
+    await memory.save(scopeOf(), null, draft('Occupied', 'From project.'), BY)
+    const moved = await memory.moveToGlobal(project, 'occupied')
+    expect(moved.id).toBe('occupied-2')
+    expect((await memory.get(GLOBAL, 'occupied-2'))?.body).toBe('From project.')
+  })
+
+  it('never overwrites a temporarily unreadable same-name file when creating an entry (#7561)', async () => {
+    const driver = new BuiltinMarkdownDriver({
+      root,
+      log: () => {},
+      projects: () => projects,
+      now: () => now,
+    })
+    const memory = service()
+    const layer = driver.globalLayer()
+    const first = await driver.saveWithRaw(
+      layer,
+      null,
+      { title: 'Ideas', description: 'original', body: 'old' },
+      USER,
+    )
+    expect(first.entry.id).toBe('ideas')
+    const ideasFile = path.join(layer.dir, 'ideas.md')
+    const originalRaw = await readFile(ideasFile, 'utf8')
+
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      await chmod(ideasFile, 0o000)
+      try {
+        await expect(readFile(ideasFile, 'utf8')).rejects.toMatchObject({ code: 'EACCES' })
+        // Direct read/update/remove/syncUpsert distinguish EACCES from ENOENT and refuse to overwrite.
+        await expect(driver.readEntry(layer, 'ideas')).rejects.toMatchObject({ code: 'EACCES' })
+        await expect(memory.get(GLOBAL, 'ideas')).rejects.toMatchObject({ code: 'EACCES' })
+        await expect(
+          driver.saveWithRaw(
+            layer,
+            'ideas',
+            { title: 'Ideas', description: 'edit', body: 'overwrite' },
+            USER,
+          ),
+        ).rejects.toMatchObject({ code: 'EACCES' })
+        await expect(driver.removeWithRaw(layer, 'ideas')).rejects.toMatchObject({
+          code: 'EACCES',
+        })
+        await expect(
+          memory.syncUpsert(GLOBAL, {
+            id: 'ideas',
+            title: 'Ideas',
+            description: 'synced',
+            body: 'synced overwrite',
+            source: USER,
+            updatedAt: now + 1000,
+          }),
+        ).rejects.toMatchObject({ code: 'EACCES' })
+
+        // Creating a same-title entry via saveWithRaw allocates ideas-2 instead of overwriting ideas.md.
+        const second = await driver.saveWithRaw(
+          layer,
+          null,
+          { title: 'Ideas', description: 'replacement', body: 'new' },
+          USER,
+        )
+        expect(second.entry.id).toBe('ideas-2')
+        expect(second.existing).toBe(false)
+        expect(second.before).toBeNull()
+        expect(second.entry.body).toBe('new')
+
+        // Clean up ideas-2 and verify MemoryService.save + undo also preserves ideas.md.
+        await driver.removeEntry(layer, 'ideas-2')
+        const viaService = await memory.save(
+          GLOBAL,
+          null,
+          { title: 'Ideas', description: 'via service', body: 'new service' },
+          USER,
+        )
+        expect(viaService.entry.id).toBe('ideas-2')
+        expect(await memory.undo(viaService.undo)).toBe('undone')
+        expect(await memory.get(GLOBAL, 'ideas-2')).toBeNull()
+      } finally {
+        await chmod(ideasFile, 0o644)
+      }
+      // After restoring read permissions, the original ideas.md body is intact byte-for-byte.
+      expect(await readFile(ideasFile, 'utf8')).toBe(originalRaw)
+      expect((await driver.readEntry(layer, 'ideas'))?.body).toBe('old')
+    }
+  })
+
+  it('reserves unreadable, case-variant, symlink, and index-colliding filenames on create, import, and undo (#7561)', async () => {
+    const memory = service()
+    const globalDir = path.join(root, 'global')
+    await mkdir(globalDir, { recursive: true })
+
+    // 1. Existing directory (`EISDIR`), dangling symlink, and case-variant `.md` files are reserved.
+    await mkdir(path.join(globalDir, 'folder-hit.md'))
+    await symlink(path.join(globalDir, 'missing-target.md'), path.join(globalDir, 'dangling.md'))
+    await writeFile(path.join(globalDir, 'Upper.md'), 'old upper\n')
+    await writeFile(path.join(globalDir, 'mixed.MD'), 'old mixed\n')
+
+    const createdDir = await memory.save(GLOBAL, null, draft('Folder hit', 'new dir'), USER)
+    const createdSymlink = await memory.save(GLOBAL, null, draft('Dangling', 'new sym'), USER)
+    const createdUpper = await memory.save(GLOBAL, null, draft('Upper', 'new upper'), USER)
+    const createdMixed = await memory.save(GLOBAL, null, draft('Mixed', 'new mixed'), USER)
+    // Title "Memory" never collides with the generated MEMORY.md index on case-insensitive FS.
+    const createdIndexName = await memory.save(GLOBAL, null, draft('Memory', 'safe body'), USER)
+
+    expect(createdDir.entry.id).toBe('folder-hit-2')
+    expect(createdSymlink.entry.id).toBe('dangling-2')
+    expect(createdUpper.entry.id).toBe('upper-2')
+    expect(createdMixed.entry.id).toBe('mixed-2')
+    expect(createdIndexName.entry.id).toBe('memory-2')
+    expect((await lstat(path.join(globalDir, 'folder-hit.md'))).isDirectory()).toBe(true)
+    expect((await lstat(path.join(globalDir, 'dangling.md'))).isSymbolicLink()).toBe(true)
+    expect(await readFile(path.join(globalDir, 'Upper.md'), 'utf8')).toBe('old upper\n')
+    expect(await readFile(path.join(globalDir, 'mixed.MD'), 'utf8')).toBe('old mixed\n')
+    expect((await memory.get(GLOBAL, 'memory-2'))?.body).toBe('safe body')
+    expect(await readFile(path.join(globalDir, 'MEMORY.md'), 'utf8')).toContain('(memory-2.md)')
+
+    // 2. syncUpsert refuses to silently overwrite an unreadable target directory.
+    await expect(
+      memory.syncUpsert(GLOBAL, {
+        id: 'folder-hit',
+        title: 'Folder hit',
+        description: 'synced',
+        body: 'overwrite',
+        source: USER,
+        updatedAt: now,
+      }),
+    ).rejects.toMatchObject({ code: 'EISDIR' })
+    expect((await lstat(path.join(globalDir, 'folder-hit.md'))).isDirectory()).toBe(true)
+
+    // 3. Undoing a delete refuses to overwrite a dangling symlink that appeared at the deleted path.
+    const deletable = await memory.save(GLOBAL, null, draft('Temp note', 'keep me'), USER)
+    const removed = await memory.remove(GLOBAL, deletable.entry.id, USER)
+    const deletedPath = path.join(globalDir, `${deletable.entry.id}.md`)
+    await symlink(path.join(globalDir, 'does-not-exist.md'), deletedPath)
+    expect(await memory.undo(removed.undo)).toBe('changed')
+    expect((await lstat(deletedPath)).isSymbolicLink()).toBe(true)
+
+    // 4. Concurrent TOCTOU collision after readdir never overwrites the planted file (saveWithRaw & createPreservingId).
+    const plantedFile = path.join(globalDir, 'race.md')
+    const plantedPreserved = path.join(globalDir, 'move-race.md')
+    let plantedOnce = false
+    let plantedMoveOnce = false
+    const racingDriver = new BuiltinMarkdownDriver({
+      root,
+      log: () => {},
+      projects: () => projects,
+      now: () => now,
+      writeNewFile: async (file, contents) => {
+        if (!plantedOnce && file === plantedFile) {
+          plantedOnce = true
+          await writeFile(plantedFile, 'planted old\n', 'utf8')
+          if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+            await chmod(plantedFile, 0o000)
+          }
+        }
+        if (!plantedMoveOnce && file === plantedPreserved) {
+          plantedMoveOnce = true
+          await writeFile(plantedPreserved, 'planted move old\n', 'utf8')
+        }
+        await writeFileAtomicExclusive(file, contents)
+      },
+    })
+    try {
+      const racedCreate = await racingDriver.saveWithRaw(
+        racingDriver.globalLayer(),
+        null,
+        { title: 'Race', description: 'new race', body: 'race new' },
+        USER,
+      )
+      expect(racedCreate.entry.id).toBe('race-2')
+      expect(racedCreate.entry.body).toBe('race new')
+
+      const racedMove = await racingDriver.createPreservingId(
+        racingDriver.globalLayer(),
+        { title: 'Move race', description: 'moved', body: 'move new' },
+        USER,
+        'move-race',
+      )
+      expect(racedMove.id).toBe('move-race-2')
+      expect(racedMove.body).toBe('move new')
+    } finally {
+      if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+        await chmod(plantedFile, 0o644).catch(() => {})
+      }
+    }
+    expect(await readFile(plantedFile, 'utf8')).toBe('planted old\n')
+    expect(await readFile(plantedPreserved, 'utf8')).toBe('planted move old\n')
+
+    // 5. Importing avoids overwriting an unreadable/colliding file on disk.
+    const claudeFolder = claudeMemoryDir(claudeDir, project)
+    await mkdir(claudeFolder, { recursive: true })
+    await writeFile(
+      path.join(claudeFolder, 'use-pnpm.md'),
+      '---\nname: use-pnpm\ndescription: Use pnpm\ntype: user\n---\n\nAlways pnpm.\n',
+    )
+    const collidingImportTarget = path.join(globalDir, 'use-pnpm.md')
+    await writeFile(collidingImportTarget, 'existing unreadable\n', 'utf8')
+    const canChmod = process.platform !== 'win32' && process.getuid?.() !== 0
+    if (canChmod) {
+      await chmod(collidingImportTarget, 0o000)
+    } else {
+      await rm(collidingImportTarget, { force: true })
+      await mkdir(collidingImportTarget)
+    }
+    try {
+      const scan = await memory.importScan()
+      const key = scan.sources[0]!.entries[0]!.key
+      const imported = await memory.import([{ agentId: AGENT, project }], [key])
+      expect(imported).toEqual({ imported: 1, skipped: 0, global: 1 })
+      expect((await memory.get(GLOBAL, 'use-pnpm-2'))?.body).toBe('Always pnpm.')
+    } finally {
+      if (canChmod) {
+        await chmod(collidingImportTarget, 0o644)
+      }
+    }
+    if (canChmod) {
+      expect(await readFile(collidingImportTarget, 'utf8')).toBe('existing unreadable\n')
+    } else {
+      expect((await lstat(collidingImportTarget)).isDirectory()).toBe(true)
+    }
   })
 
   it('keeps the switch in settings.json, on by default', async () => {
@@ -471,6 +874,172 @@ describe('MemoryService undo', () => {
     now += 31 * 24 * 60 * 60 * 1000
     await memory.save(scopeOf(), null, draft('New'), BY)
     expect(await memory.undo(old.undo)).toBe('gone')
+  })
+
+  it('keeps entry intact when deleting fails to write MEMORY.md and allows clean retry with undo (#7562)', async () => {
+    const memory = service()
+    await memory.save(GLOBAL, null, draft('Keep', 'stay here'), USER)
+    const saved = await memory.save(
+      GLOBAL,
+      null,
+      { title: 'Delete', description: 'removable note', body: 'my notes' },
+      USER,
+    )
+    const globalDir = path.join(root, 'global')
+    const deleteFile = path.join(globalDir, 'delete.md')
+    const originalRaw = await readFile(deleteFile, 'utf8')
+    const undoDir = path.join(root, 'undo')
+    const undoFilesBefore = (await readdir(undoDir)).sort()
+
+    const driver = new BuiltinMarkdownDriver({
+      root,
+      log: () => {},
+      projects: () => projects,
+      now: () => now,
+    })
+    const globalLayer = driver.globalLayer()
+
+    const observed: Array<MemoryScope | undefined> = []
+    memory.onChange((scope) => observed.push(scope))
+
+    const indexTmp = path.join(globalDir, 'MEMORY.md.tmp')
+    await mkdir(indexTmp, { recursive: true })
+    try {
+      // 1. Direct BuiltinMarkdownDriver.removeWithRaw fails with EISDIR without deleting delete.md.
+      await expect(driver.removeWithRaw(globalLayer, 'delete')).rejects.toMatchObject({
+        code: 'EISDIR',
+      })
+      expect((await driver.readEntry(globalLayer, 'delete'))?.body).toBe('my notes')
+      expect(await readFile(deleteFile, 'utf8')).toBe(originalRaw)
+      expect(await readFile(path.join(globalDir, 'MEMORY.md'), 'utf8')).toContain('(delete.md)')
+
+      // 2. Direct BuiltinMarkdownDriver.delete also keeps delete.md intact on index failure.
+      await expect(driver.delete({ layer: 'global' }, 'delete')).rejects.toMatchObject({
+        code: 'EISDIR',
+      })
+      expect((await driver.readEntry(globalLayer, 'delete'))?.body).toBe('my notes')
+
+      // 3. MemoryService.remove rejects without losing data, emitting onChange, or adding an undo record.
+      await expect(memory.remove(GLOBAL, 'delete', USER)).rejects.toMatchObject({
+        code: 'EISDIR',
+      })
+      expect((await memory.get(GLOBAL, 'delete'))?.body).toBe('my notes')
+      expect(observed).toEqual([])
+      expect((await readdir(undoDir)).sort()).toEqual(undoFilesBefore)
+
+      // 4. MemoryService.syncDelete also keeps delete.md intact when index writing fails.
+      await expect(memory.syncDelete(GLOBAL, 'delete')).rejects.toMatchObject({
+        code: 'EISDIR',
+      })
+      expect((await memory.get(GLOBAL, 'delete'))?.body).toBe('my notes')
+      expect(observed).toEqual([])
+
+      // 5. Undoing a create (which removes the file) keeps both entry and undo record intact.
+      await expect(memory.undo(saved.undo)).rejects.toMatchObject({
+        code: 'EISDIR',
+      })
+      expect((await memory.get(GLOBAL, 'delete'))?.body).toBe('my notes')
+      expect((await readdir(undoDir)).sort()).toEqual(undoFilesBefore)
+      expect(observed).toEqual([])
+    } finally {
+      await rm(indexTmp, { recursive: true, force: true })
+    }
+
+    // 6. Once MEMORY.md is writable again, remove succeeds with a working undo token.
+    const removed = await memory.remove(GLOBAL, 'delete', USER)
+    expect(removed.title).toBe('Delete')
+    expect(removed.undo).toMatch(/^[0-9a-z]{9}-[0-9a-f]{8}$/)
+    expect(await memory.get(GLOBAL, 'delete')).toBeNull()
+    expect(await readFile(path.join(globalDir, 'MEMORY.md'), 'utf8')).not.toContain('(delete.md)')
+    expect(observed).toEqual([GLOBAL])
+
+    // Undoing the removal restores the entry and index cleanly.
+    expect(await memory.undo(removed.undo)).toBe('undone')
+    expect((await memory.get(GLOBAL, 'delete'))?.body).toBe('my notes')
+    expect(await readFile(path.join(globalDir, 'MEMORY.md'), 'utf8')).toContain('(delete.md)')
+
+    // 7. Retrying the earlier create-undo also works cleanly after clearing the index blocker.
+    expect(await memory.undo(saved.undo)).toBe('undone')
+    expect(await memory.get(GLOBAL, 'delete')).toBeNull()
+
+    // 8. Builtin -> builtin moveToGlobal rolls back target and keeps project entry intact on source index failure.
+    const projSaved = await memory.save(scopeOf(), null, draft('Project note', 'Stay safe.'), BY)
+    const projDir = path.join(root, 'projects', projectDirName(project))
+    const projIndexTmp = path.join(projDir, 'MEMORY.md.tmp')
+    observed.length = 0
+    await mkdir(projIndexTmp, { recursive: true })
+    try {
+      await expect(memory.moveToGlobal(project, projSaved.entry.id)).rejects.toMatchObject({
+        code: 'EISDIR',
+      })
+      expect((await memory.get(scopeOf(), projSaved.entry.id))?.body).toBe('Stay safe.')
+      expect(await memory.get(GLOBAL, projSaved.entry.id)).toBeNull()
+      expect(await readFile(path.join(projDir, 'MEMORY.md'), 'utf8')).toContain(
+        `(${projSaved.entry.id}.md)`,
+      )
+      expect(observed).toEqual([])
+    } finally {
+      await rm(projIndexTmp, { recursive: true, force: true })
+    }
+
+    const moved = await memory.moveToGlobal(project, projSaved.entry.id)
+    expect(moved.id).toBe(projSaved.entry.id)
+    expect(await memory.get(scopeOf(), projSaved.entry.id)).toBeNull()
+    expect((await memory.get(GLOBAL, moved.id))?.body).toBe('Stay safe.')
+  })
+
+  it('rolls back MEMORY.md when unlinking an entry file fails after index update (#7562)', async () => {
+    const memory = service()
+    await memory.save(GLOBAL, null, draft('Keep', 'Still here.'), USER)
+    await memory.save(GLOBAL, null, draft('Delete', 'my notes'), USER)
+
+    const globalDir = path.join(root, 'global')
+    const logs: Array<{ level: string; message: string }> = []
+    let failMode: 'unlink_only' | 'unlink_and_rollback' = 'unlink_only'
+    const indexTmp = path.join(globalDir, 'MEMORY.md.tmp')
+
+    const driver = new BuiltinMarkdownDriver({
+      root,
+      log: (level, message) => logs.push({ level, message }),
+      projects: () => projects,
+      now: () => now,
+      removeFile: async () => {
+        if (failMode === 'unlink_and_rollback') {
+          await mkdir(indexTmp, { recursive: true })
+        }
+        const err = new Error('operation not permitted') as NodeJS.ErrnoException
+        err.code = 'EPERM'
+        throw err
+      },
+    })
+    const globalLayer = driver.globalLayer()
+
+    // 1. Unlink fails after MEMORY.md was updated -> MEMORY.md is restored with both entries.
+    await expect(driver.removeWithRaw(globalLayer, 'delete')).rejects.toMatchObject({
+      code: 'EPERM',
+    })
+    expect((await driver.readEntry(globalLayer, 'delete'))?.body).toBe('my notes')
+    const restoredIndex = await readFile(path.join(globalDir, 'MEMORY.md'), 'utf8')
+    expect(restoredIndex).toContain('(delete.md)')
+    expect(restoredIndex).toContain('(keep.md)')
+    expect(logs).toEqual([])
+
+    // 2. If index rollback also fails, the original unlink error propagates and a warning is logged.
+    failMode = 'unlink_and_rollback'
+    try {
+      await expect(driver.delete({ layer: 'global' }, 'delete')).rejects.toMatchObject({
+        code: 'EPERM',
+      })
+      expect((await driver.readEntry(globalLayer, 'delete'))?.body).toBe('my notes')
+      expect(
+        logs.some(
+          (entry) =>
+            entry.level === 'warn' && entry.message.includes('Failed to roll back memory index'),
+        ),
+      ).toBe(true)
+    } finally {
+      await rm(indexTmp, { recursive: true, force: true })
+    }
   })
 })
 
@@ -892,6 +1461,58 @@ describe('MemoryTools global direct writes vs proposal confirmation', () => {
     expect(proposed[0]).toMatchObject({ action: 'remember', title: 'Chinese replies' })
     expect(await memory.list(GLOBAL)).toHaveLength(0)
   })
+
+  it('allows update_memory body/description edits on duplicate-titled global entries in both direct and proposal modes (#7563)', async () => {
+    const memory = service()
+    await memory.save(GLOBAL, null, draft('Ideas', 'Global ideas.'), USER)
+    await memory.save(GLOBAL, null, draft('Other', 'Other note.'), USER)
+    await memory.save(scopeOf(), null, draft('Ideas', 'Project ideas.'), BY)
+    const moved = await memory.moveToGlobal(project, 'ideas')
+    expect(moved.id).toBe('ideas-2')
+
+    // Proposal mode (`directGlobal = false`) checks via service.check() without false conflict.
+    const proposalMode = makeTools(memory, false)
+    const proposedEdit = await proposalMode.tools.call(caller, UPDATE_MEMORY_TOOL, {
+      layer: 'global',
+      id: 'ideas-2',
+      body: 'Proposed body update.',
+    })
+    expect(proposedEdit.isError).not.toBe(true)
+    expect(proposalMode.proposed).toHaveLength(1)
+    expect(proposalMode.proposed[0]).toMatchObject({
+      action: 'update',
+      memoryId: 'ideas-2',
+      title: 'Ideas',
+    })
+
+    // Renaming onto an occupied title is still refused in proposal mode.
+    const proposedConflict = await proposalMode.tools.call(caller, UPDATE_MEMORY_TOOL, {
+      layer: 'global',
+      id: 'ideas-2',
+      title: 'Other',
+    })
+    expect(proposedConflict.isError).toBe(true)
+    expect(proposedConflict.structuredContent).toMatchObject({ code: 'conflict' })
+
+    // Direct mode (`directGlobal = true`) updates both duplicate-titled entries cleanly.
+    const directMode = makeTools(memory, true)
+    const res1 = await directMode.tools.call(caller, UPDATE_MEMORY_TOOL, {
+      layer: 'global',
+      id: 'ideas',
+      body: 'Direct global update.',
+    })
+    const res2 = await directMode.tools.call(caller, UPDATE_MEMORY_TOOL, {
+      layer: 'global',
+      id: 'ideas-2',
+      description: 'Direct moved summary.',
+      body: 'Direct moved update.',
+    })
+    expect(res1.isError).not.toBe(true)
+    expect(res2.isError).not.toBe(true)
+    expect((await memory.get(GLOBAL, 'ideas'))?.body).toBe('Direct global update.')
+    expect((await memory.get(GLOBAL, 'ideas-2'))?.body).toBe('Direct moved update.')
+    expect((await memory.get(GLOBAL, 'ideas-2'))?.description).toBe('Direct moved summary.')
+  })
 })
 
 describe('Pluggable memoryBackend routing, governance, undo, and degradation', () => {
@@ -930,6 +1551,36 @@ describe('Pluggable memoryBackend routing, governance, undo, and degradation', (
     failDeleteOnce?: boolean
     returnFalseDeleteOnce?: boolean
     beforeCreate?: () => Promise<void>
+    /** When true, partitions stored entries by PluginMemoryScope instead of one flat map. */
+    isolateScopes?: boolean
+    scopedEntries?: Map<string, Map<string, PluginMemoryEntry>>
+    listOverride?: (
+      payload: PluginMemoryListRequest,
+    ) => Promise<PluginMemoryBackendAnswer<PluginMemoryListResult> | null>
+    createOverride?: (
+      payload: PluginMemoryCreateRequest,
+    ) => Promise<PluginMemoryBackendAnswer<PluginMemoryEntry> | null>
+  }
+
+  function pluginScopeKey(scope: PluginMemoryScope): string {
+    if (scope.layer === 'global') return 'global'
+    if (scope.layer === 'project') return `project:${scope.projectKey}`
+    return `bot:${scope.botId}`
+  }
+
+  function entriesForScope(
+    store: FakeBackendStore,
+    scope: PluginMemoryScope,
+  ): Map<string, PluginMemoryEntry> {
+    if (!store.isolateScopes) return store.entries
+    const key = pluginScopeKey(scope)
+    let map = store.scopedEntries?.get(key)
+    if (!map) {
+      map = new Map()
+      store.scopedEntries ??= new Map()
+      store.scopedEntries.set(key, map)
+    }
+    return map
   }
 
   function makeBackendStore(
@@ -1024,7 +1675,11 @@ describe('Pluggable memoryBackend routing, governance, undo, and degradation', (
         list: async (backendId, payload) => {
           const s = byFullId.get(backendId)!
           s.scopesSeen.push(payload.scope)
-          const all = [...s.entries.values()]
+          if (s.listOverride) {
+            const custom = await s.listOverride(payload)
+            if (custom !== null) return custom
+          }
+          const all = [...entriesForScope(s, payload.scope).values()]
           const filtered = payload.query
             ? all.filter((e) =>
                 `${e.title} ${e.description} ${e.body}`
@@ -1046,13 +1701,17 @@ describe('Pluggable memoryBackend routing, governance, undo, and degradation', (
         get: async (backendId, payload) => {
           const s = byFullId.get(backendId)!
           s.scopesSeen.push(payload.scope)
-          return { ok: true, result: s.entries.get(payload.id) ?? null }
+          return { ok: true, result: entriesForScope(s, payload.scope).get(payload.id) ?? null }
         },
         create: async (backendId, payload) => {
           const s = byFullId.get(backendId)!
           if (s.beforeCreate) await s.beforeCreate()
           s.scopesSeen.push(payload.scope)
           s.createCalls++
+          if (s.createOverride) {
+            const custom = await s.createOverride(payload)
+            if (custom !== null) return custom
+          }
           const entry: PluginMemoryEntry = {
             id: `Mem0:item_${nextId++}`,
             title: payload.draft.title,
@@ -1063,7 +1722,7 @@ describe('Pluggable memoryBackend routing, governance, undo, and degradation', (
             source: payload.source,
             externalUrl: `https://app.mem0.ai/memories/${nextId - 1}`,
           }
-          s.entries.set(entry.id, entry)
+          entriesForScope(s, payload.scope).set(entry.id, entry)
           return { ok: true, result: entry }
         },
         update: async (backendId, payload) => {
@@ -1256,6 +1915,46 @@ describe('Pluggable memoryBackend routing, governance, undo, and degradation', (
     expect(movedToBuiltin.title).toBe('Prefer tabs')
     expect(store.entries.has(movedToPlugin.id)).toBe(false)
     expect((await memory.get(GLOBAL, movedToBuiltin.id))?.body).toBe('Use tabs everywhere.')
+
+    // Moving another same-title entry from plugin project to builtin global allocates -2 and keeps both editable (#7563).
+    const duplicateInPlugin = await memory.save(
+      scopeOf(),
+      null,
+      draft('Prefer tabs', 'Second copy from plugin.'),
+      USER,
+    )
+    const movedDuplicate = await memory.moveToGlobal(project, duplicateInPlugin.entry.id)
+    expect(movedDuplicate.id).toBe('prefer-tabs-2')
+    expect(movedDuplicate.title).toBe('Prefer tabs')
+    await memory.save(GLOBAL, movedToBuiltin.id, draft('Prefer tabs', 'Edited first copy.'), USER)
+    await memory.save(GLOBAL, movedDuplicate.id, draft('Prefer tabs', 'Edited second copy.'), USER)
+    expect((await memory.get(GLOBAL, movedToBuiltin.id))?.body).toBe('Edited first copy.')
+    expect((await memory.get(GLOBAL, movedDuplicate.id))?.body).toBe('Edited second copy.')
+
+    // Builtin project -> Plugin global rolls back plugin entry and keeps builtin source on source index failure (#7562).
+    await memory.setProviders({ defaultBackend: 'builtin', layerOverrides: { global: BACKEND_A } })
+    const rollbackProj = await memory.save(
+      scopeOf(),
+      null,
+      draft('Safe project note', 'Do not lose me.'),
+      USER,
+    )
+    const projDir = path.join(root, 'projects', projectDirName(project))
+    const projIndexTmp = path.join(projDir, 'MEMORY.md.tmp')
+    let moveChanges = 0
+    const unsub = memory.onChange(() => moveChanges++)
+    await mkdir(projIndexTmp, { recursive: true })
+    try {
+      await expect(memory.moveToGlobal(project, rollbackProj.entry.id)).rejects.toMatchObject({
+        code: 'EISDIR',
+      })
+      expect((await memory.get(scopeOf(), rollbackProj.entry.id))?.body).toBe('Do not lose me.')
+      expect(store.entries.size).toBe(0)
+      expect(moveChanges).toBe(0)
+    } finally {
+      unsub()
+      await rm(projIndexTmp, { recursive: true, force: true })
+    }
   })
 
   it('supports reverse Undo for external backends and omits undo when reverse capability is unsupported', async () => {
@@ -1940,6 +2639,461 @@ describe('Pluggable memoryBackend routing, governance, undo, and degradation', (
       (entry) => entry.level === 'warn' && entry.message.includes('Could not record memory undo'),
     )
     expect(undoWarns).toHaveLength(6)
+  })
+
+  async function seedClaudeMemories(
+    files: Record<string, string>,
+    targetProject = project,
+  ): Promise<void> {
+    const folder = claudeMemoryDir(claudeDir, targetProject)
+    await mkdir(folder, { recursive: true })
+    for (const [name, text] of Object.entries(files)) {
+      await writeFile(path.join(folder, name), text)
+    }
+  }
+
+  it('routes importScan and import to the active external plugin backend without writing to builtin (#7771)', async () => {
+    await seedClaudeMemories({
+      'MEMORY.md':
+        '- [Use pnpm](use-pnpm.md) - the package manager\n- [Short replies](short-replies.md) - tone\n',
+      'use-pnpm.md':
+        '---\nname: use-pnpm\ndescription: The project uses pnpm\ntype: project\n---\n\nAlways pnpm.\n',
+      'short-replies.md':
+        '---\nname: short-replies\ndescription: Keep replies short\ntype: user\n---\n\nShort.\n',
+      'leaked.md': `---\nname: leaked\ndescription: A token\n---\n\nghp_${'a1'.repeat(18)}\n`,
+    })
+
+    const store = makeBackendStore(PLUGIN_A, 'mem0')
+    store.isolateScopes = true
+    const { memory } = serviceWithPlugins([store])
+
+    // Pre-seed builtin with one matching entry to prove active plugin scan/import ignores inactive builtin.
+    await memory.save(scopeOf(), null, { ...draft('Use pnpm'), body: 'Always pnpm.' }, USER)
+    const builtinProjDir = path.join(root, 'projects', projectDirName(project))
+    const builtinProjFilesBefore = (await readdir(builtinProjDir)).sort()
+
+    // Switch defaultBackend to the external plugin.
+    await memory.setProviders({ defaultBackend: BACKEND_A })
+
+    const scan = await memory.importScan()
+    expect(scan.sources).toHaveLength(1)
+    expect(scan.sources[0]!.entries.map((entry) => entry.title).sort()).toEqual([
+      'Short replies',
+      'Use pnpm',
+    ])
+    expect((await memory.overview()).importable).toBe(2)
+
+    const short = scan.sources[0]!.entries.find((entry) => entry.title === 'Short replies')!
+    const result = await memory.import([{ agentId: AGENT, project }], [short.key])
+    expect(result).toEqual({ imported: 2, skipped: 0, global: 1 })
+    expect(store.createCalls).toBe(2)
+
+    // Entries exist in the active external plugin under their respective scopes, with portable projectKey.
+    expect(await memory.list(scopeOf())).toMatchObject([
+      {
+        title: 'Use pnpm',
+        body: 'Always pnpm.',
+        source: { agentId: AGENT, sessionId: null },
+      },
+    ])
+    expect(await memory.list(GLOBAL)).toMatchObject([
+      {
+        title: 'Short replies',
+        body: 'Short.',
+        source: { agentId: AGENT, sessionId: null },
+      },
+    ])
+    const projectScopes = store.scopesSeen.filter((s) => s.layer === 'project')
+    expect(projectScopes.length).toBeGreaterThan(0)
+    for (const ps of projectScopes) {
+      expect(ps.projectKey).not.toContain(dir)
+      expect(ps.projectKey).not.toMatch(/^[\\/~]|^[A-Za-z]:/)
+      expect(ps.projectName).toBe('Shop')
+    }
+
+    // Builtin storage MUST remain untouched (no global folder created, no extra project files written).
+    expect(await readdir(path.join(root, 'global')).catch(() => [])).toEqual([])
+    expect((await readdir(builtinProjDir)).sort()).toEqual(builtinProjFilesBefore)
+
+    // Deduplication now reflects the active external plugin backend.
+    expect((await memory.importScan()).sources).toEqual([])
+    const overviewAfter = await memory.overview()
+    expect(overviewAfter.importable).toBe(0)
+    expect(overviewAfter.global).toMatchObject([{ title: 'Short replies', body: 'Short.' }])
+
+    // Re-importing skips both entries without calling create again.
+    expect(await memory.import([{ agentId: AGENT, project }], [short.key])).toEqual({
+      imported: 0,
+      skipped: 2,
+      global: 0,
+    })
+    expect(store.createCalls).toBe(2)
+
+    // Switching back to builtin confirms builtin global still has 0 entries and builtin project still has only Use pnpm.
+    await memory.setProviders({ defaultBackend: 'builtin' })
+    expect(await memory.list(GLOBAL)).toEqual([])
+    expect((await memory.list(scopeOf())).map((entry) => entry.title)).toEqual(['Use pnpm'])
+    expect((await memory.overview()).importable).toBe(1)
+  })
+
+  it('supports mixed per-layer routing during importScan and import (#7771)', async () => {
+    await seedClaudeMemories({
+      'MEMORY.md': '- [Use pnpm](use-pnpm.md) - pkg\n- [Short replies](short-replies.md) - tone\n',
+      'use-pnpm.md':
+        '---\nname: use-pnpm\ndescription: Use pnpm\ntype: project\n---\n\nAlways pnpm.\n',
+      'short-replies.md':
+        '---\nname: short-replies\ndescription: Short tone\ntype: user\n---\n\nShort.\n',
+    })
+
+    const store = makeBackendStore(PLUGIN_A, 'mem0')
+    store.isolateScopes = true
+    const { memory } = serviceWithPlugins([store])
+
+    // Global -> plugin A, Project -> builtin.
+    await memory.setProviders({
+      defaultBackend: 'builtin',
+      layerOverrides: { global: BACKEND_A },
+    })
+
+    const scan = await memory.importScan()
+    const short = scan.sources[0]!.entries.find((entry) => entry.title === 'Short replies')!
+    expect(await memory.import([{ agentId: AGENT, project }], [short.key])).toEqual({
+      imported: 2,
+      skipped: 0,
+      global: 1,
+    })
+
+    // Global entry went to plugin A (not builtin global), project entry went to builtin project (not plugin A).
+    expect(store.createCalls).toBe(1)
+    expect(await memory.list(GLOBAL)).toMatchObject([{ title: 'Short replies', body: 'Short.' }])
+    expect(await readdir(path.join(root, 'global')).catch(() => [])).toEqual([])
+    expect(await memory.list(scopeOf())).toMatchObject([{ id: 'use-pnpm', title: 'Use pnpm' }])
+    expect(store.scopesSeen.some((s) => s.layer === 'project')).toBe(false)
+    expect((await memory.importScan()).sources).toEqual([])
+    expect((await memory.overview()).importable).toBe(0)
+
+    // Reverse split: Project -> plugin A, Global -> builtin.
+    await memory.setProviders({
+      defaultBackend: 'builtin',
+      layerOverrides: { project: BACKEND_A },
+    })
+    const reverseScan = await memory.importScan()
+    expect(reverseScan.sources[0]?.entries.map((entry) => entry.title).sort()).toEqual([
+      'Short replies',
+      'Use pnpm',
+    ])
+    const reverseShort = reverseScan.sources[0]!.entries.find(
+      (entry) => entry.title === 'Short replies',
+    )!
+    expect(await memory.import([{ agentId: AGENT, project }], [reverseShort.key])).toEqual({
+      imported: 2,
+      skipped: 0,
+      global: 1,
+    })
+    expect(store.createCalls).toBe(2)
+    expect(await memory.list(scopeOf())).toMatchObject([
+      { title: 'Use pnpm', body: 'Always pnpm.' },
+    ])
+    expect(await memory.list(GLOBAL)).toMatchObject([{ id: 'short-replies', body: 'Short.' }])
+    expect((await memory.importScan()).sources).toEqual([])
+    expect((await memory.overview()).importable).toBe(0)
+  })
+
+  it('refuses import to degraded or read-only external backends without touching builtin and allows targeting healthy layers (#7771)', async () => {
+    await seedClaudeMemories({
+      'MEMORY.md': '- [Use pnpm](use-pnpm.md) - pkg\n- [Short replies](short-replies.md) - tone\n',
+      'use-pnpm.md':
+        '---\nname: use-pnpm\ndescription: Use pnpm\ntype: project\n---\n\nAlways pnpm.\n',
+      'short-replies.md':
+        '---\nname: short-replies\ndescription: Short tone\ntype: user\n---\n\nShort.\n',
+    })
+
+    const needsSetupStore = makeBackendStore(
+      PLUGIN_A,
+      'mem0',
+      {},
+      ['global', 'project', 'bot'],
+      'needs_setup',
+    )
+    const readOnlyStore = makeBackendStore(PLUGIN_B, 'readonly-kb', {
+      write: false,
+      update: false,
+      delete: false,
+    })
+    readOnlyStore.isolateScopes = true
+    const { memory } = serviceWithPlugins([needsSetupStore, readOnlyStore])
+
+    // 1. Degraded default backend (needs_setup): overview reports degraded state, import rejects with unavailable, builtin stays empty.
+    await memory.setProviders({ defaultBackend: BACKEND_A })
+    const degradedOverview = await memory.overview()
+    expect(degradedOverview.layers?.global.state).toBe('needs_setup')
+    expect(degradedOverview.layers?.project.state).toBe('needs_setup')
+    expect(degradedOverview.importable).toBe(2)
+
+    try {
+      await memory.import([{ agentId: AGENT, project }], [])
+      expect.unreachable('expected unavailable error')
+    } catch (error) {
+      expect(error).toBeInstanceOf(MemoryError)
+      expect((error as MemoryError).code).toBe('unavailable')
+      expect((error as MemoryError).pluginCode).toBe('needs_setup')
+    }
+    expect(await readdir(path.join(root, 'global')).catch(() => [])).toEqual([])
+    expect(await readdir(path.join(root, 'projects')).catch(() => [])).toEqual([])
+
+    // 2. Read-only default backend: import rejects with read_only and never writes to builtin.
+    await memory.setProviders({ defaultBackend: BACKEND_B })
+    const roOverview = await memory.overview()
+    expect(roOverview.layers?.global.capabilities?.write).toBe(false)
+    expect(roOverview.layers?.project.capabilities?.write).toBe(false)
+    expect(await code(memory.import([{ agentId: AGENT, project }], []))).toBe('read_only')
+    expect(await readdir(path.join(root, 'global')).catch(() => [])).toEqual([])
+    expect(await readdir(path.join(root, 'projects')).catch(() => [])).toEqual([])
+
+    // 3. Mixed read-only global + writable builtin project:
+    //    - Targeting global fails atomically before writing project.
+    //    - Importing with global: [] succeeds into project without failing on read-only global.
+    await memory.setProviders({
+      defaultBackend: 'builtin',
+      layerOverrides: { global: BACKEND_B },
+    })
+    const scan = await memory.importScan()
+    const short = scan.sources[0]!.entries.find((entry) => entry.title === 'Short replies')!
+    expect(await code(memory.import([{ agentId: AGENT, project }], [short.key]))).toBe('read_only')
+    expect(await memory.list(scopeOf())).toEqual([])
+
+    expect(await memory.import([{ agentId: AGENT, project }], [])).toEqual({
+      imported: 2,
+      skipped: 0,
+      global: 0,
+    })
+    expect((await memory.list(scopeOf())).map((e) => e.title).sort()).toEqual([
+      'Short replies',
+      'Use pnpm',
+    ])
+    expect(await readdir(path.join(root, 'global')).catch(() => [])).toEqual([])
+  })
+
+  it('paginates external list for dedup, skips plugin duplicate responses, fails open in scan, and invalidates on partial create error (#7771)', async () => {
+    await seedClaudeMemories({
+      'MEMORY.md': '- [Use pnpm](use-pnpm.md) - pkg\n- [Short replies](short-replies.md) - tone\n',
+      'use-pnpm.md':
+        '---\nname: use-pnpm\ndescription: Use pnpm\ntype: project\n---\n\nAlways pnpm.\n',
+      'short-replies.md':
+        '---\nname: short-replies\ndescription: Short tone\ntype: user\n---\n\nShort.\n',
+    })
+
+    const store = makeBackendStore(PLUGIN_A, 'mem0')
+    store.isolateScopes = true
+    const { memory, logs } = serviceWithPlugins([store])
+    await memory.setProviders({ defaultBackend: BACKEND_A })
+
+    // 1. Paginate past 100 entries on external backend so an entry on page 2 is still deduplicated.
+    const page2Entries: PluginMemoryEntry[] = Array.from({ length: 105 }, (_, i) => ({
+      id: `Mem0:seed_${i}`,
+      title: i === 103 ? 'Use pnpm' : `Seed ${i}`,
+      description: `Seed desc ${i}`,
+      body: i === 103 ? 'Always pnpm.\r\n' : `Seed body ${i}`,
+      createdAt: now,
+      updatedAt: now,
+    }))
+    store.listOverride = async (payload) => {
+      if (payload.scope.layer !== 'project') return null
+      const items = page2Entries.slice(payload.offset, payload.offset + payload.limit)
+      return {
+        ok: true,
+        result: {
+          items,
+          hasMore: payload.offset + items.length < page2Entries.length,
+          total: page2Entries.length,
+          mode: 'keyword',
+        },
+      }
+    }
+
+    const pagedScan = await memory.importScan()
+    expect(pagedScan.sources[0]?.entries.map((e) => e.title)).toEqual(['Short replies'])
+    expect((await memory.overview()).importable).toBe(1)
+
+    // 2. Runtime list() failure fails open in overview() / importScan(), while import() rejects cleanly.
+    store.listOverride = async () => ({
+      ok: false,
+      code: 'auth_failed',
+      message: 'API key rejected',
+    })
+    now += 60_000
+    const failedScan = await memory.importScan()
+    expect(failedScan.sources[0]?.entries).toHaveLength(2)
+    expect(
+      logs.some((entry) => entry.level === 'warn' && entry.message.includes('import scan')),
+    ).toBe(true)
+    const failedOverview = await memory.overview()
+    expect(failedOverview.layers?.global.state).toBe('error')
+    expect(await code(memory.import([{ agentId: AGENT, project }], []))).toBe('unavailable')
+
+    // 3. Server-side `duplicate` error on create() counts as skipped without failing the batch.
+    store.listOverride = undefined
+    store.createOverride = async (payload) => {
+      if (payload.draft.title === 'Use pnpm') {
+        return { ok: false, code: 'duplicate', message: 'Already exists remotely' }
+      }
+      return null
+    }
+    expect(await memory.import([{ agentId: AGENT, project }], [])).toEqual({
+      imported: 1,
+      skipped: 1,
+      global: 0,
+    })
+    expect((await memory.list(scopeOf())).map((e) => e.title)).toEqual(['Short replies'])
+
+    // 4. Mid-batch create() failure after >= 1 write still notifies onChange so cache invalidates.
+    await seedClaudeMemories({
+      'third.md': '---\nname: third\ndescription: Third\ntype: project\n---\n\nThird note.\n',
+    })
+    let createAttempt = 0
+    store.createOverride = async () => {
+      createAttempt++
+      if (createAttempt === 2) {
+        return { ok: false, code: 'rate_limited', message: 'Too many requests' }
+      }
+      return null
+    }
+    let changes = 0
+    memory.onChange(() => changes++)
+    expect(await code(memory.import([{ agentId: AGENT, project }], []))).toBe('unavailable')
+    expect(changes).toBe(1)
+  })
+
+  it('merges concurrent incremental setProviders patches without clobbering unrelated fields while preserving full-config compatibility (#6873)', async () => {
+    const storeA = makeBackendStore(PLUGIN_A, 'mem0')
+    const storeB = makeBackendStore(PLUGIN_B, 'readonly-kb')
+    const PLUGIN_C = 'p333333333333'
+    const BACKEND_C = pluginMemoryBackendId(PLUGIN_C, 'global-only')
+    const storeC = makeBackendStore(PLUGIN_C, 'global-only', {}, ['global'])
+    const { memory } = serviceWithPlugins([storeA, storeB, storeC])
+
+    // 1. Concurrent default provider change + per-layer override change carrying stale fallback
+    // snapshots MUST preserve both edits after exclusive() serialization.
+    const [rDefault, rGlobal] = await Promise.all([
+      memory.setProviders({
+        defaultBackend: BACKEND_B,
+        patch: { defaultBackend: BACKEND_B },
+      }),
+      memory.setProviders({
+        defaultBackend: 'builtin', // stale fallback snapshot
+        layerOverrides: { global: BACKEND_A },
+        patch: { layerOverrides: { global: BACKEND_A } },
+      }),
+    ])
+    expect(rDefault).toEqual({ defaultBackend: BACKEND_B })
+    expect(rGlobal).toEqual({
+      defaultBackend: BACKEND_B,
+      layerOverrides: { global: BACKEND_A },
+    })
+    expect(memory.providersConfig()).toEqual({
+      defaultBackend: BACKEND_B,
+      layerOverrides: { global: BACKEND_A },
+    })
+
+    // 2. Concurrent updates to distinct layers (project + bot) preserve existing global & default.
+    const [, rBot] = await Promise.all([
+      memory.setProviders({
+        defaultBackend: 'builtin', // stale fallback snapshot
+        layerOverrides: { project: BACKEND_A },
+        patch: { layerOverrides: { project: BACKEND_A } },
+      }),
+      memory.setProviders({
+        patch: { layerOverrides: { bot: BACKEND_B } },
+      }),
+    ])
+    expect(rBot).toEqual({
+      defaultBackend: BACKEND_B,
+      layerOverrides: { global: BACKEND_A, project: BACKEND_A, bot: BACKEND_B },
+    })
+    expect(JSON.parse(await readFile(path.join(root, 'settings.json'), 'utf8'))).toMatchObject({
+      defaultBackend: BACKEND_B,
+      layerOverrides: { global: BACKEND_A, project: BACKEND_A, bot: BACKEND_B },
+    })
+
+    // 3. Clearing one layer override via null removes only that layer and keeps default & others.
+    const afterClearProject = await memory.setProviders({
+      patch: { layerOverrides: { project: null } },
+    })
+    expect(afterClearProject).toEqual({
+      defaultBackend: BACKEND_B,
+      layerOverrides: { global: BACKEND_A, bot: BACKEND_B },
+    })
+
+    // 4. Clearing remaining overrides omits layerOverrides cleanly while keeping defaultBackend.
+    const afterClearRest = await memory.setProviders({
+      patch: { layerOverrides: { global: null, bot: null } },
+    })
+    expect(afterClearRest).toEqual({ defaultBackend: BACKEND_B })
+    const rawAfterClear = JSON.parse(await readFile(path.join(root, 'settings.json'), 'utf8'))
+    expect(rawAfterClear.defaultBackend).toBe(BACKEND_B)
+    expect('layerOverrides' in rawAfterClear).toBe(false)
+
+    // 5. Legacy full MemoryProvidersConfig without `patch` keeps full-replacement semantics.
+    await memory.setProviders({
+      defaultBackend: BACKEND_B,
+      layerOverrides: { global: BACKEND_A, project: BACKEND_B },
+    })
+    const afterLegacyReplace = await memory.setProviders({ defaultBackend: 'builtin' })
+    expect(afterLegacyReplace).toEqual({ defaultBackend: 'builtin' })
+
+    // 6. Invalid patches fail atomically and do not block or corrupt subsequent independent patches.
+    expect(
+      await code(
+        memory.setProviders({
+          patch: { defaultBackend: BACKEND_A, layerOverrides: { project: BACKEND_C } },
+        }),
+      ),
+    ).toBe('invalid')
+    expect(await code(memory.setProviders({ patch: {} }))).toBe('invalid')
+    expect(memory.providersConfig()).toEqual({ defaultBackend: 'builtin' })
+
+    const afterRecovery = await memory.setProviders({
+      patch: { layerOverrides: { global: BACKEND_C } },
+    })
+    expect(afterRecovery).toEqual({
+      defaultBackend: 'builtin',
+      layerOverrides: { global: BACKEND_C },
+    })
+
+    // 7. A failed disk persistence on one patch leaves state untouched for a subsequent patch.
+    const settingsTmp = path.join(root, 'settings.json.tmp')
+    await mkdir(settingsTmp, { recursive: true })
+    try {
+      await expect(memory.setProviders({ patch: { defaultBackend: BACKEND_A } })).rejects.toThrow()
+      expect(memory.providersConfig()).toEqual({
+        defaultBackend: 'builtin',
+        layerOverrides: { global: BACKEND_C },
+      })
+    } finally {
+      await rm(settingsTmp, { recursive: true, force: true })
+    }
+
+    const afterDiskRecovered = await memory.setProviders({
+      patch: { layerOverrides: { project: BACKEND_B } },
+    })
+    expect(afterDiskRecovered).toEqual({
+      defaultBackend: 'builtin',
+      layerOverrides: { global: BACKEND_C, project: BACKEND_B },
+    })
+
+    // 8. Patching an independent field succeeds even when another field holds an uninstalled synced plugin.
+    const MISSING_SYNCED = pluginMemoryBackendId('p444444444444', 'gone')
+    await memory.syncApplyProviders({
+      defaultBackend: MISSING_SYNCED,
+      layerOverrides: { project: MISSING_SYNCED },
+    })
+    const patchedBot = await memory.setProviders({
+      patch: { layerOverrides: { bot: BACKEND_A } },
+    })
+    expect(patchedBot).toEqual({
+      defaultBackend: MISSING_SYNCED,
+      layerOverrides: { project: MISSING_SYNCED, bot: BACKEND_A },
+    })
   })
 })
 

@@ -28,6 +28,11 @@ export type PluginForwardOpenDataStreamFn = (
   options?: OpenDataStreamOptions,
 ) => Promise<MuxStream>
 
+export type PluginForwardListenLoopbackFn = (
+  port: number,
+  onConnection: (socket: net.Socket) => void,
+) => Promise<{ server: net.Server; port: number }>
+
 export interface PluginForwardsManagerOptions {
   openDataStream: PluginForwardOpenDataStreamFn
   /** 判断目标本地端口是否为 Kettu 内部保留端口，防止插件占用内部服务端口。 */
@@ -36,6 +41,10 @@ export interface PluginForwardsManagerOptions {
   pluginNameOf?: (pluginId: string) => string
   /** 查询目标主机当前传输路径（direct / relay），用于设置页活跃隧道展示。 */
   viaOfHost?: (hostId: string) => 'direct' | 'relay'
+  /** Optional live authorization check evaluated before and after async open steps. */
+  canOpen?: (pluginId: string) => boolean
+  /** Optional loopback listener factory (defaults to node:net on 127.0.0.1). */
+  listenLoopback?: PluginForwardListenLoopbackFn
   /** 单插件最大并发受控隧道数，默认与设备上限一致（64）。 */
   maxPerPlugin?: number
   /** 活跃隧道集合变化时的回调（用于合并推送至「设置 › 远程访问」）。 */
@@ -55,7 +64,16 @@ interface ManagedPluginTunnel {
   readonly via: 'direct' | 'relay'
   readonly server: net.Server
   readonly activeBridges: Set<() => void>
+  readonly abortController: AbortController
   closed: boolean
+}
+
+interface PendingPluginOpen {
+  readonly pluginId: string
+  readonly globalEpoch: number
+  readonly controller: AbortController
+  cancelled: boolean
+  cancelReason: string | null
 }
 
 function listenLoopback(
@@ -228,7 +246,11 @@ function bridgeLocalSocketToMux(
 
 export class PluginForwardsManager {
   private readonly tunnels = new Map<string, ManagedPluginTunnel>()
+  private readonly pendingOpens = new Map<string, Set<PendingPluginOpen>>()
   private readonly maxPerPlugin: number
+  private globalEpoch = 0
+  private disposed = false
+  private disposeReason: string | null = null
   private nextId = 1
 
   constructor(private readonly options: PluginForwardsManagerOptions) {
@@ -244,6 +266,12 @@ export class PluginForwardsManager {
     pluginId: string,
     params: { hostId: string; remoteHost?: string; remotePort: number; localPort?: number },
   ): Promise<PluginRemoteForwardTunnel> {
+    if (this.disposed) {
+      throw new PortRequestError({
+        code: 'unavailable',
+        message: this.disposeReason ?? 'Plugin forwards manager is closed',
+      })
+    }
     if (!params.hostId || typeof params.hostId !== 'string') {
       throw new PortRequestError({ code: 'invalid_params', message: 'hostId must be non-empty' })
     }
@@ -275,95 +303,159 @@ export class PluginForwardsManager {
         })
       }
     }
-
-    let ownedCount = 0
-    for (const tunnel of this.tunnels.values()) {
-      if (tunnel.pluginId === pluginId) ownedCount++
+    if (this.options.canOpen && !this.options.canOpen(pluginId)) {
+      throw new PortRequestError({
+        code: 'forbidden',
+        message: `Plugin ${pluginId} is not allowed to open forward tunnels`,
+      })
     }
-    if (ownedCount >= this.maxPerPlugin) {
+
+    const ownedCount = this.countOwnedTunnels(pluginId)
+    const pendingCount = this.pendingOpens.get(pluginId)?.size ?? 0
+    if (ownedCount + pendingCount >= this.maxPerPlugin) {
       throw new PortRequestError({
         code: 'busy',
         message: `Plugin ${pluginId} reached maximum concurrent tunnels (${this.maxPerPlugin})`,
       })
     }
 
-    // 预检目标主机策略与目标端口可达性：若目标主机未开启「端口隧道」，直接透传 `forbidden` 错误。
-    const probeStream = await this.options.openDataStream(
-      params.hostId,
-      { kind: 'core', service: 'forward' },
-      { host: remoteHost, port: params.remotePort },
-    )
-    // 预检通过后立即释放探测流，避免空占目标主机连接槽位。
-    void probeStream
-      .cancel({ code: 'unavailable', message: 'Forward policy preflight complete' })
-      .catch(() => {})
-
-    const id = `pfwd-${this.nextId++}`
-    const createdAt = Date.now()
-    const via = this.options.viaOfHost?.(params.hostId) ?? 'relay'
-    const activeBridges = new Set<() => void>()
-
-    let managed: ManagedPluginTunnel | null = null
-    const bound = await listenLoopback(requestedLocalPort, (socket) => {
-      if (!managed || managed.closed) {
-        socket.destroy()
-        return
-      }
-      // 立即暂停读取，待远端 Data Lane 流握手通过并完成事件绑定后再恢复，避免丢失首包。
-      socket.pause()
-      const tunnelRef = managed
-      void this.options
-        .openDataStream(
-          tunnelRef.hostId,
-          { kind: 'core', service: 'forward' },
-          { host: tunnelRef.remoteHost, port: tunnelRef.remotePort },
-        )
-        .then(
-          (stream) => {
-            if (tunnelRef.closed || socket.destroyed) {
-              socket.destroy()
-              void stream.cancel({ code: 'unavailable', message: 'Tunnel closed' }).catch(() => {})
-              return
-            }
-            const closeBridge = bridgeLocalSocketToMux(socket, stream, () => {
-              tunnelRef.activeBridges.delete(closeBridge)
-            })
-            tunnelRef.activeBridges.add(closeBridge)
-          },
-          (error: unknown) => {
-            this.options.log?.(
-              'warn',
-              `Plugin tunnel ${tunnelRef.id} failed opening forward stream: ${
-                error instanceof Error ? error.message : String(error)
-              }`,
-            )
-            if (!socket.destroyed) socket.destroy()
-          },
-        )
-    })
-
-    bound.server.on('error', (error) => {
-      this.options.log?.('warn', `Plugin tunnel ${id} listener error: ${error.message}`)
-    })
-
-    managed = {
-      id,
+    // Reserve a per-plugin slot before any await so concurrent opens cannot bypass maxPerPlugin
+    // and closeByPlugin/closeAll/dispose can invalidate in-flight opens immediately.
+    const pending: PendingPluginOpen = {
       pluginId,
-      hostId: params.hostId,
-      localHost: LOOPBACK_V4,
-      localPort: bound.port,
-      remoteHost,
-      remotePort: params.remotePort,
-      createdAt,
-      via,
-      server: bound.server,
-      activeBridges,
-      closed: false,
+      globalEpoch: this.globalEpoch,
+      controller: new AbortController(),
+      cancelled: false,
+      cancelReason: null,
     }
-    this.tunnels.set(id, managed)
-    this.options.onChanged?.()
+    let pendingSet = this.pendingOpens.get(pluginId)
+    if (!pendingSet) {
+      pendingSet = new Set()
+      this.pendingOpens.set(pluginId, pendingSet)
+    }
+    pendingSet.add(pending)
 
-    return this.toPublicTunnel(managed)
+    try {
+      // 预检目标主机策略与目标端口可达性：若目标主机未开启「端口隧道」，直接透传 `forbidden` 错误。
+      let probeStream: MuxStream
+      try {
+        probeStream = await this.options.openDataStream(
+          params.hostId,
+          { kind: 'core', service: 'forward' },
+          { host: remoteHost, port: params.remotePort },
+          { signal: pending.controller.signal },
+        )
+      } catch (error) {
+        const cancelled = this.cancellationError(pending)
+        if (cancelled) throw cancelled
+        throw error
+      }
+      // 预检通过后立即释放探测流，避免空占目标主机连接槽位。
+      void probeStream
+        .cancel({ code: 'unavailable', message: 'Forward policy preflight complete' })
+        .catch(() => {})
+
+      const cancelledAfterProbe = this.cancellationError(pending)
+      if (cancelledAfterProbe) throw cancelledAfterProbe
+
+      const id = `pfwd-${this.nextId++}`
+      const createdAt = Date.now()
+      const via = this.options.viaOfHost?.(params.hostId) ?? 'relay'
+      const activeBridges = new Set<() => void>()
+      const bind = this.options.listenLoopback ?? listenLoopback
+
+      let managed: ManagedPluginTunnel | null = null
+      let bound: { server: net.Server; port: number }
+      try {
+        bound = await bind(requestedLocalPort, (socket) => {
+          if (!managed || managed.closed) {
+            socket.destroy()
+            return
+          }
+          // 立即暂停读取，待远端 Data Lane 流握手通过并完成事件绑定后再恢复，避免丢失首包。
+          socket.pause()
+          const tunnelRef = managed
+          void this.options
+            .openDataStream(
+              tunnelRef.hostId,
+              { kind: 'core', service: 'forward' },
+              { host: tunnelRef.remoteHost, port: tunnelRef.remotePort },
+              { signal: tunnelRef.abortController.signal },
+            )
+            .then(
+              (stream) => {
+                if (tunnelRef.closed || socket.destroyed) {
+                  socket.destroy()
+                  void stream
+                    .cancel({ code: 'unavailable', message: 'Tunnel closed' })
+                    .catch(() => {})
+                  return
+                }
+                const closeBridge = bridgeLocalSocketToMux(socket, stream, () => {
+                  tunnelRef.activeBridges.delete(closeBridge)
+                })
+                tunnelRef.activeBridges.add(closeBridge)
+              },
+              (error: unknown) => {
+                if (!tunnelRef.closed) {
+                  this.options.log?.(
+                    'warn',
+                    `Plugin tunnel ${tunnelRef.id} failed opening forward stream: ${
+                      error instanceof Error ? error.message : String(error)
+                    }`,
+                  )
+                }
+                if (!socket.destroyed) socket.destroy()
+              },
+            )
+        })
+      } catch (error) {
+        const cancelled = this.cancellationError(pending)
+        if (cancelled) throw cancelled
+        throw error
+      }
+
+      bound.server.on('error', (error) => {
+        this.options.log?.('warn', `Plugin tunnel ${id} listener error: ${error.message}`)
+      })
+
+      const cancelledAfterBind = this.cancellationError(pending)
+      if (cancelledAfterBind) {
+        this.closeServerSafely(bound.server)
+        throw cancelledAfterBind
+      }
+
+      if (this.countOwnedTunnels(pluginId) >= this.maxPerPlugin) {
+        this.closeServerSafely(bound.server)
+        throw new PortRequestError({
+          code: 'busy',
+          message: `Plugin ${pluginId} reached maximum concurrent tunnels (${this.maxPerPlugin})`,
+        })
+      }
+
+      managed = {
+        id,
+        pluginId,
+        hostId: params.hostId,
+        localHost: LOOPBACK_V4,
+        localPort: bound.port,
+        remoteHost,
+        remotePort: params.remotePort,
+        createdAt,
+        via,
+        server: bound.server,
+        activeBridges,
+        abortController: new AbortController(),
+        closed: false,
+      }
+      this.tunnels.set(id, managed)
+      this.releasePending(pending)
+      this.options.onChanged?.()
+
+      return this.toPublicTunnel(managed)
+    } finally {
+      this.releasePending(pending)
+    }
   }
 
   /** 仅允许关闭归属当前 `pluginId` 的隧道；跨插件 ID 拒绝并抛出 `forbidden`。 */
@@ -399,6 +491,7 @@ export class PluginForwardsManager {
 
   /** 关闭指定插件归属的全部残留隧道（插件被禁用或卸载时调用）。 */
   closeByPlugin(pluginId: string, reason = 'Plugin disabled or uninstalled'): number {
+    this.cancelPendingForPlugin(pluginId, reason)
     let closedCount = 0
     for (const tunnel of [...this.tunnels.values()]) {
       if (tunnel.pluginId !== pluginId) continue
@@ -411,6 +504,8 @@ export class PluginForwardsManager {
 
   /** 关闭全部活跃插件隧道（用户在「设置 › 远程访问」点击「断开全部」或进程退出时调用）。 */
   closeAll(reason = 'Closed by host owner'): number {
+    this.globalEpoch++
+    this.cancelAllPending(reason)
     if (this.tunnels.size === 0) return 0
     const count = this.tunnels.size
     for (const tunnel of [...this.tunnels.values()]) {
@@ -419,6 +514,18 @@ export class PluginForwardsManager {
     this.tunnels.clear()
     this.options.onChanged?.()
     return count
+  }
+
+  /** Permanently closes all active and in-flight tunnels and rejects future opens. */
+  dispose(reason = 'Plugin forwards manager closed'): number {
+    this.disposed = true
+    this.disposeReason = reason
+    return this.closeAll(reason)
+  }
+
+  /** Returns plugin IDs with at least one in-flight open() call. */
+  listPendingPluginIds(): string[] {
+    return [...this.pendingOpens.keys()]
   }
 
   /** 投影为设置页「当前活跃端口隧道」统一视图格式，便于实时展示与一键断开。 */
@@ -472,19 +579,105 @@ export class PluginForwardsManager {
     }
   }
 
+  private countOwnedTunnels(pluginId: string): number {
+    let count = 0
+    for (const tunnel of this.tunnels.values()) {
+      if (tunnel.pluginId === pluginId && !tunnel.closed) count++
+    }
+    return count
+  }
+
+  private releasePending(pending: PendingPluginOpen): void {
+    const entries = this.pendingOpens.get(pending.pluginId)
+    if (!entries) return
+    entries.delete(pending)
+    if (entries.size === 0) this.pendingOpens.delete(pending.pluginId)
+  }
+
+  private cancelPendingForPlugin(pluginId: string, reason: string): void {
+    const entries = this.pendingOpens.get(pluginId)
+    if (!entries || entries.size === 0) return
+    this.pendingOpens.delete(pluginId)
+    const snapshot = [...entries]
+    for (const pending of snapshot) {
+      pending.cancelled = true
+      pending.cancelReason = reason
+    }
+    const abortReason = new PortRequestError({ code: 'unavailable', message: reason })
+    for (const pending of snapshot) {
+      if (!pending.controller.signal.aborted) {
+        pending.controller.abort(abortReason)
+      }
+    }
+  }
+
+  private cancelAllPending(reason: string): void {
+    if (this.pendingOpens.size === 0) return
+    const snapshot: PendingPluginOpen[] = []
+    for (const entries of this.pendingOpens.values()) {
+      for (const pending of entries) {
+        pending.cancelled = true
+        pending.cancelReason = reason
+        snapshot.push(pending)
+      }
+    }
+    this.pendingOpens.clear()
+    const abortReason = new PortRequestError({ code: 'unavailable', message: reason })
+    for (const pending of snapshot) {
+      if (!pending.controller.signal.aborted) {
+        pending.controller.abort(abortReason)
+      }
+    }
+  }
+
+  private cancellationError(pending: PendingPluginOpen): PortRequestError | null {
+    if (pending.cancelled || pending.globalEpoch !== this.globalEpoch) {
+      const code =
+        this.options.canOpen && !this.options.canOpen(pending.pluginId)
+          ? 'forbidden'
+          : 'unavailable'
+      return new PortRequestError({
+        code,
+        message: pending.cancelReason ?? 'Plugin forward tunnel open was cancelled',
+      })
+    }
+    if (this.disposed) {
+      return new PortRequestError({
+        code: 'unavailable',
+        message: this.disposeReason ?? 'Plugin forwards manager is closed',
+      })
+    }
+    if (this.options.canOpen && !this.options.canOpen(pending.pluginId)) {
+      return new PortRequestError({
+        code: 'forbidden',
+        message: `Plugin ${pending.pluginId} is not allowed to open forward tunnels`,
+      })
+    }
+    return null
+  }
+
+  private closeServerSafely(server: net.Server): void {
+    try {
+      server.close()
+    } catch {
+      // Ignore when the listener is already closed.
+    }
+  }
+
   private teardownTunnel(tunnel: ManagedPluginTunnel, reason?: string): void {
     if (tunnel.closed) return
     tunnel.closed = true
     this.tunnels.delete(tunnel.id)
+    if (!tunnel.abortController.signal.aborted) {
+      tunnel.abortController.abort(
+        new PortRequestError({ code: 'unavailable', message: reason ?? 'Plugin tunnel closed' }),
+      )
+    }
     for (const closeBridge of [...tunnel.activeBridges]) {
       closeBridge()
     }
     tunnel.activeBridges.clear()
-    try {
-      tunnel.server.close()
-    } catch {
-      // 监听器已关闭时忽略
-    }
+    this.closeServerSafely(tunnel.server)
     if (reason) {
       this.options.log?.('info', `Closed plugin forward tunnel ${tunnel.id}: ${reason}`)
     }

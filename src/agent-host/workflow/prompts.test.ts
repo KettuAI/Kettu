@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import type { Workflow } from '@shared/workflow'
 import type { RoundRecord, TaskRecord } from './model'
-import { againPrompt, localStructuredAgainPrompt, remoteAgainPrompt } from './prompts'
+import {
+  againPrompt,
+  localStructuredAgainPrompt,
+  localStructuredStepPrompt,
+  remoteAgainPrompt,
+  remoteStepPrompt,
+  stepPrompt,
+} from './prompts'
 
 const LOOP_WORKFLOW: Workflow = {
   format: 1,
@@ -309,6 +316,145 @@ describe('workflow round 2+ reuse prompt builders', () => {
       expect(prompt).not.toContain('## Sent back')
       expect(prompt).toContain('## From the user')
       expect(prompt).toContain('- [file] spec.md (`/repo/spec.md`)')
+    }
+  })
+
+  it('formats merge prompt cleanly for both listed conflicts and uncommitted staged merges', () => {
+    const withConflicts = makeRound({
+      id: 'r1',
+      stepId: 'draft',
+      n: 1,
+      state: 'working',
+      outcome: null,
+      endedAt: null,
+      merge: { lanes: ['b~2'], conflicts: ['shared.txt'], error: null },
+    })
+    const conflictPrompt = stepPrompt(makeTask([withConflicts]), withConflicts, {
+      folder: '/wt/task',
+      branch: 'kettu/task',
+    })
+    expect(conflictPrompt).toContain('These files conflict: `shared.txt`.')
+
+    const stagedMerge = makeRound({
+      id: 'r2',
+      stepId: 'draft',
+      n: 2,
+      state: 'working',
+      outcome: null,
+      endedAt: null,
+      merge: { lanes: ['b~2'], conflicts: [], error: null },
+    })
+    const stagedPrompt = stepPrompt(makeTask([stagedMerge]), stagedMerge, {
+      folder: '/wt/task',
+      branch: 'kettu/task',
+    })
+    expect(stagedPrompt).toContain('an uncommitted merge is still in progress')
+    expect(stagedPrompt).not.toContain('These files conflict: .')
+  })
+
+  it('#7074: resolves attachmentId to host paths and embeds inline text for remote steps', () => {
+    const r1Input = makeRound({
+      id: 'r1',
+      stepId: 'draft',
+      n: 1,
+      outcome: 'Ready',
+      userInput: {
+        text: 'Read attached brief',
+        at: 1_000,
+        attachments: [
+          {
+            kind: 'file',
+            name: 'brief.txt',
+            mimeType: 'text/plain',
+            attachmentId: 'att-input-1',
+          },
+        ],
+      },
+    })
+    const r2Review = makeRound({
+      id: 'r2',
+      stepId: 'review',
+      n: 1,
+      state: 'working',
+      outcome: null,
+      endedAt: null,
+      userInput: {
+        text: null,
+        at: 2_000,
+        attachments: [
+          {
+            kind: 'file',
+            name: 'retrigger.txt',
+            mimeType: 'text/plain',
+            attachmentId: 'att-retrigger-2',
+          },
+        ],
+      },
+    })
+    const task = makeTask([r1Input, r2Review])
+
+    const localResolve = (att: { attachmentId?: string }) =>
+      att.attachmentId === 'att-input-1'
+        ? '/host/attachments/sent/brief.txt'
+        : att.attachmentId === 'att-retrigger-2'
+          ? '/host/attachments/sent/retrigger.txt'
+          : undefined
+
+    for (const prompt of [
+      stepPrompt(
+        task,
+        r2Review,
+        { folder: '/wt/task', branch: null },
+        { resolveAttachment: localResolve },
+      ),
+      againPrompt(
+        task,
+        r2Review,
+        { folder: '/wt/task', branch: null },
+        { resolveAttachment: localResolve },
+      ),
+      localStructuredStepPrompt(
+        task,
+        r2Review,
+        { folder: '/wt/task', branch: null },
+        { resolveAttachment: localResolve },
+      ),
+      localStructuredAgainPrompt(
+        task,
+        r2Review,
+        { folder: '/wt/task', branch: null },
+        { resolveAttachment: localResolve },
+      ),
+    ]) {
+      expect(prompt).toContain('- [file] brief.txt (`/host/attachments/sent/brief.txt`)')
+      expect(prompt).toContain('- [file] retrigger.txt (`/host/attachments/sent/retrigger.txt`)')
+    }
+
+    const remoteResolve = (att: { attachmentId?: string }) =>
+      att.attachmentId === 'att-input-1'
+        ? { path: null, text: 'INPUT_MARKER_7074\n```code```' }
+        : att.attachmentId === 'att-retrigger-2'
+          ? { path: null, note: 'stored on coordinator "main-mac"' }
+          : undefined
+
+    for (const remotePrompt of [
+      remoteStepPrompt(
+        task,
+        r2Review,
+        { hostName: 'worker-mac', coordinatorName: 'main-mac', folder: '/remote/repo' },
+        { resolveAttachment: remoteResolve },
+      ),
+      remoteAgainPrompt(
+        task,
+        r2Review,
+        { hostName: 'worker-mac', coordinatorName: 'main-mac', folder: '/remote/repo' },
+        { resolveAttachment: remoteResolve },
+      ),
+    ]) {
+      expect(remotePrompt).toContain('INPUT_MARKER_7074')
+      expect(remotePrompt).toContain('````')
+      expect(remotePrompt).toContain('stored on coordinator "main-mac"')
+      expect(remotePrompt).not.toContain('/host/attachments/sent/')
     }
   })
 })

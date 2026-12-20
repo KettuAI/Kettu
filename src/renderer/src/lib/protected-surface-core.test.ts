@@ -29,11 +29,17 @@ import {
   resolveToastAnchorLayout,
   resolveToastFloorTop,
   rewriteBuiltinCssForShadow,
+  shouldBringModalToFront,
   shouldSuppressElevatedPlaceholder,
   SUPPRESSION_OBSERVED_ATTRS,
   TOP_LAYER_TIER_RANK,
 } from './protected-surface-core'
-import { activateTopLayer, deactivateTopLayer, hasActiveModalTopLayer } from './top-layer'
+import {
+  activateTopLayer,
+  deactivateTopLayer,
+  hasActiveModalTopLayer,
+  reconcileTopLayer,
+} from './top-layer'
 
 // Exercises display:none, opacity:0, content spoofing, full-window overlay, color:transparent, and token poisoning.
 export const ADVERSARIAL_THEME_CSS = `
@@ -576,6 +582,69 @@ describe('createTopLayerCoordinator', () => {
     env.coordinator.reconcile()
     expect(env.stackNames()).toEqual(['approval', 'modal'])
   })
+
+  it('stacks a protected path picker above an open protected dialog and honors bringToFront within a tier (#7520)', () => {
+    const env = createFakeBrowserTopLayer()
+    const settings = { name: 'settings', connected: true }
+    const hostPath = { name: 'host-path', connected: true }
+    const hostPathMenu = { name: 'host-path-menu', connected: true }
+    const addAgent = { name: 'add-agent', connected: true }
+
+    env.coordinator.activate({ id: 'settings', handle: settings, tier: 'modal' })
+    env.coordinator.activate({ id: 'add-agent', handle: addAgent, tier: 'protected-modal' })
+    env.coordinator.activate({ id: 'host-path', handle: hostPath, tier: 'protected-modal' })
+    expect(env.stackNames()).toEqual(['settings', 'add-agent', 'host-path'])
+
+    // Re-activating an older protected modal without bringToFront does not displace the topmost one.
+    env.coordinator.activate({ id: 'add-agent', handle: addAgent, tier: 'protected-modal' })
+    expect(env.stackNames()).toEqual(['settings', 'add-agent', 'host-path'])
+
+    // Simulate host-path already mounted beneath a newer protected modal (e.g. reopen during close
+    // transition or replacement request): bringToFront raises it and its owned popover on top.
+    env.coordinator.activate({
+      id: 'host-path-menu',
+      handle: hostPathMenu,
+      tier: 'popover',
+      ownerId: 'host-path',
+    })
+    env.coordinator.activate({
+      id: 'add-agent',
+      handle: addAgent,
+      tier: 'protected-modal',
+      bringToFront: true,
+    })
+    expect(env.stackNames()).toEqual(['settings', 'host-path', 'host-path-menu', 'add-agent'])
+
+    env.coordinator.activate({
+      id: 'host-path',
+      handle: hostPath,
+      tier: 'protected-modal',
+      bringToFront: true,
+    })
+    expect(env.stackNames()).toEqual(['settings', 'add-agent', 'host-path', 'host-path-menu'])
+
+    // A lower tier (non-protected modal) can never overtake a protected modal even with bringToFront.
+    env.coordinator.activate({
+      id: 'settings',
+      handle: settings,
+      tier: 'modal',
+      bringToFront: true,
+    })
+    expect(env.stackNames()).toEqual(['settings', 'add-agent', 'host-path', 'host-path-menu'])
+  })
+})
+
+describe('shouldBringModalToFront (#7520)', () => {
+  it('returns true on open transitions and new activation keys, and false while closed or unchanged', () => {
+    expect(shouldBringModalToFront(false, false, undefined, undefined)).toBe(false)
+    expect(shouldBringModalToFront(false, true, 2, 1)).toBe(false)
+    expect(shouldBringModalToFront(true, false, undefined, undefined)).toBe(true)
+    expect(shouldBringModalToFront(true, false, 1, null)).toBe(true)
+    expect(shouldBringModalToFront(true, true, undefined, undefined)).toBe(false)
+    expect(shouldBringModalToFront(true, true, 1, 1)).toBe(false)
+    expect(shouldBringModalToFront(true, true, 2, 1)).toBe(true)
+    expect(shouldBringModalToFront(true, true, null, 1)).toBe(false)
+  })
 })
 
 describe('resolveToastAnchorLayout', () => {
@@ -989,6 +1058,82 @@ describe('hasActiveModalTopLayer', () => {
       deactivateTopLayer('test-toast')
       deactivateTopLayer('test-popover')
       deactivateTopLayer('test-elevated')
+    }
+  })
+
+  it('bypasses the no-op activation cache and re-promotes a protected modal on bringToFront (#7520)', async () => {
+    const stack: string[] = []
+    function createTrackedPopover(name: string) {
+      return {
+        isConnected: true,
+        matches(selector: string) {
+          return selector === ':popover-open' && stack.includes(name)
+        },
+        showPopover() {
+          if (!stack.includes(name)) stack.push(name)
+        },
+        hidePopover() {
+          const idx = stack.indexOf(name)
+          if (idx >= 0) stack.splice(idx, 1)
+        },
+      }
+    }
+
+    const settings = createTrackedPopover('settings')
+    const hostPath = createTrackedPopover('host-path')
+    const addAgent = createTrackedPopover('add-agent')
+
+    try {
+      activateTopLayer({
+        id: 'test-7520-settings',
+        element: settings as unknown as HTMLElement,
+        tier: 'modal',
+      })
+      activateTopLayer({
+        id: 'test-7520-host-path',
+        element: hostPath as unknown as HTMLElement,
+        tier: 'protected-modal',
+      })
+      activateTopLayer({
+        id: 'test-7520-add-agent',
+        element: addAgent as unknown as HTMLElement,
+        tier: 'protected-modal',
+      })
+      await Promise.resolve()
+      expect(stack).toEqual(['settings', 'host-path', 'add-agent'])
+
+      // Re-activating without bringToFront leaves the existing top-layer order unchanged.
+      activateTopLayer({
+        id: 'test-7520-host-path',
+        element: hostPath as unknown as HTMLElement,
+        tier: 'protected-modal',
+      })
+      await Promise.resolve()
+      expect(stack).toEqual(['settings', 'host-path', 'add-agent'])
+
+      // Re-activating with bringToFront promotes host-path above add-agent once microtasks flush.
+      activateTopLayer({
+        id: 'test-7520-host-path',
+        element: hostPath as unknown as HTMLElement,
+        tier: 'protected-modal',
+        bringToFront: true,
+      })
+      await Promise.resolve()
+      expect(stack).toEqual(['settings', 'add-agent', 'host-path'])
+
+      // Re-activating a non-protected modal with bringToFront still keeps protected modals on top.
+      activateTopLayer({
+        id: 'test-7520-settings',
+        element: settings as unknown as HTMLElement,
+        tier: 'modal',
+        bringToFront: true,
+      })
+      reconcileTopLayer()
+      expect(stack).toEqual(['settings', 'add-agent', 'host-path'])
+    } finally {
+      deactivateTopLayer('test-7520-host-path')
+      deactivateTopLayer('test-7520-add-agent')
+      deactivateTopLayer('test-7520-settings')
     }
   })
 })

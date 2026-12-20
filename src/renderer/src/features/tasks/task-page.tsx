@@ -24,7 +24,6 @@ import { githubReferenceOf, type GitHubReference } from '@shared/git'
 import {
   MAX_STEP_INPUT_ATTACHMENTS,
   stepPrefixOf,
-  type StepInputAttachment,
   type TaskSummary,
   type TaskView,
   type WireWorkflowEntry,
@@ -62,7 +61,7 @@ import { useNarrowWindow } from '@renderer/features/shell/narrow'
 import { SHEET, SHEET_PANEL } from '@renderer/features/shell/sheet'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { useRenaming } from '@renderer/features/sidebar/use-renaming'
-import { errorMessage, host, hostAt } from '@renderer/lib/host'
+import { errorMessage, host, hostAt, taskHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { layoutStorage } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
@@ -75,7 +74,12 @@ import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
 import { DeliverableRows } from './deliverables'
 import { Flowchart } from './flowchart'
 import { latestRound, progressText, workflowTitle } from './model'
-import { readStepAttachments } from './step-attachments'
+import {
+  ensureStepAttachmentsUploaded,
+  readStepAttachments,
+  removeStepAttachment,
+  type StepAttachmentDraft,
+} from './step-attachments'
 import { CancelTaskDialog, DeleteTaskDialog, TaskMenuItems, TaskTitleField } from './task-menu'
 import { updateTask } from './actions'
 import { TaskInspector, type TaskInspectorTab } from './task-inspector'
@@ -286,6 +290,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
         >
           {task.status !== 'running' && <EndedLine task={task} view={view} />}
           <StepActionComposer
+            key={task.id}
             task={task}
             view={view}
             selectedStepId={effectiveStepId}
@@ -730,12 +735,31 @@ function StepActionComposer({
   const { t, i18n } = useTranslation('tasks')
   const { t: tc } = useTranslation('composer')
   const [text, setText] = useState('')
-  const [attachments, setAttachments] = useState<StepInputAttachment[]>([])
+  const [attachments, setAttachments] = useState<StepAttachmentDraft[]>([])
+  const [uploadingCount, setUploadingCount] = useState(0)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const field = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const attachmentsRef = useRef<StepAttachmentDraft[]>([])
+  const mountedRef = useRef(true)
 
+  useEffect(() => {
+    attachmentsRef.current = attachments
+  }, [attachments])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const targetHostId =
+    taskHost(task.id) ??
+    useTasksStore.getState().hosts[task.id] ??
+    hostOfPath(task.projectPath) ??
+    null
   const step = view?.workflow.steps.find((s) => s.id === selectedStepId) ?? view?.workflow.steps[0]
   const round = view && step ? latestRound(view, step.id) : undefined
   const stepLabel = view && step ? stepPrefixOf(view.workflow, step.id, i18n.language) : task.title
@@ -746,17 +770,57 @@ function StepActionComposer({
     round.sessionId &&
     (round.state === 'working' || round.state === 'picking' || round.state === 'starting'),
   )
+  const uploading = uploadingCount > 0
   const off = disabled || !view || !step
-  const canSend = !off && !sending && (Boolean(text.trim()) || attachments.length > 0)
+  const canSend =
+    !off &&
+    !sending &&
+    !uploading &&
+    (isSelectedRunningLocal ? Boolean(text.trim()) : Boolean(text.trim()) || attachments.length > 0)
 
   const handleFiles = async (event: ChangeEvent<HTMLInputElement>) => {
-    const picked = event.target.files
-    if (!picked || picked.length === 0) return
-    const next = await readStepAttachments(picked, attachments.length)
-    if (next.length > 0) {
-      setAttachments((prev) => [...prev, ...next].slice(0, MAX_STEP_INPUT_ATTACHMENTS))
-    }
+    const picked = Array.from(event.target.files ?? [])
     event.target.value = ''
+    if (picked.length === 0) return
+    setUploadingCount((count) => count + 1)
+    setError(null)
+    try {
+      const result = await readStepAttachments(picked, attachmentsRef.current.length, {
+        hostId: targetHostId,
+      })
+      if (!mountedRef.current) {
+        for (const draft of result.drafts) {
+          void removeStepAttachment(draft, { hostId: targetHostId })
+        }
+        return
+      }
+      if (result.drafts.length > 0) {
+        const prev = attachmentsRef.current
+        const room = Math.max(0, MAX_STEP_INPUT_ATTACHMENTS - prev.length)
+        const accepted = result.drafts.slice(0, room)
+        const overflow = result.drafts.slice(room)
+        for (const draft of overflow) {
+          void removeStepAttachment(draft, { hostId: targetHostId })
+        }
+        const next = [...prev, ...accepted]
+        attachmentsRef.current = next
+        setAttachments(next)
+      }
+      if (result.errors.length > 0) {
+        setError(result.errors.join(' · '))
+      }
+    } finally {
+      if (mountedRef.current) setUploadingCount((count) => Math.max(0, count - 1))
+    }
+  }
+
+  const handleRemoveAttachment = (draft: StepAttachmentDraft) => {
+    void removeStepAttachment(draft, { hostId: targetHostId })
+    const next = attachmentsRef.current.filter((item) => item.id !== draft.id)
+    attachmentsRef.current = next
+    setAttachments(next)
+    const remainingErrors = next.flatMap((item) => (item.error ? [item.error] : []))
+    setError(remainingErrors.length > 0 ? remainingErrors.join(' · ') : null)
   }
 
   const send = async () => {
@@ -773,21 +837,40 @@ function StepActionComposer({
         })
         setText('')
       } else {
-        const next = await host('tasks.retriggerStep', {
+        const currentDrafts = attachmentsRef.current
+        let readyAttachments: StepAttachmentDraft['attachment'][] = []
+        if (currentDrafts.length > 0) {
+          const prepared = await ensureStepAttachmentsUploaded(currentDrafts, {
+            hostId: targetHostId,
+          })
+          if (mountedRef.current) {
+            attachmentsRef.current = prepared.drafts
+            setAttachments(prepared.drafts)
+          }
+          if (!prepared.ok) {
+            if (mountedRef.current) setError(prepared.error)
+            return
+          }
+          readyAttachments = prepared.attachments
+        }
+        const next = await hostAt(targetHostId, 'tasks.retriggerStep', {
           taskId: task.id,
           stepId: step.id,
           ...(trimmed ? { text: trimmed } : {}),
-          ...(attachments.length > 0 ? { attachments } : {}),
+          ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
         })
-        useTasksStore.getState().receive(next, useTasksStore.getState().hosts[task.id] ?? null)
-        setText('')
-        setAttachments([])
+        useTasksStore.getState().receive(next, targetHostId)
+        if (mountedRef.current) {
+          setText('')
+          attachmentsRef.current = []
+          setAttachments([])
+        }
         toast(t('workbench.retriggerSuccess', { step: stepLabel }), undefined, { tone: 'success' })
       }
     } catch (reason) {
-      setError(errorMessage(reason))
+      if (mountedRef.current) setError(errorMessage(reason))
     } finally {
-      setSending(false)
+      if (mountedRef.current) setSending(false)
     }
   }
 
@@ -800,21 +883,33 @@ function StepActionComposer({
       )}
       {attachments.length > 0 && (
         <div className="flex flex-wrap gap-1.5 px-1">
-          {attachments.map((att, idx) => (
+          {attachments.map((draft) => (
             <span
-              key={`${att.name}:${idx}`}
-              className="inline-flex max-w-full items-center gap-1 rounded-md bg-subtle px-2 py-0.5 text-[11px] text-primary"
+              key={draft.id}
+              title={draft.error}
+              className={cn(
+                'inline-flex max-w-full items-center gap-1 rounded-md px-2 py-0.5 text-[11px]',
+                draft.error
+                  ? 'border border-danger/40 bg-(--danger-tint) text-danger'
+                  : 'bg-subtle text-primary',
+              )}
             >
               <Glyph
-                icon={att.kind === 'image' ? Image01Icon : File01Icon}
+                icon={
+                  draft.error
+                    ? Alert02Icon
+                    : draft.attachment.kind === 'image'
+                      ? Image01Icon
+                      : File01Icon
+                }
                 size={11}
-                className="shrink-0 text-secondary"
+                className={cn('shrink-0', draft.error ? 'text-danger' : 'text-secondary')}
               />
-              <span className="max-w-36 truncate">{att.name}</span>
+              <span className="max-w-36 truncate">{draft.attachment.name}</span>
               <button
                 type="button"
                 aria-label="Remove attachment"
-                onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                onClick={() => handleRemoveAttachment(draft)}
                 className="text-tertiary hover:text-danger"
               >
                 <Glyph icon={Cancel01Icon} size={10} />
@@ -896,7 +991,12 @@ function StepActionComposer({
                 {!isSelectedRunningLocal && (
                   <button
                     type="button"
-                    disabled={off || attachments.length >= MAX_STEP_INPUT_ATTACHMENTS}
+                    disabled={
+                      off ||
+                      sending ||
+                      uploading ||
+                      attachments.length >= MAX_STEP_INPUT_ATTACHMENTS
+                    }
                     onClick={() => fileInputRef.current?.click()}
                     className="ui-as-tray-link text-secondary hover:text-primary disabled:opacity-45"
                   >

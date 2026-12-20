@@ -1,6 +1,18 @@
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, truncate, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  truncate,
+  writeFile,
+  type FileHandle,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -22,6 +34,8 @@ import {
   pullRemoteFileToPath,
   pushLocalFileToRemote,
   resolveHostPath,
+  writeAll,
+  type TransferWriteHandle,
 } from './file-transfer'
 import { HostStore } from './hosts'
 import { PairingCodes } from './pairing'
@@ -187,6 +201,57 @@ describe('HostFileTransferService (core:file-transfer)', () => {
       destPath: relDest,
     })
     expect(relRes.sha256).toBe(sha256Hex(payload))
+  })
+
+  it('rejects project-relative symlink escapes on pull-file and pull-archive (#7893)', async () => {
+    const env = await setupFileTransferEnv()
+    const outsideDir = path.join(env.dir, 'outside-secret')
+    await mkdir(outsideDir, { recursive: true })
+    const secretPath = path.join(outsideDir, 'secret.txt')
+    await writeFile(secretPath, 'top-secret', 'utf8')
+
+    const insideFile = path.join(env.remoteFilesDir, 'inside.txt')
+    await writeFile(insideFile, 'safe-inside', 'utf8')
+    const safeLink = path.join(env.remoteFilesDir, 'safe-link.txt')
+    const escapeLink = path.join(env.remoteFilesDir, 'escape-link.txt')
+    const escapeDirLink = path.join(env.remoteFilesDir, 'escape-dir')
+    await symlink(insideFile, safeLink)
+    await symlink(secretPath, escapeLink)
+    await symlink(outsideDir, escapeDirLink)
+
+    // Safe symlink staying inside projectPath succeeds
+    const safeDest = path.join(env.localOutDir, 'safe.txt')
+    await pullRemoteFileToPath(env.openDataStream, env.knownHost.id, {
+      projectPath: env.remoteFilesDir,
+      path: 'safe-link.txt',
+      destPath: safeDest,
+    })
+    expect(await readFile(safeDest, 'utf8')).toBe('safe-inside')
+
+    // Escaping file symlink and escaping directory symlink are rejected on pull-file
+    await expect(
+      pullRemoteFileToPath(env.openDataStream, env.knownHost.id, {
+        projectPath: env.remoteFilesDir,
+        path: 'escape-link.txt',
+        destPath: path.join(env.localOutDir, 'escape.txt'),
+      }),
+    ).rejects.toThrow(/escapes/i)
+    await expect(
+      pullRemoteFileToPath(env.openDataStream, env.knownHost.id, {
+        projectPath: env.remoteFilesDir,
+        path: 'escape-dir/secret.txt',
+        destPath: path.join(env.localOutDir, 'escape-dir.txt'),
+      }),
+    ).rejects.toThrow(/escapes/i)
+
+    // Escaping symlinks are rejected on pull-archive too
+    await expect(
+      pullRemoteArchiveToPath(env.openDataStream, env.knownHost.id, {
+        projectPath: env.remoteFilesDir,
+        paths: ['escape-link.txt'],
+        destPath: path.join(env.localOutDir, 'escape.zip'),
+      }),
+    ).rejects.toThrow(/escapes/i)
   })
 
   it('streams directories and multi-file selections as a valid ZIP archive', async () => {
@@ -922,5 +987,820 @@ describe('HostFileTransferService (core:file-transfer)', () => {
     expect((await readFile(zipDest)).subarray(0, 4)).toEqual(Buffer.from([0x50, 0x4b, 0x03, 0x04]))
     await expect.poll(() => clientMux.activeCount).toBe(0)
     await expect.poll(() => hostMux.activeCount).toBe(0)
+  })
+})
+
+function wrapTransferHandle(
+  realHandle: FileHandle,
+  overrides: Partial<TransferWriteHandle> = {},
+): TransferWriteHandle {
+  return {
+    write: (buffer, offset, length, position) =>
+      overrides.write
+        ? overrides.write(buffer, offset, length, position)
+        : realHandle.write(buffer, offset, length, position),
+    sync: () => (overrides.sync ? overrides.sync() : realHandle.sync()),
+    stat: () => (overrides.stat ? overrides.stat() : realHandle.stat()),
+    close: () => (overrides.close ? overrides.close() : realHandle.close()),
+  }
+}
+
+describe('writeAll (#7526)', () => {
+  it('loops across chunked short writes with both 1-arg and 4-arg handle wrappers and skips empty chunks', async () => {
+    const writes: Array<{ chunk: string; position: number | null | undefined }> = []
+    const fourArgHandle = {
+      write: async (
+        buffer: Uint8Array,
+        offset = 0,
+        length = buffer.byteLength - offset,
+        position?: number | null,
+      ) => {
+        const take = Math.min(length, 3)
+        writes.push({
+          chunk: Buffer.from(buffer.subarray(offset, offset + take)).toString('utf8'),
+          position,
+        })
+        return { bytesWritten: take }
+      },
+    }
+
+    expect(await writeAll(fourArgHandle, Buffer.alloc(0), 4)).toBe(0)
+    expect(writes).toEqual([])
+
+    const framed = Buffer.from('HEADER\nabcdefgh', 'utf8')
+    const subPayload = framed.subarray(7)
+    expect(await writeAll(fourArgHandle, subPayload, 4)).toBe(8)
+    expect(writes).toEqual([
+      { chunk: 'abc', position: 4 },
+      { chunk: 'def', position: 7 },
+      { chunk: 'gh', position: 10 },
+    ])
+
+    // Single-argument wrapper style: `chunk => write(chunk.subarray(0, 3))`
+    const oneArgParts: string[] = []
+    const oneArgHandle = {
+      write: async (chunk: Uint8Array) => {
+        const slice = chunk.subarray(0, 3)
+        oneArgParts.push(Buffer.from(slice).toString('utf8'))
+        return { bytesWritten: slice.byteLength }
+      },
+    }
+    expect(await writeAll(oneArgHandle, subPayload)).toBe(8)
+    expect(oneArgParts).toEqual(['abc', 'def', 'gh'])
+  })
+
+  it('rejects zero-progress, invalid bytesWritten, invalid startOffset, and aborted signals', async () => {
+    for (const bad of [0, -1, 1.5, Number.NaN, 9]) {
+      await expect(
+        writeAll({ write: async () => ({ bytesWritten: bad }) }, Buffer.from('abcdefgh', 'utf8')),
+      ).rejects.toThrow()
+    }
+
+    // Returning more than remaining on a subsequent short write must also fail.
+    let calls = 0
+    await expect(
+      writeAll(
+        {
+          write: async () => {
+            calls++
+            return { bytesWritten: calls === 1 ? 6 : 3 }
+          },
+        },
+        Buffer.from('abcdefgh', 'utf8'),
+      ),
+    ).rejects.toThrow(/Invalid bytesWritten/)
+
+    for (const badOffset of [-1, 1.5, Number.NaN]) {
+      await expect(
+        writeAll({ write: async () => ({ bytesWritten: 1 }) }, Buffer.from('a', 'utf8'), badOffset),
+      ).rejects.toThrow(RangeError)
+    }
+
+    const abort = new AbortController()
+    let writeCalls = 0
+    await expect(
+      writeAll(
+        {
+          write: async () => {
+            writeCalls++
+            abort.abort()
+            return { bytesWritten: 3 }
+          },
+        },
+        Buffer.from('abcdefgh', 'utf8'),
+        0,
+        abort.signal,
+      ),
+    ).rejects.toThrow(/aborted/i)
+    expect(writeCalls).toBe(1)
+  })
+})
+
+describe('HostFileTransferService short-write and persistence guards (#7526)', () => {
+  it('completes 3+3+2 short writes on pullRemoteFileToPath and protects existing dest on failure, zero progress, or truncated disk size', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-ft-short-write-'))
+    const outDir = path.join(dir, 'out')
+    await mkdir(outDir, { recursive: true })
+
+    type MockPeerHandler = (stream: MuxStream) => Promise<void>
+    let peerHandler: MockPeerHandler = async () => {}
+
+    const makeTransport = (peer: () => StreamMux): StreamMuxTransport => ({
+      sendJson: async (value) => {
+        queueMicrotask(() => peer().handleMessage({ kind: 'json', value }))
+      },
+      sendBytes: async (stream, data) => {
+        const copy = data.slice()
+        queueMicrotask(() => peer().handleMessage({ kind: 'bytes', stream, data: copy }))
+      },
+    })
+    const clientMux: StreamMux = new StreamMux({
+      role: 'initiator',
+      transport: makeTransport(() => hostMux),
+    })
+    const hostMux: StreamMux = new StreamMux({
+      role: 'responder',
+      transport: makeTransport(() => clientMux),
+      onIncoming: async (req) => {
+        const stream = req.accept()
+        await peerHandler(stream)
+      },
+    })
+    cleanups.push(async () => {
+      clientMux.close()
+      hostMux.close()
+      await rm(dir, { recursive: true, force: true })
+    })
+
+    const encoder = new TextEncoder()
+    const payload = Buffer.from('abcdefgh', 'utf8')
+    const openDataStream = (
+      _hostId: string,
+      target: Parameters<HostClient['openDataStream']>[1],
+      meta?: Record<string, unknown>,
+      options?: Parameters<HostClient['openDataStream']>[3],
+    ): Promise<MuxStream> => clientMux.openStream(target, { ...options, meta })
+
+    const sendEightBytes: MockPeerHandler = async (stream) => {
+      await stream.write(
+        encoder.encode(
+          `${JSON.stringify({ ok: true, filename: 'sample.txt', sizeBytes: 8, offset: 0, length: 8, mtimeMs: 1 })}\n`,
+        ),
+      )
+      await stream.write(payload)
+      await stream.end()
+    }
+
+    // 1. 3+3+2 short writes using the exact single-arg `chunk => realHandle.write(chunk.subarray(0, 3))` wrapper.
+    peerHandler = sendEightBytes
+    const destPath = path.join(outDir, 'target.txt')
+    await writeFile(destPath, 'existing-content', 'utf8')
+    const writeSizes: number[] = []
+    const events: string[] = []
+    const shortRes = await pullRemoteFileToPath(
+      openDataStream,
+      'host-1',
+      { path: '/sample.txt', destPath },
+      {
+        wrapPartHandle: (realHandle) =>
+          wrapTransferHandle(realHandle, {
+            write: async (chunk) => {
+              const res = await realHandle.write(chunk.subarray(0, 3))
+              writeSizes.push(res.bytesWritten)
+              events.push(`write:${res.bytesWritten}`)
+              return res
+            },
+            sync: async () => {
+              events.push('sync')
+              await realHandle.sync()
+            },
+            stat: async () => {
+              events.push('stat')
+              return realHandle.stat()
+            },
+            close: async () => {
+              events.push('close')
+              await realHandle.close()
+            },
+          }),
+      },
+    )
+    expect(writeSizes).toEqual([3, 3, 2])
+    expect(events).toEqual(['write:3', 'write:3', 'write:2', 'sync', 'stat', 'close'])
+    expect(shortRes.bytesWritten).toBe(8)
+    expect(shortRes.sha256).toBe(sha256Hex(payload))
+    expect(await readFile(destPath, 'utf8')).toBe('abcdefgh')
+    expect(await readdir(outDir)).toEqual(['target.txt'])
+    await expect.poll(() => clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
+
+    // 1b. Same 3+3+2 short writes when the body arrives in the same packet as the ACK (non-zero byteOffset).
+    peerHandler = async (stream) => {
+      await stream.write(
+        encoder.encode(
+          `${JSON.stringify({ ok: true, filename: 'sample.txt', sizeBytes: 8, offset: 0, length: 8, mtimeMs: 1 })}\nabcdefgh`,
+        ),
+      )
+      await stream.end()
+    }
+    await writeFile(destPath, 'before-combined', 'utf8')
+    const combinedSizes: number[] = []
+    const combinedRes = await pullRemoteFileToPath(
+      openDataStream,
+      'host-1',
+      { path: '/sample.txt', destPath },
+      {
+        wrapPartHandle: (realHandle) =>
+          wrapTransferHandle(realHandle, {
+            write: async (chunk) => {
+              const res = await realHandle.write(chunk.subarray(0, 3))
+              combinedSizes.push(res.bytesWritten)
+              return res
+            },
+          }),
+      },
+    )
+    expect(combinedSizes).toEqual([3, 3, 2])
+    expect(combinedRes.bytesWritten).toBe(8)
+    expect(await readFile(destPath, 'utf8')).toBe('abcdefgh')
+    expect(await readdir(outDir)).toEqual(['target.txt'])
+    await expect.poll(() => clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
+
+    // 2. Failure on the second write leaves existing destination untouched and cleans up `.part`.
+    peerHandler = sendEightBytes
+    await writeFile(destPath, 'keep-original', 'utf8')
+    let secondFailCalls = 0
+    await expect(
+      pullRemoteFileToPath(
+        openDataStream,
+        'host-1',
+        { path: '/sample.txt', destPath },
+        {
+          wrapPartHandle: (realHandle) =>
+            wrapTransferHandle(realHandle, {
+              write: async (chunk) => {
+                secondFailCalls++
+                if (secondFailCalls === 1) {
+                  return realHandle.write(chunk.subarray(0, 3))
+                }
+                throw Object.assign(new Error('ENOSPC: simulated disk full'), { code: 'ENOSPC' })
+              },
+            }),
+        },
+      ),
+    ).rejects.toThrow(/ENOSPC/)
+    expect(secondFailCalls).toBe(2)
+    expect(await readFile(destPath, 'utf8')).toBe('keep-original')
+    expect(await readdir(outDir)).toEqual(['target.txt'])
+    await expect.poll(() => clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
+
+    // 3. Zero-progress short write (both immediate and after partial write) aborts, preserves target, and deletes `.part`.
+    await expect(
+      pullRemoteFileToPath(
+        openDataStream,
+        'host-1',
+        { path: '/sample.txt', destPath },
+        {
+          wrapPartHandle: (realHandle) =>
+            wrapTransferHandle(realHandle, {
+              write: async () => ({ bytesWritten: 0 }),
+            }),
+        },
+      ),
+    ).rejects.toThrow(/no progress/i)
+    expect(await readFile(destPath, 'utf8')).toBe('keep-original')
+    expect(await readdir(outDir)).toEqual(['target.txt'])
+    await expect.poll(() => clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
+
+    let zeroProgressCalls = 0
+    await expect(
+      pullRemoteFileToPath(
+        openDataStream,
+        'host-1',
+        { path: '/sample.txt', destPath },
+        {
+          wrapPartHandle: (realHandle) =>
+            wrapTransferHandle(realHandle, {
+              write: async (chunk) => {
+                zeroProgressCalls++
+                if (zeroProgressCalls === 1) {
+                  return realHandle.write(chunk.subarray(0, 3))
+                }
+                return { bytesWritten: 0 }
+              },
+            }),
+        },
+      ),
+    ).rejects.toThrow(/no progress/i)
+    expect(await readFile(destPath, 'utf8')).toBe('keep-original')
+    expect(await readdir(outDir)).toEqual(['target.txt'])
+    await expect.poll(() => clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
+
+    // 4. Truncated on-disk write (handle reports 8 bytes written while only 3 hit disk) is caught by sync+stat.
+    await expect(
+      pullRemoteFileToPath(
+        openDataStream,
+        'host-1',
+        { path: '/sample.txt', destPath },
+        {
+          wrapPartHandle: (realHandle) =>
+            wrapTransferHandle(realHandle, {
+              write: async (chunk) => {
+                await realHandle.write(chunk.subarray(0, 3))
+                return { bytesWritten: chunk.byteLength }
+              },
+            }),
+        },
+      ),
+    ).rejects.toThrow(/Persisted file size mismatch: expected 8 bytes on disk, found 3/)
+    expect(await readFile(destPath, 'utf8')).toBe('keep-original')
+    expect(await readdir(outDir)).toEqual(['target.txt'])
+    await expect.poll(() => clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
+
+    // 5. sync() and close() failures prevent rename and preserve target.
+    await expect(
+      pullRemoteFileToPath(
+        openDataStream,
+        'host-1',
+        { path: '/sample.txt', destPath },
+        {
+          wrapPartHandle: (realHandle) =>
+            wrapTransferHandle(realHandle, {
+              sync: async () => {
+                throw Object.assign(new Error('EIO: sync failed'), { code: 'EIO' })
+              },
+            }),
+        },
+      ),
+    ).rejects.toThrow(/EIO/)
+    expect(await readFile(destPath, 'utf8')).toBe('keep-original')
+    expect(await readdir(outDir)).toEqual(['target.txt'])
+    await expect.poll(() => clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
+
+    await expect(
+      pullRemoteFileToPath(
+        openDataStream,
+        'host-1',
+        { path: '/sample.txt', destPath },
+        {
+          wrapPartHandle: (realHandle) =>
+            wrapTransferHandle(realHandle, {
+              close: async () => {
+                await realHandle.close()
+                throw Object.assign(new Error('EIO: close failed'), { code: 'EIO' })
+              },
+            }),
+        },
+      ),
+    ).rejects.toThrow(/EIO: close failed/)
+    expect(await readFile(destPath, 'utf8')).toBe('keep-original')
+    expect(await readdir(outDir)).toEqual(['target.txt'])
+    await expect.poll(() => clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
+  })
+
+  it('handles short writes and preserves existing destinations on pullRemoteArchiveToPath and handlePushFile', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-ft-archive-push-short-'))
+    const remoteDir = path.join(dir, 'remote')
+    const outDir = path.join(dir, 'out')
+    const uploadDir = path.join(dir, 'upload-target')
+    await Promise.all([
+      mkdir(remoteDir, { recursive: true }),
+      mkdir(outDir, { recursive: true }),
+      mkdir(uploadDir, { recursive: true }),
+    ])
+
+    let uploadWrapper: ((handle: FileHandle, partPath: string) => TransferWriteHandle) | undefined
+    const inboxConfig: RemoteInboxSettings = {
+      dir: uploadDir,
+      requireConfirm: false,
+      minFreeBytes: DEFAULT_INBOX_MIN_FREE_BYTES,
+    }
+    const router = new DataLaneRouter()
+    const service = new HostFileTransferService({
+      getInboxConfig: () => inboxConfig,
+      wrapPartHandle: (handle, partPath) =>
+        uploadWrapper ? uploadWrapper(handle, partPath) : handle,
+    })
+    service.register(router)
+
+    const makeTransport = (peer: () => StreamMux): StreamMuxTransport => ({
+      sendJson: async (value) => {
+        queueMicrotask(() => peer().handleMessage({ kind: 'json', value }))
+      },
+      sendBytes: async (stream, data) => {
+        const copy = data.slice()
+        queueMicrotask(() => peer().handleMessage({ kind: 'bytes', stream, data: copy }))
+      },
+    })
+    const clientMux: StreamMux = new StreamMux({
+      role: 'initiator',
+      transport: makeTransport(() => hostMux),
+    })
+    const hostMux: StreamMux = new StreamMux({
+      role: 'responder',
+      transport: makeTransport(() => clientMux),
+      onIncoming: (req) =>
+        router.dispatch({
+          streamId: req.streamId,
+          device: {
+            id: 'dev-1',
+            publicKey: '',
+            name: 'Test',
+            kind: 'desktop',
+            platform: 'macOS',
+            model: '',
+            addedAt: 0,
+            lastConnectedAt: null,
+            account: null,
+          },
+          via: 'direct',
+          target: req.target,
+          initWindow: req.initWindow,
+          ...(req.meta !== undefined ? { meta: req.meta } : {}),
+          accept: (opts) => req.accept(opts),
+          reject: (err) => req.reject(err),
+        }),
+    })
+    cleanups.push(async () => {
+      clientMux.close()
+      hostMux.close()
+      await rm(dir, { recursive: true, force: true })
+    })
+
+    const openDataStream = (
+      _hostId: string,
+      target: Parameters<HostClient['openDataStream']>[1],
+      meta?: Record<string, unknown>,
+      options?: Parameters<HostClient['openDataStream']>[3],
+    ): Promise<MuxStream> => clientMux.openStream(target, { ...options, meta })
+
+    // --- Archive pull ---
+    const srcFile = path.join(remoteDir, 'notes.txt')
+    await writeFile(srcFile, 'archive short write payload', 'utf8')
+    const zipDest = path.join(outDir, 'notes.zip')
+    await writeFile(zipDest, 'existing-zip', 'utf8')
+
+    let archiveShortCalls = 0
+    const zipRes = await pullRemoteArchiveToPath(
+      openDataStream,
+      'host-1',
+      { paths: [srcFile], destPath: zipDest },
+      {
+        wrapPartHandle: (realHandle) =>
+          wrapTransferHandle(realHandle, {
+            write: async (chunk) => {
+              archiveShortCalls++
+              return realHandle.write(chunk.subarray(0, 17))
+            },
+          }),
+      },
+    )
+    expect(archiveShortCalls).toBeGreaterThan(2)
+    const persistedZip = await readFile(zipDest)
+    expect(persistedZip.byteLength).toBe(zipRes.bytesWritten)
+    expect(persistedZip.subarray(0, 4)).toEqual(Buffer.from([0x50, 0x4b, 0x03, 0x04]))
+    expect(await readdir(outDir)).toEqual(['notes.zip'])
+    await expect.poll(() => clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
+
+    // Archive pull failure on second write preserves existing destination and cleans `.part`.
+    await writeFile(zipDest, 'keep-existing-zip', 'utf8')
+    let archiveFailCalls = 0
+    await expect(
+      pullRemoteArchiveToPath(
+        openDataStream,
+        'host-1',
+        { paths: [srcFile], destPath: zipDest },
+        {
+          wrapPartHandle: (realHandle) =>
+            wrapTransferHandle(realHandle, {
+              write: async (chunk) => {
+                archiveFailCalls++
+                if (archiveFailCalls === 1) return realHandle.write(chunk.subarray(0, 10))
+                throw new Error('ENOSPC: archive disk full')
+              },
+            }),
+        },
+      ),
+    ).rejects.toThrow(/ENOSPC/)
+    expect(await readFile(zipDest, 'utf8')).toBe('keep-existing-zip')
+    expect(await readdir(outDir)).toEqual(['notes.zip'])
+
+    // Archive pull truncated disk size caught by sync+stat.
+    await expect(
+      pullRemoteArchiveToPath(
+        openDataStream,
+        'host-1',
+        { paths: [srcFile], destPath: zipDest },
+        {
+          wrapPartHandle: (realHandle) =>
+            wrapTransferHandle(realHandle, {
+              write: async (chunk) => {
+                await realHandle.write(chunk.subarray(0, 4))
+                return { bytesWritten: chunk.byteLength }
+              },
+            }),
+        },
+      ),
+    ).rejects.toThrow(/Persisted file size mismatch/)
+    expect(await readFile(zipDest, 'utf8')).toBe('keep-existing-zip')
+    expect(await readdir(outDir)).toEqual(['notes.zip'])
+    await expect.poll(() => clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
+
+    // --- Upload receive (handlePushFile) ---
+    const localSrc = path.join(dir, 'push.txt')
+    const pushPayload = Buffer.from('abcdefgh', 'utf8')
+    await writeFile(localSrc, pushPayload)
+    const remoteDest = path.join(uploadDir, 'push.txt')
+    await writeFile(remoteDest, 'existing-upload', 'utf8')
+
+    // 1. 3+3+2 short writes on upload receiver succeed with full 8 bytes.
+    const uploadWriteSizes: number[] = []
+    uploadWrapper = (realHandle) =>
+      wrapTransferHandle(realHandle, {
+        write: async (chunk) => {
+          const res = await realHandle.write(chunk.subarray(0, 3))
+          uploadWriteSizes.push(res.bytesWritten)
+          return res
+        },
+      })
+    const pushOk = await pushLocalFileToRemote(openDataStream, 'host-1', {
+      localPath: localSrc,
+      targetDir: uploadDir,
+      overwrite: 'replace',
+    })
+    expect(uploadWriteSizes).toEqual([3, 3, 2])
+    expect(pushOk.bytesWritten).toBe(8)
+    expect(pushOk.sha256).toBe(sha256Hex(pushPayload))
+    expect(await readFile(remoteDest, 'utf8')).toBe('abcdefgh')
+    expect(await readdir(uploadDir)).toEqual(['push.txt'])
+    await expect.poll(() => clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
+
+    // 2. Second write failure on upload receiver preserves existing file and removes `.part`.
+    await writeFile(remoteDest, 'keep-existing-upload', 'utf8')
+    let uploadFailCalls = 0
+    uploadWrapper = (realHandle) =>
+      wrapTransferHandle(realHandle, {
+        write: async (chunk) => {
+          uploadFailCalls++
+          if (uploadFailCalls === 1) return realHandle.write(chunk.subarray(0, 3))
+          throw new Error('ENOSPC: upload disk full')
+        },
+      })
+    await expect(
+      pushLocalFileToRemote(openDataStream, 'host-1', {
+        localPath: localSrc,
+        targetDir: uploadDir,
+        overwrite: 'replace',
+      }),
+    ).rejects.toThrow(/ENOSPC/)
+    expect(await readFile(remoteDest, 'utf8')).toBe('keep-existing-upload')
+    expect(await readdir(uploadDir)).toEqual(['push.txt'])
+
+    // 3. Zero-progress write on upload receiver preserves existing file and removes `.part`.
+    uploadWrapper = (realHandle) =>
+      wrapTransferHandle(realHandle, {
+        write: async () => ({ bytesWritten: 0 }),
+      })
+    await expect(
+      pushLocalFileToRemote(openDataStream, 'host-1', {
+        localPath: localSrc,
+        targetDir: uploadDir,
+        overwrite: 'replace',
+      }),
+    ).rejects.toThrow(/no progress/i)
+    expect(await readFile(remoteDest, 'utf8')).toBe('keep-existing-upload')
+    expect(await readdir(uploadDir)).toEqual(['push.txt'])
+
+    // 4. Truncated on-disk size on upload receiver is caught before replace.
+    uploadWrapper = (realHandle) =>
+      wrapTransferHandle(realHandle, {
+        write: async (chunk) => {
+          await realHandle.write(chunk.subarray(0, 3))
+          return { bytesWritten: chunk.byteLength }
+        },
+      })
+    await expect(
+      pushLocalFileToRemote(openDataStream, 'host-1', {
+        localPath: localSrc,
+        targetDir: uploadDir,
+        overwrite: 'replace',
+      }),
+    ).rejects.toThrow(/Persisted file size mismatch: expected 8 bytes on disk, found 3/)
+    expect(await readFile(remoteDest, 'utf8')).toBe('keep-existing-upload')
+    expect(await readdir(uploadDir)).toEqual(['push.txt'])
+    await expect.poll(() => clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
+  })
+
+  it('rejects unreadable root and nested directories during pullRemoteArchiveToPath and preserves local files (#7523)', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-ft-unreadable-archive-'))
+    const remoteDir = path.join(dir, 'remote')
+    const outDir = path.join(dir, 'out')
+    await Promise.all([mkdir(remoteDir, { recursive: true }), mkdir(outDir, { recursive: true })])
+
+    const inboxConfig: RemoteInboxSettings = {
+      dir,
+      requireConfirm: false,
+      minFreeBytes: DEFAULT_INBOX_MIN_FREE_BYTES,
+    }
+    const router = new DataLaneRouter()
+    const service = new HostFileTransferService({ getInboxConfig: () => inboxConfig })
+    service.register(router)
+
+    const hostToClientJson: unknown[] = []
+    const makeTransport = (
+      peer: () => StreamMux,
+      direction: 'c2h' | 'h2c',
+    ): StreamMuxTransport => ({
+      sendJson: async (value) => {
+        if (direction === 'h2c') hostToClientJson.push(value)
+        queueMicrotask(() => peer().handleMessage({ kind: 'json', value }))
+      },
+      sendBytes: async (stream, data) => {
+        const copy = data.slice()
+        queueMicrotask(() => peer().handleMessage({ kind: 'bytes', stream, data: copy }))
+      },
+    })
+    const clientMux: StreamMux = new StreamMux({
+      role: 'initiator',
+      transport: makeTransport(() => hostMux, 'c2h'),
+    })
+    const hostMux: StreamMux = new StreamMux({
+      role: 'responder',
+      transport: makeTransport(() => clientMux, 'h2c'),
+      onIncoming: (req) =>
+        router.dispatch({
+          streamId: req.streamId,
+          device: {
+            id: 'dev-1',
+            publicKey: '',
+            name: 'Test',
+            kind: 'desktop',
+            platform: 'macOS',
+            model: '',
+            addedAt: 0,
+            lastConnectedAt: null,
+            account: null,
+          },
+          via: 'direct',
+          target: req.target,
+          initWindow: req.initWindow,
+          ...(req.meta !== undefined ? { meta: req.meta } : {}),
+          accept: (opts) => req.accept(opts),
+          reject: (err) => req.reject(err),
+        }),
+    })
+    const lockedPaths: { target: string; mode: number }[] = []
+    cleanups.push(async () => {
+      for (const { target, mode } of lockedPaths.splice(0).reverse()) {
+        await chmod(target, mode).catch(() => {})
+      }
+      clientMux.close()
+      hostMux.close()
+      await rm(dir, { recursive: true, force: true })
+    })
+
+    const openDataStream = (
+      _hostId: string,
+      target: Parameters<HostClient['openDataStream']>[1],
+      meta?: Record<string, unknown>,
+      options?: Parameters<HostClient['openDataStream']>[3],
+    ): Promise<MuxStream> => clientMux.openStream(target, { ...options, meta })
+
+    // 1. Genuinely empty directory downloads cleanly as a valid ZIP with 1 entry.
+    const emptyDir = path.join(remoteDir, 'empty-dir')
+    await mkdir(emptyDir)
+    const emptyDest = path.join(outDir, 'empty-dir.zip')
+    const emptyRes = await pullRemoteArchiveToPath(openDataStream, 'host-1', {
+      paths: [emptyDir],
+      destPath: emptyDest,
+    })
+    expect(emptyRes.entryCount).toBe(1)
+    expect(emptyRes.bytesWritten).toBeGreaterThan(0)
+    const emptyZip = await readFile(emptyDest)
+    expect(emptyZip.subarray(0, 4)).toEqual(Buffer.from([0x50, 0x4b, 0x03, 0x04]))
+    const unzipEmpty = await execFileAsync('unzip', ['-t', emptyDest]).catch(() => null)
+    if (unzipEmpty) {
+      expect(unzipEmpty.stdout).toContain('No errors detected')
+    }
+    await expect.poll(() => clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
+
+    if (process.platform === 'win32' || process.getuid?.() === 0) return
+
+    // 2. Unreadable non-empty root directory fails with forbidden and leaves no partial ZIP.
+    const privateDir = path.join(remoteDir, 'private')
+    await mkdir(privateDir)
+    await writeFile(path.join(privateDir, 'notes.txt'), 'secret\n', 'utf8')
+    const existingZip = path.join(outDir, 'existing.zip')
+    await writeFile(existingZip, 'keep-existing', 'utf8')
+    const freshZip = path.join(outDir, 'private.zip')
+
+    lockedPaths.push({ target: privateDir, mode: 0o755 })
+    await chmod(privateDir, 0o000)
+    try {
+      const rootErr = await pullRemoteArchiveToPath(openDataStream, 'host-1', {
+        paths: [privateDir],
+        destPath: existingZip,
+      }).catch((e: unknown) => e)
+      expect(rootErr).toBeInstanceOf(PortRequestError)
+      expect(rootErr).toMatchObject({
+        code: 'forbidden',
+        data: { archivePath: 'private', errno: 'EACCES' },
+      })
+      expect((rootErr as Error).message).toContain('private')
+      expect((rootErr as Error).message).toContain('EACCES')
+      expect(await readFile(existingZip, 'utf8')).toBe('keep-existing')
+
+      await expect(
+        pullRemoteArchiveToPath(openDataStream, 'host-1', {
+          paths: [privateDir],
+          destPath: freshZip,
+        }),
+      ).rejects.toMatchObject({ code: 'forbidden' })
+      await expect(stat(freshZip)).rejects.toThrow()
+      expect((await readdir(outDir)).sort()).toEqual(['empty-dir.zip', 'existing.zip'])
+      await expect.poll(() => clientMux.activeCount).toBe(0)
+      await expect.poll(() => hostMux.activeCount).toBe(0)
+    } finally {
+      await chmod(privateDir, 0o755)
+    }
+
+    // 3. Unreadable nested subdirectory alongside readable files fails cleanly instead of skipping.
+    const bundleDir = path.join(remoteDir, 'bundle')
+    const nestedSecret = path.join(bundleDir, 'secret')
+    await mkdir(nestedSecret, { recursive: true })
+    await writeFile(path.join(bundleDir, 'ok.txt'), 'ok\n', 'utf8')
+    await writeFile(path.join(nestedSecret, 'hidden.txt'), 'hidden\n', 'utf8')
+    const bundleZip = path.join(outDir, 'bundle.zip')
+
+    lockedPaths.push({ target: nestedSecret, mode: 0o755 })
+    await chmod(nestedSecret, 0o000)
+    try {
+      const nestedErr = await pullRemoteArchiveToPath(openDataStream, 'host-1', {
+        paths: [bundleDir],
+        destPath: bundleZip,
+      }).catch((e: unknown) => e)
+      expect(nestedErr).toBeInstanceOf(PortRequestError)
+      expect(nestedErr).toMatchObject({
+        code: 'forbidden',
+        data: { archivePath: 'bundle/secret', errno: 'EACCES' },
+      })
+      expect((nestedErr as Error).message).toContain('bundle/secret')
+      await expect(stat(bundleZip)).rejects.toThrow()
+      expect((await readdir(outDir)).sort()).toEqual(['empty-dir.zip', 'existing.zip'])
+      await expect.poll(() => clientMux.activeCount).toBe(0)
+      await expect.poll(() => hostMux.activeCount).toBe(0)
+    } finally {
+      await chmod(nestedSecret, 0o755)
+    }
+
+    // 4. Mid-stream unreadable file cancels the stream, cleans up `.part`, and preserves target.
+    const lockedFile = path.join(bundleDir, 'z-locked.txt')
+    await writeFile(lockedFile, 'top secret\n', 'utf8')
+    hostToClientJson.length = 0
+    lockedPaths.push({ target: lockedFile, mode: 0o644 })
+    await chmod(lockedFile, 0o000)
+    try {
+      const streamErr = await pullRemoteArchiveToPath(openDataStream, 'host-1', {
+        paths: [bundleDir],
+        destPath: existingZip,
+      }).catch((e: unknown) => e)
+      expect(streamErr).toBeInstanceOf(PortRequestError)
+      expect(streamErr).toMatchObject({
+        code: 'forbidden',
+        data: { archivePath: 'bundle/z-locked.txt', errno: 'EACCES' },
+      })
+      expect(await readFile(existingZip, 'utf8')).toBe('keep-existing')
+      expect((await readdir(outDir)).sort()).toEqual(['empty-dir.zip', 'existing.zip'])
+      expect(
+        hostToClientJson.some(
+          (m) =>
+            typeof m === 'object' &&
+            m !== null &&
+            (m as { type?: string }).type === 'stream.cancel',
+        ),
+      ).toBe(true)
+      expect(
+        hostToClientJson.some(
+          (m) =>
+            typeof m === 'object' && m !== null && (m as { type?: string }).type === 'stream.end',
+        ),
+      ).toBe(false)
+      await expect.poll(() => clientMux.activeCount).toBe(0)
+      await expect.poll(() => hostMux.activeCount).toBe(0)
+    } finally {
+      await chmod(lockedFile, 0o644)
+    }
   })
 })

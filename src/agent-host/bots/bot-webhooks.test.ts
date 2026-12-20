@@ -805,4 +805,164 @@ describe('Bot webhook entries', () => {
     const loud = await manager.update(bot.id, { notify: { done: true } })
     expect(loud.notify).toBeUndefined()
   })
+
+  it('serializes concurrent calls with the same X-Kettu-Key while refreshRole is pending', async () => {
+    const { bot, webhookId, secret } = await botWithEntry()
+    type InternalManager = {
+      refreshRole: (botId: string) => Promise<{ markdown: string }>
+      webhookStarts: Map<string, Promise<void>>
+    }
+    const internal = manager as unknown as InternalManager
+    const origRefreshRole = internal.refreshRole.bind(manager)
+    let releaseRole!: () => void
+    const roleGate = new Promise<void>((resolve) => {
+      releaseRole = resolve
+    })
+    let refreshCalls = 0
+    const refreshSpy = vi.spyOn(internal, 'refreshRole').mockImplementation(async (botId) => {
+      refreshCalls += 1
+      if (refreshCalls === 1) await roleGate
+      return await origRefreshRole(botId)
+    })
+
+    try {
+      const key = { 'x-kettu-key': 'pr-42' }
+      const first = manager.handleWebhookCall(signedCall(webhookId, secret, { step: 1 }, key))
+      const second = manager.handleWebhookCall(signedCall(webhookId, secret, { step: 2 }, key))
+
+      await vi.waitFor(() => expect(refreshCalls).toBe(1))
+      await new Promise((resolve) => setTimeout(resolve, 15))
+
+      expect(refreshCalls).toBe(1)
+      expect(internal.webhookStarts.has(`${webhookId}\npr-42`)).toBe(true)
+      expect(sessions.created).toHaveLength(0)
+
+      releaseRole()
+      const [firstAnswer, secondAnswer] = await Promise.all([first, second])
+      expect(firstAnswer).toEqual({ status: 'accepted' })
+      expect(secondAnswer).toEqual({ status: 'accepted' })
+      expect(refreshCalls).toBe(1)
+      expect(sessions.created).toHaveLength(1)
+      expect(sessions.sent).toHaveLength(1)
+      expect(sessions.sent[0]?.sessionId).toBe(sessions.created[0]?.sessionId)
+      expect(sessions.sent[0]?.text).toContain('"step":2')
+      expect(await manager.workOf(bot.id)).toHaveLength(1)
+      expect(internal.webhookStarts.size).toBe(0)
+    } finally {
+      releaseRole()
+      refreshSpy.mockRestore()
+    }
+  })
+
+  it('releases the webhookStarts slot on refreshRole or dispatch failure and keeps waiting callers serialized', async () => {
+    const { webhookId, secret } = await botWithEntry()
+    type InternalManager = {
+      refreshRole: (botId: string) => Promise<{ markdown: string }>
+      webhookStarts: Map<string, Promise<void>>
+    }
+    const internal = manager as unknown as InternalManager
+    const origRefreshRole = internal.refreshRole.bind(manager)
+    let releaseFirstRole!: () => void
+    const firstRoleGate = new Promise<void>((resolve) => {
+      releaseFirstRole = resolve
+    })
+    let releaseSecondRole!: () => void
+    const secondRoleGate = new Promise<void>((resolve) => {
+      releaseSecondRole = resolve
+    })
+    let refreshCalls = 0
+    const refreshSpy = vi.spyOn(internal, 'refreshRole').mockImplementation(async (botId) => {
+      const callIdx = ++refreshCalls
+      if (callIdx === 1) {
+        await firstRoleGate
+        throw new Error('role read failed')
+      }
+      if (callIdx === 2) {
+        await secondRoleGate
+      }
+      return await origRefreshRole(botId)
+    })
+
+    try {
+      const key = { 'x-kettu-key': 'pr-99' }
+      const p1 = manager.handleWebhookCall(signedCall(webhookId, secret, { step: 1 }, key))
+      const p2 = manager.handleWebhookCall(signedCall(webhookId, secret, { step: 2 }, key))
+      const p3 = manager.handleWebhookCall(signedCall(webhookId, secret, { step: 3 }, key))
+
+      await vi.waitFor(() => expect(refreshCalls).toBe(1))
+      await new Promise((resolve) => setTimeout(resolve, 15))
+      expect(refreshCalls).toBe(1)
+
+      releaseFirstRole()
+      expect(await p1).toEqual({ status: 'rejected', reason: 'role read failed' })
+
+      await vi.waitFor(() => expect(refreshCalls).toBe(2))
+      await new Promise((resolve) => setTimeout(resolve, 15))
+      expect(refreshCalls).toBe(2)
+      expect(internal.webhookStarts.has(`${webhookId}\npr-99`)).toBe(true)
+
+      releaseSecondRole()
+      expect(await p2).toEqual({ status: 'accepted' })
+      expect(await p3).toEqual({ status: 'accepted' })
+      expect(refreshCalls).toBe(2)
+      expect(sessions.created).toHaveLength(1)
+      expect(sessions.sent).toHaveLength(1)
+      expect(sessions.sent[0]?.sessionId).toBe(sessions.created[0]?.sessionId)
+      expect(sessions.sent[0]?.text).toContain('"step":3')
+      expect(internal.webhookStarts.size).toBe(0)
+    } finally {
+      releaseFirstRole()
+      releaseSecondRole()
+      refreshSpy.mockRestore()
+    }
+
+    // Rejecting inside dispatch must also release the slot so a waiting or subsequent call succeeds.
+    const origDispatch = manager.dispatch.bind(manager)
+    let releaseDispatch!: () => void
+    const dispatchGate = new Promise<void>((resolve) => {
+      releaseDispatch = resolve
+    })
+    let dispatchCalls = 0
+    const dispatchSpy = vi.spyOn(manager, 'dispatch').mockImplementation(async (params) => {
+      const callIdx = ++dispatchCalls
+      if (callIdx === 1) {
+        await dispatchGate
+        throw new Error('dispatch rejected')
+      }
+      return await origDispatch(params)
+    })
+
+    try {
+      const key = { 'x-kettu-key': 'pr-dispatch-fail' }
+      const first = manager.handleWebhookCall(signedCall(webhookId, secret, { step: 10 }, key))
+      const second = manager.handleWebhookCall(signedCall(webhookId, secret, { step: 11 }, key))
+
+      await vi.waitFor(() => expect(dispatchCalls).toBe(1))
+      await new Promise((resolve) => setTimeout(resolve, 15))
+      expect(dispatchCalls).toBe(1)
+      expect(internal.webhookStarts.has(`${webhookId}\npr-dispatch-fail`)).toBe(true)
+
+      releaseDispatch()
+      expect(await first).toEqual({ status: 'rejected', reason: 'dispatch rejected' })
+      expect(await second).toEqual({ status: 'accepted' })
+      expect(dispatchCalls).toBe(2)
+      expect(sessions.created).toHaveLength(2)
+      expect(internal.webhookStarts.size).toBe(0)
+    } finally {
+      releaseDispatch()
+      dispatchSpy.mockRestore()
+    }
+
+    // Returning a failed request from dispatch must also release the slot so a queued call opens work.
+    vi.mocked(sessions.bridge.createWorkSession).mockRejectedValueOnce(new Error('session boom'))
+    const failKey = { 'x-kettu-key': 'pr-start-failed' }
+    const [failedStart, retryStart] = await Promise.all([
+      manager.handleWebhookCall(signedCall(webhookId, secret, { step: 20 }, failKey)),
+      manager.handleWebhookCall(signedCall(webhookId, secret, { step: 21 }, failKey)),
+    ])
+    expect(failedStart).toEqual({ status: 'rejected', reason: 'session boom' })
+    expect(retryStart).toEqual({ status: 'accepted' })
+    expect(sessions.created).toHaveLength(3)
+    expect(internal.webhookStarts.size).toBe(0)
+  })
 })

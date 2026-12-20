@@ -49,6 +49,7 @@ function makeFormatters(locale: string) {
       minute: '2-digit',
     }),
     clock: new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' }),
+    date: new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }),
     full: new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }),
     compact: new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }),
     integer: new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }),
@@ -155,6 +156,11 @@ export function resetDay(at: number, now = Date.now()): string {
 
 export function fullTime(at: number): string {
   return format().full.format(at)
+}
+
+/** The calendar date with the year: "Dec 31, 2026", "2026年12月31日". */
+export function calendarDate(at: number): string {
+  return format().date.format(at)
 }
 
 /** The clock time alone: "14:32", or "2:32 PM" in English. */

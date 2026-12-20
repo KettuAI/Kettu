@@ -1,7 +1,12 @@
 import { useShallow } from 'zustand/react/shallow'
+import {
+  formatRetryAtDisplay,
+  isSessionFailureReason,
+  type SessionFailureReason,
+} from '@shared/session-failure'
 import type { FromSessionEnded } from '@shared/thread'
 import { clockTime, daysBefore, fullTime, monthDayTime } from '@renderer/lib/format'
-import { i18n } from '@renderer/lib/i18n'
+import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { revealMessage } from '@renderer/stores/reveal'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
@@ -37,6 +42,7 @@ export interface SessionReportTarget {
 
 export interface SessionReportDisplay {
   sentence: string
+  retryTime: SessionReportTime | null
   roundLabel: string | null
   time: SessionReportTime | null
   metaLabel: string | null
@@ -44,16 +50,62 @@ export interface SessionReportDisplay {
   target: SessionReportTarget | null
 }
 
+/** Localized label for an allowlisted failure reason, or null when absent/unrecognized. */
+export function reportFailureReasonLabel(reason: SessionFailureReason | undefined): string | null {
+  if (!isSessionFailureReason(reason)) return null
+  switch (reason) {
+    case 'usage_limit':
+      return i18n.t('session:sessionReport.failureReason.usage_limit')
+    case 'out_of_credit':
+      return i18n.t('session:sessionReport.failureReason.out_of_credit')
+    case 'rate_limit':
+      return i18n.t('session:sessionReport.failureReason.rate_limit')
+    case 'auth_required':
+      return i18n.t('session:sessionReport.failureReason.auth_required')
+    case 'context_overflow':
+      return i18n.t('session:sessionReport.failureReason.context_overflow')
+    case 'service_unavailable':
+      return i18n.t('session:sessionReport.failureReason.service_unavailable')
+    case 'agent_stopped':
+      return i18n.t('session:sessionReport.failureReason.agent_stopped')
+    case 'timeout':
+      return i18n.t('session:sessionReport.failureReason.timeout')
+    case 'network_error':
+      return i18n.t('session:sessionReport.failureReason.network_error')
+  }
+}
+
+/** Formats an explicit-source retry-after timestamp with timezone for a classified failure. */
+export function reportRetryTime(
+  ended: FromSessionEnded,
+  now = Date.now(),
+): SessionReportTime | null {
+  if (ended.stopReason !== null || !isSessionFailureReason(ended.failureReason)) return null
+  if (typeof ended.retryAt !== 'number') return null
+  return formatRetryAtDisplay(ended.retryAt, now, currentLocale())
+}
+
 /** The words of a report of a turn the session asked another one for, from how it ended. */
-export function reportSentence(ended: FromSessionEnded): string {
+export function reportSentence(ended: FromSessionEnded, now = Date.now()): string {
   const agent = ended.agent || i18n.t('session:sessionReport.agent')
   switch (ended.stopReason) {
     case 'end_turn':
       return i18n.t('session:sessionReport.finished', { agent })
     case 'cancelled':
       return i18n.t('session:sessionReport.stopped', { agent })
-    case null:
-      return i18n.t('session:sessionReport.failed', { agent })
+    case null: {
+      const reason = reportFailureReasonLabel(ended.failureReason)
+      if (!reason) return i18n.t('session:sessionReport.failed', { agent })
+      const retryTime = reportRetryTime(ended, now)
+      if (retryTime) {
+        return i18n.t('session:sessionReport.failedRetry', {
+          agent,
+          reason,
+          time: retryTime.label,
+        })
+      }
+      return i18n.t('session:sessionReport.failedWith', { agent, reason })
+    }
     default:
       return i18n.t('session:sessionReport.failedWith', {
         agent,
@@ -101,7 +153,8 @@ export function sessionReportDisplay(
   title: string,
   now = Date.now(),
 ): SessionReportDisplay {
-  const sentence = reportSentence(ended)
+  const retryTime = reportRetryTime(ended, now)
+  const sentence = reportSentence(ended, now)
   const roundLabel = reportRoundLabel(ended.round)
   const time = reportTime(ended.completedAt, now)
   const parts = [roundLabel, time?.label].filter(
@@ -114,6 +167,7 @@ export function sessionReportDisplay(
       : i18n.t('session:sessionReport.openSession', { title })
   return {
     sentence,
+    retryTime,
     roundLabel,
     time,
     metaLabel,

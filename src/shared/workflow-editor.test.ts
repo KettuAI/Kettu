@@ -1,16 +1,34 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createUnsavedGuardController } from './unsaved-guard'
-import type { Workflow } from './workflow'
+import type { WireWorkflowEntry, Workflow } from './workflow'
 import { defaultWorkflowYaml, inspectWorkflowYaml, patchWorkflowMeta } from './workflow-ast'
 import {
+  beginWorkflowEditorSave,
+  createWorkflowEditorDraftState,
+  editWorkflowEditorDraft,
+  failWorkflowEditorSave,
+  hydrateWorkflowEditorDraft,
   isWorkflowDraftDirty,
+  isWorkflowEditorDirty,
+  isWorkflowEditorDraftDirty,
+  isWorkflowEditorReady,
+  needsWorkflowEditorSave,
   normalizeWorkflowDraftYaml,
   resolveWorkflowAiPlanProjectPath,
   resolveWorkflowAiRewrite,
+  resolveWorkflowEditorInitialYaml,
+  resolveWorkflowEditorLoadState,
+  resolveWorkflowEditorRead,
+  resolveWorkflowEditorReadError,
+  resolveWorkflowEditorRunNow,
+  resolveWorkflowEditorSaveGuard,
   resolveWorkflowRunNowTarget,
   resolveWorkflowValidationError,
   selectWorkflowEditorProject,
+  settleWorkflowEditorSave,
+  type WorkflowEditorLoadState,
   type WorkflowEditorProjectCandidate,
+  type WorkflowEditorReadRecord,
 } from './workflow-editor'
 
 const HOST_LINUX = '0123456789abcdef0123456789abcdef'
@@ -343,6 +361,860 @@ describe('workflow-editor shared helpers (#6398, #6410)', () => {
 
       expect(leave).not.toHaveBeenCalled()
       expect(ctrl.hasDirty('main')).toBe(true)
+    })
+  })
+
+  describe('existing workflow read failure overwrite guard (#7689)', () => {
+    const makeEntry = (overrides: Partial<WireWorkflowEntry> = {}): WireWorkflowEntry => ({
+      id: 'deploy-prod',
+      source: 'user',
+      workflow: VALID_WORKFLOW,
+      name: 'Deploy Prod',
+      problems: [],
+      approval: 'approved',
+      hash: 'a'.repeat(64),
+      origin: null,
+      file: '/workflows/deploy-prod.yaml',
+      addedAt: 1_700_000_000,
+      approvedAt: 1_700_000_000,
+      changedAt: null,
+      pins: {},
+      enabled: true,
+      ...overrides,
+    })
+
+    it('uses the default template only for new workflows and keeps existing workflows empty until loaded', () => {
+      expect(resolveWorkflowEditorInitialYaml(null)).toBe(defaultWorkflowYaml())
+      expect(resolveWorkflowEditorInitialYaml('deploy-prod')).toBe('')
+    })
+
+    it('rejects null, empty, and whitespace-only workflows.read payloads instead of falling back to the default template', () => {
+      expect(
+        resolveWorkflowEditorRead({
+          entry: makeEntry({
+            workflow: null,
+            problems: [{ at: '', message: 'Could not read workflow file: EACCES' }],
+          }),
+          text: null,
+        }),
+      ).toEqual({
+        ok: false,
+        reason: 'empty',
+        message: 'Could not read workflow file: EACCES',
+      })
+
+      expect(
+        resolveWorkflowEditorRead({
+          entry: makeEntry({ workflow: null, problems: [{ at: '', message: '   ' }] }),
+          text: '',
+        }),
+      ).toEqual({
+        ok: false,
+        reason: 'empty',
+        message: null,
+      })
+
+      expect(
+        resolveWorkflowEditorRead({
+          entry: makeEntry({ workflow: null, problems: [] }),
+          text: '   \n\t  ',
+        }),
+      ).toEqual({
+        ok: false,
+        reason: 'empty',
+        message: null,
+      })
+
+      expect(resolveWorkflowEditorReadError('  Request timed out  ')).toEqual({
+        ok: false,
+        reason: 'error',
+        message: 'Request timed out',
+      })
+      expect(resolveWorkflowEditorReadError('   ')).toEqual({
+        ok: false,
+        reason: 'error',
+        message: null,
+      })
+    })
+
+    it('accepts non-empty workflows.read payloads including files carrying validation problems', () => {
+      const brokenYaml = 'format: 2\nname: Deploy Prod\nsteps: []\n'
+      const entry = makeEntry({
+        workflow: null,
+        problems: [{ at: 'steps', message: 'must have at least one step' }],
+      })
+      expect(resolveWorkflowEditorRead({ entry, text: brokenYaml })).toEqual({
+        ok: true,
+        entry,
+        text: brokenYaml,
+      })
+    })
+
+    it('blocks save, save-as-copy, run-now, and dirty prompts while loading or after read failure', () => {
+      const loadKey = ':deploy-prod'
+      const loadingState = resolveWorkflowEditorLoadState(loadKey, null)
+      expect(loadingState).toEqual({ kind: 'loading' })
+      expect(isWorkflowEditorReady(loadingState)).toBe(false)
+      expect(
+        resolveWorkflowEditorSaveGuard({
+          loadState: loadingState,
+          workflowId: 'deploy-prod',
+          entryId: null,
+          isPlugin: false,
+          asCopy: false,
+        }),
+      ).toEqual({ allowed: false })
+      expect(
+        resolveWorkflowEditorSaveGuard({
+          loadState: loadingState,
+          workflowId: 'deploy-prod',
+          entryId: 'deploy-prod',
+          isPlugin: false,
+          asCopy: true,
+        }),
+      ).toEqual({ allowed: false })
+      expect(isWorkflowEditorDirty(loadingState, defaultWorkflowYaml(), '')).toBe(false)
+
+      const failedReadRecord: WorkflowEditorReadRecord = {
+        key: loadKey,
+        status: 'error',
+        reason: 'error',
+        message: 'Host disconnected',
+      }
+      const errorState = resolveWorkflowEditorLoadState(loadKey, failedReadRecord)
+      expect(errorState).toEqual({
+        kind: 'error',
+        reason: 'error',
+        message: 'Host disconnected',
+      })
+      expect(isWorkflowEditorReady(errorState)).toBe(false)
+      expect(
+        resolveWorkflowEditorSaveGuard({
+          loadState: errorState,
+          workflowId: 'deploy-prod',
+          entryId: 'deploy-prod',
+          isPlugin: false,
+          asCopy: false,
+        }),
+      ).toEqual({ allowed: false })
+      expect(
+        resolveWorkflowEditorSaveGuard({
+          loadState: errorState,
+          workflowId: 'deploy-prod',
+          entryId: 'deploy-prod',
+          isPlugin: false,
+          asCopy: true,
+        }),
+      ).toEqual({ allowed: false })
+      expect(isWorkflowEditorDirty(errorState, defaultWorkflowYaml(), '')).toBe(false)
+
+      const emptyReadRecord: WorkflowEditorReadRecord = {
+        key: loadKey,
+        status: 'error',
+        reason: 'empty',
+        message: 'The workflow file is gone.',
+      }
+      const emptyState = resolveWorkflowEditorLoadState(loadKey, emptyReadRecord)
+      expect(emptyState).toEqual({
+        kind: 'error',
+        reason: 'empty',
+        message: 'The workflow file is gone.',
+      })
+      expect(isWorkflowEditorReady(emptyState)).toBe(false)
+      expect(
+        resolveWorkflowEditorSaveGuard({
+          loadState: emptyState,
+          workflowId: 'deploy-prod',
+          entryId: null,
+          isPlugin: false,
+          asCopy: false,
+        }),
+      ).toEqual({ allowed: false })
+
+      // A ready record for another workflow never unlocks the newly opened workflow.
+      const staleReadyRecord: WorkflowEditorReadRecord = {
+        key: ':other-workflow',
+        status: 'ready',
+      }
+      const switchedState = resolveWorkflowEditorLoadState(loadKey, staleReadyRecord)
+      expect(switchedState).toEqual({ kind: 'loading' })
+      expect(isWorkflowEditorReady(switchedState)).toBe(false)
+    })
+
+    it('preserves new workflow creation and normal existing workflow edit/retry/save flows', () => {
+      // Brand-new workflow is immediately ready and creates a new ID on save.
+      const newState = resolveWorkflowEditorLoadState(null, null)
+      expect(newState).toEqual({ kind: 'ready' })
+      expect(isWorkflowEditorReady(newState)).toBe(true)
+      const initialNewYaml = resolveWorkflowEditorInitialYaml(null)
+      expect(isWorkflowEditorDirty(newState, initialNewYaml, initialNewYaml)).toBe(false)
+      expect(
+        isWorkflowEditorDirty(
+          newState,
+          patchWorkflowMeta(initialNewYaml, { name: 'Custom Flow' }),
+          initialNewYaml,
+        ),
+      ).toBe(true)
+      expect(
+        resolveWorkflowEditorSaveGuard({
+          loadState: newState,
+          workflowId: null,
+          entryId: null,
+          isPlugin: false,
+          asCopy: false,
+        }),
+      ).toEqual({ allowed: true, targetId: undefined })
+
+      // Existing workflow: failed read -> retry (loading) -> successful read -> edit -> save.
+      const loadKey = `${HOST_LINUX}:deploy-prod`
+      let record: WorkflowEditorReadRecord | null = {
+        key: loadKey,
+        status: 'error',
+        reason: 'error',
+        message: 'Temporary timeout',
+      }
+      expect(resolveWorkflowEditorLoadState(loadKey, record).kind).toBe('error')
+
+      // Retry clears the error record back to loading.
+      record = null
+      expect(resolveWorkflowEditorLoadState(loadKey, record)).toEqual({ kind: 'loading' })
+
+      // Retry succeeds with real file YAML.
+      const diskYaml = patchWorkflowMeta(defaultWorkflowYaml(), { name: 'Deploy Prod' })
+      const readOutcome = resolveWorkflowEditorRead({ entry: makeEntry(), text: diskYaml })
+      expect(readOutcome.ok).toBe(true)
+      record = { key: loadKey, status: 'ready' }
+      const readyState = resolveWorkflowEditorLoadState(loadKey, record)
+      expect(readyState).toEqual({ kind: 'ready' })
+      expect(isWorkflowEditorReady(readyState)).toBe(true)
+      expect(isWorkflowEditorDirty(readyState, diskYaml, diskYaml)).toBe(false)
+      expect(
+        isWorkflowEditorDirty(
+          readyState,
+          patchWorkflowMeta(diskYaml, { name: 'Deploy Prod v2' }),
+          diskYaml,
+        ),
+      ).toBe(true)
+
+      // Regular save targets the loaded workflow ID; save-as-copy and plugin saves omit workflowId.
+      expect(
+        resolveWorkflowEditorSaveGuard({
+          loadState: readyState,
+          workflowId: 'deploy-prod',
+          entryId: 'deploy-prod',
+          isPlugin: false,
+          asCopy: false,
+        }),
+      ).toEqual({ allowed: true, targetId: 'deploy-prod' })
+      expect(
+        resolveWorkflowEditorSaveGuard({
+          loadState: readyState,
+          workflowId: 'deploy-prod',
+          entryId: 'deploy-prod',
+          isPlugin: false,
+          asCopy: true,
+        }),
+      ).toEqual({ allowed: true, targetId: undefined })
+      expect(
+        resolveWorkflowEditorSaveGuard({
+          loadState: readyState,
+          workflowId: 'deploy-prod',
+          entryId: 'deploy-prod',
+          isPlugin: true,
+          asCopy: false,
+        }),
+      ).toEqual({ allowed: true, targetId: undefined })
+    })
+  })
+
+  describe('workflow editor in-flight save revision tracking (#7073)', () => {
+    const READY: WorkflowEditorLoadState = { kind: 'ready' }
+
+    const makeEntry = (overrides: Partial<WireWorkflowEntry> = {}): WireWorkflowEntry => ({
+      id: 'ship-flow',
+      source: 'user',
+      workflow: VALID_WORKFLOW,
+      name: 'Ship Flow',
+      problems: [],
+      approval: 'approved',
+      hash: 'b'.repeat(64),
+      origin: null,
+      file: '/workflows/ship-flow.yaml',
+      addedAt: 1_700_000_000,
+      approvedAt: 1_700_000_000,
+      changedAt: null,
+      pins: {},
+      enabled: true,
+      ...overrides,
+    })
+
+    const hydrateExisting = (text: string, overrides: Partial<WireWorkflowEntry> = {}) => {
+      const initial = createWorkflowEditorDraftState('ship-flow')
+      const outcome = resolveWorkflowEditorRead({
+        entry: makeEntry(overrides),
+        text,
+      })
+      if (!outcome.ok) throw new Error('expected ok read outcome')
+      return hydrateWorkflowEditorDraft(initial, outcome)
+    }
+
+    it('keeps dirty state and requires saving B when editing A -> B while save A is in flight', () => {
+      const baseYaml = defaultWorkflowYaml()
+      const yamlA = patchWorkflowMeta(baseYaml, { name: 'Workflow A' })
+      const yamlB = patchWorkflowMeta(baseYaml, { name: 'Workflow B' })
+
+      let state = hydrateExisting(baseYaml)
+      expect(isWorkflowEditorDraftDirty(state, READY)).toBe(false)
+      expect(needsWorkflowEditorSave(state, READY)).toBe(false)
+
+      // Edit to A and start saving A.
+      state = editWorkflowEditorDraft(state, READY, yamlA)
+      expect(state.editRevision).toBe(1)
+      expect(isWorkflowEditorDraftDirty(state, READY)).toBe(true)
+
+      const begunA = beginWorkflowEditorSave(state, {
+        loadState: READY,
+        workflowId: 'ship-flow',
+        asCopy: false,
+      })
+      expect(begunA.allowed).toBe(true)
+      if (!begunA.allowed) throw new Error('expected save to be allowed')
+      state = begunA.state
+      expect(begunA.snapshot.yaml).toBe(yamlA)
+      expect(begunA.snapshot.revision).toBe(1)
+      expect(begunA.snapshot.requestId).toBe(1)
+
+      // While save A is in flight, edit to B.
+      state = editWorkflowEditorDraft(state, READY, yamlB)
+      expect(state.editRevision).toBe(2)
+      expect(isWorkflowEditorDraftDirty(state, READY)).toBe(true)
+
+      // Save A settles successfully — baseline advances to A, but B must remain dirty.
+      const entryA = makeEntry({ name: 'Workflow A', hash: '1'.repeat(64), approval: 'approved' })
+      const settledA = settleWorkflowEditorSave(state, {
+        loadState: READY,
+        snapshot: begunA.snapshot,
+        workflowId: 'ship-flow',
+        entry: entryA,
+        problems: [],
+      })
+      state = settledA.state
+      expect(settledA.applied).toBe(true)
+      expect(settledA.saved).toBe(true)
+      expect(settledA.stillDirty).toBe(true)
+      expect(settledA.shouldNavigateToEntry).toBe(false)
+      expect(state.savedYaml).toBe(yamlA)
+      expect(state.savedRevision).toBe(1)
+      expect(state.editRevision).toBe(2)
+      expect(state.inFlightSaves).toHaveLength(0)
+      expect(isWorkflowEditorDraftDirty(state, READY)).toBe(true)
+      expect(needsWorkflowEditorSave(state, READY)).toBe(true)
+      expect(resolveWorkflowEditorRunNow(state, READY)).toEqual({ kind: 'save-and-run' })
+    })
+
+    it('saves B instead of skipping to stale A when Run Now is triggered after A settles, and aborts run if edited again during save B', async () => {
+      const baseYaml = defaultWorkflowYaml()
+      const yamlA = patchWorkflowMeta(baseYaml, { name: 'Workflow A' })
+      const yamlB = patchWorkflowMeta(baseYaml, { name: 'Workflow B' })
+      const yamlC = patchWorkflowMeta(baseYaml, { name: 'Workflow C' })
+
+      let state = hydrateExisting(baseYaml)
+      const saveRequests: Array<{
+        text: string
+        resolve: (entry: WireWorkflowEntry) => void
+      }> = []
+      const launched: WireWorkflowEntry[] = []
+
+      const saveWorkflow = (asCopy = false): Promise<WireWorkflowEntry | null> => {
+        const begun = beginWorkflowEditorSave(state, {
+          loadState: READY,
+          workflowId: 'ship-flow',
+          asCopy,
+        })
+        if (!begun.allowed) return Promise.resolve(null)
+        state = begun.state
+        return new Promise<WireWorkflowEntry | null>((resolve) => {
+          saveRequests.push({
+            text: begun.snapshot.yaml,
+            resolve: (entry) => {
+              const settled = settleWorkflowEditorSave(state, {
+                loadState: READY,
+                snapshot: begun.snapshot,
+                workflowId: 'ship-flow',
+                entry,
+                problems: [],
+                navigateOnIdChange: false,
+              })
+              state = settled.state
+              resolve(settled.applied && settled.saved ? entry : null)
+            },
+          })
+        })
+      }
+
+      const runNow = async (): Promise<void> => {
+        let action = resolveWorkflowEditorRunNow(state, READY)
+        if (action.kind === 'blocked') return
+        if (action.kind === 'save-and-run') {
+          const saved = await saveWorkflow(false)
+          if (!saved) return
+          action = resolveWorkflowEditorRunNow(state, READY)
+          if (action.kind !== 'run') return
+        }
+        launched.push(action.entry)
+      }
+
+      // 1. Edit to A and start saving A.
+      state = editWorkflowEditorDraft(state, READY, yamlA)
+      const saveAPromise = saveWorkflow(false)
+      expect(saveRequests).toHaveLength(1)
+      expect(saveRequests[0]!.text).toBe(yamlA)
+
+      // 2. Edit to B while A is in flight, then let A settle.
+      state = editWorkflowEditorDraft(state, READY, yamlB)
+      saveRequests[0]!.resolve(makeEntry({ name: 'Workflow A', hash: '1'.repeat(64) }))
+      await saveAPromise
+      expect(isWorkflowEditorDraftDirty(state, READY)).toBe(true)
+
+      // 3. Trigger Run Now: must issue a new workflows.save for B instead of running A.
+      const runBPromise = runNow()
+      expect(saveRequests).toHaveLength(2)
+      expect(saveRequests[1]!.text).toBe(yamlB)
+      expect(launched).toHaveLength(0)
+
+      // If user edits B -> C while Run Now's save for B is in flight, Run Now must NOT launch B.
+      state = editWorkflowEditorDraft(state, READY, yamlC)
+      saveRequests[1]!.resolve(makeEntry({ name: 'Workflow B', hash: '2'.repeat(64) }))
+      await runBPromise
+      expect(launched).toHaveLength(0)
+      expect(isWorkflowEditorDraftDirty(state, READY)).toBe(true)
+
+      // 4. Trigger Run Now again for C with no further edits: saves C and launches C.
+      const runCPromise = runNow()
+      expect(saveRequests).toHaveLength(3)
+      expect(saveRequests[2]!.text).toBe(yamlC)
+      const entryC = makeEntry({ name: 'Workflow C', hash: '3'.repeat(64) })
+      saveRequests[2]!.resolve(entryC)
+      await runCPromise
+      expect(launched).toEqual([entryC])
+      expect(isWorkflowEditorDraftDirty(state, READY)).toBe(false)
+    })
+
+    it('converges to non-dirty when editing A -> B -> A during save A, and stays dirty if reverted back to pre-save V0', () => {
+      const baseYaml = defaultWorkflowYaml()
+      const yamlA = patchWorkflowMeta(baseYaml, { name: 'Workflow A' })
+      const yamlB = patchWorkflowMeta(baseYaml, { name: 'Workflow B' })
+
+      // Case 1: V0 -> A -> save A -> edit B -> edit back to A (with CRLF line endings) -> A settles.
+      let state = hydrateExisting(baseYaml)
+      state = editWorkflowEditorDraft(state, READY, yamlA)
+      const begunA = beginWorkflowEditorSave(state, {
+        loadState: READY,
+        workflowId: 'ship-flow',
+        asCopy: false,
+      })
+      if (!begunA.allowed) throw new Error('expected save A allowed')
+      state = begunA.state
+
+      state = editWorkflowEditorDraft(state, READY, yamlB)
+      state = editWorkflowEditorDraft(state, READY, yamlA.replace(/\n/g, '\r\n'))
+      expect(state.editRevision).toBe(3)
+      expect(isWorkflowEditorDraftDirty(state, READY)).toBe(true)
+
+      const entryA = makeEntry({ name: 'Workflow A', hash: '1'.repeat(64) })
+      const settledA = settleWorkflowEditorSave(state, {
+        loadState: READY,
+        snapshot: begunA.snapshot,
+        workflowId: 'ship-flow',
+        entry: entryA,
+        problems: [],
+      })
+      state = settledA.state
+      expect(settledA.applied).toBe(true)
+      expect(settledA.saved).toBe(true)
+      expect(settledA.stillDirty).toBe(false)
+      expect(isWorkflowEditorDraftDirty(state, READY)).toBe(false)
+      expect(needsWorkflowEditorSave(state, READY)).toBe(false)
+      expect(resolveWorkflowEditorRunNow(state, READY)).toEqual({ kind: 'run', entry: entryA })
+
+      // Case 2: V0 -> A -> save A -> revert to V0 while save A is in flight -> A settles.
+      // Disk now holds A while the editor holds V0, so editor must become dirty relative to A.
+      let state2 = hydrateExisting(baseYaml)
+      state2 = editWorkflowEditorDraft(state2, READY, yamlA)
+      const begunA2 = beginWorkflowEditorSave(state2, {
+        loadState: READY,
+        workflowId: 'ship-flow',
+        asCopy: false,
+      })
+      if (!begunA2.allowed) throw new Error('expected save A2 allowed')
+      state2 = begunA2.state
+
+      state2 = editWorkflowEditorDraft(state2, READY, baseYaml)
+      // While save A2 is still in flight, Run Now must not skip saving.
+      expect(resolveWorkflowEditorRunNow(state2, READY)).toEqual({ kind: 'save-and-run' })
+
+      const settledA2 = settleWorkflowEditorSave(state2, {
+        loadState: READY,
+        snapshot: begunA2.snapshot,
+        workflowId: 'ship-flow',
+        entry: entryA,
+        problems: [],
+      })
+      state2 = settledA2.state
+      expect(settledA2.stillDirty).toBe(true)
+      expect(state2.savedYaml).toBe(yamlA)
+      expect(isWorkflowEditorDraftDirty(state2, READY)).toBe(true)
+      expect(resolveWorkflowEditorRunNow(state2, READY)).toEqual({ kind: 'save-and-run' })
+    })
+
+    it('ignores out-of-order older save completions so saved baseline and entry never regress', () => {
+      const baseYaml = defaultWorkflowYaml()
+      const yamlA = patchWorkflowMeta(baseYaml, { name: 'Workflow A' })
+      const yamlB = patchWorkflowMeta(baseYaml, { name: 'Workflow B' })
+      const yamlC = patchWorkflowMeta(baseYaml, { name: 'Workflow C' })
+      const entryA = makeEntry({ name: 'Workflow A', hash: '1'.repeat(64) })
+      const entryB = makeEntry({ name: 'Workflow B', hash: '2'.repeat(64) })
+
+      // Case 1: Save #1 (A) and Save #2 (B) overlap; Save #2 resolves first, then stale Save #1 resolves.
+      let state = hydrateExisting(baseYaml)
+      state = editWorkflowEditorDraft(state, READY, yamlA)
+      const begun1 = beginWorkflowEditorSave(state, {
+        loadState: READY,
+        workflowId: 'ship-flow',
+        asCopy: false,
+      })
+      if (!begun1.allowed) throw new Error('expected save 1 allowed')
+      state = begun1.state
+
+      state = editWorkflowEditorDraft(state, READY, yamlB)
+      const begun2 = beginWorkflowEditorSave(state, {
+        loadState: READY,
+        workflowId: 'ship-flow',
+        asCopy: false,
+      })
+      if (!begun2.allowed) throw new Error('expected save 2 allowed')
+      state = begun2.state
+      expect(state.inFlightSaves).toHaveLength(2)
+
+      // Save #2 resolves first.
+      const settled2 = settleWorkflowEditorSave(state, {
+        loadState: READY,
+        snapshot: begun2.snapshot,
+        workflowId: 'ship-flow',
+        entry: entryB,
+        problems: [],
+      })
+      state = settled2.state
+      expect(settled2.applied).toBe(true)
+      expect(settled2.saved).toBe(true)
+      expect(settled2.stillDirty).toBe(false)
+      expect(state.savedYaml).toBe(yamlB)
+      expect(state.savedRevision).toBe(2)
+      expect(state.entry).toBe(entryB)
+
+      // Older Save #1 resolves second: must be ignored and must not revert baseline to A.
+      const settled1 = settleWorkflowEditorSave(state, {
+        loadState: READY,
+        snapshot: begun1.snapshot,
+        workflowId: 'ship-flow',
+        entry: entryA,
+        problems: [],
+      })
+      state = settled1.state
+      expect(settled1.applied).toBe(false)
+      expect(settled1.saved).toBe(false)
+      expect(settled1.stillDirty).toBe(false)
+      expect(state.savedYaml).toBe(yamlB)
+      expect(state.savedRevision).toBe(2)
+      expect(state.lastAppliedSaveId).toBe(2)
+      expect(state.entry).toBe(entryB)
+      expect(state.inFlightSaves).toHaveLength(0)
+      expect(isWorkflowEditorDraftDirty(state, READY)).toBe(false)
+      expect(resolveWorkflowEditorRunNow(state, READY)).toEqual({ kind: 'run', entry: entryB })
+
+      // Case 2: Third edit C in progress when Save #2 (B) resolves before stale Save #1 (A).
+      let state2 = hydrateExisting(baseYaml)
+      state2 = editWorkflowEditorDraft(state2, READY, yamlA)
+      const s1 = beginWorkflowEditorSave(state2, {
+        loadState: READY,
+        workflowId: 'ship-flow',
+        asCopy: false,
+      })
+      if (!s1.allowed) throw new Error('expected s1')
+      state2 = s1.state
+
+      state2 = editWorkflowEditorDraft(state2, READY, yamlB)
+      const s2 = beginWorkflowEditorSave(state2, {
+        loadState: READY,
+        workflowId: 'ship-flow',
+        asCopy: false,
+      })
+      if (!s2.allowed) throw new Error('expected s2')
+      state2 = s2.state
+
+      state2 = editWorkflowEditorDraft(state2, READY, yamlC)
+      state2 = settleWorkflowEditorSave(state2, {
+        loadState: READY,
+        snapshot: s2.snapshot,
+        workflowId: 'ship-flow',
+        entry: entryB,
+        problems: [],
+      }).state
+      expect(isWorkflowEditorDraftDirty(state2, READY)).toBe(true)
+
+      const stale1 = settleWorkflowEditorSave(state2, {
+        loadState: READY,
+        snapshot: s1.snapshot,
+        workflowId: 'ship-flow',
+        entry: entryA,
+        problems: [],
+      })
+      state2 = stale1.state
+      expect(stale1.applied).toBe(false)
+      expect(state2.savedYaml).toBe(yamlB)
+      expect(isWorkflowEditorDraftDirty(state2, READY)).toBe(true)
+
+      // Reverting C -> B matches the latest persisted baseline (B) and clears dirty.
+      state2 = editWorkflowEditorDraft(state2, READY, yamlB)
+      expect(isWorkflowEditorDraftDirty(state2, READY)).toBe(false)
+      // Reverting further to A differs from persisted B and marks dirty again.
+      state2 = editWorkflowEditorDraft(state2, READY, yamlA)
+      expect(isWorkflowEditorDraftDirty(state2, READY)).toBe(true)
+    })
+
+    it('does not attach stale server problems to newer drafts and ignores older approved responses after a newer rejected save', () => {
+      const baseYaml = defaultWorkflowYaml()
+      const yamlA = patchWorkflowMeta(baseYaml, { name: 'Workflow A' })
+      const yamlB = patchWorkflowMeta(baseYaml, { name: 'Workflow B' })
+      const entryA = makeEntry({ name: 'Workflow A', approval: 'approved', hash: '1'.repeat(64) })
+      const entryBUnapproved = makeEntry({
+        name: 'Workflow B',
+        approval: 'changed',
+        hash: '2'.repeat(64),
+        problems: [{ at: 'steps[0].prompt', message: 'invalid prompt in B' }],
+      })
+
+      // Case 1: Save A fails with server problems after user already edited to valid B.
+      let state = hydrateExisting(baseYaml)
+      state = editWorkflowEditorDraft(state, READY, yamlA)
+      const begunA = beginWorkflowEditorSave(state, {
+        loadState: READY,
+        workflowId: 'ship-flow',
+        asCopy: false,
+      })
+      if (!begunA.allowed) throw new Error('expected save A allowed')
+      state = begunA.state
+
+      state = editWorkflowEditorDraft(state, READY, yamlB)
+      const settledProblems = settleWorkflowEditorSave(state, {
+        loadState: READY,
+        snapshot: begunA.snapshot,
+        workflowId: 'ship-flow',
+        entry: makeEntry({ name: 'Workflow A', approval: 'changed' }),
+        problems: [{ at: 'steps[0].prompt', message: 'stale problem from A' }],
+      })
+      state = settledProblems.state
+      expect(settledProblems.applied).toBe(true)
+      expect(settledProblems.saved).toBe(false)
+      // Stale problems from A must not pollute B.
+      expect(state.serverProblems).toEqual([])
+      expect(isWorkflowEditorDraftDirty(state, READY)).toBe(true)
+      expect(needsWorkflowEditorSave(state, READY)).toBe(true)
+
+      // Case 2: Save #1 (valid A) and Save #2 (rejected B) overlap; Save #2 settles first with problems,
+      // then older Save #1 settles as approved -> must NOT flip entry back to approved or wipe B's problems.
+      let state2 = hydrateExisting(baseYaml)
+      state2 = editWorkflowEditorDraft(state2, READY, yamlA)
+      const s1 = beginWorkflowEditorSave(state2, {
+        loadState: READY,
+        workflowId: 'ship-flow',
+        asCopy: false,
+      })
+      if (!s1.allowed) throw new Error('expected s1')
+      state2 = s1.state
+
+      state2 = editWorkflowEditorDraft(state2, READY, yamlB)
+      const s2 = beginWorkflowEditorSave(state2, {
+        loadState: READY,
+        workflowId: 'ship-flow',
+        asCopy: false,
+      })
+      if (!s2.allowed) throw new Error('expected s2')
+      state2 = s2.state
+
+      const settled2 = settleWorkflowEditorSave(state2, {
+        loadState: READY,
+        snapshot: s2.snapshot,
+        workflowId: 'ship-flow',
+        entry: entryBUnapproved,
+        problems: entryBUnapproved.problems,
+      })
+      state2 = settled2.state
+      expect(settled2.applied).toBe(true)
+      expect(settled2.saved).toBe(false)
+      expect(state2.entry?.approval).toBe('changed')
+      expect(state2.serverProblems).toEqual(entryBUnapproved.problems)
+
+      const stale1 = settleWorkflowEditorSave(state2, {
+        loadState: READY,
+        snapshot: s1.snapshot,
+        workflowId: 'ship-flow',
+        entry: entryA,
+        problems: [],
+      })
+      state2 = stale1.state
+      expect(stale1.applied).toBe(false)
+      expect(state2.entry?.approval).toBe('changed')
+      expect(state2.serverProblems).toEqual(entryBUnapproved.problems)
+      expect(state2.savedYaml).toBe(baseYaml)
+
+      // Case 3: Transport failure removes in-flight save while preserving newer draft B and dirty flag.
+      let state3 = hydrateExisting(baseYaml)
+      state3 = editWorkflowEditorDraft(state3, READY, yamlA)
+      const s3 = beginWorkflowEditorSave(state3, {
+        loadState: READY,
+        workflowId: 'ship-flow',
+        asCopy: false,
+      })
+      if (!s3.allowed) throw new Error('expected s3')
+      state3 = editWorkflowEditorDraft(s3.state, READY, yamlB)
+      const failed = failWorkflowEditorSave(state3, s3.snapshot)
+      expect(failed.isCurrentEpoch).toBe(true)
+      expect(failed.state.inFlightSaves).toHaveLength(0)
+      expect(failed.state.yaml).toBe(yamlB)
+      expect(failed.state.savedYaml).toBe(baseYaml)
+      expect(isWorkflowEditorDraftDirty(failed.state, READY)).toBe(true)
+    })
+
+    it('preserves unsaved draft B across new-workflow save ID creation and updates the same ID on the follow-up save', () => {
+      let state = createWorkflowEditorDraftState(null)
+      const yamlA = patchWorkflowMeta(state.yaml, { name: 'New Flow A' })
+      const yamlB = patchWorkflowMeta(state.yaml, { name: 'New Flow B' })
+
+      state = editWorkflowEditorDraft(state, READY, yamlA)
+      const begunA = beginWorkflowEditorSave(state, {
+        loadState: READY,
+        workflowId: null,
+        asCopy: false,
+      })
+      if (!begunA.allowed) throw new Error('expected new workflow save allowed')
+      expect(begunA.snapshot.targetId).toBeUndefined()
+      state = editWorkflowEditorDraft(begunA.state, READY, yamlB)
+
+      const createdEntry = makeEntry({ id: 'new-flow-a', name: 'New Flow A' })
+      const settledA = settleWorkflowEditorSave(state, {
+        loadState: READY,
+        snapshot: begunA.snapshot,
+        workflowId: null,
+        entry: createdEntry,
+        problems: [],
+        navigateOnIdChange: true,
+      })
+      state = settledA.state
+      expect(settledA.stillDirty).toBe(true)
+      expect(settledA.shouldNavigateToEntry).toBe(false)
+      expect(state.entry?.id).toBe('new-flow-a')
+
+      // Follow-up save for B reuses the newly created entry ID instead of creating a duplicate,
+      // and triggers route navigation once B settles cleanly.
+      const begunB = beginWorkflowEditorSave(state, {
+        loadState: READY,
+        workflowId: null,
+        asCopy: false,
+      })
+      if (!begunB.allowed) throw new Error('expected follow-up save allowed')
+      expect(begunB.snapshot.targetId).toBe('new-flow-a')
+      const settledB = settleWorkflowEditorSave(begunB.state, {
+        loadState: READY,
+        snapshot: begunB.snapshot,
+        workflowId: null,
+        entry: makeEntry({ id: 'new-flow-a', name: 'New Flow B' }),
+        problems: [],
+        navigateOnIdChange: true,
+      })
+      expect(settledB.stillDirty).toBe(false)
+      expect(settledB.shouldNavigateToEntry).toBe(true)
+    })
+
+    it('remains compatible with #7689 read-failure overwrite guards and ignores pre-reload stale saves', () => {
+      const loadingState = resolveWorkflowEditorLoadState(':deploy-prod', null)
+      const errorState = resolveWorkflowEditorLoadState(':deploy-prod', {
+        key: ':deploy-prod',
+        status: 'error',
+        reason: 'error',
+        message: 'Host disconnected',
+      })
+
+      let state = createWorkflowEditorDraftState('deploy-prod')
+      expect(state.yaml).toBe('')
+      expect(isWorkflowEditorDraftDirty(state, loadingState)).toBe(false)
+      expect(needsWorkflowEditorSave(state, loadingState)).toBe(false)
+      expect(resolveWorkflowEditorRunNow(state, loadingState)).toEqual({ kind: 'blocked' })
+      expect(
+        beginWorkflowEditorSave(state, {
+          loadState: loadingState,
+          workflowId: 'deploy-prod',
+          asCopy: false,
+        }).allowed,
+      ).toBe(false)
+
+      // Edits are ignored while loading or on read failure.
+      const draftBeforeEdit = state
+      state = editWorkflowEditorDraft(state, loadingState, defaultWorkflowYaml())
+      expect(state).toBe(draftBeforeEdit)
+      state = editWorkflowEditorDraft(state, errorState, defaultWorkflowYaml())
+      expect(state).toBe(draftBeforeEdit)
+      expect(isWorkflowEditorDraftDirty(state, errorState)).toBe(false)
+      expect(resolveWorkflowEditorRunNow(state, errorState)).toEqual({ kind: 'blocked' })
+      expect(
+        beginWorkflowEditorSave(state, {
+          loadState: errorState,
+          workflowId: 'deploy-prod',
+          asCopy: false,
+        }).allowed,
+      ).toBe(false)
+
+      // If an in-flight save from an earlier epoch settles after a failed reload, it is ignored
+      // and never resurrects old YAML/entry or clears the read-failure state.
+      const diskYaml = patchWorkflowMeta(defaultWorkflowYaml(), { name: 'Deploy Prod' })
+      let loaded = hydrateExisting(diskYaml)
+      loaded = editWorkflowEditorDraft(
+        loaded,
+        READY,
+        patchWorkflowMeta(diskYaml, { name: 'Edited' }),
+      )
+      const begunBeforeReload = beginWorkflowEditorSave(loaded, {
+        loadState: READY,
+        workflowId: 'ship-flow',
+        asCopy: false,
+      })
+      if (!begunBeforeReload.allowed) throw new Error('expected save allowed when ready')
+
+      // Reload fails (hydrating read error bumps epoch and clears buffer).
+      const afterReadError = hydrateWorkflowEditorDraft(
+        begunBeforeReload.state,
+        resolveWorkflowEditorReadError('EACCES'),
+      )
+      expect(afterReadError.yaml).toBe('')
+      expect(afterReadError.entry).toBeNull()
+      expect(afterReadError.epoch).toBe(begunBeforeReload.snapshot.epoch + 1)
+
+      const staleAfterError = settleWorkflowEditorSave(afterReadError, {
+        loadState: errorState,
+        snapshot: begunBeforeReload.snapshot,
+        workflowId: 'ship-flow',
+        entry: makeEntry({ name: 'Edited' }),
+        problems: [],
+      })
+      expect(staleAfterError.applied).toBe(false)
+      expect(staleAfterError.saved).toBe(false)
+      expect(staleAfterError.state.yaml).toBe('')
+      expect(staleAfterError.state.entry).toBeNull()
+      expect(isWorkflowEditorDraftDirty(staleAfterError.state, errorState)).toBe(false)
+
+      const failedStale = failWorkflowEditorSave(afterReadError, begunBeforeReload.snapshot)
+      expect(failedStale.isCurrentEpoch).toBe(false)
+      expect(failedStale.state).toBe(afterReadError)
     })
   })
 })

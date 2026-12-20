@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ConfigOption } from '@shared/thread'
 import {
   agySuggestMode,
+  codexSuggestMode,
   echoesInternalPrompt,
   planModeOn,
   SUGGEST_MARKER_PROMPT,
@@ -38,22 +39,68 @@ describe('next-message suggestion prompt and plan-mode gating (#5562)', () => {
     expect(SUGGEST_MARKER_PROMPT.toLowerCase()).not.toContain('plan mode')
   })
 
-  it('keeps host-side planModeOn() detection intact for Kettu plan mode', () => {
+  it('keeps host-side planModeOn() detection intact for Kettu and Codex collaboration plan modes', () => {
     expect(planModeOn(modeConfig('plan'))).toBe(true)
     expect(planModeOn(modeConfig('default'))).toBe(false)
     expect(planModeOn(modeConfig('auto'))).toBe(false)
     expect(planModeOn(modeConfig('full-access'))).toBe(false)
+    expect(
+      planModeOn([
+        ...modeConfig('agent-full-access'),
+        {
+          id: 'collaboration_mode',
+          name: 'Collaboration',
+          category: 'other',
+          type: 'select',
+          value: 'plan',
+          choices: [
+            { value: 'default', name: 'Default' },
+            { value: 'plan', name: 'Plan' },
+          ],
+        },
+      ]),
+    ).toBe(true)
+    expect(
+      planModeOn([
+        ...modeConfig('agent-full-access'),
+        {
+          id: 'collaboration_mode',
+          name: 'Collaboration',
+          category: 'other',
+          type: 'select',
+          value: 'default',
+          choices: [
+            { value: 'default', name: 'Default' },
+            { value: 'plan', name: 'Plan' },
+          ],
+        },
+      ]),
+    ).toBe(false)
     expect(planModeOn([])).toBe(false)
   })
 
-  it('routes Antigravity marker mode by default and filters internal prompt echoes', () => {
+  it('routes Antigravity and Codex to marker mode by default, supports env fallbacks, and filters internal prompt echoes', () => {
     expect(agySuggestMode(undefined)).toBe('marker')
     expect(agySuggestMode('tool')).toBe('tool')
     expect(agySuggestMode('off')).toBe('off')
 
+    expect(codexSuggestMode(undefined)).toBe('marker')
+    expect(codexSuggestMode('marker')).toBe('marker')
+    expect(codexSuggestMode('fork')).toBe('fork')
+    expect(codexSuggestMode('sample')).toBe('fork')
+    expect(codexSuggestMode('codex')).toBe('fork')
+    expect(codexSuggestMode('off')).toBe('off')
+    expect(codexSuggestMode('unexpected')).toBe('marker')
+
     expect(suggestionRoute('antigravity', null, true, 'marker')).toBe('marker')
     expect(suggestionRoute('antigravity', null, true, 'tool')).toBe('tool')
     expect(suggestionRoute('antigravity', null, true, 'off')).toBeNull()
+
+    expect(suggestionRoute('codex', { forkSession: true }, false, 'marker', 'marker')).toBe(
+      'marker',
+    )
+    expect(suggestionRoute('codex', { forkSession: true }, false, 'marker', 'fork')).toBe('codex')
+    expect(suggestionRoute('codex', { forkSession: true }, false, 'marker', 'off')).toBeNull()
 
     expect(echoesInternalPrompt(SUGGEST_MARKER_PROMPT)).toBe(true)
     expect(suggestionText(SUGGEST_MARKER_PROMPT)).toBeNull()

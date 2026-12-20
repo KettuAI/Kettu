@@ -31,6 +31,7 @@ import {
   type TerminalToolDeps,
 } from '../terminals/tools'
 import { addLogSecret } from '@shared/log/process-log'
+import { CLI_AGENTS_PATH, type CliAgentsSettings } from '@shared/cli-agents'
 import {
   DEFAULT_EXTERNAL_MCP_SETTINGS,
   EXTERNAL_MCP_CLIENT_HEADER,
@@ -129,9 +130,11 @@ import {
 import { REPORT_DELIVERY } from '../bots/delivery'
 import {
   BOT_ASKING_TOOLS,
-  BOT_TOOL_NAMES,
+  BOT_AUTO_ALLOW_TOOLS,
   BOT_TOOLS,
+  LIST_BOT_CHANNEL_TARGETS,
   OPEN_BOT_CHAT,
+  SEND_BOT_CHANNEL_MESSAGE,
   botToolsForRole,
   isBotToolAllowedForRole,
   isBotToolName,
@@ -164,6 +167,7 @@ import {
   type SshTools,
 } from '../ssh/tools'
 import type { LogFn } from '../storage'
+import { CliAgentsService, type CliSessionEvent } from '../cli-agents'
 import {
   SessionTools,
   isSessionToolName,
@@ -334,7 +338,7 @@ const TIERED_TOOLS: ReadonlySet<string> = new Set([
   ...SETTINGS_TOOL_NAMES,
   ...ROUTINE_TOOL_NAMES,
   ...MCP_TOOL_NAMES,
-  ...BOT_TOOL_NAMES,
+  ...BOT_AUTO_ALLOW_TOOLS,
 ])
 /** The group of tools each guide topic is about, for the tools it lists to call by the gateway. */
 const TOPIC_GROUPS: Partial<Record<GuideTopic, McpToolGroup>> = {
@@ -393,6 +397,8 @@ const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   'report_delivery',
   'handoff_to_bot',
   OPEN_BOT_CHAT,
+  LIST_BOT_CHANNEL_TARGETS,
+  SEND_BOT_CHANNEL_MESSAGE,
   'ssh_read_file',
   SSH_LIST_PORTS,
   SSH_FORWARD_PORT,
@@ -581,6 +587,12 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   builtinFilter?(): BuiltinMcpFilter | undefined
   /** 用户在 Marketplace 中单独关闭的内置 `kettu-*` 技能名称列表（同步裁剪系统提示词）。 */
   disabledBuiltinSkills?(): readonly string[] | undefined
+  /** Optional hooks supporting local `kettu agents` CLI wait and turn accounting. */
+  cliAgents?: {
+    permissionCount?(sessionId: string): number
+    pendingCount?(sessionId: string): number
+    subscribeSessionEvents?(listener: (event: CliSessionEvent) => void): () => void
+  }
 }
 
 /** How a session receives next-message suggestions: via MCP tool, hidden marker, or none. */
@@ -601,6 +613,8 @@ interface SessionGrant {
   toolsRevision: number
   /** Reaches Kettu's own server too, not only the library's: Kettu's server is on for its agent. */
   own: boolean
+  /** Whether the agent process has made at least one authenticated HTTP request to `/mcp`. */
+  connected: boolean
   /** Lists the core tools and the gateway to the rest, for an agent that drops tools. */
   gateway: boolean
   /** Lists all but the tiered groups and a gateway to those, for an agent that declares all. */
@@ -638,6 +652,7 @@ interface FolderGrant {
   /** 目录工具列表修订号；步骤会话加入或离开导致工具集合变化时递增。 */
   toolsRevision: number
   own: boolean
+  connected: boolean
   gateway: boolean
   tiered: boolean
   skills: boolean
@@ -746,7 +761,7 @@ function entry(
         ...SETTINGS_TOOL_NAMES,
         ...ROUTINE_TOOL_NAMES,
         ...MCP_TOOL_NAMES,
-        ...BOT_TOOL_NAMES,
+        ...BOT_AUTO_ALLOW_TOOLS,
         ...GENUI_TOOL_NAMES,
         ...DECISION_TOOL_NAMES,
         ...INBOX_TOOL_NAMES,
@@ -826,6 +841,7 @@ export class ArtifactService {
   private readonly requestAbortStorage = new AsyncLocalStorage<AbortSignal>()
   private readonly tools: ArtifactTools
   private readonly sessionTools: SessionTools
+  private readonly cliAgents: CliAgentsService
   private readonly planTools: PlanTools
   private readonly reportTools: ReportTools
   private readonly suggestTools: SuggestTools | null
@@ -847,6 +863,31 @@ export class ArtifactService {
     this.tools = new ArtifactTools(deps)
     this.dataTools = deps.data ? new DataTools({ data: deps.data }) : null
     this.sessionTools = new SessionTools(deps.sessions)
+    this.cliAgents = new CliAgentsService({
+      sessionTools: this.sessionTools,
+      sessions: {
+        info: (id) => deps.sessions.info(id),
+        list: (projectPath) => deps.sessions.list(projectPath),
+        ...(deps.sessions.listAll ? { listAll: () => deps.sessions.listAll!() } : {}),
+        lastReply: (id) => deps.sessions.lastReply(id),
+        history: (id, before, limit) => deps.sessions.history(id, before, limit),
+        mode: (id) => deps.sessions.mode(id),
+        choices: (id) => deps.sessions.choices(id),
+        held: (id) => deps.sessions.held(id),
+        agentLabel: (agentId) => deps.sessions.agentLabel(agentId),
+        ...(deps.cliAgents?.permissionCount
+          ? { permissionCount: (id) => deps.cliAgents!.permissionCount!(id) }
+          : {}),
+        ...(deps.cliAgents?.pendingCount
+          ? { pendingCount: (id) => deps.cliAgents!.pendingCount!(id) }
+          : {}),
+        ...(deps.sessions.dispatcher ? { dispatcher: deps.sessions.dispatcher } : {}),
+      },
+      platform: this.platform,
+      ...(deps.cliAgents?.subscribeSessionEvents
+        ? { subscribeSessionEvents: deps.cliAgents.subscribeSessionEvents }
+        : {}),
+    })
     this.planTools = new PlanTools(deps.plan)
     this.reportTools = new ReportTools(deps.report)
     this.suggestTools = deps.suggest ? new SuggestTools(deps.suggest) : null
@@ -969,6 +1010,11 @@ export class ArtifactService {
     if (!server) return
     server.closeAllConnections()
     await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+
+  /** Updates local `kettu agents` CLI opt-in configuration (independent of external MCP). */
+  configureCliAgents(settings: CliAgentsSettings): void {
+    this.cliAgents.configure(settings)
   }
 
   /**
@@ -1860,6 +1906,7 @@ export class ArtifactService {
         project,
         toolsRevision: 0,
         own,
+        connected: false,
         gateway: false,
         tiered: false,
         skills: false,
@@ -1924,6 +1971,7 @@ export class ArtifactService {
         workflowExposure: 'ordinary',
         toolsRevision: 0,
         own,
+        connected: false,
         gateway: false,
         tiered: false,
         skills: false,
@@ -1959,6 +2007,17 @@ export class ArtifactService {
       void this.notifyGrantToolsChanged(key!)
     }
     return folderGrant
+  }
+
+  /**
+   * Whether the session's current Kettu HTTP MCP grant has received at least one authenticated
+   * request from its agent process. Returns `null` when no active own-server grant exists.
+   */
+  hasSessionConnected(sessionId: string): boolean | null {
+    const key = this.sessions.get(sessionId)
+    const grant = key === undefined ? undefined : this.grants.get(key)
+    if (!grant || !grant.own) return null
+    return grant.connected
   }
 
   /** The session left memory: it closed, was released or was deleted. */
@@ -2573,6 +2632,63 @@ export class ArtifactService {
     return server
   }
 
+  /** Handles authenticated loopback `/cli/agents` RPC requests from the local `kettu agents` CLI. */
+  private async handleCliAgentsHttp(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): Promise<void> {
+    if (req.method !== 'POST') {
+      return refuse(res, 405, 'Method not allowed', { Allow: 'POST' })
+    }
+    if (!this.isTerminalKey(req.headers.authorization)) {
+      return refuse(res, 401, 'A valid local bridge key is required', {
+        'WWW-Authenticate': 'Bearer',
+      })
+    }
+    if (!isJsonContentType(req.headers['content-type'])) {
+      res.writeHead(400, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          ok: false,
+          code: 'invalid',
+          message: 'Content-Type must be application/json.',
+        }),
+      )
+      return
+    }
+    let parsed: unknown
+    try {
+      parsed = await readJsonBody(req)
+    } catch (error) {
+      const status = error instanceof RangeError ? 413 : 400
+      res.writeHead(status, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          ok: false,
+          code: 'invalid',
+          message: error instanceof RangeError ? error.message : 'Invalid JSON request body.',
+        }),
+      )
+      return
+    }
+    const abort = new AbortController()
+    const onClose = (): void => {
+      if (!res.writableEnded && !abort.signal.aborted) {
+        abort.abort(new Error('CLI client disconnected'))
+      }
+    }
+    res.once('close', onClose)
+    try {
+      const answer = await this.cliAgents.handle(parsed, abort.signal)
+      if (!res.writableEnded && !res.destroyed) {
+        res.writeHead(answer.httpStatus, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify(answer.body))
+      }
+    } finally {
+      res.off('close', onClose)
+    }
+  }
+
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     // A browser sends Origin on every cross-origin request; no agent's MCP client does.
     if (req.headers.origin !== undefined) {
@@ -2583,6 +2699,10 @@ export class ArtifactService {
       return refuse(res, 403, 'Unknown host')
     }
     const path = (req.url ?? '').split('?')[0]!
+    if (path === CLI_AGENTS_PATH) {
+      await this.handleCliAgentsHttp(req, res)
+      return
+    }
     if (McpRouter.owns(path) && this.deps.router) {
       const caller = this.routerCaller(req.headers.authorization)
       if (!caller) {
@@ -2607,6 +2727,7 @@ export class ArtifactService {
     }
     const { key: grantKey, grant } = entry
     if (!grant.own) return refuse(res, 403, "Kettu's own server is off for this agent")
+    grant.connected = true
     const sessionId = req.headers['mcp-session-id']
     if (typeof sessionId === 'string') {
       const held = this.mcpSessions.get(sessionId)

@@ -155,10 +155,12 @@ export function successNote(
         ? note('result.committedDetached', { count }, 'success', null)
         : note('result.committed', { count, branch }, 'success', next)
     }
-    case 'discard':
-      return request.paths.length === 1
-        ? note('result.discardedOne', { name: fileName(request.paths[0]!) }, 'success')
-        : note('result.discarded', { count: request.paths.length }, 'success')
+    case 'discard': {
+      const paths = [...new Set(request.entries?.map((entry) => entry.path) ?? request.paths ?? [])]
+      return paths.length === 1
+        ? note('result.discardedOne', { name: fileName(paths[0]!) }, 'success')
+        : note('result.discarded', { count: paths.length }, 'success')
+    }
     case 'stashPush':
       return note('result.stashed', {}, 'success')
     case 'stashApply':

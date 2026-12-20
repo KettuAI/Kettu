@@ -18,6 +18,7 @@ import {
   resolveRemoteFolderAttachmentPath,
 } from '@shared/composer-attachments'
 import { resolveProjectRelativeAttachmentPath } from '@shared/composer-restore'
+import type { Platform } from '@shared/platform'
 import type { Attachment, UserContent } from '@shared/thread'
 import { fileUrlPath } from '@renderer/lib/format'
 import {
@@ -40,6 +41,7 @@ import {
   type DraftAttachment,
 } from '@renderer/stores/attachments'
 import { useBrowserStore } from '@renderer/stores/browser'
+import { hostPlatformById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { stashedAttachmentIdsByHost, stashedPrompts } from '@renderer/stores/prompt-stash'
 import { base64Bytes } from '../media/carried'
@@ -705,11 +707,12 @@ export function removeAttachment(draft: string, key: string): void {
   removeRecord(item)
 }
 
-function removeRecord(item: DraftAttachment): void {
+function removeRecord(item: DraftAttachment, fallbackHostId: string | null = null): void {
   const id = item.attachment?.id
   if (!id) return
   attachmentSourceHints.delete(id)
-  void host('attachments.remove', { id }).catch((error: unknown) =>
+  const targetHostId = attachmentHost(id) ?? (fallbackHostId || null)
+  void on(targetHostId, 'attachments.remove', { id }).catch((error: unknown) =>
     console.warn(`Could not remove attachment ${id}`, error),
   )
 }
@@ -809,17 +812,27 @@ export function contentAttachments(content: readonly UserContent[]): Attachment[
  * Attachments a queued or unsent message held, back in a composer as added ones. Returns how many
  * did not fit under the limit; their records go.
  */
-export function restoreAttachments(draft: string, content: readonly UserContent[]): number {
+export function restoreAttachments(
+  draft: string,
+  content: readonly UserContent[],
+  hostId: string | null = null,
+): number {
   restoreDraftMentions(draft, contentMentions(content))
+  const targetHostId = hostId || null
   const restored = contentAttachments(content).map((attachment) =>
-    readyTile({ attachment, pixels: null, scaled: null }),
+    readyTile({
+      attachment,
+      pixels: null,
+      scaled: null,
+      ...(targetHostId !== null ? { hostId: targetHostId } : {}),
+    }),
   )
   if (restored.length === 0) return 0
   const items = draftAttachments(draft)
   const room = Math.max(0, ATTACHMENT_LIMIT - items.length)
   setDraftAttachments(draft, [...items, ...restored.slice(0, room)])
   const left = restored.slice(room)
-  for (const item of left) removeRecord(item)
+  for (const item of left) removeRecord(item, targetHostId)
   return left.length
 }
 
@@ -848,17 +861,34 @@ export function releaseResentDraft(draft: string): void {
  * Makes a composer's attachments `content`'s again, as Put back does: the others go with their
  * records, and one of `content` the composer no longer shows comes back.
  */
-export function resetAttachments(draft: string, content: readonly UserContent[]): void {
+export function resetAttachments(
+  draft: string,
+  content: readonly UserContent[],
+  hostId: string | null = null,
+): void {
   setDraftMentions(draft, contentMentions(content))
+  const targetHostId = hostId || null
   const wanted = contentAttachments(content)
   const ids = new Set(wanted.map((attachment) => attachment.id))
   const items = draftAttachments(draft)
   const kept = items.filter((item) => item.attachment && ids.has(item.attachment.id))
-  for (const item of items) if (!kept.includes(item)) removeRecord(item)
+  if (targetHostId !== null) {
+    for (const item of kept) {
+      if (item.attachment) learnAttachmentHost(item.attachment.id, targetHostId)
+    }
+  }
+  for (const item of items) if (!kept.includes(item)) removeRecord(item, targetHostId)
   const shown = new Set(kept.map((item) => item.attachment!.id))
   const back = wanted
     .filter((attachment) => !shown.has(attachment.id))
-    .map((attachment) => readyTile({ attachment, pixels: null, scaled: null }))
+    .map((attachment) =>
+      readyTile({
+        attachment,
+        pixels: null,
+        scaled: null,
+        ...(targetHostId !== null ? { hostId: targetHostId } : {}),
+      }),
+    )
   setDraftAttachments(draft, [...kept, ...back])
 }
 
@@ -894,10 +924,15 @@ export function restoreSavedAttachments(
   return saved.length - taken.length
 }
 
-function platformForHost(hostId: string | null) {
+export function platformForHost(hostId: string | null): Platform {
   if (hostId !== null) {
-    const remote = useHostsStore.getState().status?.hosts?.find((item) => item.id === hostId)
+    const state = useHostsStore.getState()
+    const remote =
+      state.status?.hosts?.find((item) => item.id === hostId) ??
+      state.kept.find((item) => item.id === hostId)
     if (remote) return remote.platform
+    const cached = hostPlatformById(useHostPlatformsStore.getState(), hostId)
+    if (cached) return cached
   }
   return hostPlatform()
 }
@@ -1222,13 +1257,15 @@ export function releaseUnusedSavedAttachments(saved: readonly SavedAttachment[])
   for (const { attachment, hostId } of saved) {
     if (seen.has(attachment.id) || activeIds.has(attachment.id)) continue
     seen.add(attachment.id)
+    attachmentSourceHints.delete(attachment.id)
     void on(hostId ?? null, 'attachments.remove', { id: attachment.id }).catch((error: unknown) =>
       console.warn(`Could not remove attachment ${attachment.id}`, error),
     )
   }
 }
 
-const idsOf = (saved: readonly SavedAttachment[]) => saved.map((s) => s.attachment.id).join('\n')
+const idsOf = (saved: readonly SavedAttachment[]) =>
+  saved.map((s) => `${s.hostId ?? ''}\0${s.attachment.id}`).join('\n')
 
 let keeping = false
 

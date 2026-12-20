@@ -56,8 +56,10 @@ export interface ConnectionsDeps {
   now?: () => number
   /** Waits between device flow polls. */
   sleep?: (ms: number) => Promise<void>
-  /** 可选：在宿主机本地浏览器打开 http(s) 授权页，成功返回 true，无头环境或失败返回 false。 */
+  /** Optional: opens an http(s) authorization URL in the host's default browser. */
   openBrowser?: (url: string) => Promise<boolean>
+  /** Optional: brings Kettu back to the foreground after a browser OAuth callback settles. */
+  focusWindow?: () => void
 }
 
 /** 进行中的登录会话记录，仅允许浏览器 OAuth 会话响应宿主机重开请求。 */
@@ -209,13 +211,21 @@ export class MarketConnectionsService {
         fetch: fetcher,
         now: this.now,
         allowLocalFetch,
+        serverTitle: server.title,
+        onCallbackSettled: () => this.deps.focusWindow?.(),
       })
       this.follow(loginId, { serverId, kind: 'browser', url: login.url, login })
       if (options?.openOnHost === true) {
         const openedOnHost = await this.tryOpenBrowser(login.url)
-        return { loginId, kind: 'browser', url: login.url, openedOnHost }
+        return {
+          loginId,
+          kind: 'browser',
+          url: login.url,
+          expiresAt: login.expiresAt,
+          openedOnHost,
+        }
       }
-      return { loginId, kind: 'browser', url: login.url }
+      return { loginId, kind: 'browser', url: login.url, expiresAt: login.expiresAt }
     } catch (error) {
       const message = (error as Error).message
       this.errors.set(serverId, message)

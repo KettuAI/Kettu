@@ -62,6 +62,49 @@ export function presetBadge(preset: Pick<ProviderPreset, 'badge' | 'zhBadge'>): 
   return preset.badge ?? null
 }
 
+export function presetEndpointHint(
+  preset: Pick<ProviderPreset, 'endpointHint' | 'zhEndpointHint'>,
+): string | null {
+  if (isZhLocale() && preset.zhEndpointHint) return preset.zhEndpointHint
+  return preset.endpointHint ?? null
+}
+
+/**
+ * Returns the preset's localized endpoint hint only when the active endpoint host still matches
+ * one of the preset's own endpoints or routes, so manual custom-domain overrides do not inherit
+ * an official-domain explanation.
+ */
+export function activePresetEndpointHint(
+  preset:
+    | Pick<ProviderPreset, 'endpoints' | 'routes' | 'endpointHint' | 'zhEndpointHint'>
+    | null
+    | undefined,
+  endpoints: ProviderEndpoints,
+): string | null {
+  if (!preset) return null
+  const hint = presetEndpointHint(preset)
+  if (!hint) return null
+  const currentHost = hostOfEndpoints(endpoints).toLowerCase()
+  if (!currentHost) return null
+  const presetHosts = new Set<string>()
+  const collect = (ep: ProviderEndpoints) => {
+    for (const proto of PROVIDER_PROTOCOLS) {
+      const value = ep[proto]?.trim()
+      if (!value) continue
+      try {
+        presetHosts.add(new URL(value).host.toLowerCase())
+      } catch {
+        // Ignore malformed URLs.
+      }
+    }
+  }
+  collect(preset.endpoints)
+  for (const route of preset.routes ?? []) {
+    collect(route.endpoints)
+  }
+  return presetHosts.has(currentHost) ? hint : null
+}
+
 export function presetConsoleName(
   preset: Pick<ProviderPreset, 'name' | 'zhName' | 'consoleName' | 'zhConsoleName'>,
 ): string {

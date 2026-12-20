@@ -53,7 +53,12 @@ function askMedia(
   origin: MediaOrigin,
   fresh = false,
 ): Promise<Shown> {
-  return openMedia(projectPath, path, sessionId, fresh).then(
+  return openMedia(
+    projectPath,
+    path,
+    sessionId,
+    fresh ? { fresh: true, priority: 'high' } : false,
+  ).then(
     (result) => shownOf(result, path, origin),
     (error: unknown): Shown => ({ kind: 'failed', message: errorMessage(error) }),
   )

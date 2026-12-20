@@ -28,6 +28,7 @@ import {
   type PublishAdds,
   type PublishDraft,
   type PublishKind,
+  type PublishListingText,
   type PublishManifest,
   type PublishOrigin,
   type PublishResult,
@@ -545,6 +546,7 @@ const KIND_NAMES: Record<PublishableKind, string> = {
   'mcp-server': 'MCP server',
   'agent-plugin': 'plugin',
   theme: 'theme',
+  'avatar-pack': 'Bot avatar pack',
 }
 
 /** A skill and a workflow have no version of their own: Kettu numbers them. */
@@ -667,6 +669,7 @@ export class MarketTools {
     )
     return {
       ask,
+      ...(plan.check.about ? { about: plan.check.about } : {}),
       problems,
       ...(plan.check.convertible ? { convertible: plan.check.convertible } : {}),
       ...(plan.check.candidates.length > 0 ? { candidates: plan.check.candidates } : {}),
@@ -680,6 +683,8 @@ export class MarketTools {
       draftId: string | null
       visibility: PublishVisibility | null
       notes: string | null
+      /** The text a first publish lists the item with, when the review page changed it. */
+      listing?: PublishListingText | null
       /** True for temporary staged snapshots (GitHub / `.zip`) whose path must not be saved as an origin. */
       ephemeral?: boolean
     },
@@ -707,6 +712,7 @@ export class MarketTools {
       answer.visibility ?? draft?.manifest.visibility ?? null,
       plan.listing ? notes : null,
       from,
+      plan.listing ? null : (answer.listing ?? null),
     )
     try {
       return await this.upload(plan, manifest, draft?.sessionId ?? null, answer.ephemeral === true)
@@ -846,8 +852,10 @@ export class MarketTools {
     if (same && same.kind !== check.kind) {
       const key = same.kind === 'plugin' ? 'closedPlugin' : 'otherKind'
       problems.push(
-        problemWith(undefined, (say) =>
-          say(`marketPublish.check.${key}`, { listing: listingName(same) }),
+        problemWith(
+          undefined,
+          (say) => say(`marketPublish.check.${key}`, { listing: listingName(same) }),
+          'manifest',
         ),
       )
     } else if (same) {
@@ -855,8 +863,10 @@ export class MarketTools {
       if (same.takenDown) {
         const { reason } = same.takenDown
         problems.push(
-          problemWith(undefined, (say) =>
-            say('marketPublish.check.takenDown', { listing: listingName(same), reason }),
+          problemWith(
+            undefined,
+            (say) => say('marketPublish.check.takenDown', { listing: listingName(same), reason }),
+            'manifest',
           ),
         )
       }
@@ -869,22 +879,27 @@ export class MarketTools {
     } else if (wanted !== null && check.version !== null && wanted !== check.version) {
       const passed = { version: check.version, wanted }
       problems.push(
-        problemWith(check.manifest ?? undefined, (say) =>
-          say('marketPublish.check.versionInManifest', passed),
+        problemWith(
+          check.manifest ?? undefined,
+          (say) => say('marketPublish.check.versionInManifest', passed),
+          'manifest',
         ),
       )
     }
     if (version !== null && taken.includes(version)) {
       const name = listingName(listing!)
       problems.push(
-        problemWith(numbered(check.kind) ? undefined : (check.manifest ?? undefined), (say) =>
-          numbered(check.kind)
-            ? say('marketPublish.check.versionTakenNumbered', { version, listing: name })
-            : say('marketPublish.check.versionTaken', {
-                version,
-                listing: name,
-                manifest: check.manifest ?? '',
-              }),
+        problemWith(
+          numbered(check.kind) ? undefined : (check.manifest ?? undefined),
+          (say) =>
+            numbered(check.kind)
+              ? say('marketPublish.check.versionTakenNumbered', { version, listing: name })
+              : say('marketPublish.check.versionTaken', {
+                  version,
+                  listing: name,
+                  manifest: check.manifest ?? '',
+                }),
+          'manifest',
         ),
       )
     }
@@ -1262,20 +1277,25 @@ export class MarketTools {
     }
   }
 
-  /** The manifest of a plan with no problems. */
+  /**
+   * The manifest of a plan with no problems. `text` is what the publisher changed of a first
+   * publish's name, one line and about; a new version keeps the listing's.
+   */
   private manifestOf(
     plan: Plan,
     visibility: PublishVisibility | null,
     notes: string | null,
     from: { agent?: string; session?: string },
+    text: PublishListingText | null = null,
   ): PublishManifest {
     const { check, listing } = plan
+    const about = text?.about === undefined ? check.about : text.about.trim()
     return {
       slug: check.slug!,
-      name: check.name!,
+      name: text?.name ?? check.name!,
       kind: check.kind!,
-      description: check.description ?? '',
-      ...(check.about ? { about: check.about } : {}),
+      description: text?.description ?? check.description ?? '',
+      ...(about ? { about } : {}),
       version: plan.version!,
       ...(notes ? { notes } : {}),
       ...(listing ? {} : { visibility: visibility ?? 'public' }),

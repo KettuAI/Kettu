@@ -64,7 +64,7 @@ export function ItemTile({
         className="ui-as-int-logo k-mkt-tile"
         data-size={sized}
         data-surface={surfaceAttr}
-        data-image=""
+        data-image={art.inset ? undefined : ''}
       >
         <SiteIconImage className="k-mkt-tile__logo" src={art.src} />
       </span>

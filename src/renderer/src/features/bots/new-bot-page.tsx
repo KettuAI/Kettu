@@ -58,7 +58,11 @@ import {
   type BotPrefillDraft,
 } from '@renderer/stores/view'
 import { AgentModelPicker, type AgentChoice } from './agent-model-picker'
-import { AvatarPicker, type PendingAvatarUpload } from './avatar-picker'
+import {
+  AvatarPicker,
+  type PendingAvatarUpload,
+  type PendingPackAvatarSelection,
+} from './avatar-picker'
 import { BotAvatar } from './bot-avatar'
 import { BotSettingsStyles } from './bot-settings-styles'
 import {
@@ -154,6 +158,7 @@ export default function NewBotPage({
   const { t } = useTranslation('bots')
   const createBot = useBotsStore((s) => s.create)
   const uploadAvatar = useBotsStore((s) => s.uploadAvatar)
+  const applyPackAvatar = useBotsStore((s) => s.applyPackAvatar)
   const targets = useBotTargets(home)
   const servers = useSshServers(home)
   const agents = useBotAgentChoices(home)
@@ -172,6 +177,7 @@ export default function NewBotPage({
   )
   const [avatarTouched, setAvatarTouched] = useState(Boolean(prefill?.avatar))
   const [upload, setUpload] = useState<PendingAvatarUpload | null>(null)
+  const [pendingPack, setPendingPack] = useState<PendingPackAvatarSelection | null>(null)
   const [role, setRole] = useState(
     prefill ? prefill.roleMarkdown : start ? t(`examples.${start.id}.role`) : '',
   )
@@ -287,8 +293,8 @@ export default function NewBotPage({
               name: name.trim(),
               handle: shownHandle,
               description: summaryOf(role),
-              // An uploaded image is sent once the Bot exists; it starts on the default preset.
-              avatar: avatar.kind === 'image' ? DEFAULT_AVATAR : avatar,
+              // An uploaded or pack avatar is copied once the Bot exists; it starts on the default preset.
+              avatar: avatar.kind === 'image' || avatar.kind === 'pack' ? DEFAULT_AVATAR : avatar,
               agentId: choice.agentId,
               model: choice.model,
               effort: choice.effort,
@@ -307,6 +313,14 @@ export default function NewBotPage({
       if (outcome.kind === 'create_failed') {
         toast(errorMessage(outcome.error), undefined, { tone: 'warning' })
         return
+      }
+      if (pendingPack && avatar.kind === 'pack') {
+        await applyPackAvatar(
+          outcome.bot.id,
+          pendingPack.packId,
+          pendingPack.avatarId,
+          pendingPack.palette,
+        ).catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
       }
       openBot(outcome.bot.id, { replace: true })
       if (outcome.kind === 'avatar_failed' && pendingAvatar) {
@@ -345,7 +359,7 @@ export default function NewBotPage({
                 <BotAvatar
                   avatar={avatar}
                   name={displayName}
-                  imageDataUrl={upload?.previewUrl ?? null}
+                  imageDataUrl={upload?.previewUrl ?? pendingPack?.previewUrl ?? null}
                   size={56}
                 />
                 <span className="kbn-ident__edit" aria-hidden>
@@ -361,14 +375,23 @@ export default function NewBotPage({
                   <AvatarPicker
                     value={avatar}
                     name={name}
+                    hostId={home}
                     pendingUpload={upload}
                     onChange={(next) => {
+                      if (next.kind !== 'pack') setPendingPack(null)
                       setAvatar(next)
+                      setAvatarTouched(true)
+                    }}
+                    onPackSelect={(sel) => {
+                      setPendingPack(sel)
                       setAvatarTouched(true)
                     }}
                     onUploadReady={(next) => {
                       setUpload(next)
-                      if (next) setAvatarTouched(true)
+                      if (next) {
+                        setPendingPack(null)
+                        setAvatarTouched(true)
+                      }
                     }}
                   />
                 </div>

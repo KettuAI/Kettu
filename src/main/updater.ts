@@ -16,6 +16,7 @@ import {
   parseReleaseVersion,
   releaseApiUrl,
   releaseUrl,
+  updateConfirmationChoices,
   type ReleaseHighlightRequestOptions,
   type ReleaseNotes,
   type ReleaseNotesRange,
@@ -118,6 +119,28 @@ function waitBusyOf(busy: UpdateBusySummary): { sessions: number; terminals?: nu
     : { sessions: busy.waitableSessions }
 }
 
+function hasBusySummaryWork(busy: UpdateBusySummary): boolean {
+  return busy.sessions > 0 || busy.terminals > 0 || busy.unsavedFiles > 0
+}
+
+function sameBusySummary(a: UpdateBusySummary, b: UpdateBusySummary): boolean {
+  return (
+    a.sessions === b.sessions &&
+    a.waitableSessions === b.waitableSessions &&
+    a.terminals === b.terminals &&
+    (a.backgroundTerminals ?? 0) === (b.backgroundTerminals ?? 0) &&
+    a.unsavedFiles === b.unsavedFiles &&
+    JSON.stringify(a.terminalDetails ?? []) === JSON.stringify(b.terminalDetails ?? [])
+  )
+}
+
+function sameConfirmationChoices(
+  a: readonly UpdateConfirmationAction[],
+  b: readonly UpdateConfirmationAction[],
+): boolean {
+  return a.length === b.length && a.every((item, index) => item === b[index])
+}
+
 /** Observed busy count (`null` means the host query timed out or failed, i.e. unknown). */
 export type BusyCountObservation = number | null
 
@@ -141,6 +164,18 @@ const CHECK_INTERVAL_MS = 60 * 60 * 1000
 // turn that ends and wakes another session at once is not cut off between the two.
 const WAIT_POLL_MS = 3_000
 const IDLE_POLLS = 2
+// Initial busy-query timeout during idle wait; escalates on consecutive timeouts up to the cap so
+// heavy event-loop stalls on Windows do not endlessly discard valid answers past 2 s.
+const WAIT_BUSY_TIMEOUT_MS = 2_000
+const WAIT_BUSY_MAX_TIMEOUT_MS = 10_000
+// Upper bound on continuous unanswered busy queries during wait-for-idle before exiting cleanly
+// back to ready/failed (never falsely restarting while work may still be running).
+const DEFAULT_WAIT_BUSY_STALL_MS = 3 * 60 * 1000
+const WAIT_BUSY_STALL_MIN_POLLS = 5
+// Maximum time a pending confirmation stays locked to one initiator before returning to `ready`.
+const DEFAULT_CONFIRMATION_TIMEOUT_MS = 10 * 60 * 1000
+// Grace window after the initiating remote device disconnects before clearing `awaiting_confirmation`.
+const DEFAULT_INITIATOR_OFFLINE_GRACE_MS = 60_000
 // Electron copies the app synchronously, so the window gets a few frames to show the move first.
 const MOVE_PAINT_MS = 100
 // Squirrel.Mac unpacks and verifies a downloaded update in seconds; past this, a restart goes on.
@@ -346,9 +381,11 @@ export interface UpdaterDeps {
   /** Clears any staged update-resume record if installing the update is skipped or fails. */
   clearUpdateResume?(): Promise<void>
   /** How many sessions are working in a way a restart can wait for, or `null` when unknown / timed out. */
-  waitableSessions(): Promise<BusyCountObservation>
+  waitableSessions(timeoutMs?: number): Promise<BusyCountObservation>
   /** How many terminals currently have a foreground command running, or `null` when unknown / timed out. */
-  busyTerminals?(): Promise<BusyCountObservation>
+  busyTerminals?(timeoutMs?: number): Promise<BusyCountObservation>
+  /** Live busy summary for re-evaluating an active `awaiting_confirmation` (`null` on timeout/unknown). */
+  confirmationBusyWork?(timeoutMs?: number): Promise<UpdateBusySummary | null>
   /** Moves the app through the quit flow, which confirms and then calls `moveNow`. False when another quit or move is in progress. */
   requestMove(options?: QuitRequestOptions): boolean | undefined
   /** Resolves a pending update timing confirmation in QuitFlow. */
@@ -359,6 +396,18 @@ export interface UpdaterDeps {
   ): boolean
   /** Cancels a pending update timing confirmation in QuitFlow (for example when device access is revoked). */
   cancelPendingUpdateConfirmation?(requestId: string, code?: UpdateOutcomeCode): boolean
+  /** Silently dismisses a stale/expired/now-idle confirmation in QuitFlow without emitting `cancelled`. */
+  clearPendingUpdateConfirmation?(requestId: string): boolean
+  /** Optional live check for whether a remote confirmation initiator is currently online. */
+  isInitiatorOnline?(deviceId: string): boolean
+  /** Optional poll interval while `awaiting_confirmation` to refresh busy state and expiry. */
+  confirmationPollMs?: number
+  /** Optional hard TTL after which an unanswered `awaiting_confirmation` returns to `ready`. */
+  confirmationTimeoutMs?: number
+  /** Optional grace period before an offline remote initiator's `awaiting_confirmation` clears to `ready`. */
+  initiatorOfflineGraceMs?: number
+  /** Optional bound on continuous unknown/timed-out busy queries while waiting for idle. */
+  waitBusyStallMs?: number
   /** Waits until connected remote devices have received prior `updates.changed` broadcasts. */
   flushRemoteEvents?(): Promise<void>
   /** Test seam for Windows NSIS installer execution and UAC confirmation handling. */
@@ -451,6 +500,19 @@ export class Updater {
   private cancelledWhenIdleRequestId: string | null = null
   /** Looks in a row that found no session or terminal to wait for. */
   private idlePolls = 0
+  /** Consecutive unknown/timed-out busy queries during the current idle wait. */
+  private waitUnknownStreak = 0
+  /** Timestamp when the current unbroken streak of unknown busy queries started. */
+  private waitUnknownSince: number | null = null
+  /** Periodic watcher re-evaluating an active `awaiting_confirmation` for idle/expiry/offline initiator. */
+  private confirmationTimer: ReturnType<typeof setInterval> | null = null
+  /** Host clock timestamp when the active confirmation opened (consistent with `this.now()`). */
+  private confirmationOpenedAt: number | null = null
+  /** Timestamp when the active confirmation's remote initiator was first observed offline. */
+  private initiatorOfflineSince: number | null = null
+  /** Deduplicates concurrent `refreshConfirmation()` calls while preserving a follow-up pass. */
+  private confirmationRefreshInFlight: Promise<UpdateStatus> | null = null
+  private confirmationRefreshQueued = false
   /**
    * macOS: Squirrel.Mac preparing the update just downloaded. Until it has, a restart would install
    * the update it prepared before, as electron-updater only knows that one was prepared.
@@ -605,10 +667,215 @@ export class Updater {
    * downloading or moving without racing on async status waiters, returning the updated status.
    */
   startRemoteDownload(initiator: UpdateInitiator): UpdateStatus {
-    if (this.status.state.kind === 'downloading' && this.downloadActive) return this.status
+    if (this.confirmation) {
+      this.checkConfirmationExpiry()
+    }
+    if (this.status.state.kind === 'downloading' && this.downloadActive) {
+      // Adopt an already-running automatic background download so completion opens confirmation
+      // for this remote initiator instead of leaving it unowned / falling back to `local`.
+      if (this.startedBy === 'auto') {
+        this.startedBy = 'user'
+        this.manual = true
+        this.activeRequestId = randomUUID()
+        this.activeInitiator = initiator
+        this.outcome = null
+        this.publish()
+      }
+      return this.status
+    }
+    if (this.acceptedPhase || this.confirmation || this.hostConfirmation || this.restartingPhase) {
+      return this.status
+    }
     const { run } = this.beginDownload(initiator)
     run?.catch(() => undefined)
     return this.status
+  }
+
+  /**
+   * Re-evaluates a pending `awaiting_confirmation` against live busy work, hard TTL expiration,
+   * and initiator connectivity. Clears stale confirmations back to `ready` or updates busy counts
+   * in place so another device is never permanently locked out with `forbidden`.
+   */
+  async refreshConfirmation(): Promise<UpdateStatus> {
+    if (this.shuttingDown || !this.confirmation) {
+      return this.getStatus()
+    }
+    if (this.confirmationRefreshInFlight) {
+      this.confirmationRefreshQueued = true
+      return this.confirmationRefreshInFlight
+    }
+    const run = this.performConfirmationRefresh().finally(() => {
+      if (this.confirmationRefreshInFlight === run) {
+        this.confirmationRefreshInFlight = null
+      }
+      if (this.confirmationRefreshQueued && !this.shuttingDown && this.confirmation) {
+        this.confirmationRefreshQueued = false
+        void this.refreshConfirmation()
+      } else {
+        this.confirmationRefreshQueued = false
+      }
+    })
+    this.confirmationRefreshInFlight = run
+    return run
+  }
+
+  private async performConfirmationRefresh(): Promise<UpdateStatus> {
+    if (this.shuttingDown || !this.confirmation) {
+      return this.getStatus()
+    }
+    if (this.checkConfirmationExpiry()) {
+      return this.getStatus()
+    }
+    const confirmation = this.confirmation
+    const busy = await this.readLiveConfirmationBusy(confirmation)
+    if (
+      this.shuttingDown ||
+      !this.confirmation ||
+      this.confirmation.requestId !== confirmation.requestId
+    ) {
+      return this.getStatus()
+    }
+    if (this.checkConfirmationExpiry()) {
+      return this.getStatus()
+    }
+    if (!busy) {
+      return this.getStatus()
+    }
+    if (!hasBusySummaryWork(busy)) {
+      log.info(
+        `Clearing pending update confirmation (version=${confirmation.version}, requestId=${confirmation.requestId}): host is now idle`,
+      )
+      this.clearConfirmationToReady()
+      return this.getStatus()
+    }
+    const choices = updateConfirmationChoices(busy)
+    if (
+      !sameBusySummary(confirmation.busy, busy) ||
+      !sameConfirmationChoices(confirmation.choices, choices)
+    ) {
+      this.confirmation = {
+        ...confirmation,
+        busy,
+        choices,
+      }
+      this.publish()
+    }
+    return this.getStatus()
+  }
+
+  private async readLiveConfirmationBusy(
+    confirmation: UpdateConfirmationRequest,
+  ): Promise<UpdateBusySummary | null> {
+    if (this.deps.confirmationBusyWork) {
+      return this.deps.confirmationBusyWork(WAIT_BUSY_TIMEOUT_MS).catch(() => null)
+    }
+    // Without full unsaved-file inspection, never falsely clear a confirmation that had unsaved edits.
+    if (confirmation.busy.unsavedFiles > 0) return null
+    const [rawSessions, rawTerminals] = await Promise.all([
+      Promise.resolve()
+        .then(() => this.deps.waitableSessions(WAIT_BUSY_TIMEOUT_MS))
+        .catch(() => null),
+      this.deps.busyTerminals
+        ? Promise.resolve()
+            .then(() => this.deps.busyTerminals!(WAIT_BUSY_TIMEOUT_MS))
+            .catch(() => null)
+        : Promise.resolve(0),
+    ])
+    const sessions = normalizeBusyCount(rawSessions)
+    const terminals = normalizeBusyCount(rawTerminals)
+    if (sessions === null || terminals === null) return null
+    return {
+      sessions,
+      waitableSessions: sessions,
+      terminals,
+      ...(confirmation.busy.backgroundTerminals && terminals > 0
+        ? { backgroundTerminals: Math.min(confirmation.busy.backgroundTerminals, terminals) }
+        : {}),
+      ...(confirmation.busy.terminalDetails && terminals > 0
+        ? { terminalDetails: confirmation.busy.terminalDetails }
+        : {}),
+      unsavedFiles: 0,
+    }
+  }
+
+  private checkConfirmationExpiry(): boolean {
+    const confirmation = this.confirmation
+    if (this.shuttingDown || !confirmation) return false
+    const now = this.now()
+    const openedAt = this.confirmationOpenedAt ?? confirmation.requestedAt
+    const timeoutMs = this.deps.confirmationTimeoutMs ?? DEFAULT_CONFIRMATION_TIMEOUT_MS
+    if (now - openedAt >= timeoutMs) {
+      log.info(
+        `Expiring stale update confirmation (version=${confirmation.version}, requestId=${confirmation.requestId}) after ${Math.round((now - openedAt) / 1000)}s`,
+      )
+      this.clearConfirmationToReady()
+      return true
+    }
+    if (
+      confirmation.initiator.kind === 'remote' &&
+      confirmation.initiator.deviceId &&
+      this.deps.isInitiatorOnline
+    ) {
+      const online = this.deps.isInitiatorOnline(confirmation.initiator.deviceId)
+      if (!online) {
+        if (this.initiatorOfflineSince === null) {
+          this.initiatorOfflineSince = now
+        }
+        const graceMs = this.deps.initiatorOfflineGraceMs ?? DEFAULT_INITIATOR_OFFLINE_GRACE_MS
+        if (now - this.initiatorOfflineSince >= graceMs) {
+          log.info(
+            `Clearing update confirmation (version=${confirmation.version}, requestId=${confirmation.requestId}): initiator ${confirmation.initiator.deviceId} went offline`,
+          )
+          this.clearConfirmationToReady()
+          return true
+        }
+      } else {
+        this.initiatorOfflineSince = null
+      }
+    }
+    return false
+  }
+
+  private clearConfirmationToReady(): void {
+    const pending = this.confirmation
+    this.clearConfirmationWatch()
+    this.confirmation = null
+    this.activeRequestId = null
+    this.activeInitiator = null
+    this.acceptedPhase = false
+    this.outcome = null
+    if (pending) {
+      this.deps.clearPendingUpdateConfirmation?.(pending.requestId)
+    }
+    this.publish()
+  }
+
+  private startConfirmationWatch(): void {
+    this.clearConfirmationWatch()
+    const confirmation = this.confirmation
+    if (!confirmation) return
+    this.confirmationOpenedAt = this.now()
+    if (
+      confirmation.initiator.kind === 'remote' &&
+      confirmation.initiator.deviceId &&
+      this.deps.isInitiatorOnline &&
+      !this.deps.isInitiatorOnline(confirmation.initiator.deviceId)
+    ) {
+      this.initiatorOfflineSince = this.now()
+    }
+    const pollMs = this.deps.confirmationPollMs ?? WAIT_POLL_MS
+    this.confirmationTimer = setInterval(() => void this.refreshConfirmation(), pollMs)
+    this.confirmationTimer.unref?.()
+  }
+
+  private clearConfirmationWatch(): void {
+    if (this.confirmationTimer) {
+      clearInterval(this.confirmationTimer)
+      this.confirmationTimer = null
+    }
+    this.confirmationOpenedAt = null
+    this.initiatorOfflineSince = null
+    this.confirmationRefreshQueued = false
   }
 
   private beginDownload(initiator: UpdateInitiator): { run: Promise<void> | null } {
@@ -745,8 +1012,15 @@ export class Updater {
   }
 
   restart(initiator: UpdateInitiator = LOCAL_UPDATE_INITIATOR): UpdateStatus {
+    return this.requestUpdateRestart(false, initiator)
+  }
+
+  private requestUpdateRestart(confirmed: boolean, initiator: UpdateInitiator): UpdateStatus {
     if (this.status.state.kind !== 'ready') throw new Error(t('updater.nothingReady'))
-    if (this.confirmation || this.hostConfirmation || this.restartingPhase) {
+    if (this.confirmation) {
+      this.checkConfirmationExpiry()
+    }
+    if (this.acceptedPhase || this.confirmation || this.hostConfirmation || this.restartingPhase) {
       return this.status
     }
     this.stopWaiting(false)
@@ -758,8 +1032,8 @@ export class Updater {
     this.publish()
     const started =
       initiator.kind === 'remote'
-        ? this.deps.requestRestart(false, true, { initiator, requestId })
-        : this.deps.requestRestart(false, true)
+        ? this.deps.requestRestart(confirmed, true, { initiator, requestId })
+        : this.deps.requestRestart(confirmed, true)
     if (!started) {
       this.acceptedPhase = false
       this.outcome = {
@@ -795,6 +1069,7 @@ export class Updater {
     }
     // Clear the consumed confirmation and reflect the post-confirmation transition synchronously
     // so the RPC reply never returns a stale `awaiting_confirmation` snapshot for a handled request.
+    this.clearConfirmationWatch()
     this.confirmation = null
     if (action === 'now') {
       // Keep the transition smooth (awaiting_confirmation -> accepted -> restarting) without flashing back to ready.
@@ -826,10 +1101,11 @@ export class Updater {
     return this.status
   }
 
-  /** Cancels a pending remote confirmation if the initiating device lost access. */
+  /** Cancels a pending remote confirmation or idle wait if the initiating device lost access. */
   revokeRemoteDevice(deviceId: string): void {
     const pending = this.confirmation
     if (pending && pending.initiator.kind === 'remote' && pending.initiator.deviceId === deviceId) {
+      this.clearConfirmationWatch()
       const cancelled =
         this.deps.cancelPendingUpdateConfirmation?.(pending.requestId, 'permission_revoked') ??
         false
@@ -840,6 +1116,19 @@ export class Updater {
           code: 'permission_revoked',
         })
       }
+      return
+    }
+    if (
+      this.activeInitiator?.kind === 'remote' &&
+      this.activeInitiator.deviceId === deviceId &&
+      this.status.restartWhenIdle
+    ) {
+      this.stopWaiting(false)
+      this.handleUpdateCancelled({
+        requestId: this.activeRequestId,
+        by: 'host',
+        code: 'permission_revoked',
+      })
     }
   }
 
@@ -852,10 +1141,15 @@ export class Updater {
       this.confirmation = confirmation
       this.activeRequestId = confirmation.requestId
       this.activeInitiator = confirmation.initiator
+      this.startConfirmationWatch()
       this.publish()
       return
     }
-    if (!this.confirmation) return
+    if (!this.confirmation) {
+      this.clearConfirmationWatch()
+      return
+    }
+    this.clearConfirmationWatch()
     this.confirmation = null
     this.publish()
   }
@@ -879,6 +1173,7 @@ export class Updater {
     ) {
       return
     }
+    this.clearConfirmationWatch()
     this.acceptedPhase = false
     this.confirmation = null
     this.hostConfirmation = null
@@ -902,6 +1197,7 @@ export class Updater {
     initiator: UpdateInitiator
     onInstallerLaunched?: () => void
   }): Promise<UpdateRestartPrepareResult> {
+    this.clearConfirmationWatch()
     this.acceptedPhase = false
     this.confirmation = null
     this.stopWaiting(false)
@@ -1074,14 +1370,7 @@ export class Updater {
 
   /** Restart now, from the update dialog, which already showed the work it stops. */
   restartConfirmed(): void {
-    if (this.status.state.kind !== 'ready') throw new Error(t('updater.nothingReady'))
-    this.stopWaiting(false)
-    this.activeRequestId = randomUUID()
-    this.activeInitiator = LOCAL_UPDATE_INITIATOR
-    this.outcome = null
-    this.acceptedPhase = true
-    this.publish()
-    this.deps.requestRestart(true, true)
+    this.requestUpdateRestart(true, LOCAL_UPDATE_INITIATOR)
   }
 
   /**
@@ -1100,12 +1389,13 @@ export class Updater {
     }
     if (this.waitingForIdle) return
     log.info('The restart to update waits for the running work to finish')
+    this.clearConfirmationWatch()
     this.waitingForIdle = true
     this.pendingWhenIdleRequestId = null
     this.acceptedPhase = false
     this.confirmation = null
     this.outcome = null
-    if (initiator) this.activeInitiator = initiator
+    this.activeInitiator = initiator ?? LOCAL_UPDATE_INITIATOR
     if (requestId) this.activeRequestId = requestId
     if (initialBusy) {
       const nextWait = waitBusyOf(initialBusy)
@@ -1123,6 +1413,8 @@ export class Updater {
     }
     const run = ++this.waitRun
     this.idlePolls = 0
+    this.waitUnknownStreak = 0
+    this.waitUnknownSince = null
     await this.lookForIdle(run)
   }
 
@@ -1154,6 +1446,8 @@ export class Updater {
     if (this.waitTimer) clearTimeout(this.waitTimer)
     this.waitTimer = null
     this.idlePolls = 0
+    this.waitUnknownStreak = 0
+    this.waitUnknownSince = null
     if (this.status.restartWhenIdle) {
       this.status = this.compose({ ...this.status, restartWhenIdle: null })
       if (publishNow) this.emitStatus(this.status)
@@ -1162,16 +1456,23 @@ export class Updater {
 
   private async lookForIdle(run: number): Promise<void> {
     this.waitTimer = null
+    const queryTimeoutMs =
+      this.waitUnknownStreak === 0
+        ? WAIT_BUSY_TIMEOUT_MS
+        : Math.min(
+            WAIT_BUSY_MAX_TIMEOUT_MS,
+            WAIT_BUSY_TIMEOUT_MS * 2 ** Math.min(this.waitUnknownStreak, 3),
+          )
     const [rawSessions, rawTerminals] = await Promise.all([
       Promise.resolve()
-        .then(() => this.deps.waitableSessions())
+        .then(() => this.deps.waitableSessions(queryTimeoutMs))
         .catch((error: unknown) => {
           log.warn(`Wait-for-idle session busy query failed: ${errorMessage(error)}`)
           return null
         }),
       this.deps.busyTerminals
         ? Promise.resolve()
-            .then(() => this.deps.busyTerminals!())
+            .then(() => this.deps.busyTerminals!(queryTimeoutMs))
             .catch((error: unknown) => {
               log.warn(`Wait-for-idle terminal busy query failed: ${errorMessage(error)}`)
               return null
@@ -1198,6 +1499,30 @@ export class Updater {
           : 'busy'
 
     if (pollState === 'unknown') {
+      const now = this.now()
+      this.waitUnknownStreak += 1
+      if (this.waitUnknownSince === null) this.waitUnknownSince = now
+      const stallMs = this.deps.waitBusyStallMs ?? DEFAULT_WAIT_BUSY_STALL_MS
+      if (
+        this.waitUnknownStreak >= WAIT_BUSY_STALL_MIN_POLLS &&
+        now - this.waitUnknownSince >= stallMs
+      ) {
+        log.warn(
+          `Busy status queries remained unresponsive for ${Math.round((now - this.waitUnknownSince) / 1000)}s while waiting for idle; stopping wait without restarting`,
+        )
+        const requestId = this.activeRequestId
+        this.stopWaiting(false)
+        this.outcome = {
+          kind: 'failed',
+          code: 'restart_failed',
+          message: 'Busy status query timed out repeatedly while waiting for idle',
+          requestId,
+          by: 'host',
+          at: now,
+        }
+        this.publish()
+        return
+      }
       const displaySessions = sessions ?? currentWait?.sessions ?? 0
       const displayTerminals = terminals ?? currentWait?.terminals ?? 0
       if (
@@ -1219,6 +1544,9 @@ export class Updater {
       this.waitTimer.unref()
       return
     }
+
+    this.waitUnknownStreak = 0
+    this.waitUnknownSince = null
 
     const confirmedSessions = sessions!
     const confirmedTerminals = terminals!
@@ -2185,6 +2513,7 @@ export class Updater {
   /** The system is shutting down, which could kill an installer halfway. */
   systemShutdown(): void {
     this.shuttingDown = true
+    this.clearConfirmationWatch()
     if (this.loadedUpdater) {
       this.loadedUpdater.autoInstallOnAppQuit = false
       log.info('System shutdown: the update installs at the next quit instead')
@@ -2810,6 +3139,10 @@ export class Updater {
     // can be cancelled cleanly without leaving an uncancelable downloading state behind.
     let token = this.Token ? new this.Token() : null
     this.startedBy = startedBy
+    if (startedBy === 'auto') {
+      this.activeRequestId = null
+      this.activeInitiator = null
+    }
     this.cancellation = token
     if (replaces)
       log.info(`Downloading ${version} to replace ${replaces}, which waits for a restart`)

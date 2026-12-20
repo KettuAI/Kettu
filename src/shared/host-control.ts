@@ -48,6 +48,9 @@ import type {
   SshAddress,
   SshManageAction,
   SshManageResult,
+  WslManageAction,
+  WslManageResult,
+  WslStartupMode,
 } from './remote/hosts'
 import type { ConfigSyncDomain, SyncKeyHandoffEnvelope } from './config-sync'
 import type {
@@ -80,6 +83,7 @@ import type {
   SettingsPatch,
   TerminalSettings,
 } from './settings'
+import type { ArchivedBotWorkPruneOptions, ArchivedBotWorkPruneSummary } from './storage-cleanup'
 import type { ThemeGithubSource, ThemeInstallResult, ThemeMarketplaceInstallResult } from './themes'
 import type { LiveQuickOptions } from './remote/push'
 import type { AgentId, HarnessId } from './thread'
@@ -393,6 +397,12 @@ export type MainToHost =
   | { type: 'file-access-reopen-result'; callId: number; ok: boolean; error?: string }
   // Ask agent-host to safely rebuild and compact the derived search index online (threads.db stays read-only).
   | { type: 'host:storage-rebuild-search-request'; requestId: number }
+  // Ask agent-host to prune expired archived bot_work sessions beyond the retention window.
+  | {
+      type: 'host:storage-prune-bot-work-request'
+      requestId: number
+      options?: ArchivedBotWorkPruneOptions
+    }
   | { type: 'host:shutdown' }
 
 /**
@@ -758,6 +768,8 @@ export type HostToMain =
   | { type: 'host:reveal-path'; callId: number; path: string; isDirectory: boolean }
   // 请求主进程在宿主机系统默认浏览器中打开受信任的 http(s) 登录链接；由 open-browser-result 应答。
   | { type: 'host:open-browser'; callId: number; url: string }
+  // Ask main to bring the desktop window back to the foreground after a browser OAuth callback settles.
+  | { type: 'host:focus-window' }
   // Ask main or the daemon to resolve the OS system proxy for an http(s) URL; answered by proxy-result.
   | { type: 'host:resolve-proxy'; callId: number; url: string }
   // Ask main or the daemon for the installed protocol converter, downloading it first when missing;
@@ -845,6 +857,14 @@ export type HostToMain =
   | { type: 'host:sync-backend-result'; requestId: number; answer: PluginSyncBackendAnswer }
   // Answer to host:storage-rebuild-search-request after the thread workers finish rebuilding search.db.
   | { type: 'host:storage-rebuild-search'; requestId: number; ok: boolean; error?: string }
+  // Answer to host:storage-prune-bot-work-request after agent-host finishes pruning expired archived bot_work history.
+  | {
+      type: 'host:storage-prune-bot-work'
+      requestId: number
+      ok: boolean
+      summary?: ArchivedBotWorkPruneSummary
+      error?: string
+    }
   // agent-host 向主进程发起插件远程数据原语调用（`remote.*`），由 plugin-remote-result 应答。
   | { type: 'host:plugin-remote-call'; callId: number; pluginId: string; call: PluginRemoteCall }
   // 插件被禁用或卸载时，通知主进程关闭该插件在 remote-host 中残留的全部端口隧道。
@@ -1201,6 +1221,14 @@ export type MainToRemoteHost =
   // Adds the machine at an SSH address, the same way, and is closed as a pairing is; several
   // run at once under their own ids.
   | { type: 'remote-host:add-ssh-host'; pairId: number; address: SshAddress; model: string }
+  // Adds or links a local WSL 2 distribution on Windows, reporting progress via host-pairing.
+  | {
+      type: 'remote-host:add-wsl-host'
+      pairId: number
+      distro: string
+      startup: WslStartupMode
+      model: string
+    }
   // Add host closed: the pairing connection ends, unless it was added.
   | { type: 'remote-host:pair-host-close'; pairId: number }
   // Renames this computer on a host it is connected to; the host's `renamed` answers.
@@ -1216,6 +1244,8 @@ export type MainToRemoteHost =
   // An action of the page of a host added over SSH, run there over SSH; answered by
   // remote-host:ssh-managed under the same id.
   | { type: 'remote-host:manage-ssh'; requestId: number; id: string; action: SshManageAction }
+  // An action on a local WSL 2 host on Windows; answered by remote-host:wsl-managed.
+  | { type: 'remote-host:manage-wsl'; requestId: number; id: string; action: WslManageAction }
   // A port on this computer's loopback that reaches a dev server on a host, for the page of the
   // host's session; answered by remote-host:forwarding under the same id.
   | {
@@ -1562,6 +1592,9 @@ export type RemoteHostToMain =
   // The port remote-host:forward listens on, null when the host's session or the port is not there.
   | { type: 'remote-host:forwarding'; requestId: number; port: number | null }
   | { type: 'remote-host:ssh-managed'; requestId: number; result: SshManageResult }
+  | { type: 'remote-host:wsl-managed'; requestId: number; result: WslManageResult }
+  /** Reports spawned/exited wsl.exe child PIDs so Main can reap orphans on utility process crash. */
+  | { type: 'remote-host:wsl-pid'; pid: number; alive: boolean }
   // A call an owner's device makes of the host beyond its sessions; answered by
   // remote-host:admin-result.
   | {

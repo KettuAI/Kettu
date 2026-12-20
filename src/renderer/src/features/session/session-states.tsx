@@ -594,7 +594,12 @@ export function HostAway({ host, inline = false }: { host: OtherHost; inline?: b
         <span className="min-w-0 flex-1 text-pretty">
           {t('host.awayComposer', { name: host.name, state })}
         </span>
-        <HostAwayAction connection={host.connection} className="ks-btn" />
+        <HostAwayAction
+          connection={host.connection}
+          hostId={host.id}
+          isWsl={host.wsl !== undefined}
+          className="ks-btn"
+        />
       </div>
     )
   }
@@ -613,7 +618,12 @@ export function HostAway({ host, inline = false }: { host: OtherHost; inline?: b
         {t('host.away', { name: host.name })}
       </span>
       <span className="text-ui text-pretty text-tertiary">{t('host.awayBody', { state })}</span>
-      <HostAwayAction connection={host.connection} className="mt-2" />
+      <HostAwayAction
+        connection={host.connection}
+        hostId={host.id}
+        isWsl={host.wsl !== undefined}
+        className="mt-2"
+      />
     </div>
   )
 }

@@ -536,6 +536,19 @@ export interface TopLayerEntrySpec<T = unknown> {
   tier: TopLayerTier
   /** Owning modal entry id when an inline surface or popover belongs inside a modal dialog. */
   ownerId?: string | null
+  /** Moves an already-active entry to the front of its tier (e.g. reopen or replacement request). */
+  bringToFront?: boolean
+}
+
+export function shouldBringModalToFront(
+  open: boolean,
+  wasOpen: boolean,
+  activationKey: string | number | null | undefined,
+  prevActivationKey: string | number | null | undefined,
+): boolean {
+  if (!open) return false
+  if (!wasOpen) return true
+  return activationKey != null && activationKey !== prevActivationKey
 }
 
 interface ActiveTopLayerEntry<T> {
@@ -689,7 +702,8 @@ export function createTopLayerCoordinator<T>(adapter: TopLayerAdapter<T>): TopLa
           existing.handle !== spec.handle ||
           existing.tier !== spec.tier ||
           existing.ownerId !== ownerId
-        if (changed) {
+        const promoted = Boolean(spec.bringToFront) && existing.order !== nextOrder - 1
+        if (changed || promoted) {
           if (existing.handle !== spec.handle && adapter.isOpen(existing.handle)) {
             adapter.hide(existing.handle)
           }
@@ -699,7 +713,7 @@ export function createTopLayerCoordinator<T>(adapter: TopLayerAdapter<T>): TopLa
           existing.order = nextOrder++
         }
         reconcile()
-        if (changed) notify()
+        if (changed || promoted) notify()
         return
       }
       entries.set(spec.id, {

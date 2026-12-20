@@ -196,28 +196,16 @@
   }
 }
 
-/* Usage: the title on the head's first line, the controls wrapped below it so dropdowns and the
-   date picker popover are not clipped by a horizontal scroll box (features/usage/usage-page.tsx). */
+/* Usage: stack header actions and wrap toolbar controls cleanly on narrow phones. */
 @media (max-width: 719px) {
-  :root .k-u__head {
-    height: auto;
+  :root .k-u__top {
+    padding-top: 24px;
   }
-  :root .k-u__bar {
+  :root .k-u__top[data-cornered] {
+    padding-top: 44px;
+  }
+  :root .k-u-bar__inner {
     flex-wrap: wrap;
-  }
-  :root .k-u__lead {
-    flex: 1 0 100%;
-    height: 52px;
-  }
-  :root .k-u__actions {
-    flex: 1 0 100%;
-    flex-wrap: wrap;
-    justify-content: flex-start;
-    padding: 0 0 8px;
-  }
-  :root .k-u__toolbar {
-    flex-wrap: wrap;
-    padding-bottom: 10px;
   }
 }
 

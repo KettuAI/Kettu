@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ManagedSshServer, SshVaultSnapshot } from '@shared/ssh-vault'
+import {
+  buildSshRevokeLeaseParams,
+  type ManagedSshServer,
+  type SshAccessLease,
+  type SshAuditRecord,
+  type SshVaultSnapshot,
+} from '@shared/ssh-vault'
 import { SshExecAbortedError } from './client-pool'
 import {
   SSH_EXEC,
@@ -52,6 +58,9 @@ function createHarness(options: { waitMs?: number } = {}) {
   const execUpdates: { entryId: string; changes: Record<string, unknown> }[] = []
   const accessSettlements: { entryId: string; outcome: Record<string, unknown> }[] = []
   const told: { sessionId: string; text: string }[] = []
+  const audits: SshAuditRecord[] = []
+  const leaseSnapshots: SshAccessLease[][] = []
+  const revokedEntries: { sessionId: string; leaseId: string; closed: number }[] = []
 
   const tools = new SshTools({
     hostName: () => 'Test Host',
@@ -83,7 +92,15 @@ function createHarness(options: { waitMs?: number } = {}) {
     },
     askRollout: () => Promise.resolve({ decision: 'stop' }),
     recordAlert: () => {},
-    audit: () => {},
+    markLeaseRevokedOnEntry: (sessionId, leaseId, closed) => {
+      revokedEntries.push({ sessionId, leaseId, closed })
+    },
+    onLeasesChanged: (active) => {
+      leaseSnapshots.push(active)
+    },
+    audit: (record) => {
+      audits.push(record)
+    },
     tell: (sessionId, text) => {
       told.push({ sessionId, text })
     },
@@ -107,6 +124,9 @@ function createHarness(options: { waitMs?: number } = {}) {
     execUpdates,
     accessSettlements,
     told,
+    audits,
+    leaseSnapshots,
+    revokedEntries,
     answerExec: (answer: SshExecAnswer) => {
       const fn = execResolve
       execResolve = null
@@ -217,25 +237,29 @@ describe('SshTools approval wait and late-answer contract', () => {
     expect(h.told[0]!.text).toContain('prod-web-01')
     expect(h.told[0]!.text).toContain('restarted nginx ok')
 
-    // Retrying the same args during the woken turn returns the cached outcome without a duplicate card.
-    const repeat = await h.tools.call(
-      SSH_EXEC,
-      { servers: ['prod-web-01'], command: 'systemctl restart nginx' },
-      caller,
-    )
-    expect(repeat.structuredContent).toMatchObject({ status: 'done', succeeded: 1 })
-    expect(h.execAsks).toHaveLength(1)
-
-    // Ending the woken turn clears the told job so a subsequent call opens a fresh card.
-    h.tools.abortTurn('s-late')
+    // tellJob cleared pendingJobs when reporting, so calling the same args again in the woken
+    // turn opens a fresh approval card and executes anew instead of replaying the stale result.
+    h.execSpy.mockResolvedValueOnce({
+      exitCode: 0,
+      stdout: 'restarted nginx second run\n',
+      stderr: '',
+      truncated: false,
+      timedOut: false,
+      durationMs: 14,
+    })
     const next = h.tools.call(
       SSH_EXEC,
       { servers: ['prod-web-01'], command: 'systemctl restart nginx' },
       caller,
     )
-    await vi.advanceTimersByTimeAsync(50)
-    await next
+    await vi.advanceTimersByTimeAsync(0)
     expect(h.execAsks).toHaveLength(2)
+    h.answerExec({ decision: 'run', canary: false })
+    const secondDone = await next
+    expect(secondDone.isError).toBeUndefined()
+    expect(secondDone.structuredContent).toMatchObject({ status: 'done', succeeded: 1 })
+    expect((secondDone.content[0] as { text: string }).text).toContain('restarted nginx second run')
+    expect(h.execSpy).toHaveBeenCalledTimes(2)
     h.tools.disconnectAll()
   })
 
@@ -252,7 +276,7 @@ describe('SshTools approval wait and late-answer contract', () => {
       approvedByDevice: 'Test Host',
     })
 
-    // 1. Late user denial notifies the session.
+    // 1. Late user denial notifies the session and clears pendingJobs so the woken turn can retry.
     const call1 = h.tools.call(
       SSH_EXEC,
       { servers: ['prod-web-01'], command: 'rm -rf /tmp/old' },
@@ -264,6 +288,32 @@ describe('SshTools approval wait and late-answer contract', () => {
     h.answerExec({ decision: 'deny' })
     await vi.waitFor(() => expect(h.told).toHaveLength(1))
     expect(h.told[0]!.text).toContain('User denied the SSH command')
+
+    // Retrying the exact same command in the woken turn (before any further abortTurn) opens a
+    // fresh approval card and executes when approved instead of returning stale "User denied".
+    h.execSpy.mockResolvedValueOnce({
+      exitCode: 0,
+      stdout: 'cleaned /tmp/old on retry\n',
+      stderr: '',
+      truncated: false,
+      timedOut: false,
+      durationMs: 10,
+    })
+    const retryAfterDeny = h.tools.call(
+      SSH_EXEC,
+      { servers: ['prod-web-01'], command: 'rm -rf /tmp/old' },
+      caller,
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.execAsks).toHaveLength(2)
+    h.answerExec({ decision: 'run', canary: false })
+    const retriedResult = await retryAfterDeny
+    expect(retriedResult.isError).toBeUndefined()
+    expect(retriedResult.structuredContent).toMatchObject({ status: 'done', succeeded: 1 })
+    expect((retriedResult.content[0] as { text: string }).text).toContain(
+      'cleaned /tmp/old on retry',
+    )
+    expect(h.execSpy).toHaveBeenCalledTimes(1)
     h.tools.abortTurn('s-deny')
 
     // 2. Late expiration settles the entry cleanly without waking the agent.
@@ -317,6 +367,108 @@ describe('SshTools approval wait and late-answer contract', () => {
     await vi.waitFor(() => expect(h.told).toHaveLength(1))
     expect(h.tools.leases.hasAccess('s-access', [PROD_SERVER.id], 'exec')).toBe(true)
     expect(h.told[0]!.text).toContain('Granted exec SSH access')
+
+    // After the lease is revoked, calling ssh_request_access with the exact same arguments in
+    // the woken turn opens a new approval card instead of replaying the stale grant.
+    const firstLease = h.tools.leases.listActive()[0]!
+    expect(h.tools.leases.revoke(firstLease.id)?.id).toBe(firstLease.id)
+    expect(h.tools.leases.hasAccess('s-access', [PROD_SERVER.id], 'exec')).toBe(false)
+
+    const retryGrant = h.tools.call(
+      SSH_REQUEST_ACCESS,
+      { servers: ['prod-web-01'], level: 'exec', reason: 'Inspect service logs' },
+      caller,
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.accessAsks).toHaveLength(2)
+    h.answerAccess({ decision: 'allow', durationMinutes: 30 })
+    const regranted = await retryGrant
+    expect(regranted.isError).toBeUndefined()
+    expect(regranted.structuredContent).toMatchObject({ status: 'granted', level: 'exec' })
+    expect((regranted.structuredContent as { leaseId?: string }).leaseId).not.toBe(firstLease.id)
+    expect(h.tools.leases.hasAccess('s-access', [PROD_SERVER.id], 'exec')).toBe(true)
+    h.tools.disconnectAll()
+  })
+
+  it('clears pendingJobs when tellJob reports late ssh_request_access denial or pre-abortTurn completion (#7681)', async () => {
+    vi.useFakeTimers()
+    const h = createHarness({ waitMs: 50 })
+    const caller = { sessionId: 's-7681' } as never
+
+    // 1. Late ssh_request_access denial: retrying with identical args in the woken turn asks again.
+    const firstAccess = h.tools.call(
+      SSH_REQUEST_ACCESS,
+      { servers: ['prod-web-01'], level: 'exec', reason: 'Deploy release' },
+      caller,
+    )
+    await vi.advanceTimersByTimeAsync(50)
+    await firstAccess
+    h.tools.abortTurn('s-7681')
+    h.answerAccess({ decision: 'deny' })
+    await vi.waitFor(() => expect(h.told).toHaveLength(1))
+    expect(h.told[0]!.text).toContain('User denied the SSH access request')
+
+    const retryAccess = h.tools.call(
+      SSH_REQUEST_ACCESS,
+      { servers: ['prod-web-01'], level: 'exec', reason: 'Deploy release' },
+      caller,
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.accessAsks).toHaveLength(2)
+    h.answerAccess({ decision: 'allow', durationMinutes: 15 })
+    const granted = await retryAccess
+    expect(granted.isError).toBeUndefined()
+    expect(granted.structuredContent).toMatchObject({ status: 'granted', level: 'exec' })
+    expect(h.tools.leases.hasAccess('s-7681', [PROD_SERVER.id], 'exec')).toBe(true)
+
+    // 2. Job settles while waiting === 0 before abortTurn, then abortTurn triggers tellJob:
+    // retrying the exact same ssh_exec in the woken turn still executes freshly.
+    h.execSpy
+      .mockResolvedValueOnce({
+        exitCode: 0,
+        stdout: 'first run output\n',
+        stderr: '',
+        truncated: false,
+        timedOut: false,
+        durationMs: 10,
+      })
+      .mockResolvedValueOnce({
+        exitCode: 0,
+        stdout: 'second run output\n',
+        stderr: '',
+        truncated: false,
+        timedOut: false,
+        durationMs: 10,
+      })
+
+    const firstExec = h.tools.call(
+      SSH_EXEC,
+      { servers: ['prod-web-01'], command: 'systemctl status nginx' },
+      caller,
+    )
+    await vi.advanceTimersByTimeAsync(50)
+    await firstExec
+
+    // Answer arrives before abortTurn while waiting === 0; abortTurn then reports via tellJob.
+    h.answerExec({ decision: 'run', canary: false })
+    await vi.waitFor(() => expect(h.execSpy).toHaveBeenCalledTimes(1))
+    expect(h.told).toHaveLength(1)
+    h.tools.abortTurn('s-7681')
+    expect(h.told).toHaveLength(2)
+    expect(h.told[1]!.text).toContain('first run output')
+
+    const secondExec = h.tools.call(
+      SSH_EXEC,
+      { servers: ['prod-web-01'], command: 'systemctl status nginx' },
+      caller,
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.execAsks).toHaveLength(2)
+    h.answerExec({ decision: 'run', canary: false })
+    const secondRes = await secondExec
+    expect(secondRes.isError).toBeUndefined()
+    expect((secondRes.content[0] as { text: string }).text).toContain('second run output')
+    expect(h.execSpy).toHaveBeenCalledTimes(2)
     h.tools.disconnectAll()
   })
 
@@ -432,6 +584,32 @@ describe('SshTools approval wait and late-answer contract', () => {
     expect(h.told[0]!.text).toContain('apt-get install completed')
     expect(h.told[0]!.text).not.toContain('Cancelled')
     expect(finishRemote).not.toBeNull()
+
+    // After the long-running job completes and tellJob notifies the session, re-running the same
+    // command in the woken turn opens a fresh card and executes again instead of replaying stale output.
+    h.execSpy.mockResolvedValueOnce({
+      exitCode: 0,
+      stdout: 'nginx already newest version\n',
+      stderr: '',
+      truncated: false,
+      timedOut: false,
+      remoteStarted: true,
+      durationMs: 20,
+    })
+    const rerun = h.tools.call(
+      SSH_EXEC,
+      { servers: ['prod-web-01'], command: 'apt-get install -y nginx', timeoutSec: 300 },
+      caller,
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.execAsks).toHaveLength(2)
+    h.answerExec({ decision: 'run', canary: false })
+    const rerunResult = await rerun
+    expect(rerunResult.isError).toBeUndefined()
+    expect((rerunResult.content[0] as { text: string }).text).toContain(
+      'nginx already newest version',
+    )
+    expect(h.execSpy).toHaveBeenCalledTimes(2)
     h.tools.disconnectAll()
   })
 
@@ -816,6 +994,53 @@ describe('SshTools content text output for content-only MCP clients (#6543)', ()
     const notice = h.told[0]!.text
     expect(notice.split('unique-marker-output-7788').length - 1).toBe(1)
     expect(notice.split('prod-web-01 (ok, exit 0)').length - 1).toBe(1)
+    h.tools.disconnectAll()
+  })
+
+  it('revokes a single lease or all active leases across sessions via revokeLeasesFromUi', () => {
+    const h = createHarness()
+    const disconnectSpy = vi.spyOn(h.tools.pool, 'disconnectServers')
+
+    const lease1 = h.tools.leases.grant({
+      sessionId: 's-1',
+      agentName: 'agy',
+      servers: [STANDARD_SERVER],
+      level: 'read',
+      durationMinutes: 15,
+      approvedByDevice: 'Test Host',
+    })
+    const lease2 = h.tools.leases.grant({
+      sessionId: 's-2',
+      agentName: 'agy',
+      servers: [PROD_SERVER],
+      level: 'exec',
+      durationMinutes: 30,
+      approvedByDevice: 'Test Host',
+    })
+    const lease3 = h.tools.leases.grant({
+      sessionId: 's-3',
+      agentName: 'agy',
+      servers: [STANDARD_SERVER, PROD_SERVER],
+      level: 'read',
+      durationMinutes: 0,
+      approvedByDevice: 'Test Host',
+    })
+
+    // Revoking one lease removes only that lease and leaves the rest active.
+    expect(h.tools.revokeLeasesFromUi(buildSshRevokeLeaseParams(lease1))).toBe(1)
+    expect(h.tools.revokeLeasesFromUi(buildSshRevokeLeaseParams(lease1))).toBe(0)
+    expect(h.tools.leases.listActive().map((l) => l.id)).toEqual([lease2.id, lease3.id])
+    expect(disconnectSpy).toHaveBeenCalledWith('s-1', [STANDARD_SERVER.id])
+    expect(h.revokedEntries).toEqual([{ sessionId: 's-1', leaseId: lease1.id, closed: 0 }])
+
+    // Revoking all leases with { all: true } clears every remaining lease across sessions.
+    expect(h.tools.revokeLeasesFromUi(buildSshRevokeLeaseParams())).toBe(2)
+    expect(h.tools.leases.listActive()).toEqual([])
+    expect(h.leaseSnapshots.at(-1)).toEqual([])
+    expect(h.revokedEntries.map((r) => r.leaseId)).toEqual([lease1.id, lease2.id, lease3.id])
+    expect(h.audits.filter((a) => a.action === 'revoke')).toHaveLength(3)
+    expect(h.tools.revokeLeasesFromUi(buildSshRevokeLeaseParams())).toBe(0)
+
     h.tools.disconnectAll()
   })
 })

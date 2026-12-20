@@ -5,6 +5,7 @@
 import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentAccount, ProviderBalance } from '@shared/agent-host'
 import type { MarketServer } from '@shared/marketplace'
@@ -37,6 +38,7 @@ import {
   threadResponse,
   turn,
 } from '../testing/fake-app-server'
+import { SUGGEST_MARKER_PROMPT } from '../next-message'
 import { SIDE_INSTRUCTIONS } from '../side-chat'
 import { CodexConnection, parseCodexResumeProviderError, userInputs } from './connection'
 import type { Model } from './protocol'
@@ -1736,6 +1738,7 @@ describe('a turn', () => {
         },
       ],
       turnId: 'turn-1',
+      markerSuggestion: { text: null, status: 'miss' },
     })
     const entries = t.entries()
     // The host adds the user's own entry.
@@ -4067,10 +4070,87 @@ describe('limits and subagents', () => {
           stopReason: 'cancelled',
           error: null,
           tokens: { total: 10, input: 8, output: 2, thought: 4, cacheRead: 0, cacheWrite: 0 },
+          model: 'gpt-6.1-sol',
         },
       },
     ])
     expect(parent.entry('t:call-1')).toMatchObject({ title: 'Start subagent', toolKind: 'other' })
+  })
+
+  it('propagates Codex subagent model from thread/started and falls back to parent model on turn completion (#7580)', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/start', () =>
+      threadResponse('thread-parent', { model: 'gpt-6.3-astra', reasoningEffort: 'persistent' }),
+    )
+    const opened = await connection.newSession('/project')
+    const parent = threadTarget()
+    connection.register(opened.sessionId, parent.target)
+
+    // Child 1 reports its own model on thread/started.
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('child-explicit').thread,
+        parentThreadId: 'thread-parent',
+        model: 'gpt-6.3-astra',
+        agentNickname: 'AstraWorker',
+      },
+    })
+    server.notify('turn/started', { threadId: 'child-explicit', turn: turn('child-t1') })
+    server.notify('thread/tokenUsage/updated', {
+      threadId: 'child-explicit',
+      turnId: 'child-t1',
+      tokenUsage: {
+        total: usage(100_195, 20_195, 80_000, 697),
+        last: usage(100_195, 20_195, 80_000, 697),
+        modelContextWindow: 272_000,
+      },
+    })
+    server.notify('turn/completed', {
+      threadId: 'child-explicit',
+      turn: turn('child-t1', 'completed'),
+    })
+
+    // Child 2 omits thread.model and falls back to the parent thread's model.
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('child-inherit').thread,
+        parentThreadId: 'thread-parent',
+        model: null,
+        agentNickname: 'InheritedWorker',
+      },
+    })
+    server.notify('turn/started', { threadId: 'child-inherit', turn: turn('child-t2') })
+    server.notify('thread/tokenUsage/updated', {
+      threadId: 'child-inherit',
+      turnId: 'child-t2',
+      tokenUsage: {
+        total: usage(5_000, 5_000, 0, 200),
+        last: usage(5_000, 5_000, 0, 200),
+        modelContextWindow: 272_000,
+      },
+    })
+    server.notify('turn/completed', {
+      threadId: 'child-inherit',
+      turn: turn('child-t2', 'completed'),
+    })
+
+    await until(
+      () =>
+        parent.effects.filter((e) => e.kind === 'subagent' && e.state?.kind === 'idle').length >= 2,
+    )
+    const idleEffects = parent.effects.filter(
+      (e) => e.kind === 'subagent' && e.state?.kind === 'idle',
+    )
+    expect(idleEffects).toEqual([
+      expect.objectContaining({
+        sessionId: 'child-explicit',
+        state: expect.objectContaining({ kind: 'idle', model: 'gpt-6.3-astra' }),
+      }),
+      expect.objectContaining({
+        sessionId: 'child-inherit',
+        state: expect.objectContaining({ kind: 'idle', model: 'gpt-6.3-astra' }),
+      }),
+    ])
   })
 
   it('buffers subagent title and state effects in toParent until the parent registers or reloads after idle unload', async () => {
@@ -5555,6 +5635,460 @@ describe('speed tiers (Fast and Ultrafast)', () => {
       turn: turn('turn-2', 'completed'),
     })
     await secondTurn
+  })
+
+  it('applies providerLaunch codexThreadConfig, effortLevels, and customProvider transitions in forkSession (#7680)', async () => {
+    const { server, connection } = await connect()
+    let forkSeq = 0
+    server.on('thread/fork', (params) => {
+      const id = `thread-fork-7680-${++forkSeq}`
+      const modelProvider = (params.modelProvider as string | undefined) ?? 'openai'
+      // Simulate app-server returning a stale model / serviceTier when switching providers.
+      return threadResponse(id, {
+        model: 'gpt-6.1-sol',
+        modelProvider,
+        serviceTier: 'priority',
+        reasoningEffort: 'high',
+        thread: {
+          ...threadResponse(id).thread,
+          modelProvider,
+        },
+      })
+    })
+
+    const makeProviderLaunch = (
+      modelProvider: string,
+      model: string,
+      effortLevels?: readonly string[],
+    ) => ({
+      env: {},
+      codexThreadConfig: {
+        modelProvider,
+        model,
+        config: {
+          model_provider: modelProvider,
+          model,
+          service_tier: 'default',
+          model_providers: {
+            [modelProvider]: {
+              name: 'Custom',
+              base_url: 'https://proxy.example.com/v1',
+              wire_api: 'responses',
+              requires_openai_auth: false,
+            },
+          },
+        },
+      },
+      ...(effortLevels !== undefined ? { effortLevels } : {}),
+    })
+
+    // 1. Official parent running gpt-6.1-sol at high effort + priority fast tier.
+    const official = await connection.newSession('/project')
+    await connection.setConfigOption(official.sessionId, 'reasoning_effort', 'high')
+    await connection.setConfigOption(official.sessionId, 'service-tier', 'priority')
+
+    // 2. Fork onto a custom provider with restricted effortLevels: overrides model, clears
+    //    serviceTier, clamps effort, and enforces custom effort choices.
+    const customFork = await connection.forkSession(official.sessionId, '/project', {
+      providerLaunch: makeProviderLaunch('kettu_deepseek', 'deepseek-chat', ['low', 'medium']),
+    })
+    expect(server.sent('thread/fork')[0]).toMatchObject({
+      threadId: official.sessionId,
+      modelProvider: 'kettu_deepseek',
+      model: 'deepseek-chat',
+      serviceTier: 'default',
+      config: expect.objectContaining({
+        model_provider: 'kettu_deepseek',
+        model: 'deepseek-chat',
+        service_tier: 'default',
+      }),
+    })
+    expect(customFork.config.find((o) => o.category === 'model')?.value).toBe('deepseek-chat')
+    expect(customFork.config.find((o) => o.category === 'thought_level')).toMatchObject({
+      value: 'medium',
+      choices: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+      ],
+    })
+    expect(
+      customFork.config.find((o) => o.id === 'fast-mode' || o.id === 'service-tier'),
+    ).toBeUndefined()
+    expect(customFork.modelSpeeds?.['gpt-6.1-sol']?.value).toBe(false)
+    await expect(
+      connection.setConfigOption(customFork.sessionId, 'reasoning_effort', 'high'),
+    ).rejects.toMatchObject({ code: -32602 })
+    await connection.setConfigOption(customFork.sessionId, 'reasoning_effort', 'low')
+
+    const customTurn = connection.prompt(customFork.sessionId, [{ type: 'text', text: 'hello' }])
+    await until(() => server.sent('turn/start').length === 1)
+    const firstTurn = server.sent('turn/start')[0] as Record<string, unknown>
+    expect(firstTurn).toMatchObject({
+      threadId: customFork.sessionId,
+      model: 'deepseek-chat',
+      effort: 'low',
+      collaborationMode: expect.objectContaining({
+        settings: expect.objectContaining({
+          model: 'deepseek-chat',
+          reasoning_effort: 'low',
+        }),
+      }),
+    })
+    expect(firstTurn).not.toHaveProperty('serviceTier')
+    server.notify('turn/completed', {
+      threadId: customFork.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    await customTurn
+
+    // 3. Fork onto a custom relay reusing an official model id with effortLevels: [] (non-reasoning):
+    //    omits effort and resets serviceTier to standard 'default' rather than parent 'priority'.
+    const relayFork = await connection.forkSession(official.sessionId, '/project', {
+      providerLaunch: makeProviderLaunch('kettu_relay', 'gpt-6.1-sol', []),
+    })
+    expect(relayFork.config.find((o) => o.category === 'model')?.value).toBe('gpt-6.1-sol')
+    expect(relayFork.config.find((o) => o.category === 'thought_level')).toBeUndefined()
+    expect(relayFork.config.find((o) => o.id === 'fast-mode')?.value).toBe(false)
+
+    const relayTurn = connection.prompt(relayFork.sessionId, [{ type: 'text', text: 'relay' }])
+    await until(() => server.sent('turn/start').length === 2)
+    const secondTurn = server.sent('turn/start')[1] as Record<string, unknown>
+    expect(secondTurn).toMatchObject({
+      threadId: relayFork.sessionId,
+      model: 'gpt-6.1-sol',
+      serviceTier: 'default',
+      collaborationMode: expect.objectContaining({
+        settings: expect.objectContaining({
+          model: 'gpt-6.1-sol',
+          reasoning_effort: null,
+        }),
+      }),
+    })
+    expect(secondTurn).not.toHaveProperty('effort')
+    server.notify('turn/completed', {
+      threadId: relayFork.sessionId,
+      turn: turn('turn-2', 'completed'),
+    })
+    await relayTurn
+
+    // 4. Fork from the custom provider thread back to official OpenAI: clears sticky customProvider,
+    //    does not leak custom model id, restores official effort choices, and surfaces warnings/limits.
+    const backToOfficial = await connection.forkSession(customFork.sessionId, '/project', {
+      officialProviderIsolation: true,
+    })
+    const officialForkReq = server.sent('thread/fork')[2] as Record<string, unknown>
+    expect(officialForkReq).toMatchObject({
+      threadId: customFork.sessionId,
+      modelProvider: 'openai',
+    })
+    expect(officialForkReq).not.toHaveProperty('model')
+    expect(backToOfficial.modelProvider).toBe('openai')
+    expect(backToOfficial.config.find((o) => o.category === 'model')?.value).toBe('gpt-6.1-sol')
+    expect(
+      backToOfficial.config
+        .find((o) => o.category === 'thought_level')
+        ?.choices?.map((c) => c.value),
+    ).toEqual(['low', 'medium', 'high'])
+    expect(backToOfficial.config.find((o) => o.id === 'fast-mode')?.value).toBe(true)
+    expect(backToOfficial.modelSpeeds?.['gpt-6.1-sol']?.value).toBe(true)
+
+    const officialTarget = threadTarget()
+    connection.register(backToOfficial.sessionId, officialTarget.target)
+    const metadataWarning =
+      'Model metadata for `gpt-6.1-sol` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.'
+    server.notify('warning', { threadId: backToOfficial.sessionId, message: metadataWarning })
+    await until(() => officialTarget.entries().some((entry) => entry.kind === 'notice'))
+    expect(officialTarget.entries()).toContainEqual(
+      expect.objectContaining({ kind: 'notice', title: metadataWarning }),
+    )
+
+    const officialTurn = connection.prompt(backToOfficial.sessionId, [
+      { type: 'text', text: 'back' },
+    ])
+    await until(() => server.sent('turn/start').length === 3)
+    expect(server.sent('turn/start')[2]).toMatchObject({
+      threadId: backToOfficial.sessionId,
+      model: 'gpt-6.1-sol',
+      effort: 'low',
+      serviceTier: 'priority',
+    })
+    server.notify('turn/completed', {
+      threadId: backToOfficial.sessionId,
+      turn: turn('turn-3', 'completed'),
+    })
+    await officialTurn
+
+    // 5. Cold/unknown parent fork with codexProvider also applies codexThreadConfig and effortLevels.
+    const coldFork = await connection.forkSession('cold-parent-7680', '/project', {
+      providerLaunch: makeProviderLaunch('kettu_deepseek', 'deepseek-chat', ['low']),
+    })
+    expect(coldFork.config.find((o) => o.category === 'model')?.value).toBe('deepseek-chat')
+    expect(coldFork.config.find((o) => o.category === 'thought_level')).toMatchObject({
+      value: 'low',
+      choices: [{ value: 'low', name: 'Low' }],
+    })
+  })
+
+  it('applies providerLaunch codexThreadConfig, effortLevels, and serviceTier filtering in sideQuestion (#7680)', async () => {
+    const { server, connection } = await connect()
+    let forkSeq = 0
+    server.on('thread/fork', (params) => {
+      const id = `thread-side-7680-${++forkSeq}`
+      const modelProvider = (params.modelProvider as string | undefined) ?? 'openai'
+      return threadResponse(id, {
+        model: 'gpt-6.1-sol',
+        modelProvider,
+        serviceTier: 'priority',
+        reasoningEffort: 'high',
+        thread: {
+          ...threadResponse(id).thread,
+          modelProvider,
+        },
+      })
+    })
+
+    const makeProviderLaunch = (
+      modelProvider: string,
+      model: string,
+      effortLevels?: readonly string[],
+    ) => ({
+      env: {},
+      codexThreadConfig: {
+        modelProvider,
+        model,
+        config: {
+          model_provider: modelProvider,
+          model,
+          service_tier: 'default',
+          model_providers: {
+            [modelProvider]: {
+              name: 'Custom',
+              base_url: 'https://proxy.example.com/v1',
+              wire_api: 'responses',
+              requires_openai_auth: false,
+            },
+          },
+        },
+      },
+      ...(effortLevels !== undefined ? { effortLevels } : {}),
+    })
+
+    const official = await connection.newSession('/project')
+    await connection.setConfigOption(official.sessionId, 'reasoning_effort', 'high')
+    await connection.setConfigOption(official.sessionId, 'service-tier', 'priority')
+
+    // 1. Ordinary sideQuestion with providerLaunch (no ask.model): overrides parent model, clears
+    //    parent serviceTier, and clamps parent effort to custom effortLevels.
+    const ask1 = connection.sideQuestion!(
+      official.sessionId,
+      {
+        question: 'Explain this module',
+        history: [],
+        options: {
+          providerLaunch: makeProviderLaunch('kettu_deepseek', 'deepseek-chat', ['low', 'medium']),
+        },
+      },
+      { text: () => {}, step: () => {} },
+      new AbortController().signal,
+    )
+    await until(() => server.sent('turn/start').length === 1)
+    expect(server.sent('thread/fork')[0]).toMatchObject({
+      threadId: official.sessionId,
+      modelProvider: 'kettu_deepseek',
+      model: 'deepseek-chat',
+      serviceTier: 'default',
+    })
+    const turn1 = server.sent('turn/start')[0] as Record<string, unknown>
+    expect(turn1).toMatchObject({
+      model: 'deepseek-chat',
+      effort: 'medium',
+      collaborationMode: expect.objectContaining({
+        settings: expect.objectContaining({
+          model: 'deepseek-chat',
+          reasoning_effort: 'medium',
+        }),
+      }),
+    })
+    expect(turn1).not.toHaveProperty('serviceTier')
+    server.notify('item/completed', {
+      threadId: turn1.threadId,
+      turnId: 'turn-1',
+      item: { type: 'agentMessage', id: 'm1', text: 'Answer 1', phase: null },
+    })
+    server.notify('turn/completed', {
+      threadId: turn1.threadId,
+      turn: turn('turn-1', 'completed'),
+    })
+    expect(await ask1).toMatchObject({ text: 'Answer 1', model: 'deepseek-chat' })
+
+    // 2. SideQuestion with ask.model + unsupported ask.effort + ask.fast: true on custom provider:
+    //    clamps effort via custom effortLevels and blocks priority serviceTier on fork and turn.
+    const ask2 = connection.sideQuestion!(
+      official.sessionId,
+      {
+        question: 'Deep check',
+        history: [],
+        model: 'deepseek-chat',
+        effort: 'xhigh',
+        fast: true,
+        options: {
+          providerLaunch: makeProviderLaunch('kettu_deepseek', 'deepseek-chat', ['low', 'medium']),
+        },
+      },
+      { text: () => {}, step: () => {} },
+      new AbortController().signal,
+    )
+    await until(() => server.sent('turn/start').length === 2)
+    expect(server.sent('thread/fork')[1]).toMatchObject({
+      modelProvider: 'kettu_deepseek',
+      model: 'deepseek-chat',
+      serviceTier: 'default',
+    })
+    const turn2 = server.sent('turn/start')[1] as Record<string, unknown>
+    expect(turn2).toMatchObject({
+      model: 'deepseek-chat',
+      effort: 'medium',
+      collaborationMode: expect.objectContaining({
+        settings: expect.objectContaining({
+          model: 'deepseek-chat',
+          reasoning_effort: 'medium',
+        }),
+      }),
+    })
+    expect(turn2).not.toHaveProperty('serviceTier')
+    server.notify('turn/completed', {
+      threadId: turn2.threadId,
+      turn: turn('turn-2', 'completed'),
+    })
+    await ask2
+
+    // 3. SideQuestion on a custom relay colliding with official model id + effortLevels: [] + fast: true:
+    //    omits effort and sends standard 'default' serviceTier instead of 'priority'.
+    const ask3 = connection.sideQuestion!(
+      official.sessionId,
+      {
+        question: 'No reasoning check',
+        history: [],
+        model: 'gpt-6.1-sol',
+        effort: 'high',
+        fast: true,
+        options: {
+          providerLaunch: makeProviderLaunch('kettu_relay', 'gpt-6.1-sol', []),
+        },
+      },
+      { text: () => {}, step: () => {} },
+      new AbortController().signal,
+    )
+    await until(() => server.sent('turn/start').length === 3)
+    expect(server.sent('thread/fork')[2]).toMatchObject({
+      modelProvider: 'kettu_relay',
+      model: 'gpt-6.1-sol',
+      serviceTier: 'default',
+    })
+    const turn3 = server.sent('turn/start')[2] as Record<string, unknown>
+    expect(turn3).toMatchObject({
+      model: 'gpt-6.1-sol',
+      serviceTier: 'default',
+      collaborationMode: expect.objectContaining({
+        settings: expect.objectContaining({
+          model: 'gpt-6.1-sol',
+          reasoning_effort: null,
+        }),
+      }),
+    })
+    expect(turn3).not.toHaveProperty('effort')
+    server.notify('turn/completed', {
+      threadId: turn3.threadId,
+      turn: turn('turn-3', 'completed'),
+    })
+    await ask3
+
+    // 4. Lightweight suggestion sideQuestion on custom provider lowers effort using effortLevels.
+    const ask4 = connection.sideQuestion!(
+      official.sessionId,
+      {
+        question: 'Suggest next step',
+        history: [],
+        lightweight: true,
+        options: {
+          providerLaunch: makeProviderLaunch('kettu_deepseek', 'deepseek-chat', [
+            'minimal',
+            'low',
+            'medium',
+          ]),
+        },
+      },
+      { text: () => {}, step: () => {} },
+      new AbortController().signal,
+    )
+    await until(() => server.sent('turn/start').length === 4)
+    expect(server.sent('thread/fork')[3]).toMatchObject({
+      modelProvider: 'kettu_deepseek',
+      model: 'deepseek-chat',
+      serviceTier: 'default',
+    })
+    const turn4 = server.sent('turn/start')[3] as Record<string, unknown>
+    expect(turn4).toMatchObject({
+      model: 'deepseek-chat',
+      effort: 'minimal',
+      sandboxPolicy: { type: 'readOnly', networkAccess: false },
+    })
+    expect(turn4).not.toHaveProperty('serviceTier')
+    server.notify('turn/completed', {
+      threadId: turn4.threadId,
+      turn: turn('turn-4', 'completed'),
+    })
+    await ask4
+
+    // 5. Custom-provider parent switching back to an official OpenAI model in sideQuestion:
+    //    does not stay stuck on customProvider or parent custom effortLevels, allowing official effort + fast.
+    const customParent = await connection.newSession('/project', {
+      providerLaunch: makeProviderLaunch('kettu_deepseek', 'deepseek-chat', ['low', 'medium']),
+    })
+    const ask5 = connection.sideQuestion!(
+      customParent.sessionId,
+      {
+        question: 'Ask official model',
+        history: [],
+        model: 'gpt-6.1-sol',
+        effort: 'high',
+        fast: true,
+      },
+      { text: () => {}, step: () => {} },
+      new AbortController().signal,
+    )
+    await until(() => server.sent('turn/start').length === 5)
+    expect(server.sent('thread/fork')[4]).toMatchObject({
+      threadId: customParent.sessionId,
+      model: 'gpt-6.1-sol',
+      serviceTier: 'priority',
+    })
+    const turn5 = server.sent('turn/start')[4] as Record<string, unknown>
+    expect(turn5).toMatchObject({
+      model: 'gpt-6.1-sol',
+      effort: 'high',
+      serviceTier: 'priority',
+    })
+    server.notify('turn/completed', {
+      threadId: turn5.threadId,
+      turn: turn('turn-5', 'completed'),
+    })
+    expect(await ask5).toMatchObject({ model: 'gpt-6.1-sol' })
+
+    // 6. Official parent session remains untouched.
+    const parentTurn = connection.prompt(official.sessionId, [{ type: 'text', text: 'keep going' }])
+    await until(() => server.sent('turn/start').length === 6)
+    expect(server.sent('turn/start')[5]).toMatchObject({
+      threadId: official.sessionId,
+      model: 'gpt-6.1-sol',
+      effort: 'high',
+      serviceTier: 'priority',
+    })
+    server.notify('turn/completed', {
+      threadId: official.sessionId,
+      turn: turn('turn-6', 'completed'),
+    })
+    await parentTurn
   })
 
   it('allows hidden title sessions with providerLaunch without requiring codex login (#5545)', async () => {
@@ -7679,5 +8213,592 @@ describe('autonomous turns and dynamic MCP approvals', () => {
     const unrestricted = server.sent('thread/start')[1] as { config: Record<string, unknown> }
     expect(unrestricted.config.features).not.toHaveProperty('computer_use')
     expect(unrestricted.config).not.toHaveProperty('plugins')
+  })
+
+  it('rejects uninitialized and closed calls with AgentRequestError(closed) without leaking undefined-promise errors (#7734)', async () => {
+    const server = new FakeAppServer()
+    const h = hooks()
+    const connection = new CodexConnection(server.transport, h.value, {
+      spec: SPEC,
+      env: { HOME: '/home' },
+      platform: 'win32',
+    })
+
+    // Calling request() before initialize() fails cleanly as closed and sends no RPC.
+    await expect(connection.request('config/read', {})).rejects.toMatchObject({
+      name: 'AgentRequestError',
+      kind: 'closed',
+    })
+    expect(server.sent('config/read')).toEqual([])
+
+    // readAuthStatus() before initialize() does not crash or log fallback warnings.
+    await connection.readAuthStatus({ force: true })
+    expect(server.sent('account/read')).toEqual([])
+    expect(h.logs).toEqual([])
+
+    // Initialize, then close: subsequent config/read and account/read stay cleanly guarded.
+    await connection.initialize('1.2.3')
+    await connection.readAuthStatus()
+    expect(server.sent('account/read')).toHaveLength(1)
+
+    connection.close()
+    await expect(connection.request('config/read', {})).rejects.toMatchObject({
+      name: 'AgentRequestError',
+      kind: 'closed',
+    })
+    await connection.readAuthStatus({ force: true })
+    expect(server.sent('account/read')).toHaveLength(1)
+    expect(h.logs).toEqual([])
+  })
+
+  it('converts synchronous writer undefined-promise throws into closed state across account/read and autoCompact config/read (#7734)', async () => {
+    let failWrites = false
+    let closeCalls = 0
+    const server = new FakeAppServer()
+    const rawWriter = server.transport.stream.writable.getWriter()
+    const flakyTransport = {
+      kind: 'messages' as const,
+      stream: {
+        readable: server.transport.stream.readable,
+        writable: {
+          getWriter() {
+            return {
+              write(chunk: unknown) {
+                if (failWrites) {
+                  throw new TypeError("Cannot read properties of undefined (reading 'promise')")
+                }
+                return rawWriter.write(chunk)
+              },
+              close() {
+                return rawWriter.close()
+              },
+            } as unknown as WritableStreamDefaultWriter<unknown>
+          },
+        } as unknown as WritableStream<unknown>,
+      },
+      close() {
+        closeCalls++
+        server.transport.close()
+      },
+    }
+
+    const h = hooks()
+    const connection = new CodexConnection(flakyTransport, h.value, {
+      spec: SPEC,
+      env: { HOME: '/home' },
+      platform: 'win32',
+    })
+    await connection.initialize('1.2.3')
+    await connection.readAuthStatus()
+    const accountReadsBeforeFailure = server.sent('account/read').length
+
+    // Trigger the synchronous writer failure during forced account/read token refresh.
+    failWrites = true
+    await connection.readAuthStatus({ force: true })
+    expect(connection.isClosed).toBe(true)
+    await connection.closed
+    expect(closeCalls).toBeGreaterThanOrEqual(1)
+    expect(server.sent('account/read')).toHaveLength(accountReadsBeforeFailure)
+    expect(h.logs.some((line) => line.includes("reading 'promise'"))).toBe(false)
+    expect(h.logs.some((line) => line.includes('falling back to cached auth'))).toBe(false)
+
+    // Subsequent autoCompact config/read sees a clean closed error, never the raw TypeError.
+    const err = await connection.request('config/read', {}).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(AgentRequestError)
+    expect((err as AgentRequestError).kind).toBe('closed')
+    expect((err as Error).message).not.toContain("reading 'promise'")
+  })
+
+  it('handles direct stdio transport end-to-end for account/read and config/read including broken stdin (#7734)', async () => {
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    let buffer = ''
+    stdin.setEncoding('utf8')
+    stdin.on('data', (chunk: string) => {
+      buffer += chunk
+      for (;;) {
+        const idx = buffer.indexOf('\n')
+        if (idx === -1) break
+        const line = buffer.slice(0, idx).trim()
+        buffer = buffer.slice(idx + 1)
+        if (!line) continue
+        const msg = JSON.parse(line) as { id?: number; method?: string }
+        if (msg.id === undefined) continue
+        if (msg.method === 'initialize') {
+          stdout.write(
+            `${JSON.stringify({ id: msg.id, result: { userAgent: 'codex/0.175.0' } })}\n`,
+          )
+        } else if (msg.method === 'account/read') {
+          stdout.write(
+            `${JSON.stringify({
+              id: msg.id,
+              result: {
+                account: { type: 'chatgpt', email: 'win@example.com', planType: 'plus' },
+                requiresOpenaiAuth: true,
+              },
+            })}\n`,
+          )
+        } else if (msg.method === 'config/read') {
+          stdout.write(
+            `${JSON.stringify({
+              id: msg.id,
+              result: { config: { model_auto_compact_token_limit: 120000 } },
+            })}\n`,
+          )
+        }
+      }
+    })
+
+    const h = hooks()
+    const connection = new CodexConnection({ kind: 'stdio', stdin, stdout }, h.value, {
+      spec: SPEC,
+      env: { HOME: '/home' },
+      platform: 'win32',
+    })
+    await connection.initialize('1.2.3')
+    await connection.readAuthStatus()
+    expect(h.accounts.at(-1)).toEqual({
+      kind: 'account',
+      label: 'ChatGPT Plus',
+      email: 'win@example.com',
+    })
+    const cfg = await connection.request<{ config: Record<string, unknown> }>('config/read', {})
+    expect(cfg.config.model_auto_compact_token_limit).toBe(120000)
+
+    // Destroying stdin transitions the connection to closed cleanly without undefined-promise errors.
+    stdin.destroy(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }))
+    const err = await connection.request('config/read', {}).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(AgentRequestError)
+    expect((err as AgentRequestError).kind).toBe('closed')
+    expect(connection.isClosed).toBe(true)
+    await connection.readAuthStatus({ force: true })
+    expect(h.logs.some((line) => line.includes("reading 'promise'"))).toBe(false)
+  })
+})
+
+describe('hidden reply-tail next-message marker stripping for Codex (#7560)', () => {
+  function agentMarkdowns(base: ReturnType<typeof threadTarget>): string[] {
+    return base
+      .entries()
+      .filter((entry): entry is Extract<ThreadEntry, { kind: 'agent' }> => entry.kind === 'agent')
+      .map((entry) => entry.markdown)
+  }
+
+  it('injects standalone suggestMarkerPrompt into developerInstructions when MCP guide is absent', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project', {
+      suggestMarkerPrompt: SUGGEST_MARKER_PROMPT,
+    })
+    expect(server.sent('thread/start')[0]).toMatchObject({
+      developerInstructions: SUGGEST_MARKER_PROMPT,
+    })
+    connection.close()
+  })
+
+  it('strips markers split across streaming deltas and item/completed without leaking and returns hit', async () => {
+    const { server, connection } = await connect()
+    const { sessionId } = await connection.newSession('/project')
+    const base = threadTarget()
+    connection.register(sessionId, base.target)
+
+    const running = connection.prompt(sessionId, [{ type: 'text', text: 'fix the bug' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/started', { threadId: sessionId, turn: turn('turn-1', 'inProgress') })
+    server.notify('item/started', {
+      threadId: sessionId,
+      turnId: 'turn-1',
+      item: { type: 'agentMessage', id: 'msg-1', text: '' },
+    })
+
+    const parts = [
+      'Fixed the issue.',
+      '\n\n<!--ke',
+      'ttu-next: ',
+      'Run the full test suite',
+      '-->\n',
+    ]
+    for (const delta of parts) {
+      server.notify('item/agentMessage/delta', {
+        threadId: sessionId,
+        turnId: 'turn-1',
+        itemId: 'msg-1',
+        delta,
+      })
+      await tick()
+      for (const md of agentMarkdowns(base)) {
+        expect(md).not.toContain('<!--')
+        expect(md).not.toContain('kettu-next')
+      }
+    }
+
+    server.notify('item/completed', {
+      threadId: sessionId,
+      turnId: 'turn-1',
+      item: {
+        type: 'agentMessage',
+        id: 'msg-1',
+        text: parts.join(''),
+      },
+    })
+    server.notify('turn/completed', { threadId: sessionId, turn: turn('turn-1', 'completed') })
+
+    const result = await running
+    expect(agentMarkdowns(base)).toEqual(['Fixed the issue.'])
+    expect(result.markerSuggestion).toEqual({ text: 'Run the full test suite', status: 'hit' })
+    connection.close()
+  })
+
+  it('keeps comments inside balanced code fences verbatim while stripping outside and unclosed-fence trailing markers', async () => {
+    const { server, connection } = await connect()
+    const { sessionId } = await connection.newSession('/project')
+    const base = threadTarget()
+    connection.register(sessionId, base.target)
+
+    // Turn 1: balanced backtick & tilde fences preserve literal markers; trailing outside marker is stripped.
+    const turn1 = connection.prompt(sessionId, [{ type: 'text', text: 'show syntax' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/started', { threadId: sessionId, turn: turn('turn-1', 'inProgress') })
+    const expectedBalanced = [
+      'Use this syntax:',
+      '```markdown',
+      '<!--kettu-next: Inside backtick-->',
+      '```',
+      '~~~html',
+      '<!--kettu-next: Inside tilde-->',
+      '~~~',
+    ].join('\n')
+    const fullBalanced = `${expectedBalanced}\n<!--kettu-next: Try it on a real session-->`
+    for (let i = 0; i < fullBalanced.length; i += 5) {
+      server.notify('item/agentMessage/delta', {
+        threadId: sessionId,
+        turnId: 'turn-1',
+        itemId: 'msg-1',
+        delta: fullBalanced.slice(i, i + 5),
+      })
+      await tick()
+    }
+    server.notify('item/completed', {
+      threadId: sessionId,
+      turnId: 'turn-1',
+      item: { type: 'agentMessage', id: 'msg-1', text: fullBalanced },
+    })
+    server.notify('turn/completed', { threadId: sessionId, turn: turn('turn-1', 'completed') })
+    const res1 = await turn1
+    expect(agentMarkdowns(base)).toEqual([expectedBalanced])
+    expect(res1.markerSuggestion).toEqual({
+      text: 'Try it on a real session',
+      status: 'hit',
+    })
+
+    // Turn 2: nested/unclosed fence with trailing marker strips without mid-stream leaks.
+    const turn2 = connection.prompt(sessionId, [{ type: 'text', text: 'nested fences' }])
+    await until(() => server.sent('turn/start').length === 2)
+    server.notify('turn/started', { threadId: sessionId, turn: turn('turn-2', 'inProgress') })
+    const unclosedBody = ['````markdown', '```js', 'console.log(1)', '```'].join('\n')
+    const fullUnclosed = `${unclosedBody}\n<!--kettu-next: Check build output-->`
+    for (let i = 0; i < fullUnclosed.length; i += 4) {
+      server.notify('item/agentMessage/delta', {
+        threadId: sessionId,
+        turnId: 'turn-2',
+        itemId: 'msg-2',
+        delta: fullUnclosed.slice(i, i + 4),
+      })
+      await tick()
+      const current = agentMarkdowns(base)[1] ?? ''
+      expect(current).not.toContain('<!--')
+      expect(current).not.toContain('kettu-next')
+    }
+    server.notify('item/completed', {
+      threadId: sessionId,
+      turnId: 'turn-2',
+      item: { type: 'agentMessage', id: 'msg-2', text: fullUnclosed },
+    })
+    server.notify('turn/completed', { threadId: sessionId, turn: turn('turn-2', 'completed') })
+    const res2 = await turn2
+    expect(agentMarkdowns(base)).toEqual([expectedBalanced, unclosedBody])
+    expect(res2.markerSuggestion).toEqual({ text: 'Check build output', status: 'hit' })
+    connection.close()
+  })
+
+  it('handles omitted, NONE, malformed, non-streamed, multi-item, cancelled, and /compact turns cleanly', async () => {
+    const { server, connection } = await connect()
+    const { sessionId } = await connection.newSession('/project')
+    const base = threadTarget()
+    connection.register(sessionId, base.target)
+
+    // 1. Omitted marker -> miss (silent empty fallback).
+    const t1 = connection.prompt(sessionId, [{ type: 'text', text: 'plain reply' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/started', { threadId: sessionId, turn: turn('turn-1', 'inProgress') })
+    server.notify('item/agentMessage/delta', {
+      threadId: sessionId,
+      turnId: 'turn-1',
+      itemId: 'm1',
+      delta: 'Plain answer.',
+    })
+    server.notify('item/completed', {
+      threadId: sessionId,
+      turnId: 'turn-1',
+      item: { type: 'agentMessage', id: 'm1', text: 'Plain answer.' },
+    })
+    server.notify('turn/completed', { threadId: sessionId, turn: turn('turn-1', 'completed') })
+    expect((await t1).markerSuggestion).toEqual({ text: null, status: 'miss' })
+
+    // 2. Explicit NONE marker (non-streamed item/completed) -> stripped cleanly with miss status.
+    const t2 = connection.prompt(sessionId, [{ type: 'text', text: 'nothing next' }])
+    await until(() => server.sent('turn/start').length === 2)
+    server.notify('turn/started', { threadId: sessionId, turn: turn('turn-2', 'inProgress') })
+    server.notify('item/completed', {
+      threadId: sessionId,
+      turnId: 'turn-2',
+      item: {
+        type: 'agentMessage',
+        id: 'm2',
+        text: 'All finished.\n<!--kettu-next: NONE-->',
+      },
+    })
+    server.notify('turn/completed', { threadId: sessionId, turn: turn('turn-2', 'completed') })
+    expect((await t2).markerSuggestion).toEqual({ text: null, status: 'miss' })
+
+    // 3. Malformed empty marker -> stripped cleanly with malformed status.
+    const t3 = connection.prompt(sessionId, [{ type: 'text', text: 'malformed' }])
+    await until(() => server.sent('turn/start').length === 3)
+    server.notify('turn/started', { threadId: sessionId, turn: turn('turn-3', 'inProgress') })
+    server.notify('item/completed', {
+      threadId: sessionId,
+      turnId: 'turn-3',
+      item: {
+        type: 'agentMessage',
+        id: 'm3',
+        text: 'Done.\n<!--kettu-next:   -->',
+      },
+    })
+    server.notify('turn/completed', { threadId: sessionId, turn: turn('turn-3', 'completed') })
+    expect((await t3).markerSuggestion).toEqual({ text: null, status: 'malformed' })
+
+    // 4. Multi-message turn: trailing plan update after final message keeps extracted marker.
+    const t4 = connection.prompt(sessionId, [{ type: 'text', text: 'multi-step' }])
+    await until(() => server.sent('turn/start').length === 4)
+    server.notify('turn/started', { threadId: sessionId, turn: turn('turn-4', 'inProgress') })
+    server.notify('item/agentMessage/delta', {
+      threadId: sessionId,
+      turnId: 'turn-4',
+      itemId: 'm4a',
+      delta: 'Checking file.\n',
+    })
+    server.notify('item/started', {
+      threadId: sessionId,
+      turnId: 'turn-4',
+      item: {
+        type: 'commandExecution',
+        id: 'cmd-1',
+        command: 'git status',
+        cwd: '/project',
+        status: 'inProgress',
+        commandActions: [],
+      },
+    })
+    await tick()
+    expect(agentMarkdowns(base).at(-1)).toBe('Checking file.\n')
+    server.notify('item/completed', {
+      threadId: sessionId,
+      turnId: 'turn-4',
+      item: {
+        type: 'commandExecution',
+        id: 'cmd-1',
+        command: 'git status',
+        cwd: '/project',
+        status: 'completed',
+        commandActions: [],
+      },
+    })
+    server.notify('item/completed', {
+      threadId: sessionId,
+      turnId: 'turn-4',
+      item: {
+        type: 'agentMessage',
+        id: 'm4b',
+        text: 'Updated the file.\n<!--kettu-next: Push the branch-->',
+      },
+    })
+    server.notify('turn/plan/updated', {
+      threadId: sessionId,
+      turnId: 'turn-4',
+      plan: [{ step: 'Fix issue', status: 'completed' }],
+    })
+    server.notify('turn/completed', { threadId: sessionId, turn: turn('turn-4', 'completed') })
+    expect((await t4).markerSuggestion).toEqual({ text: 'Push the branch', status: 'hit' })
+
+    // 5. Cancelled turn discards partial marker and returns no markerSuggestion.
+    const t5 = connection.prompt(sessionId, [{ type: 'text', text: 'cancel me' }])
+    await until(() => server.sent('turn/start').length === 5)
+    server.notify('turn/started', { threadId: sessionId, turn: turn('turn-5', 'inProgress') })
+    server.notify('item/agentMessage/delta', {
+      threadId: sessionId,
+      turnId: 'turn-5',
+      itemId: 'm5',
+      delta: 'Halfway done.\n<!--ke',
+    })
+    await tick()
+    server.notify('turn/completed', { threadId: sessionId, turn: turn('turn-5', 'interrupted') })
+    const res5 = await t5
+    expect(res5.stopReason).toBe('cancelled')
+    expect(res5.markerSuggestion).toBeUndefined()
+
+    // 6. Empty /compact turn omits markerSuggestion.
+    server.on('thread/compact/start', () => ({}))
+    const t6 = connection.prompt(sessionId, [{ type: 'text', text: '/compact' }])
+    await until(() => server.sent('thread/compact/start').length === 1)
+    server.notify('turn/started', { threadId: sessionId, turn: turn('turn-6', 'inProgress') })
+    server.notify('turn/completed', { threadId: sessionId, turn: turn('turn-6', 'completed') })
+    expect((await t6).markerSuggestion).toBeUndefined()
+
+    expect(agentMarkdowns(base)).toEqual([
+      'Plain answer.',
+      'All finished.',
+      'Done.',
+      'Checking file.\n',
+      'Updated the file.',
+      'Halfway done.',
+    ])
+    connection.close()
+  })
+
+  it('strips markers on loadSession replay, subagent streams, sideQuestion, and forkAtMessage text fallback', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/resume', ({ threadId }) =>
+      threadResponse(String(threadId), { cwd: '/project' }),
+    )
+    server.on('thread/items/list', ({ threadId }) => ({
+      data:
+        threadId === 'replayed-1'
+          ? [
+              {
+                turnId: 'turn-r1',
+                item: {
+                  type: 'userMessage',
+                  id: 'u1',
+                  content: [{ type: 'text', text: 'Question' }],
+                },
+              },
+              {
+                turnId: 'turn-r1',
+                item: {
+                  type: 'agentMessage',
+                  id: 'a1',
+                  text: 'Earlier answer.\n<!--kettu-next: Replayed marker-->',
+                },
+              },
+              {
+                turnId: 'turn-r2',
+                item: {
+                  type: 'agentMessage',
+                  id: 'a2',
+                  text: '```html\n<!--kettu-next: Inside code block-->\n```\n<!--kettu-next: Outside marker-->',
+                },
+              },
+            ]
+          : [],
+      nextCursor: null,
+    }))
+
+    // 1. Replay strips outside markers while preserving code blocks.
+    const replayTarget = threadTarget()
+    replayTarget.state.replaying = true
+    connection.register('replayed-1', replayTarget.target)
+    await connection.loadSession('replayed-1', '/project')
+    replayTarget.state.replaying = false
+    expect(agentMarkdowns(replayTarget)).toEqual([
+      'Earlier answer.',
+      '```html\n<!--kettu-next: Inside code block-->\n```',
+    ])
+
+    // 2. forkAtMessage text fallback still resolves the turn using stripped markdown.
+    await connection.forkSession(
+      'replayed-1',
+      '/project',
+      {},
+      {
+        messageId: 'unknown-id',
+        text: 'Earlier answer.',
+        occurrence: 1,
+      },
+    )
+    expect(server.sent('thread/fork')[0]).toMatchObject({
+      threadId: 'replayed-1',
+      lastTurnId: 'turn-r1',
+    })
+
+    // 3. Subagent stream strips markers cleanly without emitting suggestions.
+    server.notify('thread/started', {
+      thread: {
+        id: 'child-1',
+        cwd: '/project',
+        source: { subAgent: { thread_spawn: { parent_thread_id: 'replayed-1' } } },
+      },
+    })
+    const childTarget = threadTarget()
+    connection.register('child-1', childTarget.target)
+    server.notify('turn/started', { threadId: 'child-1', turn: turn('child-t1', 'inProgress') })
+    server.notify('item/agentMessage/delta', {
+      threadId: 'child-1',
+      turnId: 'child-t1',
+      itemId: 'cm-1',
+      delta: 'Subagent done.\n<!--kettu-next: Never leak-->',
+    })
+    server.notify('item/completed', {
+      threadId: 'child-1',
+      turnId: 'child-t1',
+      item: {
+        type: 'agentMessage',
+        id: 'cm-1',
+        text: 'Subagent done.\n<!--kettu-next: Never leak-->',
+      },
+    })
+    server.notify('turn/completed', { threadId: 'child-1', turn: turn('child-t1', 'completed') })
+    await tick()
+    expect(agentMarkdowns(childTarget)).toEqual(['Subagent done.'])
+
+    // 4. sideQuestion strips trailing markers inherited from parent developerInstructions.
+    const sideTexts: string[] = []
+    const sidePromise = connection.sideQuestion(
+      'replayed-1',
+      {
+        question: 'Where is foo?',
+        history: [],
+        options: { suggestMarkerPrompt: SUGGEST_MARKER_PROMPT },
+      },
+      { text: (t) => sideTexts.push(t), step: () => {} },
+      new AbortController().signal,
+    )
+    await until(() => server.sent('turn/start').length === 1)
+    const sideThreadId = String(server.sent('turn/start')[0]!.threadId)
+    server.notify('turn/started', { threadId: sideThreadId, turn: turn('turn-1', 'inProgress') })
+    for (const delta of ['It is in foo.ts.', '\n<!--ket', 'tu-next: Open foo.ts-->']) {
+      server.notify('item/agentMessage/delta', {
+        threadId: sideThreadId,
+        turnId: 'turn-1',
+        itemId: 'sm-1',
+        delta,
+      })
+      await tick()
+      for (const seen of sideTexts) {
+        expect(seen).not.toContain('<!--')
+        expect(seen).not.toContain('kettu-next')
+      }
+    }
+    server.notify('item/completed', {
+      threadId: sideThreadId,
+      turnId: 'turn-1',
+      item: {
+        type: 'agentMessage',
+        id: 'sm-1',
+        text: 'It is in foo.ts.\n<!--kettu-next: Open foo.ts-->',
+      },
+    })
+    server.notify('turn/completed', { threadId: sideThreadId, turn: turn('turn-1', 'completed') })
+    const sideResult = await sidePromise
+    expect(sideResult.text).toBe('It is in foo.ts.')
+    connection.close()
   })
 })

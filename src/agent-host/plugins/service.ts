@@ -1250,7 +1250,7 @@ export class PluginsService {
     return true
   }
 
-  /** 导出供配置 E2EE 云同步使用的已安装插件快照，并附带原生二进制/本地命令特征标记。 */
+  /** 导出供配置 E2EE 云同步使用的已安装插件快照，并附带原生能力/原生二进制/本地命令特征标记。 */
   async listForSync(): Promise<HostSyncInstalledPlugin[]> {
     const file = await this.load()
     const records = Object.values(file.plugins).sort((a, b) =>
@@ -1263,8 +1263,10 @@ export class PluginsService {
         out.push(base)
         continue
       }
+      const hasNative = record.contents.native === true
       const hasStdio = record.contents.servers.some((server) => server.type === 'stdio')
-      const hasNativeBinary = hasStdio || (await packageDirHasNativeBinary(this.packageDir(record)))
+      const hasNativeBinary =
+        hasNative || hasStdio || (await packageDirHasNativeBinary(this.packageDir(record)))
       out.push(hasNativeBinary ? { ...base, hasNativeBinary: true } : base)
     }
     return out
@@ -1618,7 +1620,7 @@ export class PluginsService {
       this.save()
       return
     }
-    await this.put(record.id, record.source, fetched, record, true)
+    await this.put(record.id, record.source, fetched, record, true, !agreed)
     if (record.source.kind === 'kettu' && fetched.revision) {
       this.deps.count?.(record.source.id, fetched.revision, 'update')
     }
@@ -1655,6 +1657,7 @@ export class PluginsService {
     fetched: Fetched,
     before: PluginRecord | undefined,
     keep: boolean,
+    automatic = false,
   ): Promise<PluginRecord> {
     const was = before ? await this.snapshot(before) : null
     const file = await this.load()
@@ -1713,7 +1716,12 @@ export class PluginsService {
       throw error
     }
     const old = was
-      ? { dir: was.dir, version: was.contents.version, revision: record.revision }
+      ? {
+          dir: was.dir,
+          version: was.contents.version,
+          revision: record.revision,
+          ...(automatic ? { automatic: true } : {}),
+        }
       : null
     const stale = record.previous?.dir
     record.previous = keep && old ? old : null
@@ -2018,7 +2026,11 @@ export class PluginsService {
         workflows: [...record.kept.workflows],
       },
       previous: record.previous
-        ? { version: record.previous.version, revision: record.previous.revision }
+        ? {
+            version: record.previous.version,
+            revision: record.previous.revision,
+            ...(record.previous.automatic ? { automatic: true } : {}),
+          }
         : null,
       held: record.held,
       availableUpdate: record.availableUpdate ?? null,

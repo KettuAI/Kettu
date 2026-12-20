@@ -195,6 +195,7 @@ export function resolvePushTarget(
   entries: readonly [string, string][],
   branch: string,
   gitlabOptions?: ParseGitlabRemoteOptions,
+  remoteBranchExists = false,
 ): PushTarget {
   const urls = remoteUrls(entries)
   const upstreamRemote = lastValue(entries, `branch.${branch}.remote`)
@@ -219,7 +220,9 @@ export function resolvePushTarget(
   const upstreamBranch = merge?.startsWith('refs/heads/') ? merge.slice('refs/heads/'.length) : null
   if (upstreamRemote !== remote || upstreamBranch === null) {
     // A first push, or a push to another remote than the upstream's, goes to the same name.
-    return to(branch, upstreamRemote === undefined)
+    // When `refs/remotes/<remote>/<branch>` already exists locally, the branch is already on the
+    // target remote even without local `branch.<name>.remote` tracking configuration.
+    return to(branch, upstreamRemote === undefined && !remoteBranchExists)
   }
   const mode = lastValue(entries, 'push.default') ?? 'simple'
   if (mode === 'upstream' || mode === 'tracking') return to(upstreamBranch, false)
@@ -637,6 +640,7 @@ export function parseNumstat(output: string): NumstatEntry[] {
 export function withLineCounts(files: ChangedFile[], numstat: NumstatEntry[]): ChangedFile[] {
   const counts = new Map(numstat.map((entry) => [entry.path, entry]))
   return files.map((file) => {
+    if (file.status === 'untracked') return file
     const count = counts.get(file.path)
     return count ? { ...file, insertions: count.insertions, deletions: count.deletions } : file
   })
@@ -647,6 +651,11 @@ export interface PorcelainFiles {
   files: ChangedFile[]
   /** The paths of `files` that are submodules, whatever their status. */
   submodules: Set<string>
+  /**
+   * Non-submodule paths that simultaneously have a staged deletion (`1 D.`) in the index and an
+   * exact same-path untracked file (`?`) in the working tree (e.g. after `git rm --cached`).
+   */
+  stagedDeletedWithUntracked: Set<string>
 }
 
 /** Lists the changed files of `git status --porcelain=v2 -z`. */
@@ -654,6 +663,8 @@ export function parsePorcelainFiles(output: string): PorcelainFiles {
   const records = output.split('\0')
   const files: ChangedFile[] = []
   const submodules = new Set<string>()
+  const stagedDeleted = new Set<string>()
+  const untracked = new Set<string>()
   for (let i = 0; i < records.length; i++) {
     const record = records[i]!
     // A 1, 2 or u record's <sub> field reads "S<c><m><u>" for a submodule, "N..." otherwise.
@@ -673,6 +684,7 @@ export function parsePorcelainFiles(output: string): PorcelainFiles {
         if (path) {
           files.push({ path, oldPath: null, status, insertions: null, deletions: null })
           if (submodule) submodules.add(path)
+          else if (xy === 'D.') stagedDeleted.add(path)
         }
         break
       }
@@ -704,18 +716,24 @@ export function parsePorcelainFiles(output: string): PorcelainFiles {
       }
       case '?':
         if (record.length > 2) {
+          const path = record.slice(2)
           files.push({
-            path: record.slice(2),
+            path,
             oldPath: null,
             status: 'untracked',
             insertions: null,
             deletions: null,
           })
+          if (!path.endsWith('/')) untracked.add(path)
         }
         break
     }
   }
-  return { files, submodules }
+  const stagedDeletedWithUntracked = new Set<string>()
+  for (const path of stagedDeleted) {
+    if (untracked.has(path)) stagedDeletedWithUntracked.add(path)
+  }
+  return { files, submodules, stagedDeletedWithUntracked }
 }
 
 export interface PorcelainEntries {
@@ -785,6 +803,24 @@ export interface CommitHeader {
 }
 
 const OID_RE = /^[0-9a-f]{40,64}$/
+
+/**
+ * Extracts the commit OID for `expectedRef` from
+ * `git for-each-ref --format=%(refname)%00%(objecttype)%00%(objectname)%00%(symref)`.
+ * Requires an exact case-sensitive refname match (preventing prefix and case-folded collisions)
+ * and ignores symbolic refs and non-commit objects.
+ */
+export function parseExactCommitRefOid(output: string, expectedRef: string): string | null {
+  for (const rawLine of output.split('\n')) {
+    const line = rawLine.replace(/\r$/, '')
+    if (!line) continue
+    const [refname = '', objectType = '', oid = '', symref = ''] = line.split('\0')
+    if (refname === expectedRef && objectType === 'commit' && symref === '' && OID_RE.test(oid)) {
+      return oid
+    }
+  }
+  return null
+}
 
 function parseParentOids(raw: string): string[] {
   const trimmed = raw.trim()

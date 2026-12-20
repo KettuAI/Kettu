@@ -41,6 +41,7 @@ export type SyncUnavailableScope =
   | 'tasksBoard'
   | 'secrets.marketKeys'
   | 'secrets.ssh'
+  | 'secrets.ownRelay'
   | 'secrets.cloudflare'
   | 'hostsNetwork.hostAliases'
 
@@ -74,9 +75,9 @@ export interface HostSyncCustomSkillItem {
   files: Array<{ relativePath: string; content: string }>
 }
 
-/** 附带原生二进制/本地命令特征标记的已安装插件快照（供主进程 S6 门禁识别）。 */
+/** 附带原生能力/原生二进制/本地命令特征标记的已安装插件快照（供主进程 S6 门禁识别）。 */
 export interface HostSyncInstalledPlugin extends InstalledKettuPlugin {
-  /** 插件包内是否包含原生二进制或本地 stdio MCP 命令。 */
+  /** 插件是否声明原生能力（`contents.native`），或包含原生二进制/本地 stdio MCP 命令。 */
   hasNativeBinary?: boolean
 }
 
@@ -146,6 +147,7 @@ export interface HostSyncRoutineItem {
   scope: PermissionScope
   permissionMode?: Routine['permissionMode']
   allowSubsessions?: boolean
+  reportPolicy?: Routine['reportPolicy']
   timeLimitMinutes: TimeLimitMinutes
   keptRunSessions: Routine['keptRunSessions']
   /** 远端模板恒为 false，跨机应用时绝不允许自动激活重复触发。 */
@@ -292,11 +294,17 @@ export interface HostSyncApplyItemOutcome {
 /** Per-category apply outcomes aligned 1:1 with the corresponding `HostSyncApplyRequest` arrays. */
 export interface HostSyncApplyOutcomes {
   customSkillUpserts?: HostSyncApplyItemOutcome[]
+  customSkillDeletes?: HostSyncApplyItemOutcome[]
   pluginUpserts?: HostSyncApplyItemOutcome[]
+  pluginDeletes?: HostSyncApplyItemOutcome[]
   botUpserts?: HostSyncApplyItemOutcome[]
+  botDeletes?: HostSyncApplyItemOutcome[]
   routineUpserts?: HostSyncApplyItemOutcome[]
+  routineDeletes?: HostSyncApplyItemOutcome[]
   providerUpserts?: HostSyncApplyItemOutcome[]
+  providerDeletes?: HostSyncApplyItemOutcome[]
   memoryUpserts?: HostSyncApplyItemOutcome[]
+  memoryDeletes?: HostSyncApplyItemOutcome[]
   projectMetaUpserts?: HostSyncApplyItemOutcome[]
 }
 

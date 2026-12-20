@@ -13,6 +13,7 @@ import {
   CONFIG_SYNC_CORE_DOMAINS,
   CONFIG_SYNC_OPTIONAL_KEYS,
   isOwnRelaySyncBackendId,
+  LOCAL_SYNC_ACCOUNT_ID,
   OFFICIAL_SYNC_BACKEND_ID,
   OWN_RELAY_SYNC_BACKEND_ID,
   ownRelaySyncBackendId,
@@ -35,6 +36,7 @@ import {
   type ConfigSyncState,
   type ConfigSyncTakeoverBotResult,
   type SyncBackendUnavailableReason,
+  type SyncBackupSnapshot,
   type SyncConflictCopy,
   type SyncOptionalDomains,
   type SyncPeerChangeNotification,
@@ -68,7 +70,7 @@ const OFFICIAL_BACKEND_ID = OFFICIAL_SYNC_BACKEND_ID
 const FREE_DEFAULT_QUOTA_BYTES = 1 * 1024 * 1024 * 1024
 const PRO_DEFAULT_QUOTA_BYTES = 20 * 1024 * 1024 * 1024
 const HANDOFF_TTL_MS = 60_000
-const LOCAL_ACCOUNT_FALLBACK = '__local__'
+const LOCAL_ACCOUNT_FALLBACK = LOCAL_SYNC_ACCOUNT_ID
 
 const DEFAULT_CORE_DOMAINS: Record<ConfigSyncCoreDomain, boolean> = {
   settings: true,
@@ -1511,6 +1513,7 @@ export class ConfigSyncService {
         isSyncEnabled: () => !this.stopped && this.config.enabled,
         maxBackups: SYNC_MAX_BACKUPS,
         now: this.now,
+        ...(this.deps.log ? { log: this.deps.log } : {}),
       })
 
       this.reconcilePeerListening(nextManager)
@@ -1598,7 +1601,15 @@ export class ConfigSyncService {
       : { objectCount: 0, syncedDomainCount: 0 }
     const pendingApprovals = manager ? await manager.listPendingApprovals() : []
     const rawConflicts = manager ? await manager.listConflicts() : []
-    const snapshots = manager ? await manager.listBackups() : []
+    let snapshots: SyncBackupSnapshot[] = []
+    let backupListError: string | null = null
+    if (manager) {
+      try {
+        snapshots = await manager.listBackups()
+      } catch (error) {
+        backupListError = error instanceof Error ? error.message : String(error)
+      }
+    }
     const remoteBotBackups = manager ? await manager.listRemoteBotBackups() : []
     const localDeviceName = this.deps.getDeviceName()
 
@@ -1685,6 +1696,7 @@ export class ConfigSyncService {
         (this.config.enabled ? backendUnavailableError : null) ??
         this.lastError ??
         summary?.error ??
+        backupListError ??
         null,
     }
   }

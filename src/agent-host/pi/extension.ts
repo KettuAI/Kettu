@@ -189,8 +189,58 @@ function parse(text) {
   }
 }
 
+// Placeholder UUIDs (e.g. "<uuid>" or "<uuid>-0") emitted by some gateways when no native
+// encrypted reasoning payload exists are not replayable encrypted_content.
+const PLACEHOLDER_ENCRYPTED_CONTENT_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:-\\d+)?$/i
+
 function isReasoningTextPart(part) {
   return Boolean(part && typeof part === 'object' && part.type === 'reasoning_text')
+}
+
+function hasReplayableSummary(summary) {
+  if (!Array.isArray(summary) || summary.length === 0) return false
+  for (const part of summary) {
+    if (isReasoningTextPart(part)) continue
+    if (typeof part === 'string' && part.trim().length > 0) return true
+    if (
+      part &&
+      typeof part === 'object' &&
+      typeof part.text === 'string' &&
+      part.text.trim().length > 0
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+function hasReplayableEncryptedContent(encryptedContent) {
+  if (typeof encryptedContent !== 'string') return false
+  const trimmed = encryptedContent.trim()
+  return trimmed.length > 0 && !PLACEHOLDER_ENCRYPTED_CONTENT_RE.test(trimmed)
+}
+
+function hasNonEmptyReasoningText(content) {
+  for (const part of content) {
+    if (isReasoningTextPart(part) && typeof part.text === 'string' && part.text.trim().length > 0) {
+      return true
+    }
+  }
+  return false
+}
+
+function hasReplayableContentParts(parts) {
+  for (const part of parts) {
+    if (typeof part === 'string' && part.trim().length > 0) return true
+    if (!part || typeof part !== 'object') continue
+    if (typeof part.text === 'string') {
+      if (part.text.trim().length > 0) return true
+      continue
+    }
+    return true
+  }
+  return false
 }
 
 function sanitizeContentArray(content) {
@@ -223,16 +273,31 @@ function sanitizeMessageList(items, isResponsesInput) {
       next.push(item)
       continue
     }
-    changed = true
     if (isResponsesInput && item.type === 'reasoning') {
-      if (filtered.length > 0) {
+      if (hasReplayableContentParts(filtered)) {
+        changed = true
         next.push({ ...item, content: filtered })
-      } else {
+      } else if (hasReplayableSummary(item.summary)) {
+        changed = true
         const { content: _removed, ...rest } = item
         next.push(rest)
+      } else if (hasNonEmptyReasoningText(item.content)) {
+        // Summary is empty and reasoning_text is the only readable reasoning content; keep the
+        // item intact so Responses gateways without native summary/encrypted_content (or with
+        // placeholder values) do not reject history replay with HTTP 400.
+        next.push(item)
+      } else if (hasReplayableEncryptedContent(item.encrypted_content)) {
+        changed = true
+        const { content: _removed, ...rest } = item
+        next.push(rest)
+      } else {
+        // No summary, no readable reasoning_text, and no replayable encrypted_content:
+        // drop the empty reasoning shell rather than emitting an unreplayable summary: [] item.
+        changed = true
       }
       continue
     }
+    changed = true
     if (filtered.length > 0) {
       next.push({ ...item, content: filtered })
     } else if (Array.isArray(item.tool_calls) && item.tool_calls.length > 0) {
@@ -244,7 +309,8 @@ function sanitizeMessageList(items, isResponsesInput) {
 
 // Strip \`type: 'reasoning_text'\` content blocks before sending requests to OpenAI-compatible
 // endpoints/gateways (e.g. Responses-to-Chat routers) that reject replayed reasoning_text parts
-// with HTTP 400 validation errors.
+// with HTTP 400 validation errors, while preserving Responses reasoning items whose only
+// replayable reasoning content lives in \`reasoning_text\`.
 function sanitizeProviderPayload(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined
   const nextInput = Array.isArray(payload.input) ? sanitizeMessageList(payload.input, true) : null

@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useEffectEvent, useId, useMemo, useRef } from 'react'
 import { ArrowTurnBackwardIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { referencedModelMentions } from '@shared/model-mentions'
 import { referencedDraftSessionMentions } from '@shared/prompt-stash'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { dismissToast, toast, undoToast } from '@renderer/components/ui/toast'
@@ -43,6 +44,7 @@ import { draftBrowserAnnotations, setDraftBrowserAnnotations } from './browser-a
 import { draftDelegateTarget, setDraftDelegateTarget } from './delegation'
 import { draftQuotes, referencedDraftQuotes, setDraftQuotes } from './draft-quotes'
 import { flushDraft, hasMessage } from './drafts'
+import { draftModelMentions, setDraftModelMentions } from './model-mentions'
 import { draftMentions, setDraftMentions } from './plugin-mentions'
 import { draftSessionMentions, setDraftSessionMentions } from './session-mentions'
 import { useBoxText, type PromptBoxState } from './use-prompt-box'
@@ -278,6 +280,7 @@ export function usePromptStash({
     const mentions = draftMentions(box.draft)
     const quotes = referencedDraftQuotes(text, draftQuotes(box.draft))
     const sessionMentions = referencedDraftSessionMentions(text, draftSessionMentions(box.draft))
+    const modelMentions = referencedModelMentions(text, draftModelMentions(box.draft))
     const artifacts = draftArtifactAttachments(box.draft)
     const browserAnnotations = draftBrowserAnnotations(box.draft)
     const delegateTarget = draftDelegateTarget(box.draft)
@@ -288,6 +291,7 @@ export function usePromptStash({
       mentions,
       quotes,
       sessionMentions,
+      modelMentions,
       artifacts,
       browserAnnotations,
       delegateTarget,
@@ -320,6 +324,7 @@ export function usePromptStash({
       setDraftQuotes(box.draft, restored.quotes)
       setDraftMentions(box.draft, restored.mentions)
       setDraftSessionMentions(box.draft, restored.sessionMentions)
+      setDraftModelMentions(box.draft, restored.modelMentions ?? [])
       setDraftArtifactAttachments(box.draft, restored.artifacts)
       setDraftBrowserAnnotations(box.draft, restored.browserAnnotations)
       setDraftDelegateTarget(box.draft, resolveRestoredDelegateTarget(restored, scopeKey))

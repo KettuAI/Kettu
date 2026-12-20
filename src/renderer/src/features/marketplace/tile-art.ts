@@ -38,6 +38,7 @@ import {
   SmartPhone01Icon,
   SparklesIcon,
   TestTube01Icon,
+  WorkflowSquare03Icon,
   Wrench01Icon,
   Xls01Icon,
 } from '@hugeicons/core-free-icons'
@@ -46,6 +47,7 @@ import type { McpSpec, PluginHarness } from '@shared/marketplace'
 import { inferSkillScenario, type SkillScenario } from '@shared/marketplace-discover'
 import type { WireWorkflowEntry } from '@shared/workflow'
 import { kettuId, type CommunityItem } from '@shared/market-community'
+import klingUrl from '@lobehub/icons-static-svg/icons/kling-color.svg'
 import { brandMark, type Mark } from './brand-marks'
 import { pluginName } from './model'
 
@@ -166,7 +168,7 @@ export function communitySubject(
     )
   }
   if (item.kind === 'workflow') return workflowSubject({ id: item.slug, source: 'community' })
-  if (item.kind === 'theme') return themeSubject(item.slug)
+  if (item.kind === 'theme' || item.kind === 'avatar-pack') return themeSubject(item.slug)
   if (item.kind === 'agent-plugin') {
     return kettuPluginSubject({ name: item.slug, official, icon: item.icon })
   }
@@ -266,7 +268,7 @@ const HARNESS_COLOR: Record<PluginHarness, string> = {
 }
 
 type Art =
-  | { type: 'image'; src: string }
+  | { type: 'image'; src: string; inset?: boolean }
   | { type: 'mark'; mark: Mark }
   | { type: 'glyph'; icon: IconSvgElement; color: string; neutral?: boolean }
 
@@ -307,8 +309,46 @@ const BRAND_ALIASES: Record<string, string> = {
   'chrome-devtools': 'chrome',
   'chrome-devtools-mcp': 'chrome',
   githubcopilot: 'github',
+  klingai: 'kling',
   postgres: 'postgresql',
   mongo: 'mongodb',
+}
+
+// Bundled raster/color SVG brand icons for curated services that do not use monochrome Simple Icons.
+const BRAND_IMAGES: Readonly<Record<string, string>> = {
+  kling: klingUrl,
+}
+
+function brandImage(brand: string | null | undefined): string | null {
+  if (!brand) return null
+  const normalized = brand.trim().toLowerCase()
+  if (!normalized) return null
+  const resolved = BRAND_ALIASES[normalized] ?? normalized
+  return Object.hasOwn(BRAND_IMAGES, resolved) ? BRAND_IMAGES[resolved]! : null
+}
+
+function inferBrandImage(text: string | null | undefined): string | null {
+  if (!text) return null
+  const normalized = text.trim().toLowerCase()
+  if (!normalized) return null
+  const direct = brandImage(normalized)
+  if (direct) return direct
+  for (const segment of normalized.split(/[/:._-]+/).filter(Boolean)) {
+    const found = brandImage(segment)
+    if (found) return found
+  }
+  return null
+}
+
+function inferBrandImageFromSite(site: string | null | undefined): string | null {
+  if (!site) return null
+  const host = URL.parse(site)?.hostname.toLowerCase()
+  if (!host) return null
+  for (const label of host.split('.')) {
+    const found = brandImage(label)
+    if (found) return found
+  }
+  return null
 }
 
 function inferBrandToken(text: string | null | undefined): Mark | null {
@@ -345,6 +385,72 @@ function inferBrandFromSite(site: string | null | undefined): Mark | null {
   return null
 }
 
+export type FeaturedCoverArt =
+  | { color: string; type: 'mark'; mark: Mark }
+  | { color: string; type: 'glyph'; icon: IconSvgElement }
+
+const DARK_MONOCHROME_TILES = new Set([
+  'var(--brand-github)',
+  'var(--brand-vercel)',
+  'var(--brand-supabase-tile)',
+  'var(--brand-clickhouse-tile)',
+])
+
+function markCoverColor(mark: Mark): string {
+  if (mark.tile && !DARK_MONOCHROME_TILES.has(mark.tile)) return mark.tile
+  if (mark.ink && mark.ink !== 'currentColor' && mark.ink !== 'var(--brand-tile-ink)') {
+    return mark.ink
+  }
+  const pathFill = mark.paths.find((p) => p.fill && p.fill !== 'var(--brand-chrome-ring)')?.fill
+  if (pathFill) return pathFill
+  return 'var(--fill-ink)'
+}
+
+/** Accent color and faint background watermark glyph for a Discover Featured card cover. */
+export function featuredCoverArt(subject: TileSubject): FeaturedCoverArt {
+  const art = tileArt(subject)
+  if (art.type === 'mark') {
+    return { color: markCoverColor(art.mark), type: 'mark', mark: art.mark }
+  }
+  if (art.type === 'glyph') {
+    const icon = subject.kind === 'workflow' ? WorkflowSquare03Icon : art.icon
+    const color = art.neutral ? 'var(--tile-slate)' : art.color
+    return { color, type: 'glyph', icon }
+  }
+  if (subject.kind === 'kettu-plugin') {
+    if (subject.marks) {
+      const mark = brandMark(subject.name) ?? inferBrandToken(subject.name)
+      if (mark) return { color: markCoverColor(mark), type: 'mark', mark }
+    }
+    const lower = subject.name.toLowerCase()
+    if (/telegram|feishu|lark|discord|slack|wechat|wecom|qq|channel|bot/.test(lower)) {
+      return { color: 'var(--tile-sky)', type: 'glyph', icon: Message01Icon }
+    }
+    if (/pulse|usage|island|monitor|metric/.test(lower)) {
+      return { color: 'var(--tile-cyan)', type: 'glyph', icon: Analytics01Icon }
+    }
+  }
+  const fallbackName =
+    subject.kind === 'kettu-plugin'
+      ? subject.name
+      : subject.kind === 'mcp'
+        ? subject.id
+        : subject.kind === 'theme'
+          ? subject.name
+          : 'item'
+  const fallbackIcon =
+    subject.kind === 'kettu-plugin' || subject.kind === 'plugin'
+      ? PuzzleIcon
+      : subject.kind === 'mcp'
+        ? PlugSocketIcon
+        : subject.kind === 'workflow'
+          ? WorkflowSquare03Icon
+          : subject.kind === 'theme'
+            ? PaintBoardIcon
+            : SparklesIcon
+  return { color: nameColor(fallbackName), type: 'glyph', icon: fallbackIcon }
+}
+
 export function tileArt(subject: TileSubject): Art {
   if (subject.kind === 'kettu-plugin') {
     if (subject.icon) return { type: 'image', src: subject.icon }
@@ -362,6 +468,12 @@ export function tileArt(subject: TileSubject): Art {
       inferBrandToken(subject.id) ??
       inferBrandFromSite(subject.site)
     if (mark) return { type: 'mark', mark }
+    const image =
+      brandImage(subject.brand) ??
+      inferBrandImage(subject.name) ??
+      inferBrandImage(subject.id) ??
+      inferBrandImageFromSite(subject.site)
+    if (image) return { type: 'image', src: image, inset: true }
     const glyph = SERVERS[subject.id]
     return glyph
       ? { type: 'glyph', icon: glyph.icon, color: glyph.color ?? 'var(--tile-slate)' }

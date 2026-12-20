@@ -26,6 +26,7 @@ import {
   type SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
 import {
+  CONFIG_SYNC_DOMAINS,
   DEFAULT_SYNC_OPTIONAL_DOMAINS,
   type ConfigSyncDomain,
   type SyncOptionalDomains,
@@ -134,6 +135,8 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.colorTheme',
   'appearance.themeMix',
   'appearance.appIcon',
+  // Note: appearance.macSyncAppBundleIcon stays local-only because writing custom icon metadata
+  // onto a macOS .app bundle affects strict codesign verification and must be opted into per Mac.
   // Note: appearance.trayIconStyle and appearance.trayIconColor stay local-only so a Windows
   // colored tray choice does not overwrite a macOS monochrome template preference across machines.
   'appearance.effortStyle',
@@ -263,7 +266,8 @@ const SENSITIVE_QUERY_KEYS = new Set([
 ])
 
 const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
+  /^[ \t>]*-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----/m,
+  /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----(?:(?:\\r)?\\n|\s)+(?:Proc-Type:[ \t]*[^\s\\]{1,64}(?:(?:\\r)?\\n|\s)+)?(?:DEK-Info:[ \t]*[^\s\\]{1,128}(?:(?:\\r)?\\n|\s)+)?[A-Za-z0-9+/=]{32,}/,
   /^Bearer\s+\S{8,}/i,
   /^Basic\s+[A-Za-z0-9+/=]{8,}/i,
   /^sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}/,
@@ -277,7 +281,7 @@ const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
 const SENSITIVE_CLI_FLAG_RE =
   /^--?(?:api[-_]?key|token|access[-_]?token|secret|password|passwd|auth[-_]?token|bearer|client[-_]?secret)(?:=(.*))?$/i
 
-const FORBIDDEN_LEAK_KEYS = new Set([
+const FORBIDDEN_SECRET_KEYS = new Set([
   'apikey',
   'api_key',
   'gatewaykey',
@@ -299,6 +303,9 @@ const FORBIDDEN_LEAK_KEYS = new Set([
   'client_secret',
   'secrets',
   'secretvalues',
+])
+
+const FORBIDDEN_HOST_LOCAL_KEYS = new Set([
   'memory',
   'memories',
   'conversations',
@@ -312,6 +319,8 @@ const FORBIDDEN_LEAK_KEYS = new Set([
   'keyfilepath',
   'agentsocketpath',
 ])
+
+const FORBIDDEN_LEAK_KEYS = new Set([...FORBIDDEN_SECRET_KEYS, ...FORBIDDEN_HOST_LOCAL_KEYS])
 
 /** 跨机归一化后的项目作用域标识（绝不含本机绝对路径）。 */
 export interface PortableProjectRef {
@@ -531,6 +540,7 @@ export interface PortableRoutineItem {
   scope: PermissionScope
   permissionMode?: Routine['permissionMode']
   allowSubsessions?: boolean
+  reportPolicy?: Routine['reportPolicy']
   timeLimitMinutes: TimeLimitMinutes
   keptRunSessions: Routine['keptRunSessions']
   /** 远端模板恒为 false，跨机应用时绝不允许自动激活重复触发。 */
@@ -779,6 +789,7 @@ export interface LocalSyncInput {
 }
 
 export interface SyncProviderOptions {
+  enabledDomains?: readonly ConfigSyncDomain[]
   optionalDomains?: Partial<SyncOptionalDomains>
   projectNormalizer?: ProjectPathNormalizer
   maxSkillFileBytes?: number
@@ -786,6 +797,11 @@ export interface SyncProviderOptions {
   maxCommandRoleBytes?: number
   maxWorkflowBytes?: number
   maxThemeTweakBytes?: number
+}
+
+export interface SkippedSensitiveSyncItem {
+  domain: ConfigSyncDomain
+  itemId: string
 }
 
 export interface ExportedSyncItems {
@@ -807,6 +823,8 @@ export interface ExportedSyncItems {
   unavailableScopes?: SyncUnavailableScope[]
   /** 仅当本地存在加载失败的主题文件时附带，用于跳过对应主题的删除墓碑判定。 */
   failedThemeIds?: string[]
+  /** Items skipped due to secret-like content so sync never tombstones remote copies. */
+  skippedSensitiveItems?: SkippedSensitiveSyncItem[]
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -955,7 +973,8 @@ export function applyPortableSettings<T extends Record<string, unknown>>(
 
 /** 检测键名（环境变量名、HTTP 请求头、插件设置键）是否疑似敏感凭据。 */
 export function isSensitiveFieldName(name: string): boolean {
-  return SENSITIVE_NAME_RE.test(name.trim())
+  const trimmed = name.trim()
+  return FORBIDDEN_SECRET_KEYS.has(trimmed.toLowerCase()) || SENSITIVE_NAME_RE.test(trimmed)
 }
 
 /** 检测字符串值是否呈现私钥、Bearer/Basic 鉴权或常见 API 密钥格式特征。 */
@@ -1473,6 +1492,9 @@ export function sanitizePluginItem(
       strippedSecretSetting = true
       continue
     }
+    if (typeof val !== 'string' && typeof val !== 'boolean') {
+      continue
+    }
     if (typeof val === 'string' && looksLikeSecretValue(val)) {
       strippedSecretSetting = true
       continue
@@ -1485,6 +1507,7 @@ export function sanitizePluginItem(
 
   const hasNativeBinary =
     ('hasNativeBinary' in plugin && plugin.hasNativeBinary === true) ||
+    plugin.contents?.native === true ||
     (plugin.contents?.servers ?? []).some((server) => server.type === 'stdio')
 
   const stableId = source.kind === 'kettu' ? `kettu:${source.id}` : `github:${source.url}`
@@ -1603,6 +1626,7 @@ export function sanitizeRoutineTemplate(routine: Routine): PortableRoutineItem {
     ...(routine.allowSubsessions !== undefined
       ? { allowSubsessions: Boolean(routine.allowSubsessions) }
       : {}),
+    ...(routine.reportPolicy !== undefined ? { reportPolicy: routine.reportPolicy } : {}),
     timeLimitMinutes: routine.timeLimitMinutes,
     keptRunSessions: routine.keptRunSessions,
     enabled: false,
@@ -1763,11 +1787,79 @@ export function sanitizeModelProviderStructure(provider: ModelProvider): Portabl
   }
 }
 
+export interface SensitiveLeakScanOptions {
+  domain?: ConfigSyncDomain
+}
+
+function isPortablePluginRecord(node: Record<string, unknown>): boolean {
+  if (typeof node.id !== 'string' || typeof node.name !== 'string') return false
+  if (typeof node.enabled !== 'boolean' || typeof node.hasScript !== 'boolean') return false
+  if (typeof node.needsCredentials !== 'boolean') return false
+  if (!Array.isArray(node.permissions) || !isRecord(node.values)) return false
+  if (!isRecord(node.source)) return false
+  return node.source.kind === 'kettu' || node.source.kind === 'github'
+}
+
 /**
  * 深度扫描任意待同步载荷中是否意外残留红线字段名或密钥/私钥明文，返回所有命中路径。
  */
-export function scanForSensitiveLeaks(payload: unknown, basePath = '$'): string[] {
+export function scanForSensitiveLeaks(
+  payload: unknown,
+  basePath = '$',
+  options?: SensitiveLeakScanOptions,
+): string[] {
   const findings: string[] = []
+  const allowPluginMaps = options?.domain === undefined || options.domain === 'plugins'
+
+  const visitPluginValues = (node: Record<string, unknown>, path: string): void => {
+    for (const [key, val] of Object.entries(node)) {
+      const childPath = `${path}.${key}`
+      const lower = key.toLowerCase()
+      if (FORBIDDEN_SECRET_KEYS.has(lower) || isSensitiveFieldName(key)) {
+        findings.push(`${childPath}: forbidden key`)
+        continue
+      }
+      if (typeof val === 'string') {
+        if (looksLikeSecretValue(val)) {
+          findings.push(`${childPath}: value matches secret pattern`)
+        }
+        continue
+      }
+      if (typeof val === 'boolean') {
+        continue
+      }
+      if (FORBIDDEN_LEAK_KEYS.has(lower)) {
+        findings.push(`${childPath}: forbidden key`)
+        continue
+      }
+      visit(val, childPath)
+    }
+  }
+
+  const visitPluginChannelKinds = (node: Record<string, unknown>, path: string): void => {
+    for (const [key, val] of Object.entries(node)) {
+      const childPath = `${path}.${key}`
+      const lower = key.toLowerCase()
+      if (FORBIDDEN_SECRET_KEYS.has(lower)) {
+        findings.push(`${childPath}: forbidden key`)
+        continue
+      }
+      if (Array.isArray(val) && val.every((entry) => typeof entry === 'string')) {
+        val.forEach((entry, index) => {
+          if (looksLikeSecretValue(entry)) {
+            findings.push(`${childPath}[${index}]: value matches secret pattern`)
+          }
+        })
+        continue
+      }
+      if (FORBIDDEN_LEAK_KEYS.has(lower)) {
+        findings.push(`${childPath}: forbidden key`)
+        continue
+      }
+      visit(val, childPath)
+    }
+  }
+
   const visit = (node: unknown, path: string): void => {
     if (typeof node === 'string') {
       if (looksLikeSecretValue(node)) {
@@ -1780,9 +1872,18 @@ export function scanForSensitiveLeaks(payload: unknown, basePath = '$'): string[
       return
     }
     if (!isRecord(node)) return
+    const isPluginItem = allowPluginMaps && isPortablePluginRecord(node)
     for (const [key, val] of Object.entries(node)) {
       const childPath = `${path}.${key}`
       const lower = key.toLowerCase()
+      if (isPluginItem && key === 'values' && isRecord(val)) {
+        visitPluginValues(val, childPath)
+        continue
+      }
+      if (isPluginItem && key === 'channelKinds' && isRecord(val)) {
+        visitPluginChannelKinds(val, childPath)
+        continue
+      }
       if (FORBIDDEN_LEAK_KEYS.has(lower)) {
         findings.push(`${childPath}: forbidden key`)
         continue
@@ -1846,12 +1947,18 @@ export function assertSafeSecretsVaultItem(payload: unknown, context = 'secrets 
 }
 
 /** 断言待加密载荷零敏感泄漏；若检出红线内容立即阻断序列化。 */
-export function assertNoSensitiveLeak(payload: unknown, context = 'sync payload'): void {
-  const leaks = scanForSensitiveLeaks(payload)
+export function assertNoSensitiveLeak(
+  payload: unknown,
+  context = 'sync payload',
+  options?: SensitiveLeakScanOptions,
+): void {
+  const leaks = scanForSensitiveLeaks(payload, '$', options)
   if (leaks.length > 0) {
     throw new Error(`Refusing to serialize ${context}: ${leaks.join('; ')}`)
   }
 }
+
+const CLIENT_PREFS_KEY_SET = new Set<string>(CLIENT_PREFS_KEYS)
 
 /**
  * 统一从本机状态导出全部白名单同步域的数据包，并在返回前执行全局安全防泄漏断言。
@@ -1860,6 +1967,7 @@ export function exportPortableWorkspace(
   input: LocalSyncInput,
   options: SyncProviderOptions = {},
 ): ExportedSyncItems {
+  const enabledDomains = new Set<ConfigSyncDomain>(options.enabledDomains ?? CONFIG_SYNC_DOMAINS)
   const optionalFlags: SyncOptionalDomains = {
     ...DEFAULT_SYNC_OPTIONAL_DOMAINS,
     ...options.optionalDomains,
@@ -1868,183 +1976,277 @@ export function exportPortableWorkspace(
   const maxCommandRoleBytes = options.maxCommandRoleBytes ?? MAX_COMMAND_ROLE_BYTES
   const maxWorkflowBytes = options.maxWorkflowBytes ?? MAX_WORKFLOW_SYNC_BYTES
   const warnings: string[] = []
+  const skippedSensitiveItems: SkippedSensitiveSyncItem[] = []
+
+  const acceptExportedItem = <T>(
+    domain: ConfigSyncDomain,
+    itemId: string,
+    item: T,
+    label: string,
+  ): T | null => {
+    const leaks = scanForSensitiveLeaks(item, '$', { domain })
+    if (leaks.length > 0) {
+      skippedSensitiveItems.push({ domain, itemId })
+      warnings.push(`Skipped ${label} (${itemId}) from sync because it contains sensitive content`)
+      return null
+    }
+    return item
+  }
 
   // 1. settings 域
-  const settings = extractPortableSettings(input.settings)
-  if (input.memoryProviders) {
-    settings['memory.providers'] = normalizeMemoryProvidersConfig(input.memoryProviders)
+  const portableSettings =
+    enabledDomains.has('settings') || enabledDomains.has('client-prefs')
+      ? extractPortableSettings(input.settings)
+      : {}
+  let skippedClientPrefSetting = false
+  for (const [key, val] of Object.entries(portableSettings)) {
+    const needed =
+      enabledDomains.has('settings') ||
+      (enabledDomains.has('client-prefs') && CLIENT_PREFS_KEY_SET.has(key))
+    if (!needed) continue
+    if (scanForSensitiveLeaks(val, '$', { domain: 'settings' }).length > 0) {
+      delete portableSettings[key]
+      if (CLIENT_PREFS_KEY_SET.has(key)) skippedClientPrefSetting = true
+      warnings.push(`Skipped setting (${key}) from sync because it contains sensitive content`)
+    }
+  }
+  const settings: Record<string, unknown> = enabledDomains.has('settings')
+    ? { ...portableSettings }
+    : {}
+  if (enabledDomains.has('settings') && input.memoryProviders) {
+    const normalized = normalizeMemoryProvidersConfig(input.memoryProviders)
+    if (scanForSensitiveLeaks(normalized, '$', { domain: 'settings' }).length > 0) {
+      warnings.push(
+        'Skipped setting (memory.providers) from sync because it contains sensitive content',
+      )
+    } else {
+      settings['memory.providers'] = normalized
+    }
   }
 
   // 2. themes 域
   const themes: Record<string, PortableThemeItem> = {}
-  for (const theme of input.themes ?? []) {
-    const clean = sanitizeThemeItem(theme)
-    if (!clean) {
-      warnings.push(`Skipped invalid or plugin-owned theme: ${theme.id}`)
-      continue
+  if (enabledDomains.has('themes')) {
+    for (const theme of input.themes ?? []) {
+      const clean = sanitizeThemeItem(theme)
+      if (!clean) {
+        warnings.push(`Skipped invalid or plugin-owned theme: ${theme.id}`)
+        continue
+      }
+      const checked = acceptExportedItem('themes', clean.id, clean, 'theme')
+      if (checked) themes[clean.id] = checked
     }
-    themes[clean.id] = clean
-  }
-  for (const tweak of input.themeTweaks ?? []) {
-    const clean = sanitizeThemeTweakItem(tweak, {
-      maxBytes: options.maxThemeTweakBytes,
-      warnings,
-    })
-    if (!clean) {
-      warnings.push(`Skipped invalid or empty theme tweak: ${tweak.themeId}`)
-      continue
+    for (const tweak of input.themeTweaks ?? []) {
+      const clean = sanitizeThemeTweakItem(tweak, {
+        maxBytes: options.maxThemeTweakBytes,
+        warnings,
+      })
+      if (!clean) {
+        warnings.push(`Skipped invalid or empty theme tweak: ${tweak.themeId}`)
+        continue
+      }
+      const itemId = `${THEME_TWEAK_SYNC_PREFIX}${clean.themeId}`
+      const checked = acceptExportedItem('themes', itemId, clean, 'theme tweak')
+      if (checked) themes[itemId] = checked
     }
-    themes[`${THEME_TWEAK_SYNC_PREFIX}${clean.themeId}`] = clean
   }
 
   // 3. skills 域
   const skills: Record<string, PortableSkillItem> = {}
-  if (input.skills?.disabledBuiltinSkills) {
-    const sorted = [...new Set(input.skills.disabledBuiltinSkills)].sort()
-    skills['_builtin-disabled'] = {
-      kind: 'builtin_disabled',
-      disabledBuiltinSkills: sorted,
+  if (enabledDomains.has('skills')) {
+    if (input.skills?.disabledBuiltinSkills) {
+      const sorted = [...new Set(input.skills.disabledBuiltinSkills)].sort()
+      const candidate: PortableSkillItem = {
+        kind: 'builtin_disabled',
+        disabledBuiltinSkills: sorted,
+      }
+      const checked = acceptExportedItem(
+        'skills',
+        '_builtin-disabled',
+        candidate,
+        'builtin skills config',
+      )
+      if (checked) skills['_builtin-disabled'] = checked
     }
-  }
-  for (const ref of input.skills?.refs ?? []) {
-    if (ref.source === 'plugin' || ref.source === 'local') {
-      warnings.push(`Skipped non-portable skill ref (${ref.source}): ${ref.id}`)
-      continue
+    for (const ref of input.skills?.refs ?? []) {
+      if (ref.source === 'plugin' || ref.source === 'local') {
+        warnings.push(`Skipped non-portable skill ref (${ref.source}): ${ref.id}`)
+        continue
+      }
+      const { url: cleanOrigin } =
+        ref.source === 'github' ? sanitizeUrlSecrets(ref.origin) : { url: ref.origin }
+      const itemId = `ref:${ref.id}`
+      const candidate: PortableSkillItem = {
+        kind: 'ref',
+        id: ref.id,
+        name: ref.name,
+        description: ref.description,
+        source: ref.source,
+        origin: cleanOrigin,
+        version: ref.version,
+        agents: filterPortableAgents(ref.agents),
+        on: Boolean(ref.on),
+      }
+      const checked = acceptExportedItem('skills', itemId, candidate, 'skill ref')
+      if (checked) skills[itemId] = checked
     }
-    const { url: cleanOrigin } =
-      ref.source === 'github' ? sanitizeUrlSecrets(ref.origin) : { url: ref.origin }
-    skills[`ref:${ref.id}`] = {
-      kind: 'ref',
-      id: ref.id,
-      name: ref.name,
-      description: ref.description,
-      source: ref.source,
-      origin: cleanOrigin,
-      version: ref.version,
-      agents: filterPortableAgents(ref.agents),
-      on: Boolean(ref.on),
+    for (const custom of input.skills?.custom ?? []) {
+      const clean = sanitizeCustomSkill(custom, {
+        maxFileBytes: options.maxSkillFileBytes,
+        maxTotalBytes: options.maxSkillTotalBytes,
+      })
+      if (!clean) {
+        warnings.push(`Skipped unsafe or oversized custom skill: ${custom.id}`)
+        continue
+      }
+      const itemId = `custom:${clean.id}`
+      const checked = acceptExportedItem('skills', itemId, clean, 'custom skill')
+      if (checked) skills[itemId] = checked
     }
-  }
-  for (const custom of input.skills?.custom ?? []) {
-    const clean = sanitizeCustomSkill(custom, {
-      maxFileBytes: options.maxSkillFileBytes,
-      maxTotalBytes: options.maxSkillTotalBytes,
-    })
-    if (!clean) {
-      warnings.push(`Skipped unsafe or oversized custom skill: ${custom.id}`)
-      continue
-    }
-    skills[`custom:${clean.id}`] = clean
   }
 
   // 4. mcp 域
   const mcp: Record<string, PortableMcpItem> = {}
-  if (input.mcp?.kettuBuiltin) {
-    const builtin = input.mcp.kettuBuiltin
-    mcp['_kettu-builtin'] = {
-      kind: 'kettu_builtin',
-      off: (builtin.off ?? []).filter(
-        (id): id is HarnessId => isDefaultAgent(id) && isHarnessId(id),
-      ),
-      disabledGroups: [...new Set(builtin.disabledGroups ?? [])],
-      disabledTools: [...new Set(builtin.disabledTools ?? [])],
+  if (enabledDomains.has('mcp')) {
+    if (input.mcp?.kettuBuiltin) {
+      const builtin = input.mcp.kettuBuiltin
+      const candidate: PortableMcpItem = {
+        kind: 'kettu_builtin',
+        off: (builtin.off ?? []).filter(
+          (id): id is HarnessId => isDefaultAgent(id) && isHarnessId(id),
+        ),
+        disabledGroups: [...new Set(builtin.disabledGroups ?? [])],
+        disabledTools: [...new Set(builtin.disabledTools ?? [])],
+      }
+      const checked = acceptExportedItem('mcp', '_kettu-builtin', candidate, 'built-in MCP config')
+      if (checked) mcp['_kettu-builtin'] = checked
     }
-  }
-  for (const server of input.mcp?.servers ?? []) {
-    const clean = sanitizeMcpServer(server, projectNormalizer)
-    if (!clean) continue
-    mcp[`server:${clean.id}`] = clean
+    for (const server of input.mcp?.servers ?? []) {
+      const clean = sanitizeMcpServer(server, projectNormalizer)
+      if (!clean) continue
+      const itemId = `server:${clean.id}`
+      const checked = acceptExportedItem('mcp', itemId, clean, 'MCP server')
+      if (checked) mcp[itemId] = checked
+    }
   }
 
   // 5. workflows 域
   const workflows: Record<string, PortableWorkflowItem> = {}
-  for (const wf of input.workflows ?? []) {
-    if (wf.content.includes('\0') || Buffer.byteLength(wf.content, 'utf8') > maxWorkflowBytes) {
-      warnings.push(`Skipped oversized or binary workflow: ${wf.id}`)
-      continue
-    }
-    const defaultStepAgent = wf.defaultStepAgent
-      ? (sanitizePinnedAgentObject(wf.defaultStepAgent) as WorkflowDefaultStepAgent | undefined)
-      : undefined
-    workflows[wf.id] = {
-      id: wf.id,
-      name: wf.name,
-      description: wf.description ?? '',
-      format: wf.format ?? 1,
-      content: wf.content,
-      ...(wf.source ? { source: cloneJson(wf.source) } : {}),
-      ...(defaultStepAgent ? { defaultStepAgent } : {}),
+  if (enabledDomains.has('workflows')) {
+    for (const wf of input.workflows ?? []) {
+      if (wf.content.includes('\0') || Buffer.byteLength(wf.content, 'utf8') > maxWorkflowBytes) {
+        warnings.push(`Skipped oversized or binary workflow: ${wf.id}`)
+        continue
+      }
+      const defaultStepAgent = wf.defaultStepAgent
+        ? (sanitizePinnedAgentObject(wf.defaultStepAgent) as WorkflowDefaultStepAgent | undefined)
+        : undefined
+      const candidate: PortableWorkflowItem = {
+        id: wf.id,
+        name: wf.name,
+        description: wf.description ?? '',
+        format: wf.format ?? 1,
+        content: wf.content,
+        ...(wf.source ? { source: cloneJson(wf.source) } : {}),
+        ...(defaultStepAgent ? { defaultStepAgent } : {}),
+      }
+      const checked = acceptExportedItem('workflows', wf.id, candidate, 'workflow')
+      if (checked) workflows[wf.id] = checked
     }
   }
 
   // 6. commands-roles 域
   const commandsRoles: Record<string, PortableCommandRoleItem> = {}
-  for (const entry of input.commandsRoles ?? []) {
-    if (
-      entry.content.includes('\0') ||
-      Buffer.byteLength(entry.content, 'utf8') > maxCommandRoleBytes
-    ) {
-      warnings.push(`Skipped oversized or binary ${entry.kind}: ${entry.id}`)
-      continue
-    }
-    commandsRoles[`${entry.kind}:${entry.id}`] = {
-      id: entry.id,
-      kind: entry.kind,
-      name: entry.name,
-      content: entry.content,
+  if (enabledDomains.has('commands-roles')) {
+    for (const entry of input.commandsRoles ?? []) {
+      if (
+        entry.content.includes('\0') ||
+        Buffer.byteLength(entry.content, 'utf8') > maxCommandRoleBytes
+      ) {
+        warnings.push(`Skipped oversized or binary ${entry.kind}: ${entry.id}`)
+        continue
+      }
+      const itemId = `${entry.kind}:${entry.id}`
+      const candidate: PortableCommandRoleItem = {
+        id: entry.id,
+        kind: entry.kind,
+        name: entry.name,
+        content: entry.content,
+      }
+      const checked = acceptExportedItem('commands-roles', itemId, candidate, entry.kind)
+      if (checked) commandsRoles[itemId] = checked
     }
   }
 
   // 7. plugins 域
   const plugins: Record<string, PortablePluginItem> = {}
-  for (const plugin of input.plugins ?? []) {
-    const clean = sanitizePluginItem(plugin)
-    if (!clean) {
-      warnings.push(`Skipped local/dev plugin: ${plugin.id}`)
-      continue
+  if (enabledDomains.has('plugins')) {
+    for (const plugin of input.plugins ?? []) {
+      const clean = sanitizePluginItem(plugin)
+      if (!clean) {
+        warnings.push(`Skipped local/dev plugin: ${plugin.id}`)
+        continue
+      }
+      const checked = acceptExportedItem('plugins', clean.id, clean, 'plugin')
+      if (checked) plugins[clean.id] = checked
     }
-    plugins[clean.id] = clean
   }
 
   // 8. optional 域（仅当对应可选开关显式开启时导出）
   const optional: Record<string, PortableOptionalItem> = {}
-  if (optionalFlags.botPersonas) {
-    for (const botInput of input.optional?.botPersonas ?? []) {
-      if (botInput.bot.relocatedTo) continue
-      const clean = sanitizeBotPersona(botInput, input.optional?.botOwner)
-      optional[`bot-persona:${clean.id}`] = clean
+  if (enabledDomains.has('optional')) {
+    if (optionalFlags.botPersonas) {
+      for (const botInput of input.optional?.botPersonas ?? []) {
+        if (botInput.bot.relocatedTo) continue
+        const clean = sanitizeBotPersona(botInput, input.optional?.botOwner)
+        const itemId = `bot-persona:${clean.id}`
+        const checked = acceptExportedItem('optional', itemId, clean, 'Bot persona')
+        if (checked) optional[itemId] = checked
+      }
     }
-  }
-  if (optionalFlags.routines) {
-    for (const routine of input.optional?.routines ?? []) {
-      const clean = sanitizeRoutineTemplate(routine)
-      optional[`routine:${clean.id}`] = clean
+    if (optionalFlags.routines) {
+      for (const routine of input.optional?.routines ?? []) {
+        const clean = sanitizeRoutineTemplate(routine)
+        const itemId = `routine:${clean.id}`
+        const checked = acceptExportedItem('optional', itemId, clean, 'routine')
+        if (checked) optional[itemId] = checked
+      }
     }
-  }
-  if (optionalFlags.sshBookmarks) {
-    let portableCredentialIds: Set<string> | undefined
-    if (input.optional?.sshCredentials !== undefined) {
-      portableCredentialIds = new Set<string>()
-      for (const cred of input.optional.sshCredentials) {
-        const clean = sanitizeSshCredential(cred)
+    if (optionalFlags.sshBookmarks) {
+      let portableCredentialIds: Set<string> | undefined
+      if (input.optional?.sshCredentials !== undefined) {
+        portableCredentialIds = new Set<string>()
+        for (const cred of input.optional.sshCredentials) {
+          const clean = sanitizeSshCredential(cred)
+          if (clean) {
+            const itemId = `ssh-credential:${clean.id}`
+            const checked = acceptExportedItem('optional', itemId, clean, 'SSH credential')
+            if (checked) {
+              portableCredentialIds.add(clean.id)
+              optional[itemId] = checked
+            }
+          }
+        }
+      }
+      for (const server of input.optional?.sshBookmarks ?? []) {
+        const clean = sanitizeSshBookmark(
+          server,
+          portableCredentialIds ? { portableCredentialIds } : undefined,
+        )
         if (clean) {
-          portableCredentialIds.add(clean.id)
-          optional[`ssh-credential:${clean.id}`] = clean
+          const itemId = `ssh-bookmark:${clean.id}`
+          const checked = acceptExportedItem('optional', itemId, clean, 'SSH bookmark')
+          if (checked) optional[itemId] = checked
         }
       }
     }
-    for (const server of input.optional?.sshBookmarks ?? []) {
-      const clean = sanitizeSshBookmark(
-        server,
-        portableCredentialIds ? { portableCredentialIds } : undefined,
-      )
-      if (clean) optional[`ssh-bookmark:${clean.id}`] = clean
-    }
-  }
-  if (optionalFlags.modelProviders) {
-    for (const provider of input.optional?.modelProviders ?? []) {
-      const clean = sanitizeModelProviderStructure(provider)
-      optional[`model-provider:${clean.id}`] = clean
+    if (optionalFlags.modelProviders) {
+      for (const provider of input.optional?.modelProviders ?? []) {
+        const clean = sanitizeModelProviderStructure(provider)
+        const itemId = `model-provider:${clean.id}`
+        const checked = acceptExportedItem('optional', itemId, clean, 'model provider')
+        if (checked) optional[itemId] = checked
+      }
     }
   }
 
@@ -2070,18 +2272,20 @@ export function exportPortableWorkspace(
     }
     set.add(disc)
   }
-  for (const entry of input.memories ?? []) {
-    if (!entry || entry.layer !== 'project' || typeof entry.id !== 'string' || !entry.id.trim()) {
-      continue
+  if (enabledDomains.has('memory') || enabledDomains.has('tasks-board')) {
+    for (const entry of input.memories ?? []) {
+      if (!entry || entry.layer !== 'project' || typeof entry.id !== 'string' || !entry.id.trim()) {
+        continue
+      }
+      registerProjectKeyDiscriminator(
+        entry.projectKey || 'default',
+        discriminatorOfProjectEntry(entry),
+      )
     }
-    registerProjectKeyDiscriminator(
-      entry.projectKey || 'default',
-      discriminatorOfProjectEntry(entry),
-    )
-  }
-  for (const meta of input.tasksBoard ?? []) {
-    if (!meta.key) continue
-    registerProjectKeyDiscriminator(meta.key, discriminatorOfProjectEntry(meta))
+    for (const meta of input.tasksBoard ?? []) {
+      if (!meta.key) continue
+      registerProjectKeyDiscriminator(meta.key, discriminatorOfProjectEntry(meta))
+    }
   }
   const collidingProjectKeys = new Set<string>()
   for (const [key, discs] of projectDiscriminatorsByKey) {
@@ -2098,30 +2302,35 @@ export function exportPortableWorkspace(
 
   // 9. memory 域（Global / Project / Bot 三层跨机记忆）
   const memory: Record<string, PortableMemoryItem> = {}
-  for (const entry of input.memories ?? []) {
-    if (!entry || typeof entry.id !== 'string' || !entry.id.trim()) continue
-    if (entry.layer === 'project') {
-      const rawKey = entry.projectKey || 'default'
-      const resolvedKey = resolveExportedProjectKey(
-        rawKey,
-        entry.folderName,
-        discriminatorOfProjectEntry(entry),
-      )
-      const cloned = cloneJson(entry)
-      if (resolvedKey !== rawKey) cloned.projectKey = resolvedKey
-      memory[`project:${resolvedKey}:${entry.id}`] = cloned
-      continue
+  if (enabledDomains.has('memory')) {
+    for (const entry of input.memories ?? []) {
+      if (!entry || typeof entry.id !== 'string' || !entry.id.trim()) continue
+      if (entry.layer === 'project') {
+        const rawKey = entry.projectKey || 'default'
+        const resolvedKey = resolveExportedProjectKey(
+          rawKey,
+          entry.folderName,
+          discriminatorOfProjectEntry(entry),
+        )
+        const cloned = cloneJson(entry)
+        if (resolvedKey !== rawKey) cloned.projectKey = resolvedKey
+        const itemId = `project:${resolvedKey}:${entry.id}`
+        const checked = acceptExportedItem('memory', itemId, cloned, 'memory item')
+        if (checked) memory[itemId] = checked
+        continue
+      }
+      const itemId =
+        entry.layer === 'global'
+          ? `global:${entry.id}`
+          : `bot:${entry.botId || 'default'}:${entry.id}`
+      const checked = acceptExportedItem('memory', itemId, cloneJson(entry), 'memory item')
+      if (checked) memory[itemId] = checked
     }
-    const itemId =
-      entry.layer === 'global'
-        ? `global:${entry.id}`
-        : `bot:${entry.botId || 'default'}:${entry.id}`
-    memory[itemId] = cloneJson(entry)
   }
 
   // 10. secrets 域（E2EE 凭据库，由独立 HKDF 子密钥加密，绝不含主机/设备身份私钥）
   const secrets: Record<string, PortableSecretItem> = {}
-  if (input.secretsVault) {
+  if (enabledDomains.has('secrets') && input.secretsVault) {
     const vault = input.secretsVault
     for (const [providerId, apiKey] of Object.entries(vault.providerKeys ?? {})) {
       if (providerId && apiKey) {
@@ -2206,84 +2415,116 @@ export function exportPortableWorkspace(
 
   // 11. hosts-network domain (SSH bookmarks/managed credentials, per-ID own relays, relay prefs, host aliases)
   const hostsNetwork: Record<string, PortableHostsNetworkItem> = {}
-  let hostsPortableCredentialIds: Set<string> | undefined
-  if (input.hostsNetwork?.sshCredentials !== undefined) {
-    hostsPortableCredentialIds = new Set<string>()
-    for (const cred of input.hostsNetwork.sshCredentials) {
-      const clean = sanitizeSshCredential(cred)
-      if (clean) {
-        hostsPortableCredentialIds.add(clean.id)
-        hostsNetwork[`ssh-credential:${clean.id}`] = clean
+  if (enabledDomains.has('hosts-network')) {
+    let hostsPortableCredentialIds: Set<string> | undefined
+    if (input.hostsNetwork?.sshCredentials !== undefined) {
+      hostsPortableCredentialIds = new Set<string>()
+      for (const cred of input.hostsNetwork.sshCredentials) {
+        const clean = sanitizeSshCredential(cred)
+        if (clean) {
+          const itemId = `ssh-credential:${clean.id}`
+          const checked = acceptExportedItem('hosts-network', itemId, clean, 'SSH credential')
+          if (checked) {
+            hostsPortableCredentialIds.add(clean.id)
+            hostsNetwork[itemId] = checked
+          }
+        }
       }
     }
-  }
-  for (const server of input.hostsNetwork?.sshBookmarks ?? []) {
-    const clean = sanitizeSshBookmark(
-      server,
-      hostsPortableCredentialIds
-        ? { portableCredentialIds: hostsPortableCredentialIds }
-        : undefined,
-    )
-    if (clean) hostsNetwork[`ssh-bookmark:${clean.id}`] = clean
-  }
-  const rawOwnRelays =
-    input.hostsNetwork?.ownRelays ?? input.hostsNetwork?.relayPrefs?.ownRelays ?? []
-  for (const entry of rawOwnRelays) {
-    const clean = sanitizeOwnRelay(entry)
-    if (clean) hostsNetwork[`own-relay:${clean.id}`] = clean
-  }
-  if (input.hostsNetwork?.relayPrefs) {
-    const {
-      ownRelays: legacyOwnRelays,
-      ownRelayEnabled,
-      ownRelayUrl,
-      ownRelayPin,
-      ...restRelayPrefs
-    } = cloneJson(input.hostsNetwork.relayPrefs)
-    const hasPerRelaySource =
-      input.hostsNetwork.ownRelays !== undefined || legacyOwnRelays !== undefined
-    hostsNetwork['relay-prefs:default'] = {
-      kind: 'relay_prefs',
-      ...restRelayPrefs,
-      ...(!hasPerRelaySource && ownRelayEnabled !== undefined ? { ownRelayEnabled } : {}),
-      ...(!hasPerRelaySource && ownRelayUrl !== undefined ? { ownRelayUrl } : {}),
-      ...(!hasPerRelaySource && ownRelayPin !== undefined ? { ownRelayPin } : {}),
+    for (const server of input.hostsNetwork?.sshBookmarks ?? []) {
+      const clean = sanitizeSshBookmark(
+        server,
+        hostsPortableCredentialIds
+          ? { portableCredentialIds: hostsPortableCredentialIds }
+          : undefined,
+      )
+      if (clean) {
+        const itemId = `ssh-bookmark:${clean.id}`
+        const checked = acceptExportedItem('hosts-network', itemId, clean, 'SSH bookmark')
+        if (checked) hostsNetwork[itemId] = checked
+      }
     }
-  }
-  for (const alias of input.hostsNetwork?.hostAliases ?? []) {
-    if (!alias.hostId) continue
-    hostsNetwork[`host-alias:${alias.hostId}`] = {
-      kind: 'host_alias',
-      hostId: alias.hostId,
-      ...(alias.displayName !== undefined ? { displayName: alias.displayName } : {}),
-      ...(alias.relayRoute !== undefined ? { relayRoute: alias.relayRoute } : {}),
+    const rawOwnRelays =
+      input.hostsNetwork?.ownRelays ?? input.hostsNetwork?.relayPrefs?.ownRelays ?? []
+    for (const entry of rawOwnRelays) {
+      const clean = sanitizeOwnRelay(entry)
+      if (clean) {
+        const itemId = `own-relay:${clean.id}`
+        const checked = acceptExportedItem('hosts-network', itemId, clean, 'own relay')
+        if (checked) hostsNetwork[itemId] = checked
+      }
+    }
+    if (input.hostsNetwork?.relayPrefs) {
+      const {
+        ownRelays: legacyOwnRelays,
+        ownRelayEnabled,
+        ownRelayUrl,
+        ownRelayPin,
+        ...restRelayPrefs
+      } = cloneJson(input.hostsNetwork.relayPrefs)
+      const hasPerRelaySource =
+        input.hostsNetwork.ownRelays !== undefined || legacyOwnRelays !== undefined
+      const candidate: PortableHostsNetworkItem = {
+        kind: 'relay_prefs',
+        ...restRelayPrefs,
+        ...(!hasPerRelaySource && ownRelayEnabled !== undefined ? { ownRelayEnabled } : {}),
+        ...(!hasPerRelaySource && ownRelayUrl !== undefined ? { ownRelayUrl } : {}),
+        ...(!hasPerRelaySource && ownRelayPin !== undefined ? { ownRelayPin } : {}),
+      }
+      const checked = acceptExportedItem(
+        'hosts-network',
+        'relay-prefs:default',
+        candidate,
+        'relay preferences',
+      )
+      if (checked) hostsNetwork['relay-prefs:default'] = checked
+    }
+    for (const alias of input.hostsNetwork?.hostAliases ?? []) {
+      if (!alias.hostId) continue
+      const itemId = `host-alias:${alias.hostId}`
+      const candidate: PortableHostsNetworkItem = {
+        kind: 'host_alias',
+        hostId: alias.hostId,
+        ...(alias.displayName !== undefined ? { displayName: alias.displayName } : {}),
+        ...(alias.relayRoute !== undefined ? { relayRoute: alias.relayRoute } : {}),
+      }
+      const checked = acceptExportedItem('hosts-network', itemId, candidate, 'host alias')
+      if (checked) hostsNetwork[itemId] = checked
     }
   }
 
   // 12. tasks-board 域（跨机项目元数据、脚本、图标与置顶顺序）
   const tasksBoard: Record<string, PortableTasksBoardItem> = {}
-  for (const meta of input.tasksBoard ?? []) {
-    if (!meta.key) continue
-    const resolvedKey = resolveExportedProjectKey(
-      meta.key,
-      meta.folderName,
-      discriminatorOfProjectEntry(meta),
-    )
-    const cloned = cloneJson(meta)
-    if (resolvedKey !== meta.key) cloned.key = resolvedKey
-    tasksBoard[`project:${resolvedKey}`] = cloned
+  if (enabledDomains.has('tasks-board')) {
+    for (const meta of input.tasksBoard ?? []) {
+      if (!meta.key) continue
+      const resolvedKey = resolveExportedProjectKey(
+        meta.key,
+        meta.folderName,
+        discriminatorOfProjectEntry(meta),
+      )
+      const cloned = cloneJson(meta)
+      if (resolvedKey !== meta.key) cloned.key = resolvedKey
+      const itemId = `project:${resolvedKey}`
+      const checked = acceptExportedItem('tasks-board', itemId, cloned, 'project metadata')
+      if (checked) tasksBoard[itemId] = checked
+    }
   }
 
   // 13. client-prefs 域（跨端轻量 UI 偏好，供 Web/移动端单对象快速解密读取）
   const clientPrefs: Record<string, PortableClientPrefsItem> = {}
-  const clientPrefFields: Record<string, unknown> = {}
-  for (const key of CLIENT_PREFS_KEYS) {
-    if (Object.hasOwn(settings, key)) {
-      clientPrefFields[key] = settings[key]
+  if (enabledDomains.has('client-prefs')) {
+    const clientPrefFields: Record<string, unknown> = {}
+    for (const key of CLIENT_PREFS_KEYS) {
+      if (Object.hasOwn(portableSettings, key)) {
+        clientPrefFields[key] = portableSettings[key]
+      }
     }
-  }
-  if (Object.keys(clientPrefFields).length > 0) {
-    clientPrefs['prefs:default'] = { kind: 'client_prefs', fields: clientPrefFields }
+    if (Object.keys(clientPrefFields).length > 0) {
+      clientPrefs['prefs:default'] = { kind: 'client_prefs', fields: clientPrefFields }
+    } else if (skippedClientPrefSetting) {
+      skippedSensitiveItems.push({ domain: 'client-prefs', itemId: 'prefs:default' })
+    }
   }
 
   const unavailableScopes =
@@ -2312,26 +2553,39 @@ export function exportPortableWorkspace(
     warnings,
     ...(unavailableScopes ? { unavailableScopes } : {}),
     ...(failedThemeIds && failedThemeIds.length > 0 ? { failedThemeIds } : {}),
+    ...(skippedSensitiveItems.length > 0 ? { skippedSensitiveItems } : {}),
   }
 
-  // 第二道纵深安全防线：断言非凭据域零敏感泄漏，并对 secrets 域执行身份私钥隔离检查
-  const nonSecretPayloads: Record<Exclude<ConfigSyncDomain, 'secrets' | 'memory'>, unknown> = {
-    settings: bundle.settings,
-    themes: bundle.themes,
-    skills: bundle.skills,
-    mcp: bundle.mcp,
-    workflows: bundle.workflows,
-    'commands-roles': bundle['commands-roles'],
-    plugins: bundle.plugins,
-    optional: bundle.optional,
-    'hosts-network': bundle['hosts-network'],
-    'tasks-board': bundle['tasks-board'],
-    'client-prefs': bundle['client-prefs'],
+  // Second line of defense: assert zero sensitive leaks only across enabled domains.
+  const nonSecretDomains: ReadonlyArray<
+    Exclude<ConfigSyncDomain, 'secrets' | 'memory' | 'plugins'>
+  > = [
+    'settings',
+    'themes',
+    'skills',
+    'mcp',
+    'workflows',
+    'commands-roles',
+    'optional',
+    'hosts-network',
+    'tasks-board',
+    'client-prefs',
+  ]
+  for (const domain of nonSecretDomains) {
+    if (enabledDomains.has(domain)) {
+      assertNoSensitiveLeak(bundle[domain], `exported sync bundle (${domain})`, { domain })
+    }
   }
-  assertNoSensitiveLeak(nonSecretPayloads, 'exported sync bundle')
-  assertNoSensitiveLeak(bundle.memory, 'exported memory items')
-  for (const [itemId, item] of Object.entries(bundle.secrets)) {
-    assertSafeSecretsVaultItem(item, `secrets/${itemId}`)
+  if (enabledDomains.has('plugins')) {
+    assertNoSensitiveLeak(bundle.plugins, 'exported sync bundle (plugins)', { domain: 'plugins' })
+  }
+  if (enabledDomains.has('memory')) {
+    assertNoSensitiveLeak(bundle.memory, 'exported memory items', { domain: 'memory' })
+  }
+  if (enabledDomains.has('secrets')) {
+    for (const [itemId, item] of Object.entries(bundle.secrets)) {
+      assertSafeSecretsVaultItem(item, `secrets/${itemId}`)
+    }
   }
 
   return bundle

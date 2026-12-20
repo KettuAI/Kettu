@@ -19,6 +19,7 @@ import { startMediaWorker } from './media'
 import mediaWorker from './media-worker.ts?worker&url'
 import type { Paired } from '@shared/remote/pair'
 import { encodeRelayBytes } from '@shared/remote/relay'
+import { markWebAppMounted, registerWebTeardown } from './lock-lifecycle'
 import { WebPush, type WebPushOptions } from './push'
 import type { WebSettings } from './settings'
 
@@ -144,14 +145,25 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
   const pace = (): void =>
     link.setPace(document.visibilityState === 'visible' ? 0 : BACKGROUND_PACE_MS)
   pace()
-  document.addEventListener('visibilitychange', () => {
+  const onVisibilityChange = (): void => {
     pace()
     if (document.visibilityState === 'visible') link.wake()
-  })
-  window.addEventListener('online', () => link.wake())
+  }
+  const onOnline = (): void => link.wake()
+  const onConnectionChange = (): void => link.wake()
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('online', onOnline)
   // Another network, as Wi-Fi joined or left: the routes are compared again.
   const connection = (navigator as Navigator & { connection?: EventTarget }).connection
-  connection?.addEventListener('change', () => link.wake())
+  connection?.addEventListener('change', onConnectionChange)
+
+  registerWebTeardown(() => {
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+    window.removeEventListener('online', onOnline)
+    connection?.removeEventListener('change', onConnectionChange)
+    dataLane.close()
+    link.stop()
+  })
 
   const remember = (next: { name: string; deviceName: string }, welcome: Welcome | null): void => {
     if (!welcome && next.name === known.name && next.deviceName === known.deviceName) return
@@ -187,19 +199,25 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     { setRuntimeRelay },
     { setVirtualFrameHost },
     { attachRuntimePort },
+    { initWebLockStore },
   ] = await Promise.all([
     import('@renderer/app/bootstrap'),
     import('@renderer/app/render'),
     import('@renderer/features/artifacts/frame-link'),
     import('@renderer/features/artifacts/virtual-frame-host'),
     import('./runtime-relay'),
+    import('@renderer/stores/web-lock'),
   ])
   setVirtualFrameHost(virtualFrames?.host ?? null)
   setRuntimeRelay((url, port) =>
     attachRuntimePort(link, url, port, virtualFrames?.host.allowCapability),
   )
-  await bootstrap()
-  renderApp(root)
+  await Promise.all([bootstrap(), initWebLockStore()])
+  const appRoot = renderApp(root)
+  markWebAppMounted()
+  registerWebTeardown(() => {
+    appRoot.unmount()
+  })
   push.start()
   return link
 }

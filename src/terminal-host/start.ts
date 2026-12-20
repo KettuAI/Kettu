@@ -12,9 +12,10 @@ import type { PortDevice } from '@shared/remote/device'
 import type { TerminalEvent } from '@shared/terminal-host'
 import { readCommandLine } from './command-title'
 import { readTtyModes } from './password'
-import { ProjectRegistry } from './projects'
+import { type Canonicalize, ProjectRegistry } from './projects'
 import { loadNodePty } from './pty-loader'
 import { PortServer } from './server'
+import type { Environment, FindOnPath } from './shell'
 import { type PtySpawn, TerminalManager } from './terminals'
 import { listUnixProcesses } from './unix-busy'
 import { listWindowsProcesses } from './windows-busy'
@@ -35,6 +36,18 @@ export interface StartedTerminalHost {
 export interface TerminalHostOptions {
   /** Loads node-pty; tests run the host with a fake pty instead. */
   loadPty?: () => Promise<PtySpawn>
+  /** Terminates a Windows process tree; tests override this to avoid spawning taskkill.exe. */
+  killWindowsTree?: (pid: number) => Promise<void>
+  /** Overrides Windows shutdown teardown timeout in milliseconds. */
+  windowsDisposeTimeoutMs?: number
+  /** Overrides shell PATH lookup for deterministic tests. */
+  findOnPath?: FindOnPath
+  /** Overrides process environment for deterministic tests. */
+  env?: Environment
+  /** Overrides project path canonicalization for deterministic tests. */
+  canonicalizeProject?: Canonicalize
+  /** Overrides process exit; defaults to exiting on the next immediate tick. */
+  exit?: (code: number) => void
 }
 
 function warn(message: string): void {
@@ -49,35 +62,47 @@ export function startTerminalHost(
   control: ControlChannel<MainToTerminalHost, TerminalHostToMain>,
   options: TerminalHostOptions = {},
 ): StartedTerminalHost {
+  const env = options.env ?? process.env
+  const exit =
+    options.exit ??
+    ((code: number) => {
+      // Lets terminal-host:stopped leave before the process ends.
+      setImmediate(() => process.exit(code))
+    })
   const send = (message: TerminalHostToMain): void => control.send(message)
   let manager: TerminalManager | null = null
   let server: PortServer | null = null
   let projects: ProjectRegistry | null = null
+  let shuttingDown = false
 
   function init(message: Extract<MainToTerminalHost, { type: 'terminal-host:init' }>): void {
     if (isLocale(message.locale)) setLocale(message.locale)
-    projects = new ProjectRegistry(message.platform)
+    projects = new ProjectRegistry(message.platform, options.canonicalizeProject)
     projects.set(message.projects)
     const terminals = new TerminalManager({
       platform: message.platform,
       appVersion: message.appVersion,
-      env: process.env,
+      env,
       projects,
       loadPty: options.loadPty ?? (() => loadNodePty(message.platform)),
-      windowsProcesses:
-        message.platform === 'win32' ? () => listWindowsProcesses(process.env) : undefined,
+      findOnPath: options.findOnPath,
+      windowsProcesses: message.platform === 'win32' ? () => listWindowsProcesses(env) : undefined,
       unixProcesses:
         message.platform !== 'win32' ? () => listUnixProcesses(message.platform) : undefined,
       killWindowsTree:
         message.platform === 'win32'
-          ? (pid) => killWindowsProcessTree(pid, process.env)
+          ? (options.killWindowsTree ?? ((pid) => killWindowsProcessTree(pid, env)))
           : undefined,
+      windowsDisposeTimeoutMs: options.windowsDisposeTimeoutMs,
       warn,
       log: logShell,
       isDevicePort: (port) => server?.isDevice(port) ?? false,
       isPortOpen: (port) => server?.isOpen(port) ?? false,
-      handedBack: (sessionId, durationMs) =>
-        send({ type: 'terminal-host:handed-back', sessionId, durationMs: Math.round(durationMs) }),
+      handedBack: (sessionId, durationMs) => {
+        if (!shuttingDown) {
+          send({ type: 'terminal-host:handed-back', sessionId, durationMs: Math.round(durationMs) })
+        }
+      },
       commandLine: (pty) => readCommandLine(message.platform, pty.pid, pty.ptsName),
       ttyModes: (pty) =>
         pty.ptsName ? readTtyModes(message.platform, pty.ptsName) : Promise.resolve(null),
@@ -117,12 +142,32 @@ export function startTerminalHost(
     // The host starts with the first terminal anyway, so loading node-pty now costs nothing and
     // reports a broken native module before anyone types.
     void terminals.warmUp().then((error) => {
+      if (shuttingDown) return
       if (error) console.error(error)
       else console.log('node-pty loaded')
     })
   }
 
+  async function shutdown(): Promise<void> {
+    if (shuttingDown) return
+    shuttingDown = true
+    server?.closeAll()
+    try {
+      await manager?.dispose()
+    } catch (error) {
+      warn(`Terminal manager dispose failed: ${(error as Error).message}`)
+    } finally {
+      try {
+        send({ type: 'terminal-host:stopped' })
+      } catch {
+        // The parent control channel may already be closed (e.g. IPC disconnect).
+      }
+      exit(0)
+    }
+  }
+
   control.onMessage((message) => {
+    if (shuttingDown) return
     switch (message?.type) {
       case 'terminal-host:init':
         if (!manager) init(message)
@@ -150,9 +195,11 @@ export function startTerminalHost(
           manager?.busy(
             Array.isArray(message.excludePids) ? { excludePids: message.excludePids } : undefined,
           ) ?? Promise.resolve([])
-        ).then((terminals) =>
-          send({ type: 'terminal-host:busy', requestId: message.requestId, terminals }),
-        )
+        ).then((terminals) => {
+          if (!shuttingDown) {
+            send({ type: 'terminal-host:busy', requestId: message.requestId, terminals })
+          }
+        })
         break
       case 'terminal-host:call': {
         const { callId, call } = message
@@ -161,23 +208,23 @@ export function startTerminalHost(
           Promise.resolve({
             error: { code: 'unavailable' as const, message: t('terminal.starting') },
           })
-        ).then((answer) => send({ type: 'terminal-host:answer', callId, answer }))
+        ).then((answer) => {
+          if (!shuttingDown) send({ type: 'terminal-host:answer', callId, answer })
+        })
         break
       }
       case 'terminal-host:turn-ended':
         manager?.turnEnded(message.sessionId)
         break
       case 'terminal-host:shutdown':
-        manager?.dispose()
-        server?.closeAll()
-        send({ type: 'terminal-host:stopped' })
-        process.exit(0)
+        void shutdown()
+        break
     }
   })
 
   return {
     connect: (port, windowId, device = null) => {
-      if (server) server.attach(port, windowId, device)
+      if (!shuttingDown && server) server.attach(port, windowId, device)
       else port.close()
     },
   }

@@ -30,6 +30,7 @@ import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import { Trans } from '@renderer/components/trans'
 import {
+  buildSshRevokeLeaseParams,
   isConfigSshServer,
   serverSignInMode,
   type ManagedSshServer,
@@ -550,7 +551,7 @@ export function SshServersPage() {
 
   const handleRevokeLease = async (lease?: SshAccessLease): Promise<void> => {
     try {
-      await scope.request('ssh.revokeLease', lease ? { leaseId: lease.id } : {})
+      await scope.request('ssh.revokeLease', buildSshRevokeLeaseParams(lease))
       toast(lease ? t('sshServers.toast.leaseRevoked') : t('sshServers.toast.allLeasesRevoked'))
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err))

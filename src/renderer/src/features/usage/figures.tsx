@@ -55,6 +55,8 @@ export function FigureCards({
   begun,
   agent,
   scope,
+  metric,
+  onMetricChange,
 }: {
   page: PageData
   /** The page's days for the agents the filter keeps. */
@@ -64,6 +66,8 @@ export function FigureCards({
   begun: number
   agent: AgentFilter
   scope: UsageScope
+  metric: Metric
+  onMetricChange: (next: Metric) => void
 }) {
   const { t } = useTranslation('usage')
   const tokenUnit = useTokenUnit()
@@ -155,11 +159,13 @@ export function FigureCards({
   const average = perPeriod(facts.tokens)
   const requestAverage = perPeriod(requests)
   return (
-    <section className="k-u-figs k-u-span-12" aria-label={t('figures.label')}>
+    <section className="k-u-card k-u-figs k-u-span-12" aria-label={t('figures.label')}>
       <Figure
         icon={Activity01Icon}
         label={t('figures.tokens')}
         caption={caption}
+        selected={metric === 'tokens'}
+        onSelect={() => onMetricChange('tokens')}
         value={used ? <Count value={facts.tokens} /> : null}
         side={
           <MiniBars
@@ -190,6 +196,8 @@ export function FigureCards({
         icon={ArrowUpRight01Icon}
         label={t(`metrics.${requestKind}`)}
         caption={caption}
+        selected={metric === 'requests'}
+        onSelect={() => onMetricChange('requests')}
         value={used ? <Count value={requests} /> : null}
         side={
           <MiniBars
@@ -219,6 +227,8 @@ export function FigureCards({
         icon={Coins01Icon}
         label={t('figures.cost')}
         caption={caption}
+        selected={metric === 'cost'}
+        onSelect={() => onMetricChange('cost')}
         value={cost === null ? null : usd(cost)}
         side={<MiniBars values={periods.cost.map((p) => p.total)} labels={labels} format={usd} />}
         change={costChange}
@@ -297,7 +307,7 @@ export function FigureCards({
 /** A line that sets a figure against the period before, and that period for its tooltip. */
 type Versus = { line: ReactNode; when: string | null }
 
-/** A figure's card: its name and the bars' period, the value beside the bars, two lines under. */
+/** A figure's cell: its name and the bars' period, the value beside the bars, two lines under. */
 function Figure({
   icon,
   label,
@@ -307,6 +317,8 @@ function Figure({
   change,
   first,
   second,
+  selected,
+  onSelect,
 }: {
   icon: Parameters<typeof Icon>[0]['icon']
   label: string
@@ -317,9 +329,11 @@ function Figure({
   change?: Versus | null
   first?: ReactNode
   second: ReactNode
+  selected?: boolean
+  onSelect?: () => void
 }) {
-  return (
-    <div className="k-u-card k-u-fig">
+  const inner = (
+    <>
       <span className="k-u-fig__top">
         <span className="k-u-fig__name">
           <Icon icon={icon} size={13} />
@@ -346,8 +360,16 @@ function Figure({
         )}
       </span>
       <span className="k-u-fig__line">{second}</span>
-    </div>
+    </>
   )
+  if (onSelect) {
+    return (
+      <button type="button" className="k-u-fig" aria-pressed={selected === true} onClick={onSelect}>
+        {inner}
+      </button>
+    )
+  }
+  return <div className="k-u-fig">{inner}</div>
 }
 
 /** A figure's small bars, the last one darker, each telling its period and amount on hover. */

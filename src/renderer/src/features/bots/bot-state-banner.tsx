@@ -117,7 +117,13 @@ export function BotStateBanner({
             <HostIcon platform={here.platform} className="size-3.5" />
             {t('state.takeoverHere')}
           </Button>
-          {home && <HostAwayAction connection={home.connection} />}
+          {home && (
+            <HostAwayAction
+              connection={home.connection}
+              hostId={home.id}
+              isWsl={home.wsl !== undefined}
+            />
+          )}
         </div>
         <AlertDialog open={takeoverOpen} onOpenChange={setTakeoverOpen}>
           <AlertDialogContent>

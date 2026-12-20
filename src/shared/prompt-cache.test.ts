@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentAccount } from './agent-host'
+import type { LastRequest } from './model-requests'
 import {
   authoritativeExpiry,
   cachePhase,
   endingWindow,
   expiryOf,
   knownExpiry,
+  patchTurnCache,
+  turnCacheHitOf,
 } from './prompt-cache'
 import type { AgentId, PromptCache } from './thread'
 
@@ -164,5 +167,41 @@ describe('prompt-cache expiry estimation', () => {
     })
     expect(knownExpiry(expiry)).toEqual(expiry)
     expect(authoritativeExpiry(expiry)).toEqual(expiry)
+  })
+})
+
+describe('patchTurnCache across turns (#7194)', () => {
+  const request = (at: number, input: number | null, cacheRead: number | null): LastRequest => ({
+    at,
+    input,
+    cacheRead,
+    cacheWrite: cacheRead === null ? null : 0,
+    output: null,
+    ms: null,
+  })
+
+  it('clears a previous turn total when the new turn omits cache counts', () => {
+    const first = patchTurnCache(null, request(1_000, 1_000, 9_000), 1_000)
+    const second = patchTurnCache(first, request(1_100, 1_000, 9_000), 1_000)
+    expect(second?.requests).toBe(2)
+    expect(turnCacheHitOf(second)?.share).toBe(0.9)
+
+    const nextTurn = patchTurnCache(second, request(5_000, 4_000, null), 5_000)
+    expect(nextTurn).toBeNull()
+    expect(turnCacheHitOf(nextTurn)).toBeNull()
+  })
+
+  it('shows 0% only when the new turn explicitly reports zero cache reads', () => {
+    const previous = patchTurnCache(null, request(1_000, 1_000, 9_000), 1_000)
+    const next = patchTurnCache(previous, request(5_000, 4_000, 0), 5_000)
+    expect(next?.requests).toBe(1)
+    expect(turnCacheHitOf(next)).toMatchObject({ cacheRead: 0, uncachedInput: 4_000, share: 0 })
+  })
+
+  it('keeps same-turn totals when a later request lacks cache counts, and leaves blank sessions empty', () => {
+    const first = patchTurnCache(null, request(5_000, 4_000, 1_000), 5_000)
+    expect(patchTurnCache(first, request(5_100, 1_000, null), 5_000)).toBeUndefined()
+    expect(patchTurnCache(null, request(5_000, 4_000, null), 5_000)).toBeUndefined()
+    expect(turnCacheHitOf(undefined)).toBeNull()
   })
 })

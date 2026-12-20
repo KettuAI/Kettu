@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_BOT_LIMITS, type BotWorkSessionState } from '@shared/bots'
+import { DEFAULT_BOT_LIMITS, type BotRequest, type BotWorkSessionState } from '@shared/bots'
 import type { AgentId } from '@shared/agents'
 import type { Routine, RoutineRun } from '@shared/routines'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
@@ -1000,5 +1000,235 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       (r) => r.id === 'req-routine-6943-cancelled',
     )!
     expect(cancelledReq.status).toBe('cancelled')
+  })
+
+  it('resumes all concurrent update-interrupted local Bot work items in their original sessions without demoting any to queued (#7740)', async () => {
+    const first = makeManager()
+    await first.load()
+    const bot = await first.create({
+      name: 'Release Bot',
+      handle: 'release',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 6 },
+    })
+    await first.sendMain({ botId: bot.id, text: 'Run parallel tasks' })
+
+    const dispatched: BotRequest[] = []
+    for (let i = 1; i <= 5; i++) {
+      const req = await first.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: `Update task ${i}`,
+        prompt: `Work item ${i}`,
+      })
+      expect(req.status).toBe('running')
+      dispatched.push(req)
+    }
+    const createdBeforeRestart = (fake.bridge.createWorkSession as ReturnType<typeof vi.fn>).mock
+      .calls.length
+    await first.dispose()
+
+    // Simulate an update restart from 0.1.84 -> 0.1.85 where all 5 running sessions (exceeding
+    // DEFAULT_STARTUP_AUTO_RESUME_CONCURRENCY = 2) were recorded as update-interrupted, including
+    // background-waiting sessions.
+    clock += 5_000
+    for (let i = 0; i < dispatched.length; i++) {
+      const req = dispatched[i]!
+      fake.workStates.set(req.sessionId!, {
+        status: 'closed',
+        permissionCount: 0,
+        error: null,
+        lastTurnEndedAt: i >= 3 ? clock - 2_000 : null,
+        workPending: false,
+        interrupted: {
+          at: clock - 1_000,
+          reason: 'update',
+          fromVersion: '0.1.84',
+          ...(i >= 3 ? { waitingBackground: true } : {}),
+        },
+      })
+    }
+
+    fake.sent.length = 0
+    const second = makeManager()
+    await second.load()
+
+    await vi.waitFor(() => {
+      const resumedSessionIds = new Set(fake.sent.map((entry) => entry.sessionId))
+      expect(resumedSessionIds.size).toBe(5)
+    })
+
+    const after = await second.workOf(bot.id)
+    for (const original of dispatched) {
+      const current = after.find((r) => r.id === original.id)!
+      expect(current.status).toBe('running')
+      expect(current.sessionId).toBe(original.sessionId)
+      expect(current.cutAt).toBeUndefined()
+      expect(current.queuedSince).toBeUndefined()
+      expect(current.interruptions).toBeUndefined()
+    }
+    // No duplicate work sessions were created and zero items were demoted into queued state.
+    expect((fake.bridge.createWorkSession as ReturnType<typeof vi.fn>).mock.calls.length).toBe(
+      createdBeforeRestart,
+    )
+    expect(after.filter((r) => r.status === 'queued')).toHaveLength(0)
+    // Background-waiting sessions received the background resume prompt.
+    const bgSent = fake.sent.find((entry) => entry.sessionId === dispatched[3]!.sessionId)
+    expect(bgSent?.text).toContain('waiting on background tasks or subagents')
+  })
+
+  it('resumes all concurrent update-interrupted remote Bot work items on host_online without demoting to queued or stranding previously interrupted tasks (#7740)', async () => {
+    const remoteStates = new Map<string, BotWorkSessionState>()
+    const remoteSends: Array<{ hostId: string; sessionId: string; text: string }> = []
+    let remoteSeq = 1
+    let remoteOnline = true
+
+    const makeRemoteManager = () => {
+      const made = new BotManager({
+        userDataPath: tmpDir,
+        platform: 'darwin',
+        hostName: () => 'Mac Studio',
+        settings: () => makeHostSettings(),
+        projects: () => [],
+        agents: () => [fakeAgent('claude-code', 'Claude Code')],
+        sessions: fake.bridge,
+        remote: async (call) => {
+          if (call.kind === 'list_targets') {
+            return {
+              ok: true,
+              data: [
+                {
+                  hostId: 'win11-31',
+                  name: 'win11-31',
+                  platform: 'win32',
+                  online: remoteOnline,
+                  self: false,
+                  projects: [{ path: 'C:\\work\\app', name: 'app' }],
+                  agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+                  load: { cpuPct: null, memPct: null, workingSessions: 0 },
+                },
+              ],
+            }
+          }
+          if (call.kind === 'dispatch_session') {
+            const sessionId = `remote-work-${remoteSeq++}`
+            return { ok: true, data: { sessionId, branch: `bot/${sessionId}` } }
+          }
+          if (call.kind === 'session_state') {
+            if (!remoteOnline) {
+              return { ok: false, code: 'offline', message: 'Host win11-31 is offline.' }
+            }
+            const state = remoteStates.get(call.sessionId)
+            return state
+              ? { ok: true, data: state }
+              : { ok: false, code: 'not_found', message: 'Session not found' }
+          }
+          if (call.kind === 'send_session') {
+            remoteSends.push({
+              hostId: call.hostId,
+              sessionId: call.sessionId,
+              text: call.text,
+            })
+            return { ok: true, data: null }
+          }
+          return { ok: true, data: null }
+        },
+        emit: () => {},
+        log: (level, message) => {
+          logs.push({ level, message })
+        },
+        now: () => clock,
+        reportDebounceMs: 10,
+      })
+      managers.push(made)
+      return made
+    }
+
+    const manager = makeRemoteManager()
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Windows Worker Bot',
+      handle: 'winbot',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: 'win11-31', path: 'C:\\work\\app', level: 'commands' }],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 6 },
+    })
+    await manager.sendMain({ botId: bot.id, text: 'Dispatch remote tasks' })
+
+    const reqs: BotRequest[] = []
+    for (let i = 1; i <= 4; i++) {
+      const req = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: 'win11-31',
+        projectPath: 'C:\\work\\app',
+        title: `Remote task ${i}`,
+        prompt: `Execute remote step ${i}`,
+      })
+      expect(req.status).toBe('running')
+      reqs.push(req)
+    }
+
+    // Remote Windows host restarts to update from 0.1.84 -> 0.1.85.
+    remoteOnline = false
+    clock += 1_000
+    await manager.onRemoteEvent({ kind: 'host_offline', hostId: 'win11-31' })
+
+    // Simulate even a skewed remote lastTurnEndedAt and all 4 sessions marked interrupted by update.
+    remoteOnline = true
+    clock += 2_000
+    for (let i = 0; i < reqs.length; i++) {
+      remoteStates.set(reqs[i]!.sessionId!, {
+        status: 'closed',
+        permissionCount: 0,
+        error: null,
+        lastTurnEndedAt: i % 2 === 0 ? null : clock + 5_000,
+        workPending: false,
+        interrupted: {
+          at: clock - 500,
+          reason: 'update',
+          fromVersion: '0.1.84',
+          ...(i % 2 === 1 ? { waitingBackground: true } : {}),
+        },
+      })
+    }
+
+    await manager.onRemoteEvent({
+      kind: 'host_online',
+      hostId: 'win11-31',
+      hostName: 'win11-31',
+    })
+
+    const afterFirstUpdate = await manager.workOf(bot.id)
+    expect(remoteSends).toHaveLength(4)
+    for (const original of reqs) {
+      const current = afterFirstUpdate.find((r) => r.id === original.id)!
+      expect(current.status).toBe('running')
+      expect(current.sessionId).toBe(original.sessionId)
+      expect(current.cutAt).toBeUndefined()
+    }
+    expect(afterFirstUpdate.filter((r) => r.status === 'queued')).toHaveLength(0)
+
+    // A second update restart in a row still resumes in the original sessions instead of
+    // escalating to waiting_user.
+    remoteOnline = false
+    clock += 1_000
+    await manager.onRemoteEvent({ kind: 'host_offline', hostId: 'win11-31' })
+    remoteOnline = true
+    clock += 2_000
+    await manager.onRemoteEvent({
+      kind: 'host_online',
+      hostId: 'win11-31',
+      hostName: 'win11-31',
+    })
+
+    const afterSecondUpdate = await manager.workOf(bot.id)
+    expect(remoteSends).toHaveLength(8)
+    for (const original of reqs) {
+      const current = afterSecondUpdate.find((r) => r.id === original.id)!
+      expect(current.status).toBe('running')
+      expect(current.sessionId).toBe(original.sessionId)
+    }
   })
 })

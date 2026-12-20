@@ -7,6 +7,7 @@ import type { ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { ConfigOption, QuestionAnswer, SlashCommand, StopReason } from '@shared/thread'
 import {
   AgentRequestError,
@@ -131,7 +132,10 @@ function compileCacheDir(binEntry: string): string {
 }
 
 /** Kettu's prompt as Cline takes it: text, images as data URLs and files by path. */
-export function promptParts(blocks: readonly PromptBlock[]): Omit<PromptParams, 'sessionId'> {
+export function promptParts(
+  blocks: readonly PromptBlock[],
+  platform: NodeJS.Platform = process.platform,
+): Omit<PromptParams, 'sessionId'> {
   const text: string[] = []
   const images: string[] = []
   const files: string[] = []
@@ -144,24 +148,24 @@ export function promptParts(blocks: readonly PromptBlock[]): Omit<PromptParams, 
         images.push(`data:${block.mimeType};base64,${block.data}`)
         break
       case 'resource_link': {
-        const file = fileOf(block.uri)
+        const file = fileOf(block.uri, platform)
         // Cline reads a file into the message itself; any other link reads as written.
         if (file) files.push(file)
         else text.push(block.uri)
         break
       }
       case 'audio': {
-        const file = block.uri ? fileOf(block.uri) : null
+        const file = block.uri ? fileOf(block.uri, platform) : null
         if (file) files.push(file)
         break
       }
       case 'resource':
         if ('text' in block.resource) {
           text.push(
-            `<file_content path="${fileOf(block.resource.uri) ?? block.resource.uri}">\n${block.resource.text}\n</file_content>`,
+            `<file_content path="${fileOf(block.resource.uri, platform) ?? block.resource.uri}">\n${block.resource.text}\n</file_content>`,
           )
         } else {
-          const file = fileOf(block.resource.uri)
+          const file = fileOf(block.resource.uri, platform)
           if (file) files.push(file)
         }
         break
@@ -170,10 +174,10 @@ export function promptParts(blocks: readonly PromptBlock[]): Omit<PromptParams, 
   return { text: text.join('\n'), images, files }
 }
 
-function fileOf(uri: string): string | null {
-  if (!uri.startsWith('file://')) return null
+function fileOf(uri: string, platform: NodeJS.Platform = process.platform): string | null {
+  if (!/^file:\/\//i.test(uri)) return null
   try {
-    return decodeURIComponent(new URL(uri).pathname)
+    return fileURLToPath(uri, { windows: platform === 'win32' })
   } catch {
     return null
   }
@@ -512,11 +516,18 @@ export class ClineConnection implements AgentConnection {
       mcpServers: mcpServers(options.mcpServers ?? []),
       instructions: instructions(options),
       ...(hasPermissionPlugins ? { hasPermissionPlugins: true } : {}),
+      ...(options.providerLaunch?.clineProvider
+        ? { modelApi: options.providerLaunch.clineProvider }
+        : {}),
     }
     const opened = await this.call<OpenResult>(METHOD.open, params)
-    this.providers = opened.providers
-    this.initialAuthRead = false
-    this.reportAccount()
+    // A session on a model API says nothing of the providers Cline itself holds, so the Agent's
+    // account stays what its own sign-ins make it.
+    if (!params.modelApi) {
+      this.providers = opened.providers
+      this.initialAuthRead = false
+      this.reportAccount()
+    }
     const choices: Choices = {
       settings: opened.settings,
       providers: opened.providers,

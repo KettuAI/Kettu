@@ -38,6 +38,7 @@ const KIND = {
   'mcp-server': 'mcp',
   'agent-plugin': 'plugin',
   theme: 'theme',
+  'avatar-pack': 'avatarPack',
 } as const satisfies Record<PublishKind, ItemKind>
 
 export function CommunityRow({

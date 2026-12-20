@@ -592,7 +592,7 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
   useEffect(() => {
     if (!signs) return
     const store = scope.useMarketplaceStore.getState()
-    if (store.connections === null) void store.loadConnections()
+    if (!store.connectionsLoaded) void store.loadConnections()
   }, [signs, scope])
 
   const answerWith = async (

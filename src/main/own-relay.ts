@@ -220,6 +220,8 @@ export async function addOwnRelay(
 /**
  * Updates an existing self-hosted relay entry by ID. Re-verifies against the relay whenever
  * URL, pin, or key changes (or when enabling an entry whose key is provided/changed).
+ * Re-checks existence, URL uniqueness, and enabled caps after async steps and rolls back
+ * any saved access key if the settings update fails.
  */
 export async function updateOwnRelay(
   input: UpdateOwnRelayInput,
@@ -288,17 +290,75 @@ export async function updateOwnRelay(
     return { ok: false, problem: 'key' }
   }
 
-  const keyChanged = providedKey !== null && providedKey !== storedKey
-  if (keyChanged && effectiveKey) {
-    await deps.saveKeyFor(existing.id, effectiveKey)
+  // Re-check existence, URL uniqueness, and enabled cap against live settings after async steps
+  // so concurrent deletes or conflicting edits cannot write orphaned or mismatched access keys.
+  const recheck = ():
+    | { ok: true; latest: OwnRelayConfig; resolvedName: string | null; resolvedEnabled: boolean }
+    | { ok: false; problem: 'not_found' | 'duplicate' | 'limit_reached' } => {
+    const latestList = deps.list()
+    const latest = latestList.find((entry) => entry.id === input.id)
+    if (!latest) return { ok: false, problem: 'not_found' }
+    if (latestList.some((other) => other.id !== latest.id && other.url === nextUrl)) {
+      return { ok: false, problem: 'duplicate' }
+    }
+    const resolvedName = input.name !== undefined ? nextName : latest.name
+    const resolvedEnabled = input.enabled ?? latest.enabled
+    if (resolvedEnabled && !latest.enabled) {
+      const enabledCount = latestList.filter((entry) => entry.enabled).length
+      if (enabledCount >= MAX_ENABLED_OWN_RELAYS) {
+        return { ok: false, problem: 'limit_reached' }
+      }
+    }
+    return { ok: true, latest, resolvedName, resolvedEnabled }
   }
-  const updated = deps.update({
-    id: existing.id,
-    name: nextName,
-    url: nextUrl,
-    pin: nextPin,
-    enabled: nextEnabled,
-  })
+
+  const afterProbe = recheck()
+  if (!afterProbe.ok) return afterProbe
+
+  const latestStoredKey = deps.keyOf(afterProbe.latest.id)
+  if (connectionChanged && providedKey === null && latestStoredKey !== effectiveKey) {
+    return { ok: false, problem: 'key' }
+  }
+
+  const nextKey = providedKey !== null && providedKey !== latestStoredKey ? providedKey : null
+  const rollbackKey = async (): Promise<void> => {
+    if (nextKey === null) return
+    const stillExists = deps.list().some((entry) => entry.id === afterProbe.latest.id)
+    if (!stillExists || latestStoredKey === null) {
+      await deps.deleteKeyFor(afterProbe.latest.id)
+    } else {
+      await deps.saveKeyFor(afterProbe.latest.id, latestStoredKey)
+    }
+  }
+
+  let target = afterProbe
+  if (nextKey !== null) {
+    await deps.saveKeyFor(afterProbe.latest.id, nextKey)
+    const afterSave = recheck()
+    if (!afterSave.ok) {
+      await rollbackKey()
+      return afterSave
+    }
+    target = afterSave
+  }
+
+  let updated: OwnRelayConfig
+  try {
+    updated = deps.update({
+      id: target.latest.id,
+      name: target.resolvedName,
+      url: nextUrl,
+      pin: nextPin,
+      enabled: target.resolvedEnabled,
+    })
+  } catch (error) {
+    try {
+      await rollbackKey()
+    } catch {
+      // Best-effort restore so the intact relay keeps its previous key; surface the primary error.
+    }
+    throw error
+  }
   deps.changed()
   return { ...checked, id: updated.id, url: updated.url, pin: updated.pin }
 }

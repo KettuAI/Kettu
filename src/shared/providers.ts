@@ -207,6 +207,9 @@ export interface ProviderPreset {
   /** Short one-line description (shown on partner cards or catalog hints). */
   description?: string
   zhDescription?: string
+  /** Optional tooltip hint explaining the preset's API domain (shown beside the address). */
+  endpointHint?: string
+  zhEndpointHint?: string
   currency?: string
   /** Console or API key creation page hint for onboarding. */
   keyUrl?: string
@@ -633,14 +636,85 @@ export function isLocalEndpoints(endpoints: ProviderEndpoints): boolean {
   return urls.length > 0 && urls.every(isLoopbackUrl)
 }
 
+const PROTOCOL_ENDPOINT_SUFFIX_RE = /\/(?:messages|chat\/completions|responses|models)$/i
+const ANTHROPIC_V1_ENDPOINT_SUFFIX_RE = /\/v1\/(?:messages|chat\/completions|responses|models)$/i
+const GEMINI_MODEL_ACTION_SUFFIX_RE = /\/models\/[^/]+:(?:stream)?generatecontent$/i
+
+/**
+ * Strips mistakenly pasted trailing API operation paths (such as `/messages`, `/chat/completions`,
+ * `/responses`, `/models`, or Gemini `:generateContent`) from a per-protocol endpoint base URL
+ * while preserving query strings, hashes, and intentional version/prefix segments.
+ */
+export function normalizeProtocolEndpointUrl(rawUrl: string, protocol: ProviderProtocol): string {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return trimmed
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return trimmed
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return trimmed
+
+  const cleanPath = parsed.pathname.replace(/\/+$/, '')
+  let nextPath = cleanPath
+  if (protocol === 'gemini') {
+    nextPath = nextPath.replace(GEMINI_MODEL_ACTION_SUFFIX_RE, '').replace(/\/models$/i, '')
+  } else if (protocol === 'anthropic') {
+    nextPath = nextPath
+      .replace(ANTHROPIC_V1_ENDPOINT_SUFFIX_RE, '')
+      .replace(PROTOCOL_ENDPOINT_SUFFIX_RE, '')
+  } else {
+    nextPath = nextPath.replace(PROTOCOL_ENDPOINT_SUFFIX_RE, '')
+  }
+  nextPath = nextPath.replace(/\/+$/, '')
+
+  const normalizedPath = nextPath && !nextPath.startsWith('/') ? `/${nextPath}` : nextPath
+  const auth =
+    parsed.username || parsed.password
+      ? `${parsed.username}${parsed.password ? `:${parsed.password}` : ''}@`
+      : ''
+  return `${parsed.protocol}//${auth}${parsed.host}${normalizedPath}${parsed.search}${parsed.hash}`
+}
+
+/** Normalizes every configured protocol URL in an endpoint map. */
+export function normalizeProviderEndpoints(endpoints: ProviderEndpoints): ProviderEndpoints {
+  const out: ProviderEndpoints = {}
+  for (const protocol of PROVIDER_PROTOCOLS) {
+    const raw = endpoints[protocol]
+    if (typeof raw !== 'string') continue
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    out[protocol] = normalizeProtocolEndpointUrl(trimmed, protocol)
+  }
+  return out
+}
+
 /**
  * Splits a Gemini endpoint into its base and API version segment (`v1beta`, `v1`, ...). Google's
  * SDKs add `v1beta` to a base without one, so that is the version assumed then.
  */
 export function splitGeminiEndpoint(url: string): { base: string; version: string } {
-  const trimmed = url.trim().replace(/\/+$/, '')
-  const match = /^(.*)\/(v\d+(?:alpha|beta)?\d*)$/i.exec(trimmed)
-  return match ? { base: match[1]!, version: match[2]! } : { base: trimmed, version: 'v1beta' }
+  const trimmed = url.trim()
+  try {
+    const parsed = new URL(trimmed)
+    const cleanPath = parsed.pathname.replace(/\/+$/, '')
+    const match = /^(.*)\/(v\d+(?:alpha|beta)?\d*)$/i.exec(cleanPath)
+    const basePath = match ? match[1]! : cleanPath
+    const version = match ? match[2]! : 'v1beta'
+    const auth =
+      parsed.username || parsed.password
+        ? `${parsed.username}${parsed.password ? `:${parsed.password}` : ''}@`
+        : ''
+    return {
+      base: `${parsed.protocol}//${auth}${parsed.host}${basePath}${parsed.search}${parsed.hash}`,
+      version,
+    }
+  } catch {
+    const clean = trimmed.replace(/\/+$/, '')
+    const match = /^(.*)\/(v\d+(?:alpha|beta)?\d*)$/i.exec(clean)
+    return match ? { base: match[1]!, version: match[2]! } : { base: clean, version: 'v1beta' }
+  }
 }
 
 /** Protocols that a provider has a non-empty endpoint for. */

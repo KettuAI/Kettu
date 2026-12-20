@@ -12,6 +12,7 @@ export const KIMI: AgentDefinition = {
     // Its install script's folder, which it adds to PATH in the shell profiles only.
     installedAt: ['.kimi-code/bin/kimi'],
   },
+  protocol: 'acp-providers',
   requiresNode: '>=22.19.0',
   install: {
     hint: 'detect.hint.kimi',

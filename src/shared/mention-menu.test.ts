@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildMentionBreadcrumbs,
   clearMentionQuery,
+  filterMentionableBots,
   formatBotHandoffResources,
   isCaretAtMentionEnd,
   mentionBrowseRestoreKey,
@@ -14,6 +15,7 @@ import {
   topLevelWorkspaceEntries,
   workspaceEntriesInFolder,
 } from './mention-menu'
+import { resolveBotEmptyComposerTarget, resolvePromptBoxBotId } from './sidebar-drafts'
 
 describe('resolveMentionMenuLayout', () => {
   it('places Bots & Agent delegation above a visual divider and Reference files below it', () => {
@@ -37,6 +39,7 @@ describe('resolveMentionMenuLayout', () => {
       showReferenceFilesHeading: true,
       showBotsGroup: true,
       showAgentsGroup: true,
+      showModelAssignGroup: false,
       showSessionsGroup: false,
     })
   })
@@ -84,6 +87,7 @@ describe('resolveMentionMenuLayout', () => {
       showReferenceFilesHeading: true,
       showBotsGroup: false,
       showAgentsGroup: false,
+      showModelAssignGroup: false,
       showSessionsGroup: false,
     })
   })
@@ -109,6 +113,7 @@ describe('resolveMentionMenuLayout', () => {
       showReferenceFilesHeading: true,
       showBotsGroup: true,
       showAgentsGroup: false,
+      showModelAssignGroup: false,
       showSessionsGroup: true,
     })
 
@@ -233,6 +238,22 @@ describe('formatBotHandoffResources', () => {
 
   it('returns the original body unchanged when there are no resources', () => {
     expect(formatBotHandoffResources('Hello', [])).toBe('Hello')
+  })
+
+  it('preserves Windows UNC backslash separator for folder resources', () => {
+    expect(
+      formatBotHandoffResources('Check docs', [
+        { path: '\\\\fileserver\\share\\docs', folder: true },
+        { path: '\\\\fileserver\\share\\docs\\', folder: true },
+      ]),
+    ).toBe(
+      [
+        'Check docs',
+        '',
+        'Referenced workspace resource:',
+        '- Folder: `\\\\fileserver\\share\\docs\\`',
+      ].join('\n'),
+    )
   })
 })
 
@@ -561,5 +582,63 @@ describe('mentionBrowseRestoreKey', () => {
     expect(mentionBrowseRestoreKey({ path: 'src/api', rootPath: '/work/cloud' })).toBe(
       'd:/work/cloud\0src/api',
     )
+  })
+})
+
+describe('filterMentionableBots', () => {
+  const HOST_A = 'a'.repeat(32)
+  const HOST_B = 'b'.repeat(32)
+  const bots = [
+    { id: `kettu-host:${HOST_A}:bot-ops001`, handle: 'ops', name: 'Remote Ops' },
+    { id: `kettu-host:${HOST_A}:bot-qa0002`, handle: 'qa', name: 'Remote QA' },
+    { id: `kettu-host:${HOST_B}:bot-ops001`, handle: 'ops-b', name: 'Host B Ops' },
+    { id: 'bot-ops001', handle: 'local-ops', name: 'Local Ops' },
+  ]
+
+  it('excludes the current remote Bot itself in blank main and sub-chat composers without excluding sibling or cross-host Bots', () => {
+    const mainTarget = resolveBotEmptyComposerTarget({
+      botId: `kettu-host:${HOST_A}:bot-ops001`,
+      chatId: 'chat-main',
+      isMain: true,
+      hostId: HOST_A,
+    })
+    const subTarget = resolveBotEmptyComposerTarget({
+      botId: `kettu-host:${HOST_A}:bot-ops001`,
+      chatId: 'chat-sub1',
+      isMain: false,
+      hostId: HOST_A,
+    })
+
+    for (const activeBotId of [
+      resolvePromptBoxBotId({ botId: mainTarget.botId, draft: mainTarget.draft }),
+      resolvePromptBoxBotId({ draft: mainTarget.draft }),
+      resolvePromptBoxBotId({ botId: subTarget.botId, draft: subTarget.draft }),
+      resolvePromptBoxBotId({ draft: subTarget.draft }),
+    ]) {
+      const visible = filterMentionableBots(bots, { activeBotId, query: '', limit: 6 })
+      expect(visible.map((bot) => bot.id)).toEqual([
+        `kettu-host:${HOST_A}:bot-qa0002`,
+        `kettu-host:${HOST_B}:bot-ops001`,
+        'bot-ops001',
+      ])
+    }
+  })
+
+  it('filters by query case-insensitively and honors limit bounds', () => {
+    expect(
+      filterMentionableBots(bots, {
+        activeBotId: `kettu-host:${HOST_A}:bot-ops001`,
+        query: 'OPS',
+        limit: 1,
+      }).map((bot) => bot.id),
+    ).toEqual([`kettu-host:${HOST_B}:bot-ops001`])
+
+    expect(
+      filterMentionableBots(bots, {
+        activeBotId: null,
+        query: '',
+        limit: 0,
+      }),
+    ).toEqual([])
   })
 })

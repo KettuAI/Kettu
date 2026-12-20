@@ -32,6 +32,7 @@ import { THEME_MODES, themeVariant, type ThemeColors, type ThemeMode } from '@sh
 import { resolvePreviewStageColors } from '@shared/theme-style'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { BrandIcon } from '@renderer/components/brand'
 import { Alert, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
 import {
   AlertDialog,
@@ -57,23 +58,19 @@ import { basename, dirname, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { receiveThemes } from '@renderer/stores/themes'
-import { installMarketplaceThemeOnHost, useHostScope } from '@renderer/stores/host-scope'
+import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { checkCommunityListingUpdate } from './detail-update-check'
 import { formatPublisherLabel } from './discover-model'
 import { useInstallsLabel } from './hooks'
-import { itemKey } from './model'
 import type { NeedItem } from './item-page-model'
 import {
   BeforeYouInstallBox,
   ItemFactsStrip,
   ItemHero,
-  ItemHostsSection,
   PublisherBox,
   type FactItem,
 } from './item-page-parts'
-import { runBatchHostInstall, useMarketplaceScopeInfo, useMultiHostThemeStatus } from './multi-host'
-import { MultiHostInstallAction } from './multi-host-ui'
 import { publisherItem } from './published-keys'
 import { ReportDialog } from './report-dialog'
 import { summaryContrastTotal, themePartsOf, useMarketplaceThemeAction } from './theme-hooks'
@@ -95,16 +92,12 @@ export function ThemeListingPage({
 }) {
   const { t, i18n } = useTranslation(['marketplace', 'settings', 'common', 'files'])
   const scope = useHostScope()
-  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
   const locale = i18n.language
   const appDark = useDark()
   const installsLabel = useInstallsLabel()
   const [reporting, setReporting] = useState(false)
   const [removeOpen, setRemoveOpen] = useState(false)
   const [checkingUpdates, setCheckingUpdates] = useState(false)
-  const [batchBusy, setBatchBusy] = useState(false)
-  const showMultiHost = !preview && isMultiHost
-  const multi = useMultiHostThemeStatus(listing.id, showMultiHost)
 
   const localizedName = communityName(listing, locale)
   const localizedDescription = communityDescription(listing, locale)
@@ -301,7 +294,7 @@ export function ThemeListingPage({
     }
   }
 
-  const localInstalled = !showMultiHost && scope.hostId === null ? installed : undefined
+  const localInstalled = scope.hostId === null ? installed : undefined
 
   const overflowItems: MenuItem[] = [
     ...(localInstalled
@@ -348,21 +341,6 @@ export function ThemeListingPage({
       : []),
   ]
 
-  const handleMultiInstallAll = (hostIds: (string | null)[]) => {
-    if (batchBusy) return
-    setBatchBusy(true)
-    void runBatchHostInstall(localizedName, targetHosts, hostIds, async (targetScope) => {
-      const res = await installMarketplaceThemeOnHost(targetScope.hostId, listing.id, {
-        use: false,
-      })
-      if (res.status === 'installed') {
-        void targetScope.useMarketplaceStore.getState().loadCommunityInstalled(true)
-        return true
-      }
-      return false
-    }).finally(() => setBatchBusy(false))
-  }
-
   return (
     <>
       <ItemHero
@@ -384,20 +362,6 @@ export function ThemeListingPage({
           <>
             {preview ? (
               <Button disabled>{t('marketplace:row.install')}</Button>
-            ) : showMultiHost ? (
-              <MultiHostInstallAction
-                itemName={localizedName}
-                hosts={targetHosts}
-                summary={multi.summary}
-                busy={batchBusy || action.busy !== null}
-                size="md"
-                heroPrimary
-                allowInstallAllOnline={!action.cloudOff}
-                onInstallHost={(targetHostId) =>
-                  void action.installOnHost(targetHostId, { use: false })
-                }
-                onInstallAllOnline={handleMultiInstallAll}
-              />
             ) : installed ? (
               scope.hostId === null ? (
                 <>
@@ -464,37 +428,6 @@ export function ThemeListingPage({
           </>
         }
       />
-
-      {showMultiHost && (
-        <ItemHostsSection
-          hosts={targetHosts}
-          isHostInstalled={multi.isHostInstalled}
-          isHostBusy={() => batchBusy || action.busy !== null}
-          installedSubtitle={(hostId) =>
-            hostId === null && multi.localInUse
-              ? t('marketplace:multiHost.detail.installedInUse')
-              : t('marketplace:multiHost.detail.installedSimple')
-          }
-          onInstallHost={(targetHostId) => void action.installOnHost(targetHostId, { use: false })}
-          onManageHost={(targetHostId) => {
-            const themeId = multi.themeIdForHost(targetHostId)
-            if (targetHostId === null && themeId) {
-              openMarketplace({
-                item: itemKey({ kind: 'theme', id: themeId }),
-                tab: 'installed',
-                subtab: 'themes',
-                hostId: null,
-              })
-            } else {
-              openMarketplace({
-                tab: 'installed',
-                subtab: 'themes',
-                hostId: targetHostId,
-              })
-            }
-          }}
-        />
-      )}
 
       <ItemFactsStrip facts={facts} />
 
@@ -677,9 +610,15 @@ export function ThemeListingPage({
           <PublisherBox
             name={publisherName}
             verified={listing.official}
+            avatar={
+              listing.official &&
+              (listing.handle === 'kettu-labs' || listing.handle === 'kettu') ? (
+                <BrandIcon icon="kettu" size={32} />
+              ) : undefined
+            }
             subtitle={
               listing.official
-                ? `@${listing.handle} · ${t('marketplace:itemPage.officialPublisher')}`
+                ? `@${listing.handle} · ${t('marketplace:itemPage.verifiedPublisher')}`
                 : `@${listing.handle}`
             }
             onOpenPublisher={() =>

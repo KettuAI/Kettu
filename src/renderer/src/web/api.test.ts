@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { DATA_LANE_FEATURE } from '@shared/remote/data-lane'
 import type { HostLink, LinkState } from '@shared/remote/link'
+import type { Welcome } from '@shared/remote/protocol'
+import type { WebDataLane } from '@shared/remote/web-data-lane'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { WebSettings } from './settings'
 
@@ -38,8 +41,11 @@ function createFakeLink(requestImpl: (method: string, params?: unknown) => Promi
   const messageListeners = new Set<(message: Record<string, unknown>) => void>()
   const stateListeners = new Set<(state: LinkState) => void>()
   const request = vi.fn(requestImpl)
+  let currentState: LinkState = { kind: 'connecting' }
   const link = {
-    state: { kind: 'connecting' } as LinkState,
+    get state(): LinkState {
+      return currentState
+    },
     request,
     send: vi.fn(),
     wake: vi.fn(),
@@ -61,6 +67,10 @@ function createFakeLink(requestImpl: (method: string, params?: unknown) => Promi
   return {
     link,
     request,
+    setState: (next: LinkState) => {
+      currentState = next
+      for (const listener of stateListeners) listener(next)
+    },
     emitMessage: (message: Record<string, unknown>) => {
       for (const listener of messageListeners) listener(message)
     },
@@ -340,6 +350,48 @@ describe('webApi avatars and resync recovery', () => {
       createUrlSpy.mockRestore()
       revokeUrlSpy.mockRestore()
     }
+  })
+
+  it('caps concurrent web media.read calls below MAX_MEDIA_STREAMS (#7913)', async () => {
+    stubBrowserGlobals()
+    const { MAX_CONCURRENT_MEDIA_READS, mediaRequest } = await import('./media')
+    let inFlight = 0
+    let maxInFlight = 0
+    const waiters: Array<() => void> = []
+    const { link } = createFakeLink((method) => {
+      if (method !== 'media.read') throw new Error(`unexpected ${method}`)
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      return new Promise((resolve) => {
+        waiters.push(() => {
+          inFlight--
+          resolve({ kind: 'not_found' })
+        })
+      })
+    })
+
+    const total = MAX_CONCURRENT_MEDIA_READS + 6
+    const requests = Array.from({ length: total }, (_, i) =>
+      mediaRequest(link, 'media.open', {
+        projectPath: '/proj',
+        path: `img-${i}.png`,
+        sessionId: 's-web',
+      }),
+    )
+
+    expect(inFlight).toBe(MAX_CONCURRENT_MEDIA_READS)
+    expect(maxInFlight).toBe(MAX_CONCURRENT_MEDIA_READS)
+
+    while (waiters.length > 0) {
+      waiters.shift()!()
+      await Promise.resolve()
+      await Promise.resolve()
+    }
+
+    const results = await Promise.all(requests)
+    expect(results).toHaveLength(total)
+    expect(results.every((result) => (result as { kind?: string }).kind === 'not_found')).toBe(true)
+    expect(maxInFlight).toBe(MAX_CONCURRENT_MEDIA_READS)
   })
 
   it('updates remote status immediately after renameDevice and prevents stale status overwrites (#4978)', async () => {
@@ -702,5 +754,160 @@ describe('webApi avatars and resync recovery', () => {
       createObjectURL.mockRestore()
       revokeObjectURL.mockRestore()
     }
+  })
+
+  it('guards Remote Desktop Data Lane unavailable fallback by DATA_LANE_FEATURE and reports accurate routes', async () => {
+    stubBrowserGlobals()
+    const { PortRequestError } = await import('@shared/port-rpc')
+    const { webApi } = await import('./api')
+
+    const makeWelcome = (features: string[]): Welcome => ({
+      type: 'welcome',
+      protocol: 3,
+      host: { name: 'Mac', platform: 'darwin', version: '0.1.85' },
+      features,
+      role: 'owner',
+      device: { id: 'dev-1', name: 'Browser' },
+      terminal: false,
+      addresses: [],
+    })
+
+    // 1. Modern host with DATA_LANE_FEATURE returning unavailable must emit error, not fallback-rpc.
+    const modernFake = createFakeLink(async () => null)
+    modernFake.setState({ kind: 'connected', welcome: makeWelcome([DATA_LANE_FEATURE]) })
+    const modernLane = {
+      routeKind: null,
+      directRouteKind: 'lan-direct',
+      openStream: vi.fn(async () => {
+        throw new PortRequestError({ code: 'unavailable', message: 'Host data lane closed' })
+      }),
+    } as unknown as WebDataLane
+    const modernApi = webApi(modernFake.link, fakeSettings, {
+      id: 'host-1',
+      address: null,
+      known: { name: 'Mac', deviceName: 'Chrome' },
+      forget: async () => {},
+      storage: null,
+      dataLane: modernLane,
+    })
+    const modernMessages: unknown[] = []
+    modernApi.remoteDesktop.openBinaryViewer!(null).onMessage((msg) => modernMessages.push(msg))
+    await vi.waitFor(() => {
+      expect(modernMessages).toEqual([
+        { type: 'phase', phase: 'connecting' },
+        { type: 'error', error: { code: 'unavailable', message: 'Host data lane closed' } },
+      ])
+    })
+
+    // 2. Disconnected link returning unavailable must emit error, not fallback-rpc.
+    const offlineFake = createFakeLink(async () => null)
+    offlineFake.setState({ kind: 'reconnecting', reason: null, kept: false })
+    const offlineLane = {
+      routeKind: null,
+      directRouteKind: 'own-relay',
+      openStream: vi.fn(async () => {
+        throw new PortRequestError({ code: 'unavailable', message: 'Web data lane closed' })
+      }),
+    } as unknown as WebDataLane
+    const offlineApi = webApi(offlineFake.link, fakeSettings, {
+      id: 'host-1',
+      address: null,
+      known: { name: 'Mac', deviceName: 'Chrome' },
+      forget: async () => {},
+      storage: null,
+      dataLane: offlineLane,
+    })
+    const offlineMessages: unknown[] = []
+    offlineApi.remoteDesktop.openBinaryViewer!(null).onMessage((msg) => offlineMessages.push(msg))
+    await vi.waitFor(() => {
+      expect(offlineMessages).toEqual([
+        { type: 'phase', phase: 'connecting' },
+        { type: 'error', error: { code: 'unavailable', message: 'Web data lane closed' } },
+      ])
+    })
+
+    // 3. Connected legacy host without DATA_LANE_FEATURE falls back with configured directRouteKind.
+    for (const directRouteKind of ['lan-direct', 'own-relay', 'direct'] as const) {
+      const legacyFake = createFakeLink(async () => null)
+      legacyFake.setState({ kind: 'connected', welcome: makeWelcome([]) })
+      const legacyLane = {
+        routeKind: null,
+        directRouteKind,
+        openStream: vi.fn(),
+      } as unknown as WebDataLane
+      const legacyApi = webApi(legacyFake.link, fakeSettings, {
+        id: 'host-legacy',
+        address: null,
+        known: { name: 'Old Mac', deviceName: 'Chrome' },
+        forget: async () => {},
+        storage: null,
+        dataLane: legacyLane,
+      })
+      const legacyMessages: unknown[] = []
+      legacyApi.remoteDesktop.openBinaryViewer!(null).onMessage((msg) => legacyMessages.push(msg))
+      await vi.waitFor(() => {
+        expect(legacyMessages).toEqual([{ type: 'fallback-rpc', routeKind: directRouteKind }])
+      })
+      expect(legacyLane.openStream).not.toHaveBeenCalled()
+    }
+
+    // 4. Late-connected legacy host on unavailable catch falls back with accurate directRouteKind.
+    const lateFake = createFakeLink(async () => null)
+    lateFake.setState({ kind: 'connecting' })
+    const lateLane = {
+      routeKind: null,
+      directRouteKind: 'own-relay',
+      openStream: vi.fn(async () => {
+        lateFake.setState({ kind: 'connected', welcome: makeWelcome([]) })
+        throw new PortRequestError({
+          code: 'unavailable',
+          message: 'Host does not support binary data lanes',
+        })
+      }),
+    } as unknown as WebDataLane
+    const lateApi = webApi(lateFake.link, fakeSettings, {
+      id: 'host-legacy',
+      address: null,
+      known: { name: 'Old Mac', deviceName: 'Chrome' },
+      forget: async () => {},
+      storage: null,
+      dataLane: lateLane,
+    })
+    const lateMessages: unknown[] = []
+    lateApi.remoteDesktop.openBinaryViewer!(null).onMessage((msg) => lateMessages.push(msg))
+    await vi.waitFor(() => {
+      expect(lateMessages).toEqual([
+        { type: 'phase', phase: 'connecting' },
+        { type: 'fallback-rpc', routeKind: 'own-relay' },
+      ])
+    })
+
+    // 5. Hosted official-relay-only page never falls back to RPC.
+    const hostedFake = createFakeLink(async () => null)
+    hostedFake.setState({ kind: 'connected', welcome: makeWelcome([]) })
+    const hostedLane = {
+      routeKind: null,
+      directRouteKind: null,
+      openStream: vi.fn(async () => {
+        throw new PortRequestError({ code: 'unavailable', message: 'P2P unavailable' })
+      }),
+    } as unknown as WebDataLane
+    const hostedApi = webApi(hostedFake.link, fakeSettings, {
+      id: 'host-legacy',
+      address: null,
+      known: { name: 'Old Mac', deviceName: 'Chrome' },
+      forget: async () => {},
+      storage: null,
+      dataLane: hostedLane,
+      officialRelayOnly: true,
+    })
+    const hostedMessages: unknown[] = []
+    hostedApi.remoteDesktop.openBinaryViewer!(null).onMessage((msg) => hostedMessages.push(msg))
+    await vi.waitFor(() => {
+      expect(hostedMessages).toEqual([
+        { type: 'phase', phase: 'p2p' },
+        { type: 'error', error: { code: 'unavailable', message: 'P2P unavailable' } },
+      ])
+    })
   })
 })
