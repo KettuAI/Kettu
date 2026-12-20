@@ -4066,6 +4066,89 @@ describe('worktree requests', () => {
       text: 'Use dark theme tokens too',
       attachments: [{ kind: 'image', name: 'mock.png', dataUrl: 'data:image/png;base64,AA==' }],
     })
+    // #7074: optionalStepInputAttachments must preserve valid attachmentId and reject unsafe ids.
+    expect(
+      posix['tasks.triggerInput']({
+        taskId: 't-0123456789ab',
+        stepId: 'brief',
+        attachments: [
+          {
+            kind: 'file',
+            name: ' brief.txt ',
+            mimeType: 'text/plain',
+            attachmentId: '550e8400-e29b-41d4-a716-446655440000',
+          },
+        ],
+      }),
+    ).toEqual({
+      taskId: 't-0123456789ab',
+      stepId: 'brief',
+      attachments: [
+        {
+          kind: 'file',
+          name: 'brief.txt',
+          mimeType: 'text/plain',
+          attachmentId: '550e8400-e29b-41d4-a716-446655440000',
+        },
+      ],
+    })
+    expect(
+      posix['tasks.retriggerStep']({
+        taskId: 't-0123456789ab',
+        stepId: 'build',
+        attachments: [
+          {
+            kind: 'file',
+            name: 'brief.txt',
+            mimeType: 'text/plain',
+            attachmentId: 'att_7074-ok',
+          },
+        ],
+      }),
+    ).toEqual({
+      taskId: 't-0123456789ab',
+      stepId: 'build',
+      attachments: [
+        {
+          kind: 'file',
+          name: 'brief.txt',
+          mimeType: 'text/plain',
+          attachmentId: 'att_7074-ok',
+        },
+      ],
+    })
+    for (const badId of [
+      '',
+      '   ',
+      '../secret',
+      'nested/id',
+      'win\\id',
+      'id\0null',
+      'has space',
+      'a'.repeat(129),
+    ]) {
+      rejects(() =>
+        posix['tasks.retriggerStep']({
+          taskId: 't-0123456789ab',
+          stepId: 'build',
+          attachments: [{ kind: 'file', name: 'brief.txt', attachmentId: badId }],
+        }),
+      )
+    }
+    rejects(() =>
+      posix['tasks.triggerInput']({
+        taskId: 't-0123456789ab',
+        stepId: 'brief',
+        attachments: [{ kind: 'file', name: 'brief\0.txt', path: '/repo/brief.txt' }],
+      }),
+    )
+    rejects(() =>
+      posix['tasks.triggerInput']({
+        taskId: 't-0123456789ab',
+        stepId: 'brief',
+        attachments: [{ kind: 'file', name: 'brief.txt', path: '/repo/brief\0.txt' }],
+      }),
+    )
     rejects(() =>
       posix['tasks.start']({
         projectPath: '/repo',

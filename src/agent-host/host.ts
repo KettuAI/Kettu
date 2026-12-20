@@ -231,7 +231,12 @@ import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
 import { DECISION_WAIT_MS, DecisionTools, type DecisionRenderedPng } from './decision/tools'
 import { agentInboxFile, AgentInboxStore, reconcileOpenAgentInbox } from './inbox/store'
 import { InboxTools, type PostInboxRequest, type PostInboxResult } from './inbox/tools'
-import type { FileAccessCopiedFile, FileAccessMode, FileAccessStatus } from '@shared/file-access'
+import {
+  classifyProtectedPath,
+  type FileAccessCopiedFile,
+  type FileAccessMode,
+  type FileAccessStatus,
+} from '@shared/file-access'
 import { removeSessionAttachmentCopies } from './file-access/copy'
 import { probeFullDiskAccess } from './file-access/probe'
 import { consumeFileAccessReopen, saveFileAccessReopen } from './file-access/reopen'
@@ -445,7 +450,12 @@ import { IdleRelease } from './idle-release'
 import { LoadMonitor } from './load/monitor'
 import { SystemReader } from './load/system'
 import { PortHub, type Handlers, type RequestContext } from './rpc'
-import { Attachments, toArrayBuffer } from './attachments'
+import {
+  Attachments,
+  materializeStepAttachment,
+  readMaterializedAttachmentText,
+  toArrayBuffer,
+} from './attachments'
 import { RoutinesManager, type RoutineTimings } from './routines/manager'
 import { AutoFixService } from './autofix/service'
 import { TaskEngine, type TaskSessionHooksRef, type WrittenDocument } from './workflow/engine'
@@ -4471,6 +4481,27 @@ export class AgentHost {
         sessionIds.flatMap((id) =>
           this.sessions.has(id) ? (this.sessions.summary(id).prs ?? []).map((pr) => pr.url) : [],
         ),
+      attachments: {
+        materialize: (attachmentId) =>
+          materializeStepAttachment(this.attachments, attachmentId, {
+            ...(options.platform === 'darwin' &&
+            (options.isDesktopApp === true || options.hasMainBrowser === true)
+              ? {
+                  copyProtectedPath: async (realPath: string, sentDir: string) => {
+                    if (!classifyProtectedPath(realPath, options.homeDir ?? os.homedir())) {
+                      return null
+                    }
+                    const status = await this.probeFileAccess().catch(() => 'unknown' as const)
+                    if (status === 'granted') return null
+                    return this.copyProtectedAttachmentViaMain(realPath, sentDir)
+                  },
+                }
+              : {}),
+          }),
+        release: (ids) => this.attachments.release(ids),
+        readRemoteText: (attachment, maxBytes) =>
+          readMaterializedAttachmentText(this.attachments, attachment, maxBytes, options.platform),
+      },
       remote: {
         selfHostId: () => os.hostname(),
         selfHostName: () => this.localHostName(),

@@ -1,4 +1,4 @@
-import { useRef, useState, type ChangeEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import {
   Alert02Icon,
   Attachment01Icon,
@@ -21,7 +21,6 @@ import {
   MAX_WORKFLOW_DURATION_MINUTES,
   MAX_WORKFLOW_ROUNDS,
   type AutoModelCandidate,
-  type StepInputAttachment,
   type TaskNeed,
   type TaskView,
 } from '@shared/workflow'
@@ -40,7 +39,7 @@ import { Markdown } from '@renderer/features/session/markdown'
 import { AutoModelPoolPicker } from '@renderer/features/session/new-session/workflow-auto-pool-picker'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { runningFor } from '@renderer/lib/format'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage, host, hostAt, taskHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -58,7 +57,12 @@ import {
   stuckText,
 } from './model'
 import { PinEditor } from './pin-editor'
-import { readStepAttachments } from './step-attachments'
+import {
+  ensureStepAttachmentsUploaded,
+  readStepAttachments,
+  removeStepAttachment,
+  type StepAttachmentDraft,
+} from './step-attachments'
 import { DocumentChip } from './timeline'
 
 /** A request to the task's host that returns its view, with its state for the card that sent it. */
@@ -79,7 +83,7 @@ function useTaskRequest(taskId: string) {
       setBusy(false)
     }
   }
-  return { busy, error, run }
+  return { busy, error, clearError: () => setError(null), run }
 }
 
 /** What waits for you on the task, a card each, in the order it came. */
@@ -243,20 +247,43 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
   const step = view.workflow.steps.find((s) => s.id === round?.stepId)
   const [text, setText] = useState('')
   const [choice, setChoice] = useState<string | null>(null)
-  const [attachments, setAttachments] = useState<StepInputAttachment[]>([])
+  const [attachments, setAttachments] = useState<StepAttachmentDraft[]>([])
+  const [uploadingCount, setUploadingCount] = useState(0)
+  const [uploadError, setUploadError] = useState<string | null>(null)
   const [chosenOutcome, setChosenOutcome] = useState<string | null>(null)
   const [missingInput, setMissingInput] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const { busy, error, run } = useTaskRequest(view.id)
+  const attachmentsRef = useRef<StepAttachmentDraft[]>([])
+  const mountedRef = useRef(true)
+  const { busy, error, clearError, run } = useTaskRequest(view.id)
+
+  useEffect(() => {
+    attachmentsRef.current = attachments
+  }, [attachments])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
   if (!round || !step) return null
 
+  const targetHostId =
+    taskHost(view.id) ??
+    useTasksStore.getState().hosts[view.id] ??
+    hostOfPath(view.projectPath) ??
+    null
   const allowAttachments = step.input?.allowAttachments !== false
   const required = step.input?.required !== false
   const choices = step.input?.choices ?? []
   const multiOutcome = step.outcomes.length > 1
+  const uploading = uploadingCount > 0
+  const busyOrUploading = busy || uploading
 
   const submit = (outcome?: string, overrideChoice?: string | null) => {
-    if (busy) return
+    if (busyOrUploading) return
     const activeChoice = overrideChoice !== undefined ? overrideChoice : choice
     const trimmed = text.trim()
     if (!multiOutcome && required && !trimmed && !activeChoice && attachments.length === 0) {
@@ -264,29 +291,81 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
       return
     }
     setMissingInput(false)
+    setUploadError(null)
     setChosenOutcome(outcome ?? step.outcomes[0]?.name ?? null)
-    void run(() =>
-      host('tasks.triggerInput', {
+    void run(async () => {
+      const currentDrafts = attachmentsRef.current
+      let readyAttachments: StepAttachmentDraft['attachment'][] = []
+      if (currentDrafts.length > 0) {
+        const prepared = await ensureStepAttachmentsUploaded(currentDrafts, {
+          hostId: targetHostId,
+        })
+        if (mountedRef.current) {
+          attachmentsRef.current = prepared.drafts
+          setAttachments(prepared.drafts)
+        }
+        if (!prepared.ok) {
+          throw new Error(prepared.error)
+        }
+        readyAttachments = prepared.attachments
+      }
+      return hostAt(targetHostId, 'tasks.triggerInput', {
         taskId: view.id,
         stepId: step.id,
         roundId,
         ...(trimmed ? { text: trimmed } : {}),
         ...(activeChoice ? { choice: activeChoice } : {}),
         ...(outcome ? { outcome } : {}),
-        ...(attachments.length > 0 ? { attachments } : {}),
-      }),
-    )
+        ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
+      })
+    })
   }
 
   const handleFiles = async (event: ChangeEvent<HTMLInputElement>) => {
-    const picked = event.target.files
-    if (!picked || picked.length === 0) return
-    const next = await readStepAttachments(picked, attachments.length)
-    if (next.length > 0) {
-      setAttachments((prev) => [...prev, ...next].slice(0, MAX_STEP_INPUT_ATTACHMENTS))
-      setMissingInput(false)
-    }
+    const picked = Array.from(event.target.files ?? [])
     event.target.value = ''
+    if (picked.length === 0) return
+    setUploadingCount((count) => count + 1)
+    setUploadError(null)
+    try {
+      const result = await readStepAttachments(picked, attachmentsRef.current.length, {
+        hostId: targetHostId,
+      })
+      if (!mountedRef.current) {
+        for (const draft of result.drafts) {
+          void removeStepAttachment(draft, { hostId: targetHostId })
+        }
+        return
+      }
+      if (result.drafts.length > 0) {
+        const prev = attachmentsRef.current
+        const room = Math.max(0, MAX_STEP_INPUT_ATTACHMENTS - prev.length)
+        const accepted = result.drafts.slice(0, room)
+        const overflow = result.drafts.slice(room)
+        for (const draft of overflow) {
+          void removeStepAttachment(draft, { hostId: targetHostId })
+        }
+        const next = [...prev, ...accepted]
+        attachmentsRef.current = next
+        setAttachments(next)
+        setMissingInput(false)
+      }
+      if (result.errors.length > 0) {
+        setUploadError(result.errors.join(' · '))
+      }
+    } finally {
+      if (mountedRef.current) setUploadingCount((count) => Math.max(0, count - 1))
+    }
+  }
+
+  const handleRemoveAttachment = (draft: StepAttachmentDraft) => {
+    void removeStepAttachment(draft, { hostId: targetHostId })
+    const next = attachmentsRef.current.filter((item) => item.id !== draft.id)
+    attachmentsRef.current = next
+    setAttachments(next)
+    const remainingErrors = next.flatMap((item) => (item.error ? [item.error] : []))
+    setUploadError(remainingErrors.length > 0 ? remainingErrors.join(' · ') : null)
+    if (remainingErrors.length === 0) clearError()
   }
 
   return (
@@ -294,7 +373,7 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
       icon={UserIcon}
       title={t('person.title', { step: stepTitle(view.workflow, step.id) })}
       body={<MarkdownNote text={step.prompt} />}
-      error={error}
+      error={error ?? uploadError}
     >
       {choices.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
@@ -351,21 +430,33 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
 
       {attachments.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
-          {attachments.map((att, idx) => (
+          {attachments.map((draft) => (
             <span
-              key={`${att.name}:${idx}`}
-              className="inline-flex max-w-full items-center gap-1 rounded-md bg-subtle px-2 py-0.5 text-[11px] text-primary"
+              key={draft.id}
+              title={draft.error}
+              className={cn(
+                'inline-flex max-w-full items-center gap-1 rounded-md px-2 py-0.5 text-[11px]',
+                draft.error
+                  ? 'border border-danger/40 bg-(--danger-tint) text-danger'
+                  : 'bg-subtle text-primary',
+              )}
             >
               <Glyph
-                icon={att.kind === 'image' ? Image01Icon : File01Icon}
+                icon={
+                  draft.error
+                    ? Alert02Icon
+                    : draft.attachment.kind === 'image'
+                      ? Image01Icon
+                      : File01Icon
+                }
                 size={11}
-                className="shrink-0 text-secondary"
+                className={cn('shrink-0', draft.error ? 'text-danger' : 'text-secondary')}
               />
-              <span className="max-w-36 truncate">{att.name}</span>
+              <span className="max-w-36 truncate">{draft.attachment.name}</span>
               <button
                 type="button"
                 aria-label="Remove attachment"
-                onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                onClick={() => handleRemoveAttachment(draft)}
                 className="text-tertiary hover:text-danger"
               >
                 <Glyph icon={Cancel01Icon} size={10} />
@@ -390,7 +481,7 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
             <Button
               size="xs"
               variant="ghost"
-              disabled={busy || attachments.length >= MAX_STEP_INPUT_ATTACHMENTS}
+              disabled={busyOrUploading || attachments.length >= MAX_STEP_INPUT_ATTACHMENTS}
               onClick={() => fileInputRef.current?.click()}
             >
               <Glyph icon={Attachment01Icon} size={13} />
@@ -408,7 +499,7 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
                 key={outcome.name}
                 size="sm"
                 variant={idx === 0 ? 'default' : 'outline'}
-                disabled={busy}
+                disabled={busyOrUploading}
                 aria-busy={busy && chosenOutcome === outcome.name}
                 onClick={() => submit(outcome.name)}
               >
@@ -418,7 +509,7 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
           ) : (
             <Button
               size="sm"
-              disabled={busy}
+              disabled={busyOrUploading}
               aria-busy={busy}
               onClick={() => submit(step.outcomes[0]?.name)}
             >

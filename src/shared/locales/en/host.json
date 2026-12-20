@@ -1791,6 +1791,7 @@
     "notPerson": "This step waits for no answer",
     "notCollab": "This step is not waiting for collaborative completion",
     "inputRequired": "Enter input or attach a file before continuing",
+    "attachmentsNotAllowed": "This step does not accept attachments",
     "outcomeRequired": "Choose one of this step’s branches before continuing",
     "retriggerEmpty": "Enter instructions or material to retrigger this step",
     "noOutcome": "{{step}} has no outcome “{{outcome}}”",

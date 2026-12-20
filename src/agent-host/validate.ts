@@ -1070,6 +1070,7 @@ function optionalStepInputAttachments(o: Fields): StepInputAttachment[] | undefi
       ...(item.path !== undefined ? { path: item.path } : {}),
       ...(item.mimeType !== undefined ? { mimeType: item.mimeType } : {}),
       ...(item.dataUrl !== undefined ? { dataUrl: item.dataUrl } : {}),
+      ...(item.attachmentId !== undefined ? { attachmentId: item.attachmentId } : {}),
     }
   })
 }
