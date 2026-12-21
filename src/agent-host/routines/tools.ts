@@ -351,8 +351,14 @@ export interface RoutineToolsDeps {
   runNow(routineId: string): Promise<RoutineRun>
   /** The agents of this host. */
   agents(): readonly AgentStatus[]
-  /** The agent's cached options, which list its models and efforts; null before a read. */
+  /** The agent's effective options (including bound Model API providers); null before a read. */
   agentOptions(agentId: AgentId): AgentOptions | null
+  /**
+   * Whether native cached options exist for `agentId`, independent of custom provider models
+   * merged into `agentOptions`. Used to avoid skipping official option probes when custom
+   * provider models are already merged into `agentOptions`.
+   */
+  hasRawOptions?(agentId: AgentId): boolean
   /** Whether the agent's cached options are stale due to an external config change. */
   optionsStale?(agentId: AgentId): Promise<boolean>
   /** Reads the agent's options in a hidden session, as New session does for a new agent. */
@@ -994,16 +1000,24 @@ export class RoutineTools {
   private async optionsOf(agentId: AgentId, pick: StartPick): Promise<AgentOptions | null> {
     const cached = this.deps.agentOptions(agentId)
     if (pick.model === undefined && pick.effort === undefined) return cached
-    if (cached && !((await this.deps.optionsStale?.(agentId)) ?? false)) return cached
-    const name = this.agentName(agentId)
-    try {
-      await this.deps.readOptions(agentId)
-    } catch (error) {
-      if (!cached) {
-        throw new Refusal(
-          `Kettu could not read the models of ${name}: ${(error as Error).message.replace(/\.$/, '')}. ` +
-            'Leave model and effort out, or try again.',
-        )
+    const agentStatus = this.deps.agents().find((status) => status.id === agentId)
+    const name = agentStatus?.name ?? agentId
+    const skipOfficialProbe =
+      agentStatus?.officialDisabled === true || agentStatus?.signIn === 'required'
+    const hasCached = this.deps.hasRawOptions ? this.deps.hasRawOptions(agentId) : cached !== null
+    if (
+      !skipOfficialProbe &&
+      (!hasCached || ((await this.deps.optionsStale?.(agentId)) ?? false))
+    ) {
+      try {
+        await this.deps.readOptions(agentId)
+      } catch (error) {
+        if (!this.deps.agentOptions(agentId)) {
+          throw new Refusal(
+            `Kettu could not read the models of ${name}: ${(error as Error).message.replace(/\.$/, '')}. ` +
+              'Leave model and effort out, or try again.',
+          )
+        }
       }
     }
     const options = this.deps.agentOptions(agentId)
@@ -1040,7 +1054,9 @@ export class RoutineTools {
     const options = this.deps.agentOptions(agentId)
     if (!options) return {}
     const kept = new Set(
-      options.config.filter((o) => KEPT_CATEGORIES.has(o.category)).map((o) => o.id),
+      [...options.config, ...Object.values(options.levels)]
+        .filter((o) => KEPT_CATEGORIES.has(o.category))
+        .map((o) => o.id),
     )
     return Object.fromEntries(Object.entries(options.remembered).filter(([id]) => kept.has(id)))
   }

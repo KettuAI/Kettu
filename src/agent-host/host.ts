@@ -1821,9 +1821,16 @@ export class AgentHost {
       delete: (routineId) => this.routines.delete(routineId),
       runNow: (routineId) => this.routines.runNow(routineId),
       agents: () => this.agents.statuses(),
-      agentOptions: (agentId) => this.agentOptions.get(agentId),
-      optionsStale: (agentId) => this.agents.hasStaleConfigOptions(agentId),
-      readOptions: (agentId) => this.agents.readFirstOptions(agentId),
+      agentOptions: (agentId) => this.toolAgentOptions(agentId),
+      hasRawOptions: (agentId) => this.agentOptions.get(agentId) !== null,
+      optionsStale: (agentId) =>
+        this.agentProviders?.isOfficialDisabled(agentId)
+          ? Promise.resolve(false)
+          : this.agents.hasStaleConfigOptions(agentId),
+      readOptions: (agentId) =>
+        this.agentProviders?.isOfficialDisabled(agentId)
+          ? Promise.resolve()
+          : this.agents.readFirstOptions(agentId),
       sessionAgent: (sessionId) => this.sessions.sessionAgent(sessionId),
       sessionProject: (sessionId) => {
         const projectPath = this.sessions.sessionProject(sessionId)
@@ -4134,7 +4141,7 @@ export class AgentHost {
       agents: {
         limits: (agentId) => this.agents.limitsOf(agentId),
         modelOption: (agentId) =>
-          this.agentOptions.get(agentId)?.config.find((option) => option.category === 'model'),
+          this.toolAgentOptions(agentId)?.config.find((option) => option.category === 'model'),
         readLimits: (agentId) => this.agents.refreshLimits(agentId),
         name: (agentId) => this.agents.name(agentId),
         isOfficialDisabled: (agentId) => this.agentProviders?.isOfficialDisabled(agentId) ?? false,
@@ -8446,9 +8453,9 @@ export class AgentHost {
   }
 
   /**
-   * Returns `AgentOptions` for session tools and `sessions.toolCatalog`, combining cached native
-   * options with routable bound Model API provider models while hiding disabled/signed-out
-   * official sources.
+   * Returns `AgentOptions` for session tools, routine tools, and `sessions.toolCatalog`,
+   * combining cached native options with routable bound Model API provider models while hiding
+   * disabled/signed-out official sources.
    */
   private toolAgentOptions(agentId: AgentId): AgentOptions | null {
     const cached = this.agentOptions.get(agentId)

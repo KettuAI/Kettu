@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { AgentStatus } from '@shared/agent-host'
+import type { AgentOptions, AgentStatus } from '@shared/agent-host'
+import { encodeProviderModelChoice, type AgentProvidersConfig } from '@shared/agent-providers'
+import type { ModelProvider } from '@shared/providers'
 import type { RoutineRun, RoutineView } from '@shared/routines'
+import { mergeProviderToolOptions } from '../providers/tool-options'
+import { offered } from '../started-options'
 import {
   CREATE_ROUTINE,
   DELETE_ROUTINE,
@@ -13,15 +17,25 @@ import {
   type RoutineBotInfo,
 } from './tools'
 
-function makeAgent(id: 'claude-code' | 'codex'): AgentStatus {
+function makeAgent(
+  id: 'claude-code' | 'codex' | 'opencode' | 'pi',
+  overrides: Partial<AgentStatus> = {},
+): AgentStatus {
+  const names: Record<typeof id, string> = {
+    'claude-code': 'Claude Code',
+    codex: 'Codex',
+    opencode: 'OpenCode',
+    pi: 'Pi',
+  }
   return {
     id,
-    name: id === 'claude-code' ? 'Claude Code' : 'Codex',
+    name: names[id],
     installed: true,
     registered: true,
     disabled: false,
     state: 'ready',
     capabilities: { mcpHttp: true },
+    ...overrides,
   } as unknown as AgentStatus
 }
 
@@ -693,5 +707,574 @@ describe('RoutineTools Bot binding, filtering, and Bot-chat defaults (#6588)', (
       configuredPermissionMode: 'full-access',
       botGrantLevel: 'write',
     })
+  })
+})
+
+describe('RoutineTools Model API kettu-provider:* model validation (#8363)', () => {
+  const gatewayProvider: ModelProvider = {
+    id: 'magpie',
+    name: 'Magpie',
+    icon: 'openai',
+    kind: 'custom',
+    presetId: null,
+    followPresetUpdates: false,
+    endpoints: {
+      chat: 'http://127.0.0.1:4100/v1',
+      responses: 'http://127.0.0.1:4100/v1',
+      anthropic: 'http://127.0.0.1:4100/anthropic',
+    },
+    authKind: 'bearer',
+    headers: {},
+    isLocal: true,
+    key: { set: true, last4: '0000' },
+    currency: null,
+    balanceSpec: null,
+    balance: null,
+    budget: null,
+    models: [
+      {
+        id: 'workbuddy/deepseek-v4.1-flash',
+        name: 'DeepSeek V4.1 Flash',
+        contextWindow: 128_000,
+        reasoning: true,
+        reasoningLevels: ['low', 'medium', 'high'],
+        price: null,
+        enabled: true,
+        source: 'custom',
+      },
+      {
+        id: 'workbuddy/plain-fast',
+        name: 'Plain Fast',
+        contextWindow: 128_000,
+        reasoning: false,
+        price: null,
+        enabled: true,
+        source: 'custom',
+      },
+      {
+        id: 'workbuddy/disabled-model',
+        name: 'Disabled Model',
+        contextWindow: 128_000,
+        reasoning: false,
+        price: null,
+        enabled: false,
+        source: 'custom',
+      },
+    ],
+    status: { state: 'connected', checkedAt: 1, latencyMs: 5, error: null },
+    createdAt: 1,
+    updatedAt: 1,
+  }
+
+  const unboundProvider: ModelProvider = {
+    ...gatewayProvider,
+    id: 'other-gw',
+    name: 'Other Gateway',
+    models: [
+      {
+        id: 'other/model-1',
+        name: 'Other Model 1',
+        contextWindow: 128_000,
+        reasoning: true,
+        price: null,
+        enabled: true,
+        source: 'custom',
+      },
+    ],
+  }
+
+  const flashChoice = encodeProviderModelChoice('magpie', 'workbuddy/deepseek-v4.1-flash')
+  const plainChoice = encodeProviderModelChoice('magpie', 'workbuddy/plain-fast')
+  const disabledChoice = encodeProviderModelChoice('magpie', 'workbuddy/disabled-model')
+  const unboundChoice = encodeProviderModelChoice('other-gw', 'other/model-1')
+
+  const nativeOpenCode: AgentOptions = {
+    agentId: 'opencode',
+    config: [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'opencode/big-pickle',
+        choices: [
+          { value: 'opencode/big-pickle', name: 'opencode/big-pickle' },
+          { value: 'deepseek/deepseek-v4-pro', name: 'deepseek/deepseek-v4-pro' },
+        ],
+      },
+    ],
+    levels: {},
+    noLevels: ['opencode/big-pickle'],
+    remembered: { model: 'opencode/big-pickle' },
+    observedAt: 100,
+  }
+
+  const nativeClaude: AgentOptions = {
+    agentId: 'claude-code',
+    config: [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'sonnet',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'opus', name: 'Opus' },
+          { value: 'sonnet', name: 'Sonnet' },
+          { value: 'haiku', name: 'Haiku' },
+        ],
+      },
+      {
+        id: 'effort',
+        name: 'Effort',
+        category: 'thought_level',
+        type: 'select',
+        value: 'high',
+        choices: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+          { value: 'max', name: 'Max' },
+        ],
+      },
+    ],
+    levels: {
+      sonnet: {
+        id: 'effort',
+        name: 'Effort',
+        category: 'thought_level',
+        type: 'select',
+        value: 'high',
+        choices: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+          { value: 'max', name: 'Max' },
+        ],
+      },
+    },
+    noLevels: ['haiku'],
+    remembered: { model: 'sonnet', effort: 'high' },
+    observedAt: 100,
+  }
+
+  const nativePi: AgentOptions = {
+    agentId: 'pi',
+    config: [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'magpie/workbuddy/deepseek-v4.1-flash',
+        choices: [
+          {
+            value: 'magpie/workbuddy/deepseek-v4.1-flash',
+            name: 'magpie/workbuddy/deepseek-v4.1-flash',
+            modelId: 'workbuddy/deepseek-v4.1-flash',
+          },
+        ],
+      },
+      {
+        id: 'thought_level',
+        name: 'Thinking',
+        category: 'thought_level',
+        type: 'select',
+        value: 'medium',
+        choices: [
+          { value: 'off', name: 'Thinking: off' },
+          { value: 'low', name: 'Thinking: low' },
+          { value: 'medium', name: 'Thinking: medium' },
+          { value: 'high', name: 'Thinking: high' },
+        ],
+      },
+    ],
+    levels: {},
+    remembered: { model: 'magpie/workbuddy/deepseek-v4.1-flash', thought_level: 'medium' },
+    observedAt: 100,
+  }
+
+  function buildProviderTools(params?: {
+    rawOptions?: Partial<Record<'opencode' | 'claude-code' | 'pi' | 'codex', AgentOptions | null>>
+    providerConfigs?: Partial<
+      Record<'opencode' | 'claude-code' | 'pi' | 'codex', AgentProvidersConfig>
+    >
+    agentStatuses?: AgentStatus[]
+    readOptions?: (agentId: string) => Promise<void>
+    optionsStale?: (agentId: string) => Promise<boolean>
+    initial?: RoutineView[]
+  }) {
+    const rawMap: Partial<Record<string, AgentOptions | null>> = {
+      opencode: nativeOpenCode,
+      'claude-code': nativeClaude,
+      pi: nativePi,
+      ...(params?.rawOptions ?? {}),
+    }
+    const configs: Partial<Record<string, AgentProvidersConfig>> = {
+      opencode: { bindings: [{ providerId: gatewayProvider.id }] },
+      'claude-code': { bindings: [{ providerId: gatewayProvider.id }] },
+      pi: { bindings: [{ providerId: gatewayProvider.id }] },
+      ...(params?.providerConfigs ?? {}),
+    }
+    const statuses = params?.agentStatuses ?? [
+      makeAgent('opencode'),
+      makeAgent('claude-code'),
+      makeAgent('pi'),
+    ]
+    const store = new Map<string, RoutineView>((params?.initial ?? []).map((r) => [r.id, r]))
+    const asks: RoutineAsk[] = []
+    let seq = 1
+    const readOptions = vi.fn(params?.readOptions ?? (async () => {}))
+    const optionsStale = vi.fn(params?.optionsStale ?? (async () => false))
+
+    const mergedOptions = (agentId: 'opencode' | 'claude-code' | 'pi' | 'codex') => {
+      const status = statuses.find((s) => s.id === agentId)
+      return mergeProviderToolOptions({
+        agentId,
+        cached: rawMap[agentId] ?? null,
+        config: configs[agentId] ?? { bindings: [] },
+        providers: [gatewayProvider, unboundProvider],
+        officialSignedOut: status?.signIn === 'required',
+      })
+    }
+
+    const tools = new RoutineTools({
+      list: async () => ({ routines: [...store.values()], problem: null }),
+      create: async (draft) => {
+        const id = `r-83630000000${seq++}`
+        const created = makeRoutine({
+          ...draft,
+          id,
+          name: draft.name || draft.prompt.slice(0, 60),
+        })
+        store.set(id, created)
+        return created
+      },
+      update: async (id, changes) => {
+        const cur = store.get(id)!
+        const next: RoutineView = { ...cur, ...changes }
+        store.set(id, next)
+        return next
+      },
+      delete: async (id) => {
+        store.delete(id)
+      },
+      runNow: async () => ({ id: 'run-1', status: 'running' }) as RoutineRun,
+      agents: () => statuses,
+      agentOptions: (agentId) => mergedOptions(agentId as 'opencode' | 'claude-code' | 'pi'),
+      hasRawOptions: (agentId) => (rawMap[agentId] ?? null) !== null,
+      optionsStale,
+      readOptions,
+      sessionAgent: () => 'claude-code',
+      sessionProject: () => '/repo/app',
+      project: async (p) => p,
+      directApply: () => true,
+      recordApplied: (_sid, ask) => {
+        asks.push(ask)
+        return `rcpt-${asks.length}`
+      },
+      ask: (_sid, ask) => {
+        asks.push(ask)
+        return {
+          entryId: `card-${asks.length}`,
+          answer: Promise.resolve<RoutineAnswer>({ decision: 'confirm' }),
+        }
+      },
+      settle: () => {},
+      now: () => 1_700_000_000_000,
+    })
+
+    return { tools, store, asks, readOptions, optionsStale, mergedOptions, rawMap }
+  }
+
+  it('accepts kettu-provider:* model IDs and matching efforts from list_agents in create_routine and update_routine across opencode, claude-code, and pi', async () => {
+    const { tools, store, asks, mergedOptions } = buildProviderTools()
+    const caller = { sessionId: 'sess-1', project: '/repo/app' }
+
+    // Sanity check: list_agents (`offered(mergedOptions)`) exposes the same encoded IDs.
+    expect(offered(mergedOptions('opencode')).models?.map((m) => m.id)).toContain(flashChoice)
+    expect(offered(mergedOptions('claude-code')).models?.map((m) => m.id)).toContain(flashChoice)
+    expect(offered(mergedOptions('pi')).models?.map((m) => m.id)).toContain(flashChoice)
+
+    // 1. create_routine on opencode with kettu-provider:* reasoning model + effort.
+    const createdOc = await tools.call(caller, CREATE_ROUTINE, {
+      name: 'OpenCode Gateway Check',
+      prompt: 'Inspect status',
+      schedule: { kind: 'every', minutes: 60 },
+      agent: 'opencode',
+      model: flashChoice,
+      effort: 'high',
+    })
+    expect(createdOc.isError).toBeUndefined()
+    const ocId = (createdOc.structuredContent as { routine: string }).routine
+    expect(store.get(ocId)).toMatchObject({
+      agentId: 'opencode',
+      options: [
+        { id: 'model', value: flashChoice },
+        { id: 'effort', value: 'high' },
+      ],
+    })
+    expect(asks[0]?.routine).toMatchObject({
+      agentId: 'opencode',
+      model: 'Magpie · DeepSeek V4.1 Flash',
+      effort: 'High',
+    })
+
+    // 2. create_routine on claude-code with kettu-provider:* model + effort.
+    const createdClaude = await tools.call(caller, CREATE_ROUTINE, {
+      name: 'Claude Gateway Check',
+      prompt: 'Inspect status',
+      schedule: { kind: 'every', minutes: 60 },
+      agent: 'claude-code',
+      model: flashChoice,
+      effort: 'medium',
+    })
+    expect(createdClaude.isError).toBeUndefined()
+    const claudeId = (createdClaude.structuredContent as { routine: string }).routine
+    expect(store.get(claudeId)).toMatchObject({
+      agentId: 'claude-code',
+      options: [
+        { id: 'model', value: flashChoice },
+        { id: 'effort', value: 'medium' },
+      ],
+    })
+
+    // 3. create_routine on pi with canonical kettu-provider:* ID (alongside local models.json entry).
+    const createdPi = await tools.call(caller, CREATE_ROUTINE, {
+      name: 'Pi Gateway Check',
+      prompt: 'Inspect status',
+      schedule: { kind: 'every', minutes: 60 },
+      agent: 'pi',
+      model: flashChoice,
+      effort: 'high',
+    })
+    expect(createdPi.isError).toBeUndefined()
+    const piId = (createdPi.structuredContent as { routine: string }).routine
+    expect(store.get(piId)).toMatchObject({
+      agentId: 'pi',
+      options: [
+        { id: 'model', value: flashChoice },
+        { id: 'thought_level', value: 'high' },
+      ],
+    })
+
+    // 4. list_routines displays merged provider model names and efforts cleanly.
+    const listed = await tools.call(caller, LIST_ROUTINES, {})
+    expect(listed.isError).toBeUndefined()
+    const listedRoutines = (
+      listed.structuredContent as { routines: Array<Record<string, unknown>> }
+    ).routines
+    expect(listedRoutines.find((r) => r.id === ocId)).toMatchObject({
+      agent: 'opencode',
+      model: 'Magpie · DeepSeek V4.1 Flash',
+      effort: 'High',
+    })
+    expect(listedRoutines.find((r) => r.id === piId)).toMatchObject({
+      agent: 'pi',
+      model: 'Magpie · DeepSeek V4.1 Flash',
+      effort: 'Thinking: high',
+    })
+  })
+
+  it('supports update_routine switching agent+model together, native <-> kettu-provider:*, and effort-only updates', async () => {
+    const existing = makeRoutine({
+      id: 'r-8363aaaaaaaa',
+      agentId: 'claude-code',
+      options: [
+        { id: 'model', value: 'sonnet' },
+        { id: 'effort', value: 'max' },
+      ],
+    })
+    const { tools, store } = buildProviderTools({ initial: [existing] })
+    const caller = { sessionId: 'sess-1', project: '/repo/app' }
+
+    // 1. Switch same agent (claude-code) from native sonnet (effort: max) to kettu-provider:*
+    //    (levels: low/medium/high) -> steps carried effort down cleanly from max to high.
+    const toProvider = await tools.call(caller, UPDATE_ROUTINE, {
+      routine: existing.id,
+      model: flashChoice,
+    })
+    expect(toProvider.isError).toBeUndefined()
+    expect(store.get(existing.id)?.options).toEqual([
+      { id: 'model', value: flashChoice },
+      { id: 'effort', value: 'high' },
+    ])
+
+    // 2. Effort-only update while already on a kettu-provider:* model.
+    const effortOnly = await tools.call(caller, UPDATE_ROUTINE, {
+      routine: existing.id,
+      effort: 'low',
+    })
+    expect(effortOnly.isError).toBeUndefined()
+    expect(store.get(existing.id)?.options).toEqual([
+      { id: 'model', value: flashChoice },
+      { id: 'effort', value: 'low' },
+    ])
+
+    // 3. Switch to non-reasoning kettu-provider:* model -> drops incompatible effort.
+    const toPlain = await tools.call(caller, UPDATE_ROUTINE, {
+      routine: existing.id,
+      model: plainChoice,
+    })
+    expect(toPlain.isError).toBeUndefined()
+    expect(store.get(existing.id)?.options).toEqual([{ id: 'model', value: plainChoice }])
+
+    // 4. Switch agent + kettu-provider:* model together (claude-code -> opencode).
+    const switchToOc = await tools.call(caller, UPDATE_ROUTINE, {
+      routine: existing.id,
+      agent: 'opencode',
+      model: flashChoice,
+      effort: 'high',
+    })
+    expect(switchToOc.isError).toBeUndefined()
+    expect(store.get(existing.id)).toMatchObject({
+      agentId: 'opencode',
+      options: [
+        { id: 'model', value: flashChoice },
+        { id: 'effort', value: 'high' },
+      ],
+    })
+
+    // 5. Switch agent + kettu-provider:* model together (opencode -> pi, using pi's thought_level).
+    const switchToPi = await tools.call(caller, UPDATE_ROUTINE, {
+      routine: existing.id,
+      agent: 'pi',
+      model: flashChoice,
+      effort: 'medium',
+    })
+    expect(switchToPi.isError).toBeUndefined()
+    expect(store.get(existing.id)).toMatchObject({
+      agentId: 'pi',
+      options: [
+        { id: 'model', value: flashChoice },
+        { id: 'thought_level', value: 'medium' },
+      ],
+    })
+
+    // 6. Switch from kettu-provider:* back to a native model on opencode (native has no levels -> drops effort).
+    const backToNative = await tools.call(caller, UPDATE_ROUTINE, {
+      routine: existing.id,
+      agent: 'opencode',
+      model: 'opencode/big-pickle',
+    })
+    expect(backToNative.isError).toBeUndefined()
+    expect(store.get(existing.id)).toMatchObject({
+      agentId: 'opencode',
+      options: [{ id: 'model', value: 'opencode/big-pickle' }],
+    })
+  })
+
+  it('rejects disabled, unbound, or unknown kettu-provider:* models and unsupported efforts with merged model choices', async () => {
+    const existing = makeRoutine({
+      id: 'r-8363bbbbbbbb',
+      agentId: 'opencode',
+      options: [{ id: 'model', value: 'opencode/big-pickle' }],
+    })
+    const { tools } = buildProviderTools({ initial: [existing] })
+    const caller = { sessionId: 'sess-1', project: '/repo/app' }
+
+    // 1. Disabled model in a bound provider is rejected and error lists merged native + enabled provider models.
+    const disabledRes = await tools.call(caller, UPDATE_ROUTINE, {
+      routine: existing.id,
+      agent: 'opencode',
+      model: disabledChoice,
+    })
+    expect(disabledRes.isError).toBe(true)
+    const disabledErr = (disabledRes.content[0] as { text: string }).text
+    expect(disabledErr).toContain(`OpenCode has no model ${disabledChoice}`)
+    expect(disabledErr).toContain('opencode/big-pickle')
+    expect(disabledErr).toContain(flashChoice)
+    expect(disabledErr).toContain(plainChoice)
+    expect(disabledErr).not.toContain(`Its models: ${disabledChoice}`)
+
+    // 2. Model from a provider not bound to this agent is rejected.
+    const unboundRes = await tools.call(caller, CREATE_ROUTINE, {
+      prompt: 'Check',
+      schedule: { kind: 'every', minutes: 60 },
+      agent: 'claude-code',
+      model: unboundChoice,
+    })
+    expect(unboundRes.isError).toBe(true)
+    const unboundErr = (unboundRes.content[0] as { text: string }).text
+    expect(unboundErr).toContain(`Claude Code has no model ${unboundChoice}`)
+    expect(unboundErr).toContain('sonnet')
+    expect(unboundErr).toContain(flashChoice)
+
+    // 3. Passing effort for a non-reasoning kettu-provider:* model is rejected.
+    const badEffort = await tools.call(caller, UPDATE_ROUTINE, {
+      routine: existing.id,
+      model: plainChoice,
+      effort: 'high',
+    })
+    expect(badEffort.isError).toBe(true)
+    expect((badEffort.content[0] as { text: string }).text).toContain('offers no choice of effort')
+
+    // 4. Passing an out-of-range effort for a reasoning kettu-provider:* model is rejected with its efforts.
+    const wrongEffort = await tools.call(caller, UPDATE_ROUTINE, {
+      routine: existing.id,
+      model: flashChoice,
+      effort: 'xhigh',
+    })
+    expect(wrongEffort.isError).toBe(true)
+    const wrongEffortErr = (wrongEffort.content[0] as { text: string }).text
+    expect(wrongEffortErr).toContain('has no effort xhigh')
+    expect(wrongEffortErr).toContain('low, medium, high')
+  })
+
+  it('skips official probes when officialDisabled/signIn required and probes native options when raw cache is empty', async () => {
+    // 1. officialDisabled + no native cache: accepts kettu-provider:* without calling readOptions or optionsStale.
+    const disabledHarness = buildProviderTools({
+      rawOptions: { pi: null },
+      providerConfigs: {
+        pi: { bindings: [{ providerId: gatewayProvider.id }], officialDisabled: true },
+      },
+      agentStatuses: [makeAgent('pi', { officialDisabled: true, signIn: 'required' })],
+    })
+    const caller = { sessionId: 'sess-1', project: '/repo/app' }
+    const createdDisabled = await disabledHarness.tools.call(caller, CREATE_ROUTINE, {
+      prompt: 'Check provider-only Pi',
+      schedule: { kind: 'every', minutes: 60 },
+      agent: 'pi',
+      model: flashChoice,
+      effort: 'high',
+    })
+    expect(createdDisabled.isError).toBeUndefined()
+    expect(disabledHarness.readOptions).not.toHaveBeenCalled()
+    expect(disabledHarness.optionsStale).not.toHaveBeenCalled()
+
+    // 2. Official enabled + custom provider bound + no raw native cache yet: probes readOptions so
+    //    native models load instead of prematurely trusting non-null merged provider options.
+    const probeHarness = buildProviderTools({
+      rawOptions: { 'claude-code': null },
+      readOptions: async (agentId) => {
+        if (agentId === 'claude-code') probeHarness.rawMap['claude-code'] = nativeClaude
+      },
+    })
+    const createdNative = await probeHarness.tools.call(caller, CREATE_ROUTINE, {
+      prompt: 'Check native Claude',
+      schedule: { kind: 'every', minutes: 60 },
+      agent: 'claude-code',
+      model: 'sonnet',
+    })
+    expect(createdNative.isError).toBeUndefined()
+    expect(probeHarness.readOptions).toHaveBeenCalledWith('claude-code')
+
+    // 3. Official enabled + raw probe throws while merged provider options exist: kettu-provider:* still succeeds.
+    const fallbackHarness = buildProviderTools({
+      rawOptions: { opencode: null },
+      readOptions: async () => {
+        throw new Error('official login required')
+      },
+    })
+    const createdFallback = await fallbackHarness.tools.call(caller, CREATE_ROUTINE, {
+      prompt: 'Check OpenCode fallback',
+      schedule: { kind: 'every', minutes: 60 },
+      agent: 'opencode',
+      model: flashChoice,
+      effort: 'high',
+    })
+    expect(createdFallback.isError).toBeUndefined()
+    expect(fallbackHarness.readOptions).toHaveBeenCalledWith('opencode')
   })
 })
