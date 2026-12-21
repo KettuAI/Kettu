@@ -677,19 +677,20 @@
       "description": "Closing the last tab in the side panel collapses it instead of showing the panel list.",
       "keywords": "side panel sidebar close collapse last tab tabs surfaces pane"
     },
-    "sidebarPins": {
-      "name": "Pinned items across computers",
-      "description": "When viewing all computers, keep pinned projects and sessions under each computer or collect them into one Pinned group at the top.",
-      "keywords": "sidebar pinned global host computer group top placement multi-host",
-      "byHost": "By computer",
-      "global": "Global top"
-    },
-    "sidebarBots": {
-      "name": "Bot placement",
-      "description": "When viewing all computers, keep Bots under each computer or collect them into one Bots group at the top of the sidebar.",
-      "keywords": "sidebar bots placement global host computer group top multi-host",
-      "byHost": "Per computer",
-      "global": "Top of sidebar"
+    "sidebarArrangement": {
+      "name": "With several computers",
+      "description": "Applies while all computers are shown; with one shown, both look the same. Pick computers at the bottom of the sidebar.",
+      "single": "With one computer both look the same; this applies once you add another.",
+      "keywords": "sidebar arrangement layout flat by computer multi-host all computers pinned bots placement",
+      "default": "Default",
+      "byHost": {
+        "name": "By computer",
+        "description": "One group per computer, holding its Bots and projects"
+      },
+      "flat": {
+        "name": "Flat",
+        "description": "Bots on top, every computer's projects together"
+      }
     },
     "sidebarPages": {
       "headingClassic": "Pages in sidebar",

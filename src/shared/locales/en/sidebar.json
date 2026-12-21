@@ -591,9 +591,7 @@
     "archiveRunningTitleCount_other": "Stop work and archive {{count}} sessions?",
     "archiveUnknownTitleNamed": "Archive “{{title}}”?",
     "archiveUnknownTitleCount_one": "Archive {{count}} session?",
-    "archiveUnknownTitleCount_other": "Archive {{count}} sessions?",
-    "archivedWithSubs_one": "Archived “{{title}}” and 1 sub-session",
-    "archivedWithSubs_other": "Archived “{{title}}” and {{count}} sub-sessions"
+    "archiveUnknownTitleCount_other": "Archive {{count}} sessions?"
   },
   "botWork": {
     "groupTitle_one": "{{count}} session {{bot}} started in this project",
@@ -878,12 +876,7 @@
   },
   "pinned": {
     "label": "Pinned",
-    "sortLabel": "Sort pinned items",
-    "placementLabel": "Pinned items",
-    "placement": {
-      "byHost": "By computer",
-      "global": "Global top"
-    }
+    "sortLabel": "Sort pinned items"
   },
   "sort": {
     "pin": "Pin order",
@@ -1165,5 +1158,55 @@
   },
   "topology": {
     "open": "Open Network topology"
+  },
+  "hostBar": {
+    "count_one": "{{count}} computer",
+    "count_other": "{{count}} computers",
+    "labelAll": "Computers: {{name}}",
+    "labelOne": "Computer: {{name}}",
+    "nudge": ", another computer is waiting for you",
+    "waiting_one": "Waiting {{count}}",
+    "waiting_other": "Waiting {{count}}",
+    "running_one": "Running {{count}}",
+    "running_other": "Running {{count}}",
+    "only": "Only",
+    "showAll": "Show all",
+    "thisMac": "This Mac",
+    "thisPc": "This PC",
+    "thisComputer": "This computer"
+  },
+  "hostHover": {
+    "state": {
+      "paused": "Paused",
+      "waiting": "Waiting",
+      "running": "Running",
+      "idle": "Idle"
+    },
+    "botWaiting_one": "{{count}} waiting for you",
+    "botWaiting_other": "{{count}} waiting for you",
+    "botActive_one": "Working on {{count}}",
+    "botActive_other": "Working on {{count}}",
+    "botIdle": "Nothing running",
+    "now": "Now",
+    "chats": "Conversations",
+    "chatsLine_one": "{{count}} · last {{ago}}",
+    "chatsLine_other": "{{count}} · last {{ago}}",
+    "chatsCount_one": "{{count}}",
+    "chatsCount_other": "{{count}}",
+    "sessions": "Sessions",
+    "sessionsCount_one": "{{count}} session",
+    "sessionsCount_other": "{{count}} sessions",
+    "sessionsRunning_one": "{{count}} running",
+    "sessionsRunning_other": "{{count}} running",
+    "sessionsUnread_one": "{{count}} unread",
+    "sessionsUnread_other": "{{count}} unread",
+    "sep": " · ",
+    "repos": "Repos",
+    "noRepos": "Not a git repo",
+    "reposCount_one": "{{count}} git repo",
+    "reposCount_other": "{{count}} git repos",
+    "reposChanged_one": "{{count}} git repo · {{changes}} changed files",
+    "reposChanged_other": "{{count}} git repos · {{changes}} changed files",
+    "group": "Group"
   }
 }

@@ -333,6 +333,7 @@ export function SortableGroup({
   as: Tag = 'div',
   label,
   className,
+  host,
   children,
 }: {
   id: string
@@ -341,6 +342,8 @@ export function SortableGroup({
   as?: 'div' | 'section'
   label?: string
   className?: string
+  /** The computer the item lives on, which hovering a row in the Flat arrangement points out. */
+  host?: string
   children: (handleRef: (element: Element | null) => void) => ReactNode
 }) {
   const registry = useContext(SortableListContext)
@@ -367,6 +370,7 @@ export function SortableGroup({
       ref={ref}
       aria-label={label}
       className={className ?? 'kettu-side-sortable'}
+      data-row-host={host}
       data-dragging={isDragging || undefined}
     >
       {children(handleRef)}

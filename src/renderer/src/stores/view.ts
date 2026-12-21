@@ -55,8 +55,7 @@ import {
   toggleSidebarStatusFilter,
   type SidebarStatusFilter,
 } from '@shared/sidebar-view'
-import { GLOBAL_BOTS_GROUP, shouldAutoExpandGlobalBotsGroup } from '@shared/sidebar-bots'
-import { shouldAutoExpandPinnedGroup } from '@shared/sidebar-pins'
+import { GLOBAL_BOTS_GROUP } from '@shared/sidebar-bots'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { ARRANGEMENTS, type ArtifactArrange } from '@renderer/features/artifacts/model'
 import {
@@ -2705,6 +2704,9 @@ if (useSettingsStore.getState().loaded) {
   syncLoadedSettings(useSettingsStore.getState().settings.appearance.projectSort)
 }
 
+// Pins have no heading to fold them any more; one folded by an earlier version stays open.
+expandPinnedGroup()
+
 useSettingsStore.subscribe((state, previous) => {
   if (!previous.loaded && state.loaded) {
     syncLoadedSettings(state.settings.appearance.projectSort)
@@ -2712,18 +2714,8 @@ useSettingsStore.subscribe((state, previous) => {
   }
   if (!previous.loaded) return
   if (
-    shouldAutoExpandPinnedGroup(
-      previous.settings.appearance.sidebarPins,
-      state.settings.appearance.sidebarPins,
-    )
-  ) {
-    expandPinnedGroup()
-  }
-  if (
-    shouldAutoExpandGlobalBotsGroup(
-      previous.settings.appearance.sidebarBots,
-      state.settings.appearance.sidebarBots,
-    )
+    state.settings.appearance.sidebarArrangement === 'flat' &&
+    previous.settings.appearance.sidebarArrangement !== 'flat'
   ) {
     expandGlobalBotsGroup()
   }

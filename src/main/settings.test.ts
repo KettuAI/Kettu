@@ -2474,66 +2474,34 @@ describe('what this computer is called', () => {
   })
 })
 
-describe('multi-computer sidebar pin placement', () => {
+describe('sidebar arrangement with several computers', () => {
   it('defaults to byHost and keeps a stored choice on load', async () => {
-    expect((await SettingsStore.load(dir)).get().appearance.sidebarPins).toBe('byHost')
-    await save({ version: 1, appearance: { sidebarPins: 'global' } })
-    expect((await SettingsStore.load(dir)).get().appearance.sidebarPins).toBe('global')
+    expect((await SettingsStore.load(dir)).get().appearance.sidebarArrangement).toBe('byHost')
+    await save({ version: 1, appearance: { sidebarArrangement: 'flat' } })
+    expect((await SettingsStore.load(dir)).get().appearance.sidebarArrangement).toBe('flat')
     for (const bad of ['top', true, null, {}]) {
-      await save({ version: 1, appearance: { sidebarPins: bad } })
-      expect((await SettingsStore.load(dir)).get().appearance.sidebarPins).toBe('byHost')
+      await save({ version: 1, appearance: { sidebarArrangement: bad } })
+      expect((await SettingsStore.load(dir)).get().appearance.sidebarArrangement).toBe('byHost')
     }
   })
 
   it('validates, merges, persists and keeps the setting on the client', async () => {
-    const patch = validateSettingsPatch({ appearance: { sidebarPins: 'global' } })
-    expect(patch).toEqual({ appearance: { sidebarPins: 'global' } })
+    const patch = validateSettingsPatch({ appearance: { sidebarArrangement: 'flat' } })
+    expect(patch).toEqual({ appearance: { sidebarArrangement: 'flat' } })
     const next = mergeSettings(DEFAULT_SETTINGS, patch)
-    expect(next.appearance.sidebarPins).toBe('global')
+    expect(next.appearance.sidebarArrangement).toBe('flat')
     expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
-    expect(withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).appearance.sidebarPins).toBe(
-      'global',
-    )
+    expect(
+      withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).appearance.sidebarArrangement,
+    ).toBe('flat')
 
     const store = await SettingsStore.load(dir)
     store.update(patch)
     await store.flush()
-    expect((await SettingsStore.load(dir)).get().appearance.sidebarPins).toBe('global')
+    expect((await SettingsStore.load(dir)).get().appearance.sidebarArrangement).toBe('flat')
 
     for (const bad of ['top', 1, null, []]) {
-      expect(() => validateSettingsPatch({ appearance: { sidebarPins: bad } })).toThrow()
-    }
-  })
-})
-
-describe('multi-computer sidebar Bot placement', () => {
-  it('defaults to byHost and keeps a stored choice on load', async () => {
-    expect((await SettingsStore.load(dir)).get().appearance.sidebarBots).toBe('byHost')
-    await save({ version: 1, appearance: { sidebarBots: 'global' } })
-    expect((await SettingsStore.load(dir)).get().appearance.sidebarBots).toBe('global')
-    for (const bad of ['top', true, null, {}]) {
-      await save({ version: 1, appearance: { sidebarBots: bad } })
-      expect((await SettingsStore.load(dir)).get().appearance.sidebarBots).toBe('byHost')
-    }
-  })
-
-  it('validates, merges, persists and keeps the setting host-local on the client', async () => {
-    const patch = validateSettingsPatch({ appearance: { sidebarBots: 'global' } })
-    expect(patch).toEqual({ appearance: { sidebarBots: 'global' } })
-    const next = mergeSettings(DEFAULT_SETTINGS, patch)
-    expect(next.appearance.sidebarBots).toBe('global')
-    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
-    expect(withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).appearance.sidebarBots).toBe(
-      'global',
-    )
-
-    const store = await SettingsStore.load(dir)
-    store.update(patch)
-    await store.flush()
-    expect((await SettingsStore.load(dir)).get().appearance.sidebarBots).toBe('global')
-
-    for (const bad of ['top', 1, null, []]) {
-      expect(() => validateSettingsPatch({ appearance: { sidebarBots: bad } })).toThrow()
+      expect(() => validateSettingsPatch({ appearance: { sidebarArrangement: bad } })).toThrow()
     }
   })
 })

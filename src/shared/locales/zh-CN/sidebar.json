@@ -787,12 +787,7 @@
   },
   "pinned": {
     "label": "已置顶",
-    "sortLabel": "已置顶排序方式",
-    "placementLabel": "多电脑置顶位置",
-    "placement": {
-      "byHost": "按电脑",
-      "global": "全局顶部"
-    }
+    "sortLabel": "已置顶排序方式"
   },
   "sort": {
     "pin": "置顶顺序",
@@ -1047,5 +1042,43 @@
   },
   "topology": {
     "open": "打开网络拓扑"
+  },
+  "hostBar": {
+    "count_other": "{{count}} 台",
+    "labelAll": "电脑：{{name}}",
+    "labelOne": "电脑：{{name}}",
+    "nudge": "，另一台电脑有事等你",
+    "waiting_other": "等你 {{count}}",
+    "running_other": "在做 {{count}}",
+    "only": "只看",
+    "showAll": "显示全部",
+    "thisMac": "这台 Mac",
+    "thisPc": "这台电脑",
+    "thisComputer": "这台电脑"
+  },
+  "hostHover": {
+    "state": {
+      "paused": "已暂停",
+      "waiting": "等你",
+      "running": "在做",
+      "idle": "空闲"
+    },
+    "botWaiting_other": "{{count}} 件等你",
+    "botActive_other": "在做 {{count}} 件",
+    "botIdle": "没有在做的事",
+    "now": "现在",
+    "chats": "对话",
+    "chatsLine_other": "{{count}} 个 · 最近 {{ago}}",
+    "chatsCount_other": "{{count}} 个",
+    "sessions": "会话",
+    "sessionsCount_other": "{{count}} 个会话",
+    "sessionsRunning_other": "{{count}} 个在跑",
+    "sessionsUnread_other": "{{count}} 个未读",
+    "sep": " · ",
+    "repos": "仓库",
+    "noRepos": "不是 git 仓库",
+    "reposCount_other": "{{count}} 个 git 仓库",
+    "reposChanged_other": "{{count}} 个 git 仓库 · {{changes}} 个文件有改动",
+    "group": "分组"
   }
 }

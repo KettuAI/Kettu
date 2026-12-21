@@ -108,11 +108,14 @@ export function ProjectReposCard({
   project,
   open,
   folderLabel,
+  bare = false,
   onClose,
 }: {
   project: Project
   open: boolean
   folderLabel?: string
+  /** Only the repositories, for a card that already names the project above them. */
+  bare?: boolean
   onClose: () => void
 }) {
   const { t } = useTranslation(['sidebar', 'git'])
@@ -146,43 +149,45 @@ export function ProjectReposCard({
 
   return (
     <div data-project-repos-card={project.path} className="flex flex-col">
-      <div className="mb-1 border-b border-subtle px-2 pt-1.5 pb-2">
-        <div className="flex items-center gap-1.75 text-row font-semibold text-primary">
-          <ProjectMark
-            icon={project.icon}
-            open={open}
-            repo={isProjectRepository(project)}
-            folderSize={18}
-          />
-          <span className="min-w-0 truncate">{project.name}</span>
+      {!bare && (
+        <div className="mb-1 border-b border-subtle px-2 pt-1.5 pb-2">
+          <div className="flex items-center gap-1.75 text-row font-semibold text-primary">
+            <ProjectMark
+              icon={project.icon}
+              open={open}
+              repo={isProjectRepository(project)}
+              folderSize={18}
+            />
+            <span className="min-w-0 truncate">{project.name}</span>
+          </div>
+          <button
+            type="button"
+            data-project-repos-copy-path=""
+            title={rawProjectPath}
+            aria-label={`${t('sidebar:project.menu.copyPath')}: ${rawProjectPath}`}
+            onClick={() => copyWithToast(rawProjectPath, t('sidebar:project.copiedPath'))}
+            className="group/path -mx-1 mt-0.5 flex w-[calc(100%+0.5rem)] cursor-pointer items-center justify-between gap-1.5 rounded-lg px-1 py-0.75 text-left font-mono text-hint text-tertiary transition-colors duration-(--duration-fast) outline-none hover:bg-hover focus-visible:bg-hover"
+          >
+            <span className="min-w-0 flex-1 truncate">{compactDisplayPath(project.path)}</span>
+            <Glyph
+              icon={Copy01Icon}
+              size={13}
+              className="shrink-0 opacity-0 transition-opacity duration-(--duration-fast) group-hover/path:opacity-100 group-focus-visible/path:opacity-100 no-hover:opacity-100"
+            />
+          </button>
+          <div className="mt-1.25 flex items-center gap-1.5 text-small text-secondary tabular">
+            <Glyph icon={Layers01Icon} size={12} className="shrink-0 text-tertiary" />
+            <span>
+              {summary.totalChanges > 0
+                ? t('sidebar:project.repos.headerWithChanges', {
+                    repos: summary.repoCount,
+                    changes: summary.totalChanges,
+                  })
+                : t('sidebar:project.repos.headerCount', { count: summary.repoCount })}
+            </span>
+          </div>
         </div>
-        <button
-          type="button"
-          data-project-repos-copy-path=""
-          title={rawProjectPath}
-          aria-label={`${t('sidebar:project.menu.copyPath')}: ${rawProjectPath}`}
-          onClick={() => copyWithToast(rawProjectPath, t('sidebar:project.copiedPath'))}
-          className="group/path -mx-1 mt-0.5 flex w-[calc(100%+0.5rem)] cursor-pointer items-center justify-between gap-1.5 rounded-lg px-1 py-0.75 text-left font-mono text-hint text-tertiary transition-colors duration-(--duration-fast) outline-none hover:bg-hover focus-visible:bg-hover"
-        >
-          <span className="min-w-0 flex-1 truncate">{compactDisplayPath(project.path)}</span>
-          <Glyph
-            icon={Copy01Icon}
-            size={13}
-            className="shrink-0 opacity-0 transition-opacity duration-(--duration-fast) group-hover/path:opacity-100 group-focus-visible/path:opacity-100 no-hover:opacity-100"
-          />
-        </button>
-        <div className="mt-1.25 flex items-center gap-1.5 text-small text-secondary tabular">
-          <Glyph icon={Layers01Icon} size={12} className="shrink-0 text-tertiary" />
-          <span>
-            {summary.totalChanges > 0
-              ? t('sidebar:project.repos.headerWithChanges', {
-                  repos: summary.repoCount,
-                  changes: summary.totalChanges,
-                })
-              : t('sidebar:project.repos.headerCount', { count: summary.repoCount })}
-          </span>
-        </div>
-      </div>
+      )}
 
       <div
         ref={attachRepoCardGlide}
@@ -228,10 +233,12 @@ export function ProjectReposCard({
         )}
       </div>
 
-      <div className="mx-1 mt-1 flex items-center justify-between gap-2 border-t border-subtle px-1 pt-1.5 pb-0.5 text-hint text-tertiary">
-        <span className="min-w-0 truncate">{folderLabel ?? ''}</span>
-        <span className="shrink-0">{t('sidebar:project.repos.clickToOpenGit')}</span>
-      </div>
+      {!bare && (
+        <div className="mx-1 mt-1 flex items-center justify-between gap-2 border-t border-subtle px-1 pt-1.5 pb-0.5 text-hint text-tertiary">
+          <span className="min-w-0 truncate">{folderLabel ?? ''}</span>
+          <span className="shrink-0">{t('sidebar:project.repos.clickToOpenGit')}</span>
+        </div>
+      )}
     </div>
   )
 }

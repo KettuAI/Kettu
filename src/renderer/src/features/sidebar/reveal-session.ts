@@ -188,7 +188,7 @@ export function revealSession(
     hosts,
     away: awayHosts(),
     sessionStatusFilters: viewState.sessionStatusFilters,
-    globalPins: useSettingsStore.getState().settings.appearance.sidebarPins === 'global',
+    flat: useSettingsStore.getState().settings.appearance.sidebarArrangement === 'flat',
     draftedIds: draftedIds(),
     shownBotIds: parseShownProjectBotIds(shownProjectBotIdsKey(useBotsStore.getState().byId)),
     fallbackTitle: i18n.t('app:newSession'),

@@ -1002,7 +1002,6 @@ describe('composition with collapsed project headers and visibleOrder (#4018)', 
       collectVisibleSidebarOrder<Project, FullNode, FullRow>(
         { main: { kind: 'launch' }, collapsedProjects: {}, expandedParents: {} },
         {
-          needsYouRows: () => [],
           pinnedFolders: () => [],
           pinnedRows: () => [],
           hostEntries: () => [{ kind: 'project', key: project.path, project }],
@@ -1022,7 +1021,6 @@ describe('composition with collapsed project headers and visibleOrder (#4018)', 
           expandedParents: {},
         },
         {
-          needsYouRows: () => [],
           pinnedFolders: () => [],
           pinnedRows: () => [],
           hostEntries: () => [{ kind: 'project', key: project.path, project }],

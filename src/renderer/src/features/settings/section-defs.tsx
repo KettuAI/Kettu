@@ -215,9 +215,7 @@ import {
   ShellPicker,
   SidebarActivityTime,
   SidebarAutoFollow,
-  SidebarBots,
   SidebarHover,
-  SidebarPins,
   TerminalCtrlCopyPaste,
   WebLinkPreviews,
   WebNotificationsNote,
@@ -808,6 +806,12 @@ export function useAppearanceSection(): SectionDef {
         render: () => null,
       },
       {
+        id: 'sidebar-arrangement',
+        setting: 'appearance.sidebar-arrangement',
+        group: sidebar,
+        render: () => null,
+      },
+      {
         id: 'sidebar-hover',
         setting: 'appearance.sidebar-hover',
         description:
@@ -836,18 +840,6 @@ export function useAppearanceSection(): SectionDef {
         render: () => (
           <CloseSidePanelWithLastTab label={t('appearance.closeSidePanelWithLastTab.name')} />
         ),
-      },
-      {
-        id: 'sidebar-pins',
-        setting: 'appearance.sidebar-pins',
-        group: sidebar,
-        render: () => <SidebarPins label={t('appearance.sidebarPins.name')} />,
-      },
-      {
-        id: 'sidebar-bots',
-        setting: 'appearance.sidebar-bots',
-        group: sidebar,
-        render: () => <SidebarBots label={t('appearance.sidebarBots.name')} />,
       },
       // Drawn by the group's card, which puts them in the sidebar's order.
       ...visibleSidebarOrder.map((page) => ({

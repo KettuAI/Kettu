@@ -1783,8 +1783,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         'plain-proj',
       ])
 
-      // Tab stop follows the canonical Pinned row when Pinned is open and falls back to the
-      // collapsed Pinned header when Pinned is collapsed.
+      // Tab stop follows the canonical Pinned row; pins have no heading that could fold them.
       expect(
         sessionsMod.sidebarTabStop(
           {
@@ -1797,18 +1796,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           projects,
         ),
       ).toEqual({ kind: 'session', id: 'gp-proj' })
-      expect(
-        sessionsMod.sidebarTabStop(
-          {
-            main: { kind: 'session', sessionId: 'gp-proj' },
-            collapsedProjects: { pinned: true },
-            expandedParents: {},
-            hosts: null,
-          },
-          byId,
-          projects,
-        ),
-      ).toEqual({ kind: 'group', key: 'pinned' })
     })
 
     it('applies activeSessionsFirst and multi-select status filters across Pinned, projects, No project, and multi-host visibleOrder/sidebarTabStop (#3380)', async () => {
@@ -1946,21 +1933,14 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           expandedParents: {},
           hosts: [null, remoteHost],
           away: [],
-          globalPins: true,
+          flat: true,
           activeSessionsFirst: true,
           sessionStatusFilters: ['running', 'unread'],
         },
         byId,
         projects,
       )
-      expect(filteredOrder).toEqual([
-        'a-wait', // surfaced in multi-host NeedsYouGroup
-        'pin-unread',
-        'np-run',
-        'a-run',
-        'a-start',
-        'r-run',
-      ])
+      expect(filteredOrder).toEqual(['pin-unread', 'np-run', 'a-run', 'a-start', 'r-run'])
 
       // When remoteHost is away, its running session does not match live status filters.
       const filteredAwayOrder = sessionsMod.visibleOrder(
@@ -1970,14 +1950,14 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           expandedParents: {},
           hosts: [null, remoteHost],
           away: [remoteHost],
-          globalPins: true,
+          flat: true,
           activeSessionsFirst: true,
           sessionStatusFilters: ['running'],
         },
         byId,
         projects,
       )
-      expect(filteredAwayOrder).toEqual(['a-wait', 'np-run', 'a-run', 'a-start'])
+      expect(filteredAwayOrder).toEqual(['np-run', 'a-run', 'a-start'])
 
       // Tab stop skips filtered-out active session and lands on the first visible group header.
       expect(

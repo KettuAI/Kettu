@@ -86,22 +86,7 @@ export function SessionCard({
     <LinkSessionContext value={summary.id}>
       <div className="flex flex-col">
         <div className="flex flex-col gap-1 px-3.5 pt-3 pb-3">
-          <p className="text-label font-semibold text-pretty wrap-anywhere text-primary">
-            {sessionTitle(summary)}
-          </p>
-          <div className="flex min-w-0 items-center gap-1.5 text-hint text-tertiary">
-            <AgentMark agent={summary.agentId} size={14} hostId={hostId} />
-            <span className="min-w-0 truncate">
-              {agentName(summary.agentId, hostId)}
-              {model && <> · {model}</>}
-            </span>
-            {summary.branch && (
-              <span className="flex min-w-0 items-center gap-1">
-                <Glyph icon={GitBranchIcon} size={12} className="shrink-0 text-icon" />
-                <span className="truncate font-mono text-code">{summary.branch}</span>
-              </span>
-            )}
-          </div>
+          {/* Which computer first, as the sidebar's other hover cards say it. */}
           <div
             data-session-card-host=""
             className="flex min-w-0 items-center gap-1.5 text-hint text-tertiary"
@@ -148,6 +133,22 @@ export function SessionCard({
                   <span className="truncate">{botLabel}</span>
                 </span>
               </>
+            )}
+          </div>
+          <p className="text-label font-semibold text-pretty wrap-anywhere text-primary">
+            {sessionTitle(summary)}
+          </p>
+          <div className="flex min-w-0 items-center gap-1.5 text-hint text-tertiary">
+            <AgentMark agent={summary.agentId} size={14} hostId={hostId} />
+            <span className="min-w-0 truncate">
+              {agentName(summary.agentId, hostId)}
+              {model && <> · {model}</>}
+            </span>
+            {summary.branch && (
+              <span className="flex min-w-0 items-center gap-1">
+                <Glyph icon={GitBranchIcon} size={12} className="shrink-0 text-icon" />
+                <span className="truncate font-mono text-code">{summary.branch}</span>
+              </span>
             )}
           </div>
         </div>

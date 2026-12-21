@@ -5,8 +5,6 @@
 import { sanitizeHostWorkspaces } from '@shared/host-workspaces'
 import { isNotificationSoundTiming, normalizeNotificationSounds } from '@shared/notification-sounds'
 import { readProjectSortMode } from '@shared/project-sort'
-import { readSidebarBotsMode } from '@shared/sidebar-bots'
-import { readSidebarPinsMode } from '@shared/sidebar-pins'
 import {
   HOST_SETTING_KEYS,
   READ_ONLY_HOST_SETTING_KEYS,
@@ -27,6 +25,7 @@ import {
   normalizeTrayIconStyle,
   normalizeToolbarSettings,
   readSidebarOrder,
+  readSidebarArrangement,
   readSidebarPages,
   readSidebarStyle,
   readUsageIndicators,
@@ -292,8 +291,7 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
       ? next.appearance.conversationWidth
       : DEFAULT_SETTINGS.appearance.conversationWidth,
     sidebarStyle: readSidebarStyle(next.appearance.sidebarStyle),
-    sidebarPins: readSidebarPinsMode(next.appearance.sidebarPins),
-    sidebarBots: readSidebarBotsMode(next.appearance.sidebarBots),
+    sidebarArrangement: readSidebarArrangement(next.appearance.sidebarArrangement),
     projectSort: readProjectSortMode(next.appearance.projectSort),
     sidebarOrder: readSidebarOrder(next.appearance.sidebarOrder),
     sidebarHidden: readSidebarPages(next.appearance.sidebarHidden),

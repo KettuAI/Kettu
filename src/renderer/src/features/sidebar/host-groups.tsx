@@ -1,5 +1,5 @@
-// The sidebar with other hosts added: Needs you across the hosts, and each host's heading over
-// its Bots, pins and projects, which says whether it is online.
+// The sidebar with other hosts added: each host's heading over its Bots, pins and projects, which
+// says whether it is online.
 
 import { memo, useState, type ReactNode } from 'react'
 import {
@@ -8,7 +8,6 @@ import {
   ArrowRight01Icon,
   MoreHorizontalIcon,
 } from '@hugeicons/core-free-icons'
-import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import {
   ContextMenu,
@@ -33,71 +32,8 @@ import { isAway, useHostsStore, useOtherHost, type OtherHost } from '@renderer/s
 import { hostGroup } from '@renderer/stores/sessions'
 import { openTopology } from '@renderer/stores/topology'
 import { useHostLabel } from './host-label'
-import { showsHostAcrossHosts } from './host-pill-model'
-import { useNeedsYouRows } from './needs-you-hooks'
-import { GroupRenameHints } from './rename-hints'
-import { RenameScope } from './rename-scope'
 import { RowEnd } from './session-indicator'
-import { SessionRow } from './session-row'
 import { useIsGroupTabStop } from './tab-stop-store'
-import { TaskRow } from './task-row'
-
-// Its rows' group, for the rename keys at its end; no project path looks like it.
-const NEEDS_YOU_GROUP = 'needs-you'
-
-/** Shared body rows for the Needs you section (reused by both Classic and Activity bar styles). */
-export const NeedsYouRows = memo(function NeedsYouRows({
-  rows,
-  showHost,
-}: {
-  rows: ReturnType<typeof useNeedsYouRows>
-  showHost: boolean
-}) {
-  return (
-    <ul className="flex flex-col" data-needs-you-group="">
-      <RenameScope value={NEEDS_YOU_GROUP}>
-        <AnimatePresence initial={false}>
-          {rows.map((row) =>
-            row.kind === 'session' ? (
-              <SessionRow key={row.id} node={row.node} tabStopDisabled showHost={showHost} asBot />
-            ) : (
-              <TaskRow key={row.id} task={row.task} tabStopDisabled showHost={showHost} flat />
-            ),
-          )}
-        </AnimatePresence>
-      </RenameScope>
-      <GroupRenameHints scope={NEEDS_YOU_GROUP} />
-    </ul>
-  )
-})
-
-/**
- * The sessions and tasks on the hosts shown that wait for you or failed, each naming its host; a
- * task stands alone there, without its steps.
- */
-export const NeedsYouGroup = memo(function NeedsYouGroup({
-  hosts,
-  away,
-}: {
-  hosts: readonly (string | null)[]
-  /** Hosts not connected now: what waits on them cannot be answered, so it is left out. */
-  away: readonly string[]
-}) {
-  const { t } = useTranslation('sidebar')
-  const rows = useNeedsYouRows(hosts, away)
-  if (rows.length === 0) return null
-  // 仅当多台电脑同时显示时才在行尾标注远端来源主机；单选单台主机时隐藏冗余主机标。
-  const showHost = showsHostAcrossHosts(hosts)
-  return (
-    <section aria-label={t('needsYou.label')} data-needs-you-group="" className="ui-as-side__group">
-      <div className="ui-as-side__label kettu-host-label">
-        <h3>{t('needsYou.label')}</h3>
-        <span className="tabular-nums">{rows.length}</span>
-      </div>
-      <NeedsYouRows rows={rows} showHost={showHost} />
-    </section>
-  )
-})
 
 /**
  * A host's heading in the all-hosts view, the only heading over its Bots, pins and projects: its

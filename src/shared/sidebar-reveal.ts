@@ -102,8 +102,8 @@ export interface SidebarRevealInput {
    * reported as `'host-filtered'` so user-selected host filters are never silently overwritten.
    */
   hosts?: readonly (string | null)[] | null
-  /** Collect pinned items from all shown hosts into one top-level Pinned group. */
-  globalPins?: boolean
+  /** Flat arrangement: no host headings; every shown host's pins sit together above the projects. */
+  flat?: boolean
   /**
    * Session IDs holding unsent composer drafts: drafted rows stay visible past `rowsShown` and
    * sort below project-pinned rows in non-`custom` modes.
@@ -835,8 +835,8 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
   const getNoProjectGroup = input.keys?.noProjectGroup ?? noProjectGroupKey
   const getHostGroup = input.keys?.hostGroup ?? hostGroupKey
   const getNoProjectKey = input.keys?.noProjectKey ?? noProjectStoreKey
-  const hasHostHeadings = hasMultiHostHeadings(input.hosts)
-  const pinsUnderHost = pinsUnderHostHeadings(input.hosts, input.globalPins)
+  const hasHostHeadings = hasMultiHostHeadings(input.hosts, input.flat)
+  const pinsUnderHost = pinsUnderHostHeadings(input.hosts, input.flat)
 
   const expandCollapsedKeys: string[] = []
   const expandParentIds: string[] = []

@@ -461,7 +461,29 @@ export function orderedHosts(
 export function sidebarHosts(): (string | null)[] | null {
   const hosts = otherHosts(useHostsStore.getState())
   const { hostFilter, hostOrder } = useViewStore.getState()
-  return hosts.length > 0 ? shownHosts(hosts, hostFilter, hostOrder) : null
+  if (hosts.length === 0) return null
+  const shown = shownHosts(hosts, hostFilter, hostOrder)
+  return useSettingsStore.getState().settings.appearance.sidebarArrangement === 'flat'
+    ? flatHostOrder(shown, hosts)
+    : shown
+}
+
+/**
+ * The order the Flat arrangement lists computers' projects in: this computer, then the other
+ * computers by name, the ones offline last.
+ */
+export function flatHostOrder(
+  ids: readonly (string | null)[],
+  hosts: readonly OtherHost[],
+): (string | null)[] {
+  const byId = new Map(hosts.map((host) => [host.id, host]))
+  const rank = (id: string | null) =>
+    id === null ? 0 : isAway(byId.get(id)?.connection ?? null) ? 2 : 1
+  const name = (id: string | null) => (id === null ? '' : (byId.get(id)?.name ?? id))
+  return [...ids].sort(
+    (a, b) =>
+      rank(a) - rank(b) || name(a).localeCompare(name(b), undefined, { sensitivity: 'base' }),
+  )
 }
 
 /** The other hosts whose sessions show greyed now. */

@@ -379,7 +379,6 @@ describe('collectCollapsedFolderStatus', () => {
 describe('collectVisibleSidebarOrder (visibleOrder)', () => {
   function runOrder(params: {
     view: VisibleOrderView
-    needsYou?: readonly CollapsedSidebarRow[]
     pinnedFolders?: readonly VisibleOrderPinnedFolder<Project>[]
     pinnedRows?: readonly CollapsedSidebarRow[]
     pinnedRowsByHost?: Readonly<Record<string, readonly CollapsedSidebarRow[]>>
@@ -391,7 +390,6 @@ describe('collectVisibleSidebarOrder (visibleOrder)', () => {
     return collectVisibleSidebarOrder<Project, CollapsedSessionNode, CollapsedSidebarRow>(
       params.view,
       {
-        needsYouRows: () => params.needsYou ?? [],
         pinnedFolders: () => params.pinnedFolders ?? [],
         pinnedRows: (hostId) =>
           hostId === undefined
@@ -561,36 +559,23 @@ describe('collectVisibleSidebarOrder (visibleOrder)', () => {
       }),
     ).toEqual(['pinned-proj-run', 'pin-local', 'pin-remote', 'local-run'])
 
-    // With globalPins enabled in multi-host view, pins collect into the top-level Pinned group
-    // above host sections: folding a host keeps its pins visible, while folding Pinned hides them.
+    // The Flat arrangement has no host headings: every host's pins sit together above the
+    // projects, and a fold a host heading kept from By computer hides nothing.
     expect(
       runOrder({
         ...sources,
         view: {
           main: { kind: 'launch' },
           hosts: [null, REMOTE_HOST_ID],
-          globalPins: true,
+          flat: true,
           collapsedProjects: { [hostGroupKey(REMOTE_HOST_ID)]: true },
           expandedParents: {},
         },
       }),
-    ).toEqual(['pinned-proj-run', 'pin-local', 'pin-remote', 'local-run'])
-
-    expect(
-      runOrder({
-        ...sources,
-        view: {
-          main: { kind: 'launch' },
-          hosts: [null, REMOTE_HOST_ID],
-          globalPins: true,
-          collapsedProjects: { [SIDEBAR_PINNED_GROUP]: true },
-          expandedParents: {},
-        },
-      }),
-    ).toEqual(['local-run', 'remote-run'])
+    ).toEqual(['pinned-proj-run', 'pin-local', 'pin-remote', 'local-run', 'remote-run'])
   })
 
-  it('flattens expanded sub-sessions and workflow tasks in open projects and deduplicates Needs you', () => {
+  it('flattens expanded sub-sessions and workflow tasks in open projects', () => {
     const project = makeProject({ path: '/work/a' })
     const parentNode = makeNode(
       { id: 'parent', status: 'ready' },
@@ -620,7 +605,6 @@ describe('collectVisibleSidebarOrder (visibleOrder)', () => {
         collapsedProjects: {},
         expandedParents: { parent: true, 'task-1': true },
       },
-      needsYou: [sessionRow(parentNode)],
       hostEntries: { '': [{ kind: 'project', key: '/work/a', project }] },
       byProject: { '/work/a': [sessionRow(parentNode), taskRow(task, originNode)] },
     })

@@ -53,11 +53,6 @@
     "runningCount_other": "{{count}} 个 Bot 会话运行中",
     "newOn": "新建 Bot…",
     "newOnHostTitle": "选择电脑",
-    "placementLabel": "Bot 位置",
-    "placement": {
-      "byHost": "按电脑",
-      "global": "全局顶部"
-    },
     "newChatIn": "在 {{name}} 中新建对话",
     "assign": "交代给 {{name}}",
     "density": {

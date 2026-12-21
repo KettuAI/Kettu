@@ -340,8 +340,7 @@ export interface SettingsFile {
     sidebarAutoFollow: boolean // reveal and scroll to the active session in the sidebar on navigation
     sidebarActivityTime: boolean // show compact last-activity time on idle session rows
     closeSidePanelWithLastTab: boolean // closing the last tab in the side panel collapses it instead of showing the panel list
-    sidebarPins: SidebarPinsMode // where pinned items appear in the all-computers sidebar
-    sidebarBots: SidebarBotsMode // where Bots appear in the all-computers sidebar
+    sidebarArrangement: SidebarArrangement // how the sidebar lays out several computers: by computer or flat
     projectSort: ProjectSortMode // how each host orders its non-pinned projects in the sidebar
     thisComputerName: ThisComputerName // this computer's label without a custom name: "This computer" or its system name
     sidebarOrder: SidebarPage[] // every page once, as the sidebar lists them; replaced whole
@@ -838,13 +837,17 @@ export function isCodeSize(value: unknown): value is CodeSize {
 }
 
 /** The default width presets for the conversation column (thread and composer). */
-/** Where pinned projects and sessions appear when the sidebar shows multiple computers. */
-export const SIDEBAR_PINS_MODES = ['byHost', 'global'] as const
-export type SidebarPinsMode = (typeof SIDEBAR_PINS_MODES)[number]
+/**
+ * How the sidebar lays out several computers: `byHost` puts each computer's Bots, pins and projects
+ * under its heading; `flat` lists every computer's Bots in one section and their pins and projects
+ * in another, with no computer headings. They look the same while one computer is shown.
+ */
+export const SIDEBAR_ARRANGEMENTS = ['byHost', 'flat'] as const
+export type SidebarArrangement = (typeof SIDEBAR_ARRANGEMENTS)[number]
 
-/** Where Bots appear when the sidebar shows multiple computers. */
-export const SIDEBAR_BOTS_MODES = ['byHost', 'global'] as const
-export type SidebarBotsMode = (typeof SIDEBAR_BOTS_MODES)[number]
+export function readSidebarArrangement(value: unknown): SidebarArrangement {
+  return value === 'flat' ? 'flat' : 'byHost'
+}
 
 /** How this computer is labeled when it has no custom name. */
 export const THIS_COMPUTER_NAMES = ['thisComputer', 'systemName'] as const
@@ -1170,8 +1173,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sidebarAutoFollow: true,
     sidebarActivityTime: true,
     closeSidePanelWithLastTab: false,
-    sidebarPins: 'byHost',
-    sidebarBots: 'byHost',
+    sidebarArrangement: 'byHost',
     projectSort: 'manual',
     thisComputerName: 'thisComputer',
     sidebarOrder: [...SIDEBAR_PAGES],
