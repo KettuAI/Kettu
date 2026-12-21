@@ -1160,6 +1160,15 @@ describe('sessions', () => {
     expect(failure).toMatchObject({ kind: 'agent_error', code: -32600 })
     expect(failure.message).toContain('open in another Codex program')
     expect(failure.message).not.toContain('active writer')
+
+    // loadSession maps writer-lock failures cleanly before replaying history.
+    server.on('thread/resume', () => {
+      throw new FakeRpcError(-32600, 'failed to acquire writer lock for thread thread-9')
+    })
+    const loadFailure = await connection.loadSession('thread-9', '/project').catch((e) => e)
+    expect(loadFailure).toBeInstanceOf(AgentRequestError)
+    expect(loadFailure).toMatchObject({ kind: 'agent_error', code: -32600 })
+    expect(loadFailure.message).toContain('open in another Codex program')
   })
 
   it('sends the session’s settings with every turn, after a resume as well', async () => {
