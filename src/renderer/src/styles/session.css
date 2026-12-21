@@ -1264,6 +1264,9 @@
   font-size: var(--ui-size);
   font-weight: var(--weight-normal);
 }
+.ks-thread .ui-tcc__name:only-child {
+  max-width: 100%;
+}
 .ks-thread .ui-tcc__summary {
   color: var(--ui-tcc-muted);
 }

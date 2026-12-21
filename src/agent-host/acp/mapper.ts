@@ -5,6 +5,11 @@
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { AgentAccount } from '@shared/agent-host'
 import { compactDiffItem } from '@shared/diff-hunks'
+import {
+  formatRawToolFailureOutput,
+  parseHookFailureTitle,
+  rawOutputHookCommand,
+} from '@shared/hook-failure'
 import { WORKFLOW_CARD_TOOLS, workflowToolOfCall } from '@shared/mcp-call'
 import type { Platform } from '@shared/platform'
 import {
@@ -649,6 +654,28 @@ function mapToolCall(
     const own = acpWorkflowStructured(effectiveTitle, update.rawOutput, effectiveRawInput)
     if (own) changes.structured = own
   }
+  const rawOutputCommand = rawOutputHookCommand(update.rawOutput)
+  if (
+    rawOutputCommand &&
+    !changes.rawInput &&
+    !(existing?.kind === 'tool' && existing.rawInput) &&
+    effectiveTitle &&
+    parseHookFailureTitle(effectiveTitle) !== null
+  ) {
+    changes.rawInput = toLf(rawOutputCommand)
+  }
+  const effectiveContent = changes.content ?? (existing?.kind === 'tool' ? existing.content : [])
+  if (effectiveStatus === 'failed' && effectiveContent.length === 0 && update.rawOutput != null) {
+    const hasRawCommand = Boolean(
+      changes.rawInput ?? (existing?.kind === 'tool' ? existing.rawInput : undefined),
+    )
+    const failureText = formatRawToolFailureOutput(update.rawOutput, {
+      includeCommand: !hasRawCommand,
+    })
+    if (failureText !== null) {
+      changes.content = [{ type: 'markdown', markdown: toLf(failureText) }]
+    }
+  }
   if (!ctx.replaying && startsBackgroundWork(update)) out.effects.push({ kind: 'background' })
 
   if (existing?.kind === 'tool') {
@@ -668,7 +695,7 @@ function mapToolCall(
     locations: changes.locations ?? [],
     permission: null,
     permissionResult: null,
-    ...(raw !== undefined ? { rawInput: raw } : {}),
+    ...(changes.rawInput !== undefined ? { rawInput: changes.rawInput } : {}),
     ...(description !== undefined ? { description } : {}),
     ...(autoReview ? { autoReview } : {}),
     ...(question !== undefined ? { question } : {}),

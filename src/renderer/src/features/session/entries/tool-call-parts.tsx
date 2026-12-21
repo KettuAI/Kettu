@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { singleLineCommandPreview } from '@shared/command-preview'
+import { failedToolFallbackDetails } from '@shared/hook-failure'
 import { isBinaryMediaPlaceholder } from '@shared/media'
 import { entryTextLineage, hasToolDigest, type ToolEntry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
@@ -17,6 +18,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { useFindRevealNonce } from '@renderer/stores/find'
 import { loadFullEntry } from '@renderer/stores/threads'
 import { toolMedia } from '../media/named'
+import { Clamp } from '../clamp'
 import { useEntry } from '../use-thread'
 import { toolLabel } from './helpers'
 import { fenceBody, numberedRead } from './read-code'
@@ -108,6 +110,7 @@ export const ToolBody = memo(function ToolBody({
       ? []
       : content
   const path = entry.locations[0]?.path
+  const failureDetails = command ? null : failedToolFallbackDetails(entry)
   return (
     <>
       {command && (
@@ -135,6 +138,55 @@ export const ToolBody = memo(function ToolBody({
             </ContextMenuItem>
           </ContextMenuContent>
         </ContextMenu>
+      )}
+      {failureDetails?.command && (
+        <ToolCallSection
+          label={t('toolCall.section.command')}
+          copy={failureDetails.command}
+          labels={labels}
+        >
+          <Clamp
+            maxHeight={200}
+            more={t('tool.showAll')}
+            defaultOpen={full}
+            resetKey={fullKey}
+            forceOpenNonce={revealNonce}
+          >
+            <pre className="ks-shell-command" data-selectable="" data-search-body="">
+              {failureDetails.command}
+            </pre>
+          </Clamp>
+        </ToolCallSection>
+      )}
+      {failureDetails?.titleDetail && (
+        <ToolCallSection
+          label={t('toolCall.section.details')}
+          copy={failureDetails.titleDetail}
+          labels={labels}
+        >
+          <pre className="ks-shell-command" data-selectable="" data-search-body="">
+            {failureDetails.titleDetail}
+          </pre>
+        </ToolCallSection>
+      )}
+      {failureDetails?.rawInputDetail && (
+        <ToolCallSection
+          label={t('toolCall.section.details')}
+          copy={failureDetails.rawInputDetail}
+          labels={labels}
+        >
+          <Clamp
+            maxHeight={200}
+            more={t('tool.showAll')}
+            defaultOpen={full}
+            resetKey={fullKey}
+            forceOpenNonce={revealNonce}
+          >
+            <pre className="ks-shell-command" data-selectable="" data-search-body="">
+              {failureDetails.rawInputDetail}
+            </pre>
+          </Clamp>
+        </ToolCallSection>
       )}
       {visibleContent.map(({ item: c, index }) => {
         const block = (shown: typeof c) => (
