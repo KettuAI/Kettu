@@ -1016,6 +1016,8 @@ export function NativePluginHome({
         </div>
       )}
 
+      <PluginSide rows={sideRows} />
+
       <div className="k-mkt-body">
         <div className="k-mkt-body__main kettu-sd k-plug-home">
           {isIsland && <DynamicIslandSettingsCard installed={installed} />}
@@ -1145,8 +1147,6 @@ export function NativePluginHome({
             />
           )}
         </div>
-
-        <PluginSide rows={sideRows} />
       </div>
     </ListingFrame>
   )

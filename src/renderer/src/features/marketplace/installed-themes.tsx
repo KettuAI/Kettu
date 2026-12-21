@@ -48,7 +48,6 @@ import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cl
 import { useDark } from '@renderer/hooks/use-dark'
 import { errorMessage } from '@renderer/lib/host'
 import { isMac, isWeb } from '@renderer/lib/platform'
-import { useThemeAssetUrl } from '@renderer/lib/theme-assets'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
@@ -63,6 +62,7 @@ import { GetPill } from './discover-views'
 import { PublisherField } from './market-card'
 import { itemKey, matchesText, updateFor } from './model'
 import { ThemeGalleryPreview } from './theme-gallery'
+import { useThemePreviewImage } from './theme-preview-image'
 
 type InstallError = ThemeFileError | ThemeMarketplaceInstallError | { code: 'unreadable' }
 
@@ -507,8 +507,7 @@ export function ThemeCard({
   onUpdate?: () => void
 }) {
   const { t } = useTranslation(['marketplace', 'settings'])
-  const revision = useThemesStore((s) => s.revision)
-  const assetPreviewImage = useThemeAssetUrl(themeId, theme?.preview, revision)
+  const assetPreviewImage = useThemePreviewImage(themeId, theme)
   const previewImage = image ?? assetPreviewImage
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.target !== event.currentTarget) return

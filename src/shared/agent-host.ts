@@ -362,6 +362,7 @@ import type {
   BundlePlan,
   CommunityDirectory,
   CommunityInstalled,
+  CommunityItem,
   CommunityListing,
   CommunityWorkflow,
 } from './market-community'
@@ -2529,6 +2530,8 @@ export interface HostContract {
     result: CommunityDirectory
   }
   'market.communityListing': { params: { id: string }; result: CommunityListing }
+  // What a person at Kettu picked for Discover's Featured, in order; empty when nobody did.
+  'market.communityFeatured': { params: { refresh?: boolean }; result: CommunityItem[] }
   // A workflow listing's flow for its page, before it is added: only the current version's
   // `workflow.yaml` is read, checked and parsed; nothing is kept on the host or run.
   'market.communityWorkflow': { params: { id: string }; result: CommunityWorkflow }
@@ -2541,6 +2544,12 @@ export interface HostContract {
     result: WireWorkflowEntry
   }
   'market.reportCommunity': { params: { id: string; message: string }; result: void }
+  // A listing's description in `language` (a BCP 47 tag), translated by the lightweight model for
+  // its page on demand; nothing is stored.
+  'market.translateListing': {
+    params: { text: string; language: string }
+    result: { translation: string }
+  }
   // A server listing's MCP bundle, in two steps: prepare downloads, checks and stages it and says
   // what it runs and asks for, running nothing; commit moves it into place with the values its
   // arguments take and gives the server to keep; cancel removes what was staged.
@@ -5055,10 +5064,12 @@ export const HOST_METHODS = [
   'market.discardPublishDraft',
   'market.community',
   'market.communityListing',
+  'market.communityFeatured',
   'market.communityWorkflow',
   'market.communityInstalled',
   'market.addCommunityWorkflow',
   'market.reportCommunity',
+  'market.translateListing',
   'market.bundlePrepare',
   'market.bundlePrepareLocal',
   'market.bundleCommit',

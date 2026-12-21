@@ -718,6 +718,28 @@ steps:
         expect.stringMatching(/more than 500 files/),
       ])
     })
+
+    it('names the preview image a theme is missing', async () => {
+      const folder = path.join(root, 'theme-previews')
+      await put(
+        {
+          'theme.json': JSON.stringify({
+            ...JSON.parse(THEME_JSON),
+            previews: { light: 'assets/light.svg', dark: 'assets/dark.svg' },
+          }),
+          'assets/light.svg': SVG,
+        },
+        folder,
+      )
+      const check = await checkFolder(folder, APP)
+      expect(check.kind).toBe('theme')
+      expect(check.problems.map((p) => p.message)).toEqual([
+        expect.stringContaining('assets/dark.svg'),
+      ])
+
+      await put({ 'assets/dark.svg': SVG }, folder)
+      expect((await checkFolder(folder, APP)).problems).toEqual([])
+    })
   })
 
   it('refuses a folder holding a secret, without saying the secret', async () => {

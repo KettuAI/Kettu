@@ -73,6 +73,7 @@ import {
 } from './plugin-model'
 import { openPublishFolder } from './publish-flow'
 import { usePublishedStore } from './published-hooks'
+import { ItemFactsStrip } from './item-page-parts'
 import { ExternalLink } from './parts'
 import { InstalledCheck, ItemRow } from './rows'
 import { kettuPluginSubject } from './tile-art'
@@ -555,59 +556,27 @@ export function PluginFacts({
   )
 }
 
-/** The right column's rows: a label and what it holds, the empty ones left out. */
-export function PluginSide({
-  rows,
-  children,
-}: {
-  rows: { label: string; value: ReactNode }[]
-  children?: ReactNode
-}) {
-  return (
-    <aside className="k-mkt-side">
-      <dl>
-        {rows.map((row) => (
-          <SideRow key={row.label} {...row} />
-        ))}
-      </dl>
-      {children}
-    </aside>
-  )
+/** The facts grid under a plugin page's header: a label and what it holds, the empty ones left out. */
+export function PluginSide({ rows }: { rows: { label: string; value: ReactNode }[] }) {
+  return <ItemFactsStrip facts={rows} />
 }
 
-/** The side column of an installed plugin's page. */
-export function PluginInstalledSide({
-  plugin,
-  publisher,
-}: {
-  plugin: InstalledKettuPlugin
-  publisher: string
-}) {
+/** The facts grid of an installed plugin's page. */
+export function PluginInstalledSide({ plugin }: { plugin: InstalledKettuPlugin }) {
   const { t } = useTranslation('marketplace')
-  return <PluginSide rows={installedSide(plugin, publisher, t)} />
-}
-
-function SideRow({ label, value }: { label: string; value: ReactNode }) {
-  return (
-    <>
-      <dt>{label}</dt>
-      <dd>{value}</dd>
-    </>
-  )
+  return <PluginSide rows={installedSide(plugin, t)} />
 }
 
 /**
- * The side column of an installed plugin, as its listing has it: who publishes it, its version,
+ * The facts of an installed plugin, as its listing has them: its version,
  * where it is from, its license, whether it runs a script and the format it is in.
  */
 function installedSide(
   plugin: InstalledKettuPlugin,
-  publisher: string,
   t: ReturnType<typeof useTranslation<'marketplace'>>['t'],
 ): { label: string; value: ReactNode }[] {
   const { contents, source } = plugin
   const rows: { label: string; value: ReactNode }[] = [
-    { label: t('listing.side.publisher'), value: publisher },
     ...(contents.version
       ? [
           {
@@ -825,24 +794,6 @@ export function PluginListingBody({
     <>
       <PluginItemsSection rows={addsRows(listing.adds)} />
       <PluginListedRuns script={script} />
-    </>
-  )
-}
-
-/** What a listing's side column adds once its plugin is read: the license and the format. */
-export function PluginSideExtra({ listingId }: { listingId: string }) {
-  const { t } = useTranslation('marketplace')
-  const plugin = usePluginOfListing(listingId)
-  if (!plugin) return null
-  return (
-    <>
-      {plugin.contents.license && (
-        <SideRow label={t('plugin.side.license')} value={plugin.contents.license} />
-      )}
-      <SideRow
-        label={t('plugin.side.format')}
-        value={t('plugin.side.formatValue', { version: PLUGIN_FORMAT })}
-      />
     </>
   )
 }

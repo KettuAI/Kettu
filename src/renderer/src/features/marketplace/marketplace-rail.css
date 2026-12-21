@@ -911,19 +911,6 @@
   gap: 6px;
 }
 
-/* Narrower item page right rail so 888px content column keeps generous reading width */
-.k-mkt-page .k-mkt-listing .mx-cols {
-  grid-template-columns: minmax(0, 1fr) 260px;
-  gap: 32px;
-}
-
-@container ui-as-main (max-width: 780px) {
-  .k-mkt-page .k-mkt-listing .mx-cols {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 24px;
-  }
-}
-
 .k-mkt-page .k-mkt-listing .mx-hero {
   margin-top: 14px;
 }

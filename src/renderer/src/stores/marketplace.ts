@@ -193,6 +193,8 @@ export interface MarketplaceStore {
   communityPages: Record<string, CommunityPages>
   /** By listing id. */
   communityListings: Record<string, CommunityListingState>
+  /** What a person at Kettu picked for Discover's Featured, in order; null before it is read. */
+  featuredPicks: CommunityItem[] | null
   /** What was installed from the Kettu Marketplace and where each stands; null until read. */
   communityInstalled: CommunityInstalled | null
   /** What is being installed or changed, by `busyKey`. */
@@ -249,6 +251,8 @@ export interface MarketplaceStore {
   /** Forgets every search's pages. */
   clearCommunitySearch(): void
   loadCommunityListing(id: string, refresh?: boolean): Promise<void>
+  /** Reads Featured's picks; a failed read leaves none, which hides the section. */
+  loadFeatured(refresh?: boolean): Promise<void>
   loadCommunityInstalled(refresh?: boolean): Promise<void>
   /** Checks upstream updates for managed skills in batch. */
   checkSkillUpdates(ids?: string[]): Promise<void>
@@ -555,6 +559,7 @@ export function createMarketplaceStore(
     builtinSkills: null,
     communityPages: {},
     communityListings: {},
+    featuredPicks: null,
     communityInstalled: null,
     busy: [],
     query: '',
@@ -944,6 +949,16 @@ export function createMarketplaceStore(
       if (Object.keys(kept).length === Object.keys(pages).length) return
       set({ communityPages: kept })
     },
+    async loadFeatured(refresh = false) {
+      if (get().featuredPicks !== null && !refresh) return
+      try {
+        const picks = await request('market.communityFeatured', refresh ? { refresh } : {})
+        set({ featuredPicks: picks })
+      } catch {
+        set({ featuredPicks: get().featuredPicks ?? [] })
+      }
+    },
+
     async loadCommunityListing(id, refresh = false) {
       const known = get().communityListings[id]
       if (known && !refresh && (known.listing || !known.error)) return

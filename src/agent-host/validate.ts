@@ -4022,6 +4022,10 @@ export function createValidators(platform: Platform): Validators {
       }
     },
     'market.communityListing': (params) => ({ id: listingId(fields(params)) }),
+    'market.communityFeatured': (params) => {
+      const { refresh } = marketRead(params)
+      return refresh === undefined ? {} : { refresh }
+    },
     'market.communityWorkflow': (params) => ({ id: listingId(fields(params)) }),
     'market.communityInstalled': (params) => {
       const refresh = optionalFlag(
@@ -4034,6 +4038,12 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       const approve = optionalFlag(o, 'approve')
       return { id: listingId(o), ...(approve !== undefined ? { approve } : {}) }
+    },
+    'market.translateListing': (params) => {
+      const o = fields(params)
+      const text = string(o, 'text', THOUGHT_TRANSLATE_MAX_CHARS)
+      if (text.trim() === '') throw invalidParams(t('validate.empty', { key: 'text' }))
+      return { text, language: languageTag(o) }
     },
     'market.reportCommunity': (params) => {
       const o = fields(params)

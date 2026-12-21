@@ -370,6 +370,7 @@ export function urlBundle(server: Record<string, unknown> | undefined): BundleRe
 
 export class MarketCommunityService {
   private readonly directories = new Map<string, { at: number; result: CommunityDirectory }>()
+  private featuredPicks: { at: number; items: CommunityItem[] } | null = null
   private workflowCatalog: {
     email: string
     expires: number
@@ -393,9 +394,34 @@ export class MarketCommunityService {
   /** Drops cached catalog pages, workflow summaries, and standings (e.g. when the catalog toggle changes). */
   clearCache(): void {
     this.directories.clear()
+    this.featuredPicks = null
     this.workflowCatalog = null
     this.workflowSummaries.clear()
     this.standings.clear()
+  }
+
+  /**
+   * What a person at Kettu picked for Featured, in order, as rows of the directory; read again
+   * after five minutes or on `refresh`. Empty when nobody picked anything, while the catalog is
+   * off, and when the service cannot be reached, so Discover hides the section.
+   */
+  async featured(refresh = false): Promise<CommunityItem[]> {
+    if (!this.isCatalogEnabled()) return []
+    const hit = this.featuredPicks
+    if (hit && !refresh && this.now() - hit.at < DIRECTORY_MS) return hit.items
+    let picks: MarketListing[]
+    try {
+      picks = await this.deps.call({ kind: 'featured' })
+    } catch {
+      return hit?.items ?? []
+    }
+    const items = await this.withIcons(
+      picks
+        .filter((listing) => listing.visibility === 'public' && listing.kind !== 'plugin')
+        .map((listing) => [itemOf(listing), listing.icon, listing.theme?.image] as const),
+    )
+    this.featuredPicks = { at: this.now(), items }
+    return items
   }
 
   /**
@@ -780,12 +806,17 @@ export class MarketCommunityService {
       listing.kind === 'avatar-pack'
         ? await this.avatarPackPreviewsOf(listing.avatarPack)
         : undefined
+    // Screenshots are fetched and checked like a theme's preview image; one that fails is left out.
+    const screenshots = (
+      await Promise.all((listing.screenshots ?? []).map((shot) => this.themeImageOf(shot)))
+    ).filter((shot): shot is string => shot !== null)
     return {
       state: 'listed',
       listing,
       server,
       bundle,
       icon,
+      ...(screenshots.length > 0 ? { screenshots } : {}),
       ...(themeImage !== null ? { themeImage } : {}),
       ...(avatarPackPreviews ? { avatarPackPreviews } : {}),
     }

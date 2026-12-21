@@ -78,7 +78,6 @@ import {
 import { buildSearchKindChips, summarizeListDescription } from '@shared/marketplace-discover'
 import { getVerb } from '@shared/marketplace-get'
 import { useBusy, useConnectFlow, useInstalling, useKeptSkill, useMatchedServer } from './hooks'
-import { HostSentence } from './host-tile'
 import { McpInstallDialog } from './install-dialogs'
 import { MarketPageHead } from './market-rail'
 import { SearchInstalledSection } from './search-installed'
@@ -1647,8 +1646,6 @@ export function SortDropdown({
 export function McpKindPage({ src }: { src: DiscoverSources }) {
   const { t, i18n } = useTranslation('marketplace')
   const sectionRef = useRef<HTMLElement | null>(null)
-  const { hasMultipleComputers } = useMarketplaceScopeInfo()
-  const chosen = useChosenComputerFacts()
   const [category, setCategory] = useState<McpCategory | 'all'>('all')
   const [sort, setSort] = useState<CatalogSort>('popular')
 
@@ -1675,19 +1672,7 @@ export function McpKindPage({ src }: { src: DiscoverSources }) {
     <>
       <MarketPageHead
         title={t('sections.mcp')}
-        subtitle={
-          hasMultipleComputers ? (
-            <>
-              <HostSentence
-                render={(token) => t('computers.kind.installsOn', { name: token })}
-                facts={chosen}
-              />{' '}
-              · {t('kindIntro.mcp')}
-            </>
-          ) : (
-            t('kindIntro.mcp')
-          )
-        }
+        subtitle={t('kindIntro.mcp')}
         end={<SortDropdown sort={sort} onChange={setSort} />}
       />
 
@@ -1766,8 +1751,6 @@ export function McpKindPage({ src }: { src: DiscoverSources }) {
 export function PluginsKindPage({ src }: { src: DiscoverSources }) {
   const { t, i18n } = useTranslation('marketplace')
   const sectionRef = useRef<HTMLElement | null>(null)
-  const { hasMultipleComputers } = useMarketplaceScopeInfo()
-  const chosen = useChosenComputerFacts()
   const catalogOff = useMarketplaceCatalogOffHere()
   const [sort, setSort] = useState<CatalogSort>('popular')
 
@@ -1793,19 +1776,7 @@ export function PluginsKindPage({ src }: { src: DiscoverSources }) {
     <>
       <MarketPageHead
         title={t('page.tabs.plugins')}
-        subtitle={
-          hasMultipleComputers ? (
-            <>
-              <HostSentence
-                render={(token) => t('computers.kind.installsOn', { name: token })}
-                facts={chosen}
-              />{' '}
-              · {t('kindIntro.plugins')}
-            </>
-          ) : (
-            t('kindIntro.plugins')
-          )
-        }
+        subtitle={t('kindIntro.plugins')}
         end={
           catalogOff && !model.pending && model.entries.length === 0 ? undefined : (
             <SortDropdown sort={sort} onChange={setSort} />
@@ -1859,8 +1830,6 @@ export function PluginsKindPage({ src }: { src: DiscoverSources }) {
 export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
   const { t, i18n } = useTranslation('marketplace')
   const sectionRef = useRef<HTMLElement | null>(null)
-  const { hasMultipleComputers } = useMarketplaceScopeInfo()
-  const chosen = useChosenComputerFacts()
   const catalogOff = useMarketplaceCatalogOffHere()
   const [sort, setSort] = useState<CatalogSort>('popular')
 
@@ -1886,19 +1855,7 @@ export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
     <>
       <MarketPageHead
         title={t('page.tabs.workflow')}
-        subtitle={
-          hasMultipleComputers ? (
-            <>
-              <HostSentence
-                render={(token) => t('computers.kind.installsOn', { name: token })}
-                facts={chosen}
-              />{' '}
-              · {t('redesign.workflows.intro')}
-            </>
-          ) : (
-            t('redesign.workflows.intro')
-          )
-        }
+        subtitle={t('redesign.workflows.intro')}
         end={
           catalogOff && !model.pending && model.entries.length === 0 ? undefined : (
             <SortDropdown sort={sort} onChange={setSort} />
@@ -1949,8 +1906,6 @@ export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
 export function SkillsKindPage({ src }: { src: DiscoverSources }) {
   const { t, i18n } = useTranslation('marketplace')
   const sectionRef = useRef<HTMLElement | null>(null)
-  const { hasMultipleComputers } = useMarketplaceScopeInfo()
-  const chosen = useChosenComputerFacts()
   const [scenario, setScenario] = useState<SkillScenario | 'all'>('all')
   const [publisher, setPublisher] = useState<string>('all')
   const [sort, setSort] = useState<CatalogSort>('popular')
@@ -1991,19 +1946,7 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
     <>
       <MarketPageHead
         title={t('page.tabs.skills')}
-        subtitle={
-          hasMultipleComputers ? (
-            <>
-              <HostSentence
-                render={(token) => t('computers.kind.installsOn', { name: token })}
-                facts={chosen}
-              />{' '}
-              · {t('skillsPage.intro')}
-            </>
-          ) : (
-            t('skillsPage.intro')
-          )
-        }
+        subtitle={t('skillsPage.intro')}
         end={
           <>
             <Popover open={pubOpen} onOpenChange={setPubOpen}>
@@ -2213,26 +2156,6 @@ export function DiscoverSearchView({
     const total = buckets.counts.all
     const totalDisplay = formatCount(total, buckets.hasMorePages)
     const installed = installedMatches.total
-    if (hasMultipleComputers) {
-      if (total > 0 || installed > 0 || buckets.hasMorePages) {
-        return (
-          <>
-            <HostSentence
-              render={(token) =>
-                t('computers.search.subtitle', {
-                  total: totalDisplay,
-                  installed,
-                  name: token,
-                })
-              }
-              facts={chosen}
-            />{' '}
-            · {t('computers.search.subtitleInstallTail', { name: chosen.name })}
-          </>
-        )
-      }
-      return buckets.pending ? undefined : t('search.noneTitle')
-    }
     if ((total > 0 || buckets.hasMorePages) && installed > 0) {
       return t('search.resultsSubtitleWithInstalled', { total: totalDisplay, installed })
     }

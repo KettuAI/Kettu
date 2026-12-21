@@ -92,7 +92,7 @@ const MATCH_SOURCE = { exact: 'exact', region: 'prefix', english: 'en' } as cons
 function pickCommunityLocaleField(
   locales: Record<string, MarketLocaleText> | undefined,
   locale: string,
-  field: keyof MarketLocaleText,
+  field: 'title' | 'description' | 'about',
 ): { text: string; source: Exclude<CommunityLocaleMatch, 'raw'> } | null {
   const texts: Record<string, string> = {}
   for (const [language, entry] of Object.entries(locales ?? {})) {
@@ -313,6 +313,8 @@ export type CommunityListing =
       themeImage?: string | null
       /** Checked preview data URLs for `avatarPack.sample` avatars, keyed by avatar id then state. */
       avatarPackPreviews?: Record<string, Partial<Record<AvatarPackState, string>>>
+      /** The listing's screenshots as data URLs, checked by the host, in order. */
+      screenshots?: string[]
     }
   | { state: 'taken-down' }
   // Deleted, never there, or another account's Only me listing.

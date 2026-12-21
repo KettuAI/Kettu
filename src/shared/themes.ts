@@ -814,10 +814,12 @@ export interface Theme {
   version?: string
   license?: string
   description?: string
-  /** Package-relative preview image path under `assets/`. */
+  /** Package-relative preview image path under `assets/`; read as the image of the theme's own mode. */
   preview?: string
   /** Name and description by language: `{ "zh-CN": { "name": "…", "description": "…" } }`. */
   locales?: Record<string, { name?: string; description?: string }>
+  /** Package-relative preview images under `assets/`, one per color mode. */
+  previews?: Partial<Record<ThemeMode, string>>
   /** Shared by both variants; a role left out keeps the built-in theme's face. */
   fonts?: ThemeFonts
   tokens?: ThemeValueTokens
@@ -837,6 +839,19 @@ export function themePinnedMode(theme: Theme | null): ThemeMode | null {
   if (theme.light && !theme.dark) return 'light'
   if (theme.dark && !theme.light) return 'dark'
   return null
+}
+
+/**
+ * The package preview image to show for `mode`: that mode's `previews` entry, a single-mode
+ * theme's own image, then the older single `preview`; null when the theme ships none, so the
+ * caller renders the real interface instead.
+ */
+export function themePreviewAsset(theme: Theme | null, mode: ThemeMode): string | null {
+  if (!theme) return null
+  const own = themePinnedMode(theme)
+  return (
+    theme.previews?.[mode] ?? (own ? theme.previews?.[own] : undefined) ?? theme.preview ?? null
+  )
 }
 
 /** The variant for `mode`, falling back to the single variant a single-mode theme defines. */
@@ -1140,6 +1155,7 @@ const TOP_KEYS_V2 = new Set([
   'description',
   'preview',
   'locales',
+  'previews',
   'fonts',
   'tokens',
   'backgrounds',
@@ -1638,6 +1654,29 @@ export function parseThemeFile(source: string, options: ParseThemeOptions = {}):
       const preview = trackAsset(raw['preview'], IMAGE_KINDS, 'preview', ['preview'])
       if (preview === null) return fail({ code: 'invalid-field', path: 'preview' }, ['preview'])
       theme.preview = preview
+    }
+    if (raw['previews'] !== undefined) {
+      const rawPreviews = raw['previews']
+      if (!isRecord(rawPreviews)) {
+        return fail({ code: 'invalid-field', path: 'previews' }, ['previews'])
+      }
+      const previews: Partial<Record<ThemeMode, string>> = {}
+      for (const key of Object.keys(rawPreviews)) {
+        if (!(THEME_MODES as readonly string[]).includes(key)) {
+          ignore(`previews.${key}`)
+          continue
+        }
+        const mode = key as ThemeMode
+        const asset = trackAsset(rawPreviews[mode], IMAGE_KINDS, `previews.${mode}`, [
+          'previews',
+          mode,
+        ])
+        if (asset === null) {
+          return fail({ code: 'invalid-field', path: `previews.${mode}` }, ['previews', mode])
+        }
+        previews[mode] = asset
+      }
+      if (previews.light || previews.dark) theme.previews = previews
     }
   }
   if (raw['locales'] !== undefined) {

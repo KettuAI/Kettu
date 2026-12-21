@@ -855,6 +855,76 @@ describe('runMarketCall', () => {
     expect(dir.items[0]?.locales).toEqual(listing.locales)
   })
 
+  const PUBLIC = {
+    id: 'abcdefgh23',
+    handle: 'kettu-labs',
+    slug: 'notes',
+    name: 'Notes',
+    kind: 'skill',
+    description: 'Reads your notes.',
+    visibility: 'public',
+    official: false,
+    version: '1.0.0',
+    versions: ['1.0.0'],
+    installs: 3,
+    updatedAt: '2026-12-09T00:00:00Z',
+    mine: false,
+  }
+
+  it('reads a listing’s own language, examples, links, license, screenshots and categories', async () => {
+    const shot = `/api/v1/marketplace/listings/abcdefgh23/screenshots/${'b'.repeat(64)}`
+    const raw = {
+      ...PUBLIC,
+      language: 'en',
+      examples: ['Summarize my notes', 7, ''],
+      homepage: 'https://example.com',
+      license: 'MIT',
+      categories: ['dev', 'dev', 3, 'data', 'more'],
+      source: { url: 'javascript:alert(1)', repository: 'o/r' },
+      screenshots: [
+        { url: shot, sha256: 'b'.repeat(64), type: 'image/png' },
+        { url: 'https://evil.example/a.png', sha256: 'c'.repeat(64), type: 'image/png' },
+      ],
+      locales: {
+        'zh-CN': { readme: '说明', examples: ['总结笔记'], origin: 'machine', reviewed: true },
+      },
+    }
+    const { fetch } = fake(() => json(200, { listing: raw }))
+    const listing = await api(fetch).listing('abcdefgh23')
+    expect(listing).toMatchObject({
+      language: 'en',
+      examples: ['Summarize my notes'],
+      homepage: 'https://example.com',
+      license: 'MIT',
+      categories: ['dev', 'data'],
+      source: { repository: 'o/r' },
+      screenshots: [{ url: shot, sha256: 'b'.repeat(64), type: 'image/png' }],
+      locales: {
+        'zh-CN': { readme: '说明', examples: ['总结笔记'], origin: 'machine', reviewed: true },
+      },
+    })
+    expect(listing.source).not.toHaveProperty('url')
+  })
+
+  it('reads Featured picks in order, and none from a service without the list', async () => {
+    const picked = { ...PUBLIC, id: 'pickedaa23' }
+    const { fetch } = fake(() =>
+      json(200, {
+        items: [
+          { type: 'listing', listing: picked },
+          { type: 'catalog', entry: {} },
+          { type: 'listing', listing: { id: 'broken' } },
+        ],
+      }),
+    )
+    expect((await api(fetch).featured()).map((item) => item.id)).toEqual(['pickedaa23'])
+    const empty = fake(() => json(200, { items: [] }))
+    expect(await api(empty.fetch).featured()).toEqual([])
+    const missing = fake(() => json(404, { error: 'not_found', message: 'Not found.' }))
+    expect(await api(missing.fetch).featured()).toEqual([])
+    expect(marketCallOf({ kind: 'featured' })).toEqual({ kind: 'featured' })
+  })
+
   it('reads a locale’s name from title or name, preferring title, and keeps both (#5700)', async () => {
     const rawWorkflowListing = {
       id: 'wf23456723',

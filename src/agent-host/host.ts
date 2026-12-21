@@ -300,7 +300,7 @@ import {
   type LightTarget,
 } from './light-model'
 import { reportDraftPrompt, writeReportDraft } from './report-draft'
-import { runThoughtTranslationWithFallback } from './thought-translation'
+import { listingTranslationPrompt, runThoughtTranslationWithFallback } from './thought-translation'
 import { Diagnostics } from './diagnostics'
 import { isDiskFullError } from './disk-full'
 import { HostError, invalidParams, notFound } from './errors'
@@ -1047,6 +1047,7 @@ export class AgentHost {
   private readonly mcpCheckStates = new Map<string, McpCheck>()
   /** The checks going now, by server id, which a second ask joins. */
   private readonly mcpChecking = new Map<string, Promise<McpCheck>>()
+  private readonly inFlightListingTranslations = new Map<string, Promise<{ translation: string }>>()
   private readonly inFlightThoughtTranslations = new Map<
     string,
     Promise<{ translation: string; agent: string; model: string | null; fallbackFrom?: string }>
@@ -9096,6 +9097,91 @@ export class AgentHost {
     }
   }
 
+  /**
+   * Translates a Marketplace listing's description into `language` with the lightweight model,
+   * for its page only: nothing is stored. Concurrent identical requests share one run.
+   */
+  private translateListing(
+    params: HostParams<'market.translateListing'>,
+  ): Promise<{ translation: string }> {
+    const digest = createHash('sha256').update(params.text).digest('hex')
+    const key = `listing\0${params.language}\0${digest}`
+    const existing = this.inFlightListingTranslations.get(key)
+    if (existing) return existing
+    const run = this.runListingTranslation(params).finally(() => {
+      if (this.inFlightListingTranslations.get(key) === run) {
+        this.inFlightListingTranslations.delete(key)
+      }
+    })
+    this.inFlightListingTranslations.set(key, run)
+    return run
+  }
+
+  private async runListingTranslation(
+    params: HostParams<'market.translateListing'>,
+  ): Promise<{ translation: string }> {
+    const preferred = this.preferredAgent(null)
+    const lightAgents = this.sessions.lightAgents()
+    const anchorAgent = preferred ?? lightAgents[0]?.agentId ?? null
+    if (anchorAgent === null) {
+      throw new HostError('agent_error', t('thought.listingNoAgent'))
+    }
+    const override =
+      this.settings.thinkingTranslationModel ?? DEFAULT_SETTINGS.general.thinkingTranslationModel
+    const overrideInfo =
+      override.mode === 'pinned' ? this.inspectLightAgent(override.agentId) : null
+    const dir = path.join(this.options.userDataPath, 'agent-reports')
+    let activeAgentId: AgentId | null = null
+    try {
+      const result = await runThoughtTranslationWithFallback({
+        lightModel: this.settings.lightModel,
+        thinkingTranslationModel: override,
+        thinkingTranslationAgentAvailable:
+          overrideInfo !== null && overrideInfo.usable && supportsHiddenCandidate(overrideInfo),
+        sessionAgentId: anchorAgent,
+        sessionAgentAvailable: this.inspectLightAgent(anchorAgent)?.usable ?? false,
+        sessionModel: null,
+        preferredAgentId: preferred,
+        fallbackLightAgentId: lightAgents[0]?.agentId ?? null,
+        fallbackCandidates: this.lightCandidates(null, [
+          preferred,
+          ...lightAgents.map((candidate) => candidate.agentId),
+        ]),
+        inspect: (agentId) => this.inspectLightAgent(agentId),
+        dir,
+        text: params.text,
+        language: params.language,
+        prompt: listingTranslationPrompt,
+        ensureReady: async (agentId) => {
+          activeAgentId = agentId
+          await mkdir(dir, { recursive: true })
+          return this.agents.ensureReady(agentId)
+        },
+        runWithProvider: (target, execute) =>
+          this.runLightWithProvider(target, null, null, execute),
+        agentName: (agentId) => this.agents.name(agentId),
+        log: (line) => this.diagnostics.log('warn', line),
+      })
+      return { translation: result.translation }
+    } catch (error) {
+      if (error instanceof HostError) throw error
+      if (error instanceof HiddenLightTargetError) {
+        throw new HostError(
+          'agent_error',
+          formatHiddenLightTargetError(error, THOUGHT_TRANSLATION_ERROR_KEYS, (id) =>
+            this.agents.name(id),
+          ),
+        )
+      }
+      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : activeAgentId
+      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
+      const agent = failedId ? this.agents.name(failedId) : ''
+      const reason = cause instanceof Error ? cause.message : String(cause)
+      this.diagnostics.log('warn', `${agent}: could not translate a listing: ${logText(cause)}`)
+      throw new HostError('agent_error', t('thought.listingFailed', { agent, reason }))
+    }
+  }
+
   /** A page's question to the agent, in a hidden session with no tools in the reports' folder. */
   private async answerQuestion(agent: SampleAgent, question: SampleQuestion): Promise<string> {
     const runtime = await this.agents.ensureReady(agent.id as AgentId)
@@ -10847,12 +10933,14 @@ export class AgentHost {
       'market.community': ({ refresh, ...query }) =>
         this.marketCommunity.directory(query, refresh === true),
       'market.communityListing': ({ id }) => this.marketCommunity.listing(id),
+      'market.communityFeatured': ({ refresh }) => this.marketCommunity.featured(refresh === true),
       'market.communityWorkflow': ({ id }) => this.marketCommunity.workflow(id),
       'market.communityInstalled': ({ refresh }) =>
         this.marketCommunity.installed(refresh === true),
       'market.addCommunityWorkflow': ({ id, approve }) =>
         this.marketCommunity.installWorkflow(id, approve ? { approve: true } : undefined),
       'market.reportCommunity': ({ id, message }) => this.marketCommunity.report(id, message),
+      'market.translateListing': (params) => this.translateListing(params),
       'market.bundlePrepare': ({ id }) => this.marketBundles.prepare(id),
       'market.bundlePrepareLocal': ({ path: filePath }) =>
         this.marketBundles.prepareLocal(filePath),

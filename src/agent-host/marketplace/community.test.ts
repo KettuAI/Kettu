@@ -86,6 +86,7 @@ interface Fake {
   sent?: Record<string, string>
   mine?: MineListing[]
   directory?: MarketListing[]
+  featured?: MarketListing[] | MarketCallError
   directoryTotal?: number
   nextDirectoryPage?: MarketListing[]
 }
@@ -132,6 +133,9 @@ function service(
               }
         case 'mine':
           return { publisher: null, listings: f.mine ?? [], storage: { bytes: 0, limit: 1 } }
+        case 'featured':
+          if (f.featured instanceof MarketCallError) throw f.featured
+          return f.featured ?? []
         case 'listing': {
           const found = f.listings[call.id]
           if (!found) {
@@ -349,6 +353,46 @@ describe('MarketCommunityService', () => {
       icon: 'data:image/png;base64,AAAA',
     })
     expect(asked.filter(Boolean)).toHaveLength(3)
+  })
+
+  it('features only what was picked and is public, and nothing when the read fails', async () => {
+    const picked = listing({ id: 'pickedaa23' })
+    const f = fake({
+      featured: [picked, listing({ id: 'unlistedaa', visibility: 'unlisted' })],
+    })
+    const community = service(f)
+    expect((await community.featured()).map((item) => item.id)).toEqual(['pickedaa23'])
+    await community.featured()
+    expect(f.calls.filter((call) => call.kind === 'featured')).toHaveLength(1)
+
+    const none = service(fake({ featured: [] }))
+    expect(await none.featured()).toEqual([])
+    const failing = service(
+      fake({ featured: new MarketCallError({ code: 'network', status: null, message: 'x' }) }),
+    )
+    expect(await failing.featured()).toEqual([])
+  })
+
+  it('gives a listing’s page its screenshots as checked data URLs, leaving out one that fails', async () => {
+    const shot = (hash: string): MarketIcon => ({
+      url: `/api/v1/marketplace/listings/abcdefgh23/screenshots/${hash}`,
+      sha256: hash,
+      type: 'image/png',
+    })
+    const page = listing({ screenshots: [shot('a'.repeat(64)), shot('b'.repeat(64))] })
+    const community = new MarketCommunityService({
+      userDataPath: root,
+      log,
+      account: () => ACCOUNT,
+      kept: () => [],
+      call: (async () => page) as never,
+      installWorkflow: () => Promise.reject(new Error('not used')),
+      themeImage: async (image) =>
+        image?.sha256.startsWith('a') ? 'data:image/png;base64,AAAA' : null,
+    })
+    expect(await community.listing('abcdefgh23')).toMatchObject({
+      screenshots: ['data:image/png;base64,AAAA'],
+    })
   })
 
   it('lists only public listings, and the account’s own Only me ones as Yours', async () => {

@@ -421,6 +421,63 @@ function parseLanguage(value: unknown): { language?: string | null } {
   return tag ? { language: tag } : {}
 }
 
+function nonEmpty(value: unknown, max: number): string | null {
+  const found = text(value)
+  return found !== null && found.trim() !== '' && found.length <= max ? found : null
+}
+
+/** An https address the page may link to; null for anything else. */
+function httpsUrl(value: unknown): string | null {
+  const found = text(value)
+  if (found === null || found.length > 2048) return null
+  try {
+    return new URL(found).protocol === 'https:' ? found : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * What a listing says of itself beyond its text: links, license, source, screenshots and
+ * categories.
+ */
+function parseListingText(fields: Fields): Partial<MarketListing> {
+  const homepage = httpsUrl(fields.homepage)
+  const license = nonEmpty(fields.license, 128)
+  const source = record(fields.source)
+  const sourceUrl = source ? httpsUrl(source.url) : null
+  const repository = source ? nonEmpty(source.repository, 200) : null
+  const screenshots = Array.isArray(fields.screenshots)
+    ? fields.screenshots
+        .map(parseIcon)
+        .filter((shot): shot is MarketIcon => shot !== null)
+        .slice(0, 8)
+    : []
+  const categories = Array.isArray(fields.categories)
+    ? [
+        ...new Set(
+          fields.categories
+            .map((slug) => nonEmpty(slug, 64))
+            .filter((slug): slug is string => slug !== null),
+        ),
+      ].slice(0, 2)
+    : []
+  return {
+    ...(homepage !== null ? { homepage } : {}),
+    ...(license !== null ? { license } : {}),
+    ...(sourceUrl !== null || repository !== null
+      ? {
+          source: {
+            ...(sourceUrl !== null ? { url: sourceUrl } : {}),
+            ...(repository !== null ? { repository } : {}),
+          },
+        }
+      : {}),
+    ...(screenshots.length > 0 ? { screenshots } : {}),
+    ...(categories.length > 0 ? { categories } : {}),
+  }
+}
+
 function parseRuntimeTier(value: unknown): { runtimeTier?: MarketRuntimeTier } {
   return value === 1 || value === 2 || value === 3 ? { runtimeTier: value } : {}
 }
@@ -572,6 +629,9 @@ function parseAvatarPackSummary(value: unknown): { avatarPack?: MarketAvatarPack
   }
 }
 
+/** The most Featured picks the Discover page shows. */
+const MAX_FEATURED = 12
+
 function parseListing(value: unknown): MarketListing {
   const { fields, base } = listingBase(value, 'listing')
   const version = text(fields.version)
@@ -584,6 +644,7 @@ function parseListing(value: unknown): MarketListing {
     ...parseLanguage(fields.language),
     ...(parseExamples(fields.examples) ? { examples: parseExamples(fields.examples) } : {}),
     ...parseRuntimeTier(fields.runtimeTier),
+    ...parseListingText(fields),
     version,
     versions: Array.isArray(fields.versions)
       ? fields.versions.filter((v): v is string => typeof v === 'string')
@@ -873,6 +934,32 @@ export class MarketApi {
     return parseListing(body?.listing)
   }
 
+  /**
+   * What a person at Kettu picked for Featured, in order. Empty when nobody did, and from a
+   * service without the list; a pick that does not read as a listing is left out.
+   */
+  async featured(): Promise<MarketListing[]> {
+    let body: Fields | null
+    try {
+      body = await this.json('/featured', { method: 'GET' })
+    } catch (error) {
+      if (error instanceof MarketApiError && error.failure.status === 404) return []
+      throw error
+    }
+    if (!Array.isArray(body?.items)) return []
+    return body.items
+      .flatMap((item: unknown) => {
+        const fields = record(item)
+        if (fields?.type !== 'listing') return []
+        try {
+          return [parseListing(fields.listing)]
+        } catch {
+          return []
+        }
+      })
+      .slice(0, MAX_FEATURED)
+  }
+
   /** Batch-fetches listing standings and latest versions to avoid N+1 requests. */
   async standings(ids: readonly string[]): Promise<Record<string, MarketStandingRecord>> {
     const validIds = ids.map((id) => listing(id))
@@ -1099,6 +1186,8 @@ export function marketCallOf(value: unknown): MarketCall | null {
     case 'delete':
     case 'listing':
       return id() ? (call as MarketCall) : null
+    case 'featured':
+      return call as MarketCall
     case 'standings':
       return Array.isArray(call.ids) &&
         call.ids.length <= 100 &&
@@ -1231,6 +1320,8 @@ async function perform(api: MarketApi, call: MarketCall): Promise<unknown> {
       })
     case 'listing':
       return api.listing(call.id)
+    case 'featured':
+      return api.featured()
     case 'standings':
       return api.standings(call.ids)
     case 'version':

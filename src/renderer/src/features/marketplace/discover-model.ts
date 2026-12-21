@@ -124,6 +124,8 @@ export interface DiscoverSources {
   communityPages: Record<string, CommunityPages>
   /** True while Kettu's public Marketplace catalog is off in Local mode. */
   catalogOff?: boolean
+  /** The listings a person picked for Featured, in order; absent or empty when nobody did. */
+  featuredPicks?: readonly CommunityItem[]
 }
 
 export interface DiscoverSectionModel {
@@ -418,82 +420,17 @@ function byPopularity(a: CommunityItem, b: CommunityItem): number {
 }
 
 /**
- * Builds a balanced Featured set of up to 3 real entries across MCP, workflows, and plugins.
- * Verified and community items are equally eligible (Kettu is publisher zero).
+ * Featured: only what a person at Kettu picked, in their order. Nothing is filled in by
+ * popularity or kind, so with no picks the section is hidden.
  */
 function buildFeatured(
   src: DiscoverSources,
   locale: string,
   installedWorkflows: ReadonlyMap<string, WireWorkflowEntry>,
 ): DiscoverEntry[] {
-  const picks: DiscoverEntry[] = []
-  const seen = new Set<string>()
-  const push = (entry: DiscoverEntry | undefined) => {
-    if (!entry || seen.has(entry.key)) return
-    seen.add(entry.key)
-    picks.push(entry)
-  }
-
-  const allCommunity = (src.communityPages[communityScopeKey({})]?.items ?? [])
-    .filter((item) => item.kind !== 'plugin')
+  return (src.featuredPicks ?? [])
     .map((item) => withInstalledWorkflowLocales(item, installedWorkflows.get(item.id)))
-
-  const featuredMcp: DiscoverEntry[] = [
-    ...(
-      src.catalog?.sections.find((s) => s.id === 'featured')?.items ?? catalogServers(src.catalog)
-    ).map(mcpEntry),
-    ...[...allCommunity]
-      .filter((i) => i.kind === 'mcp-server')
-      .sort(byPopularity)
-      .map((item) => communityEntry(item, locale)),
-  ]
-
-  const workflows: DiscoverEntry[] = [...allCommunity]
-    .filter((i) => i.kind === 'workflow')
-    .sort(byPopularity)
     .map((item) => communityEntry(item, locale))
-
-  const plugins: DiscoverEntry[] = [
-    ...[...allCommunity]
-      .filter((i) => i.kind === 'agent-plugin')
-      .sort(byPopularity)
-      .map((item) => communityEntry(item, locale)),
-    ...src.nativePlugins.map((plugin) => nativePluginEntry(plugin, locale)),
-  ]
-
-  const skills: DiscoverEntry[] = [
-    ...(src.skills?.catalog ?? []).map(skillEntry),
-    ...[...allCommunity]
-      .filter((i) => i.kind === 'skill')
-      .sort(byPopularity)
-      .map((item) => communityEntry(item, locale)),
-  ]
-
-  const themes: DiscoverEntry[] = [...allCommunity]
-    .filter((i) => i.kind === 'theme')
-    .sort(byPopularity)
-    .map((item) => communityEntry(item, locale))
-
-  // Prefer one MCP server, one Workflow, and one Plugin; fall back across kinds to fill 3 slots.
-  const buckets = [featuredMcp, workflows, plugins, skills, themes]
-  const indices = [0, 0, 0, 0, 0]
-  while (picks.length < 3) {
-    let progressed = false
-    for (let b = 0; b < buckets.length && picks.length < 3; b++) {
-      const bucket = buckets[b]!
-      while (indices[b]! < bucket.length) {
-        const candidate = bucket[indices[b]!]!
-        indices[b]!++
-        if (!seen.has(candidate.key)) {
-          push(candidate)
-          progressed = true
-          break
-        }
-      }
-    }
-    if (!progressed) break
-  }
-  return picks
 }
 
 function interleaveBuckets(buckets: readonly DiscoverEntry[][]): DiscoverEntry[] {
@@ -527,11 +464,6 @@ export function buildDiscoverAllSections(
   const allCommunityItems = (allCommunityPage?.items ?? [])
     .filter((item) => item.kind !== 'plugin' && item.kind !== 'avatar-pack')
     .map((item) => withInstalledWorkflowLocales(item, installedWorkflows.get(item.id)))
-  const communityPending =
-    !omitFeatured &&
-    !src.catalogOff &&
-    (!allCommunityPage || (allCommunityPage.at === 0 && allCommunityPage.loading))
-
   const featured = omitFeatured ? [] : buildFeatured(src, locale, installedWorkflows)
   const featuredKeys = new Set(featured.map((entry) => entry.key))
 
@@ -599,16 +531,13 @@ export function buildDiscoverAllSections(
 
   const sections: DiscoverSectionModel[] = []
 
-  if (
-    !omitFeatured &&
-    (featured.length > 0 || src.catalogPending || src.skillsPending || communityPending)
-  ) {
+  if (!omitFeatured && featured.length > 0) {
     sections.push({
       id: 'featured',
       titleKey: 'redesign.sections.featured',
       subtitleKey: 'redesign.sections.featuredSub',
       entries: featured,
-      pending: featured.length === 0 ? 3 : 0,
+      pending: 0,
       previewLimit: 3,
     })
   }

@@ -20,12 +20,12 @@ import { formatCatalogPublisher } from '@shared/marketplace-discover'
 import { cleanItemCopy } from '@shared/marketplace-item'
 import { specInputs, specRuns, type MarketServer, type McpSpec } from '@shared/marketplace'
 import { thingKey } from '@shared/marketplace-computers'
+import { guessLanguage } from '@shared/listing-locale'
 import { backTo } from '@renderer/app/history'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
 import { SettingSwitch } from '@renderer/features/settings/controls'
-import { mediumAgo } from '@renderer/lib/format'
 import { i18n } from '@renderer/lib/i18n'
 import { scopeOfHost, useHostScope } from '@renderer/stores/host-scope'
 import {
@@ -47,17 +47,15 @@ import {
   mcpExamplePrompts,
   mcpNeedsFromSpec,
   mcpRunsSummary,
-  mcpSignInFactText,
 } from './item-page-model'
 import {
-  BeforeYouInstallBox,
   ItemFactsStrip,
   ItemHero,
-  PublisherBox,
   SingleColumnMoreSection,
   TryAskingSection,
-  WorksWithValue,
 } from './item-page-parts'
+import { listingFacts, repoLabel } from './item-page-facts'
+import { ListingReadme, WhatHappensSection } from './item-page-sections'
 import { useMarketplaceScopeInfo, useMultiHostMcpStatus } from './multi-host'
 import { ComputerRail } from './computer-rail'
 import { requestQuickAgents } from './quick-agents'
@@ -238,33 +236,23 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
   const needsDialog = Boolean(entry && (oauthFlow(entry.spec) || asksFirst(entry.spec)))
   const updated = listing.updated ? Date.parse(listing.updated) : NaN
   const publisherName = publisherOf(listing) ?? t('listing.registry')
-  const facts = [
-    { label: t('listing.facts.worksWith'), value: <WorksWithValue /> },
-    { label: t('redesign.item.runs'), value: mcpRunsSummary(listing.spec, t, publisherName) },
+  const facts = listingFacts(
     {
-      label: t('itemPage.facts.signIn'),
-      value: mcpSignInFactText(listing.spec, listing.title, t, false),
+      version: listing.version,
+      updated: Number.isNaN(updated) ? null : updated,
+      source: listing.repository
+        ? { label: repoLabel(listing.repository), href: listing.repository }
+        : null,
+      homepage: listing.website,
+      swap: {
+        size: {
+          label: t('itemPage.v5.facts.runsOn'),
+          value: mcpRunsSummary(listing.spec, t, publisherName),
+        },
+      },
     },
-    ...(listing.version
-      ? [
-          {
-            label: t('listing.facts.version'),
-            value: listing.version,
-          },
-        ]
-      : []),
-    ...(!Number.isNaN(updated)
-      ? [
-          {
-            label: t('listing.facts.updated'),
-            value: (() => {
-              const label = mediumAgo(updated)
-              return label ? label.charAt(0).toUpperCase() + label.slice(1) : label
-            })(),
-          },
-        ]
-      : []),
-  ]
+    t,
+  )
   const prompts = mcpExamplePrompts(listing.id, listing.title, t)
   const aboutText = cleanItemCopy(listing.description)
   const sectionLabel = related.sectionId
@@ -347,83 +335,68 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
       <ItemFactsStrip facts={facts} />
 
       <div className="mx-cols">
-        <div className="mx-main">
-          <TryAskingSection prompts={prompts} />
+        <WhatHappensSection items={mcpNeedsFromSpec(listing.spec, listing.title, t, false)} />
 
-          {aboutText && (
-            <section>
-              <h2>{t('redesign.item.about')}</h2>
+        <TryAskingSection prompts={prompts} />
+
+        {aboutText && (
+          <ListingReadme
+            original={{ lang: guessLanguage(aboutText), text: aboutText }}
+            render={(text) => (
               <div className="mx-prose">
-                {aboutText.split(/\n{2,}/).map((paragraph, idx) => (
+                {text.split(/\n{2,}/).map((paragraph, idx) => (
                   <p key={idx}>{paragraph}</p>
                 ))}
               </div>
-            </section>
-          )}
-
-          {listing.source === 'manual' && (
-            <section>
-              <Runs spec={listing.spec} serverId={null} service={listing.title} />
-            </section>
-          )}
-
-          {related.items.length > 0 && (
-            <SingleColumnMoreSection heading={moreHeading}>
-              {related.items.map((item, idx) => (
-                <DiscoverEntryItem
-                  key={item.id}
-                  entry={{
-                    kind: 'mcp',
-                    key: `mcp:${item.id}`,
-                    title: item.title,
-                    subject: serverSubject(item),
-                    server: item,
-                  }}
-                  tab={tab}
-                  variant="row"
-                  first={idx === 0}
-                />
-              ))}
-            </SingleColumnMoreSection>
-          )}
-        </div>
-
-        <aside className="mx-side">
-          {showComputerRail && (
-            <ComputerRail
-              itemKey={thingKey('mcp', listing.id)}
-              facts={{}}
-              installedKey={(hostId) => {
-                const matched = multi.matchedIdForHost(hostId)
-                return matched ? thingKey('mcp', matched) : null
-              }}
-              isBusy={multi.isHostBusy}
-              onInstall={installOnHost}
-              onManage={(hostId) => {
-                const matched = multi.matchedIdForHost(hostId)
-                if (matched) {
-                  selectHost(hostId)
-                  openMarketplace({ item: keptItemKey('mcp', matched), tab })
-                }
-              }}
-            />
-          )}
-          <BeforeYouInstallBox items={mcpNeedsFromSpec(listing.spec, listing.title, t, false)} />
-          <PublisherBox
-            name={publisherName}
-            verified={listing.official}
-            avatar={<ItemTile subject={serverSubject(listing)} />}
-            subtitle={
-              listing.official
-                ? t('itemPage.verifiedPublisher')
-                : listing.source === 'registry'
-                  ? listing.id
-                  : null
-            }
-            website={listing.website}
-            repository={listing.repository}
+            )}
           />
-        </aside>
+        )}
+
+        {listing.source === 'manual' && (
+          <section>
+            <Runs spec={listing.spec} serverId={null} service={listing.title} />
+          </section>
+        )}
+
+        {showComputerRail && (
+          <ComputerRail
+            itemKey={thingKey('mcp', listing.id)}
+            facts={{}}
+            installedKey={(hostId) => {
+              const matched = multi.matchedIdForHost(hostId)
+              return matched ? thingKey('mcp', matched) : null
+            }}
+            isBusy={multi.isHostBusy}
+            onInstall={installOnHost}
+            onManage={(hostId) => {
+              const matched = multi.matchedIdForHost(hostId)
+              if (matched) {
+                selectHost(hostId)
+                openMarketplace({ item: keptItemKey('mcp', matched), tab })
+              }
+            }}
+          />
+        )}
+
+        {related.items.length > 0 && (
+          <SingleColumnMoreSection heading={moreHeading}>
+            {related.items.map((item, idx) => (
+              <DiscoverEntryItem
+                key={item.id}
+                entry={{
+                  kind: 'mcp',
+                  key: `mcp:${item.id}`,
+                  title: item.title,
+                  subject: serverSubject(item),
+                  server: item,
+                }}
+                tab={tab}
+                variant="row"
+                first={idx === 0}
+              />
+            ))}
+          </SingleColumnMoreSection>
+        )}
       </div>
 
       {entry && needsDialog && (
