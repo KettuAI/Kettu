@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { fetchProgramLatest } from './agent-updates'
 import { ANTIGRAVITY } from './agents/antigravity'
 import { CLAUDE_CODE, claudeReleaseUrl, claudeUpdateChannel } from './agents/claude-code'
 import { CODEX, parseCodexReleaseVersion } from './agents/codex'
@@ -16,6 +17,7 @@ import {
   type BinaryInstalls,
   type PlanContext,
 } from './binary-install'
+import { installOffer } from './install-offer'
 
 function planContext(
   overrides: Partial<PlanContext> & { executables?: readonly string[] } = {},
@@ -523,44 +525,184 @@ describe('CLAUDE_CODE update channel URLs and version-pinned selfUpdate (#6044)'
   })
 })
 
-describe('GROK installer and script update URLs (#6133)', () => {
-  it('uses https://x.ai/cli/install.ps1 on Windows and https://x.ai/cli/install.sh on Unix', async () => {
+describe('GROK installer, update command, and versionCheck channel consistency (#6133, #7375)', () => {
+  it('uses unified install.ps1 on Windows and stable install.sh on Unix across installPlans, updatePlan, and installOffer', async () => {
     const pwsh = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe'
+    const winHome = 'C:\\Users\\alice'
     const winCtx = planContext({ platform: 'win32', agentId: 'grok', executables: [pwsh] })
+    const installs = GROK.installs!
 
-    const winInstall = await installPlans(GROK.installs!, winCtx)
+    const winInstall = await installPlans(installs, winCtx)
     expect(winInstall).toHaveLength(1)
     expect(winInstall[0]).toMatchObject({
       id: 'script',
-      label: 'irm https://x.ai/cli/install.ps1 | iex',
-      command: 'irm https://x.ai/cli/install.ps1 | iex',
+      label: 'irm https://x.ai/cli/unified/install.ps1 | iex',
+      command: 'irm https://x.ai/cli/unified/install.ps1 | iex',
       available: true,
       tool: pwsh,
     })
-    expect(winInstall[0]?.run?.args.at(-1)).toContain('https://x.ai/cli/install.ps1')
+    const winInstallScript = winInstall[0]?.run?.args.at(-1) ?? ''
+    expect(winInstallScript).toContain('https://x.ai/cli/unified/install.ps1')
+    expect(winInstallScript).not.toContain('https://x.ai/cli/install.ps1')
+    expect(winInstallScript).not.toContain('https://grok.com/')
 
-    const winUpdate = await updatePlan(GROK.installs!, 'script', {
-      ...winCtx,
-      program: 'C:\\Users\\alice\\.grok\\bin\\grok.exe',
+    expect(
+      installMethodOf(installs, `${winHome}\\.grok\\bin\\grok.exe`, {
+        platform: 'win32',
+        home: winHome,
+      }),
+    ).toBe('script')
+    expect(
+      routeFolder(winInstall[0]!, installs, {
+        platform: 'win32',
+        home: winHome,
+        npmPrefix: null,
+      }),
+    ).toBe(`${winHome}\\.grok\\bin`)
+
+    const winOffer = installOffer({
+      def: GROK,
+      platform: 'win32',
+      home: winHome,
+      root: winCtx.root,
+      plans: winInstall,
+      copy: null,
+      node: { nodePath: null, nodeVersion: null, npmPath: null },
+      uv: false,
+      npm: null,
     })
-    expect(winUpdate?.command).toBe('irm https://x.ai/cli/install.ps1 | iex')
-    expect(winUpdate?.run?.args.at(-1)).toContain('https://x.ai/cli/install.ps1')
+    expect(winOffer.routes).toHaveLength(1)
+    expect(winOffer.routes[0]).toMatchObject({
+      id: 'script',
+      command: 'irm https://x.ai/cli/unified/install.ps1 | iex',
+      available: true,
+      details: {
+        source: { kind: 'vendor', url: 'https://x.ai/cli/unified/install.ps1' },
+        folder: `${winHome}\\.grok\\bin`,
+      },
+    })
+
+    const winUpdate = await updatePlan(installs, 'script', {
+      ...winCtx,
+      program: `${winHome}\\.grok\\bin\\grok.exe`,
+    })
+    expect(winUpdate?.command).toBe('irm https://x.ai/cli/unified/install.ps1 | iex')
+    expect(winUpdate?.run?.program).toBe(pwsh)
+    const winUpdateScript = winUpdate?.run?.args.at(-1) ?? ''
+    expect(winUpdateScript).toContain('https://x.ai/cli/unified/install.ps1')
+    expect(winUpdateScript).not.toContain('https://x.ai/cli/install.ps1')
 
     for (const platform of ['darwin', 'linux'] as const) {
+      const unixHome = platform === 'darwin' ? '/Users/alice' : '/home/alice'
       const unixCtx = planContext({
         platform,
         agentId: 'grok',
         executables: ['/bin/bash', '/usr/bin/curl'],
       })
-      const unixInstall = await installPlans(GROK.installs!, unixCtx)
+      const unixInstall = await installPlans(installs, unixCtx)
+      expect(unixInstall).toHaveLength(1)
       expect(unixInstall[0]?.command).toBe('curl -fsSL https://x.ai/cli/install.sh | bash')
+      const unixInstallScript = unixInstall[0]?.run?.args.at(-1) ?? ''
+      expect(unixInstallScript).toContain('https://x.ai/cli/install.sh')
+      expect(unixInstallScript).not.toContain('/cli/unified/')
 
-      const unixUpdate = await updatePlan(GROK.installs!, 'script', {
+      expect(
+        installMethodOf(installs, `${unixHome}/.grok/bin/grok`, { platform, home: unixHome }),
+      ).toBe('script')
+      expect(
+        routeFolder(unixInstall[0]!, installs, { platform, home: unixHome, npmPrefix: null }),
+      ).toBe(`${unixHome}/.grok/bin`)
+
+      const unixOffer = installOffer({
+        def: GROK,
+        platform,
+        home: unixHome,
+        root: unixCtx.root,
+        plans: unixInstall,
+        copy: null,
+        node: { nodePath: null, nodeVersion: null, npmPath: null },
+        uv: false,
+        npm: null,
+      })
+      expect(unixOffer.routes[0]?.details.source).toEqual({
+        kind: 'vendor',
+        url: 'https://x.ai/cli/install.sh',
+      })
+
+      const unixUpdate = await updatePlan(installs, 'script', {
         ...unixCtx,
-        program: '/Users/alice/.grok/bin/grok',
+        program: `${unixHome}/.grok/bin/grok`,
       })
       expect(unixUpdate?.command).toBe('curl -fsSL https://x.ai/cli/install.sh | bash')
+      expect(unixUpdate?.run?.args.at(-1)).toContain('https://x.ai/cli/install.sh')
     }
+  })
+
+  it('keeps versionCheck URLs aligned with the installer channel on Windows (unified) and POSIX (stable)', async () => {
+    const installs = GROK.installs!
+    const check = installs.versionCheck!
+
+    for (const arch of ['x64', 'arm64'] as const) {
+      const winUrls = check.urls('win32', arch)
+      expect(winUrls).toEqual([
+        'https://x.ai/cli/unified/latest-windows',
+        'https://storage.googleapis.com/grok-build-public-artifacts/cli/unified/latest-windows',
+      ])
+      // Windows installer and version check must both point at the unified channel.
+      expect(new URL(installs.scriptWin!).pathname).toBe('/cli/unified/install.ps1')
+      expect(winUrls.every((url) => new URL(url).pathname.includes('/cli/unified/'))).toBe(true)
+    }
+
+    for (const platform of ['darwin', 'linux'] as const) {
+      for (const arch of ['x64', 'arm64'] as const) {
+        const unixUrls = check.urls(platform, arch)
+        expect(unixUrls).toEqual([
+          'https://x.ai/cli/stable',
+          'https://storage.googleapis.com/grok-build-public-artifacts/cli/stable',
+        ])
+        expect(new URL(installs.script!).pathname).toBe('/cli/install.sh')
+        expect(unixUrls.every((url) => !new URL(url).pathname.includes('/cli/unified/'))).toBe(true)
+      }
+    }
+
+    expect(check.parse('2.0.21\r\n')).toBe('2.0.21')
+    expect(check.parse('1.0.112\n')).toBe('1.0.112')
+
+    const seenWin: string[] = []
+    await expect(
+      fetchProgramLatest({
+        name: GROK.name,
+        urls: check.urls('win32', 'x64'),
+        parse: check.parse,
+        timeoutMs: 5_000,
+        fetch: async (input) => {
+          const url = String(input)
+          seenWin.push(url)
+          if (seenWin.length === 1) return new Response('unavailable', { status: 503 })
+          return new Response('2.0.25\n', { status: 200 })
+        },
+      }),
+    ).resolves.toBe('2.0.25')
+    expect(seenWin).toEqual([
+      'https://x.ai/cli/unified/latest-windows',
+      'https://storage.googleapis.com/grok-build-public-artifacts/cli/unified/latest-windows',
+    ])
+
+    const seenUnix: string[] = []
+    await expect(
+      fetchProgramLatest({
+        name: GROK.name,
+        urls: check.urls('linux', 'x64'),
+        parse: check.parse,
+        timeoutMs: 5_000,
+        fetch: async (input) => {
+          const url = String(input)
+          seenUnix.push(url)
+          return new Response('1.0.116\n', { status: 200 })
+        },
+      }),
+    ).resolves.toBe('1.0.116')
+    expect(seenUnix).toEqual(['https://x.ai/cli/stable'])
   })
 })
 

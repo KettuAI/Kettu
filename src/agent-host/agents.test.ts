@@ -31,6 +31,7 @@ import { CROW_CLI } from './agents/crow-cli'
 import { CURSOR } from './agents/cursor'
 import { DEVIN } from './agents/devin'
 import { GEMINI } from './agents/gemini'
+import { GROK } from './agents/grok'
 import { HERMES } from './agents/hermes'
 import { KIMI } from './agents/kimi'
 import { MINIMAX } from './agents/minimax'
@@ -7250,6 +7251,212 @@ describe('ZCode MCP capability resolution (#8132)', () => {
       expect(afterDepleted.balances).toBeUndefined()
     } finally {
       await agents.stopAll()
+    }
+  })
+})
+
+describe('GROK CLI update check and update command channel alignment (#7375)', () => {
+  it('checks the unified Windows feed and offers unified install.ps1 for Windows script installs', async () => {
+    const root = await tempFolder('kettu-win-grok-unified-')
+    const home = 'C:\\Users\\alice'
+    const grokExe = `${home}\\.grok\\bin\\grok.exe`
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(home)
+    const nodeRuntime = { command: 'C:\\Program Files\\nodejs\\node.exe', env: {} }
+    const checkedUrls: string[][] = []
+
+    const agents = new AgentManager({
+      catalog: [GROK],
+      platform: 'win32',
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform: 'win32',
+        nodeRuntime,
+        baseEnv: { PATH: '', USERPROFILE: home },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: '22.19.0',
+          npmPath: null,
+          nodePath: nodeRuntime.command,
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('should not launch real agent')
+        },
+      },
+      settings: () => makeSettings({ agents: { grok: { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => ({
+        ...availableBinaryDetection(grokExe, ['agent', 'stdio']),
+        cli: { path: grokExe, version: '1.0.112', variable: null, problem: null },
+      }),
+      fetchLatest: async () => {
+        throw new Error('script-installed Grok should not query npm')
+      },
+      fetchProgramLatest: async ({ urls, parse }) => {
+        checkedUrls.push([...urls])
+        return parse('2.0.21\r\n') ?? ''
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      await agents.list()
+      expect(agents.status('grok').cli?.method).toBe('script')
+
+      await agents.checkUpdates()
+      expect(checkedUrls).toEqual([
+        [
+          'https://x.ai/cli/unified/latest-windows',
+          'https://storage.googleapis.com/grok-build-public-artifacts/cli/unified/latest-windows',
+        ],
+      ])
+      await vi.waitFor(() => {
+        expect(agents.status('grok').cli?.update).toEqual({
+          version: '2.0.21',
+          command: 'irm https://x.ai/cli/unified/install.ps1 | iex',
+        })
+      })
+
+      const offer = await agents.installOffer('grok')
+      expect(offer.routes.find((route) => route.id === 'script')).toMatchObject({
+        command: 'irm https://x.ai/cli/unified/install.ps1 | iex',
+        details: {
+          source: { kind: 'vendor', url: 'https://x.ai/cli/unified/install.ps1' },
+          folder: `${home}\\.grok\\bin`,
+        },
+      })
+    } finally {
+      homedirSpy.mockRestore()
+      await agents.stopAll()
+    }
+  })
+
+  it('checks the stable feed and executes install.sh on POSIX script installs', async () => {
+    if (process.platform === 'win32') return
+    for (const platform of ['darwin', 'linux'] as const) {
+      const root = await realpath(await tempFolder(`kettu-${platform}-grok-stable-`))
+      const home = path.join(root, 'home')
+      const toolsDir = path.join(root, 'tools')
+      const grokBinDir = path.join(home, '.grok', 'bin')
+      const grokBin = path.join(grokBinDir, 'grok')
+      const bashBin = path.join(toolsDir, 'bash')
+      const curlBin = path.join(toolsDir, 'curl')
+      await mkdir(grokBinDir, { recursive: true })
+      await mkdir(toolsDir, { recursive: true })
+      await writeFile(grokBin, '#!/bin/sh\n')
+      await writeFile(bashBin, '#!/bin/sh\n')
+      await writeFile(curlBin, '#!/bin/sh\n')
+      await chmod(grokBin, 0o755)
+      await chmod(bashBin, 0o755)
+      await chmod(curlBin, 0o755)
+
+      const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(home)
+      const nodeRuntime = { command: process.execPath, env: {} }
+      const checkedUrls: string[][] = []
+      const ranPrograms: Array<{ program: string; args: readonly string[] }> = []
+      let currentVersion = '1.0.110'
+
+      const agents = new AgentManager({
+        catalog: [GROK],
+        platform,
+        nodeRuntime,
+        appVersion: '0.0.0-test',
+        env: new EnvironmentService({
+          platform,
+          nodeRuntime,
+          baseEnv: { PATH: toolsDir, HOME: home },
+          resolve: async ({ baseEnv }) => ({
+            env: baseEnv,
+            source: 'inherited',
+            shell: null,
+            durationMs: 0,
+            warning: null,
+          }),
+          probe: async () => ({
+            nodeVersion: '22.19.0',
+            npmPath: null,
+            nodePath: nodeRuntime.command,
+          }),
+        }),
+        diagnostics: new Diagnostics(),
+        launcher: {
+          launch: () => {
+            throw new Error('should not launch real agent')
+          },
+        },
+        settings: () => makeSettings({ agents: { grok: { enabled: true } } }),
+        reportsDir: path.join(root, 'reports'),
+        adaptersDir: root,
+        detect: async () => ({
+          ...availableBinaryDetection(grokBin, ['agent', 'stdio']),
+          cli: { path: grokBin, version: currentVersion, variable: null, problem: null },
+        }),
+        fetchLatest: async () => {
+          throw new Error('script-installed Grok should not query npm')
+        },
+        fetchProgramLatest: async ({ urls, parse }) => {
+          checkedUrls.push([...urls])
+          return parse('1.0.112\n') ?? ''
+        },
+        runProgram: async (run) => {
+          ranPrograms.push({ program: run.program, args: run.args })
+          currentVersion = '1.0.112'
+          return {
+            code: 0,
+            signal: null,
+            output: new TextRing(1024),
+            stdout: 'updated\n',
+            timedOut: false,
+            aborted: false,
+          }
+        },
+        status: () => {},
+        processes: () => {},
+        authCommands: () => {},
+      })
+
+      try {
+        await agents.list()
+        expect(agents.status('grok').cli?.method).toBe('script')
+
+        await agents.checkUpdates()
+        expect(checkedUrls).toEqual([
+          [
+            'https://x.ai/cli/stable',
+            'https://storage.googleapis.com/grok-build-public-artifacts/cli/stable',
+          ],
+        ])
+        await vi.waitFor(() => {
+          expect(agents.status('grok').cli?.update).toEqual({
+            version: '1.0.112',
+            command: 'curl -fsSL https://x.ai/cli/install.sh | bash',
+          })
+        })
+
+        await agents.updateCli('grok')
+        expect(ranPrograms).toEqual([
+          {
+            program: bashBin,
+            args: ['-c', 'set -o pipefail; curl -fsSL https://x.ai/cli/install.sh | bash'],
+          },
+        ])
+        expect(agents.status('grok').cli?.update).toBeNull()
+      } finally {
+        homedirSpy.mockRestore()
+        await agents.stopAll()
+      }
     }
   })
 })
