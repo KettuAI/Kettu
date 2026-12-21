@@ -21207,8 +21207,18 @@ button.kettu-wf-node.is-selected {
   background: var(--bg-subtle);
 }
 .kettu-host-card__state[data-tone='wait'] {
-  color: var(--attention);
-  background: color-mix(in srgb, var(--attention) 14%, transparent);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--shell-ink);
+}
+/* The accent orange marks waiting as a dot only; it is too light for text. */
+.kettu-host-card__state[data-tone='wait']::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--attention-dot);
 }
 .kettu-host-card__state[data-tone='run'] {
   color: var(--success);
@@ -21434,9 +21444,6 @@ button.kettu-wf-node.is-selected {
 }
 .kettu-host-menu__acts {
   gap: 8px;
-}
-.kettu-host-menu__act[data-tone='wait'] {
-  color: var(--attention);
 }
 .kettu-host-menu__act[data-tone='wait']::before {
   content: '';
