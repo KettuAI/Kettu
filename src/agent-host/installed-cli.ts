@@ -369,7 +369,10 @@ function hasCustomSet(lines: readonly string[]): boolean {
     const match = /^@?set\s+"?([A-Za-z_][A-Za-z0-9_]*)\s*=/i.exec(line)
     if (!match) continue
     const name = match[1]!.toUpperCase()
-    if (name !== 'DP0' && name !== '_PROG' && name !== 'PATHEXT') return true
+    if (name === 'DP0' || name === '_PROG' || name === 'PATHEXT' || name === 'ERRORLEVEL') continue
+    if (name.startsWith('_PNPM_')) continue
+    if (name === 'NODE_PATH' && /node_modules[\\/]\.pnpm[\\/]node_modules/i.test(line)) continue
+    return true
   }
   return false
 }
@@ -377,10 +380,12 @@ function hasCustomSet(lines: readonly string[]): boolean {
 /**
  * 解析 Windows `.cmd` / `.bat` shim 指向的目标文件：
  * 1. 优先识别 npm / pnpm 常见的 `%dp0%\...` 与 `%~dp0\...` 相对路径；
- * 2. 若未命中且不含自定义 SET 环境赋值，再识别 Yarn Classic / Scoop 等通过绝对路径透传 `%*` 的转发脚本。
+ * 2. 若未命中且不含自定义 SET 环境赋值，再识别 pnpm 12 跨盘绝对路径及 Yarn Classic / Scoop 等透传 `%*` 的转发脚本。
  */
 export function shimTarget(text: string, shim: string): string | null {
-  const quoted = [...text.matchAll(/"%~?dp0%?[\\/]*([^"%\\/][^"%]*)"/gi)].map(
+  // pnpm 12 batchless shims escape `!` / `^` in target paths using `%_PNPM_ESC%`.
+  const normalizedText = text.includes('_PNPM_ESC') ? text.replaceAll('%_PNPM_ESC%', '') : text
+  const quoted = [...normalizedText.matchAll(/"%~?dp0%?[\\/]*([^"%\\/][^"%]*)"/gi)].map(
     (match) => match[1] ?? '',
   )
   const relativeTarget = quoted
@@ -388,7 +393,7 @@ export function shimTarget(text: string, shim: string): string | null {
     .at(-1)
   if (relativeTarget) return path.win32.resolve(path.win32.dirname(shim), relativeTarget)
 
-  const lines = text.split(/\r?\n/)
+  const lines = normalizedText.split(/\r?\n/)
   if (hasCustomSet(lines)) return null
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!.trim()

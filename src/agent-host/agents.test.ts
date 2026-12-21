@@ -7519,3 +7519,367 @@ describe('GROK CLI update check and update command channel alignment (#7375)', (
     }
   })
 })
+
+describe('pnpm 12 global install detection (#7053)', () => {
+  it('detects pnpm 12 global opencode and codex installs and surfaces manual/automatic update commands (#7053)', async () => {
+    const hash = '3111fef87e941e471bcc6687110383058e154fef0e476eb15783389638fccfe9'
+    const root = await tempFolder('kettu-pnpm12-global-')
+    const pnpmHome = path.join(root, '.local', 'share', 'pnpm')
+    const pnpmBinDir = path.join(pnpmHome, 'bin')
+    const pnpmGlobalDir = path.join(pnpmHome, 'global')
+    const opencodeTarget = path.join(
+      pnpmGlobalDir,
+      'v11',
+      hash,
+      'node_modules',
+      '@opencode',
+      'cli',
+      'bin',
+      'opencode.exe',
+    )
+    const codexTarget = path.join(
+      pnpmGlobalDir,
+      'v11',
+      hash,
+      'node_modules',
+      '@openai',
+      'codex',
+      'bin',
+      'codex.js',
+    )
+    const opencodeShim = path.join(pnpmBinDir, 'opencode')
+    const codexShim = path.join(pnpmBinDir, 'codex')
+    const pnpmExe = path.join(pnpmHome, 'pnpm')
+
+    await mkdir(path.dirname(opencodeTarget), { recursive: true })
+    await mkdir(path.dirname(codexTarget), { recursive: true })
+    await mkdir(pnpmBinDir, { recursive: true })
+    await writeFile(opencodeTarget, '#!/bin/sh\necho 2.5.1\n', 'utf8')
+    await writeFile(codexTarget, '#!/usr/bin/env node\nconsole.log("0.178.0")\n', 'utf8')
+    await writeFile(pnpmExe, '#!/bin/sh\nexit 0\n', 'utf8')
+    await chmod(opencodeTarget, 0o755)
+    await chmod(codexTarget, 0o755)
+    await chmod(pnpmExe, 0o755)
+
+    // Real pnpm 12 shell shim for native binary (opencode) using `$basedir_abs` + `# cmd-shim-target=`.
+    await writeFile(
+      opencodeShim,
+      [
+        '#!/bin/sh',
+        'basedir_abs=$(CDPATH= cd -P -- "$basedir" && pwd -P) || exit $?',
+        'basedir="$basedir_abs"',
+        'basedir_win="$basedir"',
+        `export NODE_PATH='${pnpmGlobalDir}/v11/${hash}/node_modules/.pnpm/node_modules'`,
+        `exec "$basedir_abs"/'../global/v11/${hash}/node_modules/@opencode/cli/bin/opencode.exe'  "$@"`,
+        'exit $?',
+        `# cmd-shim-target=${opencodeTarget}`,
+        '',
+      ].join('\n'),
+      'utf8',
+    )
+    // Real pnpm 12 shell shim for JS CLI (codex) without trailer comment to verify `$basedir_abs` parsing.
+    await writeFile(
+      codexShim,
+      [
+        '#!/bin/sh',
+        'basedir_abs=$(CDPATH= cd -P -- "$basedir" && pwd -P) || exit $?',
+        'basedir="$basedir_abs"',
+        'basedir_win="$basedir"',
+        'if [ -n "$exe" ] && [ -x "$basedir/node.exe" ]; then',
+        `  exec "$basedir/node.exe"  "$basedir_win"/'../global/v11/${hash}/node_modules/@openai/codex/bin/codex.js' "$@"`,
+        'elif [ -x "$basedir/node" ]; then',
+        `  exec "$basedir/node"  "$basedir_abs"/'../global/v11/${hash}/node_modules/@openai/codex/bin/codex.js' "$@"`,
+        'else',
+        `  exec node  "$basedir_abs"/'../global/v11/${hash}/node_modules/@openai/codex/bin/codex.js' "$@"`,
+        'fi',
+        '',
+      ].join('\n'),
+      'utf8',
+    )
+    await chmod(opencodeShim, 0o755)
+    await chmod(codexShim, 0o755)
+
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(root)
+    let opencodeVersion = '2.5.1'
+    const ranPrograms: Array<{ program: string; args: string[] }> = []
+
+    const createManager = (pathEnv: string) => {
+      const nodeRuntime = { command: process.execPath, env: {} }
+      const env = new EnvironmentService({
+        platform: 'linux',
+        nodeRuntime,
+        baseEnv: { PATH: pathEnv, HOME: root },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: process.version,
+          npmPath: '/usr/bin/npm',
+          nodePath: process.execPath,
+        }),
+      })
+      return new AgentManager({
+        catalog: [OPENCODE, CODEX],
+        platform: 'linux',
+        nodeRuntime,
+        appVersion: '0.0.0-test',
+        env,
+        diagnostics: new Diagnostics(),
+        launcher: {
+          launch: () => {
+            throw new Error('not launched in this test')
+          },
+        },
+        settings: () =>
+          makeSettings({
+            agents: {
+              opencode: { enabled: true },
+              codex: { enabled: true },
+            },
+          }),
+        reportsDir: path.join(root, 'reports'),
+        adaptersDir: root,
+        detect: async (def) => {
+          if (def.id === 'opencode') {
+            return {
+              ...availableBinaryDetection(opencodeShim),
+              cli: { path: opencodeShim, version: opencodeVersion, variable: null, problem: null },
+            }
+          }
+          return {
+            ...availableBinaryDetection(codexShim),
+            cli: { path: codexShim, version: '0.178.0', variable: null, problem: null },
+          }
+        },
+        fetchLatest: async ({ package: pkg }) => ({
+          adapterVersion: pkg === '@opencode/cli' ? '2.6.3' : '0.179.0',
+          cliVersion: null,
+        }),
+        runProgram: async (run) => {
+          ranPrograms.push({ program: run.program, args: [...run.args] })
+          opencodeVersion = '2.6.3'
+          return {
+            code: 0,
+            signal: null,
+            output: new TextRing(1024),
+            stdout: 'updated\n',
+            timedOut: false,
+            aborted: false,
+          }
+        },
+        status: () => {},
+        processes: () => {},
+        authCommands: () => {},
+      })
+    }
+
+    const expectedOpencodeCmd = formatCommand(
+      {
+        command: 'pnpm',
+        args: ['add', '-g', '--global-dir', pnpmGlobalDir, '@opencode/cli@latest'],
+      },
+      'linux',
+    )
+    const expectedCodexCmd = formatCommand(
+      {
+        command: 'pnpm',
+        args: ['add', '-g', '--global-dir', pnpmGlobalDir, '@openai/codex@latest'],
+      },
+      'linux',
+    )
+
+    // 1. Even when `pnpm` is absent from PATH, Harness still detects `pnpm` and offers manual update command.
+    const manualOnlyAgents = createManager('/nonexistent-bin')
+    try {
+      await manualOnlyAgents.list()
+      expect(manualOnlyAgents.status('opencode').cli?.method).toBe('pnpm')
+      expect(manualOnlyAgents.status('codex').cli?.method).toBe('pnpm')
+
+      await manualOnlyAgents.checkUpdates()
+      await vi.waitFor(() => {
+        expect(manualOnlyAgents.status('opencode').cli?.update).toEqual({
+          version: '2.6.3',
+          command: expectedOpencodeCmd,
+        })
+        expect(manualOnlyAgents.status('codex').cli?.update).toEqual({
+          version: '0.179.0',
+          command: expectedCodexCmd,
+        })
+      })
+    } finally {
+      await manualOnlyAgents.stopAll()
+    }
+
+    // 2. When `pnpm` is on PATH, clicking update executes `pnpm add -g --global-dir ...`.
+    const runnableAgents = createManager(`${pnpmHome}:${pnpmBinDir}`)
+    try {
+      await runnableAgents.list()
+      expect(runnableAgents.status('opencode').cli?.method).toBe('pnpm')
+
+      await runnableAgents.checkUpdates()
+      await vi.waitFor(() => {
+        expect(runnableAgents.status('opencode').cli?.update).toEqual({
+          version: '2.6.3',
+          command: expectedOpencodeCmd,
+        })
+      })
+
+      await runnableAgents.updateCli('opencode')
+      expect(ranPrograms).toEqual([
+        {
+          program: pnpmExe,
+          args: ['add', '-g', '--global-dir', pnpmGlobalDir, '@opencode/cli@latest'],
+        },
+      ])
+      expect(runnableAgents.status('opencode').cli?.update).toBeNull()
+    } finally {
+      homedirSpy.mockRestore()
+      await runnableAgents.stopAll()
+    }
+  })
+
+  it('detects pnpm 12 symlinked shims, global-virtual-store symlinks, and native shim sidecars (#7053)', async () => {
+    const hash = '3111fef87e941e471bcc6687110383058e154fef0e476eb15783389638fccfe9'
+    const root = await tempFolder('kettu-pnpm12-layouts-')
+    const pnpmHome = path.join(root, 'Library', 'pnpm')
+    const pnpmBinDir = path.join(pnpmHome, 'bin')
+    const pnpmGlobalDir = path.join(pnpmHome, 'global')
+    const storeLinkBin = path.join(
+      pnpmHome,
+      'store',
+      'v11',
+      'links',
+      '@opencode+cli@2.5.1',
+      'node_modules',
+      '@opencode',
+      'cli',
+      'bin',
+      'opencode.exe',
+    )
+    const groupPkgDir = path.join(pnpmGlobalDir, 'v11', hash, 'node_modules', '@opencode')
+    const groupPkgLink = path.join(groupPkgDir, 'cli')
+
+    await mkdir(path.dirname(storeLinkBin), { recursive: true })
+    await mkdir(groupPkgDir, { recursive: true })
+    await mkdir(pnpmBinDir, { recursive: true })
+    await writeFile(storeLinkBin, '#!/bin/sh\necho 2.5.1\n', 'utf8')
+    await chmod(storeLinkBin, 0o755)
+    await symlink(path.dirname(path.dirname(storeLinkBin)), groupPkgLink)
+
+    // Layout A: Relocatable pnpm 12 shim invoked via an external symlink in ~/.local/bin.
+    const relocatableShim = path.join(pnpmBinDir, 'opencode-reloc')
+    await writeFile(
+      relocatableShim,
+      [
+        '#!/bin/sh',
+        `exec "$basedir_abs"/'../global/v11/${hash}/node_modules/@opencode/cli/bin/opencode.exe'  "$@"`,
+        `# cmd-shim-target=../global/v11/${hash}/node_modules/@opencode/cli/bin/opencode.exe`,
+        '',
+      ].join('\n'),
+      'utf8',
+    )
+    await chmod(relocatableShim, 0o755)
+    const localBinDir = path.join(root, '.local', 'bin')
+    await mkdir(localBinDir, { recursive: true })
+    const symlinkedShim = path.join(localBinDir, 'opencode')
+    await symlink(relocatableShim, symlinkedShim)
+
+    // Layout B: Direct symlink into `global/v11/<hash>` whose package links into `store/v11/links`.
+    const directSymlinkBin = path.join(pnpmBinDir, 'opencode-link')
+    await symlink(
+      `../global/v11/${hash}/node_modules/@opencode/cli/bin/opencode.exe`,
+      directSymlinkBin,
+    )
+
+    // Layout C: Native shim binary (> 64 KB) with `.pnpm-shim-v1-<name>-target` sidecar.
+    const nativeShimBin = path.join(pnpmBinDir, 'opencode-native')
+    await writeFile(nativeShimBin, Buffer.alloc(70 * 1024, 0x7f))
+    await chmod(nativeShimBin, 0o755)
+    await writeFile(
+      path.join(pnpmBinDir, '.pnpm-shim-v1-opencode-native-target'),
+      `exe:../global/v11/${hash}/node_modules/@opencode/cli/bin/opencode.exe`,
+      'utf8',
+    )
+
+    const realPnpmGlobalDir = await realpath(pnpmGlobalDir)
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(root)
+
+    try {
+      for (const [cliPath, expectedGlobalDir] of [
+        [symlinkedShim, realPnpmGlobalDir],
+        [directSymlinkBin, pnpmGlobalDir],
+        [nativeShimBin, pnpmGlobalDir],
+      ] as const) {
+        const nodeRuntime = { command: process.execPath, env: {} }
+        const env = new EnvironmentService({
+          platform: 'darwin',
+          nodeRuntime,
+          baseEnv: { PATH: '/usr/bin', HOME: root },
+          resolve: async ({ baseEnv }) => ({
+            env: baseEnv,
+            source: 'inherited',
+            shell: null,
+            durationMs: 0,
+            warning: null,
+          }),
+          probe: async () => ({
+            nodeVersion: process.version,
+            npmPath: '/usr/bin/npm',
+            nodePath: process.execPath,
+          }),
+        })
+        const agents = new AgentManager({
+          catalog: [OPENCODE],
+          platform: 'darwin',
+          nodeRuntime,
+          appVersion: '0.0.0-test',
+          env,
+          diagnostics: new Diagnostics(),
+          launcher: {
+            launch: () => {
+              throw new Error('not launched in this test')
+            },
+          },
+          settings: () => makeSettings({ agents: { opencode: { enabled: true } } }),
+          reportsDir: path.join(root, 'reports'),
+          adaptersDir: root,
+          detect: async () => ({
+            ...availableBinaryDetection(cliPath),
+            cli: { path: cliPath, version: '2.5.1', variable: null, problem: null },
+          }),
+          fetchLatest: async () => ({ adapterVersion: '2.6.3', cliVersion: null }),
+          status: () => {},
+          processes: () => {},
+          authCommands: () => {},
+        })
+
+        try {
+          await agents.list()
+          expect(agents.status('opencode').cli?.method).toBe('pnpm')
+          await agents.checkUpdates()
+          const expectedCmd = formatCommand(
+            {
+              command: 'pnpm',
+              args: ['add', '-g', '--global-dir', expectedGlobalDir, '@opencode/cli@latest'],
+            },
+            'darwin',
+          )
+          await vi.waitFor(() => {
+            expect(agents.status('opencode').cli?.update).toEqual({
+              version: '2.6.3',
+              command: expectedCmd,
+            })
+          })
+        } finally {
+          await agents.stopAll()
+        }
+      }
+    } finally {
+      homedirSpy.mockRestore()
+    }
+  })
+})

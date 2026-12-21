@@ -1649,3 +1649,73 @@ describe('Windows .cjs / .js / .mjs binaryOverride resolution, probing, and laun
     }
   })
 })
+
+describe('Windows pnpm 12 .cmd shim target extraction (#7053)', () => {
+  const hash = '3111fef87e941e471bcc6687110383058e154fef0e476eb15783389638fccfe9'
+  const pnpmBin = 'C:\\Users\\alice\\AppData\\Local\\pnpm\\bin'
+  const opencodeCmd = `${pnpmBin}\\opencode.cmd`
+  const codexCmd = `${pnpmBin}\\codex.cmd`
+
+  it('extracts relative and cross-drive absolute targets from pnpm 12 batchless and Kept .cmd shims', () => {
+    const batchlessRelative = [
+      '@SETLOCAL',
+      '@SET "_PNPM_RESTORE_TITLE="',
+      '@SETLOCAL EnableDelayedExpansion',
+      '@SET "_PNPM_CMDLINE=!CMDCMDLINE:/c=!"',
+      '@IF "!_PNPM_CMDLINE!"=="!CMDCMDLINE!" (ENDLOCAL & SET "_PNPM_RESTORE_TITLE=1") ELSE ENDLOCAL',
+      `@GOTO #_undefined_# 2>NUL || (IF "%_PNPM_RESTORE_TITLE%"=="1" TITLE %COMSPEC%) & "%~dp0\\..\\global\\v11\\${hash}\\node_modules\\@opencode\\cli\\bin\\opencode.exe"  %*`,
+    ].join('\r\n')
+    expect(shimTarget(batchlessRelative, opencodeCmd)).toBe(
+      `C:\\Users\\alice\\AppData\\Local\\pnpm\\global\\v11\\${hash}\\node_modules\\@opencode\\cli\\bin\\opencode.exe`,
+    )
+
+    const batchlessAbsolute = [
+      '@SETLOCAL',
+      '@SET "_PNPM_RESTORE_TITLE="',
+      '@SETLOCAL EnableDelayedExpansion',
+      '@SET "_PNPM_CMDLINE=!CMDCMDLINE:/c=!"',
+      '@IF "!_PNPM_CMDLINE!"=="!CMDCMDLINE!" (ENDLOCAL & SET "_PNPM_RESTORE_TITLE=1") ELSE ENDLOCAL',
+      `@GOTO #_undefined_# 2>NUL || (IF "%_PNPM_RESTORE_TITLE%"=="1" TITLE %COMSPEC%) & "D:\\pnpm\\global\\v11\\${hash}\\node_modules\\@opencode\\cli\\bin\\opencode.exe"  %*`,
+    ].join('\r\n')
+    expect(shimTarget(batchlessAbsolute, opencodeCmd)).toBe(
+      `D:\\pnpm\\global\\v11\\${hash}\\node_modules\\@opencode\\cli\\bin\\opencode.exe`,
+    )
+
+    const batchlessWithBangEscape = [
+      '@SETLOCAL',
+      '@IF "!"=="" (SET "_PNPM_ESC=^") ELSE SET "_PNPM_ESC="',
+      '@SETLOCAL DisableDelayedExpansion',
+      '@SET "_PNPM_RESTORE_TITLE="',
+      `@GOTO #_undefined_# 2>NUL || (IF "%_PNPM_RESTORE_TITLE%"=="1" TITLE %COMSPEC%) & "%~dp0\\..\\global\\v11\\${hash}\\node_modules\\@opencode\\cli\\bin\\open%_PNPM_ESC%!code.exe"  %*`,
+    ].join('\r\n')
+    expect(shimTarget(batchlessWithBangEscape, opencodeCmd)).toBe(
+      `C:\\Users\\alice\\AppData\\Local\\pnpm\\global\\v11\\${hash}\\node_modules\\@opencode\\cli\\bin\\open!code.exe`,
+    )
+
+    const keptCrossDriveJs = [
+      '@SETLOCAL',
+      '@IF NOT DEFINED NODE_PATH (',
+      `  @SET "NODE_PATH=D:\\pnpm\\global\\v11\\${hash}\\node_modules\\.pnpm\\node_modules"`,
+      ') ELSE (',
+      `  @SET "NODE_PATH=D:\\pnpm\\global\\v11\\${hash}\\node_modules\\.pnpm\\node_modules;%NODE_PATH%"`,
+      ')',
+      '@IF EXIST "%~dp0\\node.exe" (',
+      `  "%~dp0\\node.exe"  "D:\\pnpm\\global\\v11\\${hash}\\node_modules\\@openai\\codex\\bin\\codex.js" %*`,
+      ') ELSE (',
+      '  @SET PATHEXT=%PATHEXT:;.JS;=;%',
+      `  node  "D:\\pnpm\\global\\v11\\${hash}\\node_modules\\@openai\\codex\\bin\\codex.js" %*`,
+      ')',
+    ].join('\r\n')
+    expect(shimTarget(keptCrossDriveJs, codexCmd)).toBe(
+      `D:\\pnpm\\global\\v11\\${hash}\\node_modules\\@openai\\codex\\bin\\codex.js`,
+    )
+
+    // Custom wrapper scripts with non-pnpm SET assignments must still be rejected.
+    const customEnvWrapper = [
+      '@ECHO off',
+      'SET "NODE_PATH=C:\\custom\\libs"',
+      `"D:\\tools\\opencode.exe" %*`,
+    ].join('\r\n')
+    expect(shimTarget(customEnvWrapper, opencodeCmd)).toBeNull()
+  })
+})
