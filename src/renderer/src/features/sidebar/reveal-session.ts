@@ -211,6 +211,7 @@ export function revealSession(
     if (viewPatch.collapsedProjects) next.collapsedProjects = viewPatch.collapsedProjects
     if (viewPatch.expandedParents) next.expandedParents = viewPatch.expandedParents
     if (viewPatch.allRowsShown) next.allRowsShown = viewPatch.allRowsShown
+    if (viewPatch.expandedSettled) next.expandedSettled = viewPatch.expandedSettled
 
     // Unfold the owning Activity bar explorer view when revealing a session inside it.
     // Top-level Pinned opens via `collapsedProjects[PINNED_GROUP]` above.

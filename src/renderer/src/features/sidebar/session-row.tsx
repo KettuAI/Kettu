@@ -168,6 +168,7 @@ export const SessionRow = memo(function SessionRow({
   asBot = false,
   sortGroupKey,
   pastLimit = false,
+  settled = false,
 }: {
   node: SessionNode
   /** Prevents this duplicate row (e.g. Needs you or project duplicate of a global pin) from claiming the list's single Tab stop. */
@@ -198,6 +199,8 @@ export const SessionRow = memo(function SessionRow({
   sortGroupKey?: string
   /** True when rendered past a collapsed group's 5-row limit (excluded from drag shifts). */
   pastLimit?: boolean
+  /** True when rendered inside a project's expanded settled sessions section. */
+  settled?: boolean
 }) {
   const { t } = useTranslation('sidebar')
   const { summary, children } = node
@@ -909,6 +912,7 @@ export const SessionRow = memo(function SessionRow({
       data-kettu-slot="sidebar-item"
       data-sidebar-row=""
       data-session-id={summary.id}
+      data-settled={settled || summary.settledAt != null ? '' : undefined}
       data-popup-open={menuOpen || cardOpen ? '' : undefined}
       tabIndex={tabStop ? 0 : -1}
       aria-current={current ? 'page' : undefined}

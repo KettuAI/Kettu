@@ -4504,3 +4504,195 @@ describe('entries_by_kind query plans', () => {
     db.close()
   })
 })
+
+describe('messagesIn', () => {
+  it('returns searchable text for entries with >32 KB audio and video blob refs', () => {
+    const file = tempFile()
+    const db = open(file)
+    const audioBytes = Buffer.alloc(INLINE_MEDIA_LIMIT + 64, 0x31)
+    const audioBase64 = audioBytes.toString('base64')
+    const audioHash = createHash('sha256').update(audioBytes).digest('hex')
+    const videoBytes = Buffer.alloc(INLINE_MEDIA_LIMIT + 64, 0x42)
+    const videoBase64 = videoBytes.toString('base64')
+    const videoHash = createHash('sha256').update(videoBytes).digest('hex')
+
+    const entries: PositionedEntry[] = [
+      {
+        pos: 0,
+        entry: {
+          kind: 'user',
+          id: 'u-audio',
+          content: [
+            { type: 'text', text: 'USER_AUDIO_SEARCH_TOKEN please review voice note' },
+            {
+              type: 'ref',
+              ref: {
+                kind: 'audio',
+                mimeType: 'audio/wav',
+                data: audioBase64,
+                size: audioBytes.byteLength,
+                name: 'voice-memo.wav',
+              },
+            },
+          ],
+        },
+      },
+      {
+        pos: 1,
+        entry: {
+          kind: 'user',
+          id: 'u-video',
+          content: [
+            { type: 'text', text: 'USER_VIDEO_SEARCH_TOKEN check screen clip' },
+            {
+              type: 'ref',
+              ref: {
+                kind: 'video',
+                mimeType: 'video/mp4',
+                data: videoBase64,
+                size: videoBytes.byteLength,
+                name: null,
+              },
+            },
+          ],
+        },
+      },
+      {
+        pos: 2,
+        entry: {
+          kind: 'agent',
+          id: 'a-media',
+          markdown: 'AGENT_MEDIA_SEARCH_TOKEN attached recording',
+          attachments: [
+            {
+              kind: 'audio',
+              mimeType: 'audio/mpeg',
+              data: audioBase64,
+              size: audioBytes.byteLength,
+              name: 'reply-audio.mp3',
+            },
+            {
+              kind: 'video',
+              mimeType: 'video/mp4',
+              data: videoBase64,
+              size: videoBytes.byteLength,
+              name: 'reply-video.mp4',
+            },
+          ],
+          streaming: false,
+        },
+      },
+      {
+        pos: 3,
+        entry: {
+          ...(tool('t-media') as Extract<ThreadEntry, { kind: 'tool' }>),
+          title: 'Capture media',
+          content: [
+            { type: 'markdown', markdown: 'TOOL_MEDIA_SEARCH_TOKEN captured files' },
+            {
+              type: 'ref',
+              ref: {
+                kind: 'audio',
+                mimeType: 'audio/ogg',
+                data: audioBase64,
+                size: audioBytes.byteLength,
+                name: 'capture-audio-clip.ogg',
+              },
+            },
+            {
+              type: 'ref',
+              ref: {
+                kind: 'video',
+                mimeType: 'video/webm',
+                data: videoBase64,
+                size: videoBytes.byteLength,
+                name: 'capture-video-clip.webm',
+              },
+            },
+          ],
+        },
+      },
+    ]
+
+    db.write('s-media-search', { head, entries })
+
+    // Verify stored SQLite rows actually hold `blob` refs without inline `data`.
+    const raw = new DatabaseSync(file)
+    const rawOf = (id: string): string =>
+      String(
+        raw
+          .prepare('SELECT json FROM entries WHERE session_id = ? AND entry_id = ?')
+          .get('s-media-search', id)!.json,
+      )
+    expect(rawOf('u-audio')).toContain(`"blob":"${audioHash}"`)
+    expect(rawOf('u-audio')).not.toContain('"data"')
+    expect(rawOf('u-video')).toContain(`"blob":"${videoHash}"`)
+    expect(rawOf('u-video')).not.toContain('"data"')
+    expect(rawOf('a-media')).toContain(`"blob":"${audioHash}"`)
+    expect(rawOf('a-media')).toContain(`"blob":"${videoHash}"`)
+    expect(rawOf('a-media')).not.toContain('"data"')
+    expect(rawOf('t-media')).toContain(`"blob":"${audioHash}"`)
+    expect(rawOf('t-media')).toContain(`"blob":"${videoHash}"`)
+    expect(rawOf('t-media')).not.toContain('"data"')
+
+    // Insert malformed stored audio/video refs (missing both data and blob, or empty blob)
+    // and ensure messagesIn() still rejects them while returning valid blob-ref entries.
+    const insertRaw = raw.prepare(
+      'INSERT INTO entries (session_id, pos, turn, entry_id, kind, json) VALUES (?, ?, ?, ?, ?, ?)',
+    )
+    insertRaw.run(
+      's-media-search',
+      4,
+      4,
+      'u-bad-missing',
+      'user',
+      JSON.stringify({
+        kind: 'user',
+        id: 'u-bad-missing',
+        content: [
+          { type: 'text', text: 'SHOULD_BE_REJECTED_MISSING' },
+          {
+            type: 'ref',
+            ref: { kind: 'audio', mimeType: 'audio/wav', size: 100, name: 'bad.wav' },
+          },
+        ],
+      }),
+    )
+    insertRaw.run(
+      's-media-search',
+      5,
+      5,
+      'u-bad-empty-blob',
+      'user',
+      JSON.stringify({
+        kind: 'user',
+        id: 'u-bad-empty-blob',
+        content: [
+          { type: 'text', text: 'SHOULD_BE_REJECTED_EMPTY' },
+          {
+            type: 'ref',
+            ref: { kind: 'video', mimeType: 'video/mp4', blob: '', size: 100, name: 'bad.mp4' },
+          },
+        ],
+      }),
+    )
+    raw.close()
+
+    const indexed = db.messagesIn('s-media-search', 0, 10)
+    expect(indexed.map((m) => ({ pos: m.pos, entryId: m.entryId, role: m.role }))).toEqual([
+      { pos: 0, entryId: 'u-audio', role: 'user' },
+      { pos: 1, entryId: 'u-video', role: 'user' },
+      { pos: 2, entryId: 'a-media', role: 'agent' },
+      { pos: 3, entryId: 't-media', role: 'agent' },
+    ])
+    expect(indexed[0]?.text).toBe('USER_AUDIO_SEARCH_TOKEN please review voice note')
+    expect(indexed[1]?.text).toBe('USER_VIDEO_SEARCH_TOKEN check screen clip')
+    expect(indexed[2]?.text).toBe('AGENT_MEDIA_SEARCH_TOKEN attached recording')
+    expect(indexed[3]?.global).toBe(false)
+    expect(indexed[3]?.text).toContain('TOOL_MEDIA_SEARCH_TOKEN captured files')
+    expect(indexed[3]?.text).toContain('capture-audio-clip.ogg')
+    expect(indexed[3]?.text).toContain('capture-video-clip.webm')
+
+    db.close()
+  })
+})

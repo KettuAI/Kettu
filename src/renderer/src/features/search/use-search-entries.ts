@@ -15,6 +15,7 @@ import {
   type HostSearchFailure,
 } from '@shared/global-search'
 import { foldBulk, queryWords } from '@shared/search-fold'
+import { formatSearchSessionTrailing, isSessionSettled } from '@shared/session-settle'
 import { LEGACY_OFFICIAL } from '@shared/workflow'
 import { artifactKind, recency } from '@renderer/features/artifacts/model'
 import { settingRow } from '@renderer/features/marketplace/plugin-model'
@@ -343,6 +344,7 @@ export function useLazyArchivedSessions(
 interface CachedSessionSearchEntry {
   lineOf: ReturnType<typeof useSessionLine>
   isArchivedRow: boolean
+  isSettledRow: boolean
   trailing: string
   entry: SearchEntry
 }
@@ -362,6 +364,7 @@ function useSessionEntries(
 
   return useMemo(() => {
     const archivedTag = t('search.archivedTag')
+    const settledTag = t('search.settledTag')
     const out: SearchEntry[] = []
     const seen = new Set<string>()
     const pushSummary = (summary: SessionSummary, forceArchived: boolean) => {
@@ -383,10 +386,22 @@ function useSessionEntries(
       }
       seen.add(summary.id)
       const isArchivedRow = includeArchived && archived
+      const isSettledRow = !archived && isSessionSettled(summary)
       const age = shortAgo(summary.updatedAt)
-      const trailing = isArchivedRow ? `${archivedTag} \u00b7 ${age}` : age
+      const trailing = formatSearchSessionTrailing({
+        age,
+        archived: isArchivedRow,
+        settled: isSettledRow,
+        archivedTag,
+        settledTag,
+      })
       const cached = sessionEntryCache.get(summary)
-      if (cached && cached.lineOf === lineOf && cached.isArchivedRow === isArchivedRow) {
+      if (
+        cached &&
+        cached.lineOf === lineOf &&
+        cached.isArchivedRow === isArchivedRow &&
+        cached.isSettledRow === isSettledRow
+      ) {
         if (cached.trailing === trailing) {
           out.push(cached.entry)
           return
@@ -395,6 +410,7 @@ function useSessionEntries(
         sessionEntryCache.set(summary, {
           lineOf,
           isArchivedRow,
+          isSettledRow,
           trailing,
           entry: refreshed,
         })
@@ -418,7 +434,7 @@ function useSessionEntries(
         hostId,
         ...(isArchivedRow ? { archived: true, summary } : {}),
       }
-      sessionEntryCache.set(summary, { lineOf, isArchivedRow, trailing, entry })
+      sessionEntryCache.set(summary, { lineOf, isArchivedRow, isSettledRow, trailing, entry })
       out.push(entry)
     }
     for (const summary of Object.values(byId)) pushSummary(summary, false)
@@ -597,6 +613,7 @@ export function useConversationEntries(
   const shows = useShowsHost()
   return useMemo(() => {
     const archivedTag = t('search.archivedTag')
+    const settledTag = t('search.settledTag')
     return hits.flatMap((hit): SearchEntry[] => {
       const summary = byId[hit.sessionId] ?? hit.summary
       if (!summary || !shows(hostOfSession(summary))) return []
@@ -615,6 +632,7 @@ export function useConversationEntries(
       }
       const { title, meta } = lineOf(summary)
       const isArchivedRow = includeArchived && archived
+      const isSettledRow = !archived && isSessionSettled(summary)
       const matches = hit.matches ?? 1
       const age = shortAgo(summary.updatedAt)
       return [
@@ -624,7 +642,13 @@ export function useConversationEntries(
           title,
           // The number of messages is told only when it is more than the one shown.
           meta: matches > 1 ? `${meta} · ${t('search.matches', { count: matches })}` : meta,
-          trailing: isArchivedRow ? `${archivedTag} \u00b7 ${age}` : age,
+          trailing: formatSearchSessionTrailing({
+            age,
+            archived: isArchivedRow,
+            settled: isSettledRow,
+            archivedTag,
+            settledTag,
+          }),
           haystack: '',
           at: summary.updatedAt,
           sessionId: summary.id,

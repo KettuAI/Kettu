@@ -138,6 +138,7 @@
     "searchedScope": "Searched {{scope}} only. Press Tab to search more.",
     "includeArchived": "Include archived",
     "archivedTag": "Archived",
+    "settledTag": "Settled",
     "tryIncludeArchived": "Search archived sessions",
     "archivedMatches_one": "{{count}} match in archived sessions",
     "archivedMatches_other": "{{count}} matches in archived sessions",
@@ -485,6 +486,13 @@
     "showIn": "Show in {{name}}",
     "showInProject": "Show in project",
     "moveToBotPrivate": "Move back to Bot private",
+    "settle": "Settle",
+    "unsettle": "Unsettle",
+    "settleWaitingTooltip": "Answer pending approvals before settling",
+    "settled": "Settled “{{title}}”",
+    "settledCount_one": "Settled {{count}} session",
+    "settledCount_other": "Settled {{count}} sessions",
+    "settledSome": "Settled {{done}} of {{total}} sessions. {{error}}",
     "archive": "Archive",
     "archiveBotWorkRunningHint": "Stop first",
     "archiveBotWorkRunningTooltip": "Stop this Bot work session before archiving it.",
@@ -947,7 +955,8 @@
   "list": {
     "showMore_one": "Show {{count}} more",
     "showMore_other": "Show {{count}} more",
-    "showLess": "Show less"
+    "showLess": "Show less",
+    "settled": "Settled {{count}}"
   },
   "card": {
     "cache": "Prompt cache",
@@ -961,6 +970,7 @@
     "timeLeft": "{{time}} left",
     "timeLeftAbout": "About {{time}} left",
     "done": "Done",
+    "settled": "Settled",
     "took": "took {{time}}",
     "moreReferences_one": "{{count}} more issue or pull request",
     "moreReferences_other": "{{count}} more issues and pull requests",

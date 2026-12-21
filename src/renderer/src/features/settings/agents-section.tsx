@@ -444,25 +444,31 @@ export function AgentsSortableCard({ rows }: { rows: RowDef[] }) {
   const activeOrder =
     sent && sent.hostId === hostId && sent.over === storedOrder ? sent.next : storedOrder
 
-  const statusMeta = useAgentsStore(
-    useShallow((s) =>
-      rows.map((row) => ({
-        id: row.id as AgentId,
-        disabled: s.byId[row.id as AgentId]?.disabled === true,
-      })),
-    ),
+  // Encode row id + disabled state as a primitive string so Zustand's snapshot comparison
+  // remains stable (returning freshly allocated objects inside `useShallow` loops infinitely).
+  const statusMetaKey = useAgentsStore((s) =>
+    rows
+      .map((row) => `${row.id}\0${s.byId[row.id as AgentId]?.disabled === true ? '1' : '0'}`)
+      .join('\n'),
   )
 
   const orderedItems = useMemo(() => {
-    const disabledById = new Map(statusMeta.map((item) => [item.id, item.disabled]))
+    const entries = statusMetaKey
+      ? statusMetaKey.split('\n').map((line) => {
+          const sep = line.indexOf('\0')
+          const id = line.slice(0, sep) as AgentId
+          return { id, disabled: line.slice(sep + 1) === '1' }
+        })
+      : []
+    const disabledById = new Map(entries.map((item) => [item.id, item.disabled]))
     const sortedIds = sortAgentIds(
-      statusMeta.map((item) => item.id),
+      entries.map((item) => item.id),
       activeOrder,
     )
     return sortAgentsForSettingsList(
       sortedIds.map((id) => ({ id, disabled: disabledById.get(id) === true })),
     )
-  }, [statusMeta, activeOrder])
+  }, [statusMetaKey, activeOrder])
 
   const enabledCount = orderedItems.reduce((count, item) => count + (item.disabled ? 0 : 1), 0)
   const disabledCount = orderedItems.length - enabledCount

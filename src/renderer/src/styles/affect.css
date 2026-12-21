@@ -1337,6 +1337,7 @@
   .kettu-project-pin-mark,
   .kettu-row-time,
   .kettu-side-label__arrow,
+  .kettu-side-settled__arrow,
   .kettu-pg-head,
   .kettu-pg-head__arrow,
   .kettu-pg-head__status,
@@ -1371,6 +1372,7 @@
     .kettu-project-pin-mark,
     .kettu-row-time,
     .kettu-side-label__arrow,
+    .kettu-side-settled__arrow,
     .kettu-pg-head,
     .kettu-pg-head__arrow,
     .kettu-pg-head__status,
@@ -1425,6 +1427,34 @@ li[data-row-exit='dust'] > * {
 .ui-as.ui-as .ui-as-side__item.kettu-side-more:hover {
   color: var(--ink);
 }
+.ui-as.ui-as .ui-as-side__item.kettu-side-settled {
+  padding-left: 30px;
+  color: var(--text-tertiary);
+}
+.ui-as.ui-as .ui-as-side__item.kettu-side-settled:hover {
+  color: var(--ink);
+}
+.kettu-side-settled > .ui-as-side__text {
+  flex: 0 1 auto;
+}
+.kettu-side-settled__arrow {
+  display: grid;
+  flex: none;
+  place-items: center;
+  margin-left: -4px;
+  color: currentColor;
+  transition: transform var(--duration-base) var(--ease-standard);
+}
+.kettu-side-settled[aria-expanded='true'] .kettu-side-settled__arrow {
+  transform: rotate(90deg);
+}
+.ui-as.ui-as .ui-as-side__item.ui-as-chat-row__link[data-settled] {
+  color: var(--text-secondary);
+}
+.ui-as.ui-as .ui-as-side__item.ui-as-chat-row__link[data-settled]:hover,
+.ui-as.ui-as .ui-as-side__item.ui-as-chat-row__link[data-settled][aria-current='page'] {
+  color: var(--sidebar-item-active-fg);
+}
 .kettu-side-list {
   --kettu-side-row-gap: calc(2px * var(--spacing-scale));
   display: flex;
@@ -1467,6 +1497,7 @@ li[data-row-exit='dust'] > * {
 }
 .kettu-side-list li > .ui-as-chat-row + ul,
 .kettu-side-list .ui-as-chat-folder-row + .ui-as-chat-folder__chats,
+.kettu-side-list .kettu-side-settled + ul:not(:empty),
 .kettu-side-list .ui-as-chat-pinned > :not(.kettu-pinned-head) + ul:not(:empty),
 .kettu-side-list .kettu-host-pins > * + ul:not(:empty),
 .kettu-side-list :not(.kettu-bot-rows) > .kettu-side-sortable + .kettu-side-sortable,

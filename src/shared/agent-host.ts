@@ -1554,6 +1554,8 @@ export interface SessionSummary {
   pinnedAt: number | null // when the user pinned it; a top-level session only
   pinScope?: SessionPinScope // 'project' keeps it at top of its project; omitted or 'global' means Pinned group
   archivedAt: number | null // when the user archived it; off the sidebar while set
+  /** When the user settled it; folded under its project while set. Absent on older hosts. */
+  settledAt?: number | null
   acpSessionId: string | null // the harness's own id for it, which its CLI resumes; null until known
   /** Set on untouched bot_main sessions that have no conversation content yet. */
   empty?: true
@@ -3749,6 +3751,7 @@ export interface HostContract {
     params: { sessionId: string; pinned: boolean; scope?: SessionPinScope }
     result: void
   }
+  'sessions.settle': { params: { sessionId: string; settled: boolean }; result: void }
   /**
    * `subSessions: false` archives the session alone, its sub-sessions staying in the list on their
    * own until it is restored; without it, its whole tree is archived.
@@ -5009,6 +5012,7 @@ export const HOST_METHODS = [
   'sessions.regenerateTitle',
   'sessions.close',
   'sessions.pin',
+  'sessions.settle',
   'sessions.archive',
   'sessions.archiveCompletedSubsessions',
   'sessions.unarchive',

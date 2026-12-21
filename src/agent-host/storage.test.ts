@@ -894,6 +894,29 @@ describe('the host files', () => {
     })
   })
 
+  it('persists valid settledAt timestamps and drops invalid or archived settledAt values (#3439)', () => {
+    expect(parseSessionsFile({ sessions: [{ ...session, settledAt: 1234 }] })).toEqual({
+      version: 1,
+      sessions: [{ ...session, settledAt: 1234 }],
+    })
+    expect(parseSessionsFile({ sessions: [{ ...session, settledAt: -1 }] })).toEqual({
+      version: 1,
+      sessions: [session],
+    })
+    expect(
+      parseSessionsFile({ sessions: [{ ...session, settledAt: 'not-a-time' as never }] }),
+    ).toEqual({
+      version: 1,
+      sessions: [session],
+    })
+    expect(
+      parseSessionsFile({ sessions: [{ ...session, archivedAt: 50, settledAt: 100 }] }),
+    ).toEqual({
+      version: 1,
+      sessions: [{ ...session, archivedAt: 50 }],
+    })
+  })
+
   it('heals persisted workflow step sessions whose origin drifted to user (#6237)', () => {
     const taskRef = {
       taskId: 't-step3',

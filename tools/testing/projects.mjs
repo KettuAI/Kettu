@@ -122,6 +122,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/features/session/markdown/diff-pool.test.ts',
   'src/renderer/src/features/settings/providers/providers-section.test.ts',
   'src/renderer/src/features/sidebar/use-import-sessions.test.ts',
+  'src/renderer/src/features/usage/plan-limits.test.ts',
   'src/renderer/src/stores/artifacts-isolation.test.ts',
   'src/renderer/src/stores/media-grants.test.ts',
   'src/renderer/src/stores/store-sync.test.ts',
