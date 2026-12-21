@@ -255,8 +255,13 @@ export class AgentHostSyncBridge {
         const key = identity.activeKey
         if (!key || seenKeys.has(key)) continue
         seenKeys.add(key)
-        const syncIcon =
-          project.icon?.kind === 'image' && !project.icon.dataUrl ? undefined : project.icon
+        // Emit explicit `null` when no custom icon is set so removals propagate;
+        // omit only when an image icon temporarily lacks hydrated image data.
+        const syncIcon: ProjectIcon | null | undefined = project.icon
+          ? project.icon.kind === 'image' && !project.icon.dataUrl
+            ? undefined
+            : { ...project.icon }
+          : null
         // Emit explicit `null` when ungrouped so removals propagate; omit only when groupId cannot be resolved.
         const resolvedGroupName = project.groupId
           ? this.deps.listProjectGroups
@@ -693,9 +698,11 @@ export class AgentHostSyncBridge {
             continue
           }
           try {
+            const incomingIcon =
+              meta.icon?.kind === 'image' && !meta.icon.dataUrl ? undefined : meta.icon
             await this.deps.applyProjectMeta(matchedPath, {
               name: meta.name,
-              ...(meta.icon !== undefined ? { icon: meta.icon } : {}),
+              ...(incomingIcon !== undefined ? { icon: incomingIcon } : {}),
               ...(meta.scripts !== undefined ? { scripts: meta.scripts } : {}),
               ...(meta.pinnedAt !== undefined ? { pinnedAt: meta.pinnedAt } : {}),
               ...(meta.groupName !== undefined ? { groupName: meta.groupName } : {}),

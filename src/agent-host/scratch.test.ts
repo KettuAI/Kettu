@@ -1,8 +1,13 @@
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { ScratchFolders, validateScratchRootOnDisk, validateScratchRootPath } from './scratch'
+import {
+  isScratchSubdirPath,
+  ScratchFolders,
+  validateScratchRootOnDisk,
+  validateScratchRootPath,
+} from './scratch'
 
 let dir: string
 
@@ -197,5 +202,202 @@ describe('ScratchFolders custom root and legacy compatibility', () => {
     // customFolderA 非空保留；customFolderB 为空被清理并从 knownFolders 移除。
     expect(restarted.contains(customFolderA)).toBe(true)
     expect(restarted.contains(customFolderB)).toBe(false)
+  })
+})
+
+describe('direct custom scratch directory mode (#6564)', () => {
+  it('validates direct scratch root against registered projects, subfolders, ancestors, and symlinks', async () => {
+    const fakeHome = path.join(dir, 'fake-home')
+    const workRoot = path.join(dir, 'work')
+    const projectDir = path.join(workRoot, 'my-app')
+    const insideProject = path.join(projectDir, 'notes')
+    const siblingDir = path.join(workRoot, 'my-app-2')
+    const disjointDir = path.join(dir, 'ai-work')
+    await mkdir(insideProject, { recursive: true })
+    await mkdir(siblingDir, { recursive: true })
+    await mkdir(disjointDir, { recursive: true })
+
+    const opts = {
+      platform: process.platform,
+      homedir: fakeHome,
+      registeredProjectPaths: [projectDir],
+    }
+
+    expect(await validateScratchRootOnDisk(projectDir, opts)).toEqual({
+      ok: false,
+      issue: 'registered-project',
+    })
+    expect(await validateScratchRootOnDisk(insideProject, opts)).toEqual({
+      ok: false,
+      issue: 'registered-project',
+    })
+    expect(await validateScratchRootOnDisk(workRoot, opts)).toEqual({
+      ok: false,
+      issue: 'project-ancestor',
+    })
+    expect((await validateScratchRootOnDisk(siblingDir, opts)).ok).toBe(true)
+    expect((await validateScratchRootOnDisk(disjointDir, opts)).ok).toBe(true)
+
+    // Without registeredProjectPaths (isolated scratch-* subdir mode), ancestors remain allowed.
+    expect(
+      (await validateScratchRootOnDisk(workRoot, { platform: process.platform, homedir: fakeHome }))
+        .ok,
+    ).toBe(true)
+
+    if (process.platform !== 'win32') {
+      const linkToProject = path.join(dir, 'link-project')
+      const linkToAncestor = path.join(dir, 'link-ancestor')
+      await symlink(projectDir, linkToProject)
+      await symlink(workRoot, linkToAncestor)
+      expect(await validateScratchRootOnDisk(linkToProject, opts)).toEqual({
+        ok: false,
+        issue: 'registered-project',
+      })
+      expect(await validateScratchRootOnDisk(linkToAncestor, opts)).toEqual({
+        ok: false,
+        issue: 'project-ancestor',
+      })
+    }
+  })
+
+  it('uses custom root directly when sessionSubdirs is false, decouples prefix matching, keeps isolated calls separate, and never deletes direct folders', async () => {
+    const defaultRoot = path.join(dir, 'data', 'scratch')
+    const customDirect = path.join(dir, 'ai-work')
+    const fakeHome = path.join(dir, 'fake-home')
+    const registered: string[] = []
+    await mkdir(customDirect, { recursive: true })
+
+    const scratch = new ScratchFolders(
+      defaultRoot,
+      process.platform,
+      () => new Date(2026, 11, 21),
+      {
+        customRoot: customDirect,
+        sessionSubdirs: false,
+        homedir: fakeHome,
+        registeredProjectPaths: () => registered,
+      },
+    )
+    await scratch.ready()
+
+    const realDirect = await realpath(customDirect)
+    const first = await scratch.create()
+    const second = await scratch.create()
+    expect(first).toBe(realDirect)
+    expect(second).toBe(realDirect)
+    expect(await readdir(realDirect)).toEqual([])
+
+    // Exact match only for direct folder: never prefix-match arbitrary child directories.
+    const nestedChild = path.join(realDirect, 'outputs')
+    await mkdir(nestedChild, { recursive: true })
+    expect(scratch.contains(realDirect)).toBe(true)
+    expect(scratch.contains(nestedChild)).toBe(false)
+    expect(scratch.contains(path.join(nestedChild, 'note.md'))).toBe(false)
+
+    // Explicit isolated creation (e.g. artifact import / detached Bot) still makes scratch-* subdirs.
+    const isolated = await scratch.create({ isolated: true })
+    expect(isolated).not.toBe(realDirect)
+    expect(isolated.startsWith(realDirect + path.sep)).toBe(true)
+    expect(isScratchSubdirPath(isolated, process.platform)).toBe(true)
+    expect(scratch.contains(isolated)).toBe(true)
+    expect(scratch.contains(path.join(isolated, 'nested', 'file.txt'))).toBe(true)
+
+    // Cleanup safety: empty isolated scratch-* subdirs are removed, direct folders never are.
+    await scratch.removeIfEmpty(isolated)
+    await expect(access(isolated)).rejects.toThrow()
+    await rm(nestedChild, { recursive: true, force: true })
+    expect(await readdir(realDirect)).toEqual([])
+    await scratch.removeIfEmpty(realDirect)
+    await expect(access(realDirect)).resolves.toBeUndefined()
+
+    // Even after switching customRoot away, removeIfEmpty must still refuse to remove the old empty direct folder.
+    const nextRoot = path.join(dir, 'other-scratch')
+    await scratch.setCustomRoot(nextRoot)
+    await scratch.removeIfEmpty(realDirect)
+    await expect(access(realDirect)).resolves.toBeUndefined()
+
+    // Direct folder remains exact-match recognized until registered as a project, then yields cleanly.
+    expect(scratch.contains(realDirect)).toBe(true)
+    expect(scratch.contains(path.join(realDirect, 'sub'))).toBe(false)
+    registered.push(realDirect)
+    expect(scratch.contains(realDirect)).toBe(false)
+  })
+
+  it('never deletes a direct custom folder even if its own basename matches scratch-YYYY-MM-DD-xxxxxx, and keeps default root isolated when customRoot is null', async () => {
+    const defaultRoot = path.join(dir, 'data', 'scratch')
+    const namedDirect = path.join(dir, 'scratch-2026-12-21-abcdef')
+    const fakeHome = path.join(dir, 'fake-home')
+    await mkdir(namedDirect, { recursive: true })
+
+    // With customRoot === null, sessionSubdirs: false still creates isolated scratch-* under defaultRoot.
+    const defaultOnly = new ScratchFolders(
+      defaultRoot,
+      process.platform,
+      () => new Date(2026, 11, 21),
+      { customRoot: null, sessionSubdirs: false, homedir: fakeHome },
+    )
+    const underDefault = await defaultOnly.create()
+    const realDefault = await realpath(defaultRoot)
+    expect(underDefault).not.toBe(realDefault)
+    expect(underDefault.startsWith(realDefault + path.sep)).toBe(true)
+    expect(isScratchSubdirPath(underDefault, process.platform)).toBe(true)
+
+    // Direct custom folder whose basename happens to look like scratch-YYYY-MM-DD-xxxxxx.
+    const scratch = new ScratchFolders(
+      defaultRoot,
+      process.platform,
+      () => new Date(2026, 11, 21),
+      {
+        customRoot: namedDirect,
+        sessionSubdirs: false,
+        homedir: fakeHome,
+      },
+    )
+    const created = await scratch.create()
+    const realNamed = await realpath(namedDirect)
+    expect(created).toBe(realNamed)
+    await scratch.setCustomRoot(null)
+    await scratch.removeIfEmpty(realNamed)
+    await expect(access(realNamed)).resolves.toBeUndefined()
+  })
+
+  it('enforces runtime project conflict checks in create() and reports overlaps via conflictsWithActiveDirectRoot()', async () => {
+    const defaultRoot = path.join(dir, 'data', 'scratch')
+    const workspace = path.join(dir, 'workspace')
+    const projectDir = path.join(workspace, 'app')
+    const siblingDir = path.join(dir, 'dedicated')
+    const fakeHome = path.join(dir, 'fake-home')
+    await mkdir(projectDir, { recursive: true })
+    await mkdir(siblingDir, { recursive: true })
+
+    const registered = [projectDir]
+    const scratch = new ScratchFolders(
+      defaultRoot,
+      process.platform,
+      () => new Date(2026, 11, 21),
+      {
+        customRoot: workspace,
+        sessionSubdirs: false,
+        homedir: fakeHome,
+        registeredProjectPaths: () => registered,
+      },
+    )
+    await scratch.ready()
+
+    await expect(scratch.create()).rejects.toThrow(/project-ancestor/)
+    // Isolated creation under the same root still succeeds (e.g. artifact import).
+    const isolated = await scratch.create({ isolated: true })
+    expect(isScratchSubdirPath(isolated, process.platform)).toBe(true)
+
+    // Switch to a clean direct root and verify symmetric overlap helper.
+    await scratch.setCustomRoot(siblingDir)
+    const realSibling = await realpath(siblingDir)
+    expect(scratch.conflictsWithActiveDirectRoot(realSibling)).toBe(true)
+    expect(scratch.conflictsWithActiveDirectRoot(path.join(realSibling, 'child'))).toBe(true)
+    expect(scratch.conflictsWithActiveDirectRoot(path.dirname(realSibling))).toBe(true)
+    expect(scratch.conflictsWithActiveDirectRoot(projectDir)).toBe(false)
+
+    scratch.setSessionSubdirs(true)
+    expect(scratch.conflictsWithActiveDirectRoot(realSibling)).toBe(false)
   })
 })

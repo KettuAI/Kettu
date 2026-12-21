@@ -278,7 +278,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
   const isDeepScanning = deepScanPending || deepScanProgress !== null
   const ownerRemoteHostId = ownerPath ? hostOfPath(ownerPath) : null
   const repo = !!status?.repo
-  const changes = useChanges(activeRepoRoot ?? projectPath, repo)
+  const changes = useChanges(status?.projectPath ?? activeRepoRoot ?? '', repo)
 
   // Load multi-repo summaries on demand when opening a task-folder worktree or multi-repo project.
   const shouldLoadSummaries =
@@ -516,6 +516,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
               <SyncStrip status={status} pr={pr} gh={gh} files={files} onHandOff={handOff} />
               <TabsContent value="changes" className={PAGE}>
                 <ChangesPage
+                  key={status.projectPath}
                   panel={panel}
                   panelProjectPath={projectPath}
                   status={status}
@@ -538,12 +539,20 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                 />
               </TabsContent>
               {tab === 'changes' && (
-                <StashSection key={status.projectPath} status={status} saveTrigger={stashTrigger} />
+                <StashSection
+                  key={status.projectPath}
+                  status={status}
+                  files={files}
+                  changesError={changes.error}
+                  saveTrigger={stashTrigger}
+                />
               )}
               {tab === 'changes' && tickable > 0 && (
                 <CommitBox
+                  key={status.projectPath}
                   status={status}
                   files={files}
+                  changesError={changes.error}
                   panel={panel}
                   textarea={textarea}
                   repoName={activeRepoName}

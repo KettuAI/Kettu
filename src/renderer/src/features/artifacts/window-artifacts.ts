@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import type { ArtifactSummary } from '@shared/artifacts'
 import { artifactHost } from '@renderer/lib/host'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
-import { ONLINE_HOSTS, useViewStore } from '@renderer/stores/view'
+import { useViewStore } from '@renderer/stores/view'
 import { useShowsHost, useWindowHost, useWindowHostAway } from '@renderer/stores/window-host'
 
 export interface WindowArtifacts {
@@ -28,8 +28,8 @@ export function useWindowArtifacts(): WindowArtifacts {
   const kept = useArtifactsStore((s) => (hostId ? s.awayLists[hostId] : undefined))
   return useMemo(() => {
     if (hostId === undefined) {
-      // 「在线电脑」模式下仅展示当前在线主机的产物；「全部电脑」模式保持全量返回。
-      if (hostFilter !== ONLINE_HOSTS) return { list, deleted, away: false, read: true }
+      // Narrow multi-host filters (Online hosts or saved workspaces) keep only matching hosts.
+      if (hostFilter === null) return { list, deleted, away: false, read: true }
       const onShown = (a: ArtifactSummary): boolean => shows(artifactHost(a.id))
       return {
         list: list ? list.filter(onShown) : null,

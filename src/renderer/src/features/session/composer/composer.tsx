@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { Cancel01Icon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
@@ -41,6 +41,7 @@ import { formatBotHandoffResources, stripLeadingBotMention } from '@shared/menti
 import { botModeAllowedByCeiling } from '@shared/permission-modes'
 import { isGeminiUntrustedFolderError } from '@shared/project-config-consent'
 import { cacheExpiry, knownExpiry, shouldShowCacheDropNotice } from '@shared/prompt-cache'
+import { isUsableExistingWorktree, runningSessionsInWorktree } from '@shared/existing-worktree'
 import { visibleRewoundTurns } from '@shared/rewound-header'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { SwarmMemberInfo } from '@shared/swarm'
@@ -98,6 +99,7 @@ import {
   canStart,
   menuAgents,
   preparedConfig,
+  sameHarnessSwitchFallback,
   startConfig,
 } from '@renderer/features/session/new-session/start-options'
 import { loadKettuRoles, useKettuRoles } from '@renderer/stores/kettu-roles'
@@ -1098,8 +1100,25 @@ function ComposerInner({
           )
         : session.config
     }
-    return pendingEntry ? startConfig(pendingEntry, pending.values, { startMode: true }) : []
-  }, [pending, pendingEntry, session.agentId, session.config, mustSwitch])
+    if (!pendingEntry) return []
+    const ceiling =
+      isBotMain && ownBot ? botChatCeiling(ownBot, botChatOfSession(ownBot, sessionId)) : 'full'
+    const fallback = sameHarnessSwitchFallback(session.agentId, pending.agentId, session.config, {
+      ...(ceiling !== 'full'
+        ? { allowMode: (value) => botModeAllowedByCeiling(pending.agentId, value, ceiling) }
+        : {}),
+    })
+    return startConfig(pendingEntry, pending.values, { startMode: true, fallback })
+  }, [
+    pending,
+    pendingEntry,
+    session.agentId,
+    session.config,
+    mustSwitch,
+    isBotMain,
+    ownBot,
+    sessionId,
+  ])
   const root = useRef<HTMLDivElement>(null)
   const railAgents = useAgentsStore(
     useShallow((s) => {
@@ -1635,7 +1654,7 @@ function ComposerInner({
   }
   const botName = isBotMain ? (ownBot?.name ?? session.bot?.botName ?? '') : ''
   const botChat = ownBot ? botChatOfSession(ownBot, sessionId) : null
-  // Bot 对话复用原生权限模式选择器；外部群聊按入口上限置灰，并在菜单底部提示资源/入口护栏。
+  // Bot chats reuse the native permission mode picker; external group chats dim modes above their ceiling.
   const botCeiling = ownBot ? botChatCeiling(ownBot, botChat) : 'full'
   const botOutside = isBotOutsideChat(botChat)
   const modeAgentId = pending?.agentId ?? session.agentId
@@ -2121,6 +2140,7 @@ function ComposerInner({
         sameProtocol,
       })
         .then(() => {
+          if (providerReqSeq.current !== reqSeq) return true
           if (nextView === null && model && selection.modelId) {
             return set(model.id, selection.modelId)
           }
@@ -2147,6 +2167,7 @@ function ComposerInner({
         sameProtocol: false,
       })
         .then(() => {
+          if (providerReqSeq.current !== reqSeq) return true
           if (nextView === null && model && selection.modelId) {
             return set(model.id, selection.modelId)
           }
@@ -2177,6 +2198,7 @@ function ComposerInner({
         sameProtocol: true,
       })
         .then(() => {
+          if (providerReqSeq.current !== reqSeq) return true
           if (nextView === null && model && selection.modelId) {
             return set(model.id, selection.modelId)
           }
@@ -2216,6 +2238,7 @@ function ComposerInner({
         sameProtocol: false,
       })
         .then(() => {
+          if (providerReqSeq.current !== reqSeq) return true
           if (prevView === null && model?.pending) {
             return set(model.id, String(model.value))
           }
@@ -2231,6 +2254,7 @@ function ComposerInner({
     if (!current) return
     setProviderSwitch(null)
     if (current.mode === 'same-protocol') {
+      const reqSeq = ++providerReqSeq.current
       const prevView: SessionProviderView | null =
         current.previousTarget.kind === 'provider'
           ? {
@@ -2239,11 +2263,16 @@ function ComposerInner({
               model: current.previousTarget.model,
             }
           : null
+      setOptimisticProvider(prevView)
       void host('sessions.setProvider', {
         sessionId,
         provider: prevView,
         sameProtocol: true,
-      }).catch((e: unknown) => setConfigError(errorMessage(e)))
+      })
+        .catch((e: unknown) => setConfigError(errorMessage(e)))
+        .finally(() => {
+          if (providerReqSeq.current === reqSeq) setOptimisticProvider(undefined)
+        })
     }
   }
 
@@ -3055,20 +3084,41 @@ function ComposerInner({
       stash.clearAll,
     ],
   )
+  const otherWorktreeRunningCount = useSessionsStore((s) => {
+    const wt = s.byId[sessionId]?.worktree
+    if (!wt || !isUsableExistingWorktree(wt)) return 0
+    return runningSessionsInWorktree(Object.values(s.byId), wt.path, sessionId)
+  })
   const topTray = useMemo(
     () => (
-      <ComposerTopTray
-        sessionId={sessionId}
-        state={trayState}
-        agentId={trayAgentId}
-        hostId={trayHostId}
-        showComputer={trayShowComputer}
-        showBackground={trayShowBackground}
-        swarmWorker={swarmWorker}
-        stash={trayStash}
-      />
+      <>
+        {otherWorktreeRunningCount > 0 && (
+          <div
+            role="status"
+            data-slot="worktree-running-warning"
+            className="flex items-start gap-1.75 px-3 py-2 text-meta text-warning"
+          >
+            <Glyph icon={Alert02Icon} size={13} className="mt-0.5 shrink-0" />
+            <span className="min-w-0">
+              {tSession('worktree.folderRunningWarning', { count: otherWorktreeRunningCount })}
+            </span>
+          </div>
+        )}
+        <ComposerTopTray
+          sessionId={sessionId}
+          state={trayState}
+          agentId={trayAgentId}
+          hostId={trayHostId}
+          showComputer={trayShowComputer}
+          showBackground={trayShowBackground}
+          swarmWorker={swarmWorker}
+          stash={trayStash}
+        />
+      </>
     ),
     [
+      otherWorktreeRunningCount,
+      tSession,
       sessionId,
       trayState,
       trayAgentId,

@@ -281,13 +281,15 @@ export function SessionWorkspacePopoverContent({
   const fmName = fileManagerName()
 
   const openWithTarget = async (target: WorkspaceOpenTarget) => {
+    const externalPath = model.localExternalTarget
+    if (!externalPath) return
     try {
       if (target.kind === 'file-manager') {
-        await window.kettu.shell.showItem(model.targetFolder)
+        await window.kettu.shell.showItem(externalPath)
         writePreferredOpenTarget(FILE_MANAGER_TARGET_ID)
         setPreferredTargetId(FILE_MANAGER_TARGET_ID)
       } else {
-        await window.kettu.editors.open(target.app.id, model.targetFolder)
+        await window.kettu.editors.open(target.app.id, externalPath)
         writePreferredOpenTarget(target.app.id)
         setPreferredTargetId(target.app.id)
         setEditorList((prev) => (prev ? { ...prev, last: target.app.id } : prev))
@@ -300,8 +302,10 @@ export function SessionWorkspacePopoverContent({
   }
 
   const chooseCustomApp = async () => {
+    const externalPath = model.localExternalTarget
+    if (!externalPath) return
     try {
-      const picked = await window.kettu.editors.choose(model.targetFolder)
+      const picked = await window.kettu.editors.choose(externalPath)
       if (!picked) return
       writePreferredOpenTarget(picked.id)
       setPreferredTargetId(picked.id)

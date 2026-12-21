@@ -54,7 +54,6 @@
   "sentBack": {
     "byYou": "你退回的",
     "byStep": "{{step}} 退回的",
-    "left_one": "还能退回 {{count}} 次",
     "left_other": "还能退回 {{count}} 次",
     "last": "这是最后一次能退回",
     "more": "展开全部",
@@ -111,7 +110,7 @@
     "title": "{{step}} 在等你审阅",
     "reported": "{{agent}} 上报了 {{outcome}}。",
     "version": "第 {{version}} 版 · 在右边打开",
-    "comments_one": "退回时，你在文档上的评论会一起交回给 {{agent}}",
+    "commentsSingle": "退回时，你在文档上的评论会一起交回给 {{agent}}",
     "comments_other": "退回时，你在文档上的 {{count}} 条评论会一起交回给 {{agent}}",
     "notePlaceholder": "退回时，写下要 {{agent}} 改什么",
     "sendBackEmpty": "退回前写一句要改什么，或者在文档上留评论。",
@@ -135,6 +134,12 @@
     "limit": "{{agent}} 的套餐额度用完了。",
     "limitAt": "{{agent}} 的套餐额度用完了。到 {{time}} 自动开始，除非你固定别的智能体。",
     "limitAtHeld": "{{agent}} 的套餐额度用完了。到 {{time}} 自动接着做，除非你固定别的智能体。",
+    "limitColdCache": "{{agent}} 的套餐额度用完了。因提示词缓存将过期，步骤不会自动接着做；可重置后手动重试，或固定别的智能体。",
+    "limitColdCacheWithTokens": "{{agent}} 的套餐额度用完了。当前上下文约 {{tokens}} tokens，提示词缓存将过期，步骤不会自动接着做；可重置后手动重试，或固定别的智能体。",
+    "limitColdCacheAt": "{{agent}} 的套餐额度用完了（预计 {{time}} 重置）。届时提示词缓存将过期，步骤不会自动接着做；可等重置后手动重试，或固定别的智能体。",
+    "limitColdCacheAtWithTokens": "{{agent}} 的套餐额度用完了（预计 {{time}} 重置）。当前上下文约 {{tokens}} tokens，届时提示词缓存将过期，步骤不会自动接着做；可等重置后手动重试，或固定别的智能体。",
+    "limitColdCacheReset": "{{agent}} 的套餐额度已过重置时间，因等待期间提示词缓存已过期，未自动接着做；可手动重试继续，或固定别的智能体。",
+    "limitColdCacheResetWithTokens": "{{agent}} 的套餐额度已过重置时间，因等待期间提示词缓存已过期（上下文约 {{tokens}} tokens），未自动接着做；可手动重试继续，或固定别的智能体。",
     "disabled": "{{agent}} 已关闭。",
     "removed": "{{agent}} 已被移除。",
     "harness": "{{agent}} 不能执行工作流步骤。",
@@ -206,7 +211,6 @@
   },
   "merge": {
     "title": "结束时需求的分支没能合并",
-    "body_one": "{{count}} 个文件有冲突。在需求的工作树里解决后重试。",
     "body_other": "{{count}} 个文件有冲突。在需求的工作树里解决后重试。"
   },
   "retry": {
@@ -271,9 +275,7 @@
     "version": "第 {{version}} 版"
   },
   "steps": {
-    "sentBack_one": "退回 {{count}} 次",
     "sentBack_other": "退回 {{count}} 次",
-    "rounds_one": "{{count}} 轮",
     "rounds_other": "{{count}} 轮",
     "notRun": "没有运行"
   },

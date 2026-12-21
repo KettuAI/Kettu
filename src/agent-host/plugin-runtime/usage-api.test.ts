@@ -496,4 +496,36 @@ describe('usage.limits.list cached snapshot reading, multi-account stability and
     expect(extraUsage.windows[0]?.extraUsage).toBe(true)
     expect(extraUsage.status).toBe('warning')
   })
+
+  it('orders returned accounts by host agentOrder with unlisted agents falling back to default order (#6455)', () => {
+    const calls = usageCalls({
+      hostId: () => 'host-order-test',
+      agentOrder: () => ['antigravity~work', 'codex'],
+      cachedLimits: () => [
+        makeSnapshot({
+          agentId: 'claude-code',
+          harnessId: 'claude-code',
+          agentName: 'Claude Code',
+        }),
+        makeSnapshot({ agentId: 'codex', harnessId: 'codex', agentName: 'Codex' }),
+        makeSnapshot({
+          agentId: 'antigravity',
+          harnessId: 'antigravity',
+          agentName: 'Google Antigravity',
+        }),
+        makeSnapshot({
+          agentId: 'antigravity~work',
+          harnessId: 'antigravity',
+          agentName: 'Antigravity Work',
+        }),
+      ],
+    })
+    const result = calls['usage.limits.list']!.run(CONTEXT, []) as PluginUsageLimitsListResult
+    expect(result.accounts.map((a) => a.agentId)).toEqual([
+      'antigravity~work',
+      'codex',
+      'claude-code',
+      'antigravity',
+    ])
+  })
 })

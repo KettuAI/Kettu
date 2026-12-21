@@ -15,6 +15,8 @@ export interface PluginUsageDeps {
   hostId(): string
   /** Pure read-only cached quota snapshots (never triggers upstream provider requests). */
   cachedLimits(agentId?: AgentId): readonly CachedAgentUsageSnapshot[]
+  /** Persisted user-defined display order of agents on this host. */
+  agentOrder?: () => readonly AgentId[] | undefined
 }
 
 /** One sanitized subscription quota window returned by `usage.limits.list`. */
@@ -257,7 +259,10 @@ export function usageCalls(deps?: PluginUsageDeps): Record<string, PluginApiCall
         const hostId = stableHostId(deps.hostId())
         const raw = deps.cachedLimits(agentId)
         const order = new Map(
-          sortAgentIds(raw.map((entry) => entry.agentId)).map((id, index) => [id, index]),
+          sortAgentIds(
+            raw.map((entry) => entry.agentId),
+            deps.agentOrder?.(),
+          ).map((id, index) => [id, index]),
         )
         const accounts = [...raw]
           .sort((a, b) => (order.get(a.agentId) ?? 0) - (order.get(b.agentId) ?? 0))

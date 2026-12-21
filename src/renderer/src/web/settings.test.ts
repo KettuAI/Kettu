@@ -156,26 +156,30 @@ describe('WebSettings webRemoteAdmin delegation (#4426)', () => {
     const storage = memoryStorage()
     const first = new WebSettings(storage, 10)
     expect(first.current().appearance.sidebarPins).toBe('byHost')
+    expect(first.current().appearance.sidebarBots).toBe('byHost')
     expect(first.current().appearance.projectSort).toBe('manual')
 
     const updated = await first.update({
-      appearance: { sidebarPins: 'global', projectSort: 'activity' },
+      appearance: { sidebarPins: 'global', sidebarBots: 'global', projectSort: 'activity' },
     })
     expect(updated.appearance.sidebarPins).toBe('global')
+    expect(updated.appearance.sidebarBots).toBe('global')
     expect(updated.appearance.projectSort).toBe('activity')
 
     const reloaded = new WebSettings(storage, 10)
     expect(reloaded.current().appearance.sidebarPins).toBe('global')
+    expect(reloaded.current().appearance.sidebarBots).toBe('global')
     expect(reloaded.current().appearance.projectSort).toBe('activity')
 
     storage.setItem(
       'kettu.settings',
       JSON.stringify({
-        appearance: { sidebarPins: 'bogus', projectSort: 'bogus' },
+        appearance: { sidebarPins: 'bogus', sidebarBots: 'bogus', projectSort: 'bogus' },
       }),
     )
     const fallback = new WebSettings(storage, 10)
     expect(fallback.current().appearance.sidebarPins).toBe('byHost')
+    expect(fallback.current().appearance.sidebarBots).toBe('byHost')
     expect(fallback.current().appearance.projectSort).toBe('manual')
   })
 
@@ -237,5 +241,35 @@ describe('WebSettings webRemoteAdmin delegation (#4426)', () => {
     storage.setItem('kettu.settings', JSON.stringify({ appearance: { sidebarStyle: 'bogus' } }))
     const fallback = new WebSettings(storage, 10)
     expect(fallback.current().appearance.sidebarStyle).toBe('classic')
+  })
+
+  it('persists and sanitizes client-local hostWorkspaces in browser storage (#5003)', async () => {
+    const storage = memoryStorage()
+    const first = new WebSettings(storage, 10)
+    expect(first.current().hostWorkspaces).toEqual([])
+
+    const workspaces = [
+      { id: 'company', name: 'Company', hostIds: ['this-computer', 'corp-1'] },
+      { id: 'home', name: 'Home', hostIds: ['home-1'] },
+    ]
+    const updated = await first.update({ hostWorkspaces: workspaces })
+    expect(updated.hostWorkspaces).toEqual(workspaces)
+
+    const reloaded = new WebSettings(storage, 10)
+    expect(reloaded.current().hostWorkspaces).toEqual(workspaces)
+
+    storage.setItem(
+      'kettu.settings',
+      JSON.stringify({
+        hostWorkspaces: [
+          { id: 'bad id!', name: 'Bad', hostIds: [] },
+          { id: 'home', name: '  Home  ', hostIds: ['home-1', 'home-1'] },
+        ],
+      }),
+    )
+    const sanitized = new WebSettings(storage, 10)
+    expect(sanitized.current().hostWorkspaces).toEqual([
+      { id: 'home', name: 'Home', hostIds: ['home-1'] },
+    ])
   })
 })

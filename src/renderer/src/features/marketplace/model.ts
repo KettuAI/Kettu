@@ -21,6 +21,7 @@ import {
   type CommunityItem,
   type CommunityStanding,
 } from '@shared/market-community'
+import { resolveCatalogServerEntry } from '@shared/marketplace-discover'
 import { compareVersions } from '@shared/market-publish'
 import { BUILTIN_THEME_ID } from '@shared/themes'
 import { basename } from '@renderer/lib/format'
@@ -102,14 +103,9 @@ export function fromKept(server: MarketServer): Listing {
 
 export { homeShort, parentPath } from '@shared/marketplace-import'
 
-/** The catalog's entry for a server, from its sections or the last search. */
+/** The catalog's entry for a server, from its sections, current/previous search, or opened snapshot. */
 export function catalogEntry(scope: HostScope, id: string): CatalogServer | null {
-  const { catalog, search } = scope.useMarketplaceStore.getState()
-  return (
-    catalogServers(catalog).find((item) => item.id === id) ??
-    search?.result?.items.find((item) => item.id === id) ??
-    null
-  )
+  return resolveCatalogServerEntry(scope.useMarketplaceStore.getState(), id)
 }
 
 /** The listing of `id`: the catalog's entry where there is one, else the server Kettu keeps. */

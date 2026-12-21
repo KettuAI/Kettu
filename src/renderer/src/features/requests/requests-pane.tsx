@@ -25,6 +25,7 @@ import {
   foldedBytes,
   inputTotal,
   requestsSummaryMetric,
+  resolveRequestRawView,
   type LastRequest,
   type ModelRequest,
   type RequestActionKind,
@@ -1026,15 +1027,17 @@ function rawText(records: unknown[], folded: (n: number) => string): string {
 function RawJson({ sessionId, raw }: { sessionId: string; raw: string }) {
   const { t } = useTranslation('requests')
   const { t: ts } = useTranslation('session')
-  const { value, error, full, showFull } = useRequestRaw(sessionId, raw)
+  const { value, error, fullError, loadingFull, full, showFull } = useRequestRaw(sessionId, raw)
   const [linesFolded, setLinesFolded] = useState(true)
   const [copied, setCopied] = useState(false)
-  if (error) return <p className="kr-error">{error}</p>
-  if (!value) return <Skeleton className="kr-skel-raw" />
-  const code = rawText(value.records, (n) => `… ${bytes(n)} folded`)
+  const view = resolveRequestRawView({ value, error, fullError, loadingFull })
+  if (view.kind === 'error') return <p className="kr-error">{view.error}</p>
+  if (view.kind === 'loading') return <Skeleton className="kr-skel-raw" />
+  const code = rawText(view.value.records, (n) => `… ${bytes(n)} folded`)
   const { shown, hidden } = foldLines(code, linesFolded)
   const copy = () => {
-    full()
+    const loadWhole = view.value.folded ? full() : Promise.resolve(view.value)
+    loadWhole
       .then((whole) => navigator.clipboard.writeText(JSON.stringify(whole.records, null, 2)))
       .then(() => {
         setCopied(true)
@@ -1051,9 +1054,18 @@ function RawJson({ sessionId, raw }: { sessionId: string; raw: string }) {
         <>
           <span className="block-frame-lang">json</span>
           <BlockSpacer />
-          {value.folded && (
-            <Button size="xs" variant="quiet" onClick={showFull}>
-              {t('detail.showFull')}
+          {view.fullAction !== null && (
+            <Button
+              size="xs"
+              variant="quiet"
+              disabled={view.fullAction === 'loading'}
+              onClick={showFull}
+            >
+              {view.fullAction === 'loading'
+                ? t('detail.reading')
+                : view.fullAction === 'retry'
+                  ? t('error.retry')
+                  : t('detail.showFull')}
             </Button>
           )}
           <BlockAction label={copied ? t('detail.copied') : t('detail.copy')} onClick={copy}>
@@ -1062,6 +1074,12 @@ function RawJson({ sessionId, raw }: { sessionId: string; raw: string }) {
         </>
       }
     >
+      {view.fullError !== null && (
+        <p role="alert" className="kr-raw-error">
+          <Glyph icon={Alert02Icon} size={13} />
+          <span>{t('detail.showFullFailed', { error: view.fullError })}</span>
+        </p>
+      )}
       <CodeBlock code={shown} language="json" lineNumbers />
       {hidden > 0 || !linesFolded ? (
         <button

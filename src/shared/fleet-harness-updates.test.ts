@@ -1136,8 +1136,10 @@ describe('deriveFleetCombinedView & self restart holding', () => {
       checkingAll: false,
       batchActive: true,
       extraRemoteBlocking: true,
+      extraRemoteBlockingHosts: ['Linux Box'],
     })
     expect(heldClients.shouldHoldSelfRestart).toBe(true)
+    expect(heldClients.selfRestartHoldHosts).toEqual(['Linux Box'])
     expect(heldClients.overallPhase).toBe('running')
 
     const settledClients = deriveFleetSummary([selfReadyNode], {
@@ -1146,7 +1148,61 @@ describe('deriveFleetCombinedView & self restart holding', () => {
       extraRemoteBlocking: false,
     })
     expect(settledClients.shouldHoldSelfRestart).toBe(false)
+    expect(settledClients.selfRestartHoldHosts).toEqual([])
     expect(settledClients.overallPhase).toBe('self_ready')
+
+    // A batch-participating ready remote host holds local restart while surfacing attention
+    // instead of an infinite running spinner.
+    const remoteReadyInBatch = deriveFleetNode({
+      id: 'h-win',
+      name: 'Windows-B',
+      platform: 'win32',
+      isSelf: false,
+      currentVersion: '0.1.60',
+      connection: { state: 'online', relay: 'self' },
+      hasSsh: false,
+      hostInfo: null,
+      status: {
+        current: '0.1.60',
+        mode: 'install',
+        readOnly: false,
+        dismissed: null,
+        updatedFrom: null,
+        restartWhenIdle: null,
+        phase: 'ready',
+        state: { kind: 'ready', version: '0.1.61' },
+      },
+      sshUpdate: null,
+      restartSession: null,
+      completedFromVersion: null,
+      completedToVersion: null,
+      localError: null,
+      busySessions: 0,
+      fleetLatestVersion: '0.1.61',
+      inBatch: true,
+      batchSkipped: false,
+      now: 1_700_000_000_000,
+    })
+    const batchReadyClients = deriveFleetSummary([selfReadyNode, remoteReadyInBatch], {
+      checkingAll: false,
+      batchActive: true,
+    })
+    const emptyHarnesses = deriveFleetHarnessSummary({
+      hosts: [],
+      waiting: [],
+      queued: [],
+      installing: [],
+      batch: [],
+    })
+    const batchReadyView = deriveFleetCombinedView(batchReadyClients, emptyHarnesses, {
+      dismissedKey: null,
+      batchActive: true,
+    })
+    expect(batchReadyClients.shouldHoldSelfRestart).toBe(true)
+    expect(batchReadyClients.selfRestartHoldHosts).toEqual(['Windows-B'])
+    expect(batchReadyClients.overallPhase).toBe('attention')
+    expect(batchReadyView.overallPhase).toBe('attention')
+    expect(batchReadyView.shouldShowSidebar).toBe(true)
   })
 
   it('excludes non-participating available/ready Kettu clients from totalScope and progressPercent when retrying a single failed harness (#6131)', () => {

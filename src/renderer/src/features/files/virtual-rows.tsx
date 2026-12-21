@@ -6,14 +6,17 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react'
+import {
+  DEFAULT_VIRTUAL_ROW_HEIGHT,
+  VIRTUAL_ROW_OVERSCAN,
+  computeRevealRowScrollTop,
+  computeVirtualWindow,
+  nextVirtualViewport,
+  resolveVirtualRowHeight,
+  shouldTriggerVirtualReveal,
+} from '@shared/virtual-rows'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { cn } from '@renderer/lib/utils'
-
-// Rows are --control-height tall, as the tree's rows, read once from the theme.
-const ROW = parseFloat(
-  getComputedStyle(document.documentElement).getPropertyValue('--control-height'),
-)
-const OVERSCAN = 8
 
 /**
  * A key on a row of a list that is one Tab stop: the row to move to, or null to leave the key
@@ -22,24 +25,32 @@ const OVERSCAN = 8
 export type RowKey = (index: number, event: KeyboardEvent) => number | null
 
 /** Scrolls the list just enough to show the row. */
-function revealRow(el: HTMLElement, index: number, rowHeight: number): void {
+function revealRow(el: HTMLElement, index: number, rowHeight: number, count: number): void {
   const style = getComputedStyle(el)
-  const top = parseFloat(style.paddingTop) + index * rowHeight
-  const bottom = top + rowHeight + parseFloat(style.paddingBottom)
-  if (top < el.scrollTop) el.scrollTop = top
-  else if (bottom > el.scrollTop + el.clientHeight) el.scrollTop = bottom - el.clientHeight
+  const target = computeRevealRowScrollTop({
+    scrollTop: el.scrollTop,
+    clientHeight: el.clientHeight,
+    paddingTop: parseFloat(style.paddingTop),
+    paddingBottom: parseFloat(style.paddingBottom),
+    index,
+    rowHeight,
+    count,
+  })
+  if (target !== null) el.scrollTop = target
 }
 
 /**
  * A scrolling list of fixed-height rows that renders only those near the view, so a project of
- * tens of thousands of files scrolls like a short one. `scrollTo` brings a row into view. With
- * `roving`, the list is one Tab stop: `children` gets each row's `tabIndex`, and the arrow keys
- * move between rows.
+ * tens of thousands of files scrolls like a short one. `scrollTo` brings a row into view; when
+ * `scrollKey` is supplied, each non-null reveal key runs once so unrelated list updates never yank
+ * the user's scroll position. With `roving`, the list is one Tab stop: `children` gets each row's
+ * `tabIndex`, and the arrow keys move between rows.
  */
 export function VirtualRows({
   count,
   scrollTo,
-  rowHeight = ROW,
+  scrollKey,
+  rowHeight = DEFAULT_VIRTUAL_ROW_HEIGHT,
   className,
   initialScroll = 0,
   onScrollTop,
@@ -51,6 +62,8 @@ export function VirtualRows({
 }: {
   count: number
   scrollTo?: number | null
+  /** Monotonic reveal token; when provided, `scrollTo` only scrolls once per non-null key. */
+  scrollKey?: string | number | null
   /** Every row's height, when it is not the tree's. */
   rowHeight?: number
   className?: string
@@ -63,31 +76,34 @@ export function VirtualRows({
   label?: string
   children: (index: number, tabIndex: number | undefined) => ReactNode
 }) {
+  const effectiveRowHeight = resolveVirtualRowHeight(rowHeight)
   const box = useRef<HTMLDivElement>(null)
   const rowsBox = useRef<HTMLDivElement>(null)
-  const rowHeightRef = useRef(rowHeight)
+  const rowHeightRef = useRef(effectiveRowHeight)
+  const lastObservedHeight = useRef(0)
+  const lastObservedScrollTop = useRef(initialScroll)
+  const revealedKeyRef = useRef<string | number | null>(null)
   useLayoutEffect(() => {
-    rowHeightRef.current = rowHeight
-  }, [rowHeight])
+    rowHeightRef.current = effectiveRowHeight
+  }, [effectiveRowHeight])
   const [startTop] = useState(initialScroll)
   const [view, setView] = useState({ top: initialScroll, height: 0 })
   const updateView = (top: number, height: number): void => {
     const rh = rowHeightRef.current
-    setView((prev) => {
-      const prevFirst = Math.max(0, Math.floor(prev.top / rh) - OVERSCAN)
-      const prevEnd = Math.ceil((prev.top + prev.height) / rh) + OVERSCAN
-      const nextFirst = Math.max(0, Math.floor(top / rh) - OVERSCAN)
-      const nextEnd = Math.ceil((top + height) / rh) + OVERSCAN
-      if (prevFirst === nextFirst && prevEnd === nextEnd) return prev
-      return { top, height }
-    })
+    setView((prev) => nextVirtualViewport(prev, top, height, rh, VIRTUAL_ROW_OVERSCAN))
   }
   // The row that holds the list's Tab stop: the one shown with the open file, else the last used.
+  const followToken =
+    scrollKey !== undefined
+      ? scrollKey !== null && scrollTo !== null && scrollTo !== undefined
+        ? scrollKey
+        : null
+      : (scrollTo ?? null)
   const [active, setActive] = useState(scrollTo ?? 0)
-  const [followed, setFollowed] = useState(scrollTo)
-  if (scrollTo !== followed) {
-    setFollowed(scrollTo)
-    if (scrollTo !== null && scrollTo !== undefined) setActive(scrollTo)
+  const [followed, setFollowed] = useState<string | number | null>(followToken)
+  if (followToken !== followed) {
+    setFollowed(followToken)
+    if (followToken !== null && scrollTo !== null && scrollTo !== undefined) setActive(scrollTo)
   }
   // A row moved to by key, focused once the scroll has drawn it.
   const focusing = useRef<number | null>(null)
@@ -101,7 +117,13 @@ export function VirtualRows({
     const el = box.current
     if (!el) return
     const sync = () => {
-      updateView(el.scrollTop, el.clientHeight)
+      const height = el.clientHeight
+      if (height <= 0) return
+      const top = el.scrollTop
+      if (height === lastObservedHeight.current && top === lastObservedScrollTop.current) return
+      lastObservedHeight.current = height
+      lastObservedScrollTop.current = top
+      updateView(top, height)
     }
     const resizeDefer = createShellResizeDeferrer(el, sync)
     const observer = new ResizeObserver(() => {
@@ -115,14 +137,36 @@ export function VirtualRows({
     }
   }, [])
 
+  const hasHeight = view.height > 0
   useEffect(() => {
     const el = box.current
-    if (!el || scrollTo === null || scrollTo === undefined) return
-    revealRow(el, scrollTo, rowHeight)
-  }, [scrollTo, rowHeight])
+    if (!el) return
+    const effectiveKey = scrollKey !== undefined ? scrollKey : (scrollTo ?? null)
+    if (effectiveKey === null) {
+      revealedKeyRef.current = null
+      return
+    }
+    if (
+      !shouldTriggerVirtualReveal({
+        scrollTo,
+        scrollKey,
+        lastRevealedKey: revealedKeyRef.current,
+        count,
+        clientHeight: el.clientHeight,
+      })
+    ) {
+      return
+    }
+    revealedKeyRef.current = effectiveKey
+    revealRow(el, scrollTo!, effectiveRowHeight, count)
+  }, [scrollTo, scrollKey, effectiveRowHeight, count, hasHeight])
 
-  const first = Math.max(0, Math.floor(view.top / rowHeight) - OVERSCAN)
-  const last = Math.min(count, Math.ceil((view.top + view.height) / rowHeight) + OVERSCAN)
+  const { first, last, totalHeight, offsetY } = computeVirtualWindow(
+    view,
+    count,
+    effectiveRowHeight,
+    VIRTUAL_ROW_OVERSCAN,
+  )
   const rows: ReactNode[] = []
   for (let i = first; i < last; i++) {
     rows.push(children(i, roving ? (i === current ? 0 : -1) : undefined))
@@ -145,14 +189,14 @@ export function VirtualRows({
   const moveTo = (index: number): void => {
     const next = Math.max(0, Math.min(count - 1, index))
     setActive(next)
-    if (box.current) revealRow(box.current, next, rowHeight)
+    if (box.current) revealRow(box.current, next, effectiveRowHeight, count)
     if (!focusRow(next)) focusing.current = next
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (!roving || count === 0 || event.altKey || event.metaKey || event.ctrlKey) return
     if (event.nativeEvent.isComposing) return
-    const page = Math.max(1, Math.floor((box.current?.clientHeight ?? 0) / rowHeight) - 1)
+    const page = Math.max(1, Math.floor((box.current?.clientHeight ?? 0) / effectiveRowHeight) - 1)
     let next: number | null
     if (event.key === 'ArrowDown') next = current + 1
     else if (event.key === 'ArrowUp') next = current - 1
@@ -173,9 +217,15 @@ export function VirtualRows({
       aria-label={label}
       // While its row is scrolled away, the list itself takes the Tab stop and hands it on.
       tabIndex={roving && !drawn && count > 0 ? 0 : undefined}
-      className={cn('min-h-0 overflow-y-auto overscroll-contain', className)}
+      className={cn(
+        'min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain [overflow-anchor:none]',
+        className,
+      )}
       onScroll={(event) => {
         const { scrollTop, clientHeight } = event.currentTarget
+        if (clientHeight <= 0) return
+        lastObservedHeight.current = clientHeight
+        lastObservedScrollTop.current = scrollTop
         updateView(scrollTop, clientHeight)
         onScrollTop?.(scrollTop)
       }}
@@ -194,11 +244,11 @@ export function VirtualRows({
       }}
     >
       {/* Never shrunk by a flex list around it, so the list scrolls its whole length. */}
-      <div className="relative shrink-0" style={{ height: count * rowHeight }}>
+      <div className="relative shrink-0" style={{ height: totalHeight }}>
         <div
           ref={rowsBox}
           className="absolute inset-x-0 top-0"
-          style={{ transform: `translateY(${first * rowHeight}px)` }}
+          style={{ transform: `translateY(${offsetY}px)` }}
         >
           {rows}
         </div>

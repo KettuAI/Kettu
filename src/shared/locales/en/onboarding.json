@@ -61,6 +61,11 @@
     "start": "Start using Kettu",
     "noneTitle": "Add your first agent",
     "noneLead": "Install one here, or install it in your terminal and come back to re-detect.",
+    "failedTitle": "Couldn't read your agents",
+    "failedLead": "Try again, or skip for now and check Settings › Agents later.",
+    "failed": "Couldn't load the agent list",
+    "failedHint": "The local agent service didn't respond.",
+    "retry": "Try again",
     "skip": "Skip for now",
     "loading": "Looking for agents on this computer…"
   },

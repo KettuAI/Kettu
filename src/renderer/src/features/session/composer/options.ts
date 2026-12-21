@@ -1,9 +1,48 @@
 import type { KeyboardEvent } from 'react'
+import { CODEX_COLLABORATION_OPTION_ID } from '@shared/permission-modes'
 import type { ConfigOption } from '@shared/thread'
 import type { SelectOption } from './levels'
 
 export const isSelect = (o: ConfigOption | undefined): o is SelectOption =>
   !!o && o.type === 'select' && !!o.choices?.length
+
+export interface ExtraSelectOptions {
+  left: SelectOption[]
+  right: SelectOption[]
+}
+
+/**
+ * Splits secondary select options (such as Codex's collaboration mode) into the composer's
+ * left (`start`) and right (`extra`) control slots, excluding primary mode/model/effort controls
+ * and model-menu options (`model_config`).
+ */
+export function composerExtraSelectOptions(
+  config: readonly ConfigOption[] | null | undefined,
+  primary: {
+    modeId?: string
+    modelId?: string
+    effortId?: string
+  },
+  options?: {
+    /** Workflow mode omits Codex collaboration mode because workflow runs never enter plan mode. */
+    workflowMode?: boolean
+  },
+): ExtraSelectOptions {
+  if (!config || config.length === 0) return { left: [], right: [] }
+  const others = config.filter(
+    (o): o is SelectOption =>
+      isSelect(o) &&
+      o.id !== primary.modeId &&
+      o.id !== primary.modelId &&
+      o.id !== primary.effortId &&
+      o.category !== 'model_config' &&
+      !(options?.workflowMode && o.id === CODEX_COLLABORATION_OPTION_ID),
+  )
+  return {
+    left: others.filter((o) => o.category === 'other'),
+    right: others.filter((o) => o.category !== 'other'),
+  }
+}
 
 /** The cycling keys of the composer, kept with the controls they step through. */
 export function onCycleKeys(

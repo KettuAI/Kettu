@@ -1,6 +1,7 @@
 import type { AccountStatus } from '@shared/account'
 import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import type { ReconciledExternalCard } from '@shared/external-quotas'
+import { resolveChosenHostFilter, type HostWorkspace } from '@shared/host-workspaces'
 import type { AgentId, ConfigOption, HarnessId } from '@shared/thread'
 import type { UpdateStatus } from '@shared/updates'
 import { platformName } from '@shared/platform'
@@ -20,7 +21,6 @@ import type { UpdateItem } from '@renderer/features/updates/card-model'
 import { limitLevel, orderPlanWindows, type LimitLevel } from '@renderer/lib/plan-limit'
 import type { AccountAgent, CardResets } from '@renderer/lib/plan-readings'
 import { planTier } from '@renderer/lib/plan-tier'
-import { ONLINE_HOSTS, THIS_COMPUTER } from '@renderer/stores/view'
 
 export { joinPlanTier, planTier } from '@renderer/lib/plan-tier'
 export { formatPlanPoolTitle, type PlanCardModelGroup, type RingWindow }
@@ -538,10 +538,13 @@ export function fullWidthCards(cards: readonly PlanCard[]): boolean[] {
   return wide
 }
 
-/** 解析当前生效的主机筛选值：单台主机、本机、`ONLINE_HOSTS`（在线电脑）或 `null`（全部电脑）。 */
-export function chosenHost(filter: string | null, hostIds: readonly string[]): string | null {
-  if (filter === null || filter === THIS_COMPUTER || filter === ONLINE_HOSTS) return filter
-  return hostIds.includes(filter) ? filter : null
+/** Resolves the active host filter choice against known remote hosts and saved workspaces. */
+export function chosenHost(
+  filter: string | null,
+  hostIds: readonly string[],
+  workspaces: readonly HostWorkspace[] = [],
+): string | null {
+  return resolveChosenHostFilter(filter, hostIds, workspaces)
 }
 
 /** "macOS 26.1" or "Windows 11" from the system as a bug report names it. */

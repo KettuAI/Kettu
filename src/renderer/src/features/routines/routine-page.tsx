@@ -23,6 +23,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { Project } from '@shared/agent-host'
+import { botRoutineGrantLevel } from '@shared/bot-routine-workspace'
 import { sortBotsByPriority } from '@shared/bot-sidebar-dedupe'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import { resolveRoutineBot } from '@shared/routine-bot'
@@ -87,6 +88,7 @@ import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-hos
 import { basename } from '@renderer/lib/format'
 import { botHost, errorMessage, routineHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { platform } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -97,6 +99,7 @@ import {
 } from '@renderer/stores/agent-options'
 import { agentName, agentsOn, useAgentsStore, type AgentsStore } from '@renderer/stores/agents'
 import { botsOn, useBotsStore } from '@renderer/stores/bots'
+import { hostPlatformById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
@@ -163,6 +166,7 @@ export default function RoutinePage({
   example,
   duplicate = null,
   botId = null,
+  projectPath = null,
 }: {
   routineId: string | null
   /** New routine's example to start from, when it opened from one. */
@@ -171,9 +175,16 @@ export default function RoutinePage({
   duplicate?: RoutineDuplicateDraft | null
   /** The Bot New routine starts named, when it opened from that Bot's settings. */
   botId?: string | null
+  /** The project New routine pre-fills, when it opened from a project folder menu. */
+  projectPath?: string | null
 }) {
   return routineId === null ? (
-    <NewRoutine example={example} duplicate={duplicate} bot={botId} />
+    <NewRoutine
+      example={example}
+      duplicate={duplicate}
+      bot={botId}
+      initialProjectPath={projectPath}
+    />
   ) : (
     <ExistingRoutine routineId={routineId} />
   )
@@ -632,10 +643,12 @@ function NewRoutine({
   example,
   duplicate,
   bot,
+  initialProjectPath,
 }: {
   example: RoutineExampleId | null
   duplicate: RoutineDuplicateDraft | null
   bot: string | null
+  initialProjectPath: string | null
 }) {
   const currentWindowHost = useWindowHost()
   // The host the window is narrowed to, whose projects and agents the routine takes; with every
@@ -646,6 +659,7 @@ function NewRoutine({
     example,
     duplicateSourceId: duplicate?.sourceId ?? null,
     botId: bot,
+    projectPath: initialProjectPath,
   })
   return (
     <NewRoutineForm
@@ -655,6 +669,7 @@ function NewRoutine({
       example={example}
       duplicate={duplicate}
       bot={bot}
+      initialProjectPath={initialProjectPath}
     />
   )
 }
@@ -665,12 +680,14 @@ function NewRoutineForm({
   example,
   duplicate,
   bot,
+  initialProjectPath,
 }: {
   fixedHost: string | null | undefined
   draftKey: string
   example: RoutineExampleId | null
   duplicate: RoutineDuplicateDraft | null
   bot: string | null
+  initialProjectPath: string | null
 }) {
   const { t } = useTranslation('routines')
   const away = useWindowHostAway() !== null
@@ -693,6 +710,7 @@ function NewRoutineForm({
       seed,
       copy: duplicate,
       bot,
+      projectPath: initialProjectPath,
       preferredProjectPaths: [shown && !shown.scratch ? shown.projectPath : null, view.projectPath],
       knownProjectPaths,
       resolveDefaultAgent: (targetHost) => readHostDefaultAgent(targetHost, agentsState),
@@ -759,7 +777,9 @@ function NewRoutineForm({
   const [botId, setBotId] = useState<string | null>(initial.form.botId)
   const [schedule, setSchedule] = useState<Schedule>(initial.form.schedule)
   const [scheduleProblem, setScheduleProblem] = useState<ScheduleProblem | null>(null)
+  const [scheduleValidatedAt, setScheduleValidatedAt] = useState<number | undefined>(undefined)
   const now = useNow()
+  const previewNow = scheduleValidatedAt !== undefined ? Math.max(now, scheduleValidatedAt) : now
 
   const markDirty = () => {
     dirtyRef.current = true
@@ -843,6 +863,7 @@ function NewRoutineForm({
     const liveWindowHost = windowHost()
     const liveFixedHost = liveWindowHost.kind === 'one' ? liveWindowHost.hostId : undefined
     const agentsState = useAgentsStore.getState()
+    const submitNow = Date.now()
     const validation = validateNewRoutineSubmission({
       fixedHost,
       liveFixedHost,
@@ -852,6 +873,8 @@ function NewRoutineForm({
       botId,
       readRoots,
       defaultHostId,
+      schedule,
+      now: submitNow,
       checkAgentAvailability: (candidateAgent, targetHost) =>
         checkHostAgentAvailability(agentsState, candidateAgent, targetHost),
       resolveBotHome,
@@ -859,7 +882,11 @@ function NewRoutineForm({
       hostOfPath,
     })
     if (!validation.ok) {
-      if (
+      if (validation.reason === 'invalid_schedule') {
+        setScheduleProblem(validation.scheduleProblem)
+        setScheduleValidatedAt(submitNow)
+        setError(t('routine.createMissingSchedule'))
+      } else if (
         validation.reason === 'project_host_mismatch' ||
         validation.reason === 'missing_project'
       ) {
@@ -920,6 +947,7 @@ function NewRoutineForm({
         ...(example ? { example } : {}),
         ...(duplicate ? { duplicate } : {}),
         ...(bot ? { botId: bot } : {}),
+        ...(initialProjectPath ? { projectPath: initialProjectPath } : {}),
       }}
       bar={
         <>
@@ -1074,14 +1102,24 @@ function NewRoutineForm({
             }}
             schedule={schedule}
             savedSchedule={null}
+            {...(scheduleValidatedAt !== undefined ? { scheduleValidatedAt } : {})}
             onSchedule={(nextSchedule) => {
               markDirty()
               setSchedule(nextSchedule)
             }}
-            onScheduleProblem={setScheduleProblem}
+            onScheduleProblem={(nextProblem) => {
+              setScheduleProblem(nextProblem)
+              if (nextProblem === null) {
+                setError((current) =>
+                  current === t('routine.createMissingSchedule') ? null : current,
+                )
+              }
+            }}
           />
           <RunsCard>
-            <RunsEmpty hint={firstRunHint(schedule, now)} />
+            <RunsEmpty
+              hint={scheduleProblem ? t('runsHint.new') : firstRunHint(schedule, previewNow)}
+            />
           </RunsCard>
         </div>
       </AwayContent>
@@ -1184,6 +1222,7 @@ function RoutineFields({
   onBotId,
   schedule,
   savedSchedule,
+  scheduleValidatedAt,
   done = false,
   timeZone,
   onSchedule,
@@ -1228,6 +1267,7 @@ function RoutineFields({
   onBotId: (botId: string | null) => void
   schedule: Schedule
   savedSchedule: Schedule | null
+  scheduleValidatedAt?: number
   /** A one-time routine that has run. */
   done?: boolean
   /** Host fallback IANA time zone for existing legacy schedules that store none. */
@@ -1238,6 +1278,9 @@ function RoutineFields({
   const { t } = useTranslation('routines')
   const { t: tBots } = useTranslation('bots')
   const projects = useProjectsStore((s) => s.projects)
+  const hostPlatform =
+    useHostPlatformsStore((s) => hostPlatformById(s, hostId)) ??
+    (hostId === null ? platform : 'linux')
   const hostOffline = useHostAway(hostId) !== null
   const botsById = useBotsStore((s) => s.byId)
   const botHomes = useBotsStore((s) => s.homes)
@@ -1264,6 +1307,10 @@ function RoutineFields({
     botsError,
     hostOffline,
   })
+  const botGrantLevel =
+    resolvedBot.bot !== null
+      ? botRoutineGrantLevel(resolvedBot.bot, projects, hostId, projectPath, hostPlatform)
+      : null
   const selectedBotValue = resolvedBot.scopedBotId ?? botId
   const hasSelectedBot =
     resolvedBot.bot !== null && hostBots.some((bot) => bot.id === resolvedBot.bot!.id)
@@ -1356,6 +1403,7 @@ function RoutineFields({
         saved={savedSchedule}
         done={done}
         {...(timeZone ? { timeZone } : {})}
+        {...(scheduleValidatedAt !== undefined ? { validatedAt: scheduleValidatedAt } : {})}
         onSchedule={onSchedule}
         {...(onScheduleProblem ? { onProblem: onScheduleProblem } : {})}
       />
@@ -1373,6 +1421,7 @@ function RoutineFields({
         allowSubsessions={allowSubsessions}
         onAllowSubsessions={onAllowSubsessions}
         botBound={botId !== null}
+        botGrantLevel={botGrantLevel}
       />
       <Head title={t('routine.limits')} />
       <div className="ui-sg-card">

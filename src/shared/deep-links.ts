@@ -4,6 +4,7 @@
 // projects; they NEVER execute prompts, register new projects, or mutate application state.
 
 import type { Project, SessionSummary } from './agent-host'
+import { sessionBelongsToProject } from './project-ownership'
 import { isKettuDeepLink } from './provider-links'
 
 /** Hard cap on navigation deep-link length to reject oversized payloads safely. */
@@ -296,13 +297,16 @@ export function resolveRegisteredProjectTarget<
 
   if (isValidProjectPath(rawId)) {
     const needle = normalizeNavigationProjectPath(rawId)
-    const match = inScope.find(
-      (project) =>
-        normalizeNavigationProjectPath(helpers.rawPath(project.path)) === needle ||
+    let match = inScope.find(
+      (project) => normalizeNavigationProjectPath(helpers.rawPath(project.path)) === needle,
+    )
+    if (!match) {
+      match = inScope.find((project) =>
         (project.folders ?? []).some(
           (folder) => normalizeNavigationProjectPath(helpers.rawPath(folder)) === needle,
         ),
-    )
+      )
+    }
     if (match) {
       return match.archivedAt != null
         ? { ok: false, reason: 'archived' }
@@ -357,19 +361,17 @@ export function pickProjectNavigationSession<
     SessionSummary,
     'id' | 'projectPath' | 'projectOwner' | 'archivedAt' | 'origin' | 'updatedAt' | 'scratch'
   >,
->(sessions: readonly S[], project: Pick<Project, 'path' | 'folders'>): S | null {
-  const ownedPaths = new Set<string>([project.path, ...(project.folders ?? [])])
+>(
+  sessions: readonly S[],
+  project: Pick<Project, 'path' | 'folders'>,
+  allProjects?: readonly Pick<Project, 'path' | 'folders'>[],
+): S | null {
   let best: S | null = null
   for (const session of sessions) {
     if (session.archivedAt !== null) continue
     if (session.scratch) continue
     if (session.origin === 'subagent' || session.origin === 'bot_main') continue
-    if (
-      !ownedPaths.has(session.projectPath) &&
-      (!session.projectOwner || !ownedPaths.has(session.projectOwner))
-    ) {
-      continue
-    }
+    if (!sessionBelongsToProject(session, project, allProjects)) continue
     if (!best || session.updatedAt > best.updatedAt) {
       best = session
     }

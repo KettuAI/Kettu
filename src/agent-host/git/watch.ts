@@ -109,6 +109,15 @@ export async function watchGitDir(options: GitDirWatchOptions): Promise<GitDirWa
   let pendingRefs = false
   let pendingWorktree = false
 
+  const clearTimer = (): void => {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+    pendingRefs = false
+    pendingWorktree = false
+  }
+
   const fire = (): void => {
     timer = null
     const change: GitDirChange = { refs: pendingRefs, worktree: pendingWorktree }
@@ -128,25 +137,32 @@ export async function watchGitDir(options: GitDirWatchOptions): Promise<GitDirWa
     timer.unref()
   }
 
+  const closeAll = (): void => {
+    for (const watcher of watchers.splice(0)) {
+      try {
+        watcher.close()
+      } catch {
+        // Ignore close errors while tearing down watchers.
+      }
+    }
+  }
+
   const add = (path: string, recursive: boolean, isRefsDir: boolean): void => {
     const watcher = watch(path, { recursive, persistent: false }, (_event, filename) => {
+      if (closed || !alive) return
       const name = filename === null ? null : filename.toString()
       if (!shouldIgnore(name)) trigger(classifyGitDirChange(name, isRefsDir))
     })
+    watchers.push(watcher)
     watcher.on('error', (error) => {
+      if (closed || !alive) return
       alive = false
-      watcher.close()
+      closeAll()
       options.onError(error)
       trigger({ refs: true, worktree: true })
     })
-    watchers.push(watcher)
   }
 
-  const closeAll = (): void => {
-    for (const watcher of watchers.splice(0)) watcher.close()
-  }
-
-  const dirs = [...new Set([options.gitDir, options.commonDir])]
   let mode: GitDirWatch['mode'] = 'recursive'
   try {
     add(options.gitDir, true, false)
@@ -155,50 +171,71 @@ export async function watchGitDir(options: GitDirWatchOptions): Promise<GitDirWa
       add(options.commonDir, false, false)
     }
   } catch {
-    // 当前平台不支持递归监听时回退到逐目录监听。
+    // Fall back to non-recursive per-directory watching when recursive watching fails.
     closeAll()
+    clearTimer()
     mode = 'fallback'
-    for (const dir of dirs) {
-      for (const target of await fallbackTargets(dir)) {
-        try {
-          add(target.path, false, target.isRefsDir)
-        } catch (error) {
-          options.onError(error instanceof Error ? error : new Error(String(error)))
-        }
+    for (const target of await fallbackTargets(options.gitDir, options.commonDir)) {
+      try {
+        add(target.path, false, target.isRefsDir)
+      } catch (error) {
+        const err = error instanceof Error ? error : new Error(String(error))
+        if (target.optional && isEnoent(err)) continue
+        alive = false
+        closeAll()
+        clearTimer()
+        options.onError(err)
+        break
       }
     }
+    if (watchers.length === 0) alive = false
   }
 
   return {
     mode,
     get alive() {
-      return alive
+      return !closed && alive
     },
     close() {
       closed = true
-      if (timer !== null) clearTimeout(timer)
-      timer = null
+      alive = false
+      clearTimer()
       closeAll()
     },
   }
 }
 
-// 监听 git 目录本身及分支引用所在子目录（每次一层）。
-async function fallbackTargets(dir: string): Promise<Array<{ path: string; isRefsDir: boolean }>> {
-  const targets: Array<{ path: string; isRefsDir: boolean }> = [
-    { path: dir, isRefsDir: false },
-    { path: join(dir, 'refs', 'heads'), isRefsDir: true },
-    { path: join(dir, 'refs', 'remotes'), isRefsDir: true },
-  ]
+interface FallbackTarget {
+  path: string
+  isRefsDir: boolean
+  optional?: boolean
+}
+
+function isEnoent(error: Error): boolean {
+  return (error as NodeJS.ErrnoException).code === 'ENOENT'
+}
+
+// Watches the git dir plus the shared branch and remote ref subdirectories, one level at a time.
+async function fallbackTargets(gitDir: string, commonDir: string): Promise<FallbackTarget[]> {
+  const targets: FallbackTarget[] = []
+  if (gitDir !== commonDir) {
+    targets.push({ path: gitDir, isRefsDir: false })
+  }
+  const remotesDir = join(commonDir, 'refs', 'remotes')
+  targets.push(
+    { path: commonDir, isRefsDir: false },
+    { path: join(commonDir, 'refs', 'heads'), isRefsDir: true },
+    { path: remotesDir, isRefsDir: true, optional: true },
+  )
   try {
-    const remotes = await readdir(join(dir, 'refs', 'remotes'), { withFileTypes: true })
+    const remotes = await readdir(remotesDir, { withFileTypes: true })
     for (const entry of remotes) {
       if (entry.isDirectory()) {
-        targets.push({ path: join(dir, 'refs', 'remotes', entry.name), isRefsDir: true })
+        targets.push({ path: join(remotesDir, entry.name), isRefsDir: true })
       }
     }
   } catch {
-    // 尚未 fetch 过远端时目录可能不存在。
+    // Directory may not exist yet before any remote has been fetched.
   }
   return targets
 }
@@ -230,27 +267,39 @@ export function createGitDirWatchPool(
       const key = `${keyOf(options.gitDir)}\0${keyOf(options.commonDir)}`
       let entry = shared.get(key)
       if (entry?.watch && !entry.watch.alive) entry = undefined
+      const owner: Owner = {
+        onDirty: options.onDirty,
+        onChange: options.onChange,
+        onError: options.onError,
+      }
       if (!entry) {
         const created: Shared = {
           watch: null,
           starting: Promise.resolve(null as unknown as GitDirWatch),
-          owners: new Set(),
+          owners: new Set([owner]),
         }
         created.starting = start({
           ...options,
           onDirty: (change) => {
-            for (const owner of [...created.owners]) owner.onDirty?.(change)
+            for (const item of [...created.owners]) item.onDirty?.(change)
           },
           onChange: (change) => {
-            for (const owner of [...created.owners]) owner.onChange(change)
+            for (const item of [...created.owners]) item.onChange(change)
           },
           onError: (error) => {
-            for (const owner of [...created.owners]) owner.onError(error)
+            if (created.watch && !created.watch.alive && shared.get(key) === created) {
+              shared.delete(key)
+            }
+            for (const item of [...created.owners]) item.onError(error)
           },
         }).then(
           (watch) => {
             created.watch = watch
-            if (created.owners.size === 0) watch.close()
+            if (!watch.alive && shared.get(key) === created) shared.delete(key)
+            if (created.owners.size === 0) {
+              watch.close()
+              if (shared.get(key) === created) shared.delete(key)
+            }
             return watch
           },
           (error: unknown) => {
@@ -260,14 +309,10 @@ export function createGitDirWatchPool(
         )
         shared.set(key, created)
         entry = created
+      } else {
+        entry.owners.add(owner)
       }
       const current = entry
-      const owner: Owner = {
-        onDirty: options.onDirty,
-        onChange: options.onChange,
-        onError: options.onError,
-      }
-      current.owners.add(owner)
       let watch: GitDirWatch
       try {
         watch = await current.starting

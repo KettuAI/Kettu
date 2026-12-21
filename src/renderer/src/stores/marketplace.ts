@@ -12,6 +12,7 @@ import {
   MARKET_KEPT_MS,
   type AgentOwnPlugins,
   type BuiltinSkillInfo,
+  type CatalogServer,
   type CommandsAndRolesResult,
   type ConnectStart,
   type MarketCatalog,
@@ -26,6 +27,7 @@ import {
   type SkillUpdateInfo,
   type SkillUsageSnapshot,
 } from '@shared/marketplace'
+import { rememberCatalogServer } from '@shared/marketplace-discover'
 import type { CommunityInstalled, CommunityItem, CommunityListing } from '@shared/market-community'
 import type {
   MarketDirectorySort,
@@ -147,6 +149,8 @@ export interface MarketplaceStore {
   catalogError: string | null
   catalogLoading: boolean
   search: MarketSearchState | null
+  /** Opened or acted-on MCP server snapshots kept by id across query edits. */
+  rememberedServers: Record<string, CatalogServer>
   /** Which inputs of the servers Kettu keeps have a value; null until read. */
   keys: MarketKeyState | null
   keysError: string | null
@@ -219,6 +223,8 @@ export interface MarketplaceStore {
   loadCatalog(refresh?: boolean, cached?: boolean): Promise<void>
   find(query: string): Promise<void>
   clearSearch(): void
+  /** Snapshots an MCP server by id so its detail page survives subsequent search edits. */
+  rememberServer(server: CatalogServer): void
   loadKeys(): Promise<void>
   setKeys(patch: MarketKeysPatch): Promise<void>
   loadConnections(): Promise<void>
@@ -510,6 +516,7 @@ export function createMarketplaceStore(
     catalogError: null,
     catalogLoading: false,
     search: null,
+    rememberedServers: {},
     keys: null,
     keysError: null,
     connections: null,
@@ -619,6 +626,12 @@ export function createMarketplaceStore(
     clearSearch() {
       searchRead++
       if (get().search) set({ search: null })
+    },
+    rememberServer(server) {
+      set((s) => {
+        const next = rememberCatalogServer(s.rememberedServers, server)
+        return next === s.rememberedServers ? s : { rememberedServers: next }
+      })
     },
     async loadKeys() {
       const id = ++keysRead
@@ -822,7 +835,7 @@ export function createMarketplaceStore(
             ...(scope.runtimeTier !== undefined ? { runtimeTier: scope.runtimeTier } : {}),
             cursor: nextCursor,
           })
-          if (communityReads.get(key) !== id) return
+          if (communityReads.get(key) !== id || (scope.q && searchKey !== key)) return
           const current = get().communityPages[key]
           if (!current) return
           // Allow paginating the public directory while signed out; stop only on actual errors.
@@ -842,7 +855,7 @@ export function createMarketplaceStore(
             loading: false,
           })
         } catch (e) {
-          if (communityReads.get(key) === id) {
+          if (communityReads.get(key) === id && (!scope.q || searchKey === key)) {
             update({ loading: false, moreError: errorMessage(e) })
           }
         }

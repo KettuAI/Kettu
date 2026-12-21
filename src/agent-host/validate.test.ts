@@ -2456,6 +2456,70 @@ describe('comment and direct edit requests', () => {
     rejects(() => posix['artifacts.editElement']({ ...edit, style: null, text: 5 }))
     rejects(() => posix['artifacts.editElement']({ ...edit, offset: -1, style: null, text: 'x' }))
     rejects(() => posix['artifacts.markSent']({ id, threadIds: ['nope'], sessionId: 's' }))
+    const t1 = 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
+    const t2 = 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D4'
+    expect(
+      posix['artifacts.markSent']({
+        id,
+        threadIds: [t1],
+        sessionId: 's',
+        sentComments: [{ threadId: t1, comments: [{ n: 0, createdAt: 123 }, { n: 2 }] }],
+      }),
+    ).toEqual({
+      id,
+      threadIds: [t1],
+      sessionId: 's',
+      sentComments: [{ threadId: t1, comments: [{ n: 0, createdAt: 123 }, { n: 2 }] }],
+    })
+    expect(
+      posix['artifacts.markSent']({
+        id,
+        threadIds: [t1],
+        sessionId: 's',
+        sentComments: [{ threadId: t1, comments: [] }],
+      }),
+    ).toEqual({
+      id,
+      threadIds: [t1],
+      sessionId: 's',
+      sentComments: [{ threadId: t1, comments: [] }],
+    })
+    // Rejects unknown threadIds, duplicates, or malformed indices in sentComments.
+    rejects(() =>
+      posix['artifacts.markSent']({
+        id,
+        threadIds: [t1],
+        sessionId: 's',
+        sentComments: [{ threadId: t2, comments: [] }],
+      }),
+    )
+    rejects(() =>
+      posix['artifacts.markSent']({
+        id,
+        threadIds: [t1],
+        sessionId: 's',
+        sentComments: [
+          { threadId: t1, comments: [] },
+          { threadId: t1, comments: [] },
+        ],
+      }),
+    )
+    rejects(() =>
+      posix['artifacts.markSent']({
+        id,
+        threadIds: [t1],
+        sessionId: 's',
+        sentComments: [{ threadId: t1, comments: [{ n: -1 }] }],
+      }),
+    )
+    rejects(() =>
+      posix['artifacts.markSent']({
+        id,
+        threadIds: [t1],
+        sessionId: 's',
+        sentComments: [{ threadId: t1, comments: [{ n: 0, createdAt: 1.5 }] }],
+      }),
+    )
   })
 
   it('takes a seen version and the versions to compare as version numbers only', () => {
@@ -2557,6 +2621,7 @@ describe('surface control requests', () => {
       },
     )
     expect(posix['browser.tabs']({ sessionId: 's' })).toEqual({ sessionId: 's' })
+    expect(posix['browser.bind']({ sessionId: 's' })).toEqual({ sessionId: 's' })
     expect(
       posix['browser.reportTabs']({
         sessionId: 's',
@@ -2598,6 +2663,8 @@ describe('surface control requests', () => {
       posix['genui.promote']({ sessionId: 's', entryId: 'e:1', state: { nested: { bad: 1 } } }),
     )
     rejects(() => posix['browser.tabs']({}))
+    rejects(() => posix['browser.bind']({}))
+    rejects(() => posix['browser.bind']({ sessionId: '' }))
     rejects(() => posix['browser.reportTabs']({ sessionId: 's', tabs: 'nope' }))
     rejects(() =>
       posix['browser.reportTabs']({
@@ -3270,6 +3337,29 @@ describe('worktree requests', () => {
     rejects(() => create('main'))
   })
 
+  it('accepts worktree: { path } for an existing worktree and rejects invalid or mixed forms', () => {
+    const createPosix = (worktree: unknown) =>
+      posix['sessions.create']({ agentId: 'codex', projectPath: '/repo', worktree })
+    expect(createPosix({ path: '/repo-worktrees/wt-1' })).toMatchObject({
+      worktree: { path: '/repo-worktrees/wt-1' },
+    })
+    expect(
+      windows['sessions.create']({
+        agentId: 'codex',
+        projectPath: 'C:\\repo',
+        worktree: { path: 'C:\\repo-worktrees\\wt-1' },
+      }),
+    ).toMatchObject({
+      worktree: { path: 'C:\\repo-worktrees\\wt-1' },
+    })
+    rejects(() => createPosix({ path: 'relative/wt' }))
+    rejects(() => createPosix({ path: '' }))
+    rejects(() => createPosix({ path: '/wt\0bad' }))
+    rejects(() => createPosix({ path: '/repo-worktrees/wt-1', base: 'main' }))
+    rejects(() => createPosix({ path: '/repo-worktrees/wt-1', branch: 'kettu/a' }))
+    rejects(() => createPosix({ path: '/repo-worktrees/wt-1', repositories: ['/repo/a'] }))
+  })
+
   it('forks into a new or the same worktree only', () => {
     expect(posix['sessions.fork']({ sessionId: 's', worktree: 'same' })).toEqual({
       sessionId: 's',
@@ -3430,6 +3520,14 @@ describe('worktree requests', () => {
       sessionId: 's',
       content,
     })
+    expect(posix['sessions.queue']({ sessionId: 's', content, requestId: 'op-1' })).toEqual({
+      sessionId: 's',
+      content,
+      requestId: 'op-1',
+    })
+    rejects(() => posix['sessions.queue']({ sessionId: 's', content, requestId: '' }))
+    rejects(() => posix['sessions.queue']({ sessionId: 's', content, requestId: '   ' }))
+    rejects(() => posix['sessions.queue']({ sessionId: 's', content, requestId: 42 }))
     for (const bad of [
       { count: 0, text: 'x' },
       { count: 1.5, text: 'x' },
@@ -3460,8 +3558,32 @@ describe('worktree requests', () => {
       sessionId: 's',
       itemId: 'item-1',
     })
+    expect(
+      posix['sessions.unqueue']({ sessionId: 's', itemId: 'item-1', holdForEdit: true }),
+    ).toEqual({
+      sessionId: 's',
+      itemId: 'item-1',
+      holdForEdit: true,
+    })
+    expect(
+      posix['sessions.unqueue']({ sessionId: 's', itemId: 'item-1', holdForEdit: false }),
+    ).toEqual({
+      sessionId: 's',
+      itemId: 'item-1',
+    })
     rejects(() =>
       posix['sessions.unqueue']({ sessionId: 's', itemId: 'item-1', holdForUndo: 'yes' }),
+    )
+    rejects(() =>
+      posix['sessions.unqueue']({ sessionId: 's', itemId: 'item-1', holdForEdit: 'yes' }),
+    )
+    rejects(() =>
+      posix['sessions.unqueue']({
+        sessionId: 's',
+        itemId: 'item-1',
+        holdForUndo: true,
+        holdForEdit: true,
+      }),
     )
     expect(posix['sessions.restoreUnqueued']({ sessionId: 's', itemId: 'item-1' })).toEqual({
       sessionId: 's',
@@ -6224,6 +6346,22 @@ describe('static model provider requests', () => {
     rejects(() => save({ slug: 'ok', title: 'Bad', body: '   ' }))
     rejects(() => save({ slug: 'ok', previousSlug: '../x', title: 'Bad', body: 'Hi' }))
 
+    // #7133: align title/description/suggestion max lengths with single source of truth (code points)
+    expect(save({ slug: 'ok', title: 'a'.repeat(100), body: 'Hi' }).title).toBe('a'.repeat(100))
+    expect(save({ slug: 'ok', title: `${'a'.repeat(99)}😀`, body: 'Hi' }).title).toBe(
+      `${'a'.repeat(99)}😀`,
+    )
+    expect(
+      save({ slug: 'ok', previousSlug: 'ok', title: 'In-place', body: 'Hi' }).previousSlug,
+    ).toBe('ok')
+    rejects(() => save({ slug: 'ok', title: 'a'.repeat(101), body: 'Hi' }))
+    rejects(() => save({ slug: 'ok', title: 'a'.repeat(120), body: 'Hi' }))
+    rejects(() => save({ slug: 'ok', title: `${'a'.repeat(100)}😀`, body: 'Hi' }))
+    rejects(() => save({ slug: 'ok', title: 'Ok', description: 'd'.repeat(501), body: 'Hi' }))
+    rejects(() =>
+      save({ slug: 'ok', title: 'Ok', suggests: { model: 'm'.repeat(201) }, body: 'Hi' }),
+    )
+
     const del = posix['roles.delete']
     expect(del({ slug: 'code-reviewer' })).toEqual({ slug: 'code-reviewer' })
     rejects(() => del({ slug: '../evil' }))
@@ -6465,5 +6603,185 @@ describe('static model provider requests', () => {
         authorizedRoots: Array.from({ length: 33 }, (_, i) => `/srv/root-${i}`),
       }),
     )
+  })
+
+  it('preserves trailing Unicode and ASCII whitespace in fs.* paths while rejecting blank or non-absolute paths (#7218)', () => {
+    const fullwidthPosix = '/tmp/demo.txt\u3000'
+    const nbspPosix = '/tmp/demo.txt\u00a0'
+    const asciiSpacePosix = '/tmp/demo.txt '
+    const fullwidthWin = 'C:\\temp\\demo.txt\u3000'
+    const nbspWin = 'C:\\temp\\demo.txt\u00a0'
+
+    expect(posix['fs.listDir']({ path: '/tmp/dir\u3000' })).toEqual({ path: '/tmp/dir\u3000' })
+    expect(posix['fs.stat']({ path: fullwidthPosix })).toEqual({ path: fullwidthPosix })
+    expect(posix['fs.read']({ path: fullwidthPosix })).toEqual({ path: fullwidthPosix })
+    expect(posix['fs.write']({ path: nbspPosix, text: 'ok', version: null })).toEqual({
+      path: nbspPosix,
+      text: 'ok',
+      version: null,
+    })
+    expect(posix['fs.mkdir']({ path: '/tmp/dir\u00a0' })).toEqual({ path: '/tmp/dir\u00a0' })
+    expect(posix['fs.rename']({ from: fullwidthPosix, to: '/tmp/fresh.txt' })).toEqual({
+      from: fullwidthPosix,
+      to: '/tmp/fresh.txt',
+    })
+    expect(posix['fs.rename']({ from: asciiSpacePosix, to: '/tmp/fresh.txt' })).toEqual({
+      from: asciiSpacePosix,
+      to: '/tmp/fresh.txt',
+    })
+    expect(posix['fs.delete']({ paths: [fullwidthPosix, nbspPosix] })).toEqual({
+      paths: [fullwidthPosix, nbspPosix],
+    })
+    expect(posix['fs.read']({ path: '~/demo.txt\u3000' })).toEqual({ path: '~/demo.txt\u3000' })
+
+    expect(windows['fs.rename']({ from: fullwidthWin, to: 'C:\\temp\\fresh.txt' })).toEqual({
+      from: fullwidthWin,
+      to: 'C:\\temp\\fresh.txt',
+    })
+    expect(windows['fs.delete']({ paths: [fullwidthWin, nbspWin] })).toEqual({
+      paths: [fullwidthWin, nbspWin],
+    })
+
+    // Empty, whitespace-only, leading-space non-absolute, and NUL paths are still rejected.
+    rejects(() => posix['fs.read']({ path: '' }))
+    rejects(() => posix['fs.read']({ path: '   ' }))
+    rejects(() => posix['fs.read']({ path: '\u3000' }))
+    rejects(() => posix['fs.read']({ path: ' /tmp/demo.txt' }))
+    rejects(() => posix['fs.delete']({ paths: ['\u3000'] }))
+    rejects(() => windows['fs.rename']({ from: ' C:\\temp\\demo.txt', to: 'C:\\temp\\a.txt' }))
+    rejects(() => posix['fs.stat']({ path: '/tmp/bad\0path' }))
+  })
+
+  it('validates avatarPacks.readAvatar and cross-host bots.applyPackAvatar bundles (#8209)', () => {
+    const safeSvgB64 = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="36" fill="currentColor"/></svg>',
+    ).toString('base64')
+    const spriteSvgB64 = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="20" y="20" width="60" height="60" fill="currentColor"/></svg>',
+    ).toString('base64')
+
+    expect(
+      posix['avatarPacks.readAvatar']({ packId: 'micah', avatarId: 'bot_1', extra: 1 }),
+    ).toEqual({
+      packId: 'micah',
+      avatarId: 'bot_1',
+    })
+    rejects(() => posix['avatarPacks.readAvatar']({ packId: '../etc', avatarId: 'a' }))
+    rejects(() => posix['avatarPacks.readAvatar']({ packId: 'Micah', avatarId: 'a' }))
+    rejects(() => posix['avatarPacks.readAvatar']({ packId: 'micah', avatarId: '../a' }))
+
+    expect(
+      posix['bots.applyPackAvatar']({
+        botId: 'bot-abc123',
+        packId: 'micah',
+        avatarId: 'hero',
+        palette: 'indigo',
+        extra: true,
+      }),
+    ).toEqual({
+      botId: 'bot-abc123',
+      packId: 'micah',
+      avatarId: 'hero',
+      palette: 'indigo',
+    })
+
+    const rig = {
+      v: 1 as const,
+      box: [0, 0, 128, 128] as [number, number, number, number],
+      body: {
+        o: [64, 64] as [number, number],
+        shapes: [{ k: 'sprite' as const, asset: 'assets/body.svg', x: 0, y: 0, w: 128, h: 128 }],
+      },
+    }
+    expect(
+      posix['bots.applyPackAvatar']({
+        botId: 'bot-abc123',
+        packId: 'micah',
+        avatarId: 'hero',
+        bundle: {
+          mode: 'fullBleed',
+          extraField: 'drop',
+          files: {
+            idle: { mime: 'image/svg+xml', dataBase64: safeSvgB64, junk: 1 },
+          },
+          rig,
+          rigAssetFiles: {
+            'assets/body.svg': { mime: 'image/svg+xml', dataBase64: spriteSvgB64 },
+          },
+        },
+      }),
+    ).toEqual({
+      botId: 'bot-abc123',
+      packId: 'micah',
+      avatarId: 'hero',
+      bundle: {
+        mode: 'fullBleed',
+        files: {
+          idle: { mime: 'image/svg+xml', dataBase64: safeSvgB64 },
+        },
+        rig,
+        rigAssetFiles: {
+          'assets/body.svg': { mime: 'image/svg+xml', dataBase64: spriteSvgB64 },
+        },
+      },
+    })
+
+    rejects(() =>
+      posix['bots.applyPackAvatar']({ botId: 'bot-abc123', packId: '../micah', avatarId: 'hero' }),
+    )
+    rejects(() =>
+      posix['bots.applyPackAvatar']({
+        botId: 'bot-abc123',
+        packId: 'micah',
+        avatarId: 'hero',
+        palette: 'ultraviolet',
+      }),
+    )
+    rejects(() =>
+      posix['bots.applyPackAvatar']({
+        botId: 'bot-abc123',
+        packId: 'micah',
+        avatarId: 'hero',
+        bundle: {
+          mode: 'fullBleed',
+          files: {
+            idle: {
+              mime: 'image/svg+xml',
+              dataBase64: Buffer.from('<svg><script>alert(1)</script></svg>').toString('base64'),
+            },
+          },
+        },
+      }),
+    )
+    rejects(() =>
+      posix['bots.applyPackAvatar']({
+        botId: 'bot-abc123',
+        packId: 'micah',
+        avatarId: 'hero',
+        bundle: {
+          mode: 'fullBleed',
+          files: { idle: { mime: 'image/svg+xml', dataBase64: safeSvgB64 } },
+          rig,
+        },
+      }),
+    )
+  })
+
+  it('validates proxy.status and proxy.test parameters strictly', () => {
+    const status = posix['proxy.status']
+    const test = posix['proxy.test']
+    expect(status(undefined)).toBeUndefined()
+    expect(test(undefined)).toEqual({})
+    expect(test({})).toEqual({})
+    expect(test({ url: 'http://127.0.0.1:7890' })).toEqual({ url: 'http://127.0.0.1:7890' })
+    expect(test({ agentId: 'codex', url: 'socks5://127.0.0.1:10808' })).toEqual({
+      agentId: 'codex',
+      url: 'socks5://127.0.0.1:10808',
+    })
+    rejects(() => test({ agentId: 'unknown-agent' }))
+    rejects(() => test({ url: 123 }))
+    rejects(() => test({ url: 'http://127.0.0.1:7890\nHost: evil' }))
+    rejects(() => test({ url: 'http://127.0.0.1:7890\0' }))
+    rejects(() => test({ url: `http://example.com/${'a'.repeat(2049)}` }))
   })
 })

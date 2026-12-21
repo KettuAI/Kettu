@@ -30,8 +30,10 @@ import {
   type RelayRoutingMode,
 } from './remote/relay'
 import type { CustomShortcutOverrides } from './shortcuts'
+import type { HostWorkspace } from './host-workspaces'
 
 export { MAX_ENABLED_OWN_RELAYS, MAX_SAVED_OWN_RELAYS, type RelayRoutingMode }
+export type { HostWorkspace }
 import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from './started-sessions'
 import { BUILTIN_THEME_ID, THEME_MIX_PARTS, type ThemeMix, type ThemeMixPart } from './themes'
 import {
@@ -232,6 +234,8 @@ export function isSessionTitleConstraints(value: unknown): value is string {
 export const ISLAND_STYLES = ['auto', 'notch', 'pill'] as const
 export type IslandStyle = (typeof ISLAND_STYLES)[number]
 
+export type ReduceMotion = 'system' | 'always'
+
 /** How the model picker presents adjustable thinking effort levels. */
 export const EFFORT_STYLES = ['morph', 'vernier', 'spectrum', 'harmonic', 'classic'] as const
 export type EffortStyle = (typeof EFFORT_STYLES)[number]
@@ -281,8 +285,10 @@ export interface SettingsFile {
     localizeUpstreamTitles: boolean // localize upstream English session titles for non-English UI
     sessionTitleConstraints: string // optional custom naming constraints appended to session title prompts
     thinkingTranslationModel: ThinkingTranslationModel // replaced whole
-    /** 无项目（Scratch）会话自定义默认根目录；null 表示使用 Kettu 数据目录下的默认 scratch 目录。 */
+    /** Custom default root directory for no-project (scratch) sessions; null uses Kettu's data folder. */
     scratchRoot: string | null
+    /** Whether new no-project sessions under a custom scratch root create isolated `scratch-*` subfolders (default true). */
+    scratchSessionSubdirs: boolean
   }
   thread: {
     outlineSummaries: boolean // a small model titles the outline's messages
@@ -326,7 +332,7 @@ export interface SettingsFile {
     conversationWidth: ConversationWidth // default column width preset for the thread and composer
     codeBlockWrap: boolean // wrap long lines in markdown code blocks by default
     codeBlockExpand: boolean // show long markdown code blocks expanded instead of auto-collapsing
-    reduceMotion: 'system' | 'always'
+    reduceMotion: ReduceMotion
     zoom: ZoomLevel // Chromium's page zoom of the whole window
     alwaysOnTop: boolean // 主窗口是否始终置顶于其他应用窗口之上
     sidebarStyle: SidebarStyle // classic list or Activity bar icon column + explorer panel
@@ -335,6 +341,7 @@ export interface SettingsFile {
     sidebarActivityTime: boolean // show compact last-activity time on idle session rows
     closeSidePanelWithLastTab: boolean // closing the last tab in the side panel collapses it instead of showing the panel list
     sidebarPins: SidebarPinsMode // where pinned items appear in the all-computers sidebar
+    sidebarBots: SidebarBotsMode // where Bots appear in the all-computers sidebar
     projectSort: ProjectSortMode // how each host orders its non-pinned projects in the sidebar
     thisComputerName: ThisComputerName // this computer's label without a custom name: "This computer" or its system name
     sidebarOrder: SidebarPage[] // every page once, as the sidebar lists them; replaced whole
@@ -385,6 +392,7 @@ export interface SettingsFile {
   >
   addedAgents: AddedAgent[] // in the order they were added
   disabledAgents: AgentId[] // turned off: never started, kept with everything they have
+  agentOrder: AgentId[] // user-defined display order; absent agents follow in default catalog order
   proxy: ProxySettings
   // Per-agent proxy overrides; absent or 'follow' inherits the global proxy setting.
   agentProxies: Partial<Record<AgentId, AgentProxySettings>>
@@ -512,6 +520,8 @@ export interface SettingsFile {
   remoteDesktop: RemoteDesktopSettings
   // Local/client customizable shortcut overrides and desktop global toggle-window shortcut (off by default).
   shortcuts: { overrides: CustomShortcutOverrides; toggleWindow: string }
+  // Client-local saved multi-host workspaces for sidebar switching (not synced across devices).
+  hostWorkspaces: HostWorkspace[]
   // Kettu's own services: the account, relay, push, sharing to Kettu and problem reports. Off is
   // the self-hosted mode, in which no process of this computer reaches them unless
   // `marketplaceCatalog` opts in to anonymous read-only reads of the public Marketplace catalog.
@@ -832,6 +842,10 @@ export function isCodeSize(value: unknown): value is CodeSize {
 export const SIDEBAR_PINS_MODES = ['byHost', 'global'] as const
 export type SidebarPinsMode = (typeof SIDEBAR_PINS_MODES)[number]
 
+/** Where Bots appear when the sidebar shows multiple computers. */
+export const SIDEBAR_BOTS_MODES = ['byHost', 'global'] as const
+export type SidebarBotsMode = (typeof SIDEBAR_BOTS_MODES)[number]
+
 /** How this computer is labeled when it has no custom name. */
 export const THIS_COMPUTER_NAMES = ['thisComputer', 'systemName'] as const
 export type ThisComputerName = (typeof THIS_COMPUTER_NAMES)[number]
@@ -1106,6 +1120,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sessionTitleConstraints: '',
     thinkingTranslationModel: { mode: 'follow' },
     scratchRoot: null,
+    scratchSessionSubdirs: true,
   },
   thread: {
     outlineSummaries: true,
@@ -1156,6 +1171,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sidebarActivityTime: true,
     closeSidePanelWithLastTab: false,
     sidebarPins: 'byHost',
+    sidebarBots: 'byHost',
     projectSort: 'manual',
     thisComputerName: 'thisComputer',
     sidebarOrder: [...SIDEBAR_PAGES],
@@ -1184,6 +1200,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   agents: {},
   addedAgents: [],
   disabledAgents: [],
+  agentOrder: [],
   proxy: { mode: 'environment' },
   agentProxies: {},
   terminal: { fontSize: 13, ctrlCopyPaste: false },
@@ -1255,6 +1272,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   },
   remoteDesktop: { ...DEFAULT_REMOTE_DESKTOP_SETTINGS },
   shortcuts: { overrides: {}, toggleWindow: '' },
+  hostWorkspaces: [],
   cloud: { enabled: true, marketplaceCatalog: false },
   onboarding: { done: false, step: 'welcome' },
 }
@@ -1347,6 +1365,7 @@ export interface SettingsPatch {
     disabledBuiltinSkills?: string[]
   }
   disabledAgents?: AgentId[] // replaced whole
+  agentOrder?: AgentId[] // replaced whole
   startModes?: Partial<Record<AgentId, string | null>> // merged by agent; null clears one
   idleSessions?: Partial<SettingsFile['idleSessions']>
   workflow?: Partial<SettingsFile['workflow']>
@@ -1358,6 +1377,7 @@ export interface SettingsPatch {
   computerUse?: Partial<SettingsFile['computerUse']> // allowedApps is replaced whole
   remoteDesktop?: Partial<SettingsFile['remoteDesktop']>
   shortcuts?: Partial<SettingsFile['shortcuts']> // overrides is replaced whole
+  hostWorkspaces?: HostWorkspace[] // replaced whole; kept local to this client
   cloud?: Partial<SettingsFile['cloud']>
   onboarding?: Partial<OnboardingState>
   usage?: Partial<SettingsFile['usage']>
@@ -1413,6 +1433,7 @@ export interface HostSettings {
   agents: SettingsFile['agents']
   addedAgents: AddedAgent[]
   disabledAgents: AgentId[]
+  agentOrder?: AgentId[]
   proxy: ProxySettings
   /** Active primary self-hosted relay URL when enabled, kept for compatibility. */
   ownRelayUrl?: string | null
@@ -1456,8 +1477,10 @@ export interface HostSettings {
   localizeUpstreamTitles?: boolean // localize upstream English session titles for non-English UI
   sessionTitleConstraints?: string // optional custom naming constraints appended to session title prompts
   thinkingTranslationModel?: ThinkingTranslationModel // optional dedicated model override for thinking translations
-  /** 无项目（Scratch）会话自定义默认根目录；缺省或 null 表示使用默认 scratch 目录。 */
+  /** Custom default root directory for no-project (scratch) sessions; omitted/null uses the default scratch root. */
   scratchRoot?: string | null
+  /** Whether new no-project sessions under a custom scratch root create isolated `scratch-*` subfolders; omitted/true means enabled. */
+  scratchSessionSubdirs?: boolean
   /** Configured side-panel terminal shell path (`terminal.shellPath`), or null for default. */
   terminalShellPath?: string | null
   defaultAgent: AgentId | null // the agent new sessions start with, which answers artifacts' questions

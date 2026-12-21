@@ -3,25 +3,28 @@
 import type { ProjectIcon, SessionSummary } from '@shared/agent-host'
 import type { BotAvatar, BotStatus } from '@shared/bots'
 import {
-  filterSearchEntries,
-  GLOBAL_GROUP_ORDER,
-  GLOBAL_RECENT_KINDS,
-  GLOBAL_SCOPE_KIND,
+  GLOBAL_ALL_GROUP_LIMIT,
+  GLOBAL_RECENT_LIMIT,
+  GLOBAL_SCOPE_EMPTY_LIMIT,
+  GLOBAL_SCOPE_LIMIT,
   GLOBAL_SEARCH_SCOPES,
   haystackOf,
   markParts,
+  runGlobalSearch,
+  scopeExpandKey,
   scopeSupportsArchivedFilter,
-  sortSearchEntries,
+  type GlobalGroupKey,
+  type GlobalResultGroup,
   type GlobalSearchKind,
+  type GlobalSearchResults,
   type GlobalSearchScope,
 } from '@shared/global-search'
 import type { PluginViewIcon } from '@shared/plugin-views'
-import { queryWords } from '@shared/search-fold'
 import type { AgentId } from '@shared/thread'
 import type { ArtifactKind } from '@renderer/features/artifacts/model'
 import type { SettingsSection } from '@renderer/stores/view'
 
-export { haystackOf, markParts, scopeSupportsArchivedFilter }
+export { haystackOf, markParts, scopeExpandKey, scopeSupportsArchivedFilter }
 
 export type SearchKind = GlobalSearchKind
 
@@ -67,12 +70,12 @@ export type SearchScope = GlobalSearchScope
 export const SCOPES: readonly SearchScope[] = GLOBAL_SEARCH_SCOPES
 
 /** Rows of Recent, the empty All view. */
-export const RECENT_LIMIT = 6
+export const RECENT_LIMIT = GLOBAL_RECENT_LIMIT
 /** Rows per group while All shows matches. */
-export const ALL_GROUP_LIMIT = 3
+export const ALL_GROUP_LIMIT = GLOBAL_ALL_GROUP_LIMIT
 /** Rows of a scope while the field is empty, and while it holds a query. */
-export const SCOPE_EMPTY_LIMIT = 20
-export const SCOPE_LIMIT = 50
+export const SCOPE_EMPTY_LIMIT = GLOBAL_SCOPE_EMPTY_LIMIT
+export const SCOPE_LIMIT = GLOBAL_SCOPE_LIMIT
 
 interface EntryBase {
   /** Unique across kinds. */
@@ -175,57 +178,22 @@ export interface SearchPlugin {
 }
 
 /** A plugin's group is keyed by its host and its id: one plugin can be on several hosts. */
-export type GroupKey = SearchKind | 'recent' | `plugin:${string}`
+export type GroupKey = GlobalGroupKey
 
-export interface ResultGroup {
-  key: GroupKey
-  items: SearchEntry[]
-  /** Every match of the group, past the rows shown. */
-  total: number
-  /** The plugin whose actions the group lists, which names it. */
-  plugin?: SearchPlugin
-}
+export type ResultGroup = GlobalResultGroup<SearchEntry, SearchPlugin>
 
-/**
- * A group of one kind, or for plugin actions a group for each plugin that has some; a plugin's
- * group in `expanded` lists all its matches.
- */
-function groupsOf(
-  kind: SearchKind,
-  found: readonly SearchEntry[],
-  limit: number,
-  expanded: ReadonlySet<string>,
-): ResultGroup[] {
-  if (found.length === 0) return []
-  if (kind !== 'pluginAction') {
-    return [{ key: kind, items: found.slice(0, limit), total: found.length }]
-  }
-  const byPlugin = new Map<GroupKey, SearchEntry[]>()
-  for (const entry of found) {
-    if (entry.kind !== 'pluginAction') continue
-    const key: GroupKey = `plugin:${entry.hostId ?? ''}/${entry.pluginId}`
-    byPlugin.set(key, [...(byPlugin.get(key) ?? []), entry])
-  }
-  return [...byPlugin].map(([key, items]) => ({
-    key,
-    items: expanded.has(key) ? items : items.slice(0, limit),
-    total: items.length,
-    ...(items[0]?.kind === 'pluginAction' && { plugin: items[0].plugin }),
-  }))
-}
-
-export interface SearchResults {
-  groups: ResultGroup[]
-  /** Matches per scope; All counts every kind, actions included. */
-  counts: Record<SearchScope, number>
-  /** The folded words of the query, for marking. */
-  words: string[]
-}
+export type SearchResults = GlobalSearchResults<SearchEntry, SearchPlugin>
 
 const NO_GROUPS: ReadonlySet<string> = new Set()
 
-function byRecency(a: SearchEntry, b: SearchEntry): number {
-  return b.at - a.at
+function pluginGroupOf(
+  entry: SearchEntry,
+): { key: `plugin:${string}`; plugin: SearchPlugin } | null {
+  if (entry.kind !== 'pluginAction') return null
+  return {
+    key: `plugin:${entry.hostId ?? ''}/${entry.pluginId}`,
+    plugin: entry.plugin,
+  }
 }
 
 /**
@@ -241,53 +209,5 @@ export function runSearch(
   scope: SearchScope,
   expanded: ReadonlySet<string> = NO_GROUPS,
 ): SearchResults {
-  const words = queryWords(query)
-  const found = filterSearchEntries(entries, words)
-
-  const byKind = new Map<SearchKind, SearchEntry[]>()
-  for (const entry of found) {
-    const list = byKind.get(entry.kind)
-    if (list) list.push(entry)
-    else byKind.set(entry.kind, [entry])
-  }
-  for (const list of byKind.values()) sortSearchEntries(list, query, words)
-
-  const counts: Record<SearchScope, number> = {
-    all: found.length,
-    sessions: byKind.get('session')?.length ?? 0,
-    bots: byKind.get('bot')?.length ?? 0,
-    tasks: byKind.get('task')?.length ?? 0,
-    workflows: byKind.get('workflow')?.length ?? 0,
-    conversations: byKind.get('conversation')?.length ?? 0,
-    artifacts: byKind.get('artifact')?.length ?? 0,
-    routines: byKind.get('routine')?.length ?? 0,
-    projects: byKind.get('project')?.length ?? 0,
-    settings: byKind.get('section')?.length ?? 0,
-  }
-
-  const groups: ResultGroup[] = []
-  if (scope !== 'all') {
-    const kind = GLOBAL_SCOPE_KIND[scope]
-    const items = byKind.get(kind) ?? []
-    if (items.length > 0) {
-      const limit = words.length === 0 ? SCOPE_EMPTY_LIMIT : SCOPE_LIMIT
-      groups.push({ key: kind, items: items.slice(0, limit), total: items.length })
-    }
-  } else if (words.length === 0) {
-    const recent = found.filter((entry) => GLOBAL_RECENT_KINDS.has(entry.kind)).sort(byRecency)
-    if (recent.length > 0) {
-      const items = recent.slice(0, RECENT_LIMIT)
-      groups.push({ key: 'recent', items, total: items.length })
-    }
-    const actions = byKind.get('action') ?? []
-    if (actions.length > 0) groups.push({ key: 'action', items: actions, total: actions.length })
-    groups.push(
-      ...groupsOf('pluginAction', byKind.get('pluginAction') ?? [], ALL_GROUP_LIMIT, expanded),
-    )
-  } else {
-    for (const kind of GLOBAL_GROUP_ORDER) {
-      groups.push(...groupsOf(kind, byKind.get(kind) ?? [], ALL_GROUP_LIMIT, expanded))
-    }
-  }
-  return { groups, counts, words }
+  return runGlobalSearch(entries, query, scope, expanded, pluginGroupOf)
 }

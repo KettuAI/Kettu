@@ -1034,6 +1034,17 @@ span[data-slot='spinner'] {
   /* Flow-root chunks keep the previous chunk's trailing block margin inside its box, so the first
      block of each following chunk subtracts the standard 0.8em gap to match collapsed spacing. */
   &
+    > .markdown-chunk[data-chunk-continued]
+    > :is(p, [data-streamdown='unordered-list']):last-child {
+    margin-bottom: 0;
+  }
+  &
+    > .markdown-chunk[data-chunk-continued]
+    + .markdown-chunk
+    > :is(p, [data-streamdown='unordered-list']):first-child {
+    margin-top: 0;
+  }
+  &
     > .markdown-chunk
     + .markdown-chunk
     > :is(ul, ol, pre, [data-block-frame], [data-math-block]):first-child {
@@ -1720,6 +1731,35 @@ span[data-slot='spinner'] {
       white-space: pre-wrap;
     }
   }
+  /* Formulas with an explicit \tag{...} or numbered environment supply their own label: drop the
+     auto equation counter and lay out .tag in-flow so wide equations never collide with it. */
+  & [data-math-block]:has(.katex-display > .katex > .katex-html > .tag) {
+    counter-increment: none;
+    & > :not(.math-copy) {
+      grid-column: 1 / -1;
+    }
+    &::after {
+      content: none;
+    }
+    & .katex-display:not(.leqno) > .katex > .katex-html:has(> .tag) {
+      display: inline-flex;
+      align-items: baseline;
+      min-width: 100%;
+    }
+    & .katex-display:not(.leqno) > .katex > .katex-html:has(> .tag)::before {
+      content: '';
+      flex: 1 0 0;
+    }
+    & .katex-display:not(.leqno) > .katex > .katex-html:has(> .tag) > .base {
+      flex: 0 0 auto;
+    }
+    & .katex-display:not(.leqno) > .katex > .katex-html:has(> .tag) > .tag {
+      position: static;
+      flex: 1 0 0;
+      padding-left: 1.5em;
+      text-align: right;
+    }
+  }
   & .math-copy {
     position: absolute;
     top: 4px;
@@ -1749,9 +1789,17 @@ span[data-slot='spinner'] {
   }
 }
 
-/* Lift chunk containment while in-session Find, reading-position restore, a popover, or a sticky
-   block is active so DOM range measurements and overlays never hit a skipped chunk. */
-:is([data-find-active], [data-return-item], [data-popover-open], [data-sticky-open])
+/* Lift chunk containment while in-session Find, reading-position restore, a popover, or an
+   elevated/protected trust card is active so DOM range measurements and overlays never hit a
+   skipped chunk. Sticky card/group headers sit outside `.markdown` and only need containment
+   lifted on the enclosing `MessageScrollerItem` (`thread.tsx`). */
+:is(
+    [data-find-active],
+    [data-return-item],
+    [data-popover-open],
+    [data-elevated-open],
+    .kettu-protected-root
+  )
   .markdown
   > .markdown-chunk[data-chunk-contain] {
   content-visibility: visible;

@@ -171,8 +171,27 @@ export async function writeFolder(dir: string, files: readonly DownloadedFile[])
       await writeFile(target, file.data, { mode: modeOf(file.data) })
     }
     await mkdir(root, { recursive: true })
-    await rm(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 })
-    await renameWithRetry(root, dir)
+    const backup = path.join(path.dirname(dir), `${PARTIAL}old-${randomUUID()}`)
+    let movedOld = false
+    try {
+      try {
+        await renameWithRetry(dir, backup)
+        movedOld = true
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+      await renameWithRetry(root, dir)
+      if (movedOld) {
+        await rm(backup, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 }).catch(
+          () => {},
+        )
+      }
+    } catch (error) {
+      if (movedOld) {
+        await renameWithRetry(backup, dir).catch(() => {})
+      }
+      throw error
+    }
   } catch (error) {
     await rm(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 })
     throw error

@@ -1,6 +1,7 @@
 // Maths in a reply beyond remark-math's `$$`: `\[...\]` on lines of their own, a single `$` by
 // Pandoc's rule, and `\(...\)` or `\[...\]` within a line.
 
+import { restoreTableMathPipeString, TABLE_MATH_PIPE_MASK } from '@shared/markdown-table-math'
 import { BLOCKQUOTE_FENCE, closesFence, openingFence } from './code-fence'
 
 /** A micromark character code: a character, a line ending (-5 to -3), a tab (-2, -1) or the end. */
@@ -187,6 +188,40 @@ export function replyMath(this: { data(): object }) {
   ;(data.micromarkExtensions ??= []).push({
     text: { [DOLLAR]: singleDollar, [BACKSLASH]: backslashPair },
   })
+}
+
+interface MathPipeNode {
+  type?: string
+  value?: unknown
+  children?: MathPipeNode[]
+  data?: {
+    hChildren?: Array<{ type?: string; value?: unknown }>
+  }
+}
+
+/**
+ * Remark plugin that restores `TABLE_MATH_PIPE_MASK` placeholders back to literal `|` after GFM
+ * table splitting and math tokenization have finished. Updates both mdast `value` and
+ * `data.hChildren` (which `remark-rehype` reads for `inlineMath` nodes).
+ */
+export function restoreTableMathPipes() {
+  const visit = (node: MathPipeNode): void => {
+    if (typeof node.value === 'string' && node.value.includes(TABLE_MATH_PIPE_MASK)) {
+      node.value = restoreTableMathPipeString(node.value)
+    }
+    const hChildren = node.data?.hChildren
+    if (Array.isArray(hChildren)) {
+      for (const child of hChildren) {
+        if (typeof child.value === 'string' && child.value.includes(TABLE_MATH_PIPE_MASK)) {
+          child.value = restoreTableMathPipeString(child.value)
+        }
+      }
+    }
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) visit(child)
+    }
+  }
+  return visit
 }
 
 // A `\[` that starts a line, after any quote markers and a list item's marker.

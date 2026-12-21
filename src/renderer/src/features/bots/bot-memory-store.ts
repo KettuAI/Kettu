@@ -180,6 +180,7 @@ export async function loadMoreBotMemory(
   botId: string,
   home?: string | null,
 ): Promise<MemoryListResult> {
+  const seq = latestSeq.get(botId) ?? 0
   const current = useBotMemoryStore.getState().entries[botId] ?? []
   const targetHome = resolveBotHomeHostId({
     botId,
@@ -191,6 +192,9 @@ export async function loadMoreBotMemory(
     offset: current.length,
     limit: EXTERNAL_MEMORY_PAGE_SIZE,
   })
+  if ((latestSeq.get(botId) ?? 0) !== seq) {
+    return page
+  }
   useBotMemoryStore.setState((s) => {
     const existing = s.entries[botId] ?? []
     const seen = new Set(existing.map((item) => item.id))

@@ -38,6 +38,7 @@ import { Clamp } from '@renderer/features/session/clamp'
 import { Markdown } from '@renderer/features/session/markdown'
 import { AutoModelPoolPicker } from '@renderer/features/session/new-session/workflow-auto-pool-picker'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { runningFor } from '@renderer/lib/format'
 import { errorMessage, host, hostAt, taskHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -216,7 +217,9 @@ function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
               {comments > 0 && (
                 <span className="flex items-center gap-1.5 text-hint text-(--thread-muted)">
                   <Glyph icon={Comment01Icon} size={13} />
-                  {t('review.comments', { count: comments, agent })}
+                  {comments === 1
+                    ? t('review.commentsSingle', { agent })
+                    : t('review.comments', { count: comments, agent })}
                 </span>
               )}
               <NoteField
@@ -585,6 +588,7 @@ function BlockedCard({
 }) {
   const { t } = useTranslation(['tasks', 'common'])
   const now = useNow()
+  const tokenUnit = useTokenUnit()
   const [pinning, setPinning] = useState(false)
   const [editingPool, setEditingPool] = useState(false)
   const currentTaskPool =
@@ -614,7 +618,7 @@ function BlockedCard({
       icon={Alert02Icon}
       tone="warning"
       title={t(held ? 'blocked.heldTitle' : 'blocked.title', { step })}
-      body={blockedText(need.reason, hostId, now, held !== undefined)}
+      body={blockedText(need.reason, hostId, now, held !== undefined, tokenUnit)}
       error={error}
     >
       {pinning ? (

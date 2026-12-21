@@ -50,11 +50,13 @@ export type PortConnectionState = 'connected' | 'reconnecting' | 'resuming' | 'f
 /** A port error as it reaches the renderer: an `Error` that keeps its code. */
 export class PortRequestError extends Error {
   readonly code: PortErrorCode
+  readonly log?: string
   readonly data?: unknown
   constructor(error: PortError) {
     super(error.message)
     this.name = 'PortRequestError'
     this.code = error.code
+    if (error.log !== undefined) this.log = error.log
     this.data = error.data
   }
 }

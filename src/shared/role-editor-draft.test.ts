@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
+  ROLE_DESCRIPTION_CHARS,
   ROLE_FILE_BYTES,
+  ROLE_TITLE_CHARS,
   buildRolePreviewMarkdown,
+  hasRoleSlugConflict,
   isRoleDraftDirty,
   parseRoleListInput,
+  roleMarkdownBytes,
+  sliceRoleChars,
   validateRoleDraft,
   type RoleDraftFields,
 } from './role-editor-draft'
@@ -171,6 +176,166 @@ describe('role-editor-draft', () => {
         previousSlug: 'my-new-role',
         existingUserSlugs: takenAfterSave,
         previewBytes: 128,
+      }),
+    ).toBeNull()
+  })
+
+  it('detects case-insensitive slug conflicts on create and rename while allowing in-place and case-only edits (#7130)', () => {
+    const taken = new Set(['Review', 'alpha'])
+
+    expect(hasRoleSlugConflict('review', taken, null)).toBe(true)
+    expect(hasRoleSlugConflict('REVIEW', taken, null)).toBe(true)
+    expect(hasRoleSlugConflict('review', taken, 'alpha')).toBe(true)
+    expect(hasRoleSlugConflict('Review', taken, 'Review')).toBe(false)
+    expect(hasRoleSlugConflict('review', taken, 'Review')).toBe(false)
+
+    // When both Review and review already exist on a case-sensitive host, case-only rename conflicts,
+    // while editing review in place remains allowed.
+    const bothCases = new Set(['Review', 'review'])
+    expect(hasRoleSlugConflict('review', bothCases, 'Review')).toBe(true)
+    expect(hasRoleSlugConflict('review', bothCases, 'review')).toBe(false)
+
+    expect(
+      validateRoleDraft({
+        title: 'Review',
+        slug: 'review',
+        instructions: 'NEW',
+        previousSlug: null,
+        existingUserSlugs: taken,
+        previewBytes: 64,
+      }),
+    ).toBe('slugExists')
+  })
+
+  it('enforces single-source title and description max lengths by Unicode code points (#7133)', () => {
+    expect(ROLE_TITLE_CHARS).toBe(100)
+    const empty = new Set<string>()
+
+    expect(
+      validateRoleDraft({
+        title: 'a'.repeat(ROLE_TITLE_CHARS),
+        slug: 'title-ok',
+        instructions: 'BODY',
+        previousSlug: null,
+        existingUserSlugs: empty,
+        previewBytes: 256,
+      }),
+    ).toBeNull()
+
+    // 99 ASCII + 1 emoji = 100 code points (101 UTF-16 code units): allowed without splitting.
+    const emojiAtBoundary = `${'a'.repeat(ROLE_TITLE_CHARS - 1)}😀`
+    expect(
+      validateRoleDraft({
+        title: emojiAtBoundary,
+        slug: 'title-emoji',
+        instructions: 'BODY',
+        previousSlug: null,
+        existingUserSlugs: empty,
+        previewBytes: 256,
+      }),
+    ).toBeNull()
+    expect(sliceRoleChars(emojiAtBoundary, ROLE_TITLE_CHARS)).toBe(emojiAtBoundary)
+    expect(sliceRoleChars(`${emojiAtBoundary}😀`, ROLE_TITLE_CHARS)).toBe(emojiAtBoundary)
+    expect(sliceRoleChars(`${'a'.repeat(ROLE_TITLE_CHARS)}😀`, ROLE_TITLE_CHARS)).toBe(
+      'a'.repeat(ROLE_TITLE_CHARS),
+    )
+
+    // Surrounding whitespace collapses before counting.
+    expect(
+      validateRoleDraft({
+        title: `  ${'a'.repeat(ROLE_TITLE_CHARS)}  `,
+        slug: 'title-trimmed',
+        instructions: 'BODY',
+        previousSlug: null,
+        existingUserSlugs: empty,
+        previewBytes: 256,
+      }),
+    ).toBeNull()
+
+    expect(
+      validateRoleDraft({
+        title: 'a'.repeat(ROLE_TITLE_CHARS + 1),
+        slug: 'title-101',
+        instructions: 'BODY',
+        previousSlug: null,
+        existingUserSlugs: empty,
+        previewBytes: 256,
+      }),
+    ).toBe('titleTooLong')
+
+    expect(
+      validateRoleDraft({
+        title: 'a'.repeat(120),
+        slug: 'title-120',
+        instructions: 'BODY',
+        previousSlug: null,
+        existingUserSlugs: empty,
+        previewBytes: 256,
+      }),
+    ).toBe('titleTooLong')
+
+    expect(
+      validateRoleDraft({
+        title: 'Valid',
+        description: 'd'.repeat(ROLE_DESCRIPTION_CHARS + 1),
+        slug: 'desc-over',
+        instructions: 'BODY',
+        previousSlug: null,
+        existingUserSlugs: empty,
+        previewBytes: 1024,
+      }),
+    ).toBe('descriptionTooLong')
+  })
+
+  it('uses canonical YAML serialization byte counts around the 32 KiB limit (#7134)', () => {
+    const empty = new Set<string>()
+    const body32742 = 'x'.repeat(32742)
+
+    // "Review #1" needs YAML quoting because of " #", pushing total to 32,770 bytes (> 32 KiB).
+    const hashPreview = buildRolePreviewMarkdown({
+      title: 'Review #1',
+      description: '',
+      agent: '',
+      model: '',
+      effort: '',
+      skills: [],
+      mcp: [],
+      instructions: body32742,
+    })
+    expect(hashPreview).toContain('name: "Review #1"')
+    expect(roleMarkdownBytes(hashPreview)).toBe(32770)
+    expect(
+      validateRoleDraft({
+        title: 'Review #1',
+        slug: 'review-hash',
+        instructions: body32742,
+        previousSlug: null,
+        existingUserSlugs: empty,
+        previewBytes: roleMarkdownBytes(hashPreview),
+      }),
+    ).toBe('tooLarge')
+
+    // "Review:1" does not require YAML quotes, staying at 32,767 bytes (<= 32 KiB).
+    const colonPreview = buildRolePreviewMarkdown({
+      title: 'Review:1',
+      description: '',
+      agent: '',
+      model: '',
+      effort: '',
+      skills: [],
+      mcp: [],
+      instructions: body32742,
+    })
+    expect(colonPreview).toContain('name: Review:1')
+    expect(roleMarkdownBytes(colonPreview)).toBe(32767)
+    expect(
+      validateRoleDraft({
+        title: 'Review:1',
+        slug: 'review-colon',
+        instructions: body32742,
+        previousSlug: null,
+        existingUserSlugs: empty,
+        previewBytes: roleMarkdownBytes(colonPreview),
       }),
     ).toBeNull()
   })

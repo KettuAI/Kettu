@@ -303,8 +303,10 @@ export function useFileRef(
         })
       : []
 
-  // Return a primitive token so Zustand compares by `===` without allocating objects per store tick.
-  const matched = useFilesStore((s): string | null => {
+  // Single primitive-tagged selector covering match resolution, unindexed inline-code root loads,
+  // and on-demand link verification (mutually exclusive states) to keep Zustand subscriptions at 1.
+  const resolution = useFilesStore((s): string | null => {
+    if (candidates.length === 0) return null
     for (let i = 0; i < candidates.length; i++) {
       const candidate = candidates[i]!
       const allowUnindexed =
@@ -318,37 +320,18 @@ export function useFileRef(
         candidate.platform,
         s.linkChecks[candidate.root],
       )
-      if (result !== null) return `${i}\0${result.kind}\0${result.path}`
+      if (result !== null) return `m\0${i}\0${result.kind}\0${result.path}`
     }
-    return null
-  })
-
-  // When an inline code candidate misses only because its project index has never loaded yet (such
-  // as in Overview or Task views outside SessionView), trigger one initial index load.
-  const unindexedInlineRoots = useFilesStore((s): string => {
-    if (matched !== null || link || candidates.length === 0) return ''
-    let out = ''
-    for (const candidate of candidates) {
-      if (candidate.source !== 'workspace') continue
-      if (!s.byProject[candidate.root]) {
-        out = out ? `${out}\0${candidate.root}` : candidate.root
+    if (!link) {
+      let out = ''
+      for (const candidate of candidates) {
+        if (candidate.source !== 'workspace') continue
+        if (!s.byProject[candidate.root]) {
+          out = out ? `${out}\0${candidate.root}` : candidate.root
+        }
       }
+      return out ? `u\0${out}` : null
     }
-    return out
-  })
-
-  useEffect(() => {
-    if (!unindexedInlineRoots) return
-    for (const root of unindexedInlineRoots.split('\0')) {
-      if (root) ensureFiles(root)
-    }
-  }, [unindexedInlineRoots])
-
-  // When a local Markdown link is not in the cached index yet (for example a file just generated
-  // during a turn while the Files pane is closed or before `files.list` refreshes), verify its
-  // existence on demand within project boundaries so real targets upgrade without false positives.
-  const pendingLinkChecks = useFilesStore((s): string => {
-    if (matched !== null || !link || candidates.length === 0) return ''
     let out = ''
     for (const candidate of candidates) {
       if (candidate.source !== 'workspace') continue
@@ -361,8 +344,22 @@ export function useFileRef(
       const entry = `${candidate.root}\x01${candidate.ref.path}\x01${candidate.platform ?? ''}`
       out = out ? `${out}\0${entry}` : entry
     }
-    return out
+    return out ? `p\0${out}` : null
   })
+
+  const matched = resolution !== null && resolution.startsWith('m\0') ? resolution.slice(2) : null
+  const unindexedInlineRoots =
+    resolution !== null && resolution.startsWith('u\0') ? resolution.slice(2) : ''
+  const pendingLinkChecks =
+    resolution !== null && resolution.startsWith('p\0') ? resolution.slice(2) : ''
+
+  useEffect(() => {
+    if (!unindexedInlineRoots) return
+    for (const root of unindexedInlineRoots.split('\0')) {
+      if (root) ensureFiles(root)
+    }
+  }, [unindexedInlineRoots])
+
   useEffect(() => {
     if (!pendingLinkChecks) return
     for (const entry of pendingLinkChecks.split('\0')) {

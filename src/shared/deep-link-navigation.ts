@@ -406,7 +406,11 @@ export function createDeepLinkNavigationCoordinator<
     const openResolved = (project: P): DeepLinkResolution<S, P> => ({
       kind: 'open-project',
       project,
-      session: pickProjectNavigationSession(Object.values(snapshot.sessionsById), project),
+      session: pickProjectNavigationSession(
+        Object.values(snapshot.sessionsById),
+        project,
+        snapshot.projects,
+      ),
     })
 
     if (timedOut) {

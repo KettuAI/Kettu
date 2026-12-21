@@ -2,6 +2,12 @@
 
 import type { NoProject, Project, ProjectGroup, SessionSummary } from './agent-host'
 import { botWorkBotId, botWorkGroupKey, botWorkGroups } from './bot-work-groups'
+import {
+  findProjectForPath as findCanonicalProjectForPath,
+  findProjectForSession as findCanonicalProjectForSession,
+  pathBelongsToProject,
+  sessionBelongsToProject as sessionOwnedByProject,
+} from './project-ownership'
 import { projectGroupCollapseKey } from './project-groups'
 import {
   compareSortableSidebarRows,
@@ -154,34 +160,15 @@ function isSessionArchived(
   return false
 }
 
-function projectFoldersOf(project: Pick<Project, 'path' | 'folders'>): readonly string[] {
-  return project.folders && project.folders.length > 0 ? project.folders : [project.path]
-}
-
-function projectOwnsFolder(
-  project: Pick<Project, 'path' | 'folders'>,
-  folderPath: string,
-): boolean {
-  return project.path === folderPath || (project.folders?.includes(folderPath) ?? false)
-}
-
 function findProjectForPath(projects: readonly Project[], folderPath: string): Project | undefined {
-  return (
-    projects.find((project) => project.path === folderPath) ??
-    projects.find((project) => project.folders?.includes(folderPath))
-  )
+  return findCanonicalProjectForPath(projects, folderPath)
 }
 
 function findProjectForSession(
   projects: readonly Project[],
-  session: Pick<SessionSummary, 'projectPath' | 'projectOwner'>,
+  session: Pick<SessionSummary, 'projectPath' | 'projectOwner' | 'scratch'>,
 ): Project | undefined {
-  return (
-    findProjectForPath(projects, session.projectPath) ??
-    (session.projectOwner
-      ? projects.find((project) => project.path === session.projectOwner)
-      : undefined)
-  )
+  return findCanonicalProjectForSession(projects, session)
 }
 
 function isProjectArchived(project: Pick<Project, 'archivedAt'>): boolean {
@@ -229,10 +216,13 @@ function findAdoptingTask(
 function listedTasksForProject(
   tasks: Readonly<Record<string, TaskSummary>>,
   project: Project,
+  allProjects: readonly Project[],
 ): TaskSummary[] {
-  const folders = projectFoldersOf(project)
   return Object.values(tasks).filter(
-    (task) => task.archivedAt == null && !task.pinnedAt && folders.includes(task.projectPath),
+    (task) =>
+      task.archivedAt == null &&
+      !task.pinnedAt &&
+      pathBelongsToProject(task.projectPath, project, allProjects),
   )
 }
 
@@ -440,7 +430,10 @@ function resolveRevealContext(input: SidebarRevealInput): ResolvedRevealContext 
   if (!project) return { ok: false, reason: 'unlisted' }
   if (isProjectArchived(project)) return { ok: false, reason: 'archived-project' }
 
-  const adoptingTask = findAdoptingTask(listedTasksForProject(tasks, project), rootSession.id)
+  const adoptingTask = findAdoptingTask(
+    listedTasksForProject(tasks, project, projects),
+    rootSession.id,
+  )
   return {
     ok: true,
     kind: 'project-session',
@@ -461,11 +454,7 @@ function sessionBelongsToProject(
   shownBotIds?: ReadonlySet<string>,
 ): boolean {
   if (session.scratch || !isProjectListedSession(session, shownBotIds)) return false
-  if (projectOwnsFolder(project, session.projectPath)) return true
-  if (session.projectOwner !== project.path) return false
-  return (
-    (findProjectForPath(allProjects, session.projectPath)?.path ?? project.path) === project.path
-  )
+  return sessionOwnedByProject(session, project, allProjects)
 }
 
 function collectDraftedRootIds(
@@ -536,11 +525,11 @@ function projectRevealRows(params: {
     if (summary.archivedAt != null) continue
     if (!sessionBelongsToProject(summary, project, allProjects, shownBotIds)) continue
     if (summary.parentId && sessionsById[summary.parentId]) continue
-    if (summary.origin === 'subagent' || isGloballyPinned(summary)) continue
+    if (summary.origin === 'subagent') continue
     roots.set(summary.id, summary)
   }
 
-  const groupTasks = listedTasksForProject(tasks, project)
+  const groupTasks = listedTasksForProject(tasks, project, allProjects)
   const origins = new Map<string, SessionSummary>()
   const taken = new Set<string>()
   for (const task of [...groupTasks].sort((a, b) => b.createdAt - a.createdAt)) {
@@ -674,7 +663,7 @@ function isTopRowTruncatedInNoProject(params: {
     if (!summary.scratch || !isListedOrigin(summary)) continue
     if (hostOfPath(summary.projectPath) !== hostId) continue
     if (summary.parentId && sessionsById[summary.parentId]) continue
-    if (summary.origin === 'subagent' || isGloballyPinned(summary)) continue
+    if (summary.origin === 'subagent') continue
     if (draftedRoots.has(summary.id)) draftedRowIds.add(summary.id)
     rows.push({
       id: summary.id,
@@ -867,6 +856,30 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
     expandParentIds,
     showAllRowsKey,
   }
+}
+
+export interface SidebarRevealRowCandidate {
+  /** True when the row sits inside the Pinned rows list (`[data-pinned-rows]`). */
+  inPinnedRows: boolean
+  /** True when the row sits inside Needs you (`[data-needs-you-group]`). */
+  inNeedsYou: boolean
+}
+
+/**
+ * Picks the canonical sidebar row index to scroll to and pulse when multiple `[data-session-id]`
+ * elements exist for the same session (Needs you shortcut, Pinned row, and project duplicate):
+ * 1. Prefer the row inside Pinned rows, even if a pinned project folder above it holds a duplicate.
+ * 2. Otherwise prefer a row outside Needs you.
+ * 3. Fall back to the first matching row.
+ */
+export function pickPreferredRevealRowIndex(
+  candidates: readonly SidebarRevealRowCandidate[],
+): number {
+  if (candidates.length === 0) return -1
+  const pinnedIndex = candidates.findIndex((candidate) => candidate.inPinnedRows)
+  if (pinnedIndex >= 0) return pinnedIndex
+  const canonicalIndex = candidates.findIndex((candidate) => !candidate.inNeedsYou)
+  return canonicalIndex >= 0 ? canonicalIndex : 0
 }
 
 /**

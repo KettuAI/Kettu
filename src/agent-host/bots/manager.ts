@@ -16,9 +16,25 @@ import {
   type Project,
   type SessionSummary,
 } from '@shared/agent-host'
-import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from '@shared/agents'
+import {
+  harnessOf,
+  isAgentId,
+  isFullAccessMode,
+  START_MODE_CHARS,
+  type AgentId,
+} from '@shared/agents'
 import { BOT_HANDOFF_TEXT_LIMIT } from '@shared/bot-handoff'
 import { shouldAutoArchiveFinishedBotWork } from '@shared/session-auto-archive'
+import {
+  isValidAvatarPackAvatarId,
+  isValidAvatarPackId,
+  validatePackAvatarBundle,
+  type AvatarPackImageMime,
+  type AvatarPackMode,
+  type AvatarPackState,
+  type PackAvatarBundle,
+} from '@shared/avatar-packs'
+import type { AvatarRig } from '@shared/avatar-rig'
 import { AvatarPackStore } from './avatar-packs'
 import type { HostSyncBotPersonaItem, HostSyncBotPersonaSnapshot } from '@shared/config-sync-bridge'
 import {
@@ -48,6 +64,7 @@ import {
   BOT_CHANNEL_REPLY_CHARS,
   BOT_CHAT_TITLE_CHARS,
   BOT_MAX_CHATS,
+  DEFAULT_BOT_CHAT_LEVEL,
   DEFAULT_BOT_GLOBAL_SETTINGS,
   botChannelChat,
   botChatCeiling,
@@ -75,6 +92,7 @@ import {
   inferBotFolderPlatform,
   isAbsoluteBotFolderPath,
   isBotAuthorizedHost,
+  isBotAvatarPalette,
   isBotWebhookAuthMode,
   normalizeBotAvatar,
   isBotGrant,
@@ -173,13 +191,14 @@ import {
   addBotMcpToolGrant,
   authorizedHostsFromGrants,
   botWorktreeForLevel,
-  callerLevelOfRank,
+  capBotRoutinePermissionMode,
   deduplicateBotGrants,
   effectiveBotRequestLevel,
   entryCeiling,
   grantLevelForTarget,
   grantLevelOfModeRank,
   grantLevelOfScope,
+  grantLevelOfWorkflowPermission,
   grantLevelRank,
   grantsFromAuthorizedHosts,
   hasBotMcpToolGrant,
@@ -190,6 +209,7 @@ import {
   normalizeBotGrants,
   removeBotMcpToolGrant,
   requestedModeGrantLevel,
+  resolveBotHandoffWorkspaceLevel,
   scopeLevelOf,
   scopeOfLevel,
   sshGrantsAt,
@@ -214,6 +234,7 @@ import {
   normalizeModeAlias,
   permissionModeRank,
   type ModeRank,
+  type WorkflowPermissionMode,
 } from '@shared/permission-modes'
 import { decodeProviderModelChoice, providerEffortOptionId } from '@shared/agent-providers'
 import { resolveToolAgentStatus, toHostTargetProject } from '@shared/host-dispatch'
@@ -991,7 +1012,7 @@ export interface BotManagerDeps {
   /** Notifies the host process when local Bots start or stop needing remote host/session events. */
   onRemoteEventsNeeded?(needed: boolean): void
   memoryCount?(botId: string): Promise<number>
-  memoryIndex?(botId: string): Promise<string>
+  memoryIndex?(botId: string, sessionId?: string): Promise<string>
   /** Whether global/project memory is enabled (omitted defaults to true). */
   globalMemoryEnabled?(): boolean
   /** Fetches a project's remote, so a change merged there is seen as merged here. */
@@ -1082,6 +1103,8 @@ export interface BotHandoffParams {
   content?: UserContent[]
   contextSummary?: string
   title?: string
+  /** Optional permission mode to narrow the handed-off session (never widens beyond caller/target ceilings). */
+  mode?: string
   /** The user's own @handle, which goes to the main chat; an agent's hand-off is a job of its own. */
   byUser?: boolean
 }
@@ -3426,10 +3449,10 @@ export class BotManager {
     escalatedChatSessions: ReadonlySet<string>,
     escalatedComputerSessions: ReadonlySet<string>,
   ): boolean {
-    if (escalatedComputerSessions.has(sessionId)) return false
     if (this.deps.sessions.isChatDirectlyWaiting) {
       return this.deps.sessions.isChatDirectlyWaiting(sessionId)
     }
+    if (escalatedComputerSessions.has(sessionId)) return false
     return (
       !escalatedChatSessions.has(sessionId) &&
       this.deps.sessions.isSessionWaiting?.(sessionId) === true
@@ -3544,6 +3567,12 @@ export class BotManager {
     if (this.bots.get(botId)?.mainSessionId !== sessionId) return undefined
     const slot = this.activeMainTurn(botId)
     return slot && slot.kind !== 'other' ? this.handoffs.get(slot.handoffId) : undefined
+  }
+
+  /** Whether `sessionId` is a Bot's main chat currently running a hand-off turn. */
+  isMainServingHandoff(sessionId: string): boolean {
+    const botId = this.botIdOfMainSession(sessionId)
+    return botId !== null && this.activeHandoffOfMain(botId, sessionId) !== undefined
   }
 
   /** The hand-off in flight that a request was dispatched for. */
@@ -8278,34 +8307,68 @@ export class BotManager {
   }
 
   /**
-   * Applies an avatar from an installed avatar pack to a Bot by copying its 1–5 expression state
-   * assets into the Bot directory (so uninstalling the pack never breaks the Bot).
+   * Applies an avatar from an installed avatar pack (or a validated cross-host bundle transferred
+   * from another host's pack) to a Bot by copying its 1-5 expression state assets and optional rig
+   * into the Bot directory (so uninstalling the pack or disconnecting the source host never breaks
+   * the Bot).
    */
   async applyPackAvatar(
     botId: string,
     packId: string,
     avatarId: string,
     palette?: BotAvatarPalette,
+    bundle?: PackAvatarBundle,
   ): Promise<BotView> {
     await this.load()
     if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
-    const loaded = await this.avatarPacks.readAvatarStateFiles(packId, avatarId)
-    if (!loaded) throw notFound(`Avatar ${packId}/${avatarId} not found`)
+    if (!isValidAvatarPackId(packId)) throw invalidParams(`Invalid avatar pack id: ${packId}`)
+    if (!isValidAvatarPackAvatarId(avatarId)) throw invalidParams(`Invalid avatar id: ${avatarId}`)
+    if (palette !== undefined && !isBotAvatarPalette(palette)) {
+      throw invalidParams('Invalid Bot avatar palette')
+    }
+
+    let resolvedPackId: string
+    let resolvedAvatarId: string
+    let mode: AvatarPackMode
+    let defaultPalette: BotAvatarPalette | undefined
+    let files: Partial<Record<AvatarPackState, { mime: AvatarPackImageMime; bytes: Uint8Array }>>
+    let rig: AvatarRig | undefined
+    let rigAssetFiles: Record<string, { mime: AvatarPackImageMime; bytes: Uint8Array }> | undefined
+
+    if (bundle !== undefined) {
+      const checked = validatePackAvatarBundle(bundle)
+      if (!checked.ok) throw invalidParams(checked.message)
+      resolvedPackId = packId
+      resolvedAvatarId = avatarId
+      mode = checked.mode
+      defaultPalette = checked.defaultPalette
+      files = checked.files
+      rig = checked.rig
+      rigAssetFiles = checked.rigAssetFiles
+    } else {
+      const loaded = await this.avatarPacks.readAvatarStateFiles(packId, avatarId)
+      if (!loaded) throw notFound(`Avatar ${packId}/${avatarId} not found`)
+      resolvedPackId = loaded.packId
+      resolvedAvatarId = loaded.avatar.id
+      mode = loaded.avatar.mode
+      defaultPalette = loaded.avatar.defaultPalette
+      files = loaded.files
+      rig = loaded.rig
+      rigAssetFiles = loaded.rigAssetFiles
+    }
+
     const saved = await this.storage.savePackAvatarFiles(
       botId,
-      loaded.files,
-      loaded.rig ? { rig: loaded.rig, assetFiles: loaded.rigAssetFiles } : undefined,
+      files,
+      rig ? { rig, assetFiles: rigAssetFiles } : undefined,
     )
-    const chosenPalette =
-      loaded.avatar.mode === 'tinted'
-        ? (palette ?? loaded.avatar.defaultPalette ?? 'fox')
-        : undefined
+    const chosenPalette = mode === 'tinted' ? (palette ?? defaultPalette ?? 'fox') : undefined
     return this.update(botId, {
       avatar: {
         kind: 'pack',
-        packId: loaded.packId,
-        avatarId: loaded.avatar.id,
-        mode: loaded.avatar.mode,
+        packId: resolvedPackId,
+        avatarId: resolvedAvatarId,
+        mode,
         ...(chosenPalette ? { palette: chosenPalette } : {}),
         file: saved.file,
         stateFiles: saved.stateFiles,
@@ -11790,7 +11853,7 @@ export class BotManager {
       allowCached: true,
       remoteTimeoutMs: this.deps.preambleRemoteTimeoutMs ?? PREAMBLE_REMOTE_TARGETS_TIMEOUT_MS,
     })
-    const memory = this.deps.memoryIndex ? await this.deps.memoryIndex(bot.id) : ''
+    const memory = this.deps.memoryIndex ? await this.deps.memoryIndex(bot.id, chatSessionId) : ''
     const activeWork = [...this.requests.values()]
       .filter(
         (r) => r.botId === bot.id && r.archivedAt === null && !BOT_TERMINAL_STATUSES.has(r.status),
@@ -12031,12 +12094,28 @@ export class BotManager {
         `${bot.name} is paused and takes no new work. Do it here, or tell the user.`,
       )
     }
+    let requestedMode: string | undefined
+    if (params.mode !== undefined) {
+      const trimmedMode = typeof params.mode === 'string' ? params.mode.trim() : ''
+      if (!trimmedMode || trimmedMode.length > START_MODE_CHARS) {
+        throw invalidParams(
+          `mode must be a non-empty string (at most ${START_MODE_CHARS} characters).`,
+        )
+      }
+      if (requestedModeGrantLevel(bot.agentId, trimmedMode) === null) {
+        throw invalidParams(
+          `Unrecognized permission mode "${trimmedMode}" for agent "${bot.agentId}".`,
+        )
+      }
+      requestedMode = trimmedMode
+    }
     // A Bot whose line is full takes no more work, from another Bot or session alike.
     this.assertQueueRoom(bot)
     const sourceMainBot = sourceMainBotId ? this.bots.get(sourceMainBotId) : undefined
     const activeMainHandoff = sourceMainBot
       ? this.activeHandoffOfMain(sourceMainBot.id, params.sessionId)
       : undefined
+    const starterRank = this.safeStarterRank(params.sessionId)
     const callerLevel: BotGrantLevel = sourceMainBot
       ? minGrantLevel(
           this.workspaceBaseLevel(sourceMainBot, params.sessionId),
@@ -12044,7 +12123,9 @@ export class BotManager {
         )
       : sourceWorkRequest
         ? effectiveBotRequestLevel(sourceWorkRequest)
-        : callerLevelOfRank(this.safeStarterRank(params.sessionId))
+        : starterRank !== null
+          ? grantLevelOfModeRank(starterRank)
+          : 'read'
     const sourceRequestId =
       sourceWorkRequest &&
       !BOT_TERMINAL_STATUSES.has(sourceWorkRequest.status) &&
@@ -12082,7 +12163,11 @@ export class BotManager {
     if (!params.byUser) {
       return this.handoffToWork(
         bot,
-        { ...params, text: fullText || displayPrompt },
+        {
+          ...params,
+          text: fullText || displayPrompt,
+          ...(requestedMode ? { mode: requestedMode } : {}),
+        },
         {
           title,
           callerLevel,
@@ -12172,7 +12257,7 @@ export class BotManager {
    */
   private async handoffToWork(
     bot: Bot,
-    params: { sessionId: string; text: string; contextSummary?: string },
+    params: { sessionId: string; text: string; contextSummary?: string; mode?: string },
     job: {
       title: string
       callerLevel: BotGrantLevel
@@ -12228,6 +12313,7 @@ export class BotManager {
         projectPath: '',
         title: job.title,
         prompt: this.handoffPrompt(record, params),
+        ...(params.mode ? { mode: params.mode } : {}),
         workspace: true,
         source: {
           kind: 'handoff',
@@ -12916,13 +13002,22 @@ export class BotManager {
       await this.assertUnattendedPlanQuota(bot, agentId, model, source, fromMain, parent)
     }
 
-    // Only the owner's personal conversation may narrow its session further with an explicit mode.
-    const requestedMode =
-      fromMain &&
+    // Only the owner's personal conversation or a trusted handoff chain may narrow its session
+    // further with an explicit mode (never recording a mode wider than the resolved level).
+    const rawRequestedMode =
+      typeof params.mode === 'string' && params.mode.trim() !== '' ? params.mode.trim() : null
+    const isTrustedHandoffChild =
+      entry.kind === 'handoff' &&
       !this.outsideChatOf(freshBot, source?.sessionId) &&
-      typeof params.mode === 'string' &&
-      params.mode.trim() !== ''
-        ? params.mode.trim()
+      (!parent || !this.isRequestFromOutside(parent))
+    const modeWithinLevel =
+      rawRequestedMode !== null &&
+      (modeLevel === null || grantLevelRank(modeLevel) <= grantLevelRank(level))
+    const requestedMode =
+      ((fromMain && !this.outsideChatOf(freshBot, source?.sessionId)) ||
+        (isTrustedHandoffChild && modeWithinLevel)) &&
+      rawRequestedMode !== null
+        ? rawRequestedMode
         : null
     const requestedServiceTier =
       typeof params.serviceTier === 'string' && params.serviceTier.trim() !== ''
@@ -13327,23 +13422,46 @@ export class BotManager {
     const entry = this.entryOf(bot, params.source, fromMainChat)
     const ceiling = entryCeiling(entry)
     // 外部渠道与 Webhook 按用户配置的入口上限运行（若源自外部群聊对话，则同时不高于该对话自身级别）；
-    // 主对话与交接入口按目标 Bot 主对话/配置级别运行，不再硬编码截断为 BOT_WORKSPACE_LEVEL，
-    // 最终仍通过 minGrantLevel 严格受限于发起方 ceiling 与显式 params.level。
+    // handoff_to_bot 在主人/定时任务受信任链路下不锁死在目标 Bot 旧主对话模式，按
+    // min(callerLevel, targetBase) 计算（未显式固定 bot.chatLevel 时取最高授权与配置级别较大值），
+    // 并严格向下收窄可选 mode；主对话派发仍按目标对话实时/配置级别运行。
     const targetChatSessionId = fromMain
       ? (params.source?.sessionId ?? bot.mainSessionId)
       : (botDefaultChat(bot)?.sessionId ?? bot.mainSessionId)
-    const baseLevel =
-      entry.kind === 'external'
-        ? outsideChat
-          ? minGrantLevel(ceiling, this.workspaceBaseLevel(bot, outsideChat.sessionId))
-          : ceiling
-        : this.workspaceBaseLevel(bot, targetChatSessionId)
+    const isDirectHandoff = entry.kind === 'handoff' && params.source?.kind === 'handoff'
+    const parentLevel = parent ? effectiveBotRequestLevel(parent) : null
     const modeLevel = requestedModeGrantLevel(agentId, params.mode)
-    const level = minGrantLevel(baseLevel, ceiling, params.level, modeLevel)
-    // 仅个人主对话派发允许附带显式更窄的原生 mode，保持与项目派单一致的安全收窄语义。
+    const level = isDirectHandoff
+      ? resolveBotHandoffWorkspaceLevel({
+          callerLevel: ceiling,
+          targetChatLevel: bot.chatLevel,
+          targetConfiguredLevel: this.inheritedAgentStartLevel(bot, null) ?? DEFAULT_BOT_CHAT_LEVEL,
+          targetGrants: bot.grants,
+          targetAgentId: agentId,
+          levelCap: parentLevel ? minGrantLevel(parentLevel, params.level) : params.level,
+          requestedMode: params.mode,
+        })
+      : minGrantLevel(
+          entry.kind === 'external'
+            ? outsideChat
+              ? minGrantLevel(ceiling, this.workspaceBaseLevel(bot, outsideChat.sessionId))
+              : ceiling
+            : this.workspaceBaseLevel(bot, targetChatSessionId),
+          ceiling,
+          params.level,
+          modeLevel,
+          parentLevel,
+        )
+    // 仅个人主对话与受信任交接允许附带显式更窄的原生 mode，保持与项目派单一致的安全收窄语义。
+    const rawRequestedMode =
+      typeof params.mode === 'string' && params.mode.trim() !== '' ? params.mode.trim() : null
+    const modeWithinLevel =
+      rawRequestedMode !== null &&
+      (modeLevel === null || grantLevelRank(modeLevel) <= grantLevelRank(level))
     const requestedMode =
-      fromMain && !outsideChat && typeof params.mode === 'string' && params.mode.trim() !== ''
-        ? params.mode.trim()
+      ((fromMain && !outsideChat) || (isDirectHandoff && modeWithinLevel)) &&
+      rawRequestedMode !== null
+        ? rawRequestedMode
         : null
     const requestedServiceTier =
       typeof params.serviceTier === 'string' && params.serviceTier.trim() !== ''
@@ -14247,7 +14365,10 @@ export class BotManager {
       homeHostId: null,
       botName: bot.name,
       botHandle: bot.handle,
-      sourceKind: fromOutside && request.source.kind === 'main' ? 'channel' : request.source.kind,
+      sourceKind:
+        fromOutside && (request.source.kind === 'main' || request.source.kind === 'handoff')
+          ? 'channel'
+          : request.source.kind,
       visibility: request.workspace
         ? 'bot_private'
         : (request.visibility ?? botDefaultWorkVisibility(bot)),
@@ -14263,7 +14384,9 @@ export class BotManager {
     })
     request.worktree = useWorktree
     const launchRequestedMode =
-      botRef.sourceKind === 'main' ? (request.requestedMode ?? null) : null
+      botRef.sourceKind === 'main' || botRef.sourceKind === 'handoff'
+        ? (request.requestedMode ?? null)
+        : null
     const workFrom = this.buildWorkFrom(bot, request, level)
     const writer = this.writesFiles(request)
     if (writer) this.launchingWriters.add(request.id)
@@ -14320,7 +14443,7 @@ export class BotManager {
         this.deps.sessions.refreshRelease?.(created.sessionId)
       } else {
         const remotePermissionMode =
-          botRef.sourceKind === 'main' && level !== 'read'
+          (botRef.sourceKind === 'main' || botRef.sourceKind === 'handoff') && level !== 'read'
             ? workflowPermissionOfGrantLevel(level)
             : level === 'full'
               ? ('full-access' as const)
@@ -16259,6 +16382,93 @@ export class BotManager {
     return { agentId: resolved.agentId, model: resolved.model }
   }
 
+  /** Resolves the Bot's effective grant ceiling for a Routine target without side effects. */
+  private async resolveRoutineTargetGrant(
+    bot: Bot,
+    projectPath: string | null,
+  ): Promise<
+    | { ok: true; grantLevel: BotGrantLevel; isWorkspace: boolean; isExtraFolder: boolean }
+    | { ok: false; reason: string }
+  > {
+    // Bot's own workspace grants full control over the workspace and enabled MCP library.
+    if (projectPath === null) {
+      return { ok: true, grantLevel: 'full', isWorkspace: true, isExtraFolder: false }
+    }
+    const [canonical, ...rest] = await this.targetPaths(null, projectPath)
+    const candidates = [canonical!, ...rest]
+    let level: BotGrantLevel | null = null
+    let folder: BotGrantLevel | null = null
+    const localGrantRoots: string[] = []
+    for (const grant of bot.grants) {
+      if ((grant.kind === 'folder' || grant.kind === 'project') && grant.hostId === null) {
+        localGrantRoots.push(grant.path)
+      }
+    }
+    for (let idx = 0; idx < candidates.length; idx++) {
+      const candidate = candidates[idx]!
+      const projLevel = grantLevelForTarget(
+        bot.grants,
+        [],
+        { hostId: null, path: candidate, source: 'project' },
+        this.deps.platform,
+      )
+      if (projLevel && (level === null || grantLevelRank(projLevel) > grantLevelRank(level))) {
+        level = projLevel
+      }
+      const folderLevel = grantLevelForTarget(
+        bot.grants,
+        [],
+        { hostId: null, path: candidate, source: 'extra_folder' },
+        this.deps.platform,
+      )
+      if (folderLevel) {
+        const contained =
+          idx === 0 ||
+          (await this.isCanonicalPathContainedInRoots(
+            canonical!,
+            localGrantRoots,
+            this.deps.platform,
+          ))
+        const safety = checkBotExtraFolderSafety(canonical!, this.deps.platform, {
+          homeDir: this.deps.homeDir,
+          userDataPath: this.deps.userDataPath,
+        })
+        if (
+          contained &&
+          safety.ok &&
+          (folder === null || grantLevelRank(folderLevel) > grantLevelRank(folder))
+        ) {
+          folder = folderLevel
+        }
+      }
+    }
+    const best =
+      level && folder
+        ? grantLevelRank(level) >= grantLevelRank(folder)
+          ? level
+          : folder
+        : (level ?? folder)
+    if (best === null) {
+      return {
+        ok: false,
+        reason: `Bot "${bot.name}" has no grant for ${projectPath}.`,
+      }
+    }
+    return { ok: true, grantLevel: best, isWorkspace: false, isExtraFolder: level === null }
+  }
+
+  /** Resolves the Bot's effective grant ceiling for a Routine target (`'full'` for Bot workspace). */
+  async routineGrantLevel(
+    botId: string,
+    projectPath: string | null,
+  ): Promise<BotGrantLevel | null> {
+    await this.load()
+    const bot = this.bots.get(botId)
+    if (!bot) return null
+    const resolved = await this.resolveRoutineTargetGrant(bot, projectPath)
+    return resolved.ok ? resolved.grantLevel : null
+  }
+
   /** Prepares a Routine run assigned to a Bot: enforces pause, guardrails, inheritance & grants. */
   async prepareRoutineRun(
     botId: string,
@@ -16267,6 +16477,8 @@ export class BotManager {
     | {
         ok: true
         scope: PermissionScope
+        permissionMode: WorkflowPermissionMode | null
+        level: BotGrantLevel
         prompt: string
         agentId: AgentId
         options: Record<string, string | boolean>
@@ -16339,83 +16551,30 @@ export class BotManager {
     }
 
     // A run with projectPath === null uses the Bot's own workspace; a project path needs a grant.
-    let granted: BotGrantLevel = BOT_WORKSPACE_LEVEL
-    let isExtraFolder = false
-    let workspaceDir: string | undefined
-    const isWorkspace = routine.projectPath === null
-    if (routine.projectPath === null) {
-      workspaceDir = await this.storage.ensureWorkspace(bot.id)
-    } else {
-      const [canonical, ...rest] = await this.targetPaths(null, routine.projectPath)
-      const candidates = [canonical!, ...rest]
-      let level: BotGrantLevel | null = null
-      let folder: BotGrantLevel | null = null
-      const localGrantRoots: string[] = []
-      for (const grant of bot.grants) {
-        if ((grant.kind === 'folder' || grant.kind === 'project') && grant.hostId === null) {
-          localGrantRoots.push(grant.path)
-        }
+    const target = await this.resolveRoutineTargetGrant(bot, routine.projectPath)
+    if (!target.ok) {
+      return {
+        ok: false,
+        reason: target.reason,
+        skipReason: 'bot_unavailable',
       }
-      for (let idx = 0; idx < candidates.length; idx++) {
-        const candidate = candidates[idx]!
-        const projLevel = grantLevelForTarget(
-          bot.grants,
-          [],
-          { hostId: null, path: candidate, source: 'project' },
-          this.deps.platform,
-        )
-        if (projLevel && (level === null || grantLevelRank(projLevel) > grantLevelRank(level))) {
-          level = projLevel
-        }
-        const folderLevel = grantLevelForTarget(
-          bot.grants,
-          [],
-          { hostId: null, path: candidate, source: 'extra_folder' },
-          this.deps.platform,
-        )
-        if (folderLevel) {
-          const contained =
-            idx === 0 ||
-            (await this.isCanonicalPathContainedInRoots(
-              canonical!,
-              localGrantRoots,
-              this.deps.platform,
-            ))
-          const safety = checkBotExtraFolderSafety(canonical!, this.deps.platform, {
-            homeDir: this.deps.homeDir,
-            userDataPath: this.deps.userDataPath,
-          })
-          if (
-            contained &&
-            safety.ok &&
-            (folder === null || grantLevelRank(folderLevel) > grantLevelRank(folder))
-          ) {
-            folder = folderLevel
-          }
-        }
-      }
-      const best =
-        level && folder
-          ? grantLevelRank(level) >= grantLevelRank(folder)
-            ? level
-            : folder
-          : (level ?? folder)
-      if (best === null) {
-        return {
-          ok: false,
-          reason: `Bot "${bot.name}" has no grant for ${routine.projectPath}.`,
-          skipReason: 'bot_unavailable',
-        }
-      }
-      granted = best
-      isExtraFolder = level === null
     }
-    const capped = minGrantLevel(granted, grantLevelOfScope(routine.scope.level))
+    const { isWorkspace, isExtraFolder, grantLevel } = target
+    const workspaceDir = isWorkspace ? await this.storage.ensureWorkspace(bot.id) : undefined
+    const effectivePermissionMode = capBotRoutinePermissionMode(routine.permissionMode, grantLevel)
+    const cappedScopeLevel = minGrantLevel(
+      isWorkspace ? BOT_WORKSPACE_LEVEL : grantLevel,
+      grantLevelOfScope(routine.scope.level),
+    )
+    const effectiveLevel: BotGrantLevel =
+      effectivePermissionMode !== null
+        ? grantLevelOfWorkflowPermission(effectivePermissionMode)
+        : cappedScopeLevel
     const scope: PermissionScope = {
-      level: scopeLevelOf(capped === 'full' ? 'commands' : capped),
+      level: scopeLevelOf(effectiveLevel === 'full' ? 'commands' : effectiveLevel),
       web: routine.scope.web,
     }
-    const worktree = botWorktreeForLevel(capped, {
+    const worktree = botWorktreeForLevel(effectiveLevel, {
       workspace: isWorkspace,
       extraFolder: isExtraFolder,
     })
@@ -16443,6 +16602,8 @@ export class BotManager {
     return {
       ok: true,
       scope,
+      permissionMode: effectivePermissionMode,
+      level: effectiveLevel,
       prompt: `${header}\n\n${routine.prompt}`,
       agentId: resolved.agentId,
       options: resolved.options,
@@ -16475,6 +16636,7 @@ export class BotManager {
     sessionId: string
     projectPath: string
     scope: PermissionScope
+    level?: BotGrantLevel
     agentId: AgentId
     model?: string | null
     effort?: string | null
@@ -16523,7 +16685,7 @@ export class BotManager {
       model: typeof modelValue === 'string' ? modelValue : null,
       ...(params.effort ? { effort: params.effort } : {}),
       scope: params.scope,
-      level: grantLevelOfScope(params.scope.level),
+      level: params.level ?? grantLevelOfScope(params.scope.level),
       worktree: params.worktree ?? false,
       branch: params.branch ?? null,
       sessionId: params.sessionId,

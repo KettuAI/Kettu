@@ -25,7 +25,9 @@ import { AnimatePresence, motion, useReducedMotionConfig } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionPullRequest, SessionSummary } from '@shared/agent-host'
+import { isGloballyPinned } from '@shared/session-pin'
 import { nodeHasDraft } from '@shared/sidebar-drafts'
+import { resolvePinnedProjectChip } from '@shared/sidebar-pins'
 import type { TaskSummary, TaskView } from '@shared/workflow'
 import { allTaskStepSessionIds } from '@shared/workflow-step-rows'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -68,6 +70,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
+import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
 import { sessionTitle, useSessionsStore, type SessionNode } from '@renderer/stores/sessions'
 import { startedSteps, type StepRow } from '@renderer/stores/tasks'
 import { useTaskDragSource } from '@renderer/features/split/session-drag-model'
@@ -80,6 +83,7 @@ import { openSession, openTask, useViewStore } from '@renderer/stores/view'
 import { useDraftedSelector, useHasSessionDraft } from '@renderer/features/session/composer/drafts'
 import { RemoteHostPill } from './host-pill'
 import { resolveRemoteHostPill } from './host-pill-model'
+import { ProjectChip } from './project-chip'
 import { RenameHints } from './rename-hints'
 import { useRenameHints } from './rename-scope'
 import { isReturning, rowVariants } from './row-exit'
@@ -125,6 +129,7 @@ export const TaskRow = memo(function TaskRow({
   origin,
   tabStopDisabled = false,
   showHost = false,
+  showProject = false,
   context,
   footer,
   onOpen,
@@ -137,6 +142,8 @@ export const TaskRow = memo(function TaskRow({
   origin?: SessionNode
   tabStopDisabled?: boolean
   showHost?: boolean
+  /** The row shows its owning project's chip before the host pill, as in Pinned. */
+  showProject?: boolean
   /** 标题下方的次级上下文行（如活动视图中的项目与主机名）。 */
   context?: string
   /** 渲染在行按钮下方、列表项内部的扩展操作区（如被中断任务的快捷按钮）。 */
@@ -160,6 +167,14 @@ export const TaskRow = memo(function TaskRow({
     showHost,
     hostId,
     remoteHost: otherHost,
+    away,
+  })
+  const ownerProject = useProjectsStore((s) =>
+    showProject ? findProjectForPath(s.projects, task.projectPath) : undefined,
+  )
+  const projectChip = resolvePinnedProjectChip({
+    showProject,
+    projectName: ownerProject?.name,
     away,
   })
   const originId = flat ? undefined : origin?.summary.id
@@ -232,7 +247,10 @@ export const TaskRow = memo(function TaskRow({
     false,
   )
   const hasEndContent =
-    hasDraft || Boolean(remoteHostPill) || (!away && hasSessionIndicator(status, null))
+    hasDraft ||
+    Boolean(projectChip) ||
+    Boolean(remoteHostPill) ||
+    (!away && hasSessionIndicator(status, null))
   const stepCount = steps.length + (originId !== undefined ? 1 : 0)
   const progress =
     folded && task.status === 'running' && task.at !== null
@@ -325,6 +343,9 @@ export const TaskRow = memo(function TaskRow({
           >
             {t('sidebar:row.draft')}
           </span>
+        )}
+        {projectChip && (
+          <ProjectChip name={projectChip.name} icon={ownerProject?.icon} away={projectChip.away} />
         )}
         {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
         {!away && <SessionIndicator status={status} expiring={null} collapseEmpty />}
@@ -553,7 +574,7 @@ export const TaskRow = memo(function TaskRow({
               <OriginRowItem
                 key={originId}
                 node={origin}
-                tabStopDisabled={tabStopDisabled}
+                tabStopDisabled={tabStopDisabled || (indent && isGloballyPinned(origin.summary))}
                 base={base}
                 indent={indent}
                 last={steps.length === 0}

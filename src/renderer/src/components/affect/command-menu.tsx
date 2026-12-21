@@ -30,6 +30,8 @@ export type Command = {
   keywords?: string;
   /** A quiet value at the row's end, e.g. "2 h ago" or "On" */
   trail?: string;
+  /** Keeps the row visible while skipping it for keyboard selection and activation */
+  disabled?: boolean;
 };
 
 export type CommandScope = { id: string; label: string; count?: number };
@@ -62,6 +64,8 @@ export type CommandMenuProps = {
   ask?: boolean;
   /** Shown in the list when there is nothing to show */
   empty?: ReactNode;
+  /** Optional status or alert strip shown below the list and above the footer */
+  status?: ReactNode;
   /** Replaces the hints in the last row */
   hints?: ReactNode;
   /** Names the field, the scopes and the list for screen readers, for translation */
@@ -354,6 +358,7 @@ const Item = memo(function Item({ cmd, domId, selected, ran, mod, q, mark, on }:
       type="button"
       role="option"
       aria-selected={selected}
+      aria-disabled={cmd.disabled || undefined}
       data-ran={ran || undefined}
       className="ui-cmc__item"
       data-detail={cmd.detail ? "" : undefined}
@@ -414,6 +419,7 @@ export function CommandMenu({
   filter = true,
   ask = true,
   empty,
+  status,
   hints,
   labels,
   mark,
@@ -467,8 +473,9 @@ export function CommandMenu({
     return result;
   }, [all, q, filter, ask]);
   const order = useMemo(() => shown.flatMap((g) => g.commands), [shown]);
-  const suggestions = order.filter((c) => c.n);
-  const current = order.find((c) => c.key === active) ?? order[0];
+  const selectable = useMemo(() => order.filter((c) => !c.disabled), [order]);
+  const suggestions = selectable.filter((c) => c.n);
+  const current = selectable.find((c) => c.key === active) ?? selectable[0];
 
   // Keyboard moves keep the active row in view; the mouse never scrolls the list
   const byKeyboard = useRef(false);
@@ -476,7 +483,7 @@ export function CommandMenu({
   // The highlight glides to the active row
   useLayoutEffect(() => {
     const list = listRef.current;
-    const row = list?.querySelector<HTMLElement>(`[data-key="${current?.key}"]`);
+    const row = current ? list?.querySelector<HTMLElement>(`[data-key="${current.key}"]`) : null;
     if (!list || !row) return setPill(null);
     setPill({ y: row.offsetTop, h: row.offsetHeight });
     if (!byKeyboard.current) return;
@@ -488,7 +495,7 @@ export function CommandMenu({
     const bottom = row.offsetTop + row.offsetHeight + pad;
     if (top < list.scrollTop) list.scrollTop = top;
     else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
-  }, [current?.key, order.length]);
+  }, [current?.key, order.length, selectable.length]);
 
   // The list's height follows its rows (up to its max height), so searching makes the menu glide smaller, not jump
   useLayoutEffect(() => {
@@ -538,6 +545,7 @@ export function CommandMenu({
   }, [ran]);
 
   const run = (cmd: Row) => {
+    if (cmd.disabled) return;
     setActive(cmd.key);
     setRan({ id: cmd.key, label: cmd.key === "ask" ? `Asked the assistant about “${q}”` : cmd.label });
     if (cmd.key === "ask") onRun?.("ask", q);
@@ -548,21 +556,23 @@ export function CommandMenu({
   const on = useRef({ move: (_: Row) => {}, run: (_: Row) => {} });
   on.current = {
     move: (cmd) => {
+      if (cmd.disabled) return;
       setLit(true);
       if (cmd.key !== current?.key) setActive(cmd.key);
     },
     run: (cmd) => {
+      if (cmd.disabled) return;
       run(cmd);
       input.current?.focus({ preventScroll: true });
     },
   };
 
   const move = (step: number) => {
-    if (!order.length || !current) return;
+    if (!selectable.length || !current) return;
     byKeyboard.current = true;
     setLit(true);
-    const i = order.findIndex((c) => c.key === current.key);
-    setActive(order[(i + step + order.length) % order.length].key);
+    const i = selectable.findIndex((c) => c.key === current.key);
+    setActive(selectable[(i + step + selectable.length) % selectable.length].key);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -581,12 +591,17 @@ export function CommandMenu({
       onScopeChange?.(next.id);
     } else if (e.key === "Tab" && shown.length > 1) {
       // Tab jumps to the first row of the next section, Shift Tab to the previous one
-      e.preventDefault();
-      const g = shown.findIndex((group) => group.commands.some((c) => c.key === current?.key));
-      const next = e.shiftKey ? (g <= 0 ? shown.length - 1 : g - 1) : (g + 1) % shown.length;
-      byKeyboard.current = true;
-      setLit(true);
-      setActive(shown[next].commands[0].key);
+      const groupsWithSelectable = shown
+        .map((group) => group.commands.filter((c) => !c.disabled))
+        .filter((commands) => commands.length > 0);
+      if (groupsWithSelectable.length > 1) {
+        e.preventDefault();
+        const g = groupsWithSelectable.findIndex((commands) => commands.some((c) => c.key === current?.key));
+        const next = e.shiftKey ? (g <= 0 ? groupsWithSelectable.length - 1 : g - 1) : (g + 1) % groupsWithSelectable.length;
+        byKeyboard.current = true;
+        setLit(true);
+        setActive(groupsWithSelectable[next][0].key);
+      }
     } else if (e.key === "Escape") {
       if (query) {
         setQuery("");
@@ -707,6 +722,8 @@ export function CommandMenu({
           {!shown.length && empty}
           </div>
         </div>
+
+        {status}
 
         {/* The last row of the panel, under a hairline: a hint, or what just ran */}
         <footer className="ui-cmc__foot" aria-live="polite">

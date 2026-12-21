@@ -209,5 +209,31 @@ describe('new-session-draft', () => {
         hostId: null,
       }),
     ).toBe(false)
+
+    // Bot target drafts resolve host from the Bot ID and never collide with regular session creates.
+    const remoteBotDraft: NewSessionDraftLike = {
+      kind: 'new',
+      agentId: 'codex' as AgentId,
+      projectPath: '/local/other',
+      noProject: false,
+      botId: `kettu-host:${remoteHost}:bot-remote`,
+    }
+    expect(newSessionViewHost(remoteBotDraft, '/local/other', hostOf)).toBe(remoteHost)
+    expect(
+      matchesSubmittedNewSessionDraft(remoteBotDraft, remoteHost, {
+        projectPath: '/local/other',
+        noProject: false,
+        hostId: remoteHost,
+      }),
+    ).toBe(false)
+
+    const localBotDraft: NewSessionDraftLike = {
+      kind: 'new',
+      agentId: null,
+      projectPath: remoteProject,
+      noProject: false,
+      botId: 'bot-local',
+    }
+    expect(newSessionViewHost(localBotDraft, remoteProject, hostOf)).toBeNull()
   })
 })

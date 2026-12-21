@@ -1,23 +1,38 @@
 import { mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import {
+  agent,
+  methods,
+  type AgentContext,
+  type CreateElicitationResponse,
+  type SessionUpdate,
+} from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ANTIGRAVITY_FULL_ACCESS } from '@shared/agents'
 import { DEFAULT_BOT_LIMITS, type Bot, type BotGrantLevel } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
-import type {
-  ConfigOption,
-  FromSession,
-  PermissionOption,
-  StopReason,
-  ToolEntry,
+import {
+  threadFromSnapshot,
+  type ConfigOption,
+  type FromSession,
+  type PermissionOption,
+  type StopReason,
+  type ToolEntry,
 } from '@shared/thread'
+import { turnPhase } from '@shared/turn-phase'
+import { AcpConnection, inProcessTransport } from '../acp/connection'
 import type { AgentManager } from '../agents'
 import type { PermissionRequest, PromptBlock, PromptResult, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import { SESSION_TIMINGS, SessionManager, type SessionEvents } from '../sessions'
+import {
+  SESSION_TIMINGS,
+  SessionManager,
+  type BotWorkPermissionSnapshot,
+  type SessionEvents,
+} from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
 import { BotManager } from './manager'
 import { BotStorage } from './storage'
@@ -1592,6 +1607,322 @@ describe("A Bot main chat's permissions in its workspace", () => {
     expect(hExt.newSessionCalls[0]?.fullAccess).not.toBe(true)
   })
 
+  it('launches trusted handoff bot_work sessions in native full/auto/accept-edits modes, honors narrowing mode, and keeps external sources scoped (#6722)', async () => {
+    const claudeMode: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Ask' },
+        { value: 'acceptEdits', name: 'Accept edits' },
+        { value: 'plan', name: 'Plan' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'bypassPermissions', name: 'Full access' },
+      ],
+    }
+
+    // 1. Local createBotWorkSession with sourceKind: 'handoff' maps full/commands/write to native modes.
+    for (const [level, expectedMode] of [
+      ['full', 'bypassPermissions'],
+      ['commands', 'auto'],
+      ['write', 'acceptEdits'],
+    ] as const) {
+      const h = createHarness({
+        agentId: 'claude-code',
+        initialConfig: [claudeMode],
+      })
+      await h.sessions.load()
+      await h.sessions.createBotWorkSession({
+        projectPath: projectDir,
+        agentId: 'claude-code',
+        model: null,
+        prompt: `Handoff ${level}`,
+        title: `Handoff ${level}`,
+        level,
+        worktree: false,
+        bot: {
+          botId: 'bot-specialist',
+          role: 'work',
+          requestId: `req-ho-${level}`,
+          homeHostId: null,
+          botName: 'Specialist',
+          botHandle: 'specialist',
+          sourceKind: 'handoff',
+        },
+      })
+      expect(h.setConfigCalls).toContainEqual({ optionId: 'mode', value: expectedMode })
+      expect(Boolean(h.newSessionCalls[0]?.fullAccess)).toBe(level === 'full')
+      h.sessions.shutdown()
+      await h.sessions.flush()
+    }
+
+    // 2. Narrowing mode: 'plan' on handoff locks into read-only scope + plan mode (never fullAccess).
+    const hPlan = createHarness({
+      agentId: 'claude-code',
+      initialConfig: [claudeMode],
+    })
+    await hPlan.sessions.load()
+    await hPlan.sessions.createBotWorkSession({
+      projectPath: projectDir,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Handoff plan only',
+      title: 'Handoff plan',
+      level: 'full',
+      mode: 'plan',
+      worktree: false,
+      bot: {
+        botId: 'bot-specialist',
+        role: 'work',
+        requestId: 'req-ho-plan',
+        homeHostId: null,
+        botName: 'Specialist',
+        botHandle: 'specialist',
+        sourceKind: 'handoff',
+      },
+    })
+    expect(hPlan.newSessionCalls[0]?.fullAccess).not.toBe(true)
+    expect(hPlan.setConfigCalls).toContainEqual({ optionId: 'mode', value: 'plan' })
+    hPlan.sessions.shutdown()
+    await hPlan.sessions.flush()
+
+    // 3. Remote sessions.create with sourceKind: 'handoff' honors auto / accept-edits, narrows via
+    //    options.mode, refuses widening options.mode, and keeps channel/webhook scope-gated.
+    const hRemoteAuto = createHarness({
+      agentId: 'claude-code',
+      initialConfig: [claudeMode],
+    })
+    await hRemoteAuto.sessions.load()
+    const autoCreated = await hRemoteAuto.sessions.create({
+      agentId: 'claude-code',
+      projectPath: projectDir,
+      prompt: [{ type: 'text', text: 'Remote handoff auto' }],
+      title: 'Remote handoff auto',
+      scope: { level: 'commands', web: true },
+      permissionMode: 'auto',
+      options: { mode: 'bypassPermissions' },
+      bot: {
+        botId: 'bot-specialist',
+        role: 'work',
+        requestId: 'req-remote-ho-auto',
+        homeHostId: null,
+        botName: 'Specialist',
+        botHandle: 'specialist',
+        sourceKind: 'handoff',
+      },
+    })
+    expect(hRemoteAuto.newSessionCalls[0]?.fullAccess).not.toBe(true)
+    expect(hRemoteAuto.setConfigCalls).toContainEqual({ optionId: 'mode', value: 'auto' })
+    expect(hRemoteAuto.sessions.starterRank(autoCreated.id)).toBe(3)
+    hRemoteAuto.sessions.shutdown()
+    await hRemoteAuto.sessions.flush()
+
+    const hRemoteNarrow = createHarness({
+      agentId: 'claude-code',
+      initialConfig: [claudeMode],
+    })
+    await hRemoteNarrow.sessions.load()
+    const narrowCreated = await hRemoteNarrow.sessions.create({
+      agentId: 'claude-code',
+      projectPath: projectDir,
+      prompt: [{ type: 'text', text: 'Remote handoff acceptEdits' }],
+      title: 'Remote handoff acceptEdits',
+      scope: { level: 'commands', web: true },
+      permissionMode: 'auto',
+      options: { mode: 'acceptEdits' },
+      bot: {
+        botId: 'bot-specialist',
+        role: 'work',
+        requestId: 'req-remote-ho-write',
+        homeHostId: null,
+        botName: 'Specialist',
+        botHandle: 'specialist',
+        sourceKind: 'handoff',
+      },
+    })
+    expect(hRemoteNarrow.newSessionCalls[0]?.fullAccess).not.toBe(true)
+    expect(hRemoteNarrow.setConfigCalls).toContainEqual({ optionId: 'mode', value: 'acceptEdits' })
+    expect(hRemoteNarrow.sessions.starterRank(narrowCreated.id)).toBe(2)
+    hRemoteNarrow.sessions.shutdown()
+    await hRemoteNarrow.sessions.flush()
+
+    const hRemoteExternal = createHarness({
+      agentId: 'claude-code',
+      initialConfig: [claudeMode],
+    })
+    await hRemoteExternal.sessions.load()
+    await hRemoteExternal.sessions.create({
+      agentId: 'claude-code',
+      projectPath: projectDir,
+      prompt: [{ type: 'text', text: 'External webhook work' }],
+      title: 'Remote webhook',
+      scope: { level: 'commands', web: true },
+      permissionMode: 'full-access',
+      options: { mode: 'bypassPermissions' },
+      bot: {
+        botId: 'bot-specialist',
+        role: 'work',
+        requestId: 'req-remote-webhook',
+        homeHostId: null,
+        botName: 'Specialist',
+        botHandle: 'specialist',
+        sourceKind: 'webhook',
+      },
+    })
+    expect(hRemoteExternal.newSessionCalls[0]?.fullAccess).not.toBe(true)
+    expect(hRemoteExternal.setConfigCalls).not.toContainEqual({
+      optionId: 'mode',
+      value: 'bypassPermissions',
+    })
+    expect(hRemoteExternal.setConfigCalls).not.toContainEqual({ optionId: 'mode', value: 'auto' })
+    hRemoteExternal.sessions.shutdown()
+    await hRemoteExternal.sessions.flush()
+
+    // 4. End-to-end BotManager + SessionManager: Full-access coordinator Bot handing off via
+    //    handoff_to_bot to a Full-granted claude-code target Bot whose historical main chat is
+    //    stuck in `default` still launches the handoff session in `bypassPermissions`, and an
+    //    optional narrowing `mode: 'auto'` launches in native `auto` instead of `default`.
+    const hE2e = createHarness({
+      agentId: 'claude-code',
+      initialConfig: [claudeMode],
+    })
+    await hE2e.sessions.load()
+    const e2eTmp = await mkdtemp(path.join(tmpdir(), 'kettu-6722-e2e-'))
+    const e2eBots = new BotManager({
+      userDataPath: e2eTmp,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () => ({
+        locale: 'en',
+        initialSetupDone: true,
+        agents: {},
+        addedAgents: [],
+        disabledAgents: [],
+        proxy: { mode: 'environment' },
+        git: { ...DEFAULT_SETTINGS.git },
+        mcp: { kettu: { off: [] } },
+        marketplace: { mcp: [], skills: [] },
+        startModes: {},
+        idleSessions: DEFAULT_SETTINGS.idleSessions,
+        workflow: DEFAULT_SETTINGS.workflow,
+        startedSessions: DEFAULT_SETTINGS.startedSessions,
+        bots: { maxConcurrent: 8, allowAgentHandoff: true },
+        usage: { fromComputer: false },
+        sessionTitles: true,
+        promptSuggestions: true,
+        continueAfterLimit: true,
+        agentPasswords: false,
+        lightModel: { mode: 'small' },
+        defaultAgent: 'claude-code',
+        computerUse: DEFAULT_SETTINGS.computerUse,
+        downloadService: false,
+      }),
+      projects: () => [],
+      agents: () => [
+        {
+          id: 'claude-code',
+          name: 'Claude Code',
+          harnessId: 'claude-code',
+          harnessName: 'Claude Code',
+          isDefault: true,
+          hidden: false,
+          disabled: false,
+          apiKey: null,
+          state: 'ready',
+          version: '1.0.0',
+          package: null,
+          signIn: 'signed-in',
+          authMethods: [],
+          canLogout: false,
+          account: null,
+          limits: [],
+          capabilities: {
+            mcp: true,
+            mcpHttp: true,
+            resumeSession: true,
+            forkSession: false,
+            image: false,
+            audio: false,
+            embeddedContext: false,
+            loadSession: true,
+          },
+          kettuServer: { runs: true, ready: true },
+          installed: true,
+          authenticated: true,
+          message: null,
+        } as unknown as ReturnType<ConstructorParameters<typeof BotManager>[0]['agents']>[number],
+      ],
+      sessions: {
+        createMainSession: (p) => hE2e.sessions.createBotMainSession(p),
+        createWorkSession: (p) => hE2e.sessions.createBotWorkSession(p),
+        sendMessage: async () => {},
+        readLatestReply: async () => null,
+        archiveSession: async () => {},
+        deleteSession: async () => {},
+        deleteBotSessions: async () => [],
+        countBotWorkSessions: () => 0,
+        isSessionRunning: () => false,
+        starterRank: (sid) =>
+          sid === 'coord-full-main'
+            ? 4
+            : hE2e.sessions.has(sid)
+              ? hE2e.sessions.starterRank(sid)
+              : null,
+        addHandoffEntry: () => 'entry-e2e',
+        updateHandoffEntry: () => {},
+        upsertReceiptJob: () => {},
+      },
+      emit: () => {},
+      log: () => {},
+    })
+    try {
+      await e2eBots.load()
+      const targetBot = await e2eBots.create({
+        name: 'Claude Specialist',
+        handle: 'claude-spec',
+        agentId: 'claude-code',
+        grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+      })
+      // Open targetBot's main chat and switch it to `default` (rank 1 = Ask before edits) to
+      // reproduce a historical main chat stuck in default mode.
+      const targetMainId = await e2eBots.ensureMainSession(targetBot.id)
+      await hE2e.sessions.setConfigOption(targetMainId, 'mode', 'default')
+      expect(hE2e.sessions.starterRank(targetMainId)).toBe(1)
+
+      hE2e.newSessionCalls.length = 0
+      hE2e.setConfigCalls.length = 0
+      const fullHand = await e2eBots.handoff({
+        botId: targetBot.id,
+        sessionId: 'coord-full-main',
+        title: 'Run full handoff',
+        text: 'Apply fix with full access',
+      })
+      expect(hE2e.newSessionCalls.at(-1)?.fullAccess).toBe(true)
+      expect(hE2e.setConfigCalls).toContainEqual({ optionId: 'mode', value: 'bypassPermissions' })
+      expect(hE2e.sessions.starterRank(fullHand.botSessionId!)).toBe(4)
+
+      hE2e.newSessionCalls.length = 0
+      hE2e.setConfigCalls.length = 0
+      const autoHand = await e2eBots.handoff({
+        botId: targetBot.id,
+        sessionId: 'coord-full-main',
+        title: 'Run auto handoff',
+        text: 'Apply fix in auto mode',
+        mode: 'auto',
+      })
+      expect(hE2e.newSessionCalls.at(-1)?.fullAccess).not.toBe(true)
+      expect(hE2e.setConfigCalls).toContainEqual({ optionId: 'mode', value: 'auto' })
+      expect(hE2e.sessions.starterRank(autoHand.botSessionId!)).toBe(3)
+    } finally {
+      await e2eBots.dispose()
+      hE2e.sessions.shutdown()
+      await hE2e.sessions.flush()
+      await rm(e2eTmp, { recursive: true, force: true })
+    }
+  })
+
   it('auto-approves normal dev shell syntax and worktree deletes under scoped commands bot_work while escalating destructive risk', async () => {
     const claudeMode: ConfigOption = {
       id: 'mode',
@@ -2683,6 +3014,844 @@ describe('Bot report silent stall and idle release guards (#4714, #4723, #4604)'
           ),
         ).toEqual({ optionId: 'allow-once' })
       }
+    } finally {
+      await botManager.dispose()
+    }
+  })
+})
+
+const AGY_BOT_ASK_SCHEMA = {
+  type: 'object',
+  properties: {
+    q1: {
+      type: 'string',
+      title: 'Which deploy strategy should we use?',
+      oneOf: [
+        { const: '1', title: 'Blue-green', description: 'Zero-downtime swap' },
+        { const: '2', title: 'Canary', description: 'Gradual rollout' },
+      ],
+    },
+    q1_other: {
+      type: 'string',
+      title: 'Other',
+    },
+    q2: {
+      type: 'array',
+      title: 'Which checks should run before release?',
+      items: {
+        anyOf: [
+          { const: '1', title: 'Lint' },
+          { const: '2', title: 'Unit tests' },
+          { const: '3', title: 'Smoke build' },
+        ],
+      },
+    },
+    q2_other: {
+      type: 'string',
+      title: 'Other',
+    },
+  },
+}
+
+describe('Antigravity ask_question in Bot chats and unattended turns (#7704)', () => {
+  let tmpDir: string
+  let workspaceDir: string
+  let projectDir: string
+  const managers: SessionManager[] = []
+  const connections: AcpConnection[] = []
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(tmpdir(), 'kettu-bot-agy-ask-'))
+    workspaceDir = path.join(tmpDir, 'bots', 'bot-agy-7704', 'workspace')
+    projectDir = path.join(tmpDir, 'project')
+    await mkdir(workspaceDir, { recursive: true })
+    await mkdir(projectDir, { recursive: true })
+  })
+
+  afterEach(async () => {
+    for (const conn of connections.splice(0)) conn.close()
+    for (const m of managers.splice(0)) {
+      m.shutdown()
+      await m.flush()
+    }
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  async function createAgyBotHarness(options?: {
+    servingHandoff?: (sessionId: string) => boolean
+    onPromptTurn?: (
+      ctx: { client: AgentContext; sessionId: string; promptIndex: number },
+      ask: (callId?: string) => Promise<{ response?: CreateElicitationResponse; error?: unknown }>,
+    ) => Promise<void>
+  }) {
+    let nextAcpSession = 0
+    let promptCount = 0
+    const workSnapshots: BotWorkPermissionSnapshot[] = []
+    const elicitationResults: Array<{
+      acpSessionId: string
+      callId: string
+      response?: CreateElicitationResponse
+      error?: unknown
+    }> = []
+
+    const askOnAgy = async (
+      client: AgentContext,
+      acpSessionId: string,
+      callId: string,
+    ): Promise<{ response?: CreateElicitationResponse; error?: unknown }> => {
+      const call = {
+        toolCallId: callId,
+        name: 'ask_question',
+        status: 'in_progress' as const,
+        kind: 'other' as const,
+        title: 'Run ask_question',
+        rawInput: {
+          questions: [
+            {
+              question: 'Which deploy strategy should we use?',
+              is_multi_select: false,
+              options: ['Blue-green', 'Canary'],
+            },
+            {
+              question: 'Which checks should run before release?',
+              is_multi_select: true,
+              options: ['Lint', 'Unit tests', 'Smoke build'],
+            },
+          ],
+        },
+      }
+      await client.notify(methods.client.session.update, {
+        sessionId: acpSessionId,
+        update: { sessionUpdate: 'tool_call', ...call } as SessionUpdate,
+      })
+      try {
+        const response = await client.request(methods.client.elicitation.create, {
+          sessionId: acpSessionId,
+          toolCallId: callId,
+          mode: 'form',
+          message: 'The agent has questions.',
+          requestedSchema: AGY_BOT_ASK_SCHEMA,
+        } as never)
+        elicitationResults.push({ acpSessionId, callId, response })
+        await client.notify(methods.client.session.update, {
+          sessionId: acpSessionId,
+          update: {
+            sessionUpdate: 'tool_call_update',
+            ...call,
+            status: 'completed',
+          } as SessionUpdate,
+        })
+        return { response }
+      } catch (error) {
+        elicitationResults.push({ acpSessionId, callId, error })
+        await client.notify(methods.client.session.update, {
+          sessionId: acpSessionId,
+          update: {
+            sessionUpdate: 'tool_call_update',
+            ...call,
+            status: 'failed',
+          } as SessionUpdate,
+        })
+        return { error }
+      }
+    }
+
+    const defaultConfigOptions = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode' as const,
+        type: 'select' as const,
+        currentValue: 'default',
+        options: [{ value: 'default', name: 'Default' }],
+      },
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model' as const,
+        type: 'select' as const,
+        currentValue: 'gemini-4-neon',
+        options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+      },
+    ]
+
+    const app = agent({ name: 'agy-bot-test' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.6.1' },
+        authMethods: [],
+        _meta: { 'sh.kettu/session-flag': '--dangerously-skip-permissions' },
+      }))
+      .onRequest(methods.agent.session.new, () => ({
+        sessionId: `agy-s-${++nextAcpSession}`,
+        configOptions: defaultConfigOptions,
+      }))
+      .onRequest(methods.agent.session.resume, () => ({
+        configOptions: defaultConfigOptions,
+      }))
+      .onRequest(methods.agent.session.setConfigOption, (ctx) => ({
+        configOptions: defaultConfigOptions.map((opt) =>
+          opt.id === ctx.params.configId ? { ...opt, currentValue: String(ctx.params.value) } : opt,
+        ),
+      }))
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        const promptIndex = ++promptCount
+        const runAsk = (callId = `ask-${promptIndex}`) =>
+          askOnAgy(ctx.client, ctx.params.sessionId, callId)
+        if (options?.onPromptTurn) {
+          await options.onPromptTurn(
+            { client: ctx.client, sessionId: ctx.params.sessionId, promptIndex },
+            runAsk,
+          )
+        } else {
+          await runAsk()
+        }
+        return { stopReason: 'end_turn' }
+      })
+      .onNotification(methods.agent.session.cancel, () => {})
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+    })
+    connections.push(connection)
+    const init = await connection.initialize('1.0.0')
+
+    const settings: HostSettings = {
+      locale: 'en',
+      initialSetupDone: true,
+      agents: {},
+      addedAgents: [],
+      disabledAgents: [],
+      proxy: { mode: 'environment' },
+      git: { ...DEFAULT_SETTINGS.git },
+      mcp: { kettu: { off: [] } },
+      marketplace: { mcp: [], skills: [] },
+      startModes: {},
+      idleSessions: DEFAULT_SETTINGS.idleSessions,
+      workflow: DEFAULT_SETTINGS.workflow,
+      startedSessions: DEFAULT_SETTINGS.startedSessions,
+      bots: { maxConcurrent: 6, allowAgentHandoff: true },
+      usage: { fromComputer: false },
+      sessionTitles: true,
+      promptSuggestions: true,
+      continueAfterLimit: true,
+      agentPasswords: false,
+      lightModel: { mode: 'small' },
+      defaultAgent: 'antigravity',
+      computerUse: DEFAULT_SETTINGS.computerUse,
+      downloadService: false,
+    }
+    const runtime = {
+      agentId: 'antigravity' as const,
+      init,
+      connection,
+    }
+    let botManagerRef: BotManager | null = null
+    const sessions = new SessionManager({
+      platform: 'darwin',
+      agents: {
+        has: () => true,
+        isDisabled: () => false,
+        assertEnabled: () => {},
+        runningConfig: () => null,
+        sessionsChanged: () => {},
+        restoreConfig: (_agentId: string, config: unknown[]) => config,
+        status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+        whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+        runtime: () => runtime,
+        ensureReady: async () => runtime,
+        name: () => 'Google Antigravity',
+        signedIn: () => {},
+        authRequired: () => {},
+        hasContext: () => false,
+        refreshLimits: async () => {},
+        offersFullAccess: () => true,
+      } as unknown as AgentManager,
+      projects: {
+        list: () => [],
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false } as unknown as ScratchFolders,
+      file: sessionsFile(tmpDir, () => {}),
+      returned: returnedFile(tmpDir, () => {}),
+      portOpen: () => false,
+      threads: null,
+      reportsDir: path.join(tmpDir, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events: new Proxy({} as SessionEvents, {
+        get: () => () => {},
+      }),
+      settings: () => settings as never,
+      botMainServingHandoff: (sid) =>
+        options?.servingHandoff?.(sid) ?? botManagerRef?.isMainServingHandoff(sid) ?? false,
+      botWorkPermissionRequested: (snapshot) => {
+        workSnapshots.push(snapshot)
+      },
+    })
+    managers.push(sessions)
+    await sessions.load()
+
+    const botManager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () => settings,
+      projects: () => [],
+      agents: () => [
+        {
+          id: 'antigravity',
+          name: 'Google Antigravity',
+          harnessId: 'antigravity',
+          harnessName: 'Google Antigravity',
+          isDefault: true,
+          hidden: false,
+          disabled: false,
+          apiKey: null,
+          state: 'ready',
+          version: '1.6.1',
+          package: null,
+          signIn: 'signed-in',
+          authMethods: [],
+          canLogout: false,
+          account: null,
+          limits: [],
+          capabilities: init.capabilities,
+          kettuServer: { runs: true, ready: true },
+          installed: true,
+          authenticated: true,
+          message: null,
+        } as unknown as ReturnType<ConstructorParameters<typeof BotManager>[0]['agents']>[number],
+      ],
+      sessions: {
+        createMainSession: (p) => sessions.createBotMainSession(p),
+        createWorkSession: (p) => sessions.createBotWorkSession(p),
+        sendMessage: async (sid, content, sendOptions) => {
+          const { portId, device, ...queueOptions } = sendOptions ?? {}
+          await sessions.queue(
+            sid,
+            content,
+            portId,
+            device,
+            undefined,
+            Object.keys(queueOptions).length > 0 ? queueOptions : undefined,
+          )
+        },
+        readLatestReply: async () => null,
+        archiveSession: async () => {},
+        deleteSession: async () => {},
+        deleteBotSessions: async () => [],
+        countBotWorkSessions: () => 0,
+        isSessionRunning: (sid) => sessions.summary(sid).status === 'running',
+        isSessionWaiting: (sid) => sessions.isSessionWaiting(sid),
+        isChatDirectlyWaiting: (sid) => sessions.isChatDirectlyWaiting(sid),
+        starterRank: (sid) => (sessions.has(sid) ? sessions.starterRank(sid) : null),
+        addHandoffEntry: () => 'entry-1',
+        updateHandoffEntry: () => {},
+        upsertReceiptJob: () => {},
+      },
+      emit: () => {},
+      log: () => {},
+    })
+    botManagerRef = botManager
+    await botManager.load()
+
+    return { sessions, botManager, elicitationResults, workSnapshots }
+  }
+
+  it('renders and answers multi-select + Other ask_question cards in Bot main chat (even in full-access) and updates Bot needs_you state', async () => {
+    const { sessions, botManager, elicitationResults } = await createAgyBotHarness()
+    try {
+      const bot = await botManager.create({
+        name: 'Release Fox',
+        handle: 'release',
+        agentId: 'antigravity',
+        grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+      })
+
+      // Interactive owner message in Bot main chat under Full access.
+      const { sessionId } = await botManager.sendMain({
+        botId: bot.id,
+        text: 'Plan the release',
+        start: { mode: ANTIGRAVITY_FULL_ACCESS },
+      })
+
+      await vi.waitFor(() => {
+        expect(sessions.summary(sessionId).status).toBe('awaiting_permission')
+      })
+
+      expect(sessions.summary(sessionId).permissionCount).toBe(1)
+      expect(sessions.isChatDirectlyWaiting(sessionId)).toBe(true)
+
+      const snapshot = await sessions.snapshot(sessionId)
+      const thread = threadFromSnapshot(snapshot)
+      expect(turnPhase(thread)).toEqual({ phase: 'question', count: 1 })
+
+      const tool = snapshot.entries.find(
+        (entry): entry is ToolEntry =>
+          entry.kind === 'tool' && Boolean(entry.permission?.questions),
+      )
+      expect(tool).toBeDefined()
+      expect(tool!.permission!.questions).toEqual([
+        {
+          header: '',
+          question: 'Which deploy strategy should we use?',
+          multiSelect: false,
+          options: [
+            { label: 'Blue-green', description: 'Zero-downtime swap' },
+            { label: 'Canary', description: 'Gradual rollout' },
+          ],
+          allowsText: true,
+          secret: false,
+        },
+        {
+          header: '',
+          question: 'Which checks should run before release?',
+          multiSelect: true,
+          options: [{ label: 'Lint' }, { label: 'Unit tests' }, { label: 'Smoke build' }],
+          allowsText: true,
+          secret: false,
+        },
+      ])
+
+      const waitingView = await botManager.get(bot.id)
+      expect(waitingView.status).toBe('needs_you')
+      expect(waitingView.needsYouCount).toBe(1)
+
+      // Answer with single-select + multi-select + custom Other text.
+      await sessions.respond(sessionId, tool!.permission!.requestId, {
+        answers: [
+          { question: 0, choices: [1] },
+          { question: 1, choices: [2, 0], text: 'Verify macOS DMG' },
+        ],
+      })
+
+      await vi.waitFor(() => {
+        expect(sessions.summary(sessionId).status).toBe('ready')
+      })
+
+      expect(elicitationResults).toHaveLength(1)
+      expect(elicitationResults[0]!.response).toEqual({
+        action: 'accept',
+        content: {
+          q1: '2',
+          q2: ['1', '3'],
+          q2_other: 'Verify macOS DMG',
+        },
+      })
+      expect(sessions.summary(sessionId).permissionCount).toBe(0)
+      expect(sessions.isChatDirectlyWaiting(sessionId)).toBe(false)
+
+      const settledSnap = await sessions.snapshot(sessionId)
+      const settledTool = settledSnap.entries.find(
+        (entry): entry is ToolEntry => entry.kind === 'tool' && entry.id === tool!.id,
+      )
+      expect(settledTool?.permission).toBeNull()
+      expect(settledTool?.permissionResult).toMatchObject({
+        questions: [
+          {
+            question: 'Which deploy strategy should we use?',
+            answered: true,
+            answer: 'Canary',
+          },
+          {
+            question: 'Which checks should run before release?',
+            answered: true,
+            answer: 'Lint, Smoke build, Verify macOS DMG',
+          },
+        ],
+      })
+
+      const readyView = await botManager.get(bot.id)
+      expect(readyView.status).toBe('idle')
+      expect(readyView.needsYouCount).toBe(0)
+    } finally {
+      await botManager.dispose()
+    }
+  })
+
+  it('supports skip and cancel on ask_question in Bot sibling chats without leaving stale waiting state', async () => {
+    const { sessions, botManager, elicitationResults } = await createAgyBotHarness()
+    try {
+      const bot = await botManager.create({
+        name: 'Sibling Fox',
+        handle: 'sibling',
+        agentId: 'antigravity',
+        grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+      })
+      const { chatId: siblingChatId } = await botManager.newChat(bot.id)
+
+      // 1. Skip submits empty answers -> agy receives `{ action: 'decline' }`.
+      const { sessionId: siblingSessionId } = await botManager.sendChat({
+        botId: bot.id,
+        chatId: siblingChatId,
+        text: 'Ask me a question in sibling chat',
+      })
+      await vi.waitFor(() => {
+        expect(sessions.summary(siblingSessionId).status).toBe('awaiting_permission')
+      })
+      expect((await botManager.get(bot.id)).status).toBe('needs_you')
+      const snap1 = await sessions.snapshot(siblingSessionId)
+      const ask1 = snap1.entries.find(
+        (entry): entry is ToolEntry =>
+          entry.kind === 'tool' && Boolean(entry.permission?.questions),
+      )!
+      await sessions.respond(siblingSessionId, ask1.permission!.requestId, { answers: [] })
+      await vi.waitFor(() => {
+        expect(sessions.summary(siblingSessionId).status).toBe('ready')
+      })
+      expect(elicitationResults[0]!.response).toEqual({ action: 'decline' })
+      expect((await botManager.get(bot.id)).status).toBe('idle')
+
+      // 2. Cancelling the turn clears the question card and waiting status cleanly.
+      await botManager.sendChat({
+        botId: bot.id,
+        chatId: siblingChatId,
+        text: 'Ask another question that I will cancel',
+      })
+      await vi.waitFor(() => {
+        expect(sessions.summary(siblingSessionId).status).toBe('awaiting_permission')
+      })
+      await sessions.cancel(siblingSessionId)
+      await vi.waitFor(() => {
+        expect(sessions.summary(siblingSessionId).status).toBe('ready')
+      })
+      expect(sessions.summary(siblingSessionId).permissionCount).toBe(0)
+      expect(sessions.isChatDirectlyWaiting(siblingSessionId)).toBe(false)
+      expect((await botManager.get(bot.id)).status).toBe('idle')
+      const snap2 = await sessions.snapshot(siblingSessionId)
+      const pendingAfterCancel = snap2.entries.filter(
+        (entry): entry is ToolEntry => entry.kind === 'tool' && entry.permission !== null,
+      )
+      expect(pendingAfterCancel).toEqual([])
+    } finally {
+      await botManager.dispose()
+    }
+  })
+
+  it('rejects ask_question with invalidParams fallback on unattended Bot turns while keeping owner channel turns, external tool gates, and bot_work questions interactive', async () => {
+    let handoffActive = false
+    let askToolGate = false
+    const { sessions, botManager, elicitationResults, workSnapshots } = await createAgyBotHarness({
+      servingHandoff: () => handoffActive,
+      onPromptTurn: async ({ client, sessionId, promptIndex }, runAsk) => {
+        await runAsk(`ask-${promptIndex}`)
+        if (askToolGate) {
+          askToolGate = false
+          await client.request(methods.client.session.requestPermission, {
+            sessionId,
+            toolCall: {
+              toolCallId: `perm-${promptIndex}`,
+              title: 'Run shell command',
+              kind: 'execute',
+              status: 'pending',
+              rawInput: { CommandLine: 'rm -rf /tmp/demo' },
+            },
+            options: [
+              { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+              { optionId: 'reject-once', name: 'Deny', kind: 'reject_once' },
+            ],
+          } as never)
+        }
+      },
+    })
+
+    try {
+      const bot = makeBot({ id: 'bot-agy-7704', agentId: 'antigravity' })
+      const { sessionId: mainId } = await sessions.createBotMainSession({
+        bot,
+        workspaceDir,
+        workspaceScoped: true,
+        title: bot.name,
+      })
+
+      // 1. Unattended Bot wakeup/report turn (`kettu: true`, `from`) rejects ask_question immediately.
+      await sessions.queue(
+        mainId,
+        [{ type: 'text', text: 'Work session finished report' }],
+        undefined,
+        undefined,
+        undefined,
+        {
+          kettu: true,
+          from: { sessionId: 'work-1', title: 'Work 1' },
+        },
+      )
+      await vi.waitFor(() => {
+        expect(elicitationResults).toHaveLength(1)
+        expect(sessions.summary(mainId).status).toBe('ready')
+      })
+      expect(elicitationResults[0]!.error).toMatchObject({
+        code: -32602,
+        message: expect.stringContaining('unattended Bot turns'),
+      })
+      expect(sessions.summary(mainId).permissionCount).toBe(0)
+      const mainSnapAfterWakeup = await sessions.snapshot(mainId)
+      expect(
+        mainSnapAfterWakeup.entries.find(
+          (e) => e.kind === 'tool' && e.permissionResult === 'withdrawn',
+        ),
+      ).toBeDefined()
+
+      // 2. Cross-Bot / @handle hand-off turn rejects ask_question immediately.
+      handoffActive = true
+      try {
+        await sessions.queue(mainId, [{ type: 'text', text: '@dev handle this handoff' }])
+        await vi.waitFor(() => {
+          expect(elicitationResults).toHaveLength(2)
+          expect(sessions.summary(mainId).status).toBe('ready')
+        })
+      } finally {
+        handoffActive = false
+      }
+      expect(elicitationResults[1]!.error).toMatchObject({
+        code: -32602,
+        message: expect.stringContaining('hand-off'),
+      })
+      expect(sessions.summary(mainId).permissionCount).toBe(0)
+
+      // 3. External channel chat: inbound channel turn rejects ask_question with -32602,
+      //    while a regular tool permission gate in the same turn STILL waits for owner approval.
+      const { sessionId: channelId } = await sessions.createBotMainSession({
+        bot,
+        workspaceDir,
+        workspaceScoped: true,
+        title: 'Telegram Group',
+        outside: true,
+      })
+      askToolGate = true
+      await sessions.queue(
+        channelId,
+        [{ type: 'text', text: 'Deploy now?' }],
+        undefined,
+        undefined,
+        undefined,
+        {
+          channel: {
+            channelKey: 'plugin:telegram:bot1',
+            title: 'Telegram',
+            chatTitle: 'Telegram Group',
+            senderLabel: 'Alice',
+          },
+        },
+      )
+      await vi.waitFor(() => {
+        expect(elicitationResults).toHaveLength(3)
+        expect(sessions.summary(channelId).status).toBe('awaiting_permission')
+      })
+      expect(elicitationResults[2]!.error).toMatchObject({
+        code: -32602,
+        message: expect.stringContaining('external channel'),
+      })
+      // Regular tool permission gate still paused cleanly for owner decision.
+      const channelSnap = await sessions.snapshot(channelId)
+      const permTool = channelSnap.entries.find(
+        (entry): entry is ToolEntry =>
+          entry.kind === 'tool' && entry.permission !== null && !entry.permission.questions,
+      )
+      expect(permTool).toBeDefined()
+      await sessions.respond(channelId, permTool!.permission!.requestId, {
+        optionId: 'reject-once',
+      })
+      await vi.waitFor(() => {
+        expect(sessions.summary(channelId).status).toBe('ready')
+      })
+
+      // 4. Owner-typed turn inside the same channel chat STILL shows the interactive question card!
+      await sessions.queue(channelId, [{ type: 'text', text: 'Owner direct follow-up' }])
+      await vi.waitFor(() => {
+        expect(sessions.summary(channelId).status).toBe('awaiting_permission')
+      })
+      const ownerChannelSnap = await sessions.snapshot(channelId)
+      const ownerAsk = ownerChannelSnap.entries.find(
+        (entry): entry is ToolEntry =>
+          entry.kind === 'tool' && Boolean(entry.permission?.questions),
+      )
+      expect(ownerAsk).toBeDefined()
+      await sessions.respond(channelId, ownerAsk!.permission!.requestId, {
+        answers: [{ question: 0, choices: [0] }],
+      })
+      await vi.waitFor(() => {
+        expect(sessions.summary(channelId).status).toBe('ready')
+      })
+      expect(elicitationResults[3]!.response).toEqual({
+        action: 'accept',
+        content: { q1: '1' },
+      })
+
+      // 5. Unattended Bot-owned routine run rejects ask_question on its automated run, then allows interactive follow-up.
+      const routineSummary = await sessions.createRun({
+        agentId: 'antigravity',
+        projectPath: projectDir,
+        prompt: 'Nightly Bot check',
+        mode: 'default',
+        scope: { level: 'read', web: false },
+        options: {},
+        bot: {
+          botId: bot.id,
+          role: 'work',
+          homeHostId: null,
+          botName: bot.name,
+          botHandle: bot.handle,
+          sourceKind: 'routine',
+        },
+        routine: {
+          routineId: 'r-1',
+          runId: 'run-1',
+          trigger: 'schedule',
+          scheduledFor: null,
+        },
+      })
+      await vi.waitFor(() => {
+        expect(elicitationResults).toHaveLength(5)
+        expect(sessions.summary(routineSummary.id).status).toBe('ready')
+      })
+      expect(elicitationResults[4]!.error).toMatchObject({
+        code: -32602,
+        message: expect.stringContaining('Bot routine'),
+      })
+
+      await sessions.queue(routineSummary.id, [
+        { type: 'text', text: 'Interactive follow-up on routine' },
+      ])
+      await vi.waitFor(() => {
+        expect(sessions.summary(routineSummary.id).status).toBe('awaiting_permission')
+      })
+      const routineSnap = await sessions.snapshot(routineSummary.id)
+      const routineAsk = routineSnap.entries.find(
+        (entry): entry is ToolEntry =>
+          entry.kind === 'tool' && Boolean(entry.permission?.questions),
+      )
+      expect(routineAsk).toBeDefined()
+      await sessions.respond(routineSummary.id, routineAsk!.permission!.requestId, {
+        answers: [{ question: 0, choices: [1] }],
+      })
+      await vi.waitFor(() => {
+        expect(sessions.summary(routineSummary.id).status).toBe('ready')
+      })
+      expect(elicitationResults[5]!.response).toEqual({
+        action: 'accept',
+        content: { q1: '2' },
+      })
+
+      // Standalone user routine runs keep interactive question cards for the routine's waiting notification.
+      const userRoutineSummary = await sessions.createRun({
+        agentId: 'antigravity',
+        projectPath: projectDir,
+        prompt: 'User routine check',
+        mode: 'default',
+        scope: { level: 'read', web: false },
+        options: {},
+        routine: {
+          routineId: 'r-user',
+          runId: 'run-user',
+          trigger: 'manual',
+          scheduledFor: null,
+        },
+      })
+      await vi.waitFor(() => {
+        expect(sessions.summary(userRoutineSummary.id).status).toBe('awaiting_permission')
+      })
+      const userRoutineSnap = await sessions.snapshot(userRoutineSummary.id)
+      const userRoutineAsk = userRoutineSnap.entries.find(
+        (entry): entry is ToolEntry =>
+          entry.kind === 'tool' && Boolean(entry.permission?.questions),
+      )
+      expect(userRoutineAsk).toBeDefined()
+      await sessions.respond(userRoutineSummary.id, userRoutineAsk!.permission!.requestId, {
+        answers: [{ question: 0, choices: [0] }],
+      })
+      await vi.waitFor(() => {
+        expect(sessions.summary(userRoutineSummary.id).status).toBe('ready')
+      })
+      expect(elicitationResults[6]!.response).toEqual({
+        action: 'accept',
+        content: { q1: '1' },
+      })
+
+      // 6. Bot work session ask_question still pauses and notifies botWorkPermissionRequested.
+      const { sessionId: workId } = await sessions.createBotWorkSession({
+        projectPath: projectDir,
+        agentId: 'antigravity',
+        model: null,
+        prompt: 'Implement feature and ask if unclear',
+        title: 'Work job',
+        level: 'full',
+        bot: {
+          botId: bot.id,
+          role: 'work',
+          homeHostId: null,
+          botName: bot.name,
+          botHandle: bot.handle,
+          requestId: 'req-work-1',
+        },
+      })
+      await vi.waitFor(() => {
+        expect(workSnapshots).toHaveLength(1)
+        expect(sessions.summary(workId).status).toBe('awaiting_permission')
+      })
+      expect(workSnapshots[0]).toMatchObject({
+        workSessionId: workId,
+        reason: 'question',
+        requiresUser: false,
+      })
+      await sessions.respond(workId, workSnapshots[0]!.requestId, {
+        answers: [{ question: 0, choices: [0] }],
+      })
+      await vi.waitFor(() => {
+        expect(sessions.summary(workId).status).toBe('ready')
+      })
+      expect(elicitationResults[7]!.response).toEqual({
+        action: 'accept',
+        content: { q1: '1' },
+      })
+    } finally {
+      await botManager.dispose()
+    }
+  })
+
+  it('does not let a mirrored computer-use request mask direct ask_question waiting status in Bot main chat', async () => {
+    const { sessions, botManager } = await createAgyBotHarness()
+    try {
+      const bot = await botManager.create({
+        name: 'Desktop Fox',
+        handle: 'desktop',
+        agentId: 'antigravity',
+        grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+      })
+      const { sessionId: mainId } = await botManager.sendMain({
+        botId: bot.id,
+        text: 'Ask me while computer approval is mirrored',
+      })
+      await vi.waitFor(() => {
+        expect(sessions.summary(mainId).status).toBe('awaiting_permission')
+      })
+
+      // Even when the work session has an escalated computer request mirrored into mainId,
+      // mainId's own ask_question card still reports direct waiting on both SessionManager and BotManager.
+      expect(sessions.isChatDirectlyWaiting(mainId)).toBe(true)
+      const isDirect = (
+        botManager as unknown as {
+          isOpenChatDirectlyWaiting(
+            sessionId: string,
+            escalatedChatSessions: ReadonlySet<string>,
+            escalatedComputerSessions: ReadonlySet<string>,
+          ): boolean
+        }
+      ).isOpenChatDirectlyWaiting(mainId, new Set<string>(), new Set<string>([mainId]))
+      expect(isDirect).toBe(true)
+
+      await sessions.cancel(mainId)
+      await vi.waitFor(() => {
+        expect(sessions.summary(mainId).status).toBe('ready')
+      })
     } finally {
       await botManager.dispose()
     }

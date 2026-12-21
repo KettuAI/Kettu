@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
   ArrowLeft01Icon,
   Copy01Icon,
@@ -15,9 +15,9 @@ import {
   type ReportExtra,
   type ReportFileView,
   type ReportRange,
-  type ReportRequest,
   type ReportSubmitResult,
 } from '@shared/report'
+import { createReportFormController } from '@shared/report-dialog'
 import type { AgentId } from '@shared/thread'
 import { SegmentedControl } from '@renderer/components/segmented-control'
 import { Button, buttonVariants } from '@renderer/components/ui/button'
@@ -42,17 +42,16 @@ import { useHostCloudOff } from '@renderer/stores/host-scope'
 import { useOtherHost } from '@renderer/stores/hosts'
 import {
   closeReport,
+  isReportDialogActive,
   isReportSaveOnly,
   useReportStore,
   type ReportDialog as Opened,
 } from '@renderer/stores/report'
 import { useWebHostStore } from '@renderer/stores/web-host'
-import { answerReportEntry, NOT_SUBMITTED, prepare, submit, type Bundle } from './report-flow'
+import { answerReportEntry, NOT_SUBMITTED, prepare, submit } from './report-flow'
 import { reportPrefill, type PrefillText } from './report-prefill'
 
 const SENSITIVE: ReadonlySet<ReportExtra> = new Set(['messages', 'verbose', 'dumps'])
-
-type Prepared = Bundle & { key: string }
 
 /** The agent's draft of the description: on its way, in the box, or not to be had. */
 type Draft =
@@ -64,7 +63,12 @@ type Draft =
 export function ReportDialog() {
   const dialog = useReportStore((s) => s.dialog)
   return (
-    <Dialog open={dialog !== null} onOpenChange={(open) => !open && closeReport()}>
+    <Dialog
+      open={dialog !== null}
+      onOpenChange={(open) => {
+        if (!open && dialog) closeReport(dialog.key)
+      }}
+    >
       <DialogContent showCloseButton>
         {dialog && <ReportForm key={dialog.key} dialog={dialog} />}
       </DialogContent>
@@ -92,14 +96,58 @@ function ReportForm({ dialog }: { dialog: Opened }) {
           t as unknown as PrefillText,
         ),
   )
-  const [description, setDescription] = useState(dialog.description ?? prefill)
   const [draft, setDraft] = useState<Draft | null>(supplied ? null : { state: 'writing' })
-  // Set once the user typed or used the text, after which no draft may replace it.
-  const settled = useRef(false)
-  const settle = (): void => {
-    settled.current = true
-    setDraft((now) => (now?.state === 'writing' ? null : now))
-  }
+  // A screenshot is of this window, and only main can take it.
+  const offered = REPORT_EXTRAS.filter(
+    (extra) => extra !== 'screenshot' || (dialog.hostId === null && !isWeb),
+  )
+
+  const [controller] = useState(() =>
+    createReportFormController({
+      dialogKey: dialog.key,
+      initialDescription: dialog.description ?? prefill,
+      initialRange: dialog.range,
+      initialExtras: dialog.extras,
+      offeredExtras: offered,
+      context: dialog.context,
+      isDialogActive: isReportDialogActive,
+      closeDialog: closeReport,
+      prepare: async (request) => {
+        const { result, ref } = await prepare(dialog.hostId, request)
+        if (!result.ok) return { ok: false, reason: result.reason }
+        return { ok: true, report: result.report, ref }
+      },
+      submit: (bundle) => submit(dialog.hostId, bundle),
+      save: (reportId) => window.kettu.report.save(reportId),
+      discard: (reportId) => window.kettu.report.discard(reportId),
+      onSettle: () => setDraft((now) => (now?.state === 'writing' ? null : now)),
+      onAction: (name, files) => recordAction(name, { files }),
+      onEntryAnswered: dialog.entry
+        ? (outcome) => answerReportEntry(dialog.entry!, outcome)
+        : undefined,
+      onSaved: (path) => {
+        const tr = i18n.getFixedT(null, 'report')
+        toast(
+          tr('saved'),
+          isWeb
+            ? undefined
+            : {
+                label: tr('showFile'),
+                onClick: () => void window.kettu.shell.showItem(path).catch(() => {}),
+              },
+          { tone: 'success' },
+        )
+      },
+    }),
+  )
+  const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
+
+  // Dropped when the dialog closes; a new one replaces it when the choices change.
+  useEffect(() => {
+    controller.mount()
+    return () => controller.dispose()
+  }, [controller])
+
   useEffect(() => {
     if (supplied) return
     let live = true
@@ -111,9 +159,9 @@ function ReportForm({ dialog }: { dialog: Opened }) {
       language: i18n.language,
     }).then(
       (written) => {
-        if (!live || settled.current) return
+        if (!live || controller.isSettled() || !controller.isAlive()) return
         if (written.draft === null) return setDraft(null)
-        setDescription(written.draft)
+        if (!controller.applyAgentDraft(written.draft)) return
         setDraft({
           state: 'written',
           agent: written.agent,
@@ -122,7 +170,7 @@ function ReportForm({ dialog }: { dialog: Opened }) {
       },
       (e: unknown) => {
         console.warn(`No draft of the report: ${errorLogSummary(e)}`)
-        if (!live || settled.current) return
+        if (!live || controller.isSettled() || !controller.isAlive()) return
         // With nothing filled in there is nothing to explain: the box is as it always was.
         setDraft(prefill === '' ? null : { state: 'unavailable' })
       },
@@ -133,13 +181,7 @@ function ReportForm({ dialog }: { dialog: Opened }) {
     // Asked once, for the dialog as it opened.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-  const [range, setRange] = useState<ReportRange>(dialog.range)
-  const [extras, setExtras] = useState<ReadonlySet<ReportExtra>>(() => new Set(dialog.extras))
-  const [prepared, setPrepared] = useState<Prepared | null>(null)
-  const [viewing, setViewing] = useState(false)
-  const [busy, setBusy] = useState<'view' | 'save' | 'submit' | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [submitted, setSubmitted] = useState<Extract<ReportSubmitResult, { ok: true }> | null>(null)
+
   // This computer's sign-in is known here; another host answers for its own.
   const local = dialog.hostId === null && !isWeb
   const signedIn = useAccountStore((s) => s.status?.state === 'signed-in')
@@ -157,109 +199,42 @@ function ReportForm({ dialog }: { dialog: Opened }) {
       localSignedIn: signedIn,
       webHostAccount,
     })
-  const latest = useRef<PreparedReport | null>(null)
-  useEffect(() => {
-    latest.current = prepared?.report ?? null
-  }, [prepared])
-  // Dropped when the dialog closes; a new one replaces it when the choices change.
-  useEffect(() => () => void (latest.current && window.kettu.report.discard(latest.current.id)), [])
 
-  // A screenshot is of this window, and only main can take it.
-  const offered = REPORT_EXTRAS.filter(
-    (extra) => extra !== 'screenshot' || (dialog.hostId === null && !isWeb),
-  )
-  const request: ReportRequest = useMemo(
-    () => ({
-      description,
-      range,
-      extras: offered.filter((extra) => extras.has(extra)),
-      context: dialog.context,
-    }),
-    // `offered` follows from the dialog alone.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [description, range, extras, dialog.context],
-  )
-  const key = JSON.stringify(request)
-  const ready = description.trim() !== ''
-
-  const bundle = async (): Promise<Prepared | null> => {
-    if (prepared?.key === key) return prepared
-    if (prepared) void window.kettu.report.discard(prepared.report.id)
-    setPrepared(null)
-    const { result, ref } = await prepare(dialog.hostId, request)
-    if (!result.ok) {
-      setError(t(result.reason === 'too_large' ? 'tooLarge' : 'failed'))
-      return null
-    }
-    const next = { key, report: result.report, ref }
-    setPrepared(next)
-    return next
+  if (state.submitted) {
+    return <Submitted report={state.submitted} onClose={() => closeReport(dialog.key)} />
+  }
+  if (state.viewing && state.prepared) {
+    return <Contents report={state.prepared.report} onBack={() => controller.setViewing(false)} />
   }
 
-  const run = async (what: 'view' | 'save' | 'submit'): Promise<void> => {
-    if (!ready || busy) return
-    settle()
-    setBusy(what)
-    setError(null)
-    try {
-      const made = await bundle()
-      if (!made) return
-      const report = made.report
-      if (what === 'view') {
-        setViewing(true)
-        return
-      }
-      if (what === 'submit') {
-        recordAction('report.submit', { files: report.files.length })
-        const result = await submit(dialog.hostId, made)
-        if (result.ok) {
-          setSubmitted(result)
-          if (dialog.entry) answerReportEntry(dialog.entry, { kind: 'sent', reportId: result.id })
-        } else setError(t(NOT_SUBMITTED[result.reason]))
-        return
-      }
-      recordAction('report.save', { files: report.files.length })
-      const path = await window.kettu.report.save(report.id)
-      if (path === null) return
-      if (dialog.entry) answerReportEntry(dialog.entry, { kind: 'saved' })
-      closeReport()
-      toast(
-        t('saved'),
-        isWeb
-          ? undefined
-          : {
-              label: t('showFile'),
-              onClick: () => void window.kettu.shell.showItem(path).catch(() => {}),
-            },
-        { tone: 'success' },
-      )
-    } catch (e) {
-      setError(errorMessage(e))
-    } finally {
-      setBusy(null)
-    }
-  }
-
-  if (submitted) return <Submitted report={submitted} />
-  if (viewing && prepared) {
-    return <Contents report={prepared.report} onBack={() => setViewing(false)} />
-  }
-
+  const ready = state.description.trim() !== ''
+  const locked = state.busy !== null
+  const selectedExtras = new Set(state.extras)
   const ranges = [
-    ...(dialog.range.kind === 'span' ? [{ value: 'span', label: t('ranges.span') }] : []),
-    { value: 'hour', label: t('ranges.hour') },
-    { value: 'today', label: t('ranges.today') },
-    { value: 'twoDays', label: t('ranges.twoDays') },
+    ...(dialog.range.kind === 'span'
+      ? [{ value: 'span', label: t('ranges.span'), disabled: locked }]
+      : []),
+    { value: 'hour', label: t('ranges.hour'), disabled: locked },
+    { value: 'today', label: t('ranges.today'), disabled: locked },
+    { value: 'twoDays', label: t('ranges.twoDays'), disabled: locked },
   ]
-  const warn = [...extras].some((extra) => SENSITIVE.has(extra))
+  const warn = state.extras.some((extra) => SENSITIVE.has(extra))
   const canSubmit = !cloudOff && !webSaveOnly
+  const errorText =
+    state.error === null
+      ? null
+      : state.error.kind === 'prepare'
+        ? t(state.error.reason === 'too_large' ? 'tooLarge' : 'failed')
+        : state.error.kind === 'submit'
+          ? t(NOT_SUBMITTED[state.error.reason])
+          : errorMessage(state.error.error)
   return (
     <form
       className="contents"
       onSubmit={(event) => {
         event.preventDefault()
-        if (canSubmit && !mustSignIn) void run('submit')
-        else if (!canSubmit) void run('save')
+        if (canSubmit && !mustSignIn) void controller.run('submit')
+        else if (!canSubmit) void controller.run('save')
       }}
     >
       <DialogHeader>
@@ -271,16 +246,15 @@ function ReportForm({ dialog }: { dialog: Opened }) {
         <Field label={t('what')} htmlFor="report-what">
           <Textarea
             id="report-what"
-            value={description}
+            value={state.description}
             autoFocus
+            disabled={locked}
             rows={3}
             maxLength={10_000}
             placeholder={t('whatPlaceholder')}
             className="max-h-50 min-h-20 resize-none text-control leading-[1.55]"
             onChange={(e) => {
-              settle()
-              setDraft(null)
-              setDescription(e.target.value)
+              if (controller.setDescription(e.target.value)) setDraft(null)
             }}
           />
           {(draft || dialog.context) && (
@@ -311,15 +285,15 @@ function ReportForm({ dialog }: { dialog: Opened }) {
         <Field label={t('range')}>
           <SegmentedControl
             aria-label={t('range')}
-            value={range.kind}
+            value={state.range.kind}
             segments={ranges}
-            onChange={(value) =>
-              setRange(
+            onChange={(value) => {
+              controller.setRange(
                 value === 'span'
                   ? dialog.range
                   : ({ kind: value as ReportRange['kind'] } as ReportRange),
               )
-            }
+            }}
           />
         </Field>
         <Field label={t('extras.label')}>
@@ -327,12 +301,10 @@ function ReportForm({ dialog }: { dialog: Opened }) {
             {offered.map((extra) => (
               <DialogOption
                 key={extra}
-                checked={extras.has(extra)}
+                checked={selectedExtras.has(extra)}
+                disabled={locked}
                 onCheckedChange={(on) => {
-                  const next = new Set(extras)
-                  if (on) next.add(extra)
-                  else next.delete(extra)
-                  setExtras(next)
+                  controller.setExtra(extra, on)
                 }}
                 label={t(`extras.${extra}`)}
               />
@@ -344,7 +316,7 @@ function ReportForm({ dialog }: { dialog: Opened }) {
             <p className="text-hint text-tertiary">{t('always')}</p>
           )}
         </Field>
-        {error !== null && <DialogNote tone="danger">{error}</DialogNote>}
+        {errorText !== null && <DialogNote tone="danger">{errorText}</DialogNote>}
         {mustSignIn && (
           <p className="flex items-center gap-1.5 text-hint text-tertiary">
             {t('signInToSubmit')}
@@ -366,10 +338,10 @@ function ReportForm({ dialog }: { dialog: Opened }) {
           type="button"
           variant="outline"
           size="md"
-          disabled={!ready || busy !== null}
-          onClick={() => void run('view')}
+          disabled={!ready || locked}
+          onClick={() => void controller.run('view')}
         >
-          {busy === 'view' ? (
+          {state.busy === 'view' ? (
             <Spinner data-icon="inline-start" />
           ) : (
             <HugeiconsIcon icon={FileViewIcon} strokeWidth={1.9} data-icon="inline-start" />
@@ -383,20 +355,20 @@ function ReportForm({ dialog }: { dialog: Opened }) {
               variant="outline"
               size="md"
               className="sm:mr-auto"
-              disabled={!ready || busy !== null}
-              onClick={() => void run('save')}
+              disabled={!ready || locked}
+              onClick={() => void controller.run('save')}
             >
-              {busy === 'save' && <Spinner data-icon="inline-start" />}
+              {state.busy === 'save' && <Spinner data-icon="inline-start" />}
               {t('save')}
             </Button>
-            <Button type="submit" size="md" disabled={!ready || busy !== null || mustSignIn}>
-              {busy === 'submit' && <Spinner data-icon="inline-start" />}
+            <Button type="submit" size="md" disabled={!ready || locked || mustSignIn}>
+              {state.busy === 'submit' && <Spinner data-icon="inline-start" />}
               {t('submit')}
             </Button>
           </>
         ) : (
-          <Button type="submit" size="md" className="sm:ml-auto" disabled={!ready || busy !== null}>
-            {busy === 'save' && <Spinner data-icon="inline-start" />}
+          <Button type="submit" size="md" className="sm:ml-auto" disabled={!ready || locked}>
+            {state.busy === 'save' && <Spinner data-icon="inline-start" />}
             {t('save')}
           </Button>
         )}
@@ -406,13 +378,30 @@ function ReportForm({ dialog }: { dialog: Opened }) {
 }
 
 /** The id the report was given, to copy, and the way to an issue that names it. */
-function Submitted({ report }: { report: Extract<ReportSubmitResult, { ok: true }> }) {
+function Submitted({
+  report,
+  onClose,
+}: {
+  report: Extract<ReportSubmitResult, { ok: true }>
+  onClose: () => void
+}) {
   const { t } = useTranslation(['report', 'common'])
   const [copied, setCopied] = useState(false)
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(
+    () => () => {
+      if (copyTimer.current !== null) clearTimeout(copyTimer.current)
+    },
+    [],
+  )
   const copy = (): void => {
     void navigator.clipboard.writeText(report.id).then(() => {
       setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
+      if (copyTimer.current !== null) clearTimeout(copyTimer.current)
+      copyTimer.current = setTimeout(() => {
+        copyTimer.current = null
+        setCopied(false)
+      }, 1500)
     })
   }
   return (
@@ -447,7 +436,7 @@ function Submitted({ report }: { report: Extract<ReportSubmitResult, { ok: true 
           <HugeiconsIcon icon={GithubIcon} strokeWidth={1.9} data-icon="inline-start" />
           {t('submitted.openIssue')}
         </a>
-        <Button type="button" size="md" onClick={() => closeReport()}>
+        <Button type="button" size="md" onClick={onClose}>
           {t('common:actions.done')}
         </Button>
       </DialogFooter>

@@ -1160,6 +1160,15 @@ describe('sessions', () => {
     expect(failure).toMatchObject({ kind: 'agent_error', code: -32600 })
     expect(failure.message).toContain('open in another Codex program')
     expect(failure.message).not.toContain('active writer')
+
+    // loadSession maps writer-lock failures cleanly before replaying history.
+    server.on('thread/resume', () => {
+      throw new FakeRpcError(-32600, 'failed to acquire writer lock for thread thread-9')
+    })
+    const loadFailure = await connection.loadSession('thread-9', '/project').catch((e) => e)
+    expect(loadFailure).toBeInstanceOf(AgentRequestError)
+    expect(loadFailure).toMatchObject({ kind: 'agent_error', code: -32600 })
+    expect(loadFailure.message).toContain('open in another Codex program')
   })
 
   it('sends the session’s settings with every turn, after a resume as well', async () => {
@@ -2796,6 +2805,48 @@ describe('a plan', () => {
     await tick()
     expect(t.entry('t:plan-1')).toMatchObject({ planVersion: 1, status: 'completed' })
     expect(t.requests).toHaveLength(0)
+  })
+
+  it('does not propose a plan when the user cancelled the turn or cancelled before the deferred prompt runs (#7023)', async () => {
+    // 1. User cancels while the turn runs, and Codex still finishes turn/completed with status completed.
+    const c1 = await connect()
+    await c1.connection.newSession('/project')
+    await c1.connection.setConfigOption('thread-1', 'collaboration_mode', 'plan')
+    const t1 = threadTarget(() => 'cancelled')
+    c1.connection.register('thread-1', t1.target)
+    const p1 = c1.connection.prompt('thread-1', [{ type: 'text', text: 'Plan it' }])
+    await until(() => c1.server.sent('turn/start').length === 1)
+    const at1 = { threadId: 'thread-1', turnId: 'turn-1' }
+    c1.server.notify('turn/started', { threadId: 'thread-1', turn: turn('turn-1') })
+    c1.server.notify('item/completed', {
+      ...at1,
+      item: { type: 'plan', id: 'plan-1', text: '# Plan\n1. Step\n' },
+    })
+    await c1.connection.cancel('thread-1')
+    c1.server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-1', 'completed') })
+    await p1
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(t1.requests).toHaveLength(0)
+
+    // 2. User cancels right after turn/completed before the deferred proposePlan timer executes.
+    const c2 = await connect()
+    await c2.connection.newSession('/project')
+    await c2.connection.setConfigOption('thread-1', 'collaboration_mode', 'plan')
+    const t2 = threadTarget(() => 'cancelled')
+    c2.connection.register('thread-1', t2.target)
+    const p2 = c2.connection.prompt('thread-1', [{ type: 'text', text: 'Plan it' }])
+    await until(() => c2.server.sent('turn/start').length === 1)
+    const at2 = { threadId: 'thread-1', turnId: 'turn-1' }
+    c2.server.notify('turn/started', { threadId: 'thread-1', turn: turn('turn-1') })
+    c2.server.notify('item/completed', {
+      ...at2,
+      item: { type: 'plan', id: 'plan-2', text: '# Plan\n1. Step\n' },
+    })
+    c2.server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-1', 'completed') })
+    await p2
+    await c2.connection.cancel('thread-1')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(t2.requests).toHaveLength(0)
   })
 })
 
@@ -4907,6 +4958,166 @@ describe('fast mode', () => {
     await connection.prompt(opened.sessionId, [{ type: 'text', text: '/fast' }])
     expect(t.thread().session.config.find((o) => o.id === 'fast-mode')?.value).toBe(false)
     expect(server.sent('turn/start')).toHaveLength(2)
+  })
+
+  it('supports /plan toggle, on/off, and /plan <task> with stripped prompt, attachments, steer, and cancellation (#7024)', async () => {
+    const { server, connection } = await connect()
+    const opened = await connection.newSession('/project')
+    const t = threadTarget(() => 'cancelled')
+    t.target.apply({
+      patches: [{ op: 'session.update', changes: { config: opened.config } }],
+      effects: [],
+    })
+    connection.register(opened.sessionId, t.target)
+    await until(() => t.thread().session.commands.some((c) => c.name === 'plan'))
+    expect(t.thread().session.commands.find((c) => c.name === 'plan')).toMatchObject({
+      name: 'plan',
+      inputHint: expect.any(String),
+    })
+
+    // 1. Standalone /plan toggles default -> plan -> default without starting a turn.
+    expect(
+      (await connection.prompt(opened.sessionId, [{ type: 'text', text: '/plan' }])).stopReason,
+    ).toBe('end_turn')
+    expect(server.sent('turn/start')).toEqual([])
+    expect(t.thread().session.config.find((o) => o.id === 'collaboration_mode')?.value).toBe('plan')
+
+    expect(
+      (await connection.prompt(opened.sessionId, [{ type: 'text', text: '/plan' }])).stopReason,
+    ).toBe('end_turn')
+    expect(server.sent('turn/start')).toEqual([])
+    expect(t.thread().session.config.find((o) => o.id === 'collaboration_mode')?.value).toBe(
+      'default',
+    )
+
+    // 2. Explicit /plan on and /plan off set collaboration_mode without starting a turn.
+    await connection.prompt(opened.sessionId, [{ type: 'text', text: '/plan on' }])
+    expect(t.thread().session.config.find((o) => o.id === 'collaboration_mode')?.value).toBe('plan')
+    await connection.prompt(opened.sessionId, [{ type: 'text', text: '/plan off' }])
+    expect(t.thread().session.config.find((o) => o.id === 'collaboration_mode')?.value).toBe(
+      'default',
+    )
+    expect(server.sent('turn/start')).toEqual([])
+
+    // 3. /plan <task description> enters plan mode, updates session config, strips /plan, calls
+    // sent(turnId), starts the turn in collaborationMode=plan, and triggers the plan proposal card.
+    const sentRefs: string[] = []
+    const planTurn1 = connection.prompt(
+      opened.sessionId,
+      [{ type: 'text', text: '/plan 请先制定重构方案\n保留兼容层' }],
+      (ref) => sentRefs.push(ref),
+    )
+    await until(() => server.sent('turn/start').length === 1)
+    expect(t.thread().session.config.find((o) => o.id === 'collaboration_mode')?.value).toBe('plan')
+    expect(sentRefs).toEqual(['turn-1'])
+    expect(server.sent('turn/start')[0]).toMatchObject({
+      collaborationMode: { mode: 'plan' },
+      input: [{ type: 'text', text: '请先制定重构方案\n保留兼容层', text_elements: [] }],
+    })
+    server.notify('turn/started', { threadId: opened.sessionId, turn: turn('turn-1') })
+    await tick()
+    // While a turn is running, /plan <task> queues as its own command instead of steering mid-turn.
+    expect(
+      await connection.steer(opened.sessionId, [{ type: 'text', text: '/plan 补充测试计划' }]),
+    ).toBe('promptRequired')
+    server.notify('item/started', {
+      threadId: opened.sessionId,
+      turnId: 'turn-1',
+      item: { type: 'plan', id: 'plan-1', text: '' },
+    })
+    server.notify('item/completed', {
+      threadId: opened.sessionId,
+      turnId: 'turn-1',
+      item: { type: 'plan', id: 'plan-1', text: '# Plan\n1. Refactor' },
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    expect((await planTurn1).stopReason).toBe('end_turn')
+    await until(() => t.requests.length === 1)
+    expect(t.requests[0]!.request).toMatchObject({ plan: '# Plan\n1. Refactor' })
+
+    // 4. Sending /plan <task> while already in plan mode stays in plan mode (never toggles off)
+    // and preserves trailing image attachments.
+    const planTurn2 = connection.prompt(opened.sessionId, [
+      { type: 'text', text: '/plan 请按截图规划' },
+      { type: 'image', mimeType: 'image/png', data: 'AAAA' },
+    ])
+    await until(() => server.sent('turn/start').length === 2)
+    expect(t.thread().session.config.find((o) => o.id === 'collaboration_mode')?.value).toBe('plan')
+    expect(server.sent('turn/start')[1]).toMatchObject({
+      collaborationMode: { mode: 'plan' },
+      input: [
+        { type: 'text', text: '请按截图规划', text_elements: [] },
+        { type: 'image', url: 'data:image/png;base64,AAAA' },
+      ],
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-2', 'completed'),
+    })
+    await planTurn2
+
+    // 5. Bare /plan with a trailing image attachment enters plan mode and sends the image.
+    await connection.prompt(opened.sessionId, [{ type: 'text', text: '/plan off' }])
+    expect(t.thread().session.config.find((o) => o.id === 'collaboration_mode')?.value).toBe(
+      'default',
+    )
+    const planTurn3 = connection.prompt(opened.sessionId, [
+      { type: 'text', text: '/plan' },
+      { type: 'image', mimeType: 'image/png', data: 'BBBB' },
+    ])
+    await until(() => server.sent('turn/start').length === 3)
+    expect(t.thread().session.config.find((o) => o.id === 'collaboration_mode')?.value).toBe('plan')
+    expect(server.sent('turn/start')[2]).toMatchObject({
+      collaborationMode: { mode: 'plan' },
+      input: [{ type: 'image', url: 'data:image/png;base64,BBBB' }],
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-3', 'completed'),
+    })
+    await planTurn3
+  })
+
+  it('cancels /plan <task> cleanly while listModels is pending without mutating collaboration_mode (#7024)', async () => {
+    const { server, connection } = await connect()
+    const opened = await connection.newSession('/project')
+    const t = threadTarget()
+    t.target.apply({
+      patches: [{ op: 'session.update', changes: { config: opened.config } }],
+      effects: [],
+    })
+    connection.register(opened.sessionId, t.target)
+    await until(() => t.thread().session.commands.some((c) => c.name === 'plan'))
+
+    let releaseModels: (() => void) | null = null
+    let modelsEntered!: () => void
+    const entered = new Promise<void>((resolve) => {
+      modelsEntered = resolve
+    })
+    server.on('model/list', async () => {
+      modelsEntered()
+      await new Promise<void>((resolve) => {
+        releaseModels = resolve
+      })
+      return { data: FAKE_MODELS, nextCursor: null }
+    })
+    server.notify('account/updated', { authMode: 'chatgpt', planType: 'plus' })
+    await entered
+
+    const pendingPlan = connection.prompt(opened.sessionId, [
+      { type: 'text', text: '/plan 制定迁移方案' },
+    ])
+    await tick()
+    await connection.cancel(opened.sessionId)
+    releaseModels!()
+    expect((await pendingPlan).stopReason).toBe('cancelled')
+    expect(server.sent('turn/start')).toEqual([])
+    expect(t.thread().session.config.find((o) => o.id === 'collaboration_mode')?.value).toBe(
+      'default',
+    )
   })
 
   it('replies cleanly for /fast on a model without fast support without sending it to the model', async () => {
@@ -9269,5 +9480,133 @@ describe('Follow Codex local config inheritance and permission enforcement (#737
       ],
     }))
     await expect(connection.defaultMode('/project')).resolves.toBe('agent-full-access')
+  })
+
+  it('syncs model changes via thread/settings/update, honors initialModel on thread/start, and preserves known model on warm resume (#7200)', async () => {
+    const { server, connection } = await connect()
+    const opened = await connection.newSession('/project')
+    expect(server.sent('thread/settings/update')).toHaveLength(0)
+
+    // 1. Switching model immediately pushes thread/settings/update without breaking Follow Codex.
+    const switched = await connection.setConfigOption(opened.sessionId, 'model', 'gpt-5.6-luna')
+    expect(switched.find((o) => o.id === 'model')?.value).toBe('gpt-5.6-luna')
+    expect(server.sent('thread/settings/update')).toHaveLength(1)
+    expect(server.sent('thread/settings/update')[0]).toMatchObject({
+      threadId: opened.sessionId,
+      model: 'gpt-5.6-luna',
+      collaborationMode: {
+        mode: 'default',
+        settings: { model: 'gpt-5.6-luna' },
+      },
+    })
+    expect(server.sent('thread/settings/update')[0]).not.toHaveProperty('approvalPolicy')
+    expect(server.sent('thread/settings/update')[0]).not.toHaveProperty('sandboxPolicy')
+
+    // 2. Setting the same model again is a no-op and sends no redundant update.
+    await connection.setConfigOption(opened.sessionId, 'model', 'gpt-5.6-luna')
+    expect(server.sent('thread/settings/update')).toHaveLength(1)
+
+    // 3. Warm resume carries the switched model to thread/resume; cold resume omits model.
+    await connection.resumeSession(opened.sessionId, '/project')
+    expect(server.sent('thread/resume')[0]).toMatchObject({
+      threadId: opened.sessionId,
+      model: 'gpt-5.6-luna',
+    })
+    await connection.resumeSession('thread-cold-unseen', '/project')
+    expect(server.sent('thread/resume')[1]).toMatchObject({
+      threadId: 'thread-cold-unseen',
+    })
+    expect(server.sent('thread/resume')[1]).not.toHaveProperty('model')
+
+    // 4. newSession honors explicit initialModel on thread/start.
+    await connection.newSession('/project', { initialModel: 'gpt-5.6-luna' })
+    expect(server.sent('thread/start').at(-1)).toMatchObject({
+      cwd: '/project',
+      model: 'gpt-5.6-luna',
+    })
+
+    // 5. After cancelling a turn mid-compaction and switching back to gpt-6.1-sol, both
+    //    thread/settings/update and the next turn/start use the newly selected model.
+    const firstTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'first' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/started', { threadId: opened.sessionId, turn: turn('turn-1') })
+    server.notify('item/started', {
+      threadId: opened.sessionId,
+      turnId: 'turn-1',
+      item: { type: 'contextCompaction', id: 'cmp-1' },
+    })
+    await connection.cancel(opened.sessionId)
+    expect(server.sent('turn/interrupt').at(-1)).toEqual({
+      threadId: opened.sessionId,
+      turnId: 'turn-1',
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-1', 'interrupted'),
+    })
+    expect((await firstTurn).stopReason).toBe('cancelled')
+
+    await connection.setConfigOption(opened.sessionId, 'model', 'gpt-6.1-sol')
+    expect(server.sent('thread/settings/update').at(-1)).toMatchObject({
+      threadId: opened.sessionId,
+      model: 'gpt-6.1-sol',
+      collaborationMode: {
+        mode: 'default',
+        settings: { model: 'gpt-6.1-sol' },
+      },
+    })
+    const secondTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'continue' }])
+    await until(() => server.sent('turn/start').length === 2)
+    expect(server.sent('turn/start')[1]).toMatchObject({
+      threadId: opened.sessionId,
+      model: 'gpt-6.1-sol',
+      collaborationMode: {
+        mode: 'default',
+        settings: { model: 'gpt-6.1-sol' },
+      },
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-2', 'completed'),
+    })
+    await secondTurn
+  })
+
+  it('does not deadlock setConfigOption(model) when an approval request blocks thread/settings/update (#7200)', async () => {
+    const { server, connection } = await connect()
+    const opened = await connection.newSession('/project')
+    let releaseApproval!: (answer: PermissionAnswer) => void
+    const target = threadTarget()
+    target.target.requestPermission = () =>
+      new Promise<PermissionAnswer>((resolve) => {
+        releaseApproval = resolve
+      })
+    connection.register(opened.sessionId, target.target)
+
+    let releaseUpdate!: () => void
+    server.on(
+      'thread/settings/update',
+      () =>
+        new Promise<Record<string, never>>((resolve) => {
+          releaseUpdate = () => resolve({})
+        }),
+    )
+
+    const approvalPromise = server.request('item/commandExecution/requestApproval', {
+      threadId: opened.sessionId,
+      turnId: 'turn-1',
+      itemId: 'cmd-1',
+      command: 'echo hi',
+      cwd: '/project',
+    })
+    await until(() => typeof releaseApproval === 'function')
+
+    const updated = await connection.setConfigOption(opened.sessionId, 'model', 'gpt-5.6-luna')
+    expect(updated.find((o) => o.id === 'model')?.value).toBe('gpt-5.6-luna')
+    await until(() => server.sent('thread/settings/update').length === 1)
+
+    releaseUpdate()
+    releaseApproval({ optionId: 'allow_once' })
+    await approvalPromise
   })
 })

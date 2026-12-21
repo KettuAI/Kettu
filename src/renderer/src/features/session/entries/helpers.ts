@@ -1,5 +1,7 @@
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import { singleLineCommandPreview } from '@shared/command-preview'
+import { parseHookFailureEntry } from '@shared/hook-failure'
+import { isMcpToolDisplay, mcpToolSummaryOf, parseJsonToolInput } from '@shared/mcp-call'
 import {
   entryMessageId,
   isDiffContentItem,
@@ -91,12 +93,21 @@ export type ToolLabel = {
  * on, or the agent's own title. A finished call's verb is in the past tense ("Edited", "Ran").
  */
 export function toolLabel(
-  entry: Pick<ToolEntry, 'toolKind' | 'title' | 'locations' | 'rawInput'>,
+  entry: Pick<ToolEntry, 'toolKind' | 'title' | 'locations' | 'rawInput'> &
+    Partial<Pick<ToolEntry, 'status' | 'content'>>,
   projectPath: string,
   done = false,
 ): ToolLabel {
   const mcp = mcpLabel(entry, projectPath, CALL_NAMES) ?? agyLabel(entry, AGY_SESSION_NAME)
   if (mcp) return mcp
+  const hookFailure = parseHookFailureEntry(entry)
+  if (hookFailure) {
+    return {
+      verb: i18n.t('session:tool.hookFailed'),
+      target: hookFailure.summary || null,
+      kind: 'tool',
+    }
+  }
   const verbs = done ? 'session:tool.verbDone' : 'session:tool.verb'
   const fileKind = FILE_KINDS[entry.toolKind]
   const location = entry.locations[0]?.path
@@ -108,6 +119,19 @@ export function toolLabel(
     }
   }
   if (entry.toolKind === 'execute') {
+    // Non-shell tools misclassified as `execute` carry JSON arguments (such as `{}`) instead of a
+    // shell command; keep their tool title visible rather than rendering `Run {}`.
+    if (parseJsonToolInput(entry.rawInput) !== null) {
+      const titled = entry.title.replace(/^run\s+/i, '').trim()
+      if (titled !== '') {
+        const summary = mcpToolSummaryOf(entry.rawInput, [titled])
+        if (summary) return { verb: titled, target: summary, kind: 'tool' }
+        if (/^\S+\s*[:：]\s*\S+$/.test(titled)) {
+          return { verb: null, target: titled, kind: 'title' }
+        }
+        return { verb: i18n.t(`${verbs}.run`), target: titled, kind: 'tool' }
+      }
+    }
     // Without the input, the title is the agent's own label and may already say "Run".
     const target = entry.rawInput ?? entry.title.replace(/^run\s+/i, '')
     return { verb: i18n.t(`${verbs}.run`), target, kind: 'command' }
@@ -210,7 +234,9 @@ export type RunStep =
 
 /** A tool call as a step of a folded run. */
 export function toolStep(entry: ToolEntry): RunStep {
-  const base = { kind: 'tool' as const, toolKind: entry.toolKind, status: entry.status }
+  const toolKind: ToolKind =
+    entry.toolKind === 'execute' && isMcpToolDisplay(entry) ? 'other' : entry.toolKind
+  const base = { kind: 'tool' as const, toolKind, status: entry.status }
   const description = {
     ...(entry.description !== undefined ? { description: entry.description } : {}),
     ...(entry.label !== undefined ? { label: entry.label } : {}),

@@ -55,6 +55,8 @@ export interface UsageManagerDeps {
   disabledLogAgents?: readonly AgentId[]
   /** Extra user-configured local log paths per agent. */
   customLogPaths?: Readonly<Partial<Record<AgentId, readonly string[]>>>
+  /** Persisted user-defined display order of agents on this host. */
+  agentOrder?: () => readonly AgentId[] | undefined
   platform: Platform
   home: string
   /** Optional realpath override for canonical path deduplication (defaults to fs/promises realpath). */
@@ -790,6 +792,7 @@ export class UsageManager {
       this.stats
         .filter((s) => scopes.some((sources) => sources[s.agentId] === s.source))
         .map((s) => s.agentId),
+      this.deps.agentOrder?.(),
     )
   }
 

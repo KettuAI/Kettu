@@ -3,6 +3,11 @@
 // from Kettu's shared thread model and UI.
 
 import * as acp from '@agentclientprotocol/sdk/experimental/v2/unstable'
+import {
+  formatRawToolFailureOutput,
+  parseHookFailureTitle,
+  rawOutputHookCommand,
+} from '@shared/hook-failure'
 import type { Platform } from '@shared/platform'
 import type {
   ConfigOption,
@@ -649,6 +654,33 @@ function mapToolCallUpdate(
     }
   }
   if (question !== undefined) changes.question = question
+
+  const rawOutput = (update as { rawOutput?: unknown }).rawOutput
+  const effectiveTitle = changes.title ?? (existing?.kind === 'tool' ? existing.title : undefined)
+  const effectiveStatus =
+    changes.status ?? (existing?.kind === 'tool' ? existing.status : undefined)
+  const rawOutputCommand = rawOutputHookCommand(rawOutput)
+  if (
+    rawOutputCommand &&
+    !changes.rawInput &&
+    !(existing?.kind === 'tool' && existing.rawInput) &&
+    effectiveTitle &&
+    parseHookFailureTitle(effectiveTitle) !== null
+  ) {
+    changes.rawInput = toLf(rawOutputCommand)
+  }
+  const effectiveContent = changes.content ?? (existing?.kind === 'tool' ? existing.content : [])
+  if (effectiveStatus === 'failed' && effectiveContent.length === 0 && rawOutput != null) {
+    const hasRawCommand = Boolean(
+      changes.rawInput ?? (existing?.kind === 'tool' ? existing.rawInput : undefined),
+    )
+    const failureText = formatRawToolFailureOutput(rawOutput, {
+      includeCommand: !hasRawCommand,
+    })
+    if (failureText !== null) {
+      changes.content = [{ type: 'markdown', markdown: toLf(failureText) }]
+    }
+  }
 
   if (existing?.kind === 'tool') {
     if (Object.keys(changes).length > 0) {

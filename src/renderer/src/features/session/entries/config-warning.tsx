@@ -7,6 +7,7 @@ import { Alert, AlertDescription, AlertTitle } from '@renderer/components/ui/ale
 import { Badge } from '@renderer/components/ui/badge'
 import { Button, buttonVariants } from '@renderer/components/ui/button'
 import { openFileInDefaultApp } from '@renderer/features/files/operations'
+import { useLocalWslDistroForPath } from '@renderer/features/files/wsl-local'
 import { CopyButton } from '@renderer/features/git/copy-button'
 import { isMod, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -72,10 +73,11 @@ export const ConfigWarningEntry = memo(function ConfigWarningEntry({
   const { t } = useTranslation('session')
   const storedProjectPath = useSessionsStore((s) => s.byId[sessionId]?.projectPath ?? '')
   const projectPath = explicitProjectPath ?? storedProjectPath
+  const wslDistro = useLocalWslDistroForPath(projectPath)
   const sources: readonly ConfigWarningSource[] = detail.sources ?? []
   const resolved = sources.map((source) => ({
     source,
-    action: resolveConfigWarningSourceAction(source, { projectPath, web: isWeb }),
+    action: resolveConfigWarningSourceAction(source, { projectPath, web: isWeb, wslDistro }),
   }))
   const singleSource = resolved.length === 1 ? resolved[0]! : null
   const docsUrl = safeConfigDocsUrl(detail.docsUrl)

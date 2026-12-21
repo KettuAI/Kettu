@@ -237,15 +237,24 @@ export class PluginProjectAddService implements PluginProjectsDeps {
   private async findActiveProject(canonical: string): Promise<Project | null> {
     const platform = this.platform()
     const wantKey = normalizeBotProjectPath(canonical, platform)
-    for (const proj of this.deps.projects()) {
-      if (proj.archivedAt !== null) continue
-      const folders = proj.folders && proj.folders.length > 0 ? proj.folders : [proj.path]
+    const active = this.deps.projects().filter((proj) => proj.archivedAt === null)
+    for (const proj of active) {
+      if (normalizeBotProjectPath(proj.path, platform) === wantKey) {
+        return proj
+      }
+      const canonicalProj = await this.realpathFn(proj.path).catch(() => null)
+      if (canonicalProj && normalizeBotProjectPath(canonicalProj, platform) === wantKey) {
+        return proj
+      }
+    }
+    for (const proj of active) {
+      const folders = proj.folders ?? []
       for (const folder of folders) {
         if (normalizeBotProjectPath(folder, platform) === wantKey) {
           return proj
         }
-        const canonicalProj = await this.realpathFn(folder).catch(() => null)
-        if (canonicalProj && normalizeBotProjectPath(canonicalProj, platform) === wantKey) {
+        const canonicalFolder = await this.realpathFn(folder).catch(() => null)
+        if (canonicalFolder && normalizeBotProjectPath(canonicalFolder, platform) === wantKey) {
           return proj
         }
       }

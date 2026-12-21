@@ -83,20 +83,23 @@ export function modelGroups(
     rawOfficialChoices.length > 0 ? modelLists(rawOfficialChoices, undefined).all : undefined
 
   if (!officialDisabled) {
+    const byGroup = new Map<string | null, RawSettingsGroup>()
     for (const choice of rawOfficialChoices) {
       const group = choice.group ?? null
-      const last = rawGroups.at(-1)
+      const existing = byGroup.get(group)
       const entry = { choice, rawModelId: rawChoiceModelId(choice) }
-      if (last && last.group === group) {
-        last.models.push(entry)
+      if (existing) {
+        existing.models.push(entry)
       } else {
-        rawGroups.push({
+        const created: RawSettingsGroup = {
           key: `official:${rawGroups.length}:${group ?? ''}`,
           group,
           sourceId: group ? `official:${group}` : '',
           sourceName: group ?? officialLabel,
           models: [entry],
-        })
+        }
+        byGroup.set(group, created)
+        rawGroups.push(created)
       }
     }
   }

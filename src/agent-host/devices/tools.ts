@@ -11,9 +11,11 @@ import {
   type DeviceAction,
   type DeviceCall,
   type DeviceCallAnswer,
+  type DeviceLeaseHolder,
+  type DeviceLeaseReclaim,
   type DeviceToolName,
 } from '@shared/device-agent'
-import type { DeviceInfo } from '@shared/device-host'
+import type { DeviceInfo, DeviceKind } from '@shared/device-host'
 import type { Caller } from '../artifacts/tools'
 import { imageType } from '../media'
 
@@ -317,6 +319,8 @@ export interface DeviceToolDeps {
   shared?(sessionId: string, deviceId: string): boolean
   /** 主机上是否找到了设备工具；还不知道时为 true，为 false 时服务不列 device_* 工具。 */
   found?(): boolean
+  /** Inspects metadata and live state for a session currently holding a device lease. */
+  inspectHolder?(sessionId: string): DeviceLeaseHolder
 }
 
 export class DeviceArgsError extends Error {}
@@ -485,12 +489,117 @@ export function actionOf(
   }
 }
 
-function failure(code: string, message: string): CallToolResult {
+function failure(code: string, message: string, extra?: Record<string, unknown>): CallToolResult {
   return {
     content: [{ type: 'text', text: message }],
-    structuredContent: { code, message },
+    structuredContent: { code, message, ...extra },
     isError: true,
   }
+}
+
+interface BusyErrorMeta {
+  sessionId: string | null
+  watched: boolean
+  activeTurn: boolean
+  kind: DeviceKind | null
+}
+
+function parseBusyMeta(data: unknown): BusyErrorMeta {
+  if (typeof data !== 'object' || data === null) {
+    return { sessionId: null, watched: false, activeTurn: false, kind: null }
+  }
+  const record = data as Record<string, unknown>
+  const sessionId =
+    typeof record.sessionId === 'string' && record.sessionId.length > 0 ? record.sessionId : null
+  const kind =
+    record.kind === 'simulator' || record.kind === 'emulator' || record.kind === 'physical'
+      ? record.kind
+      : null
+  return {
+    sessionId,
+    watched: record.watched === true,
+    activeTurn: record.activeTurn === true,
+    kind,
+  }
+}
+
+function holderTitle(holder: DeviceLeaseHolder): string {
+  const trimmed = holder.title?.trim()
+  if (trimmed) return trimmed
+  if (holder.status === 'external') return 'External MCP'
+  if (holder.status === 'missing') return 'Unknown session'
+  return 'Untitled'
+}
+
+function formatListHolder(holder: DeviceLeaseHolder, watched: boolean): string {
+  const flags = [`id: ${holder.sessionId}`, `status: ${holder.status}`]
+  if (holder.showing || watched) flags.push('watched')
+  if (holder.status === 'missing' && !holder.title?.trim()) {
+    return `, in use by missing session [${flags.join(', ')}]`
+  }
+  return `, in use by session "${holderTitle(holder)}" [${flags.join(', ')}]`
+}
+
+function formatReclaimedNote(
+  holder: DeviceLeaseHolder,
+  reason: DeviceLeaseReclaim['reason'],
+): string {
+  if (holder.status === 'missing' && !holder.title?.trim()) {
+    return `Reclaimed from missing session (id: ${holder.sessionId}, status: ${holder.status}).`
+  }
+  const label = reason === 'ended' ? 'ended' : 'idle'
+  return `Reclaimed from ${label} session "${holderTitle(holder)}" (id: ${holder.sessionId}, status: ${holder.status}).`
+}
+
+function formatBusyDiagnostic(
+  sessionId: string,
+  holder: DeviceLeaseHolder | null,
+  meta: BusyErrorMeta,
+): { message: string; extra: Record<string, unknown> } {
+  const isPhysical = meta.kind === 'physical'
+  const isWatched = meta.watched || holder?.showing === true
+  const isRunning = meta.activeTurn || holder?.running === true
+  const subject = isPhysical ? 'Physical device' : 'Device'
+  const holderText = holder
+    ? holder.status === 'missing' && !holder.title?.trim()
+      ? `missing session (id: ${sessionId}, status: ${holder.status}${isWatched ? ', currently viewed' : ''})`
+      : `session "${holderTitle(holder)}" (id: ${sessionId}, status: ${holder.status}${isWatched ? ', currently viewed' : ''})`
+    : `another session (id: ${sessionId}${isWatched ? ', currently viewed' : ''})`
+  const guidance = isPhysical
+    ? 'Physical devices are not automatically reclaimed; close the device in that session, archive it, or move it in the Devices panel.'
+    : isRunning
+      ? 'Wait for that session to finish, close the device there, or move it in the Devices panel.'
+      : isWatched
+        ? 'It is currently being viewed; close the device there or move it in the Devices panel.'
+        : 'Close the device in that session or move it in the Devices panel.'
+  const message = `${subject} is in use by ${holderText}. ${guidance}`
+  const extra: Record<string, unknown> = {
+    sessionId,
+    ...(holder
+      ? {
+          holder: {
+            sessionId: holder.sessionId,
+            title: holder.title,
+            status: holder.status,
+            running: isRunning,
+            watched: isWatched,
+          },
+        }
+      : {}),
+  }
+  return { message, extra }
+}
+
+function parseListValue(value: unknown): { devices: DeviceInfo[] | null; watchedIds: Set<string> } {
+  if (typeof value !== 'object' || value === null) return { devices: null, watchedIds: new Set() }
+  const record = value as { devices?: unknown; watchedIds?: unknown }
+  const devices = Array.isArray(record.devices) ? (record.devices as DeviceInfo[]) : null
+  const watchedIds = new Set(
+    Array.isArray(record.watchedIds)
+      ? record.watchedIds.filter((id): id is string => typeof id === 'string')
+      : [],
+  )
+  return { devices, watchedIds }
 }
 
 export class DeviceTools {
@@ -506,8 +615,7 @@ export class DeviceTools {
     const sessionId = this.deps.sessionOf(caller.sessionId)
     const given = args(input)
     try {
-      if (name === 'device_list')
-        return this.answer(await this.forward({ kind: 'list', sessionId }))
+      if (name === 'device_list') return await this.listDevices(sessionId)
       const deviceId = text(given.deviceId, 'deviceId', 256)
       if (name === 'device_close') {
         return this.answer(
@@ -523,8 +631,7 @@ export class DeviceTools {
       const refused = await this.access(sessionId, deviceId, !action)
       if (refused) return refused
       const agentName = this.deps.agentName(sessionId)
-      if (!action)
-        return this.answer(await this.forward({ kind: 'open', sessionId, agentName, deviceId }))
+      if (!action) return await this.openDevice(sessionId, agentName, deviceId)
       return this.answer(
         await this.forward({
           kind: 'action',
@@ -615,6 +722,108 @@ export class DeviceTools {
     if (!set) this.allowed.set(sessionId, (set = new Set()))
     set.add(deviceId)
     return null
+  }
+
+  private async listDevices(sessionId: string): Promise<CallToolResult> {
+    let answer = await this.forward({ kind: 'list', sessionId })
+    if ('error' in answer) return this.answer(answer)
+    const inspectHolder = this.deps.inspectHolder
+    if (!inspectHolder) return this.answer(answer)
+    let { devices, watchedIds } = parseListValue(answer.result.value)
+    if (!devices) return this.answer(answer)
+    const endedIds = new Set<string>()
+    for (const device of devices) {
+      if (!device.sessionId || device.sessionId === sessionId) continue
+      if (inspectHolder(device.sessionId).ended) endedIds.add(device.sessionId)
+    }
+    if (endedIds.size > 0) {
+      await this.forward({ kind: 'reclaim_ended', sessionIds: [...endedIds] })
+      answer = await this.forward({ kind: 'list', sessionId })
+      if ('error' in answer) return this.answer(answer)
+      const refreshed = parseListValue(answer.result.value)
+      if (!refreshed.devices) return this.answer(answer)
+      devices = refreshed.devices
+      watchedIds = refreshed.watchedIds
+    }
+    if (devices.length === 0) {
+      return {
+        content: [
+          { type: 'text', text: 'No simulators, emulators or devices were found on this host.' },
+        ],
+      }
+    }
+    const lines = devices.map((device) => {
+      const held =
+        device.sessionId === sessionId
+          ? ', open in this session'
+          : device.sessionId
+            ? formatListHolder(inspectHolder(device.sessionId), watchedIds.has(device.id))
+            : ''
+      const problems = device.problems.length ? `, needs: ${device.problems.join(', ')}` : ''
+      return `- ${device.id}: ${device.name} (${device.platform} ${device.kind}${device.osVersion ? ` ${device.osVersion}` : ''}, ${device.state}${held}${problems})`
+    })
+    return { content: [{ type: 'text', text: lines.join('\n') }] }
+  }
+
+  private async openDevice(
+    sessionId: string,
+    agentName: string,
+    deviceId: string,
+  ): Promise<CallToolResult> {
+    const first = await this.forward({ kind: 'open', sessionId, agentName, deviceId })
+    if ('result' in first || first.error.code !== 'busy') return this.answer(first)
+    const busy = parseBusyMeta(first.error.data)
+    if (!busy.sessionId) return this.answer(first)
+    const inspectHolder = this.deps.inspectHolder
+    const holder = inspectHolder ? inspectHolder(busy.sessionId) : null
+    const reclaimReason: DeviceLeaseReclaim['reason'] | null = holder?.ended
+      ? 'ended'
+      : holder !== null &&
+          (busy.kind === 'simulator' || busy.kind === 'emulator') &&
+          !holder.running &&
+          !holder.showing &&
+          !busy.watched &&
+          !busy.activeTurn
+        ? 'idle_virtual'
+        : null
+    if (reclaimReason && holder) {
+      const retry = await this.forward({
+        kind: 'open',
+        sessionId,
+        agentName,
+        deviceId,
+        reclaimFrom: { sessionId: holder.sessionId, reason: reclaimReason },
+      })
+      if ('result' in retry) {
+        const value = retry.result.value as
+          { reclaimedFrom?: unknown; reclaimReason?: unknown } | undefined
+        const reclaimedFrom = typeof value?.reclaimedFrom === 'string' ? value.reclaimedFrom : null
+        const resolvedReason =
+          value?.reclaimReason === 'ended' || value?.reclaimReason === 'idle_virtual'
+            ? value.reclaimReason
+            : reclaimReason
+        const text =
+          reclaimedFrom === holder.sessionId
+            ? `${retry.result.text} ${formatReclaimedNote(holder, resolvedReason)}`
+            : retry.result.text
+        return { content: [{ type: 'text', text }] }
+      }
+      if (retry.error.code === 'busy') {
+        const latestBusy = parseBusyMeta(retry.error.data)
+        if (latestBusy.sessionId) {
+          const latestHolder = inspectHolder ? inspectHolder(latestBusy.sessionId) : null
+          const { message, extra } = formatBusyDiagnostic(
+            latestBusy.sessionId,
+            latestHolder,
+            latestBusy,
+          )
+          return failure('busy', message, extra)
+        }
+      }
+      return this.answer(retry)
+    }
+    const { message, extra } = formatBusyDiagnostic(busy.sessionId, holder, busy)
+    return failure('busy', message, extra)
   }
 
   private forward(call: DeviceCall): Promise<DeviceCallAnswer> {

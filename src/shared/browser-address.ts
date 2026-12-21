@@ -88,14 +88,39 @@ function parseHttpUrl(url: string | null): URL | null {
 
 /**
  * Normalizes user input from the built-in browser address bar into an `http://` or `https://` URL.
- * Bare private/LAN/local IPs and local dev hosts default to `http://`; public IPs and domain names
- * continue defaulting to `https://`. Explicit schemes are preserved (or rejected if disallowed).
+ * When `currentUrl` is provided and the user submits an unchanged address, a root-relative path
+ * (e.g. `/next`), or a scheme-less URL targeting the same host and port, the current page's
+ * protocol is preserved instead of re-inferring a default scheme. Bare private/LAN/local IPs and
+ * local dev hosts otherwise default to `http://`, while public IPs and domains default to
+ * `https://`. Explicit schemes are always preserved (or rejected if disallowed).
  */
-export function normalizeBrowserAddress(input: string): string | null {
+export function normalizeBrowserAddress(input: string, currentUrl?: string | null): string | null {
   const text = input.trim()
   if (!text) return null
   if (NEVER_SCHEME.test(text)) return null
   if (EXPLICIT_SCHEME.test(text)) return parseHttpUrl(text)?.href ?? null
+
+  const current = parseHttpUrl(currentUrl ?? null)
+  if (current) {
+    const shown = `${current.host}${current.pathname}${current.search}${current.hash}`
+    if (text === shown) return current.href
+    if (text.startsWith('/') && !/^\/[/\\]/.test(text)) {
+      const relative = parseHttpUrl(URL.parse(text, current.href)?.href ?? null)
+      if (relative && relative.origin === current.origin) return relative.href
+      return null
+    }
+    const { target } = extractBareTarget(text)
+    const candidate = parseHttpUrl(`${current.protocol}//${target}`)
+    if (
+      candidate &&
+      candidate.username === '' &&
+      candidate.password === '' &&
+      candidate.host === current.host
+    ) {
+      return candidate.href
+    }
+  }
+
   const { host, target } = extractBareTarget(text)
   const scheme = defaultsToHttpHost(host) ? 'http://' : 'https://'
   return parseHttpUrl(scheme + target)?.href ?? null

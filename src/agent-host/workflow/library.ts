@@ -69,6 +69,28 @@ const FETCH_TIMEOUT_MS = 15_000
 const MAX_LIBRARY = 200
 const ID = /^[a-z0-9][a-z0-9-]*$/
 const HASH = /^[0-9a-f]{64}$/
+const YAML_EXT = /\.ya?ml$/i
+
+function fileStemId(name: string): string | null {
+  if (!YAML_EXT.test(name)) return null
+  const id = name.replace(YAML_EXT, '').toLowerCase()
+  return ID.test(id) ? id : null
+}
+
+function candidateRank(id: string, name: string): number {
+  if (name === `${id}.yaml`) return 0
+  if (name === `${id}.yml`) return 1
+  if (/\.yaml$/i.test(name)) return 2
+  return 3
+}
+
+function sortCandidates(id: string, names: readonly string[]): string[] {
+  return [...names].sort((a, b) => {
+    const diff = candidateRank(id, a) - candidateRank(id, b)
+    if (diff !== 0) return diff
+    return a < b ? -1 : a > b ? 1 : 0
+  })
+}
 
 export interface LibraryRecord {
   source: WorkflowSource
@@ -339,6 +361,7 @@ export function workflowSlug(name: string): string {
 
 interface Read {
   id: string
+  file: string
   text: string | null
   problems: WorkflowProblem[]
   workflow: Workflow | null
@@ -496,7 +519,7 @@ export class WorkflowLibrary {
     if (origin?.kind === 'plugin') {
       throw new HostError('restricted', t('plugins.fromPlugin', { plugin: origin.plugin }))
     }
-    await rm(this.fileOf(workflowId), { force: true })
+    await this.removeWorkflowFiles(workflowId)
     await rm(this.approvedFileOf(workflowId), { force: true })
     this.approvedSynced.delete(workflowId)
     delete this.data.entries[workflowId]
@@ -572,7 +595,7 @@ export class WorkflowLibrary {
         throw new HostError('restricted', t('plugins.fromPlugin', { plugin: record.origin.plugin }))
       }
       await mkdir(this.deps.dir, { recursive: true })
-      await writeFileAtomic(this.fileOf(id), text)
+      await writeFileAtomic(existing.file, text)
       const nextRecord: LibraryRecord = record ?? {
         source: 'user',
         origin: null,
@@ -650,7 +673,7 @@ export class WorkflowLibrary {
     if (id === undefined)
       return { entry: await this.write(text, 'community', origin), updated: false }
     await mkdir(this.deps.dir, { recursive: true })
-    await writeFileAtomic(this.fileOf(id), text)
+    await writeFileAtomic(await this.targetFileOf(id), text)
     const record = this.data.entries[id]!
     record.origin = { ...origin }
     this.markReplaced(record, text)
@@ -674,7 +697,7 @@ export class WorkflowLibrary {
     )?.[0]
     if (id === undefined) return (await this.write(text, 'plugin', origin)).id
     await mkdir(this.deps.dir, { recursive: true })
-    await writeFileAtomic(this.fileOf(id), text)
+    await writeFileAtomic(await this.targetFileOf(id), text)
     const record = this.data.entries[id]!
     record.origin = { ...origin }
     this.markReplaced(record, text)
@@ -690,7 +713,7 @@ export class WorkflowLibrary {
       const { origin } = record
       if (origin?.kind !== 'plugin' || origin.pluginId !== pluginId) continue
       if (keep.includes(origin.name)) continue
-      await rm(this.fileOf(id), { force: true })
+      await this.removeWorkflowFiles(id)
       await rm(this.approvedFileOf(id), { force: true })
       this.approvedSynced.delete(id)
       delete this.data.entries[id]
@@ -755,7 +778,8 @@ export class WorkflowLibrary {
       return { entry: this.entryOf(current, record.source), changed: false }
     if (Buffer.byteLength(text, 'utf8') > WORKFLOW_FILE_BYTES)
       throw invalidParams(t('workflow.tooLarge'))
-    await writeFileAtomic(this.fileOf(workflowId), text)
+    await mkdir(this.deps.dir, { recursive: true })
+    await writeFileAtomic(current.file, text)
     this.markReplaced(record, text)
     this.save()
     this.deps.changed?.()
@@ -917,29 +941,77 @@ export class WorkflowLibrary {
     return now
   }
 
-  private async readLibrary(): Promise<Read[]> {
-    let names: string[]
+  private async listWorkflowFileNames(): Promise<string[]> {
     try {
-      names = (await readdir(this.deps.dir, { withFileTypes: true }))
-        .filter((entry) => entry.isFile() && /\.ya?ml$/i.test(entry.name))
+      return (await readdir(this.deps.dir, { withFileTypes: true }))
+        .filter((entry) => entry.isFile() && YAML_EXT.test(entry.name))
         .map((entry) => entry.name)
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
       if (code === 'ENOENT' || code === 'ENOTDIR') return []
       throw error
     }
-    const ids = [...new Set(names.map((name) => name.replace(/\.ya?ml$/i, '').toLowerCase()))]
-      .filter((id) => ID.test(id) && id.length <= WORKFLOW_ID_CHARS)
-      .sort()
-      .slice(0, MAX_LIBRARY)
-    return Promise.all(ids.map((id) => this.readOne(id)))
   }
 
-  private async readOne(id: string): Promise<Read> {
+  private async matchingFilesOf(id: string): Promise<string[]> {
+    if (!ID.test(id)) return []
+    let names: string[]
+    try {
+      names = await this.listWorkflowFileNames()
+    } catch {
+      return [path.join(this.deps.dir, `${id}.yaml`), path.join(this.deps.dir, `${id}.yml`)]
+    }
+    const matched = names.filter((name) => fileStemId(name) === id)
+    return sortCandidates(id, matched).map((name) => path.join(this.deps.dir, name))
+  }
+
+  private async targetFileOf(id: string): Promise<string> {
+    const files = await this.matchingFilesOf(id)
+    return files[0] ?? this.fileOf(id)
+  }
+
+  private async removeWorkflowFiles(id: string): Promise<void> {
+    const files = await this.matchingFilesOf(id)
+    for (const file of files) {
+      await rm(file, { force: true })
+    }
+  }
+
+  private async readLibrary(): Promise<Read[]> {
+    const names = await this.listWorkflowFileNames()
+    const byId = new Map<string, string[]>()
+    for (const name of names) {
+      const id = fileStemId(name)
+      if (id === null || id.length > WORKFLOW_ID_CHARS) continue
+      const bucket = byId.get(id)
+      if (bucket) bucket.push(name)
+      else byId.set(id, [name])
+    }
+    const ids = [...byId.keys()].sort().slice(0, MAX_LIBRARY)
+    return Promise.all(
+      ids.map((id) =>
+        this.readOne(
+          id,
+          sortCandidates(id, byId.get(id)!).map((name) => path.join(this.deps.dir, name)),
+        ),
+      ),
+    )
+  }
+
+  private async readOne(id: string, candidates?: readonly string[]): Promise<Read> {
+    const fallbackFile = this.fileOf(id)
     if (!ID.test(id))
-      return { id, text: null, problems: [], workflow: null, hash: '', mtimeMs: null }
-    for (const ext of ['yaml', 'yml']) {
-      const file = path.join(this.deps.dir, `${id}.${ext}`)
+      return {
+        id,
+        file: fallbackFile,
+        text: null,
+        problems: [],
+        workflow: null,
+        hash: '',
+        mtimeMs: null,
+      }
+    const files = candidates ?? (await this.matchingFilesOf(id))
+    for (const file of files) {
       let info: Stats
       let text: string
       try {
@@ -947,6 +1019,7 @@ export class WorkflowLibrary {
         if (info.size > WORKFLOW_FILE_BYTES) {
           return {
             id,
+            file,
             text: null,
             workflow: null,
             hash: '',
@@ -962,6 +1035,7 @@ export class WorkflowLibrary {
         if (code === 'ENOENT') continue
         return {
           id,
+          file,
           text: null,
           workflow: null,
           hash: '',
@@ -974,6 +1048,7 @@ export class WorkflowLibrary {
       const read = parseWorkflow(text)
       return {
         id,
+        file,
         text,
         workflow: read.workflow,
         problems: read.problems,
@@ -981,7 +1056,15 @@ export class WorkflowLibrary {
         mtimeMs: Number.isFinite(info.mtimeMs) ? info.mtimeMs : null,
       }
     }
-    return { id, text: null, workflow: null, hash: '', mtimeMs: null, problems: [] }
+    return {
+      id,
+      file: fallbackFile,
+      text: null,
+      workflow: null,
+      hash: '',
+      mtimeMs: null,
+      problems: [],
+    }
   }
 
   private entryOf(read: Read, source: WorkflowSource): WorkflowEntry {
@@ -1021,7 +1104,7 @@ export class WorkflowLibrary {
       approval,
       hash: read.hash,
       origin: record?.origin ?? null,
-      file: this.fileOf(read.id),
+      file: read.file,
       addedAt: record?.addedAt ?? null,
       approvedAt: record?.approved != null ? (record.approvedAt ?? null) : null,
       changedAt,

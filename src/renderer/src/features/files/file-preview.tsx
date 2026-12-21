@@ -114,6 +114,7 @@ import {
   openFile,
   readAgain,
   renewOpenFile,
+  resolveFileTargetPlatform,
   revealFolder,
   saveEditsAsCopy,
   saveFile,
@@ -142,11 +143,12 @@ import { mentionPaths, quoteInComposer, useComposerTarget } from './mention-line
 import { sendFileSelectionNote, useNoteSendAvailability } from './file-note-send'
 import { resolveFilePath } from './file-location'
 import { rootFileDisplayPath } from './multi-root'
-import { copyPaths, isLocalProject } from './operations'
+import { copyPaths } from './operations'
 import { openInEditor } from './open-in-editor'
 import { nameOf } from './paths'
 import { PreviewSelectionToolbar } from './preview-selection-toolbar'
 import type { DocumentFailure } from './document-failure'
+import { toLocalDesktopPath, useIsLocallyOpenablePath } from './wsl-local'
 
 const CodeEditor = lazy(() => import('./code-editor'))
 const PdfStage = lazy(() => import('./pdf-viewer'))
@@ -210,7 +212,7 @@ export function FilePreview({
   const displayPath = displayPathOf(projectPath, file)
   const markdown = isMarkdownPath(relPath) && file.content?.kind === 'text'
   const office = officeFormatOf(relPath)
-  const local = isLocalProject(fileRoot)
+  const local = useIsLocallyOpenablePath(fileRoot)
   const remoteDownloadable = canDownloadFromProject(fileRoot)
   const triggerDownload = (): void => downloadOpenFileTarget(fileTarget)
   const sessionId = panelSession(panel)
@@ -903,17 +905,20 @@ function Notes({ projectPath, file }: { projectPath: string; file: OpenFile }) {
   }
   if (file.changedOnDisk) {
     const canKeepMine = file.diskVersion !== null
+    const isDirectory = file.diskKind === 'directory'
     const notice = canKeepMine
       ? file.diskKind === 'binary'
         ? t('preview.changedOnDiskBinary')
         : file.diskKind === 'too-large'
           ? t('preview.changedOnDiskTooLarge')
           : t('preview.changedOnDisk')
-      : file.diskKind === 'binary'
-        ? t('preview.changedOnDiskBinaryUnverifiable')
-        : file.diskKind === 'too-large'
-          ? t('preview.changedOnDiskTooLargeUnverifiable')
-          : t('preview.changedOnDiskUnverifiable')
+      : isDirectory
+        ? t('preview.changedOnDiskDirectory')
+        : file.diskKind === 'binary'
+          ? t('preview.changedOnDiskBinaryUnverifiable')
+          : file.diskKind === 'too-large'
+            ? t('preview.changedOnDiskTooLargeUnverifiable')
+            : t('preview.changedOnDiskUnverifiable')
     const extraSaveError = file.saveError && file.saveError !== notice ? file.saveError : null
     return (
       <>
@@ -929,7 +934,7 @@ function Notes({ projectPath, file }: { projectPath: string; file: OpenFile }) {
               discardEdits(projectPath, file.path)
             }}
           >
-            {t('preview.reload')}
+            {isDirectory ? t('preview.discardEdits') : t('preview.reload')}
           </button>
           {canKeepMine ? (
             <button
@@ -1023,7 +1028,9 @@ function NextStep({
 
 /** Shows the file in the editor or the file manager; a failure says why in a toast. */
 function openOutside(open: (path: string) => Promise<void>, projectPath: string, path: string) {
-  const target = resolveFilePath(projectPath, path).absolutePath ?? path
+  const resolved = resolveFilePath(projectPath, path).absolutePath ?? path
+  const target = toLocalDesktopPath(resolved, projectPath)
+  if (!target) return
   open(target).catch((failure: unknown) => toast(errorMessage(failure)))
 }
 
@@ -1113,7 +1120,7 @@ function Body({
   const { content, error } = file
   const fileTarget = resolveOpenFileTarget(projectPath, file)
   const { root: fileRoot, path: relPath } = fileTarget
-  const local = isLocalProject(fileRoot)
+  const local = useIsLocallyOpenablePath(fileRoot)
   const downloadable = canDownloadFromProject(fileRoot)
   const onDownload = () => downloadOpenFileTarget(fileTarget)
   if (error && !content) {
@@ -1242,6 +1249,7 @@ function BinaryFile({
   const { t } = useTranslation('files')
   const fileTarget = resolveOpenFileTarget(projectPath, file)
   const { root: fileRoot, path: relPath } = fileTarget
+  const local = useIsLocallyOpenablePath(fileRoot)
   const host = useProjectHost(fileRoot)
   const old =
     host?.version != null &&
@@ -1272,7 +1280,7 @@ function BinaryFile({
       title={t('preview.binaryTitle')}
       description={t('preview.binaryDescription', { size: bytes(size) })}
     >
-      {isLocalProject(fileRoot) && (
+      {local && (
         <button
           type="button"
           className="kp-btn"
@@ -1343,7 +1351,13 @@ function FileReader({
         knownFolders: projectFiles?.knownFolders,
         ignored: projectFiles?.ignored,
         ignoredFolders: projectFiles?.ignoredFolders,
+        normalizedKnown: projectFiles?.normalizedKnown,
+        normalizedIgnored: projectFiles?.normalizedIgnored,
+        normalizedFolders: projectFiles?.normalizedFolders,
+        folderReads: state.folderReads[fileRoot],
         openPaths,
+        platform: resolveFileTargetPlatform(fileRoot),
+        projectPath: fileRoot,
       })
       if (target.kind === 'folder') {
         revealFolder(projectPath, target.path, { fromPanel: true, root: file.root })

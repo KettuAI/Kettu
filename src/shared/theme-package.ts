@@ -62,7 +62,7 @@ const FONT_EXTENSIONS = new Set(['.woff2', '.ttf', '.otf'])
 const DISALLOWED_FONT_EXTENSIONS = new Set(['.woff', '.eot', '.ttc', '.dfont'])
 const AUDIO_EXTENSIONS = new Set(['.wav', '.mp3', '.ogg', '.m4a', '.flac'])
 
-// Strict static SVG allowlist: container, paint, geometry, and filter primitives only.
+// Strict static SVG allowlist: container, paint, geometry, text, and filter primitives only.
 // Excludes <script>, <foreignObject>, <a>, <image>, SMIL animations, HTML embeds, and handlers.
 const ALLOWED_SVG_FILTER_PRIMITIVES = new Set([
   'feimage',
@@ -113,6 +113,9 @@ const ALLOWED_SVG_TAGS = new Set([
   'line',
   'polyline',
   'polygon',
+  'text',
+  'tspan',
+  'textpath',
   'title',
   'desc',
   'style',
@@ -125,6 +128,7 @@ const SVG_FRAGMENT_ONLY_HREF_TAGS = new Set([
   'radialgradient',
   'pattern',
   'filter',
+  'textpath',
 ])
 
 const FORBIDDEN_SVG_ATTRS = new Set([

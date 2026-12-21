@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  ATTACHMENT_BYTES,
+  IMAGE_BYTES,
+  IMAGE_SIDE,
   THUMB_CHARS,
   THUMB_PIXEL_SIDE,
   THUMB_SIDE,
@@ -11,6 +14,8 @@ import {
   downscaleSteps,
   drawStepped,
   encodeThumbnail,
+  ImageTooLargeError,
+  prepareImageBlob,
   type Canvas2DContextLike,
   type CanvasLike,
   type ImageDimensions,
@@ -263,5 +268,191 @@ describe('blobToDataUrl', () => {
     const prefix = 'data:image/webp;base64,'
     expect(url.startsWith(prefix)).toBe(true)
     expect(url.length).toBe(prefix.length + Math.ceil(payload.length / 3) * 4)
+  })
+})
+
+function buildGifBytes(frameCount: number, extraPaddingBytes = 0): Uint8Array<ArrayBuffer> {
+  const parts: number[] = [
+    // GIF89a header + 1x1 logical screen descriptor (no GCT)
+    0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+  ]
+  for (let i = 0; i < frameCount; i++) {
+    // Graphic Control Extension + Image Descriptor + LZW min code size + 1 sub-block + terminator
+    parts.push(
+      0x21,
+      0xf9,
+      0x04,
+      0x00,
+      0x0a,
+      0x00,
+      0x00,
+      0x00,
+      0x2c,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0x01,
+      0x00,
+      0x01,
+      0x00,
+      0x00,
+      0x02,
+      0x02,
+      0x4c,
+      0x01,
+      0x00,
+    )
+  }
+  const trailer = new Uint8Array(parts.length + extraPaddingBytes + 1)
+  trailer.set(parts, 0)
+  // Pad via Comment Extension sub-blocks before trailer if extraPaddingBytes requested.
+  if (extraPaddingBytes > 0) {
+    let offset = parts.length
+    trailer[offset++] = 0x21
+    trailer[offset++] = 0xfe
+    let remaining = extraPaddingBytes - 3
+    while (remaining > 0) {
+      const chunk = Math.min(255, remaining - 1)
+      if (chunk <= 0) break
+      trailer[offset++] = chunk
+      offset += chunk
+      remaining -= chunk + 1
+    }
+    trailer[offset++] = 0x00
+    trailer[offset] = 0x3b
+    return trailer.subarray(0, offset + 1)
+  }
+  trailer[parts.length] = 0x3b
+  return trailer
+}
+
+describe('prepareImageBlob animated GIF preservation (#6688)', () => {
+  it('preserves multi-frame animated GIF bytes past IMAGE_BYTES and IMAGE_SIDE while generating a first-frame thumbnail', async () => {
+    const rawGif = buildGifBytes(3, IMAGE_BYTES + 128 * 1024)
+    expect(rawGif.byteLength).toBeGreaterThan(IMAGE_BYTES)
+    expect(rawGif.byteLength).toBeLessThan(ATTACHMENT_BYTES)
+
+    const { createCanvas, encodes } = createFakeCanvasFactory()
+    let transparencyChecked = false
+    let closed = false
+
+    const prepared = await prepareImageBlob(new Blob([rawGif], { type: 'image/gif' }), {
+      decode: async () => ({
+        width: IMAGE_SIDE + 600,
+        height: 1500,
+        close: () => {
+          closed = true
+        },
+      }),
+      createCanvas,
+      hasTransparency: () => {
+        transparencyChecked = true
+        return true
+      },
+    })
+
+    expect(closed).toBe(true)
+    expect(transparencyChecked).toBe(false)
+    expect(prepared.animated).toBe(true)
+    expect(prepared.mimeType).toBe('image/gif')
+    expect(prepared.scaled).toBeNull()
+    expect(prepared.width).toBe(IMAGE_SIDE + 600)
+    expect(prepared.height).toBe(1500)
+    expect(prepared.thumb.startsWith('data:image/webp;base64,')).toBe(true)
+    expect(new Uint8Array(prepared.bytes)).toEqual(rawGif)
+    // Only the WebP thumbnail encode runs; no PNG/JPEG flattening occurs.
+    expect(encodes.every((call) => call.type === 'image/webp')).toBe(true)
+  })
+
+  it('detects animated GIFs via signature even when blob.type is empty', async () => {
+    const rawGif = buildGifBytes(2)
+    const { createCanvas } = createFakeCanvasFactory()
+
+    const prepared = await prepareImageBlob(new Blob([rawGif], { type: '' }), {
+      decode: async () => ({ width: 320, height: 240 }),
+      createCanvas,
+      hasTransparency: () => false,
+    })
+
+    expect(prepared.animated).toBe(true)
+    expect(prepared.mimeType).toBe('image/gif')
+    expect(prepared.scaled).toBeNull()
+    expect(new Uint8Array(prepared.bytes)).toEqual(rawGif)
+  })
+
+  it('rejects animated GIFs exceeding ATTACHMENT_BYTES without decoding or re-encoding', async () => {
+    const oversizedGif = buildGifBytes(2)
+    const fakeOversized = new Uint8Array(ATTACHMENT_BYTES + 16)
+    fakeOversized.set(oversizedGif, 0)
+
+    const { createCanvas } = createFakeCanvasFactory()
+    let decoded = false
+
+    await expect(
+      prepareImageBlob(new Blob([fakeOversized], { type: 'image/gif' }), {
+        decode: async () => {
+          decoded = true
+          return { width: 640, height: 480 }
+        },
+        createCanvas,
+        hasTransparency: () => false,
+      }),
+    ).rejects.toBeInstanceOf(ImageTooLargeError)
+    expect(decoded).toBe(false)
+  })
+
+  it('keeps static 1-frame GIF behavior unchanged (original under threshold, re-encoded past threshold)', async () => {
+    const smallStatic = buildGifBytes(1)
+    const smallFactory = createFakeCanvasFactory()
+    const preparedSmall = await prepareImageBlob(new Blob([smallStatic], { type: 'image/gif' }), {
+      decode: async () => ({ width: 800, height: 600 }),
+      createCanvas: smallFactory.createCanvas,
+      hasTransparency: () => false,
+    })
+    expect(preparedSmall.animated).toBe(false)
+    expect(preparedSmall.mimeType).toBe('image/gif')
+    expect(preparedSmall.scaled).toBeNull()
+    expect(new Uint8Array(preparedSmall.bytes)).toEqual(smallStatic)
+
+    const largeStatic = buildGifBytes(1, IMAGE_BYTES + 64 * 1024)
+    const largeFactory = createFakeCanvasFactory({
+      blobForEncode({ type }) {
+        return new Blob([new Uint8Array(1024)], { type: type ?? 'image/png' })
+      },
+    })
+    const preparedLarge = await prepareImageBlob(new Blob([largeStatic], { type: 'image/gif' }), {
+      decode: async () => ({ width: 2400, height: 1200 }),
+      createCanvas: largeFactory.createCanvas,
+      hasTransparency: () => true,
+    })
+    expect(preparedLarge.animated).toBe(false)
+    expect(preparedLarge.mimeType).toBe('image/png')
+    expect(preparedLarge.scaled).toEqual({ width: IMAGE_SIDE, height: 1000 })
+    expect(preparedLarge.bytes.byteLength).toBe(1024)
+  })
+
+  it('scales oversized animated GIFs when preserveAnimated is false (inline-only surfaces like side-chat)', async () => {
+    const bigAnimated = buildGifBytes(3, IMAGE_BYTES + 64 * 1024)
+    const { createCanvas } = createFakeCanvasFactory({
+      blobForEncode({ type }) {
+        return new Blob([new Uint8Array(2048)], { type: type ?? 'image/jpeg' })
+      },
+    })
+
+    const prepared = await prepareImageBlob(
+      new Blob([bigAnimated], { type: 'image/gif' }),
+      {
+        decode: async () => ({ width: 2400, height: 1800 }),
+        createCanvas,
+        hasTransparency: () => false,
+      },
+      { preserveAnimated: false },
+    )
+
+    expect(prepared.animated).toBe(false)
+    expect(prepared.mimeType).toBe('image/jpeg')
+    expect(prepared.scaled).toEqual({ width: IMAGE_SIDE, height: 1500 })
+    expect(prepared.bytes.byteLength).toBe(2048)
   })
 })

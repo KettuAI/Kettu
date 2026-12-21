@@ -1107,12 +1107,13 @@
 .ks-thread .ui-tcc-group[data-open][data-sticky] > .ui-tcc__body {
   --ui-tcc-sticky-top: var(--ui-tcc-group-head-h, 32px);
 }
-/* Room left of the rail, so the fold's clip leaves the running dot's pulse whole, while clip
-   avoids creating a scroll container that would break nested card sticky headers. */
+/* Room on both sides of the rail and expanded step cards, so the fold's clip leaves the running
+   dot's pulse and each card's outer hairline border and shadow whole, while clip avoids creating
+   a scroll container that would break nested card sticky headers. */
 .ks-thread .ui-tcc-group > .ui-tcc__body > .ui-tcc__clip {
   overflow: clip;
-  margin-left: -8px;
-  padding-left: 8px;
+  margin-inline: -10px;
+  padding-inline: 10px;
 }
 .ks-thread .ui-tcc-group__list {
   grid-template-columns: minmax(0, 1fr);
@@ -1150,20 +1151,17 @@
   }
 }
 
-/* A step: a row with no card. Its hover well, and its card once open, start at --ks-card-x. On its
-   own its chevron starts at the column's edge and its well 10 px before it; open, its card lies on
-   the column's edge in line with the cards around it, so the row moves 10 px in. On a run's rail
-   the tile starts under the run's tiles and the well and card 10 px before it, open or not: the
-   run's rule comes after the open one so it wins. */
+/* A step: a row with no card. Its open card and body sit at `--ks-card-x`, which stays constant
+   across open/close toggles so toggling `[data-open]` never cascades an inherited custom property
+   across long body subtrees or shifts `.ui-tcc__sections` inline width frame-by-frame. On its own,
+   the closed header hover well reaches 10 px left and slides to 0 px on open; on a run's rail the
+   tile, well, and card stay aligned at `calc(var(--ks-gutter) - 10px)`. */
 .ks-thread .ui-tcc {
-  --ks-card-x: -10px;
+  --ks-card-x: 0px;
   isolation: isolate;
   border-radius: 0;
   background: none;
   box-shadow: none;
-}
-.ks-thread .ui-tcc[data-open] {
-  --ks-card-x: 0px;
 }
 .ks-thread .ui-tcc-group__list > .ui-tcc {
   --ks-card-x: calc(var(--ks-gutter) - 10px);
@@ -1172,15 +1170,16 @@
   position: relative;
   /* Keep the step's dot above the rail (z-index: 1) even while ks-step-rise creates a stacking context. */
   z-index: 2;
-  margin-left: var(--ks-card-x);
-}
-.ks-thread .ui-tcc > .ui-tcc__top,
-.ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__sections {
+  margin-left: -10px;
   transition: margin-left var(--duration-lg) var(--ease-out-quint) calc(40ms * var(--motion-scale));
 }
-.ks-thread .ui-tcc[data-open] > .ui-tcc__top,
-.ks-thread .ui-tcc[data-open] > .ui-tcc__body .ui-tcc__sections {
+.ks-thread .ui-tcc[data-open] > .ui-tcc__top {
+  margin-left: var(--ks-card-x);
   transition: margin-left var(--duration-open) var(--ease-out-quint);
+}
+.ks-thread .ui-tcc-group__list > .ui-tcc > .ui-tcc__top {
+  margin-left: var(--ks-card-x);
+  transition: none;
 }
 .ks-thread .ui-tcc__head,
 .ks-thread .ui-tcc[data-open] > .ui-tcc__top > .ui-tcc__head {
@@ -1199,6 +1198,12 @@
   transition:
     background-color var(--duration-md) ease,
     margin-left var(--duration-open) var(--ease-out-quint);
+}
+.ks-thread .ui-tcc[data-disclosure-large] > .ui-tcc__top,
+.ks-thread .ui-tcc[data-disclosure-large][data-open] > .ui-tcc__top,
+.ks-thread .ui-tcc[data-disclosure-large] > .ui-tcc__top[data-has-actions],
+.ks-thread .ui-tcc[data-disclosure-large][data-open] > .ui-tcc__top[data-has-actions] {
+  transition: background-color var(--duration-md) ease;
 }
 .ks-thread .ui-tcc__top[data-has-actions] > .ui-tcc__head {
   padding-right: 4px;
@@ -1262,6 +1267,9 @@
   font-family: inherit;
   font-size: var(--ui-size);
   font-weight: var(--weight-normal);
+}
+.ks-thread .ui-tcc__name:only-child {
+  max-width: 100%;
 }
 .ks-thread .ui-tcc__summary {
   color: var(--ui-tcc-muted);
@@ -1367,7 +1375,7 @@
   content: '';
   position: absolute;
   z-index: -1;
-  inset: 0 0 6px var(--ks-card-x);
+  inset: 0 0 6px -10px;
   border-radius: calc(var(--radius) * 5 / 3);
   background: var(--ui-tcc-card);
   box-shadow: var(--ui-tcc-shadow);
@@ -1381,12 +1389,21 @@
     left var(--duration-lg) var(--ease-out-quint) calc(40ms * var(--motion-scale));
 }
 .ks-thread .ui-tcc[data-open]::after {
+  left: var(--ks-card-x);
   opacity: 1;
   transform: none;
   transition:
     opacity var(--duration-frame-rise) ease,
     transform var(--duration-open) var(--ease-out-quint),
     left var(--duration-open) var(--ease-out-quint);
+}
+.ks-thread .ui-tcc-group__list > .ui-tcc::after {
+  left: var(--ks-card-x);
+}
+.ks-thread .ui-tcc[data-disclosure-large]::after,
+.ks-thread .ui-tcc[data-disclosure-large][data-open]::after {
+  transform: none;
+  transition: opacity var(--duration-fast) ease;
 }
 
 /* Its details are the card's sections under a hairline, starting at the row's tile, on the card
@@ -1411,10 +1428,6 @@
 .ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__foot {
   margin: 0 0 6px var(--ks-card-x);
   border-top: var(--hairline) solid var(--ui-tcc-line);
-  transition: margin-left var(--duration-lg) var(--ease-out-quint) calc(40ms * var(--motion-scale));
-}
-.ks-thread .ui-tcc[data-open] > .ui-tcc__body .ui-tcc__foot {
-  transition: margin-left var(--duration-open) var(--ease-out-quint);
 }
 .ks-thread .ui-tcc__foot-btn {
   gap: calc(6px * var(--spacing-scale));
@@ -1715,9 +1728,34 @@
 .ks-thread :is(.ui-tcc, .ui-tcc-group)[data-open] > .ui-tcc__body {
   transition: grid-template-rows var(--duration-open) var(--ease-out-quint);
 }
+/* Tall expanded cards/groups skip multi-frame grid-row layout transitions and blur layers so
+   collapsing or re-expanding 100+ line thinking blocks stays responsive in a single frame. */
+.ks-thread :is(.ui-tcc, .ui-tcc-group)[data-disclosure-large] > .ui-tcc__body {
+  transition: none;
+}
+.ks-thread :is(.ui-tcc, .ui-tcc-group)[data-disclosure-large][data-open] > .ui-tcc__body {
+  transition: opacity var(--duration-fast) ease;
+}
+.ks-thread
+  :is(.ui-tcc, .ui-tcc-group):not([data-open])
+  > .ui-tcc__body[data-settled-closed]
+  > .ui-tcc__clip {
+  content-visibility: hidden;
+}
 .ks-thread .ks-step-opening > .ui-tcc__body .ui-tcc__sections > *,
 .ks-thread .ks-run-opening > .ui-tcc__body .ui-tcc-group__list > :not(.ks-step-late) {
   animation: ks-rise var(--duration-open) var(--ease-out-quint) backwards;
+}
+.ks-thread .ks-thought-card.ks-step-opening > .ui-tcc__body .ui-tcc__sections > * {
+  animation-name: ks-rise-plain;
+}
+.ks-thread .ui-tcc[data-disclosure-large].ks-step-opening > .ui-tcc__body .ui-tcc__sections > *,
+.ks-thread
+  .ui-tcc-group[data-disclosure-large].ks-run-opening
+  > .ui-tcc__body
+  .ui-tcc-group__list
+  > * {
+  animation: none;
 }
 .ks-thread .ks-step-opening > .ui-tcc__body .ui-tcc__sections > * {
   animation-delay: calc(40ms * var(--motion-scale));
@@ -2080,13 +2118,12 @@
     transition: none;
   }
   .ks-thread .ui-tcc::after,
+  .ks-thread .ui-tcc[data-disclosure-large]::after,
+  .ks-thread .ui-tcc[data-disclosure-large][data-open]::after,
   .ks-thread .ui-tcc > .ui-tcc__top,
-  .ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__sections,
-  .ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__foot,
   .ks-thread .ui-tcc[data-open] > .ui-tcc__top,
-  .ks-thread .ui-tcc[data-open] > .ui-tcc__body .ui-tcc__sections,
-  .ks-thread .ui-tcc[data-open] > .ui-tcc__body .ui-tcc__foot,
-  .ks-thread :is(.ui-tcc, .ui-tcc-group) > .ui-tcc__body {
+  .ks-thread :is(.ui-tcc, .ui-tcc-group) > .ui-tcc__body,
+  .ks-thread :is(.ui-tcc, .ui-tcc-group)[data-disclosure-large][data-open] > .ui-tcc__body {
     transition: none;
   }
 }
@@ -2109,11 +2146,12 @@
     transition: none;
   }
   & .ks-thread .ui-tcc::after,
+  & .ks-thread .ui-tcc[data-disclosure-large]::after,
+  & .ks-thread .ui-tcc[data-disclosure-large][data-open]::after,
   & .ks-thread .ui-tcc > .ui-tcc__top,
-  & .ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__sections,
-  & .ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__foot,
-  & .ks-thread .ui-tcc[data-open] > .ui-tcc__body .ui-tcc__foot,
-  & .ks-thread :is(.ui-tcc, .ui-tcc-group) > .ui-tcc__body {
+  & .ks-thread .ui-tcc[data-open] > .ui-tcc__top,
+  & .ks-thread :is(.ui-tcc, .ui-tcc-group) > .ui-tcc__body,
+  & .ks-thread :is(.ui-tcc, .ui-tcc-group)[data-disclosure-large][data-open] > .ui-tcc__body {
     transition: none;
   }
 }

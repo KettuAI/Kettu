@@ -19,12 +19,16 @@ import { PLUGIN_REF_LIMITS, type PluginMentionRef } from '@shared/plugin-refs'
 import {
   isAttachedArtifact,
   isDelegateTarget,
+  isDraftComment,
+  isDraftFileComment,
   isDraftQuote,
   isPluginMentionRef,
   isSavedAttachment,
   type AttachedArtifact,
   type AttachedArtifactKind,
   type DelegateTarget,
+  type DraftComment,
+  type DraftFileComment,
   type DraftQuote,
   type SavedAttachment,
 } from '@shared/prompt-stash'
@@ -51,16 +55,18 @@ export interface NewSessionDraftTarget {
   noProject?: boolean
   hostId?: string | null
   parentId?: string | null
+  botId?: string | null
 }
 
 /**
  * Draft key for a New session composer, scoped to its target so unsent drafts in one project,
- * scratch host, or sub-session never leak into another. Falls back to `NEW_SESSION_DRAFT` when no
- * target is selected yet.
+ * scratch host, sub-session, or Bot target never leak into another. Falls back to
+ * `NEW_SESSION_DRAFT` when no target is selected yet.
  */
 export function newSessionDraftId(target?: NewSessionDraftTarget): string {
   if (!target) return NEW_SESSION_DRAFT
   if (target.parentId) return `${NEW_SESSION_DRAFT_PREFIX}sub:${target.parentId}`
+  if (target.botId) return `${NEW_SESSION_DRAFT_PREFIX}bot:${target.botId}`
   if (target.noProject) return `${NEW_SESSION_DRAFT_PREFIX}scratch:${target.hostId ?? 'local'}`
   if (target.projectPath) return `${NEW_SESSION_DRAFT_PREFIX}project:${target.projectPath}`
   return NEW_SESSION_DRAFT
@@ -74,40 +80,18 @@ export function botDraftId(botId: string): string {
 export {
   isAttachedArtifact,
   isDelegateTarget,
+  isDraftComment,
+  isDraftFileComment,
   isDraftQuote,
   isPluginMentionRef,
   isSavedAttachment,
   type AttachedArtifact,
   type AttachedArtifactKind,
   type DelegateTarget,
+  type DraftComment,
+  type DraftFileComment,
   type DraftQuote,
   type SavedAttachment,
-}
-
-/** File location metadata when a composer comment comes from the Files pane's inline review. */
-export interface DraftFileComment {
-  projectPath: string
-  /** Attached workspace root folder when the file lives outside `projectPath`. */
-  root?: string
-  path: string
-  startLine: number
-  endLine: number
-  text: string
-}
-
-/**
- * A comment on a passage of an agent message or a code range of a file, waiting in the composer:
- * `start` and `end` are the passage's offsets in the text of the message `entryId`, which mark it
- * in the thread again; `file`, when present, identifies a file review comment instead.
- */
-export interface DraftComment {
-  id: string
-  entryId: string
-  passage: string
-  start: number
-  end: number
-  comment: string
-  file?: DraftFileComment
 }
 
 interface Draft {
@@ -142,38 +126,13 @@ const EMPTY: Draft = {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
-function isFileComment(value: unknown): value is DraftFileComment {
-  return (
-    isRecord(value) &&
-    typeof value.projectPath === 'string' &&
-    (value.root === undefined || typeof value.root === 'string') &&
-    typeof value.path === 'string' &&
-    typeof value.startLine === 'number' &&
-    typeof value.endLine === 'number' &&
-    typeof value.text === 'string'
-  )
-}
-
-function isComment(value: unknown): value is DraftComment {
-  return (
-    isRecord(value) &&
-    typeof value.id === 'string' &&
-    typeof value.entryId === 'string' &&
-    typeof value.passage === 'string' &&
-    typeof value.start === 'number' &&
-    typeof value.end === 'number' &&
-    typeof value.comment === 'string' &&
-    (value.file === undefined || isFileComment(value.file))
-  )
-}
-
 /** A stored draft; one stored as plain text, or that is not a draft's JSON, is text alone. */
 export function parseDraft(raw: string): Draft {
   if (raw.startsWith('{')) {
     try {
       const value: unknown = JSON.parse(raw)
       if (isRecord(value) && typeof value.text === 'string' && Array.isArray(value.attachments)) {
-        const comments = Array.isArray(value.comments) ? value.comments.filter(isComment) : []
+        const comments = Array.isArray(value.comments) ? value.comments.filter(isDraftComment) : []
         const mentions = Array.isArray(value.mentions)
           ? value.mentions.filter(isPluginMentionRef).slice(0, PLUGIN_REF_LIMITS.perMessage)
           : []

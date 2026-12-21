@@ -107,6 +107,7 @@ import {
   initialServiceTier,
   isStandardTier,
   MODE_ID,
+  MODEL_ID,
   modeFromCodexConfig,
   modeFromPolicy,
   modeOf,
@@ -266,7 +267,7 @@ const OPTED_OUT = ['turn/moderationMetadata']
 const NOT_FOUND = /no rollout found|thread not loaded|thread not found|unknown thread/i
 // Another process on the same Codex home holds the thread's writer lock: the Codex app, a CLI or
 // an editor that has it loaded, which app-server keeps for a minute after its last client leaves.
-const HELD_ELSEWHERE = /already has an active writer/i
+const HELD_ELSEWHERE = /already has an active writer|writer lock/i
 // A thread Kettu let go of a moment ago and app-server still unloads, until `thread/closed`.
 const CLOSING = /is closing; retry/i
 const CLOSING_WAIT_MS = 10_000
@@ -847,6 +848,8 @@ interface ThreadRecord {
   watch: ((event: ThreadEvent) => void) | null
   /** The item of the plan the running turn proposed, which the user is asked about once it ends. */
   plan: string | null
+  /** Deferred timer scheduled to present `plan` after the host closes the planning turn. */
+  planProposeTimer: ReturnType<typeof setTimeout> | null
   /** The items of questions Codex asked without waiting, each asked of the user once. */
   asked: Set<string>
   /**
@@ -923,6 +926,7 @@ function threadRecord(
     command: null,
     watch: null,
     plan: null,
+    planProposeTimer: null,
     asked: new Set(),
     activeTurnSandbox: null,
     deferredModeSync: false,
@@ -1133,8 +1137,15 @@ export class CodexConnection implements AgentConnection {
   }
 
   close(): void {
+    for (const record of this.threads.values()) this.clearPlanProposeTimer(record)
     this.rpc.close()
     this.closeTransport()
+  }
+
+  private clearPlanProposeTimer(record: ThreadRecord): void {
+    if (record.planProposeTimer === null) return
+    clearTimeout(record.planProposeTimer)
+    record.planProposeTimer = null
   }
 
   // Requests to app-server.
@@ -1778,6 +1789,13 @@ export class CodexConnection implements AgentConnection {
     const explicitMode = explicitModeId ? modeOf(explicitModeId) : null
     await this.setSkillRoots(options.skillRoots)
     const builtConfig = await this.buildSessionConfig(cwd, options)
+    const rawInitialModel =
+      !codexProvider && typeof options.initialModel === 'string' ? options.initialModel.trim() : ''
+    const initialModel =
+      rawInitialModel &&
+      (this.knownModels.length === 0 || findModel(this.knownModels, rawInitialModel) !== undefined)
+        ? rawInitialModel
+        : null
     const response = await this.call<ThreadResponse>('thread/start', {
       cwd,
       ...(explicitMode
@@ -1794,9 +1812,10 @@ export class CodexConnection implements AgentConnection {
             model: codexProvider.model,
             serviceTier: STANDARD_SERVICE_TIER,
           }
-        : explicitProvider
-          ? { modelProvider: explicitProvider }
-          : {}),
+        : {
+            ...(explicitProvider ? { modelProvider: explicitProvider } : {}),
+            ...(initialModel ? { model: initialModel } : {}),
+          }),
       ...developerInstructions(options),
       ephemeral: hidden,
       experimentalRawEvents: false,
@@ -1868,6 +1887,12 @@ export class CodexConnection implements AgentConnection {
     const mode = resolvedModeId ? modeOf(resolvedModeId) : null
     await this.setSkillRoots(options.skillRoots)
     const builtConfig = await this.buildSessionConfig(cwd, options)
+    const resumeKnownModel =
+      !codexProvider &&
+      known?.model &&
+      !(seen?.customProvider && !isCustomModelProvider(explicitProvider))
+        ? known.model
+        : null
     const response = await this.resumeThread({
       threadId,
       cwd,
@@ -1885,9 +1910,10 @@ export class CodexConnection implements AgentConnection {
             model: codexProvider.model,
             serviceTier: STANDARD_SERVICE_TIER,
           }
-        : explicitProvider
-          ? { modelProvider: explicitProvider }
-          : {}),
+        : {
+            ...(explicitProvider ? { modelProvider: explicitProvider } : {}),
+            ...(resumeKnownModel ? { model: resumeKnownModel } : {}),
+          }),
       ...developerInstructions(options),
       excludeTurns: true,
     })
@@ -3043,6 +3069,7 @@ export class CodexConnection implements AgentConnection {
     this.suggestions.delete(sessionId)
     const record = this.threads.get(sessionId)
     if (record) {
+      this.clearPlanProposeTimer(record)
       record.commands = null
       record.agentTurnId = null
     }
@@ -3224,6 +3251,19 @@ export class CodexConnection implements AgentConnection {
       if (record.settings.mode === 'agent-full-access' && !this.isClosed) {
         void this.syncModeSettings(record)
       }
+    }
+  }
+
+  /** Pushes updated model settings to Codex app-server without changing permission mode policy. */
+  private async syncThreadSettings(record: ThreadRecord): Promise<void> {
+    try {
+      await this.call('thread/settings/update', this.settingsParams(record, true))
+    } catch (error) {
+      if (this.isClosed) throw error
+      this.hooks.log(
+        'warn',
+        `Could not update Codex thread settings for ${record.id}: ${(error as Error).message}`,
+      )
     }
   }
 
@@ -3824,6 +3864,7 @@ export class CodexConnection implements AgentConnection {
     record.running = { id: turn.id, usage: null, error: null }
     record.lastCompletedTurnId = null
     record.plan = null
+    this.clearPlanProposeTimer(record)
     const prompting = record.prompting
     if (prompting) {
       if (prompting.turnId === null) {
@@ -4005,6 +4046,8 @@ export class CodexConnection implements AgentConnection {
       ...(turn.id ? { turnId: turn.id } : {}),
       ...(markerSuggestion ? { markerSuggestion } : {}),
     }
+    const userCancelled =
+      matchesPrompt && (prompting.cancel || prompting.interruptedTurnId !== null)
     if (matchesPrompt) {
       record.prompting = null
       if (turn.status === 'failed') {
@@ -4027,9 +4070,18 @@ export class CodexConnection implements AgentConnection {
         target.apply({ patches: [], effects: [effect] })
       }
     }
-    if (plan && turn.status === 'completed' && record.settings.collaboration === 'plan') {
+    if (
+      plan &&
+      !userCancelled &&
+      turn.status === 'completed' &&
+      record.settings.collaboration === 'plan'
+    ) {
       // The host ends the turn, and with it the turn's requests, once the prompt has answered.
-      setTimeout(() => void this.proposePlan(record, plan), 0)
+      this.clearPlanProposeTimer(record)
+      record.planProposeTimer = setTimeout(() => {
+        record.planProposeTimer = null
+        void this.proposePlan(record, plan)
+      }, 0)
     }
   }
 
@@ -4331,10 +4383,21 @@ export class CodexConnection implements AgentConnection {
       throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
     }
     const command = options?.interSession ? null : parseCommand(prompt)
-    if (command) return this.runCommand(record, command)
+    if (command) return this.runCommand(record, command, prompt, sent, options)
+    return this.promptTurn(record, prompt, sent, options)
+  }
+
+  private promptTurn(
+    record: ThreadRecord,
+    prompt: readonly PromptBlock[],
+    sent?: (ref: string) => void,
+    options?: PromptOptions,
+    beforeTurn?: (models: readonly Model[]) => void,
+  ): Promise<PromptResult> {
     return this.runTurn(record, async (prompting) => {
-      await this.listModels()
+      const models = await this.listModels()
       if (this.cancelPendingTurn(record, prompting)) return null
+      beforeTurn?.(models)
       const mode = modeOf(record.settings.mode) ?? modeOf(DEFAULT_MODE)!
       const turnSandbox = record.followConfigPolicy
         ? (record.nativePolicy?.sandbox.type ?? mode.sandbox.type)
@@ -4544,6 +4607,7 @@ export class CodexConnection implements AgentConnection {
   async cancel(sessionId: string): Promise<void> {
     const record = this.threads.get(sessionId)
     if (!record) return
+    this.clearPlanProposeTimer(record)
     if (record.command) {
       record.command.abort()
       return
@@ -4628,6 +4692,22 @@ export class CodexConnection implements AgentConnection {
       } else {
         await syncing
       }
+    } else if (optionId === MODEL_ID && record.settings.model !== previousModel) {
+      // Push model switches immediately so app-server thread settings stay in sync before the
+      // next compaction, sample, or turn; defer when approvals are open to avoid RPC deadlock.
+      const syncing = this.syncThreadSettings(record)
+      if (this.hasOpenApprovals(record.id)) {
+        void syncing.catch((error: unknown) => {
+          if (!this.isClosed) {
+            this.hooks.log(
+              'warn',
+              `Could not sync Codex model update for ${record.id}: ${(error as Error).message}`,
+            )
+          }
+        })
+      } else {
+        await syncing
+      }
     }
     const config = buildConfig(record.settings, models, record.customEffortLevels)
     record.configKey = JSON.stringify(config)
@@ -4695,11 +4775,17 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
-  private runCommand(record: ThreadRecord, { name, rest }: ParsedCommand): Promise<PromptResult> {
+  private runCommand(
+    record: ThreadRecord,
+    { name, rest }: ParsedCommand,
+    prompt: readonly PromptBlock[],
+    sent?: (ref: string) => void,
+    options?: PromptOptions,
+  ): Promise<PromptResult> {
     const usage = async () => usageMessage(name)
     switch (name) {
       case 'plan':
-        return rest ? this.answer(record, usage) : this.togglePlan(record)
+        return this.planCommand(record, rest, prompt, sent, options)
       case 'fast':
         return this.answer(record, () => this.speedAnswer(record, 'fast', rest))
       case 'ultrafast':
@@ -4858,13 +4944,51 @@ export class CodexConnection implements AgentConnection {
     })
   }
 
-  /** `/plan` turns plan mode on, and off again. */
-  private async togglePlan(record: ThreadRecord): Promise<PromptResult> {
-    await this.setCollaboration(
-      record,
-      record.settings.collaboration === 'plan' ? 'default' : 'plan',
+  /**
+   * `/plan`: toggles plan mode when used alone, sets it explicitly on `on`/`off`, or switches into
+   * plan mode and runs the accompanying prompt (and any attachments) in the same turn.
+   */
+  private planCommand(
+    record: ThreadRecord,
+    rest: string,
+    prompt: readonly PromptBlock[],
+    sent?: (ref: string) => void,
+    options?: PromptOptions,
+  ): Promise<PromptResult> {
+    const trailing = prompt.slice(1)
+    const hasTrailingContent = trailing.some(
+      (block) => block.type !== 'text' || block.text.trim() !== '',
     )
-    return stopped('end_turn')
+    if (!hasTrailingContent) {
+      if (!rest) return this.togglePlan(record)
+      const lowered = rest.toLowerCase()
+      if (lowered === 'on' || lowered === 'off') {
+        return this.setPlan(record, lowered === 'on' ? 'plan' : 'default')
+      }
+    }
+    const turnPrompt: PromptBlock[] = rest
+      ? [{ type: 'text', text: rest }, ...trailing]
+      : [...trailing]
+    return this.promptTurn(record, turnPrompt, sent, options, (models) => {
+      record.settings = applyOption(record.settings, models, COLLABORATION_ID, 'plan')
+      this.publishConfig(record, models)
+    })
+  }
+
+  /** `/plan` turns plan mode on, and off again. */
+  private togglePlan(record: ThreadRecord): Promise<PromptResult> {
+    return this.setPlan(record, record.settings.collaboration === 'plan' ? 'default' : 'plan')
+  }
+
+  /** Sets plan collaboration mode for subsequent turns without starting a model turn. */
+  private setPlan(record: ThreadRecord, value: 'default' | 'plan'): Promise<PromptResult> {
+    return this.answer(record, async (signal) => {
+      const models = await this.listModels()
+      if (signal.aborted) return null
+      record.settings = applyOption(record.settings, models, COLLABORATION_ID, value)
+      this.publishConfig(record, models)
+      return null
+    })
   }
 
   /** `/fast` or `/ultrafast [on|off|status]`: toggles or inspects a speed tier for the current model. */

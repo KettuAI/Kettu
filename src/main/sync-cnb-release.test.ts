@@ -333,4 +333,93 @@ describe('syncReleaseToCnb upload timeouts and retries (#5355)', () => {
     expect(ghReleaseCalls).toBe(2)
     expect(downloadCalls).toBe(2)
   })
+
+  it('uploads protocol-bridge binaries before native-plugins-manifest.json', async () => {
+    const manifestPayload = Buffer.from('{"kettuVersion":"0.1.88","plugins":[]}')
+    const bridgePayload = Buffer.from('protocol-bridge-binary-payload')
+    const manifestAsset = makeAsset('native-plugins-manifest.json', manifestPayload)
+    const bridgeAsset = makeAsset('kettu-protocol-bridge-0.1.1-darwin-arm64', bridgePayload)
+    const uploadOrder: string[] = []
+
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      const method = (init?.method ?? 'GET').toUpperCase()
+
+      if (url === 'https://api.github.test/repos/KettuAI/Kettu/releases/tags/v0.1.88') {
+        return jsonResponse({
+          tag_name: 'v0.1.88',
+          target_commitish: 'main',
+          draft: false,
+          prerelease: false,
+          // List manifest first in GitHub response to verify upload staging puts binaries first.
+          assets: [manifestAsset, bridgeAsset],
+        })
+      }
+      if (url === 'https://api.github.test/repos/KettuAI/Kettu/releases/latest') {
+        return jsonResponse({ tag_name: 'v0.1.88' })
+      }
+      if (url === manifestAsset.url) return new Response(manifestPayload, { status: 200 })
+      if (url === bridgeAsset.url) return new Response(bridgePayload, { status: 200 })
+      if (url === 'https://api.cnb.test/kettu/mirror/-/releases/tags/v0.1.88') {
+        return new Response('not found', { status: 404 })
+      }
+      if (url === 'https://api.cnb.test/kettu/mirror/-/releases?page=1&page_size=50') {
+        return jsonResponse([])
+      }
+      if (url === 'https://api.cnb.test/kettu/mirror/-/releases' && method === 'POST') {
+        return jsonResponse({ id: 'rel-4', tag_name: 'v0.1.88', draft: true })
+      }
+      if (
+        url === 'https://api.cnb.test/kettu/mirror/-/releases/rel-4/asset-upload-url' &&
+        method === 'POST'
+      ) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { asset_name: string }
+        uploadOrder.push(body.asset_name)
+        return jsonResponse({
+          upload_url: `https://cos.cnb.test/upload/${encodeURIComponent(body.asset_name)}`,
+          verify_url: `/kettu/mirror/-/releases/rel-4/verify/${encodeURIComponent(body.asset_name)}`,
+        })
+      }
+      if (url.startsWith('https://cos.cnb.test/upload/') && method === 'PUT') {
+        return new Response('', { status: 200 })
+      }
+      if (url.startsWith('https://api.cnb.test/kettu/mirror/-/releases/rel-4/verify/')) {
+        return jsonResponse({ ok: true })
+      }
+      if (url === 'https://api.cnb.test/kettu/mirror/-/releases/rel-4' && method === 'GET') {
+        return jsonResponse({
+          id: 'rel-4',
+          tag_name: 'v0.1.88',
+          draft: true,
+          assets: [
+            { id: 'a1', name: bridgeAsset.name, size: bridgePayload.length },
+            { id: 'a2', name: manifestAsset.name, size: manifestPayload.length },
+          ],
+        })
+      }
+      if (url === 'https://api.cnb.test/kettu/mirror/-/releases/rel-4' && method === 'PATCH') {
+        return jsonResponse({ id: 'rel-4', tag_name: 'v0.1.88', draft: false })
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`)
+    }
+
+    await syncReleaseToCnb({
+      version: '0.1.88',
+      githubRepo: 'KettuAI/Kettu',
+      cnbRepo: 'kettu/mirror',
+      cnbToken: 'token-123',
+      githubApiBase: 'https://api.github.test',
+      cnbApiBase: 'https://api.cnb.test',
+      verifyPublic: false,
+      keepReleases: 0,
+      concurrency: 1,
+      fetchImpl,
+      wait: async () => {},
+    })
+
+    expect(uploadOrder).toEqual([
+      'kettu-protocol-bridge-0.1.1-darwin-arm64',
+      'native-plugins-manifest.json',
+    ])
+  })
 })

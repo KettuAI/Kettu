@@ -221,7 +221,12 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
               // The SSH address has a row of its own, and so does Kettu's version there.
               <>
                 <RowFrame
-                  text={<RowText name={t('hosts.page.route')} description={routeName(t, host)} />}
+                  text={
+                    <RowText
+                      name={t('hosts.page.route')}
+                      description={routeName(t, host, relayNodes)}
+                    />
+                  }
                 >
                   <ReconnectNow host={sshHost} />
                 </RowFrame>
@@ -250,7 +255,10 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
               <>
                 <RowFrame
                   text={
-                    <RowText name={t('hosts.page.route')} description={routeText(t, wslHost)} />
+                    <RowText
+                      name={t('hosts.page.route')}
+                      description={routeText(t, wslHost, mainRelayUrl, relayNodes)}
+                    />
                   }
                 >
                   <WslConnectionActions host={wslHost} />

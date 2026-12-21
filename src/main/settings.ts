@@ -139,13 +139,18 @@ export class SettingsStore {
   private constructor(
     private current: SettingsFile,
     private readonly writer: JsonFileWriter | null,
+    readonly dataPath: string,
   ) {}
 
   static async load(userDataPath: string): Promise<SettingsStore> {
     const path = join(userDataPath, 'settings.json')
     const read = await readJsonFile(path)
     if (read.kind === 'missing') {
-      return new SettingsStore(parseSettingsFile({ version: SETTINGS_VERSION }).settings, writer())
+      return new SettingsStore(
+        parseSettingsFile({ version: SETTINGS_VERSION }).settings,
+        writer(),
+        userDataPath,
+      )
     }
     const loaded =
       read.kind === 'ok'
@@ -179,7 +184,7 @@ export class SettingsStore {
     const settings = withDirectPort(loaded.settings, randomDirectPort)
     if (loaded.readOnly) {
       log.warn('settings.json comes from a newer version; changes this run are not saved')
-      return new SettingsStore(settings, null)
+      return new SettingsStore(settings, null, userDataPath)
     }
     const savedMarker =
       read.kind === 'ok' && isRecord(read.value) ? read.value.agentRegistrationVersion : undefined
@@ -245,14 +250,14 @@ export class SettingsStore {
     const clearedRetiredDefault =
       settings.general.defaultAgent !== null && isRetiredHarness(settings.general.defaultAgent)
     if (clearedRetiredDefault) settings.general.defaultAgent = null
-    const store = new SettingsStore(settings, writer())
+    const store = new SettingsStore(settings, writer(), userDataPath)
     if (loaded.problems.length > 0) {
       log.warn(`settings.json is invalid: ${loaded.problems.join('; ')}`)
       try {
         log.warn(`Moved the invalid file to ${await quarantineFile(path)}`)
       } catch (error) {
         log.error('Could not move the invalid settings.json aside', error)
-        return new SettingsStore(settings, null)
+        return new SettingsStore(settings, null, userDataPath)
       }
       store.save()
     } else if (

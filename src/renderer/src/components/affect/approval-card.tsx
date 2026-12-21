@@ -10,6 +10,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { createImeCompositionGuard, resolveApprovalCardKey } from "@shared/ime-guard";
 import { activeElementInRoot } from "../../lib/affect-popover";
 
 /*
@@ -121,6 +122,7 @@ export function ApprovalCard({
   const [hover, setHover] = useState(false);
   const [focusIn, setFocusIn] = useState(false);
   const [mod, setMod] = useState("⌘");
+  const [imeGuard] = useState(createImeCompositionGuard);
 
   // Status changes are handled during render, so the leaving view and the new one animate in the same frame
   const [prev, setPrev] = useState(status);
@@ -182,11 +184,14 @@ export function ApprovalCard({
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (resolved || busy || hideActions || e.defaultPrevented) return;
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+    const action = resolveApprovalCardKey(e, {
+      disabled: resolved || busy || hideActions,
+      imeGuard,
+    });
+    if (action === "approve") {
       e.preventDefault();
       void approve();
-    } else if (e.key === "Escape") {
+    } else if (action === "deny") {
       e.preventDefault();
       deny("user");
     }
@@ -389,11 +394,14 @@ export function ApprovalCard({
       data-busy={busy || undefined}
       data-label={label ? "" : undefined}
       data-actions={actions}
+      onCompositionStart={() => imeGuard.onCompositionStart()}
+      onCompositionEnd={() => imeGuard.onCompositionEnd()}
       onKeyDown={onKeyDown}
       onPointerEnter={() => setHover(true)}
       onPointerLeave={() => setHover(false)}
       onFocus={() => setFocusIn(true)}
       onBlur={(e) => {
+        imeGuard.reset();
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocusIn(false);
       }}
     >

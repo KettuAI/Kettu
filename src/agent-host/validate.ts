@@ -17,11 +17,19 @@ import {
   type HostMethod,
   type HostParams,
   type PinnedSessionSortMode,
+  type SessionCreateWorktree,
   type SessionPinScope,
   type SideChatImageInput,
 } from '@shared/agent-host'
 import { MAX_TERMINAL_COMMAND, replyCommandProblem } from '@shared/terminal-agent'
-import { COMMENT_CHARS, THREAD_ID, type CommentAnchor } from '@shared/artifact-comments'
+import {
+  COMMENT_CHARS,
+  COMMENTS_PER_THREAD,
+  THREAD_ID,
+  type CommentAnchor,
+  type SentCommentRef,
+  type SentThreadScope,
+} from '@shared/artifact-comments'
 import { artifactPathProblem, isHtmlPath } from '@shared/artifact-files'
 import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
 import {
@@ -36,7 +44,13 @@ import { PARAMS_MAX, type ParamValue } from '@shared/artifact-params'
 import { parseArtifactPosition } from '@shared/artifact-positions'
 import { projectFileProblem } from '@shared/artifact-project-file'
 import { officeFileProblem } from '@shared/artifact-office-file'
-import { isAvatarPackImageMime } from '@shared/avatar-packs'
+import {
+  isAvatarPackImageMime,
+  isValidAvatarPackAvatarId,
+  isValidAvatarPackId,
+  validatePackAvatarBundle,
+  type PackAvatarBundle,
+} from '@shared/avatar-packs'
 import {
   BOT_AVATAR_MIME_TYPES,
   BOT_DESCRIPTION_CHARS,
@@ -291,7 +305,9 @@ import {
   ROLE_FILE_BYTES,
   ROLE_SUGGESTION_CHARS,
   ROLE_TITLE_CHARS,
-} from './roles/format'
+  countRoleChars,
+  normalizeRoleOneLine,
+} from '@shared/role-editor-draft'
 import {
   PLUGIN_CHANNEL_ID,
   PLUGIN_NOTICE_KINDS,
@@ -725,8 +741,8 @@ function absolutePath(o: Fields, key: string, platform: Platform): string {
 }
 
 function hostFsPath(o: Fields, key: string, platform: Platform): string {
-  const value = string(o, key, PATH_CHARS).trim()
-  if (value.length === 0) throw invalidParams(`${key} must be a non-empty path`)
+  const value = string(o, key, PATH_CHARS)
+  if (value.trim().length === 0) throw invalidParams(`${key} must be a non-empty path`)
   if (value.includes('\0')) throw invalidParams(`${key} contains a NUL character`)
   if (value === '~' || value.startsWith('~/') || value.startsWith('~\\')) return value
   if (!isAbsolutePath(value, platform))
@@ -935,12 +951,15 @@ function repositoryPaths(
   return [...new Set(paths)]
 }
 
-/** `sessions.create`'s new worktree: where it is cut from, branch name, and selected repositories. */
-function worktreeRequest(
-  value: unknown,
-  platform: Platform,
-): { base: string; branch?: string; repositories?: string[] } {
+/** `sessions.create`'s worktree request: a new worktree cut from `base`, or an existing one by `path`. */
+function worktreeRequest(value: unknown, platform: Platform): SessionCreateWorktree {
   const o = fields(value)
+  if (o.path !== undefined) {
+    if (o.base !== undefined || o.branch !== undefined || o.repositories !== undefined) {
+      throw invalidParams('worktree.path cannot be combined with base, branch, or repositories')
+    }
+    return { path: absolutePath(o, 'path', platform) }
+  }
   const branch = o.branch === undefined ? undefined : checkWorktreeBranch(string(o, 'branch', 100))
   const repositories =
     o.repositories === undefined ? undefined : repositoryPaths(o, 'repositories', platform, false)
@@ -2253,6 +2272,52 @@ function commentIndex(o: Fields): number {
   return value
 }
 
+function sentCommentsList(value: unknown, threadIds: readonly string[]): SentThreadScope[] {
+  if (!Array.isArray(value) || value.length > SENT_THREADS) {
+    throw invalidParams(`sentComments must list at most ${SENT_THREADS} threads`)
+  }
+  const allowed = new Set(threadIds)
+  const seen = new Set<string>()
+  const scopes: SentThreadScope[] = []
+  for (const item of value) {
+    const entry = fields(item)
+    const id = threadId(entry)
+    if (!allowed.has(id)) {
+      throw invalidParams('sentComments threadId must appear in threadIds')
+    }
+    if (seen.has(id)) {
+      throw invalidParams('sentComments must not repeat a threadId')
+    }
+    seen.add(id)
+    const rawComments = entry.comments
+    if (!Array.isArray(rawComments) || rawComments.length > COMMENTS_PER_THREAD) {
+      throw invalidParams(`sentComments.comments must list at most ${COMMENTS_PER_THREAD} items`)
+    }
+    const comments: SentCommentRef[] = []
+    for (const rawRef of rawComments) {
+      const ref = fields(rawRef)
+      const n = ref.n
+      if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0) {
+        throw invalidParams('sentComments comment n must be a non-negative integer')
+      }
+      if (ref.createdAt !== undefined) {
+        if (
+          typeof ref.createdAt !== 'number' ||
+          !Number.isSafeInteger(ref.createdAt) ||
+          ref.createdAt < 0
+        ) {
+          throw invalidParams('sentComments comment createdAt must be a non-negative integer')
+        }
+        comments.push({ n, createdAt: ref.createdAt })
+      } else {
+        comments.push({ n })
+      }
+    }
+    scopes.push({ threadId: id, comments })
+  }
+  return scopes
+}
+
 function commentBody(o: Fields): string {
   const value = o.body
   if (typeof value !== 'string' || value.trim() === '' || longer(value, COMMENT_CHARS)) {
@@ -3023,13 +3088,19 @@ function roleSave(params: unknown): HostParams<'roles.save'> {
   const slug = roleSlug(o, 'slug')
   const previousSlug = o.previousSlug === undefined ? undefined : roleSlug(o, 'previousSlug')
   if (typeof o.title !== 'string') throw invalidParams('title must be a string')
-  if (o.title.length > ROLE_TITLE_CHARS * 2) {
+  if (
+    o.title.length > ROLE_FILE_BYTES ||
+    countRoleChars(normalizeRoleOneLine(o.title)) > ROLE_TITLE_CHARS
+  ) {
     throw invalidParams(t('validate.tooLong', { key: 'title', max: ROLE_TITLE_CHARS }))
   }
   let description: string | undefined
   if (o.description !== undefined) {
     if (typeof o.description !== 'string') throw invalidParams('description must be a string')
-    if (o.description.length > ROLE_DESCRIPTION_CHARS * 2) {
+    if (
+      o.description.length > ROLE_FILE_BYTES ||
+      countRoleChars(normalizeRoleOneLine(o.description)) > ROLE_DESCRIPTION_CHARS
+    ) {
       throw invalidParams(
         t('validate.tooLong', { key: 'description', max: ROLE_DESCRIPTION_CHARS }),
       )
@@ -3044,7 +3115,10 @@ function roleSave(params: unknown): HostParams<'roles.save'> {
       const value = raw[key]
       if (value === undefined || value === null) continue
       if (typeof value !== 'string') throw invalidParams(`suggests.${key} must be a string`)
-      if (value.length > ROLE_SUGGESTION_CHARS) {
+      if (
+        value.length > ROLE_FILE_BYTES ||
+        countRoleChars(normalizeRoleOneLine(value)) > ROLE_SUGGESTION_CHARS
+      ) {
         throw invalidParams(
           t('validate.tooLong', { key: `suggests.${key}`, max: ROLE_SUGGESTION_CHARS }),
         )
@@ -3062,8 +3136,12 @@ function roleSave(params: unknown): HostParams<'roles.save'> {
     }
   }
   if (typeof o.body !== 'string') throw invalidParams('body must be a string')
-  if (o.body.trim() === '') throw invalidParams(t('roles.noInstructions'))
-  if (Buffer.byteLength(o.body, 'utf8') > ROLE_FILE_BYTES) {
+  if (Buffer.byteLength(o.body, 'utf8') > ROLE_FILE_BYTES * 2) {
+    throw invalidParams(t('roles.tooLarge', { bytes: ROLE_FILE_BYTES }))
+  }
+  const normalizedBody = o.body.replace(/\r\n?/g, '\n').trim()
+  if (normalizedBody === '') throw invalidParams(t('roles.noInstructions'))
+  if (Buffer.byteLength(normalizedBody, 'utf8') > ROLE_FILE_BYTES) {
     throw invalidParams(t('roles.tooLarge', { bytes: ROLE_FILE_BYTES }))
   }
   return {
@@ -3121,6 +3199,19 @@ export function createValidators(platform: Platform): Validators {
     'agents.reloadEnvironment': none,
     'agents.detectedPrograms': none,
     'agents.environment': none,
+    'proxy.status': none,
+    'proxy.test': (params) => {
+      const o = params === undefined || params === null ? {} : fields(params)
+      const parsedAgentId = o.agentId === undefined ? undefined : agentId(o)
+      const url = optionalString(o, 'url', 2048)
+      if (url !== undefined && /[\r\n\0]/.test(url)) {
+        throw invalidParams('url must be a single-line proxy URL')
+      }
+      return {
+        ...(parsedAgentId !== undefined ? { agentId: parsedAgentId } : {}),
+        ...(url !== undefined ? { url } : {}),
+      }
+    },
     'agents.authenticate': (params) => {
       const o = fields(params)
       return { agentId: agentId(o), methodId: string(o, 'methodId', ID_CHARS) }
@@ -5165,6 +5256,11 @@ export function createValidators(platform: Platform): Validators {
         )
       }
       const language = optionalLanguageTag(o)
+      let requestId: string | undefined
+      if (o.requestId !== undefined) {
+        requestId = string(o, 'requestId', ID_CHARS)
+        if (!requestId.trim()) throw invalidParams('requestId must not be blank')
+      }
       return {
         sessionId: sessionId(o),
         content: promptContent(o.content),
@@ -5172,6 +5268,7 @@ export function createValidators(platform: Platform): Validators {
           ? {}
           : { comments: { count: o.comments.count, text: o.comments.text } }),
         ...(language !== undefined ? { language } : {}),
+        ...(requestId !== undefined ? { requestId } : {}),
       }
     },
     'sessions.runCommand': (params) => {
@@ -5194,10 +5291,17 @@ export function createValidators(platform: Platform): Validators {
       if (o.holdForUndo !== undefined && typeof o.holdForUndo !== 'boolean') {
         throw invalidParams('holdForUndo must be a boolean')
       }
+      if (o.holdForEdit !== undefined && typeof o.holdForEdit !== 'boolean') {
+        throw invalidParams('holdForEdit must be a boolean')
+      }
+      if (o.holdForUndo === true && o.holdForEdit === true) {
+        throw invalidParams('holdForUndo and holdForEdit cannot both be true')
+      }
       return {
         sessionId: sessionId(o),
         itemId: string(o, 'itemId', ID_CHARS),
         ...(o.holdForUndo === true ? { holdForUndo: true } : {}),
+        ...(o.holdForEdit === true ? { holdForEdit: true } : {}),
       }
     },
     'sessions.restoreUnqueued': queueItem,
@@ -5657,15 +5761,30 @@ export function createValidators(platform: Platform): Validators {
     },
     'bots.applyPackAvatar': (params) => {
       const o = fields(params)
+      const packId = string(o, 'packId', 64)
+      if (!isValidAvatarPackId(packId)) {
+        throw invalidParams('Invalid avatar pack id')
+      }
+      const avatarId = string(o, 'avatarId', 64)
+      if (!isValidAvatarPackAvatarId(avatarId)) {
+        throw invalidParams('Invalid avatar id')
+      }
       const palette = optionalString(o, 'palette', 32)
       if (palette !== undefined && !isBotAvatarPalette(palette)) {
         throw invalidParams('Invalid Bot avatar palette')
       }
+      let bundle: PackAvatarBundle | undefined
+      if (o.bundle !== undefined) {
+        const checked = validatePackAvatarBundle(o.bundle)
+        if (!checked.ok) throw invalidParams(checked.message)
+        bundle = checked.bundle
+      }
       return {
         botId: string(o, 'botId', ID_CHARS),
-        packId: string(o, 'packId', 64),
-        avatarId: string(o, 'avatarId', 64),
+        packId,
+        avatarId,
         ...(palette !== undefined ? { palette } : {}),
+        ...(bundle !== undefined ? { bundle } : {}),
       }
     },
     'bots.readAvatar': (params) => {
@@ -5700,6 +5819,18 @@ export function createValidators(platform: Platform): Validators {
         packId: string(o, 'packId', 64),
         path: string(o, 'path', 256),
       }
+    },
+    'avatarPacks.readAvatar': (params) => {
+      const o = fields(params)
+      const packId = string(o, 'packId', 64)
+      if (!isValidAvatarPackId(packId)) {
+        throw invalidParams('Invalid avatar pack id')
+      }
+      const avatarId = string(o, 'avatarId', 64)
+      if (!isValidAvatarPackAvatarId(avatarId)) {
+        throw invalidParams('Invalid avatar id')
+      }
+      return { packId, avatarId }
     },
     'avatarPacks.previewAsset': (params) => {
       const o = fields(params)
@@ -6999,10 +7130,14 @@ export function createValidators(platform: Platform): Validators {
       if (!Array.isArray(ids) || ids.length === 0 || ids.length > SENT_THREADS) {
         throw invalidParams(`threadIds must list 1 to ${SENT_THREADS} threads`)
       }
+      const threadIds = ids.map((value: unknown) => threadId({ threadId: value }))
+      const sentComments =
+        o.sentComments === undefined ? undefined : sentCommentsList(o.sentComments, threadIds)
       return {
         id: artifactId(o),
-        threadIds: ids.map((value: unknown) => threadId({ threadId: value })),
+        threadIds,
         sessionId: sessionId(o),
+        ...(sentComments !== undefined ? { sentComments } : {}),
       }
     },
     'artifacts.editElement': (params) => {
@@ -7186,6 +7321,7 @@ export function createValidators(platform: Platform): Validators {
       if (!tabs) throw invalidParams('tabs must be a list of browser tabs')
       return { sessionId: sessionId(o), tabs }
     },
+    'browser.bind': (params) => ({ sessionId: sessionId(fields(params)) }),
     'control.answerAsk': (params) => {
       const o = fields(params)
       if (!isControlOutcome(o.outcome)) throw invalidParams('outcome must be done or skipped')

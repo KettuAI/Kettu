@@ -16,6 +16,7 @@ import {
   EXPORT_EXTENSIONS,
   type ExportedFile,
   isExportFormat,
+  VIEWER_ENTRIES,
 } from '@shared/artifact-types'
 import {
   type ArtifactImportKind,
@@ -24,6 +25,7 @@ import {
 } from '@shared/artifacts'
 import type { ArtifactContentFile, ArtifactContentResult } from '@shared/host-control'
 import { safeName } from '@shared/file-name'
+import { PortRequestError } from '@shared/port-rpc'
 import { copyExportFileAtomic, writeExportFileAtomic } from '../export-write'
 import { t } from '../i18n'
 import { canvasExportOf, writeArtifactFolder } from './overview'
@@ -40,9 +42,70 @@ const IMPORT_FILTER = {
 
 /** An artifact's reference and a version number from the renderer, checked. */
 export function parseVersion(id: unknown, version: unknown): { id: string; version: number } {
-  if (typeof id !== 'string' || !parseArtifactRef(id)) throw new Error('Not an artifact id')
-  if (!Number.isSafeInteger(version) || (version as number) < 1) throw new Error('Not a version')
+  if (typeof id !== 'string' || !parseArtifactRef(id)) {
+    throw new PortRequestError({ code: 'invalid_params', message: 'Not an artifact id' })
+  }
+  if (!Number.isSafeInteger(version) || (version as number) < 1) {
+    throw new PortRequestError({ code: 'invalid_params', message: 'Not a version' })
+  }
   return { id, version: version as number }
+}
+
+/**
+ * Verifies that `found` can be printed to PDF: either a typed version whose type supports PDF and
+ * has a viewer in this build, or an untyped HTML page with `index.html` (excluding canvases) whose
+ * files stay inside artifact storage. Throws a classified `PortRequestError` otherwise.
+ */
+export function assertPdfPrintable(
+  found: ArtifactContentResult,
+  isStoredFile: (file: string) => boolean,
+): Extract<ArtifactContentResult, { kind: 'found' }> {
+  if (found.kind === 'failed') {
+    throw new PortRequestError({
+      code: 'unavailable',
+      message: t('artifacts.hostSilent'),
+      log: 'Agent host did not answer artifact content request',
+    })
+  }
+  if (found.kind === 'not_found') {
+    throw new PortRequestError({
+      code: 'not_found',
+      message: t('artifacts.notFound'),
+      log: 'Artifact version not found',
+    })
+  }
+  if (found.type) {
+    if (
+      !isExportFormat(found.type.name, 'pdf') ||
+      !VIEWER_ENTRIES[found.type.name]?.[found.type.format]
+    ) {
+      throw new PortRequestError({
+        code: 'unsupported',
+        message: t('artifacts.pdfUnsupported'),
+        log: `Artifact type "${found.type.name}" (format ${found.type.format}) does not support PDF export`,
+      })
+    }
+    return found
+  }
+  const hasCanvas = found.files.some((file) => file.path === CANVAS_FILE)
+  const hasEntry = found.files.some((file) => file.path === ARTIFACT_ENTRY)
+  if (hasCanvas || !hasEntry) {
+    throw new PortRequestError({
+      code: 'unsupported',
+      message: t('artifacts.pdfUnsupported'),
+      log: hasCanvas
+        ? 'Canvas artifacts do not support PDF export'
+        : 'Artifact has no printable index.html entry',
+    })
+  }
+  if (!found.files.every((file) => isStoredFile(file.file))) {
+    throw new PortRequestError({
+      code: 'not_found',
+      message: t('artifacts.notFound'),
+      log: 'Artifact files are outside content storage',
+    })
+  }
+  return found
 }
 
 /**
@@ -192,9 +255,9 @@ export class ArtifactFiles {
   }
 
   /**
-   * `artifact:export-as`: a typed version in one of its type's formats, `make` converting it once
-   * the user chose where: one file, or a folder for Markdown with pictures. The path written;
-   * false when cancelled.
+   * `artifact:export-as`: a typed version in one of its type's formats, or a printable HTML page
+   * as PDF, `make` converting it once the user chose where: one file, or a folder for Markdown
+   * with pictures. The path written; false when cancelled.
    */
   async exportAs(
     window: BrowserWindow | null,
@@ -203,19 +266,45 @@ export class ArtifactFiles {
     format: unknown,
     make: (
       wanted: { id: string; version: number },
-      type: ArtifactTypeInfo,
+      type: ArtifactTypeInfo | null,
       format: ArtifactExportFormat,
     ) => Promise<ExportedFile[]>,
   ): Promise<string | false> {
     const wanted = parseVersion(id, version)
     const found = await this.deps.content(wanted.id, wanted.version)
-    if (found.kind === 'failed') throw new Error(t('artifacts.hostSilent'))
-    if (found.kind === 'not_found' || !found.type) throw new Error(t('artifacts.notFound'))
-    const type = found.type
-    if (!isExportFormat(type.name, format)) throw new Error('Not a format this type exports to')
-    const name = safeName(found.title, wanted.id)
-    const folder = format === 'md' && found.files.some((file) => isImagePath(file.path))
-    const extension = EXPORT_EXTENSIONS[format]
+    let resolved: Extract<ArtifactContentResult, { kind: 'found' }>
+    let checkedFormat: ArtifactExportFormat
+    if (format === 'pdf') {
+      resolved = assertPdfPrintable(found, (file) => isStored(this.deps, wanted.id, file))
+      checkedFormat = 'pdf'
+    } else {
+      if (found.kind === 'failed') {
+        throw new PortRequestError({
+          code: 'unavailable',
+          message: t('artifacts.hostSilent'),
+          log: 'Agent host did not answer artifact content request',
+        })
+      }
+      if (found.kind === 'not_found') {
+        throw new PortRequestError({
+          code: 'not_found',
+          message: t('artifacts.notFound'),
+          log: 'Artifact version not found',
+        })
+      }
+      if (!found.type || !isExportFormat(found.type.name, format)) {
+        throw new PortRequestError({
+          code: 'unsupported',
+          message: 'Not a format this type exports to',
+        })
+      }
+      resolved = found
+      checkedFormat = format
+    }
+    const type = resolved.type ?? null
+    const name = safeName(resolved.title, wanted.id)
+    const folder = checkedFormat === 'md' && resolved.files.some((file) => isImagePath(file.path))
+    const extension = EXPORT_EXTENSIONS[checkedFormat]
     const options: Electron.SaveDialogOptions = folder
       ? {
           defaultPath: path.join(app.getPath('downloads'), name),
@@ -229,7 +318,7 @@ export class ArtifactFiles {
       ? await dialog.showSaveDialog(window, options)
       : await dialog.showSaveDialog(options)
     if (result.canceled || !result.filePath) return false
-    const files = await make(wanted, type, format)
+    const files = await make(wanted, type, checkedFormat)
     if (!folder) {
       await writeExportFileAtomic(result.filePath, files[0]!.bytes)
       return result.filePath

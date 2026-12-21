@@ -4,10 +4,19 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
+  EMPTY_REMOTE_LOG,
+  joinLogChunks,
+  mergeEarlierSlice,
+  mergeTailSlice,
+  shownLogBytes,
+} from '@shared/board-run-log'
+import {
   extractShortTaskId,
   findAgyTaskCompletionFromTranscript,
   findAgyTaskLogFromTranscript,
   parseAgyTaskCompletions,
+  readFileLogSlice,
+  sliceTextAsTaskLog,
 } from './agy-task-log'
 
 describe('agy-task-log completion parsing and large transcript scanning', () => {
@@ -184,6 +193,72 @@ describe('agy-task-log completion parsing and large transcript scanning', () => 
       })
     } finally {
       await rm(fakeHome, { recursive: true, force: true })
+    }
+  })
+
+  it('merges real readFileLogSlice and sliceTextAsTaskLog pages contiguously across tail refreshes and paused polls (#7152, #7153)', async () => {
+    const fakeDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-agy-task-log-merge-'))
+    try {
+      const makeLog = (count: number) =>
+        Array.from({ length: count }, (_, idx) => {
+          const prefix = `LINE-${String(idx + 1).padStart(4, '0')}:`
+          return `${prefix}${'z'.repeat(1024 - prefix.length - 1)}\n`
+        }).join('')
+
+      const logFile = path.join(fakeDir, 'task-7152.log')
+      const content256 = makeLog(256)
+      await writeFile(logFile, content256, 'utf8')
+
+      // #7152 with real file slicing: tail [193K, 256K), delayed earlier [130K, 193K), line 257 written.
+      const tail256 = await readFileLogSlice(logFile, {}, fakeDir)
+      let state = mergeTailSlice(EMPTY_REMOTE_LOG, 's:t', tail256).state
+      const earlier256 = await readFileLogSlice(
+        logFile,
+        { beforeOffset: state.startOffset },
+        fakeDir,
+      )
+      state = { ...state, loadingEarlier: true }
+
+      const content257 = makeLog(257)
+      await writeFile(logFile, content257, 'utf8')
+      const tail257 = await readFileLogSlice(logFile, {}, fakeDir)
+      state = mergeTailSlice(state, 's:t', tail257).state
+
+      const merged = mergeEarlierSlice(state, 's:t', earlier256)
+      expect(merged.kind).toBe('merged')
+      if (merged.kind !== 'merged') throw new Error('expected merged')
+      const text = joinLogChunks(merged.state.chunks)
+      const lines = text.trimEnd().split('\n')
+      expect(lines).toHaveLength(127)
+      expect(lines[0]?.startsWith('LINE-0131:')).toBe(true)
+      expect(lines.some((line) => line.startsWith('LINE-0194:'))).toBe(true)
+      expect(lines.at(-1)?.startsWith('LINE-0257:')).toBe(true)
+      expect(shownLogBytes(merged.state)).toBe(127 * 1024)
+      expect(Buffer.byteLength(text, 'utf8')).toBe(127 * 1024)
+
+      // #7153 with real sliceTextAsTaskLog: two earlier loads then repeated polls preserve lines 68..256.
+      let pausedState = mergeTailSlice(
+        EMPTY_REMOTE_LOG,
+        's:t2',
+        sliceTextAsTaskLog(content256),
+      ).state
+      for (let i = 0; i < 2; i++) {
+        const res = mergeEarlierSlice(
+          pausedState,
+          's:t2',
+          sliceTextAsTaskLog(content256, { beforeOffset: pausedState.startOffset }),
+        )
+        if (res.kind !== 'merged') throw new Error('expected merged')
+        pausedState = res.state
+      }
+      pausedState = mergeTailSlice(pausedState, 's:t2', sliceTextAsTaskLog(content256)).state
+      pausedState = mergeTailSlice(pausedState, 's:t2', sliceTextAsTaskLog(content256)).state
+      const pausedLines = joinLogChunks(pausedState.chunks).trimEnd().split('\n')
+      expect(pausedLines).toHaveLength(189)
+      expect(pausedLines[0]?.startsWith('LINE-0068:')).toBe(true)
+      expect(pausedLines.at(-1)?.startsWith('LINE-0256:')).toBe(true)
+    } finally {
+      await rm(fakeDir, { recursive: true, force: true })
     }
   })
 })

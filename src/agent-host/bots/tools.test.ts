@@ -770,6 +770,71 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
     expect(handoffSpy).not.toHaveBeenCalled()
   })
 
+  it('forwards optional mode in handoff_to_bot and rejects malformed mode inputs (#6722)', async () => {
+    const devBot = makeBotView({ id: 'bot-dev-1', handle: 'dev', name: 'Dev' })
+    const handoffSpy = vi.fn(async () => ({
+      botSessionId: 'work-dev-1',
+      entryId: 'entry-1',
+      requestId: 'req-1',
+      status: 'running' as const,
+    }))
+    const deps: BotToolsDeps = {
+      list: async () => ({ bots: [devBot], requests: [], channels: [] }),
+      get: async () => devBot,
+      findByHandle: (h) => (h === 'dev' ? devBot : null),
+      create: vi.fn(),
+      update: vi.fn(),
+      delete: vi.fn(),
+      workOf: async () => [],
+      handoff: handoffSpy,
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      botIdOfSession: () => 'bot-coord-1',
+      sessionAgent: () => 'codex',
+      agents: () => [makeAgent('codex'), makeAgent('claude-code')],
+      ask: () => null,
+      settle: () => {},
+    }
+    const tools = new BotTools(deps)
+    const handoffTool = botToolsForRole({ origin: 'bot_main', isDerived: false }).find(
+      (tool) => tool.name === HANDOFF_TO_BOT,
+    )
+    const props = handoffTool?.inputSchema.properties as Record<string, { type?: string }>
+    expect(props.mode?.type).toBe('string')
+
+    const ok = await tools.call({ sessionId: 'main-coord', project: '/tmp/ws' }, HANDOFF_TO_BOT, {
+      bot: '@dev',
+      title: 'Review change',
+      text: 'Inspect diff carefully',
+      mode: '  accept-edits  ',
+    })
+    expect(ok.isError).toBeFalsy()
+    expect(handoffSpy).toHaveBeenCalledWith({
+      botId: devBot.id,
+      sessionId: 'main-coord',
+      text: 'Inspect diff carefully',
+      contextSummary: undefined,
+      title: 'Review change',
+      mode: 'accept-edits',
+    })
+
+    handoffSpy.mockClear()
+    for (const badMode of ['', '   ', 42, 'x'.repeat(100)]) {
+      const bad = await tools.call(
+        { sessionId: 'main-coord', project: '/tmp/ws' },
+        HANDOFF_TO_BOT,
+        {
+          bot: '@dev',
+          text: 'Inspect diff',
+          mode: badMode,
+        },
+      )
+      expect(bad.isError).toBe(true)
+      expect(resultText(bad)).toContain('mode must be a non-empty string')
+    }
+    expect(handoffSpy).not.toHaveBeenCalled()
+  })
+
   it('blocks create_bot when the turn was not started by the user', async () => {
     const devBot = makeBotView()
     const askSpy = vi.fn()

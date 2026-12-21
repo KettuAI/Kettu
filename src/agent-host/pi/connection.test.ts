@@ -143,7 +143,9 @@ class FakePi extends EventEmitter {
       return undefined
     },
     set_model: (command) => {
-      const model = MODELS.find((m) => m.provider === command.provider && m.id === command.modelId)
+      const model = (this.models as { provider?: string; id?: string }[]).find(
+        (m) => m.provider === command.provider && m.id === command.modelId,
+      )
       if (!model)
         throw new Error(`Model not found: ${String(command.provider)}/${String(command.modelId)}`)
       this.state = { ...this.state, model }
@@ -1186,7 +1188,7 @@ describe('options', () => {
     await expect(connection.setConfigOption(sessionId, 'mode', 'x')).rejects.toThrow()
   })
 
-  it("keeps the models to the scope Kettu's extension reports, and follows a later level", async () => {
+  it("prioritizes the scope Kettu's extension reports while keeping all Pi models selectable, and follows a later level (#7207)", async () => {
     const { connection, spawned, cwd } = await connect({
       script: (pi) => {
         // The extension reports the scope as the session starts, before pi answers a command.
@@ -1200,21 +1202,134 @@ describe('options', () => {
       },
     })
     const { sessionId, config } = await connection.newSession(cwd)
-    // The model in use stays listed beside the scope.
+    // Scoped models lead as featured while non-scoped models stay selectable and active value stays intact.
+    const initialModel = config.find((option) => option.id === 'model')!
+    expect(initialModel.value).toBe('example/small-model')
     expect(
-      config.find((option) => option.id === 'model')!.choices!.map((choice) => choice.value),
-    ).toEqual(['example/small-model', 'example/big/model'])
+      initialModel.choices!.map((choice) => ({ value: choice.value, featured: choice.featured })),
+    ).toEqual([
+      { value: 'example/big/model', featured: true },
+      { value: 'example/small-model', featured: undefined },
+    ])
+
+    // Switching to a scoped model keeps non-scoped models in choices.
     const scoped = await connection.setConfigOption(sessionId, 'model', 'example/big/model')
+    const scopedModel = scoped.find((option) => option.id === 'model')!
+    expect(scopedModel.value).toBe('example/big/model')
     expect(
-      scoped.find((option) => option.id === 'model')!.choices!.map((choice) => choice.value),
-    ).toEqual(['example/big/model'])
+      scopedModel.choices!.map((choice) => ({ value: choice.value, featured: choice.featured })),
+    ).toEqual([
+      { value: 'example/big/model', featured: true },
+      { value: 'example/small-model', featured: undefined },
+    ])
+
+    // Switching back to a non-scoped model succeeds end-to-end without rejection or snap-back.
+    const nonScoped = await connection.setConfigOption(sessionId, 'model', 'example/small-model')
+    const nonScopedModel = nonScoped.find((option) => option.id === 'model')!
+    expect(nonScopedModel.value).toBe('example/small-model')
+    expect(
+      nonScopedModel.choices!.map((choice) => ({ value: choice.value, featured: choice.featured })),
+    ).toEqual([
+      { value: 'example/big/model', featured: true },
+      { value: 'example/small-model', featured: undefined },
+    ])
+    expect(spawned[0]!.sent('set_model').slice(-2)).toEqual([
+      expect.objectContaining({ type: 'set_model', provider: 'example', modelId: 'big/model' }),
+      expect.objectContaining({ type: 'set_model', provider: 'example', modelId: 'small-model' }),
+    ])
+
     const seen = watch()
     connection.register(sessionId, seen.target)
+    // A later scope status update updates featured ordering without snapping back an active non-scoped model.
+    spawned[0]!.send({
+      type: 'extension_ui_request',
+      id: 's-late',
+      method: 'setStatus',
+      statusKey: 'kettu.model-scope',
+      statusText: JSON.stringify({ models: ['example/big/model'] }),
+    })
     spawned[0]!.send({ type: 'thinking_level_changed', level: 'max' })
     await tick()
+    expect(seen.thread().session.config.find((option) => option.id === 'model')!.value).toBe(
+      'example/small-model',
+    )
     expect(
       seen.thread().session.config.find((option) => option.id === 'thought_level'),
     ).toMatchObject({ id: 'thought_level', value: 'max' })
+  })
+
+  it('keeps non-scoped models and their modelLevels available across providers and clears featured on empty scope (#7207)', async () => {
+    const catalog = [
+      { provider: 'anthropic', id: 'claude-opus-4-6', name: 'Claude Opus 4.6', reasoning: true },
+      { provider: 'openai', id: 'gpt-5.4', name: 'GPT-5.4', reasoning: true },
+      { provider: 'deepseek', id: 'deepseek-chat', name: 'DeepSeek Chat', reasoning: false },
+    ]
+    const { connection, spawned, cwd } = await connect({
+      script: (pi) => {
+        pi.models = catalog
+        pi.state = { ...pi.state, model: catalog[2], thinkingLevel: 'off' }
+        pi.send({
+          type: 'extension_ui_request',
+          id: 'scope-init',
+          method: 'setStatus',
+          statusKey: 'kettu.model-scope',
+          statusText: JSON.stringify({ models: ['deepseek/deepseek-chat'] }),
+        })
+      },
+    })
+
+    const opened = await connection.newSession(cwd)
+    const modelOpt = opened.config.find((option) => option.id === 'model')!
+    expect(modelOpt.value).toBe('deepseek/deepseek-chat')
+    expect(
+      modelOpt.choices!.map((c) => ({ value: c.value, group: c.group, featured: c.featured })),
+    ).toEqual([
+      { value: 'deepseek/deepseek-chat', group: 'deepseek', featured: true },
+      { value: 'anthropic/claude-opus-4-6', group: 'anthropic', featured: undefined },
+      { value: 'openai/gpt-5.4', group: 'openai', featured: undefined },
+    ])
+    // Non-scoped models still receive pre-computed thinking levels so switching works cleanly.
+    expect(opened.modelLevels?.['deepseek/deepseek-chat']).toBeNull()
+    expect(opened.modelLevels?.['anthropic/claude-opus-4-6']?.choices?.map((c) => c.value)).toEqual(
+      ['off', 'minimal', 'low', 'medium', 'high'],
+    )
+    expect(opened.modelLevels?.['openai/gpt-5.4']?.choices?.map((c) => c.value)).toEqual([
+      'off',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+    ])
+
+    // Switching to a non-scoped reasoning model succeeds and preserves the chosen model.
+    const switched = await connection.setConfigOption(
+      opened.sessionId,
+      'model',
+      'anthropic/claude-opus-4-6',
+    )
+    expect(switched.find((option) => option.id === 'model')!.value).toBe(
+      'anthropic/claude-opus-4-6',
+    )
+
+    // Clearing the scope emits an updated config with all models and no featured flags.
+    const seen = watch()
+    connection.register(opened.sessionId, seen.target)
+    spawned[0]!.send({
+      type: 'extension_ui_request',
+      id: 'scope-clear',
+      method: 'setStatus',
+      statusKey: 'kettu.model-scope',
+      statusText: JSON.stringify({ models: [] }),
+    })
+    await tick()
+    const clearedModel = seen.thread().session.config.find((option) => option.id === 'model')!
+    expect(clearedModel.value).toBe('anthropic/claude-opus-4-6')
+    expect(clearedModel.choices!.map((c) => c.value)).toEqual([
+      'anthropic/claude-opus-4-6',
+      'openai/gpt-5.4',
+      'deepseek/deepseek-chat',
+    ])
+    expect(clearedModel.choices!.some((c) => c.featured)).toBe(false)
   })
 })
 

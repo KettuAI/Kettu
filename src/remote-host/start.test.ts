@@ -14,6 +14,7 @@ import { FakeRelays } from '@shared/remote/fake-relay'
 import {
   HOSTS_FEATURE,
   REGIONS_FEATURE,
+  RELAY_CLOSE,
   RELAY_TOKENS_FEATURE,
   importRelayKey,
   newRelaySeed,
@@ -89,7 +90,9 @@ vi.mock('./relay-net', () => ({
 }))
 
 const { startRemoteHost } = await import('./start')
+const { DiscoveryRequests } = await import('./discovery')
 const { DeviceNotifications } = await import('./notifications')
+const { RemoteServer } = await import('./server')
 
 const MAIN = 'https://relay.kettu.test'
 const COMMUNITY_NODE = 'https://community-1.kettu.test'
@@ -734,6 +737,275 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
       .toMatchObject({
         relayNodes: { official: [] },
       })
+  })
+
+  it('does not revive relay switches or discovery when stop-serving races with in-flight applyRelay, and re-enables cleanly without conflicts', async () => {
+    vi.stubEnv(REGION_KEYS_ENV, `${vectors.regions.key.id}=${vectors.regions.key.publicKey}`)
+    mockState.signedList = signedRegionsList([
+      {
+        id: 'off-1',
+        url: OFFICIAL_NODE,
+        group: 'official',
+        name: 'Official 1',
+        country: 'US',
+        state: 'active',
+      },
+    ])
+    const officialRelayToken = makeRelayToken(['official', 'community'])
+
+    const { harness, initMessage } = await createHarness({
+      setupRelays: (relays) => {
+        relays.accounts.set(officialRelayToken, 'acct-1')
+        relays.relay(MAIN).features = [HOSTS_FEATURE, REGIONS_FEATURE, RELAY_TOKENS_FEATURE]
+        relays.relay(OFFICIAL_NODE).features = [HOSTS_FEATURE, RELAY_TOKENS_FEATURE]
+        relays.relay(OWN).useAccessKey(ACCESS_KEY)
+      },
+      relayInit: {
+        officialEnabled: true,
+        communityEnabled: true,
+        mode: 'priority',
+        order: ['official', 'community', 'own:own-1'],
+        own: { id: 'own-1', name: 'Office', url: OWN, pin: null, key: ACCESS_KEY },
+        owns: [{ id: 'own-1', name: 'Office', url: OWN, pin: null, key: ACCESS_KEY }],
+      },
+    })
+
+    harness.send({ type: 'remote-host:discoverable', enabled: true })
+    harness.send({ type: 'remote-host:token', token: 'tok-1', relay: officialRelayToken })
+    await expect
+      .poll(
+        () =>
+          harness.relays.relay(OFFICIAL_NODE).hosts.has(harness.relayId) &&
+          harness.relays.relay(MAIN).hosts.has(harness.relayId) &&
+          harness.relays.relay(OWN).hosts.has(harness.relayId),
+        { timeout: 10_000 },
+      )
+      .toBe(true)
+
+    let releaseMove!: () => void
+    const moveFlush = new Promise<void>((resolve) => {
+      releaseMove = resolve
+    })
+    let moveStarted = false
+    const relayMovedSpy = vi.spyOn(RemoteServer.prototype, 'relayMoved').mockImplementation(() => {
+      moveStarted = true
+      return moveFlush
+    })
+    const discoverySpy = vi.spyOn(DiscoveryRequests.prototype, 'setEnabled')
+
+    try {
+      // Trigger a relay policy change so applyRelay() awaits relayMoved() before updating switches.
+      harness.send({
+        type: 'remote-host:relay',
+        enabled: true,
+        officialEnabled: true,
+        communityEnabled: true,
+        mode: 'auto',
+        order: ['official', 'community', 'own:own-1'],
+        owns: [{ id: 'own-1', name: 'Office', url: OWN, pin: null, key: ACCESS_KEY }],
+      })
+      await expect.poll(() => moveStarted, { timeout: 5_000 }).toBe(true)
+
+      discoverySpy.mockClear()
+      const officialSocketsBeforeStop = harness.relays.relay(OFFICIAL_NODE).sockets.length
+      const mainSocketsBeforeStop = harness.relays.relay(MAIN).sockets.length
+      const ownSocketsBeforeStop = harness.relays.relay(OWN).sockets.length
+
+      // Turn remote access off while applyRelay() is suspended inside await within(relayMoved).
+      harness.send({ type: 'remote-host:stop-serving', requestId: 101 })
+      await expect
+        .poll(
+          () =>
+            harness.messages.some(
+              (msg) => msg.type === 'remote-host:stop-serving' && msg.requestId === 101,
+            ),
+          { timeout: 5_000 },
+        )
+        .toBe(true)
+
+      const statusCountAtStop = harness.messages.filter(
+        (msg) => msg.type === 'remote-host:status',
+      ).length
+
+      // Finish the in-flight relayMoved flush after stopServing() has completed.
+      releaseMove()
+      await new Promise((resolve) => setTimeout(resolve, 60))
+
+      // No relay switch, WebSocket, discovery state, or status update may be revived.
+      expect(harness.relays.relay(OFFICIAL_NODE).hosts.has(harness.relayId)).toBe(false)
+      expect(harness.relays.relay(MAIN).hosts.has(harness.relayId)).toBe(false)
+      expect(harness.relays.relay(OWN).hosts.has(harness.relayId)).toBe(false)
+      expect(harness.relays.relay(OFFICIAL_NODE).sockets).toHaveLength(officialSocketsBeforeStop)
+      expect(harness.relays.relay(MAIN).sockets).toHaveLength(mainSocketsBeforeStop)
+      expect(harness.relays.relay(OWN).sockets).toHaveLength(ownSocketsBeforeStop)
+      expect(discoverySpy.mock.calls.some(([enabled]) => enabled === true)).toBe(false)
+      expect(harness.messages.filter((msg) => msg.type === 'remote-host:status')).toHaveLength(
+        statusCountAtStop,
+      )
+
+      // Re-enabling remote access with the same relayId connects cleanly without 4409 replaced conflicts.
+      harness.send({
+        type: 'remote-host:serve',
+        privateKey: initMessage.privateKey!,
+        plainTextKey: initMessage.plainTextKey,
+        direct: initMessage.direct!,
+        ...(initMessage.relay?.key ? { relayKey: initMessage.relay.key } : {}),
+      })
+      await expect
+        .poll(
+          () =>
+            harness.relays.relay(OFFICIAL_NODE).hosts.has(harness.relayId) &&
+            harness.relays.relay(MAIN).hosts.has(harness.relayId) &&
+            harness.relays.relay(OWN).hosts.has(harness.relayId),
+          { timeout: 10_000 },
+        )
+        .toBe(true)
+      await new Promise((resolve) => setTimeout(resolve, 60))
+
+      for (const origin of [OFFICIAL_NODE, MAIN, OWN]) {
+        const relay = harness.relays.relay(origin)
+        expect(relay.sockets.some((s) => s.closeCode === RELAY_CLOSE.replaced)).toBe(false)
+        expect(relay.sockets.filter((s) => s.readyState !== s.CLOSED)).toHaveLength(1)
+      }
+    } finally {
+      releaseMove()
+      relayMovedSpy.mockRestore()
+      discoverySpy.mockRestore()
+    }
+  })
+
+  it('does not revive relays from queued applyRelay moves when relayMoved resolves right as stop-serving arrives', async () => {
+    const { harness } = await createHarness({
+      setupRelays: (relays) => {
+        relays.relay(OWN).useAccessKey(ACCESS_KEY)
+      },
+      relayInit: {
+        officialEnabled: false,
+        communityEnabled: true,
+        mode: 'priority',
+        own: { id: 'own-1', name: 'Office', url: OWN, pin: null, key: ACCESS_KEY },
+        owns: [{ id: 'own-1', name: 'Office', url: OWN, pin: null, key: ACCESS_KEY }],
+      },
+    })
+
+    harness.send({ type: 'remote-host:discoverable', enabled: true })
+    harness.send({ type: 'remote-host:token', token: 'tok-1', relay: null })
+    await expect
+      .poll(
+        () =>
+          harness.relays.relay(MAIN).hosts.has(harness.relayId) &&
+          harness.relays.relay(OWN).hosts.has(harness.relayId),
+        { timeout: 10_000 },
+      )
+      .toBe(true)
+
+    let releaseFirstMove!: () => void
+    const firstMove = new Promise<void>((resolve) => {
+      releaseFirstMove = resolve
+    })
+    let calls = 0
+    const relayMovedSpy = vi.spyOn(RemoteServer.prototype, 'relayMoved').mockImplementation(() => {
+      calls++
+      return calls === 1 ? firstMove : Promise.resolve()
+    })
+    const discoverySpy = vi.spyOn(DiscoveryRequests.prototype, 'setEnabled')
+
+    try {
+      // Start move #1 so it suspends inside relayMoved(), then queue move #2 behind it.
+      harness.send({
+        type: 'remote-host:relay',
+        enabled: true,
+        officialEnabled: false,
+        communityEnabled: true,
+        mode: 'auto',
+        owns: [{ id: 'own-1', name: 'Office', url: OWN, pin: null, key: ACCESS_KEY }],
+      })
+      await expect.poll(() => calls, { timeout: 5_000 }).toBe(1)
+      harness.send({
+        type: 'remote-host:relay',
+        enabled: true,
+        officialEnabled: false,
+        communityEnabled: true,
+        mode: 'priority',
+        owns: [{ id: 'own-1', name: 'Office', url: OWN, pin: null, key: ACCESS_KEY }],
+      })
+
+      discoverySpy.mockClear()
+      const mainSocketsBeforeStop = harness.relays.relay(MAIN).sockets.length
+      const ownSocketsBeforeStop = harness.relays.relay(OWN).sockets.length
+
+      // Resolve move #1 and send stop-serving in the same turn.
+      releaseFirstMove()
+      harness.send({ type: 'remote-host:stop-serving', requestId: 102 })
+      await expect
+        .poll(
+          () =>
+            harness.messages.some(
+              (msg) => msg.type === 'remote-host:stop-serving' && msg.requestId === 102,
+            ),
+          { timeout: 5_000 },
+        )
+        .toBe(true)
+
+      await new Promise((resolve) => setTimeout(resolve, 60))
+
+      expect(harness.relays.relay(MAIN).hosts.has(harness.relayId)).toBe(false)
+      expect(harness.relays.relay(OWN).hosts.has(harness.relayId)).toBe(false)
+      expect(harness.relays.relay(MAIN).sockets).toHaveLength(mainSocketsBeforeStop)
+      expect(harness.relays.relay(OWN).sockets).toHaveLength(ownSocketsBeforeStop)
+      expect(discoverySpy.mock.calls.some(([enabled]) => enabled === true)).toBe(false)
+    } finally {
+      releaseFirstMove()
+      relayMovedSpy.mockRestore()
+      discoverySpy.mockRestore()
+    }
+  })
+
+  it('does not revive switches or discovery when token, discoverable, relay, and stop-serving arrive in the same turn', async () => {
+    const { harness } = await createHarness({
+      relayInit: {
+        officialEnabled: false,
+        communityEnabled: true,
+        token: null,
+        relayToken: null,
+      },
+    })
+
+    // Cold start with token = null has opened no relay sockets yet.
+    expect(harness.relays.relay(MAIN).sockets).toHaveLength(0)
+
+    const discoverySpy = vi.spyOn(DiscoveryRequests.prototype, 'setEnabled')
+    try {
+      // Deliver token + discoverable + relay + stop-serving synchronously in the same turn.
+      harness.send({ type: 'remote-host:token', token: 'tok-1', relay: null })
+      harness.send({ type: 'remote-host:discoverable', enabled: true })
+      harness.send({
+        type: 'remote-host:relay',
+        enabled: true,
+        officialEnabled: false,
+        communityEnabled: true,
+        mode: 'auto',
+      })
+      harness.send({ type: 'remote-host:stop-serving', requestId: 103 })
+
+      await expect
+        .poll(
+          () =>
+            harness.messages.some(
+              (msg) => msg.type === 'remote-host:stop-serving' && msg.requestId === 103,
+            ),
+          { timeout: 5_000 },
+        )
+        .toBe(true)
+
+      await new Promise((resolve) => setTimeout(resolve, 60))
+
+      expect(harness.relays.relay(MAIN).hosts.has(harness.relayId)).toBe(false)
+      expect(harness.relays.relay(MAIN).sockets).toHaveLength(0)
+      expect(discoverySpy.mock.calls.some(([enabled]) => enabled === true)).toBe(false)
+    } finally {
+      discoverySpy.mockRestore()
+    }
   })
 })
 

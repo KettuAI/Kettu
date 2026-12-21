@@ -20,6 +20,11 @@ import { botDeliveryHasSteps, botDeliveryStuck, botDeliveryWaits } from '@shared
 import type { BotRequest } from '@shared/bots'
 import type { OverviewUndoableHold } from '@shared/home-inbox'
 import {
+  createImeCompositionGuard,
+  resolveOverviewBlockingCardCaptureKey,
+  shouldSubmitOnEnterKeyDown,
+} from '@shared/ime-guard'
+import {
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
 } from '@shared/permission-modes'
@@ -121,6 +126,7 @@ export function StageActionDock({
   leftSlot?: ReactNode
   children: ReactNode
 }) {
+  const [noteIme] = useState(createImeCompositionGuard)
   return (
     <div className="k-ov-dock">
       <div className="k-ov-dock__inner">
@@ -139,9 +145,11 @@ export function StageActionDock({
               dir="auto"
               disabled={noteDisabled}
               onChange={(e) => onNoteChange(e.target.value)}
+              onBlur={() => noteIme.reset()}
+              onCompositionStart={() => noteIme.onCompositionStart()}
+              onCompositionEnd={() => noteIme.onCompositionEnd()}
               onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return
-                if (e.key === 'Enter' && !e.shiftKey && onNoteEnter) {
+                if (onNoteEnter && shouldSubmitOnEnterKeyDown(e, { imeGuard: noteIme })) {
                   e.preventDefault()
                   e.stopPropagation()
                   onNoteEnter()
@@ -190,6 +198,7 @@ export function HomeBlockingEntryBody({
   const [noteText, setNoteText] = useState('')
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [cardIme] = useState(createImeCompositionGuard)
 
   const workSessionId = item.entry.kind === 'bot_work_request' ? item.entry.workSessionId : null
   useEffect(() => {
@@ -670,6 +679,9 @@ export function HomeBlockingEntryBody({
             className="ks-thread k-ov-card-host"
             data-inbox-card-host=""
             data-risk={item.risk ?? undefined}
+            onCompositionStart={() => cardIme.onCompositionStart()}
+            onCompositionEnd={() => cardIme.onCompositionEnd()}
+            onBlur={() => cardIme.reset()}
             onClickCapture={(event) => {
               const btn = (event.target as HTMLElement | null)?.closest('button')
               if (!btn) return
@@ -677,14 +689,13 @@ export function HomeBlockingEntryBody({
               onMarkActed(buttonActionHint(event.target))
             }}
             onKeyDownCapture={(event) => {
-              if (isDecision) {
-                if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') onMarkActed()
-                return
-              }
-              if (event.key === 'Escape') onMarkActed('denied')
-              else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-                onMarkActed('allowed')
-              }
+              const action = resolveOverviewBlockingCardCaptureKey(event, {
+                isDecision,
+                imeGuard: cardIme,
+              })
+              if (action === 'acted') onMarkActed()
+              else if (action === 'denied') onMarkActed('denied')
+              else if (action === 'allowed') onMarkActed('allowed')
             }}
           >
             {decisionEntry ? (
@@ -949,7 +960,7 @@ export function NativeBotDeliveryDetail({
   }
   if (delivery.rule) {
     facts.push({
-      label: tb('delivery.ruleLabel', { defaultValue: 'Rule' }),
+      label: tb('delivery.ruleLabel'),
       value: delivery.rule,
     })
   }

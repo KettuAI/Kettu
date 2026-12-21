@@ -1,7 +1,9 @@
-import { memo, useCallback } from 'react'
+import { memo, useCallback, useContext, useMemo, useState } from 'react'
 import { AlertCircleIcon, LanguageSkillIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { sliceClampedThoughtPreview } from '@shared/thought-disclosure'
+import { ToolCallCardOpenContext } from '@renderer/components/affect/tool-call-card'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { cn } from '@renderer/lib/utils'
@@ -261,6 +263,47 @@ export const ThoughtSummaryView = memo(function ThoughtSummaryView({
     handleSelectTranslation,
   } = useThoughtTranslationState({ sessionId, entryId, markdown, streaming, requester })
 
+  const [clampOpen, setClampOpen] = useState(defaultOpen || forceOpenNonce > 0)
+  const [everExpanded, setEverExpanded] = useState(defaultOpen || forceOpenNonce > 0)
+  const [seenResetKey, setSeenResetKey] = useState(resetKey)
+  const [seenDefaultOpen, setSeenDefaultOpen] = useState(defaultOpen)
+  const [seenForceNonce, setSeenForceNonce] = useState(forceOpenNonce)
+  if (resetKey !== seenResetKey || defaultOpen !== seenDefaultOpen) {
+    setSeenResetKey(resetKey)
+    setSeenDefaultOpen(defaultOpen)
+    const nextOpen = defaultOpen || forceOpenNonce > 0
+    setClampOpen(nextOpen)
+    if (nextOpen) setEverExpanded(true)
+  }
+  if (forceOpenNonce !== seenForceNonce) {
+    setSeenForceNonce(forceOpenNonce)
+    if (forceOpenNonce > 0) {
+      setClampOpen(true)
+      setEverExpanded(true)
+    }
+  }
+  const handleClampOpenChange = useCallback((next: boolean) => {
+    setClampOpen(next)
+    if (next) setEverExpanded(true)
+  }, [])
+
+  const cardOpen = useContext(ToolCallCardOpenContext)
+  // Slice long settled thoughts to a short preview while collapsed behind Clamp so first card
+  // expansion does not synchronously parse hundreds of clipped lines.
+  const usePreview = !everExpanded && !clampOpen && !streaming && forceOpenNonce === 0
+  const preview = useMemo(
+    () => (usePreview ? sliceClampedThoughtPreview(displayedMarkdown) : null),
+    [usePreview, displayedMarkdown],
+  )
+  const renderedMarkdown = preview ? preview.markdown : displayedMarkdown
+  const hasMore = preview?.truncated ?? false
+  const progressive: boolean | 'paused' =
+    !usePreview && !streaming && forceOpenNonce === 0
+      ? cardOpen && clampOpen
+        ? true
+        : 'paused'
+      : false
+
   const sourceNode =
     showingTranslation && translationSource ? (
       <span
@@ -356,14 +399,17 @@ export const ThoughtSummaryView = memo(function ThoughtSummaryView({
             defaultOpen={defaultOpen}
             resetKey={resetKey}
             forceOpenNonce={forceOpenNonce}
+            hasMore={hasMore}
+            onOpenChange={handleClampOpenChange}
             buttonClassName="-ml-1.5"
             footerExtra={footerExtra}
           >
             <div data-search-body="" className="min-w-0">
               <Markdown
-                markdown={displayedMarkdown}
+                markdown={renderedMarkdown}
                 streaming={showingTranslation ? false : streaming}
-                textLineage={showingTranslation ? undefined : textLineage}
+                textLineage={showingTranslation || usePreview ? undefined : textLineage}
+                progressive={progressive}
                 className="markdown-muted markdown-thought"
               />
             </div>

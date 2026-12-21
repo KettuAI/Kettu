@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { validatePackAvatarBundle } from '@shared/avatar-packs'
 import { parseStoredAvatarRig } from '@shared/avatar-rig'
 import { AvatarPackStore } from './avatar-packs'
 import { BotStorage } from './storage'
@@ -170,5 +171,68 @@ describe('AvatarPackStore + Bot copy-on-apply durability', () => {
     })
     const spriteUrl = await botStorage.readAvatarDataUrl(botId, saved.rigAssets![0]!)
     expect(spriteUrl).toMatch(/^data:image\/svg\+xml;base64,/)
+  })
+
+  it('exports a validated wire-transferable bundle including multi-state files and rig sprites (#8209)', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-avatar-bundle-'))
+    tempDirs.push(dir)
+
+    const store = new AvatarPackStore(dir)
+    const manifest = {
+      format: 1,
+      id: 'micah',
+      version: '1.0.0',
+      name: 'Micah',
+      description: 'Desktop-installed pack for cross-host transfer.',
+      avatars: [
+        {
+          id: 'studio',
+          name: 'Studio',
+          mode: 'tinted',
+          defaultPalette: 'cyan',
+          states: {
+            idle: 'assets/studio-idle.svg',
+            working: 'assets/studio-working.svg',
+          },
+          rig: {
+            v: 1,
+            box: [0, 0, 128, 128],
+            body: {
+              o: [64, 64],
+              shapes: [
+                { k: 'sprite', asset: 'assets/studio-layer.svg', x: 0, y: 0, w: 128, h: 128 },
+              ],
+            },
+          },
+        },
+      ],
+    }
+
+    const installed = await store.installFromFiles(
+      [
+        { path: 'avatars.json', bytes: enc(JSON.stringify(manifest)) },
+        { path: 'assets/studio-idle.svg', bytes: enc(SAFE_SVG) },
+        { path: 'assets/studio-working.svg', bytes: enc(WORK_SVG) },
+        { path: 'assets/studio-layer.svg', bytes: enc(WORK_SVG) },
+      ],
+      { kind: 'local', path: '/tmp/micah' },
+    )
+    expect(installed.ok).toBe(true)
+
+    const bundle = await store.readAvatarBundle('micah', 'studio')
+    expect(bundle).not.toBeNull()
+    const checked = validatePackAvatarBundle(bundle)
+    expect(checked.ok).toBe(true)
+    if (!checked.ok) return
+    expect(checked.mode).toBe('tinted')
+    expect(checked.defaultPalette).toBe('cyan')
+    expect(Buffer.from(checked.files.idle!.bytes).toString('utf8')).toBe(SAFE_SVG)
+    expect(Buffer.from(checked.files.working!.bytes).toString('utf8')).toBe(WORK_SVG)
+    expect(
+      Buffer.from(checked.rigAssetFiles!['assets/studio-layer.svg']!.bytes).toString('utf8'),
+    ).toBe(WORK_SVG)
+
+    expect(await store.readAvatarBundle('micah', 'missing')).toBeNull()
+    expect(await store.readAvatarBundle('nonexistent', 'studio')).toBeNull()
   })
 })

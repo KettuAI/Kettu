@@ -448,6 +448,164 @@ describe('buildIslandSnapshot', () => {
     expect(snapshot.summary.waiting).toBe(2)
     expect(snapshot.hosts[0]?.waiting).toBe(2)
   })
+
+  it('includes waiting_background sessions with active sub-agents in summary.running and activeSessions while excluding daemon/timer waits (#7220)', () => {
+    const directRunning = makeSession({
+      id: 'sess-direct',
+      agentId: 'antigravity',
+      projectPath: '/Users/alice/dev/kettu',
+      status: 'running',
+      phase: 'execute',
+      turnStartedAt: NOW - 60_000,
+      updatedAt: NOW - 5_000,
+    })
+    const waitingWithSubs = makeSession({
+      id: 'sess-waiting-subs',
+      agentId: 'antigravity',
+      projectPath: '/Users/alice/dev/kettu',
+      status: 'running',
+      phase: 'waiting_background',
+      turnStartedAt: null,
+      updatedAt: NOW - 42_000,
+      stillRunning: { commands: 0, subagents: 5, reportsBack: true },
+    })
+    const subagents = Array.from({ length: 5 }, (_, i) =>
+      makeSession({
+        id: `sub-${i + 1}`,
+        agentId: 'antigravity',
+        origin: 'subagent',
+        parentId: 'sess-waiting-subs',
+        status: 'running',
+        phase: 'working',
+        updatedAt: NOW - 10_000 + i * 1_000,
+      }),
+    )
+    const waitingSwarm = makeSession({
+      id: 'sess-waiting-swarm',
+      agentId: 'antigravity',
+      projectPath: '/Users/alice/dev/kettu',
+      status: 'running',
+      phase: 'waiting_background',
+      turnStartedAt: null,
+      updatedAt: NOW - 50_000,
+      stillRunning: { commands: 0, subagents: 2, reportsBack: true },
+    })
+    const waitingDaemon = makeSession({
+      id: 'sess-waiting-daemon',
+      agentId: 'antigravity',
+      status: 'running',
+      phase: 'waiting_background',
+      turnStartedAt: null,
+      stillRunning: null,
+    })
+    const waitingCommand = makeSession({
+      id: 'sess-waiting-cmd',
+      agentId: 'antigravity',
+      status: 'running',
+      phase: 'waiting_background',
+      turnStartedAt: null,
+      stillRunning: { commands: 1, subagents: 0, reportsBack: true },
+    })
+    const waitingTimer = makeSession({
+      id: 'sess-waiting-timer',
+      agentId: 'antigravity',
+      status: 'running',
+      phase: 'waiting_background',
+      turnStartedAt: null,
+      stillRunning: { commands: 0, subagents: 0, scheduled: 1, reportsBack: true },
+    })
+    const waitingFinishedSub = makeSession({
+      id: 'sess-waiting-finished-sub',
+      agentId: 'antigravity',
+      status: 'running',
+      phase: 'waiting_background',
+      turnStartedAt: null,
+      stillRunning: null,
+    })
+    const finishedSub = makeSession({
+      id: 'sub-finished',
+      agentId: 'antigravity',
+      origin: 'subagent',
+      parentId: 'sess-waiting-finished-sub',
+      status: 'ready',
+    })
+
+    const sessions = new Map<string, SessionSummary>(
+      [
+        directRunning,
+        waitingWithSubs,
+        ...subagents,
+        waitingSwarm,
+        waitingDaemon,
+        waitingCommand,
+        waitingTimer,
+        waitingFinishedSub,
+        finishedSub,
+      ].map((s) => [s.id, s]),
+    )
+
+    const snapshot = buildIslandSnapshot({
+      appVersion: '0.1.88',
+      now: NOW,
+      quotaDisplayMode: 'used',
+      hosts: [
+        makeHostInput({
+          id: 'local',
+          name: 'Mac mini',
+          platform: 'darwin',
+          online: true,
+          sessions,
+        }),
+      ],
+    })
+
+    expect(snapshot.summary.running).toBe(3)
+    expect(snapshot.hosts[0]?.running).toBe(3)
+    expect(snapshot.activeSessions.map((s) => s.sessionId)).toEqual([
+      'sess-direct',
+      'sess-waiting-subs',
+      'sess-waiting-swarm',
+    ])
+
+    const bgEntry = snapshot.activeSessions.find((s) => s.sessionId === 'sess-waiting-subs')
+    expect(bgEntry).toMatchObject({
+      status: 'running',
+      waitingForUser: false,
+      waitingKind: null,
+      startedAt: NOW - 42_000,
+      phase: 'think',
+      activity: 'Waiting on background tasks',
+    })
+
+    // Once sub-agents finish and stillRunning clears, the parent drops back out of activeSessions.
+    const afterSubsDone = new Map(sessions)
+    afterSubsDone.set('sess-waiting-subs', {
+      ...waitingWithSubs,
+      stillRunning: { commands: 0, subagents: 0, scheduled: 1, reportsBack: true },
+    })
+    for (const sub of subagents) {
+      afterSubsDone.set(sub.id, { ...sub, status: 'ready', phase: null })
+    }
+    const settled = buildIslandSnapshot({
+      appVersion: '0.1.88',
+      now: NOW + 5_000,
+      quotaDisplayMode: 'used',
+      hosts: [
+        makeHostInput({
+          id: 'local',
+          name: 'Mac mini',
+          platform: 'darwin',
+          online: true,
+          sessions: afterSubsDone,
+        }),
+      ],
+    })
+    expect(settled.summary.running).toBe(2)
+    expect(settled.activeSessions.map((s) => s.sessionId)).toEqual([
+      'sess-direct',
+      'sess-waiting-swarm',
+    ])
+  })
 })
 
 describe('IslandSnapshotWriter', () => {

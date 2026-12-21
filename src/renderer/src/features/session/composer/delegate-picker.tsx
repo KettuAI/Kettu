@@ -17,6 +17,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { resolveAgentSourceStatus } from '@shared/agent-availability'
 import type {
   DelegateAgentsResult,
   DelegateTargetAgent,
@@ -31,6 +32,7 @@ import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
 import { errorMessage, host } from '@renderer/lib/host'
 import { menuCollisionPadding } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
+import { hostProviderStateOf, useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import { useOverlayPresence } from '@renderer/stores/overlays'
@@ -213,6 +215,8 @@ export function DelegateAgentPickerPopover({
   }, [open, sessionId, loadAgents, t])
 
   const { loading, error: loadError, canDelegate, unavailableReason, agents } = fetchState
+  const hostAgentsById = useAgentsStore((s) => agentsOn(s, hostId).byId)
+  const hostProviders = useAgentProvidersStore((s) => hostProviderStateOf(s.byHost, hostId))
 
   // Focus the search field once the popover opens after the '+' menu closes.
   useEffect(() => {
@@ -282,7 +286,16 @@ export function DelegateAgentPickerPopover({
 
   const statusText = (agent: DelegateTargetAgent): { label: string; tone: string } | null => {
     if (agent.status === 'needs_sign_in') {
-      return { label: t('delegation.statusSignIn'), tone: 'text-warning' }
+      const liveStatus = hostAgentsById[agent.id]
+      const sourceStatus = liveStatus
+        ? resolveAgentSourceStatus(liveStatus, hostProviders)
+        : 'needs_sign_in'
+      if (sourceStatus === 'no_model_source') {
+        return { label: t('delegation.statusNoModelSource'), tone: 'text-warning' }
+      }
+      if (sourceStatus === 'needs_sign_in') {
+        return { label: t('delegation.statusSignIn'), tone: 'text-warning' }
+      }
     }
     if (agent.status === 'installing') {
       return { label: t('delegation.statusInstalling'), tone: 'text-tertiary' }

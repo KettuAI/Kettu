@@ -1068,5 +1068,102 @@ describe('routine-new-draft pre-submit validation', () => {
         isHostKnown: (id) => id === HOST_A || id === HOST_B,
       }),
     ).toEqual({ ok: false, reason: 'project_host_mismatch' })
+
+    // Re-validates live schedule at submission time so an expired one-shot is blocked (#7145).
+    expect(
+      validateNewRoutineSubmission({
+        fixedHost: null,
+        projectPath: LOCAL_PROJ_1,
+        projectChosen: true,
+        agentId: 'claude-code',
+        botId: null,
+        readRoots: [],
+        defaultHostId: null,
+        schedule: { kind: 'once', at: '2026-12-21T09:00', timeZone: 'Asia/Shanghai' },
+        now: Date.parse('2026-12-21T09:00:05+08:00'),
+        checkAgentAvailability,
+      }),
+    ).toEqual({
+      ok: false,
+      reason: 'invalid_schedule',
+      scheduleProblem: { reason: 'past', field: 'time' },
+    })
+
+    // Future one-shot passes live submit-time validation.
+    expect(
+      validateNewRoutineSubmission({
+        fixedHost: null,
+        projectPath: LOCAL_PROJ_1,
+        projectChosen: true,
+        agentId: 'claude-code',
+        botId: null,
+        readRoots: [],
+        defaultHostId: null,
+        schedule: { kind: 'once', at: '2026-12-21T09:00', timeZone: 'Asia/Shanghai' },
+        now: Date.parse('2026-12-21T08:59:50+08:00'),
+        checkAgentAvailability,
+      }),
+    ).toEqual({ ok: true, hostId: null })
+  })
+})
+
+describe('project-level New routine pre-fill (#6326)', () => {
+  it('generates distinct draft keys per projectPath while keeping omitted projectPath keys unchanged', () => {
+    const plain = newRoutineDraftKey({ fixedHost: undefined })
+    const proj1 = newRoutineDraftKey({ fixedHost: undefined, projectPath: LOCAL_PROJ_1 })
+    const proj2 = newRoutineDraftKey({ fixedHost: undefined, projectPath: LOCAL_PROJ_2 })
+    const remoteProj = newRoutineDraftKey({ fixedHost: undefined, projectPath: HOST_A_PROJ_1 })
+
+    expect(newRoutineDraftKey({ fixedHost: undefined, projectPath: null })).toBe(plain)
+    expect(new Set([plain, proj1, proj2, remoteProj]).size).toBe(4)
+  })
+
+  it('pre-fills the project field ahead of preferredProjectPaths for local and remote projects', () => {
+    const localResolved = resolveInitialNewRoutineForm({
+      fixedHost: null,
+      savedDraft: null,
+      projectPath: LOCAL_PROJ_2,
+      preferredProjectPaths: [LOCAL_PROJ_1],
+      knownProjectPaths: new Set([LOCAL_PROJ_1, LOCAL_PROJ_2]),
+      resolveDefaultAgent,
+      resolveInitialValues,
+      checkAgentAvailability,
+    })
+    expect(localResolved.form.hostId).toBeNull()
+    expect(localResolved.form.projectPath).toBe(LOCAL_PROJ_2)
+    expect(localResolved.form.projectChosen).toBe(true)
+    expect(localResolved.form.agentId).toBe('claude-code')
+
+    // All-hosts mode targeting a remote project resolves that remote host and its default agent.
+    const remoteInAll = resolveInitialNewRoutineForm({
+      fixedHost: undefined,
+      savedDraft: null,
+      projectPath: HOST_B_PROJ_1,
+      preferredProjectPaths: [LOCAL_PROJ_1],
+      resolveDefaultAgent,
+      resolveInitialValues,
+      checkAgentAvailability,
+      isHostKnown: (id) => id === HOST_A || id === HOST_B,
+    })
+    expect(remoteInAll.form.hostId).toBe(HOST_B)
+    expect(remoteInAll.form.projectPath).toBe(HOST_B_PROJ_1)
+    expect(remoteInAll.form.projectChosen).toBe(true)
+    expect(remoteInAll.form.agentId).toBe('codex')
+    expect(remoteInAll.form.values).toEqual({ model: `${HOST_B}:codex:default` })
+
+    // Single-host mode rejects a cross-host projectPath pre-fill instead of leaking hosts.
+    const mismatchedHost = resolveInitialNewRoutineForm({
+      fixedHost: HOST_A,
+      savedDraft: null,
+      projectPath: HOST_B_PROJ_1,
+      preferredProjectPaths: [HOST_A_PROJ_1],
+      knownProjectPaths: new Set([HOST_A_PROJ_1, HOST_B_PROJ_1]),
+      resolveDefaultAgent,
+      resolveInitialValues,
+      checkAgentAvailability,
+    })
+    expect(mismatchedHost.form.hostId).toBe(HOST_A)
+    expect(mismatchedHost.form.projectPath).toBe(HOST_A_PROJ_1)
+    expect(mismatchedHost.form.projectChosen).toBe(true)
   })
 })

@@ -11,7 +11,7 @@ import type {
   ToolCallUpdate,
 } from '@agentclientprotocol/sdk/unstable'
 import type { PendingQuestion, PermissionOption, QuestionAnswer } from '@shared/thread'
-import type { SessionTarget } from '../connection'
+import { UnsupportedQuestionError, type SessionTarget } from '../connection'
 import { t } from '../i18n'
 import { compareVersions } from '../versions'
 import { mapPermissionToolCall } from './mapper'
@@ -47,15 +47,28 @@ function record(value: unknown): Record<string, unknown> | null {
     : null
 }
 
-/** The `{ const, title }` options of a choice, or null when they are not all that shape. */
-function options(list: unknown): { value: string; label: string }[] | null {
+/** The `{ const, title }` (or plain string `enum`) options of a choice, or null when invalid. */
+function options(list: unknown): { value: string; label: string; description?: string }[] | null {
   if (!Array.isArray(list) || list.length === 0) return null
-  const found: { value: string; label: string }[] = []
+  const found: { value: string; label: string; description?: string }[] = []
   for (const item of list) {
+    if (typeof item === 'string') {
+      if (item === '') return null
+      found.push({ value: item, label: item })
+      continue
+    }
     const option = record(item)
     if (typeof option?.const !== 'string' || typeof option.title !== 'string') return null
     if (option.title === '') return null
-    found.push({ value: option.const, label: option.title })
+    const description =
+      typeof option.description === 'string' && option.description.trim() !== ''
+        ? option.description.trim()
+        : undefined
+    found.push({
+      value: option.const,
+      label: option.title,
+      ...(description ? { description } : {}),
+    })
   }
   return new Set(found.map((option) => option.value)).size === found.length ? found : null
 }
@@ -94,14 +107,20 @@ export function agyAsk(schema: unknown): AgyAsk | null {
     if (primary) {
       const { key, field } = primary
       const multiple = field.type === 'array'
-      const choices = multiple ? options(record(field.items)?.anyOf) : options(field.oneOf)
+      const items = record(field.items)
+      const choices = multiple
+        ? options(items?.anyOf ?? items?.oneOf ?? items?.enum)
+        : options(field.oneOf ?? field.enum)
       if (!choices || (!multiple && field.type !== 'string')) return null
       if (typeof field.title !== 'string' || field.title.trim() === '') return null
       ask.questions.push({
         header: '',
         question: field.title,
         multiSelect: multiple,
-        options: choices.map((choice) => ({ label: choice.label })),
+        options: choices.map((choice) => ({
+          label: choice.label,
+          ...(choice.description ? { description: choice.description } : {}),
+        })),
         allowsText: other !== undefined,
         secret: false,
       })
@@ -214,6 +233,10 @@ export async function askInCard(
     return { action: 'cancel' }
   }
   if (answer === 'cancelled' || 'values' in answer) return { action: 'cancel' }
+  if ('unsupported' in answer) {
+    log?.(`agy ask_question (${toolCallId}) unavailable: ${answer.unsupported}`)
+    throw new UnsupportedQuestionError(answer.unsupported)
+  }
   let answers: readonly QuestionAnswer[] = []
   if ('answers' in answer) {
     answers = answer.answers

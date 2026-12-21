@@ -45,13 +45,14 @@ import { diffId, openFile } from '@renderer/stores/files'
 import { useViewStore } from '@renderer/stores/view'
 import { openChangeDiff, repoFileInProject } from '../open-change-diff'
 import { ErrorRow, LineBar, LineCounts, PartHead, Count } from '../rows'
-import { projectRelative } from '../sync'
+import { lastLine, projectRelative } from '../sync'
 import { sameRepoPath } from '@renderer/stores/project-repos'
 import { type Loaded, useFileDiff } from '../use-git-data'
 import {
   committable,
   isFileLeftOut,
   leftOutExcept,
+  resolveChangesDisplay,
   toggled,
   type TickState,
 } from './commit-selection'
@@ -119,13 +120,13 @@ export function ChangesPage({
 
   // An opener, such as the popover's Commit…, picks the files and takes the box's focus.
   useEffect(() => {
-    if (!data || !ask) return
+    if (!data || error !== null || !ask) return
     const taken = takeCommitAsk(projectPath)
     if (!taken) return
     setLeftOut(projectPath, leftOutExcept(data, taken.only))
     updateCommitBox(projectPath, { andPush: taken.andPush })
     requestAnimationFrame(() => textarea.current?.focus())
-  }, [data, ask, projectPath, textarea])
+  }, [data, error, ask, projectPath, textarea])
 
   const files = useMemo(
     () =>
@@ -226,16 +227,18 @@ export function ChangesPage({
     [projectPath],
   )
 
-  if (!data) {
-    return error ? (
+  const display = resolveChangesDisplay(changes)
+  if (display.kind === 'loading') {
+    return <Loading />
+  }
+  if (display.kind === 'error') {
+    return (
       <div className="px-1">
-        <ErrorRow message={error} />
+        <ErrorRow message={display.error} />
       </div>
-    ) : (
-      <Loading />
     )
   }
-  if (files.length === 0) {
+  if (display.kind === 'empty') {
     return (
       <div className="grid flex-1 place-items-center content-center gap-1.5 px-6 py-10 text-center">
         <span className="grid size-10 place-items-center rounded-xl bg-subtle text-icon">
@@ -247,8 +250,20 @@ export function ChangesPage({
     )
   }
 
+  const discardBlocked = blocked || display.listActionsPaused
+  const discardTooltip = blocked
+    ? t('pane.changes.discardBlocked')
+    : display.error !== null
+      ? lastLine(display.error) || display.error
+      : t('pane.changes.discardTicked')
+
   return (
     <div className={cn('flex flex-col gap-0.5', useSplitScroll && 'min-h-0 flex-1')}>
+      {display.error !== null && (
+        <div className="shrink-0 px-1 pb-1">
+          <ErrorRow message={display.error} />
+        </div>
+      )}
       {conflicted.length > 0 && (
         <>
           <PartHead>
@@ -269,7 +284,7 @@ export function ChangesPage({
                 ambiguousPath={duplicatePaths.has(file.path)}
                 onTick={NO_OP_TICK}
                 onToggle={handleToggle}
-                blocked={blocked}
+                blocked={discardBlocked}
                 deferPaint
               />
             )
@@ -321,7 +336,7 @@ export function ChangesPage({
                 <Button
                   variant="quiet"
                   size="xs"
-                  disabled={ticked.length === 0 || blocked}
+                  disabled={ticked.length === 0 || discardBlocked}
                   onClick={() => {
                     const entries = ticked.map((f) => ({ path: f.path, status: f.status }))
                     const hasAmbiguous = entries.some((entry) => duplicatePaths.has(entry.path))
@@ -336,9 +351,7 @@ export function ChangesPage({
                   {t('pane.changes.discard')}
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>
-                {blocked ? t('pane.changes.discardBlocked') : t('pane.changes.discardTicked')}
-              </TooltipContent>
+              <TooltipContent>{discardTooltip}</TooltipContent>
             </Tooltip>
           </div>
           {useVirtual ? (
@@ -365,7 +378,7 @@ export function ChangesPage({
                       ambiguousPath={duplicatePaths.has(file.path)}
                       onTick={handleTick}
                       onToggle={handleToggle}
-                      blocked={blocked}
+                      blocked={discardBlocked}
                     />
                   </div>
                 )
@@ -391,7 +404,7 @@ export function ChangesPage({
                     ambiguousPath={duplicatePaths.has(file.path)}
                     onTick={handleTick}
                     onToggle={handleToggle}
-                    blocked={blocked}
+                    blocked={discardBlocked}
                     deferPaint
                   />
                 )
@@ -412,7 +425,7 @@ export function ChangesPage({
                   ambiguousPath={duplicatePaths.has(file.path)}
                   onTick={handleTick}
                   onToggle={handleToggle}
-                  blocked={blocked}
+                  blocked={discardBlocked}
                   deferPaint
                 />
               )

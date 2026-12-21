@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   ArrowDown01Icon,
   ArrowUp01Icon,
@@ -6,16 +6,18 @@ import {
   Search01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import {
+  acceptBrowserFindRequest,
+  applyBrowserFindResult,
+  browserFindRequestOptions,
+  createBrowserFindTracker,
+  discardBrowserFindRequest,
+  EMPTY_BROWSER_FIND_SUMMARY,
+  invalidateBrowserFindTracker,
+  type BrowserFindSummary,
+} from '@shared/browser'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { isMac } from '@renderer/lib/platform'
-
-interface FindSummary {
-  active: number
-  total: number
-  settled: boolean
-}
-
-const EMPTY_SUMMARY: FindSummary = { active: 0, total: 0, settled: false }
 
 /**
  * Compact floating-style find bar placed just above the native WebContentsView so it matches the
@@ -25,22 +27,23 @@ export function BrowserFindBar({
   sessionId,
   tabId,
   openSeq,
+  onHeightChange,
   onClose,
 }: {
   sessionId: string
   tabId: string | null
   openSeq: number
+  onHeightChange?: (height: number) => void
   onClose: () => void
 }) {
   const { t } = useTranslation('browser')
+  const wrapRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
-  const activeRequestId = useRef(0)
+  const tracker = useRef(createBrowserFindTracker())
   const searchSeq = useRef(0)
-  // Buffers found-in-page events that arrive before the corresponding find() IPC promise resolves.
-  const pendingResults = useRef(new Map<number, FindSummary>())
   const [query, setQuery] = useState('')
   const [matchCase, setMatchCase] = useState(false)
-  const [summary, setSummary] = useState<FindSummary>(EMPTY_SUMMARY)
+  const [summary, setSummary] = useState<BrowserFindSummary>(EMPTY_BROWSER_FIND_SUMMARY)
 
   const focusInput = useCallback(() => {
     const input = inputRef.current
@@ -48,6 +51,20 @@ export function BrowserFindBar({
     input.focus()
     input.select()
   }, [])
+
+  // Report rendered bar height so the upper split panel reserves space above the native view.
+  useLayoutEffect(() => {
+    const element = wrapRef.current
+    if (!element || !onHeightChange) return
+    const measure = () => {
+      onHeightChange(Math.ceil(element.getBoundingClientRect().height))
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => {
+      observer.disconnect()
+    }
+  }, [onHeightChange])
 
   // Focus and select existing query whenever Mod+F or the toolbar button opens/refocuses the bar.
   useEffect(() => {
@@ -59,60 +76,34 @@ export function BrowserFindBar({
     return window.kettu.browser.onFindResult((result) => {
       if (result.sessionId !== sessionId) return
       if (tabId && result.tabId !== tabId) return
-      if (result.closed) {
-        activeRequestId.current = 0
-        pendingResults.current.clear()
-        setSummary(EMPTY_SUMMARY)
-        onClose()
-        return
-      }
-      const next: FindSummary = {
-        active: result.activeMatchOrdinal,
-        total: result.matches,
-        settled: result.finalUpdate,
-      }
-      if (result.requestId === activeRequestId.current) {
-        setSummary(next)
-        return
-      }
-      if (result.requestId > activeRequestId.current) {
-        pendingResults.current.set(result.requestId, next)
-        if (pendingResults.current.size > 16) {
-          const oldest = pendingResults.current.keys().next().value
-          if (oldest !== undefined) pendingResults.current.delete(oldest)
-        }
-      }
+      const applied = applyBrowserFindResult(tracker.current, result)
+      if (!applied) return
+      setSummary(applied.summary)
+      if (applied.closed) onClose()
     })
   }, [sessionId, tabId, onClose])
 
   const acceptRequestId = useCallback((requestId: number) => {
-    activeRequestId.current = requestId
-    if (requestId <= 0) {
-      pendingResults.current.clear()
-      setSummary({ active: 0, total: 0, settled: true })
-      return
-    }
-    const buffered = pendingResults.current.get(requestId)
-    for (const id of pendingResults.current.keys()) {
-      if (id <= requestId) pendingResults.current.delete(id)
-    }
-    if (buffered) setSummary(buffered)
+    const next = acceptBrowserFindRequest(tracker.current, requestId)
+    if (next) setSummary(next)
   }, [])
 
   // Run fresh in-page find whenever query or case sensitivity changes.
   useEffect(() => {
     let live = true
     const seq = ++searchSeq.current
+    invalidateBrowserFindTracker(tracker.current)
     if (query.length === 0) {
-      activeRequestId.current = 0
-      pendingResults.current.clear()
       void window.kettu.browser.stopFind(sessionId).catch(() => {})
       return
     }
     void window.kettu.browser
-      .find(sessionId, query, { forward: true, findNext: false, matchCase })
+      .find(sessionId, query, browserFindRequestOptions('start', { matchCase }))
       .then((requestId) => {
-        if (!live || seq !== searchSeq.current) return
+        if (!live || seq !== searchSeq.current) {
+          discardBrowserFindRequest(tracker.current, requestId)
+          return
+        }
         acceptRequestId(requestId)
       })
       .catch(() => {
@@ -126,8 +117,7 @@ export function BrowserFindBar({
   // Clear page highlights when unmounting.
   useEffect(
     () => () => {
-      activeRequestId.current = 0
-      pendingResults.current.clear()
+      invalidateBrowserFindTracker(tracker.current, true)
       void window.kettu.browser.stopFind(sessionId).catch(() => {})
     },
     [sessionId],
@@ -137,9 +127,12 @@ export function BrowserFindBar({
     if (query.length === 0) return
     const seq = ++searchSeq.current
     void window.kettu.browser
-      .find(sessionId, query, { forward, findNext: true, matchCase })
+      .find(sessionId, query, browserFindRequestOptions('step', { forward, matchCase }))
       .then((requestId) => {
-        if (seq !== searchSeq.current) return
+        if (seq !== searchSeq.current) {
+          discardBrowserFindRequest(tracker.current, requestId)
+          return
+        }
         if (requestId > 0) acceptRequestId(requestId)
       })
       .catch(() => {})
@@ -147,8 +140,7 @@ export function BrowserFindBar({
 
   const close = (): void => {
     searchSeq.current += 1
-    activeRequestId.current = 0
-    pendingResults.current.clear()
+    invalidateBrowserFindTracker(tracker.current, true)
     void window.kettu.browser.stopFind(sessionId).catch(() => {})
     onClose()
     requestAnimationFrame(() => {
@@ -166,7 +158,7 @@ export function BrowserFindBar({
           : ''
 
   return (
-    <div className="kp-bfind-wrap" data-browser-find-bar="">
+    <div ref={wrapRef} className="kp-bfind-wrap" data-browser-find-bar="">
       <div
         className="kp-tsearch kp-bfind"
         role="search"
@@ -213,8 +205,9 @@ export function BrowserFindBar({
           className="kp-tsearch__input"
           onChange={(event) => {
             const next = event.target.value
+            invalidateBrowserFindTracker(tracker.current)
             setQuery(next)
-            if (next.length === 0) setSummary(EMPTY_SUMMARY)
+            setSummary(EMPTY_BROWSER_FIND_SUMMARY)
           }}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -240,7 +233,11 @@ export function BrowserFindBar({
             aria-pressed={matchCase}
             aria-label={t('find.matchCase')}
             title={t('find.matchCase')}
-            onClick={() => setMatchCase((value) => !value)}
+            onClick={() => {
+              invalidateBrowserFindTracker(tracker.current)
+              setMatchCase((value) => !value)
+              setSummary(EMPTY_BROWSER_FIND_SUMMARY)
+            }}
           >
             Aa
           </button>

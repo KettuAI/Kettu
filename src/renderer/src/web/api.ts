@@ -98,6 +98,7 @@ import type { WebSettings } from './settings'
 import { followTabFront, noteTabAttention } from './tab-attention'
 import { webReports } from './report'
 import { pickThemeFile, webThemes, type AdminCall } from './themes'
+import { createWebUpdateController } from './update-restart'
 
 function unsupported(what: string): Promise<never> {
   const error: LinkError = {
@@ -406,6 +407,16 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
   })
   adminEvent('diagnostics.changed', ({ status }) => {
     void syncWebDiagnostics(status)
+  })
+  const webUpdates = createWebUpdateController({
+    admin,
+    onAdminChanged: (listener) => adminEvent('updates.changed', (event) => listener(event.status)),
+    getHostInfo: () => hostInfo().catch(() => null),
+    getCachedHostInfo: () => useWebHostStore.getState().info,
+    getSelfDeviceId: () =>
+      link.state.kind === 'connected'
+        ? link.state.welcome.device.id
+        : (useWebHostStore.getState().host?.device.id ?? null),
   })
   const themesApi = webThemes({
     admin,
@@ -1049,16 +1060,16 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       onChanged: never,
     },
     updates: {
-      getStatus: () => admin('updates.status'),
-      check: () => admin('updates.check'),
-      download: () => done(admin('updates.download')),
-      cancel: () => done(admin('updates.cancel')),
-      restart: () => done(admin('updates.restart')),
+      getStatus: () => webUpdates.getStatus(),
+      check: () => webUpdates.check(),
+      download: () => webUpdates.download(),
+      cancel: () => webUpdates.cancel(),
+      restart: () => webUpdates.restart(),
       runningWork: () =>
         admin('updates.runningWork').catch(() => ({ sessions: [], terminals: [] })),
-      restartConfirmed: () => done(admin('updates.restart')),
-      restartWhenIdle: () => unsupported('restart the computer once its sessions finish'),
-      cancelRestartWhenIdle: () => done(admin('updates.cancel')),
+      restartConfirmed: () => webUpdates.restartConfirmed(),
+      restartWhenIdle: () => webUpdates.restartWhenIdle(),
+      cancelRestartWhenIdle: () => webUpdates.cancelRestartWhenIdle(),
       dismiss: () => done(admin('updates.dismiss')),
       releaseNotes: (version, options) =>
         admin(
@@ -1141,7 +1152,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         cloudEnabled: false,
         status: null,
       }),
-      onChanged: (listener) => adminEvent('updates.changed', (event) => listener(event.status)),
+      onChanged: (listener) => webUpdates.onChanged(listener),
       onBetaChanged: () => () => {},
     },
     // Computer use drives the apps of the host; paired devices can only read its status.

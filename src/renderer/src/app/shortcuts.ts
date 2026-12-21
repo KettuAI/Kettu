@@ -40,6 +40,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { triggerWebLock, useWebLockStore } from '@renderer/stores/web-lock'
 import { resolveSwarmCoordinatorSessionId } from '@renderer/features/swarm/swarm-model'
 import { markSwarmAutoOpenDismissed } from '@renderer/features/swarm/swarm-store'
+import { toggleActiveSidePanel } from '@renderer/features/shell/open-surfaces'
 import {
   focusPaneAt,
   openSession,
@@ -242,7 +243,7 @@ function compiledShortcutsFor(
 
 /**
  * 全局应用快捷键分发器：
- * - 核心 15 项操作基于 `@shared/shortcuts` 可覆写注册表动态解析并执行严格焦点隔离；
+ * - 核心 16 项操作基于 `@shared/shortcuts` 可覆写注册表动态解析并执行严格焦点隔离；
  * - 录制态、IME 输入法组合态、内置终端、代码编辑器及表单输入框按焦点上下文隔离，避免劫持输入或终端控制键；
  * - 未自定义的 macOS 原生菜单快捷键保持由系统菜单处理，自定义或非 Mod 键由页面统一接管。
  */
@@ -480,6 +481,13 @@ export function useKeyboardShortcuts(): void {
       }
       if (matchCustom('toggleSidebar')) {
         return run(event, toggleSidebar)
+      }
+      if (matchCustom('toggleSidePanel')) {
+        if (event.repeat) {
+          event.preventDefault()
+          return
+        }
+        return run(event, toggleActiveSidePanel)
       }
 
       // 10. 可自定义：上一会话 / 下一会话。

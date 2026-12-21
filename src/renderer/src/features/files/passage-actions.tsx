@@ -99,8 +99,8 @@ export function PassageActions({
           inline
           waiting={queued ? t('files:note.queuedHint') : null}
           onCancel={onClose}
-          onSave={async (body) => {
-            await onComment(passage, body)
+          onSave={(body) => onComment(passage, body)}
+          onSaved={() => {
             window.getSelection()?.removeAllRanges()
             onClose()
           }}

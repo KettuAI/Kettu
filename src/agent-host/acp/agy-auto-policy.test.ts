@@ -1537,4 +1537,23 @@ describe('agy-auto-policy: shell parser and evaluator hardening (#6373)', () => 
       })
     }
   })
+
+  it('auto-allows interactive ask_question in auto mode while keeping default mode asking (#7704)', () => {
+    const askCall = call('ask_question', {
+      questions: [
+        {
+          question: 'Which approach?',
+          is_multi_select: false,
+          options: ['Option A', 'Option B'],
+        },
+      ],
+    })
+    expect(evaluateAgyPermission(askCall, makeCtx({ autoMode: true }))).toEqual({
+      action: 'allow',
+      source: 'auto',
+    })
+    expect(evaluateAgyPermission(askCall, makeCtx({ autoMode: false }))).toMatchObject({
+      action: 'ask',
+    })
+  })
 })

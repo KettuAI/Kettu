@@ -128,8 +128,12 @@ export function UpdateNowDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>
             {remoteHost
-              ? t('harness.nowTitleHost', { name, count, host: remoteHost })
-              : t('harness.nowTitle', { name, count })}
+              ? count === 1
+                ? t('harness.nowTitleHostSingle', { name, host: remoteHost })
+                : t('harness.nowTitleHost', { name, count, host: remoteHost })
+              : count === 1
+                ? t('harness.nowTitleSingle', { name })
+                : t('harness.nowTitle', { name, count })}
           </AlertDialogTitle>
           <AlertDialogDescription>
             {remoteHost

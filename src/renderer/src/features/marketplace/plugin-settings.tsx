@@ -2,13 +2,16 @@
 // for each setting, a switch for each kind of notice. Each change goes to the host, which answers
 // with the plugin as it is then.
 
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   channelKindsMatchSystem,
+  createPluginChannelKindsPool,
   PLUGIN_NOTICE_KINDS,
   systemEnabledNoticeKinds,
+  type PluginChannelKindsPool,
+  type PluginChannelKindsQueue,
   type PluginNoticeKind,
 } from '@shared/plugin-channels'
 import {
@@ -258,6 +261,42 @@ function SecretField({
   )
 }
 
+const channelPools = new WeakMap<
+  HostScope['useMarketplaceStore'],
+  PluginChannelKindsPool<InstalledKettuPlugin>
+>()
+
+function channelKindsQueue(
+  scope: HostScope,
+  pluginId: string,
+  channelId: string,
+): PluginChannelKindsQueue {
+  let pool = channelPools.get(scope.useMarketplaceStore)
+  if (!pool) {
+    pool = createPluginChannelKindsPool<InstalledKettuPlugin>({
+      onSaved: (plugin) => scope.useMarketplaceStore.getState().putPlugin(plugin),
+      formatError: errorMessage,
+    })
+    channelPools.set(scope.useMarketplaceStore, pool)
+  }
+  return pool.get(`${pluginId}\0${channelId}`, (kinds) =>
+    scope.request('plugins.setChannelKinds', { pluginId, channel: channelId, kinds }),
+  )
+}
+
+function usePluginChannelKinds(scope: HostScope, plugin: InstalledKettuPlugin, channelId: string) {
+  const queue = channelKindsQueue(scope, plugin.id, channelId)
+  const state = useSyncExternalStore(queue.subscribe, queue.getState, queue.getState)
+  const stored = plugin.channelKinds?.[channelId] ?? []
+  return {
+    picked: queue.effectiveKinds(stored),
+    saving: state.saving,
+    error: state.error,
+    toggle: (kind: PluginNoticeKind, on: boolean) => queue.toggle(stored, kind, on),
+    replace: (kinds: readonly PluginNoticeKind[]) => queue.replace(stored, kinds),
+  }
+}
+
 /**
  * One plugin channel's notice-kind section: states that channel notices are independent of
  * Settings > Notifications and offers a one-shot copy of the current system toggles.
@@ -272,31 +311,29 @@ export function PluginChannelSection({
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const notifications = scope.useSettingsStore((s) => s.settings.notifications)
+  const channelState = usePluginChannelKinds(scope, plugin, channel.id)
   const [syncing, setSyncing] = useState(false)
   const [copied, setCopied] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const copiedTimer = useRef<number | null>(null)
+  const alive = useRef(true)
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
       if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current)
-    },
-    [],
-  )
+    }
+  }, [])
 
   const text = channelText(channel)
-  const picked = plugin.channelKinds?.[channel.id] ?? []
-  const matchesSystem = channelKindsMatchSystem(picked, notifications)
+  const matchesSystem = channelKindsMatchSystem(channelState.picked, notifications)
 
   const copyFromSystem = async (): Promise<void> => {
     setSyncing(true)
-    setError(null)
     const kinds = systemEnabledNoticeKinds(notifications)
-    const failed = await put(scope, () =>
-      scope.request('plugins.setChannelKinds', { pluginId: plugin.id, channel: channel.id, kinds }),
-    )
+    const failed = await channelState.replace(kinds)
+    if (!alive.current) return
     setSyncing(false)
-    setError(failed)
     if (failed === null) {
       setCopied(true)
       if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current)
@@ -339,8 +376,6 @@ export function PluginChannelSection({
           plugin={plugin}
           channel={channel}
           disabled={syncing}
-          error={error}
-          onError={setError}
           onPicked={() => {
             if (copiedTimer.current !== null) {
               window.clearTimeout(copiedTimer.current)
@@ -373,16 +408,13 @@ export function ChannelRows({
 }) {
   const { t } = useTranslation('settings')
   const scope = useHostScope()
-  const [localError, setLocalError] = useState<string | null>(null)
-  const error = onError ? (controlledError ?? null) : localError
-  const reportError = onError ?? setLocalError
-  const picked = plugin.channelKinds?.[channel.id] ?? []
+  const channelState = usePluginChannelKinds(scope, plugin, channel.id)
+  const error = controlledError ?? channelState.error
   const pick = (kind: PluginNoticeKind, on: boolean): void => {
     onPicked?.()
-    const kinds = on ? [...picked, kind] : picked.filter((item) => item !== kind)
-    void put(scope, () =>
-      scope.request('plugins.setChannelKinds', { pluginId: plugin.id, channel: channel.id, kinds }),
-    ).then(reportError)
+    void channelState.toggle(kind, on).then((failed) => {
+      onError?.(failed)
+    })
   }
   return (
     <>
@@ -399,7 +431,7 @@ export function ChannelRows({
         >
           <SettingSwitch
             label={t(`notifications.${kind}.name`)}
-            checked={picked.includes(kind)}
+            checked={channelState.picked.includes(kind)}
             disabled={disabled}
             onChange={(on) => pick(kind, on)}
           />

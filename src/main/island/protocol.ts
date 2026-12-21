@@ -3,7 +3,7 @@
 // back only what the user did, which main checks against what it sent before acting on it.
 
 import type { LimitLevel } from '@shared/plan-limits'
-import type { IslandStyle } from '@shared/settings'
+import type { IslandStyle, ReduceMotion } from '@shared/settings'
 import type { ToolKind } from '@shared/thread'
 
 /** Raised whenever either side's messages change in a way the other must know. */
@@ -162,6 +162,8 @@ export type MainToIsland =
       colorMode: ColorMode
       /** Cutout style preference; omitted on older main processes (helper defaults to `'auto'`). */
       style?: IslandStyle
+      /** Reduced-motion preference; omitted on older main processes (helper defaults to `'system'`). */
+      reduceMotion?: ReduceMotion
       stuckAfterMs: number
     }
   | ({ type: 'view'; seq: number } & IslandView)
@@ -194,7 +196,7 @@ export type MainToIsland =
     }
   | ({ type: 'answered'; id: string } & AnswerResult)
   | { type: 'strings'; locale: string; strings: Record<string, string> }
-  | { type: 'appearance'; colorMode: ColorMode }
+  | { type: 'appearance'; colorMode: ColorMode; reduceMotion?: ReduceMotion }
   | { type: 'style'; style: IslandStyle }
   | { type: 'quit' }
 
@@ -209,6 +211,7 @@ export type IslandToMain =
   | { type: 'notice'; notice: string }
   | { type: 'newSession' }
   | { type: 'expanded' }
+  | { type: 'collapsed' }
   | { type: 'resync' }
 
 export const MAX_ID_CHARS = 2_048
@@ -296,6 +299,8 @@ export function parseIslandLineResult(line: string): ParseIslandLineResult {
       return { ok: true, message: { type: 'newSession' } }
     case 'expanded':
       return { ok: true, message: { type: 'expanded' } }
+    case 'collapsed':
+      return { ok: true, message: { type: 'collapsed' } }
     case 'resync':
       return { ok: true, message: { type: 'resync' } }
     default:

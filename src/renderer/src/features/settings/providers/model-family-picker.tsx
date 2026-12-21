@@ -1,7 +1,8 @@
 // Shared family-row model picker: one row per family, color-only selection chips (no checkmarks),
 // folding for large catalogs and multi-vendor aggregators, search + All/Selected/New tabs, hover details.
 
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
@@ -10,9 +11,18 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ProviderModel } from '@shared/providers'
-import { resolveModelRowAction } from '@shared/provider-model-display'
+import {
+  resolveFloatingTooltipPosition,
+  resolveModelRowAction,
+  resolveVisibleHoveredModel,
+  type FloatingTooltipRect,
+} from '@shared/provider-model-display'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
+import { useProtectedContainer } from '@renderer/components/ui/protected-surface'
+import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
+import { hasBand } from '@renderer/lib/platform'
+import { useOverlayPresence } from '@renderer/stores/overlays'
 import {
   filterProviderModels,
   formatContextWindow,
@@ -28,6 +38,14 @@ import {
 const DEFAULT_VISIBLE_FAMILIES = 7
 const DEFAULT_VISIBLE_VENDORS = 7
 const DEFAULT_VENDOR_VISIBLE_FAMILIES = 3
+const DEFAULT_TOOLTIP_WIDTH = 280
+const DEFAULT_TOOLTIP_HEIGHT = 84
+
+interface HoveredChipState {
+  modelId: string
+  anchorEl: HTMLElement
+  anchorRect: FloatingTooltipRect
+}
 
 export interface ModelFamilyPickerProps {
   models: readonly ProviderModel[]
@@ -86,9 +104,9 @@ export function ModelFamilyPicker({
   const [expandedAllVendors, setExpandedAllVendors] = useState(false)
   const [vendorOpenMap, setVendorOpenMap] = useState<Record<string, boolean>>({})
   const [vendorExpandedFamilies, setVendorExpandedFamilies] = useState<Record<string, boolean>>({})
-  const [hovered, setHovered] = useState<{ item: ModelChipItem; top: number; left: number } | null>(
-    null,
-  )
+  const [hovered, setHovered] = useState<HoveredChipState | null>(null)
+  const tipRef = useRef<HTMLDivElement>(null)
+  const protectedContainer = useProtectedContainer()
 
   const totalCount = models.length
   const selectedCount = useMemo(() => models.filter((m) => m.enabled).length, [models])
@@ -114,6 +132,9 @@ export function ModelFamilyPicker({
 
   const toggleFamily = (family: ModelFamilyGroup) => {
     const allSelected = family.items.every((i) => i.model.enabled)
+    if (effectiveTab === 'sel' && allSelected) {
+      setHovered(null)
+    }
     onBatchSetEnabled(
       family.items.map((i) => i.model.id),
       !allSelected,
@@ -121,15 +142,29 @@ export function ModelFamilyPicker({
   }
 
   const showChipTooltip = (item: ModelChipItem, el: HTMLElement) => {
-    const body = el.closest('.kmp-m3-body')
-    if (!body) return
-    const bRect = body.getBoundingClientRect()
-    const cRect = el.getBoundingClientRect()
+    const rect = el.getBoundingClientRect()
     setHovered({
-      item,
-      top: cRect.bottom - bRect.top + 6,
-      left: Math.min(Math.max(8, cRect.left - bRect.left), Math.max(8, bRect.width - 250)),
+      modelId: item.model.id,
+      anchorEl: el,
+      anchorRect: {
+        top: rect.top,
+        bottom: rect.bottom,
+        left: rect.left,
+        right: rect.right,
+      },
     })
+  }
+
+  const handleToggleChip = (model: ProviderModel) => {
+    if (effectiveTab === 'sel' && model.enabled) {
+      setHovered((prev) => (prev?.modelId === model.id ? null : prev))
+    }
+    onToggleModel(model.id, !model.enabled)
+  }
+
+  const handleEditChip = (model: ProviderModel) => {
+    setHovered(null)
+    onEditModel?.(model)
   }
 
   const renderChip = (item: ModelChipItem) => {
@@ -147,11 +182,9 @@ export function ModelFamilyPicker({
           type="button"
           className="kmp-chip"
           aria-pressed={model.enabled}
-          onClick={() => onToggleModel(model.id, !model.enabled)}
+          onClick={() => handleToggleChip(model)}
           onMouseEnter={(e) => showChipTooltip(item, e.currentTarget)}
-          onMouseLeave={() =>
-            setHovered((prev) => (prev?.item.model.id === model.id ? null : prev))
-          }
+          onMouseLeave={() => setHovered((prev) => (prev?.modelId === model.id ? null : prev))}
         >
           <span>{highlightMatch(item.variant, trimmedQuery)}</span>
           {showPriceInline && <span className="kmp-chip__price">{rowAction.priceLabel}</span>}
@@ -174,17 +207,17 @@ export function ModelFamilyPicker({
         className="kmp-chip-group"
         data-selected={model.enabled ? '' : undefined}
         onMouseEnter={(e) => showChipTooltip(item, e.currentTarget)}
-        onMouseLeave={() => setHovered((prev) => (prev?.item.model.id === model.id ? null : prev))}
+        onMouseLeave={() => setHovered((prev) => (prev?.modelId === model.id ? null : prev))}
       >
         <button
           type="button"
           className="kmp-chip"
           aria-pressed={model.enabled}
-          onClick={() => onToggleModel(model.id, !model.enabled)}
+          onClick={() => handleToggleChip(model)}
           onContextMenu={(e) => {
             if (!onEditModel) return
             e.preventDefault()
-            onEditModel(model)
+            handleEditChip(model)
           }}
         >
           <span>{highlightMatch(item.variant, trimmedQuery)}</span>
@@ -207,7 +240,7 @@ export function ModelFamilyPicker({
           data-fill-ctx={isFillCtx ? '' : undefined}
           aria-label={editAriaLabel}
           title={editTitle}
-          onClick={() => onEditModel?.(model)}
+          onClick={() => handleEditChip(model)}
         >
           {isFillCtx ? (
             <>
@@ -267,7 +300,10 @@ export function ModelFamilyPicker({
         <button
           type="button"
           className="kmp-vendor__h"
-          onClick={() => setVendorOpenMap((prev) => ({ ...prev, [v.key]: !open }))}
+          onClick={() => {
+            if (open) setHovered(null)
+            setVendorOpenMap((prev) => ({ ...prev, [v.key]: !open }))
+          }}
         >
           <Icon icon={open ? ArrowDown01Icon : ArrowRight01Icon} size={12} />
           <ProviderMark id={v.brandKey ?? v.key} name={v.name} size={16} boxSize={16} />
@@ -304,24 +340,136 @@ export function ModelFamilyPicker({
     )
   }
 
-  const visibleFlatFamilies =
-    expandedAllFamilies || trimmedQuery.length > 0 || effectiveTab !== 'all'
-      ? flatFamilies
-      : flatFamilies.slice(0, DEFAULT_VISIBLE_FAMILIES)
+  const visibleFlatFamilies = useMemo(
+    () =>
+      expandedAllFamilies || trimmedQuery.length > 0 || effectiveTab !== 'all'
+        ? flatFamilies
+        : flatFamilies.slice(0, DEFAULT_VISIBLE_FAMILIES),
+    [expandedAllFamilies, trimmedQuery, effectiveTab, flatFamilies],
+  )
   const hiddenFlatFamilies = flatFamilies.length - visibleFlatFamilies.length
   const hiddenFlatModels = flatFamilies
     .slice(visibleFlatFamilies.length)
     .reduce((acc, fam) => acc + fam.items.length, 0)
 
-  const visibleVendors = vendorGroups
-    ? expandedAllVendors || effectiveTab !== 'all'
-      ? vendorGroups
-      : vendorGroups.slice(0, DEFAULT_VISIBLE_VENDORS)
-    : []
+  const visibleVendors = useMemo(
+    () =>
+      vendorGroups
+        ? expandedAllVendors || effectiveTab !== 'all'
+          ? vendorGroups
+          : vendorGroups.slice(0, DEFAULT_VISIBLE_VENDORS)
+        : [],
+    [vendorGroups, expandedAllVendors, effectiveTab],
+  )
   const hiddenVendors = vendorGroups ? vendorGroups.length - visibleVendors.length : 0
   const hiddenVendorModels = vendorGroups
     ? vendorGroups.slice(visibleVendors.length).reduce((acc, v) => acc + v.totalCount, 0)
     : 0
+
+  const visibleItems = useMemo(() => {
+    const out: ModelChipItem[] = []
+    if (vendorGroups) {
+      for (let idx = 0; idx < visibleVendors.length; idx++) {
+        const v = visibleVendors[idx]!
+        const open = v.key in vendorOpenMap ? vendorOpenMap[v.key]! : v.selectedCount > 0 && idx < 2
+        if (!open) continue
+        const showAllFams = Boolean(vendorExpandedFamilies[v.key]) || trimmedQuery.length > 0
+        const visibleFams = showAllFams
+          ? v.families
+          : v.families.slice(0, DEFAULT_VENDOR_VISIBLE_FAMILIES)
+        for (const fam of visibleFams) {
+          out.push(...fam.items)
+        }
+      }
+      return out
+    }
+    for (const fam of visibleFlatFamilies) {
+      out.push(...fam.items)
+    }
+    return out
+  }, [
+    vendorGroups,
+    visibleVendors,
+    vendorOpenMap,
+    vendorExpandedFamilies,
+    trimmedQuery,
+    visibleFlatFamilies,
+  ])
+
+  const activeHoveredItem = useMemo(
+    () => resolveVisibleHoveredModel(hovered?.modelId ?? null, visibleItems),
+    [hovered?.modelId, visibleItems],
+  )
+  const tooltipShown = Boolean(activeHoveredItem && hovered)
+  useOverlayPresence(tooltipShown, { passive: true })
+
+  const initialTipPos = useMemo(
+    () =>
+      hovered
+        ? resolveFloatingTooltipPosition(
+            hovered.anchorRect,
+            { width: DEFAULT_TOOLTIP_WIDTH, height: DEFAULT_TOOLTIP_HEIGHT },
+            {
+              width: typeof window !== 'undefined' ? window.innerWidth : 1024,
+              height: typeof window !== 'undefined' ? window.innerHeight : 768,
+              topPadding: hasBand ? 40 : 8,
+            },
+          )
+        : null,
+    [hovered],
+  )
+
+  useLayoutEffect(() => {
+    if (!hovered || !activeHoveredItem) return
+    const tipEl = tipRef.current
+    if (!tipEl) return
+    if (!hovered.anchorEl.isConnected) {
+      tipEl.style.visibility = 'hidden'
+      return
+    }
+    const anchorRect = hovered.anchorEl.getBoundingClientRect()
+    const tipRect = tipEl.getBoundingClientRect()
+    const pos = resolveFloatingTooltipPosition(
+      anchorRect,
+      { width: tipRect.width, height: tipRect.height },
+      {
+        width: window.innerWidth,
+        height: window.innerHeight,
+        topPadding: hasBand ? 40 : 8,
+      },
+    )
+    tipEl.style.top = `${pos.top}px`
+    tipEl.style.left = `${pos.left}px`
+    tipEl.style.visibility = 'visible'
+  }, [hovered, activeHoveredItem])
+
+  useEffect(() => {
+    if (!hovered || !activeHoveredItem) return
+    const anchorEl = hovered.anchorEl
+    const onScroll = (event: Event) => {
+      const target = event.target
+      if (target instanceof Node && !target.contains(anchorEl)) return
+      setHovered(null)
+    }
+    const onResize = () => setHovered(null)
+    const rootNode = anchorEl.getRootNode()
+    // Capture scroll events inside ShadowRoot (ProtectedSurface) as well as document/window.
+    rootNode.addEventListener('scroll', onScroll, true)
+    if (rootNode !== document) {
+      document.addEventListener('scroll', onScroll, true)
+    }
+    window.addEventListener('resize', onResize)
+    return () => {
+      rootNode.removeEventListener('scroll', onScroll, true)
+      if (rootNode !== document) {
+        document.removeEventListener('scroll', onScroll, true)
+      }
+      window.removeEventListener('resize', onResize)
+    }
+  }, [hovered, activeHoveredItem])
+
+  const portalTarget =
+    protectedContainer ?? (typeof document !== 'undefined' ? document.body : null)
 
   const allFilteredSelected = filteredModels.length > 0 && filteredModels.every((m) => m.enabled)
 
@@ -335,7 +483,10 @@ export function ModelFamilyPicker({
               type="text"
               value={query}
               placeholder={t('providers.models.filterPlaceholder', { count: totalCount })}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => {
+                setHovered(null)
+                setQuery(e.target.value)
+              }}
             />
           </label>
           <div className="kmp-m3-tabs" role="tablist">
@@ -343,7 +494,10 @@ export function ModelFamilyPicker({
               type="button"
               role="tab"
               aria-selected={effectiveTab === 'all'}
-              onClick={() => setTab('all')}
+              onClick={() => {
+                setHovered(null)
+                setTab('all')
+              }}
             >
               {t('providers.models.tabAll')}
             </button>
@@ -351,7 +505,10 @@ export function ModelFamilyPicker({
               type="button"
               role="tab"
               aria-selected={effectiveTab === 'sel'}
-              onClick={() => setTab('sel')}
+              onClick={() => {
+                setHovered(null)
+                setTab('sel')
+              }}
             >
               {t('providers.models.tabSelected')} <small>{selectedCount}</small>
             </button>
@@ -360,7 +517,10 @@ export function ModelFamilyPicker({
                 type="button"
                 role="tab"
                 aria-selected={effectiveTab === 'new'}
-                onClick={() => setTab('new')}
+                onClick={() => {
+                  setHovered(null)
+                  setTab('new')
+                }}
               >
                 {t('providers.models.tabNew')} <small>{newCount}</small>
               </button>
@@ -369,7 +529,7 @@ export function ModelFamilyPicker({
         </div>
       )}
 
-      <div className="kmp-m3-body">
+      <div className="kmp-m3-body" onMouseLeave={() => setHovered(null)}>
         {filteredModels.length === 0 ? (
           <p className="kmp-m3-empty">
             {models.length === 0
@@ -442,44 +602,57 @@ export function ModelFamilyPicker({
             )}
           </p>
         )}
-
-        {hovered && (
-          <div className="kmp-tip" style={{ top: hovered.top, left: hovered.left }} role="tooltip">
-            <b>
-              {hovered.item.model.name ||
-                (hovered.item.variant === hovered.item.family
-                  ? hovered.item.family
-                  : `${hovered.item.family} ${hovered.item.variant}`)}
-            </b>
-            <span className="k-mono">{hovered.item.model.id}</span>
-            <span>
-              {hovered.item.model.contextWindow !== null
-                ? t('providers.detail.models.contextKnown', {
-                    size: formatContextWindow(hovered.item.model.contextWindow),
-                  })
-                : t('providers.detail.models.contextUnknown')}
-              {hovered.item.model.price
-                ? ` · ${t('providers.detail.models.pricing', {
-                    input: formatModelPriceAmount(
-                      hovered.item.model.price.input,
-                      hovered.item.model.price.currency,
-                    ),
-                    output: formatModelPriceAmount(
-                      hovered.item.model.price.output,
-                      hovered.item.model.price.currency,
-                    ),
-                  })}`
-                : ''}
-            </span>
-            <span className="kmp-tip__k">
-              {hovered.item.model.enabled
-                ? t('providers.models.tipClickRemove')
-                : t('providers.models.tipClickAdd')}
-              {onEditModel ? ` · ${t('providers.models.tipEditAction')}` : ''}
-            </span>
-          </div>
-        )}
       </div>
+
+      {activeHoveredItem &&
+        hovered &&
+        initialTipPos &&
+        portalTarget &&
+        createPortal(
+          <HostPopoverTopLayer>
+            <div
+              ref={tipRef}
+              className="kmp-tip"
+              data-overlay-layer=""
+              style={{ top: initialTipPos.top, left: initialTipPos.left }}
+              role="tooltip"
+            >
+              <b>
+                {activeHoveredItem.model.name ||
+                  (activeHoveredItem.variant === activeHoveredItem.family
+                    ? activeHoveredItem.family
+                    : `${activeHoveredItem.family} ${activeHoveredItem.variant}`)}
+              </b>
+              <span className="k-mono">{activeHoveredItem.model.id}</span>
+              <span>
+                {activeHoveredItem.model.contextWindow !== null
+                  ? t('providers.detail.models.contextKnown', {
+                      size: formatContextWindow(activeHoveredItem.model.contextWindow),
+                    })
+                  : t('providers.detail.models.contextUnknown')}
+                {activeHoveredItem.model.price
+                  ? ` · ${t('providers.detail.models.pricing', {
+                      input: formatModelPriceAmount(
+                        activeHoveredItem.model.price.input,
+                        activeHoveredItem.model.price.currency,
+                      ),
+                      output: formatModelPriceAmount(
+                        activeHoveredItem.model.price.output,
+                        activeHoveredItem.model.price.currency,
+                      ),
+                    })}`
+                  : ''}
+              </span>
+              <span className="kmp-tip__k">
+                {activeHoveredItem.model.enabled
+                  ? t('providers.models.tipClickRemove')
+                  : t('providers.models.tipClickAdd')}
+                {onEditModel ? ` · ${t('providers.models.tipEditAction')}` : ''}
+              </span>
+            </div>
+          </HostPopoverTopLayer>,
+          portalTarget,
+        )}
 
       {showLegend && models.length > 0 && (
         <div className="kmp-m3-legend">

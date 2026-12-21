@@ -34,6 +34,7 @@ export type SessionMenuItem =
   | 'regenerateTitle'
   | 'fork'
   | 'forkSame'
+  | 'newInWorktree'
   | 'newSubSession'
   | 'subagents'
   | 'openInSplit'
@@ -131,6 +132,8 @@ export interface SessionMenuContext {
   rename?: boolean
   /** It works in a worktree Kettu made that a fork can share. */
   worktree?: boolean
+  /** Its host supports opening a new top-level session in this live worktree. */
+  newInWorktree?: boolean
   /** Its worktree can be removed now. */
   removeWorktree?: boolean
   /** Its row's badge lists sub-agents, which the menu lists too. */
@@ -171,6 +174,7 @@ export function sessionMenuGroups(
     resume,
     rename = true,
     worktree = false,
+    newInWorktree = false,
     removeWorktree = false,
     subagents = false,
     leave = false,
@@ -277,6 +281,7 @@ export function sessionMenuGroups(
   const { status } = summary
   const forks: SessionMenuItem[] =
     topLevel && canFork ? (worktree ? ['fork', 'forkSame'] : ['fork']) : []
+  const newInWorktreeItems: SessionMenuItem[] = topLevel && newInWorktree ? ['newInWorktree'] : []
   const newSubSession: SessionMenuItem[] = canCreateChildSession(summary) ? ['newSubSession'] : []
   const ending: SessionMenuItem[] = [
     ...(place === 'row' ? (['closeTerminals'] as const) : []),
@@ -292,7 +297,7 @@ export function sessionMenuGroups(
     place === 'more'
       ? [
           recovery,
-          ['rename', 'regenerateTitle', ...pinItems, ...forks],
+          ['rename', 'regenerateTitle', ...pinItems, ...forks, ...newInWorktreeItems],
           [
             'openInEditor',
             'showInFolder',
@@ -306,7 +311,12 @@ export function sessionMenuGroups(
       : [
           recovery,
           [...pinItems, 'unread', 'rename', 'regenerateTitle'],
-          [...forks, ...newSubSession, ...(subagents ? (['subagents'] as const) : [])],
+          [
+            ...forks,
+            ...newInWorktreeItems,
+            ...newSubSession,
+            ...(subagents ? (['subagents'] as const) : []),
+          ],
           [
             ...(shown ? [] : (['openInSplit'] as const)),
             ...((summary.prs?.length ?? (summary.pr ? 1 : 0)) > 0

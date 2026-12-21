@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,6 +11,9 @@ import type {
   ThreadEntry,
 } from '@shared/thread'
 import type { AgentManager } from '../agents'
+import { CLAUDE_CODE } from '../catalog'
+import { claudeSdkDriver } from '../claude/driver'
+import type { SdkMessage } from '../claude/sdk'
 import { userInputs } from '../codex/connection'
 import { isSubagentNotification } from '../codex/subagent-notification'
 import {
@@ -22,6 +25,7 @@ import {
   type SessionTarget,
 } from '../connection'
 import { Diagnostics } from '../diagnostics'
+import type { HostedContext } from '../driver'
 import { Projects } from '../projects'
 import { combineReportTexts, SessionTools, type SessionToolsDeps } from '../session-tools'
 import {
@@ -31,6 +35,7 @@ import {
 } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
 import type { ScratchFolders } from '../scratch'
+import { FakeChild, FakeClaudeSdk, type FakeQuery } from '../testing/fake-claude-sdk'
 
 interface Deferred<T> {
   promise: Promise<T>
@@ -55,7 +60,10 @@ function blocksText(blocks: readonly PromptBlock[]): string {
     .trim()
 }
 
-function createFakeConnection(steering: boolean) {
+function createFakeConnection(
+  steering: boolean,
+  modeChoices: Array<{ value: string; name: string }> = [{ value: 'read-only', name: 'Read-only' }],
+) {
   let seq = 0
   const targets = new Map<string, SessionTarget>()
   const openedOptions: {
@@ -109,7 +117,7 @@ function createFakeConnection(steering: boolean) {
             category: 'mode',
             type: 'select',
             value: 'read-only',
-            choices: [{ value: 'read-only', name: 'Read-only' }],
+            choices: modeChoices,
           },
         ],
       }
@@ -125,7 +133,7 @@ function createFakeConnection(steering: boolean) {
             category: 'mode',
             type: 'select',
             value: 'read-only',
-            choices: [{ value: 'read-only', name: 'Read-only' }],
+            choices: modeChoices,
           },
         ],
       }
@@ -207,11 +215,17 @@ function setup(
     reports: null,
     unarchived: null,
   },
-  extra?: { planLimits?: PlanLimit[]; now?: () => number },
+  extra?: {
+    planLimits?: PlanLimit[]
+    now?: () => number
+    attachments?: unknown
+    botWorkReportsTo?: (workSessionId: string, callerSessionId: string) => boolean
+    modeChoices?: Array<{ value: string; name: string }>
+  },
 ) {
   const startedSessions = { ...limits }
   const planLimits: PlanLimit[] = extra?.planLimits ?? []
-  const fake = createFakeConnection(steering)
+  const fake = createFakeConnection(steering, extra?.modeChoices)
   const runtime = {
     agentId: 'codex' as const,
     kettu: false,
@@ -282,12 +296,15 @@ function setup(
         startedSessions,
       }) as never,
     ...(extra?.now ? { now: extra.now } : {}),
+    ...(extra?.attachments ? { attachments: extra.attachments as never } : {}),
+    ...(extra?.botWorkReportsTo ? { botWorkReportsTo: extra.botWorkReportsTo } : {}),
   })
   managers.push(sessions)
   return { sessions, fake, startedSessions, patchBatches, file, diagnostics }
 }
 
-const isReport = (entry: ThreadEntry) => entry.kind === 'user' && entry.from?.ended !== undefined
+const isReport = (entry: ThreadEntry): entry is Extract<ThreadEntry, { kind: 'user' }> =>
+  entry.kind === 'user' && entry.from?.ended !== undefined
 
 describe('combineReportTexts', () => {
   it('keeps a single report text unchanged and numbers multiple coalesced reports', () => {
@@ -1954,5 +1971,1043 @@ describe('inter-session directive vs passive notification framing (#8045)', () =
       reloaded.fake.resumedOptions[0]?.options?.disableDefaultModeRequestUserInput,
     ).toBeUndefined()
     reloaded.fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+  })
+})
+
+describe('running sub-session follow-up and steering stall guards (#7651)', () => {
+  it('refuses direct steer while a non-question tool permission blocks the turn, lets sendNow interrupt it, and still allows steering over question cards', async () => {
+    const { sessions, fake } = setup(true)
+    await sessions.load()
+
+    const parent = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    const childId = await sessions.startFromTool(parent.id, {
+      prompt: 'Run sub-task',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    const childAcpId = fake.prompts[0]!.acpSessionId
+    const childTarget = fake.targets.get(childAcpId)!
+
+    // 1. Blocking tool approval (non-question): direct steer must keep the message queued instead
+    //    of pushing it into stdin behind a blocked approval callback.
+    let toolPermissionOutcome: unknown = null
+    const toolPerm = childTarget
+      .requestPermission(
+        {
+          toolCallId: 'bash-1',
+          toolEntryId: 'tool-bash-1',
+          output: {
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'tool',
+                  id: 'tool-bash-1',
+                  title: 'Run shell command',
+                  toolKind: 'execute',
+                  status: 'pending',
+                  content: [],
+                  locations: [],
+                  permission: null,
+                  permissionResult: null,
+                },
+              },
+            ],
+            effects: [],
+          },
+          options: [
+            { id: 'allow', name: 'Allow', kind: 'allow_once' },
+            { id: 'deny', name: 'Deny', kind: 'reject_once' },
+          ],
+        },
+        new AbortController().signal,
+      )
+      .then((ans) => {
+        toolPermissionOutcome = ans
+        return ans
+      })
+
+    const queued = await sessions.queue(childId, [{ type: 'text', text: 'Supplement task' }])
+    expect(queued.itemId).not.toBeNull()
+
+    await sessions.steer(childId, queued.itemId!)
+    expect(fake.steers).toHaveLength(0)
+    expect((await sessions.open(childId)).session.queue).toHaveLength(1)
+    expect(toolPermissionOutcome).toBeNull()
+
+    // 2. Explicit sendNow falls back to cancel(), clearing the blocked tool permission and
+    //    starting the next turn with the user's supplement immediately.
+    await sessions.sendNow(childId, queued.itemId!)
+    await toolPerm
+    expect(toolPermissionOutcome).toBe('cancelled')
+    expect(fake.cancels).toContain(childAcpId)
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    expect(fake.prompts[1]!.text).toBe('Supplement task')
+
+    // 3. Blocking question card alone still allows direct user steer (which skips the question).
+    let questionOutcome: unknown = null
+    const questionPerm = childTarget
+      .requestPermission(
+        {
+          toolCallId: 'q-steer',
+          toolEntryId: 'tool-q-steer',
+          output: {
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'tool',
+                  id: 'tool-q-steer',
+                  title: 'Clarify',
+                  toolKind: 'other',
+                  status: 'pending',
+                  content: [],
+                  locations: [],
+                  permission: null,
+                  permissionResult: null,
+                },
+              },
+            ],
+            effects: [],
+          },
+          options: [{ id: 'answer:0', name: 'Option A', kind: 'allow_once' }],
+          questions: [
+            {
+              header: 'Clarify',
+              question: 'Which approach?',
+              multiSelect: false,
+              allowsText: false,
+              secret: false,
+              options: [{ label: 'Option A', description: 'First option' }],
+            },
+          ],
+        },
+        new AbortController().signal,
+      )
+      .then((ans) => {
+        questionOutcome = ans
+        return ans
+      })
+
+    const qFollowUp = await sessions.queue(childId, [{ type: 'text', text: 'Use approach B' }])
+    await sessions.steer(childId, qFollowUp.itemId!)
+    await questionPerm
+    expect(fake.steers).toHaveLength(1)
+    expect(fake.steers[0]!.text).toBe('Use approach B')
+    expect(questionOutcome).toEqual({ answers: [] })
+    expect((await sessions.open(childId)).session.queue).toEqual([])
+
+    fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+  })
+
+  it('steers a sendFromTool message queued while the child turn is still preparing or awaiting adapter ready() as soon as prompt dispatch completes', async () => {
+    const attachGate = deferred<Buffer>()
+    const attachmentRecord = (id: string) => ({
+      id,
+      name: `${id}.txt`,
+      mimeType: 'text/plain',
+      size: 12,
+      type: 'text' as const,
+      hash: `hash-${id}`,
+      uri: null,
+      sent: null,
+      thumb: null,
+      blob: null,
+    })
+    const { sessions, fake } = setup(true, undefined, {
+      attachments: {
+        get: (id: string) => attachmentRecord(id),
+        view: (id: string) => attachmentRecord(id),
+        bytes: async () => attachGate.promise,
+        release: async () => {},
+      },
+    })
+    await sessions.load()
+
+    const parent = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    const childId = await sessions.startFromTool(parent.id, {
+      prompt: 'Initial child work',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(childId)).session.status).toBe('ready'),
+    )
+
+    const sentCallbacks: ((ref: string) => void)[] = []
+    const origPrompt = fake.connection.prompt.bind(fake.connection)
+    ;(fake.connection as { prompt: typeof fake.connection.prompt }).prompt = (
+      acpSessionId,
+      blocks,
+      sent,
+      options,
+    ) => {
+      if (sent) sentCallbacks.push(sent)
+      return origPrompt(acpSessionId, blocks, sent, options)
+    }
+
+    // 1. Turn 2 enters `running` while runTurn awaits attachment resolution (`promptDispatched === false`).
+    //    sendFromTool must buffer cleanly without attempting a premature steer.
+    await sessions.prompt(childId, [
+      { type: 'text', text: 'Turn 2 with attachment' },
+      {
+        type: 'ref',
+        ref: {
+          kind: 'attachment',
+          attachment: {
+            id: 'att-prep',
+            name: 'att-prep.txt',
+            mimeType: 'text/plain',
+            size: 12,
+            type: 'text',
+            uri: null,
+            sent: null,
+            thumb: null,
+            blob: null,
+          },
+        },
+      },
+    ])
+    expect((await sessions.open(childId)).session.status).toBe('running')
+
+    const delivery = await sessions.sendFromTool(
+      childId,
+      'Parent supplement during pre-dispatch',
+      { sessionId: parent.id, title: 'Parent', report: false },
+      false,
+    )
+    expect(delivery).toEqual({ delivered: 'queued' })
+    expect(fake.steers).toHaveLength(0)
+
+    // Release attachment resolution: once prompt dispatches and invokes `sent`, the queued parent
+    // supplement must automatically steer into Turn 2 without waiting for Turn 2 to finish.
+    attachGate.resolve(Buffer.from('attachment payload', 'utf8'))
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    sentCallbacks.at(-1)?.('prompt-ref-2')
+    await vi.waitFor(() => expect(fake.steers).toHaveLength(1))
+    expect(fake.steers[0]!.text).toBe('Parent supplement during pre-dispatch')
+    expect(sessions.pendingInterSessionOf(childId)).toEqual([])
+    fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(childId)).session.status).toBe('ready'),
+    )
+
+    // 2. On Turn 3, simulate an adapter (like ClaudeConnection) whose `prompt()` awaits `ready()`
+    //    before opening its turn: an initial steer attempt returns `promptRequired`, and once
+    //    `sent(ref)` fires after `ready()` completes, the queued follow-up steers immediately.
+    fake.setSteerOutcome('promptRequired')
+    const sentBeforeTurn3 = sentCallbacks.length
+    await sessions.prompt(childId, [{ type: 'text', text: 'Turn 3 starting' }])
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
+    const duringReady = await sessions.sendFromTool(
+      childId,
+      'Parent supplement during ready()',
+      { sessionId: parent.id, title: 'Parent', report: false },
+      false,
+    )
+    expect(duringReady).toEqual({ delivered: 'queued' })
+    expect(fake.steers).toHaveLength(2)
+
+    fake.setSteerOutcome('injected')
+    expect(sentCallbacks.length).toBeGreaterThan(sentBeforeTurn3)
+    sentCallbacks.at(-1)?.('prompt-ref-3')
+    await vi.waitFor(() => expect(fake.steers).toHaveLength(3))
+    expect(fake.steers[2]!.text).toBe('Parent supplement during ready()')
+    expect(sessions.pendingInterSessionOf(childId)).toEqual([])
+
+    fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+  })
+
+  it('resumes deferred inter-session steering when a blocking permission is withdrawn via abort (stopWaiting)', async () => {
+    const { sessions, fake } = setup(true)
+    await sessions.load()
+
+    const parent = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    const childId = await sessions.startFromTool(parent.id, {
+      prompt: 'Child turn with permission',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    const childTarget = fake.targets.get(fake.prompts[0]!.acpSessionId)!
+
+    const abortController = new AbortController()
+    const permPromise = childTarget
+      .requestPermission(
+        {
+          toolCallId: 'edit-1',
+          toolEntryId: 'tool-edit-1',
+          output: {
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'tool',
+                  id: 'tool-edit-1',
+                  title: 'Edit file',
+                  toolKind: 'edit',
+                  status: 'pending',
+                  content: [],
+                  locations: [],
+                  permission: null,
+                  permissionResult: null,
+                },
+              },
+            ],
+            effects: [],
+          },
+          options: [{ id: 'allow', name: 'Allow', kind: 'allow_once' }],
+        },
+        abortController.signal,
+      )
+      .catch(() => 'withdrawn')
+
+    // Parent sends a message while child awaits permission: must stay queued.
+    const delivery = await sessions.sendFromTool(
+      childId,
+      'Parent follow-up after withdrawal',
+      { sessionId: parent.id, title: 'Parent', report: false },
+      false,
+    )
+    expect(delivery).toEqual({ delivered: 'queued' })
+    expect(fake.steers).toHaveLength(0)
+
+    // Withdrawing the permission via signal triggers settlePermission -> stopWaiting without
+    // going through respond(); the deferred inter-session message must immediately steer in.
+    abortController.abort(new Error('withdrawn'))
+    await permPromise
+    await vi.waitFor(() => expect(fake.steers).toHaveLength(1))
+    expect(fake.steers[0]!.text).toBe('Parent follow-up after withdrawal')
+    expect(sessions.pendingInterSessionOf(childId)).toEqual([])
+
+    fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+  })
+
+  it('prevents Codex-parent -> Claude-child sub-session stalls across missing idle, mid-turn parent send_message, and direct user follow-ups', async () => {
+    const sdkEntry = path.join(dir, 'claude-sdk.mjs')
+    await writeFile(path.join(dir, 'package.json'), JSON.stringify({ version: '0.3.314' }))
+    const claudeSdk = new FakeClaudeSdk()
+    const claudeContext: HostedContext = {
+      def: CLAUDE_CODE,
+      hooks: {
+        traffic: () => {},
+        account: () => {},
+        ignored: () => {},
+        log: () => {},
+      },
+      spec: {
+        command: sdkEntry,
+        args: [],
+        env: { CLAUDE_CODE_EXECUTABLE: '/opt/claude/bin/claude' },
+        shell: false,
+        display: { command: sdkEntry, args: [], env: {} },
+      },
+      env: { PATH: '/usr/bin', HOME: dir },
+      cliVersion: '2.1.345',
+      claudeSettingsDir: path.join(dir, 'claude-settings'),
+      spawn: () => new FakeChild() as never,
+    }
+    const claudeConnection = claudeSdkDriver(async () => claudeSdk, {
+      postResultIdleMs: 40,
+      steerIdleGraceMs: 5_000,
+    }).connect(claudeContext)
+    const claudeInit = await claudeConnection.initialize('1.0.0')
+
+    const codexFake = createFakeConnection(true)
+    const codexRuntime = {
+      agentId: 'codex' as const,
+      kettu: false,
+      init: { capabilities: codexFake.capabilities },
+      connection: codexFake.connection,
+    }
+    const claudeRuntime = {
+      agentId: 'claude-code' as const,
+      kettu: false,
+      init: claudeInit,
+      connection: claudeConnection,
+    }
+    const agents = {
+      has: (id: string) => id === 'codex' || id === 'claude-code',
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      name: (id: string) => (id === 'claude-code' ? 'Claude Code' : 'Codex'),
+      runningConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown[]) => config,
+      status: (id: string) =>
+        id === 'claude-code'
+          ? { id: 'claude-code', name: 'Claude Code', capabilities: claudeInit.capabilities }
+          : { id: 'codex', name: 'Codex', capabilities: codexFake.capabilities },
+      whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+      runtime: (id: string) => (id === 'claude-code' ? claudeRuntime : codexRuntime),
+      ensureReady: async (id: string) => (id === 'claude-code' ? claudeRuntime : codexRuntime),
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => true,
+      hasContext: () => false,
+      refreshLimits: async () => {},
+    } as unknown as AgentManager
+
+    const sessions = new SessionManager({
+      platform: 'darwin',
+      agents,
+      projects: {
+        list: () => [],
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false } as unknown as ScratchFolders,
+      file: sessionsFile(dir, () => {}),
+      returned: returnedFile(dir, () => {}),
+      portOpen: () => false,
+      threads: null,
+      reportsDir: path.join(dir, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events: new Proxy({}, { get: () => () => {} }) as SessionEvents,
+      settings: () =>
+        ({
+          startModes: {},
+          startedSessions: { working: null, reports: null, unarchived: null },
+        }) as never,
+    })
+    managers.push(sessions)
+
+    try {
+      await sessions.load()
+
+      let activeQuery!: FakeQuery
+      claudeSdk.script = (q) => {
+        activeQuery = q
+        if (q.inputs.length === 1) {
+          q.running()
+        }
+      }
+
+      const parent = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+      const childId = await sessions.startFromTool(parent.id, {
+        prompt: 'Implement subtask',
+        agentId: 'claude-code',
+        options: {},
+        report: true,
+      })
+      await vi.waitFor(() => expect(activeQuery?.inputs).toHaveLength(1))
+
+      // 1. User queues a direct follow-up while Claude sub-session is mid-turn, then Claude
+      //    emits `result` WITHOUT `session_state_changed: idle`. postResultIdleMs must settle
+      //    Turn 1 so the direct user follow-up drains automatically as Turn 2.
+      const queuedUser = await sessions.queue(childId, [
+        { type: 'text', text: 'Direct user supplement' },
+      ])
+      expect(queuedUser.itemId).not.toBeNull()
+      activeQuery.emit(
+        {
+          type: 'assistant',
+          message: {
+            id: 'msg_c1',
+            model: 'claude-sonnet-5-5',
+            content: [{ type: 'text', text: 'Part 1 done' }],
+          },
+          parent_tool_use_id: null,
+          uuid: 'uuid-c1',
+          session_id: activeQuery.sessionId,
+        } as SdkMessage,
+        {
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          result: 'Part 1 done',
+          stop_reason: 'end_turn',
+          terminal_reason: 'completed',
+          total_cost_usd: 0.01,
+          usage: { input_tokens: 10, output_tokens: 5 },
+          modelUsage: {},
+          session_id: activeQuery.sessionId,
+        } as SdkMessage,
+      )
+
+      // Turn 2 should start automatically with the user's queued message.
+      await vi.waitFor(() => expect(activeQuery.inputs).toHaveLength(2))
+      expect(activeQuery.inputs[1]!.message.content).toEqual([
+        { type: 'text', text: 'Direct user supplement' },
+      ])
+      expect((await sessions.open(childId)).session.queue).toEqual([])
+      activeQuery.running()
+
+      // 2. While Turn 2 is running, parent sends a follow-up via send_message (now: false), and
+      //    Claude emits aborted_streaming + transient idle before resuming with the steered answer.
+      //    The sub-session must NOT settle as cancelled or pause queued user messages, and must
+      //    report completion back to the Codex parent once the steered reply finishes.
+      const userDraft = await sessions.queue(childId, [{ type: 'text', text: 'Next user note' }])
+      expect(userDraft.itemId).not.toBeNull()
+
+      const parentDelivery = await sessions.sendFromTool(
+        childId,
+        'Parent instruction mid-turn',
+        { sessionId: parent.id, title: 'Codex Parent' },
+        false,
+      )
+      expect(parentDelivery).toEqual({ delivered: 'steered' })
+      await vi.waitFor(() => expect(activeQuery.inputs).toHaveLength(3))
+      expect(activeQuery.inputs[2]!.priority).toBe('now')
+
+      activeQuery.emit(
+        {
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          stop_reason: null,
+          terminal_reason: 'aborted_streaming',
+          total_cost_usd: 0,
+          usage: {},
+          modelUsage: {},
+          session_id: activeQuery.sessionId,
+        } as SdkMessage,
+        {
+          type: 'system',
+          subtype: 'session_state_changed',
+          state: 'idle',
+          session_id: activeQuery.sessionId,
+        } as SdkMessage,
+      )
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect((await sessions.open(childId)).session.status).toBe('running')
+      expect((await sessions.open(childId)).session.queuePaused).toBe(false)
+
+      activeQuery.running()
+      activeQuery.emit({
+        type: 'assistant',
+        message: {
+          id: 'msg_c2',
+          model: 'claude-sonnet-5-5',
+          content: [{ type: 'text', text: 'Applied parent instruction' }],
+        },
+        parent_tool_use_id: null,
+        uuid: 'uuid-c2',
+        session_id: activeQuery.sessionId,
+      } as SdkMessage)
+      activeQuery.finish({ result: 'Applied parent instruction' })
+
+      // Turn 2 completes cleanly -> drains the queued user draft as Turn 3 AND reports to parent.
+      await vi.waitFor(() => expect(activeQuery.inputs).toHaveLength(4))
+      expect(activeQuery.inputs[3]!.message.content).toEqual([
+        { type: 'text', text: 'Next user note' },
+      ])
+      activeQuery.running()
+      activeQuery.finish({ result: 'All done' })
+
+      await vi.waitFor(async () =>
+        expect((await sessions.open(childId)).session.status).toBe('ready'),
+      )
+      await vi.waitFor(() => expect(codexFake.prompts.length).toBeGreaterThanOrEqual(1))
+      for (const p of codexFake.prompts) p.done.resolve({ stopReason: 'end_turn' })
+    } finally {
+      claudeConnection.close()
+    }
+  })
+})
+
+describe('peer steered turn-end reporting (#8284)', () => {
+  it('delivers turn-end report when an independent peer steers into a running human or detached turn via send_message (#8284)', async () => {
+    const { sessions, fake } = setup(true)
+    await sessions.load()
+
+    const peerA = await sessions.create({
+      agentId: 'codex',
+      projectPath: dir,
+      title: 'Peer A',
+    })
+    const peerB = await sessions.create({
+      agentId: 'codex',
+      projectPath: dir,
+      title: 'Peer B',
+    })
+
+    // Start a direct human turn on independent top-level Session B (`startedBy` is null).
+    await sessions.prompt(peerB.id, [{ type: 'text', text: 'Direct human task in B' }])
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    const humanTurnPrompt = fake.prompts[0]!
+
+    const send: SessionToolsDeps['send'] = (sessionId, text, from, now) =>
+      sessions.sendFromTool(sessionId, text, from, now)
+    const tools = new SessionTools({
+      info: (id: string) => sessions.sessionInfo(id),
+      name: (id: string) => sessions.toolName(id),
+      send,
+    } as unknown as SessionToolsDeps)
+
+    // Peer A steers a message with `report: true, now: true` into B's active human turn.
+    const res = await tools.call({ sessionId: peerA.id, project: dir }, 'send_message', {
+      id: peerB.id,
+      text: 'Run a read-only check and report back',
+      report: true,
+      now: true,
+    })
+    expect(res.isError).toBeUndefined()
+    expect(res.structuredContent).toEqual({ id: peerB.id, delivered: 'steered' })
+    expect(fake.steers).toHaveLength(1)
+    expect(fake.steers[0]!.text).toContain('Run a read-only check and report back')
+
+    const peerBSnap = await sessions.open(peerB.id)
+    const steeredEntry = peerBSnap.entries.find(
+      (entry) =>
+        entry.kind === 'user' && entry.steered === true && entry.from?.sessionId === peerA.id,
+    )
+    expect(steeredEntry).toBeDefined()
+
+    // Finishing B's turn must deliver the promised turn-end report to Peer A.
+    humanTurnPrompt.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    const reportPrompt = fake.prompts[1]!
+    expect(reportPrompt.interSession).toBe(true)
+    expect(reportPrompt.interSessionKind).toBe('notification')
+    expect(reportPrompt.text).toContain(peerB.id)
+
+    const peerASnap = await sessions.open(peerA.id)
+    const peerAReports = peerASnap.entries.filter(
+      (entry) => isReport(entry) && entry.from?.sessionId === peerB.id,
+    )
+    expect(peerAReports).toHaveLength(1)
+    expect(peerAReports[0]!.kind === 'user' && peerAReports[0]!.from?.ended).toMatchObject({
+      stopReason: 'end_turn',
+      round: 1,
+      entryId: steeredEntry!.id,
+    })
+    reportPrompt.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(peerA.id)).session.status).toBe('ready'),
+    )
+
+    // Also verify a detached top-level session (`start_session(..., detach: true)`): its initial
+    // turn has `report: false` and no `startedBy`, yet a steered `report: true` peer message
+    // reports back on turn end.
+    const detachedId = await sessions.startFromTool(peerA.id, {
+      prompt: 'Detached initial work',
+      options: {},
+      detach: true,
+      report: false,
+    })
+    expect(sessions.sessionInfo(detachedId)?.startedBy).toBeNull()
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
+    const detachedPrompt = fake.prompts[2]!
+
+    const detachedRes = await tools.call({ sessionId: peerA.id, project: dir }, 'send_message', {
+      id: detachedId,
+      text: 'Check status and report back',
+      report: true,
+      now: true,
+    })
+    expect(detachedRes.structuredContent).toEqual({ id: detachedId, delivered: 'steered' })
+
+    detachedPrompt.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(4))
+    expect(fake.prompts[3]!.text).toContain(detachedId)
+    fake.prompts[3]!.done.resolve({ stopReason: 'end_turn' })
+  })
+
+  it('fans out steered turn-end reports once per unique sender (keeping latest entry and ordering startedBy first)', async () => {
+    const { sessions, fake } = setup(true)
+    await sessions.load()
+
+    const peerA = await sessions.create({ agentId: 'codex', projectPath: dir, title: 'Peer A' })
+    const peerC = await sessions.create({ agentId: 'codex', projectPath: dir, title: 'Peer C' })
+    const target = await sessions.create({ agentId: 'codex', projectPath: dir, title: 'Target' })
+
+    // 1. Human turn with multiple steered peers + duplicate steers from Peer A.
+    await sessions.prompt(target.id, [{ type: 'text', text: 'Human work' }])
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    const targetTurn1 = fake.prompts[0]!
+
+    expect(
+      await sessions.sendFromTool(
+        target.id,
+        'Peer A steer 1',
+        { sessionId: peerA.id, title: 'Peer A' },
+        true,
+      ),
+    ).toEqual({ delivered: 'steered' })
+    expect(
+      await sessions.sendFromTool(
+        target.id,
+        'Peer C steer 1',
+        { sessionId: peerC.id, title: 'Peer C' },
+        true,
+      ),
+    ).toEqual({ delivered: 'steered' })
+    expect(
+      await sessions.sendFromTool(
+        target.id,
+        'Peer A steer 2',
+        { sessionId: peerA.id, title: 'Peer A' },
+        true,
+      ),
+    ).toEqual({ delivered: 'steered' })
+
+    const snap1 = await sessions.open(target.id)
+    const peerAEntries = snap1.entries.filter(
+      (entry) => entry.kind === 'user' && entry.from?.sessionId === peerA.id,
+    )
+    const peerCEntries = snap1.entries.filter(
+      (entry) => entry.kind === 'user' && entry.from?.sessionId === peerC.id,
+    )
+    expect(peerAEntries).toHaveLength(2)
+    expect(peerCEntries).toHaveLength(1)
+
+    targetTurn1.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
+
+    const aSnap = await sessions.open(peerA.id)
+    const cSnap = await sessions.open(peerC.id)
+    const aReports = aSnap.entries.filter(
+      (entry) => isReport(entry) && entry.from?.sessionId === target.id,
+    )
+    const cReports = cSnap.entries.filter(
+      (entry) => isReport(entry) && entry.from?.sessionId === target.id,
+    )
+    // Deduplicated per sender: Peer A gets one report referencing its latest steered entry.
+    expect(aReports).toHaveLength(1)
+    expect(aReports[0]!.kind === 'user' && aReports[0]!.from?.ended?.entryId).toBe(
+      peerAEntries[1]!.id,
+    )
+    expect(cReports).toHaveLength(1)
+    expect(cReports[0]!.kind === 'user' && cReports[0]!.from?.ended?.entryId).toBe(
+      peerCEntries[0]!.id,
+    )
+    fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+    fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () => {
+      expect((await sessions.open(peerA.id)).session.status).toBe('ready')
+      expect((await sessions.open(peerC.id)).session.status).toBe('ready')
+    })
+
+    // 2. Child session with `startedBy = peerA`: Peer C starts the turn with `report: true` AND
+    //    parent Peer A steers in with `report: true` AND Peer C also steers again -> both receive
+    //    one deduplicated report, with `startedBy` (Peer A) ordered first.
+    const childId = await sessions.startFromTool(peerA.id, {
+      prompt: 'Child init',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(4))
+    fake.prompts[3]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(childId)).session.status).toBe('ready'),
+    )
+
+    expect(
+      await sessions.sendFromTool(
+        childId,
+        'Peer C starts turn',
+        { sessionId: peerC.id, title: 'Peer C' },
+        false,
+      ),
+    ).toEqual({ delivered: 'sent' })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(5))
+    const childTurn2 = fake.prompts[4]!
+
+    expect(
+      await sessions.sendFromTool(
+        childId,
+        'Peer C follow-up steer',
+        { sessionId: peerC.id, title: 'Peer C' },
+        true,
+      ),
+    ).toEqual({ delivered: 'steered' })
+    expect(
+      await sessions.sendFromTool(
+        childId,
+        'Parent A follow-up steer',
+        { sessionId: peerA.id, title: 'Peer A' },
+        true,
+      ),
+    ).toEqual({ delivered: 'steered' })
+
+    const childSnap2 = await sessions.open(childId)
+    const latestChildC = childSnap2.entries
+      .filter((entry) => entry.kind === 'user' && entry.from?.sessionId === peerC.id)
+      .at(-1)!
+    const latestChildA = childSnap2.entries
+      .filter((entry) => entry.kind === 'user' && entry.from?.sessionId === peerA.id)
+      .at(-1)!
+
+    // Track delivery order by intercepting which acpSessionId receives the report prompt first.
+    const beforePrompts = fake.prompts.length
+    const peerAAcp = fake.prompts[1]!.acpSessionId
+    const peerCAcp = fake.prompts[2]!.acpSessionId
+    childTurn2.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(beforePrompts + 2))
+    expect(fake.prompts[beforePrompts]!.acpSessionId).toBe(peerAAcp)
+    expect(fake.prompts[beforePrompts + 1]!.acpSessionId).toBe(peerCAcp)
+
+    const aChildReports = (await sessions.open(peerA.id)).entries.filter(
+      (entry) => isReport(entry) && entry.from?.sessionId === childId,
+    )
+    const cChildReports = (await sessions.open(peerC.id)).entries.filter(
+      (entry) => isReport(entry) && entry.from?.sessionId === childId,
+    )
+    expect(aChildReports).toHaveLength(1)
+    expect(aChildReports[0]!.kind === 'user' && aChildReports[0]!.from?.ended?.entryId).toBe(
+      latestChildA.id,
+    )
+    expect(cChildReports).toHaveLength(1)
+    expect(cChildReports[0]!.kind === 'user' && cChildReports[0]!.from?.ended?.entryId).toBe(
+      latestChildC.id,
+    )
+    fake.prompts[beforePrompts]!.done.resolve({ stopReason: 'end_turn' })
+    fake.prompts[beforePrompts + 1]!.done.resolve({ stopReason: 'end_turn' })
+  })
+
+  it('respects report: false, self/cross-host guards, and preserves earlier report: true subscriptions on later report: false steers', async () => {
+    const { sessions, fake } = setup(true)
+    await sessions.load()
+
+    const peerA = await sessions.create({ agentId: 'codex', projectPath: dir, title: 'Peer A' })
+    const peerC = await sessions.create({ agentId: 'codex', projectPath: dir, title: 'Peer C' })
+    const target = await sessions.create({ agentId: 'codex', projectPath: dir, title: 'Target' })
+
+    // 1. Human turn with `report: false` steer, self steer, and cross-host steer -> zero reports.
+    await sessions.prompt(target.id, [{ type: 'text', text: 'Human work' }])
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    const turn1 = fake.prompts[0]!
+
+    expect(
+      await sessions.sendFromTool(
+        target.id,
+        'Silent peer note',
+        { sessionId: peerA.id, title: 'Peer A', report: false },
+        true,
+      ),
+    ).toEqual({ delivered: 'steered' })
+    expect(
+      await sessions.sendFromTool(
+        target.id,
+        'Self steer guard',
+        { sessionId: target.id, title: 'Target' },
+        true,
+      ),
+    ).toEqual({ delivered: 'steered' })
+    expect(
+      await sessions.sendFromTool(
+        target.id,
+        'Cross-host steer handled by SessionDispatcher',
+        { sessionId: peerC.id, title: 'Remote Peer', hostId: 'remote-host-1', hostName: 'Remote' },
+        true,
+      ),
+    ).toEqual({ delivered: 'steered' })
+
+    turn1.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(target.id)).session.status).toBe('ready'),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(fake.prompts).toHaveLength(1)
+    expect((await sessions.open(peerA.id)).entries).toEqual([])
+    expect((await sessions.open(peerC.id)).entries).toEqual([])
+
+    // 2. Peer A starts a turn with `report: true`, then both Peer C (`report: false`) and Peer A
+    //    (`report: false`) steer into it -> Peer A still gets its earlier promised report (pointing
+    //    at its `report: true` opening entry), while Peer C gets none.
+    expect(
+      await sessions.sendFromTool(
+        target.id,
+        'Peer A task expecting report',
+        { sessionId: peerA.id, title: 'Peer A' },
+        false,
+      ),
+    ).toEqual({ delivered: 'sent' })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    const turn2 = fake.prompts[1]!
+
+    const openingAEntry = (await sessions.open(target.id)).entries.find(
+      (entry) =>
+        entry.kind === 'user' &&
+        !entry.steered &&
+        entry.from?.sessionId === peerA.id &&
+        entry.from.report !== false,
+    )
+    expect(openingAEntry).toBeDefined()
+
+    expect(
+      await sessions.sendFromTool(
+        target.id,
+        'Peer C silent FYI',
+        { sessionId: peerC.id, title: 'Peer C', report: false },
+        true,
+      ),
+    ).toEqual({ delivered: 'steered' })
+    expect(
+      await sessions.sendFromTool(
+        target.id,
+        'Peer A silent FYI',
+        { sessionId: peerA.id, title: 'Peer A', report: false },
+        true,
+      ),
+    ).toEqual({ delivered: 'steered' })
+
+    turn2.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(fake.prompts).toHaveLength(3)
+
+    const peerAReports = (await sessions.open(peerA.id)).entries.filter(
+      (entry) => isReport(entry) && entry.from?.sessionId === target.id,
+    )
+    expect(peerAReports).toHaveLength(1)
+    expect(peerAReports[0]!.kind === 'user' && peerAReports[0]!.from?.ended?.entryId).toBe(
+      openingAEntry!.id,
+    )
+    expect((await sessions.open(peerC.id)).entries).toEqual([])
+    fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+  })
+
+  it('preserves bot_work/handoff reportTurn leak guards and stop_session report suppression for steered turns', async () => {
+    let ownedPair: { workId: string; callerId: string } | null = null
+    const { sessions, fake } = setup(true, undefined, {
+      botWorkReportsTo: (workId, callerId) =>
+        ownedPair !== null && ownedPair.workId === workId && ownedPair.callerId === callerId,
+      modeChoices: [
+        { value: 'read-only', name: 'Read-only' },
+        { value: 'workspace-write', name: 'Workspace write' },
+      ],
+    })
+    await sessions.load()
+
+    const bot = {
+      id: 'bot-b',
+      name: 'Bot B',
+      handle: 'bot-b',
+      agentId: 'codex' as const,
+      model: null,
+      effort: null,
+      description: '',
+      instructions: '',
+      grants: [],
+      limits: { maxConcurrent: 2, maxDaily: null, maxUnattendedRounds: 6 },
+      paused: false,
+      mainSessionId: null,
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const { sessionId: botMainId } = await sessions.createBotMainSession({
+      bot: bot as never,
+      workspaceDir: dir,
+      workspaceScoped: false,
+      title: 'Bot B Main',
+    })
+    const externalPeer = await sessions.create({
+      agentId: 'codex',
+      projectPath: dir,
+      title: 'External Peer',
+    })
+    const { sessionId: workId } = await sessions.createBotWorkSession({
+      projectPath: dir,
+      agentId: 'codex',
+      model: null,
+      prompt: 'Handoff work job',
+      title: 'Handoff Job',
+      level: 'read',
+      worktree: false,
+      bot: {
+        botId: 'bot-b',
+        role: 'work',
+        homeHostId: null,
+        requestId: 'req-handoff-steer',
+        sourceKind: 'handoff',
+      },
+      from: {
+        sessionId: botMainId,
+        title: 'Bot B Main',
+        bot: { id: 'bot-b', name: 'Bot B', level: 'read' },
+      },
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    const workTurn1 = fake.prompts[0]!
+
+    // 1. Steer from owning Bot with `botWorkReportsTo = false` (handoff/paused-bot defense-in-depth)
+    //    AND steer from an unrelated non-Bot peer: Bot B main must receive zero reportTurn leakage,
+    //    while the external peer still receives its steered completion report.
+    expect(
+      await sessions.sendFromTool(
+        workId,
+        'Owning bot steered follow-up',
+        {
+          sessionId: botMainId,
+          title: 'Bot B Main',
+          bot: { id: 'bot-b', name: 'Bot B', level: 'read' },
+        },
+        true,
+      ),
+    ).toEqual({ delivered: 'steered' })
+    expect(
+      await sessions.sendFromTool(
+        workId,
+        'External peer check',
+        { sessionId: externalPeer.id, title: 'External Peer' },
+        true,
+      ),
+    ).toEqual({ delivered: 'steered' })
+
+    workTurn1.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(fake.prompts).toHaveLength(2)
+    expect((await sessions.open(botMainId)).entries).toEqual([])
+    const extReports = (await sessions.open(externalPeer.id)).entries.filter(
+      (entry) => isReport(entry) && entry.from?.sessionId === workId,
+    )
+    expect(extReports).toHaveLength(1)
+    fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(externalPeer.id)).session.status).toBe('ready'),
+    )
+
+    // 2. When `botWorkReportsTo(workId, botMainId)` is true, even a steered follow-up without
+    //    `from.bot` does not emit a duplicate generic reportTurn to botMainId.
+    ownedPair = { workId, callerId: botMainId }
+    await sessions.prompt(workId, [{ type: 'text', text: 'Manual work turn' }])
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
+    const workTurn2 = fake.prompts[2]!
+    expect(
+      await sessions.sendFromTool(
+        workId,
+        'Bot-owned rework steer',
+        { sessionId: botMainId, title: 'Bot B Main' },
+        true,
+      ),
+    ).toEqual({ delivered: 'steered' })
+    workTurn2.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () => expect((await sessions.open(workId)).session.status).toBe('ready'))
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(fake.prompts).toHaveLength(3)
+    expect((await sessions.open(botMainId)).entries).toEqual([])
+
+    // 3. `stopFromTool` suppresses turn-end reports for all steered peers on the stopped turn.
+    const peerTarget = await sessions.create({
+      agentId: 'codex',
+      projectPath: dir,
+      title: 'Stop Target',
+    })
+    await sessions.prompt(peerTarget.id, [{ type: 'text', text: 'Running turn to stop' }])
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(4))
+    expect(
+      await sessions.sendFromTool(
+        peerTarget.id,
+        'Steered peer before stop',
+        { sessionId: externalPeer.id, title: 'External Peer' },
+        true,
+      ),
+    ).toEqual({ delivered: 'steered' })
+
+    await sessions.stopFromTool(peerTarget.id, true)
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(fake.prompts).toHaveLength(4)
+    expect(
+      (await sessions.open(externalPeer.id)).entries.filter(
+        (entry) => isReport(entry) && entry.from?.sessionId === peerTarget.id,
+      ),
+    ).toEqual([])
   })
 })

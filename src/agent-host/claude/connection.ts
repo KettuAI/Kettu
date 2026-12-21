@@ -15,6 +15,7 @@ import { canonicalClaudeModel } from '@shared/agents'
 import { carriedEffort, carriedLevel } from '@shared/effort'
 import { mcpCallOf } from '@shared/mcp-call'
 import type { Platform } from '@shared/platform'
+import { isTransientOrProxyNetworkError } from '../proxy-health'
 import type { ConfigOption, PendingElicitation, TokenTotals, ToolEntry } from '@shared/thread'
 import {
   AgentRequestError,
@@ -209,6 +210,16 @@ const TITLE_MINIMUM = 10
 const EXIT_WAIT_MS = 5_000
 /** 后台任务在回合间隙自然结束后，等待 Claude Code 推送唤醒回合的交接保护窗口时长（毫秒）。 */
 const WAKEUP_HANDOFF_MS = 1_500
+/**
+ * Maximum wait for `session_state_changed: idle` after a final `result` arrives before settling
+ * the turn anyway, preventing a permanent stall if the CLI suppresses or omits `idle`.
+ */
+const POST_RESULT_IDLE_MS = 2_000
+/**
+ * Maximum wait after a pre-steer result followed by an intermediate `idle` (or non-state CLI)
+ * for Claude Code to start the steered segment before falling back to settlement.
+ */
+const STEER_IDLE_GRACE_MS = 5_000
 /** The most of a task's output the board reads, which is the tail Claude Code itself answers. */
 const TASK_OUTPUT_LIMIT = 8 * 1024
 const AUTH_STATUS_MS = 10_000
@@ -333,6 +344,8 @@ export function isClaudeSignInError(
 ): boolean {
   if (hasQuotaOrRateLimitJsonError(text)) return false
   if (notice && notice !== text && hasQuotaOrRateLimitJsonError(notice)) return false
+  if (isTransientOrProxyNetworkError(text)) return false
+  if (notice && notice !== text && isTransientOrProxyNetworkError(notice)) return false
   return failure === 'authentication_failed' || SIGN_IN_TEXT.test(text)
 }
 
@@ -469,6 +482,22 @@ interface Turn {
   onActivity: (() => void) | null
   /** Claude Code started it between Kettu's turns, so its end goes to the host as an effect. */
   byAgent: boolean
+  /** Steered user message UUIDs injected into this turn and not yet finished by a non-aborted result. */
+  pendingSteers: Set<string>
+  /**
+   * True after a pre-steer abort or a completed result whose `user_message_uuid(s)` excluded a
+   * pending steer: prevents an intermediate `idle` or `!session.busy` from ending the turn early.
+   */
+  awaitingSteer: boolean
+  /**
+   * True once a final `result` for this turn has arrived and only `session_state_changed: idle`
+   * (or the post-result idle ceiling) remains before settlement.
+   */
+  resultSettling: boolean
+  /** Ceiling timer settling `resultSettling` when `session_state_changed: idle` never arrives. */
+  resultIdleTimer: ReturnType<typeof setTimeout> | null
+  /** Grace timer settling `awaitingSteer` after an intermediate `idle` if no steered turn starts. */
+  steerIdleTimer: ReturnType<typeof setTimeout> | null
 }
 
 interface Session {
@@ -604,7 +633,30 @@ function newTurn(
     onText: null,
     onActivity: null,
     byAgent: false,
+    pendingSteers: new Set(),
+    awaitingSteer: false,
+    resultSettling: false,
+    resultIdleTimer: null,
+    steerIdleTimer: null,
   }
+}
+
+/** Extracts client user-message UUIDs that a Claude Code `result` frame reports consuming. */
+function resultMessageUuids(result: ResultMessage): string[] {
+  const uuids: string[] = []
+  if (Array.isArray(result.user_message_uuids)) {
+    for (const id of result.user_message_uuids) {
+      if (typeof id === 'string' && id.length > 0 && !uuids.includes(id)) uuids.push(id)
+    }
+  }
+  if (
+    typeof result.user_message_uuid === 'string' &&
+    result.user_message_uuid.length > 0 &&
+    !uuids.includes(result.user_message_uuid)
+  ) {
+    uuids.push(result.user_message_uuid)
+  }
+  return uuids
 }
 
 function tokenTotals(usage: {
@@ -937,6 +989,10 @@ export const CLAUDE_PROMPT_SUGGESTIONS_MIN_VERSION = '2.1.280'
 export interface ClaudeConnectionOptions {
   /** 覆盖后台任务结束后的唤醒交接保护窗口时长（毫秒），供测试注入。 */
   wakeupHandoffMs?: number
+  /** Override the post-result wait ceiling for `session_state_changed: idle` (ms), for tests. */
+  postResultIdleMs?: number
+  /** Override the intermediate-`idle` grace window while awaiting a steered segment (ms), for tests. */
+  steerIdleGraceMs?: number
 }
 
 export class ClaudeConnection implements AgentConnection {
@@ -964,6 +1020,8 @@ export class ClaudeConnection implements AgentConnection {
   private account: string | null = null
   private readonly terminalCommands: TerminalCommands
   private readonly wakeupHandoffMs: number
+  private readonly postResultIdleMs: number
+  private readonly steerIdleGraceMs: number
 
   constructor(
     private readonly context: HostedContext,
@@ -976,6 +1034,8 @@ export class ClaudeConnection implements AgentConnection {
       context.hooks.log(level, message),
     )
     this.wakeupHandoffMs = options?.wakeupHandoffMs ?? WAKEUP_HANDOFF_MS
+    this.postResultIdleMs = options?.postResultIdleMs ?? POST_RESULT_IDLE_MS
+    this.steerIdleGraceMs = options?.steerIdleGraceMs ?? STEER_IDLE_GRACE_MS
   }
 
   get isClosed(): boolean {
@@ -1020,7 +1080,10 @@ export class ClaudeConnection implements AgentConnection {
     for (const session of this.sessions.values()) {
       const turn = session.turn
       session.turn = null
-      turn?.reject(this.closedError())
+      if (turn) {
+        this.clearTurnTimers(turn)
+        turn.reject(this.closedError())
+      }
       void this.stop(session)
     }
     this.sessions.clear()
@@ -2118,6 +2181,7 @@ export class ClaudeConnection implements AgentConnection {
    */
   private stop(session: Session): Promise<void> {
     this.clearWakeupHandoff(session)
+    if (session.turn) this.clearTurnTimers(session.turn)
     session.stoppedTasks.clear()
     session.pluginCheckedTools.clear()
     const { query, input, process: child } = session
@@ -2173,6 +2237,7 @@ export class ClaudeConnection implements AgentConnection {
     if (!turn) return
     if (!current && session.query) return
     session.turn = null
+    this.clearTurnTimers(turn)
     if (this.done) turn.reject(this.closedError())
     else if (turn.cancelled) turn.resolve(this.turnResult(turn, 'cancelled'))
     else if (turn.error) turn.reject(turn.error)
@@ -2217,7 +2282,9 @@ export class ClaudeConnection implements AgentConnection {
         this.publishCommands(session)
         // 后台任务 / Monitor 完成后 Claude Code 可能在不重发 session_state_changed: running 的情况下
         // 直接以 system/init 启动后续回合（即便上一轮结束前已发过 idle 使 session.busy 为 false）。
-        if (
+        if (turn && (turn.awaitingSteer || turn.resultSettling)) {
+          this.noteTurnResumedActivity(turn)
+        } else if (
           !turn &&
           !session.options.hidden &&
           (session.busy ||
@@ -2233,11 +2300,35 @@ export class ClaudeConnection implements AgentConnection {
       } else if (system.subtype === 'session_state_changed') {
         session.states = true
         session.busy = system.state !== 'idle'
-        if (system.state === 'running' && turn) turn.running = true
-        else if (system.state === 'running' && !session.options.hidden) {
-          turn = this.agentTurn(session)
+        if (system.state === 'running') {
+          if (turn) {
+            turn.running = true
+            if (turn.awaitingSteer || turn.resultSettling) {
+              this.noteTurnResumedActivity(turn)
+            }
+          } else if (!session.options.hidden) {
+            this.agentTurn(session)
+          }
+        } else if (system.state === 'requires_action') {
+          if (turn) {
+            turn.running = true
+            if (turn.awaitingSteer || turn.resultSettling) {
+              this.noteTurnResumedActivity(turn)
+            }
+          }
+        } else if (system.state === 'idle' && turn?.running) {
+          if (
+            !turn.cancelled &&
+            (turn.awaitingSteer || (!turn.resultSettling && turn.pendingSteers.size > 0))
+          ) {
+            // An intermediate `idle` right after a steer or pre-steer segment must not end the
+            // turn prematurely; wait briefly for Claude Code to start the steered turn.
+            turn.awaitingSteer = true
+            this.armSteerIdleTimer(session, turn)
+          } else {
+            this.settle(session)
+          }
         }
-        if (system.state === 'idle' && turn?.running) this.settle(session)
         return
       } else if (system.subtype === 'task_started' && typeof system.task_id === 'string') {
         if (system.task_type === 'local_agent' || typeof system.subagent_type === 'string') {
@@ -2260,6 +2351,17 @@ export class ClaudeConnection implements AgentConnection {
         turn &&
         !user.parent_tool_use_id &&
         !user.agent_id &&
+        user.isReplay &&
+        typeof user.uuid === 'string' &&
+        turn.pendingSteers.has(user.uuid) &&
+        (turn.awaitingSteer || turn.resultSettling)
+      ) {
+        this.noteTurnResumedActivity(turn)
+      }
+      if (
+        turn &&
+        !user.parent_tool_use_id &&
+        !user.agent_id &&
         Array.isArray(user.message.content) &&
         user.message.content.some((block) => block.type === 'tool_result')
       ) {
@@ -2271,6 +2373,9 @@ export class ClaudeConnection implements AgentConnection {
       const synthetic = assistant.message.model === SYNTHETIC_MODEL
       if (!turn && top && !synthetic && !session.options.hidden) {
         turn = this.agentTurn(session)
+      }
+      if (turn && top && !synthetic && (turn.awaitingSteer || turn.resultSettling)) {
+        this.noteTurnResumedActivity(turn)
       }
       if (synthetic || assistant.error) {
         const text = assistant.message.content
@@ -2341,6 +2446,15 @@ export class ClaudeConnection implements AgentConnection {
         turn = this.agentTurn(session)
       }
       if (turn && top) {
+        if (
+          (turn.awaitingSteer || turn.resultSettling) &&
+          event.message?.model !== SYNTHETIC_MODEL &&
+          (event.type === 'message_start' ||
+            event.type === 'content_block_start' ||
+            event.type === 'content_block_delta')
+        ) {
+          this.noteTurnResumedActivity(turn)
+        }
         if (event.type === 'message_start') {
           if (event.message?.model === SYNTHETIC_MODEL) {
             turn.lastReply = null
@@ -2605,6 +2719,18 @@ export class ClaudeConnection implements AgentConnection {
     // A steered turn runs on after the part the steering stopped, so its latest result says.
     const aborted =
       result.terminal_reason === 'aborted_streaming' || result.terminal_reason === 'aborted_tools'
+    const resultUuids = resultMessageUuids(result)
+    if (!aborted) {
+      if (resultUuids.length > 0) {
+        for (const uuid of resultUuids) turn.pendingSteers.delete(uuid)
+      } else {
+        // Older CLIs without `user_message_uuid(s)` cannot distinguish pre-steer from post-steer
+        // completed results, so a non-aborted result completes any pending steers.
+        turn.pendingSteers.clear()
+      }
+    }
+    const waitingForSteer =
+      !turn.cancelled && turn.pendingSteers.size > 0 && (aborted || resultUuids.length > 0)
     turn.error = null
     if (turn.cancelled || aborted) {
       turn.stopReason = 'cancelled'
@@ -2635,6 +2761,26 @@ export class ClaudeConnection implements AgentConnection {
       }
       turn.stopReason = 'end_turn'
     }
+    if (waitingForSteer) {
+      // Do not settle on an aborted pre-steer segment or on a completed result whose explicit
+      // `user_message_uuid(s)` proves it finished before an injected steer was consumed.
+      turn.lastReply = null
+      turn.resultSettling = false
+      turn.awaitingSteer = true
+      if (turn.resultIdleTimer) {
+        clearTimeout(turn.resultIdleTimer)
+        turn.resultIdleTimer = null
+      }
+      if (!session.states || !session.busy) {
+        this.armSteerIdleTimer(session, turn)
+      }
+      return
+    }
+    turn.awaitingSteer = false
+    if (turn.steerIdleTimer) {
+      clearTimeout(turn.steerIdleTimer)
+      turn.steerIdleTimer = null
+    }
     // 不发送状态事件的旧版 CLI、收到 result 时已处于 idle 的会话、主动中断的回合，
     // 以及仍有活跃后台任务/子代理（可能延后 idle）的回合，都在 result 到达时立即结算。
     if (
@@ -2644,7 +2790,84 @@ export class ClaudeConnection implements AgentConnection {
       (!aborted && session.mapper.holdsIdleBack())
     ) {
       this.settle(session)
+      return
     }
+    turn.resultSettling = true
+    this.armResultIdleTimer(session, turn)
+  }
+
+  private clearTurnTimers(turn: Turn): void {
+    if (turn.resultIdleTimer) {
+      clearTimeout(turn.resultIdleTimer)
+      turn.resultIdleTimer = null
+    }
+    if (turn.steerIdleTimer) {
+      clearTimeout(turn.steerIdleTimer)
+      turn.steerIdleTimer = null
+    }
+  }
+
+  private noteTurnResumedActivity(turn: Turn): void {
+    turn.awaitingSteer = false
+    turn.resultSettling = false
+    this.clearTurnTimers(turn)
+  }
+
+  private armResultIdleTimer(session: Session, turn: Turn): void {
+    if (turn.resultIdleTimer) {
+      clearTimeout(turn.resultIdleTimer)
+      turn.resultIdleTimer = null
+    }
+    if (this.done || this.postResultIdleMs <= 0) return
+    const timer = setTimeout(() => {
+      if (turn.resultIdleTimer !== timer) return
+      turn.resultIdleTimer = null
+      if (
+        this.done ||
+        this.sessions.get(session.id) !== session ||
+        session.turn !== turn ||
+        !turn.resultSettling ||
+        turn.awaitingSteer
+      ) {
+        return
+      }
+      this.context.hooks.log(
+        'warn',
+        `Claude Code session ${session.id} did not emit session_state_changed: idle within ${this.postResultIdleMs}ms after result; settling turn`,
+      )
+      this.settle(session)
+    }, this.postResultIdleMs)
+    timer.unref?.()
+    turn.resultIdleTimer = timer
+  }
+
+  private armSteerIdleTimer(session: Session, turn: Turn): void {
+    if (turn.steerIdleTimer) {
+      clearTimeout(turn.steerIdleTimer)
+      turn.steerIdleTimer = null
+    }
+    if (this.done || this.steerIdleGraceMs <= 0) return
+    const timer = setTimeout(() => {
+      if (turn.steerIdleTimer !== timer) return
+      turn.steerIdleTimer = null
+      if (
+        this.done ||
+        this.sessions.get(session.id) !== session ||
+        session.turn !== turn ||
+        !turn.awaitingSteer
+      ) {
+        return
+      }
+      turn.awaitingSteer = false
+      turn.pendingSteers.clear()
+      this.context.hooks.log(
+        'warn',
+        `Claude Code session ${session.id} stayed idle for ${this.steerIdleGraceMs}ms while awaiting steered follow-up; settling turn`,
+      )
+      this.settle(session)
+    }, this.steerIdleGraceMs)
+    timer.unref?.()
+    turn.steerIdleTimer = timer
   }
 
   private turnResult(turn: Turn, stopReason: PromptResult['stopReason']): PromptResult {
@@ -2656,6 +2879,10 @@ export class ClaudeConnection implements AgentConnection {
     const turn = session.turn
     if (!turn) return
     session.turn = null
+    this.clearTurnTimers(turn)
+    turn.resultSettling = false
+    turn.awaitingSteer = false
+    turn.pendingSteers.clear()
     for (const delivery of session.mapper.workSettled()) this.deliver(delivery)
     if (turn.error && !turn.cancelled) {
       // A turn that failed to sign in reopens its query, which reads the sign-in again.
@@ -3022,16 +3249,23 @@ export class ClaudeConnection implements AgentConnection {
     return uuid
   }
 
-  private startTurn(session: Session, texts: string[] | null): Promise<PromptResult> {
+  private startTurn(
+    session: Session,
+    texts: string[] | null,
+  ): { promise: Promise<PromptResult>; joined: boolean; wasSettling: boolean } {
     const current = session.turn
     // A prompt that crossed a turn Claude Code started joins it, as Claude Code runs them as one.
     if (current?.byAgent && texts === null) {
+      const wasSettling = current.resultSettling
       current.byAgent = false
+      current.resultSettling = false
+      this.clearTurnTimers(current)
       this.tellTurn(session, { kind: 'agentTurn', phase: 'joined' })
-      return new Promise((resolve, reject) => {
+      const promise = new Promise<PromptResult>((resolve, reject) => {
         current.resolve = resolve
         current.reject = reject
       })
+      return { promise, joined: true, wasSettling }
     }
     if (current) {
       throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
@@ -3040,7 +3274,7 @@ export class ClaudeConnection implements AgentConnection {
       session.turn = newTurn(resolve, reject, texts)
     })
     this.flushWakeupHandoff(session)
-    return promise
+    return { promise, joined: false, wasSettling: false }
   }
 
   /**
@@ -3132,8 +3366,12 @@ export class ClaudeConnection implements AgentConnection {
     }
     // Hand off synchronously to `startTurn` with no await gap so `cancel()` always sees one.
     if (this.pendingPrompts.get(sessionId) === pending) this.pendingPrompts.delete(sessionId)
-    const turn = this.startTurn(session, null)
+    const { promise: turn, joined, wasSettling } = this.startTurn(session, null)
     const uuid = this.send(session, prompt)
+    if (joined && session.turn) {
+      session.turn.pendingSteers.add(uuid)
+      if (wasSettling) session.turn.awaitingSteer = true
+    }
     sent?.(uuid)
     // Asked now, not after the turn: a long run would otherwise keep the raw message as its title.
     void this.title(session)
@@ -3172,7 +3410,7 @@ export class ClaudeConnection implements AgentConnection {
       }
       signal.throwIfAborted()
       const texts: string[] = []
-      const turn = this.startTurn(session, texts)
+      const turn = this.startTurn(session, texts).promise
       session.turn!.onText = onText
       signal.addEventListener('abort', cancel, { once: true })
       this.send(session, prompt)
@@ -3307,7 +3545,7 @@ export class ClaudeConnection implements AgentConnection {
     }
     if (this.pendingPrompts.get(sessionId) === pending) this.pendingPrompts.delete(sessionId)
     const texts: string[] = []
-    const turn = this.startTurn(session, texts)
+    const turn = this.startTurn(session, texts).promise
     if (session.turn && options?.onActivity) session.turn.onActivity = options.onActivity
     this.send(session, typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt)
     const result = await turn
@@ -3328,8 +3566,24 @@ export class ClaudeConnection implements AgentConnection {
     prompt: readonly PromptBlock[],
   ): Promise<'injected' | 'promptRequired'> {
     const session = this.sessions.get(sessionId)
-    if (!session?.turn || !session.input) return 'promptRequired'
-    this.send(session, prompt, 'now')
+    if (
+      this.done ||
+      !session?.turn ||
+      !session.input ||
+      !session.query ||
+      session.stale ||
+      session.turn.cancelled ||
+      session.turn.texts !== null ||
+      session.turn.resultSettling ||
+      (session.process &&
+        (session.process.exitCode !== null ||
+          session.process.signalCode !== null ||
+          session.process.stdin?.writableEnded === true))
+    ) {
+      return 'promptRequired'
+    }
+    const uuid = this.send(session, prompt, 'now')
+    session.turn.pendingSteers.add(uuid)
     return 'injected'
   }
 
@@ -3345,9 +3599,21 @@ export class ClaudeConnection implements AgentConnection {
     }
     const session = this.sessions.get(sessionId)
     if (!session?.turn || !session.query) return
-    session.turn.cancelled = true
+    const turn = session.turn
+    const wasSettling = turn.resultSettling
+    turn.cancelled = true
+    turn.awaitingSteer = false
+    turn.pendingSteers.clear()
+    this.clearTurnTimers(turn)
+    if (wasSettling) {
+      this.settle(session)
+      return
+    }
     this.context.hooks.traffic('out', { method: 'interrupt', sessionId })
     await session.query.interrupt()
+    if (session.turn === turn && !session.busy) {
+      this.settle(session)
+    }
   }
 
   async stopTask(sessionId: string, taskId: string): Promise<void> {
@@ -4041,6 +4307,9 @@ export class ClaudeConnection implements AgentConnection {
     }
     if (answer === 'cancelled' || 'values' in answer)
       return permissionResult(null, input, permission)
+    if ('unsupported' in answer) {
+      return { behavior: 'deny', message: answer.unsupported, toolUseID }
+    }
     let answers: Record<string, string>
     if ('answers' in answer) {
       answers = questionAnswers(questions, answer.answers)
@@ -4130,8 +4399,9 @@ export class ClaudeConnection implements AgentConnection {
         },
         signal,
       )
-      if (answer === 'cancelled' || 'answers' in answer) result = { action: 'cancel' }
-      else if ('values' in answer) result = { action: 'accept', content: answer.values }
+      if (answer === 'cancelled' || 'answers' in answer || 'unsupported' in answer) {
+        result = { action: 'cancel' }
+      } else if ('values' in answer) result = { action: 'accept', content: answer.values }
       else result = { action: answer.optionId === 'accept' ? 'accept' : 'decline' }
     } catch {
       // Withdrawn: the SDK no longer waits for the answer.

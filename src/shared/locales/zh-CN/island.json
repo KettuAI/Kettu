@@ -92,7 +92,6 @@
     "unread": "已完成",
     "idle": "已结束",
     "limited": "{{window}}限额用完了",
-    "subagents_one": "{{count}} 个子智能体在运行",
     "subagents_other": "{{count}} 个子智能体在运行",
     "origin": "想打开 {{origin}}",
     "app": "想使用 {{app}}",
@@ -127,7 +126,6 @@
     "setup": "想使用你的电脑",
     "fileAccess": "需要 macOS 文件访问权限",
     "step": "需要你操作一步",
-    "decision_one": "方案待选 · {{count}} 个选项",
     "decision_other": "方案待选 · {{count}} 个选项",
     "other": "在 Kettu 里等你处理",
     "originDecision": {

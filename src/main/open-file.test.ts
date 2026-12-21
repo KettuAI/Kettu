@@ -410,4 +410,124 @@ describe('showLocalItem', () => {
     await showLocalItem(outsideFile, { showItemInFolder })
     expect(showItemInFolder).toHaveBeenCalledWith(outsideFile)
   })
+
+  it('allows registered local WSL 2 UNC paths on Windows while rejecting unregistered distros, remote UNC, executables, and escapes (#8273)', async () => {
+    const allowedWslDistros = new Set(['ubuntu-26.04'])
+    const fileStat = vi.fn(async () => ({
+      isFile: () => true,
+      isDirectory: () => false,
+      mode: 0o666,
+    }))
+    const openPath = vi.fn<(file: string) => Promise<string>>(async () => '')
+
+    // Allowed: regular files (.png, .mp4, .mjs) under a registered local WSL 2 distro on win32,
+    // including canonical \\?\UNC\wsl$\ realpath outputs normalized back to \\wsl.localhost\.
+    await openLocalFile('\\\\wsl.localhost\\Ubuntu-26.04\\home\\dev\\shot.png', {
+      platform: 'win32',
+      allowedWslDistros,
+      withinRoot: '\\\\wsl.localhost\\Ubuntu-26.04\\home\\dev',
+      stat: fileStat,
+      realpath: async (p) => p.replace(/^\\\\wsl\.localhost\\/i, '\\\\?\\UNC\\wsl$\\'),
+      openPath,
+    })
+    await openLocalFile('\\\\wsl.localhost\\Ubuntu-26.04\\home\\dev\\script.mjs', {
+      platform: 'win32',
+      allowedWslDistros,
+      stat: fileStat,
+      realpath: async (p) => p,
+      openPath,
+    })
+
+    expect(openPath).toHaveBeenNthCalledWith(
+      1,
+      '\\\\wsl.localhost\\Ubuntu-26.04\\home\\dev\\shot.png',
+    )
+    expect(openPath).toHaveBeenNthCalledWith(
+      2,
+      '\\\\wsl.localhost\\Ubuntu-26.04\\home\\dev\\script.mjs',
+    )
+
+    // Rejected: unregistered distro, remote UNC share, spoofed host, legacy \\wsl$ direct input,
+    // blocked executables on WSL, non-Windows platforms, and symlink escapes to another host/distro.
+    openPath.mockClear()
+    for (const blocked of [
+      '\\\\wsl.localhost\\Debian\\home\\dev\\shot.png',
+      '\\\\evil\\share\\shot.png',
+      '\\\\wsl.localhost.evil.com\\Ubuntu-26.04\\home\\dev\\shot.png',
+      '\\\\wsl$\\Ubuntu-26.04\\home\\dev\\shot.png',
+      '\\\\wsl.localhost\\Ubuntu-26.04\\home\\dev\\run.exe',
+      '\\\\wsl.localhost\\Ubuntu-26.04\\home\\dev\\run.js',
+      '\\\\wsl.localhost\\Ubuntu-26.04\\home\\dev\\run.sh',
+    ]) {
+      await expect(
+        openLocalFile(blocked, {
+          platform: 'win32',
+          allowedWslDistros,
+          stat: fileStat,
+          realpath: async (p) => p,
+          openPath,
+        }),
+      ).rejects.toThrow()
+    }
+
+    // Symlink inside allowed WSL root pointing to remote UNC or outside withinRoot must fail.
+    await expect(
+      openLocalFile('\\\\wsl.localhost\\Ubuntu-26.04\\home\\dev\\link.png', {
+        platform: 'win32',
+        allowedWslDistros,
+        withinRoot: '\\\\wsl.localhost\\Ubuntu-26.04\\home\\dev',
+        stat: fileStat,
+        realpath: async (p) => (p.endsWith('link.png') ? '\\\\evil\\share\\link.png' : p),
+        openPath,
+      }),
+    ).rejects.toThrow()
+    await expect(
+      openLocalFile('\\\\wsl.localhost\\Ubuntu-26.04\\home\\dev\\escape.png', {
+        platform: 'win32',
+        allowedWslDistros,
+        withinRoot: '\\\\wsl.localhost\\Ubuntu-26.04\\home\\dev',
+        stat: fileStat,
+        realpath: async (p) =>
+          p.endsWith('escape.png') ? '\\\\wsl.localhost\\Ubuntu-26.04\\home\\other\\secret.png' : p,
+        openPath,
+      }),
+    ).rejects.toThrow()
+
+    // Non-Windows platforms must never accept Windows WSL UNC paths.
+    await expect(
+      openLocalFile('\\\\wsl.localhost\\Ubuntu-26.04\\home\\dev\\shot.png', {
+        platform: 'darwin',
+        allowedWslDistros,
+        stat: fileStat,
+        realpath: async (p) => p,
+        openPath,
+      }),
+    ).rejects.toThrow()
+    expect(openPath).not.toHaveBeenCalled()
+
+    // showLocalItem enforces the same registered-distro and withinRoot boundaries.
+    const showItemInFolder = vi.fn()
+    await showLocalItem('\\\\wsl.localhost\\Ubuntu-26.04\\home\\dev\\sub\\clip.mp4', {
+      platform: 'win32',
+      allowedWslDistros,
+      withinRoot: '\\\\wsl.localhost\\Ubuntu-26.04\\home\\dev',
+      realpath: async (p) => p.replace(/^\\\\wsl\.localhost\\/i, '\\\\?\\UNC\\wsl$\\'),
+      showItemInFolder,
+    })
+    expect(showItemInFolder).toHaveBeenCalledWith(
+      '\\\\wsl.localhost\\Ubuntu-26.04\\home\\dev\\sub\\clip.mp4',
+    )
+
+    showItemInFolder.mockClear()
+    await expect(
+      showLocalItem('\\\\wsl.localhost\\Debian\\home\\dev\\clip.mp4', {
+        platform: 'win32',
+        allowedWslDistros,
+        withinRoot: '\\\\wsl.localhost\\Ubuntu-26.04\\home\\dev',
+        realpath: async (p) => p,
+        showItemInFolder,
+      }),
+    ).rejects.toThrow()
+    expect(showItemInFolder).not.toHaveBeenCalled()
+  })
 })

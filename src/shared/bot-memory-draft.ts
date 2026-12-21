@@ -33,16 +33,30 @@ export function isBotMemoryLoading(params: {
 }
 
 /**
- * Prevents async `memory.get` responses from hydrating over in-progress user input or re-hydrating
- * an already-loaded entry.
+ * Decides whether an async `memory.get` response should hydrate the editor draft:
+ * - First load of an entry (`hydratedKey !== entryKey`): hydrates unless the user already edited.
+ * - Background refresh of an already-hydrated entry (`hydratedKey === entryKey`): syncs the draft
+ *   only when no save is in flight and the local draft still matches `previousBaseline`, so
+ *   read-only previews stay up to date without marking the editor dirty or overwriting newer text,
+ *   while active user edits are preserved.
  */
 export function shouldHydrateBotMemory(params: {
   entryKey: string
   hydratedKey: string | null
   userEdited: boolean
   found: boolean
+  previousBaseline?: BotMemoryDraftFields | null
+  draft?: BotMemoryDraftFields
+  submitting?: boolean
 }): boolean {
-  return params.found && !params.userEdited && params.hydratedKey !== params.entryKey
+  if (!params.found || params.submitting) return false
+  if (params.hydratedKey !== params.entryKey) {
+    return !params.userEdited
+  }
+  if (params.previousBaseline == null || params.draft === undefined) {
+    return false
+  }
+  return isBotMemoryDraftEqual(params.draft, params.previousBaseline)
 }
 
 export function isBotMemoryDraftEqual(a: BotMemoryDraftFields, b: BotMemoryDraftFields): boolean {

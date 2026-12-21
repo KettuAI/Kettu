@@ -15,15 +15,23 @@ export const HOVER_COLLISION_AVOIDANCE = {
   fallbackAxisSide: 'none',
 } as const
 
+const DESKTOP_HOVER_COLLISION_PADDING = { top: 40, right: 8, bottom: 8, left: 8 } as const
+
 /** 桌面端与网页端通用的悬停预览碰撞内边距，顶部避开窗口控制栏，左右与底部保留 8px 留白。 */
 export function hoverCollisionPadding():
-  number | { top: number; right: number; bottom: number; left: number } {
+  | number
+  | {
+      readonly top: number
+      readonly right: number
+      readonly bottom: number
+      readonly left: number
+    } {
   const desktop =
     typeof window !== 'undefined' &&
     typeof window.kettu === 'object' &&
     window.kettu !== null &&
     window.kettu.client !== 'web'
-  return desktop ? { top: 40, right: 8, bottom: 8, left: 8 } : 8
+  return desktop ? DESKTOP_HOVER_COLLISION_PADDING : 8
 }
 
 /** 支持从 DOM 元素、Ref 或虚拟锚点对象中提取用于查找最近会话列容器的宿主元素。 */

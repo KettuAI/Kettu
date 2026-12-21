@@ -4585,6 +4585,19 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
       done?.()
     }
 
+    const codexMode: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'workspace-write',
+      choices: [
+        { value: 'read-only', name: 'Read only' },
+        { value: 'workspace-write', name: 'Workspace write' },
+        { value: 'agent', name: 'Auto' },
+        { value: 'agent-full-access', name: 'Full access' },
+      ],
+    }
     const connection = {
       isClosed: false,
       closed: new Promise<void>(() => {}),
@@ -4592,11 +4605,13 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
       unregister: () => {},
       newSession: async () => ({
         sessionId: `acp-7976-${++acpSeq}`,
-        config: [],
+        config: [structuredClone(codexMode)],
         commands: [],
       }),
-      loadSession: async () => ({ config: [], commands: [] }),
-      setConfigOption: async () => [],
+      loadSession: async () => ({ config: [structuredClone(codexMode)], commands: [] }),
+      setConfigOption: async (_acpId: string, optionId: string, value: string | boolean) => [
+        { ...structuredClone(codexMode), ...(optionId === 'mode' ? { value } : {}) },
+      ],
       prompt: async (acpId: string, blocks: Array<{ type: string; text?: string }>) => {
         const text = blocks.map((b) => b.text ?? '').join('\n')
         promptsByAcp.set(acpId, [...(promptsByAcp.get(acpId) ?? []), text])

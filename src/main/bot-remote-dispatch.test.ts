@@ -273,7 +273,7 @@ describe('dispatchRemoteBotSession', () => {
     expect(callHost).not.toHaveBeenCalled()
   })
 
-  it('preserves full-access permissionMode for handoff dispatches while keeping non-full handoffs scoped (#5780)', async () => {
+  it('forwards native permissionMode and narrowed mode for trusted handoff dispatches while keeping external/routine sources scoped (#5780, #6722)', async () => {
     const callHost = vi.fn<
       (
         hostId: string,
@@ -300,12 +300,15 @@ describe('dispatchRemoteBotSession', () => {
     expect(fullPayload?.permissionMode).toBe('full-access')
     expect(fullPayload?.worktree).toEqual({ base: 'HEAD' })
 
-    // Non-full handoff stays scope-gated without forwarding an owner permissionMode.
+    // Non-full trusted handoffs forward matching native permissionMode (auto / accept-edits)
+    // and narrowed mode, while still refusing older hosts without SESSION_SCOPE_FEATURE.
     callHost.mockClear()
     const autoHandoff = await dispatchRemoteBotSession({
       call: makeCall({
+        agentId: 'claude-code',
         scope: { level: 'commands', web: true },
         permissionMode: 'auto',
+        mode: 'acceptEdits',
         worktree: true,
         bot: {
           ...makeCall().bot,
@@ -317,8 +320,75 @@ describe('dispatchRemoteBotSession', () => {
     })
     expect(autoHandoff.ok).toBe(true)
     const autoPayload = callHost.mock.calls[0]?.[2] as Record<string, unknown> | undefined
-    expect(autoPayload?.permissionMode).toBeUndefined()
+    expect(autoPayload?.permissionMode).toBe('accept-edits')
+    expect(autoPayload?.scope).toEqual({ level: 'edit', web: true })
+    expect(autoPayload?.options).toMatchObject({ mode: 'acceptEdits' })
     expect(autoPayload?.worktree).toEqual({ base: 'HEAD' })
+
+    // Widening mode on a handoff dispatch never escalates permissionMode.
+    callHost.mockClear()
+    const clampedHandoff = await dispatchRemoteBotSession({
+      call: makeCall({
+        agentId: 'claude-code',
+        scope: { level: 'commands', web: true },
+        permissionMode: 'auto',
+        mode: 'bypassPermissions',
+        worktree: true,
+        bot: {
+          ...makeCall().bot,
+          sourceKind: 'handoff',
+        },
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost,
+    })
+    expect(clampedHandoff.ok).toBe(true)
+    const clampedPayload = callHost.mock.calls[0]?.[2] as Record<string, unknown> | undefined
+    expect(clampedPayload?.permissionMode).toBe('auto')
+
+    // Non-full handoffs still fail closed against older remote hosts lacking SESSION_SCOPE_FEATURE.
+    callHost.mockClear()
+    const oldHostHandoff = await dispatchRemoteBotSession({
+      call: makeCall({
+        agentId: 'claude-code',
+        scope: { level: 'commands', web: true },
+        permissionMode: 'auto',
+        worktree: true,
+        bot: {
+          ...makeCall().bot,
+          sourceKind: 'handoff',
+        },
+      }),
+      host: makeHost([LOAD_FEATURE]),
+      callHost,
+    })
+    expect(oldHostHandoff.ok).toBe(false)
+    expect(callHost).not.toHaveBeenCalled()
+
+    // External channel/webhook and routine dispatches stay strictly scope-gated without forwarding
+    // an owner permissionMode or explicit mode.
+    for (const sourceKind of ['channel', 'webhook', 'routine'] as const) {
+      callHost.mockClear()
+      const res = await dispatchRemoteBotSession({
+        call: makeCall({
+          agentId: 'claude-code',
+          scope: { level: 'commands', web: true },
+          permissionMode: 'full-access',
+          mode: 'bypassPermissions',
+          worktree: true,
+          bot: {
+            ...makeCall().bot,
+            sourceKind,
+          },
+        }),
+        host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+        callHost,
+      })
+      expect(res.ok).toBe(true)
+      const payload = callHost.mock.calls[0]?.[2] as Record<string, unknown> | undefined
+      expect(payload?.permissionMode).toBeUndefined()
+      expect((payload?.options as Record<string, unknown> | undefined)?.mode).toBeUndefined()
+    }
   })
 
   it('narrows explicit read-only mode to read scope and skips worktree allocation (#5701)', async () => {

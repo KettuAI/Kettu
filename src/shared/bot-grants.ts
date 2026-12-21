@@ -234,6 +234,57 @@ export function workflowPermissionOfGrantLevel(level: BotGrantLevel): WorkflowPe
   return 'ask'
 }
 
+/**
+ * Caps a routine's requested `permissionMode` against a Bot's effective grant level for the
+ * target (`'full'` for the Bot's own workspace, or the target project/folder grant level).
+ * Returns `null` when the routine follows its scope sandbox (`requested == null`) or when the
+ * Bot holds no grant for the target (`grantLevel === null`, failing closed).
+ */
+export function capBotRoutinePermissionMode(
+  requested: WorkflowPermissionMode | null | undefined,
+  grantLevel: BotGrantLevel | null,
+): WorkflowPermissionMode | null {
+  if (!requested || grantLevel === null) return null
+  const cappedLevel = minGrantLevel(grantLevel, grantLevelOfWorkflowPermission(requested))
+  return workflowPermissionOfGrantLevel(cappedLevel)
+}
+
+/** Whether `mode` fits within a Bot's target `grantLevel` without exceeding its ceiling. */
+export function botRoutinePermissionAllowed(
+  mode: WorkflowPermissionMode,
+  grantLevel: BotGrantLevel | null,
+): boolean {
+  if (grantLevel === null) return false
+  return RANK[grantLevelOfWorkflowPermission(mode)] <= RANK[grantLevel]
+}
+
+/**
+ * Resolves the effective permission level for a trusted `handoff_to_bot` workspace session:
+ * - Ignores the target Bot's historical main-chat runtime mode so a stale `default` main chat
+ *   never locks handoffs down to read-only.
+ * - Honors an explicit Bot-level pin (`targetChatLevel`) when configured on the target Bot.
+ * - Otherwise (unpinned / "Follow agent default"), uses the higher of the target Bot's highest
+ *   place grant and its configured fallback level (`targetConfiguredLevel`).
+ * - Strictly fails closed by intersecting with `callerLevel`, any explicit `levelCap`, and any
+ *   explicit `requestedMode` (never escalating beyond either side's ceiling).
+ */
+export function resolveBotHandoffWorkspaceLevel(params: {
+  callerLevel: BotGrantLevel
+  targetChatLevel?: BotGrantLevel
+  targetConfiguredLevel: BotGrantLevel
+  targetGrants: readonly BotGrant[]
+  targetAgentId: AgentId
+  levelCap?: BotGrantLevel | null
+  requestedMode?: string | null
+}): BotGrantLevel {
+  const targetBase =
+    params.targetChatLevel !== undefined
+      ? params.targetChatLevel
+      : maxGrantLevel(params.targetConfiguredLevel, highestGrantLevel(params.targetGrants))
+  const modeLevel = requestedModeGrantLevel(params.targetAgentId, params.requestedMode)
+  return minGrantLevel(params.callerLevel, targetBase, params.levelCap, modeLevel)
+}
+
 /** A Routines-style scope level for a non-full level. */
 export function scopeLevelOf(level: Exclude<BotGrantLevel, 'full'>): PermissionScope['level'] {
   return level === 'write' ? 'edit' : level

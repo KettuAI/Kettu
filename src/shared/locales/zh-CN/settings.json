@@ -60,7 +60,9 @@
     "defaultAgent": {
       "name": "默认智能体",
       "description": "新建会话时默认使用的智能体。",
-      "askEachTime": "每次询问"
+      "askEachTime": "每次询问",
+      "disabledFallback": "默认智能体已停用，新建会话暂用 {{fallback}}；重新启用后自动恢复。",
+      "disabledNoFallback": "默认智能体已停用，当前没有其他可用智能体；重新启用后自动恢复。"
     },
     "newSessionList": {
       "name": "新会话页输入框下面",
@@ -105,7 +107,7 @@
     },
     "continueAfterLimit": {
       "name": "套餐限额重置后自动继续",
-      "description": "被套餐限额停下的会话，在窗口重置后自己接着做。",
+      "description": "被套餐限额停下的会话，在窗口重置后自己接着做。为避免冷缓存全量重写消耗大量额度，当上下文达到 150k tokens 且重置时提示词缓存已过期，会自动暂停续跑。",
       "keywords": "套餐 限额 重置 自动继续 session"
     },
     "promptSuggestions": {
@@ -448,7 +450,7 @@
       "name": "应用图标",
       "description": "显示在程序坞和 Kettu 应用内。默认不修改 .app 应用包以保持严格签名完整，可按需开启下方访达同步。",
       "descriptionWindows": "显示在任务栏、窗口和 Kettu 应用内。",
-      "descriptionLinux": "显示在任务栏、窗口和 Kettu 应用内。",
+      "descriptionLinux": "显示在 Dock、任务栏、窗口和 Kettu 应用内。部分 Linux 桌面环境的 Dock 图标可能需要重启应用后刷新。",
       "syncBundleTitle": "同时同步到访达与应用中心",
       "syncBundleDescription": "向 Kettu.app 写入自定义图标元数据，使访达、应用中心和聚焦搜索也显示所选图标。会影响严格签名校验（codesign --strict），自动更新后将在下次启动时自动补刷；关闭或切回默认图标时还原。系统图标缓存可能略有延迟。",
       "syncBundleKeywords": "访达 应用中心 启动台 应用程序 安装包 图标 同步 finder applications launchpad spotlight app bundle icon",
@@ -677,6 +679,13 @@
       "name": "多电脑置顶位置",
       "description": "显示全部电脑时，置顶的项目和会话归在各自电脑下，或汇总到侧边栏顶部。",
       "keywords": "侧边栏 置顶 全局置顶 全局 按电脑 电脑 顶部 多电脑 sidebar pinned global host",
+      "byHost": "按电脑",
+      "global": "全局顶部"
+    },
+    "sidebarBots": {
+      "name": "Bot 位置",
+      "description": "显示全部电脑时，将 Bot 留在各自电脑下，或汇总到侧边栏顶部。",
+      "keywords": "侧边栏 Bot 位置 全局顶部 按电脑 置顶 电脑 顶部 多电脑 sidebar bots placement global host",
       "byHost": "按电脑",
       "global": "全局顶部"
     },
@@ -1443,7 +1452,22 @@
       "environmentNote": "填入 URL 前，将优先使用环境变量代理，未设置时跟随系统代理。",
       "browserFollowNote": "内置浏览器默认跟随系统代理；如需单独指定或关闭浏览器代理，请前往<link>浏览器 › 代理</link>。",
       "browserOverriddenDirectNote": "内置浏览器当前已单独设为「不使用代理」，不受此处设置与系统代理影响。前往<link>浏览器 › 代理</link>调整。",
-      "browserOverriddenCustomNote": "内置浏览器当前已使用独立自定义代理（{{url}}），不受此处设置与系统代理影响。前往<link>浏览器 › 代理</link>调整。"
+      "browserOverriddenCustomNote": "内置浏览器当前已使用独立自定义代理（{{url}}），不受此处设置与系统代理影响。前往<link>浏览器 › 代理</link>调整。",
+      "test": {
+        "button": "测试连接",
+        "testing": "正在测试代理连接…",
+        "hint": "检测代理服务当前是否可连接。",
+        "reachable": "已连接到 {{url}}（{{ms}} ms）",
+        "direct": "当前未检测到环境或系统代理（直连网络）",
+        "unreachable": "无法连接到 {{url}}（{{reason}}）",
+        "reasons": {
+          "refused": "连接被拒绝",
+          "timedOut": "连接超时",
+          "dns": "域名解析失败",
+          "network": "网络不可达",
+          "generic": "连接失败"
+        }
+      }
     },
     "report": {
       "name": "报告问题",
@@ -1508,6 +1532,12 @@
       "choose": "选择…",
       "reset": "恢复默认"
     },
+    "scratchSessionSubdirs": {
+      "name": "为每个会话创建独立 scratch-* 子目录",
+      "description": "默认按会话创建独立的 scratch-* 子目录隔离文件；关闭后新建无项目会话将直接使用所选目录（多会话共用同一目录时可能发生文件覆盖；无项目导入产物与 Bot 脱离转无项目仍保持独立子目录隔离）。",
+      "keywords": "无项目 scratch 子目录 直用 共用目录 隔离 覆盖 subfolder direct",
+      "directWarning": "关闭后，多个无项目会话将共用所选目录，并发运行时可能互相覆盖文件。无项目导入产物与 Bot 脱离转无项目仍会创建独立 scratch-* 子目录。"
+    },
     "dataFolder": {
       "name": "数据文件夹",
       "description": "设置和会话索引。",
@@ -1568,7 +1598,6 @@
       "dialogTitle_other": "移除全部 {{count}} 个会话？",
       "dialogDescription": "侧边栏会变空；智能体各自的对话记录还在，之后可以在侧边栏项目菜单里重新导入。",
       "removed": "已从 Kettu 中移除所有会话",
-      "confirm_one": "移除 {{count}} 个会话",
       "confirm_other": "移除 {{count}} 个会话"
     },
     "groups": {
@@ -1618,15 +1647,19 @@
       "commandsAndRoles": "自定义命令",
       "limits": "限额"
     },
+    "order": {
+      "name": "智能体顺序",
+      "caption": "拖动调整顺序，菜单中按此顺序显示",
+      "keywords": "顺序 排序 拖动 拖拽 移动 菜单 order sort reorder drag",
+      "move": "移动{{name}}（拖动或 Alt+↑/↓）"
+    },
     "commandsAndRoles": {
       "commandsName": "自定义命令",
       "commandsDescription": "来自本机 Kettu 命令文件夹的 Markdown 斜杠命令。插件提供的命令展示在对应插件的市场详情页中。",
       "rolesName": "自定义角色",
       "rolesDescription": "来自本机 Kettu 角色文件夹的可复用会话角色。插件提供的角色展示在对应插件的市场详情页中。",
       "keywords": "命令 角色 斜杠 提示词 markdown 文件夹 自定义 commands roles",
-      "commandsCount_one": "{{count}} 条命令",
       "commandsCount_other": "{{count}} 条命令",
-      "rolesCount_one": "{{count}} 个角色",
       "rolesCount_other": "{{count}} 个角色",
       "none": "文件夹中还没有内容",
       "show": "展开列表",
@@ -1803,7 +1836,6 @@
       "check": "检查更新",
       "checking": "正在检查…",
       "checkedAgo": "{{ago}}检查过",
-      "checkedAgoUpdates_one": "{{ago}}检查过 · {{count}} 个可更新",
       "checkedAgoUpdates_other": "{{ago}}检查过 · {{count}} 个可更新",
       "justChecked_other": "刚刚检查 · {{count}} 个可更新",
       "allCurrent": "刚刚检查 · 都是最新",
@@ -2962,6 +2994,36 @@
       "officialGroupLabel": "优质中继池",
       "communityGroupLabel": "赞助中继池"
     },
+    "workspaces": {
+      "group": "工作区",
+      "description": "将多台已配对电脑保存为命名分组（如 Company、Home），在侧边栏一键整组切换。",
+      "keywords": "工作区 主机分组 多机 切换 公司 家里 电脑 workspaces",
+      "note": "工作区仅在本机保存用于快速切换视图。删除工作区只移除分组本身，不会解绑电脑，也不会删除任何项目或会话。",
+      "newButton": "新建工作区",
+      "emptyTitle": "还没有工作区",
+      "emptyHint": "把公司或家里的多台电脑保存为工作区，在侧边栏一键切换。",
+      "createTitle": "新建工作区",
+      "createDescription": "输入名称并勾选包含的已配对电脑；同一台电脑可以同时属于多个工作区。",
+      "nameLabel": "工作区名称",
+      "namePlaceholder": "例如：Company",
+      "invalidName": "请输入有效的工作区名称。",
+      "membersLabel": "包含电脑",
+      "selectAtLeastOne": "请至少选择一台电脑。",
+      "selectedCount_other": "已选择 {{count}} 台电脑",
+      "createAction": "创建",
+      "activeBadge": "当前",
+      "memberSep": "、",
+      "noPairedMembers": "暂无已配对的成员电脑",
+      "rename": "重命名 {{name}}",
+      "membersButton_other": "{{count}} 台电脑",
+      "membersGroupLabel": "{{name}} 包含的电脑",
+      "keepOneMember": "至少保留一台电脑，或直接删除该工作区。",
+      "deleteButton": "删除 {{name}}",
+      "deleteTitle": "删除工作区“{{name}}”？",
+      "deleteBody": "将从此电脑移除该工作区分组。若当前正处于此工作区，侧边栏会切回「全部电脑」。",
+      "deleteKeepsHosts": "所有已配对电脑、项目和会话",
+      "deleteConfirm": "删除"
+    },
     "naming": {
       "group": "名称",
       "name": "本机显示为",
@@ -3333,7 +3395,7 @@
         "data": "同时删掉它的会话和设置",
         "dataHint": "删掉 {{name}} 上的 {{folder}} 和日志，也就是那里 Kettu 的会话、设置和身份。",
         "body": "会从 {{name}} 卸载 Kettu，这台电脑也不再记着它；和它配对的其他设备也连不上它了。",
-        "turns_one": "这一轮正在 {{name}} 上运行，会被停掉：",
+        "turnsSingle": "这一轮正在 {{name}} 上运行，会被停掉：",
         "turns_other": "这些轮次正在 {{name}} 上运行，会被停掉：",
         "activeWork": "以下正在 {{name}} 上运行的会话、内置终端或后台进程会被停掉：",
         "confirm": "卸载并移除",
@@ -3696,7 +3758,6 @@
         "permissionsRequired": "需要授权 · 前往市场授予屏幕录制与辅助功能权限",
         "off": "已关闭 · 前往市场开启后允许已配对设备查看或控制桌面",
         "ready": "已就绪 · 已配对设备可查看并控制此桌面",
-        "connected_one": "连接中 · 当前 {{count}} 台设备正在查看",
         "connected_other": "连接中 · 当前 {{count}} 台设备正在查看"
       }
     },
@@ -5701,7 +5762,7 @@
       "ownRelayProbeFailed": "无法连接自建中继，未能检测同步能力",
       "officialProHint": "登录账号后即可使用官方云端",
       "relayPushName": "在线设备中继热推",
-      "relayPushDesc": "已配对且在线的电脑之间直接经加密中继推送变更通知，几秒内完成对齐。",
+      "relayPushDesc": "在已启用云同步存储后端的基础上，经加密中继向同时在线的已配对电脑发送变更唤醒通知，几秒内触发拉取对齐。",
       "ownRelayStorageDescStateful": "端到端加密库固定绑定在「{{relay}}」，中继优先级调整或故障切换不会迁移或漂移同步库。",
       "ownRelayStatefulNote": "配置同步是有状态的加密存储库，将固定绑定在你选定的自建中继上，不会随中继故障切换自动漂移。",
       "syncSupportedBadge": "支持同步",
@@ -5751,14 +5812,12 @@
       "proTitle": "端到端加密云同步现已向所有账号免费开放",
       "proDesc": "登录即可启用 Kettu Cloud 零知识加密云库（Free 1 GB / Pro 20 GB），也可直接使用下方的自建 Relay 或第三方存储后端插件。",
       "signedOutTitle": "登录免费启用 Kettu Cloud 云同步，或选用自建存储后端",
-      "signedOutDesc": "所有 Kettu 账号均可免费使用端到端加密云同步（Free 1 GB / Pro 20 GB）；在本地模式下也可直接选用自建 Relay 或第三方存储后端插件。",
+      "signedOutDesc": "配置同步需要先启用存储后端：登录 Kettu 账号即可免费使用 Kettu Cloud 端到端加密云同步（Free 1 GB / Pro 20 GB），或在本地模式下配置自建 Relay、第三方存储后端插件（Git / WebDAV / S3）。",
       "signInAction": "登录 Kettu 账号",
       "useOwnRelay": "使用自建 Relay 同步",
       "upgradePro": "管理存储空间",
       "browsePlugins": "浏览第三方同步后端插件",
       "availableGroup": "无需登录也能用",
-      "relaySyncName": "在线电脑间经中继实时同步",
-      "relaySyncDesc": "当你的两台已配对电脑同时在线时，经中继端到端加密同步配置变更。",
       "pluginBackendName": "自选存储后端插件（Git / WebDAV / S3）",
       "pluginBackendDesc": "通过同一套 Sync Provider 与 E2EE 加密内核，将加密密文存到你自己的私有 Git 仓库、WebDAV 或对象存储。",
       "pluginBackendInstalledDesc_other": "已检测到 {{count}} 个存储后端插件，选择一个即可继续初始化端到端加密同步。",
@@ -5910,6 +5969,10 @@
         "name": "显示或隐藏侧边栏",
         "description": "展开或收起左侧侧边栏。"
       },
+      "toggleSidePanel": {
+        "name": "显示或隐藏侧边面板",
+        "description": "展开或收起右侧侧边面板。"
+      },
       "toggleAlwaysOnTop": {
         "name": "切换窗口置顶",
         "description": "将主窗口置顶于其他应用窗口之上，或取消置顶。"
@@ -6036,6 +6099,7 @@
       "titleLabel": "角色名称",
       "titlePlaceholder": "例如：代码审查员",
       "titleRequired": "请填写角色名称。",
+      "titleTooLong": "角色名称不能超过 {{max}} 个字符。",
       "slugLabel": "标识（slug）",
       "slugPlaceholder": "例如：code-reviewer",
       "slugHint": "保存路径：marketplace/roles/{{file}}",
@@ -6044,6 +6108,7 @@
       "slugExists": "已存在同名 slug 的自定义角色。",
       "descriptionLabel": "简介",
       "descriptionPlaceholder": "一句话说明该角色的用途（显示在角色菜单中）",
+      "descriptionTooLong": "简介不能超过 {{max}} 个字符。",
       "agentLabel": "推荐智能体",
       "followSession": "跟随当前会话",
       "modelLabel": "推荐模型",

@@ -54,6 +54,8 @@ export function hydrateDraftMentions(draft: string): void {
 
 /** Puts mentions back after a send that failed; one the draft names by the same word is kept. */
 export function restoreDraftMentions(draft: string, items: readonly PluginMentionRef[]): void {
+  if (items.length === 0) return
+  hydrateDraftMentions(draft)
   const now = draftMentions(draft)
   const words = new Set(now.map((item) => item.word))
   setDraftMentions(draft, [...items.filter((item) => !words.has(item.word)), ...now])

@@ -27,6 +27,7 @@ import {
   Globe02Icon,
   Idea01Icon,
   Image01Icon,
+  LinkSquare02Icon,
   Note01Icon,
   PlayIcon,
   PlugSocketIcon,
@@ -41,8 +42,8 @@ import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import {
-  botChats,
-  botRequestChatSession,
+  botChatOfSession,
+  botRequestSourceChat,
   botSpaceBreadcrumbs,
   botSpaceFolderParent,
   type BotMemoryProposal,
@@ -67,7 +68,13 @@ import {
 } from '@shared/media'
 import type { MemoryEntry } from '@shared/memory'
 import { guardBotMemoryMutation, switchBotLayerToBuiltinOnHost } from '@shared/bot-memory-access'
+import {
+  resolveBotMemoryTotalCount,
+  shouldShowBotMemoryLoadMore,
+  shouldUseRemoteBotMemorySearch,
+} from '@shared/bot-memory-list'
 import { BUILTIN_MEMORY_BACKEND_ID } from '@shared/plugin-memory'
+import { mapWslPathToWindows } from '@shared/wsl-path'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
@@ -77,7 +84,12 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import type { DocumentFailure } from '@renderer/features/files/document-failure'
 import type { Picture } from '@renderer/features/files/file-preview'
-import { hostFilePath, showFileInManager } from '@renderer/features/files/operations'
+import {
+  hostFilePath,
+  openFileInDefaultApp,
+  showFileInManager,
+} from '@renderer/features/files/operations'
+import { useLocalWslDistroForHost } from '@renderer/features/files/wsl-local'
 import { Markdown } from '@renderer/features/session/markdown'
 import { playerFailure } from '@renderer/features/session/media/failure'
 import { playOneAtATime } from '@renderer/features/session/media/playback'
@@ -168,18 +180,16 @@ function useChatNameOf(bot: BotView): (sessionId: string | null) => string | nul
   const { t } = useTranslation('bots')
   const botRequests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
   return useMemo(() => {
-    const chats = botChats(bot)
     return (sessionId: string | null): string | null => {
       if (!sessionId) return null
-      const chat = chats.find((item) => item.sessionId === sessionId)
+      const chat = botChatOfSession(bot, sessionId)
       if (chat) return chat.title || (chat.kind === 'main' ? t('chats.main') : t('chats.untitled'))
       const request = botRequests.find((item) => item.sessionId === sessionId)
       if (request) {
         if (request.source.kind === 'channel' && request.source.channelTitle) {
           return request.source.channelTitle
         }
-        const from = botRequestChatSession(bot, request)
-        const owner = chats.find((item) => item.sessionId === from)
+        const owner = botRequestSourceChat(bot, request)
         if (owner) {
           return owner.title || (owner.kind === 'main' ? t('chats.main') : t('chats.untitled'))
         }
@@ -305,10 +315,23 @@ export function BotMemorySection({
   }, [bot.id, canAccessHost, home, memoryChanges, isExternal, isReady])
 
   const trimmedQuery = query.trim()
-  const useRemoteSearch = canAccessHost && isExternal && isReady
+  const handleQueryChange = useCallback((next: string) => {
+    setQuery(next)
+    if (next.trim() === '') {
+      setDebouncedQuery('')
+    }
+  }, [])
+  const useRemoteSearch = shouldUseRemoteBotMemorySearch({
+    canAccessHost,
+    isReady,
+    isExternal,
+    hasMore: Boolean(pageMeta?.hasMore),
+    loadedCount: entries?.length ?? 0,
+    total: pageMeta?.total,
+  })
   useEffect(() => {
     if (!useRemoteSearch) return
-    if (trimmedQuery === debouncedQuery) return
+    if (trimmedQuery === debouncedQuery || trimmedQuery === '') return
     const timer = window.setTimeout(
       () => setDebouncedQuery(trimmedQuery),
       EXTERNAL_MEMORY_SEARCH_DEBOUNCE_MS,
@@ -316,9 +339,11 @@ export function BotMemorySection({
     return () => window.clearTimeout(timer)
   }, [trimmedQuery, debouncedQuery, useRemoteSearch])
 
+  const effectiveRemoteQuery = trimmedQuery === '' ? '' : debouncedQuery
+  const pendingDebounce = useRemoteSearch && trimmedQuery !== '' && trimmedQuery !== debouncedQuery
   const searchKey =
-    useRemoteSearch && debouncedQuery !== ''
-      ? `${bot.id}\n${memoryChanges}\n${debouncedQuery}`
+    useRemoteSearch && effectiveRemoteQuery !== ''
+      ? `${bot.id}\n${memoryChanges}\n${effectiveRemoteQuery}`
       : null
 
   useEffect(() => {
@@ -328,7 +353,7 @@ export function BotMemorySection({
     const seq = ++searchSeqRef.current
     hostAt(liveAccess.homeHostId, 'memory.query', {
       scope: { layer: 'bot', botId: bot.id },
-      query: debouncedQuery,
+      query: effectiveRemoteQuery,
       offset: 0,
       limit: EXTERNAL_MEMORY_PAGE_SIZE,
     }).then(
@@ -355,7 +380,7 @@ export function BotMemorySection({
     return () => {
       searchSeqRef.current += 1
     }
-  }, [bot.id, debouncedQuery, offlineHost, searchKey])
+  }, [bot.id, effectiveRemoteQuery, offlineHost, searchKey])
 
   const sorted = useMemo(
     () =>
@@ -364,10 +389,10 @@ export function BotMemorySection({
   )
   const activeSearchResult =
     searchKey !== null && searchResult?.key === searchKey ? searchResult : null
-  const searching = searchKey !== null && activeSearchResult === null
+  const searching = pendingDebounce || (searchKey !== null && activeSearchResult === null)
   const shown = useMemo(() => {
     if (useRemoteSearch) {
-      if (debouncedQuery !== '') return activeSearchResult?.items ?? []
+      if (trimmedQuery !== '') return activeSearchResult?.items ?? []
       return sorted
     }
     const q = trimmedQuery.toLowerCase()
@@ -375,14 +400,17 @@ export function BotMemorySection({
     return sorted.filter((entry) =>
       [entry.title, entry.description, entry.body].some((text) => text.toLowerCase().includes(q)),
     )
-  }, [useRemoteSearch, debouncedQuery, activeSearchResult, sorted, trimmedQuery])
+  }, [useRemoteSearch, activeSearchResult, sorted, trimmedQuery])
 
-  const activeHasMore =
-    canAccessHost && isExternal
-      ? debouncedQuery !== ''
-        ? Boolean(activeSearchResult?.hasMore)
-        : Boolean(pageMeta?.hasMore)
-      : false
+  const activeHasMore = shouldShowBotMemoryLoadMore({
+    canAccessHost,
+    isReady,
+    hasQuery: trimmedQuery !== '',
+    useRemoteSearch,
+    searching,
+    listHasMore: Boolean(pageMeta?.hasMore),
+    searchHasMore: Boolean(activeSearchResult?.hasMore),
+  })
 
   const handleLoadMore = async () => {
     if (loadingMore || !activeHasMore) return
@@ -394,7 +422,7 @@ export function BotMemorySection({
         const currentItems = activeSearchResult?.items ?? []
         const page = await hostAt(liveAccess.homeHostId, 'memory.query', {
           scope: { layer: 'bot', botId: bot.id },
-          query: debouncedQuery,
+          query: effectiveRemoteQuery,
           offset: currentItems.length,
           limit: EXTERNAL_MEMORY_PAGE_SIZE,
         })
@@ -521,7 +549,10 @@ export function BotMemorySection({
   const loaded = entries !== undefined
   const isEmpty = loaded && entries.length === 0 && proposals.length === 0 && trimmedQuery === ''
   const showOfflineEmpty = !canAccessHost && !loaded && proposals.length === 0
-  const totalCount = isExternal && pageMeta?.total !== undefined ? pageMeta.total : sorted.length
+  const totalCount = resolveBotMemoryTotalCount({
+    total: pageMeta?.total,
+    loadedCount: sorted.length,
+  })
 
   const degradedTitleKey =
     botStatus.state === 'needs_setup'
@@ -621,7 +652,7 @@ export function BotMemorySection({
         <>
           <ColumnSearch
             value={query}
-            onChange={setQuery}
+            onChange={handleQueryChange}
             placeholder={
               hasSemantic
                 ? t('memory.semanticSearchPlaceholder', { name: bot.name })
@@ -718,7 +749,12 @@ export function BotMemorySection({
               {!searching && !activeSearchResult?.error && shown.length === 0 && trimmedQuery && (
                 <div className="kbp-none-v">
                   <p>{t('memory.noMatchQuery', { query: trimmedQuery })}</p>
-                  <Button type="button" variant="ghost" size="sm" onClick={() => setQuery('')}>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => handleQueryChange('')}
+                  >
                     {t('memory.clearSearch')}
                   </Button>
                 </div>
@@ -1243,14 +1279,15 @@ export function BotSpacePreview({
   currentFolder: string | null
   onBack: () => void
 }) {
-  const { t } = useTranslation('bots')
+  const { t } = useTranslation(['bots', 'files'])
   const home = useBotsStore((s) => s.homes?.[bot.id] ?? null)
   const revealWorkspace = useBotsStore((s) => s.revealWorkspace)
   const readWorkspaceFile = useBotsStore((s) => s.readWorkspaceFile)
   const listSpace = useBotsStore((s) => s.listSpace)
   const spaceList = useSpaceStore((s) => s.lists[bot.id])
   const externalHost = root ? hostOfPath(root) : home
-  const canReveal = !isWeb && externalHost === null
+  const wslDistro = useLocalWslDistroForHost(externalHost)
+  const canReveal = !isWeb && (externalHost === null || wslDistro !== null)
   const canDownload = !root || isWeb || externalHost !== null
   const previewKey = root ? `${root}\0${entry.path}` : entry.path
   const now = useNow()
@@ -1368,21 +1405,80 @@ export function BotSpacePreview({
     sessionId,
   ])
 
+  const resolveLocalPaths = (
+    targetRel: string,
+    workspaceRoot?: string | null,
+  ): { file: string; withinRoot: string } | null => {
+    if (!canReveal) return null
+    if (root) {
+      const hostTarget = hostFilePath(root, targetRel)
+      const hostRoot = hostPath(root)
+      if (externalHost === null) return { file: hostTarget, withinRoot: hostRoot }
+      if (!wslDistro) return null
+      const file = mapWslPathToWindows(hostTarget, wslDistro)
+      const withinRoot = mapWslPathToWindows(hostRoot, wslDistro)
+      return file && withinRoot ? { file, withinRoot } : null
+    }
+    const baseRoot = workspaceRoot ?? spaceList?.displayPath ?? null
+    if (!baseRoot) return null
+    const hostTarget = hostFilePath(baseRoot, targetRel)
+    if (externalHost === null) return { file: hostTarget, withinRoot: baseRoot }
+    if (!wslDistro) return null
+    const file = mapWslPathToWindows(hostTarget, wslDistro)
+    const withinRoot = mapWslPathToWindows(baseRoot, wslDistro)
+    return file && withinRoot ? { file, withinRoot } : null
+  }
+
   const reveal = (path?: string) => {
     if (!canReveal) return
+    const targetRel = path ?? entry.path
     if (root) {
-      const targetRel = path ?? entry.path
-      showFileInManager(hostFilePath(root, targetRel), {
+      const resolved = resolveLocalPaths(targetRel)
+      if (!resolved) return
+      showFileInManager(resolved.file, {
         projectPath: root,
         relativePath: targetRel,
         ...(sessionId ? { sessionId } : {}),
       })
       return
     }
+    if (externalHost !== null && wslDistro) {
+      const resolved = resolveLocalPaths(
+        targetRel,
+        preview?.key === previewKey ? preview.data?.workspacePath : null,
+      )
+      if (!resolved) {
+        toast(t('space.revealFailed'), undefined, { tone: 'warning' })
+        return
+      }
+      void window.kettu.shell
+        .showItem(resolved.file, resolved.withinRoot)
+        .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+      return
+    }
     revealWorkspace(bot.id, path)
       .then((res) => {
         if (!res.ok) toast(t('space.revealFailed'), undefined, { tone: 'warning' })
       })
+      .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+  }
+
+  const openWithDefault = () => {
+    const resolved = resolveLocalPaths(
+      entry.path,
+      preview?.key === previewKey ? preview.data?.workspacePath : null,
+    )
+    if (!resolved) return
+    if (root) {
+      openFileInDefaultApp(resolved.file, {
+        projectPath: root,
+        relativePath: entry.path,
+        ...(sessionId ? { sessionId } : {}),
+      })
+      return
+    }
+    void window.kettu.shell
+      .openFile(resolved.file, resolved.withinRoot)
       .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
   }
 
@@ -1571,10 +1667,24 @@ export function BotSpacePreview({
     })
   }
 
+  const canOpenDefault = resolveLocalPaths(entry.path, data?.workspacePath ?? null) !== null
+
   const renderFallbackActions = () => (
     <div className="kbs-preview__state-acts">
+      {canOpenDefault && (
+        <Button type="button" size="sm" onClick={openWithDefault}>
+          <Glyph icon={LinkSquare02Icon} size={14} data-icon="inline-start" />
+          <span>{t('files:preview.openWithDefault')}</span>
+        </Button>
+      )}
       {canDownload && (
-        <Button type="button" size="sm" disabled={downloading} onClick={() => void downloadFile()}>
+        <Button
+          type="button"
+          size="sm"
+          variant={canOpenDefault ? 'ghost' : 'default'}
+          disabled={downloading}
+          onClick={() => void downloadFile()}
+        >
           <Glyph icon={Download01Icon} size={14} data-icon="inline-start" />
           <span>{downloading ? t('space.downloading') : downloadLabel}</span>
         </Button>
@@ -1663,6 +1773,24 @@ export function BotSpacePreview({
                     <Glyph icon={Download01Icon} size={14} />
                   </TooltipTrigger>
                   <TooltipContent>{downloadLabel}</TooltipContent>
+                </Tooltip>
+              )}
+              {canOpenDefault && (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={t('files:preview.openWithDefault')}
+                        onClick={openWithDefault}
+                      />
+                    }
+                  >
+                    <Glyph icon={LinkSquare02Icon} size={14} />
+                  </TooltipTrigger>
+                  <TooltipContent>{t('files:preview.openWithDefault')}</TooltipContent>
                 </Tooltip>
               )}
               {canReveal && (
@@ -1885,12 +2013,32 @@ export function BotSpaceFooter({
   const home = useBotsStore((s) => s.homes?.[botId] ?? null)
   const list = useSpaceStore((s) => s.lists[botId])
   const revealWorkspace = useBotsStore((s) => s.revealWorkspace)
-  const canReveal = !isWeb && home === null
+  const listSpace = useBotsStore((s) => s.listSpace)
+  const wslDistro = useLocalWslDistroForHost(home)
+  const canReveal = !isWeb && (home === null || wslDistro !== null)
   const totalCount =
     (list?.notes.length ?? 0) + (list?.inbox.length ?? 0) + (list?.temp.length ?? 0)
 
   const reveal = () => {
     if (!canReveal) return
+    if (home !== null && wslDistro) {
+      void (async () => {
+        const displayPath = list?.displayPath ?? (await listSpace(botId)).displayPath
+        if (!displayPath) {
+          toast(t('space.revealFailed'), undefined, { tone: 'warning' })
+          return
+        }
+        const rawTarget = currentFolder ? hostFilePath(displayPath, currentFolder) : displayPath
+        const mappedTarget = mapWslPathToWindows(rawTarget, wslDistro)
+        const mappedRoot = mapWslPathToWindows(displayPath, wslDistro)
+        if (!mappedTarget || !mappedRoot) {
+          toast(t('space.revealFailed'), undefined, { tone: 'warning' })
+          return
+        }
+        await window.kettu.shell.showItem(mappedTarget, mappedRoot)
+      })().catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+      return
+    }
     revealWorkspace(botId, currentFolder ?? undefined)
       .then((res) => {
         if (!res.ok) toast(t('space.revealFailed'), undefined, { tone: 'warning' })

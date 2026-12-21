@@ -13,8 +13,14 @@
 //   ---
 //   You prepare releases. Never publish without asking.
 
-import { stringify } from 'yaml'
 import type { RoleSuggests } from '@shared/agent-host'
+import {
+  formatRoleMarkdown,
+  ROLE_DESCRIPTION_CHARS,
+  ROLE_FILE_BYTES,
+  ROLE_SUGGESTION_CHARS,
+  ROLE_TITLE_CHARS,
+} from '@shared/role-editor-draft'
 import { names, oneLine, readFrontMatter, type CommandNeeds } from '../commands/format'
 
 export interface RoleDefinition {
@@ -32,10 +38,7 @@ export interface RoleDefinition {
 export type ParsedRole = { ok: true; role: RoleDefinition } | { ok: false; reason: string }
 
 /** Instructions go into every session's system prompt and the sessions index, so they stay short. */
-export const ROLE_FILE_BYTES = 32 * 1024
-export const ROLE_TITLE_CHARS = 100
-export const ROLE_DESCRIPTION_CHARS = 500
-export const ROLE_SUGGESTION_CHARS = 200
+export { ROLE_DESCRIPTION_CHARS, ROLE_FILE_BYTES, ROLE_SUGGESTION_CHARS, ROLE_TITLE_CHARS }
 
 function suggestion(data: Record<string, unknown>, key: keyof RoleSuggests): string | undefined {
   const value = data[key]
@@ -91,30 +94,31 @@ export function parseRole(text: string): ParsedRole {
  * losslessly through `parseRole`.
  */
 export function serializeRole(role: RoleDefinition): string {
-  const body = role.body.trim()
+  const body = role.body.replace(/\r\n?/g, '\n').trim()
   if (body === '') throw new Error('Role instructions cannot be empty')
-  const meta: Record<string, unknown> = {}
   const title = role.title === undefined ? '' : oneLine(role.title, ROLE_TITLE_CHARS)
-  if (title !== '') meta.name = title
   const description = oneLine(role.description, ROLE_DESCRIPTION_CHARS)
-  if (description !== '') meta.description = description
+  const suggests: RoleSuggests = {}
   for (const key of ['agent', 'model', 'effort'] as const) {
     const raw = role.suggests[key]
     if (raw === undefined) continue
     const value = oneLine(raw, ROLE_SUGGESTION_CHARS)
-    if (value !== '') meta[key] = value
+    if (value !== '') suggests[key] = value
   }
   const skills = names(role.needs.skills, 'skills')
   if (typeof skills === 'string') throw new Error(skills)
-  if (skills.length > 0) meta.skills = skills
   const mcp = names(role.needs.mcp, 'mcp')
   if (typeof mcp === 'string') throw new Error(mcp)
-  if (mcp.length > 0) meta.mcp = mcp
-  if (Object.keys(meta).length === 0) {
-    return body.startsWith('---') ? `---\n{}\n---\n\n${body}\n` : `${body}\n`
-  }
-  const frontMatter = stringify(meta, { lineWidth: 0 }).trimEnd()
-  return `---\n${frontMatter}\n---\n\n${body}\n`
+  return formatRoleMarkdown({
+    title,
+    description,
+    agent: suggests.agent,
+    model: suggests.model,
+    effort: suggests.effort,
+    skills,
+    mcp,
+    instructions: body,
+  })
 }
 
 /** A role's instructions as the block an agent is given them in, marked as Kettu's own. */

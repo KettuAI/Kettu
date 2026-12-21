@@ -5,9 +5,11 @@ import { useEffect } from 'react'
 import { File01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { TaskDeliverable } from '@shared/workflow'
+import { mapWslPathToWindows } from '@shared/wsl-path'
 import { parseFileRef } from '@renderer/features/files/file-refs'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { nameOf } from '@renderer/features/files/paths'
+import { useLocalWslDistroForPath } from '@renderer/features/files/wsl-local'
 import { ConfirmedLink } from '@renderer/features/session/link-confirm'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
@@ -129,6 +131,7 @@ function FileDeliverableRow({
   local: boolean
 }) {
   const inside = projectPath ? parseFileRef(item.path, projectPath, true) : null
+  const wslDistro = useLocalWslDistroForPath(projectPath)
   const knownFolder = useFilesStore((s) =>
     projectPath && inside
       ? s.byProject[projectPath]?.knownFolders.has(inside.path) === true
@@ -136,13 +139,18 @@ function FileDeliverableRow({
   )
   const isFolder = inside?.trailingSlash === true || knownFolder
   const displayPath = item.path.replace(/\/+$/, '') || item.path
+  const mappedLocalPath = local
+    ? item.path
+    : wslDistro
+      ? mapWslPathToWindows(item.path, wslDistro)
+      : null
   const open =
     projectPath && inside
       ? isFolder
         ? () => revealFolder(projectPath, inside.path)
         : () => openFile(projectPath, inside.path, null, { preview: true })
-      : local
-        ? () => void window.kettu.shell.showItem(item.path)
+      : mappedLocalPath
+        ? () => void window.kettu.shell.showItem(mappedLocalPath)
         : null
   const label = (
     <>

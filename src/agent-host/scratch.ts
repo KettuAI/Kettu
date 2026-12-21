@@ -1,21 +1,21 @@
-// 无项目（Scratch）会话工作目录管理与安全目录校验。
+// No-project (scratch) session working directory management and path safety validation.
 
 import { randomBytes } from 'node:crypto'
 import { mkdir, realpath, rmdir, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
-import { canonicalizePath, isAbsolutePath, pathKey } from './paths'
+import { canonicalizePath, isAbsolutePath, isInside, pathKey, samePath } from './paths'
 
 const pad = (n: number) => String(n).padStart(2, '0')
 
-/** 自定义无项目会话根目录允许的最大字符长度。 */
+/** Maximum character length for a custom no-project session root path. */
 export const MAX_SCRATCH_ROOT_LENGTH = 4096
 
-/** Kettu 在自定义根目录下创建的单次无项目会话子目录命名格式。 */
+/** Naming format for Kettu-managed per-session scratch subdirectories. */
 const SCRATCH_FOLDER_NAME = /^scratch-\d{4}-\d{2}-\d{2}-[0-9a-f]{6}$/
 
-/** 无项目会话根目录安全校验失败原因码。 */
+/** Reason code returned when scratch root validation fails. */
 export type ScratchRootIssue =
   | 'empty'
   | 'control'
@@ -25,17 +25,41 @@ export type ScratchRootIssue =
   | 'drive-root'
   | 'home-root'
   | 'not-directory'
+  | 'registered-project'
+  | 'project-ancestor'
 
 export interface ScratchRootValidationOptions {
   platform?: Platform
   homedir?: string
+  /**
+   * Registered project folders (primary + additional) checked in direct mode so a direct scratch
+   * directory never overlaps a registered project or any of its ancestor directories.
+   */
+  registeredProjectPaths?: readonly string[]
 }
 
 export interface ScratchFoldersOptions {
-  /** 用户在「设置 › 高级」配置的自定义无项目会话根目录；null 表示使用默认数据目录。 */
+  /** Custom no-project session root from Settings; null uses `<userData>/scratch`. */
   customRoot?: string | null
-  /** 可选覆盖用户主目录，用于跨平台单元测试。 */
+  /**
+   * Whether new no-project sessions under a custom root create an isolated `scratch-*` subfolder.
+   * Defaults to true; ignored when `customRoot` is null.
+   */
+  sessionSubdirs?: boolean
+  /** Optional home directory override for cross-platform unit tests. */
   homedir?: string
+  /** Returns canonical paths of currently registered project folders (primary + additional). */
+  registeredProjectPaths?: () => readonly string[]
+}
+
+export interface CreateScratchOptions {
+  /** Forces an isolated `scratch-YYYY-MM-DD-xxxxxx` subfolder even when direct mode is active. */
+  isolated?: boolean
+}
+
+export interface RememberScratchOptions {
+  /** Explicitly records the folder as a direct (non-isolated) scratch directory. */
+  direct?: boolean
 }
 
 function pathApi(platform: Platform): path.PlatformPath {
@@ -71,10 +95,22 @@ function isRootDirectory(resolved: string, platform: Platform): boolean {
   return pathKey(resolved, platform) === pathKey(parsedRoot, platform)
 }
 
+/** Whether a folder basename matches Kettu's generated `scratch-YYYY-MM-DD-xxxxxx` convention. */
+export function isScratchSubdirName(name: string): boolean {
+  return SCRATCH_FOLDER_NAME.test(name)
+}
+
+/** Whether a path's final segment matches Kettu's generated `scratch-YYYY-MM-DD-xxxxxx` format. */
+export function isScratchSubdirPath(folder: string, platform: Platform): boolean {
+  if (!folder) return false
+  const api = pathApi(platform)
+  const key = pathKey(folder, platform)
+  return SCRATCH_FOLDER_NAME.test(api.basename(key))
+}
+
 /**
- * 纯路径层的严格安全校验：
- * 禁止空值/控制字符、非绝对路径、含 `..` 的相对穿越路径、系统根（`/`）、
- * Windows 盘符根/UNC 共享根（如 `C:\`、`\\server\share`）以及用户主目录根（`~` / `os.homedir()`）。
+ * Pure path-level safety validation: rejects empty/control-char/relative/`..` inputs,
+ * POSIX `/`, Windows drive/UNC roots, and the user's home directory root.
  */
 export function validateScratchRootPath(
   value: unknown,
@@ -87,10 +123,8 @@ export function validateScratchRootPath(
   if (hasControlChars(value)) return 'control'
 
   const trimmed = value.trim()
-  // 显式拦截仅指向用户主目录根的 `~`、`~/`、`~\` 写法，返回更清晰的主目录根报错。
   if (/^~[\\/]*$/.test(trimmed)) return 'home-root'
 
-  // 禁止任何显式 `..` 路径穿越段，即使规范化后可能仍落在某子目录内。
   if (value.split(/[\\/]/).includes('..')) return 'traversal'
 
   const platform = options.platform ?? process.platform
@@ -114,8 +148,8 @@ export function validateScratchRootPath(
 }
 
 /**
- * 规范化一个可能尚未创建的绝对目录路径：向上定位最近已存在的祖先目录并执行 `realpath`，
- * 再将不存在的尾部子目录段按原顺序拼回。
+ * Canonicalizes an existing or not-yet-created absolute folder by resolving `realpath` on its
+ * nearest existing ancestor and re-appending any non-existent trailing path segments.
  */
 export async function canonicalizeExistingOrMissing(
   target: string,
@@ -141,10 +175,41 @@ export async function canonicalizeExistingOrMissing(
   }
 }
 
+async function checkDirectProjectConflict(
+  candidates: readonly string[],
+  registeredProjectPaths: readonly string[],
+  platform: Platform,
+): Promise<'registered-project' | 'project-ancestor' | null> {
+  for (const rawProject of registeredProjectPaths) {
+    if (!rawProject || !isAbsolutePath(rawProject, platform)) continue
+    const normalizedProject = normalizeForPlatform(rawProject, platform)
+    const canonicalProject = await canonicalizeExistingOrMissing(
+      normalizedProject,
+      platform,
+      realpath,
+    ).catch(() => normalizedProject)
+    const projectForms =
+      pathKey(canonicalProject, platform) === pathKey(normalizedProject, platform)
+        ? [canonicalProject]
+        : [canonicalProject, normalizedProject]
+    for (const dir of candidates) {
+      for (const proj of projectForms) {
+        if (samePath(dir, proj, platform) || isInside(dir, proj, platform)) {
+          return 'registered-project'
+        }
+        if (isInside(proj, dir, platform)) {
+          return 'project-ancestor'
+        }
+      }
+    }
+  }
+  return null
+}
+
 /**
- * 磁盘与符号链接层安全复核：
- * 在通过纯路径校验后，校验目标（或最近已存在祖先）不能是普通文件，
- * 并将 `realpath` 解析后的真实路径与真实主目录再复核一次，防止经符号链接绕过根目录或主目录限制。
+ * Disk- and symlink-level safety validation: rejects non-directory targets, re-checks `realpath`
+ * against system/drive/home roots, and (when `registeredProjectPaths` is supplied for direct mode)
+ * rejects registered project folders, folders inside them, and their ancestor directories.
  */
 export async function validateScratchRootOnDisk(
   value: string,
@@ -157,7 +222,6 @@ export async function validateScratchRootOnDisk(
   const api = pathApi(platform)
   const resolved = normalizeForPlatform(value, platform)
 
-  // 检查目标本身或最近已存在的祖先是否为目录，拒绝普通文件。
   let probe = resolved
   for (;;) {
     try {
@@ -187,26 +251,43 @@ export async function validateScratchRootOnDisk(
     canonicalHome = await canonicalizePath(rawHome, platform, realpath).catch(() => rawHome)
   }
 
-  // 同时对比规范化主目录与原始主目录，覆盖符号链接与 macOS 大小写不敏感变体。
   const postIssue =
     validateScratchRootPath(canonical, { platform, homedir: canonicalHome }) ??
     validateScratchRootPath(canonical, { platform, homedir: rawHome })
   if (postIssue) return { ok: false, issue: postIssue }
 
+  if (options.registeredProjectPaths && options.registeredProjectPaths.length > 0) {
+    const candidateForms =
+      pathKey(canonical, platform) === pathKey(resolved, platform)
+        ? [canonical]
+        : [canonical, resolved]
+    const conflict = await checkDirectProjectConflict(
+      candidateForms,
+      options.registeredProjectPaths,
+      platform,
+    )
+    if (conflict) return { ok: false, issue: conflict }
+  }
+
   return { ok: true, canonical }
 }
 
 /**
- * 为每个无项目（Scratch）会话分配独立空目录。
- * 支持自定义新建根目录，同时通过「默认根目录 + 已记忆的历史无项目会话目录 + 当前自定义根下
- * 严格命名子目录」三层匹配，确保老无项目会话原路径完全兼容，且不会暴露自定义根目录中的无关文件夹。
+ * Manages working directories for no-project (scratch) sessions.
+ * Supports isolated `scratch-YYYY-MM-DD-xxxxxx` subdirectories (default) and optional direct use
+ * of a configured custom root directory. Isolated folders allow prefix matching inside the
+ * generated folder, while direct directories match strictly by exact path and are never removed
+ * by `removeIfEmpty`.
  */
 export class ScratchFolders {
   private defaultCanonicalRoot: string | null = null
   private customRootRaw: string | null
   private customCanonicalRoot: string | null = null
+  private sessionSubdirs: boolean
   private readonly homedir: string | undefined
-  private readonly knownFolders = new Set<string>()
+  private readonly registeredProjectPaths: (() => readonly string[]) | undefined
+  private readonly knownIsolatedFolders = new Set<string>()
+  private readonly knownDirectFolders = new Set<string>()
 
   constructor(
     private readonly defaultRoot: string,
@@ -215,10 +296,12 @@ export class ScratchFolders {
     options: ScratchFoldersOptions = {},
   ) {
     this.customRootRaw = options.customRoot ?? null
+    this.sessionSubdirs = options.sessionSubdirs ?? true
     this.homedir = options.homedir
+    this.registeredProjectPaths = options.registeredProjectPaths
   }
 
-  /** 解析默认根与当前自定义根的规范路径，不创建任何目录。 */
+  /** Resolves canonical paths of the default and custom roots without creating folders on disk. */
   async ready(): Promise<void> {
     if (this.defaultCanonicalRoot === null) {
       this.defaultCanonicalRoot = await canonicalizeExistingOrMissing(
@@ -232,7 +315,7 @@ export class ScratchFolders {
     }
   }
 
-  /** 动态更新新建无项目会话使用的自定义根目录；仅作用于后续新建目录，不影响已有老会话识别。 */
+  /** Updates the configured custom root for future no-project sessions; existing ones stay recognized. */
   async setCustomRoot(customRoot: string | null): Promise<void> {
     this.customRootRaw = customRoot
     if (customRoot === null) {
@@ -242,31 +325,82 @@ export class ScratchFolders {
     await this.resolveCustomRoot(customRoot)
   }
 
-  /** 记忆既有无项目会话的具体目录，确保切换自定义根目录或重启后历史会话仍保持兼容。 */
-  remember(folder: string): void {
-    if (!folder) return
-    this.knownFolders.add(pathKey(folder, this.platform))
+  /** Updates whether new no-project sessions under a custom root create `scratch-*` subdirectories. */
+  setSessionSubdirs(sessionSubdirs: boolean): void {
+    this.sessionSubdirs = sessionSubdirs
+    this.reclassifyActiveDirectRoot()
   }
 
-  /** 在当前生效根目录下新建空会话目录 `scratch-YYYY-MM-DD-xxxxxx`，返回规范路径。 */
-  async create(): Promise<string> {
+  /** Whether new no-project sessions currently use the configured custom root directly. */
+  usesDirectCustomRoot(): boolean {
+    return this.customRootRaw !== null && !this.sessionSubdirs
+  }
+
+  /** Canonical active direct scratch folder, or null when isolated subdirectories are used. */
+  activeDirectRoot(): string | null {
+    return this.usesDirectCustomRoot() ? this.customCanonicalRoot : null
+  }
+
+  /**
+   * Whether registering `canonicalFolder` as a project folder overlaps the currently active
+   * direct scratch directory (same path, inside it, or enclosing it).
+   */
+  conflictsWithActiveDirectRoot(canonicalFolder: string): boolean {
+    const direct = this.activeDirectRoot()
+    if (direct === null) return false
+    return (
+      samePath(canonicalFolder, direct, this.platform) ||
+      isInside(canonicalFolder, direct, this.platform) ||
+      isInside(direct, canonicalFolder, this.platform)
+    )
+  }
+
+  /** Remembers an existing scratch session's folder so restarts and root changes preserve recognition. */
+  remember(folder: string, options: RememberScratchOptions = {}): void {
+    if (!folder) return
+    const key = pathKey(folder, this.platform)
+    if (options.direct === true) {
+      this.knownDirectFolders.add(key)
+      this.knownIsolatedFolders.delete(key)
+      return
+    }
+    if (
+      isScratchSubdirPath(folder, this.platform) &&
+      !this.knownDirectFolders.has(key) &&
+      !this.isRawOrCanonicalActiveDirectRoot(key)
+    ) {
+      this.knownIsolatedFolders.add(key)
+      return
+    }
+    this.knownDirectFolders.add(key)
+  }
+
+  /**
+   * Allocates a working directory for a no-project session: returns the validated custom root
+   * directly when direct mode is enabled (unless `options.isolated` is true), otherwise creates
+   * a fresh `scratch-YYYY-MM-DD-xxxxxx` subdirectory under the active root.
+   */
+  async create(options: CreateScratchOptions = {}): Promise<string> {
     await this.ready()
+    const isolated = options.isolated === true || this.customRootRaw === null || this.sessionSubdirs
     let targetRoot: string
     if (this.customRootRaw !== null) {
-      const checked = await validateScratchRootOnDisk(this.customRootRaw, {
+      const projectPaths = !isolated ? this.registeredProjectPaths?.() : undefined
+      const validationOpts: ScratchRootValidationOptions = {
         platform: this.platform,
         ...(this.homedir !== undefined ? { homedir: this.homedir } : {}),
-      })
+        ...(projectPaths && projectPaths.length > 0
+          ? { registeredProjectPaths: projectPaths }
+          : {}),
+      }
+      const checked = await validateScratchRootOnDisk(this.customRootRaw, validationOpts)
       if (!checked.ok) {
         throw new Error(`Unsafe custom scratch root (${checked.issue}): ${this.customRootRaw}`)
       }
       await mkdir(checked.canonical, { recursive: true, mode: 0o700 })
-      // 落盘后再次 realpath 校验，杜绝符号链接竞争条件。
+      // Re-verify after realpath to guard against symlink TOCTOU races.
       const realRoot = await canonicalizePath(checked.canonical, this.platform, realpath)
-      const realChecked = await validateScratchRootOnDisk(realRoot, {
-        platform: this.platform,
-        ...(this.homedir !== undefined ? { homedir: this.homedir } : {}),
-      })
+      const realChecked = await validateScratchRootOnDisk(realRoot, validationOpts)
       if (!realChecked.ok) {
         throw new Error(`Unsafe custom scratch root (${realChecked.issue}): ${realRoot}`)
       }
@@ -277,18 +411,31 @@ export class ScratchFolders {
       await mkdir(targetRoot, { recursive: true, mode: 0o700 })
     }
 
+    if (!isolated) {
+      const key = pathKey(targetRoot, this.platform)
+      this.knownDirectFolders.add(key)
+      this.knownIsolatedFolders.delete(key)
+      return targetRoot
+    }
+
     const d = this.now()
     const day = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
     const folder = path.join(targetRoot, `scratch-${day}-${randomBytes(3).toString('hex')}`)
     await mkdir(folder, { mode: 0o700 })
-    this.knownFolders.add(pathKey(folder, this.platform))
+    this.knownIsolatedFolders.add(pathKey(folder, this.platform))
     return folder
   }
 
-  /** 清理未曾发送消息的预热空会话目录；非空目录保留，且绝不删除根目录自身。 */
+  /**
+   * Removes an unused prepared scratch directory only when it is a Kettu-created `scratch-*`
+   * subdirectory and is empty. Never removes a root directory or any direct scratch folder,
+   * even after the configured custom root changes.
+   */
   async removeIfEmpty(folder: string): Promise<void> {
-    if (!this.contains(folder)) return
+    if (!folder || !this.contains(folder)) return
+    if (!isScratchSubdirPath(folder, this.platform)) return
     const key = pathKey(folder, this.platform)
+    if (this.knownDirectFolders.has(key)) return
     if (
       (this.defaultCanonicalRoot !== null &&
         key === pathKey(this.defaultCanonicalRoot, this.platform)) ||
@@ -299,17 +446,19 @@ export class ScratchFolders {
     }
     try {
       await rmdir(folder)
-      this.knownFolders.delete(key)
+      this.knownIsolatedFolders.delete(key)
     } catch {
-      // 目录非空或已被删除时静默保留。
+      // Keep non-empty or already-removed directories silently.
     }
   }
 
   /**
-   * 判断规范路径是否属于无项目会话目录（或其内部子路径）：
-   * 1. 默认 `<userData>/scratch` 下的任意子路径（100% 兼容历史无项目会话与定时任务临时目录）；
-   * 2. 已记忆的历史无项目会话具体目录（切换自定义目录或重启后仍有效，且隔离同级无关目录）；
-   * 3. 当前自定义根目录下符合 `scratch-YYYY-MM-DD-xxxxxx` 格式的子目录及其内部路径。
+   * Reports whether a canonical path belongs to a no-project scratch directory:
+   * 1. Any path inside the default `<userData>/scratch` root (legacy scratch & routine folders);
+   * 2. Remembered isolated `scratch-*` folders and paths inside them;
+   * 3. `scratch-YYYY-MM-DD-xxxxxx` subdirectories (and nested paths) under the current custom root;
+   * 4. Exact-match-only direct custom scratch folders (active or remembered), yielding whenever
+   *    that folder is a registered project.
    */
   contains(canonical: string): boolean {
     const key = pathKey(canonical, this.platform)
@@ -320,7 +469,7 @@ export class ScratchFolders {
       if (key.startsWith(defKey + sep)) return true
     }
 
-    for (const known of this.knownFolders) {
+    for (const known of this.knownIsolatedFolders) {
       if (key === known || key.startsWith(known + sep)) return true
     }
 
@@ -335,7 +484,51 @@ export class ScratchFolders {
       }
     }
 
+    const matchesActiveDirect =
+      this.customRootRaw !== null &&
+      !this.sessionSubdirs &&
+      this.customCanonicalRoot !== null &&
+      key === pathKey(this.customCanonicalRoot, this.platform)
+    if (matchesActiveDirect || this.knownDirectFolders.has(key)) {
+      if (this.isRegisteredProjectKey(key)) return false
+      return true
+    }
+
     return false
+  }
+
+  private isRegisteredProjectKey(key: string): boolean {
+    const paths = this.registeredProjectPaths?.()
+    if (!paths || paths.length === 0) return false
+    for (const projectPath of paths) {
+      if (projectPath && pathKey(projectPath, this.platform) === key) return true
+    }
+    return false
+  }
+
+  private isRawOrCanonicalActiveDirectRoot(key: string): boolean {
+    if (this.customRootRaw === null || this.sessionSubdirs) return false
+    if (
+      this.customCanonicalRoot !== null &&
+      key === pathKey(this.customCanonicalRoot, this.platform)
+    ) {
+      return true
+    }
+    if (isAbsolutePath(this.customRootRaw, this.platform)) {
+      const normalized = normalizeForPlatform(this.customRootRaw, this.platform)
+      if (key === pathKey(normalized, this.platform)) return true
+    }
+    return false
+  }
+
+  private reclassifyActiveDirectRoot(): void {
+    if (this.customRootRaw === null || this.sessionSubdirs || this.customCanonicalRoot === null) {
+      return
+    }
+    const key = pathKey(this.customCanonicalRoot, this.platform)
+    if (this.knownIsolatedFolders.delete(key)) {
+      this.knownDirectFolders.add(key)
+    }
   }
 
   private async resolveCustomRoot(customRoot: string): Promise<void> {
@@ -344,5 +537,6 @@ export class ScratchFolders {
       ...(this.homedir !== undefined ? { homedir: this.homedir } : {}),
     })
     this.customCanonicalRoot = checked.ok ? checked.canonical : null
+    this.reclassifyActiveDirectRoot()
   }
 }

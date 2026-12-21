@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
+import { shouldUseInstantDisclosure } from '@shared/thought-disclosure'
 import { Button } from '@renderer/components/ui/button'
 import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
 import { cn } from '@renderer/lib/utils'
@@ -11,6 +12,7 @@ interface Measured {
   height: number
   maxHeight: number
   open: boolean
+  instant: boolean
 }
 
 const measuredBy = new Map<Element, Measured>()
@@ -37,9 +39,12 @@ function flushMeasured(changed: Iterable<Measured>): void {
   // Phase 1: batch all layout reads across changed Clamp instances before any DOM/React write.
   for (const m of changed) {
     if (!m.el.isConnected) continue
+    const box = m.el.getBoundingClientRect()
+    // Ignore collapsed/hidden ancestors (e.g. `content-visibility: hidden`) so hiding a parent
+    // disclosure never overwrites the remembered natural height with 0.
+    if (box.width === 0 && box.height === 0) continue
     const nextHeight = m.el.scrollHeight
     if (nextHeight === m.height) continue
-    const box = m.el.getBoundingClientRect()
     const inView = box.bottom > 0 && box.top < viewportHeight
     samples.push({ m, nextHeight, inView })
   }
@@ -64,7 +69,13 @@ function flushMeasured(changed: Iterable<Measured>): void {
       continue
     }
     if (nextTall && m.open) {
-      m.el.style.maxHeight = `${nextHeight}px`
+      const nextInstant = shouldUseInstantDisclosure({
+        contentHeight: nextHeight,
+        viewportHeight: viewportHeight > 0 ? viewportHeight : undefined,
+        previouslyLarge: m.instant,
+      })
+      m.instant = nextInstant
+      m.el.style.maxHeight = nextInstant ? '' : `${nextHeight}px`
     }
     later.set(m, nextHeight)
   }
@@ -112,8 +123,9 @@ function observer(): ResizeObserver {
 }
 
 /**
- * Content cut at a height behind a fade, with a button that shows the rest. The height animates
- * like a disclosure. A little slack keeps content just over the limit from hiding two lines.
+ * Content cut at a height behind a fade, with a button that shows the rest. Short disclosures
+ * animate max-height smoothly; very tall blocks toggle without multi-frame layout thrashing.
+ * A little slack keeps content just over the limit from hiding two lines.
  */
 export function Clamp({
   maxHeight,
@@ -122,6 +134,8 @@ export function Clamp({
   defaultOpen = false,
   resetKey,
   forceOpenNonce = 0,
+  hasMore = false,
+  onOpenChange,
   children,
   className,
   buttonClassName,
@@ -138,10 +152,14 @@ export function Clamp({
   resetKey?: string
   /** Positive nonce that forces the clamp open when search jumps into this entry. */
   forceOpenNonce?: number
+  /** True when the caller sliced off trailing content while collapsed, guaranteeing overflow. */
+  hasMore?: boolean
+  /** Called whenever the user toggles between clamped and expanded states. */
+  onOpenChange?: (open: boolean) => void
   children: ReactNode
   className?: string
   buttonClassName?: string
-  /** 置于「显示更多 / 收起」同一行的附加注脚（如思考译文来源） */
+  /** Optional footer slot placed alongside the Show more / Show less toggle. */
   footerExtra?: ReactNode
 }) {
   const { t } = useTranslation('session')
@@ -162,17 +180,26 @@ export function Clamp({
     if (forceOpenNonce > 0) setOpen(true)
   }
 
+  const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : undefined
+  const instant =
+    hasMore ||
+    shouldUseInstantDisclosure({
+      contentHeight: height,
+      viewportHeight,
+    })
+
   const measuredRef = useRef<Measured | null>(null)
-  const latestPropsRef = useRef({ maxHeight, open })
+  const latestPropsRef = useRef({ maxHeight, open, instant })
 
   useLayoutEffect(() => {
-    latestPropsRef.current = { maxHeight, open }
+    latestPropsRef.current = { maxHeight, open, instant }
     const measured = measuredRef.current
     if (measured) {
       measured.maxHeight = maxHeight
       measured.open = open
+      measured.instant = instant
     }
-  }, [maxHeight, open])
+  }, [maxHeight, open, instant])
 
   useLayoutEffect(() => {
     const el = ref.current
@@ -184,15 +211,13 @@ export function Clamp({
       height: 0,
       maxHeight: latestPropsRef.current.maxHeight,
       open: latestPropsRef.current.open,
+      instant: latestPropsRef.current.instant,
     }
     measuredRef.current = measured
-    // Observe the inner wrapper too: the clamped box stops growing at max-height, and a stable
-    // wrapper stays observed when Suspense swaps its fallback for Diff or Markdown.
-    const targets = [el, inner]
-    for (const target of targets) {
-      measuredBy.set(target, measured)
-      observer().observe(target)
-    }
+    // Observe only the stable inner wrapper so animating `max-height` on the outer box never
+    // re-triggers ResizeObserver on every frame, while Suspense swaps stay tracked.
+    measuredBy.set(inner, measured)
+    observer().observe(inner)
     return () => {
       measuredRef.current = null
       later.delete(measured)
@@ -201,11 +226,9 @@ export function Clamp({
         cancelAnimationFrame(laterFrame)
         laterFrame = 0
       }
-      for (const target of targets) {
-        sharedObserver?.unobserve(target)
-        measuredBy.delete(target)
-        lastBlockSizes.delete(target)
-      }
+      sharedObserver?.unobserve(inner)
+      measuredBy.delete(inner)
+      lastBlockSizes.delete(inner)
       if (measuredBy.size === 0 && sharedObserver) {
         sharedObserver.disconnect()
         sharedObserver = null
@@ -215,7 +238,7 @@ export function Clamp({
     }
   }, [])
 
-  const tall = height > maxHeight + 24
+  const tall = height > maxHeight + 24 || (hasMore && !open)
   const clamped = tall && !open
   const hasFooterExtra = footerExtra != null && footerExtra !== false
   const toggleButton = tall ? (
@@ -231,7 +254,9 @@ export function Clamp({
           later.delete(m)
           setHeight(pending)
         }
-        setOpen((o) => !o)
+        const next = !open
+        setOpen(next)
+        onOpenChange?.(next)
       }}
     >
       {open ? (less ?? t('clamp.less')) : (more ?? t('clamp.more'))}
@@ -242,11 +267,21 @@ export function Clamp({
       <div
         ref={ref}
         className={cn(
-          'relative min-w-0 overflow-hidden transition-[max-height] duration-(--duration-base) ease-out-expo motion-reduce:transition-none',
+          'relative min-w-0 overflow-hidden',
+          !instant &&
+            'transition-[max-height] duration-(--duration-base) ease-out-expo motion-reduce:transition-none',
           clamped && 'mask-b-from-[calc(100%-56px)] mask-b-to-100%',
           className,
         )}
-        style={{ maxHeight: clamped ? maxHeight : tall ? height : undefined }}
+        style={{
+          maxHeight: clamped
+            ? maxHeight
+            : !instant && tall
+              ? height
+              : !open && height === 0
+                ? maxHeight + 24
+                : undefined,
+        }}
       >
         <div ref={innerRef} className="min-w-0">
           {children}

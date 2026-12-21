@@ -15,6 +15,7 @@ import {
   type Schedule,
   type TimeLimitMinutes,
 } from '@shared/routines'
+import { validateSchedule, type ScheduleProblem } from '@shared/schedule'
 import type { AgentId } from '@shared/thread'
 
 const HOST_PREFIX = 'kettu-host:'
@@ -31,6 +32,7 @@ export interface NewRoutineDraftKeyInput {
   example?: string | null
   duplicateSourceId?: string | null
   botId?: string | null
+  projectPath?: string | null
 }
 
 /** Editable form state of New routine together with its resolved target host id. */
@@ -87,6 +89,8 @@ export interface NewRoutineResolveContext {
   copy?: NewRoutineDuplicateSource | null
   /** Optional pre-bound Bot id from route params. */
   bot?: string | null
+  /** Optional explicit project path from a project-level "New routine" entry. */
+  projectPath?: string | null
   /** Preferred project paths (e.g. active session, selected sidebar project) when initializing fresh. */
   preferredProjectPaths?: readonly (string | null | undefined)[]
   /** Known project paths in the window, used to validate `preferredProjectPaths`. */
@@ -146,9 +150,12 @@ export type NewRoutineSubmitRejectReason =
   | 'agent_not_on_host'
   | 'bot_host_mismatch'
   | 'read_root_host_mismatch'
+  | 'invalid_schedule'
 
 export type NewRoutineSubmitValidationResult =
-  { ok: true; hostId: string | null } | { ok: false; reason: NewRoutineSubmitRejectReason }
+  | { ok: true; hostId: string | null }
+  | { ok: false; reason: Exclude<NewRoutineSubmitRejectReason, 'invalid_schedule'> }
+  | { ok: false; reason: 'invalid_schedule'; scheduleProblem: ScheduleProblem }
 
 /** Deep-copies a schedule so editing a draft never mutates a source routine or stored draft. */
 export function cloneRoutineSchedule(schedule: Schedule): Schedule {
@@ -237,6 +244,7 @@ export function newRoutineDraftKey({
   example = null,
   duplicateSourceId = null,
   botId = null,
+  projectPath = null,
 }: NewRoutineDraftKeyInput): string {
   const scopeSegment =
     fixedHost === undefined
@@ -244,13 +252,14 @@ export function newRoutineDraftKey({
       : fixedHost === null
         ? 'local'
         : `host:${encodeURIComponent(fixedHost)}`
-  return [
+  const base = [
     'new',
     scopeSegment,
     encodeURIComponent(example ?? ''),
     encodeURIComponent(duplicateSourceId ?? ''),
     encodeURIComponent(botId ?? ''),
   ].join(':')
+  return projectPath ? `${base}:${encodeURIComponent(projectPath)}` : base
 }
 
 /**
@@ -375,6 +384,7 @@ export function resolveInitialNewRoutineForm(
     seed = null,
     copy = null,
     bot = null,
+    projectPath: initialProjectPath = null,
     preferredProjectPaths = [],
     knownProjectPaths,
     resolveDefaultAgent,
@@ -509,6 +519,12 @@ export function resolveInitialNewRoutineForm(
       projectPath = null
       projectChosen = false
     }
+  } else if (
+    initialProjectPath &&
+    isProjectPathAllowedInScope(initialProjectPath, fixedHost, hostOfPath, isHostKnown)
+  ) {
+    projectPath = initialProjectPath
+    projectChosen = true
   } else {
     for (const candidate of preferredProjectPaths) {
       if (!candidate) continue
@@ -664,6 +680,7 @@ export function transitionNewRoutineHostScope(
     example = null,
     copy = null,
     bot = null,
+    projectPath = null,
     currentForm,
     dirty,
     drafts,
@@ -677,6 +694,7 @@ export function transitionNewRoutineHostScope(
     example,
     duplicateSourceId: copy?.sourceId ?? null,
     botId: bot,
+    projectPath,
   })
 
   const { projectHostMismatch: prevMismatch } = resolveNewRoutineTargetHost({
@@ -705,6 +723,7 @@ export function transitionNewRoutineHostScope(
     example,
     duplicateSourceId: copy?.sourceId ?? null,
     botId: bot,
+    projectPath,
   })
 
   const savedTarget = getScopedNewRoutineDraft(nextDrafts, nextKey, nextHostScope)
@@ -714,6 +733,7 @@ export function transitionNewRoutineHostScope(
     savedDraft: savedTarget,
     copy,
     bot,
+    projectPath,
     hostOfPath,
   })
 
@@ -741,6 +761,12 @@ export function validateNewRoutineSubmission(input: {
   botId: string | null
   readRoots: readonly string[]
   defaultHostId: string | null
+  /** Live schedule draft to re-validate at submission time (e.g. catching expired one-offs). */
+  schedule?: Schedule
+  /** Instant used to validate `schedule` (defaults to `Date.now()`). */
+  now?: number
+  /** Fallback IANA time zone when `schedule` carries no explicit `timeZone`. */
+  scheduleTimeZone?: string
   checkAgentAvailability?: (agentId: AgentId, hostId: string | null) => AgentAvailability
   resolveBotHome?: (botId: string) => string | null
   isHostKnown?: (hostId: string) => boolean
@@ -755,6 +781,9 @@ export function validateNewRoutineSubmission(input: {
     botId,
     readRoots,
     defaultHostId,
+    schedule,
+    now,
+    scheduleTimeZone,
     checkAgentAvailability = () => 'unknown',
     resolveBotHome = hostOfRoutineBotId,
     isHostKnown,
@@ -796,6 +825,12 @@ export function validateNewRoutineSubmission(input: {
   }
   if (readRoots.some((root) => !isReadRootValidForHost(root, hostId, hostOfPath))) {
     return { ok: false, reason: 'read_root_host_mismatch' }
+  }
+  if (schedule !== undefined) {
+    const scheduleProblem = validateSchedule(schedule, now ?? Date.now(), scheduleTimeZone)
+    if (scheduleProblem !== null) {
+      return { ok: false, reason: 'invalid_schedule', scheduleProblem }
+    }
   }
   return { ok: true, hostId }
 }

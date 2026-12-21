@@ -36,12 +36,20 @@ import {
   hostFileBrowserReducer,
   hostFilePreviewReducer,
   isHostFilePreviewDirty,
+  isHostPathWithin,
+  resolveHostBrowserCloseAttempt,
+  resolveHostInlineInputKeyDown,
+  resolveHostPathDraftInput,
+  resolveHostRenameName,
   shouldReloadHostBrowserDir,
   type HostBrowserDeleteTarget,
   type HostFilePreviewAction,
   type HostFsEntry,
 } from '@shared/files'
+import type { Platform } from '@shared/platform'
+import { mapWslPathToWindows } from '@shared/wsl-path'
 import { onAppEvent } from '@renderer/app/events'
+import { useLocalWslDistroForHost } from '@renderer/features/files/wsl-local'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -56,8 +64,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/comp
 import { toast } from '@renderer/components/ui/toast'
 import { UnsavedDot } from '@renderer/components/unsaved-prompt'
 import { errorCode, errorMessage, hostAt } from '@renderer/lib/host'
-import { isMod, isWeb } from '@renderer/lib/platform'
+import { hostPlatform, isMod, isWeb } from '@renderer/lib/platform'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
+import { useOtherHost } from '@renderer/stores/hosts'
 import { formatStorageBytes } from '@renderer/stores/remote-data-services'
 import { downloadHostArchive, downloadHostFile, uploadHostFiles } from '@renderer/stores/transfers'
 import {
@@ -77,6 +86,12 @@ function isEntryDir(entry: HostFsEntry): boolean {
   return entry.kind === 'dir' || (entry.kind === 'symlink' && entry.targetKind === 'dir')
 }
 
+function isComposingKeyboardEvent(event: Event | undefined): boolean {
+  if (!event) return false
+  const keyEvent = event as Partial<KeyboardEvent>
+  return Boolean(keyEvent.isComposing || keyEvent.keyCode === 229)
+}
+
 export function HostFileBrowserDialog({
   open,
   onOpenChange,
@@ -90,7 +105,10 @@ export function HostFileBrowserDialog({
   hostName: string
 }) {
   const { t } = useTranslation(['files', 'common'])
-  const webHostId = useWebHostStore((s) => s.host?.id ?? 'web')
+  const otherHost = useOtherHost(hostId)
+  const wslDistro = useLocalWslDistroForHost(hostId)
+  const webHost = useWebHostStore((s) => s.host)
+  const webHostId = webHost?.id ?? 'web'
   const transferHostId = hostId ?? (isWeb ? webHostId : null)
   const canDownload = transferHostId !== null
   const canUpload = !isWeb && hostId !== null
@@ -104,6 +122,12 @@ export function HostFileBrowserDialog({
   const browser = isSameHost ? browserState : createHostFileBrowserState(hostId, open)
   const { sep, roots, currentPath, pathDraft, parentPath, entries, truncated, loading, error } =
     browser
+  const targetPlatform: Platform =
+    hostId !== null
+      ? (otherHost?.platform ?? (sep === '\\' ? 'win32' : 'linux'))
+      : isWeb
+        ? (webHost?.platform ?? (sep === '\\' ? 'win32' : hostPlatform()))
+        : hostPlatform()
   const [showHidden, setShowHidden] = useState(false)
   const [filter, setFilter] = useState('')
 
@@ -126,8 +150,12 @@ export function HostFileBrowserDialog({
   const dirSeqRef = useRef(0)
   const openRef = useRef(open)
   const hostIdRef = useRef(hostId)
+  const targetPlatformRef = useRef<Platform>(targetPlatform)
   const currentPathRef = useRef('')
   const showHiddenRef = useRef(showHidden)
+  const creatingFolderRef = useRef(false)
+  const renamingPathRef = useRef<string | null>(null)
+  const handledInlineEscapeRef = useRef<Event | null>(null)
 
   useLayoutEffect(() => {
     previewStateRef.current = previewState
@@ -136,7 +164,8 @@ export function HostFileBrowserDialog({
   useLayoutEffect(() => {
     openRef.current = open
     hostIdRef.current = hostId
-  }, [open, hostId])
+    targetPlatformRef.current = targetPlatform
+  }, [open, hostId, targetPlatform])
 
   const dispatchPreviewSynced = useCallback((action: HostFilePreviewAction) => {
     const next = hostFilePreviewReducer(previewStateRef.current, action)
@@ -149,6 +178,16 @@ export function HostFileBrowserDialog({
   const [newFolderName, setNewFolderName] = useState('')
   const [renamingPath, setRenamingPath] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
+  const cancelCreatingFolder = useCallback(() => {
+    creatingFolderRef.current = false
+    setCreatingFolder(false)
+    setNewFolderName('')
+  }, [])
+  const cancelRenaming = useCallback(() => {
+    renamingPathRef.current = null
+    setRenamingPath(null)
+    setRenameDraft('')
+  }, [])
   const [permanentDelete, setPermanentDelete] = useState<HostBrowserDeleteTarget | null>(null)
   const [shownPermanentDelete, setShownPermanentDelete] = useState<HostBrowserDeleteTarget | null>(
     null,
@@ -197,6 +236,9 @@ export function HostFileBrowserDialog({
     openRef.current = open
     hostIdRef.current = hostId
     currentPathRef.current = ''
+    creatingFolderRef.current = false
+    renamingPathRef.current = null
+    handledInlineEscapeRef.current = null
     const previewSeq = ++previewSeqRef.current
     selectedPathRef.current = null
     dirSeqRef.current += 1
@@ -211,8 +253,10 @@ export function HostFileBrowserDialog({
         dispatchBrowser({ type: 'reset', hostId, loading: false })
         dispatchPreviewSynced({ type: 'clear', seq: previewSeq, hostId })
         setFilter('')
+        creatingFolderRef.current = false
         setCreatingFolder(false)
         setNewFolderName('')
+        renamingPathRef.current = null
         setRenamingPath(null)
         setRenameDraft('')
         setPermanentDelete(null)
@@ -233,8 +277,10 @@ export function HostFileBrowserDialog({
           dispatchPreviewSynced({ type: 'clear', seq: previewSeq, hostId })
         }
         setFilter('')
+        creatingFolderRef.current = false
         setCreatingFolder(false)
         setNewFolderName('')
+        renamingPathRef.current = null
         setRenamingPath(null)
         setRenameDraft('')
         setPermanentDelete(null)
@@ -253,6 +299,9 @@ export function HostFileBrowserDialog({
       selectedPathRef.current = null
       dirSeqRef.current += 1
       currentPathRef.current = ''
+      creatingFolderRef.current = false
+      renamingPathRef.current = null
+      handledInlineEscapeRef.current = null
     }
     // Load roots on open or host switch; showHidden toggles reload currentPath below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -340,8 +389,7 @@ export function HostFileBrowserDialog({
       ) {
         return
       }
-      setCreatingFolder(false)
-      setNewFolderName('')
+      cancelCreatingFolder()
       await loadDir(targetDir, showHiddenRef.current)
     } catch (err) {
       toast(errorMessage(err))
@@ -349,25 +397,39 @@ export function HostFileBrowserDialog({
   }
 
   const handleRenameSubmit = async (entry: HostFsEntry) => {
-    const nextName = renameDraft.trim()
+    if (renamingPathRef.current !== entry.path) return
+    renamingPathRef.current = null
     setRenamingPath(null)
+    const nextName = resolveHostRenameName(renameDraft, entry.name)
     const targetHostId = hostId
     const targetDir = currentPathRef.current || currentPath
     const targetSep = sep
-    if (!nextName || nextName === entry.name || !targetDir) return
+    const renamePlatform = targetPlatformRef.current
+    if (!nextName || !targetDir) return
+    const nextPath = joinHostPath(targetDir, nextName, targetSep)
     try {
       await hostAt(targetHostId, 'fs.rename', {
         from: entry.path,
-        to: joinHostPath(targetDir, nextName, targetSep),
+        to: nextPath,
       })
-      if (hostIdRef.current === targetHostId && selectedPathRef.current === entry.path) {
-        selectedPathRef.current = null
-        dispatchPreviewSynced({
-          type: 'clearIfPath',
+      if (
+        hostIdRef.current === targetHostId &&
+        selectedPathRef.current &&
+        isHostPathWithin(selectedPathRef.current, entry.path, renamePlatform)
+      ) {
+        const wasLoading = previewStateRef.current.loading
+        const next = dispatchPreviewSynced({
+          type: 'remapPath',
           seq: ++previewSeqRef.current,
           hostId: targetHostId,
-          path: entry.path,
+          from: entry.path,
+          to: nextPath,
+          platform: renamePlatform,
         })
+        selectedPathRef.current = next.selected?.path ?? null
+        if (wasLoading && next.selected) {
+          void openFilePreview(next.selected)
+        }
       }
       if (
         shouldReloadHostBrowserDir(
@@ -414,14 +476,19 @@ export function HostFileBrowserDialog({
           { icon: Delete02Icon },
         )
       }
-      if (hostIdRef.current === target.hostId && selectedPathRef.current === target.entry.path) {
-        selectedPathRef.current = null
-        dispatchPreviewSynced({
+      if (
+        hostIdRef.current === target.hostId &&
+        selectedPathRef.current &&
+        isHostPathWithin(selectedPathRef.current, target.entry.path, targetPlatformRef.current)
+      ) {
+        const next = dispatchPreviewSynced({
           type: 'clearIfPath',
           seq: ++previewSeqRef.current,
           hostId: target.hostId,
           path: target.entry.path,
+          platform: targetPlatformRef.current,
         })
+        selectedPathRef.current = next.selected?.path ?? null
       }
       if (
         shouldReloadHostBrowserDir(
@@ -440,13 +507,25 @@ export function HostFileBrowserDialog({
     },
   })
 
-  const handleDelete = async (entry: HostFsEntry) => {
-    await deleteRunnerRef.current?.trash({
+  const handleDelete = (entry: HostFsEntry) => {
+    const target = {
       hostId,
       hostName,
       dir: currentPathRef.current || currentPath,
       entry,
-    })
+    }
+    const run = () => {
+      void deleteRunnerRef.current?.trash(target)
+    }
+    if (
+      selectedPathRef.current &&
+      isHostPathWithin(selectedPathRef.current, entry.path, targetPlatformRef.current) &&
+      isLiveDirty()
+    ) {
+      guardSettingsNavigation(run)
+      return
+    }
+    run()
   }
 
   const handleConfirmPermanentDelete = async () => {
@@ -491,25 +570,48 @@ export function HostFileBrowserDialog({
   }, [isLiveDirty, onOpenChange])
 
   const handleOpenChange = useCallback(
-    (next: boolean, details?: { cancel?: () => void }) => {
+    (
+      next: boolean,
+      details?: {
+        reason?: string
+        event?: Event
+        cancel?: () => void
+      },
+    ) => {
       if (next) {
         onOpenChange(true)
         return
       }
-      // Keep this dialog open while a nested confirmation dialog sits on top so interactions with
-      // the prompt cannot leak as outside-press or escape closures on the file browser underneath.
-      if (getUnsavedGuardSnapshot().pending !== null || permanentDeleteRef.current !== null) {
-        details?.cancel?.()
-        return
-      }
-      if (!isLiveDirty()) {
+      // Keep this dialog open while a nested confirmation dialog sits on top, or when an Escape
+      // key press cancels an active inline rename / new-folder edit first.
+      const action = resolveHostBrowserCloseAttempt({
+        reason: details?.reason,
+        isEscapeComposing:
+          details?.reason === 'escape-key' && isComposingKeyboardEvent(details.event),
+        escapeAlreadyHandled:
+          details?.reason === 'escape-key' &&
+          details.event !== undefined &&
+          details.event === handledInlineEscapeRef.current,
+        hasNestedDialog:
+          getUnsavedGuardSnapshot().pending !== null || permanentDeleteRef.current !== null,
+        renaming: renamingPathRef.current !== null,
+        creatingFolder: creatingFolderRef.current,
+        dirty: isLiveDirty(),
+      })
+      if (action === 'close') {
         onOpenChange(false)
         return
       }
       details?.cancel?.()
-      guardSettingsNavigation(() => onOpenChange(false))
+      if (action === 'cancel-rename') {
+        cancelRenaming()
+      } else if (action === 'cancel-new-folder') {
+        cancelCreatingFolder()
+      } else if (action === 'guard-unsaved') {
+        guardSettingsNavigation(() => onOpenChange(false))
+      }
     },
-    [isLiveDirty, onOpenChange],
+    [cancelCreatingFolder, cancelRenaming, isLiveDirty, onOpenChange],
   )
 
   const handleSelectFile = useCallback(
@@ -590,9 +692,12 @@ export function HostFileBrowserDialog({
               }
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing || event.keyCode === 229) return
-                if (event.key === 'Enter' && pathDraft.trim()) {
-                  event.preventDefault()
-                  void loadDir(pathDraft.trim(), showHidden)
+                if (event.key === 'Enter') {
+                  const nextPath = resolveHostPathDraftInput(pathDraft, currentPath)
+                  if (nextPath) {
+                    event.preventDefault()
+                    void loadDir(nextPath, showHidden)
+                  }
                 }
               }}
             />
@@ -634,8 +739,13 @@ export function HostFileBrowserDialog({
               type="button"
               className="inline-flex h-8 items-center gap-1 rounded-md border border-border px-2.5 text-xs text-foreground transition-colors hover:bg-muted"
               onClick={() => {
-                setCreatingFolder((prev) => !prev)
-                setNewFolderName('')
+                if (creatingFolderRef.current) {
+                  cancelCreatingFolder()
+                } else {
+                  creatingFolderRef.current = true
+                  setCreatingFolder(true)
+                  setNewFolderName('')
+                }
               }}
             >
               <HugeiconsIcon icon={FolderAddIcon} size={14} strokeWidth={1.9} aria-hidden />
@@ -692,13 +802,18 @@ export function HostFileBrowserDialog({
                 className="h-7 flex-1 rounded border border-border bg-background px-2 text-xs text-foreground outline-none focus:border-primary"
                 onChange={(event) => setNewFolderName(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.nativeEvent.isComposing || event.keyCode === 229) return
-                  if (event.key === 'Enter') {
-                    event.preventDefault()
-                    void handleCreateFolder()
-                  } else if (event.key === 'Escape') {
-                    setCreatingFolder(false)
-                  }
+                  const action = resolveHostInlineInputKeyDown({
+                    key: event.key,
+                    isComposing: event.nativeEvent.isComposing,
+                    keyCode: event.keyCode,
+                    preventDefault: () => event.preventDefault(),
+                    stopPropagation: () => {
+                      handledInlineEscapeRef.current = event.nativeEvent
+                      event.stopPropagation()
+                    },
+                  })
+                  if (action === 'submit') void handleCreateFolder()
+                  else if (action === 'cancel') cancelCreatingFolder()
                 }}
               />
               <button
@@ -711,7 +826,7 @@ export function HostFileBrowserDialog({
               <button
                 type="button"
                 className="rounded px-2 py-1 text-xs text-tertiary hover:bg-muted"
-                onClick={() => setCreatingFolder(false)}
+                onClick={cancelCreatingFolder}
               >
                 {t('transfer.cancel')}
               </button>
@@ -802,13 +917,18 @@ export function HostFileBrowserDialog({
                               onChange={(event) => setRenameDraft(event.target.value)}
                               onBlur={() => void handleRenameSubmit(entry)}
                               onKeyDown={(event) => {
-                                if (event.nativeEvent.isComposing || event.keyCode === 229) return
-                                if (event.key === 'Enter') {
-                                  event.preventDefault()
-                                  void handleRenameSubmit(entry)
-                                } else if (event.key === 'Escape') {
-                                  setRenamingPath(null)
-                                }
+                                const action = resolveHostInlineInputKeyDown({
+                                  key: event.key,
+                                  isComposing: event.nativeEvent.isComposing,
+                                  keyCode: event.keyCode,
+                                  preventDefault: () => event.preventDefault(),
+                                  stopPropagation: () => {
+                                    handledInlineEscapeRef.current = event.nativeEvent
+                                    event.stopPropagation()
+                                  },
+                                })
+                                if (action === 'submit') void handleRenameSubmit(entry)
+                                else if (action === 'cancel') cancelRenaming()
                               }}
                             />
                           ) : (
@@ -880,15 +1000,9 @@ export function HostFileBrowserDialog({
                                 title={t('tree.rename')}
                                 aria-label={t('tree.rename')}
                                 onClick={() => {
-                                  const beginRename = () => {
-                                    setRenamingPath(entry.path)
-                                    setRenameDraft(entry.name)
-                                  }
-                                  if (selectedPathRef.current === entry.path && isLiveDirty()) {
-                                    guardSettingsNavigation(beginRename)
-                                  } else {
-                                    beginRename()
-                                  }
+                                  renamingPathRef.current = entry.path
+                                  setRenamingPath(entry.path)
+                                  setRenameDraft(entry.name)
                                 }}
                               >
                                 <HugeiconsIcon
@@ -903,7 +1017,7 @@ export function HostFileBrowserDialog({
                                 className="rounded p-1 text-tertiary hover:bg-muted hover:text-danger"
                                 title={t('tree.delete')}
                                 aria-label={t('tree.delete')}
-                                onClick={() => void handleDelete(entry)}
+                                onClick={() => handleDelete(entry)}
                               >
                                 <HugeiconsIcon
                                   icon={Delete02Icon}
@@ -979,11 +1093,19 @@ export function HostFileBrowserDialog({
                           <span>{t('transfer.download')}</span>
                         </button>
                       )}
-                      {!isWeb && hostId === null && (
+                      {!isWeb && (hostId === null || wslDistro !== null) && (
                         <button
                           type="button"
                           className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-muted"
-                          onClick={() => void window.kettu.shell.showItem(selected.path)}
+                          onClick={() => {
+                            const target =
+                              hostId === null
+                                ? selected.path
+                                : wslDistro
+                                  ? mapWslPathToWindows(selected.path, wslDistro)
+                                  : null
+                            if (target) void window.kettu.shell.showItem(target)
+                          }}
                         >
                           <HugeiconsIcon
                             icon={FolderOpenIcon}

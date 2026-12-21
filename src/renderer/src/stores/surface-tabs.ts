@@ -1,4 +1,11 @@
 import {
+  arrangeSurfaceTabKeys,
+  cleanupSurfaceRestoreKeys,
+  mergeSurfaceTabOrder,
+  replaceSurfaceKeyInOrder,
+  stageSurfaceRestoreKeys,
+} from '@shared/browser'
+import {
   closeBottomTerminal,
   docKey,
   isBotBoardPanel,
@@ -40,14 +47,45 @@ export function awaitSurfaceKeys(panel: string, keys: readonly string[]): void {
   else awaited.delete(panel)
 }
 
+/**
+ * Moves awaited keys in `panel`'s saved order into a disjoint temporary namespace before restoring
+ * tabs, preventing newly allocated tab ids from colliding with pending old ids in `sideOrder`.
+ */
+export function stageSurfaceKeys(panel: string, keys: readonly string[]): string[] {
+  let stagedKeys: string[] = []
+  useViewStore.setState((s) => {
+    const current = s.sideOrder[panel]
+    const staged = stageSurfaceRestoreKeys(current, keys)
+    stagedKeys = staged.stagedKeys
+    if (!current || !staged.order) return s
+    return { sideOrder: { ...s.sideOrder, [panel]: staged.order } }
+  })
+  awaitSurfaceKeys(panel, stagedKeys)
+  return stagedKeys
+}
+
+/** Clears awaited placeholders and removes any unfulfilled temporary restore keys from `sideOrder`. */
+export function finishSurfaceRestore(panel: string, stagedKeys: readonly string[]): void {
+  awaitSurfaceKeys(panel, [])
+  if (stagedKeys.length === 0) return
+  const remove = new Set(stagedKeys)
+  useViewStore.setState((s) => {
+    const cleaned = cleanupSurfaceRestoreKeys(s.sideOrder[panel], remove)
+    if (!cleaned) return s
+    const sideOrder = { ...s.sideOrder }
+    if (cleaned.length > 0) sideOrder[panel] = cleaned
+    else delete sideOrder[panel]
+    return { sideOrder }
+  })
+}
+
 /** A tab came back under a new key: it takes the place its old key held. */
 export function replaceSurfaceKey(panel: string, from: string, to: string): void {
   awaited.get(panel)?.delete(from)
   if (from === to) return
   useViewStore.setState((s) => {
-    const order = s.sideOrder[panel]
-    if (!order?.includes(from)) return s
-    const next = order.filter((key) => key !== to).map((key) => (key === from ? to : key))
+    const next = replaceSurfaceKeyInOrder(s.sideOrder[panel], from, to)
+    if (!next) return s
     return { sideOrder: { ...s.sideOrder, [panel]: next } }
   })
 }
@@ -57,25 +95,14 @@ export function arrangeSurfaceKeys(
   order: readonly string[] | undefined,
   keys: readonly string[],
 ): string[] {
-  const present = new Set(keys)
-  const kept = (order ?? []).filter((key) => present.has(key))
-  const known = new Set(kept)
-  return [...kept, ...keys.filter((key) => !known.has(key))]
+  return arrangeSurfaceTabKeys(order, keys)
 }
 
 /** Keeps the row as shown, so a tab that opens later lands after every tab already there. */
 export function recordSurfaceOrder(panel: string, keys: readonly string[]): void {
   useViewStore.setState((s) => {
     const before = s.sideOrder[panel] ?? []
-    const away = awaited.get(panel)
-    // A tab that is away keeps its place among the ones shown.
-    const present = new Set(keys)
-    const next = away?.size
-      ? [
-          ...before.filter((key) => present.has(key) || away.has(key)),
-          ...keys.filter((key) => !before.includes(key)),
-        ]
-      : [...keys]
+    const next = mergeSurfaceTabOrder(before, keys, awaited.get(panel))
     if (before.length === next.length && before.every((key, index) => key === next[index])) {
       return s
     }

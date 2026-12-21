@@ -952,4 +952,41 @@ describe('host-sessions connection epoch and readLists failure guards', () => {
     })
     unsubscribe()
   })
+
+  it('hydrates remote host agentOrder on open so remote menus follow remote order before Settings opens (#6455)', async () => {
+    const storage = createQuotaStorage()
+    const env = await setupModule(storage, {
+      request: (_hostId, method) => {
+        if (method === 'agents.list') {
+          return Promise.resolve([
+            { id: 'claude-code', harnessId: 'claude-code', name: 'Claude Code' } as AgentStatus,
+            { id: 'codex', harnessId: 'codex', name: 'Codex' } as AgentStatus,
+            { id: 'pi', harnessId: 'pi', name: 'Pi' } as AgentStatus,
+            {
+              id: 'antigravity~work',
+              harnessId: 'antigravity',
+              name: 'Antigravity Work',
+            } as unknown as AgentStatus,
+          ])
+        }
+        if (method === 'settings.get') {
+          return Promise.resolve({ agentOrder: ['antigravity~work', 'pi', 'codex'] })
+        }
+        return Promise.resolve([])
+      },
+    })
+    seedOnlineHost(env.useHostsStore, HOST_A, [])
+    env.initHostSessions(env.handlers)
+
+    env.emitSession(HOST_A, { kind: 'open' })
+    await flushMicrotasks()
+    await flushMicrotasks()
+
+    expect(env.useAgentsStore.getState().hosts[HOST_A]?.order).toEqual([
+      'antigravity~work',
+      'pi',
+      'codex',
+      'claude-code',
+    ])
+  })
 })

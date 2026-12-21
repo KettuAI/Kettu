@@ -128,6 +128,42 @@ export function joinEditorLines(
   return parts.join('')
 }
 
+/**
+ * Serializes `draftText` (such as an LF-normalized `<textarea>` value) back to disk text while
+ * preserving the original line breaks from `baseText`. Untouched prefix and suffix lines keep
+ * their exact per-line endings (including in mixed-ending files), and newly inserted breaks use
+ * `baseText`'s dominant line break (`\r\n`, `\r`, or `\n`).
+ */
+export function preserveEditorLineBreaks(baseText: string, draftText: string): string {
+  const base = splitEditorText(baseText)
+  const draft = splitEditorText(draftText)
+  const draftBreakCount = draft.lines.length - 1
+  if (draftBreakCount <= 0) return draft.lines[0] ?? ''
+  if (draft.lines.length === base.lines.length) {
+    return joinEditorLines(draft.lines, base.breaks, base.defaultBreak)
+  }
+  const shorter = Math.min(base.lines.length, draft.lines.length)
+  let head = 0
+  while (head < shorter && base.lines[head] === draft.lines[head]) head++
+  let tail = 0
+  while (
+    tail < shorter - head &&
+    base.lines[base.lines.length - 1 - tail] === draft.lines[draft.lines.length - 1 - tail]
+  ) {
+    tail++
+  }
+  const keepSuffix = Math.min(Math.max(0, tail - 1), base.breaks.length, draftBreakCount)
+  const keepPrefix = Math.min(head, base.breaks.length - keepSuffix, draftBreakCount - keepSuffix)
+  const middleCount = draftBreakCount - keepPrefix - keepSuffix
+  const breaks: LineBreak[] = []
+  for (let i = 0; i < keepPrefix; i++) breaks.push(base.breaks[i]!)
+  for (let i = 0; i < middleCount; i++) breaks.push(base.defaultBreak)
+  for (let i = base.breaks.length - keepSuffix; i < base.breaks.length; i++) {
+    breaks.push(base.breaks[i]!)
+  }
+  return joinEditorLines(draft.lines, breaks, base.defaultBreak)
+}
+
 /** Whether two per-line break arrays have the same length and exact sequence of endings. */
 export function sameLineBreaks(a: readonly LineBreak[], b: readonly LineBreak[]): boolean {
   if (a === b) return true

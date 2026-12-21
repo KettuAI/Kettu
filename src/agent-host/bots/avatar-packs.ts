@@ -19,6 +19,8 @@ import {
   type AvatarPackSource,
   type AvatarPackState,
   type InstalledAvatarPack,
+  type PackAvatarAssetPayload,
+  type PackAvatarBundle,
 } from '@shared/avatar-packs'
 import { collectAvatarRigAssets, type AvatarRig } from '@shared/avatar-rig'
 
@@ -286,6 +288,39 @@ export class AvatarPackStore {
       avatar,
       files,
       ...(avatar.rig ? { rig: avatar.rig } : {}),
+      ...(rigAssetFiles ? { rigAssetFiles } : {}),
+    }
+  }
+
+  /** Reads a character from an installed pack as a self-contained base64 wire bundle. */
+  async readAvatarBundle(packId: string, avatarId: string): Promise<PackAvatarBundle | null> {
+    const loaded = await this.readAvatarStateFiles(packId, avatarId)
+    if (!loaded || !loaded.files.idle) return null
+    const encode = (entry: {
+      mime: AvatarPackImageMime
+      bytes: Uint8Array
+    }): PackAvatarAssetPayload => ({
+      mime: entry.mime,
+      dataBase64: Buffer.from(entry.bytes).toString('base64'),
+    })
+    const files: PackAvatarBundle['files'] = { idle: encode(loaded.files.idle) }
+    for (const st of AVATAR_PACK_STATES) {
+      if (st === 'idle') continue
+      const entry = loaded.files[st]
+      if (entry) files[st] = encode(entry)
+    }
+    let rigAssetFiles: Record<string, PackAvatarAssetPayload> | undefined
+    if (loaded.rigAssetFiles && Object.keys(loaded.rigAssetFiles).length > 0) {
+      rigAssetFiles = {}
+      for (const [rel, entry] of Object.entries(loaded.rigAssetFiles)) {
+        rigAssetFiles[rel] = encode(entry)
+      }
+    }
+    return {
+      mode: loaded.avatar.mode,
+      ...(loaded.avatar.defaultPalette ? { defaultPalette: loaded.avatar.defaultPalette } : {}),
+      files,
+      ...(loaded.rig ? { rig: loaded.rig } : {}),
       ...(rigAssetFiles ? { rigAssetFiles } : {}),
     }
   }

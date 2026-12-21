@@ -8,6 +8,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { askRemoveDevice } from '@renderer/features/settings/device-remove'
 import { openOverviewDecision } from '@renderer/features/overview/use-overview'
+import { toggleActiveSidePanel } from '@renderer/features/shell/open-surfaces'
 import { openUpdatesFromCommand } from '@renderer/features/updates/open-updates'
 import { recordAction, watchNavigation } from '@renderer/lib/action-log'
 import { sessionHost } from '@renderer/lib/host'
@@ -233,6 +234,9 @@ export function useAppCommands(): void {
           break
         case 'toggle-sidebar':
           toggleSidebar()
+          break
+        case 'toggle-side-panel':
+          toggleActiveSidePanel()
           break
         case 'open-session':
           coordinator.submit(command)

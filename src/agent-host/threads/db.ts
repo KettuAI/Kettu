@@ -1159,6 +1159,15 @@ function prepareAll(db: DatabaseSync) {
     markCommentsSent: sql(
       'UPDATE artifact_comments SET sent_at = ?, sent_to = ? WHERE artifact_id = ? AND thread_id = ? AND session_id IS NULL AND sent_at IS NULL',
     ),
+    markCommentSent: sql(
+      'UPDATE artifact_comments SET sent_at = ?, sent_to = ? WHERE artifact_id = ? AND thread_id = ? AND n = ? AND session_id IS NULL AND sent_at IS NULL',
+    ),
+    markCommentSentAt: sql(
+      'UPDATE artifact_comments SET sent_at = ?, sent_to = ? WHERE artifact_id = ? AND thread_id = ? AND n = ? AND created_at = ? AND session_id IS NULL AND sent_at IS NULL',
+    ),
+    hasUnsentComment: sql(
+      'SELECT 1 AS has_unsent FROM artifact_comments WHERE artifact_id = ? AND thread_id = ? AND session_id IS NULL AND sent_at IS NULL LIMIT 1',
+    ),
     lastSentComment: sql(
       'SELECT sent_at, sent_to FROM artifact_comments WHERE artifact_id = ? AND thread_id = ? AND session_id IS NULL AND sent_at IS NOT NULL ORDER BY sent_at DESC, n DESC LIMIT 1',
     ),
@@ -3237,15 +3246,37 @@ export class ThreadDb {
     threadIds,
     sessionId,
     at,
+    sentComments,
     accountId,
   }: ArtifactCalls['markSent']['params']): null {
     return this.must((sql, db) =>
       this.transaction(db, () => {
         this.artifactIn(sql, id, null, true, accountId ?? null)
+        const scopeByThread =
+          sentComments !== undefined
+            ? new Map(sentComments.map((scope) => [scope.threadId, scope]))
+            : null
         for (const threadId of threadIds) {
           this.threadRow(sql, id, threadId)
-          sql.setSent.run(at, sessionId, id, threadId)
-          sql.markCommentsSent.run(at, sessionId, id, threadId)
+          const scope = scopeByThread?.get(threadId)
+          if (scope !== undefined) {
+            for (const ref of scope.comments) {
+              if (ref.createdAt !== undefined) {
+                sql.markCommentSentAt.run(at, sessionId, id, threadId, ref.n, ref.createdAt)
+              } else {
+                sql.markCommentSent.run(at, sessionId, id, threadId, ref.n)
+              }
+            }
+            const hasUnsent = sql.hasUnsentComment.get(id, threadId) !== undefined
+            if (hasUnsent) {
+              sql.setSent.run(null, null, id, threadId)
+            } else {
+              sql.setSent.run(at, sessionId, id, threadId)
+            }
+          } else {
+            sql.setSent.run(at, sessionId, id, threadId)
+            sql.markCommentsSent.run(at, sessionId, id, threadId)
+          }
         }
         return null
       }),

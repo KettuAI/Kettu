@@ -3,9 +3,9 @@ import { LinkSquare02Icon, PlayIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { ProjectPathContext } from '@renderer/features/files/file-refs'
+import { useIsLocallyOpenablePath } from '@renderer/features/files/wsl-local'
 import { bytes as formatBytes, clock, duration } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
-import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { VIDEO_BOX } from './boxes'
@@ -43,6 +43,7 @@ export const LocalVideo = memo(function LocalVideo({
 }) {
   const { t } = useTranslation('session')
   const projectPath = useContext(ProjectPathContext)
+  const projectOpenable = useIsLocallyOpenablePath(projectPath)
   const frame = useRef<HTMLSpanElement>(null)
   const video = useRef<HTMLVideoElement>(null)
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
@@ -79,11 +80,12 @@ export const LocalVideo = memo(function LocalVideo({
     [ratio],
   )
   const length = seconds !== null && Number.isFinite(seconds) ? seconds : null
-  // Another host's file has no app of this computer's to open it, nor carried bytes a file.
+  // Another host's file has no app of this computer's to open it (except local WSL 2 on Windows),
+  // nor carried bytes a file.
   const external =
     activeMedia.kind === 'file' &&
     !isWeb &&
-    (projectPath === null || hostOfPath(projectPath) === null) &&
+    (projectPath === null || projectOpenable) &&
     activeMedia.grant.url
   const size = formatBytes(activeMedia.kind === 'file' ? activeMedia.grant.size : activeMedia.size)
 

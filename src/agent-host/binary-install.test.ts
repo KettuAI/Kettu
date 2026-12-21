@@ -1,21 +1,30 @@
 import { describe, expect, it } from 'vitest'
+import { fetchProgramLatest } from './agent-updates'
 import { ANTIGRAVITY } from './agents/antigravity'
 import { CLAUDE_CODE, claudeReleaseUrl, claudeUpdateChannel } from './agents/claude-code'
 import { CODEX, parseCodexReleaseVersion } from './agents/codex'
+import { GEMINI } from './agents/gemini'
 import { GROK } from './agents/grok'
+import { OPENCODE } from './agents/opencode'
 import { PI } from './agents/pi'
 import {
   brewCaskOf,
+  decodePnpmNativeShimTarget,
+  globalInstallOf,
   installMethodOf,
   installPlans,
   isAppManagedBinaryPath,
   packageGlobalInstallOf,
+  pnpmNativeShimSidecars,
   routeFolder,
   selfUpdatePlan,
+  shellShimTarget,
+  uninstallPlan,
   updatePlan,
   type BinaryInstalls,
   type PlanContext,
 } from './binary-install'
+import { installOffer } from './install-offer'
 
 function planContext(
   overrides: Partial<PlanContext> & { executables?: readonly string[] } = {},
@@ -523,44 +532,184 @@ describe('CLAUDE_CODE update channel URLs and version-pinned selfUpdate (#6044)'
   })
 })
 
-describe('GROK installer and script update URLs (#6133)', () => {
-  it('uses https://x.ai/cli/install.ps1 on Windows and https://x.ai/cli/install.sh on Unix', async () => {
+describe('GROK installer, update command, and versionCheck channel consistency (#6133, #7375)', () => {
+  it('uses unified install.ps1 on Windows and stable install.sh on Unix across installPlans, updatePlan, and installOffer', async () => {
     const pwsh = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe'
+    const winHome = 'C:\\Users\\alice'
     const winCtx = planContext({ platform: 'win32', agentId: 'grok', executables: [pwsh] })
+    const installs = GROK.installs!
 
-    const winInstall = await installPlans(GROK.installs!, winCtx)
+    const winInstall = await installPlans(installs, winCtx)
     expect(winInstall).toHaveLength(1)
     expect(winInstall[0]).toMatchObject({
       id: 'script',
-      label: 'irm https://x.ai/cli/install.ps1 | iex',
-      command: 'irm https://x.ai/cli/install.ps1 | iex',
+      label: 'irm https://x.ai/cli/unified/install.ps1 | iex',
+      command: 'irm https://x.ai/cli/unified/install.ps1 | iex',
       available: true,
       tool: pwsh,
     })
-    expect(winInstall[0]?.run?.args.at(-1)).toContain('https://x.ai/cli/install.ps1')
+    const winInstallScript = winInstall[0]?.run?.args.at(-1) ?? ''
+    expect(winInstallScript).toContain('https://x.ai/cli/unified/install.ps1')
+    expect(winInstallScript).not.toContain('https://x.ai/cli/install.ps1')
+    expect(winInstallScript).not.toContain('https://grok.com/')
 
-    const winUpdate = await updatePlan(GROK.installs!, 'script', {
-      ...winCtx,
-      program: 'C:\\Users\\alice\\.grok\\bin\\grok.exe',
+    expect(
+      installMethodOf(installs, `${winHome}\\.grok\\bin\\grok.exe`, {
+        platform: 'win32',
+        home: winHome,
+      }),
+    ).toBe('script')
+    expect(
+      routeFolder(winInstall[0]!, installs, {
+        platform: 'win32',
+        home: winHome,
+        npmPrefix: null,
+      }),
+    ).toBe(`${winHome}\\.grok\\bin`)
+
+    const winOffer = installOffer({
+      def: GROK,
+      platform: 'win32',
+      home: winHome,
+      root: winCtx.root,
+      plans: winInstall,
+      copy: null,
+      node: { nodePath: null, nodeVersion: null, npmPath: null },
+      uv: false,
+      npm: null,
     })
-    expect(winUpdate?.command).toBe('irm https://x.ai/cli/install.ps1 | iex')
-    expect(winUpdate?.run?.args.at(-1)).toContain('https://x.ai/cli/install.ps1')
+    expect(winOffer.routes).toHaveLength(1)
+    expect(winOffer.routes[0]).toMatchObject({
+      id: 'script',
+      command: 'irm https://x.ai/cli/unified/install.ps1 | iex',
+      available: true,
+      details: {
+        source: { kind: 'vendor', url: 'https://x.ai/cli/unified/install.ps1' },
+        folder: `${winHome}\\.grok\\bin`,
+      },
+    })
+
+    const winUpdate = await updatePlan(installs, 'script', {
+      ...winCtx,
+      program: `${winHome}\\.grok\\bin\\grok.exe`,
+    })
+    expect(winUpdate?.command).toBe('irm https://x.ai/cli/unified/install.ps1 | iex')
+    expect(winUpdate?.run?.program).toBe(pwsh)
+    const winUpdateScript = winUpdate?.run?.args.at(-1) ?? ''
+    expect(winUpdateScript).toContain('https://x.ai/cli/unified/install.ps1')
+    expect(winUpdateScript).not.toContain('https://x.ai/cli/install.ps1')
 
     for (const platform of ['darwin', 'linux'] as const) {
+      const unixHome = platform === 'darwin' ? '/Users/alice' : '/home/alice'
       const unixCtx = planContext({
         platform,
         agentId: 'grok',
         executables: ['/bin/bash', '/usr/bin/curl'],
       })
-      const unixInstall = await installPlans(GROK.installs!, unixCtx)
+      const unixInstall = await installPlans(installs, unixCtx)
+      expect(unixInstall).toHaveLength(1)
       expect(unixInstall[0]?.command).toBe('curl -fsSL https://x.ai/cli/install.sh | bash')
+      const unixInstallScript = unixInstall[0]?.run?.args.at(-1) ?? ''
+      expect(unixInstallScript).toContain('https://x.ai/cli/install.sh')
+      expect(unixInstallScript).not.toContain('/cli/unified/')
 
-      const unixUpdate = await updatePlan(GROK.installs!, 'script', {
+      expect(
+        installMethodOf(installs, `${unixHome}/.grok/bin/grok`, { platform, home: unixHome }),
+      ).toBe('script')
+      expect(
+        routeFolder(unixInstall[0]!, installs, { platform, home: unixHome, npmPrefix: null }),
+      ).toBe(`${unixHome}/.grok/bin`)
+
+      const unixOffer = installOffer({
+        def: GROK,
+        platform,
+        home: unixHome,
+        root: unixCtx.root,
+        plans: unixInstall,
+        copy: null,
+        node: { nodePath: null, nodeVersion: null, npmPath: null },
+        uv: false,
+        npm: null,
+      })
+      expect(unixOffer.routes[0]?.details.source).toEqual({
+        kind: 'vendor',
+        url: 'https://x.ai/cli/install.sh',
+      })
+
+      const unixUpdate = await updatePlan(installs, 'script', {
         ...unixCtx,
-        program: '/Users/alice/.grok/bin/grok',
+        program: `${unixHome}/.grok/bin/grok`,
       })
       expect(unixUpdate?.command).toBe('curl -fsSL https://x.ai/cli/install.sh | bash')
+      expect(unixUpdate?.run?.args.at(-1)).toContain('https://x.ai/cli/install.sh')
     }
+  })
+
+  it('keeps versionCheck URLs aligned with the installer channel on Windows (unified) and POSIX (stable)', async () => {
+    const installs = GROK.installs!
+    const check = installs.versionCheck!
+
+    for (const arch of ['x64', 'arm64'] as const) {
+      const winUrls = check.urls('win32', arch)
+      expect(winUrls).toEqual([
+        'https://x.ai/cli/unified/latest-windows',
+        'https://storage.googleapis.com/grok-build-public-artifacts/cli/unified/latest-windows',
+      ])
+      // Windows installer and version check must both point at the unified channel.
+      expect(new URL(installs.scriptWin!).pathname).toBe('/cli/unified/install.ps1')
+      expect(winUrls.every((url) => new URL(url).pathname.includes('/cli/unified/'))).toBe(true)
+    }
+
+    for (const platform of ['darwin', 'linux'] as const) {
+      for (const arch of ['x64', 'arm64'] as const) {
+        const unixUrls = check.urls(platform, arch)
+        expect(unixUrls).toEqual([
+          'https://x.ai/cli/stable',
+          'https://storage.googleapis.com/grok-build-public-artifacts/cli/stable',
+        ])
+        expect(new URL(installs.script!).pathname).toBe('/cli/install.sh')
+        expect(unixUrls.every((url) => !new URL(url).pathname.includes('/cli/unified/'))).toBe(true)
+      }
+    }
+
+    expect(check.parse('2.0.21\r\n')).toBe('2.0.21')
+    expect(check.parse('1.0.112\n')).toBe('1.0.112')
+
+    const seenWin: string[] = []
+    await expect(
+      fetchProgramLatest({
+        name: GROK.name,
+        urls: check.urls('win32', 'x64'),
+        parse: check.parse,
+        timeoutMs: 5_000,
+        fetch: async (input) => {
+          const url = String(input)
+          seenWin.push(url)
+          if (seenWin.length === 1) return new Response('unavailable', { status: 503 })
+          return new Response('2.0.25\n', { status: 200 })
+        },
+      }),
+    ).resolves.toBe('2.0.25')
+    expect(seenWin).toEqual([
+      'https://x.ai/cli/unified/latest-windows',
+      'https://storage.googleapis.com/grok-build-public-artifacts/cli/unified/latest-windows',
+    ])
+
+    const seenUnix: string[] = []
+    await expect(
+      fetchProgramLatest({
+        name: GROK.name,
+        urls: check.urls('linux', 'x64'),
+        parse: check.parse,
+        timeoutMs: 5_000,
+        fetch: async (input) => {
+          const url = String(input)
+          seenUnix.push(url)
+          return new Response('1.0.116\n', { status: 200 })
+        },
+      }),
+    ).resolves.toBe('1.0.116')
+    expect(seenUnix).toEqual(['https://x.ai/cli/stable'])
   })
 })
 
@@ -798,6 +947,381 @@ describe('Homebrew cask detection and updatePlan (#6829)', () => {
         program: '/opt/homebrew/bin/brew',
         args: ['upgrade', '--cask', 'claude-code'],
       },
+    })
+  })
+})
+
+describe('pnpm 12 global install detection across Linux, macOS, and Windows (#7053)', () => {
+  const hash = '3111fef87e941e471bcc6687110383058e154fef0e476eb15783389638fccfe9'
+
+  it('parses pnpm 12 POSIX shell shims with # cmd-shim-target= and $basedir_abs across native and JS CLIs', () => {
+    const linuxShim = '/home/alice/.local/share/pnpm/bin/opencode'
+    const linuxTarget = `/home/alice/.local/share/pnpm/global/v11/${hash}/node_modules/@opencode/cli/bin/opencode.exe`
+    const pnpm12NativeShim = [
+      '#!/bin/sh',
+      'basedir_abs=$(CDPATH= cd -P -- "$basedir" && pwd -P) || exit $?',
+      'basedir="$basedir_abs"',
+      'basedir_win="$basedir"',
+      `export NODE_PATH='/home/alice/.local/share/pnpm/global/v11/${hash}/node_modules/.pnpm/node_modules'`,
+      `exec "$basedir_abs"/'../global/v11/${hash}/node_modules/@opencode/cli/bin/opencode.exe'  "$@"`,
+      'exit $?',
+      `# cmd-shim-target=${linuxTarget}`,
+      '',
+    ].join('\n')
+
+    expect(shellShimTarget(pnpm12NativeShim, linuxShim)).toBe(linuxTarget)
+    // Also works when `# cmd-shim-target=` trailer is absent (relies on `$basedir_abs` single-quoted path).
+    const withoutMarker = pnpm12NativeShim.replace(`# cmd-shim-target=${linuxTarget}\n`, '')
+    expect(shellShimTarget(withoutMarker, linuxShim)).toBe(linuxTarget)
+
+    // macOS pnpm 12 layout under ~/Library/pnpm.
+    const macShim = '/Users/alice/Library/pnpm/bin/opencode'
+    const macTarget = `/Users/alice/Library/pnpm/global/v11/${hash}/node_modules/@opencode/cli/bin/opencode.exe`
+    const macNativeShim = [
+      '#!/bin/sh',
+      `exec "$basedir_abs"/'../global/v11/${hash}/node_modules/@opencode/cli/bin/opencode.exe'  "$@"`,
+      'exit $?',
+      `# cmd-shim-target=${macTarget}`,
+    ].join('\n')
+    expect(shellShimTarget(macNativeShim, macShim)).toBe(macTarget)
+
+    // JS CLI shim (e.g. codex/gemini/claude/pi): must ignore "$basedir/node.exe" and "$basedir/node".
+    const jsShimPath = '/home/alice/.local/share/pnpm/bin/codex'
+    const jsTarget = `/home/alice/.local/share/pnpm/global/v11/${hash}/node_modules/@openai/codex/bin/codex.js`
+    const pnpm12JsShimWithoutMarker = [
+      '#!/bin/sh',
+      'if [ -n "$exe" ] && [ -x "$basedir/node.exe" ]; then',
+      `  exec "$basedir/node.exe"  "$basedir_win"/'../global/v11/${hash}/node_modules/@openai/codex/bin/codex.js' "$@"`,
+      'elif [ -x "$basedir/node" ]; then',
+      `  exec "$basedir/node"  "$basedir_abs"/'../global/v11/${hash}/node_modules/@openai/codex/bin/codex.js' "$@"`,
+      'else',
+      `  exec node  "$basedir_abs"/'../global/v11/${hash}/node_modules/@openai/codex/bin/codex.js' "$@"`,
+      'fi',
+    ].join('\n')
+    expect(shellShimTarget(pnpm12JsShimWithoutMarker, jsShimPath)).toBe(jsTarget)
+
+    // Shell-script target shim (`#!/bin/sh` runtime): must ignore "$basedir//bin/sh.exe" and "$basedir//bin/sh".
+    const shRuntimeShim = [
+      '#!/bin/sh',
+      'if [ -n "$exe" ] && [ -x "$basedir//bin/sh.exe" ]; then',
+      `  exec "$basedir//bin/sh.exe"  "$basedir_win"/'../global/v11/${hash}/node_modules/@opencode/cli/bin/opencode' "$@"`,
+      'elif [ -x "$basedir//bin/sh" ]; then',
+      `  exec "$basedir//bin/sh"  "$basedir_abs"/'../global/v11/${hash}/node_modules/@opencode/cli/bin/opencode' "$@"`,
+      'fi',
+    ].join('\n')
+    expect(shellShimTarget(shRuntimeShim, linuxShim)).toBe(
+      `/home/alice/.local/share/pnpm/global/v11/${hash}/node_modules/@opencode/cli/bin/opencode`,
+    )
+
+    // Relocatable shim: relative `# cmd-shim-target=` and relative `export NODE_PATH=`.
+    const relocatableShim = [
+      '#!/bin/sh',
+      `export NODE_PATH="$basedir_abs"/'../global/v11/${hash}/node_modules/.pnpm/node_modules'`,
+      `exec "$basedir_abs"/'../global/v11/${hash}/node_modules/@opencode/cli/bin/opencode.exe'  "$@"`,
+      `# cmd-shim-target=../global/v11/${hash}/node_modules/@opencode/cli/bin/opencode.exe`,
+    ].join('\n')
+    expect(shellShimTarget(relocatableShim, linuxShim)).toBe(linuxTarget)
+
+    // Paths containing spaces and single quotes (shell-escaped as '\'' in exec lines).
+    const quotedShim = "/Users/alice/pnpm's home/bin/my-cli"
+    const quotedTarget = `/Users/alice/pnpm's home/global/v11/${hash}/node_modules/@opencode/cli/bin/opencode's.exe`
+    const quotedShimText = [
+      '#!/bin/sh',
+      `exec node  "$basedir_abs"/'../global/v11/${hash}/node_modules/@opencode/cli/bin/opencode'\\''s.exe' "$@"`,
+    ].join('\n')
+    expect(shellShimTarget(quotedShimText, quotedShim)).toBe(quotedTarget)
+
+    // Earlier pnpm 12 double-quoted "$basedir_abs/..." and legacy pnpm 10 "$basedir/..." shims.
+    const doubleQuotedAbs = [
+      '#!/bin/sh',
+      `exec "$basedir_abs/../global/v11/${hash}/node_modules/@opencode/cli/bin/opencode.exe" "$@"`,
+    ].join('\n')
+    expect(shellShimTarget(doubleQuotedAbs, linuxShim)).toBe(linuxTarget)
+
+    const legacyPnpm10 = [
+      '#!/bin/sh',
+      'if [ -x "$basedir/node" ]; then',
+      '  exec "$basedir/node"  "$basedir/global/5/node_modules/@opencode/cli/bin/opencode" "$@"',
+      'else',
+      '  exec node  "$basedir/global/5/node_modules/@opencode/cli/bin/opencode" "$@"',
+      'fi',
+    ].join('\n')
+    expect(shellShimTarget(legacyPnpm10, '/home/alice/.local/share/pnpm/opencode')).toBe(
+      '/home/alice/.local/share/pnpm/global/5/node_modules/@opencode/cli/bin/opencode',
+    )
+
+    // Windows-generated pnpm 12 sh shim opened from WSL: skips `C:/...` marker and resolves `$basedir_abs`.
+    const wslShim = '/mnt/c/Users/alice/AppData/Local/pnpm/bin/opencode'
+    const winHostShShim = [
+      '#!/bin/sh\r',
+      `exec "$basedir_abs"/'../global/v11/${hash}/node_modules/@opencode/cli/bin/opencode.exe'  "$@"\r`,
+      `# cmd-shim-target=C:/Users/alice/AppData/Local/pnpm/global/v11/${hash}/node_modules/@opencode/cli/bin/opencode.exe\r`,
+    ].join('\n')
+    expect(shellShimTarget(winHostShShim, wslShim)).toBe(
+      `/mnt/c/Users/alice/AppData/Local/pnpm/global/v11/${hash}/node_modules/@opencode/cli/bin/opencode.exe`,
+    )
+
+    // Cross-mount absolute exec target with `# cmd-shim-target=`.
+    const absTarget = `/mnt/data/pnpm/global/v11/${hash}/node_modules/@opencode/cli/bin/opencode.exe`
+    const crossMountShim = [
+      '#!/bin/sh',
+      `exec '${absTarget}'  "$@"`,
+      `# cmd-shim-target=${absTarget}`,
+    ].join('\n')
+    expect(shellShimTarget(crossMountShim, linuxShim)).toBe(absTarget)
+
+    // Context-aware legacy shims: installed target resolves, virtual `pkg:` target returns null.
+    const virtualContextShim = [
+      '#!/bin/sh',
+      '# pnpm-shim-style=context-aware',
+      'exec "$basedir/.pnpm-shim-v1" --shim opencode "$0" "pkg:@opencode/cli" -- "$@"',
+      '# cmd-shim-target=pkg:@opencode/cli',
+    ].join('\n')
+    expect(shellShimTarget(virtualContextShim, linuxShim)).toBeNull()
+
+    const installedContextShim = [
+      '#!/bin/sh',
+      '# pnpm-shim-style=context-aware',
+      `exec "$basedir/.pnpm-shim-v1" --shim opencode "$0" "${linuxTarget}" -- "$@"`,
+      `# cmd-shim-target=${linuxTarget}`,
+    ].join('\n')
+    expect(shellShimTarget(installedContextShim, linuxShim)).toBe(linuxTarget)
+
+    // Custom wrapper scripts and NODE_PATH-only `$basedir_abs` references must return null.
+    expect(
+      shellShimTarget(
+        [
+          '#!/bin/sh',
+          `export NODE_PATH="$basedir_abs"/'../global/v11/${hash}/node_modules/.pnpm/node_modules'`,
+          'exec /opt/custom/opencode "$@"',
+        ].join('\n'),
+        linuxShim,
+      ),
+    ).toBeNull()
+    expect(
+      shellShimTarget('#!/usr/bin/env bash\nexec /opt/custom/opencode "$@"\n', linuxShim),
+    ).toBeNull()
+  })
+
+  it('decodes pnpm 12 native shim sidecar paths and payloads across POSIX and Windows', () => {
+    const linuxBin = '/home/alice/.local/share/pnpm/bin/opencode'
+    expect(pnpmNativeShimSidecars(linuxBin, 'linux')).toEqual({
+      targetSidecar: '/home/alice/.local/share/pnpm/bin/.pnpm-shim-v1-opencode-target',
+      exeLinkRecord: null,
+      cmdSibling: null,
+    })
+
+    const linuxTarget = `/home/alice/.local/share/pnpm/global/v11/${hash}/node_modules/@opencode/cli/bin/opencode.exe`
+    expect(decodePnpmNativeShimTarget(Buffer.from(linuxTarget, 'utf8'), linuxBin, 'linux')).toBe(
+      linuxTarget,
+    )
+    expect(
+      decodePnpmNativeShimTarget(
+        Buffer.from(
+          `exe:../global/v11/${hash}/node_modules/@opencode/cli/bin/opencode.exe`,
+          'utf8',
+        ),
+        linuxBin,
+        'linux',
+      ),
+    ).toBe(linuxTarget)
+    expect(
+      decodePnpmNativeShimTarget(
+        Buffer.from(`rustup:/home/alice/.rustup\0${linuxTarget}`, 'utf8'),
+        linuxBin,
+        'linux',
+      ),
+    ).toBe(linuxTarget)
+    expect(
+      decodePnpmNativeShimTarget(Buffer.from('pkg:@opencode/cli', 'utf8'), linuxBin, 'linux'),
+    ).toBeNull()
+    expect(decodePnpmNativeShimTarget(Buffer.alloc(0), linuxBin, 'linux')).toBeNull()
+
+    const winBin = 'C:\\Users\\alice\\AppData\\Local\\pnpm\\bin\\opencode.exe'
+    expect(pnpmNativeShimSidecars(winBin, 'win32')).toEqual({
+      targetSidecar: 'C:\\Users\\alice\\AppData\\Local\\pnpm\\bin\\.pnpm-shim-v1-opencode-target',
+      exeLinkRecord: 'C:\\Users\\alice\\AppData\\Local\\pnpm\\bin\\.pnpm-exe-link-v1-opencode',
+      cmdSibling: 'C:\\Users\\alice\\AppData\\Local\\pnpm\\bin\\opencode.cmd',
+    })
+    expect(
+      pnpmNativeShimSidecars('C:\\Users\\alice\\AppData\\Local\\pnpm\\bin\\opencode.cmd', 'win32'),
+    ).toBeNull()
+
+    const winTarget = `C:\\Users\\alice\\AppData\\Local\\pnpm\\global\\v11\\${hash}\\node_modules\\@opencode\\cli\\bin\\opencode.exe`
+    expect(
+      decodePnpmNativeShimTarget(
+        Buffer.from(
+          `exe:..\\global\\v11\\${hash}\\node_modules\\@opencode\\cli\\bin\\opencode.exe`,
+          'utf16le',
+        ),
+        winBin,
+        'win32',
+      ),
+    ).toBe(winTarget)
+    // Strips Rust Windows verbatim `\\?\` prefix so `--global-dir` stays clean.
+    expect(
+      decodePnpmNativeShimTarget(Buffer.from(`\\\\?\\${winTarget}`, 'utf16le'), winBin, 'win32'),
+    ).toBe(winTarget)
+    expect(
+      decodePnpmNativeShimTarget(Buffer.from('pkg:@opencode/cli', 'utf16le'), winBin, 'win32'),
+    ).toBeNull()
+    // Rejects odd-byte buffers on Windows (invalid UTF-16LE).
+    expect(decodePnpmNativeShimTarget(Buffer.from([0x61, 0x00, 0x62]), winBin, 'win32')).toBeNull()
+  })
+
+  it('detects pnpm 12 global layouts and generates update/uninstall plans on Linux, macOS, and Windows', async () => {
+    const linuxTarget = `/home/alice/.local/share/pnpm/global/v11/${hash}/node_modules/@opencode/cli/bin/opencode.exe`
+    const linuxRealTarget =
+      '/home/alice/.local/share/pnpm/global/v11/1cbb-18f31ded22b54aa8-0/node_modules/.pnpm/@opencode+cli@2.5.1/node_modules/@opencode/cli/bin/opencode.exe'
+    const macTarget = `/Users/alice/Library/pnpm/global/v11/${hash}/node_modules/@opencode/cli/bin/opencode.exe`
+    const winTarget = `C:\\Users\\alice\\AppData\\Local\\pnpm\\global\\v11\\${hash}\\node_modules\\@opencode\\cli\\bin\\opencode.exe`
+    const customLinuxTarget = `/opt/pnpm-pkgs/v11/${hash}/node_modules/@opencode/cli/bin/opencode.exe`
+    const customWinTarget = `D:\\pnpm-pkgs\\v11\\${hash}\\node_modules\\@opencode\\cli\\bin\\opencode.exe`
+
+    expect(
+      installMethodOf(OPENCODE.installs!, linuxTarget, { platform: 'linux', home: '/home/alice' }),
+    ).toBe('pnpm')
+    expect(packageGlobalInstallOf(OPENCODE.installs!, linuxTarget, 'linux')).toEqual({
+      manager: 'pnpm',
+      dir: '/home/alice/.local/share/pnpm/global',
+    })
+    expect(packageGlobalInstallOf(OPENCODE.installs!, linuxRealTarget, 'linux')).toEqual({
+      manager: 'pnpm',
+      dir: '/home/alice/.local/share/pnpm/global',
+    })
+
+    expect(
+      installMethodOf(OPENCODE.installs!, macTarget, { platform: 'darwin', home: '/Users/alice' }),
+    ).toBe('pnpm')
+    expect(packageGlobalInstallOf(OPENCODE.installs!, macTarget, 'darwin')).toEqual({
+      manager: 'pnpm',
+      dir: '/Users/alice/Library/pnpm/global',
+    })
+
+    expect(
+      installMethodOf(OPENCODE.installs!, winTarget, {
+        platform: 'win32',
+        home: 'C:\\Users\\alice',
+      }),
+    ).toBe('pnpm')
+    expect(packageGlobalInstallOf(OPENCODE.installs!, winTarget, 'win32')).toEqual({
+      manager: 'pnpm',
+      dir: 'C:\\Users\\alice\\AppData\\Local\\pnpm\\global',
+    })
+
+    // Custom --global-dir whose folder name is not literally `global`.
+    expect(packageGlobalInstallOf(OPENCODE.installs!, customLinuxTarget, 'linux')).toEqual({
+      manager: 'pnpm',
+      dir: '/opt/pnpm-pkgs',
+    })
+    expect(packageGlobalInstallOf(OPENCODE.installs!, customWinTarget, 'win32')).toEqual({
+      manager: 'pnpm',
+      dir: 'D:\\pnpm-pkgs',
+    })
+
+    // Local project under a folder named `v11/app` must NOT be misclassified as pnpm global.
+    expect(
+      globalInstallOf(
+        '/work/v11/my-app/node_modules/.pnpm/@opencode+cli@2.5.1/node_modules/@opencode/cli/bin/opencode.exe',
+        '@opencode/cli',
+        'linux',
+      ),
+    ).toEqual({ manager: 'npm', dir: null })
+
+    // Sibling CLIs installed globally via pnpm 12 (including inside ~/.local/bin).
+    for (const [installs, pkg, relBin] of [
+      [CODEX.installs!, '@openai/codex', 'bin/codex.js'],
+      [CLAUDE_CODE.installs!, '@anthropic-ai/claude-code', 'cli.js'],
+      [GEMINI.installs!, '@google/gemini-cli', 'dist/index.js'],
+      [PI.installs!, '@earendil-works/pi-coding-agent', 'dist/cli.js'],
+    ] as const) {
+      const target = `/home/alice/.local/bin/global/v11/${hash}/node_modules/${pkg}/${relBin}`
+      expect(installMethodOf(installs, target, { platform: 'linux', home: '/home/alice' })).toBe(
+        'pnpm',
+      )
+      expect(packageGlobalInstallOf(installs, target, 'linux')).toEqual({
+        manager: 'pnpm',
+        dir: '/home/alice/.local/bin/global',
+      })
+    }
+
+    // Update plans work both when pnpm is found on PATH and when only manual commands can be shown.
+    const linuxUpdateWithPnpm = await updatePlan(OPENCODE.installs!, 'pnpm', {
+      ...planContext({
+        platform: 'linux',
+        env: { PATH: '/home/alice/.local/share/pnpm:/usr/bin' },
+        executables: ['/home/alice/.local/share/pnpm/pnpm'],
+      }),
+      program: '/home/alice/.local/share/pnpm/bin/opencode',
+      globalDir: '/home/alice/.local/share/pnpm/global',
+    })
+    expect(linuxUpdateWithPnpm).toEqual({
+      command: 'pnpm add -g --global-dir /home/alice/.local/share/pnpm/global @opencode/cli@latest',
+      run: {
+        program: '/home/alice/.local/share/pnpm/pnpm',
+        args: [
+          'add',
+          '-g',
+          '--global-dir',
+          '/home/alice/.local/share/pnpm/global',
+          '@opencode/cli@latest',
+        ],
+      },
+    })
+
+    const linuxUpdateManualOnly = await updatePlan(OPENCODE.installs!, 'pnpm', {
+      ...planContext({
+        platform: 'linux',
+        env: { PATH: '/usr/bin' },
+        executables: [],
+      }),
+      program: '/home/alice/.local/share/pnpm/bin/opencode',
+      globalDir: '/home/alice/.local/share/pnpm/global',
+    })
+    expect(linuxUpdateManualOnly).toEqual({
+      command: 'pnpm add -g --global-dir /home/alice/.local/share/pnpm/global @opencode/cli@latest',
+      run: null,
+    })
+
+    const winUpdate = await updatePlan(OPENCODE.installs!, 'pnpm', {
+      ...planContext({
+        platform: 'win32',
+        env: {
+          PATH: 'C:\\Users\\alice\\AppData\\Local\\pnpm',
+          PATHEXT: '.COM;.EXE;.BAT;.CMD',
+        },
+        executables: ['C:\\Users\\alice\\AppData\\Local\\pnpm\\pnpm.exe'],
+      }),
+      program: 'C:\\Users\\alice\\AppData\\Local\\pnpm\\bin\\opencode.exe',
+      globalDir: 'C:\\Users\\alice\\AppData\\Local\\pnpm\\global',
+    })
+    expect(winUpdate).toEqual({
+      command:
+        "pnpm add -g --global-dir C:\\Users\\alice\\AppData\\Local\\pnpm\\global '@opencode/cli@latest'",
+      run: {
+        program: 'C:\\Users\\alice\\AppData\\Local\\pnpm\\pnpm.exe',
+        args: [
+          'add',
+          '-g',
+          '--global-dir',
+          'C:\\Users\\alice\\AppData\\Local\\pnpm\\global',
+          '@opencode/cli@latest',
+        ],
+      },
+    })
+
+    expect(
+      uninstallPlan('pnpm', '@opencode/cli', '/home/alice/.local/share/pnpm/global', 'linux'),
+    ).toEqual({
+      command: 'pnpm remove -g --global-dir /home/alice/.local/share/pnpm/global @opencode/cli',
+      tool: 'pnpm',
+      args: [
+        'remove',
+        '-g',
+        '--global-dir',
+        '/home/alice/.local/share/pnpm/global',
+        '@opencode/cli',
+      ],
     })
   })
 })

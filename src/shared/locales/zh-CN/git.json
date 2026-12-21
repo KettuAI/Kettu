@@ -27,9 +27,7 @@
       "stashDrop": "正在删除 Stash"
     },
     "chipHint": "分支、同步与拉取请求 · {{alt}} 点按切换分支",
-    "ahead_one": "{{count}} 个提交待推送",
     "ahead_other": "{{count}} 个提交待推送",
-    "behind_one": "{{count}} 个提交待拉取",
     "behind_other": "{{count}} 个提交待拉取"
   },
   "pr": {
@@ -96,9 +94,7 @@
       "open": "打开",
       "closed": "已关闭"
     },
-    "stackPrCount_one": "{{count}} 个 PR",
     "stackPrCount_other": "{{count}} 个 PR",
-    "stackSummary_one": "{{count}} 个 PR → {{base}}",
     "stackSummary_other": "{{count}} 个 PR → {{base}}",
     "stackEmpty": "该栈中暂无 PR。",
     "stackUnavailable": "当前无法读取该栈链详情，可在 GitHub 上打开查看。",
@@ -106,9 +102,7 @@
     "stackInstallGh": "安装 <cli>GitHub CLI</cli> 后即可查看此栈链中的 PR。",
     "stackSignInGh": "登录 GitHub CLI 后即可查看此栈链中的 PR：",
     "closedBy": "关闭它的是",
-    "files_one": "{{count}} 个文件",
     "files_other": "{{count}} 个文件",
-    "comments_one": "{{count}} 条评论",
     "comments_other": "{{count}} 条评论",
     "installGh": "安装 <cli>GitHub CLI</cli> 后即可查看它的状态和作者。",
     "signInGh": "登录 GitHub CLI 后即可查看它的状态和作者：",
@@ -161,9 +155,7 @@
     "sync": {
       "notPublished": "这个分支还不在 {{remote}} 上。",
       "diverged": "已分叉：{{ahead}} 个待推送，{{behind}} 个待拉取",
-      "toPush_one": "{{count}} 个提交待推送到 {{upstream}}",
       "toPush_other": "{{count}} 个提交待推送到 {{upstream}}",
-      "toPull_one": "{{count}} 个提交待从 {{upstream}} 拉取",
       "toPull_other": "{{count}} 个提交待从 {{upstream}} 拉取",
       "inSync": "与 {{upstream}} 同步 · {{fetched}}"
     },
@@ -236,7 +228,8 @@
       "emptyText": "这个分支上的提交会出现在这里。",
       "toPull": "待拉取",
       "notPushed": "未推送",
-      "pushed": "已推送"
+      "pushed": "已推送",
+      "recentLimit": "仅显示最近 {{count}} 条"
     },
     "pr": {
       "notGitHub": "这个仓库的远程不在受支持的 GitHub 或 GitLab 主机上，没有 PR 或 MR 页面。",
@@ -445,9 +438,7 @@
     },
     "discard": {
       "titleOne": "丢弃「{{name}}」的更改？",
-      "title_one": "丢弃 {{count}} 个文件的更改？",
       "title_other": "丢弃 {{count}} 个文件的更改？",
-      "description_one": "文件会回到上次提交时的样子，新文件会被删掉，找不回来。",
       "description_other": "文件会回到上次提交时的样子，新文件会被删掉，找不回来。",
       "action": "丢弃"
     },
@@ -477,7 +468,6 @@
       "placeholderForRepo": "为 {{name}} 写提交信息",
       "write": "用 AI 写提交信息",
       "writing": "正在写提交信息…",
-      "filesChosen_one": "已选 {{chosen}} / {{count}} 个文件",
       "filesChosen_other": "已选 {{chosen}} / {{count}} 个文件",
       "commit": "提交",
       "commitAndPush": "提交并推送"
@@ -503,20 +493,20 @@
     "thisSession": "此会话",
     "recent": "最近",
     "default": "默认",
-    "inWorktree": "在工作树中",
+    "inWorktree": "工作树中",
+    "back": "返回",
+    "openWorktreeSession": "打开它的会话",
+    "newSessionInWorktree": "在那里新建会话",
     "newBranch": "从此处新建分支…",
     "create": "从此处新建 {{name}}",
     "checkedOutIn": "{{branch}} 已在 {{folder}} 中检出"
   },
   "result": {
     "fetched": "已获取 {{remote}}",
-    "fetchedNew_one": "已获取 · {{branch}} 上有 {{count}} 个新提交",
     "fetchedNew_other": "已获取 · {{branch}} 上有 {{count}} 个新提交",
     "fetchedNothing": "已获取 · {{branch}} 上没有新内容",
-    "pulled_one": "已拉取 {{count}} 个提交",
     "pulled_other": "已拉取 {{count}} 个提交",
     "pulledNothing": "已拉取 · {{branch}} 上没有新内容",
-    "pushed_one": "已推送 {{count}} 个提交到 {{remote}}",
     "pushed_other": "已推送 {{count}} 个提交到 {{remote}}",
     "pushedBranch": "已推送 {{branch}} 到 {{remote}}",
     "pushedWithTags_other": "已推送 {{branch}} 和 {{count}} 个标签到 {{remote}}",
@@ -525,12 +515,9 @@
     "publishedRepo": "已将 {{name}} 发布到 GitHub",
     "created": "已新建 {{branch}}",
     "switched": "已切换到 {{branch}}",
-    "committed_one": "已向 {{branch}} 提交 {{count}} 个文件",
     "committed_other": "已向 {{branch}} 提交 {{count}} 个文件",
-    "committedDetached_one": "已提交 {{count}} 个文件",
     "committedDetached_other": "已提交 {{count}} 个文件",
     "discardedOne": "已丢弃 {{name}} 的更改",
-    "discarded_one": "已丢弃 {{count}} 个文件的更改",
     "discarded_other": "已丢弃 {{count}} 个文件的更改",
     "stashed": "已将更改暂存到 Stash",
     "stashApplied": "已应用 {{ref}}",
@@ -642,7 +629,7 @@
       }
     },
     "fixChecks": {
-      "title_one": "{{name}} 检查失败了",
+      "titleSingle": "{{name}} 检查失败了",
       "title_other": "{{count}} 项检查失败了",
       "note": "PR #{{number}} 要等它们通过才能合并。",
       "noteMr": "MR !{{number}} 要等它们通过才能合并。"
@@ -762,7 +749,6 @@
     "listLabel": "提交历史分支图",
     "refresh": "刷新分支图",
     "readOnly": "只读",
-    "loadedCount_one": "{{count}} 个提交",
     "loadedCount_other": "{{count}} 个提交",
     "loadedMoreCount": "{{count}}+ 个提交",
     "loadMore": "加载更多提交",
@@ -791,7 +777,6 @@
     "sessionTag": "当前会话",
     "missingTag": "缺失",
     "otherChanges": "其他仓库有未提交的更改",
-    "changesCount_one": "{{count}} 处更改",
     "changesCount_other": "{{count}} 处更改",
     "noMatch": "没有匹配的仓库",
     "noMatchHint": "默认仅自动扫描前 2 层目录。",
@@ -802,13 +787,10 @@
     "chooseFolder": "选择目录…",
     "cancelSearch": "取消",
     "deepSearching": "正在扫描 {{scanned}} / {{max}} 个目录…",
-    "deepSearchingFound_one": "正在扫描 {{scanned}} / {{max}} 个目录 · 已发现 {{found}} 个",
     "deepSearchingFound_other": "正在扫描 {{scanned}} / {{max}} 个目录 · 已发现 {{found}} 个",
-    "deepSearchAdded_one": "已发现 {{count}} 个深层仓库",
     "deepSearchAdded_other": "已发现 {{count}} 个深层仓库",
     "deepSearchNone": "在 {{depth}} 层目录内未发现更多仓库",
     "deepSearchTruncatedNone": "已达 {{maxDirs}} 个目录上限，未发现新仓库",
-    "deepSearchTruncatedAdded_one": "已发现 {{count}} 个深层仓库（已达 {{maxDirs}} 个目录上限）",
     "deepSearchTruncatedAdded_other": "已发现 {{count}} 个深层仓库（已达 {{maxDirs}} 个目录上限）",
     "deepSearchCancelled": "已取消深度搜索",
     "folderAdded": "已添加仓库 {{name}}",

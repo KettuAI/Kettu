@@ -26,6 +26,7 @@ import { subagentRunning } from '@shared/session-groups'
 import { sessionPinScope, supportsProjectPin } from '@shared/session-pin'
 import { shouldShowSessionRowTime } from '@shared/sidebar-activity-time'
 import { resolveParentRowExpansion } from '@shared/sidebar-collapsed'
+import { resolvePinnedProjectChip } from '@shared/sidebar-pins'
 import {
   INDENT_PAD,
   NESTED_STEP,
@@ -89,6 +90,7 @@ import { useArchivePending } from './archive-confirm-model'
 import { quickArchiveSession } from './archive-with-undo'
 import { RemoteHostPill } from './host-pill'
 import { resolveRemoteHostPill } from './host-pill-model'
+import { ProjectChip } from './project-chip'
 import { RenameHints } from './rename-hints'
 import { useRenameHints } from './rename-scope'
 import { isReturning, rowVariants } from './row-exit'
@@ -154,6 +156,7 @@ export const SessionRow = memo(function SessionRow({
   node,
   tabStopDisabled = false,
   showHost = false,
+  showProject = false,
   context,
   contextIcon,
   statusOverride,
@@ -167,10 +170,12 @@ export const SessionRow = memo(function SessionRow({
   pastLimit = false,
 }: {
   node: SessionNode
-  /** Prevents this duplicate row (e.g. Needs you) from claiming the list's single Tab stop. */
+  /** Prevents this duplicate row (e.g. Needs you or project duplicate of a global pin) from claiming the list's single Tab stop. */
   tabStopDisabled?: boolean
   /** The row ends with its host's name, as in a list across the hosts. */
   showHost?: boolean
+  /** The row shows its owning project's chip before the host pill, as in Pinned. */
+  showProject?: boolean
   /** 标题下方的次要上下文行（如活动视图中的项目、Bot 来源与主机信息）。 */
   context?: string
   /** 次要上下文行前置的小图标或 12px 迷你 Bot 头像。 */
@@ -562,6 +567,12 @@ export const SessionRow = memo(function SessionRow({
   const ownerProject = useProjectsStore((s) =>
     summary.scratch ? undefined : findProjectForSession(s.projects, summary),
   )
+  const projectChip = resolvePinnedProjectChip({
+    showProject,
+    scratch: summary.scratch,
+    projectName: ownerProject?.name,
+    away,
+  })
   const dirTag = useMemo(
     () => (context ? null : sessionDirectoryTag(summary, ownerProject)),
     [context, summary, ownerProject],
@@ -582,8 +593,15 @@ export const SessionRow = memo(function SessionRow({
   const pinScope = sessionPinScope(summary)
   const pinned = pinScope !== null
   const projectPinned = pinScope === 'project'
+  const globallyPinned = pinScope === 'global'
   const projectPinnable = supportsProjectPin(summary)
-  const showProjectPinMark = Boolean(indent) && !context && !branch && projectPinned
+  const showProjectPinMark =
+    Boolean(indent) && !context && !branch && (projectPinned || globallyPinned)
+  const pinMarkLabel = projectPinned
+    ? t('row.pinnedInProject')
+    : projectPinnable
+      ? t('row.pinnedGlobally')
+      : t('pinned.label')
   const subDraftKey = newSessionDraftId({ parentId: summary.id })
   const hasSubDraft = useDraftedSelector(
     (ids) => summary.archivedAt == null && ids.has(subDraftKey),
@@ -620,6 +638,7 @@ export const SessionRow = memo(function SessionRow({
   const hasEndContent =
     hasDraft ||
     Boolean(dirTag) ||
+    Boolean(projectChip) ||
     Boolean(remoteHostPill) ||
     showProjectPinMark ||
     archivePending ||
@@ -832,13 +851,16 @@ export const SessionRow = memo(function SessionRow({
               {t('row.draft')}
             </span>
           ))}
+        {projectChip && (
+          <ProjectChip name={projectChip.name} icon={ownerProject?.icon} away={projectChip.away} />
+        )}
         {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
         {showProjectPinMark && (
           <span
             data-project-pin-mark=""
             role="img"
-            aria-label={t('row.pinnedInProject')}
-            title={t('row.pinnedInProject')}
+            aria-label={pinMarkLabel}
+            title={pinMarkLabel}
             className="kettu-project-pin-mark grid size-3.5 shrink-0 place-items-center"
           >
             <Glyph icon={PinIcon} size={11.5} />

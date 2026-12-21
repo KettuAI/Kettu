@@ -63,13 +63,16 @@ export function useRouteText(): (facts: ComputerFacts) => string {
   const { t } = useTranslation('marketplace')
   const { t: ts } = useTranslation('settings')
   const others = useOtherHosts()
+  const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
   return useCallback(
     (facts) => {
       if (facts.thisComputer) return t('computers.sub.thisComputer')
       const host = others.find((other) => other.id === facts.id)
-      return host && 'relay' in host.connection ? routeName(ts, host) : platformName(facts.platform)
+      return host && 'relay' in host.connection
+        ? routeName(ts, host, relayNodes)
+        : platformName(facts.platform)
     },
-    [others, t, ts],
+    [others, relayNodes, t, ts],
   )
 }
 
@@ -81,6 +84,7 @@ export function useRouteText(): (facts: ComputerFacts) => string {
 export function useComputerStateLine(): (facts: ComputerFacts) => string {
   const { t: ts } = useTranslation('settings')
   const others = useOtherHosts()
+  const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
   const now = useNow()
   return useCallback(
     (facts) => {
@@ -94,10 +98,10 @@ export function useComputerStateLine(): (facts: ComputerFacts) => string {
             : ts('hosts.state.offline')
       }
       return host.connection.state === 'online'
-        ? `${connectionText(ts, host, now)} · ${routeName(ts, host)}`
+        ? `${connectionText(ts, host, now)} · ${routeName(ts, host, relayNodes)}`
         : connectionText(ts, host, now)
     },
-    [others, ts, now],
+    [others, relayNodes, ts, now],
   )
 }
 

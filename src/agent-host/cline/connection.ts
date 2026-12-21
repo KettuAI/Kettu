@@ -237,7 +237,7 @@ export function questionAnswer(
   options: readonly string[],
   answer: PermissionAnswer,
 ): string | null {
-  if (answer === 'cancelled' || 'values' in answer) return null
+  if (answer === 'cancelled' || 'values' in answer || 'unsupported' in answer) return null
   if ('optionId' in answer) {
     const chosen = ANSWER.exec(answer.optionId)
     return (chosen ? options[Number(chosen[1])] : undefined) ?? answer.note?.trim() ?? null

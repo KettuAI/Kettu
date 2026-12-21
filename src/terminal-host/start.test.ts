@@ -343,4 +343,39 @@ describe('startTerminalHost shutdown (#7049)', () => {
     await vi.waitFor(() => expect(exitCodes).toEqual([0]))
     expect(control.sent.filter((m) => m.type === 'terminal-host:stopped')).toHaveLength(1)
   })
+
+  it('notifies main with terminal-host:device-port-closed when a tracked device port closes or is rejected before init (#8317)', () => {
+    const control = createFakeControl()
+    const host = startTerminalHost(control.channel, { exit: () => {} })
+
+    // Pre-init rejection still releases the tracked devicePortId immediately.
+    const earlyPort = createFakePort()
+    host.connect(earlyPort.port, -1, { id: 'dev-early', name: 'Early Phone' }, 41)
+    expect(earlyPort.isClosed()).toBe(true)
+    expect(control.sent).toContainEqual({
+      type: 'terminal-host:device-port-closed',
+      devicePortId: 41,
+    })
+
+    control.deliver(initMessage('darwin', '/work/app'))
+    const devicePort = createFakePort()
+    host.connect(devicePort.port, -1, { id: 'dev-1', name: 'Phone' }, 42)
+    expect(control.sent.filter((m) => m.type === 'terminal-host:device-port-closed')).toHaveLength(
+      1,
+    )
+
+    devicePort.port.close()
+    expect(control.sent).toContainEqual({
+      type: 'terminal-host:device-port-closed',
+      devicePortId: 42,
+    })
+
+    // Window ports without devicePortId do not emit device-port-closed.
+    const windowPort = createFakePort()
+    host.connect(windowPort.port, 1)
+    windowPort.port.close()
+    expect(control.sent.filter((m) => m.type === 'terminal-host:device-port-closed')).toHaveLength(
+      2,
+    )
+  })
 })

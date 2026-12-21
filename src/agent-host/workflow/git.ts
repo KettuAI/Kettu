@@ -82,11 +82,19 @@ export function createTaskGit(exec: Exec): TaskGit {
         options?.signal,
       )
       if (!ok(result)) throw new Error(commandFailureText('git status', result))
-      return result.stdout
-        .split('\0')
-        .filter((item) => item.length > 3)
-        .map((item) => item.slice(3))
-        .slice(0, MAX_LISTED)
+      const fields = result.stdout.split('\0')
+      const paths: string[] = []
+      for (let i = 0; i < fields.length && paths.length < MAX_LISTED; i++) {
+        const field = fields[i]!
+        if (field.length <= 3) continue
+        paths.push(field.slice(3))
+        // In `--porcelain=v1 -z`, rename (`R`) and copy (`C`) records are followed by a
+        // separate NUL-delimited original source path without an `XY ` status prefix.
+        if (field[0] === 'R' || field[0] === 'C' || field[1] === 'R' || field[1] === 'C') {
+          i++
+        }
+      }
+      return paths
     },
     async merging(cwd, options) {
       const result = await git(

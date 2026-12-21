@@ -99,8 +99,8 @@ export function hostChainItemLabel(t: TFunction<'settings'>, item: HostRelayChai
 export function routeText(
   t: TFunction<'settings'>,
   host: Pick<HostStatus, 'connection' | 'ssh' | 'wsl' | 'relay' | 'relayRoute'>,
-  mainRelayUrl?: string | null,
-  relayNodes?: ClientRelayNodes | null,
+  mainRelayUrl: string | null | undefined,
+  relayNodes: ClientRelayNodes | null | undefined,
 ): string {
   if (host.ssh) return t('hosts.via.sshAt', { target: host.ssh.target })
   if (host.wsl) return t('hosts.via.wslAt', { distro: host.wsl.distro })
@@ -142,7 +142,7 @@ export function routeText(
 export function routeName(
   t: TFunction<'settings'>,
   host: Pick<HostStatus, 'ssh' | 'wsl' | 'connection' | 'relay' | 'relayRoute'>,
-  relayNodes?: ClientRelayNodes | null,
+  relayNodes: ClientRelayNodes | null | undefined,
 ): string {
   if (host.ssh) return t('hosts.via.ssh')
   if (host.wsl) return t('hosts.via.wsl')
@@ -171,7 +171,7 @@ export interface HostRouteBadgeInfo {
 export function hostRouteBadge(
   t: TFunction<'settings'>,
   host: Pick<HostStatus, 'ssh' | 'wsl' | 'connection' | 'relay' | 'relayRoute'>,
-  relayNodes?: ClientRelayNodes | null,
+  relayNodes: ClientRelayNodes | null | undefined,
 ): HostRouteBadgeInfo | null {
   const { connection } = host
   if (connection.state !== 'online') return null
@@ -228,8 +228,8 @@ export function hostRouteBadge(
 /** Whether a non-SSH host has two or more relay choices configured. */
 export function hostHasDualRelay(
   host: Pick<HostStatus, 'ssh' | 'relay' | 'connection'>,
-  mainRelayUrl?: string | null,
-  relayNodes?: ClientRelayNodes | null,
+  mainRelayUrl: string | null | undefined,
+  relayNodes: ClientRelayNodes | null | undefined,
 ): boolean {
   return hostHasMultiRelay(host, relayNodes, mainRelayUrl)
 }
@@ -360,9 +360,9 @@ export function hostRowLine(
     | 'relay'
     | 'relayRoute'
   >,
-  selfVersion?: string | null,
-  mainRelayUrl?: string | null,
-  relayNodes?: ClientRelayNodes | null,
+  selfVersion: string | null | undefined,
+  mainRelayUrl: string | null | undefined,
+  relayNodes: ClientRelayNodes | null | undefined,
 ): string {
   const original = hostOriginalName(host)
   const version = hostVersionText(t, host.version, selfVersion, host.connection.state === 'stopped')
@@ -375,8 +375,8 @@ export function hostRowLine(
 export function hostLine(
   t: TFunction<'settings'>,
   host: HostStatus,
-  mainRelayUrl?: string | null,
-  relayNodes?: ClientRelayNodes | null,
+  mainRelayUrl: string | null | undefined,
+  relayNodes: ClientRelayNodes | null | undefined,
 ): string {
   const original = hostOriginalName(host)
   return [

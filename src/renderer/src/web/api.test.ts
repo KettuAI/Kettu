@@ -910,4 +910,227 @@ describe('webApi avatars and resync recovery', () => {
       ])
     })
   })
+
+  it('confirms host update restart timing ("now" and "whenIdle") over HostAdmin RPC (#7105)', async () => {
+    stubBrowserGlobals()
+    const { isUpdateRestartError } = await import('@shared/updates')
+    const { useWebHostStore } = await import('@renderer/stores/web-host')
+    useWebHostStore.setState({ info: null, host: null })
+    const { webApi } = await import('./api')
+
+    const deviceId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    const adminListeners = new Set<(event: unknown) => void>()
+    const stateListeners = new Set<(state: LinkState) => void>()
+    let currentState: LinkState = { kind: 'connecting' }
+    let seq = 0
+    const emitUpdate = (status: Record<string, unknown>) => {
+      for (const listener of adminListeners) {
+        listener({ type: 'updates.changed', status })
+      }
+    }
+
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      if (method === 'host.info') {
+        return {
+          name: 'Kettu',
+          version: '0.1.88',
+          system: 'Linux',
+          userDataPath: '/var/lib/kettu',
+          isPackaged: true,
+          sharing: false,
+          updates: true,
+          remoteUpdateFlow: true,
+          remoteSwitch: false,
+          remoteReset: true,
+          thumbnails: false,
+        }
+      }
+      if (method === 'updates.restart') {
+        const requestId = `req-${++seq}`
+        queueMicrotask(() =>
+          emitUpdate({
+            current: '0.1.88',
+            mode: 'install',
+            readOnly: false,
+            updatedFrom: null,
+            dismissed: null,
+            restartWhenIdle: null,
+            state: { kind: 'ready', version: '0.1.89' },
+            phase: 'awaiting_confirmation',
+            requestId,
+            initiator: { kind: 'remote', deviceId, deviceName: 'Chrome' },
+            confirmation: {
+              requestId,
+              version: '0.1.89',
+              initiator: { kind: 'remote', deviceId, deviceName: 'Chrome' },
+              busy: { sessions: 1, waitableSessions: 1, terminals: 0, unsavedFiles: 0 },
+              choices: ['now', 'whenIdle', 'cancel'],
+              requestedAt: 1_700_000_000_000,
+            },
+          }),
+        )
+        return {
+          current: '0.1.88',
+          mode: 'install',
+          readOnly: false,
+          updatedFrom: null,
+          dismissed: null,
+          restartWhenIdle: null,
+          state: { kind: 'ready', version: '0.1.89' },
+          phase: 'accepted',
+          requestId,
+          initiator: { kind: 'remote', deviceId, deviceName: 'Chrome' },
+          confirmation: null,
+        }
+      }
+      if (method === 'updates.confirm') {
+        const { requestId, action } = params as { requestId: string; action: string }
+        if (action === 'whenIdle') {
+          return {
+            current: '0.1.88',
+            mode: 'install',
+            readOnly: false,
+            updatedFrom: null,
+            dismissed: null,
+            restartWhenIdle: { sessions: 1 },
+            state: { kind: 'ready', version: '0.1.89' },
+            phase: 'waiting_for_idle',
+            requestId,
+            initiator: { kind: 'remote', deviceId, deviceName: 'Chrome' },
+            confirmation: null,
+          }
+        }
+        return {
+          current: '0.1.88',
+          mode: 'install',
+          readOnly: false,
+          updatedFrom: null,
+          dismissed: null,
+          restartWhenIdle: null,
+          state: { kind: 'ready', version: '0.1.89' },
+          phase: 'restarting',
+          requestId,
+          initiator: { kind: 'remote', deviceId, deviceName: 'Chrome' },
+          confirmation: null,
+        }
+      }
+      if (method === 'updates.cancel') {
+        return {
+          current: '0.1.88',
+          mode: 'install',
+          readOnly: false,
+          updatedFrom: null,
+          dismissed: null,
+          restartWhenIdle: null,
+          state: { kind: 'ready', version: '0.1.89' },
+          phase: 'cancelled',
+          confirmation: null,
+        }
+      }
+      return null
+    })
+
+    const link = {
+      get state(): LinkState {
+        return currentState
+      },
+      request,
+      send: vi.fn(),
+      wake: vi.fn(),
+      onState: (listener: (state: LinkState) => void) => {
+        stateListeners.add(listener)
+        return () => stateListeners.delete(listener)
+      },
+      onMessage: () => () => {},
+      onAdminEvent: (listener: (event: unknown) => void) => {
+        adminListeners.add(listener)
+        return () => adminListeners.delete(listener)
+      },
+      onHostEvent: () => () => {},
+      onTerminalEvent: () => () => {},
+      onDeviceEvent: () => () => {},
+      onRemoteDesktopEvent: () => () => {},
+    } as unknown as HostLink
+
+    const api = webApi(link, fakeSettings, {
+      id: 'host-daemon',
+      address: null,
+      known: { name: 'Linux Daemon', deviceName: 'Chrome' },
+      forget: async () => {},
+      storage: null,
+    })
+
+    currentState = {
+      kind: 'connected',
+      welcome: {
+        type: 'welcome',
+        protocol: 3,
+        host: { name: 'Linux Daemon', platform: 'linux', version: '0.1.88' },
+        features: [],
+        role: 'owner',
+        device: { id: deviceId, name: 'Chrome' },
+        terminal: true,
+        addresses: [],
+      },
+    }
+    for (const listener of stateListeners) listener(currentState)
+    await vi.waitFor(() => {
+      expect(useWebHostStore.getState().info?.remoteUpdateFlow).toBe(true)
+    })
+
+    const observedPhases: Array<string | undefined> = []
+    api.updates.onChanged((status) => observedPhases.push(status.phase))
+
+    // 1. "Restart when finished" relays updates.restart -> awaiting_confirmation -> updates.confirm('whenIdle').
+    await expect(api.updates.restartWhenIdle()).resolves.toBeUndefined()
+    expect(request).toHaveBeenCalledWith('updates.restart', undefined)
+    expect(request).toHaveBeenCalledWith('updates.confirm', {
+      requestId: 'req-1',
+      action: 'whenIdle',
+    })
+    expect(observedPhases.at(-1)).toBe('waiting_for_idle')
+
+    // 2. "Don't wait" cancels waiting_for_idle via updates.cancel.
+    await expect(api.updates.cancelRestartWhenIdle()).resolves.toBeUndefined()
+    expect(observedPhases.at(-1)).toBe('cancelled')
+
+    // 3. "Restart now" relays updates.restart -> awaiting_confirmation -> updates.confirm('now').
+    await expect(api.updates.restartConfirmed()).resolves.toBeUndefined()
+    expect(request).toHaveBeenCalledWith('updates.confirm', {
+      requestId: 'req-2',
+      action: 'now',
+    })
+    expect(observedPhases.at(-1)).toBe('restarting')
+
+    // 4. Older host without remoteUpdateFlow rejects restartWhenIdle cleanly before calling updates.restart.
+    useWebHostStore.setState({ info: null, host: null })
+    const legacyFake = createFakeLink(async (method) => {
+      if (method === 'host.info') {
+        return {
+          name: 'Kettu',
+          version: '0.1.70',
+          system: 'Linux',
+          userDataPath: '/var/lib/kettu',
+          isPackaged: true,
+          sharing: false,
+          updates: true,
+          remoteSwitch: false,
+          remoteReset: true,
+          thumbnails: false,
+        }
+      }
+      throw new Error(`unexpected ${method}`)
+    })
+    const legacyApi = webApi(legacyFake.link, fakeSettings, {
+      id: 'host-legacy',
+      address: null,
+      known: { name: 'Old Daemon', deviceName: 'Chrome' },
+      forget: async () => {},
+      storage: null,
+    })
+    const err = await legacyApi.updates.restartWhenIdle().catch((e: unknown) => e)
+    expect(isUpdateRestartError(err, 'when_idle_unsupported')).toBe(true)
+    expect(legacyFake.request).toHaveBeenCalledWith('host.info', undefined)
+    expect(legacyFake.request).not.toHaveBeenCalledWith('updates.restart', undefined)
+  })
 })

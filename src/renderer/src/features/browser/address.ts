@@ -25,8 +25,8 @@ function hostOf(address: string): string {
 }
 
 /** The address to load for what the user typed, or null when it is not an address. */
-export function normalizeAddress(input: string): string | null {
-  return normalizeBrowserAddress(input)
+export function normalizeAddress(input: string, currentUrl?: string | null): string | null {
+  return normalizeBrowserAddress(input, currentUrl)
 }
 
 function parseHttpUrl(url: string | null): URL | null {

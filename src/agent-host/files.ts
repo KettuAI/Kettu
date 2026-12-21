@@ -17,6 +17,7 @@ import {
   realpath,
   rename,
   rm,
+  rmdir,
   stat,
   symlink,
   unlink,
@@ -29,8 +30,10 @@ import {
   FILE_READ_LIMIT,
   FILE_SEARCH_LIMIT,
   HTML_PREVIEW_LIMIT,
+  copyFileName,
   fileReadLimit,
   formatFileMatchPreview,
+  isRelativePathWithin,
   type DeviceFileContent,
   type FileContent,
   type FileList,
@@ -112,6 +115,8 @@ export interface FilesServiceDeps {
   wrapInPlaceHandle?(handle: FileHandle): InPlaceHandle
   /** Overrides macOS extended-attribute detection and migration during atomic replacement, for tests. */
   macosExtendedAttributes?: MacosExtendedAttributesOps
+  /** Overrides `fs.rename` during entry moves/renames, for tests. */
+  renameEntry?(from: string, to: string): Promise<void>
 }
 
 function byCodeUnit(a: string, b: string): number {
@@ -164,12 +169,12 @@ function groupByTopSegment(paths: readonly string[]): string[][] {
 /**
  * Picks up to `limit` paths across groups with water-filling fairness: smaller groups keep all
  * paths while oversized groups share the remaining budget equally, keeping shallowest paths first
- * inside each group. Returns paths sorted by code unit.
+ * inside each group. Returns kept paths sorted by code unit alongside any dropped paths.
  */
 function selectFairPaths(
   groups: readonly (readonly string[])[],
   limit: number,
-): { paths: string[]; truncated: boolean } {
+): { paths: string[]; dropped: string[]; truncated: boolean } {
   const nonEmpty: string[][] = []
   let rawTotal = 0
   for (const group of groups) {
@@ -178,15 +183,21 @@ function selectFairPaths(
     nonEmpty.push(unique)
     rawTotal += unique.length
   }
-  if (rawTotal === 0) return { paths: [], truncated: false }
+  if (rawTotal === 0) return { paths: [], dropped: [], truncated: false }
   if (rawTotal <= limit) {
     const merged: string[] = []
     for (const group of nonEmpty) {
       for (const file of group) merged.push(file)
     }
-    return { paths: sortedUnique(merged), truncated: false }
+    return { paths: sortedUnique(merged), dropped: [], truncated: false }
   }
-  if (limit <= 0) return { paths: [], truncated: true }
+  if (limit <= 0) {
+    const merged: string[] = []
+    for (const group of nonEmpty) {
+      for (const file of group) merged.push(file)
+    }
+    return { paths: [], dropped: sortedUnique(merged), truncated: true }
+  }
 
   const seen = new Set<string>()
   const deduped: string[][] = []
@@ -208,7 +219,7 @@ function selectFairPaths(
     for (const group of deduped) {
       for (const file of group) merged.push(file)
     }
-    return { paths: sortedUnique(merged), truncated: false }
+    return { paths: sortedUnique(merged), dropped: [], truncated: false }
   }
 
   const ordered = deduped
@@ -239,18 +250,121 @@ function selectFairPaths(
   }
 
   const picked: string[] = []
+  const dropped: string[] = []
   for (let i = 0; i < ordered.length; i++) {
     const group = ordered[i]!.group
     const quota = quotas[i] ?? 0
-    if (quota <= 0) continue
+    if (quota <= 0) {
+      for (const file of group) dropped.push(file)
+      continue
+    }
     if (quota >= group.length) {
       for (const file of group) picked.push(file)
     } else {
       const shallowFirst = [...group].sort(byDepthThenCodeUnit)
       for (let j = 0; j < quota; j++) picked.push(shallowFirst[j]!)
+      for (let j = quota; j < shallowFirst.length; j++) dropped.push(shallowFirst[j]!)
     }
   }
-  return { paths: sortedUnique(picked), truncated: true }
+  return { paths: sortedUnique(picked), dropped, truncated: true }
+}
+
+function hasAncestorFolder(folder: string, set: ReadonlySet<string>): boolean {
+  for (let slash = folder.lastIndexOf('/'); slash > 0; slash = folder.lastIndexOf('/', slash - 1)) {
+    if (set.has(folder.slice(0, slash))) return true
+  }
+  return false
+}
+
+function firstMissingFolderPrefix(folder: string, knownFolders: ReadonlySet<string>): string {
+  for (let slash = folder.indexOf('/'); slash > 0; slash = folder.indexOf('/', slash + 1)) {
+    const prefix = folder.slice(0, slash)
+    if (!knownFolders.has(prefix)) return prefix
+  }
+  return folder
+}
+
+function outermostFolders(candidates: Iterable<string>): Set<string> {
+  const ordered = [...candidates].sort(byDepthThenCodeUnit)
+  const minimal = new Set<string>()
+  for (const folder of ordered) {
+    if (!hasAncestorFolder(folder, minimal)) minimal.add(folder)
+  }
+  return minimal
+}
+
+/**
+ * Resolves the outermost folders whose contents were dropped or left unread during a truncated
+ * listing, bounded to `limit` by collapsing deepest folders into their parent when needed so
+ * every truncated branch remains reachable via on-demand `files.listFolder` expansion.
+ */
+function collectPartialFolders(options: {
+  keptPaths: readonly string[]
+  keptFolders: readonly string[]
+  droppedPaths: readonly string[]
+  extraPartial?: readonly string[]
+  limit: number
+}): { partialFolders: string[]; rootTruncated: boolean } {
+  const { keptPaths, keptFolders, droppedPaths, extraPartial, limit } = options
+  const keptKnownFolders = new Set<string>()
+  const addAncestors = (folder: string): void => {
+    for (let cur = folder; cur !== '' && !keptKnownFolders.has(cur); cur = folderOf(cur)) {
+      keptKnownFolders.add(cur)
+    }
+  }
+  for (const file of keptPaths) addAncestors(folderOf(file))
+  for (const folder of keptFolders) addAncestors(folder)
+
+  const candidates = new Set<string>()
+  let rootTruncated = false
+  for (const file of droppedPaths) {
+    const parent = folderOf(file)
+    if (parent === '') {
+      rootTruncated = true
+      continue
+    }
+    candidates.add(firstMissingFolderPrefix(parent, keptKnownFolders))
+  }
+  for (const folder of extraPartial ?? []) {
+    if (folder === '') {
+      rootTruncated = true
+      continue
+    }
+    candidates.add(firstMissingFolderPrefix(folder, keptKnownFolders))
+  }
+  if (candidates.size === 0) return { partialFolders: [], rootTruncated }
+  if (limit <= 0) return { partialFolders: [], rootTruncated: true }
+
+  let minimal = outermostFolders(candidates)
+  while (minimal.size > limit) {
+    let maxDepth = 0
+    for (const folder of minimal) {
+      const depth = pathDepth(folder)
+      if (depth > maxDepth) maxDepth = depth
+    }
+    if (maxDepth === 0) {
+      rootTruncated = true
+      return { partialFolders: [...minimal].sort(byCodeUnit).slice(0, limit), rootTruncated }
+    }
+    const next = new Set<string>()
+    for (const folder of minimal) {
+      if (pathDepth(folder) === maxDepth) {
+        const parent = folderOf(folder)
+        if (parent !== '') next.add(parent)
+        else rootTruncated = true
+      } else {
+        next.add(folder)
+      }
+    }
+    minimal = outermostFolders(next)
+  }
+  return { partialFolders: [...minimal].sort(byCodeUnit), rootTruncated }
+}
+
+interface InternalFileList {
+  list: FileList
+  /** Whether entries directly at this folder's root were dropped or omitted. */
+  rootTruncated: boolean
 }
 
 /**
@@ -699,12 +813,47 @@ function parseGrep(output: string, query: string, limit: number, chars: number):
   return { matches, truncated: false }
 }
 
-/** The name of the `n`th copy of `name`: `a copy.ts`, `a copy 2.ts`; a folder keeps no extension. */
-export function copyName(name: string, n: number, folder: boolean): string {
-  const dot = folder ? -1 : name.lastIndexOf('.')
-  // A leading dot starts a name such as `.env`, not an extension.
-  const [stem, extension] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, '']
-  return `${stem} copy${n > 1 ? ` ${n}` : ''}${extension}`
+/**
+ * The name of the `n`th copy of `name`: `a copy.ts`, `a copy 2.ts`; a folder keeps no extension.
+ * Clamps the stem to stay within the platform's 255-unit filename component limit, or returns
+ * `null` when even one stem character plus suffix and extension cannot fit.
+ */
+export function copyName(
+  name: string,
+  n: number,
+  folder: boolean,
+  platform?: Platform,
+): string | null {
+  return copyFileName(name, n, folder, platform)
+}
+
+/**
+ * Builds a short, fixed-length sibling temporary path in the same directory as `real` so atomic
+ * replacement of long filenames (e.g. 236-255 chars/bytes) never exceeds filesystem filename
+ * component limits.
+ */
+export function atomicWriteTempPathFor(
+  real: string,
+  platform: Platform = process.platform === 'win32' ? 'win32' : 'linux',
+): string {
+  const paths = platform === 'win32' ? path.win32 : path.posix
+  return paths.join(paths.dirname(real), `.kettu-${randomBytes(8).toString('hex')}.kettu-tmp`)
+}
+
+/**
+ * Whether renaming directory `source` to `target` places it inside itself based on platform path
+ * rules (`win32` folds case; `darwin`/`linux` check exact prefixes here and verify disk realpaths
+ * and inodes in `precheckParentFolders` so case-sensitive volumes still permit distinct-case names).
+ */
+export function isDirectoryRenameIntoItself(
+  source: string,
+  target: string,
+  platform: Platform,
+): boolean {
+  const parent = folderOf(target)
+  if (parent === '') return false
+  if (platform === 'win32') return isRelativePathWithin(parent, source, 'win32')
+  return parent === source || parent.startsWith(`${source}/`)
 }
 
 const nameOf = (relative: string): string => relative.slice(relative.lastIndexOf('/') + 1)
@@ -740,33 +889,96 @@ type PreparedScanFile =
       probedNonBinary: boolean
     }
 
+type LockMode = 'shared' | 'exclusive'
+
+interface LockWaiter {
+  mode: LockMode
+  grant: () => void
+}
+
+interface LockSlot {
+  shared: number
+  exclusive: boolean
+  waiters: LockWaiter[]
+}
+
 class KeyLock {
-  private readonly tails = new Map<string, Promise<void>>()
+  private readonly slots = new Map<string, LockSlot>()
 
   async run<T>(keys: readonly string[], fn: () => Promise<T>): Promise<T> {
-    const ordered = [...new Set(keys)].sort()
+    return this.runLock({ exclusive: keys }, fn)
+  }
+
+  async runLock<T>(
+    locks: { exclusive?: readonly string[]; shared?: readonly string[] },
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const modes = new Map<string, LockMode>()
+    for (const key of locks.shared ?? []) modes.set(key, 'shared')
+    for (const key of locks.exclusive ?? []) modes.set(key, 'exclusive')
+    const ordered = [...modes.entries()].sort(([a], [b]) => byCodeUnit(a, b))
     return this.acquire(ordered, 0, fn)
   }
 
+  private acquireKey(key: string, mode: LockMode): Promise<void> {
+    let slot = this.slots.get(key)
+    if (!slot) {
+      slot = { shared: 0, exclusive: false, waiters: [] }
+      this.slots.set(key, slot)
+    }
+    if (mode === 'shared') {
+      if (!slot.exclusive && slot.waiters.length === 0) {
+        slot.shared++
+        return Promise.resolve()
+      }
+    } else if (!slot.exclusive && slot.shared === 0 && slot.waiters.length === 0) {
+      slot.exclusive = true
+      return Promise.resolve()
+    }
+    return new Promise<void>((resolve) => {
+      slot.waiters.push({ mode, grant: resolve })
+    })
+  }
+
+  private releaseKey(key: string, mode: LockMode): void {
+    const slot = this.slots.get(key)
+    if (!slot) return
+    if (mode === 'shared') slot.shared--
+    else slot.exclusive = false
+
+    if (!slot.exclusive && slot.shared === 0) {
+      const next = slot.waiters[0]
+      if (next) {
+        if (next.mode === 'exclusive') {
+          slot.waiters.shift()
+          slot.exclusive = true
+          next.grant()
+        } else {
+          while (slot.waiters[0]?.mode === 'shared') {
+            const waiter = slot.waiters.shift()!
+            slot.shared++
+            waiter.grant()
+          }
+        }
+      }
+    }
+    if (!slot.exclusive && slot.shared === 0 && slot.waiters.length === 0) {
+      this.slots.delete(key)
+    }
+  }
+
   private async acquire<T>(
-    keys: readonly string[],
+    entries: readonly (readonly [string, LockMode])[],
     index: number,
     fn: () => Promise<T>,
   ): Promise<T> {
-    if (index >= keys.length) return fn()
-    const key = keys[index]!
-    const prev = this.tails.get(key) ?? Promise.resolve()
-    let release!: () => void
-    const next = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    this.tails.set(key, next)
-    await prev
+    if (index >= entries.length) return fn()
+    const [key, mode] = entries[index]!
+    await this.acquireKey(key, mode)
     try {
-      return await this.acquire(keys, index + 1, fn)
+      return await this.acquire(entries, index + 1, fn)
     } finally {
-      release()
-      if (this.tails.get(key) === next) this.tails.delete(key)
+      this.releaseKey(key, mode)
     }
   }
 }
@@ -786,9 +998,27 @@ export class FilesService {
     return this.deps.platform === 'darwin' ? key.toLowerCase() : key
   }
 
+  /** Canonical lock keys for every ancestor directory strictly between `top` and `real`. */
+  private ancestorLockKeys(top: string, real: string): string[] {
+    const topKey = this.lockKey(top)
+    const keys: string[] = []
+    let current = this.paths.dirname(real)
+    while (current !== real) {
+      const key = this.lockKey(current)
+      if (key === topKey || !this.within(top, current)) break
+      keys.push(key)
+      const parent = this.paths.dirname(current)
+      if (parent === current) break
+      current = parent
+    }
+    return keys
+  }
+
   /** The files under `root`, relative and sorted. `root` is a canonical project path. */
   async list(root: string): Promise<FileList> {
-    return (await this.listGit(root, this.limits.list, 0)) ?? this.walk(root, this.limits.list)
+    return (
+      (await this.listGit(root, this.limits.list, 0)) ?? (await this.walk(root, this.limits.list))
+    ).list
   }
 
   /**
@@ -796,7 +1026,11 @@ export class FilesService {
    * reported with a trailing slash and tracked gitlink submodules) instead of dropping them.
    * Returns null when `root` is not in a git repository or git is unavailable.
    */
-  private async listGit(root: string, limit: number, depth: number): Promise<FileList | null> {
+  private async listGit(
+    root: string,
+    limit: number,
+    depth: number,
+  ): Promise<InternalFileList | null> {
     const [staged, others, deleted, untracked, excluded] = await Promise.all([
       this.git(root, ['ls-files', '-z', '--stage']),
       this.git(root, ['ls-files', '-z', '--others', '--exclude-standard']),
@@ -864,15 +1098,29 @@ export class FilesService {
     if (depth === 0 && ignored.split('\0').includes('./')) {
       const truncated = ownPaths.length > limit
       const kept = truncated ? ownPaths.slice(0, limit) : ownPaths
+      const dropped = truncated ? ownPaths.slice(limit) : []
       const top = await this.realRoot(root)
       const own = await this.children(top, top, '', limit)
+      const { partialFolders, rootTruncated } =
+        dropped.length > 0
+          ? collectPartialFolders({
+              keptPaths: kept,
+              keptFolders: empty,
+              droppedPaths: dropped,
+              limit: this.limits.folders,
+            })
+          : { partialFolders: [], rootTruncated: false }
       return {
-        paths: kept,
-        folders: empty,
-        ignored: own.files,
-        ignoredFolders: own.folders,
-        ...(own.externalSymlinks && { externalSymlinks: own.externalSymlinks }),
-        truncated: truncated || own.truncated,
+        list: {
+          paths: kept,
+          folders: empty,
+          ignored: own.files,
+          ignoredFolders: own.folders,
+          ...(partialFolders.length > 0 && { partialFolders }),
+          ...(own.externalSymlinks && { externalSymlinks: own.externalSymlinks }),
+          truncated: truncated || own.truncated,
+        },
+        rootTruncated: rootTruncated || own.truncated,
       }
     }
 
@@ -880,6 +1128,7 @@ export class FilesService {
     const nestedFolders: string[] = []
     const nestedIgnoredFiles: string[] = []
     const nestedIgnoredFolders: string[] = []
+    const nestedPartialFolders: string[] = []
     const nestedExternalSymlinks: string[] = []
     let nestedTruncated = false
 
@@ -904,19 +1153,26 @@ export class FilesService {
       })
       for (const item of results) {
         if (!item) continue
-        const { prefix, sub } = item
+        const { prefix, sub: subResult } = item
+        const { list: sub, rootTruncated: subRootTruncated } = subResult
         const withPrefix = (entry: string): string => `${prefix}/${entry}`
         if (sub.paths.length > 0) nestedGroups.push(sub.paths.map(withPrefix))
         for (const f of sub.folders) nestedFolders.push(withPrefix(f))
         for (const p of sub.ignored ?? []) nestedIgnoredFiles.push(withPrefix(p))
         for (const f of sub.ignoredFolders ?? []) nestedIgnoredFolders.push(withPrefix(f))
+        if (subRootTruncated) nestedPartialFolders.push(prefix)
+        else {
+          for (const f of sub.partialFolders ?? []) nestedPartialFolders.push(withPrefix(f))
+        }
         for (const link of sub.externalSymlinks ?? []) nestedExternalSymlinks.push(withPrefix(link))
         if (
           sub.paths.length === 0 &&
           sub.folders.length === 0 &&
           (sub.ignored?.length ?? 0) === 0 &&
           (sub.ignoredFolders?.length ?? 0) === 0 &&
-          (sub.externalSymlinks?.length ?? 0) === 0
+          (sub.partialFolders?.length ?? 0) === 0 &&
+          (sub.externalSymlinks?.length ?? 0) === 0 &&
+          !subRootTruncated
         ) {
           nestedFolders.push(prefix)
         }
@@ -924,18 +1180,29 @@ export class FilesService {
       }
     } else if (nested.length > 0 && ownPaths.length > limit) {
       nestedTruncated = true
+      for (const prefix of nested) nestedPartialFolders.push(prefix)
     }
 
     const selected =
       ownPaths.length > limit || nestedGroups.length > 0
         ? selectFairPaths([...ownGroups, ...nestedGroups], limit)
-        : { paths: ownPaths, truncated: false }
+        : { paths: ownPaths, dropped: [], truncated: false }
     const truncatedPaths = selected.truncated || nestedTruncated
     const kept = selected.paths
     const allFolders =
       nestedFolders.length > 0
         ? sortedUnique([...empty, ...nestedFolders]).slice(0, this.limits.folders)
         : empty
+    const { partialFolders, rootTruncated } =
+      selected.dropped.length > 0 || nestedPartialFolders.length > 0
+        ? collectPartialFolders({
+            keptPaths: kept,
+            keptFolders: allFolders,
+            droppedPaths: selected.dropped,
+            extraPartial: nestedPartialFolders,
+            limit: this.limits.folders,
+          })
+        : { partialFolders: [], rootTruncated: false }
     const allExternalSymlinks =
       nestedExternalSymlinks.length > 0
         ? sortedUnique(nestedExternalSymlinks).slice(0, this.limits.folders)
@@ -945,12 +1212,16 @@ export class FilesService {
     const ownIgnored = this.ignoredEntries(ignored, ignoredBudget)
     if (nestedIgnoredFiles.length === 0 && nestedIgnoredFolders.length === 0) {
       return {
-        paths: kept,
-        folders: allFolders,
-        ignored: ownIgnored.files,
-        ignoredFolders: ownIgnored.folders,
-        ...(allExternalSymlinks.length > 0 && { externalSymlinks: allExternalSymlinks }),
-        truncated: truncatedPaths || ownIgnored.truncated,
+        list: {
+          paths: kept,
+          folders: allFolders,
+          ignored: ownIgnored.files,
+          ignoredFolders: ownIgnored.folders,
+          ...(partialFolders.length > 0 && { partialFolders }),
+          ...(allExternalSymlinks.length > 0 && { externalSymlinks: allExternalSymlinks }),
+          truncated: truncatedPaths || ownIgnored.truncated,
+        },
+        rootTruncated,
       }
     }
     const mergedIgnored = this.mergeIgnored(
@@ -961,12 +1232,16 @@ export class FilesService {
       ignoredBudget,
     )
     return {
-      paths: kept,
-      folders: allFolders,
-      ignored: mergedIgnored.files,
-      ignoredFolders: mergedIgnored.folders,
-      ...(allExternalSymlinks.length > 0 && { externalSymlinks: allExternalSymlinks }),
-      truncated: truncatedPaths || ownIgnored.truncated || mergedIgnored.truncated,
+      list: {
+        paths: kept,
+        folders: allFolders,
+        ignored: mergedIgnored.files,
+        ignoredFolders: mergedIgnored.folders,
+        ...(partialFolders.length > 0 && { partialFolders }),
+        ...(allExternalSymlinks.length > 0 && { externalSymlinks: allExternalSymlinks }),
+        truncated: truncatedPaths || ownIgnored.truncated || mergedIgnored.truncated,
+      },
+      rootTruncated,
     }
   }
 
@@ -1067,6 +1342,7 @@ export class FilesService {
         return
       }
       if (depth >= this.limits.depth || entries.some((entry) => entry.name === '.git')) return
+      entries.sort((a, b) => byCodeUnit(a.name, b.name))
       for (const entry of entries) {
         if (full()) return
         if (entry.isDirectory() && !SKIPPED_DIRECTORIES.has(entry.name)) {
@@ -1074,10 +1350,14 @@ export class FilesService {
         }
       }
     }
-    for (const candidate of candidates) {
+    const orderedCandidates = sortedUnique(
+      candidates.flatMap((candidate) =>
+        candidate.endsWith('/') && candidate.length > 1 ? [candidate.slice(0, -1)] : [],
+      ),
+    )
+    for (const folder of orderedCandidates) {
       if (full()) break
-      const folder = candidate.endsWith('/') ? candidate.slice(0, -1) : ''
-      if (folder !== '') await scan(folder, folder.split('/').length)
+      await scan(folder, folder.split('/').length)
     }
     const ignored = new Set<string>()
     for (let from = 0; from < found.length; from += IGNORE_BATCH) {
@@ -1370,24 +1650,28 @@ export class FilesService {
     if (bytes.length > limit) {
       throw invalidParams(t('files.textTooLarge', { bytes: limit }))
     }
-    // Serialize version check and atomic commit per canonical file identity so concurrent saves
-    // against the same base version cannot both pass before either writes.
+    // Serialize version check and atomic commit per canonical file identity while taking shared
+    // locks on ancestor directories so parent folder renames cannot race mid-write.
+    const top = await this.realRoot(root)
     for (let attempt = 0; attempt < 4; attempt++) {
       const real = await this.resolveInside(root, relative)
       const key = this.lockKey(real)
-      const written = await this.locks.run([key], async () => {
-        const currentReal = await this.resolveInside(root, relative)
-        if (this.lockKey(currentReal) !== key) return null
-        const info = await this.fileStat(currentReal, relative)
-        if (version !== null) {
-          if (!(await this.matchesVersion(currentReal, relative, version, limit))) {
-            throw new HostError('conflict', t('files.changedSinceRead', { path: relative }))
+      const written = await this.locks.runLock(
+        { exclusive: [key], shared: this.ancestorLockKeys(top, real) },
+        async () => {
+          const currentReal = await this.resolveInside(root, relative)
+          if (this.lockKey(currentReal) !== key) return null
+          const info = await this.fileStat(currentReal, relative)
+          if (version !== null) {
+            if (!(await this.matchesVersion(currentReal, relative, version, limit))) {
+              throw new HostError('conflict', t('files.changedSinceRead', { path: relative }))
+            }
           }
-        }
-        // A rename would leave the other names of a hard-linked file with the old text.
-        if (info.nlink > 1) return this.writeInPlace(currentReal, bytes, limit)
-        return this.replace(currentReal, bytes, info.mode, limit)
-      })
+          // A rename would leave the other names of a hard-linked file with the old text.
+          if (info.nlink > 1) return this.writeInPlace(currentReal, bytes, limit)
+          return this.replace(currentReal, bytes, info.mode, limit)
+        },
+      )
       if (written !== null) return written
     }
     throw new HostError('conflict', t('files.changedSinceRead', { path: relative }))
@@ -1396,12 +1680,13 @@ export class FilesService {
   /** A new empty file or folder at `relativePath`, with the folders above it made when missing. */
   async create(root: string, relativePath: string, kind: 'file' | 'folder'): Promise<void> {
     const relative = this.editable(relativePath)
-    const parent = await this.makeFolders(root, folderOf(relative))
+    const { dir: parent, created } = await this.makeFoldersWithTracking(root, folderOf(relative))
     const target = this.paths.join(parent, nameOf(relative))
     try {
       if (kind === 'folder') await mkdir(target)
       else await (await open(target, 'wx', 0o666)).close()
     } catch (error) {
+      await this.removeEmptyFolders(created)
       throw this.taken(error, relative)
     }
   }
@@ -1418,8 +1703,9 @@ export class FilesService {
     const real = await this.entry(root, source)
     const info = await this.entryStat(real, source)
     let realDir: string | null = null
+    let realDirStat: Pick<Stats, 'dev' | 'ino'> | null = null
     if (info.isDirectory()) {
-      if (target.startsWith(`${source}/`)) {
+      if (isDirectoryRenameIntoItself(source, target, this.deps.platform)) {
         throw invalidParams(t('files.moveIntoItself', { path: source }))
       }
       realDir = await realpath(real).catch((error: unknown) => {
@@ -1428,29 +1714,41 @@ export class FilesService {
       if (!this.within(top, realDir)) {
         throw invalidParams(t('files.outsideProject', { path: source }))
       }
+      realDirStat = info
     }
-    await this.precheckParentFolders(top, folderOf(target), realDir, source)
-    const parent = await this.makeFolders(root, folderOf(target))
-    if (realDir !== null && this.within(realDir, parent)) {
-      throw invalidParams(t('files.moveIntoItself', { path: source }))
+    await this.precheckParentFolders(top, folderOf(target), realDir, realDirStat, source)
+    const { dir: parent, created } = await this.makeFoldersWithTracking(root, folderOf(target))
+    try {
+      if (realDir !== null && this.within(realDir, parent)) {
+        throw invalidParams(t('files.moveIntoItself', { path: source }))
+      }
+      const destination = this.paths.join(parent, nameOf(target))
+      await this.locks.runLock(
+        {
+          exclusive: [this.lockKey(real), this.lockKey(destination)],
+          shared: [...this.ancestorLockKeys(top, real), ...this.ancestorLockKeys(top, destination)],
+        },
+        async () => {
+          const currentInfo = await this.entryStat(real, source)
+          const there = await lstat(destination).catch((error: unknown) => {
+            if (isGone(error)) return null
+            throw error
+          })
+          // Only a change of case finds the entry itself there; another name of a hard link does not.
+          const itself =
+            there !== null &&
+            there.ino === currentInfo.ino &&
+            there.dev === currentInfo.dev &&
+            nameOf(source).toLowerCase() === nameOf(target).toLowerCase()
+          if (there && !itself)
+            throw new HostError('conflict', t('files.alreadyExists', { path: target }))
+          await (this.deps.renameEntry ?? rename)(real, destination)
+        },
+      )
+    } catch (error) {
+      await this.removeEmptyFolders(created)
+      throw error
     }
-    const destination = this.paths.join(parent, nameOf(target))
-    await this.locks.run([this.lockKey(real), this.lockKey(destination)], async () => {
-      const currentInfo = await this.entryStat(real, source)
-      const there = await lstat(destination).catch((error: unknown) => {
-        if (isGone(error)) return null
-        throw error
-      })
-      // Only a change of case finds the entry itself there; another name of a hard link does not.
-      const itself =
-        there !== null &&
-        there.ino === currentInfo.ino &&
-        there.dev === currentInfo.dev &&
-        nameOf(source).toLowerCase() === nameOf(target).toLowerCase()
-      if (there && !itself)
-        throw new HostError('conflict', t('files.alreadyExists', { path: target }))
-      await rename(real, destination)
-    })
   }
 
   /**
@@ -1468,6 +1766,7 @@ export class FilesService {
       const initialParent = await this.folder(root, into)
       const parentLock = this.lockKey(initialParent)
       const lockKeys = [parentLock]
+      const sharedLockKeys = this.ancestorLockKeys(top, initialParent)
       for (const relativePath of relativePaths) {
         const source = this.editable(relativePath)
         const real = await this.entry(root, source)
@@ -1475,137 +1774,141 @@ export class FilesService {
           this.lockKey(real),
           this.lockKey(this.paths.join(initialParent, nameOf(source))),
         )
+        sharedLockKeys.push(...this.ancestorLockKeys(top, real))
       }
       const lockKeySet = new Set(lockKeys)
 
-      const result = await this.locks.run(lockKeys, async () => {
-        const parent = await this.folder(root, into)
-        if (this.lockKey(parent) !== parentLock) return null
-        const parentKey = pathKey(parent, this.deps.platform)
+      const result = await this.locks.runLock(
+        { exclusive: lockKeys, shared: sharedLockKeys },
+        async () => {
+          const parent = await this.folder(root, into)
+          if (this.lockKey(parent) !== parentLock) return null
+          const parentKey = pathKey(parent, this.deps.platform)
 
-        // Pass 1: validate every source (syntax, confinement, existence, self/descendant containment).
-        const validated: Array<{
-          source: string
-          real: string
-          sourceParent: string
-          destination: string
-          target: string
-          isDirectory: boolean
-          realDir: string | null
-          noOp: boolean
-        }> = []
+          // Pass 1: validate every source (syntax, confinement, existence, self/descendant containment).
+          const validated: Array<{
+            source: string
+            real: string
+            sourceParent: string
+            destination: string
+            target: string
+            isDirectory: boolean
+            realDir: string | null
+            noOp: boolean
+          }> = []
 
-        for (const relativePath of relativePaths) {
-          const source = this.editable(relativePath)
-          const real = await this.entry(root, source)
-          const info = await this.entryStat(real, source)
-          const isDirectory = info.isDirectory()
-          const name = nameOf(source)
-          const target = into === '' ? name : `${into}/${name}`
-          const destination = this.paths.join(parent, name)
-          if (!lockKeySet.has(this.lockKey(real)) || !lockKeySet.has(this.lockKey(destination))) {
-            return null
-          }
-          let realDir: string | null = null
-          if (isDirectory) {
-            realDir = await realpath(real).catch((error: unknown) => {
-              throw this.fsError(error, source)
-            })
-            if (!this.within(top, realDir)) {
-              throw invalidParams(t('files.outsideProject', { path: source }))
+          for (const relativePath of relativePaths) {
+            const source = this.editable(relativePath)
+            const real = await this.entry(root, source)
+            const info = await this.entryStat(real, source)
+            const isDirectory = info.isDirectory()
+            const name = nameOf(source)
+            const target = into === '' ? name : `${into}/${name}`
+            const destination = this.paths.join(parent, name)
+            if (!lockKeySet.has(this.lockKey(real)) || !lockKeySet.has(this.lockKey(destination))) {
+              return null
             }
-            if (target.startsWith(`${source}/`) || this.within(realDir, parent)) {
-              throw invalidParams(t('files.moveIntoItself', { path: source }))
-            }
-          }
-          const sourceParent = this.paths.dirname(real)
-          const noOp = pathKey(sourceParent, this.deps.platform) === parentKey
-          validated.push({
-            source,
-            real,
-            sourceParent,
-            destination,
-            target,
-            isDirectory,
-            realDir,
-            noOp,
-          })
-        }
-
-        // Pass 2: check overlapping sources, destination conflicts, and POSIX permissions.
-        const seenSources = new Set<string>()
-        const seenDestinations = new Set<string>()
-        const movedDirs: string[] = []
-        const plan: typeof validated = []
-        for (const item of validated) {
-          if (item.noOp) continue
-          const sourceKey = this.lockKey(item.real)
-          if (seenSources.has(sourceKey)) continue
-          seenSources.add(sourceKey)
-
-          if (movedDirs.some((dir) => this.within(dir, item.real))) {
-            throw invalidParams(t('files.moveIntoItself', { path: item.source }))
-          }
-
-          const destinationKey = this.lockKey(item.destination)
-          if (seenDestinations.has(destinationKey)) {
-            throw new HostError('conflict', t('files.alreadyExists', { path: item.target }))
-          }
-          seenDestinations.add(destinationKey)
-
-          const there = await lstat(item.destination).catch((error: unknown) => {
-            if (isGone(error)) return null
-            throw this.fsError(error, item.target)
-          })
-          if (there !== null) {
-            throw new HostError('conflict', t('files.alreadyExists', { path: item.target }))
-          }
-
-          if (item.isDirectory && item.realDir !== null) movedDirs.push(item.realDir)
-          plan.push(item)
-        }
-
-        if (plan.length === 0) return []
-
-        if (this.deps.platform !== 'win32') {
-          await access(parent, constants.W_OK | constants.X_OK).catch((error: unknown) => {
-            throw this.fsError(error, into || root)
-          })
-          const checkedParents = new Set<string>()
-          for (const item of plan) {
-            const srcParentKey = this.lockKey(item.sourceParent)
-            if (!checkedParents.has(srcParentKey)) {
-              checkedParents.add(srcParentKey)
-              await access(item.sourceParent, constants.W_OK | constants.X_OK).catch(
-                (error: unknown) => {
-                  throw this.fsError(error, folderOf(item.source) || root)
-                },
-              )
-            }
-            if (item.isDirectory) {
-              await access(item.real, constants.W_OK | constants.X_OK).catch((error: unknown) => {
-                throw this.fsError(error, item.source)
+            let realDir: string | null = null
+            if (isDirectory) {
+              realDir = await realpath(real).catch((error: unknown) => {
+                throw this.fsError(error, source)
               })
+              if (!this.within(top, realDir)) {
+                throw invalidParams(t('files.outsideProject', { path: source }))
+              }
+              if (target.startsWith(`${source}/`) || this.within(realDir, parent)) {
+                throw invalidParams(t('files.moveIntoItself', { path: source }))
+              }
+            }
+            const sourceParent = this.paths.dirname(real)
+            const noOp = pathKey(sourceParent, this.deps.platform) === parentKey
+            validated.push({
+              source,
+              real,
+              sourceParent,
+              destination,
+              target,
+              isDirectory,
+              realDir,
+              noOp,
+            })
+          }
+
+          // Pass 2: check overlapping sources, destination conflicts, and POSIX permissions.
+          const seenSources = new Set<string>()
+          const seenDestinations = new Set<string>()
+          const movedDirs: string[] = []
+          const plan: typeof validated = []
+          for (const item of validated) {
+            if (item.noOp) continue
+            const sourceKey = this.lockKey(item.real)
+            if (seenSources.has(sourceKey)) continue
+            seenSources.add(sourceKey)
+
+            if (movedDirs.some((dir) => this.within(dir, item.real))) {
+              throw invalidParams(t('files.moveIntoItself', { path: item.source }))
+            }
+
+            const destinationKey = this.lockKey(item.destination)
+            if (seenDestinations.has(destinationKey)) {
+              throw new HostError('conflict', t('files.alreadyExists', { path: item.target }))
+            }
+            seenDestinations.add(destinationKey)
+
+            const there = await lstat(item.destination).catch((error: unknown) => {
+              if (isGone(error)) return null
+              throw this.fsError(error, item.target)
+            })
+            if (there !== null) {
+              throw new HostError('conflict', t('files.alreadyExists', { path: item.target }))
+            }
+
+            if (item.isDirectory && item.realDir !== null) movedDirs.push(item.realDir)
+            plan.push(item)
+          }
+
+          if (plan.length === 0) return []
+
+          if (this.deps.platform !== 'win32') {
+            await access(parent, constants.W_OK | constants.X_OK).catch((error: unknown) => {
+              throw this.fsError(error, into || root)
+            })
+            const checkedParents = new Set<string>()
+            for (const item of plan) {
+              const srcParentKey = this.lockKey(item.sourceParent)
+              if (!checkedParents.has(srcParentKey)) {
+                checkedParents.add(srcParentKey)
+                await access(item.sourceParent, constants.W_OK | constants.X_OK).catch(
+                  (error: unknown) => {
+                    throw this.fsError(error, folderOf(item.source) || root)
+                  },
+                )
+              }
+              if (item.isDirectory) {
+                await access(item.real, constants.W_OK | constants.X_OK).catch((error: unknown) => {
+                  throw this.fsError(error, item.source)
+                })
+              }
             }
           }
-        }
 
-        // Pass 3: execute renames and roll back in reverse order on unexpected I/O failure.
-        const moved: Array<{ from: string; to: string; target: string }> = []
-        try {
-          for (const item of plan) {
-            await rename(item.real, item.destination)
-            moved.push({ from: item.real, to: item.destination, target: item.target })
+          // Pass 3: execute renames and roll back in reverse order on unexpected I/O failure.
+          const moved: Array<{ from: string; to: string; target: string }> = []
+          try {
+            for (const item of plan) {
+              await rename(item.real, item.destination)
+              moved.push({ from: item.real, to: item.destination, target: item.target })
+            }
+          } catch (error) {
+            for (let i = moved.length - 1; i >= 0; i--) {
+              const done = moved[i]!
+              await rename(done.to, done.from).catch(() => {})
+            }
+            throw error
           }
-        } catch (error) {
-          for (let i = moved.length - 1; i >= 0; i--) {
-            const done = moved[i]!
-            await rename(done.to, done.from).catch(() => {})
-          }
-          throw error
-        }
-        return moved.map((m) => m.target)
-      })
+          return moved.map((m) => m.target)
+        },
+      )
       if (result !== null) return result
     }
     throw new HostError('conflict', t('files.changedSinceRead', { path: into || '.' }))
@@ -1976,7 +2279,7 @@ export class FilesService {
     limit: number,
     nestedDepth = 0,
     maxDepth = this.limits.depth,
-  ): Promise<FileList> {
+  ): Promise<InternalFileList> {
     const top = await this.realRoot(root)
     const dirGroups = new Map<string, string[]>()
     const overflowDirGroups = new Set<string>()
@@ -1985,10 +2288,13 @@ export class FilesService {
     const nestedFolders: string[] = []
     const nestedIgnoredFiles: string[] = []
     const nestedIgnoredFolders: string[] = []
+    const walkPartial: string[] = []
+    const nestedPartialFolders: string[] = []
     const externalSymlinks: string[] = []
     const nestedExternalSymlinks: string[] = []
     let truncated = false
     let nestedTruncated = false
+    let walkRootTruncated = false
     let overflowCount = 0
     // Files in non-overflowed branches; once these alone exceed `limit`, deeper levels cannot fit.
     let activeCount = 0
@@ -2015,9 +2321,13 @@ export class FilesService {
       for (const directory of level) {
         const groupKey = directoryGroupKey(directory)
         if (directory !== '') {
-          if (overflowDirGroups.has(groupKey)) continue
+          if (overflowDirGroups.has(groupKey)) {
+            walkPartial.push(directory)
+            continue
+          }
           if ((dirGroups.get(groupKey)?.length ?? 0) >= currentCap()) {
             markDirOverflow(groupKey)
+            walkPartial.push(directory)
             continue
           }
         }
@@ -2060,7 +2370,10 @@ export class FilesService {
             continue
           }
           if (entry.isSymbolicLink()) {
-            if (directory !== '' && overflowDirGroups.has(groupKey)) break
+            if (directory !== '' && overflowDirGroups.has(groupKey)) {
+              walkPartial.push(directory)
+              break
+            }
             // Never recurse into symlinked folders; record external ones so the UI can explain why.
             const kind = await this.linkKind(top, this.paths.join(root, relative))
             if (kind === 'external-folder') {
@@ -2071,6 +2384,7 @@ export class FilesService {
           } else {
             if (overflowDirGroups.has(groupKey)) {
               if (directory === '') continue
+              walkPartial.push(directory)
               break
             }
             if (!entry.isFile()) continue
@@ -2081,7 +2395,11 @@ export class FilesService {
           }
           if (bucket.length >= cap) {
             markDirOverflow(groupKey)
-            if (directory === '') continue
+            if (directory === '') {
+              walkRootTruncated = true
+              continue
+            }
+            walkPartial.push(directory)
             break
           }
           bucket.push(relative)
@@ -2111,7 +2429,8 @@ export class FilesService {
         })
         for (const item of results) {
           if (!item) continue
-          const { prefix, sub } = item
+          const { prefix, sub: subResult } = item
+          const { list: sub, rootTruncated: subRootTruncated } = subResult
           const withPrefix = (entry: string): string => `${prefix}/${entry}`
           if (sub.paths.length > 0) {
             const prefixed = sub.paths.map(withPrefix)
@@ -2125,6 +2444,10 @@ export class FilesService {
           for (const f of sub.folders) nestedFolders.push(withPrefix(f))
           for (const p of sub.ignored ?? []) nestedIgnoredFiles.push(withPrefix(p))
           for (const f of sub.ignoredFolders ?? []) nestedIgnoredFolders.push(withPrefix(f))
+          if (subRootTruncated) nestedPartialFolders.push(prefix)
+          else {
+            for (const f of sub.partialFolders ?? []) nestedPartialFolders.push(withPrefix(f))
+          }
           for (const link of sub.externalSymlinks ?? []) {
             nestedExternalSymlinks.push(withPrefix(link))
           }
@@ -2133,7 +2456,9 @@ export class FilesService {
             sub.folders.length === 0 &&
             (sub.ignored?.length ?? 0) === 0 &&
             (sub.ignoredFolders?.length ?? 0) === 0 &&
-            (sub.externalSymlinks?.length ?? 0) === 0
+            (sub.partialFolders?.length ?? 0) === 0 &&
+            (sub.externalSymlinks?.length ?? 0) === 0 &&
+            !subRootTruncated
           ) {
             nestedFolders.push(prefix)
           }
@@ -2142,7 +2467,10 @@ export class FilesService {
       }
 
       if (depth >= 1 && activeCount > limit) {
-        if (next.length > 0) truncated = true
+        if (next.length > 0) {
+          truncated = true
+          for (const dir of next) walkPartial.push(dir)
+        }
         break
       }
       level = next
@@ -2156,6 +2484,16 @@ export class FilesService {
       nestedFolders.length > 0
         ? sortedUnique([...ownFolders, ...nestedFolders]).slice(0, this.limits.folders)
         : ownFolders
+    const { partialFolders, rootTruncated } =
+      selected.dropped.length > 0 || walkPartial.length > 0 || nestedPartialFolders.length > 0
+        ? collectPartialFolders({
+            keptPaths: kept,
+            keptFolders: allFolders,
+            droppedPaths: selected.dropped,
+            extraPartial: [...walkPartial, ...nestedPartialFolders],
+            limit: this.limits.folders,
+          })
+        : { partialFolders: [], rootTruncated: false }
     const allExternalSymlinks =
       externalSymlinks.length > 0 || nestedExternalSymlinks.length > 0
         ? sortedUnique([...externalSymlinks, ...nestedExternalSymlinks]).slice(
@@ -2166,10 +2504,14 @@ export class FilesService {
 
     if (nestedIgnoredFiles.length === 0 && nestedIgnoredFolders.length === 0) {
       return {
-        paths: kept,
-        folders: allFolders,
-        ...(allExternalSymlinks.length > 0 && { externalSymlinks: allExternalSymlinks }),
-        truncated: truncatedPaths,
+        list: {
+          paths: kept,
+          folders: allFolders,
+          ...(partialFolders.length > 0 && { partialFolders }),
+          ...(allExternalSymlinks.length > 0 && { externalSymlinks: allExternalSymlinks }),
+          truncated: truncatedPaths,
+        },
+        rootTruncated: walkRootTruncated || rootTruncated,
       }
     }
     const ignoredBudget = Math.max(0, limit - kept.length)
@@ -2181,18 +2523,24 @@ export class FilesService {
       ignoredBudget,
     )
     return {
-      paths: kept,
-      folders: allFolders,
-      ignored: mergedIgnored.files,
-      ignoredFolders: mergedIgnored.folders,
-      ...(allExternalSymlinks.length > 0 && { externalSymlinks: allExternalSymlinks }),
-      truncated: truncatedPaths || mergedIgnored.truncated,
+      list: {
+        paths: kept,
+        folders: allFolders,
+        ignored: mergedIgnored.files,
+        ignoredFolders: mergedIgnored.folders,
+        ...(partialFolders.length > 0 && { partialFolders }),
+        ...(allExternalSymlinks.length > 0 && { externalSymlinks: allExternalSymlinks }),
+        truncated: truncatedPaths || mergedIgnored.truncated,
+      },
+      rootTruncated: walkRootTruncated || rootTruncated,
     }
   }
 
   /** Search for a project that git cannot answer for: reads the walk's files one by one. */
   private async scan(root: string, query: string): Promise<FileSearch> {
-    const { paths, truncated: walkTruncated } = await this.walk(root, this.limits.scanFiles)
+    const {
+      list: { paths, truncated: walkTruncated },
+    } = await this.walk(root, this.limits.scanFiles)
     const needle = query.toLowerCase()
     const matches: FileMatch[] = []
     let truncated = walkTruncated
@@ -2416,12 +2764,14 @@ export class FilesService {
 
   /**
    * Verifies any already-existing prefix of `relative` before `makeFolders` creates missing
-   * directories, preventing `rename` from creating nested folders inside `forbiddenDir` via symlinks.
+   * directories, preventing `rename` from creating nested folders inside `forbiddenDir` via
+   * symlinks, case-insensitive aliases, or equivalent directory inodes.
    */
   private async precheckParentFolders(
     top: string,
     relative: string,
     forbiddenDir: string | null,
+    forbiddenStat: Pick<Stats, 'dev' | 'ino'> | null,
     forbiddenSource: string,
   ): Promise<void> {
     let current = top
@@ -2437,13 +2787,26 @@ export class FilesService {
       if (!this.within(top, resolved)) {
         throw invalidParams(t('files.outsideProject', { path: relative }))
       }
-      if (!(await stat(resolved)).isDirectory()) {
+      const resolvedStat = await stat(resolved)
+      if (!resolvedStat.isDirectory()) {
         throw invalidParams(t('files.notFolder', { path: relative }))
       }
-      if (forbiddenDir !== null && this.within(forbiddenDir, resolved)) {
+      const sameInode =
+        forbiddenStat !== null &&
+        resolvedStat.ino !== 0 &&
+        resolvedStat.dev === forbiddenStat.dev &&
+        resolvedStat.ino === forbiddenStat.ino
+      if (forbiddenDir !== null && (this.within(forbiddenDir, resolved) || sameInode)) {
         throw invalidParams(t('files.moveIntoItself', { path: forbiddenSource }))
       }
       current = resolved
+    }
+  }
+
+  /** Removes only empty directories newly created during a failed operation, deepest first. */
+  private async removeEmptyFolders(dirs: readonly string[]): Promise<void> {
+    for (let i = dirs.length - 1; i >= 0; i--) {
+      await rmdir(dirs[i]!).catch(() => {})
     }
   }
 
@@ -2471,23 +2834,45 @@ export class FilesService {
 
   /** The real path of `relative`, a folder of the project, making the folders that are missing. */
   private async makeFolders(root: string, relative: string): Promise<string> {
+    return (await this.makeFoldersWithTracking(root, relative)).dir
+  }
+
+  /**
+   * Creates missing folders along `relative` under `root`, recording every directory actually
+   * created so callers can roll back empty directories on failure; rolls back automatically if
+   * validation fails partway through creation.
+   */
+  private async makeFoldersWithTracking(
+    root: string,
+    relative: string,
+  ): Promise<{ dir: string; created: string[] }> {
     const top = await this.realRoot(root)
     let real = top
-    for (const segment of relative === '' ? [] : relative.split('/')) {
-      const next = this.paths.join(real, segment)
-      try {
-        await mkdir(next)
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException | undefined)?.code !== 'EEXIST') throw error
+    const created: string[] = []
+    try {
+      for (const segment of relative === '' ? [] : relative.split('/')) {
+        const next = this.paths.join(real, segment)
+        let made = false
+        try {
+          await mkdir(next)
+          made = true
+          created.push(next)
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException | undefined)?.code !== 'EEXIST') throw error
+        }
+        // What was there may be a link: it must lead to a folder in the project.
+        real = await realpath(next)
+        if (made) created[created.length - 1] = real
+        if (!this.within(top, real))
+          throw invalidParams(t('files.outsideProject', { path: relative }))
+        if (!(await stat(real)).isDirectory())
+          throw invalidParams(t('files.notFolder', { path: relative }))
       }
-      // What was there may be a link: it must lead to a folder in the project.
-      real = await realpath(next)
-      if (!this.within(top, real))
-        throw invalidParams(t('files.outsideProject', { path: relative }))
-      if (!(await stat(real)).isDirectory())
-        throw invalidParams(t('files.notFolder', { path: relative }))
+      return { dir: real, created }
+    } catch (error) {
+      await this.removeEmptyFolders(created)
+      throw error
     }
-    return real
   }
 
   /** `name`, or the first of its copy names that nothing in `folder` has (and not in `reserved`). */
@@ -2498,7 +2883,10 @@ export class FilesService {
     reserved?: Set<string>,
   ): Promise<string> {
     for (let n = 0; n <= COPY_NAMES; n++) {
-      const candidate = n === 0 ? name : copyName(name, n, isFolder)
+      const candidate = n === 0 ? name : copyName(name, n, isFolder, this.deps.platform)
+      if (candidate === null) {
+        throw invalidParams(t('files.copyNameTooLong', { name }))
+      }
       const full = this.paths.join(folder, candidate)
       const key = this.lockKey(full)
       if (reserved?.has(key)) continue
@@ -2585,10 +2973,7 @@ export class FilesService {
     mode: number,
     maxBackupBytes: number,
   ): Promise<FileWritten> {
-    const temp = this.paths.join(
-      this.paths.dirname(real),
-      `.${this.paths.basename(real)}.${randomBytes(4).toString('hex')}.kettu-tmp`,
-    )
+    const temp = atomicWriteTempPathFor(real, this.deps.platform)
     const fileMode = mode & 0o7777
     const xattrOps = this.macosXattrs()
     const preserveXattrs = xattrOps !== null && (await xattrOps.hasExtendedAttributes(real))
@@ -2664,6 +3049,9 @@ export class FilesService {
     const code = (error as NodeJS.ErrnoException | undefined)?.code
     if (code === 'ENOENT' || code === 'ENOTDIR')
       return notFound(t('files.notExist', { path: subject }))
+    if (code === 'EISDIR') {
+      return invalidParams(t('files.notFile', { path: subject }), { reason: 'is_directory' })
+    }
     return error instanceof Error ? error : new Error(String(error))
   }
 }

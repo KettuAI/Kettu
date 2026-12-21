@@ -15,6 +15,12 @@ import type {
   DeviceOrientation,
   DeviceScreen as Screen,
 } from '@shared/device-host'
+import {
+  StillScreenController,
+  type DeviceStreamMode,
+  type DeviceStreamSnapshot,
+  type DeviceStreamState,
+} from '@shared/device-pane-state'
 import { closeVideoDecoder, teardownVideoStream } from '@shared/video-decoder'
 import { RefreshIcon } from '@hugeicons/core-free-icons'
 import { Button } from '@renderer/components/affect/button'
@@ -27,8 +33,6 @@ import { i18n } from '@renderer/lib/i18n'
 import { setDeviceStream } from '@renderer/stores/devices'
 import { shareCanvas } from './device-capture'
 import { DeviceFrame, type DeviceAgentActs } from './device-frame'
-
-type StreamState = 'starting' | 'live' | 'stopped' | 'error'
 
 /** Keys that are not text: sent by their code, the rest arrives as text through the field. */
 const KEY_CODES = new Set([
@@ -52,7 +56,10 @@ const FRAME_US = 16_667
 /** Without hardware decoding, as on a page opened over plain http, a picture this often. */
 const STILL_EVERY_MS = 1_000
 const NO_ROOM = { width: 0, height: 0 }
-const canDecode = typeof VideoDecoder !== 'undefined' && typeof EncodedVideoChunk !== 'undefined'
+
+function canDecodeVideo(): boolean {
+  return typeof VideoDecoder !== 'undefined' && typeof EncodedVideoChunk !== 'undefined'
+}
 
 function avcCodec(description: Uint8Array): string {
   const hex = (byte: number): string => byte.toString(16).padStart(2, '0')
@@ -121,13 +128,17 @@ export function DeviceScreen({
   })
   const canvas = useRef<HTMLCanvasElement>(null)
   const field = useRef<HTMLTextAreaElement>(null)
-  const [stream, setStream] = useState<{ state: StreamState; error: string | null }>({
+  const videoCapable = canDecodeVideo()
+  const streamMode: DeviceStreamMode = videoCapable ? 'video' : 'screenshot'
+  const [stream, setStream] = useState<{ state: DeviceStreamState; error: string | null }>({
     state: 'starting',
     error: null,
   })
   // Counts Reconnect presses, each of which watches the device again.
   const [attempt, setAttempt] = useState(0)
   const [drawn, setDrawn] = useState(false)
+  const drawnRef = useRef(false)
+  const targetRef = useRef<{ id: string; sessionId: string }>({ id: device.id, sessionId })
   const [focused, setFocused] = useState(false)
   const pointer = useRef<{ id: number; pinch: boolean } | null>(null)
   const box = useRef<HTMLDivElement>(null)
@@ -146,7 +157,15 @@ export function DeviceScreen({
   const ready = room !== null && (!ownFrame || frame !== undefined)
 
   // The pane's head and tab say how the stream is doing, and its Record takes this canvas.
-  useEffect(() => setDeviceStream(id, { ...stream, drawn }), [id, stream, drawn])
+  useEffect(() => {
+    const switched = targetRef.current.id !== id || targetRef.current.sessionId !== sessionId
+    setDeviceStream(
+      id,
+      switched
+        ? { state: 'starting', error: null, drawn: false, mode: streamMode }
+        : { ...stream, drawn, mode: streamMode },
+    )
+  }, [id, sessionId, stream, drawn, streamMode])
   useEffect(() => (canvas.current ? shareCanvas(id, canvas.current) : undefined), [id])
 
   // The device keeps its aspect ratio inside whatever room the pane gives it.
@@ -171,6 +190,12 @@ export function DeviceScreen({
   }, [])
 
   useEffect(() => {
+    if (targetRef.current.id !== id || targetRef.current.sessionId !== sessionId) {
+      targetRef.current = { id, sessionId }
+      drawnRef.current = false
+      setDrawn(false)
+      setStream({ state: 'starting', error: null })
+    }
     let decoder: VideoDecoder | null = null
     let screen: Screen | null = null
     let description: Uint8Array | null = null
@@ -195,15 +220,16 @@ export function DeviceScreen({
         })
     }
 
-    const draw = (source: CanvasImageSource, width: number, height: number): void => {
+    const draw = (source: CanvasImageSource, width: number, height: number): boolean => {
       const element = canvas.current
-      if (!element) return
+      if (!element) return false
       if (element.width !== width || element.height !== height) {
         element.width = width
         element.height = height
         setPicture({ width, height })
       }
       element.getContext('2d')?.drawImage(source, 0, 0, width, height)
+      return true
     }
 
     const ack = (seq: number): void => {
@@ -228,7 +254,7 @@ export function DeviceScreen({
     }
 
     const configure = (): void => {
-      if (closed || !description || !canDecode) return
+      if (closed || !description || !videoCapable) return
       const codec = screen?.codec ?? avcCodec(description)
       closeDecoder()
       const next = new VideoDecoder({
@@ -237,10 +263,11 @@ export function DeviceScreen({
             frame.close()
             return
           }
-          draw(frame, frame.displayWidth, frame.displayHeight)
+          const painted = draw(frame, frame.displayWidth, frame.displayHeight)
           frame.close()
-          if (!drewFrame) {
+          if (painted && !drewFrame) {
             drewFrame = true
+            drawnRef.current = true
             setDrawn(true)
           }
         },
@@ -279,8 +306,11 @@ export function DeviceScreen({
         const changed = event.screen.codec !== screen?.codec
         screen = event.screen
         setOrientation(event.screen.orientation)
-        if (changed && description) configure()
-      } else if (event.type === 'device.stream') {
+        if (videoCapable && changed && description) configure()
+        return
+      }
+      if (!videoCapable) return
+      if (event.type === 'device.stream') {
         setStream({ state: event.state, error: event.error ?? null })
       } else if (event.type === 'device.frame') {
         const data = new Uint8Array(event.data)
@@ -288,8 +318,11 @@ export function DeviceScreen({
           if (!drewFrame) {
             void createImageBitmap(new Blob([data], { type: 'image/jpeg' }))
               .then((bitmap) => {
-                if (!drewFrame) draw(bitmap, bitmap.width, bitmap.height)
-                bitmap.close()
+                try {
+                  if (!closed && !drewFrame) draw(bitmap, bitmap.width, bitmap.height)
+                } finally {
+                  bitmap.close()
+                }
               })
               .catch(() => undefined)
           }
@@ -323,36 +356,76 @@ export function DeviceScreen({
     })
 
     // The browser gives no decoder: screenshots instead, which take no stream at all.
-    let stills: ReturnType<typeof setInterval> | null = null
-    if (!canDecode) {
+    if (!videoCapable) {
+      const controller = new StillScreenController({
+        deviceId: id,
+        sessionId,
+        initialDrawn: drawnRef.current,
+      })
+      let stills: ReturnType<typeof setInterval> | null = null
+
+      const stopPolling = (): void => {
+        if (!stills) return
+        clearInterval(stills)
+        stills = null
+      }
+
+      const startPolling = (): void => {
+        if (closed || stills) return
+        stills = setInterval(still, STILL_EVERY_MS)
+      }
+
+      const applySnapshot = (snapshot: DeviceStreamSnapshot): void => {
+        setStream((now) =>
+          now.state === snapshot.state && now.error === snapshot.error
+            ? now
+            : { state: snapshot.state, error: snapshot.error },
+        )
+        if (snapshot.drawn && !drawnRef.current) {
+          drawnRef.current = true
+          setDrawn(true)
+        }
+      }
+
       const still = (): void => {
+        const token = controller.beginRequest()
+        if (!token) return
         void window.kettu.devices
-          .request('devices.screenshot', { deviceId: id, sessionId })
+          .request('devices.screenshot', { deviceId: token.deviceId, sessionId: token.sessionId })
           .then(async ({ png }) => {
-            if (closed) return
+            if (closed || !controller.canApplyFrame(token)) return
             const bitmap = await createImageBitmap(new Blob([png], { type: 'image/png' }))
-            draw(bitmap, bitmap.width, bitmap.height)
-            bitmap.close()
-            loadFrame()
-            if (!drewFrame) {
-              drewFrame = true
-              setDrawn(true)
+            try {
+              if (closed || !controller.canApplyFrame(token)) return
+              if (!draw(bitmap, bitmap.width, bitmap.height)) return
+              const outcome = controller.commitDrawn(token)
+              if (!outcome.accepted) return
+              loadFrame()
+              applySnapshot(outcome.snapshot)
+              if (outcome.resumePolling) startPolling()
+            } finally {
+              bitmap.close()
             }
           })
           .catch((reason: unknown) => {
-            if (closed || errorCode(reason) !== 'forbidden') return
-            if (stills) clearInterval(stills)
-            setStream({ state: 'error', error: refusal(reason) })
+            if (closed) return
+            const terminal = errorCode(reason) === 'forbidden'
+            const outcome = controller.recordFailure(token, refusal(reason), { terminal })
+            if (!outcome.accepted) return
+            if (outcome.stopPolling) stopPolling()
+            applySnapshot(outcome.snapshot)
           })
       }
+
       still()
-      stills = setInterval(still, STILL_EVERY_MS)
+      startPolling()
       return () => {
         closed = true
+        controller.dispose()
         try {
           unsubscribe()
         } finally {
-          if (stills) clearInterval(stills)
+          stopPolling()
         }
       }
     }
@@ -410,11 +483,15 @@ export function DeviceScreen({
         },
       })
     }
-  }, [id, sessionId, attempt])
+  }, [id, sessionId, attempt, videoCapable])
 
   // Input the host refuses means the stream is gone, even before the host says so.
   const inputFailed = (reason: unknown): void =>
-    setStream((now) => (now.state === 'live' ? { state: 'error', error: refusal(reason) } : now))
+    setStream((now) =>
+      now.state === 'live' || (now.state === 'ready' && errorCode(reason) === 'forbidden')
+        ? { state: 'error', error: refusal(reason) }
+        : now,
+    )
 
   const point = (event: PointerEvent<HTMLCanvasElement> | WheelEvent<HTMLCanvasElement>) => {
     const rect = event.currentTarget.getBoundingClientRect()
@@ -479,15 +556,20 @@ export function DeviceScreen({
   // that never showed a picture is the pane's to tell, in the screen's place.
   const status =
     ended && !drawn ? null : ended ? (
-      <Button
-        variant="secondary"
-        size="sm"
-        icon={<PaneIcon icon={RefreshIcon} size={14} />}
-        title={stream.error ?? t('screen.stopped', { name: device.name })}
-        onClick={reconnect}
-      >
-        {t('actions.reconnect')}
-      </Button>
+      <>
+        {!videoCapable && stream.error && (
+          <code className="kp-device-reason px-3">{stream.error}</code>
+        )}
+        <Button
+          variant="secondary"
+          size="sm"
+          icon={<PaneIcon icon={RefreshIcon} size={14} />}
+          title={stream.error ?? t('screen.stopped', { name: device.name })}
+          onClick={reconnect}
+        >
+          {videoCapable ? t('actions.reconnect') : t('actions.retry')}
+        </Button>
+      </>
     ) : drawn && ready && !(attempt > 0 && stream.state === 'starting') ? null : (
       <>
         <PaneSpinner />
@@ -609,7 +691,7 @@ export function DeviceScreen({
           />
         )}
       </div>
-      {!canDecode && <p className="kp-device-screen__note">{t('screen.limited')}</p>}
+      {!videoCapable && <p className="kp-device-screen__note">{t('screen.limited')}</p>}
       {/* The keyboard goes to the device through this field, so input methods compose as usual. */}
       <textarea
         ref={field}

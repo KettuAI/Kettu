@@ -866,7 +866,7 @@ export default function WorkflowEditorPage({
           <Button
             variant="quiet"
             size="icon-sm"
-            aria-label={t('common:actions.back', 'Back')}
+            aria-label={t('common:actions.back')}
             onClick={() => goBack(canShow)}
             className="shrink-0"
           >

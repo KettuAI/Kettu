@@ -25,6 +25,11 @@ import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useSessionBotWorkReadOnly } from '@renderer/stores/bots'
 import type { DeviceAppearance, DeviceButton, DeviceInfo } from '@shared/device-host'
+import {
+  canRecordDeviceVideo,
+  canTakeDeviceScreenshot,
+  DeviceAppearanceController,
+} from '@shared/device-pane-state'
 import { Button } from '@renderer/components/affect/button'
 import { Badge } from '@renderer/components/ui/badge'
 import {
@@ -133,7 +138,8 @@ export function DevicesPane({ panel }: { panel: string }) {
     !!selected &&
     selected.problems.length === 0 &&
     (selected.state === 'booted' || selected.state === 'connected')
-  const live = running && stream?.state === 'live'
+  const canScreenshot = canTakeDeviceScreenshot(running, stream)
+  const canRecordVideo = canRecordDeviceVideo(running, stream, canRecord())
 
   let body: ReactNode
   if (!sessionId) {
@@ -228,7 +234,7 @@ export function DevicesPane({ panel }: { panel: string }) {
             <>
               <PanelButton
                 label={t('actions.screenshot')}
-                disabled={!live || !sessionId}
+                disabled={!canScreenshot || !sessionId}
                 onClick={() => selected && sessionId && void saveScreenshot(selected, sessionId)}
               >
                 <PaneIcon icon={Camera01Icon} />
@@ -247,13 +253,20 @@ export function DevicesPane({ panel }: { panel: string }) {
               ) : (
                 <PanelButton
                   label={t('actions.record')}
-                  disabled={!live || !canRecord()}
+                  disabled={!canRecordVideo}
                   onClick={() => selected && startRecording(selected)}
                 >
                   <PaneIcon icon={RecordIcon} />
                 </PanelButton>
               )}
-              {!readOnly && <MoreMenu device={selected} sessionId={sessionId} running={running} />}
+              {!readOnly && (
+                <MoreMenu
+                  key={`${sessionId ?? ''}:${selected.id}`}
+                  device={selected}
+                  sessionId={sessionId}
+                  running={running}
+                />
+              )}
             </>
           }
         >
@@ -368,7 +381,7 @@ function Stage({
   return (
     <div className="kp-stage">
       <DeviceScreen
-        key={device.id}
+        key={`${sessionId}:${device.id}`}
         device={device}
         sessionId={sessionId}
         control={control}
@@ -444,33 +457,71 @@ function MoreMenu({
   running: boolean
 }) {
   const { t } = useTranslation('devices')
+  const deviceId = device?.id ?? null
+  const targetKey = `${sessionId ?? ''}:${deviceId ?? ''}:${running ? 1 : 0}`
+  const defaultAppearance: DeviceAppearance | null | undefined =
+    deviceId && sessionId && running ? undefined : null
+  const [controller] = useState(
+    () => new DeviceAppearanceController({ deviceId, sessionId, running }),
+  )
   // Undefined until the host answers; null where it cannot tell or set it.
-  const [appearance, setAppearance] = useState<DeviceAppearance | null | undefined>(undefined)
+  const [appearanceState, setAppearanceState] = useState<{
+    targetKey: string
+    value: DeviceAppearance | null | undefined
+  }>(() => ({ targetKey, value: controller.current() }))
+  const appearance =
+    appearanceState.targetKey === targetKey ? appearanceState.value : defaultAppearance
   const usable = device !== null && sessionId !== null
   const virtual = device !== null && device.kind !== 'physical'
 
-  const read = (): void => {
-    if (!usable || !running) return setAppearance(null)
-    setAppearance(undefined)
+  useEffect(() => {
+    controller.activate()
+    return () => controller.dispose()
+  }, [controller])
+
+  useEffect(() => {
+    controller.syncTarget({ deviceId, sessionId, running })
+  }, [controller, deviceId, sessionId, running])
+
+  const onOpenChange = (shown: boolean): void => {
+    controller.syncTarget({ deviceId, sessionId, running })
+    const { changed, token } = controller.onMenuOpenChange(shown)
+    if (changed) setAppearanceState({ targetKey, value: controller.current() })
+    if (!token) return
     window.kettu.devices
-      .request('devices.appearance', { deviceId: device.id, sessionId })
-      .then((result) => setAppearance(result.appearance))
-      .catch(() => setAppearance(null))
+      .request('devices.appearance', { deviceId: token.deviceId, sessionId: token.sessionId })
+      .then((result) => {
+        if (controller.resolveQuery(token, result.appearance)) {
+          setAppearanceState({ targetKey, value: controller.current() })
+        }
+      })
+      .catch(() => {
+        if (controller.rejectQuery(token)) {
+          setAppearanceState({ targetKey, value: controller.current() })
+        }
+      })
   }
   const choose = (next: DeviceAppearance): void => {
-    if (!usable) return
-    const before = appearance
-    setAppearance(next)
+    controller.syncTarget({ deviceId, sessionId, running })
+    const token = controller.beginSet(next)
+    if (!token) return
+    setAppearanceState({ targetKey, value: controller.current() })
     window.kettu.devices
-      .request('devices.setAppearance', { deviceId: device.id, sessionId, appearance: next })
+      .request('devices.setAppearance', {
+        deviceId: token.deviceId,
+        sessionId: token.sessionId,
+        appearance: next,
+      })
       .catch((error: unknown) => {
-        setAppearance(before)
+        if (controller.rollbackSet(token)) {
+          setAppearanceState({ targetKey, value: controller.current() })
+        }
         toast(errorMessage(error))
       })
   }
 
   return (
-    <DropdownMenu onOpenChange={(shown) => shown && read()}>
+    <DropdownMenu onOpenChange={onOpenChange}>
       <Tooltip>
         <TooltipTrigger
           render={
@@ -496,7 +547,9 @@ function MoreMenu({
             <DropdownMenuLabel>{t('more.appearance')}</DropdownMenuLabel>
             <DropdownMenuRadioGroup
               value={appearance ?? ''}
-              onValueChange={(value) => choose(value as DeviceAppearance)}
+              onValueChange={(value) => {
+                if (value === 'light' || value === 'dark') choose(value)
+              }}
             >
               <DropdownMenuRadioItem value="light" disabled={!appearance} closeOnClick={false}>
                 <PaneIcon icon={Sun03Icon} size={16} />
@@ -559,7 +612,7 @@ function NoDevice({ sessionId, readOnly }: { sessionId: string; readOnly: boolea
               key={device.id}
               type="button"
               onClick={() => void rowOf(device).act(sessionId)}
-              className="kp-devrow"
+              className={cn('kp-devrow', device.sessionId !== null && 'items-start py-1.5')}
             >
               <DeviceRow device={device} />
             </button>

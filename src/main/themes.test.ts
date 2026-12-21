@@ -1,5 +1,16 @@
 import { createHash } from 'node:crypto'
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { crc32, deflateRawSync } from 'node:zlib'
@@ -1619,5 +1630,366 @@ describe('ThemeStore export validation and round-trip import (#8069)', () => {
     expect(codeOnlyReread.assets).toEqual(['assets/code-custom.json'])
     const codeOnlyReinstall = await env.store.add('code-only-export.zip', codeOnlyReread)
     expect(codeOnlyReinstall.status).toBe('installed')
+  })
+})
+
+describe('ThemeStore active theme stability during updates and refreshes (#6958)', () => {
+  const roots: string[] = []
+
+  afterEach(async () => {
+    while (roots.length > 0) {
+      await rm(roots.pop()!, { recursive: true, force: true })
+    }
+  })
+
+  function marketWithPackage(
+    listingId: string,
+    getVersion: () => { version: string; files: { path: string; data: Buffer }[] },
+  ): ThemeMarketClient {
+    return {
+      cloudEnabled: () => true,
+      call: async (call: MarketCall) => {
+        const current = getVersion()
+        if (call.kind === 'listing') {
+          const listing: MarketListing = {
+            id: listingId,
+            handle: 'community-maker',
+            slug: 'aurora-pack',
+            name: 'Aurora Pack',
+            kind: 'theme',
+            description: 'Community package theme',
+            visibility: 'public',
+            official: false,
+            mine: false,
+            version: current.version,
+            versions: [current.version],
+            installs: 12,
+            updatedAt: '2026-12-20T00:00:00Z',
+          }
+          return { result: listing }
+        }
+        if (call.kind === 'version') {
+          return {
+            result: {
+              files: current.files.map((f) => ({
+                path: f.path,
+                size: f.data.byteLength,
+                sha256: sha256(f.data),
+              })),
+            },
+          }
+        }
+        if (call.kind === 'file') {
+          const match = current.files.find((f) => f.path === call.path)
+          if (!match) return { error: { code: 'not_found', message: 'missing', status: 404 } }
+          return { result: { data: match.data.toString('base64'), sha256: sha256(match.data) } }
+        }
+        if (call.kind === 'install') return { result: { ok: true } }
+        return { error: { code: 'not_found', message: 'unsupported', status: 404 } }
+      },
+    }
+  }
+
+  it('never emits failed or drops CSS/assets when refresh, readCss, asset lookup, or syncInputs run mid-swap', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-themes-swap-'))
+    roots.push(root)
+    const dir = path.join(root, 'themes')
+    const tweaksDir = path.join(root, 'theme-tweaks')
+    const sourcesFile = path.join(root, 'theme-sources.json')
+    const pluginFile = path.join(root, 'plugin-themes.json')
+    const listingId = 'aurora2345'
+
+    const v1Css = '.surface { background-image: url("assets/bg.png"); color: #111; }\n'
+    const v2Css = '.surface { background-image: url("assets/bg.png"); color: #222; }\n'
+    let activeRelease = {
+      version: '1.0.0',
+      files: [
+        { path: 'theme.json', data: Buffer.from(V2_MANIFEST('Aurora Pack'), 'utf8') },
+        { path: 'theme.css', data: Buffer.from(v1Css, 'utf8') },
+        { path: 'assets/bg.png', data: PNG_BYTES },
+        { path: 'assets/font.woff2', data: WOFF2_BYTES },
+      ],
+    }
+
+    let pauseOnSwap = false
+    let swapPaused!: () => void
+    const swapPausedGate = new Promise<void>((resolve) => {
+      swapPaused = resolve
+    })
+    let releaseSwap!: () => void
+    const releaseSwapGate = new Promise<void>((resolve) => {
+      releaseSwap = resolve
+    })
+
+    const changedStates: import('@shared/themes').ThemesState[] = []
+    const store = new ThemeStore(
+      await readThemeFolder(dir),
+      await readThemeSources(sourcesFile),
+      await readPluginThemes(pluginFile),
+      BUILTIN_THEME_ID,
+      {
+        dir,
+        tweaksDir,
+        sourcesFile,
+        pluginFile,
+        market: marketWithPackage(listingId, () => activeRelease),
+        select: (id) => store.choose(id),
+        changed: (state) => {
+          changedStates.push(structuredClone(state))
+        },
+        onWritePhase: async (event) => {
+          if (pauseOnSwap && event.phase === 'backup-moved') {
+            swapPaused()
+            await releaseSwapGate
+          }
+        },
+      },
+    )
+
+    const initial = await store.installMarketplace(listingId, { use: true })
+    expect(initial).toEqual({ status: 'installed', id: 'aurora-pack', ignored: [] })
+    expect(store.state().chosen).toBe('aurora-pack')
+    expect(store.state().failed).toBeNull()
+    changedStates.length = 0
+
+    // Prepare v2.0.0 update and pause right after rename(pkgPath, backup) while themes/aurora-pack is absent.
+    activeRelease = {
+      version: '2.0.0',
+      files: [
+        {
+          path: 'theme.json',
+          data: Buffer.from(V2_MANIFEST('Aurora Pack').replace('2.0.0', '2.1.0'), 'utf8'),
+        },
+        { path: 'theme.css', data: Buffer.from(v2Css, 'utf8') },
+        { path: 'assets/bg.png', data: PNG_BYTES },
+        { path: 'assets/font.woff2', data: WOFF2_BYTES },
+      ],
+    }
+    pauseOnSwap = true
+    const updatePromise = store.installMarketplace(listingId, { update: true })
+    await swapPausedGate
+
+    // Confirm the active package folder is truly absent on disk right now.
+    const midSwapEntries = await readdir(dir)
+    expect(midSwapEntries).not.toContain('aurora-pack')
+
+    // Concurrently trigger every read path while the directory swap is mid-flight.
+    const passiveRefresh = store.refresh()
+    const forcedRefresh = store.refresh({ force: true })
+    const cssRead = store.readPackageCss('aurora-pack')
+    const assetRead = store.resolvePackageAssetPath('aurora-pack', 'assets/bg.png')
+    const syncRead = store.syncInputs()
+
+    // No failure state may be published while the swap is paused.
+    await Promise.resolve()
+    expect(store.state().failed).toBeNull()
+    expect(changedStates.every((s) => s.failed === null)).toBe(true)
+
+    releaseSwap()
+    const [updateRes, passiveRes, forcedRes, cssRes, assetRes, syncRes] = await Promise.all([
+      updatePromise,
+      passiveRefresh,
+      forcedRefresh,
+      cssRead,
+      assetRead,
+      syncRead,
+    ])
+
+    expect(updateRes).toEqual({ status: 'installed', id: 'aurora-pack', ignored: [] })
+    expect(changedStates.length).toBeGreaterThan(0)
+    expect(changedStates.every((s) => s.failed === null)).toBe(true)
+    expect(passiveRes.failed).toBeNull()
+    expect(forcedRes.failed).toBeNull()
+    expect(forcedRes.installed.find((t) => t.id === 'aurora-pack')?.marketplace?.version).toBe(
+      '2.0.0',
+    )
+    expect(cssRes).toContain('color: #222')
+    expect(assetRes).toBe(await realpath(path.join(dir, 'aurora-pack', 'assets', 'bg.png')))
+    expect(syncRes.find((t) => t.id === 'aurora-pack')?.marketplace?.version).toBe('2.0.0')
+  })
+
+  it('discards an in-flight refresh that scanned disk during a concurrent package swap without publishing failed', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-themes-torn-scan-'))
+    roots.push(root)
+    const dir = path.join(root, 'themes')
+    const tweaksDir = path.join(root, 'theme-tweaks')
+    const sourcesFile = path.join(root, 'theme-sources.json')
+    const pluginFile = path.join(root, 'plugin-themes.json')
+
+    await mkdir(path.join(dir, 'aurora-pack', 'assets'), { recursive: true })
+    await writeFile(path.join(dir, 'aurora-pack', 'theme.json'), V2_MANIFEST('Aurora Pack'), 'utf8')
+    await writeFile(path.join(dir, 'aurora-pack', 'theme.css'), V2_CSS, 'utf8')
+    await writeFile(path.join(dir, 'aurora-pack', 'assets', 'bg.png'), PNG_BYTES)
+    await writeFile(path.join(dir, 'aurora-pack', 'assets', 'font.woff2'), WOFF2_BYTES)
+
+    let scanCount = 0
+    let scan1Paused!: () => void
+    const scan1PausedGate = new Promise<void>((resolve) => {
+      scan1Paused = resolve
+    })
+    let releaseScan1!: () => void
+    const releaseScan1Gate = new Promise<void>((resolve) => {
+      releaseScan1 = resolve
+    })
+    let scan1Ended!: () => void
+    const scan1EndedGate = new Promise<void>((resolve) => {
+      scan1Ended = resolve
+    })
+    let swapPaused!: () => void
+    const swapPausedGate = new Promise<void>((resolve) => {
+      swapPaused = resolve
+    })
+    let releaseSwap!: () => void
+    const releaseSwapGate = new Promise<void>((resolve) => {
+      releaseSwap = resolve
+    })
+
+    const changedStates: import('@shared/themes').ThemesState[] = []
+    const store = new ThemeStore(
+      await readThemeFolder(dir),
+      await readThemeSources(sourcesFile),
+      await readPluginThemes(pluginFile),
+      'aurora-pack',
+      {
+        dir,
+        tweaksDir,
+        sourcesFile,
+        pluginFile,
+        select: (id) => store.choose(id),
+        changed: (state) => {
+          changedStates.push(structuredClone(state))
+        },
+        onRefreshScan: async (event) => {
+          if (event.phase === 'start') {
+            scanCount += 1
+            if (scanCount === 1) {
+              scan1Paused()
+              await releaseScan1Gate
+            }
+          } else if (scanCount === 1) {
+            scan1Ended()
+          }
+        },
+        onWritePhase: async (event) => {
+          if (event.phase === 'backup-moved') {
+            swapPaused()
+            await releaseSwapGate
+          }
+        },
+      },
+    )
+
+    // 1. Start refresh() BEFORE the mutation starts and pause before it reads disk.
+    const refreshPromise = store.refresh({ force: true })
+    await scan1PausedGate
+
+    // 2. Start a synced package write and pause right while themes/aurora-pack is absent on disk.
+    const updatedManifest = V2_MANIFEST('Aurora Pack').replace('2.0.0', '2.2.0')
+    const parsedUpdated = JSON.parse(updatedManifest)
+    const syncApplyPromise = store.applySyncedTheme({
+      kind: 'custom',
+      id: 'aurora-pack',
+      theme: { ...parsedUpdated, format: 2 },
+      packageFiles: [
+        { path: 'theme.json', dataBase64: Buffer.from(updatedManifest, 'utf8').toString('base64') },
+        { path: 'theme.css', dataBase64: Buffer.from(V2_CSS, 'utf8').toString('base64') },
+        { path: 'assets/bg.png', dataBase64: PNG_BYTES.toString('base64') },
+        { path: 'assets/font.woff2', dataBase64: WOFF2_BYTES.toString('base64') },
+      ],
+    })
+    await swapPausedGate
+
+    // 3. Let scan #1 read the directory while aurora-pack is missing on disk.
+    releaseScan1()
+    await scan1EndedGate
+
+    // Even after scan #1 completed against the missing directory, it must not publish failed.
+    expect(store.state().failed).toBeNull()
+    expect(changedStates.every((s) => s.failed === null)).toBe(true)
+
+    // 4. Finish the package swap and let refresh settle on the clean rescan.
+    releaseSwap()
+    const [applied, refreshed] = await Promise.all([syncApplyPromise, refreshPromise])
+    expect(applied).toEqual({ applied: true })
+    expect(refreshed.failed).toBeNull()
+    expect(refreshed.installed.find((t) => t.id === 'aurora-pack')?.theme.version).toBe('2.2.0')
+    expect(changedStates.every((s) => s.failed === null)).toBe(true)
+    expect(scanCount).toBe(2)
+  })
+
+  it('re-verifies a transient external disappearance of the active theme once before falling back, while reporting real deletes and invalid manifests', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-themes-transient-'))
+    roots.push(root)
+    const dir = path.join(root, 'themes')
+    const tweaksDir = path.join(root, 'theme-tweaks')
+    const sourcesFile = path.join(root, 'theme-sources.json')
+    const pluginFile = path.join(root, 'plugin-themes.json')
+
+    await mkdir(path.join(dir, 'aurora-pack', 'assets'), { recursive: true })
+    await writeFile(path.join(dir, 'aurora-pack', 'theme.json'), V2_MANIFEST('Aurora Pack'), 'utf8')
+    await writeFile(path.join(dir, 'aurora-pack', 'theme.css'), V2_CSS, 'utf8')
+    await writeFile(path.join(dir, 'aurora-pack', 'assets', 'bg.png'), PNG_BYTES)
+    await writeFile(path.join(dir, 'aurora-pack', 'assets', 'font.woff2'), WOFF2_BYTES)
+
+    const parked = path.join(root, 'parked-aurora')
+    let restoreAfterScanEnd = false
+    let scans = 0
+    const changedStates: import('@shared/themes').ThemesState[] = []
+
+    const store = new ThemeStore(
+      await readThemeFolder(dir),
+      await readThemeSources(sourcesFile),
+      await readPluginThemes(pluginFile),
+      'aurora-pack',
+      {
+        dir,
+        tweaksDir,
+        sourcesFile,
+        pluginFile,
+        transientFailureRetryMs: 0,
+        select: (id) => store.choose(id),
+        changed: (state) => {
+          changedStates.push(structuredClone(state))
+        },
+        onRefreshScan: async (event) => {
+          if (event.phase === 'start') {
+            scans += 1
+            return
+          }
+          if (restoreAfterScanEnd) {
+            restoreAfterScanEnd = false
+            await rename(parked, path.join(dir, 'aurora-pack'))
+          }
+        },
+      },
+    )
+
+    // 1. Transient disappearance during scan #1 restored before confirmation scan #2 -> no flash!
+    await rename(path.join(dir, 'aurora-pack'), parked)
+    restoreAfterScanEnd = true
+    const recovered = await store.refresh()
+    expect(recovered.failed).toBeNull()
+    expect(recovered.installed.map((t) => t.id)).toContain('aurora-pack')
+    expect(changedStates).toHaveLength(0)
+    expect(scans).toBe(2)
+
+    // 2. Invalid manifest fails immediately in one scan without waiting for transient confirmation.
+    scans = 0
+    await writeFile(path.join(dir, 'aurora-pack', 'theme.json'), '{not-json', 'utf8')
+    const invalidState = await store.refresh()
+    expect(invalidState.failed?.failure.code).toBe('invalid')
+    expect(scans).toBe(1)
+
+    // Restore valid manifest, then genuinely delete -> confirmation scan still sees missing and reports it.
+    await writeFile(path.join(dir, 'aurora-pack', 'theme.json'), V2_MANIFEST('Aurora Pack'), 'utf8')
+    expect((await store.refresh()).failed).toBeNull()
+    scans = 0
+    await rm(path.join(dir, 'aurora-pack'), { recursive: true, force: true })
+    const deletedState = await store.refresh()
+    expect(deletedState.failed).toEqual({
+      id: 'aurora-pack',
+      failure: { code: 'missing' },
+    })
+    expect(scans).toBe(2)
   })
 })

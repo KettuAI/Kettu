@@ -1,6 +1,7 @@
 // Pure path safety, action planning, and display helpers for configuration warning notices.
 
 import type { ConfigWarningSource } from '@shared/thread'
+import { mapWslPathToWindows } from '@shared/wsl-path'
 import { isLocalProject, relativeToRoot } from '@renderer/features/files/file-location'
 
 /** Official Codex configuration reference documentation. */
@@ -23,6 +24,8 @@ export interface ConfigWarningActionContext {
   projectPath: string
   /** Whether the UI runs in the web client rather than the desktop app. */
   web: boolean
+  /** Local WSL 2 distribution name when running on Windows desktop for a local WSL host. */
+  wslDistro?: string | null
 }
 
 export interface ConfigWarningSourceAction {
@@ -96,7 +99,9 @@ export function resolveConfigWarningSourceAction(
     isLocalProject(context.projectPath, context.web) &&
     isSafeLocalConfigPath(source.path)
       ? source.path
-      : null
+      : !context.web && context.projectPath !== '' && context.wslDistro
+        ? mapWslPathToWindows(source.path, context.wslDistro)
+        : null
   const primary = filesPane !== null ? 'files-pane' : localFile !== null ? 'default-app' : null
   return { location, filesPane, localFile, primary }
 }

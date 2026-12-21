@@ -25,6 +25,8 @@ import {
   type BotChat,
   type BotView,
 } from '@shared/bots'
+import { SIDEBAR_BOTS_MODES, type SidebarBotsMode } from '@shared/settings'
+import { mapWslPathToWindows } from '@shared/wsl-path'
 import {
   DropdownMenuGroup,
   DropdownMenuItem,
@@ -38,11 +40,13 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { BotChatDeleteDialog, BotChatRenameDialog } from '@renderer/features/bots/bot-chat-dialogs'
+import { useLocalWslDistroForHost } from '@renderer/features/files/wsl-local'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { errorMessage } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { useBotsStore } from '@renderer/stores/bots'
 import { sessionTitle } from '@renderer/stores/sessions'
+import { useSettingsStore } from '@renderer/stores/settings'
 import {
   openBotEditor,
   setBotDensity,
@@ -81,8 +85,9 @@ export function BotMenuItems({
   onRequestDelete: () => void
 }) {
   const { t } = useTranslation('bots')
-  // 仅桌面端且属于本机的 Bot 可在系统文件管理器中直接打开工作区目录。
-  const revealable = !isWeb && home === null
+  const wslDistro = useLocalWslDistroForHost(home)
+  // Local (and same-machine WSL 2 on Windows) Bots can reveal their workspace in the file manager.
+  const revealable = !isWeb && (home === null || wslDistro !== null)
   const groups = botMenuGroups({ hasMultipleChats, revealable, away })
 
   const handleTogglePause = () => {
@@ -93,6 +98,18 @@ export function BotMenuItems({
   }
 
   const handleRevealWorkspace = () => {
+    if (home !== null && wslDistro) {
+      void (async () => {
+        const list = await useBotsStore.getState().listSpace(bot.id)
+        const mapped = list.displayPath ? mapWslPathToWindows(list.displayPath, wslDistro) : null
+        if (!mapped) {
+          toast(t('space.revealFailed'), undefined, { tone: 'warning' })
+          return
+        }
+        await window.kettu.shell.showItem(mapped, mapped)
+      })().catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+      return
+    }
     void useBotsStore
       .getState()
       .revealWorkspace(bot.id)
@@ -248,6 +265,48 @@ export function BotSizeMenuItems({
         ))}
       </DropdownMenuRadioGroup>
     </DropdownMenuGroup>
+  )
+}
+
+/** Direct single-level radio menu for choosing where multi-computer Bots appear. */
+export function SidebarBotsMenuItems({
+  value,
+  onChange,
+}: {
+  value: SidebarBotsMode
+  onChange: (next: SidebarBotsMode) => void
+}) {
+  const { t } = useTranslation('bots')
+  return (
+    <DropdownMenuGroup>
+      <DropdownMenuLabel>{t('sidebar.placementLabel')}</DropdownMenuLabel>
+      <DropdownMenuRadioGroup
+        value={value}
+        onValueChange={(next) => onChange(next as SidebarBotsMode)}
+      >
+        {SIDEBAR_BOTS_MODES.map((mode) => (
+          <DropdownMenuRadioItem key={mode} value={mode} closeOnClick>
+            {t(`sidebar.placement.${mode}`)}
+          </DropdownMenuRadioItem>
+        ))}
+      </DropdownMenuRadioGroup>
+    </DropdownMenuGroup>
+  )
+}
+
+/** Where multi-computer Bots appear, from the Bot group header or host header menu. */
+export function SidebarBotsMenu() {
+  const value = useSettingsStore((s) => s.settings.appearance.sidebarBots)
+  return (
+    <SidebarBotsMenuItems
+      value={value}
+      onChange={(next) => {
+        useSettingsStore
+          .getState()
+          .update({ appearance: { sidebarBots: next } })
+          .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+      }}
+    />
   )
 }
 

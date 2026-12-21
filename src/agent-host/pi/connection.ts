@@ -137,6 +137,7 @@ import {
   parseModelValue,
   parseScope,
   PI_MODE_KEYS,
+  sameScope,
   type PiMode,
 } from './options'
 import type {
@@ -2122,7 +2123,7 @@ export class PiConnection implements AgentConnection {
   }
 
   private setup(session: Session): SessionSetup {
-    const levels = modelLevels(session.models, session.scope)
+    const levels = modelLevels(session.models)
     return {
       config: this.config(session),
       ...this.harness(),
@@ -3133,7 +3134,7 @@ export class PiConnection implements AgentConnection {
       case 'setStatus':
         if (request.statusKey === SCOPE_STATUS) {
           const scope = parseScope(request.statusText)
-          const changed = scope !== null || session.scope !== null
+          const changed = !sameScope(session.scope, scope)
           session.scope = scope
           // The first one comes before the session is known, and its options carry the scope.
           if (changed && this.sessions.get(session.id) === session) this.pushConfig(session)

@@ -1,7 +1,5 @@
 {
-  "summary_one": "{{count}} 次请求 · 读自 {{source}}",
   "summary_other": "{{count}} 次请求 · 读自 {{source}}",
-  "summaryLive_one": "{{count}} 次请求 · 实时",
   "summaryLive_other": "{{count}} 次请求 · 实时",
   "source": {
     "claude": "Claude Code 的会话记录",
@@ -25,9 +23,7 @@
   "system": {
     "title": "System prompt 和工具",
     "line": "{{blocks}} 段 · {{chars}} 字 · {{tools}} 个工具",
-    "changed_one": "变过 1 次",
     "changed_other": "变过 {{count}} 次",
-    "blocks_one": "System · {{count}} 段",
     "blocks_other": "System · {{count}} 段",
     "tools": "工具 · {{count}}",
     "builtin": "内置",
@@ -39,7 +35,6 @@
     "instructions": "Instructions",
     "codexRaw": "Codex 为它们记的记录",
     "piRaw": "Pi 为它们记的记录",
-    "instructionBlocks_one": "Instructions · {{count}} 段",
     "instructionBlocks_other": "Instructions · {{count}} 段"
   },
   "older": "往上滚动加载更早的轮",
@@ -49,7 +44,6 @@
   "turnEarlier": "更早的一轮",
   "turnAt": "{{time}} 开始的一轮",
   "you": "你：{{text}}",
-  "turnMeta_one": "{{count}} 次请求 · {{time}}",
   "turnMeta_other": "{{count}} 次请求 · {{time}}",
   "turnRunning": "进行中",
   "cols": {
@@ -71,9 +65,9 @@
     "received": "收到",
     "nothingReceived": "还没有",
     "raw": "原文",
-    "records_one": "{{source}}里的 {{count}} 条",
     "records_other": "{{source}}里的 {{count}} 条",
     "showFull": "显示全文",
+    "showFullFailed": "加载全文失败：{{error}}",
     "copy": "复制 JSON",
     "copied": "已复制",
     "reading": "正在读取…",
@@ -117,11 +111,9 @@
     "turn": "轮",
     "sent": "发出",
     "updates": "更新",
-    "groups_one": "消息 · {{count}}",
     "groups_other": "消息 · {{count}}",
     "grouped": "按种类归在一起",
     "raw": "Kettu 收发的 JSON-RPC",
-    "summary_one": "{{count}} 轮 · Kettu 这次启动以来的消息",
     "summary_other": "{{count}} 轮 · Kettu 这次启动以来的消息"
   }
 }

@@ -16,14 +16,20 @@ export interface JsonLineHandlers {
   garbage(line: string): void
 }
 
+export interface JsonLineFeed {
+  (chunk: Buffer): void
+  /** Delivers a buffered trailing record at EOF when the stream ends without a final LF. */
+  flush(): void
+}
+
 /**
  * Feeds the records of a byte stream to `handlers` as its chunks arrive, wherever a chunk cuts a
- * record or a character. Returns the function that takes each chunk.
+ * record or a character. Returns a feed function with `flush()` for EOF without a trailing LF.
  */
 export function jsonLineReader(
   handlers: JsonLineHandlers,
   maxBytes = MAX_RECORD_BYTES,
-): (chunk: Buffer) => void {
+): JsonLineFeed {
   let held: Buffer[] = []
   let heldBytes = 0
   /** The rest of an oversized record is skipped up to its LF. */
@@ -41,7 +47,7 @@ export function jsonLineReader(
     }
     handlers.record(value)
   }
-  return (chunk) => {
+  const feed = ((chunk: Buffer): void => {
     let start = 0
     for (;;) {
       const at = chunk.indexOf(LF, start)
@@ -68,7 +74,21 @@ export function jsonLineReader(
     }
     held.push(rest)
     heldBytes += rest.length
+  }) as JsonLineFeed
+  feed.flush = (): void => {
+    if (skipping) {
+      skipping = false
+      held = []
+      heldBytes = 0
+      return
+    }
+    if (held.length === 0) return
+    const tail = held.length === 1 ? held[0]! : Buffer.concat(held)
+    held = []
+    heldBytes = 0
+    take(tail)
   }
+  return feed
 }
 
 export interface JsonLineWriter {
@@ -82,27 +102,101 @@ export interface JsonLineWriter {
 export function jsonLineWriter(output: Writable): JsonLineWriter {
   let last: Promise<void> = Promise.resolve()
   let failure: Error | null = null
+  const streamClosed = (): Error => new Error('The stream is closed')
   // A write after the reader went rejects through `write`; the stream's own event has no taker.
   output.on('error', (error: Error) => {
     failure ??= error
   })
+  output.once('close', () => {
+    failure ??= streamClosed()
+  })
   const send = (line: string): Promise<void> =>
     new Promise((resolve, reject) => {
-      if (failure || output.destroyed || output.writableEnded) {
-        reject(failure ?? new Error('The stream is closed'))
+      if (failure || output.destroyed || output.writableEnded || output.writable === false) {
+        reject(failure ?? streamClosed())
         return
       }
-      const drained = output.write(line, (error) => {
+      let settled = false
+      let writeReturned = false
+      let callbackDone = false
+      let sawDrain = false
+      let sawFinish = false
+      let drained = true
+
+      const cleanup = (): void => {
+        output.off('drain', onDrain)
+        output.off('finish', onFinish)
+        output.off('error', onError)
+        output.off('close', onClose)
+      }
+      const finish = (error?: Error | null): void => {
+        if (settled) return
+        settled = true
+        cleanup()
         if (error) {
           failure ??= error
           reject(error)
-        } else if (drained) resolve()
-      })
-      if (!drained) output.once('drain', resolve)
+        } else {
+          resolve()
+        }
+      }
+      const onDrain = (): void => {
+        if (writeReturned) {
+          if (!drained) finish()
+        } else {
+          sawDrain = true
+        }
+      }
+      const onFinish = (): void => {
+        if (writeReturned) {
+          if (!drained) finish(callbackDone ? null : streamClosed())
+        } else {
+          sawFinish = true
+        }
+      }
+      const onError = (error: Error): void => finish(error)
+      const onClose = (): void => finish(failure ?? streamClosed())
+
+      output.once('drain', onDrain)
+      output.once('finish', onFinish)
+      output.once('error', onError)
+      output.once('close', onClose)
+
+      try {
+        drained = output.write(line, (error) => {
+          if (error) {
+            finish(error)
+            return
+          }
+          callbackDone = true
+          if (writeReturned && drained) finish()
+        })
+      } catch (error) {
+        finish(error instanceof Error ? error : new Error(String(error)))
+        return
+      }
+      writeReturned = true
+      if (settled) return
+      if (drained) {
+        if (callbackDone) finish()
+      } else if (sawDrain) {
+        finish()
+      } else if (sawFinish) {
+        finish(callbackDone ? null : streamClosed())
+      }
     })
   return {
     write(record) {
-      const line = `${JSON.stringify(record)}\n`
+      let serialized: string | undefined
+      try {
+        serialized = JSON.stringify(record)
+      } catch (error) {
+        return Promise.reject(error instanceof Error ? error : new Error(String(error)))
+      }
+      if (serialized === undefined) {
+        return Promise.reject(new TypeError('JSONL record cannot be serialized'))
+      }
+      const line = `${serialized}\n`
       const sent = last.then(
         () => send(line),
         () => send(line),
@@ -112,7 +206,7 @@ export function jsonLineWriter(output: Writable): JsonLineWriter {
     },
     end() {
       void last.then(() => {
-        if (!output.destroyed && !output.writableEnded) output.end()
+        if (!output.destroyed && !output.writableEnded && output.writable !== false) output.end()
       })
     },
   }
@@ -120,13 +214,39 @@ export function jsonLineWriter(output: Writable): JsonLineWriter {
 
 /** Reads the records `input` carries until it ends; settles once it has ended or failed. */
 export function readJsonLines(input: Readable, handlers: JsonLineHandlers): Promise<void> {
+  if (input.destroyed || input.readableEnded) return Promise.resolve()
   const feed = jsonLineReader(handlers)
   return new Promise((resolve) => {
-    input.on('data', (chunk: Buffer | string) => {
-      feed(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk)
-    })
-    input.once('end', resolve)
-    input.once('close', resolve)
-    input.once('error', () => resolve())
+    let settled = false
+    const finish = (flush: boolean): void => {
+      if (settled) return
+      settled = true
+      input.off('data', onData)
+      input.off('end', onEnd)
+      input.off('close', onClose)
+      input.off('error', onError)
+      try {
+        if (flush) feed.flush()
+      } finally {
+        resolve()
+      }
+    }
+    const onData = (chunk: Buffer | Uint8Array | string): void => {
+      if (settled) return
+      feed(
+        Buffer.isBuffer(chunk)
+          ? chunk
+          : typeof chunk === 'string'
+            ? Buffer.from(chunk, 'utf8')
+            : Buffer.from(chunk),
+      )
+    }
+    const onEnd = (): void => finish(true)
+    const onClose = (): void => finish(false)
+    const onError = (): void => finish(false)
+    input.on('data', onData)
+    input.once('end', onEnd)
+    input.once('close', onClose)
+    input.once('error', onError)
   })
 }

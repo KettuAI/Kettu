@@ -216,6 +216,7 @@ export interface HostSyncProjectMetaItem {
   folderName?: string | null
   /** Normalized credential-free Git origin identity (`host/owner/repo`) for cross-host disambiguation. */
   repoId?: string | null
+  /** Portable custom project icon (`null` clears custom icon; `undefined` preserves legacy local icon or unhydrated image icon). */
   icon?: ProjectIcon | null
   scripts?: ProjectScript[]
   pinnedAt?: number | null

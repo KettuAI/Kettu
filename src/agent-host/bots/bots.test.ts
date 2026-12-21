@@ -34,6 +34,8 @@ import { HostError } from '../errors'
 import { MemoryService } from '../memory/service'
 import { RoutinesManager } from '../routines/manager'
 import { routinesFile } from '../storage'
+import { parseStoredAvatarRig } from '@shared/avatar-rig'
+import { AvatarPackStore } from './avatar-packs'
 import { BotManager, legacyView, type BotManagerDeps, type BotSessionBridge } from './manager'
 import { BotStorage } from './storage'
 import {
@@ -465,6 +467,179 @@ describe('BotManager & BotTools', () => {
     expect(updated.avatar.kind).toBe('image')
     const dataUrl = await manager.readAvatar(bot.id)
     expect(dataUrl?.dataUrl).toMatch(/^data:image\/png;base64,/)
+  })
+
+  it('applies desktop-installed avatar pack bundles to a remote/WSL2 Bot without local pack installation (#8209)', async () => {
+    const bot = await manager.create({
+      name: 'WSL2 Bot',
+      handle: 'wslbot',
+      agentId: 'claude-code',
+    })
+
+    // Simulate a separate desktop host with packs installed while the Bot's own host has none.
+    const desktopDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-desktop-packs-'))
+    try {
+      const enc = (s: string) => new TextEncoder().encode(s)
+      const idleSvg =
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="36" fill="currentColor"/></svg>'
+      const workSvg =
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="20" y="20" width="60" height="60" fill="currentColor"/></svg>'
+      const desktopPacks = new AvatarPackStore(desktopDir)
+
+      const installedTinted = await desktopPacks.installFromFiles(
+        [
+          {
+            path: 'avatars.json',
+            bytes: enc(
+              JSON.stringify({
+                format: 1,
+                id: 'micah',
+                version: '1.0.0',
+                name: 'Micah',
+                description: 'Desktop pack',
+                avatars: [
+                  {
+                    id: 'alex',
+                    name: 'Alex',
+                    mode: 'tinted',
+                    defaultPalette: 'indigo',
+                    states: {
+                      idle: 'assets/alex-idle.svg',
+                      working: 'assets/alex-working.svg',
+                    },
+                  },
+                ],
+              }),
+            ),
+          },
+          { path: 'assets/alex-idle.svg', bytes: enc(idleSvg) },
+          { path: 'assets/alex-working.svg', bytes: enc(workSvg) },
+        ],
+        { kind: 'local', path: '/tmp/micah' },
+      )
+      expect(installedTinted.ok).toBe(true)
+
+      // Target host has no packs installed, so applying without a bundle fails with not_found.
+      expect(await manager.avatarPacks.list()).toEqual([])
+      await expect(manager.applyPackAvatar(bot.id, 'micah', 'alex', 'amber')).rejects.toMatchObject(
+        { code: 'not_found' },
+      )
+
+      // Transferring the bundle from desktop host writes self-contained state files to the Bot dir.
+      const bundle = await desktopPacks.readAvatarBundle('micah', 'alex')
+      expect(bundle).not.toBeNull()
+      const applied = await manager.applyPackAvatar(bot.id, 'micah', 'alex', 'amber', bundle!)
+      expect(applied.avatar).toEqual({
+        kind: 'pack',
+        packId: 'micah',
+        avatarId: 'alex',
+        mode: 'tinted',
+        palette: 'amber',
+        file: 'avatar-idle.svg',
+        stateFiles: {
+          idle: 'avatar-idle.svg',
+          working: 'avatar-working.svg',
+        },
+      })
+
+      // Even after uninstalling the pack on the desktop host, the target Bot serves every state.
+      await desktopPacks.remove('micah')
+      const idleRead = await manager.readAvatar(bot.id, 'avatar-idle.svg')
+      const workingRead = await manager.readAvatar(bot.id, 'avatar-working.svg')
+      expect(idleRead?.dataUrl).toMatch(/^data:image\/svg\+xml;base64,/)
+      expect(workingRead?.dataUrl).toMatch(/^data:image\/svg\+xml;base64,/)
+      expect(idleRead?.dataUrl).not.toBe(workingRead?.dataUrl)
+
+      // Also verify a rigged fullBleed pack with sprite assets transfers cleanly and cleans old files.
+      const installedRig = await desktopPacks.installFromFiles(
+        [
+          {
+            path: 'avatars.json',
+            bytes: enc(
+              JSON.stringify({
+                format: 1,
+                id: 'rig-pack',
+                version: '1.0.0',
+                name: 'Rig Pack',
+                description: 'Rigged desktop pack',
+                avatars: [
+                  {
+                    id: 'ghost',
+                    name: 'Ghost',
+                    mode: 'fullBleed',
+                    states: { idle: 'assets/ghost-idle.svg' },
+                    rig: {
+                      v: 1,
+                      box: [0, 0, 128, 128],
+                      bg: '#F4F0FF',
+                      body: {
+                        o: [64, 78],
+                        shapes: [
+                          {
+                            k: 'sprite',
+                            asset: 'assets/ghost-body.svg',
+                            x: 0,
+                            y: 0,
+                            w: 128,
+                            h: 128,
+                          },
+                        ],
+                      },
+                    },
+                  },
+                ],
+              }),
+            ),
+          },
+          { path: 'assets/ghost-idle.svg', bytes: enc(idleSvg) },
+          { path: 'assets/ghost-body.svg', bytes: enc(workSvg) },
+        ],
+        { kind: 'local', path: '/tmp/rig-pack' },
+      )
+      expect(installedRig.ok).toBe(true)
+      const rigBundle = await desktopPacks.readAvatarBundle('rig-pack', 'ghost')
+      expect(rigBundle).not.toBeNull()
+
+      const rigged = await manager.applyPackAvatar(
+        bot.id,
+        'rig-pack',
+        'ghost',
+        undefined,
+        rigBundle!,
+      )
+      expect(rigged.avatar).toEqual({
+        kind: 'pack',
+        packId: 'rig-pack',
+        avatarId: 'ghost',
+        mode: 'fullBleed',
+        file: 'avatar-idle.svg',
+        stateFiles: { idle: 'avatar-idle.svg' },
+        rigFile: 'avatar-rig.json',
+        rigAssets: ['avatar-rig-0.svg'],
+      })
+      const rigData = await manager.readAvatar(bot.id, 'avatar-rig.json')
+      expect(rigData?.dataUrl).toMatch(/^data:application\/json;base64,/)
+      const parsedRig = parseStoredAvatarRig(rigData!.dataUrl)
+      expect(parsedRig?.body.shapes[0]).toMatchObject({ k: 'sprite', asset: 'avatar-rig-0.svg' })
+      const spriteData = await manager.readAvatar(bot.id, 'avatar-rig-0.svg')
+      expect(spriteData?.dataUrl).toMatch(/^data:image\/svg\+xml;base64,/)
+
+      // Reject unsafe transferred bundles directly in BotManager without clobbering existing avatar.
+      await expect(
+        manager.applyPackAvatar(bot.id, 'rig-pack', 'ghost', undefined, {
+          mode: 'fullBleed',
+          files: {
+            idle: {
+              mime: 'image/svg+xml',
+              dataBase64: Buffer.from('<svg><script>alert(1)</script></svg>').toString('base64'),
+            },
+          },
+        }),
+      ).rejects.toMatchObject({ code: 'invalid_params' })
+      expect((await manager.get(bot.id)).avatar).toEqual(rigged.avatar)
+    } finally {
+      await rm(desktopDir, { recursive: true, force: true })
+    }
   })
 
   it('syncs existing session identity snapshots when renaming a Bot or changing its handle', async () => {
@@ -8953,6 +9128,218 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     if (blockedDaily.ok) throw new Error('expected daily limit skip')
     expect(blockedDaily.reason).toContain('daily dispatch limit (2)')
   })
+
+  it('caps Bot routine permissionMode against target grants and allows full-access on Bot workspace or full-grant targets (#6948)', async () => {
+    const sessions = makeFakeSessionBridge()
+    const userDataDir = path.join(tmpDir, 'userdata-rt-6948')
+    const homeDir = path.join(tmpDir, 'home-rt-6948')
+    const fullFolder = path.join(tmpDir, 'extra-full-6948')
+    await mkdir(userDataDir, { recursive: true })
+    await mkdir(homeDir, { recursive: true })
+    await mkdir(fullFolder, { recursive: true })
+    const clock = Date.UTC(2026, 11, 21, 9, 0, 0)
+    const manager = new BotManager({
+      userDataPath: userDataDir,
+      platform: 'darwin',
+      homeDir,
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings({ bots: { maxConcurrent: 20, allowAgentHandoff: true } }),
+      projects: () => [
+        { path: '/Users/dev/full-proj', name: 'full-proj', missing: false, lastOpenedAt: 1 },
+        { path: '/Users/dev/cmd-proj', name: 'cmd-proj', missing: false, lastOpenedAt: 1 },
+        { path: '/Users/dev/write-proj', name: 'write-proj', missing: false, lastOpenedAt: 1 },
+        { path: '/Users/dev/read-proj', name: 'read-proj', missing: false, lastOpenedAt: 1 },
+      ],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      emit: () => {},
+      log: () => {},
+      now: () => clock,
+    })
+    managers.push(manager)
+    await manager.load()
+
+    const bot = await manager.create({
+      name: 'Release Bot',
+      handle: 'release-bot',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/full-proj', level: 'full' },
+        { kind: 'project', hostId: null, path: '/Users/dev/cmd-proj', level: 'commands' },
+        { kind: 'project', hostId: null, path: '/Users/dev/write-proj', level: 'write' },
+        { kind: 'project', hostId: null, path: '/Users/dev/read-proj', level: 'read' },
+        { kind: 'folder', hostId: null, path: fullFolder, level: 'full' },
+      ],
+    })
+
+    const makeRoutine = (overrides: {
+      id: string
+      projectPath: string | null
+      scopeLevel?: 'read' | 'edit' | 'commands'
+      permissionMode?: 'ask' | 'accept-edits' | 'auto' | 'full-access' | null
+    }) =>
+      ({
+        id: overrides.id,
+        name: `Routine ${overrides.id}`,
+        prompt: 'Run scheduled work',
+        agentId: 'claude-code' as const,
+        projectPath: overrides.projectPath,
+        botId: bot.id,
+        options: [],
+        scope: { level: overrides.scopeLevel ?? 'commands', web: false },
+        ...(overrides.permissionMode !== undefined
+          ? { permissionMode: overrides.permissionMode }
+          : {}),
+        timeLimitMinutes: 60 as const,
+        keptRunSessions: 50 as const,
+      }) as unknown as Parameters<BotManager['prepareRoutineRun']>[1]
+
+    // 1. Bot workspace (projectPath: null) allows full-access without a project worktree.
+    expect(await manager.routineGrantLevel(bot.id, null)).toBe('full')
+    const workspaceFull = await manager.prepareRoutineRun(
+      bot.id,
+      makeRoutine({
+        id: 'r-ws',
+        projectPath: null,
+        scopeLevel: 'read',
+        permissionMode: 'full-access',
+      }),
+    )
+    expect(workspaceFull).toMatchObject({
+      ok: true,
+      permissionMode: 'full-access',
+      level: 'full',
+      workspace: true,
+      worktree: false,
+    })
+
+    // 2. Full-grant project allows full-access and allocates an isolated worktree even if scope is read.
+    expect(await manager.routineGrantLevel(bot.id, '/Users/dev/full-proj')).toBe('full')
+    const fullProj = await manager.prepareRoutineRun(
+      bot.id,
+      makeRoutine({
+        id: 'r-full',
+        projectPath: '/Users/dev/full-proj',
+        scopeLevel: 'read',
+        permissionMode: 'full-access',
+      }),
+    )
+    expect(fullProj).toMatchObject({
+      ok: true,
+      permissionMode: 'full-access',
+      level: 'full',
+      worktree: true,
+    })
+
+    // 3. Full-grant extra folder allows full-access without allocating a git worktree.
+    expect(await manager.routineGrantLevel(bot.id, fullFolder)).toBe('full')
+    const fullExtra = await manager.prepareRoutineRun(
+      bot.id,
+      makeRoutine({ id: 'r-folder', projectPath: fullFolder, permissionMode: 'full-access' }),
+    )
+    expect(fullExtra).toMatchObject({
+      ok: true,
+      permissionMode: 'full-access',
+      level: 'full',
+      worktree: false,
+    })
+
+    // 4. Lower project grants strictly clamp full-access down to their ceiling.
+    const cmdCapped = await manager.prepareRoutineRun(
+      bot.id,
+      makeRoutine({
+        id: 'r-cmd',
+        projectPath: '/Users/dev/cmd-proj',
+        permissionMode: 'full-access',
+      }),
+    )
+    expect(cmdCapped).toMatchObject({
+      ok: true,
+      permissionMode: 'auto',
+      level: 'commands',
+      worktree: true,
+    })
+
+    const writeCapped = await manager.prepareRoutineRun(
+      bot.id,
+      makeRoutine({
+        id: 'r-write',
+        projectPath: '/Users/dev/write-proj',
+        permissionMode: 'full-access',
+      }),
+    )
+    expect(writeCapped).toMatchObject({
+      ok: true,
+      permissionMode: 'accept-edits',
+      level: 'write',
+      worktree: true,
+    })
+
+    const readCapped = await manager.prepareRoutineRun(
+      bot.id,
+      makeRoutine({
+        id: 'r-read',
+        projectPath: '/Users/dev/read-proj',
+        permissionMode: 'full-access',
+      }),
+    )
+    expect(readCapped).toMatchObject({
+      ok: true,
+      permissionMode: 'ask',
+      level: 'read',
+      worktree: false,
+    })
+
+    // 5. Scope-gated routine (permissionMode omitted) stays null and keeps scope ceiling.
+    const scopedOnly = await manager.prepareRoutineRun(
+      bot.id,
+      makeRoutine({ id: 'r-scoped', projectPath: '/Users/dev/full-proj', scopeLevel: 'edit' }),
+    )
+    expect(scopedOnly).toMatchObject({
+      ok: true,
+      permissionMode: null,
+      level: 'write',
+      scope: { level: 'edit', web: false },
+      worktree: true,
+    })
+
+    // 6. Ungranted project fails closed with null grant level and skipped run.
+    expect(await manager.routineGrantLevel(bot.id, '/Users/dev/ungranted')).toBeNull()
+    const ungranted = await manager.prepareRoutineRun(
+      bot.id,
+      makeRoutine({
+        id: 'r-none',
+        projectPath: '/Users/dev/ungranted',
+        permissionMode: 'full-access',
+      }),
+    )
+    expect(ungranted).toMatchObject({ ok: false, skipReason: 'bot_unavailable' })
+
+    // 7. recordRoutineRun preserves explicit full level in the Bot ledger.
+    const run = {
+      id: 'run-full-6948',
+      status: 'running',
+      endedAt: null,
+    } as unknown as Parameters<BotManager['recordRoutineRun']>[0]['run']
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine: makeRoutine({
+        id: 'r-full',
+        projectPath: '/Users/dev/full-proj',
+        permissionMode: 'full-access',
+      }),
+      run,
+      sessionId: 'sess-full-6948',
+      projectPath: '/Users/dev/full-proj',
+      scope: { level: 'commands', web: false },
+      level: 'full',
+      agentId: 'claude-code',
+      worktree: true,
+    })
+    expect(
+      (await manager.workOf(bot.id)).find((r) => r.sessionId === 'sess-full-6948')?.level,
+    ).toBe('full')
+  })
 })
 
 describe('Peer Bot-to-Bot handoff, provenance and 30-day idle dismissal (#3905)', () => {
@@ -15682,6 +16069,452 @@ describe('Bot worktree source base branch delivery target and resilient discard 
         level: 'read',
       })
       expect(inspected).toMatchObject({ kind: 'denied' })
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('Cross-Bot handoff_to_bot Full access ceiling, optional mode narrowing, and fail-closed guards (#6722)', () => {
+  it('honors min(callerLevel, max(targetHighestGrant, targetConfiguredLevel)) without locking to stale default main chat, enforces narrowing-only mode, and blocks external escalation', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-6722-'))
+    const localSessions = makeFakeSessionBridge()
+    const ranks = new Map<string, ModeRank | null>()
+    localSessions.bridge.starterRank = (sid) => ranks.get(sid) ?? null
+    let claudeStartMode: string | undefined
+    const remoteCalls: BotRemoteCall[] = []
+    let remoteSeq = 1
+
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'Dev Mac',
+      settings: () =>
+        makeHostSettings({
+          startModes: claudeStartMode ? { 'claude-code': claudeStartMode } : {},
+          bots: { maxConcurrent: 20, allowAgentHandoff: true },
+        }),
+      sessions: localSessions.bridge,
+      agents: () => [
+        fakeAgent('antigravity', 'Antigravity', true),
+        fakeAgent('claude-code', 'Claude Code', true),
+      ],
+      projects: () => [
+        { path: '/Users/dev/full-app', name: 'full-app', missing: false, lastOpenedAt: 1 },
+        { path: '/Users/dev/cmd-app', name: 'cmd-app', missing: false, lastOpenedAt: 1 },
+        { path: '/Users/dev/write-app', name: 'write-app', missing: false, lastOpenedAt: 1 },
+        { path: '/Users/dev/read-app', name: 'read-app', missing: false, lastOpenedAt: 1 },
+      ],
+      remote: async (call) => {
+        remoteCalls.push(call)
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'host-linux',
+                name: 'Linux Box',
+                platform: 'linux',
+                online: true,
+                self: false,
+                projects: [
+                  { path: '/srv/cmd-app', name: 'cmd-app' },
+                  { path: '/srv/write-app', name: 'write-app' },
+                  { path: '/srv/read-app', name: 'read-app' },
+                ],
+                agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+                load: { cpuPct: null, memPct: null, workingSessions: 0 },
+              },
+            ] satisfies BotHostTarget[],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          return {
+            ok: true,
+            data: { sessionId: `remote-6722-${remoteSeq++}`, branch: 'kettu/work' },
+          }
+        }
+        return { ok: true, data: null }
+      },
+      webhooks: {
+        secret: () => null,
+        setSecret: async () => {},
+        baseUrl: () => 'https://relay.example/hooks/',
+        changed: () => {},
+        fetch: globalThis.fetch,
+      },
+      emit: () => {},
+      log: () => {},
+    })
+
+    try {
+      await mgr.load()
+      const coord = await mgr.create({
+        name: 'Coordinator',
+        handle: 'coord',
+        agentId: 'antigravity',
+        grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 20 },
+      })
+      const specialist = await mgr.create({
+        name: 'Specialist',
+        handle: 'specialist',
+        agentId: 'claude-code',
+        grants: [
+          { kind: 'computer', hostId: null, level: 'full' },
+          { kind: 'project', hostId: 'host-linux', path: '/srv/cmd-app', level: 'commands' },
+          { kind: 'project', hostId: 'host-linux', path: '/srv/write-app', level: 'write' },
+          { kind: 'project', hostId: 'host-linux', path: '/srv/read-app', level: 'read' },
+        ],
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 20 },
+      })
+      const narrowGrantsBot = await mgr.create({
+        name: 'Narrow Grants',
+        handle: 'narrow-grants',
+        agentId: 'claude-code',
+        grants: [
+          { kind: 'project', hostId: null, path: '/Users/dev/cmd-app', level: 'commands' },
+          { kind: 'project', hostId: null, path: '/Users/dev/write-app', level: 'write' },
+          { kind: 'project', hostId: null, path: '/Users/dev/read-app', level: 'read' },
+        ],
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 20 },
+      })
+      const pinnedWriteBot = await mgr.create({
+        name: 'Pinned Write',
+        handle: 'pinned-write',
+        agentId: 'claude-code',
+        chatLevel: 'write',
+        grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 20 },
+      })
+
+      const coordMain = await mgr.ensureMainSession(coord.id)
+      const specialistMain = await mgr.ensureMainSession(specialist.id)
+      const narrowMain = await mgr.ensureMainSession(narrowGrantsBot.id)
+      // Simulate historical main chats left in `default` (rank 1 = read): must NOT lock handoffs.
+      ranks.set(specialistMain, 1)
+      ranks.set(narrowMain, 1)
+      ranks.set(coordMain, 4)
+
+      // 1. Repro matrix from #6722: Full-access coordinator -> Full-granted claude-code target
+      //    reaches 'full' across Follow-agent (undefined), bypassPermissions, and auto startModes,
+      //    even though specialist's historical main chat is in rank 1 (default).
+      for (const configuredMode of [undefined, 'bypassPermissions', 'auto'] as const) {
+        claudeStartMode = configuredMode
+        const h = await mgr.handoff({
+          botId: specialist.id,
+          sessionId: coordMain,
+          title: `Matrix ${configuredMode ?? 'follow'}`,
+          text: 'Execute full-access task',
+        })
+        const req = (await mgr.workOf(specialist.id)).find((r) => r.id === h.requestId)
+        expect(req).toMatchObject({ workspace: true, level: 'full' })
+        expect(
+          vi.mocked(localSessions.bridge.createWorkSession).mock.calls.at(-1)?.[0],
+        ).toMatchObject({
+          level: 'full',
+          bot: expect.objectContaining({ sourceKind: 'handoff' }),
+        })
+      }
+
+      // 2. Target Bot holding narrower grants (commands / write / read) + default startMode stays
+      //    strictly clamped to its grant ceiling in workspace AND per-project dispatches.
+      claudeStartMode = 'default'
+      const narrowWs = await mgr.handoff({
+        botId: narrowGrantsBot.id,
+        sessionId: coordMain,
+        title: 'Commands max grant',
+        text: 'Work within commands grant',
+      })
+      const narrowWsReq = (await mgr.workOf(narrowGrantsBot.id)).find(
+        (r) => r.id === narrowWs.requestId,
+      )
+      expect(narrowWsReq).toMatchObject({ workspace: true, level: 'commands' })
+
+      const childWrite = await mgr.dispatch({
+        botId: narrowGrantsBot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/write-app',
+        title: 'Write project child',
+        prompt: 'Edit files only',
+        parentSessionId: narrowWs.botSessionId!,
+      })
+      expect(childWrite.level).toBe('write')
+
+      const childRead = await mgr.dispatch({
+        botId: narrowGrantsBot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/read-app',
+        title: 'Read project child',
+        prompt: 'Read files only',
+        parentSessionId: narrowWs.botSessionId!,
+      })
+      expect(childRead.level).toBe('read')
+
+      // 3. Remote child dispatches from a full handoff workspace forward native permissionMode
+      //    matching each remote project grant ('auto', 'accept-edits', and scoped read-only).
+      claudeStartMode = undefined
+      const fullHandoff = await mgr.handoff({
+        botId: specialist.id,
+        sessionId: coordMain,
+        title: 'Remote parent handoff',
+        text: 'Dispatch remote work',
+      })
+      for (const [remotePath, expectedLevel, expectedPermissionMode] of [
+        ['/srv/cmd-app', 'commands', 'auto'],
+        ['/srv/write-app', 'write', 'accept-edits'],
+        ['/srv/read-app', 'read', undefined],
+      ] as const) {
+        remoteCalls.length = 0
+        const remoteChild = await mgr.dispatch({
+          botId: specialist.id,
+          targetHostId: 'host-linux',
+          projectPath: remotePath,
+          title: `Remote ${expectedLevel}`,
+          prompt: `Run ${expectedLevel}`,
+          parentSessionId: fullHandoff.botSessionId!,
+        })
+        expect(remoteChild.level).toBe(expectedLevel)
+        const dispatched = remoteCalls.find(
+          (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
+            c.kind === 'dispatch_session',
+        )
+        expect(dispatched?.bot.sourceKind).toBe('handoff')
+        expect(dispatched?.permissionMode).toBe(expectedPermissionMode)
+      }
+
+      // 4. Caller below Full access (Bot main chat AND regular user session) strictly clamps handoff
+      //    at Auto (rank 3 -> commands), Accept edits (rank 2 -> write), and Ask (rank 1 -> read).
+      for (const [rank, expected] of [
+        [3, 'commands'],
+        [2, 'write'],
+        [1, 'read'],
+      ] as const) {
+        ranks.set(coordMain, rank)
+        const botCallerH = await mgr.handoff({
+          botId: specialist.id,
+          sessionId: coordMain,
+          title: `Bot caller rank ${rank}`,
+          text: 'Respect caller ceiling',
+        })
+        expect(
+          (await mgr.workOf(specialist.id)).find((r) => r.id === botCallerH.requestId)?.level,
+        ).toBe(expected)
+
+        const userSid = `user-rank-${rank}`
+        ranks.set(userSid, rank)
+        const userCallerH = await mgr.handoff({
+          botId: specialist.id,
+          sessionId: userSid,
+          title: `User caller rank ${rank}`,
+          text: 'Respect user caller ceiling',
+        })
+        expect(
+          (await mgr.workOf(specialist.id)).find((r) => r.id === userCallerH.requestId)?.level,
+        ).toBe(expected)
+      }
+      ranks.set(coordMain, 4)
+
+      // 5. Optional `mode` parameter on handoff_to_bot narrows cleanly, propagates to child work,
+      //    never widens beyond caller or pinned target ceiling, and rejects unrecognized values.
+      const narrowedEdit = await mgr.handoff({
+        botId: specialist.id,
+        sessionId: coordMain,
+        title: 'Narrowed to accept-edits',
+        text: 'Edit docs only',
+        mode: 'accept-edits',
+      })
+      const narrowedEditReq = (await mgr.workOf(specialist.id)).find(
+        (r) => r.id === narrowedEdit.requestId,
+      )
+      expect(narrowedEditReq).toMatchObject({
+        workspace: true,
+        level: 'write',
+        requestedMode: 'accept-edits',
+      })
+      expect(
+        vi.mocked(localSessions.bridge.createWorkSession).mock.calls.at(-1)?.[0],
+      ).toMatchObject({
+        level: 'write',
+        mode: 'accept-edits',
+      })
+      // Child dispatch from a mode-narrowed handoff stays bounded by the narrowed level ('write').
+      const narrowedChild = await mgr.dispatch({
+        botId: specialist.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/full-app',
+        title: 'Child under narrowed handoff',
+        prompt: 'Edit full-granted project',
+        parentSessionId: narrowedEdit.botSessionId!,
+      })
+      expect(narrowedChild.level).toBe('write')
+
+      const narrowedPlan = await mgr.handoff({
+        botId: specialist.id,
+        sessionId: coordMain,
+        title: 'Narrowed to plan',
+        text: 'Draft plan only',
+        mode: 'plan',
+      })
+      expect(
+        (await mgr.workOf(specialist.id)).find((r) => r.id === narrowedPlan.requestId),
+      ).toMatchObject({ level: 'read', requestedMode: 'plan' })
+      expect(
+        vi.mocked(localSessions.bridge.createWorkSession).mock.calls.at(-1)?.[0],
+      ).toMatchObject({
+        level: 'read',
+        mode: 'plan',
+      })
+
+      // Attempting to widen with mode: 'bypassPermissions' stays clamped and does NOT store an un-clamped mode.
+      ranks.set(coordMain, 3)
+      const widenAttemptCaller = await mgr.handoff({
+        botId: specialist.id,
+        sessionId: coordMain,
+        title: 'Widen attempt above caller',
+        text: 'Try to escalate',
+        mode: 'bypassPermissions',
+      })
+      const widenCallerReq = (await mgr.workOf(specialist.id)).find(
+        (r) => r.id === widenAttemptCaller.requestId,
+      )
+      expect(widenCallerReq?.level).toBe('commands')
+      expect(widenCallerReq?.requestedMode).toBeUndefined()
+      ranks.set(coordMain, 4)
+
+      const widenAttemptPinned = await mgr.handoff({
+        botId: pinnedWriteBot.id,
+        sessionId: coordMain,
+        title: 'Widen attempt above pinned target',
+        text: 'Try to escalate pinned bot',
+        mode: 'full-access',
+      })
+      const widenPinnedReq = (await mgr.workOf(pinnedWriteBot.id)).find(
+        (r) => r.id === widenAttemptPinned.requestId,
+      )
+      expect(widenPinnedReq?.level).toBe('write')
+      expect(widenPinnedReq?.requestedMode).toBeUndefined()
+
+      await expect(
+        mgr.handoff({
+          botId: specialist.id,
+          sessionId: coordMain,
+          text: 'Invalid mode',
+          mode: 'super-admin',
+        }),
+      ).rejects.toThrow('Unrecognized permission mode')
+
+      // 6. Trusted routine chain respects routine level without locking to target's old main chat;
+      //    external channel, webhook, and outside group chat remain strictly forbidden from handoff.
+      const fullRoutine = await mgr.dispatch({
+        botId: coord.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title: 'Full routine',
+        prompt: 'Nightly trusted routine',
+        source: { kind: 'routine', routineId: 'rt-full', runId: 'run-full' },
+      })
+      expect(fullRoutine.level).toBe('full')
+      const routineFullHandoff = await mgr.handoff({
+        botId: specialist.id,
+        sessionId: fullRoutine.sessionId!,
+        title: 'Routine full handoff',
+        text: 'Run nightly build',
+      })
+      expect(
+        (await mgr.workOf(specialist.id)).find((r) => r.id === routineFullHandoff.requestId)?.level,
+      ).toBe('full')
+
+      const scopedRoutine = await mgr.dispatch({
+        botId: coord.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        level: 'commands',
+        title: 'Scoped routine',
+        prompt: 'Nightly scoped routine',
+        source: { kind: 'routine', routineId: 'rt-cmd', runId: 'run-cmd' },
+      })
+      const routineScopedHandoff = await mgr.handoff({
+        botId: specialist.id,
+        sessionId: scopedRoutine.sessionId!,
+        title: 'Routine scoped handoff',
+        text: 'Run scoped check',
+        mode: 'bypassPermissions',
+      })
+      expect(
+        (await mgr.workOf(specialist.id)).find((r) => r.id === routineScopedHandoff.requestId)
+          ?.level,
+      ).toBe('commands')
+
+      await mgr.bindChannel(coord.id, 'plugin:slack:bot', { enabled: true, maxLevel: 'full' })
+      const channelWork = await mgr.dispatch({
+        botId: coord.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title: 'Channel work',
+        prompt: 'Handle external channel',
+        source: { kind: 'channel', channelKey: 'plugin:slack:bot', chatId: 'ext-1' },
+      })
+      await expect(
+        mgr.handoff({
+          botId: specialist.id,
+          sessionId: channelWork.sessionId!,
+          text: 'Escalate from channel',
+          mode: 'full-access',
+        }),
+      ).rejects.toThrow('This work came from outside')
+
+      const hook = await mgr.createWebhook(coord.id, {
+        name: 'Full Hook',
+        instruction: 'Handle webhook',
+        maxLevel: 'full',
+      })
+      const webhookWork = await mgr.dispatch({
+        botId: coord.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title: 'Webhook work',
+        prompt: 'Handle webhook',
+        source: { kind: 'webhook', webhookId: hook.webhookId },
+      })
+      await expect(
+        mgr.handoff({
+          botId: specialist.id,
+          sessionId: webhookWork.sessionId!,
+          text: 'Escalate from webhook',
+          mode: 'full-access',
+        }),
+      ).rejects.toThrow('This work came from outside')
+
+      const rawCoord = (mgr as unknown as { bots: Map<string, Bot> }).bots.get(coord.id)!
+      const groupSessionId = 'outside-group-6722'
+      rawCoord.chats = [
+        ...(rawCoord.chats ?? []),
+        {
+          id: 'chat-group-6722',
+          kind: 'channel',
+          sessionId: groupSessionId,
+          title: 'External Group',
+          archived: false,
+          createdAt: 1,
+          updatedAt: 1,
+          channel: { channelKey: 'plugin:slack:bot', chatId: 'grp-6722' },
+        },
+      ]
+      ranks.set(groupSessionId, 4)
+      await expect(
+        mgr.handoff({
+          botId: specialist.id,
+          sessionId: groupSessionId,
+          text: 'Escalate from group chat',
+          mode: 'full-access',
+        }),
+      ).rejects.toThrow()
     } finally {
       await mgr.dispose()
       await rm(tmp, { recursive: true, force: true })

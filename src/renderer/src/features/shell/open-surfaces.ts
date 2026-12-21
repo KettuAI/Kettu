@@ -1,26 +1,50 @@
 import { effectiveBrowserPanelEngine, hasOpenBrowserSurfaceTab } from '@shared/browser'
+import { resolveSidePanelToggleAction, type SidePanelToggleTarget } from '@shared/side-panel-toggle'
+import { allPanes, focusedPane, type Pane } from '@renderer/features/split/layout'
+import { markSwarmAutoOpenDismissed } from '@renderer/features/swarm/swarm-store'
+import { deepActiveElement } from '@renderer/lib/affect-popover'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
+import { sessionFolder } from '@renderer/lib/session-folder'
 import { openBotBrowser } from '@renderer/stores/bot-panel'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { devicesOf, selectDevice, useDevicesStore } from '@renderer/stores/devices'
 import { allowsTerminal } from '@renderer/stores/hosts'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { isSurfaceKind, kindOfKey, type SurfaceKind } from '@renderer/stores/surface-tabs'
-import { showTerminal, terminalsOf, useTerminalsStore } from '@renderer/stores/terminals'
+import { useTasksStore } from '@renderer/stores/tasks'
+import {
+  arrangeSurfaceKeys,
+  isSurfaceKind,
+  kindOfKey,
+  surfaceKey,
+  type SurfaceKind,
+} from '@renderer/stores/surface-tabs'
+import {
+  setTerminalOrders,
+  showTerminal,
+  terminalPanel,
+  terminalsOf,
+  useTerminalsStore,
+} from '@renderer/stores/terminals'
 import {
   botOfPanel,
+  closeSidePanel,
   docKey,
   hasSessionSidePanel,
   isBoardFloatingNow,
   isDocKind,
   isNewSessionPanel,
   newSessionPanelHost,
+  paneProjectPath,
   panelBrowserSession,
+  panelOf,
   panelSession,
   selectDoc,
+  sessionsShown,
   setBoardPlacement,
   setTerminalPlacement,
+  taskPanel,
   toggleSidePane,
   toggleTerminal,
   useViewStore,
@@ -30,6 +54,7 @@ import {
   type SidePanelFallback,
   type TerminalPlacement,
 } from '@renderer/stores/view'
+import { requestSurfaceListFocus } from './surface-rows'
 
 /**
  * Opens a closed side panel on the tab it showed last when the row still has it, else on any tab
@@ -133,6 +158,94 @@ export function reopenSidePanel(panel: string, projectPath: string | null): bool
   return pane === 'surfaces'
 }
 
+/**
+ * Toggles the active view's right side panel: closes it when visible, or reopens its last tab
+ * (falling back to the panel list) when closed. No-op while Settings is open or on pages without
+ * a side panel.
+ */
+export function toggleActiveSidePanel(): void {
+  const view = useViewStore.getState()
+  const projects = useProjectsStore.getState().projects
+  const sessions = useSessionsStore.getState().byId
+  const tasks = useTasksStore.getState().summaries
+
+  const activeEl = deepActiveElement() as { closest?: (s: string) => Element | null } | null
+  const focusedSidePanelKey =
+    typeof activeEl?.closest === 'function'
+      ? activeEl.closest('[data-side-panel]')?.getAttribute('data-side-panel') || null
+      : null
+
+  const targetForPane = (pane: Pane): SidePanelToggleTarget | null => {
+    const panel = panelOf(pane.view, view.projectPath, projects)
+    if (!panel) return null
+    const summary = pane.view.kind === 'session' ? sessions[pane.view.sessionId] : undefined
+    const folder = summary ? sessionFolder(summary) : null
+    return {
+      panel,
+      projectPath: folder || paneProjectPath(pane.view, view.projectPath, projects),
+    }
+  }
+
+  let focusedPaneTarget: SidePanelToggleTarget | null = null
+  let sidePanelTarget: SidePanelToggleTarget | null = null
+  if (sessionsShown(view.main)) {
+    focusedPaneTarget = targetForPane(focusedPane(view.layout))
+    if (focusedSidePanelKey) {
+      const matched = allPanes(view.layout).find(
+        (pane) => panelOf(pane.view, view.projectPath, projects) === focusedSidePanelKey,
+      )
+      sidePanelTarget = matched ? targetForPane(matched) : null
+    }
+  }
+
+  let taskTarget: SidePanelToggleTarget | null = null
+  if (view.main.kind === 'task') {
+    const task = tasks[view.main.taskId]
+    const taskFolder = task ? (task.worktreePath ?? task.projectPath) : null
+    if (taskFolder) {
+      taskTarget = { panel: taskPanel(view.main.taskId), projectPath: taskFolder }
+    }
+  }
+
+  const action = resolveSidePanelToggleAction({
+    settingsOpen: view.settings.open,
+    mainKind: view.main.kind,
+    focusedSidePanelKey,
+    sidePanelTarget,
+    focusedPaneTarget,
+    taskTarget,
+    visiblePaneFor: ({ panel, projectPath }) => {
+      const sessionId = panelSession(panel)
+      const remote =
+        projectPath !== null
+          ? hostOfPath(projectPath) !== null
+          : isNewSessionPanel(panel) && newSessionPanelHost(panel) !== null
+      const terminalAllowed = projectPath !== null && allowsTerminal(hostOfPath(projectPath))
+      const isBotMain =
+        botOfPanel(panel) !== null ||
+        (sessionId ? sessions[sessionId]?.origin === 'bot_main' : false)
+      return visibleSidePane(view, panel, {
+        remote,
+        terminalAllowed,
+        botMain: isBotMain,
+      })
+    },
+    sessionIdFor: panelSession,
+  })
+
+  if (action.kind === 'noop') return
+  if (action.kind === 'close') {
+    if (action.dismissSwarmSessionId) {
+      markSwarmAutoOpenDismissed(action.dismissSwarmSessionId)
+    }
+    closeSidePanel(action.panel)
+    return
+  }
+  if (reopenSidePanel(action.panel, action.projectPath)) {
+    requestSurfaceListFocus(action.panel)
+  }
+}
+
 /** Opens the row on one terminal, browser tab or device, such as a message's chip names. */
 export function revealSurface(
   panel: string,
@@ -207,19 +320,86 @@ function liveFallbackExcluding(panel: string, exclude: 'terminal' | 'board'): Si
   return null
 }
 
+/** Extracts each affected panel's current terminal order from the side panel before moving down. */
+function sideTerminalOrders(): Record<string, string[]> {
+  const view = useViewStore.getState()
+  const terminals = useTerminalsStore.getState()
+  const panels = new Set<string>()
+  for (const terminal of Object.values(terminals.byId)) {
+    panels.add(terminalPanel(terminal))
+  }
+  for (const [panelKey, keys] of Object.entries(view.sideOrder)) {
+    if (keys.some((key) => kindOfKey(key) === 'terminal')) panels.add(panelKey)
+  }
+  const orders: Record<string, string[]> = {}
+  for (const panelKey of panels) {
+    const live = terminalsOf(terminals.byId, panelKey, terminals.order[panelKey])
+    if (live.length > 0) {
+      const arranged = arrangeSurfaceKeys(
+        view.sideOrder[panelKey],
+        live.map((terminal) => surfaceKey('terminal', terminal.id)),
+      )
+      orders[panelKey] = arranged.map((key) => key.slice('terminal:'.length))
+      continue
+    }
+    const persisted = (view.sideOrder[panelKey] ?? [])
+      .filter((key) => kindOfKey(key) === 'terminal')
+      .map((key) => key.slice('terminal:'.length))
+      .filter(Boolean)
+    if (persisted.length > 0) orders[panelKey] = [...new Set(persisted)]
+  }
+  return orders
+}
+
+/** Extracts each affected panel's current terminal order from the bottom dock before moving right. */
+function bottomTerminalOrders(): Record<string, string[]> {
+  const terminals = useTerminalsStore.getState()
+  const panels = new Set<string>()
+  for (const terminal of Object.values(terminals.byId)) {
+    panels.add(terminalPanel(terminal))
+  }
+  for (const [panelKey, ids] of Object.entries(terminals.order)) {
+    if (ids.length > 0) panels.add(panelKey)
+  }
+  const orders: Record<string, string[]> = {}
+  for (const panelKey of panels) {
+    const live = terminalsOf(terminals.byId, panelKey, terminals.order[panelKey])
+    const ids =
+      live.length > 0
+        ? live.map((terminal) => terminal.id)
+        : [...new Set(terminals.order[panelKey] ?? [])]
+    if (ids.length > 0) orders[panelKey] = ids
+  }
+  return orders
+}
+
 /**
  * Moves the terminal between the side panel and the bottom dock while preserving every live PTY
  * process, buffer and tab order, and focuses the active terminal in the target dock.
  */
 export function moveTerminalPlacement(placement: TerminalPlacement, panel?: string | null): void {
+  const previousPlacement = useViewStore.getState().terminalPlacement
+  let terminalOrderByPanel: Record<string, string[]> | undefined
+  if (previousPlacement !== placement) {
+    if (placement === 'bottom') {
+      setTerminalOrders(sideTerminalOrders())
+    } else {
+      terminalOrderByPanel = bottomTerminalOrders()
+    }
+  }
   setTerminalPlacement(placement, {
     panel,
     fallbackPane: (target) => liveFallbackExcluding(target, 'terminal'),
+    terminalOrderByPanel,
   })
   if (!panel) return
   const terminals = useTerminalsStore.getState()
+  const activeId = terminals.active[panel]
+  const rightId = terminals.split[panel]
+  const preferredId = terminals.focusedSide[panel] === 'right' ? rightId : activeId
   const focusedId =
-    (terminals.focusedSide[panel] === 'right' ? terminals.split[panel] : terminals.active[panel]) ??
+    (preferredId && terminals.byId[preferredId] ? preferredId : null) ??
+    (activeId && terminals.byId[activeId] ? activeId : null) ??
     terminalsOf(terminals.byId, panel, terminals.order[panel]).at(-1)?.id ??
     null
   if (focusedId) useTerminalsStore.setState({ focusing: focusedId })

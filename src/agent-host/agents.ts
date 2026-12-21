@@ -2,7 +2,7 @@
 // sign-in state and the AgentStatus every port sees. A harness's detection, installs and updates
 // are shared by its agents: its default agent and those added with folders of their own.
 
-import { mkdir, readFile, realpath, rm, stat } from 'node:fs/promises'
+import { lstat, mkdir, readFile, readlink, realpath, rm, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type {
@@ -113,6 +113,7 @@ import {
 import {
   antigravityAuthFailureKind,
   antigravityLimitsErrorAction,
+  DEFAULT_AGY_USAGE_RETRY_DELAYS_MS,
   readAntigravityUsage,
   type AntigravityUsageResult,
 } from './antigravity-usage'
@@ -181,9 +182,11 @@ import {
 } from './agent-details'
 import {
   spawnAgent,
+  spawnAgentWithRetry,
   type AgentRun,
   type ExitInfo,
   type SpawnedAgent,
+  type SpawnRetryOptions,
   type StopTimings,
 } from './agent-process'
 import type { AgentTrees } from './agent-trees'
@@ -275,11 +278,13 @@ import type { CodexRequest } from './codex/rpc'
 import { takesSkills } from './marketplace/skill-tools'
 import {
   brewCaskOf,
+  decodePnpmNativeShimTarget,
   installedFolder,
   installMethodOf,
   installPlans,
   isAppManagedBinaryPath,
   packageGlobalInstallOf,
+  pnpmNativeShimSidecars,
   selfUpdatePlan,
   shellShimTarget,
   uninstallPlan,
@@ -403,6 +408,8 @@ import { claudeJsonPath, readClaudeProfile } from './plan-tier'
 import { watchSettings } from './prepared'
 import { QUIT_REASON, type ToolOptions } from './process-tree'
 import { proxyFetch, type Fetch } from './proxy-fetch'
+import { isTransientOrProxyNetworkError, type ProxyHealthMonitor } from './proxy-health'
+import { isAgentAffectedByProxyOutage } from '@shared/proxy-health'
 import { shellKindForPath } from '@shared/windows-shell'
 import { formatCommand, formatCommandForShell, type CommandLine, type ShellKind } from './quote'
 import {
@@ -424,6 +431,14 @@ import {
 } from './session-updates'
 import { readSettings } from './settings-file'
 import { withHome, type EnvironmentService, type NodeProbe } from './shell-env'
+import {
+  DEFAULT_SPAWN_BUSY_RETRY_DELAYS_MS,
+  isSpawnRetryAbortedError,
+  sleepWithAbort,
+  SpawnRetryAbortedError,
+  transientSpawnBusyCode,
+  transientSpawnBusyFailureCode,
+} from './spawn-retry'
 import type {
   AgentsFile,
   AgentUpdatesFile,
@@ -451,6 +466,14 @@ export interface LaunchOutput {
 
 export interface AgentLauncher {
   launch(def: AgentDefinition, spec: LaunchSpec, env: Env, output: LaunchOutput): LaunchedAgent
+  /** Optional async launch path supporting bounded startup retries (e.g. transient `spawn EBUSY`). */
+  launchAsync?(
+    def: AgentDefinition,
+    spec: LaunchSpec,
+    env: Env,
+    output: LaunchOutput,
+    signal?: AbortSignal,
+  ): Promise<LaunchedAgent>
 }
 
 /**
@@ -458,16 +481,34 @@ export interface AgentLauncher {
  * Code and Cursor read a folder's own settings, hooks and MCP servers from their process's folder,
  * so it must never be a session's.
  */
-export function processLauncher(platform: Platform, timings?: StopTimings): AgentLauncher {
+export function processLauncher(
+  platform: Platform,
+  timings?: StopTimings,
+  retry?: Pick<SpawnRetryOptions, 'retryDelaysMs' | 'sleep' | 'spawnImpl'>,
+): AgentLauncher {
+  const cwdFor = (def: AgentDefinition): string =>
+    def.protocol === 'codex-app-server' ? neutralCodexCwd() : os.homedir()
   return {
     launch: (def, spec, env, output) =>
       spawnAgent(spec, {
         platform,
         env,
-        cwd: def.protocol === 'codex-app-server' ? neutralCodexCwd() : os.homedir(),
+        cwd: cwdFor(def),
         onStderr: output.stderr,
         onEvent: output.event,
         ...(timings ? { timings } : {}),
+        ...(retry?.spawnImpl ? { spawnImpl: retry.spawnImpl } : {}),
+      }),
+    launchAsync: (def, spec, env, output, signal) =>
+      spawnAgentWithRetry(spec, {
+        platform,
+        env,
+        cwd: cwdFor(def),
+        onStderr: output.stderr,
+        onEvent: output.event,
+        ...(timings ? { timings } : {}),
+        ...(signal ? { signal } : {}),
+        ...(retry ?? {}),
       }),
   }
 }
@@ -507,6 +548,10 @@ export interface AgentTimings {
    * state: main kills the host 6 s after `host:shutdown`, and the longest quit adds up to 5.25 s.
    */
   quitStopMs: number
+  /** Bounded backoff delays (ms) when retrying transient `spawn EBUSY`/`ETXTBSY` startup errors. */
+  spawnRetryDelaysMs: readonly number[]
+  /** Bounded backoff delays (ms) when retrying transient Antigravity usage probe network errors. */
+  antigravityUsageRetryDelaysMs: readonly number[]
 }
 
 export const AGENT_TIMINGS: AgentTimings = {
@@ -528,6 +573,8 @@ export const AGENT_TIMINGS: AgentTimings = {
   updateIntervalMs: 24 * 60 * 60_000,
   registryIntervalMs: 6 * 60 * 60_000,
   quitStopMs: 3_500,
+  spawnRetryDelaysMs: DEFAULT_SPAWN_BUSY_RETRY_DELAYS_MS,
+  antigravityUsageRetryDelaysMs: DEFAULT_AGY_USAGE_RETRY_DELAYS_MS,
 }
 
 export interface AgentRuntime {
@@ -669,6 +716,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   isOfficialDisabled?(agentId: AgentId): boolean
   /** True when the agent has at least one routable bound Model API provider. */
   hasUsableBoundProvider?(agentId: AgentId): boolean
+  /** Optional host-wide proxy reachability monitor guarding against false sign-out prompts. */
+  proxyHealth?: ProxyHealthMonitor
 }
 
 /** Read-only cached usage/quota snapshot of one configured agent slot (never triggers network I/O). */
@@ -848,6 +897,8 @@ class Slot {
   preferredFailed: string | null = null
   /** The configuration folder the running launch got, for an agent whose folder can be chosen. */
   launchConfig: RunningConfig | null = null
+  /** Cancels in-flight transient spawn retry backoff when the agent or host stops. */
+  launchAbort: AbortController | null = null
   intentionalStop = false
   failures: number[] = []
   signIn: AgentStatus['signIn'] = 'unknown'
@@ -969,6 +1020,10 @@ class Slot {
   proxyRestartPending = false
   /** Pending idle restart flush triggered once sessions become idle after a proxy change. */
   proxyIdleFlush: Promise<void> | null = null
+  /** Monotonic sequence invalidating deferred proxy-guarded sign-out transitions after newer auth updates. */
+  proxyAuthGuardSeq = 0
+  /** True when an auth or limits failure was suppressed during a proxy outage and should silently refresh on recovery. */
+  proxySuppressedAuth = false
   /** Deferred recycle queued when an unhealthy subprocess (e.g. empty-model agy) could not stop yet. */
   unhealthyRestartPending = false
   /** Pending idle recycle flush for an unhealthy subprocess. */
@@ -1477,20 +1532,70 @@ function isNodeScriptArg(arg: string, platform: Platform): boolean {
   return p.isAbsolute(trimmed) && /\.[cm]?js$/i.test(trimmed)
 }
 
-// npm's and pnpm's shims are under 1 KB; a larger file is not one of them.
+// npm's and pnpm's text shims are small (a few KB even in pnpm 12); a larger file is not one.
 const SHIM_LIMIT = 64 * 1024
 
 /**
- * The package file a shim at `file` starts: a shell script off Windows, a `.cmd` on it. Null for
- * any other file.
+ * The package file a shim at `file` starts: a pnpm 12 native shim / hard-link sidecar, a POSIX
+ * shell script off Windows, or a `.cmd` / `.bat` on Windows. Null for any other file.
  */
 async function shimTarget(file: string, platform: Platform): Promise<string | null> {
+  // Check pnpm 12 native shim sidecars first: the executable itself is a pnpm binary (> SHIM_LIMIT)
+  // or a hard-linked `.exe` on Windows paired with `.pnpm-exe-link-v1-<name>` and `<name>.cmd`.
+  const sidecars = pnpmNativeShimSidecars(file, platform)
+  if (sidecars) {
+    const targetInfo = await stat(sidecars.targetSidecar).catch(() => null)
+    if (targetInfo?.isFile() && targetInfo.size <= SHIM_LIMIT) {
+      const bytes = await readFile(sidecars.targetSidecar).catch(() => null)
+      if (bytes !== null) return decodePnpmNativeShimTarget(bytes, file, platform)
+    }
+    if (sidecars.exeLinkRecord && sidecars.cmdSibling) {
+      const linkInfo = await stat(sidecars.exeLinkRecord).catch(() => null)
+      if (linkInfo?.isFile()) {
+        const cmdInfo = await stat(sidecars.cmdSibling).catch(() => null)
+        if (cmdInfo?.isFile() && cmdInfo.size <= SHIM_LIMIT) {
+          const text = await readFile(sidecars.cmdSibling, 'utf8').catch(() => null)
+          if (text !== null) return cmdShimTarget(text, sidecars.cmdSibling)
+        }
+      }
+    }
+  }
   if (platform === 'win32' && !/\.(?:cmd|bat)$/i.test(file)) return null
   const info = await stat(file).catch(() => null)
   if (!info?.isFile() || info.size > SHIM_LIMIT) return null
   const text = await readFile(file, 'utf8').catch(() => null)
   if (text === null) return null
   return platform === 'win32' ? cmdShimTarget(text, file) : shellShimTarget(text, file)
+}
+
+/**
+ * Walks POSIX symlink hops from `found` looking for an intermediate pnpm/yarn/bun global store
+ * path before `realpath` dereferences into a shared virtual store (such as pnpm's `store/v11/links`).
+ */
+async function symlinkGlobalRoute<T extends { global: GlobalInstall | null }>(
+  found: string,
+  routeOf: (file: string) => T | null,
+): Promise<T | null> {
+  let current = found
+  const visited = new Set<string>()
+  for (let hop = 0; hop < 16; hop++) {
+    if (visited.has(current)) return null
+    visited.add(current)
+    const link = await readlink(current).catch(() => null)
+    if (!link) return null
+    const next = path.posix.resolve(path.posix.dirname(current), link)
+    const route = routeOf(next)
+    if (
+      route?.global &&
+      (route.global.manager === 'pnpm' ||
+        route.global.manager === 'yarn' ||
+        route.global.manager === 'bun')
+    ) {
+      return route
+    }
+    current = next
+  }
+  return null
 }
 
 /**
@@ -1893,7 +1998,20 @@ export class AgentManager {
     }
     this.emit(this.home(h))
     if (program && !alreadyProbedVersion) {
-      h.binaryVersionAsked = this.askBinaryVersion(h, program, env)
+      const spec = effective.state === 'available' ? effective.spec : null
+      const launchArgs = h.def.launch.kind === 'binary' ? h.def.launch.args : []
+      const displayArgs = spec?.display.args ?? []
+      const trimAt = displayArgs.length - launchArgs.length
+      const runnerWords =
+        spec &&
+        spec.display.command !== program &&
+        trimAt > 0 &&
+        launchArgs.every((word, index) => displayArgs[trimAt + index] === word)
+          ? displayArgs.slice(0, trimAt)
+          : undefined
+      const probeCommand = runnerWords && spec ? spec.display.command : program
+      const probeEnv = runnerWords && spec ? { ...env, ...spec.display.env } : env
+      h.binaryVersionAsked = this.askBinaryVersion(h, program, probeCommand, probeEnv, runnerWords)
     }
   }
 
@@ -1940,18 +2058,32 @@ export class AgentManager {
         externallyManaged: false,
       }
     }
-    // Check package-manager shims first so a pnpm/Windows shim living under ~/.local/bin keeps its
-    // package-manager method instead of falling into a script fallback folder.
-    const target = await shimTarget(found, platform)
-    if (target) {
-      const fromShim = routeOf(target) ?? routeOf(await realpath(target).catch(() => target))
-      if (fromShim) return fromShim
-    }
     const resolveReal =
       platform === 'win32' && this.deps.windowsNvmProxy?.fs
         ? this.deps.windowsNvmProxy.fs.realpath
         : realpath
     const real = await resolveReal(found).catch(() => found)
+    const foundIsSymlink = (await lstat(found).catch(() => null))?.isSymbolicLink() ?? false
+    // Check package-manager shims first so a pnpm/Windows shim living under ~/.local/bin keeps its
+    // package-manager method instead of falling into a script fallback folder. On POSIX, pnpm
+    // resolves `$0` through symlinks before anchoring relative targets, so inspect `real` first
+    // when `found` itself is a symlink; on Windows `%~dp0` follows the invoked path first.
+    const shimCandidates =
+      !foundIsSymlink || real === found
+        ? [found]
+        : platform === 'win32'
+          ? [found, real]
+          : [real, found]
+    for (const candidate of shimCandidates) {
+      const target = await shimTarget(candidate, platform)
+      if (!target) continue
+      const fromShim = routeOf(target) ?? routeOf(await resolveReal(target).catch(() => target))
+      if (fromShim) return fromShim
+    }
+    if (platform !== 'win32' && foundIsSymlink) {
+      const fromSymlinkGlobal = await symlinkGlobalRoute(found, routeOf)
+      if (fromSymlinkGlobal) return fromSymlinkGlobal
+    }
     const direct = routeOf(real)
     if (direct) return direct
     if (platform === 'win32') {
@@ -2010,10 +2142,16 @@ export class AgentManager {
    * A binary agent's version from `--version`, asked in the background as detection finds the
    * program: Settings shows it before the agent starts, and `initialize` reports its own after.
    */
-  private async askBinaryVersion(h: Harness, program: string, env: Env): Promise<void> {
+  private async askBinaryVersion(
+    h: Harness,
+    program: string,
+    probeCommand: string,
+    env: Env,
+    words?: readonly string[],
+  ): Promise<void> {
     let answer: CliVersion
     try {
-      answer = await this.askVersion(program, env)
+      answer = await this.askVersion(probeCommand, env, words)
     } catch (error) {
       answer = { error: (error as Error).message }
     }
@@ -2361,8 +2499,13 @@ export class AgentManager {
       return runtime
     } catch (error) {
       const message = (error as Error).message
-      // A start the quit stopped did not fail either.
-      if (error instanceof InstallCancelled || this.stopped || !this.has(slot.id)) {
+      // A start the quit or explicit stop cancelled did not fail either.
+      if (
+        error instanceof InstallCancelled ||
+        isSpawnRetryAbortedError(error) ||
+        this.stopped ||
+        !this.has(slot.id)
+      ) {
         slot.state = slot.h.detection?.state ?? 'available'
         slot.detail = null
         this.emit(slot)
@@ -2413,7 +2556,14 @@ export class AgentManager {
    */
   private leavePreferred(slot: Slot, error: unknown, spec: LaunchSpec): boolean {
     if (slot.protocol === null) return false
-    if (error instanceof InstallCancelled || this.stopped || !this.has(slot.id)) return false
+    if (
+      error instanceof InstallCancelled ||
+      isSpawnRetryAbortedError(error) ||
+      this.stopped ||
+      !this.has(slot.id)
+    ) {
+      return false
+    }
     slot.preferredFailed = this.programVersion(slot.h, spec)
     slot.protocol = null
     this.deps.diagnostics.event(
@@ -2432,7 +2582,14 @@ export class AgentManager {
   private async fallBack(slot: Slot, spec: LaunchSpec, error: unknown): Promise<LaunchSpec | null> {
     const { h } = slot
     const { version } = spec
-    if (error instanceof InstallCancelled || this.stopped || !this.has(slot.id)) return null
+    if (
+      error instanceof InstallCancelled ||
+      isSpawnRetryAbortedError(error) ||
+      this.stopped ||
+      !this.has(slot.id)
+    ) {
+      return null
+    }
     if (!version || (h.ran !== null && compareVersions(version, h.ran) === 0)) return null
     const before = h.failed
     h.failed = { version, reason: (error as Error).message }
@@ -2589,159 +2746,275 @@ export class AgentManager {
             chosen: this.chosenFolder(slot),
           })
         : null
-    const { launched, connection } = this.connect(
-      slot,
-      spec,
-      env,
-      folderConfigOff,
-      folderConfigOffArgs,
-    )
-    void launched.exited.then((info) => this.onExit(slot, launched, connection, info))
-
-    const abort = new AbortController()
+    const launchAbort = new AbortController()
+    slot.launchAbort = launchAbort
+    const driver = this.driver(slot)
+    const launcherHandlesRetry =
+      driver.kind === 'process' && typeof this.deps.launcher.launchAsync === 'function'
+    const retryDelays = launcherHandlesRetry ? [] : this.timings.spawnRetryDelaysMs
+    const maxAttempts = retryDelays.length + 1
     const geminiUnverifiedOAuth =
       geminiSavedAuth?.ok === true && geminiSavedAuth.localOAuthUnverified === true
     const timeoutMs = geminiUnverifiedOAuth
       ? Math.min(this.timings.initializeMs, GEMINI_UNVERIFIED_OAUTH_INITIALIZE_MS)
       : this.timings.initializeMs
-    let timer: ReturnType<typeof setTimeout> | null = null
+
     try {
-      const init = await Promise.race([
-        connection.initialize(this.deps.appVersion, abort.signal),
-        new Promise<never>((_, reject) => {
-          if (slot.def.id === 'gemini') {
-            slot.onStartAuthPrompt = () => {
-              abort.abort()
-              reject(geminiOAuthAuthError('missing'))
+      for (let attempt = 0; ; attempt++) {
+        this.registeredSlot(agentId)
+        this.assertEnabled(agentId)
+        if (this.stopped || launchAbort.signal.aborted) {
+          throw new SpawnRetryAbortedError(t('agent.hostStopping', { agent: slot.name }), {
+            cause: launchAbort.signal.reason,
+          })
+        }
+
+        let launched: AgentRun
+        let connection: AgentConnection
+        try {
+          const connected = await this.connect(
+            slot,
+            spec,
+            env,
+            folderConfigOff,
+            folderConfigOffArgs,
+            launchAbort.signal,
+          )
+          launched = connected.launched
+          connection = connected.connection
+        } catch (error) {
+          if (isSpawnRetryAbortedError(error)) throw error
+          const busyCode = transientSpawnBusyCode(error)
+          if (busyCode && (this.stopped || launchAbort.signal.aborted)) {
+            throw new SpawnRetryAbortedError(t('agent.hostStopping', { agent: slot.name }), {
+              cause: launchAbort.signal.reason,
+            })
+          }
+          if (
+            busyCode &&
+            attempt < retryDelays.length &&
+            this.has(agentId) &&
+            !this.isDisabled(agentId)
+          ) {
+            const delayMs = retryDelays[attempt]!
+            diagnostics.event(
+              agentId,
+              'spawn retry',
+              `${busyCode} (attempt ${attempt + 1}/${maxAttempts}, retrying in ${delayMs}ms)`,
+            )
+            const waited = await sleepWithAbort(delayMs, launchAbort.signal)
+            if (!waited || this.stopped || launchAbort.signal.aborted) {
+              throw new SpawnRetryAbortedError(t('agent.hostStopping', { agent: slot.name }), {
+                cause: launchAbort.signal.reason,
+              })
+            }
+            continue
+          }
+          throw error
+        }
+
+        if (launcherHandlesRetry && slot.launchAbort === launchAbort) {
+          slot.launchAbort = null
+        }
+
+        let exitedInfo: ExitInfo | null = null
+        const exitedPromise = launched.exited.then((info) => {
+          exitedInfo = info
+          this.onExit(slot, launched, connection, info)
+          return info
+        })
+
+        const abort = new AbortController()
+        let timer: ReturnType<typeof setTimeout> | null = null
+        try {
+          const failExited = (info: ExitInfo): never => {
+            const tail = slot.progress.lastLines(3).join(' ')
+            const exit = exitText(slot.name, info)
+            throw new Error(`${t('agent.exitedBeforeReady', { exit })}${tail ? ` ${tail}` : ''}`)
+          }
+          const init = launched.hasExited
+            ? await exitedPromise.then(failExited)
+            : await Promise.race([
+                connection.initialize(this.deps.appVersion, abort.signal),
+                new Promise<never>((_, reject) => {
+                  if (slot.def.id === 'gemini') {
+                    slot.onStartAuthPrompt = () => {
+                      abort.abort()
+                      reject(geminiOAuthAuthError('missing'))
+                    }
+                  }
+                  timer = setTimeout(() => {
+                    abort.abort()
+                    reject(
+                      geminiUnverifiedOAuth
+                        ? geminiOAuthAuthError('missing')
+                        : new Error(
+                            t('agent.initializeTimeout', {
+                              agent: slot.name,
+                              seconds: String(timeoutMs / 1000),
+                            }),
+                          ),
+                    )
+                  }, timeoutMs)
+                }),
+                exitedPromise.then(failExited),
+              ])
+          if (slot.launchAbort === launchAbort) slot.launchAbort = null
+          this.registeredSlot(agentId)
+          if (
+            slot.def.id === 'antigravity' &&
+            slot.added &&
+            init.version &&
+            !supportsAgyIsolation(init.version)
+          ) {
+            throw new HostError(
+              'agent_unavailable',
+              t('agent.agyIsolationTooOld', {
+                version: init.version,
+                minVersion: AGY_ISOLATION_MIN_VERSION,
+              }),
+            )
+          }
+          const runtime: AgentRuntime = {
+            agentId,
+            connection,
+            init,
+            kettu: this.kettuOn(agentId),
+          }
+          slot.init = init
+          // The state file keeps booleans; how an agent titles its sessions comes with `initialize`.
+          const remembered: Partial<AgentInit['capabilities']> = { ...init.capabilities }
+          delete remembered.ownTitles
+          // 握手本身不返回 version 时回退到已探测到的运行版本，避免重启后丢失能力缓存。
+          const rememberedVersion = init.version ?? runningVersion(slot)
+          slot.initRecord = rememberedVersion
+            ? { version: rememberedVersion, capabilities: remembered }
+            : null
+          slot.runtime = runtime
+          slot.proxyRestartPending = false
+          slot.unhealthyRestartPending = false
+          if (openCodeStartSnapshot) {
+            slot.openCodeRuntimeFingerprint = openCodeStartSnapshot.fingerprint
+            slot.openCodeRuntimeProjectFingerprints.clear()
+            slot.openCodeRestartPending = false
+            slot.openCodeProbedFingerprint = null
+          }
+          if (codexStartSnapshot) {
+            slot.codexRuntimeFingerprint = codexStartSnapshot.fingerprint
+            slot.codexRestartPending = false
+            slot.codexProbedFingerprint = null
+          }
+          if (claudeStartSnapshot) {
+            slot.claudeRuntimeFingerprint = claudeStartSnapshot.fingerprint
+            slot.claudeRuntimeConfigDir = claudeStartSnapshot.configDir
+            slot.claudeRuntimeProjectFingerprints.clear()
+            slot.claudeRefreshPending = false
+            slot.claudeRestartPending = false
+            slot.claudeProbedFingerprint = null
+          }
+          slot.state = 'ready'
+          slot.detail = null
+          if (init.capabilities.authStatus && connection.readAuthStatus) {
+            try {
+              await connection.readAuthStatus()
+            } catch (error) {
+              diagnostics.log(
+                'warn',
+                `${slot.name}: auth/status failed: ${(error as Error).message}`,
+              )
             }
           }
-          timer = setTimeout(() => {
-            abort.abort()
-            reject(
-              geminiUnverifiedOAuth
-                ? geminiOAuthAuthError('missing')
-                : new Error(
-                    t('agent.initializeTimeout', {
-                      agent: slot.name,
-                      seconds: String(timeoutMs / 1000),
-                    }),
-                  ),
-            )
-          }, timeoutMs)
-        }),
-        launched.exited.then((info): never => {
-          const tail = slot.progress.lastLines(3).join(' ')
-          const exit = exitText(slot.name, info)
-          throw new Error(`${t('agent.exitedBeforeReady', { exit })}${tail ? ` ${tail}` : ''}`)
-        }),
-      ])
-      this.registeredSlot(agentId)
-      if (
-        slot.def.id === 'antigravity' &&
-        slot.added &&
-        init.version &&
-        !supportsAgyIsolation(init.version)
-      ) {
-        throw new HostError(
-          'agent_unavailable',
-          t('agent.agyIsolationTooOld', {
-            version: init.version,
-            minVersion: AGY_ISOLATION_MIN_VERSION,
-          }),
-        )
-      }
-      const runtime: AgentRuntime = {
-        agentId,
-        connection,
-        init,
-        kettu: this.kettuOn(agentId),
-      }
-      slot.init = init
-      // The state file keeps booleans; how an agent titles its sessions comes with `initialize`.
-      const remembered: Partial<AgentInit['capabilities']> = { ...init.capabilities }
-      delete remembered.ownTitles
-      // 握手本身不返回 version 时回退到已探测到的运行版本，避免重启后丢失能力缓存。
-      const rememberedVersion = init.version ?? runningVersion(slot)
-      slot.initRecord = rememberedVersion
-        ? { version: rememberedVersion, capabilities: remembered }
-        : null
-      slot.runtime = runtime
-      slot.proxyRestartPending = false
-      slot.unhealthyRestartPending = false
-      if (openCodeStartSnapshot) {
-        slot.openCodeRuntimeFingerprint = openCodeStartSnapshot.fingerprint
-        slot.openCodeRuntimeProjectFingerprints.clear()
-        slot.openCodeRestartPending = false
-        slot.openCodeProbedFingerprint = null
-      }
-      if (codexStartSnapshot) {
-        slot.codexRuntimeFingerprint = codexStartSnapshot.fingerprint
-        slot.codexRestartPending = false
-        slot.codexProbedFingerprint = null
-      }
-      if (claudeStartSnapshot) {
-        slot.claudeRuntimeFingerprint = claudeStartSnapshot.fingerprint
-        slot.claudeRuntimeConfigDir = claudeStartSnapshot.configDir
-        slot.claudeRuntimeProjectFingerprints.clear()
-        slot.claudeRefreshPending = false
-        slot.claudeRestartPending = false
-        slot.claudeProbedFingerprint = null
-      }
-      slot.state = 'ready'
-      slot.detail = null
-      if (init.capabilities.authStatus && connection.readAuthStatus) {
-        try {
-          await connection.readAuthStatus()
+          if (slot.def.id === 'grok') {
+            await this.readGrokSignIn(slot, connection, init, false).catch((error: unknown) => {
+              diagnostics.log(
+                'warn',
+                `${slot.name}: its sign-in read failed: ${(error as Error).message}`,
+              )
+            })
+          }
+          if (slot.def.id === 'codebuddy' && !signsInWithKeyOnly(agentId)) {
+            await this.readCodebuddySignIn(slot, connection).catch((error: unknown) => {
+              diagnostics.log(
+                'warn',
+                `${slot.name}: its user info read failed: ${(error as Error).message}`,
+              )
+            })
+          }
+          if (slot.def.id === 'glm') {
+            await this.readGlmSignIn(slot)
+          }
+          if (slot.def.id === 'zcode') {
+            await this.readZCodeSignIn(slot)
+          }
+          await this.signInWithKey(slot, connection, init, env)
+          void this.readSignInMethod(slot)
+          diagnostics.event(agentId, 'ready', init.version ?? undefined)
+          this.emit(slot)
+          if (slot.optionsRefreshPending) {
+            slot.optionsRefreshPending = false
+            this.scheduleOptionsRefresh(slot)
+          }
+          return runtime
         } catch (error) {
-          diagnostics.log('warn', `${slot.name}: auth/status failed: ${(error as Error).message}`)
+          slot.intentionalStop = true
+          connection.close()
+          const info = await launched.stop(this.tools())
+          if (!launched.hasExited) this.letGo(slot, launched, info)
+          if (slot.launched === launched) slot.launched = null
+          const exit = exitedInfo ?? info
+          const busyCode =
+            transientSpawnBusyCode(error) ??
+            transientSpawnBusyFailureCode(exit.errorCode, exit.error)
+          if (busyCode && (this.stopped || launchAbort.signal.aborted)) {
+            throw new SpawnRetryAbortedError(t('agent.hostStopping', { agent: slot.name }), {
+              cause: launchAbort.signal.reason,
+            })
+          }
+          if (
+            busyCode &&
+            attempt < retryDelays.length &&
+            this.has(agentId) &&
+            !this.isDisabled(agentId)
+          ) {
+            const delayMs = retryDelays[attempt]!
+            diagnostics.event(
+              agentId,
+              'spawn retry',
+              `${busyCode} (attempt ${attempt + 1}/${maxAttempts}, retrying in ${delayMs}ms)`,
+            )
+            slot.intentionalStop = false
+            slot.progress.clear()
+            slot.runStderr.clear()
+            const waited = await sleepWithAbort(delayMs, launchAbort.signal)
+            if (!waited || this.stopped || launchAbort.signal.aborted) {
+              throw new SpawnRetryAbortedError(t('agent.hostStopping', { agent: slot.name }), {
+                cause: launchAbort.signal.reason,
+              })
+            }
+            continue
+          }
+          if (error instanceof AgentRequestError && error.kind === 'auth_required') {
+            if (await this.checkProxyUnreachable(slot.id, error)) {
+              slot.proxySuppressedAuth = true
+              throw new HostError('agent_error', agentError(error).message)
+            }
+            this.authRequired(slot.id, {
+              credentialExpired: /\bexpired\b/i.test(error.message),
+              error,
+            })
+            throw agentError(error)
+          }
+          this.noteNetworkError(slot.id, error)
+          throw error instanceof AgentRequestError
+            ? new Error(t('agent.initializeFailed', { agent: slot.name, reason: error.message }))
+            : error
+        } finally {
+          slot.onStartAuthPrompt = null
+          if (timer) clearTimeout(timer)
         }
       }
-      if (slot.def.id === 'grok') {
-        await this.readGrokSignIn(slot, connection, init, false).catch((error: unknown) => {
-          diagnostics.log(
-            'warn',
-            `${slot.name}: its sign-in read failed: ${(error as Error).message}`,
-          )
-        })
-      }
-      if (slot.def.id === 'codebuddy' && !signsInWithKeyOnly(agentId)) {
-        await this.readCodebuddySignIn(slot, connection).catch((error: unknown) => {
-          diagnostics.log(
-            'warn',
-            `${slot.name}: its user info read failed: ${(error as Error).message}`,
-          )
-        })
-      }
-      if (slot.def.id === 'glm') {
-        await this.readGlmSignIn(slot)
-      }
-      if (slot.def.id === 'zcode') {
-        await this.readZCodeSignIn(slot)
-      }
-      await this.signInWithKey(slot, connection, init, env)
-      void this.readSignInMethod(slot)
-      diagnostics.event(agentId, 'ready', init.version ?? undefined)
-      this.emit(slot)
-      if (slot.optionsRefreshPending) {
-        slot.optionsRefreshPending = false
-        this.scheduleOptionsRefresh(slot)
-      }
-      return runtime
-    } catch (error) {
-      slot.intentionalStop = true
-      connection.close()
-      const info = await launched.stop(this.tools())
-      if (!launched.hasExited) this.letGo(slot, launched, info)
-      if (error instanceof AgentRequestError && error.kind === 'auth_required') {
-        this.authRequired(slot.id, { credentialExpired: /\bexpired\b/i.test(error.message) })
-        throw agentError(error)
-      }
-      throw error instanceof AgentRequestError
-        ? new Error(t('agent.initializeFailed', { agent: slot.name, reason: error.message }))
-        : error
     } finally {
-      slot.onStartAuthPrompt = null
-      if (timer) clearTimeout(timer)
+      if (slot.launchAbort === launchAbort) slot.launchAbort = null
     }
   }
 
@@ -2949,13 +3222,14 @@ export class AgentManager {
     return version && !versionAtLeast(version, off.since) ? null : [...off.args]
   }
 
-  private connect(
+  private async connect(
     slot: Slot,
     spec: LaunchSpec,
     env: Env,
     folderConfigOff: Record<string, string> | null = null,
     folderConfigOffArgs: string[] | null = null,
-  ): { launched: AgentRun; connection: AgentConnection } {
+    launchSignal?: AbortSignal,
+  ): Promise<{ launched: AgentRun; connection: AgentConnection }> {
     const driver = this.driver(slot)
     const home = this.ownHome(slot)
     const context = {
@@ -2969,10 +3243,13 @@ export class AgentManager {
     if (driver.kind === 'process') {
       const folder = this.folderArgs(slot)
       const run = folder.length > 0 ? { ...spec, args: [...spec.args, ...folder] } : spec
-      const launched = this.deps.launcher.launch(slot.def, run, env, {
+      const output: LaunchOutput = {
         stderr: (text) => this.onStderr(slot, text),
         event: (event, detail) => this.deps.diagnostics.event(slot.id, event, detail),
-      })
+      }
+      const launched = this.deps.launcher.launchAsync
+        ? await this.deps.launcher.launchAsync(slot.def, run, env, output, launchSignal)
+        : this.deps.launcher.launch(slot.def, run, env, output)
       slot.launched = launched
       if (launched.pid !== null) {
         this.deps.trees?.launched({ pid: launched.pid, startedAt: launched.startedAt })
@@ -5693,6 +5970,7 @@ export class AgentManager {
     slot.idleTimer = slot.progressTimer = null
     slot.proxyRestartPending = false
     slot.unhealthyRestartPending = false
+    slot.launchAbort?.abort()
     if (slot.starting && !(this.stopped && slot.launched)) await slot.starting.catch(() => {})
     // The hidden session that read the options goes before the agent does. Only its removal is
     // waited for, not a `session/new` still unanswered, whose late answer is removed anyway.
@@ -5789,6 +6067,7 @@ export class AgentManager {
     this.openCodeWatchers.clear()
     this.deferredLimitsHomes.clear()
     for (const slot of this.slots.values()) {
+      slot.launchAbort?.abort(QUIT_REASON)
       this.clearAntigravityLimitsDeferred(slot)
       slot.openCodeRestartPending = false
       slot.openCodeOptionsDirty = false
@@ -5911,21 +6190,30 @@ export class AgentManager {
         })
       },
       authState: (state) => {
-        const before = accountSnapshot(slot)
-        if (state === 'authenticated') {
+        if (state === 'authenticated' || state === 'not_required') {
+          slot.proxyAuthGuardSeq++
+          slot.proxySuppressedAuth = false
+          const before = accountSnapshot(slot)
           slot.signIn = 'signed-in'
           slot.credentialExpired = false
-        } else if (state === 'not_required') {
-          slot.signIn = 'signed-in'
-          slot.credentialExpired = false
-        } else if (state === 'unauthenticated') {
-          slot.signIn = 'required'
-          slot.account = null
+          this.emit(slot)
+          if (accountIdentityChanged(before, accountSnapshot(slot))) {
+            this.resetLimitsBackoff(slot)
+            void this.hooks.accountChanged(slot.id)
+          }
+          return
         }
-        this.emit(slot)
-        if (accountIdentityChanged(before, accountSnapshot(slot))) {
-          this.resetLimitsBackoff(slot)
-          void this.hooks.accountChanged(slot.id)
+        if (state === 'unauthenticated') {
+          this.guardAuthFlip(slot, () => {
+            const before = accountSnapshot(slot)
+            slot.signIn = 'required'
+            slot.account = null
+            this.emit(slot)
+            if (accountIdentityChanged(before, accountSnapshot(slot))) {
+              this.resetLimitsBackoff(slot)
+              void this.hooks.accountChanged(slot.id)
+            }
+          })
         }
       },
       ignored: (sessionId, what) => diagnostics.ignored(agentId, sessionId, what),
@@ -5987,6 +6275,20 @@ export class AgentManager {
   }
 
   private setAccount(
+    slot: Slot,
+    account: AgentAccount,
+    options?: { skipClaudeProfile?: boolean },
+  ): void {
+    if (account.kind === 'none') {
+      this.guardAuthFlip(slot, () => this.applyAccount(slot, account, options))
+      return
+    }
+    slot.proxyAuthGuardSeq++
+    slot.proxySuppressedAuth = false
+    this.applyAccount(slot, account, options)
+  }
+
+  private applyAccount(
     slot: Slot,
     account: AgentAccount,
     options?: { skipClaudeProfile?: boolean },
@@ -6370,6 +6672,11 @@ export class AgentManager {
     slot.claudeAuthStatusOAuthToken = status.kind === 'account' && usesOAuthToken
     const account = slot.account
     if (status.kind === 'none') {
+      if (isTransientOrProxyNetworkError(run.output.toString())) {
+        slot.proxySuppressedAuth = true
+        this.noteNetworkError(slot.id, run.output.toString())
+        return
+      }
       if (slot.claudeAuthStatusReportSignedOut) this.setAccount(slot, status)
       return
     }
@@ -6794,6 +7101,7 @@ export class AgentManager {
         },
         (error: unknown) => {
           if (this.isOfficialDisabled(slot.id)) return
+          this.noteNetworkError(slot.id, error)
           this.noteLimitsFailure(slot, error)
           this.limitsReadEnded(slot, agentError(error).message, limitsErrorActionOf(error))
           throw error
@@ -7098,10 +7406,11 @@ export class AgentManager {
             !status.account &&
             /\b(not authenticated|unauthenticated|not logged in|unauthorized|sign in)\b/i.test(
               status.quotaError,
-            )
+            ) &&
+            !isTransientOrProxyNetworkError(status.quotaError)
           ) {
             this.clearLimitsError(slot)
-            this.signedOut(slot)
+            this.signedOut(slot, { error: status.quotaError })
             return
           }
           throw this.limitsError(slot, new Error(status.quotaError))
@@ -7144,10 +7453,11 @@ export class AgentManager {
             !status.account &&
             /\b(not authenticated|unauthenticated|not logged in|not signed in|unauthorized|sign in|no credentials)\b/i.test(
               status.quotaError,
-            )
+            ) &&
+            !isTransientOrProxyNetworkError(status.quotaError)
           ) {
             this.clearLimitsError(slot)
-            this.signedOut(slot)
+            this.signedOut(slot, { error: status.quotaError })
             return
           }
           throw this.limitsError(slot, new Error(status.quotaError))
@@ -7505,7 +7815,13 @@ export class AgentManager {
     }
     if (run.code !== 0) {
       if (authNeeded) {
-        this.authRequired(agentId)
+        const combined = `${run.stdout}\n${stderr}`
+        if (await this.checkProxyUnreachable(agentId, combined)) {
+          slot.proxySuppressedAuth = true
+          if (strict) throw noOptionsError()
+          return null
+        }
+        this.authRequired(agentId, { error: combined })
         return null
       }
       log(`--list-models exited with code ${run.code ?? 'null'}`)
@@ -7515,7 +7831,13 @@ export class AgentManager {
     const option = cursorModelsConfigOption(parseCursorModelList(run.stdout))
     if (!option) {
       if (authNeeded) {
-        this.authRequired(agentId)
+        const combined = `${run.stdout}\n${stderr}`
+        if (await this.checkProxyUnreachable(agentId, combined)) {
+          slot.proxySuppressedAuth = true
+          if (strict) throw noOptionsError()
+          return null
+        }
+        this.authRequired(agentId, { error: combined })
         return null
       }
       log('--list-models returned no recognizable models')
@@ -7795,6 +8117,7 @@ export class AgentManager {
           timeoutMs: 30_000,
           version,
           isolatedTokenHome,
+          retryDelaysMs: this.timings.antigravityUsageRetryDelaysMs,
           ...(this.deps.runProgram ? { run: this.deps.runProgram } : {}),
         },
         now,
@@ -7895,8 +8218,10 @@ export class AgentManager {
       if (
         error instanceof AgentRequestError &&
         error.kind === 'auth_required' &&
-        isAgyTransientNetworkError(error.message)
+        (isAgyTransientNetworkError(error.message) ||
+          (await this.checkProxyUnreachable(slot.id, error)))
       ) {
+        slot.proxySuppressedAuth = true
         throw new HostError('agent_error', error.message)
       }
       throw this.limitsError(slot, error)
@@ -7925,6 +8250,13 @@ export class AgentManager {
         })
       }
       return agentError(error)
+    }
+    if (
+      isTransientOrProxyNetworkError(error) ||
+      (await this.checkProxyUnreachable(slot.id, error))
+    ) {
+      slot.proxySuppressedAuth = true
+      return new HostError('agent_error', error.message)
     }
     const kind = antigravityAuthFailureKind(error)
     if (kind === 'confirmed') {
@@ -8312,8 +8644,11 @@ export class AgentManager {
       return true
     } catch (error) {
       if (error instanceof AgentRequestError && error.kind === 'auth_required') {
-        if (!isAgyTransientNetworkError(error.message)) {
-          this.authRequired(slot.id)
+        if (
+          !isAgyTransientNetworkError(error.message) &&
+          !(await this.checkProxyUnreachable(slot.id, error))
+        ) {
+          this.authRequired(slot.id, { error })
         }
         return false
       }
@@ -8937,25 +9272,31 @@ export class AgentManager {
   }
 
   /** The agent says it is signed out: its account and the plan it read are gone. */
-  private signedOut(slot: Slot): void {
-    const before = accountSnapshot(slot)
-    slot.signIn = 'required'
-    slot.credentialExpired = false
-    slot.account = null
-    slot.claudeTokenIdentityAuthoritative = false
-    slot.claudeAuthStatusOAuthToken = false
-    slot.grokIdentityCache = null
-    slot.limits.clear()
-    this.clearAntigravityLimitsDeferred(slot)
-    slot.agyOptionsAllowShrink = false
-    slot.agyStaleCatalogProbedSignature = null
-    slot.balances = []
-    slot.resets = null
-    slot.resetsError = null
-    this.emit(slot)
-    if (accountIdentityChanged(before, accountSnapshot(slot))) {
-      void this.hooks.accountChanged(slot.id)
-    }
+  private signedOut(slot: Slot, options?: { localOnly?: boolean; error?: unknown }): void {
+    this.guardAuthFlip(
+      slot,
+      () => {
+        const before = accountSnapshot(slot)
+        slot.signIn = 'required'
+        slot.credentialExpired = false
+        slot.account = null
+        slot.claudeTokenIdentityAuthoritative = false
+        slot.claudeAuthStatusOAuthToken = false
+        slot.grokIdentityCache = null
+        slot.limits.clear()
+        this.clearAntigravityLimitsDeferred(slot)
+        slot.agyOptionsAllowShrink = false
+        slot.agyStaleCatalogProbedSignature = null
+        slot.balances = []
+        slot.resets = null
+        slot.resetsError = null
+        this.emit(slot)
+        if (accountIdentityChanged(before, accountSnapshot(slot))) {
+          void this.hooks.accountChanged(slot.id)
+        }
+      },
+      options,
+    )
   }
 
   private applyVendorUsage(
@@ -8993,6 +9334,8 @@ export class AgentManager {
       slot.account = { kind: 'account', label: '', email: slot.agyEmail }
     }
     // 成功读到厂商配额即证明当前凭据有效，需同步翻转登录态避免卡在「需要登录」。
+    slot.proxyAuthGuardSeq++
+    slot.proxySuppressedAuth = false
     slot.signIn = 'signed-in'
     slot.credentialExpired = false
     slot.accountRefused = false
@@ -9110,7 +9453,14 @@ export class AgentManager {
 
   private limitsError(slot: Slot, error: unknown): HostError {
     if (error instanceof AgentRequestError && error.kind === 'auth_required') {
-      this.authRequired(slot.id)
+      if (isTransientOrProxyNetworkError(error) || this.isProxyUnreachable(slot.id)) {
+        slot.proxySuppressedAuth = true
+        this.noteNetworkError(slot.id, error)
+        return new HostError('agent_error', error.message, error.data)
+      }
+      this.authRequired(slot.id, { error })
+    } else {
+      this.noteNetworkError(slot.id, error)
     }
     return agentError(error)
   }
@@ -9319,9 +9669,14 @@ export class AgentManager {
       return config
     } catch (error) {
       if (error instanceof AgentRequestError && error.kind === 'auth_required') {
-        this.authRequired(agentId)
+        if (await this.checkProxyUnreachable(agentId, error)) {
+          slot.proxySuppressedAuth = true
+          return null
+        }
+        this.authRequired(agentId, { error })
         return null
       }
+      this.noteNetworkError(agentId, error)
       if (genericCheck?.stale) {
         slot.genericOptionsProbedAt = Date.now()
         slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
@@ -9484,9 +9839,14 @@ export class AgentManager {
       })
     } catch (error) {
       if (error instanceof AgentRequestError && error.kind === 'auth_required') {
-        this.authRequired(agentId)
+        if (await this.checkProxyUnreachable(agentId, error)) {
+          slot.proxySuppressedAuth = true
+          throw new HostError('agent_error', agentError(error).message)
+        }
+        this.authRequired(agentId, { error })
         return
       }
+      this.noteNetworkError(agentId, error)
       if (genericCheck?.stale) {
         slot.genericOptionsProbedAt = Date.now()
         slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
@@ -11548,25 +11908,163 @@ export class AgentManager {
     return slot.providerActionRun
   }
 
-  authRequired(agentId: AgentId, options?: { credentialExpired?: boolean }): void {
-    const slot = this.slots.get(agentId)
-    if (!slot || slot.signInCheck) return
-    const expired =
-      options?.credentialExpired === true ||
-      slot.signIn === 'signed-in' ||
-      (slot.account !== null && slot.account.kind !== 'none')
-    if (this.checksSavedSignIn(slot)) {
-      slot.signInCheck = this.checkSavedSignIn(slot, expired).finally(() => {
-        slot.signInCheck = null
-      })
+  /** Synchronous check for whether `agentId` is currently behind a known-unreachable proxy. */
+  isProxyUnreachable(agentId: AgentId): boolean {
+    return this.deps.proxyHealth?.isKnownUnreachableFor(agentId) === true
+  }
+
+  /**
+   * Triggers a coalesced lightweight proxy TCP probe when a transient/proxy network error is
+   * observed so unreachable proxy notices surface promptly even on non-auth failures.
+   */
+  noteNetworkError(agentId: AgentId, error: unknown): void {
+    const monitor = this.deps.proxyHealth
+    if (!monitor || !monitor.mightHaveActiveProxy(agentId)) return
+    if (!isTransientOrProxyNetworkError(error)) return
+    void monitor.checkForAgent(agentId).catch(() => {})
+  }
+
+  /**
+   * Async proxy/transient disconnect guard: returns true when `error` is a transient/proxy
+   * network error or a lightweight TCP probe confirms the agent's active proxy is unreachable.
+   */
+  async checkProxyUnreachable(agentId: AgentId, error?: unknown): Promise<boolean> {
+    const monitor = this.deps.proxyHealth
+    if (error !== undefined && isTransientOrProxyNetworkError(error)) {
+      if (monitor?.mightHaveActiveProxy(agentId)) {
+        await monitor.checkForAgent(agentId).catch(() => {})
+      }
+      return true
+    }
+    if (!monitor) return false
+    if (monitor.isKnownUnreachableFor(agentId)) return true
+    if (!monitor.mightHaveActiveProxy(agentId)) return false
+    const check = await monitor.checkForAgent(agentId).catch(() => null)
+    return check?.unreachable === true
+  }
+
+  /**
+   * Guards non-explicit transitions into `signIn = 'required'` against transient/proxy failures.
+   * Runs synchronously when no proxy is configured; probes via TCP before flipping otherwise.
+   */
+  private guardAuthFlip(
+    slot: Slot,
+    apply: () => void,
+    options?: { error?: unknown; localOnly?: boolean },
+  ): void {
+    if (options?.localOnly) {
+      slot.proxyAuthGuardSeq++
+      apply()
       return
     }
-    const nextExpired = slot.credentialExpired || expired
-    if (slot.signIn === 'required' && slot.credentialExpired === nextExpired) return
-    slot.signIn = 'required'
-    slot.credentialExpired = nextExpired
-    this.clearAntigravityLimitsDeferred(slot)
-    this.emit(slot)
+    if (options?.error !== undefined && isTransientOrProxyNetworkError(options.error)) {
+      slot.proxySuppressedAuth = true
+      this.noteNetworkError(slot.id, options.error)
+      return
+    }
+    const monitor = this.deps.proxyHealth
+    if (monitor?.isKnownUnreachableFor(slot.id)) {
+      slot.proxySuppressedAuth = true
+      return
+    }
+    if (monitor?.mightHaveActiveProxy(slot.id)) {
+      const seq = ++slot.proxyAuthGuardSeq
+      void monitor.checkForAgent(slot.id).then(
+        (check) => {
+          if (this.stopped || slot.proxyAuthGuardSeq !== seq) return
+          if (check.unreachable) {
+            slot.proxySuppressedAuth = true
+            return
+          }
+          apply()
+        },
+        () => {
+          if (this.stopped || slot.proxyAuthGuardSeq !== seq) return
+          apply()
+        },
+      )
+      return
+    }
+    slot.proxyAuthGuardSeq++
+    apply()
+  }
+
+  /**
+   * Silently refreshes affected running or previously erroring agents after a proxy outage
+   * recovers so limits and auth states converge without starting unused agents.
+   */
+  onProxyRecovered(info: { scope: 'global' | 'agent'; affectedAgents: AgentId[] }): void {
+    if (this.stopped) return
+    const settings = this.deps.settings()
+    const recoveredAgents = new Set(info.affectedAgents)
+    const syntheticOutage = {
+      state: 'unreachable' as const,
+      proxyUrl: null,
+      source: null,
+      scope: info.scope,
+      affectedAgents: info.affectedAgents,
+      errorCode: null,
+      checkedAt: Date.now(),
+    }
+    for (const slot of this.slots.values()) {
+      if (!this.has(slot.id) || this.isDisabled(slot.id)) continue
+      if (this.isOfficialDisabled(slot.id)) continue
+      if (this.isProxyUnreachable(slot.id)) continue
+      const agentProxyMode = settings.agentProxies?.[slot.id]?.mode ?? 'follow'
+      const affected =
+        recoveredAgents.has(slot.id) ||
+        isAgentAffectedByProxyOutage(slot.id, syntheticOutage, settings) ||
+        (info.scope === 'global' && agentProxyMode === 'follow' && settings.proxy.mode === 'off')
+      if (!affected) continue
+      const shouldRefresh =
+        slot.proxySuppressedAuth ||
+        slot.limitsError !== null ||
+        slot.runtime !== null ||
+        slot.limits.size > 0
+      slot.proxySuppressedAuth = false
+      if (!shouldRefresh) continue
+      this.resetLimitsBackoff(slot)
+      if (
+        slot.runtime &&
+        !slot.runtime.connection.isClosed &&
+        slot.runtime.init.capabilities.authStatus &&
+        slot.runtime.connection.readAuthStatus
+      ) {
+        void slot.runtime.connection.readAuthStatus().catch(() => {})
+      } else if (slot.def.id === 'claude-code') {
+        void this.readClaudeAuthStatus(slot, { force: true, reportSignedOut: false })
+      }
+      if (this.hasLimits(slot.id) && slot.signIn !== 'required') {
+        void this.refreshLimits(slot.id, { skipCooldown: true }).catch(() => {})
+      }
+    }
+  }
+
+  authRequired(agentId: AgentId, options?: { credentialExpired?: boolean; error?: unknown }): void {
+    const slot = this.slots.get(agentId)
+    if (!slot || slot.signInCheck) return
+    this.guardAuthFlip(
+      slot,
+      () => {
+        const expired =
+          options?.credentialExpired === true ||
+          slot.signIn === 'signed-in' ||
+          (slot.account !== null && slot.account.kind !== 'none')
+        if (this.checksSavedSignIn(slot)) {
+          slot.signInCheck = this.checkSavedSignIn(slot, expired).finally(() => {
+            slot.signInCheck = null
+          })
+          return
+        }
+        const nextExpired = slot.credentialExpired || expired
+        if (slot.signIn === 'required' && slot.credentialExpired === nextExpired) return
+        slot.signIn = 'required'
+        slot.credentialExpired = nextExpired
+        this.clearAntigravityLimitsDeferred(slot)
+        this.emit(slot)
+      },
+      { error: options?.error },
+    )
   }
 
   /**
@@ -11642,7 +12140,7 @@ export class AgentManager {
   }
 
   /** The user's `agy acp` as the agent runs it, with its folder in `folder` instead. */
-  private launchSignInCheck(slot: Slot, folder: string): LaunchedAgent {
+  private launchSignInCheck(slot: Slot, folder: string): LaunchedAgent | Promise<LaunchedAgent> {
     const words = this.display(slot)
     const program = this.binaryProgram(slot)
     const flag = slot.def.configFlag!
@@ -11657,7 +12155,10 @@ export class AgentManager {
       shell: needsShell(program, this.deps.platform),
       display: { ...words, args },
     }
-    return this.deps.launcher.launch(slot.def, spec, env, { stderr: () => {}, event: () => {} })
+    const output = { stderr: () => {}, event: () => {} }
+    return this.deps.launcher.launchAsync
+      ? this.deps.launcher.launchAsync(slot.def, spec, env, output)
+      : this.deps.launcher.launch(slot.def, spec, env, output)
   }
 
   /**
@@ -11680,6 +12181,8 @@ export class AgentManager {
       return
     }
     const wasRequired = slot.signIn === 'required'
+    slot.proxyAuthGuardSeq++
+    slot.proxySuppressedAuth = false
     slot.signIn = 'signed-in'
     slot.credentialExpired = false
     slot.accountRefused = false
@@ -11766,6 +12269,8 @@ export class AgentManager {
       this.resetLimitsBackoff(slot)
     }
     if (slot.account?.kind === 'none') slot.account = null
+    slot.proxyAuthGuardSeq++
+    slot.proxySuppressedAuth = false
     slot.signIn = 'signed-in'
     slot.credentialExpired = false
     slot.accountRefused = false
@@ -11907,6 +12412,8 @@ export class AgentManager {
         if (changed) this.emit(slot)
         throw this.agyLocalLogoutError(slot, error, { remoteLogoutSucceeded, remoteLogoutError })
       }
+      slot.proxyAuthGuardSeq++
+      slot.proxySuppressedAuth = false
       slot.signIn = 'required'
       slot.credentialExpired = false
       slot.account = null
@@ -11940,6 +12447,8 @@ export class AgentManager {
     } catch (error) {
       throw agentError(error)
     }
+    slot.proxyAuthGuardSeq++
+    slot.proxySuppressedAuth = false
     slot.signIn = 'required'
     slot.credentialExpired = false
     slot.account = null
@@ -12058,6 +12567,8 @@ export class AgentManager {
       'credentials cleared',
       removed.length > 0 ? `${removed.length} file(s)` : 'already absent',
     )
+    slot.proxyAuthGuardSeq++
+    slot.proxySuppressedAuth = false
     slot.signIn = 'required'
     slot.credentialExpired = false
     slot.account = null
@@ -12394,7 +12905,7 @@ export class AgentManager {
         this.hooks.signedIn(slot.id)
       }
     } else {
-      this.signedOut(slot)
+      this.signedOut(slot, { localOnly: true })
     }
   }
 
@@ -12425,7 +12936,7 @@ export class AgentManager {
     if (state.signedIn && state.account) {
       this.setAccount(slot, state.account)
     } else {
-      this.signedOut(slot)
+      this.signedOut(slot, { localOnly: true })
     }
   }
 

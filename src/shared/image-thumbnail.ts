@@ -2,12 +2,17 @@
 // and unit tests.
 
 import {
+  ATTACHMENT_BYTES,
+  IMAGE_BYTES,
+  IMAGE_SIDE,
+  MODEL_IMAGE_TYPES,
   THUMB_CHARS,
   THUMB_PIXEL_SIDE,
   THUMB_SIDE,
   THUMB_WEBP_FALLBACK_QUALITY,
   THUMB_WEBP_QUALITY,
 } from './attachments'
+import { isAnimatedGif, isGifSignature } from './image-info'
 
 export interface ImageDimensions {
   readonly width: number
@@ -132,4 +137,146 @@ export async function encodeThumbnail<
     quality: THUMB_WEBP_FALLBACK_QUALITY,
   })
   return toDataUrl(reduced)
+}
+
+export class ImageTooLargeError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'ImageTooLargeError'
+  }
+}
+
+export interface PrepareBlobLike {
+  readonly size: number
+  readonly type: string
+  arrayBuffer(): Promise<ArrayBuffer>
+  slice?(start?: number, end?: number, contentType?: string): Blob
+}
+
+export interface PrepareImageOptions {
+  /**
+   * When true (default), multi-frame animated GIFs preserve their original bytes and `image/gif`
+   * MIME type instead of resizing or re-encoding past `IMAGE_SIDE` / `IMAGE_BYTES`. Set to false
+   * for inline-only surfaces such as side-chat.
+   */
+  preserveAnimated?: boolean
+}
+
+export interface PreparedImagePayload {
+  thumb: string
+  width: number
+  height: number
+  bytes: ArrayBuffer
+  mimeType: string
+  scaled: ImageDimensions | null
+  animated: boolean
+}
+
+export interface PrepareImageDeps<
+  TSource extends ImageDimensions,
+  TCanvas extends TSource & CanvasLike<TSource>,
+  TBlob extends PrepareBlobLike = Blob,
+> {
+  decode(blob: TBlob): Promise<NoInfer<TSource> & { close?: () => void }>
+  createCanvas(width: number, height: number): TCanvas
+  hasTransparency(canvas: TCanvas): boolean
+  toDataUrl?: (blob: Blob) => Promise<string>
+}
+
+/**
+ * Prepares an attached image blob: generates its 2x WebP thumbnail and decides whether to keep
+ * original bytes (supported static images within model limits, or multi-frame animated GIFs when
+ * `preserveAnimated` is enabled) or scale/re-encode to PNG/JPEG.
+ */
+export async function prepareImageBlob<
+  TSource extends ImageDimensions,
+  TCanvas extends TSource & CanvasLike<TSource>,
+  TBlob extends PrepareBlobLike = Blob,
+>(
+  blob: TBlob,
+  deps: PrepareImageDeps<TSource, TCanvas, TBlob>,
+  options: PrepareImageOptions = {},
+): Promise<PreparedImagePayload> {
+  const preserveAnimated = options.preserveAnimated ?? true
+  let originalBytes: ArrayBuffer | null = null
+  let gifHeader: boolean
+  let animated = false
+
+  if (typeof blob.slice === 'function') {
+    const head = new Uint8Array(await blob.slice(0, 6).arrayBuffer())
+    gifHeader = isGifSignature(head)
+    if (gifHeader) {
+      originalBytes = await blob.arrayBuffer()
+      animated = isAnimatedGif(new Uint8Array(originalBytes))
+    }
+  } else {
+    originalBytes = await blob.arrayBuffer()
+    const bytes = new Uint8Array(originalBytes)
+    gifHeader = isGifSignature(bytes)
+    if (gifHeader) animated = isAnimatedGif(bytes)
+  }
+
+  if (animated && preserveAnimated && originalBytes!.byteLength > ATTACHMENT_BYTES) {
+    throw new ImageTooLargeError(
+      `Animated GIF is ${originalBytes!.byteLength} bytes (limit ${ATTACHMENT_BYTES})`,
+    )
+  }
+
+  const bitmap = await deps.decode(blob)
+  try {
+    const { width, height } = bitmap
+    const thumb = await encodeThumbnail<TSource, TCanvas>(bitmap, deps.createCanvas, deps.toDataUrl)
+
+    if (animated && preserveAnimated) {
+      return {
+        thumb,
+        width,
+        height,
+        bytes: originalBytes!,
+        mimeType: 'image/gif',
+        scaled: null,
+        animated: true,
+      }
+    }
+
+    const mimeType = gifHeader ? 'image/gif' : blob.type.toLowerCase()
+    const tooLarge = Math.max(width, height) > IMAGE_SIDE || blob.size > IMAGE_BYTES
+    if (!tooLarge && MODEL_IMAGE_TYPES.includes(mimeType)) {
+      return {
+        thumb,
+        width,
+        height,
+        bytes: originalBytes ?? (await blob.arrayBuffer()),
+        mimeType,
+        scaled: null,
+        animated: false,
+      }
+    }
+
+    // Too large for every model, or a type no model takes: re-encoded, transparency kept. A PNG
+    // can still be over the limit at 2000 px, so it gets smaller until it fits.
+    let canvas = drawStepped<TSource, TCanvas>(bitmap, IMAGE_SIDE, deps.createCanvas)
+    const type = deps.hasTransparency(canvas) ? 'image/png' : 'image/jpeg'
+    let out = await canvas.convertToBlob({ type, quality: 0.9 })
+    while (out.size > IMAGE_BYTES) {
+      const side = Math.floor(Math.max(canvas.width, canvas.height) * 0.8)
+      if (side < THUMB_SIDE) {
+        throw new ImageTooLargeError(`Still ${out.size} bytes at ${canvas.width} px`)
+      }
+      canvas = drawStepped<TSource, TCanvas>(bitmap, side, deps.createCanvas)
+      out = await canvas.convertToBlob({ type, quality: 0.9 })
+    }
+    const resized = canvas.width !== width || canvas.height !== height
+    return {
+      thumb,
+      width,
+      height,
+      bytes: await out.arrayBuffer(),
+      mimeType: type,
+      scaled: resized ? { width: canvas.width, height: canvas.height } : null,
+      animated: false,
+    }
+  } finally {
+    bitmap.close?.()
+  }
 }

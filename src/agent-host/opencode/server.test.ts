@@ -1,7 +1,13 @@
 // How Kettu reads OpenCode's server: its address, its errors and its event stream.
 
+import { EventEmitter } from 'node:events'
+import http from 'node:http'
+import { PassThrough } from 'node:stream'
+import type { ChildProcess } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
-import { ServerError, SseParser, httpApi, listeningUrl, locationQuery } from './server'
+import { OPENCODE } from '../agents/opencode'
+import type { HostedSpawnOptions } from '../driver'
+import { ServerError, SseParser, httpApi, listeningUrl, locationQuery, startServer } from './server'
 import type { ServerEvent } from './protocol'
 
 describe('the event stream', () => {
@@ -17,11 +23,150 @@ describe('the event stream', () => {
     expect(parser.push('data: one\r\ndata: two\r\n\r\n')).toEqual(['one\ntwo'])
   })
 
+  it('does not split CRLF across chunk boundaries into fake event breaks', () => {
+    const parser = new SseParser()
+    expect(parser.push('data: {"type":"session.text.delta",\r')).toEqual([])
+    expect(parser.push('\ndata: "data":{"delta":"hi"}}\r\n\r\n')).toEqual([
+      '{"type":"session.text.delta",\n"data":{"delta":"hi"}}',
+    ])
+    expect(parser.flush()).toEqual([])
+  })
+
+  it('handles split CRLF around event boundaries, empty chunks, and headers', () => {
+    // Split in the second CRLF of \r\n\r\n: \r\n\r | \n
+    const splitSecond = new SseParser()
+    expect(splitSecond.push('data: first\r\n\r')).toEqual(['first'])
+    expect(splitSecond.push('\ndata: second\r\n\r\n')).toEqual(['second'])
+    expect(splitSecond.flush()).toEqual([])
+
+    // Split across both CRLFs: \r | \n\r | \n
+    const splitBoth = new SseParser()
+    expect(splitBoth.push('data: first\r')).toEqual([])
+    expect(splitBoth.push('\n\r')).toEqual(['first'])
+    expect(splitBoth.push('\ndata: second\r\n\r\n')).toEqual(['second'])
+    expect(splitBoth.flush()).toEqual([])
+
+    // Empty chunk between \r and \n does not drop the pending CR state
+    const emptyBetween = new SseParser()
+    expect(emptyBetween.push('data: line1\r')).toEqual([])
+    expect(emptyBetween.push('')).toEqual([])
+    expect(emptyBetween.push('\ndata: line2\r\n\r\n')).toEqual(['line1\nline2'])
+    expect(emptyBetween.flush()).toEqual([])
+
+    // Comment or header line ending with split CRLF stays in the same event block
+    const withHeaders = new SseParser()
+    expect(withHeaders.push('event: message\r')).toEqual([])
+    expect(withHeaders.push('\nid: 7\r')).toEqual([])
+    expect(withHeaders.push('\n: keepalive\r')).toEqual([])
+    expect(withHeaders.push('\ndata: a\r')).toEqual([])
+    expect(withHeaders.push('\n: mid-comment\r')).toEqual([])
+    expect(withHeaders.push('\ndata: b\r\n\r\n')).toEqual(['a\nb'])
+    expect(withHeaders.flush()).toEqual([])
+  })
+
+  it('distinguishes bare CR, LF, CRLF, and mixed line endings per EventSource rules', () => {
+    // Bare CR line endings and event boundary (\r\r)
+    const bareCr = new SseParser()
+    expect(bareCr.push('data: a\rdata: b\r\rdata: c\r')).toEqual(['a\nb'])
+    expect(bareCr.push('\rdata: d\r\r')).toEqual(['c', 'd'])
+    expect(bareCr.flush()).toEqual([])
+
+    // Bare CR followed by CRLF (\r | \r\n)
+    const crThenCrlf = new SseParser()
+    expect(crThenCrlf.push('data: a\r')).toEqual([])
+    expect(crThenCrlf.push('\r\ndata: b\r\n\r\n')).toEqual(['a', 'b'])
+    expect(crThenCrlf.flush()).toEqual([])
+
+    // LF followed by CR (\n\r) is two line endings, so it ends the event
+    const lfThenCr = new SseParser()
+    expect(lfThenCr.push('data: a\n\rdata: b\n\n')).toEqual(['a', 'b'])
+    expect(lfThenCr.flush()).toEqual([])
+
+    // Field value formatting: single leading space stripped, extra spaces and tabs preserved
+    const formatting = new SseParser()
+    expect(
+      formatting.push(
+        '\uFEFFdata:no-space\r\ndata:  two-spaces\r\ndata:\ttab\r\ndata:\r\ndata\r\n\r\n',
+      ),
+    ).toEqual(['no-space\n two-spaces\n\ttab\n\n'])
+    expect(formatting.flush()).toEqual([])
+  })
+
+  it('produces identical events for every single-char, 2-way, and boundary split', () => {
+    const stream = [
+      ': heartbeat\r\n\r\n',
+      'event: delta\r\n',
+      'data: {"type":"a",\r\n',
+      'data: "v":1}\r\n\r\n',
+      'data: lf-1\ndata: lf-2\n\n',
+      'data: cr-1\rdata: cr-2\r\r',
+      'data: mixed-1\r\n: ignored\r\ndata: mixed-2\r\n\n',
+      'data: trailing-1\r\ndata: trailing-2',
+    ].join('')
+
+    const parseAll = (chunks: readonly string[]): string[] => {
+      const parser = new SseParser()
+      const out: string[] = []
+      for (const chunk of chunks) out.push(...parser.push(chunk))
+      out.push(...parser.flush())
+      return out
+    }
+
+    const expected = parseAll([stream])
+    expect(expected).toEqual([
+      '{"type":"a",\n"v":1}',
+      'lf-1\nlf-2',
+      'cr-1\ncr-2',
+      'mixed-1\nmixed-2',
+      'trailing-1\ntrailing-2',
+    ])
+
+    // Character-by-character (1 char per push)
+    expect(parseAll([...stream])).toEqual(expected)
+
+    // Every possible 2-chunk split point
+    for (let i = 0; i <= stream.length; i++) {
+      expect(parseAll([stream.slice(0, i), stream.slice(i)])).toEqual(expected)
+      expect(parseAll([stream.slice(0, i), '', stream.slice(i)])).toEqual(expected)
+    }
+
+    // Every 3-chunk split centered around CR/LF characters
+    const newlinePositions: number[] = []
+    for (let i = 0; i < stream.length; i++) {
+      if (stream[i] === '\r' || stream[i] === '\n') newlinePositions.push(i)
+    }
+    for (const pos of newlinePositions) {
+      for (const delta of [1, 2]) {
+        const second = Math.min(stream.length, pos + delta)
+        expect(
+          parseAll([stream.slice(0, pos + 1), stream.slice(pos + 1, second), stream.slice(second)]),
+        ).toEqual(expected)
+      }
+    }
+  })
+
   it('flushes a trailing buffered event at EOF without a final blank line', () => {
     const parser = new SseParser()
     expect(parser.push('data: {"type":"session.text.delta","data":{"delta":"last"}}')).toEqual([])
     expect(parser.flush()).toEqual(['{"type":"session.text.delta","data":{"delta":"last"}}'])
     expect(parser.flush()).toEqual([])
+
+    // Trailing split CRLF across chunks before EOF without a final blank line
+    const splitTail = new SseParser()
+    expect(splitTail.push('data: one\r')).toEqual([])
+    expect(splitTail.push('\ndata: two\r')).toEqual([])
+    expect(splitTail.flush()).toEqual(['one\ntwo'])
+    expect(splitTail.flush()).toEqual([])
+
+    // Already terminated by \r\n\r before EOF should not emit twice on flush
+    const alreadyEnded = new SseParser()
+    expect(alreadyEnded.push('data: done\r\n\r')).toEqual(['done'])
+    expect(alreadyEnded.flush()).toEqual([])
+
+    // Comments-only tail emits nothing on flush
+    const commentOnly = new SseParser()
+    expect(commentOnly.push(': heartbeat\r')).toEqual([])
+    expect(commentOnly.flush()).toEqual([])
   })
 })
 
@@ -115,5 +260,131 @@ describe('requests', () => {
       type: 'session.text.delta',
       data: { delta: '你好世界' },
     })
+  })
+
+  it('keeps multi-line JSON events intact when CRLF is split across HTTP stream chunks', async () => {
+    const encoder = new TextEncoder()
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"type":"session.text.delta",\r'))
+        controller.enqueue(
+          encoder.encode(
+            '\ndata: "data":{"sessionID":"ses_1","assistantMessageID":"m1","ordinal":0,"delta":"hi"}}\r\n\r',
+          ),
+        )
+        controller.enqueue(encoder.encode('\ndata: {"type":"server.connected","data":{}}\r\n\r\n'))
+        controller.close()
+      },
+    })
+    const api = httpApi('http://127.0.0.1:1', 'p', (async () => new Response(body)) as typeof fetch)
+    const events: ServerEvent[] = []
+    await api.events((event) => events.push(event), new AbortController().signal)
+    expect(events).toEqual([
+      {
+        type: 'session.text.delta',
+        data: {
+          sessionID: 'ses_1',
+          assistantMessageID: 'm1',
+          ordinal: 0,
+          delta: 'hi',
+        },
+      },
+      { type: 'server.connected', data: {} },
+    ])
+  })
+})
+
+describe('startServer', () => {
+  it('preserves a Node script runner prefix before serve when spec wraps a .cjs/.mjs entry (#7495)', async () => {
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ version: '2.5.0' }))
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    if (!address || typeof address === 'string') {
+      server.close()
+      throw new Error('Expected TCP loopback address')
+    }
+    const url = `http://127.0.0.1:${address.port}`
+    try {
+      const calls: HostedSpawnOptions[] = []
+      const makeSpawn = () => (options: HostedSpawnOptions) => {
+        calls.push(options)
+        const child = new EventEmitter() as ChildProcess
+        const stdin = new PassThrough()
+        const stdout = new PassThrough()
+        const stderr = new PassThrough()
+        Object.assign(child, { stdin, stdout, stderr, pid: 1234 })
+        queueMicrotask(() => {
+          stdout.write(`${JSON.stringify({ url })}\n`)
+        })
+        return child
+      }
+
+      const wrapped = await startServer({
+        def: OPENCODE,
+        hooks: {
+          traffic: () => {},
+          account: () => {},
+          authState: () => {},
+          ignored: () => {},
+          log: () => {},
+        },
+        spec: {
+          command: 'C:\\Program Files\\nodejs\\node.exe',
+          args: ['D:\\Tools\\opencode\\opencode.cjs', 'acp'],
+          env: {},
+          shell: false,
+          display: {
+            command: 'C:\\Program Files\\nodejs\\node.exe',
+            args: ['D:\\Tools\\opencode\\opencode.cjs', 'acp'],
+            env: {},
+          },
+        },
+        env: {},
+        platform: 'win32',
+        spawn: makeSpawn(),
+      })
+      wrapped.stop()
+      expect(wrapped.version).toBe('2.5.0')
+      expect(calls[0]?.command).toBe('C:\\Program Files\\nodejs\\node.exe')
+      expect(calls[0]?.args).toEqual([
+        'D:\\Tools\\opencode\\opencode.cjs',
+        'serve',
+        '--stdio',
+        '--hostname',
+        '127.0.0.1',
+        '--port',
+        '0',
+      ])
+
+      const direct = await startServer({
+        def: OPENCODE,
+        hooks: {
+          traffic: () => {},
+          account: () => {},
+          authState: () => {},
+          ignored: () => {},
+          log: () => {},
+        },
+        spec: {
+          command: 'C:\\Tools\\opencode.exe',
+          args: ['acp'],
+          env: {},
+          shell: false,
+          display: { command: 'C:\\Tools\\opencode.exe', args: ['acp'], env: {} },
+        },
+        env: {},
+        platform: 'win32',
+        spawn: makeSpawn(),
+      })
+      direct.stop()
+      expect(direct.version).toBe('2.5.0')
+      expect(calls[1]?.command).toBe('C:\\Tools\\opencode.exe')
+      expect(calls[1]?.args).toEqual(['serve', '--stdio', '--hostname', '127.0.0.1', '--port', '0'])
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
   })
 })

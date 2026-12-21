@@ -131,7 +131,10 @@ export function syncWindowTranslucencyAttr(theme: Theme | null): void {
  */
 export function applyThemeStyle(theme: Theme | null): void {
   ensureStyleOrder()
-  if (tokenElement) tokenElement.textContent = themeCss(theme)
+  const nextCss = themeCss(theme)
+  if (tokenElement && tokenElement.textContent !== nextCss) {
+    tokenElement.textContent = nextCss
+  }
   const root = document.documentElement
   root.toggleAttribute('data-installed-theme', theme !== null)
   for (const [name, face] of themeFontAttributes(theme)) {
@@ -145,13 +148,19 @@ export function applyThemeStyle(theme: Theme | null): void {
 /** Writes scoped font-role CSS variables for loaded package fonts. */
 export function applyThemeFontStyle(css: string): void {
   ensureStyleOrder()
-  if (fontElement) fontElement.textContent = css
+  if (fontElement) {
+    if (fontElement.textContent === css) return
+    fontElement.textContent = css
+  }
   notifyStyleChange()
 }
 
 /** Writes validated, URL-rewritten package `theme.css` below Kettu's guard and protected layers. */
 export function applyCustomThemeStyle(css: string): void {
   ensureStyleOrder()
-  if (customElement) customElement.textContent = css
+  if (customElement) {
+    if (customElement.textContent === css) return
+    customElement.textContent = css
+  }
   notifyStyleChange()
 }

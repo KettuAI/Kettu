@@ -33,12 +33,26 @@ const host = startDeviceHost({
     parentPort.on('message', ({ data, ports }) => {
       const message = data as MainToDeviceHost
       if (message?.type !== 'device-host:connect') return listener(message)
+      const devicePortId =
+        typeof message.devicePortId === 'number' && Number.isSafeInteger(message.devicePortId)
+          ? message.devicePortId
+          : undefined
       const port = ports[0]
-      if (!port) return
+      if (!port) {
+        if (devicePortId !== undefined) {
+          parentPort.postMessage({ type: 'device-host:device-port-closed', devicePortId })
+        }
+        return
+      }
       if (!('device' in message)) return host.connect(channel(port), message.windowId)
       // A device's port that does not name one validly is never served as a window's.
       const device = parsePortDevice(message.device)
-      if (device) host.connect(channel(port), message.windowId, device)
-      else port.close()
+      if (device) host.connect(channel(port), message.windowId, device, devicePortId)
+      else {
+        port.close()
+        if (devicePortId !== undefined) {
+          parentPort.postMessage({ type: 'device-host:device-port-closed', devicePortId })
+        }
+      }
     }),
 })

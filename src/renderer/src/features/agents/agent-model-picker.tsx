@@ -132,6 +132,7 @@ import {
   agentNeed,
   canStart,
   preparedConfig,
+  sameHarnessSwitchFallback,
   startConfig,
 } from '@renderer/features/session/new-session/start-options'
 import { peerSpeedOptionIds } from '@shared/speed-option'
@@ -976,7 +977,8 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     }
     if (!shownOptions) return []
     const mergedPicks = { ...(shownStoredPicks ?? {}), ...(viewOverrides[shownId] ?? {}) }
-    return startConfig(shownOptions, mergedPicks, { startMode: true })
+    const fallback = sameHarnessSwitchFallback(originalAgentId, shownId, originalConfig)
+    return startConfig(shownOptions, mergedPicks, { startMode: true, fallback })
   }, [
     isRolesView,
     shownId,

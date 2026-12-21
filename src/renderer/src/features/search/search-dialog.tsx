@@ -57,6 +57,7 @@ import { revealMessage } from '@renderer/stores/reveal'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
+import { useNamesHosts, useWindowHost } from '@renderer/stores/window-host'
 import {
   openArtifact,
   openArtifacts,
@@ -78,13 +79,22 @@ import {
   toggleSidebar,
   useViewStore,
 } from '@renderer/stores/view'
+import {
+  GLOBAL_SCOPE_KIND,
+  isSearchEntryStale,
+  isSearchGroupStale,
+  resolveGroupMoreAction,
+  resolveSearchFeedbackState,
+  type HostSearchFailure,
+  type SearchStaleness,
+} from '@shared/global-search'
 import { ROLE_EDITOR_ITEM_NEW } from '@renderer/features/settings/roles/role-templates'
 import {
   markParts,
   runSearch,
+  scopeExpandKey,
   SCOPES,
   scopeSupportsArchivedFilter,
-  type ResultGroup,
   type SearchAction,
   type SearchEntry,
   type SearchKind,
@@ -94,6 +104,7 @@ import { useConversationHits } from './use-conversation-hits'
 import {
   useArchivedSessionMatchCount,
   useConversationEntries,
+  useLazyArchivedSessions,
   useSearchEntries,
 } from './use-search-entries'
 
@@ -248,22 +259,11 @@ function openEntry(entry: SearchEntry): void {
   }
 }
 
-const SCOPE_OF_KIND: Partial<Record<ResultGroup['key'], Exclude<SearchScope, 'all'>>> = {
-  session: 'sessions',
-  bot: 'bots',
-  task: 'tasks',
-  workflow: 'workflows',
-  conversation: 'conversations',
-  artifact: 'artifacts',
-  routine: 'routines',
-  project: 'projects',
-  section: 'settings',
-}
-
-// A row that switches to its group's scope, "Show all 12".
+// A row that switches to its group's scope and expands all of its matches, "Show all 12".
 const SHOW_ALL = 'scope:'
-// A row that lists the rest of a plugin's actions in place, "Show all 12".
+// A row that expands the rest of a group's results in place, "Show all 12".
 const EXPAND = 'expand:'
+const EMPTY_EXPANDED: ReadonlySet<string> = new Set()
 
 function SearchPalette() {
   const { t } = useTranslation(['sidebar', 'common'])
@@ -275,10 +275,28 @@ function SearchPalette() {
       : 'all',
   )
   const [includeArchived, setIncludeArchived] = useState(() => init?.includeArchived === true)
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
-  const found = useSearchEntries({ includeArchived, query })
+  const trimmed = query.trim()
+  const expansionContext = `${includeArchived ? '1' : '0'}:${trimmed}`
+  const [expansion, setExpansion] = useState<{ context: string; keys: ReadonlySet<string> }>(
+    () => ({ context: '', keys: EMPTY_EXPANDED }),
+  )
+  const expanded = expansion.context === expansionContext ? expansion.keys : EMPTY_EXPANDED
+  const expandKey = useCallback(
+    (key: string) => {
+      setExpansion((prev) => {
+        const next = new Set(prev.context === expansionContext ? prev.keys : undefined)
+        next.add(key)
+        return { context: expansionContext, keys: next }
+      })
+    },
+    [expansionContext],
+  )
+  const archived = useLazyArchivedSessions(includeArchived, query)
+  const found = useSearchEntries({ includeArchived, lazyArchived: archived.summaries })
   const conversations = useConversationHits(query, includeArchived)
   const others = useOtherHosts()
+  const namesHosts = useNamesHosts()
+  const windowHost = useWindowHost()
   const said = useConversationEntries(conversations.hits, includeArchived)
   const entries = useMemo(() => [...found, ...said], [found, said])
   const results = useMemo(
@@ -286,12 +304,7 @@ function SearchPalette() {
     [entries, query, scope, expanded],
   )
   const byKey = useMemo(() => new Map(entries.map((entry) => [entry.key, entry])), [entries])
-  const trimmed = query.trim()
   const showArchivedToggle = scopeSupportsArchivedFilter(scope)
-  const archivedSessionMatches = useArchivedSessionMatchCount(
-    query,
-    !includeArchived && showArchivedToggle && trimmed !== '' && results.groups.length === 0,
-  )
   const { words } = results
   // Each word of the query is marked wherever it matches, as the matching reads them.
   const mark = useCallback(
@@ -316,9 +329,41 @@ function SearchPalette() {
   const artifactsLoaded = useArtifactsStore((s) => s.list !== null)
   const botsLoaded = useBotsStore((s) => s.loaded)
   const tasksLoaded = useTasksStore((s) => s.loaded)
+  const scopeLoading =
+    (scope === 'artifacts' && !artifactsLoaded) ||
+    (scope === 'bots' && !botsLoaded) ||
+    (scope === 'tasks' && !tasksLoaded)
+
+  const feedback = resolveSearchFeedbackState({
+    scope,
+    includeArchived,
+    trimmedQuery: trimmed,
+    hasResults: results.groups.length > 0,
+    scopeLoading,
+    conversations: {
+      short: conversations.short,
+      searching: conversations.searching,
+      failures: conversations.failures,
+    },
+    archived: {
+      loading: archived.loading,
+      slow: archived.slow,
+      failures: archived.failures,
+    },
+  })
+
+  const archivedSessionMatches = useArchivedSessionMatchCount(
+    query,
+    !includeArchived && showArchivedToggle && trimmed !== '' && feedback.emptyMode === 'no-results',
+  )
+
+  const stale = useMemo<SearchStaleness>(
+    () => ({ conversations: conversations.stale }),
+    [conversations.stale],
+  )
 
   const groups: CommandGroup[] = results.groups.map((group) => {
-    const scopeOf = SCOPE_OF_KIND[group.key]
+    const groupStale = isSearchGroupStale(group.key, stale)
     const label = group.plugin
       ? group.plugin.title
       : scope === 'all'
@@ -326,26 +371,38 @@ function SearchPalette() {
         : trimmed
           ? t('search.results', { count: group.total })
           : t(`search.latest.${scope}`)
-    const rest = group.total > group.items.length
-    const showAll = (id: string): Command[] => [
-      {
-        id,
-        label: t('search.showAll', { count: group.total }),
-        icon: <Icon icon={ArrowRight01Icon} size={16} />,
-      },
-    ]
-    const more: Command[] =
-      scope !== 'all' || !rest
-        ? []
-        : group.plugin
-          ? showAll(`${EXPAND}${group.key}`)
-          : scopeOf
-            ? showAll(`${SHOW_ALL}${scopeOf}`)
-            : []
+    const moreAction = resolveGroupMoreAction({
+      scope,
+      groupKey: group.key,
+      isPluginGroup: Boolean(group.plugin),
+      shownCount: group.items.length,
+      totalCount: group.total,
+    })
+    const more: Command[] = moreAction
+      ? [
+          {
+            id:
+              moreAction.kind === 'scope'
+                ? `${SHOW_ALL}${moreAction.scope}`
+                : `${EXPAND}${moreAction.expandKey}`,
+            label: t('search.showAll', { count: group.total }),
+            icon: <Icon icon={ArrowRight01Icon} size={16} />,
+            ...(groupStale ? { disabled: true } : {}),
+          },
+        ]
+      : []
     const logo = group.plugin && (
       <PluginTile name={group.plugin.name} icon={group.plugin.icon} size={14} />
     )
-    return { id: group.key, label, logo, commands: [...group.items.map(commandOf), ...more] }
+    return {
+      id: group.key,
+      label,
+      logo,
+      commands: [
+        ...group.items.map((entry) => commandOf(entry, isSearchEntryStale(entry, stale))),
+        ...more,
+      ],
+    }
   })
 
   const scopes = SCOPES.map((id) => ({
@@ -354,20 +411,45 @@ function SearchPalette() {
     count: id === 'all' ? undefined : results.counts[id],
   }))
 
-  const asksConversations = scope === 'conversations' || scope === 'all'
+  const localHostName = useLocalHostLabel(t('hosts.thisComputer'))
+  const hostName = (hostId: string | null): string =>
+    hostId === null
+      ? localHostName
+      : (others.find((host) => host.id === hostId)?.name ?? t('hosts.unknown'))
+  const formatFailure = (
+    kind: 'conversations' | 'archived',
+    failures: readonly HostSearchFailure[],
+  ): { title: string; detail: string } => {
+    const showHosts =
+      (namesHosts && windowHost.kind !== 'one') || failures.some((item) => item.hostId !== null)
+    const hosts = failures.map((item) => hostName(item.hostId)).join(', ')
+    const title = showHosts
+      ? t(kind === 'conversations' ? 'search.failedOnHosts' : 'search.archivedFailedOnHosts', {
+          hosts,
+        })
+      : t(kind === 'conversations' ? 'search.failed' : 'search.archivedFailed')
+    const detail =
+      failures.length === 1
+        ? failures[0]!.message
+        : failures.map((item) => `${hostName(item.hostId)}: ${item.message}`).join(' \u00b7 ')
+    return { title, detail }
+  }
+
   const percent = conversations.indexing
     ? Math.min(99, Math.floor((conversations.indexing.done / conversations.indexing.total) * 100))
     : null
   const indexingNote = percent === null ? null : t('search.indexing', { percent })
-  const empty: ReactNode =
-    (scope === 'artifacts' && !artifactsLoaded) ||
-    (scope === 'bots' && !botsLoaded) ||
-    (scope === 'tasks' && !tasksLoaded) ? (
+
+  let empty: ReactNode
+  if (feedback.emptyMode === 'store-loading') {
+    empty = (
       <div className="kettu-search-empty">
         <span>{t('search.loading')}</span>
       </div>
-    ) : asksConversations && conversations.searching ? (
-      // A quick answer shows nothing in between; a slow one shows rows where the results will be.
+    )
+  } else if (feedback.emptyMode === 'searching-conversations') {
+    // A quick answer shows nothing in between; a slow one shows rows where the results will be.
+    empty = (
       <div className="kettu-search-empty" role="status">
         {conversations.slow &&
           (scope === 'conversations' ? (
@@ -376,19 +458,59 @@ function SearchPalette() {
             <span>{t('search.searching')}</span>
           ))}
       </div>
-    ) : asksConversations && conversations.failures.length > 0 ? (
+    )
+  } else if (feedback.emptyMode === 'loading-archived') {
+    empty = (
+      <div className="kettu-search-empty" role="status">
+        {archived.slow && <span>{t('search.loadingArchived')}</span>}
+      </div>
+    )
+  } else if (feedback.emptyMode === 'error') {
+    const conversationFailure =
+      feedback.conversationFailures.length > 0
+        ? formatFailure('conversations', feedback.conversationFailures)
+        : null
+    const archivedFailure =
+      feedback.archivedFailures.length > 0
+        ? formatFailure('archived', feedback.archivedFailures)
+        : null
+    const retryFailed = () => {
+      if (conversationFailure) conversations.retry()
+      if (archivedFailure) archived.retry()
+    }
+    empty = (
       <div className="kettu-search-empty" role="alert">
-        <b>{t('search.failed')}</b>
-        <span title={conversations.failures[0]}>{conversations.failures[0]}</span>
-        <Button size="xs" variant="outline" className="mx-auto" onClick={conversations.retry}>
+        {conversationFailure && (
+          <div className="kettu-search-empty__failure">
+            <b>{conversationFailure.title}</b>
+            <span title={conversationFailure.detail}>{conversationFailure.detail}</span>
+          </div>
+        )}
+        {archivedFailure && (
+          <div className="kettu-search-empty__failure">
+            <b>{archivedFailure.title}</b>
+            <span title={archivedFailure.detail}>{archivedFailure.detail}</span>
+          </div>
+        )}
+        <Button
+          size="xs"
+          variant="outline"
+          className="mx-auto"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={retryFailed}
+        >
           {t('common:actions.retry')}
         </Button>
       </div>
-    ) : scope === 'conversations' && (!trimmed || conversations.short) ? (
+    )
+  } else if (feedback.emptyMode === 'min-chars') {
+    empty = (
       <div className="kettu-search-empty">
         <b>{t(trimmed ? 'search.minChars' : 'search.none.conversations')}</b>
       </div>
-    ) : (
+    )
+  } else {
+    empty = (
       <div className="kettu-search-empty">
         <b>
           {trimmed
@@ -425,27 +547,79 @@ function SearchPalette() {
               </Button>
             </div>
           )}
-        {indexingNote && asksConversations && <span>{indexingNote}</span>}
+        {indexingNote && feedback.asksConversations && <span>{indexingNote}</span>}
       </div>
     )
+  }
 
-  const localHostName = useLocalHostLabel(t('hosts.thisComputer'))
+  const status: ReactNode = feedback.showPartialAlerts ? (
+    <div className="kettu-search-alerts" role="alert">
+      {feedback.conversationFailures.length > 0 &&
+        (() => {
+          const failure = formatFailure('conversations', feedback.conversationFailures)
+          return (
+            <div className="kettu-search-alert">
+              <span className="kettu-search-alert__text" title={failure.detail}>
+                <b>{failure.title}</b>
+                {failure.detail && (
+                  <span className="kettu-search-alert__detail">{failure.detail}</span>
+                )}
+              </span>
+              <Button
+                size="xs"
+                variant="outline"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={conversations.retry}
+              >
+                {t('common:actions.retry')}
+              </Button>
+            </div>
+          )
+        })()}
+      {feedback.archivedFailures.length > 0 &&
+        (() => {
+          const failure = formatFailure('archived', feedback.archivedFailures)
+          return (
+            <div className="kettu-search-alert">
+              <span className="kettu-search-alert__text" title={failure.detail}>
+                <b>{failure.title}</b>
+                {failure.detail && (
+                  <span className="kettu-search-alert__detail">{failure.detail}</span>
+                )}
+              </span>
+              <Button
+                size="xs"
+                variant="outline"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={archived.retry}
+              >
+                {t('common:actions.retry')}
+              </Button>
+            </div>
+          )
+        })()}
+    </div>
+  ) : undefined
 
-  // What the conversation search could not reach or has not finished, under the results.
-  const hostName = (hostId: string | null): string =>
-    hostId === null
-      ? localHostName
-      : (others.find((host) => host.id === hostId)?.name ?? t('hosts.unknown'))
+  const waitingHosts = [
+    ...(feedback.asksConversations ? conversations.waiting : []),
+    ...(feedback.asksArchivedSessions ? archived.waiting : []),
+  ]
+  const uniqueWaitingHosts = waitingHosts.filter(
+    (hostId, index) => waitingHosts.indexOf(hostId) === index,
+  )
+  // What search could not reach or has not finished, under the results.
   const notes = [
     // The empty state says it already, in its own words.
-    results.groups.length === 0 && asksConversations ? null : indexingNote,
-    conversations.away.length > 0 &&
+    results.groups.length === 0 || !feedback.asksConversations ? null : indexingNote,
+    feedback.asksConversations &&
+      conversations.away.length > 0 &&
       t('search.hostsAway', { hosts: conversations.away.join(', ') }),
-    conversations.waiting.length > 0 &&
-      t('search.hostsSlow', { hosts: conversations.waiting.map(hostName).join(', ') }),
-    conversations.failures.length > 0 &&
-      conversations.hits.length > 0 &&
-      t('search.hostsFailed', { count: conversations.failures.length }),
+    uniqueWaitingHosts.length > 0
+      ? t('search.hostsSlow', { hosts: uniqueWaitingHosts.map(hostName).join(', ') })
+      : feedback.showArchivedLoadingNote
+        ? t('search.loadingArchived')
+        : null,
   ].filter(Boolean)
 
   // The count of what was found, for those who cannot see the list change.
@@ -485,6 +659,7 @@ function SearchPalette() {
       onScopeChange={(id) => setScope(id as SearchScope)}
       onQueryChange={setQuery}
       empty={empty}
+      status={status}
       labels={{ input: t('nav.search'), scopes: t('search.scopes'), list: t('nav.search') }}
       mark={mark}
       hints={
@@ -511,12 +686,21 @@ function SearchPalette() {
       }
       onClose={() => showSearch(false)}
       onRun={(id) => {
-        if (id.startsWith(SHOW_ALL)) return setScope(id.slice(SHOW_ALL.length) as SearchScope)
+        if (id.startsWith(SHOW_ALL)) {
+          const nextScope = id.slice(SHOW_ALL.length) as Exclude<SearchScope, 'all'>
+          if (isSearchGroupStale(GLOBAL_SCOPE_KIND[nextScope], stale)) return
+          setScope(nextScope)
+          expandKey(scopeExpandKey(nextScope))
+          return
+        }
         if (id.startsWith(EXPAND)) {
-          return setExpanded((open) => new Set(open).add(id.slice(EXPAND.length)))
+          const key = id.slice(EXPAND.length)
+          if (key === scopeExpandKey('conversations') && stale.conversations) return
+          expandKey(key)
+          return
         }
         const entry = byKey.get(id)
-        if (!entry) return
+        if (!entry || isSearchEntryStale(entry, stale)) return
         showSearch(false)
         openEntry(entry)
       }}
@@ -552,12 +736,13 @@ const KIND_ICON: Record<ArtifactKind, IconSvgElement> = {
 }
 
 /** One result as the menu's row: its mark, its name, a line about it and when, and its keys. */
-function commandOf(entry: SearchEntry): Command {
+function commandOf(entry: SearchEntry, disabled = false): Command {
   const base = {
     id: entry.key,
     label: entry.title,
     hint: entry.meta ?? undefined,
     trail: entry.trailing ?? undefined,
+    ...(disabled ? { disabled: true } : {}),
   }
   switch (entry.kind) {
     case 'session':

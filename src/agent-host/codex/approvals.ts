@@ -424,7 +424,7 @@ export function asyncQuestionApproval(
       nonBlocking: true,
     },
     reply: (answer) => {
-      if (answer === 'cancelled') return null
+      if (answer === 'cancelled' || 'unsupported' in answer) return null
       const given: QuestionReply[] = []
       if ('answers' in answer) {
         for (const picked of answer.answers) {
@@ -452,7 +452,7 @@ export function asyncQuestionApproval(
 
 /** The status an MCP server's request leaves its entry in; Codex reports no page as done. */
 function elicitationStatus(answer: PermissionAnswer): ToolEntry['status'] {
-  return answer === 'cancelled' ? 'cancelled' : 'completed'
+  return answer === 'cancelled' || 'unsupported' in answer ? 'cancelled' : 'completed'
 }
 
 const APPROVAL_KIND_KEY = 'codex_approval_kind'
