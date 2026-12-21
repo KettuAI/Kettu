@@ -1,7 +1,7 @@
 // Edit from here: which sent messages an edit can start from, and what an edit from one takes away.
 
 import { harnessOf } from './agents'
-import type { SessionView, ThreadEntry, ThreadState, UserContent } from './thread'
+import type { SessionView, StopReason, ThreadEntry, ThreadState, UserContent } from './thread'
 
 type UserEntry = Extract<ThreadEntry, { kind: 'user' }>
 type Thread = Pick<ThreadState, 'order' | 'byId'>
@@ -157,6 +157,34 @@ export function hasAgentOutput(entries: readonly ThreadEntry[]): boolean {
       entry.kind !== 'notice' &&
       !(entry.kind === 'turn_end' && entry.stopReason === 'cancelled'),
   )
+}
+
+export interface UserEditPlacement {
+  /** Show the persistent inline Edit button beside a cancelled last turn's ending tag. */
+  showCancelledEdit: boolean
+  /** Show the Edit icon button inside the hover action bar next to Copy. */
+  showHoverEdit: boolean
+  /** Keep the hover meta row visible while the edit confirmation popover anchors to its button. */
+  keepHoverRowOpen: boolean
+}
+
+/**
+ * Where a user message renders its edit affordance: a last turn cancelled before any reply shows
+ * the inline Edit button beside its turn-end tag instead of duplicating the hover Edit icon.
+ */
+export function userEditPlacement(params: {
+  editable: boolean
+  lastTurn: boolean
+  stopReason?: StopReason
+  popoverOpen?: boolean
+}): UserEditPlacement {
+  const showCancelledEdit = params.editable && params.lastTurn && params.stopReason === 'cancelled'
+  const showHoverEdit = params.editable && !showCancelledEdit
+  return {
+    showCancelledEdit,
+    showHoverEdit,
+    keepHoverRowOpen: showHoverEdit && Boolean(params.popoverOpen),
+  }
 }
 
 function userContent(entry: ThreadEntry | undefined): readonly UserContent[] {

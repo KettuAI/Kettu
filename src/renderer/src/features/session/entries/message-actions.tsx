@@ -3,6 +3,7 @@ import { ArrowTurnDownIcon, PencilEdit02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { userEditPlacement } from '@shared/rewind'
 import type { FromDevice, StopReason, UserContent } from '@shared/thread'
 import { forkSession } from '@renderer/app/actions'
 import { MessageActions } from '@renderer/components/affect/message-actions'
@@ -53,8 +54,8 @@ function useCopyLabels(copyMessage: string) {
 
 /**
  * Under a message you sent, while the pointer is on it: the paired device (if sent from another
- * device), the time, Edit from here where the message can be edited from, and Copy. A turn
- * cancelled before any reply also offers Edit beside its end.
+ * device), the time, Edit from here where the message can be edited from, and Copy. A last turn
+ * cancelled before any reply shows Edit beside its end instead of in the hover actions.
  */
 export function UserActions({
   sessionId,
@@ -82,6 +83,12 @@ export function UserActions({
   const cancelled = useRef<HTMLButtonElement>(null)
   // Only the last turn's message stands for a cancelled turn still waiting to be written again.
   const lastTurn = useThreadsStore((s) => lastUserEntryId(s.replicas[sessionId]?.state) === entryId)
+  const { showCancelledEdit, showHoverEdit, keepHoverRowOpen } = userEditPlacement({
+    editable,
+    lastTurn,
+    stopReason: end?.stopReason,
+    popoverOpen: edit.open,
+  })
   // A message from a paired device names it on hover; the host's own windows send unmarked ones.
   const deviceLabel = device ? t('userEntry.device', { device: device.name }) : null
   const steeredNode = steered ? (
@@ -96,7 +103,7 @@ export function UserActions({
     </span>
   ) : null
   const meta = (
-    <span ref={row} className="ks-user__meta" data-open={edit.open ? '' : undefined}>
+    <span ref={row} className="ks-user__meta" data-open={keepHoverRowOpen ? '' : undefined}>
       {steeredNode && !deviceLabel && steeredNode}
       {deviceLabel ? (
         <span className="ks-user__meta-text">
@@ -127,9 +134,9 @@ export function UserActions({
         actions={['copy']}
         label={t('userActions.label')}
         labels={labels}
-        className={editable ? 'ks-user__actions--edit' : undefined}
+        className={showHoverEdit ? 'ks-user__actions--edit' : undefined}
         leadingActions={
-          editable
+          showHoverEdit
             ? [
                 {
                   key: 'edit',
@@ -151,7 +158,7 @@ export function UserActions({
     <span className="ks-user__foot">
       {meta}
       <TurnEndTag stopReason={end.stopReason} durationMs={end.durationMs} className="shrink-0" />
-      {editable && lastTurn && end.stopReason === 'cancelled' && (
+      {showCancelledEdit && (
         <button
           ref={cancelled}
           type="button"
