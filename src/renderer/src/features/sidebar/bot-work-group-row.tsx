@@ -157,12 +157,12 @@ export const BotWorkGroupRow = memo(function BotWorkGroupRow({
       style={{ paddingLeft: INDENT_PAD, WebkitTouchCallout: 'none' }}
     >
       <RowBody>
-        <span className="ui-as-chat-row__logo relative">
+        <span className="ui-as-chat-row__logo ui-as-chat-row__logo--bot relative">
           <BotAvatar
             avatar={bot?.avatar ?? UNKNOWN_BOT_AVATAR}
             name={name}
             botId={botId}
-            size={14}
+            size={18}
             surface="sidebar"
           />
         </span>

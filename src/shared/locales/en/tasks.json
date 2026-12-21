@@ -14,6 +14,7 @@
     "step": "{{step}}, a step of {{task}}"
   },
   "card": {
+    "project": "Project",
     "agents": "Agents",
     "branch": "Branch",
     "lastActivity": "Last activity"

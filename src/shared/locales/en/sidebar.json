@@ -476,7 +476,6 @@
     "pinProject": "Pin in project",
     "pinGlobal": "Pin globally",
     "pinnedInProject": "Pinned in project",
-    "pinnedGlobally": "Pinned globally",
     "unpin": "Unpin",
     "markUnread": "Mark as unread",
     "markRead": "Mark as read",
@@ -591,10 +590,6 @@
     "archiveUnknownTitleCount_other": "Archive {{count}} sessions?",
     "archivedWithSubs_one": "Archived “{{title}}” and 1 sub-session",
     "archivedWithSubs_other": "Archived “{{title}}” and {{count}} sub-sessions"
-  },
-  "routine": {
-    "off": "Off",
-    "open": "Open routine"
   },
   "botWork": {
     "groupTitle_one": "{{count}} session {{bot}} started in this project",

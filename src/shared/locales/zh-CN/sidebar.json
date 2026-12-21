@@ -442,7 +442,6 @@
     "pinProject": "置顶到项目顶部",
     "pinGlobal": "全局置顶",
     "pinnedInProject": "已置顶到项目顶部",
-    "pinnedGlobally": "已全局置顶",
     "unpin": "取消置顶",
     "markUnread": "标为未读",
     "markRead": "标为已读",
@@ -540,10 +539,6 @@
     "archiveRunningTitleCount_other": "停止工作并归档 {{count}} 个会话？",
     "archiveUnknownTitleNamed": "归档「{{title}}」？",
     "archiveUnknownTitleCount_other": "归档 {{count}} 个会话？"
-  },
-  "routine": {
-    "off": "已关闭",
-    "open": "打开定时任务"
   },
   "botWork": {
     "groupTitle_other": "{{bot}} 在这个项目里开的 {{count}} 段会话",

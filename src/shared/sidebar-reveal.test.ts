@@ -820,7 +820,7 @@ describe('computeSessionRevealPlan', () => {
     expect(revealUnshiftedCustom.ok && revealUnshiftedCustom.showAllRowsKey).toBeNull()
   })
 
-  it('counts globally pinned duplicate rows when checking truncation in projects and No project', () => {
+  it('excludes globally pinned sessions from project and No-project truncation counts', () => {
     const project = makeProject({ path: '/workspace/alpha' })
     const sessionsById: Record<string, SessionSummary> = {
       gp0: makeSession({
@@ -840,8 +840,8 @@ describe('computeSessionRevealPlan', () => {
         pinScope: 'global',
       }),
     }
-    // With 1 globally pinned row + 6 unpinned rows = 7 total rows, index 5 (u4) and index 6 (u5)
-    // sit behind "Show 2 more".
+    // Globally pinned sessions leave their project and No-project groups, so 6 unpinned rows
+    // (only 1 past SIDEBAR_ROWS_SHOWN = 5, below MIN_HIDDEN_ROWS = 2) are NOT truncated.
     for (let i = 0; i < SIDEBAR_ROWS_SHOWN + 1; i++) {
       sessionsById[`u${i}`] = makeSession({
         id: `u${i}`,
@@ -857,7 +857,7 @@ describe('computeSessionRevealPlan', () => {
       })
     }
 
-    // Locating the globally pinned session itself still targets Pinned (not the project duplicate).
+    // Locating the globally pinned session targets Pinned.
     const pinnedPlan = computeSessionRevealPlan({
       sessionId: 'gp0',
       sessionsById,
@@ -873,25 +873,21 @@ describe('computeSessionRevealPlan', () => {
       showAllRowsKey: null,
     })
 
-    // Locating u4 (pushed to index 5 by gp0) must expand "Show more" in the project folder.
-    const truncatedProjectSibling = computeSessionRevealPlan({
+    // u4 is at index 4 (within the 5 visible rows) because gp0 is only in Pinned.
+    const projectSibling = computeSessionRevealPlan({
       sessionId: 'u4',
       sessionsById,
       projects: [project],
     })
-    expect(truncatedProjectSibling.ok && truncatedProjectSibling.showAllRowsKey).toBe(
-      '/workspace/alpha',
-    )
+    expect(projectSibling.ok && projectSibling.showAllRowsKey).toBeNull()
 
-    // Locating scratch-u4 (pushed to index 5 by scratch-gp0) must expand "Show more" in No project.
-    const truncatedScratchSibling = computeSessionRevealPlan({
+    // scratch-u4 is also within the visible rows because scratch-gp0 is only in Pinned.
+    const scratchSibling = computeSessionRevealPlan({
       sessionId: 'scratch-u4',
       sessionsById,
       projects: [project],
     })
-    expect(truncatedScratchSibling.ok && truncatedScratchSibling.showAllRowsKey).toBe(
-      noProjectGroupKey(null),
-    )
+    expect(scratchSibling.ok && scratchSibling.showAllRowsKey).toBeNull()
   })
 
   it('reports status-filtered when hidden by active status filters and bypasses the 5-row limit when matched', () => {

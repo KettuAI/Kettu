@@ -44,9 +44,9 @@ import {
   type ActivityViewSizingMode,
 } from '@shared/sidebar-activity-layout'
 import { resolveActivityExplorerViewOrder, resolveSidebarBotsPlacement } from '@shared/sidebar-bots'
+import { isGloballyPinned } from '@shared/session-pin'
 import { resolveSidebarPinsPlacement } from '@shared/sidebar-pins'
 import { filterSidebarRowsByStatus } from '@shared/sidebar-view'
-import { collectScopedProjectRoutineSignals } from '@shared/sidebar-project-routines'
 import { newSession } from '@renderer/app/actions'
 import { retryHostState } from '@renderer/app/bootstrap'
 import { Button } from '@renderer/components/ui/button'
@@ -74,7 +74,7 @@ import { newSessionDraftId, useDraftedSelector } from '@renderer/features/sessio
 import { projectNameHints } from '@renderer/features/session/project-names'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
-import { errorMessage, routineHost } from '@renderer/lib/host'
+import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { parseShownProjectBotIds, shownProjectBotIdsKey, useBotsStore } from '@renderer/stores/bots'
@@ -92,7 +92,6 @@ import {
   pinnedFolders,
   useProjectsStore,
 } from '@renderer/stores/projects'
-import { useRoutinesStore } from '@renderer/stores/routines'
 import {
   hostGroup,
   hostOfSession,
@@ -876,23 +875,6 @@ function useTopPinnedSummary({
   )
 
   const signalsActive = enabled && folded
-  const routineSignals = useRoutinesStore(
-    useShallow((s): [boolean, boolean] => {
-      if (!signalsActive) return [false, false]
-      const { hasWaiting, hasRunning } = collectScopedProjectRoutineSignals({
-        order: s.order,
-        byId: s.byId,
-        projects,
-        allProjects,
-        hosts: hostScope,
-        away,
-        pinScope: 'pinned',
-        hostOfRoutine: routineHost,
-        hostOfPath,
-      })
-      return [hasWaiting, hasRunning]
-    }),
-  )
 
   const [sessionHasWaiting, sessionHasRunning] = useSessionsStore(
     useShallow((s): [boolean, boolean] => {
@@ -939,8 +921,8 @@ function useTopPinnedSummary({
   return {
     count: folders.length + pinnedSessions.length + tasks.length,
     rowCount: pinnedSessions.length + tasks.length,
-    hasWaiting: sessionHasWaiting || routineSignals[0],
-    hasRunning: sessionHasRunning || routineSignals[1],
+    hasWaiting: sessionHasWaiting,
+    hasRunning: sessionHasRunning,
   }
 }
 
@@ -1003,6 +985,7 @@ function useProjectsFoldedSignals({
         if (summary.origin === 'bot_main' || summary.origin === 'routine') continue
         const h = hostOfSession(summary)
         if (!hostSet.has(h) || (h !== null && awaySet.has(h))) continue
+        if (!includePins && isGloballyPinned(summary)) continue
         const owner = summary.scratch ? undefined : ownership.ownerForSession(summary)
         const inScope = summary.scratch
           ? includePins || !noProjectPinned(noProjects, h)
@@ -1020,27 +1003,9 @@ function useProjectsFoldedSignals({
     }),
   )
 
-  const routineSignals = useRoutinesStore(
-    useShallow((s): [boolean, boolean] => {
-      if (!active) return [false, false]
-      const { hasWaiting, hasRunning } = collectScopedProjectRoutineSignals({
-        order: s.order,
-        byId: s.byId,
-        projects,
-        allProjects,
-        hosts,
-        away,
-        pinScope: includePins ? 'all' : 'unpinned',
-        hostOfRoutine: routineHost,
-        hostOfPath,
-      })
-      return [hasWaiting, hasRunning]
-    }),
-  )
-
   return {
-    hasWaiting: taskSignals[0] || sessionSignals[0] || routineSignals[0],
-    hasRunning: taskSignals[1] || sessionSignals[1] || routineSignals[1],
+    hasWaiting: taskSignals[0] || sessionSignals[0],
+    hasRunning: taskSignals[1] || sessionSignals[1],
   }
 }
 

@@ -1680,7 +1680,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(orderNext).toEqual(orderNextFresh)
     })
 
-    it('keeps globally pinned sessions in project and No-project trees alongside Pinned while deduplicating visibleOrder', async () => {
+    it('moves globally pinned sessions out of project and No-project trees into Pinned while keeping project-pinned sessions in their project', async () => {
       const sessionsMod = await import('./sessions')
       const store = sessionsMod.useSessionsStore.getState()
       const projA: Project = {
@@ -1738,13 +1738,12 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         'gp-scratch',
       ])
       expect(sessionsMod.sessionTree(byId, '/proj-a').map((n) => n.summary.id)).toEqual([
-        'gp-proj',
         'plain-proj',
         'pp-proj',
       ])
       expect(
         sessionsMod.projectSessionTree(byId, projA, projects).map((n) => n.summary.id),
-      ).toEqual(['gp-proj', 'gp-extra', 'plain-proj', 'pp-proj'])
+      ).toEqual(['plain-proj', 'pp-proj'])
       expect(
         sessionsMod
           .groupSessionTree(
@@ -1754,16 +1753,15 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             projects,
           )
           .map((n) => n.summary.id),
-      ).toEqual(['gp-proj', 'gp-extra', 'plain-proj', 'pp-proj'])
+      ).toEqual(['plain-proj', 'pp-proj'])
       expect(sessionsMod.sessionTree(byId, null, null).map((n) => n.summary.id)).toEqual([
-        'gp-scratch',
         'plain-scratch',
       ])
       expect(
         sessionsMod
           .groupSessionTree(sessionsMod.projectGroupSummaries(byId, null, null), null, null)
           .map((n) => n.summary.id),
-      ).toEqual(['gp-scratch', 'plain-scratch'])
+      ).toEqual(['plain-scratch'])
 
       // visibleOrder visits globally pinned sessions once at their canonical Pinned position.
       const order = sessionsMod.visibleOrder(
@@ -1786,7 +1784,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ])
 
       // Tab stop follows the canonical Pinned row when Pinned is open and falls back to the
-      // collapsed Pinned header (not the project duplicate) when Pinned is collapsed.
+      // collapsed Pinned header when Pinned is collapsed.
       expect(
         sessionsMod.sidebarTabStop(
           {

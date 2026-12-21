@@ -4,11 +4,14 @@ import { useTranslation } from 'react-i18next'
 import type { StepState, TaskStepSummary, TaskSummary, TaskView } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { longAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
+import { isProjectRepository } from '@renderer/stores/project-repos'
+import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
 import { progressText, workflowTitle, stepTitle, stepWord } from './model'
 import { TaskRing } from './task-ring'
 
@@ -29,6 +32,7 @@ export function TaskCard({ task, view }: { task: TaskSummary; view: TaskView | u
   const { t } = useTranslation('tasks')
   const now = useNow()
   const hostId = hostOfPath(task.projectPath)
+  const ownerProject = useProjectsStore((s) => findProjectForPath(s.projects, task.projectPath))
   const progress = progressText(task)
   const front = task.at !== null ? task.steps[task.at - 1]?.id : undefined
   return (
@@ -59,6 +63,16 @@ export function TaskCard({ task, view }: { task: TaskSummary; view: TaskView | u
         ))}
       </ol>
       <dl className="flex flex-col gap-[5px]">
+        {ownerProject && (
+          <Line label={t('card.project')}>
+            <ProjectMark
+              icon={ownerProject.icon}
+              repo={isProjectRepository(ownerProject)}
+              size={12}
+            />
+            <span className="truncate">{ownerProject.name}</span>
+          </Line>
+        )}
         {task.agents.length > 0 && (
           <Line label={t('card.agents')}>
             {task.agents.map((agent) => (

@@ -16,6 +16,7 @@ import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { systemLogoOf } from '@renderer/features/settings/remote-text'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { countdown, duration, longAgo } from '@renderer/lib/format'
 import { hostPlatform, isWeb, platform as clientPlatform } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
@@ -23,6 +24,7 @@ import { agentName } from '@renderer/stores/agents'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useOtherHost } from '@renderer/stores/hosts'
+import { isProjectRepository } from '@renderer/stores/project-repos'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
 import { useWebHostStore } from '@renderer/stores/web-host'
@@ -117,7 +119,19 @@ export function SessionCard({
                 <span aria-hidden className="opacity-45">
                   ·
                 </span>
-                <span className="min-w-0 truncate">{attribution.projectName}</span>
+                <span
+                  data-session-card-project=""
+                  className="inline-flex min-w-0 items-center gap-1"
+                >
+                  {ownerProject && (
+                    <ProjectMark
+                      icon={ownerProject.icon}
+                      repo={isProjectRepository(ownerProject)}
+                      size={12}
+                    />
+                  )}
+                  <span className="min-w-0 truncate">{attribution.projectName}</span>
+                </span>
               </>
             )}
             {botLabel && (
