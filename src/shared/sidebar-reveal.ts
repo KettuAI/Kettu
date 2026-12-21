@@ -536,7 +536,7 @@ function projectRevealRows(params: {
     if (summary.archivedAt != null) continue
     if (!sessionBelongsToProject(summary, project, allProjects, shownBotIds)) continue
     if (summary.parentId && sessionsById[summary.parentId]) continue
-    if (summary.origin === 'subagent' || isGloballyPinned(summary)) continue
+    if (summary.origin === 'subagent') continue
     roots.set(summary.id, summary)
   }
 
@@ -674,7 +674,7 @@ function isTopRowTruncatedInNoProject(params: {
     if (!summary.scratch || !isListedOrigin(summary)) continue
     if (hostOfPath(summary.projectPath) !== hostId) continue
     if (summary.parentId && sessionsById[summary.parentId]) continue
-    if (summary.origin === 'subagent' || isGloballyPinned(summary)) continue
+    if (summary.origin === 'subagent') continue
     if (draftedRoots.has(summary.id)) draftedRowIds.add(summary.id)
     rows.push({
       id: summary.id,
@@ -867,6 +867,30 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
     expandParentIds,
     showAllRowsKey,
   }
+}
+
+export interface SidebarRevealRowCandidate {
+  /** True when the row sits inside the Pinned rows list (`[data-pinned-rows]`). */
+  inPinnedRows: boolean
+  /** True when the row sits inside Needs you (`[data-needs-you-group]`). */
+  inNeedsYou: boolean
+}
+
+/**
+ * Picks the canonical sidebar row index to scroll to and pulse when multiple `[data-session-id]`
+ * elements exist for the same session (Needs you shortcut, Pinned row, and project duplicate):
+ * 1. Prefer the row inside Pinned rows, even if a pinned project folder above it holds a duplicate.
+ * 2. Otherwise prefer a row outside Needs you.
+ * 3. Fall back to the first matching row.
+ */
+export function pickPreferredRevealRowIndex(
+  candidates: readonly SidebarRevealRowCandidate[],
+): number {
+  if (candidates.length === 0) return -1
+  const pinnedIndex = candidates.findIndex((candidate) => candidate.inPinnedRows)
+  if (pinnedIndex >= 0) return pinnedIndex
+  const canonicalIndex = candidates.findIndex((candidate) => !candidate.inNeedsYou)
+  return canonicalIndex >= 0 ? canonicalIndex : 0
 }
 
 /**

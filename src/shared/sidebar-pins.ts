@@ -58,6 +58,32 @@ export function shouldAutoExpandPinnedGroup(
   return previous !== 'global' && next === 'global'
 }
 
+export interface SidebarProjectChipData {
+  name: string
+  away: boolean
+}
+
+/**
+ * Resolves the compact project chip rendered before the remote-host pill on rows in Pinned:
+ * - Hidden outside Pinned (`showProject === false`)
+ * - Hidden for No-project (`scratch === true`) sessions or when no owning project name exists
+ * - Returns the trimmed project name and offline (`away`) flag otherwise
+ */
+export function resolvePinnedProjectChip(params: {
+  showProject: boolean
+  scratch?: boolean
+  projectName: string | null | undefined
+  away?: boolean
+}): SidebarProjectChipData | null {
+  if (!params.showProject || params.scratch) return null
+  const name = params.projectName?.trim()
+  if (!name) return null
+  return {
+    name,
+    away: Boolean(params.away),
+  }
+}
+
 export interface SidebarPinProjectItem {
   path: string
   pinnedAt?: number | null

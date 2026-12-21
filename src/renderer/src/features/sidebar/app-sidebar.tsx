@@ -2357,6 +2357,7 @@ const ProjectGroup = memo(function ProjectGroup({
                   key={row.id}
                   row={row}
                   indent
+                  tabStopDisabled={row.kind === 'session' && isGloballyPinned(row.node.summary)}
                   sortGroupKey={canSort && sortableRowCount > 1 ? key : undefined}
                   pastLimit={
                     limited.hidden > 0 &&
@@ -2394,13 +2395,17 @@ const ProjectGroup = memo(function ProjectGroup({
 const GroupRow = memo(function GroupRow({
   row,
   indent,
+  tabStopDisabled,
   showHost,
+  showProject,
   sortGroupKey,
   pastLimit,
 }: {
   row: SidebarRow
   indent?: boolean
+  tabStopDisabled?: boolean
   showHost?: boolean
+  showProject?: boolean
   sortGroupKey?: string
   pastLimit?: boolean
 }) {
@@ -2409,7 +2414,9 @@ const GroupRow = memo(function GroupRow({
       <SessionRow
         node={row.node}
         indent={indent}
+        tabStopDisabled={tabStopDisabled}
         showHost={showHost}
+        showProject={showProject}
         sortGroupKey={sortGroupKey}
         pastLimit={pastLimit}
       />
@@ -2426,7 +2433,9 @@ const GroupRow = memo(function GroupRow({
       task={row.task}
       origin={row.origin}
       indent={indent}
+      tabStopDisabled={tabStopDisabled}
       showHost={showHost}
+      showProject={showProject}
       sortGroupKey={sortGroupKey}
       pastLimit={pastLimit}
     />
@@ -2700,7 +2709,7 @@ export const PinnedGroup = memo(function PinnedGroup({
           })}
         </SortableList>
       )}
-      <ul ref={listRef} className="flex flex-col">
+      <ul ref={listRef} data-pinned-rows="" className="flex flex-col">
         <RenameScope value={groupKey}>
           <AnimatePresence initial={false}>
             {rows.map((row) => (
@@ -2708,6 +2717,7 @@ export const PinnedGroup = memo(function PinnedGroup({
                 key={row.id}
                 row={row}
                 showHost={showHost}
+                showProject
                 sortGroupKey={canSort && rows.length > 1 ? groupKey : undefined}
               />
             ))}

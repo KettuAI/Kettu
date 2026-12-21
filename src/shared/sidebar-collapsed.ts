@@ -266,10 +266,12 @@ export function collectCollapsedFolderStatus(
   let hasUnnamedBackground = false
   let hasConcurrentRunning = false
 
+  const seen = new Set<string>()
   const walk = (list: readonly CollapsedSessionNode[]) => {
     for (const node of list) {
       const { summary } = node
-      if (summary.archivedAt != null) continue
+      if (summary.archivedAt != null || seen.has(summary.id)) continue
+      seen.add(summary.id)
       const kind = classifyCollapsedFolderSession(node)
       if (kind) counts[kind]++
 
