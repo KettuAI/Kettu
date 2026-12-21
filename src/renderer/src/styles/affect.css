@@ -21298,8 +21298,8 @@ button.kettu-wf-node.is-selected {
 }
 .kettu-host-bar__nudge {
   position: absolute;
-  top: 6px;
-  right: 4px;
+  top: -3px;
+  right: -4px;
   width: 6px;
   height: 6px;
   border-radius: 50%;

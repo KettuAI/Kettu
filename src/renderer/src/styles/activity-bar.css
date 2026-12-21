@@ -508,6 +508,22 @@
 .kettu-ab-view__body .ui-as-side__group {
   margin: 0;
 }
+/* Under a view's 30 px heading its first row starts at once: the list's group spacing and the
+   pins' top margin would add 10 and 6 px there. The headless By computer view keeps its own. */
+.kettu-side-list
+  .kettu-ab-view:not([data-headless])
+  > .kettu-ab-view__body
+  > div
+  > .ui-as-side__group.ui-as-side__group:first-child {
+  margin-top: 0;
+}
+.kettu-ab-view:not([data-headless])
+  > .kettu-ab-view__body
+  > div
+  > .ui-as-side__group:first-child
+  > :is(.ui-as-chats, .ui-as-chat-pinned):first-child {
+  margin-top: 0;
+}
 
 /* -- Draggable sash between stacked open explorer views -- */
 .kettu-ab-sash {
