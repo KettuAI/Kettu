@@ -282,12 +282,20 @@
 .kettu-ab-view + .kettu-ab-view {
   border-top: 1px solid var(--line);
 }
+.kettu-ab-view[data-open] {
+  min-height: 30px;
+}
 .kettu-ab-view[data-grow] {
   flex: 1 1 0;
 }
 .kettu-ab-view[data-fit] {
   flex: 0 1 auto;
   max-height: 44%;
+}
+/* Natural last open view when collapsed headers follow: fit content without the 44% cap,
+   absorb shrink before upper fit/fixed sections, and never grow into empty space. */
+.kettu-ab-view[data-natural] {
+  flex: 0 1000 auto;
 }
 .kettu-ab-view:not([data-open]) {
   flex: 0 0 auto;

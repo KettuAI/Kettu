@@ -39,8 +39,10 @@ import {
 import {
   computeActivitySashDrag,
   resetActivityViewHeights,
+  resolveActivityViewLayouts,
   type ActivityViewHeightsMap,
   type ActivityViewId,
+  type ActivityViewSizingMode,
 } from '@shared/sidebar-activity-layout'
 import { resolveActivityExplorerViewOrder, resolveSidebarBotsPlacement } from '@shared/sidebar-bots'
 import { resolveSidebarPinsPlacement } from '@shared/sidebar-pins'
@@ -238,8 +240,7 @@ function ExplorerViewSection({
   name,
   count,
   open,
-  grow,
-  fit,
+  sizing,
   height,
   sashDraggable,
   sashActive,
@@ -260,8 +261,7 @@ function ExplorerViewSection({
   name: string
   count?: number | null
   open: boolean
-  grow?: boolean
-  fit?: boolean
+  sizing: ActivityViewSizingMode
   height?: number
   sashDraggable?: boolean
   sashActive?: boolean
@@ -285,7 +285,7 @@ function ExplorerViewSection({
   const isHot = Boolean(menuOpen || ctxOpen)
 
   const style: CSSProperties | undefined =
-    open && height !== undefined && !grow ? { flex: `0 0 ${height}px` } : undefined
+    open && sizing === 'fixed' && height !== undefined ? { flex: `0 1 ${height}px` } : undefined
 
   const headContent = (
     <div className="kettu-ab-view__head" data-menu={isHot ? '' : undefined}>
@@ -318,8 +318,9 @@ function ExplorerViewSection({
       aria-label={name}
       data-view={id}
       data-open={open ? '' : undefined}
-      data-grow={open && grow ? '' : undefined}
-      data-fit={open && fit && height === undefined ? '' : undefined}
+      data-grow={open && sizing === 'grow' ? '' : undefined}
+      data-fit={open && sizing === 'fit' ? '' : undefined}
+      data-natural={open && sizing === 'natural' ? '' : undefined}
       data-scrolled={open && scrolled ? '' : undefined}
       data-hot={isHot ? '' : undefined}
       data-sash={sashActive ? '' : undefined}
@@ -1210,18 +1211,16 @@ export function ActivityPanel() {
     botsPlacement,
   ])
 
-  const lastOpenViewId = useMemo(() => {
-    for (let i = orderedViews.length - 1; i >= 0; i--) {
-      if (orderedViews[i]?.open) return orderedViews[i]!.id
-    }
-    return null
-  }, [orderedViews])
-
   // Sash resize state (live drag preview + persisted client heights).
   const storedHeights = useViewStore((s) => s.activityViewHeights)
   const [dragHeights, setDragHeights] = useState<ActivityViewHeightsMap | null>(null)
   const [activeSashIndex, setActiveSashIndex] = useState<number | null>(null)
   const activeHeights = dragHeights ?? storedHeights
+
+  const viewLayouts = useMemo(
+    () => resolveActivityViewLayouts(orderedViews, activeHeights),
+    [orderedViews, activeHeights],
+  )
 
   const measureOpenHeights = useCallback((): Partial<Record<ActivityViewId, number>> => {
     const measured: Partial<Record<ActivityViewId, number>> = {}
@@ -1419,13 +1418,11 @@ export function ActivityPanel() {
           role="group"
           aria-label={t('nav.sessions')}
         >
-          {orderedViews.map((entry, viewIndex) => {
+          {viewLayouts.map((layout, viewIndex) => {
             const sashDraggable = canDragSash(viewIndex)
             const sashActive = activeSashIndex === viewIndex
-            const isLastOpen = entry.id === lastOpenViewId
-            const customHeight = isLastOpen ? undefined : activeHeights[entry.id]
 
-            if (entry.id === 'needsYou') {
+            if (layout.id === 'needsYou') {
               return (
                 <ExplorerViewSection
                   key="needsYou"
@@ -1433,9 +1430,8 @@ export function ActivityPanel() {
                   name={t('needsYou.label')}
                   count={needsYouRows.length}
                   open={needsYouOpen}
-                  grow={isLastOpen}
-                  fit={!isLastOpen}
-                  height={customHeight}
+                  sizing={layout.mode}
+                  height={layout.height}
                   sashDraggable={sashDraggable}
                   sashActive={sashActive}
                   foldedSummary={<FoldedViewSignals hasWaiting hasRunning={false} />}
@@ -1452,7 +1448,7 @@ export function ActivityPanel() {
               )
             }
 
-            if (entry.id === 'bots') {
+            if (layout.id === 'bots') {
               const showBotsSizeControl = botsSummary.totalCount > 0
               const showBotsHeaderMenu = showBotsSizeControl || isAllComputers
               const botsHeaderMenuItems = showBotsHeaderMenu ? (
@@ -1471,9 +1467,8 @@ export function ActivityPanel() {
                   name={t('bots:sidebar.section')}
                   count={botsSummary.totalCount > 0 ? botsSummary.totalCount : null}
                   open={botsOpen}
-                  grow={isLastOpen}
-                  fit={!isLastOpen}
-                  height={customHeight}
+                  sizing={layout.mode}
+                  height={layout.height}
                   sashDraggable={sashDraggable}
                   sashActive={sashActive}
                   menuOpen={botsMenuOpen || botsAddOpen}
@@ -1595,7 +1590,7 @@ export function ActivityPanel() {
               )
             }
 
-            if (entry.id === 'pinned') {
+            if (layout.id === 'pinned') {
               return (
                 <ExplorerViewSection
                   key="pinned"
@@ -1603,9 +1598,8 @@ export function ActivityPanel() {
                   name={t('pinned.label')}
                   count={topPinnedSummary.count}
                   open={pinnedOpen}
-                  grow={isLastOpen}
-                  fit={!isLastOpen}
-                  height={customHeight}
+                  sizing={layout.mode}
+                  height={layout.height}
                   sashDraggable={sashDraggable}
                   sashActive={sashActive}
                   menuOpen={pinnedMenuOpen}
@@ -1691,9 +1685,8 @@ export function ActivityPanel() {
                 name={t('nav.projects')}
                 count={shownProjects.length > 0 ? shownProjects.length : null}
                 open={projectsOpen}
-                grow={isLastOpen}
-                fit={!isLastOpen}
-                height={customHeight}
+                sizing={layout.mode}
+                height={layout.height}
                 sashDraggable={sashDraggable}
                 sashActive={sashActive}
                 menuOpen={projectsSortOpen}
