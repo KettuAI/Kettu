@@ -2021,3 +2021,77 @@ describe('buildSessionProviderLaunch on OMP', () => {
     expect(payload.baseUrl).toBe('https://generativelanguage.example.com/v1beta')
   })
 })
+
+describe('buildSessionProviderLaunch on Hermes (#8383)', () => {
+  it('writes discover_models: false and per-model reasoning_efforts from Kettu model metadata', () => {
+    const provider = makeProvider({
+      id: 'gemini',
+      name: 'Google Gemini',
+      endpoints: { chat: 'https://generativelanguage.googleapis.com/v1beta/openai' },
+      models: [
+        {
+          id: 'gemini-4-hydrogen',
+          name: 'Gemini 4 Hydrogen',
+          contextWindow: 1_000_000,
+          reasoning: true,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+        {
+          id: 'gemini-helium',
+          name: 'Gemini Helium',
+          contextWindow: 1_000_000,
+          reasoning: true,
+          reasoningLevels: ['low', 'high', 'max'],
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+        {
+          id: 'plain-chat',
+          name: 'Plain Chat',
+          contextWindow: 128_000,
+          reasoning: false,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'disabled-model',
+          name: 'Disabled',
+          contextWindow: 128_000,
+          reasoning: true,
+          price: null,
+          enabled: false,
+          source: 'custom',
+        },
+      ],
+    })
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'hermes',
+      provider,
+      binding: { providerId: 'gemini' },
+      protocol: 'chat',
+      model: 'gemini-4-hydrogen',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      apiKey: 'sk-gemini-secret',
+      user: { home: '/home/user', env: {}, platform: 'linux', configDir: null },
+    })
+    expect(spec.effortLevels).toEqual(['low', 'medium', 'high'])
+    const overlay = spec.mirrors![0]!.overlay['config.yaml'] as (current: string | null) => string
+    const yaml = overlay(null)
+    expect(yaml).toContain('discover_models: false')
+    expect(yaml).toContain('gemini-4-hydrogen:')
+    expect(yaml).toContain('gemini-helium:')
+    expect(yaml).toContain('plain-chat:')
+    expect(yaml).not.toContain('disabled-model')
+    expect(yaml).toMatch(
+      /gemini-4-hydrogen:\s*\n\s*reasoning_efforts:\s*\n\s*- low\s*\n\s*- medium\s*\n\s*- high/,
+    )
+    expect(yaml).toMatch(
+      /gemini-helium:\s*\n\s*reasoning_efforts:\s*\n\s*- low\s*\n\s*- high\s*\n\s*- max/,
+    )
+    expect(yaml).toMatch(/plain-chat:\s*\n\s*reasoning_efforts:\s*\n\s*- none/)
+  })
+})

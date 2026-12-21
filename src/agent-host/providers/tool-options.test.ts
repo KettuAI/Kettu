@@ -7,6 +7,7 @@ import {
 } from '@shared/agent-providers'
 import { resolveToolAgentStatus } from '@shared/host-dispatch'
 import type { ModelProvider } from '@shared/providers'
+import type { ConfigOption } from '@shared/thread'
 import { offered, pickedValues, remotePickedValues } from '../started-options'
 import { mergeProviderToolOptions } from './tool-options'
 
@@ -441,5 +442,131 @@ describe('mergeProviderToolOptions (#6793)', () => {
       expect(ambiguous.error).toContain(encodeProviderModelChoice('prov-a', 'MiniMax-M4'))
       expect(ambiguous.error).toContain(encodeProviderModelChoice('prov-b', 'MiniMax-M4'))
     }
+  })
+
+  it('filters leaked custom:kettu:* and group: "kettu" entries for Hermes even after unbinding, and exposes provider efforts (#8383)', () => {
+    const geminiProvider = makeProvider({
+      id: 'gemini',
+      name: 'Google Gemini',
+      endpoints: { chat: 'https://generativelanguage.googleapis.com/v1beta/openai' },
+      models: [
+        {
+          id: 'gemini-4-hydrogen',
+          name: 'Gemini 4 Hydrogen',
+          contextWindow: 1_000_000,
+          reasoning: true,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+        {
+          id: 'gemini-helium',
+          name: 'Gemini Helium',
+          contextWindow: 1_000_000,
+          reasoning: true,
+          reasoningLevels: ['low', 'high'],
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+      ],
+    })
+    const leakedEffort: ConfigOption = {
+      id: 'reasoning_effort',
+      name: 'Reasoning effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'default' },
+        { value: 'low', name: 'low' },
+        { value: 'high', name: 'high' },
+      ],
+    }
+    const pollutedHermes: AgentOptions = {
+      agentId: 'hermes',
+      config: [
+        {
+          id: 'edit_approval_policy',
+          name: 'Edits',
+          category: 'mode',
+          type: 'select',
+          value: 'ask',
+          choices: [{ value: 'ask', name: 'Ask' }],
+        },
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'custom:kettu:gemini-4-hydrogen',
+          choices: [
+            { value: 'custom:kettu:gemini-4-hydrogen', name: 'kettu · gemini-4-hydrogen' },
+            { value: 'custom:kettu:models/gemma-3', name: 'kettu · models/gemma-3' },
+            { value: 'gemini-4-hydrogen', name: 'gemini-4-hydrogen', group: 'kettu' },
+          ],
+        },
+        leakedEffort,
+      ],
+      levels: {
+        'custom:kettu:gemini-4-hydrogen': leakedEffort,
+      },
+      noLevels: ['custom:kettu:models/gemma-3'],
+      remembered: { edit_approval_policy: 'ask', model: 'custom:kettu:gemini-4-hydrogen' },
+      observedAt: 100,
+    }
+
+    // 1. With Google Gemini bound, leaked custom:kettu:* / group: "kettu" entries are hidden and
+    // provider models expose their reasoning_effort levels.
+    const bound = mergeProviderToolOptions({
+      agentId: 'hermes',
+      cached: pollutedHermes,
+      config: { bindings: [{ providerId: 'gemini' }], officialDisabled: false },
+      providers: [geminiProvider],
+    })
+    const boundOffer = offered(bound)
+    expect(boundOffer.models).toEqual([
+      {
+        id: encodeProviderModelChoice('gemini', 'gemini-4-hydrogen'),
+        name: 'Google Gemini · Gemini 4 Hydrogen',
+        efforts: ['default', 'low', 'high'],
+      },
+      {
+        id: encodeProviderModelChoice('gemini', 'gemini-helium'),
+        name: 'Google Gemini · Gemini Helium',
+        efforts: ['low', 'high'],
+      },
+    ])
+
+    // Clean cache (no polluted knownLevels) synthesizes Hermes default effort levels for reasoning: true.
+    const cleanBound = mergeProviderToolOptions({
+      agentId: 'hermes',
+      cached: null,
+      config: { bindings: [{ providerId: 'gemini' }], officialDisabled: true },
+      providers: [geminiProvider],
+    })
+    expect(offered(cleanBound).models).toEqual([
+      {
+        id: encodeProviderModelChoice('gemini', 'gemini-4-hydrogen'),
+        name: 'Google Gemini · Gemini 4 Hydrogen',
+        efforts: ['low', 'medium', 'high'],
+      },
+      {
+        id: encodeProviderModelChoice('gemini', 'gemini-helium'),
+        name: 'Google Gemini · Gemini Helium',
+        efforts: ['low', 'high'],
+      },
+    ])
+
+    // 2. After unbinding Google Gemini (bindings: []), zero leaked custom:kettu:* or group: "kettu"
+    // models remain exposed.
+    const unbound = mergeProviderToolOptions({
+      agentId: 'hermes',
+      cached: pollutedHermes,
+      config: { bindings: [], officialDisabled: false },
+      providers: [geminiProvider],
+    })
+    expect(offered(unbound).models).toBeNull()
+    expect(unbound?.config.map((o) => o.id)).toEqual(['edit_approval_policy'])
   })
 })

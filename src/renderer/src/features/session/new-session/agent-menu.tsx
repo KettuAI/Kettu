@@ -23,6 +23,7 @@ import {
 import {
   decodeProviderModelChoice,
   encodeProviderModelChoice,
+  isKettuManagedModelChoice,
   providerEffortOptionId,
   resolveProviderEffortOption,
   supportsModelProviders,
@@ -316,7 +317,7 @@ export function AgentMenu({
 
       const rawModelOpt = base?.find((o) => o.category === 'model' && o.type === 'select')
       const rawOfficialChoices = (rawModelOpt?.choices ?? []).filter(
-        (c) => !c.value.startsWith('kettu_'),
+        (c) => !isKettuManagedModelChoice(c),
       )
       const officialReads =
         rawOfficialChoices.length > 0 ? modelLists(rawOfficialChoices, undefined).all : undefined
@@ -438,7 +439,7 @@ export function AgentMenu({
         if (opt.category !== 'model' || opt.type !== 'select') return opt
         const keptOfficial = officialDisabled
           ? []
-          : (opt.choices ?? []).filter((c) => !c.value.startsWith('kettu_'))
+          : (opt.choices ?? []).filter((c) => !isKettuManagedModelChoice(c))
         const existingValues = new Set([
           ...keptOfficial.map((c) => c.value),
           ...providerChoices.map((c) => c.value),

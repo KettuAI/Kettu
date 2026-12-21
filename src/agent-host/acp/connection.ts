@@ -3713,6 +3713,7 @@ export class AcpConnection implements AgentConnection {
           options,
         ),
         hasNativeModelOption,
+        options,
       ),
       options,
     )
@@ -3821,6 +3822,7 @@ export class AcpConnection implements AgentConnection {
           options,
         ),
         hasNativeModelOption,
+        options,
       ),
       options,
     )
@@ -3861,6 +3863,7 @@ export class AcpConnection implements AgentConnection {
         sessionId,
         this.config(response.configOptions, response.modes, response._meta),
         hasNativeModelOption,
+        options,
       ),
     }
   }
@@ -3999,6 +4002,7 @@ export class AcpConnection implements AgentConnection {
           options,
         ),
         hasNativeModelOption,
+        options,
       ),
       options,
     )
@@ -4325,6 +4329,7 @@ export class AcpConnection implements AgentConnection {
           options,
         ),
         hasNativeModelOption,
+        options,
       ),
       options,
     )
@@ -6588,16 +6593,23 @@ export class AcpConnection implements AgentConnection {
     sessionId: string,
     config: ConfigOption[],
     hasNativeModelOption: boolean,
+    options?: SessionOptions,
   ): Promise<ConfigOption[]> {
     let next = config
     if (this.hermes) {
-      const read = await readHermesConfigOption({
-        env: this.hooks.env,
-        home: this.hooks.home,
-        platform: this.hooks.platform,
-      })
-      this.hermesConfigOption = read.option
-      next = mergeHermesModelConfig(config, read.option)
+      if (options?.providerLaunch) {
+        // Temporary provider-run homes only mirror `providers.kettu`; never read them back into
+        // the session's model list as duplicate bare entries.
+        this.hermesConfigOption = null
+      } else {
+        const read = await readHermesConfigOption({
+          env: this.hooks.env,
+          home: this.hooks.home,
+          platform: this.hooks.platform,
+        })
+        this.hermesConfigOption = read.option
+        next = mergeHermesModelConfig(config, read.option)
+      }
     }
     const hasModel = next.some((option) => option.category === 'model')
     if (!hasNativeModelOption && hasModel) {

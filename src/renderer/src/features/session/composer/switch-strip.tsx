@@ -1,7 +1,7 @@
 import { ArrowDataTransferHorizontalIcon, UserStar01Icon } from '@hugeicons/core-free-icons'
 import { motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
-import { decodeProviderModelChoice } from '@shared/agent-providers'
+import { decodeProviderModelChoice, isKettuManagedModelChoice } from '@shared/agent-providers'
 import type { ModelProvider } from '@shared/providers'
 import type { AgentId, ConfigOption, SessionProviderView } from '@shared/thread'
 import type { PendingSwitch } from '@renderer/stores/agent-switch'
@@ -38,7 +38,7 @@ function shownProviderModel(
   const modelEntry = record?.models.find((m) => m.id === rawModelId)
   const modelOption = config.find((o): o is SelectOption => o.category === 'model' && isSelect(o))
   const officialChoices = modelOption?.choices.filter(
-    (c) => !c.value.startsWith('kettu_') && decodeProviderModelChoice(c.value) === null,
+    (c) => !isKettuManagedModelChoice(c) && decodeProviderModelChoice(c.value) === null,
   )
   const officialModels =
     officialChoices && officialChoices.length > 0

@@ -6,6 +6,8 @@ import type { AgentOptions } from '@shared/agent-host'
 import {
   decodeProviderModelChoice,
   encodeProviderModelChoice,
+  isKettuManagedModelChoice,
+  isKettuManagedModelValue,
   resolveProviderEffortOption,
   resolveProviderRoute,
   supportsModelProviders,
@@ -130,14 +132,26 @@ export function mergeProviderToolOptions(
     }
   }
 
-  if (!excludeOfficial && providerChoices.length === 0) return cached
-
   const baseModelOpt = cached?.config.find(
     (option) => option.category === 'model' && option.type === 'select',
   )
+  const removedManagedValues = new Set<string>()
+  for (const choice of baseModelOpt?.choices ?? []) {
+    if (isKettuManagedModelChoice(choice)) removedManagedValues.add(choice.value)
+  }
+  const isLeakedModel = (value: string): boolean =>
+    isKettuManagedModelValue(value) || removedManagedValues.has(value)
+  const hasLeakedCachedEntries =
+    removedManagedValues.size > 0 ||
+    (typeof baseModelOpt?.value === 'string' && isLeakedModel(baseModelOpt.value)) ||
+    Object.keys(cached?.levels ?? {}).some(isLeakedModel) ||
+    (cached?.noLevels ?? []).some(isLeakedModel)
+
+  if (!excludeOfficial && providerChoices.length === 0 && !hasLeakedCachedEntries) return cached
+
   const officialChoices = excludeOfficial
     ? []
-    : (baseModelOpt?.choices ?? []).filter((choice) => !choice.value.startsWith('kettu_'))
+    : (baseModelOpt?.choices ?? []).filter((choice) => !isKettuManagedModelChoice(choice))
   const allChoices = [...officialChoices, ...providerChoices]
 
   const keptConfig = (cached?.config ?? []).filter((option) =>
@@ -149,15 +163,20 @@ export function mergeProviderToolOptions(
   )
 
   if (allChoices.length === 0) {
-    if (keptConfig.length === 0) return null
-    const keptIds = new Set(keptConfig.map((option) => option.id))
+    const cleanKeptConfig = hasLeakedCachedEntries
+      ? keptConfig.filter(
+          (option) => option.category !== 'thought_level' && option.category !== 'model_config',
+        )
+      : keptConfig
+    if (cleanKeptConfig.length === 0) return null
+    const keptIds = new Set(cleanKeptConfig.map((option) => option.id))
     const keptRemembered: Record<string, string | boolean> = {}
     for (const [key, value] of Object.entries(cached?.remembered ?? {})) {
       if (keptIds.has(key)) keptRemembered[key] = value
     }
     return {
       agentId,
-      config: keptConfig,
+      config: cleanKeptConfig,
       levels: {},
       remembered: keptRemembered,
       observedAt: cached?.observedAt ?? 0,
@@ -190,12 +209,21 @@ export function mergeProviderToolOptions(
     choices: allChoices,
   }
 
+  const cleanCachedLevels: Record<string, ConfigOption> = {}
+  if (!excludeOfficial && cached?.levels) {
+    for (const [key, value] of Object.entries(cached.levels)) {
+      if (!isLeakedModel(key)) cleanCachedLevels[key] = value
+    }
+  }
+  const cleanCachedNoLevels = excludeOfficial
+    ? []
+    : (cached?.noLevels ?? []).filter((key) => !isLeakedModel(key))
   const mergedLevels: Record<string, ConfigOption> = excludeOfficial
     ? { ...providerLevels }
-    : { ...(cached?.levels ?? {}), ...providerLevels }
+    : { ...cleanCachedLevels, ...providerLevels }
   const mergedNoLevels = excludeOfficial
     ? [...providerNoLevels]
-    : [...new Set([...(cached?.noLevels ?? []), ...providerNoLevels])]
+    : [...new Set([...cleanCachedNoLevels, ...providerNoLevels])]
 
   const providerEncodedValues = providerChoices.map((choice) => choice.value)
   const mergedNoSpeeds = excludeOfficial

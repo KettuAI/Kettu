@@ -34,6 +34,29 @@ const HERMES_TRANSPORTS = {
   responses: 'codex_responses',
 } as const
 
+/** Effort levels Hermes accepts on OpenAI-compatible custom providers (`OPENAI_COMPAT_WIRE_EFFORTS`). */
+const HERMES_EFFORT_LEVELS: readonly string[] = [
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]
+
+function hermesModelEfforts(raw: readonly string[] | undefined): string[] {
+  if (!raw || raw.length === 0) return []
+  const out: string[] = []
+  for (const level of raw) {
+    const normalized = level.trim().toLowerCase()
+    if (HERMES_EFFORT_LEVELS.includes(normalized) && !out.includes(normalized)) {
+      out.push(normalized)
+    }
+  }
+  return out
+}
+
 /**
  * What of the user's folder the home links: the install tree, which lives inside the home, and the
  * user's own content. The sign-in, the stored sessions, `.env` and every file a gateway keeps its
@@ -121,6 +144,18 @@ export function hermes(input: AcpProviderLaunchInput): AcpProviderLaunch {
   if (input.protocol !== 'chat' && input.protocol !== 'responses') return unsupported(input)
   const variable = secretVariable()
   const models = [...new Set([input.model, ...input.modelIds])]
+  const modelEntries = Object.fromEntries(
+    models.map((id) => {
+      const rawEfforts =
+        input.modelEfforts && id in input.modelEfforts
+          ? input.modelEfforts[id]
+          : id === input.model
+            ? input.efforts
+            : undefined
+      const efforts = hermesModelEfforts(rawEfforts)
+      return [id, efforts.length > 0 ? { reasoning_efforts: efforts } : {}]
+    }),
+  )
   const provider: Record<string, unknown> = {
     // It adds `/chat/completions` or `/responses` to the base.
     base_url: trimSlashes(input.baseUrl),
@@ -128,7 +163,10 @@ export function hermes(input: AcpProviderLaunchInput): AcpProviderLaunch {
     key_env: variable,
     transport: HERMES_TRANSPORTS[input.protocol],
     default_model: input.model,
-    models: Object.fromEntries(models.map((id) => [id, {}])),
+    // A dict `models` catalog is per-model metadata in Hermes; pinning `discover_models: false`
+    // prevents it from querying `GET .../models` and exposing unselected upstream models.
+    discover_models: false,
+    models: modelEntries,
     ...(Object.keys(input.headers).length > 0 ? { extra_headers: { ...input.headers } } : {}),
   }
   const home = `${PRIVATE_DIR_TOKEN}/${HERMES_HOME_FOLDER}`
