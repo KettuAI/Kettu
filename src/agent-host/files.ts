@@ -17,6 +17,7 @@ import {
   realpath,
   rename,
   rm,
+  rmdir,
   stat,
   symlink,
   unlink,
@@ -29,8 +30,10 @@ import {
   FILE_READ_LIMIT,
   FILE_SEARCH_LIMIT,
   HTML_PREVIEW_LIMIT,
+  copyFileName,
   fileReadLimit,
   formatFileMatchPreview,
+  isRelativePathWithin,
   type DeviceFileContent,
   type FileContent,
   type FileList,
@@ -112,6 +115,8 @@ export interface FilesServiceDeps {
   wrapInPlaceHandle?(handle: FileHandle): InPlaceHandle
   /** Overrides macOS extended-attribute detection and migration during atomic replacement, for tests. */
   macosExtendedAttributes?: MacosExtendedAttributesOps
+  /** Overrides `fs.rename` during entry moves/renames, for tests. */
+  renameEntry?(from: string, to: string): Promise<void>
 }
 
 function byCodeUnit(a: string, b: string): number {
@@ -808,12 +813,47 @@ function parseGrep(output: string, query: string, limit: number, chars: number):
   return { matches, truncated: false }
 }
 
-/** The name of the `n`th copy of `name`: `a copy.ts`, `a copy 2.ts`; a folder keeps no extension. */
-export function copyName(name: string, n: number, folder: boolean): string {
-  const dot = folder ? -1 : name.lastIndexOf('.')
-  // A leading dot starts a name such as `.env`, not an extension.
-  const [stem, extension] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, '']
-  return `${stem} copy${n > 1 ? ` ${n}` : ''}${extension}`
+/**
+ * The name of the `n`th copy of `name`: `a copy.ts`, `a copy 2.ts`; a folder keeps no extension.
+ * Clamps the stem to stay within the platform's 255-unit filename component limit, or returns
+ * `null` when even one stem character plus suffix and extension cannot fit.
+ */
+export function copyName(
+  name: string,
+  n: number,
+  folder: boolean,
+  platform?: Platform,
+): string | null {
+  return copyFileName(name, n, folder, platform)
+}
+
+/**
+ * Builds a short, fixed-length sibling temporary path in the same directory as `real` so atomic
+ * replacement of long filenames (e.g. 236-255 chars/bytes) never exceeds filesystem filename
+ * component limits.
+ */
+export function atomicWriteTempPathFor(
+  real: string,
+  platform: Platform = process.platform === 'win32' ? 'win32' : 'linux',
+): string {
+  const paths = platform === 'win32' ? path.win32 : path.posix
+  return paths.join(paths.dirname(real), `.kettu-${randomBytes(8).toString('hex')}.kettu-tmp`)
+}
+
+/**
+ * Whether renaming directory `source` to `target` places it inside itself based on platform path
+ * rules (`win32` folds case; `darwin`/`linux` check exact prefixes here and verify disk realpaths
+ * and inodes in `precheckParentFolders` so case-sensitive volumes still permit distinct-case names).
+ */
+export function isDirectoryRenameIntoItself(
+  source: string,
+  target: string,
+  platform: Platform,
+): boolean {
+  const parent = folderOf(target)
+  if (parent === '') return false
+  if (platform === 'win32') return isRelativePathWithin(parent, source, 'win32')
+  return parent === source || parent.startsWith(`${source}/`)
 }
 
 const nameOf = (relative: string): string => relative.slice(relative.lastIndexOf('/') + 1)
@@ -1635,12 +1675,13 @@ export class FilesService {
   /** A new empty file or folder at `relativePath`, with the folders above it made when missing. */
   async create(root: string, relativePath: string, kind: 'file' | 'folder'): Promise<void> {
     const relative = this.editable(relativePath)
-    const parent = await this.makeFolders(root, folderOf(relative))
+    const { dir: parent, created } = await this.makeFoldersWithTracking(root, folderOf(relative))
     const target = this.paths.join(parent, nameOf(relative))
     try {
       if (kind === 'folder') await mkdir(target)
       else await (await open(target, 'wx', 0o666)).close()
     } catch (error) {
+      await this.removeEmptyFolders(created)
       throw this.taken(error, relative)
     }
   }
@@ -1657,8 +1698,9 @@ export class FilesService {
     const real = await this.entry(root, source)
     const info = await this.entryStat(real, source)
     let realDir: string | null = null
+    let realDirStat: Pick<Stats, 'dev' | 'ino'> | null = null
     if (info.isDirectory()) {
-      if (target.startsWith(`${source}/`)) {
+      if (isDirectoryRenameIntoItself(source, target, this.deps.platform)) {
         throw invalidParams(t('files.moveIntoItself', { path: source }))
       }
       realDir = await realpath(real).catch((error: unknown) => {
@@ -1667,35 +1709,41 @@ export class FilesService {
       if (!this.within(top, realDir)) {
         throw invalidParams(t('files.outsideProject', { path: source }))
       }
+      realDirStat = info
     }
-    await this.precheckParentFolders(top, folderOf(target), realDir, source)
-    const parent = await this.makeFolders(root, folderOf(target))
-    if (realDir !== null && this.within(realDir, parent)) {
-      throw invalidParams(t('files.moveIntoItself', { path: source }))
+    await this.precheckParentFolders(top, folderOf(target), realDir, realDirStat, source)
+    const { dir: parent, created } = await this.makeFoldersWithTracking(root, folderOf(target))
+    try {
+      if (realDir !== null && this.within(realDir, parent)) {
+        throw invalidParams(t('files.moveIntoItself', { path: source }))
+      }
+      const destination = this.paths.join(parent, nameOf(target))
+      await this.locks.runLock(
+        {
+          exclusive: [this.lockKey(real), this.lockKey(destination)],
+          shared: [...this.ancestorLockKeys(top, real), ...this.ancestorLockKeys(top, destination)],
+        },
+        async () => {
+          const currentInfo = await this.entryStat(real, source)
+          const there = await lstat(destination).catch((error: unknown) => {
+            if (isGone(error)) return null
+            throw error
+          })
+          // Only a change of case finds the entry itself there; another name of a hard link does not.
+          const itself =
+            there !== null &&
+            there.ino === currentInfo.ino &&
+            there.dev === currentInfo.dev &&
+            nameOf(source).toLowerCase() === nameOf(target).toLowerCase()
+          if (there && !itself)
+            throw new HostError('conflict', t('files.alreadyExists', { path: target }))
+          await (this.deps.renameEntry ?? rename)(real, destination)
+        },
+      )
+    } catch (error) {
+      await this.removeEmptyFolders(created)
+      throw error
     }
-    const destination = this.paths.join(parent, nameOf(target))
-    await this.locks.runLock(
-      {
-        exclusive: [this.lockKey(real), this.lockKey(destination)],
-        shared: [...this.ancestorLockKeys(top, real), ...this.ancestorLockKeys(top, destination)],
-      },
-      async () => {
-        const currentInfo = await this.entryStat(real, source)
-        const there = await lstat(destination).catch((error: unknown) => {
-          if (isGone(error)) return null
-          throw error
-        })
-        // Only a change of case finds the entry itself there; another name of a hard link does not.
-        const itself =
-          there !== null &&
-          there.ino === currentInfo.ino &&
-          there.dev === currentInfo.dev &&
-          nameOf(source).toLowerCase() === nameOf(target).toLowerCase()
-        if (there && !itself)
-          throw new HostError('conflict', t('files.alreadyExists', { path: target }))
-        await rename(real, destination)
-      },
-    )
   }
 
   /**
@@ -2711,12 +2759,14 @@ export class FilesService {
 
   /**
    * Verifies any already-existing prefix of `relative` before `makeFolders` creates missing
-   * directories, preventing `rename` from creating nested folders inside `forbiddenDir` via symlinks.
+   * directories, preventing `rename` from creating nested folders inside `forbiddenDir` via
+   * symlinks, case-insensitive aliases, or equivalent directory inodes.
    */
   private async precheckParentFolders(
     top: string,
     relative: string,
     forbiddenDir: string | null,
+    forbiddenStat: Pick<Stats, 'dev' | 'ino'> | null,
     forbiddenSource: string,
   ): Promise<void> {
     let current = top
@@ -2732,13 +2782,26 @@ export class FilesService {
       if (!this.within(top, resolved)) {
         throw invalidParams(t('files.outsideProject', { path: relative }))
       }
-      if (!(await stat(resolved)).isDirectory()) {
+      const resolvedStat = await stat(resolved)
+      if (!resolvedStat.isDirectory()) {
         throw invalidParams(t('files.notFolder', { path: relative }))
       }
-      if (forbiddenDir !== null && this.within(forbiddenDir, resolved)) {
+      const sameInode =
+        forbiddenStat !== null &&
+        resolvedStat.ino !== 0 &&
+        resolvedStat.dev === forbiddenStat.dev &&
+        resolvedStat.ino === forbiddenStat.ino
+      if (forbiddenDir !== null && (this.within(forbiddenDir, resolved) || sameInode)) {
         throw invalidParams(t('files.moveIntoItself', { path: forbiddenSource }))
       }
       current = resolved
+    }
+  }
+
+  /** Removes only empty directories newly created during a failed operation, deepest first. */
+  private async removeEmptyFolders(dirs: readonly string[]): Promise<void> {
+    for (let i = dirs.length - 1; i >= 0; i--) {
+      await rmdir(dirs[i]!).catch(() => {})
     }
   }
 
@@ -2766,23 +2829,45 @@ export class FilesService {
 
   /** The real path of `relative`, a folder of the project, making the folders that are missing. */
   private async makeFolders(root: string, relative: string): Promise<string> {
+    return (await this.makeFoldersWithTracking(root, relative)).dir
+  }
+
+  /**
+   * Creates missing folders along `relative` under `root`, recording every directory actually
+   * created so callers can roll back empty directories on failure; rolls back automatically if
+   * validation fails partway through creation.
+   */
+  private async makeFoldersWithTracking(
+    root: string,
+    relative: string,
+  ): Promise<{ dir: string; created: string[] }> {
     const top = await this.realRoot(root)
     let real = top
-    for (const segment of relative === '' ? [] : relative.split('/')) {
-      const next = this.paths.join(real, segment)
-      try {
-        await mkdir(next)
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException | undefined)?.code !== 'EEXIST') throw error
+    const created: string[] = []
+    try {
+      for (const segment of relative === '' ? [] : relative.split('/')) {
+        const next = this.paths.join(real, segment)
+        let made = false
+        try {
+          await mkdir(next)
+          made = true
+          created.push(next)
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException | undefined)?.code !== 'EEXIST') throw error
+        }
+        // What was there may be a link: it must lead to a folder in the project.
+        real = await realpath(next)
+        if (made) created[created.length - 1] = real
+        if (!this.within(top, real))
+          throw invalidParams(t('files.outsideProject', { path: relative }))
+        if (!(await stat(real)).isDirectory())
+          throw invalidParams(t('files.notFolder', { path: relative }))
       }
-      // What was there may be a link: it must lead to a folder in the project.
-      real = await realpath(next)
-      if (!this.within(top, real))
-        throw invalidParams(t('files.outsideProject', { path: relative }))
-      if (!(await stat(real)).isDirectory())
-        throw invalidParams(t('files.notFolder', { path: relative }))
+      return { dir: real, created }
+    } catch (error) {
+      await this.removeEmptyFolders(created)
+      throw error
     }
-    return real
   }
 
   /** `name`, or the first of its copy names that nothing in `folder` has (and not in `reserved`). */
@@ -2793,7 +2878,10 @@ export class FilesService {
     reserved?: Set<string>,
   ): Promise<string> {
     for (let n = 0; n <= COPY_NAMES; n++) {
-      const candidate = n === 0 ? name : copyName(name, n, isFolder)
+      const candidate = n === 0 ? name : copyName(name, n, isFolder, this.deps.platform)
+      if (candidate === null) {
+        throw invalidParams(t('files.copyNameTooLong', { name }))
+      }
       const full = this.paths.join(folder, candidate)
       const key = this.lockKey(full)
       if (reserved?.has(key)) continue
@@ -2880,10 +2968,7 @@ export class FilesService {
     mode: number,
     maxBackupBytes: number,
   ): Promise<FileWritten> {
-    const temp = this.paths.join(
-      this.paths.dirname(real),
-      `.${this.paths.basename(real)}.${randomBytes(4).toString('hex')}.kettu-tmp`,
-    )
+    const temp = atomicWriteTempPathFor(real, this.deps.platform)
     const fileMode = mode & 0o7777
     const xattrOps = this.macosXattrs()
     const preserveXattrs = xattrOps !== null && (await xattrOps.hasExtendedAttributes(real))

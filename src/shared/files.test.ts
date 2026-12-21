@@ -6,7 +6,9 @@ import {
   FILE_LIST_LIMIT,
   FILE_MATCH_CHARS,
   FILE_SEARCH_LIMIT,
+  MAX_FILE_NAME_LENGTH,
   collectVisibleExternalSymlinks,
+  copyFileName,
   createHostBrowserDeleteRunner,
   createHostFileBrowserState,
   createHostFilePreviewState,
@@ -1088,6 +1090,24 @@ describe('batch copy/move target validation helpers (#7267)', () => {
     expect(findSelfContainedBatchTarget(['left', 'z'], 'z2/inside')).toBeNull()
     expect(findSelfContainedBatchTarget(['left', 'z'], '')).toBeNull()
     expect(findSelfContainedBatchTarget(['left', 'z'], '.')).toBeNull()
+    expect(findSelfContainedBatchTarget(['folder'], 'Folder/new', 'win32')).toBe('folder')
+    expect(findSelfContainedBatchTarget(['folder'], 'Folder/new', 'darwin')).toBe('folder')
+    expect(findSelfContainedBatchTarget(['folder'], 'Folder/new', 'linux')).toBeNull()
+  })
+
+  it('bounds copyFileName within 255 units per platform rules (#7269)', () => {
+    expect(MAX_FILE_NAME_LENGTH).toBe(255)
+    expect(copyFileName('note.md', 1, false, 'win32')).toBe('note copy.md')
+    expect(copyFileName(`${'a'.repeat(247)}.txt`, 1, false, 'win32')).toBe(
+      `${'a'.repeat(246)} copy.txt`,
+    )
+    expect(copyFileName(`${'a'.repeat(247)}.txt`, 2, false, 'win32')).toBe(
+      `${'a'.repeat(244)} copy 2.txt`,
+    )
+    expect(copyFileName(`${'\u4f60'.repeat(83)}.txt`, 1, false, 'linux')).toBe(
+      `${'\u4f60'.repeat(82)} copy.txt`,
+    )
+    expect(copyFileName(`a.${'x'.repeat(253)}`, 1, false, 'win32')).toBeNull()
   })
 
   it('detects colliding destination basenames in batch moves while ignoring identical duplicates', () => {

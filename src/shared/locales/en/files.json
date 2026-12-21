@@ -152,6 +152,7 @@
     "keepMine": "Keep mine",
     "saveCopy": "Save a copy",
     "saveCopyTooMany": "Too many copies already exist in this folder.",
+    "saveCopyTooLong": "Filename is too long to save a copy; shorten it first.",
     "saveFailed": "Couldn't save: {{message}}",
     "readOnly": "Read-only: this file isn't valid UTF-8, so saving it could change its bytes.",
     "agentFile": "Read-only: {{agent}} keeps this file for the session. It isn't part of the project."

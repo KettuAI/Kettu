@@ -215,6 +215,63 @@ export const HTML_PREVIEW_LIMIT = 10_000_000
 export const HTML_PREVIEW_WARN_BYTES = 2_000_000
 export const FILE_SEARCH_LIMIT = 500
 export const FILE_MATCH_CHARS = 300
+/** Maximum filename component length (UTF-16 code units on Windows, UTF-8 bytes on POSIX). */
+export const MAX_FILE_NAME_LENGTH = 255
+
+function codePointUtf8Bytes(codePoint: number): number {
+  if (codePoint <= 0x7f) return 1
+  if (codePoint <= 0x7ff) return 2
+  if (codePoint <= 0xffff) return 3
+  return 4
+}
+
+function fileNameLength(value: string, utf16: boolean): number {
+  if (utf16) return value.length
+  let bytes = 0
+  for (const ch of value) {
+    bytes += codePointUtf8Bytes(ch.codePointAt(0)!)
+  }
+  return bytes
+}
+
+function truncateFileStem(stem: string, maxUnits: number, utf16: boolean): string {
+  if (maxUnits <= 0) return ''
+  let used = 0
+  let end = 0
+  for (const ch of stem) {
+    const cost = utf16 ? ch.length : codePointUtf8Bytes(ch.codePointAt(0)!)
+    if (used + cost > maxUnits) break
+    used += cost
+    end += ch.length
+  }
+  return stem.slice(0, end)
+}
+
+/**
+ * Formats the `n`th copy name (`a copy.ts`, `a copy 2.ts`; folders keep no extension), clamping
+ * the stem without splitting surrogate pairs or multi-byte UTF-8 characters so the resulting
+ * basename stays within the platform's 255-unit filename component limit. Returns `null` when
+ * even a single stem code point plus suffix and extension cannot fit.
+ */
+export function copyFileName(
+  name: string,
+  n: number,
+  folder: boolean,
+  platform?: Platform,
+): string | null {
+  const dot = folder ? -1 : name.lastIndexOf('.')
+  // A leading dot starts a name such as `.env`, not an extension.
+  const [stem, extension] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, '']
+  const suffix = ` copy${n > 1 ? ` ${n}` : ''}`
+  const utf16 = platform === 'win32'
+  const candidate = `${stem}${suffix}${extension}`
+  if (fileNameLength(candidate, utf16) <= MAX_FILE_NAME_LENGTH) return candidate
+  const stemBudget =
+    MAX_FILE_NAME_LENGTH - fileNameLength(suffix, utf16) - fileNameLength(extension, utf16)
+  const truncatedStem = truncateFileStem(stem, stemBudget, utf16)
+  if (truncatedStem.length === 0) return null
+  return `${truncatedStem}${suffix}${extension}`
+}
 
 export type FileSearchTruncationNotice = 'limit' | 'incomplete' | null
 
@@ -1314,13 +1371,14 @@ function normalizeRelativeTreePath(value: string): string {
 export function findSelfContainedBatchTarget(
   paths: readonly string[],
   folder: string,
+  platform?: Platform,
 ): string | null {
   const target = normalizeRelativeTreePath(folder)
   if (target === '') return null
   for (const source of paths) {
     const normalized = normalizeRelativeTreePath(source)
     if (normalized === '') continue
-    if (target === normalized || target.startsWith(`${normalized}/`)) return source
+    if (isRelativePathWithin(target, normalized, platform)) return source
   }
   return null
 }

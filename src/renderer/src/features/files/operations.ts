@@ -92,7 +92,8 @@ async function runMoveEntries(
 ): Promise<{ moved: string[]; failed: boolean }> {
   const outer = outermost(paths)
   if (outer.length === 0) return { moved: [], failed: false }
-  const selfContained = findSelfContainedBatchTarget(outer, folder)
+  const targetPlatform = resolveTargetHostPlatform(projectPath, hostId)
+  const selfContained = findSelfContainedBatchTarget(outer, folder, targetPlatform)
   if (selfContained !== null) {
     toast(
       i18n.t('files:tree.failed', {
@@ -101,7 +102,6 @@ async function runMoveEntries(
     )
     return { moved: [], failed: true }
   }
-  const targetPlatform = resolveTargetHostPlatform(projectPath, hostId)
   const syncOptions = { hostId, platform: targetPlatform }
   try {
     const arrived = await host('files.move', { projectPath, paths: outer, folder })
@@ -158,10 +158,15 @@ export async function copyEntries(
   projectPath: string,
   paths: readonly string[],
   folder: string,
+  hostId?: string | null,
 ): Promise<string[]> {
   const outer = outermost(paths)
   if (outer.length === 0) return []
-  const selfContained = findSelfContainedBatchTarget(outer, folder)
+  const selfContained = findSelfContainedBatchTarget(
+    outer,
+    folder,
+    resolveTargetHostPlatform(projectPath, hostId),
+  )
   if (selfContained !== null) {
     toast(
       i18n.t('files:tree.failed', {
@@ -282,7 +287,7 @@ export async function pasteInto(
 ): Promise<string[]> {
   const clipboard = useFilesStore.getState().clipboard
   if (!clipboardMatchesProject(clipboard, projectPath, hostId)) return []
-  if (!clipboard.cut) return copyEntries(projectPath, clipboard.paths, folder)
+  if (!clipboard.cut) return copyEntries(projectPath, clipboard.paths, folder, hostId)
   useFilesStore.setState({ clipboard: null })
   const result = await runMoveEntries(projectPath, clipboard.paths, folder, hostId)
   if (shouldRestoreCutClipboard(result) && useFilesStore.getState().clipboard === null) {

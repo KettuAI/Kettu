@@ -859,6 +859,7 @@
     "folderInTheWay": "A folder is at {{path}}, so a file cannot replace it",
     "fileInTheWay": "{{path}} is not a folder, so a folder cannot go into it",
     "tooManyCopies": "Too many copies of {{name}}",
+    "copyNameTooLong": "Filename {{name}} is too long to create a copy; shorten it first",
     "notExist": "{{path}} does not exist",
     "previewFileUri": "{{path}} uses file://, which cannot be previewed directly; use a file inside the project folder",
     "previewOutsideProject": "{{path}} is outside the project folder, so it cannot be previewed",

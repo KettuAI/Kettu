@@ -7,11 +7,15 @@
  * `#L42-L50` / `:42` / `:42:5` / `:42-50` line targets.
  */
 
+import type { Platform } from './platform'
+
 export interface MarkdownFileLinkContext {
   /** Project root path on its host (may carry a `kettu-host:<id>:` prefix). */
   projectPath: string
   /** Current Markdown file's path relative to `projectPath` (with `/`). */
   currentFilePath: string
+  /** Optional host platform owning `projectPath` (inferred as `'win32'` for Windows roots). */
+  platform?: Platform
 }
 
 export interface ResolvedMarkdownFileLink {
@@ -46,6 +50,23 @@ const PERCENT_RUN = /(?:%[0-9a-f]{2})+/gi
 function stripHostPrefix(projectPath: string): string {
   const match = HOST_QUALIFIED.exec(projectPath)
   return match ? match[1]! : projectPath
+}
+
+function isWindowsProjectRoot(projectPath: string): boolean {
+  const root = stripHostPrefix(projectPath).replace(/[\\/]+$/, '')
+  return root !== '' && (DRIVE.test(root) || root.startsWith('\\\\'))
+}
+
+const resolvedPlatforms = new WeakMap<ResolvedMarkdownFileLink, Platform>()
+
+function recordResolvedPlatform(
+  resolved: ResolvedMarkdownFileLink,
+  context: MarkdownFileLinkContext,
+): ResolvedMarkdownFileLink {
+  const platform =
+    context.platform ?? (isWindowsProjectRoot(context.projectPath) ? 'win32' : undefined)
+  if (platform !== undefined) resolvedPlatforms.set(resolved, platform)
+  return resolved
 }
 
 function hasForbiddenSegmentChar(segment: string): boolean {
@@ -250,14 +271,17 @@ export function resolveMarkdownFileLink(
     if (inside === null) return null
     const resolved = resolveWithinRoot([], inside)
     if (resolved === null) return null
-    return {
-      path: resolved,
-      candidates: [resolved],
-      line,
-      endLine,
-      trailingSlash,
-      absolute: true,
-    }
+    return recordResolvedPlatform(
+      {
+        path: resolved,
+        candidates: [resolved],
+        line,
+        endLine,
+        trailingSlash,
+        absolute: true,
+      },
+      context,
+    )
   }
 
   const explicitRelative = /^(?:\.\.?)(?:[\\/]|$)/.test(value)
@@ -272,14 +296,23 @@ export function resolveMarkdownFileLink(
     }
   }
 
-  return {
-    path: docRelative,
-    candidates,
-    line,
-    endLine,
-    trailingSlash,
-    absolute: false,
-  }
+  return recordResolvedPlatform(
+    {
+      path: docRelative,
+      candidates,
+      line,
+      endLine,
+      trailingSlash,
+      absolute: false,
+    },
+    context,
+  )
+}
+
+export interface ProjectFolderRead {
+  status?: string
+  files?: readonly string[]
+  folders?: readonly string[]
 }
 
 export interface ProjectPathIndex {
@@ -288,6 +321,16 @@ export interface ProjectPathIndex {
   ignored?: readonly string[]
   ignoredFolders?: readonly string[]
   openPaths?: ReadonlySet<string>
+  /** Optional NFC -> exact disk path maps when the host returns non-NFC Unicode paths. */
+  normalizedKnown?: ReadonlyMap<string, string>
+  normalizedIgnored?: ReadonlyMap<string, string>
+  normalizedFolders?: ReadonlyMap<string, string>
+  /** Lazily loaded ignored or partial folder contents keyed by folder path. */
+  folderReads?: Readonly<Record<string, ProjectFolderRead | undefined>>
+  /** Host platform owning the project; enables case-insensitive lookup on Windows and macOS. */
+  platform?: Platform
+  /** Optional project root path used to infer `'win32'` when `platform` is omitted. */
+  projectPath?: string
 }
 
 export interface SelectedMarkdownLinkTarget {
@@ -297,44 +340,192 @@ export interface SelectedMarkdownLinkTarget {
   endLine: number | null
 }
 
+const caseFoldedSetCache = new WeakMap<ReadonlySet<string>, ReadonlyMap<string, string>>()
+const caseFoldedListCache = new WeakMap<readonly string[], ReadonlyMap<string, string>>()
+
+function hasNonAscii(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) > 0x7f) return true
+  }
+  return false
+}
+
+function foldCaseKey(value: string): string {
+  return (hasNonAscii(value) ? value.normalize('NFC') : value).toLowerCase()
+}
+
+function caseFoldedSetMap(set: ReadonlySet<string>): ReadonlyMap<string, string> {
+  const cached = caseFoldedSetCache.get(set)
+  if (cached) return cached
+  const map = new Map<string, string>()
+  for (const entry of set) {
+    const key = foldCaseKey(entry)
+    if (!map.has(key)) map.set(key, entry)
+  }
+  caseFoldedSetCache.set(set, map)
+  return map
+}
+
+function caseFoldedListMap(list: readonly string[]): ReadonlyMap<string, string> {
+  const cached = caseFoldedListCache.get(list)
+  if (cached) return cached
+  const map = new Map<string, string>()
+  for (const entry of list) {
+    const key = foldCaseKey(entry)
+    if (!map.has(key)) map.set(key, entry)
+  }
+  caseFoldedListCache.set(list, map)
+  return map
+}
+
+function parentFolderOf(value: string): string {
+  const slash = value.lastIndexOf('/')
+  return slash < 0 ? '' : value.slice(0, slash)
+}
+
+function lookupSetExact(
+  set: ReadonlySet<string> | undefined,
+  normalizedMap: ReadonlyMap<string, string> | undefined,
+  target: string,
+): string | null {
+  if (!set) return null
+  if (set.has(target)) return target
+  if (hasNonAscii(target)) {
+    const nfc = target.normalize('NFC')
+    if (nfc !== target && set.has(nfc)) return nfc
+    const normalized = normalizedMap?.get(nfc)
+    if (normalized !== undefined) return normalized
+  }
+  return null
+}
+
+function lookupListExact(
+  list: readonly string[] | undefined,
+  normalizedMap: ReadonlyMap<string, string> | undefined,
+  target: string,
+): string | null {
+  if (!list || list.length === 0) return null
+  if (list.includes(target)) return target
+  if (hasNonAscii(target)) {
+    const nfc = target.normalize('NFC')
+    if (nfc !== target && list.includes(nfc)) return nfc
+    const normalized = normalizedMap?.get(nfc)
+    if (normalized !== undefined) return normalized
+  }
+  return null
+}
+
+function lookupReadFolderEntry(
+  folderReads: Readonly<Record<string, ProjectFolderRead | undefined>> | undefined,
+  target: string,
+  kind: 'file' | 'folder',
+  caseInsensitive: boolean,
+): string | null {
+  if (!folderReads) return null
+  const parent = parentFolderOf(target)
+  let read =
+    folderReads[parent] ?? (hasNonAscii(parent) ? folderReads[parent.normalize('NFC')] : undefined)
+  if (!read && caseInsensitive) {
+    const foldedParent = foldCaseKey(parent)
+    for (const [key, value] of Object.entries(folderReads)) {
+      if (foldCaseKey(key) === foldedParent) {
+        read = value
+        break
+      }
+    }
+  }
+  if (!read || (read.status !== undefined && read.status !== 'read')) return null
+  const entries = kind === 'file' ? read.files : read.folders
+  if (!entries || entries.length === 0) return null
+  if (entries.includes(target)) return target
+  if (hasNonAscii(target)) {
+    const nfc = target.normalize('NFC')
+    for (const entry of entries) {
+      if (entry.normalize('NFC') === nfc) return entry
+    }
+  }
+  if (!caseInsensitive) return null
+  return caseFoldedListMap(entries).get(foldCaseKey(target)) ?? null
+}
+
 /**
  * Chooses the best concrete workspace target from a resolved Markdown link using the project's
- * known file/folder index. Falls back to the primary document-relative path when the project index
- * has not listed the file yet (e.g. an untracked sibling file).
+ * known file/folder index. Evaluates candidates in priority order (document-relative before
+ * project-root fallback) using host filesystem case rules so case-insensitive platforms prefer a
+ * document-relative case match over a root fallback, and falls back to the primary document-relative
+ * path when the project index has not listed the file yet (e.g. an untracked sibling file).
  */
 export function selectMarkdownFileTarget(
   resolved: ResolvedMarkdownFileLink,
   index?: ProjectPathIndex,
 ): SelectedMarkdownLinkTarget {
-  const isKnownFile = (candidate: string): boolean => {
-    if (!index) return false
-    if (index.openPaths?.has(candidate)) return true
-    if (index.known?.has(candidate)) return true
-    if (index.ignored?.includes(candidate)) return true
-    return false
+  const effectivePlatform =
+    index?.platform ??
+    (index?.projectPath && isWindowsProjectRoot(index.projectPath) ? 'win32' : undefined) ??
+    resolvedPlatforms.get(resolved)
+  const caseInsensitive = effectivePlatform === 'win32' || effectivePlatform === 'darwin'
+
+  const matchKnownFile = (candidate: string): string | null => {
+    if (!index) return null
+    const exact =
+      lookupSetExact(index.openPaths, undefined, candidate) ??
+      lookupSetExact(index.known, index.normalizedKnown, candidate) ??
+      lookupListExact(index.ignored, index.normalizedIgnored, candidate) ??
+      lookupReadFolderEntry(index.folderReads, candidate, 'file', false)
+    if (exact !== null || !caseInsensitive) return exact
+    const folded = foldCaseKey(candidate)
+    return (
+      (index.openPaths ? caseFoldedSetMap(index.openPaths).get(folded) : undefined) ??
+      (index.known ? caseFoldedSetMap(index.known).get(folded) : undefined) ??
+      (index.ignored && index.ignored.length > 0
+        ? caseFoldedListMap(index.ignored).get(folded)
+        : undefined) ??
+      lookupReadFolderEntry(index.folderReads, candidate, 'file', true) ??
+      null
+    )
   }
 
-  const isKnownFolder = (candidate: string): boolean => {
-    if (!index) return false
-    if (index.knownFolders?.has(candidate)) return true
-    if (index.ignoredFolders?.includes(candidate)) return true
-    return false
+  const matchKnownFolder = (candidate: string): string | null => {
+    if (!index) return null
+    const exact =
+      lookupSetExact(index.knownFolders, index.normalizedFolders, candidate) ??
+      lookupListExact(index.ignoredFolders, undefined, candidate) ??
+      lookupReadFolderEntry(index.folderReads, candidate, 'folder', false)
+    if (exact !== null || !caseInsensitive) return exact
+    const folded = foldCaseKey(candidate)
+    return (
+      (index.knownFolders ? caseFoldedSetMap(index.knownFolders).get(folded) : undefined) ??
+      (index.ignoredFolders && index.ignoredFolders.length > 0
+        ? caseFoldedListMap(index.ignoredFolders).get(folded)
+        : undefined) ??
+      lookupReadFolderEntry(index.folderReads, candidate, 'folder', true) ??
+      null
+    )
   }
 
   if (resolved.trailingSlash) {
-    const folderMatch = resolved.candidates.find((c) => isKnownFolder(c)) ?? resolved.path
-    return { path: folderMatch, kind: 'folder', line: null, endLine: null }
+    for (const candidate of resolved.candidates) {
+      const folderMatch = matchKnownFolder(candidate)
+      if (folderMatch !== null) {
+        return { path: folderMatch, kind: 'folder', line: null, endLine: null }
+      }
+    }
+    return { path: resolved.path, kind: 'folder', line: null, endLine: null }
   }
 
-  const fileMatch = resolved.candidates.find((c) => isKnownFile(c))
-  if (fileMatch) {
-    return { path: fileMatch, kind: 'file', line: resolved.line, endLine: resolved.endLine }
+  for (const candidate of resolved.candidates) {
+    const fileMatch = matchKnownFile(candidate)
+    if (fileMatch !== null) {
+      return { path: fileMatch, kind: 'file', line: resolved.line, endLine: resolved.endLine }
+    }
   }
 
   if (resolved.line === null) {
-    const folderMatch = resolved.candidates.find((c) => isKnownFolder(c))
-    if (folderMatch) {
-      return { path: folderMatch, kind: 'folder', line: null, endLine: null }
+    for (const candidate of resolved.candidates) {
+      const folderMatch = matchKnownFolder(candidate)
+      if (folderMatch !== null) {
+        return { path: folderMatch, kind: 'folder', line: null, endLine: null }
+      }
     }
   }
 

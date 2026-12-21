@@ -4,6 +4,7 @@ import type { EditorView } from '@codemirror/view'
 import type { AgentId } from '@shared/agents'
 import { DRAFT_BROWSER_PREFIX } from '@shared/browser'
 import {
+  copyFileName,
   isDirectoryReadError,
   isRelativePathWithin,
   pruneClipboardPathsForRemoval,
@@ -1646,10 +1647,11 @@ function inferPlatformFromPath(projectPath: string): Platform | undefined {
 
 function runtimePlatform(): Platform | undefined {
   if (typeof window === 'undefined') return undefined
-  return (window as { kettu?: { platform?: Platform } }).kettu?.platform
+  const api = (window as { kettu?: { platform?: Platform; hostPlatform?: () => Platform } }).kettu
+  return api?.hostPlatform?.() ?? api?.platform
 }
 
-function resolveFileTargetPlatform(
+export function resolveFileTargetPlatform(
   projectPath: string,
   explicitHostId?: string | null,
 ): Platform | undefined {
@@ -2108,13 +2110,12 @@ function unverifiableConflictMessage(diskKind: OpenFile['diskKind']): string {
 const EMPTY_FILE_VERSION = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
 const MAX_SAVE_COPY_ATTEMPTS = 100
 
-function copyPathFor(relativePath: string, n: number): string {
+function copyPathFor(relativePath: string, n: number, platform?: Platform): string | null {
   const slash = relativePath.lastIndexOf('/')
   const folder = slash < 0 ? '' : relativePath.slice(0, slash)
   const name = slash < 0 ? relativePath : relativePath.slice(slash + 1)
-  const dot = name.lastIndexOf('.')
-  const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, '']
-  const copy = `${stem} copy${n > 1 ? ` ${n}` : ''}${ext}`
+  const copy = copyFileName(name, n, false, platform)
+  if (copy === null) return null
   return folder === '' ? copy : `${folder}/${copy}`
 }
 
@@ -2536,9 +2537,13 @@ export async function saveEditsAsCopy(projectPath: string, path: string): Promis
   inFlightCopySaves.set(bufferKey(projectPath, path), entry)
   update(projectPath, path, { saving: true, saveError: null })
   try {
+    const targetPlatform = resolveFileTargetPlatform(targetProject)
     let created: string | null = null
     for (let n = 1; n <= MAX_SAVE_COPY_ATTEMPTS; n++) {
-      const candidate = copyPathFor(targetPath, n)
+      const candidate = copyPathFor(targetPath, n, targetPlatform)
+      if (candidate === null) {
+        throw new Error(i18n.t('files:preview.saveCopyTooLong'))
+      }
       try {
         await host('files.create', {
           projectPath: targetProject,
