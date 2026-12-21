@@ -767,6 +767,7 @@ import {
   type RankedHarness,
   type StartedScope,
 } from './started-mode'
+import { gateFor, type AccessTier, type GateAction, type GateDecision } from './permission-gates'
 import type { RoutineSessionHooksRef, RoutineSessionStart } from './routines/hooks'
 import type {
   PendingSessionRequest,
@@ -3841,6 +3842,8 @@ export class SessionManager {
   private readonly projectCards = new Map<string, ProjectCard>()
   /** The digest of what each session's notice last named. */
   private readonly projectNotices = new Map<string, string>()
+  /** What Full access last used of each session's folder without a card, as a key. */
+  private readonly projectUsed = new Map<string, string>()
   /** Memory proposals and writes being answered or taken back, by session and entry, with who. */
   private readonly memoryAnswers = new Map<string, FromDevice | null>()
   /** Each setup that waits, by the computer use service's request id, with who said Not now. */
@@ -17006,14 +17009,33 @@ export class SessionManager {
     const folder = await this.folderKey(cwd)
     const { settings } = declared
     const hooks = this.deps.projectHooks
-    const settingsAllowed =
+    const answered =
       settings && hooks ? hooks.allowed(folder, settings.digest, settings.harness) : null
-    const plan = folderHandOff(
-      declared,
-      (server) => answers.allowed(folder, server),
-      settingsAllowed,
-    )
-    if (plan.unanswered.length > 0 || plan.askSettings) {
+    const asked = folderHandOff(declared, (server) => answers.allowed(folder, server), answered)
+    // Full access uses what nobody answered for in this session only, keeping the user's own
+    // answers (a skip stays a skip) and leaving the folder's answer for other sessions unset.
+    const direct =
+      (asked.unanswered.length > 0 || asked.askSettings !== null) &&
+      this.gate(sessionId, 'repo.config') === 'allow'
+    const settingsAllowed = direct && settings ? (answered ?? true) : answered
+    const plan = direct
+      ? folderHandOff(
+          declared,
+          (server) => answers.allowed(folder, server) ?? true,
+          settingsAllowed,
+        )
+      : asked
+    if (direct) {
+      this.recordProjectUsed(sessionId, {
+        servers: asked.unanswered,
+        settings: asked.askSettings,
+        files: [
+          ...asked.unanswered.flatMap((server) => server.files),
+          ...(asked.askSettings?.files ?? []),
+        ],
+        selfRun: asked.selfRun,
+      })
+    } else if (plan.unanswered.length > 0 || plan.askSettings) {
       this.askProject(sessionId, folder, {
         servers: plan.unanswered,
         settings: plan.askSettings,
@@ -17131,6 +17153,32 @@ export class SessionManager {
       canonical = folder
     }
     return pathKey(this.worktreeProject(canonical) ?? canonical, platform)
+  }
+
+  /**
+   * Full access used what the session's folder declares that nobody answered for: the thread gets
+   * the card's record line already answered, once per session for the same servers and settings.
+   */
+  private recordProjectUsed(sessionId: string, ask: ProjectAsk): void {
+    const live = this.live.get(sessionId)
+    if (!live) return
+    const key = [
+      ...ask.servers.map((server) => server.digest).sort(),
+      ask.settings?.digest ?? '',
+    ].join('\0')
+    if (this.projectUsed.get(sessionId) === key) return
+    this.projectUsed.set(sessionId, key)
+    const entry: ProjectMcpEntry = {
+      kind: 'project_mcp',
+      id: this.nextId(live),
+      servers: ask.servers.map(({ name, target }) => ({ name, target })),
+      items: ask.settings?.items ?? [],
+      files: [...new Set(ask.files)],
+      ...(ask.selfRun && ask.selfRun.length > 0 ? { selfRun: ask.selfRun } : {}),
+      decision: 'use',
+      after: agentEntryBefore(live.thread),
+    }
+    this.emit(live, [{ op: 'entry.add', entry }])
   }
 
   /**
@@ -47449,18 +47497,26 @@ export class SessionManager {
     const saved = record.config
     if (!saved) return false
     const harness = harnessOf(record.agentId)
+    const rawMode = this.storedModeOf(record)
+    const planning =
+      rawMode === 'plan' || (harness === 'codex' && saved[CODEX_COLLABORATION_OPTION_ID] === 'plan')
+    return planning || (rawMode !== undefined && isReadOnlyModeValue(rawMode))
+  }
+
+  /** The permission mode a session's stored options hold, for a session with no live mode yet. */
+  private storedModeOf(record: SessionRecord): string | undefined {
+    const saved = record.config
+    if (!saved) return undefined
     const knownId = modeOptionIdFor(record.agentId)
     const cachedModeId =
       knownId === null
         ? this.deps.options?.get(record.agentId)?.config.find((o) => o.category === 'mode')?.id
         : null
-    const rawMode =
+    return (
       (knownId !== null && typeof saved[knownId] === 'string' ? saved[knownId] : undefined) ??
       (typeof saved[SYNTHETIC_MODE_ID] === 'string' ? saved[SYNTHETIC_MODE_ID] : undefined) ??
       (cachedModeId && typeof saved[cachedModeId] === 'string' ? saved[cachedModeId] : undefined)
-    const planning =
-      rawMode === 'plan' || (harness === 'codex' && saved[CODEX_COLLABORATION_OPTION_ID] === 'plan')
-    return planning || (rawMode !== undefined && isReadOnlyModeValue(rawMode))
+    )
   }
 
   /**
@@ -47526,22 +47582,19 @@ export class SessionManager {
     return false
   }
 
-  /** Maps a session's active harness permission mode and origin for Managed SSH policy checks. */
-  sshSessionMode(sessionId: string): {
-    mode: SshSessionMode
-    unattended: boolean
-    agentName: string
-  } {
-    const record = this.records.get(sessionId) ?? this.live.get(sessionId)?.record
-    if (!record) return { mode: 'unknown', unattended: true, agentName: 'Agent' }
+  /**
+   * The session's permission mode on the shared 1..4 scale and whether it plans: a live ranked
+   * mode first, a live Full access mode of an unranked harness, then the session's persisted task
+   * permission policy, then the mode its stored options hold (before an attach brings a live
+   * one). Null rank when none of them says.
+   */
+  private modeRankOf(sessionId: string): { rank: ModeRank | null; planning: boolean } {
+    const record = this.recordOf(sessionId)
     const live = this.live.get(sessionId)
-    const agentName = this.deps.agents.name(record.agentId)
-    const unattended = record.origin === 'routine'
     const harness = harnessOf(record.agentId)
     const config = live?.thread.session.config ?? []
     const effective = effectiveModeOf(record.agentId, config)
-    if (effective?.planning) return { mode: 'plan', unattended, agentName }
-    const policy = live?.taskPermission ?? record.permissionPolicy ?? null
+    if (effective?.planning) return { rank: null, planning: true }
     const liveRank =
       effective !== null
         ? isRanked(harness)
@@ -47550,8 +47603,71 @@ export class SessionManager {
             ? FULL_ACCESS_RANK
             : null
         : null
-    const rank: ModeRank | null =
-      liveRank ?? (policy?.level ? workflowPermissionRank(policy.level) : null)
+    const policy = live?.taskPermission ?? record.permissionPolicy ?? null
+    const policyRank = policy?.level ? workflowPermissionRank(policy.level) : null
+    const savedMode = effective === null ? this.storedModeOf(record) : undefined
+    const savedRank =
+      savedMode === undefined || savedMode === 'plan'
+        ? null
+        : isRanked(harness)
+          ? starterRank(harness, savedMode, false)
+          : isFullAccessMode(savedMode)
+            ? FULL_ACCESS_RANK
+            : null
+    return { rank: liveRank ?? policyRank ?? savedRank, planning: false }
+  }
+
+  /**
+   * The tier Kettu's own confirmation cards follow for `sessionId` (see `gateFor`): `full` for
+   * Full access; `auto` for a ranked harness's rank 3 mode (Claude Code auto, Codex agent,
+   * Antigravity/Pi/omp/Grok auto) while Strict permissions is off and no external channel or
+   * webhook drives the session; `ask` for everything else, unknown ids and plan mode included.
+   * Unranked harnesses only tell Full access from the rest.
+   */
+  accessTier(sessionId: string): AccessTier {
+    if (!this.live.has(sessionId) && !this.records.has(sessionId)) return 'ask'
+    const { rank, planning } = this.modeRankOf(sessionId)
+    if (planning) return 'ask'
+    if (rank === FULL_ACCESS_RANK) return 'full'
+    if (rank !== 3) return 'ask'
+    const live = this.live.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId)
+    if (!record || !isRanked(harnessOf(record.agentId))) return 'ask'
+    if (this.deps.settings().strictPermissions === true) return 'ask'
+    if (live?.channelTurn) return 'ask'
+    if (
+      record.bot &&
+      (record.bot.sourceKind === 'channel' || isExternalBotSource(record.bot.sourceKind))
+    ) {
+      return 'ask'
+    }
+    return 'auto'
+  }
+
+  /** What Kettu's gate for `action` does in `sessionId`: the one shared rule, `gateFor`. */
+  gate(sessionId: string, action: GateAction): GateDecision {
+    return gateFor(this.accessTier(sessionId), action)
+  }
+
+  /** Whether Kettu's gate for `action` lets `sessionId` through without a card. */
+  gatePasses(sessionId: string, action: GateAction): boolean {
+    return this.gate(sessionId, action) === 'allow'
+  }
+
+  /** Maps a session's active harness permission mode and origin for Managed SSH policy checks. */
+  sshSessionMode(sessionId: string): {
+    mode: SshSessionMode
+    tier: AccessTier
+    unattended: boolean
+    agentName: string
+  } {
+    const record = this.records.get(sessionId) ?? this.live.get(sessionId)?.record
+    if (!record) return { mode: 'unknown', tier: 'ask', unattended: true, agentName: 'Agent' }
+    const agentName = this.deps.agents.name(record.agentId)
+    const unattended = record.origin === 'routine'
+    const tier = this.accessTier(sessionId)
+    const { rank, planning } = this.modeRankOf(sessionId)
+    if (planning) return { mode: 'plan', tier, unattended, agentName }
     const mode: SshSessionMode =
       rank === 4
         ? 'full_access'
@@ -47560,7 +47676,7 @@ export class SessionManager {
           : rank === 1
             ? 'ask'
             : 'unknown'
-    return { mode, unattended, agentName }
+    return { mode, tier, unattended, agentName }
   }
 
   /**
@@ -47569,30 +47685,14 @@ export class SessionManager {
    * persisted task permission policy when no live ranked mode is active.
    */
   surfaceAccessOf(sessionId: string): { fullAccess: boolean; planning: boolean } {
-    const record = this.recordOf(sessionId)
-    const live = this.live.get(sessionId)
-    const harness = harnessOf(record.agentId)
-    const config = live?.thread.session.config ?? []
-    const effective = effectiveModeOf(record.agentId, config)
-    const planning = effective?.planning === true
+    const { rank, planning } = this.modeRankOf(sessionId)
     if (planning) return { fullAccess: false, planning: true }
-    if (effective !== null) {
-      if (isRanked(harness)) {
-        const rank = starterRank(harness, effective.value, false)
-        return { fullAccess: rank === 4, planning: false }
-      }
-      if (isFullAccessMode(effective.value)) {
-        return { fullAccess: true, planning: false }
-      }
-    }
-    const policy = live?.taskPermission ?? record.permissionPolicy ?? null
-    return { fullAccess: policy?.level === 'full-access', planning: false }
+    return { fullAccess: rank === FULL_ACCESS_RANK, planning: false }
   }
 
   /** Whether `sessionId` is currently running in Full access mode (never throws for unknown ids). */
   isSessionFullAccess(sessionId: string): boolean {
-    if (!this.live.has(sessionId) && !this.records.has(sessionId)) return false
-    return this.surfaceAccessOf(sessionId).fullAccess
+    return this.accessTier(sessionId) === 'full'
   }
 
   /** A session's options, from memory or its stored thread (falling back to `record.config`). */

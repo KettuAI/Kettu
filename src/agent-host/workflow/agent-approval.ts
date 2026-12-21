@@ -1,7 +1,7 @@
 // Workflows an agent's tool call brought into the library, such as those of a plugin it installed
-// or one it wrote for the user to keep. In a Full access session the agent may do anything without
-// asking, so each new version is approved at once and the thread says which one; any other session
-// leaves them at the approval gate, or the card, for the user to decide.
+// or one it wrote for the user to keep. Where Kettu's shared gate lets the session approve
+// workflows (Full access and Auto), each new version is approved at once and the thread says which
+// one; any other session leaves them at the approval gate, or the card, for the user to decide.
 
 import type { ApprovedWorkflowNotice } from '@shared/thread'
 import type { AgentId } from '@shared/thread'
@@ -14,15 +14,15 @@ export interface AgentApprovalDeps {
   record(sessionId: string, approved: ApprovedWorkflowNotice): void
 }
 
-/** Who made the tool call, and whether their session was in Full access when they made it. */
+/** Who made the tool call, and whether Kettu's gate let it approve workflows when they made it. */
 export interface AgentCall {
   sessionId: string
-  fullAccess: boolean
+  direct: boolean
 }
 
 /**
  * Approves the version waiting in each workflow `brought` picks, or the workflow itself when it
- * was never approved, if the call came from a Full access session; otherwise nothing is approved.
+ * was never approved, if Kettu's gate let the call approve workflows; otherwise nothing is approved.
  * A workflow that does not read or has problems is left for the user. `version` names the version
  * in the thread when the library does not know it, such as a plugin's; `saved` marks one the call
  * saved, which the thread's Undo removes from the library again.
@@ -33,7 +33,7 @@ export async function approveForAgent(
   brought: (entry: WorkflowEntry) => boolean,
   how: { version?: string | null; saved?: boolean } = {},
 ): Promise<ApprovedWorkflowNotice[]> {
-  if (!call.fullAccess) return []
+  if (!call.direct) return []
   const approved: ApprovedWorkflowNotice[] = []
   for (const entry of await deps.library.list()) {
     if (!brought(entry)) continue
@@ -62,8 +62,8 @@ export async function approveForAgent(
 
 /**
  * Saves a workflow an agent wrote for the user to keep straight into the library, approved, when
- * the call came from a Full access session, where the card asking the user to save it would only
- * confirm what the agent may do anyway. Null outside Full access, where the card asks as before;
+ * Kettu's gate let the call approve workflows, where the card asking the user to save it would
+ * only confirm what the agent may do anyway. Null otherwise, where the card asks as before;
  * the problems when the workflow does not read, so the agent can fix it.
  */
 export async function saveForAgent(
@@ -72,7 +72,7 @@ export async function saveForAgent(
   text: string,
   agentId: AgentId,
 ): Promise<ApprovedWorkflowNotice | { problems: WorkflowProblem[] } | null> {
-  if (!call.fullAccess) return null
+  if (!call.direct) return null
   const created = await deps.library.create(text, { sessionId: call.sessionId, agentId })
   if (!('id' in created)) return created
   const [approved] = await approveForAgent(deps, call, (entry) => entry.id === created.id, {

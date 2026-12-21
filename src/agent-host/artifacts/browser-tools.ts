@@ -70,13 +70,13 @@ export type BrowserToolDeps = {
 export interface BrowserAccessDeps {
   /** Full access uses a tab of the user's without asking (also true for relaxed surface access). */
   fullAccess(sessionId: string): boolean
-  /** True only when the session is explicitly in Full access mode (bypasses upload cards too). */
-  isFullAccess?(sessionId: string): boolean
+  /** Whether Kettu's shared gate lets the session upload local files without a card (Full access). */
+  uploadDirect?(sessionId: string): boolean
   /** Asks the user in the thread whether the agent may use their tab. */
   ask(sessionId: string, tab: { id: string; title: string }): Promise<SurfaceAccessAnswer>
   /** 在会话流中发起交互审批卡，确认是否允许首次跨 Profile 切换至指定外部浏览器目标。 */
   askTarget?(sessionId: string, target: { id: string; name: string }): Promise<SurfaceAccessAnswer>
-  /** 在会话流中发起强制安全审批卡，确认是否允许向指定网页上传本地文件清单（即使在 Full access 下亦不可跳过）。 */
+  /** Asks in the thread whether the page may get these local files (every mode below Full access). */
   askUpload?(sessionId: string, upload: BrowserUploadApprovalRequest): Promise<SurfaceAccessAnswer>
   /** Full access let the agent use a tab of the user's without asking. */
   used(sessionId: string, title: string): void
@@ -1363,17 +1363,17 @@ export class BrowserTools {
   }
 
   /**
-   * 浏览器本地文件上传强制安全审批门禁：
-   * - 严禁跳过：即使在 Full access 模式下也必须弹出安全审批卡由用户明确放行；
-   * - 单次有效：本次上传完成后立即失效，后续每次上传都会重新弹窗审批；
-   * - 支持 CONTROL_WAIT_MS 分片等待：用户仍在查看文件清单期间重试不会重复刷卡。
+   * The gate for local files leaving the machine through a web page: Full access uploads with a
+   * line in the thread; every other mode, Auto included, asks in a card. An answer covers this
+   * one upload only, and a retry while the card is still open shows no second card (calls return
+   * after CONTROL_WAIT_MS).
    */
   private async allowedUpload(
     sessionId: string,
     upload: BrowserUploadApprovalRequest,
   ): Promise<SurfaceAccessAnswer | 'waiting'> {
     const access = this.deps.access
-    if (access?.isFullAccess?.(sessionId)) {
+    if (access?.uploadDirect?.(sessionId)) {
       access.used(sessionId, upload.site)
       return 'allow'
     }

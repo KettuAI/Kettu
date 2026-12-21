@@ -41,6 +41,7 @@ import type {
   ExtensionTrust,
 } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
+import type { GateAction, GateDecision } from '../permission-gates'
 import type { AgentCall } from '../workflow/agent-approval'
 import { githubSource } from './tarball'
 
@@ -329,13 +330,17 @@ export interface ExtensionToolsDeps {
   agents(): readonly AgentStatus[]
   /** Whether the session may apply low-risk installs/switches directly with inline Undo. */
   directAccess(sessionId: string): boolean
-  /** True when the session is in Full access mode (applies all extension installs/switches directly). */
-  fullAccess?(sessionId: string): boolean
+  /**
+   * Kettu's shared gate for the session (`gateFor`): `allow` applies every extension install and
+   * switch directly (Full access and Auto), and approves the workflows a plugin brings when it
+   * allows `workflow.approve`; `default` keeps the rules of `directAccess`.
+   */
+  gate?(sessionId: string, action: GateAction): GateDecision
   /** True when the caller is a Bot work session (write tools are refused). */
   isBotWork?(sessionId: string): boolean
   /**
-   * Approves the workflows a plugin just installed brought, when the call came from a Full access
-   * session, and records each in the thread; otherwise they wait for the user's approval.
+   * Approves the workflows a plugin just installed brought, when Kettu's gate let the call approve
+   * workflows, and records each in the thread; otherwise they wait for the user's approval.
    */
   approvePluginWorkflows?(
     call: AgentCall,
@@ -568,6 +573,11 @@ export class ExtensionTools {
 
   constructor(private readonly deps: ExtensionToolsDeps) {}
 
+  /** Whether Kettu's shared gate installs or switches extensions without a card in `sessionId`. */
+  private passes(sessionId: string): boolean {
+    return this.deps.gate?.(sessionId, 'extension.install') === 'allow'
+  }
+
   /** Clears per-turn waiting card dedup when a session turn ends. */
   turnEnded(sessionId: string): void {
     this.jobs.delete(sessionId)
@@ -583,7 +593,7 @@ export class ExtensionTools {
           return await this.list(input)
       }
       if (!EXTENSION_ASKING_TOOLS.includes(name)) throw new Error(`Unknown tool ${name}`)
-      if (this.deps.isBotWork?.(caller.sessionId) && !this.deps.fullAccess?.(caller.sessionId)) {
+      if (this.deps.isBotWork?.(caller.sessionId) && !this.passes(caller.sessionId)) {
         throw new Refusal(
           'Bot work sessions cannot install or change Marketplace extensions. Report this ' +
             "request to the Bot's main conversation so the user can approve it.",
@@ -1368,8 +1378,8 @@ export class ExtensionTools {
       mcp: hasMcp,
     })
     // The session's mode when the tool was called decides, even if it changes while a card waits.
-    const fullAccess = this.deps.fullAccess?.(sessionId) === true
-    const canDirect = fullAccess || (!alwaysAsk && this.deps.directAccess(sessionId))
+    const approvesWorkflows = this.deps.gate?.(sessionId, 'workflow.approve') === 'allow'
+    const canDirect = this.passes(sessionId) || (!alwaysAsk && this.deps.directAccess(sessionId))
 
     const trust: ExtensionTrust = isExternal
       ? 'external'
@@ -1447,14 +1457,14 @@ export class ExtensionTools {
         const approvedWorkflows =
           workflowIds.length > 0
             ? ((await this.deps.approvePluginWorkflows?.(
-                { sessionId, fullAccess },
+                { sessionId, direct: approvesWorkflows },
                 workflowIds,
                 installed.contents.version,
               )) ?? [])
             : []
         const workflowNote =
           approvedWorkflows.length > 0
-            ? ` Approved its workflows, as this session is in Full access: ${approvedWorkflows.map((w) => `"${w.name}"`).join(', ')}.`
+            ? ` Approved its workflows, as this session's mode lets it: ${approvedWorkflows.map((w) => `"${w.name}"`).join(', ')}.`
             : workflowIds.length > 0
               ? ' Its workflows wait for the user to approve them in Marketplace before they can run.'
               : ''
@@ -1668,9 +1678,7 @@ export class ExtensionTools {
       }
     }
 
-    const canDirect =
-      this.deps.fullAccess?.(sessionId) === true ||
-      (!alwaysAsk && this.deps.directAccess(sessionId))
+    const canDirect = this.passes(sessionId) || (!alwaysAsk && this.deps.directAccess(sessionId))
     return {
       ask: { action: 'install', install: preview, items: [] },
       what: `install skill "${preview.title}"`,
@@ -1773,8 +1781,7 @@ export class ExtensionTools {
       risk: 'low',
       activate,
     }
-    const canDirect =
-      this.deps.fullAccess?.(sessionId) === true || this.deps.directAccess(sessionId)
+    const canDirect = this.passes(sessionId) || this.deps.directAccess(sessionId)
 
     return {
       ask: { action: 'install', install: preview, items: [] },
@@ -2053,8 +2060,7 @@ export class ExtensionTools {
       }
     }
 
-    const canDirect =
-      this.deps.fullAccess?.(sessionId) === true || this.deps.directAccess(sessionId)
+    const canDirect = this.passes(sessionId) || this.deps.directAccess(sessionId)
     return {
       ask: { action: 'switch', install: null, items },
       what:

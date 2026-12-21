@@ -13,6 +13,7 @@ import {
   type SshLeaseDurationMinutes,
   type SshServerTier,
 } from '@shared/ssh-vault'
+import { gateFor, type AccessTier } from '../permission-gates'
 
 /** Simplified permission bucket mapped from the active session's harness mode. */
 export type SshSessionMode = 'full_access' | 'auto' | 'ask' | 'plan' | 'unknown'
@@ -27,11 +28,14 @@ export interface SshExecPolicyDecision {
 
 /**
  * Evaluates whether `ssh_exec` may proceed directly, requires an approval card, or is hard-denied.
- * In Full access mode, allows all commands directly (including production servers, high-risk
- * commands, large batches, and full-access routines).
+ * Kettu's shared gate decides first: Full access allows every command (production servers,
+ * high-risk commands, large batches and full-access routines included); Auto allows ordinary
+ * commands on non-production servers, any number at once, and asks for high-risk commands and
+ * production servers. Below Auto, `mode` keeps the rules that follow.
  */
 export function evaluateSshExecPolicy(options: {
   mode: SshSessionMode
+  tier: AccessTier
   unattended: boolean
   servers: readonly ManagedSshServer[]
   command: string
@@ -50,7 +54,11 @@ export function evaluateSshExecPolicy(options: {
       defaultCanary,
     }
   }
-  if (options.mode === 'full_access') {
+  const gate = gateFor(
+    options.tier,
+    hasProduction || highRiskMatches.length > 0 ? 'ssh.exec.risky' : 'ssh.exec',
+  )
+  if (gate === 'allow' && (options.tier === 'full' || !options.unattended)) {
     return {
       decision: 'allow',
       hasProduction,

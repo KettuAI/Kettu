@@ -372,7 +372,7 @@ A workflow runs a requirement as a task through steps the user approved, such as
 
 ${suggest ? SUGGESTING : ''}## Writing a workflow (\`format: 2\`)
 
-When the user asks for a workflow to keep, write it with \`create_workflow\` and \`keep: true\`: the user sees it drawn and saves it to their library, or in a Full access session it is saved and approved at once, with Undo in the thread. A file with problems is refused with each problem and where it is: fix them and call again.
+When the user asks for a workflow to keep, write it with \`create_workflow\` and \`keep: true\`: the user sees it drawn and saves it to their library, or in Full access and Auto it is saved and approved at once, with Undo in the thread. A file with problems is refused with each problem and where it is: fix them and call again.
 
 - YAML, at most ${WORKFLOW_FILE_BYTES / 1024} KB: \`format: 2\`, \`name\`, optional \`short_name\` (compact prefix for flat views), \`description\`, optional \`when\` (one line saying when to use it), optional \`limits\` (\`send_back\`, ${DEFAULT_SEND_BACK_LIMIT} by default; optional global circuit breakers \`max_rounds\` and \`max_minutes\`), optional \`locales\`, and \`steps\` in order, at most ${MAX_WORKFLOW_STEPS}, the first being the start.
 - Add translated text under a language code in \`locales\`: \`name\`, \`short_name\`, \`description\`, \`when\`, \`steps\` (step id to name), \`prefixes\` (step id to prefix), and \`branches\` / \`outcomes\` (step id to each branch label and its translation). Translations are only shown; a step still reports a branch by its original label.
@@ -597,13 +597,13 @@ Call \`install_extension\` or \`switch_extension\` ONLY when the user explicitly
 
 - Give \`kind\` (\`plugin\` | \`skill\` | \`theme\`) and either \`id\` (a Marketplace listing id or built-in skill catalog id) or \`source\` (a GitHub URL or host folder path, for \`plugin\` or \`skill\` only). Themes also accept \`activate\` (default \`true\`); skills accept \`agents\`.
 - **Direct with Undo** (when **Strict permissions** is off in an interactive user or owner-direct Bot main session outside read-only/plan mode): Marketplace themes, skills from a trusted source (official or verified skill repositories, official Kettu Marketplace listings, the user's own private listings) without \`allowed-tools\`, and Tier 1 content-only Marketplace plugins.
-- **Always asks in a card**: any skill with \`allowed-tools\` or from the community, any plugin containing an MCP server or a script, any Tier 3 native binary plugin, any external GitHub URL or local folder source, and every install when **Strict permissions** is on or in read-only/plan/delegated/background/external sessions.
+- **Asks in a card below Auto**: any skill with \`allowed-tools\` or from the community, any plugin containing an MCP server or a script, any Tier 3 native binary plugin, any external GitHub URL or local folder source, and every install when **Strict permissions** is on or in read-only/plan/delegated/background/external sessions. In Full access and Auto every install applies directly with inline Undo, and a plugin's workflows are approved at once.
 - Plugins are pre-inspected with zero side effects before confirmation; if declined or expired, the staged package is discarded. Never ask the user to paste secrets into chat: when a plugin has missing required settings, tell the user which keys are missing and point them to the plugin's page in Marketplace${toolOn(flags, 'settings', 'open_settings') ? ' (or `open_settings`)' : ''}.
 
 ## Switching and toggling (\`switch_extension\`, atomic batch 1–20)
 
 - Pass \`changes\`: for \`plugin\` or \`skill\`, set \`enabled\` and/or \`agents\` (\`"all"\` or agent ids${toolOn(flags, 'sessions', 'list_agents') ? ' from `list_agents`' : ''}); for \`theme\`, pass \`use: true\`. Already-matching changes are skipped.
-- Applies directly with inline Undo in interactive sessions when **Strict permissions** is off, or asks in a card otherwise.
+- Applies directly with inline Undo in Full access and Auto, and in interactive sessions when **Strict permissions** is off; asks in a card otherwise.
 - Enabling a plugin with \`hasHeldUpdate: true\` only enables the currently approved version and never applies the pending permission update.
 - Uninstalling extensions is not available to agents: disable an extension with \`switch_extension\` or direct the user to Marketplace to uninstall it.`)
   }
@@ -620,13 +620,13 @@ A folder that holds a skill (\`SKILL.md\`), a workflow (\`workflow.yaml\`, with 
 
 1. \`marketplace_check\` with the folder's path uploads nothing. It says what the folder is, what would upload (with the package file and size limits), what an install adds and runs, whether the user published it before, and every problem in the way, such as a missing field or a secret in a file. Fix the problems and check again.
 2. \`marketplace_publish\` with the same path. For a new listing, \`visibility\` is \`public\` for everyone or \`private\` for the user's own computers; the user can change it in the card. For a new version, write short \`notes\` on what changed. An MCP server or a plugin takes the version in its manifest; a skill or a workflow gets 1.0.0 first, then the next patch version unless you pass \`version\`.
-3. Every publish waits for the user to confirm it in a card in this session, for up to 10 minutes, and nothing uploads until they press Publish. The call returns within a minute: when it says the user has not answered yet, call it again with the same path, which keeps waiting on the same card.
+3. In Full access a publish goes ahead at once and the thread records it; in Auto so does one for people with the link or the user alone, while a public one waits. Otherwise a publish waits for the user to confirm it in a card in this session, for up to 10 minutes, and nothing uploads until they press Publish. A first publish done without a card sets the suggested publisher name, which cannot be changed later. The call returns within a minute: when it says the user has not answered yet, call it again with the same path, which keeps waiting on the same card.
 4. When they choose Not now or do not answer, it is kept as a draft they can publish later: do not publish it again unless they ask.
 5. A public version can be held for review. The answer then says it is stored but not listed yet, names the matched safety rules and files, and notes that the previous version stays listed: tell the user why it waits for review, and do not publish it again. \`marketplace_mine\` shows which versions are held for review or not approved, with the matched rules and files.
 
 ## Managing what the user published
 
-\`marketplace_mine\` lists their listings, with who can see each, its versions, any review findings (rules and files), installs, and the drafts waiting to be published. \`marketplace_unlist\` takes a public listing out of the Marketplace: it gets no new installs, while people who have it keep it. \`marketplace_delete\` permanently deletes a private (\`visibility: private\`) listing and frees its cloud storage. Both wait for the user's card as a publish does; call them again with the same listing while they have not answered.`)
+\`marketplace_mine\` lists their listings, with who can see each, its versions, any review findings (rules and files), installs, and the drafts waiting to be published. \`marketplace_unlist\` takes a public listing out of the Marketplace: it gets no new installs, while people who have it keep it. \`marketplace_delete\` permanently deletes a private (\`visibility: private\`) listing and frees its cloud storage. Unlisting goes ahead at once in Full access and Auto, deleting only in Full access; otherwise both wait for the user's card as a publish does: call them again with the same listing while they have not answered.`)
   }
   return sections.join('\n\n')
 }
@@ -647,7 +647,7 @@ The settings tools find the rows of Kettu's Settings page, take the user to one,
 
 1. Say what you will change, from what to what, before you change it.
 2. \`change_settings\` with the rows and their new values as find_settings lists them: true or false for a switch, a choice's value, a whole number or a text. One call changes all of its rows or none, in one card.
-3. Ordinary settings apply at once in interactive user sessions outside read-only or plan mode, and the thread shows a line the user can undo. In read-only/plan mode or delegated, background, or external sessions, the user answers a card in this session (up to 10 minutes). High-risk security boundary rows always ask in a card in every mode: remote access, direct connections, plain HTTP direct web, account device discovery, official/custom relay toggles, computer use, agents typing passwords, external desktop browser engine and tab isolation, an agent's default start mode, Pi permission modes, and the update download source.
+3. In Full access and Auto every row applies at once, and the thread shows a line the user can undo. Below Auto, ordinary settings apply the same way in interactive user sessions outside read-only or plan mode; in read-only/plan mode or delegated, background, or external sessions, the user answers a card in this session (up to 10 minutes). Below Auto, high-risk security boundary rows always ask in a card: remote access, direct connections, plain HTTP direct web, account device discovery, official/custom relay toggles, computer use, agents typing passwords, external desktop browser engine and tab isolation, an agent's default start mode, Pi permission modes, and the update download source.
 4. The call returns within a minute. When it says the user has not answered yet, call it again with the same changes: it shows no second card and returns what became of this one.
 5. When the user chooses Don't change or does not answer, nothing changed: do not change those rows again unless they ask.
 
@@ -689,7 +689,7 @@ Each takes the Routine's id from list_routines as \`routine\`.
 
 ## The card
 
-In Full access mode, create, update, delete, and run apply directly with an inline record; in other modes, create, update, and run apply directly in interactive sessions when Strict permissions is off, while delete (and restricted sessions) waits for the user's answer in a card. The call returns within a minute: when it says the user has not answered yet, call it again with the same arguments, which shows no second card and creates no second Routine, and returns what became of this one. When the user declines or does not answer within 10 minutes, nothing happened: do not ask again unless they do. The card has only approve and decline; to change what you proposed, the user edits the Routine on its page afterwards, or tells you and you call again.
+In Full access and Auto, create, update, delete, and run apply directly with an inline record; in other modes, create, update, and run apply directly in interactive sessions when Strict permissions is off, while delete (and restricted sessions) waits for the user's answer in a card. The call returns within a minute: when it says the user has not answered yet, call it again with the same arguments, which shows no second card and creates no second Routine, and returns what became of this one. When the user declines or does not answer within 10 minutes, nothing happened: do not ask again unless they do. The card has only approve and decline; to change what you proposed, the user edits the Routine on its page afterwards, or tells you and you call again.
 
 ## What a Routine is not
 
@@ -724,7 +724,7 @@ These never ask:
 
 ## Confirmation
 
-Adding a server (\`add_mcp_server\`) always waits for the user's answer in a card in every mode, since a new server runs with the user's own permissions and every agent may get it. Switching existing servers or tools (\`switch_mcp_servers\`) applies directly with inline Undo in interactive user sessions outside read-only or plan mode, and asks in a card otherwise. When a card waits, nothing happens until the user approves: the call returns within a minute, and calling it again with the same arguments keeps waiting on the same card without showing a second one. When the user declines or does not answer within 10 minutes, nothing happened: do not ask again unless they do.
+In Full access and Auto, adding a server (\`add_mcp_server\`) and switching servers or tools (\`switch_mcp_servers\`) apply directly and leave a line in the thread. Below Auto, adding a server waits for the user's answer in a card, since a new server runs with the user's own permissions and every agent may get it, and switching applies directly with inline Undo in interactive user sessions outside read-only or plan mode, and asks in a card otherwise. When a card waits, nothing happens until the user approves: the call returns within a minute, and calling it again with the same arguments keeps waiting on the same card without showing a second one. When the user declines or does not answer within 10 minutes, nothing happened: do not ask again unless they do.
 
 ## What these tools do not do
 
@@ -907,7 +907,7 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'as a sidebar project, call `register_project`. To propose removing one or more registered ' +
       'local projects from the sidebar (`path` or `paths`, without deleting local disk files or ' +
       'existing session history), call `unregister_project`, which applies directly in Full access ' +
-      'mode and otherwise waits for an interactive confirmation card ' +
+      'and Auto and otherwise waits for an interactive confirmation card ' +
       'where the user can check or uncheck individual projects.\n' +
       '- A Bot work session with write access in a registered project automatically isolates in a ' +
       'git worktree (overriding `worktree: false` with a note in the `start_session` result; to ' +
@@ -962,9 +962,9 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'entries are preserved; ONLY call mutating tools when the user explicitly asks. In an ' +
       'owner-direct Bot main chat outside read-only/plan ' +
       'mode, ordinary Kettu settings (`change_settings`) and existing MCP switches ' +
-      '(`switch_mcp_servers`) apply directly with inline Undo; in Full access mode, all Bot ' +
-      'management, settings, routine, extension, and MCP changes apply directly without confirmation ' +
-      'cards. Outside Full access mode, high-risk security boundary settings, adding MCP ' +
+      '(`switch_mcp_servers`) apply directly with inline Undo; in Full access and Auto, all Bot ' +
+      'management, settings, routine, and MCP changes apply directly without confirmation ' +
+      'cards. Below Auto, high-risk security boundary settings, adding MCP ' +
       'servers, `delete_bot`, or calling from restricted/external sessions shows an ' +
       'interactive confirmation card. Deleting a Bot keeps ' +
       'historical sessions as normal sessions by default.',
@@ -1098,7 +1098,8 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '## Workflow\n' +
       '1. Call `ssh_list_servers` first to discover server aliases, groups (`group:<name>`), ' +
       'environment tiers (`standard` vs `production`), and whether host fingerprints are verified.\n' +
-      '2. In Full access mode, SSH tools run directly without approval cards. In other modes, ' +
+      '2. In Full access and Auto, `ssh_request_access` grants at once (production included). ' +
+      'In other modes, ' +
       'every new session starts with zero SSH access: call `ssh_request_access` with the exact ' +
       'target aliases or `group:<name>`, level (`read` or `exec`), and a concise reason. If it ' +
       'returns `status: "pending"`, call it again with the exact same arguments to continue ' +
@@ -1106,7 +1107,8 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '3. Prefer `ssh_read_file` (SFTP read-only with `tailLines`) for inspecting remote logs and ' +
       'configs.\n' +
       '4. Call `ssh_exec` only for non-interactive commands. In Full access mode, all commands ' +
-      'execute directly; in other modes, production servers, high-risk ' +
+      'execute directly; in Auto, only high-risk commands and production servers ask; in other ' +
+      'modes, production servers, high-risk ' +
       'commands, and batches over 3 servers ask for confirmation and ' +
       'default to canary-first execution with automatic circuit breaking on error. If it returns ' +
       '`status: "pending"`, the command has NOT run yet: call `ssh_exec` again with the exact same ' +

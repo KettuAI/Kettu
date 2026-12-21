@@ -1,7 +1,9 @@
 // The Marketplace tools of Kettu's MCP service: an agent checks a folder, publishes it to the Kettu
 // Marketplace as a new listing or a new version, lists what the user published and unlists one.
-// Every publish and unlisting waits for the user's answer in a card of the session, and nothing is
-// uploaded before Publish; what was put off is kept as a draft.
+// Kettu's shared gate decides whether a publish, unlisting or deletion waits for the user's answer
+// in a card of the session: Full access never waits; Auto waits only for a public publish and a
+// deletion; Ask waits for every one. Nothing is uploaded before Publish; what was put off is kept
+// as a draft.
 
 import path from 'node:path'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
@@ -66,6 +68,7 @@ import {
   type IconNote,
 } from './publish-check'
 import type { NewDraft, PublishedVersion } from './publish-drafts'
+import type { GateAction, GateDecision } from '../permission-gates'
 
 export const MARKET_CHECK = 'marketplace_check'
 export const MARKET_CONVERT = 'marketplace_convert'
@@ -184,8 +187,9 @@ export const MARKET_TOOLS: Tool[] = [
       'Publishes a folder to the Kettu Marketplace, as a new listing or as a new version of one ' +
       'the user published. Check it with marketplace_check first. The user confirms every ' +
       'publish in a card in this session, which waits up to 10 minutes; nothing is uploaded ' +
-      'until they press Publish. In a session with full access it is published at once, with no ' +
-      'card, and a first publish sets the suggested publisher name, which cannot be changed ' +
+      'until they press Publish. In Full access it is published at once with no card, and in ' +
+      'Auto so is one for people with the link or the user alone; a first publish then sets the ' +
+      'suggested publisher name, which cannot be changed ' +
       'later; the session shows what was published. This call returns within a minute: if it says the user has not ' +
       'answered yet, call it again with the same arguments, which shows no second card and returns ' +
       'what became of this one, even when they answered between calls. If they choose Not now or ' +
@@ -252,7 +256,7 @@ export const MARKET_TOOLS: Tool[] = [
       'Takes a public listing the user published out of the Kettu Marketplace: it is no longer ' +
       'listed and gets no new installs, while people who have it keep it and its updates. For a ' +
       'private listing, use marketplace_delete instead. The user confirms it in a card in this ' +
-      'session, which waits up to 10 minutes; in a session with full access it is done at once. ' +
+      'session, which waits up to 10 minutes; in Full access and Auto it is done at once. ' +
       'This call returns within a minute: if it says the ' +
       'user has not answered yet, call it again with the same listing, which shows no second card ' +
       'and returns what became of this one, even when they answered between calls.',
@@ -278,8 +282,8 @@ export const MARKET_TOOLS: Tool[] = [
       'Permanently deletes a private (visibility: private) listing the user published to the ' +
       'Kettu Marketplace and frees its cloud storage. Only private listings can be deleted with ' +
       'this tool; for a public listing, use marketplace_unlist instead. The user confirms it in a ' +
-      'card in this session, which waits up to 10 minutes; in a session with full access it is ' +
-      'done at once. This call returns within a minute: if ' +
+      'card in this session, which waits up to 10 minutes; in Full access it is done at once. ' +
+      'This call returns within a minute: if ' +
       'it says the user has not answered yet, call it again with the same listing, which shows no ' +
       'second card and returns what became of this one, even when they answered between calls.',
     inputSchema: {
@@ -338,10 +342,10 @@ export interface MarketToolsDeps {
   /** Adds the card to the session's thread; null for a session Kettu holds no thread for. */
   ask(sessionId: string, ask: MarketAsk): { entryId: string; answer: Promise<MarketAnswer> } | null
   /**
-   * Whether the session is in full access right now, as the host decides it for every tool; such a
-   * session's publishes, unlistings and deletions go ahead without a card.
+   * Kettu's shared gate for the session right now (`gateFor`), as the host decides it for every
+   * tool: a publish, unlisting or deletion it allows goes ahead without a card.
    */
-  isFullAccess?(sessionId: string): boolean
+  gate?(sessionId: string, action: GateAction): GateDecision
   /**
    * Adds a record of an action done without asking to the session's thread, settled like a card;
    * null for a session Kettu holds no thread for.
@@ -564,6 +568,18 @@ interface Plan {
   listing: MineListing | null
   version: string | null
   problems: MarketProblem[]
+}
+
+/**
+ * Kettu's gate action behind a card: a publish is public when the listing is or will be public,
+ * a non-public listing made public included.
+ */
+function gateActionOf(ask: MarketAsk, requested: PublishVisibility | null): GateAction {
+  if (ask.action === 'unlist') return 'marketplace.unlist'
+  if (ask.action === 'delete') return 'marketplace.delete'
+  return ask.visibility === 'public' || requested === 'public'
+    ? 'marketplace.publish.public'
+    : 'marketplace.publish'
 }
 
 function listingName(listing: Pick<MineListing, 'handle' | 'slug'>): string {
@@ -1131,11 +1147,13 @@ export class MarketTools {
       )
     }
     const prepared = await this.askOf(plan, args.visibility, args.notes, args)
-    const ask = prepared ? await this.nameWithoutAsking(caller.sessionId, prepared) : null
+    const ask = prepared
+      ? await this.nameWithoutAsking(caller.sessionId, prepared, args.visibility)
+      : null
     // Another call for the same folder may have opened its card while this one checked it.
     const opened = this.jobOf(caller.sessionId, 'publish', ref)
     if (opened) return this.follow(caller.sessionId, opened, deadline)
-    const asked = ask ? this.card(caller.sessionId, ask) : null
+    const asked = ask ? this.card(caller.sessionId, ask, args.visibility) : null
     if (!asked) throw new Refusal('not_found', 'This session is not open, so it shows no card.')
     const job = this.open(caller.sessionId, 'publish', [ref], check.name, asked.answer, (answer) =>
       this.answered(caller, plan, args, asked.entryId, answer),
@@ -1822,18 +1840,32 @@ export class MarketTools {
   }
 
   /** Follows a card past the call that opened it: what comes of its answer waits for a call. */
-  /** Whether the session's agent acts without asking: it has full access when the tool is called. */
-  private withoutAsking(sessionId: string): boolean {
-    return Boolean(this.deps.record && this.deps.isFullAccess?.(sessionId))
+  /**
+   * Whether the session's agent does `ask` without asking: Kettu's shared gate allows its action
+   * when the tool is called.
+   */
+  private withoutAsking(
+    sessionId: string,
+    ask: MarketAsk,
+    requested: PublishVisibility | null = null,
+  ): boolean {
+    return Boolean(
+      this.deps.record && this.deps.gate?.(sessionId, gateActionOf(ask, requested)) === 'allow',
+    )
   }
 
   /**
-   * A first publish from a session with full access sets the suggested publisher name itself, as
-   * everything else there goes ahead without asking; the record says the name is set for good. A
-   * name the service refuses, such as one taken, leaves the choice to the user's card.
+   * A first publish the gate lets go ahead without asking sets the suggested publisher name
+   * itself; the record says the name is set for good. A name the service refuses, such as one
+   * taken, leaves the choice to the user's card.
    */
-  private async nameWithoutAsking(sessionId: string, ask: MarketAsk): Promise<MarketAsk> {
-    if (ask.action !== 'publish' || !ask.publisher || !this.withoutAsking(sessionId)) return ask
+  private async nameWithoutAsking(
+    sessionId: string,
+    ask: MarketAsk,
+    requested: PublishVisibility | null,
+  ): Promise<MarketAsk> {
+    if (ask.action !== 'publish' || !ask.publisher) return ask
+    if (!this.withoutAsking(sessionId, ask, requested)) return ask
     const handle = ask.publisher.suggested
     try {
       await this.deps.call({ kind: 'set-publisher', handle })
@@ -1846,16 +1878,17 @@ export class MarketTools {
   }
 
   /**
-   * Asks the user in the session's card, or, in a session with full access when the tool is called,
-   * records the action and goes ahead as if they confirmed it. A first publish whose publisher
+   * Asks the user in the session's card, or, when Kettu's gate allows the action as the tool is
+   * called, records it and goes ahead as if they confirmed it. A first publish whose publisher
    * name is still to be chosen asks.
    */
   private card(
     sessionId: string,
     ask: MarketAsk,
+    requested: PublishVisibility | null = null,
   ): { entryId: string; answer: Promise<MarketAnswer> } | null {
     const choosesName = ask.action === 'publish' && ask.publisher !== null && !ask.publisher.set
-    if (this.withoutAsking(sessionId) && !choosesName) {
+    if (this.withoutAsking(sessionId, ask, requested) && !choosesName) {
       const entryId = this.deps.record!(sessionId, ask)
       if (entryId === null) return null
       return {

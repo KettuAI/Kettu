@@ -1,3 +1,4 @@
+import { gatePasses, type AccessTier } from '../permission-gates'
 import { describe, expect, it } from 'vitest'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { CheckNext } from '@shared/workflow'
@@ -509,7 +510,7 @@ steps:
 `
   const CALLER = { sessionId: 's1', project: '/repo' }
 
-  function keepTools(fullAccess: boolean) {
+  function keepTools(tier: AccessTier) {
     const saved: string[] = []
     const cards: string[] = []
     const unused = async () => {
@@ -529,7 +530,7 @@ steps:
           } as unknown as Awaited<ReturnType<WorkflowToolsDeps['suggestions']['keep']>>
         },
       },
-      fullAccess: () => fullAccess,
+      approvesWorkflows: () => gatePasses(tier, 'workflow.approve'),
       saveApproved: async (sessionId) => {
         saved.push(sessionId)
         return { id: 'flow', name: 'Flow', version: null, hash: 'a'.repeat(64), saved: true }
@@ -538,17 +539,20 @@ steps:
     return { tools, saved, cards }
   }
 
-  it('saves the workflow to the library, approved, without a card', async () => {
-    const { tools, saved, cards } = keepTools(true)
-    const res = await tools.call(CALLER, 'create_workflow', { yaml: YAML, keep: true })
-    expect(res.isError).toBeUndefined()
-    expect(res.structuredContent).toMatchObject({ saved: true, workflow_id: 'flow' })
-    expect(saved).toEqual(['s1'])
-    expect(cards).toEqual([])
-  })
+  it.each(['full', 'auto'] as const)(
+    'saves the workflow to the library, approved, without a card in %s',
+    async (tier) => {
+      const { tools, saved, cards } = keepTools(tier)
+      const res = await tools.call(CALLER, 'create_workflow', { yaml: YAML, keep: true })
+      expect(res.isError).toBeUndefined()
+      expect(res.structuredContent).toMatchObject({ saved: true, workflow_id: 'flow' })
+      expect(saved).toEqual(['s1'])
+      expect(cards).toEqual([])
+    },
+  )
 
-  it('still puts up the card for the user outside Full access', async () => {
-    const { tools, saved, cards } = keepTools(false)
+  it('still puts up the card for the user in Ask', async () => {
+    const { tools, saved, cards } = keepTools('ask')
     const res = await tools.call(CALLER, 'create_workflow', { yaml: YAML, keep: true })
     expect(res.isError).toBeUndefined()
     expect(res.structuredContent).toMatchObject({ suggestion: { id: 'card-1', keep: true } })
