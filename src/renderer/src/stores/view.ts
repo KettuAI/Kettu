@@ -438,14 +438,6 @@ export {
   type NewSessionBoardMode,
 }
 
-/** Bot 侧边栏卡片的缩放密度档位：紧凑 S(30px)、舒适 M(38px)、详览 L(44px)。 */
-export type BotSidebarDensity = 'compact' | 'comfortable' | 'detailed'
-
-/** 校验并读取持久化的 Bot 侧边栏密度，无效值默认回退到舒适档。 */
-export function readBotSidebarDensity(value: unknown): BotSidebarDensity {
-  return value === 'compact' || value === 'detailed' ? value : 'comfortable'
-}
-
 /** Fallback tab when moving the terminal out of a side panel that may still hold other tabs. */
 export type SidePanelFallback = SidePane | { docKey: string } | null
 
@@ -545,8 +537,6 @@ interface ViewStore {
    * device, separate from per-host `botOrder`.
    */
   globalBotOrder: string[]
-  /** 侧边栏 Bot 卡片缩放密度（紧凑 / 舒适 / 详览），按本设备持久化。 */
-  botDensity: BotSidebarDensity
   /** 用户在侧边栏中手动展开子对话列表的 Bot ID 集合。 */
   expandedBots: Record<string, boolean>
   /** Parent sessions the user collapsed or expanded; others follow activity. */
@@ -629,7 +619,6 @@ interface Persisted {
   hostOrder?: string[]
   botOrder?: Record<string, string[]>
   globalBotOrder?: string[]
-  botDensity?: BotSidebarDensity
   expandedBots?: Record<string, boolean>
   expandedParents: Record<string, boolean>
   familyFinishedExpanded?: Record<string, boolean>
@@ -708,7 +697,6 @@ export const useViewStore = create<ViewStore>()(() => ({
   globalBotOrder: Array.isArray(saved.globalBotOrder)
     ? saved.globalBotOrder.filter((id): id is string => typeof id === 'string')
     : [],
-  botDensity: readBotSidebarDensity(saved.botDensity),
   expandedBots: savedBooleanMap(saved.expandedBots),
   expandedParents: saved.expandedParents ?? {},
   familyFinishedExpanded: savedBooleanMap(saved.familyFinishedExpanded),
@@ -1012,7 +1000,6 @@ function serializePersistedView(state: ViewStore): string {
     hostOrder: state.hostOrder,
     botOrder: state.botOrder,
     globalBotOrder: state.globalBotOrder,
-    botDensity: state.botDensity,
     expandedBots: state.expandedBots,
     // Limit persisted expanded parents so 500+ parent sessions do not bloat localStorage.
     expandedParents: remembered(state.expandedParents),
@@ -1074,7 +1061,6 @@ useViewStore.subscribe((state, previous) => {
     state.hostOrder === previous.hostOrder &&
     state.botOrder === previous.botOrder &&
     state.globalBotOrder === previous.globalBotOrder &&
-    state.botDensity === previous.botDensity &&
     state.expandedBots === previous.expandedBots &&
     state.expandedParents === previous.expandedParents &&
     state.familyFinishedExpanded === previous.familyFinishedExpanded &&
@@ -2728,20 +2714,6 @@ useSettingsStore.subscribe((state, previous) => {
     applyProjectSortFromSettings(state.settings.appearance.projectSort)
   }
 })
-
-/** 设置侧边栏 Bot 列表的缩放密度档位。 */
-export function setBotDensity(botDensity: BotSidebarDensity): void {
-  useViewStore.setState({ botDensity })
-}
-
-/** 依次循环切换侧边栏 Bot 缩放密度：紧凑 S -> 舒适 M -> 详览 L。 */
-export function cycleBotDensity(): void {
-  const order: readonly BotSidebarDensity[] = ['compact', 'comfortable', 'detailed']
-  useViewStore.setState((s) => {
-    const next = order[(order.indexOf(s.botDensity) + 1) % order.length]!
-    return { botDensity: next }
-  })
-}
 
 export { GLOBAL_BOTS_GROUP }
 

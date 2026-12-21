@@ -1,0 +1,345 @@
+// A Bot section heading's parts: its More menu, the folded row of avatars, and the Bots a folded
+// computer heading shows.
+
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from 'react'
+import { InboxDownloadIcon, MoreHorizontalIcon, RoboticIcon } from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import type { BotView } from '@shared/bots'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
+import { BotAvatar, type BotAvatarSize } from '@renderer/features/bots/bot-avatar'
+import { TurnDots } from '@renderer/features/session/turn-dots'
+import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
+import { openImportBotDialog } from '@renderer/stores/import-bot'
+import { hostGroup, useSessionsStore } from '@renderer/stores/sessions'
+import { openBot, useViewStore } from '@renderer/stores/view'
+import {
+  BOT_FOLD_ORDER,
+  foldStateRank,
+  useBotFoldStates,
+  useHostBots,
+  type BotFoldState,
+} from './bot-group-hooks'
+import type { RowStatus } from './row-status'
+import { SessionIndicator } from './session-indicator'
+
+interface FoldEntry {
+  bot: BotView
+  away: boolean
+  /** The computer the Bot lives on, which the sidebar's hover layer names. */
+  hostId?: string | null
+}
+
+/** Room between two folded avatars; each avatar's hover box overhangs it by 2 px a side. */
+const FOLD_GAP = 4
+
+/** The most Bots a folded computer heading shows before the rest become +N. */
+const HOST_FOLD_MAX = 4
+
+function subscribeViewAndSessions(listener: () => void): () => void {
+  const unsubView = useViewStore.subscribe(listener)
+  const unsubSessions = useSessionsStore.subscribe(listener)
+  return () => {
+    unsubView()
+    unsubSessions()
+  }
+}
+
+function currentBotId(): string | null {
+  const view = useViewStore.getState()
+  if (view.settings.open) return null
+  if (view.main.kind === 'bot' || view.main.kind === 'bot-edit') return view.main.botId
+  if (view.main.kind !== 'session') return null
+  const active = useSessionsStore.getState().byId[view.main.sessionId]
+  return active?.origin === 'bot_work' ? (active.bot?.botId ?? null) : null
+}
+
+/** The Bot whose page, settings or work session is open, as its row marks it. */
+function useCurrentBotId(): string | null {
+  return useSyncExternalStore(subscribeViewAndSessions, currentBotId, currentBotId)
+}
+
+/** Opens the Bot last open among `botIds`, or the first of them. */
+function openBotPage(botIds: readonly string[]): void {
+  const last = useViewStore.getState().lastViewedSession
+  const id = last?.kind === 'bot' && botIds.includes(last.botId) ? last.botId : botIds[0]
+  if (id) openBot(id)
+}
+
+/** A Bot heading's More menu, which its context menu is too: Import Bot…, Open Bot page. */
+export function BotHeadMenuItems({
+  importHost,
+  botIds,
+}: {
+  /** Where an imported Bot goes; undefined hides Import Bot… while no computer is online. */
+  importHost: string | null | undefined
+  botIds: readonly string[]
+}) {
+  const { t } = useTranslation('bots')
+  return (
+    <DropdownMenuGroup>
+      {importHost !== undefined && (
+        <DropdownMenuItem onClick={() => openImportBotDialog(importHost)}>
+          <MenuGlyph icon={InboxDownloadIcon} />
+          {t('sidebar.menu.importBot')}
+        </DropdownMenuItem>
+      )}
+      <DropdownMenuItem disabled={botIds.length === 0} onClick={() => openBotPage(botIds)}>
+        <MenuGlyph icon={RoboticIcon} />
+        {t('sidebar.menu.openBotPage')}
+      </DropdownMenuItem>
+    </DropdownMenuGroup>
+  )
+}
+
+/** A Bot heading's More button, opening `items`. */
+export function BotHeadMoreButton({
+  items,
+  className,
+  align = 'start',
+  onOpenChange,
+}: {
+  items: ReactNode
+  className: string
+  align?: 'start' | 'end'
+  onOpenChange?: (open: boolean) => void
+}) {
+  const { t } = useTranslation('bots')
+  const [open, setOpen] = useState(false)
+  const [mounted, setMounted] = useState(false)
+  const label = t('sidebar.headMenu')
+  return (
+    <DropdownMenu
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next)
+        if (next) setMounted(true)
+        onOpenChange?.(next)
+      }}
+      onOpenChangeComplete={(next) => {
+        if (!next) setMounted(false)
+      }}
+    >
+      <DropdownMenuTrigger
+        render={
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={label}
+            title={label}
+            className={className}
+          />
+        }
+      >
+        <Glyph icon={MoreHorizontalIcon} size={15} />
+      </DropdownMenuTrigger>
+      {mounted && <DropdownMenuContent align={align}>{items}</DropdownMenuContent>}
+    </DropdownMenu>
+  )
+}
+
+function FoldBadge({ state }: { state: BotFoldState | null }) {
+  if (!state) return null
+  if (state === 'running') {
+    return (
+      <i className="kettu-bot-fold__badge" data-tone="running">
+        <TurnDots phase="working" />
+      </i>
+    )
+  }
+  return <i className="kettu-bot-fold__badge" data-tone={state} />
+}
+
+/**
+ * A row of small avatars in Bot order, each with its state in the corner and the current Bot
+ * ringed. Interactive ones open their Bot and turn the last that does not fit into +N, which
+ * calls `onMore`; inert ones sit inside another control and only show.
+ */
+export function BotFoldAvatars({
+  entries,
+  size,
+  interactive = false,
+  max,
+  onMore,
+}: {
+  entries: readonly FoldEntry[]
+  size: BotAvatarSize
+  interactive?: boolean
+  /** A fixed limit instead of fitting the room the row has. */
+  max?: number
+  onMore?: () => void
+}) {
+  const { t } = useTranslation('bots')
+  const ref = useRef<HTMLSpanElement>(null)
+  const [room, setRoom] = useState<number | null>(null)
+  const states = useBotFoldStates(entries)
+  const current = useCurrentBotId()
+  const shown = entries.length > 0
+
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el || !shown || max !== undefined || typeof ResizeObserver === 'undefined') return
+    const measure = () =>
+      setRoom(Math.max(1, Math.floor((el.clientWidth + FOLD_GAP) / (size + FOLD_GAP))))
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [max, size, shown])
+
+  if (!shown) return null
+  const limit = max ?? room ?? entries.length
+  const shownCount = entries.length > limit ? Math.max(0, limit - 1) : entries.length
+  const more = entries.length - shownCount
+
+  const stateLabel = (state: BotFoldState | null) => {
+    switch (state) {
+      case 'waiting':
+        return t('sidebar.line.needsYou')
+      case 'failed':
+        return t('sidebar.line.failed')
+      case 'running':
+        return t('sidebar.line.working')
+      case 'unread':
+        return t('sidebar.fold.unread')
+      default:
+        return null
+    }
+  }
+  const press = (event: MouseEvent | KeyboardEvent, action: () => void) => {
+    event.stopPropagation()
+    event.preventDefault()
+    action()
+  }
+  const keyPress = (event: KeyboardEvent, action: () => void) => {
+    if (event.key === 'Enter' || event.key === ' ') press(event, action)
+  }
+  const moreLabel = t('sidebar.fold.more', { count: more })
+
+  return (
+    <span
+      ref={ref}
+      className="kettu-bot-fold"
+      data-fit={max === undefined ? '' : undefined}
+      aria-hidden={interactive ? undefined : true}
+      style={{ '--bot-fold-size': `${size}px` } as CSSProperties}
+    >
+      {entries.slice(0, shownCount).map(({ bot, away, hostId }, index) => {
+        const state = states[index] ?? null
+        const label = [bot.name, stateLabel(state)].filter(Boolean).join(' · ')
+        return (
+          <span
+            key={bot.id}
+            role={interactive ? 'button' : undefined}
+            tabIndex={interactive ? -1 : undefined}
+            aria-label={interactive ? label : undefined}
+            data-bot-id={interactive ? bot.id : undefined}
+            data-fold-host={interactive && hostId !== undefined ? hostGroup(hostId) : undefined}
+            data-current={current === bot.id ? '' : undefined}
+            data-off={away || undefined}
+            onPointerDown={interactive ? (event) => event.stopPropagation() : undefined}
+            onClick={interactive ? (event) => press(event, () => openBot(bot.id)) : undefined}
+            onKeyDown={interactive ? (event) => keyPress(event, () => openBot(bot.id)) : undefined}
+            className="kettu-bot-fold__av"
+          >
+            <BotAvatar
+              avatar={bot.avatar}
+              name={bot.name}
+              botId={bot.id}
+              size={size}
+              surface="sidebar"
+              className="kettu-bot-card__avatar"
+            />
+            <FoldBadge state={state} />
+          </span>
+        )
+      })}
+      {more > 0 && (
+        <span
+          role={interactive && onMore ? 'button' : undefined}
+          tabIndex={interactive && onMore ? -1 : undefined}
+          aria-label={interactive ? moreLabel : undefined}
+          title={interactive ? moreLabel : undefined}
+          onPointerDown={interactive ? (event) => event.stopPropagation() : undefined}
+          onClick={interactive && onMore ? (event) => press(event, onMore) : undefined}
+          onKeyDown={interactive && onMore ? (event) => keyPress(event, onMore) : undefined}
+          className="kettu-bot-fold__more"
+        >
+          +{more}
+        </span>
+      )}
+    </span>
+  )
+}
+
+const QUIET_STATUS: RowStatus = {
+  waiting: 0,
+  failed: false,
+  running: false,
+  interrupted: false,
+  background: null,
+  starting: false,
+  unread: false,
+}
+
+/** The strongest of `states` drawn the way a row's end draws it. */
+function BotStrongestState({ state }: { state: BotFoldState }) {
+  const status: RowStatus = {
+    ...QUIET_STATUS,
+    waiting: state === 'waiting' ? 1 : 0,
+    failed: state === 'failed',
+    running: state === 'running',
+    unread: state === 'unread',
+  }
+  return <SessionIndicator status={status} expiring={null} />
+}
+
+/**
+ * What a folded computer heading shows of its Bots: 16 px avatars that open their Bot, then one
+ * state for the whole computer, its sessions' `indicator` or its Bots' strongest, whichever is
+ * stronger.
+ */
+export function HostFoldBots({
+  hostId,
+  away,
+  indicator = null,
+  indicatorRank = BOT_FOLD_ORDER.length,
+}: {
+  hostId: string | null
+  away: boolean
+  /** The sessions' own state, drawn when it is at least as strong as the Bots'. */
+  indicator?: ReactNode
+  /** Where `indicator` stands by `foldStateRank`. */
+  indicatorRank?: number
+}) {
+  const bots = useHostBots(hostId, away)
+  const entries = useMemo(() => bots.map((bot) => ({ bot, away, hostId })), [bots, away, hostId])
+  const states = useBotFoldStates(entries)
+  const strongest = BOT_FOLD_ORDER.find((state) => states.includes(state)) ?? null
+  if (entries.length === 0) return <>{indicator}</>
+  return (
+    <>
+      <BotFoldAvatars entries={entries} size={16} max={HOST_FOLD_MAX} interactive />
+      {strongest && foldStateRank(strongest) < indicatorRank ? (
+        <BotStrongestState state={strongest} />
+      ) : (
+        indicator
+      )}
+    </>
+  )
+}

@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import {
   Cancel01Icon,
   Folder01Icon,
@@ -39,6 +39,7 @@ import {
 import { isFolderMissing, projectFolders, useProjectsStore } from '@renderer/stores/projects'
 import { carryActiveNewSessionDraftToProject } from '@renderer/features/session/new-session/draft-transfer'
 import { chooseNewSessionProject, useViewStore } from '@renderer/stores/view'
+import { openWorktreeSettings } from '@renderer/features/worktrees/worktree-settings-model'
 import {
   availableSuggestedFolders,
   buildProjectUpdatePatch,
@@ -50,11 +51,13 @@ import {
   type FolderValidationError,
 } from './edit-project-model'
 import { EditProjectMcpSection } from './edit-project-mcp'
+import { useProjectWorktreeSettings } from './project-menu-model'
 import { ProjectIconPicker } from './project-icon-picker'
 
 /**
- * Edits a sidebar project's display name, icon, discovered repositories, added source folders,
- * and `.code-workspace` external folder suggestions in one dialog.
+ * Project settings: a sidebar project's display name, icon, discovered repositories, added source
+ * folders, `.code-workspace` external folder suggestions and MCP in one dialog, and the way to its
+ * worktree settings.
  */
 export function EditProjectDialog({
   project,
@@ -67,14 +70,29 @@ export function EditProjectDialog({
   onOpenChange: (open: boolean) => void
   onRequestRemove: (project: Project) => void
 }) {
+  // Worktree settings open once this dialog has closed, so its focus return cannot take theirs.
+  const afterClose = useRef<(() => void) | null>(null)
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      onOpenChangeComplete={(next) => {
+        if (next) return
+        const run = afterClose.current
+        afterClose.current = null
+        run?.()
+      }}
+    >
       <DialogContent showCloseButton={false} className="flex flex-col overflow-hidden">
         {open && (
           <EditProjectForm
             key={project.path}
             project={project}
             onClose={() => onOpenChange(false)}
+            onOpenWorktreeSettings={(target) => {
+              afterClose.current = () => openWorktreeSettings(target)
+              onOpenChange(false)
+            }}
             onRequestRemove={() => {
               onOpenChange(false)
               onRequestRemove(project)
@@ -89,10 +107,12 @@ export function EditProjectDialog({
 function EditProjectForm({
   project,
   onClose,
+  onOpenWorktreeSettings,
   onRequestRemove,
 }: {
   project: Project
   onClose: () => void
+  onOpenWorktreeSettings: (project: Project) => void
   onRequestRemove: () => void
 }) {
   const { t } = useTranslation(['sidebar', 'common'])
@@ -107,6 +127,7 @@ function EditProjectForm({
   const statusMap = useGitStore((s) => s.status)
   const hostId = hostOfPath(project.path)
   const local = hostId === null
+  const worktreeSettings = useProjectWorktreeSettings(liveProject)
   const defaultName = basename(hostPath(project.path))
   const [name, setName] = useState(project.name)
   const [icon, setIcon] = useState<ProjectIcon | null>(() => project.icon ?? null)
@@ -702,6 +723,32 @@ function EditProjectForm({
             refreshNonce={mcpRefreshNonce}
             onClose={onClose}
           />
+
+          {worktreeSettings && (
+            <div className="mt-4.5" data-slot="edit-project-worktrees">
+              <div className="mb-1.5 text-control font-medium text-primary">
+                {t('project.edit.worktreesLabel')}
+              </div>
+              <div className="flex items-center gap-2.5 rounded-[10px] border border-border bg-card px-3 py-2.5">
+                <span className="shrink-0 text-tertiary">
+                  <Glyph icon={GitBranchIcon} size={14} />
+                </span>
+                <p className="min-w-0 flex-1 text-small leading-normal text-tertiary">
+                  {t('project.edit.worktreesHint')}
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={saving || liveProject.missing}
+                  onClick={() => onOpenWorktreeSettings(liveProject)}
+                  className="h-6 shrink-0 px-2 text-small"
+                >
+                  {t('project.edit.worktreeSettings')}
+                </Button>
+              </div>
+            </div>
+          )}
 
           {(folderError || submitError) && (
             <p role="alert" className="mt-2 text-small leading-normal wrap-anywhere text-danger">

@@ -61,12 +61,6 @@
     "resizeView": "Resize section",
     "collapseAllProjects": "Collapse all projects",
     "expandAllProjects": "Expand all projects",
-    "densityShort": {
-      "compact": "S",
-      "comfortable": "M",
-      "detailed": "L"
-    },
-    "densityTooltip": "Row size: {{label}}",
     "signals": {
       "overviewWaiting_one": "{{count}} waiting for you",
       "overviewWaiting_other": "{{count}} waiting for you",
@@ -211,8 +205,7 @@
     "importSessions": "Import sessions…",
     "menu": {
       "newSession": "New session",
-      "newRoutine": "New routine",
-      "edit": "Edit project…",
+      "newRoutine": "New Routine…",
       "pin": "Pin project",
       "unpin": "Unpin project",
       "pinNoProject": "Pin",
@@ -223,10 +216,11 @@
       "sortBy": "Sort by",
       "openInTerminal": "Open in terminal",
       "showIn": "Show in {{name}}",
+      "openWith": "Open with",
       "copyPath": "Copy path",
-      "archiveFinished": "Archive finished sessions ({{count}})",
+      "archiveFinishedLabel": "Archive finished sessions",
       "showArchived": "Show archived",
-      "worktreeSettings": "Worktree settings…",
+      "settings": "Project settings…",
       "archive": "Archive project",
       "remove": "Remove project…"
     },
@@ -239,7 +233,10 @@
     "archivedFinishedSkippedOnly_other": "Skipped {{count}} sessions with running or unverified work",
     "archivedFinishedUndo": "Undo",
     "edit": {
-      "title": "Edit project",
+      "title": "Project settings",
+      "worktreesLabel": "Worktrees",
+      "worktreesHint": "How new worktrees name their branches, what they copy, and what runs in them first.",
+      "worktreeSettings": "Worktree settings…",
       "nameLabel": "Display name",
       "nameHint": "Leave blank to use the folder name ({{name}}).",
       "foldersLabel": "Repositories & folders",
@@ -411,9 +408,6 @@
       "bodyNoSessions": "It leaves the sidebar and can be opened again any time."
     },
     "repos": {
-      "summaryAria_one": "{{count}} repository",
-      "summaryAria_other": "{{count}} repositories",
-      "summaryAriaWithChanges": "{{repos}} repositories, {{changes}} changes",
       "headerCount_one": "{{count}} repository",
       "headerCount_other": "{{count}} repositories",
       "headerWithChanges": "{{repos}} repositories · {{changes}} changes",
@@ -440,9 +434,10 @@
     "empty": "No projects",
     "dropToUngroup": "Drop here to ungroup",
     "menu": {
-      "rename": "Rename",
+      "rename": "Rename…",
       "moveUp": "Move up",
       "moveDown": "Move down",
+      "openProjectInto": "Open project into this group…",
       "newGroup": "New group…",
       "ungroup": "Ungroup"
     },
@@ -482,13 +477,13 @@
     "stop": "Stop",
     "retry": "Retry",
     "pin": "Pin",
-    "pinProject": "Pin in project",
+    "pinProject": "Pin to project top",
     "pinGlobal": "Pin globally",
     "pinnedInProject": "Pinned in project",
     "unpin": "Unpin",
     "markUnread": "Mark as unread",
     "markRead": "Mark as read",
-    "fork": "Fork",
+    "fork": "Fork as new session",
     "openPullRequest": "Open pull request #{{number}}",
     "pullRequests": "Pull requests",
     "showIn": "Show in {{name}}",
@@ -1032,11 +1027,6 @@
     "cancel": "Cancel",
     "undo": "Undo"
   },
-  "list": {
-    "showMore_one": "Show {{count}} more",
-    "showMore_other": "Show {{count}} more",
-    "showLess": "Show less"
-  },
   "card": {
     "cache": "Prompt cache",
     "cacheNone": "None",
@@ -1208,5 +1198,28 @@
     "reposChanged_one": "{{count}} git repo · {{changes}} changed files",
     "reposChanged_other": "{{count}} git repos · {{changes}} changed files",
     "group": "Group"
+  },
+  "rowMenu": {
+    "thisComputer": "This computer",
+    "onHost": "on {{name}}",
+    "copy": "Copy",
+    "copyResume": "Resume command",
+    "copySessionId": "Session ID",
+    "more": "More",
+    "sort": "Sort",
+    "sortProjects": "Projects",
+    "sortSessions": "Sessions in a project",
+    "runningFirst": "Running sessions first",
+    "showOnly": "Show only",
+    "collapseAllProjects": "Collapse all projects",
+    "newProjectGroup": "New project group…",
+    "importSessions": "Import sessions…",
+    "openProject": "Open project…",
+    "pickHost": "Open project on which computer",
+    "showOnlyHost": "Show only this computer",
+    "hostSettings": "Computer settings…",
+    "clearFilter": "Clear filter",
+    "showMore": "Show {{count}} more",
+    "showLess": "Collapse"
   }
 }

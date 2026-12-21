@@ -16,7 +16,6 @@ import {
   isProjectRepository,
   mergeRepositoryItems,
   selectHoverCardRepositories,
-  statusChangedCount,
   summarizeProjectRepositories,
   type MergedRepositoryItem,
 } from '@renderer/stores/project-repos'
@@ -36,67 +35,6 @@ const REPO_CARD_GLIDE: GlideFillOptions = {
 function attachRepoCardGlide(el: HTMLDivElement | null): (() => void) | void {
   if (!el || !supportsFineHover()) return
   return attachGlideFill(el, REPO_CARD_GLIDE)
-}
-
-/**
- * Compact multi-repository summary displayed in the sidebar project row end slot:
- * always visible for projects with 2+ repositories and fades out on hover for row tools.
- */
-export function ProjectRepoSummaryBadge({ project }: { project: Project }) {
-  const { t } = useTranslation('sidebar')
-  const summaries = useGitStore((s) => s.repositories[project.path])
-  // Read live status counts only for this project's known repository roots.
-  const repoRoots = useMemo(
-    () => (project.repositories ?? []).filter((r) => r.git && !r.missing).map((r) => r.path),
-    [project.repositories],
-  )
-  const liveSignature = useGitStore((s) =>
-    repoRoots
-      .map((root) => (s.status[root]?.repo ? statusChangedCount(s.status[root]) : -1))
-      .join(','),
-  )
-
-  const { repoCount, totalChanges } = useMemo(() => {
-    const liveCounts = liveSignature ? liveSignature.split(',').map(Number) : []
-    const summaryByRoot = new Map((summaries ?? []).map((item) => [item.root, item]))
-    let changes = 0
-    for (let i = 0; i < repoRoots.length; i++) {
-      const root = repoRoots[i]!
-      const live = liveCounts[i]
-      if (live !== undefined && live >= 0) changes += live
-      else changes += summaryByRoot.get(root)?.changed ?? 0
-    }
-    return { repoCount: repoRoots.length, totalChanges: changes }
-  }, [repoRoots, summaries, liveSignature])
-
-  if (repoCount <= 1) return null
-
-  const label =
-    totalChanges > 0
-      ? t('project.repos.summaryAriaWithChanges', { repos: repoCount, changes: totalChanges })
-      : t('project.repos.summaryAria', { count: repoCount })
-
-  return (
-    <span
-      data-project-repo-summary=""
-      aria-label={label}
-      className="inline-flex shrink-0 items-center gap-1 rounded-md px-1 py-0.5 text-hint font-medium text-(--faint) tabular"
-    >
-      <Glyph icon={Layers01Icon} size={12} className="shrink-0" />
-      <span>{repoCount}</span>
-      {totalChanges > 0 && (
-        <>
-          <span aria-hidden className="opacity-55">
-            ·
-          </span>
-          <span className="inline-flex items-center gap-0.75">
-            <i aria-hidden className="inline-block size-1.25 rounded-full bg-limit-warn" />
-            <span>{totalChanges}</span>
-          </span>
-        </>
-      )}
-    </span>
-  )
 }
 
 /**

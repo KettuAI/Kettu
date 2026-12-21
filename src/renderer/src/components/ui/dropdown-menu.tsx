@@ -11,6 +11,7 @@ import { menuCollisionPadding } from '@renderer/lib/platform'
 import { useOverlayControl } from '@renderer/stores/back-layers'
 import { useOverlayRoot } from '@renderer/stores/overlays'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
+import { MenuScrollThumb, useMenuLook } from '@renderer/components/ui/menu-look'
 
 function DropdownMenu({ open, defaultOpen, onOpenChange, ...props }: MenuPrimitive.Root.Props) {
   const ctrl = useOverlayControl(open, defaultOpen, onOpenChange)
@@ -61,6 +62,7 @@ function DropdownMenuContent({
     restOnChecked?: boolean
   }) {
   const protectedContainer = useProtectedContainer()
+  const look = useMenuLook()
   return (
     <MenuPrimitive.Portal container={protectedContainer ?? undefined}>
       <HostPopoverTopLayer>
@@ -78,6 +80,7 @@ function DropdownMenuContent({
           <MenuPrimitive.Popup
             data-slot="dropdown-menu-content"
             data-kettu-slot="popover"
+            data-menu-look={look === 'kettu' ? 'kettu' : undefined}
             data-overlay-layer=""
             className={cn(
               'relative z-50 max-h-(--available-height) min-w-40 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-xl bg-popover p-1.25 text-popover-foreground shadow-menu transition-[opacity,transform] duration-(--duration-fast) ease-standard outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:overflow-hidden data-closed:fade-out-0 data-closed:zoom-out-95',
@@ -87,6 +90,7 @@ function DropdownMenuContent({
           >
             <GlideHighlight rest={restOnChecked ? '[data-checked]' : undefined} />
             {children}
+            {look === 'kettu' && <MenuScrollThumb />}
           </MenuPrimitive.Popup>
         </MenuPrimitive.Positioner>
       </HostPopoverTopLayer>

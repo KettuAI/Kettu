@@ -43,30 +43,29 @@
     "emptyInline": "· 暂无",
     "newShort": "新建",
     "add": "新建 Bot",
-    "importBot": "导入 Bot",
     "empty": "创建一个常驻 Bot，统一承接 Telegram、飞书、GitHub 与定时任务，并按需跨项目或跨电脑调度工作会话。",
     "pendingHost": "{{count}} 条离线待办",
     "subReady": "常驻就绪",
     "subNeedsYou": "{{count}} 项等你拍板",
     "openNeedsYou": "查看待处理项",
     "subWorking": "{{count}} 个会话处理中",
-    "runningCount_other": "{{count}} 个 Bot 会话运行中",
     "newOn": "新建 Bot…",
     "newOnHostTitle": "选择电脑",
     "newChatIn": "在 {{name}} 中新建对话",
     "assign": "交代给 {{name}}",
-    "density": {
-      "compact": "紧凑 (S)",
-      "comfortable": "舒适 (M)",
-      "detailed": "详览 (L)"
+    "headMenu": "Bot 菜单",
+    "fold": {
+      "more_other": "另外 {{count}} 个 Bot，点开分区",
+      "unread": "未读"
     },
     "menu": {
       "edit": "编辑 Bot…",
-      "rowSize": "行尺寸",
       "showIn": "在{{name}}中显示工作区",
       "export": "导出 Bot…",
       "exportedToast": "已导出「{{name}}」",
-      "delete": "删除 Bot…"
+      "delete": "删除 Bot…",
+      "importBot": "导入 Bot…",
+      "openBotPage": "打开 Bot 页"
     },
     "chatCount_other": "{{count}} 个对话",
     "toggleChats": "展开或收起 {{name}} 的 {{count}} 个对话",

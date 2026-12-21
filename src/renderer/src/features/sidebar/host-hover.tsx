@@ -48,7 +48,7 @@ import { ProjectReposCard } from './project-repos-card'
 const REST_MS = 500
 const CLOSE_MS = 150
 const ROWS =
-  '.kettu-bot-row[data-bot-id], [data-project-row], .kettu-pg-head-row, [data-sidebar-row][data-session-id], [data-task-id]'
+  '.kettu-bot-row[data-bot-id], .kettu-bot-fold__av[data-bot-id], [data-project-row], .kettu-pg-head-row, [data-sidebar-row][data-session-id], [data-task-id]'
 
 type HoverKind = 'bot' | 'project' | 'group' | 'session' | 'task'
 
@@ -66,7 +66,7 @@ function hostIdOfKey(key: string): string | null {
 }
 
 function resolveRow(row: Element): Hovered | null {
-  const kind: HoverKind = row.matches('.kettu-bot-row')
+  const kind: HoverKind = row.matches('.kettu-bot-row, .kettu-bot-fold__av')
     ? 'bot'
     : row.matches('[data-project-row]')
       ? 'project'
@@ -83,7 +83,10 @@ function resolveRow(row: Element): Hovered | null {
         : kind === 'task'
           ? (row.getAttribute('data-task-id') ?? '')
           : (row.getAttribute('data-session-id') ?? '')
-  const marked = row.closest('[data-row-host]')?.getAttribute('data-row-host')
+  // A folded section's avatar names its own computer; the heading it sits in has none.
+  const marked =
+    row.getAttribute('data-fold-host') ??
+    row.closest('[data-row-host]')?.getAttribute('data-row-host')
   if (marked) return { row, kind, hostId: hostIdOfKey(marked), id }
   if (kind === 'session') {
     const summary = useSessionsStore.getState().byId[id]

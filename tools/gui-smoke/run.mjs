@@ -209,10 +209,16 @@ async function walkPages() {
 
 async function walkSessionImport() {
   await step('session-import: open', async () => {
-    if (sidebar === 'activity') {
-      const head = page.locator('[data-view="projects"] .kettu-ab-view__head').first()
-      await head.hover()
-    }
+    // Import sessions… lives in the Projects heading's More menu.
+    const head = page
+      .locator(
+        sidebar === 'activity'
+          ? '[data-view="projects"] .kettu-ab-view__head'
+          : '.kettu-projects-label',
+      )
+      .first()
+    await head.hover()
+    await head.locator('[data-heading-more]').first().click()
     const trigger = page.locator('[data-import-sessions-trigger]').first()
     await trigger.waitFor()
     await trigger.click()

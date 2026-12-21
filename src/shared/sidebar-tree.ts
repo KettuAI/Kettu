@@ -47,11 +47,11 @@ export interface SidebarRowToolsMetrics {
 export function sidebarRowToolCount({
   renaming,
   canArchive,
-  canPin,
+  canPin = false,
 }: {
   renaming: boolean
   canArchive: boolean
-  canPin: boolean
+  canPin?: boolean
 }): SidebarRowToolCount | undefined {
   if (renaming) return undefined
   return (1 + Number(canArchive) + Number(canPin)) as SidebarRowToolCount

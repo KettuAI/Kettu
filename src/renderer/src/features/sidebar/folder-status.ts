@@ -48,7 +48,8 @@ export function folderStatusCounts(
 
 /**
  * Aggregated status for a project folder header. Returns null while the folder is expanded, while
- * its host is unreachable, or when no session or task inside is running or needs attention.
+ * its host is unreachable, or when no session or task inside is running or needs attention. `row`
+ * names the one state a folded row shows: waiting, then failed, then running work, then unread.
  */
 export function collapsedFolderStatus(
   nodes: readonly SessionNode[],
@@ -80,7 +81,7 @@ export function collapsedFolderStatus(
     hasRunning: collected.hasRunning,
     row: {
       waiting: collected.counts.waiting,
-      failed: !collected.hasRunning && collected.counts.failed > 0,
+      failed: collected.counts.failed > 0,
       running: activeRunning,
       interrupted: !collected.hasRunning && collected.counts.interrupted > 0,
       background,

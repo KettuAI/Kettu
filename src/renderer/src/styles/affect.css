@@ -864,9 +864,6 @@
   background: var(--status-dot-active);
   box-shadow: 0 0 0 var(--border-width-strong) var(--bg-sidebar);
 }
-.kettu-bot-section-running {
-  transition: opacity var(--duration-fast) ease;
-}
 .ui-as.ui-as .ui-as-side__item:hover {
   background: var(--sidebar-item-hover-bg);
   color: var(--sidebar-item-hover-fg);
@@ -1081,8 +1078,8 @@
   margin-left: -1px;
 }
 /* While a project folder shows all rows, stick its header to the top of the sidebar scroller with
-   an opaque sidebar ground, a bottom hairline only while stuck, and a compact Show less button
-   before the hover tools without shifting layout or dodging the pointer. */
+   an opaque sidebar ground and a bottom hairline only while stuck. Its tools overlay the row end as
+   on every other row; Collapse is the last row of the list. */
 .ui-as.ui-as .ui-as-chat-folder-row[data-sticky] {
   position: sticky;
   top: 0;
@@ -1108,43 +1105,10 @@
 .ui-as.ui-as .ui-as-chat-folder-row[data-sticky] > .ui-as-chat-folder {
   position: relative;
   z-index: 1;
-  padding-right: 6px;
   background: transparent;
 }
-.ui-as.ui-as .ui-as-chat-folder-row[data-sticky] .kettu-row-end {
-  min-width: 0;
-}
-.ui-as.ui-as .ui-as-chat-folder-row[data-sticky] .kettu-row-end[data-empty] {
-  display: none;
-}
 .ui-as.ui-as .ui-as-chat-folder-row[data-sticky] > .ui-as-chat-row__tools {
-  position: relative;
-  top: auto;
-  right: auto;
-  z-index: 1;
-  flex: none;
-  padding-right: 4px;
-}
-.kettu-folder-show-less {
-  position: relative;
-  z-index: 1;
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  height: 20px;
-  margin-right: 4px;
-  padding: 0 7px;
-  border-radius: 6px;
-  background: var(--bg-hover);
-  font-size: 11.5px;
-  line-height: 1;
-  white-space: nowrap;
-  color: var(--text-secondary);
-  transition: color var(--duration-fast) ease;
-}
-.kettu-folder-show-less:hover {
-  color: var(--fill-ink);
+  z-index: 2;
 }
 @media (hover: none), (pointer: coarse), (max-width: 719px) {
   /* An empty status slot leaves row content and badges flush against the always-visible tools. */
@@ -1181,14 +1145,6 @@
     opacity: 0;
     pointer-events: none;
     transition: none;
-  }
-  .ui-as.ui-as .ui-as-chat-folder-row[data-sticky] > .ui-as-chat-row__tools {
-    pointer-events: none;
-  }
-  .ui-as.ui-as
-    .ui-as-chat-folder-row[data-sticky]:is(:hover, :has(:focus-visible), [data-menu])
-    > .ui-as-chat-row__tools {
-    pointer-events: auto;
   }
   /* Trailing tool-bar reservation inside the 6 px row padding: 1 tool (28 px) -> 26 px,
      2 tools (54 px) -> 52 px, 3 tools (80 px) -> 78 px, leaving 4 px clearance before More. */
@@ -1321,10 +1277,8 @@
   .ui-as-chat-folder__arrow,
   .kettu-host-pill,
   .kettu-draft-tag,
-  .kettu-bot-section-running,
-  .kettu-bot-size-tool,
+  .kettu-bots-head__tools,
   .kettu-bot-row__top-end,
-  .kettu-folder-show-less,
   .kettu-projects-view,
   .kettu-projects-toggle-all,
   .kettu-view-popover__radio,
@@ -1354,10 +1308,8 @@
     .ui-as-chat-folder__arrow,
     .kettu-host-pill,
     .kettu-draft-tag,
-    .kettu-bot-section-running,
-    .kettu-bot-size-tool,
+    .kettu-bots-head__tools,
     .kettu-bot-row__top-end,
-    .kettu-folder-show-less,
     .kettu-projects-view,
     .kettu-projects-toggle-all,
     .kettu-view-popover__radio,
@@ -1612,142 +1564,6 @@ li[data-row-exit='dust'] > * {
   align-items: center;
   gap: calc(2px * var(--spacing-scale));
 }
-.kettu-projects-view {
-  flex: none;
-  margin: -4px 0;
-  opacity: 0;
-  transition:
-    opacity var(--duration-fast) ease,
-    background-color var(--duration-fast) ease,
-    color var(--duration-fast) ease;
-}
-.kettu-projects-label:is(:hover, :has(:focus-visible), [data-menu]) .kettu-projects-view,
-.kettu-projects-view[data-active] {
-  opacity: 1;
-}
-.kettu-projects-view[data-active] {
-  background: var(--control-on-tint);
-  color: var(--control-on);
-}
-.kettu-projects-view[data-active]:hover,
-.kettu-projects-view[data-active][aria-expanded='true'] {
-  background: color-mix(in srgb, var(--control-on) 14%, transparent);
-  color: var(--control-on);
-}
-/* Sidebar View panel popover (~236px, standard menu surface) with sort, active-first switch, and status chips. */
-.kettu-view-popover {
-  width: 236px;
-  gap: 0;
-  padding: 5px;
-}
-.kettu-view-popover__section {
-  display: flex;
-  flex-direction: column;
-}
-.kettu-view-popover__label {
-  display: flex;
-  align-items: center;
-  height: 26px;
-  padding: 0 8px;
-  font-size: var(--text-small);
-  font-weight: var(--weight-medium);
-  color: var(--text-secondary);
-  user-select: none;
-}
-.kettu-view-popover__radio {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: var(--row-height);
-  padding: 4px 8px;
-  border-radius: 8px;
-  font-size: var(--text-menu);
-  line-height: 18px;
-  color: var(--text-primary);
-  cursor: default;
-  outline: none;
-  user-select: none;
-  transition: background-color var(--duration-fast) ease;
-}
-.kettu-view-popover__radio:hover,
-.kettu-view-popover__radio:focus-visible {
-  background: var(--bg-hover);
-}
-.kettu-view-popover__check {
-  display: grid;
-  flex: none;
-  place-items: center;
-  color: var(--text-primary);
-}
-.kettu-view-popover__sep {
-  margin: 5px 3px;
-  height: var(--hairline);
-  background: var(--border-soft);
-}
-.kettu-view-popover__switch-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: var(--row-height);
-  padding: 5px 8px;
-  border-radius: 8px;
-  cursor: default;
-  transition: background-color var(--duration-fast) ease;
-}
-.kettu-view-popover__switch-row:hover {
-  background: var(--bg-hover);
-}
-.kettu-view-popover__switch-label {
-  min-width: 0;
-  flex: 1;
-  font-size: var(--text-menu);
-  line-height: 1.3;
-  color: var(--text-primary);
-  user-select: none;
-}
-.kettu-view-popover__chips {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 7px 6px;
-}
-.kettu-view-chip {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 24px;
-  padding: 0 7px;
-  border-radius: 7px;
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
-  font-size: var(--text-small);
-  font-weight: var(--weight-medium);
-  line-height: 1;
-  white-space: nowrap;
-  cursor: default;
-  outline: none;
-  user-select: none;
-  transition:
-    background-color var(--duration-fast) ease,
-    color var(--duration-fast) ease;
-}
-.kettu-view-chip:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-.kettu-view-chip:focus-visible {
-  box-shadow: 0 0 0 1.5px var(--control-on);
-}
-.kettu-view-chip[data-active] {
-  background: var(--control-on-tint);
-  color: var(--control-on);
-}
-.kettu-view-chip[data-active]:hover {
-  background: color-mix(in srgb, var(--control-on) 14%, transparent);
-  color: var(--control-on);
-}
 /* 26px active status filter bar rendered under the Projects header while any status filter is on. */
 .kettu-filter-bar {
   display: flex;
@@ -1981,21 +1797,17 @@ li[data-row-exit='dust'] > * {
 .kettu-host-head > .kettu-add-project {
   margin-right: 4px;
 }
-.kettu-host-head > .kettu-import-bot {
-  flex: none;
-  margin-right: 2px;
-}
 /* 折叠侧边栏窄轨下隐藏标题行附加操作与展开子列表。 */
 .ui-as-app[data-collapsed] .kettu-add-project,
-.ui-as-app[data-collapsed] .kettu-import-bot,
+.ui-as-app[data-collapsed] .kettu-bots-head__tools,
+.ui-as-app[data-collapsed] .kettu-bots-head__count,
+.ui-as-app[data-collapsed] .kettu-projects-label__count,
+.ui-as-app[data-collapsed] .kettu-bot-fold,
 .ui-as-app[data-collapsed] .kettu-locate-session,
 .ui-as-app[data-collapsed] .kettu-projects-view,
 .ui-as-app[data-collapsed] .kettu-filter-bar,
 .ui-as-app[data-collapsed] .kettu-projects-toggle-all,
-.ui-as-app[data-collapsed] .kettu-folder-show-less,
 .ui-as-app[data-collapsed] .kettu-draft-tag,
-.ui-as-app[data-collapsed] .kettu-bot-size-tool,
-.ui-as-app[data-collapsed] .kettu-bot-section-running,
 .ui-as-app[data-collapsed] .kettu-bot-row__expand,
 .ui-as-app[data-collapsed] .kettu-bot-subchats,
 .ui-as-app[data-collapsed] .kettu-pg-head-row,
@@ -2020,63 +1832,163 @@ li[data-row-exit='dust'] > * {
   + .kettu-pg-project-slot {
   margin-top: 0;
 }
-/* Bots 分区标题栏右侧的行尺寸切换按钮，交互与 Pinned 排序按钮一致：平时隐身，悬停或开菜单时浮现。 */
+/* A Bot heading: name and count at rest; on hover More then New follow, after the folded avatars. */
 .kettu-bots-head {
   position: relative;
 }
-.kettu-bot-size-tool {
+.kettu-bots-head__count,
+.kettu-projects-label__count {
   flex: none;
-  margin: -4px 2px -4px 0;
-  opacity: 0;
-  transition:
-    opacity var(--duration-fast) ease,
-    background-color var(--duration-fast) ease,
-    color var(--duration-fast) ease;
+  margin-left: 4px;
+  color: var(--faint);
+  font-weight: var(--weight-normal);
+  font-variant-numeric: tabular-nums;
 }
-.kettu-host-head:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-size-tool {
-  opacity: 1;
+.kettu-bots-head__tools {
+  display: none;
+  flex: none;
+  align-items: center;
+  margin: -4px 2px -4px auto;
+}
+.kettu-bots-head:is(:hover, :has(:focus-visible), [data-menu]) > .kettu-bots-head__tools {
+  display: inline-flex;
 }
 @media (hover: none), (pointer: coarse), (max-width: 719px) {
-  .kettu-bot-size-tool {
-    opacity: 1;
+  .kettu-bots-head > .kettu-bots-head__tools {
+    display: inline-flex;
   }
 }
-/* Overlay the hover-only size button on fine-pointer desktops in single-host Bots header so the
-   collapsed running indicator aligns flush with the trailing action instead of leaving a 26px gap. */
-@media (hover: hover) and (pointer: fine) and (min-width: 720px) {
-  .kettu-host-head.kettu-bots-head > .kettu-bot-size-tool {
-    position: absolute;
-    top: 50%;
-    right: 4px;
-    margin: 0;
-    translate: 0 -50%;
-    pointer-events: none;
+.kettu-bots-head[data-folded] > .kettu-host-label.kettu-side-label {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 0;
+}
+.kettu-bots-head > .kettu-bot-fold {
+  margin: -4px 4px -4px 6px;
+}
+.kettu-bots-head > .kettu-bot-fold + .kettu-bots-head__tools {
+  margin-left: 0;
+}
+/* The activity bar's folded Bot view: the avatars take the room after the name, tools follow them. */
+.kettu-ab-view__head:has(> .kettu-bot-fold) > .kettu-ab-view__toggle {
+  flex: 0 1 auto;
+}
+.kettu-ab-view__head > .kettu-bot-fold {
+  margin: 0 4px 0 6px;
+}
+.kettu-ab-view__head:has(> .kettu-bot-fold) > .kettu-ab-view__tools {
+  display: none;
+  margin-left: 0;
+}
+.kettu-ab-view:is(:hover, :focus-within, [data-hot])
+  > .kettu-ab-view__head:has(> .kettu-bot-fold)
+  > .kettu-ab-view__tools {
+  display: flex;
+}
+@media (hover: none), (pointer: coarse), (max-width: 719px) {
+  .kettu-ab-view__head:has(> .kettu-bot-fold) > .kettu-ab-view__tools {
+    display: flex;
   }
-  .kettu-host-head.kettu-bots-head:has(> .kettu-add-project) > .kettu-bot-size-tool {
-    right: 30px;
-  }
-  .kettu-host-head.kettu-bots-head:has(> .kettu-import-bot):has(> .kettu-add-project)
-    > .kettu-bot-size-tool {
-    right: 54px;
-  }
-  .kettu-host-head.kettu-bots-head:has(> .kettu-import-bot):not(:has(> .kettu-add-project))
-    > .kettu-bot-size-tool {
-    right: 28px;
-  }
-  .kettu-host-head.kettu-bots-head:is(:hover, :has(:focus-visible), [data-menu])
-    > .kettu-bot-size-tool {
-    pointer-events: auto;
-  }
-  .kettu-bots-head:has(> .kettu-bot-size-tool):is(:hover, :has(:focus-visible), [data-menu])
-    .kettu-bot-section-running {
-    opacity: 0;
-    transition: none;
-  }
+}
+/* Folded Bots as a row of small avatars, each with its strongest state in the corner. */
+.kettu-bot-fold {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.kettu-bot-fold[data-fit] {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.kettu-bot-fold:not([data-fit]) {
+  flex: none;
+  gap: 2px;
+}
+.kettu-bot-fold__av {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: calc(var(--bot-fold-size) + 4px);
+  height: calc(var(--bot-fold-size) + 4px);
+  margin: 0 -2px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  transition: background-color var(--duration-fast) ease;
+}
+.kettu-bot-fold:not([data-fit]) .kettu-bot-fold__av {
+  margin: 0 -1px;
+}
+.kettu-bot-fold__av[role='button']:hover {
+  background: var(--hover);
+}
+.kettu-bot-fold__av[role='button']:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px var(--shell-accent);
+}
+.kettu-bot-fold__av[data-current] > .kettu-bot-card__avatar {
+  box-shadow:
+    0 0 0 1.5px var(--bg-sidebar),
+    0 0 0 3px var(--shell-accent);
+}
+.kettu-bot-fold__av[data-off] {
+  opacity: 0.45;
+}
+.kettu-bot-fold__badge {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--bg-sidebar);
+}
+.kettu-bot-fold__badge[data-tone='waiting'] {
+  background: var(--attention-dot);
+}
+.kettu-bot-fold__badge[data-tone='failed'] {
+  background: var(--status-dot-error);
+}
+.kettu-bot-fold__badge[data-tone='unread'] {
+  background: var(--status-dot-unread);
+}
+.kettu-bot-fold__badge[data-tone='running'] {
+  right: -3px;
+  bottom: -3px;
+  display: grid;
+  place-items: center;
+  width: 13px;
+  height: 13px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--bg-sidebar);
+  box-shadow: none;
+}
+.kettu-bot-fold__badge[data-tone='running'] > * {
+  scale: 0.8;
+}
+.kettu-bot-fold__more {
+  display: grid;
+  flex: none;
+  place-items: center;
+  min-width: calc(var(--bot-fold-size) + 4px);
+  height: var(--bot-fold-size);
+  margin: 0 -2px;
+  padding: 0 4px;
+  border-radius: calc(var(--radius) * 2 / 3);
+  background: var(--chip);
+  color: var(--muted);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+.kettu-bot-fold__more[role='button']:hover {
+  color: var(--ink);
 }
 /*
- * Bots in the sidebar: flat two-line rows drawn like session rows. The avatar (sized in
- * bot-group.tsx) is exactly as tall as the name line, the gap and the status line at each density:
- * S 32 = 17 + 1 + 14, M 38 = 19 + 2 + 17, L 44 = 21 + 3 + 20.
+ * Bots in the sidebar: flat two-line rows drawn like session rows, in one size. The avatar (sized
+ * in bot-group.tsx) is exactly as tall as the name line, the gap and the status line: 38 = 19 + 2 +
+ * 17.
  */
 .kettu-bot-list {
   --bot-pad-y: 8px;
@@ -2089,24 +2001,6 @@ li[data-row-exit='dust'] > * {
   --bot-msg-size: 12px;
   --bot-msg-lh: 17px;
   --bot-expand-h: 17px;
-}
-.kettu-bot-list[data-density='compact'] {
-  --bot-pad-y: 6px;
-  --bot-avatar-col: 32px;
-  --bot-line-gap: 1px;
-  --bot-name-size: 13px;
-  --bot-name-lh: 17px;
-  --bot-msg-lh: 14px;
-}
-.kettu-bot-list[data-density='detailed'] {
-  --bot-pad-y: 10px;
-  --bot-avatar-col: 44px;
-  --bot-line-gap: 3px;
-  --bot-name-size: 14px;
-  --bot-name-lh: 21px;
-  --bot-msg-size: 12.5px;
-  --bot-msg-lh: 20px;
-  --bot-expand-h: 20px;
 }
 .kettu-bot-rows {
   gap: calc(2px * var(--spacing-scale));
@@ -2146,26 +2040,15 @@ li[data-row-exit='dust'] > * {
   right: 4px;
   translate: none;
 }
-.kettu-bot-list[data-density='compact'] .kettu-bot-row > .ui-as-chat-row__tools {
-  top: 50%;
-  translate: 0 -50%;
-}
 .kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__top-end {
   opacity: 0;
 }
-/* Fade trailing text under hover tools on fine-pointer desktops; compact rows center the tools
-   across both lines, so the summary line gets the same static mask as session rows. */
+/* Fade the name line's end under the hover tools on fine-pointer desktops. */
 @media (hover: hover) and (pointer: fine) and (min-width: 720px) {
-  .kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__head,
-  .kettu-bot-list[data-density='compact']
-    .kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu])
-    .kettu-bot-row__sub {
+  .kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__head {
     mask-image: linear-gradient(to right, black calc(100% - 66px), transparent calc(100% - 50px));
   }
-  .kettu-bot-row[data-away]:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__head,
-  .kettu-bot-list[data-density='compact']
-    .kettu-bot-row[data-away]:is(:hover, :has(:focus-visible), [data-menu])
-    .kettu-bot-row__sub {
+  .kettu-bot-row[data-away]:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__head {
     mask-image: linear-gradient(to right, black calc(100% - 40px), transparent calc(100% - 24px));
   }
   .kettu-bot-row > .ui-as-chat-row__tools {
@@ -16376,13 +16259,17 @@ body[data-sidebar-sorting]
     opacity: 0;
     transition: none;
   }
+  /* A long name stops short of the More and New tools that overlay the row end. */
+  .kettu-pg-head-row:is(:hover, :has(:focus-visible), [data-menu]) > .kettu-pg-head {
+    padding-right: 58px;
+  }
 }
 @media (hover: none), (pointer: coarse), (max-width: 719px) {
   .kettu-pg-head__tools {
     opacity: 1;
   }
   .kettu-pg-head {
-    padding-right: 30px;
+    padding-right: 56px;
   }
 }
 .kettu-pg-rename {

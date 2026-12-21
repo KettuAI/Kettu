@@ -37,6 +37,9 @@ export type SessionMenuItem =
   | 'newInWorktree'
   | 'newSubSession'
   | 'subagents'
+  | 'pinMenu'
+  | 'worktreeMenu'
+  | 'copyMenu'
   | 'referenceInConversation'
   | 'openInSplit'
   | 'pullRequest'
@@ -264,24 +267,7 @@ export function sessionMenuGroups(
     return groups.filter((group) => group.length > 0)
   }
   const topLevel = summary.parentId === null && summary.origin !== 'task'
-  const pinScope = sessionPinScope({
-    pinnedAt: summary.pinnedAt ?? null,
-    pinScope: summary.pinScope,
-    scratch: summary.scratch ?? false,
-  })
-  const pinItems: SessionMenuItem[] = !topLevel
-    ? []
-    : supportsProjectPin({
-          parentId: summary.parentId,
-          origin: summary.origin,
-          scratch: summary.scratch ?? false,
-        })
-      ? pinScope === 'project'
-        ? ['unpin', 'pinGlobal']
-        : pinScope === 'global'
-          ? ['unpin', 'pinProject']
-          : ['pinProject', 'pinGlobal']
-      : ['pin']
+  const pinItems = sessionPinItems(summary)
   const canArchive = canArchiveSession(summary)
   const { status } = summary
   const forks: SessionMenuItem[] =
@@ -298,6 +284,46 @@ export function sessionMenuGroups(
   ]
   const recovery: SessionMenuItem[] =
     !running && (status === 'failed' || status === 'auth_required') ? ['retry'] : []
+  if (place === 'row') {
+    // The row menu keeps one level within 14 rows: the pin, worktree and copy choices sit in
+    // submenus, and the rare items show only when they apply.
+    const worktreeItems = rowWorktreeItems({
+      topLevel,
+      canFork,
+      worktree,
+      newInWorktree,
+      removeWorktree,
+    })
+    const groups: SessionMenuItem[][] = [
+      running ? ['stop'] : recovery,
+      [...(pinItems.length > 1 ? (['pinMenu'] as const) : pinItems), 'unread', 'rename'],
+      [
+        ...(topLevel && summary.origin === 'user' && !current
+          ? (['referenceInConversation'] as const)
+          : []),
+        ...(shown ? [] : (['openInSplit'] as const)),
+        ...((summary.prs?.length ?? (summary.pr ? 1 : 0)) > 0 ? (['pullRequest'] as const) : []),
+        'showInFolder',
+      ],
+      [
+        ...(topLevel && canFork ? (['fork'] as const) : []),
+        ...newSubSession,
+        ...(subagents ? (['subagents'] as const) : []),
+        ...(worktreeItems.length > 0 ? (['worktreeMenu'] as const) : []),
+        'copyMenu',
+        'exportConversation',
+      ],
+      ['closeTerminals', ...(canArchive ? (['archive'] as const) : []), 'delete'],
+    ]
+    const hidden = new Set<SessionMenuItem>([
+      ...(local ? [] : (['showInFolder'] as const)),
+      ...(terminal && hasTerminals ? [] : (['closeTerminals'] as const)),
+      ...(rename ? [] : (['rename'] as const)),
+    ])
+    return groups
+      .map((group) => group.filter((item) => !hidden.has(item)))
+      .filter((group) => group.length > 0)
+  }
   const groups: SessionMenuItem[][] =
     place === 'more'
       ? [
@@ -347,6 +373,70 @@ export function sessionMenuGroups(
   return groups
     .map((group) => group.filter((item) => !missing.has(item)))
     .filter((group) => group.length > 0)
+}
+
+/**
+ * A top-level session's pin choices: both scopes for a session in a project, the one it lacks
+ * beside Unpin once pinned, and a plain Pin or Unpin where only the global scope exists.
+ */
+export function sessionPinItems(
+  summary: Pick<SessionSummary, 'parentId' | 'origin'> & {
+    pinnedAt?: number | null
+    pinScope?: SessionPinScope
+    scratch?: boolean
+  },
+): SessionMenuItem[] {
+  if (summary.parentId !== null || summary.origin === 'task') return []
+  const scratch = summary.scratch ?? false
+  if (!supportsProjectPin({ parentId: summary.parentId, origin: summary.origin, scratch })) {
+    return ['pin']
+  }
+  const scope = sessionPinScope({
+    pinnedAt: summary.pinnedAt ?? null,
+    pinScope: summary.pinScope,
+    scratch,
+  })
+  return scope === 'project'
+    ? ['unpin', 'pinGlobal']
+    : scope === 'global'
+      ? ['unpin', 'pinProject']
+      : ['pinProject', 'pinGlobal']
+}
+
+/** What the row menu's Worktree submenu holds: the forks and new sessions that share it, and removing it. */
+export function rowWorktreeItems({
+  topLevel,
+  canFork,
+  worktree,
+  newInWorktree,
+  removeWorktree,
+}: {
+  topLevel: boolean
+  canFork: boolean
+  worktree: boolean
+  newInWorktree: boolean
+  removeWorktree: boolean
+}): SessionMenuItem[] {
+  return [
+    ...(topLevel && canFork && worktree ? (['forkSame'] as const) : []),
+    ...(topLevel && newInWorktree ? (['newInWorktree'] as const) : []),
+    ...(removeWorktree ? (['removeWorktree'] as const) : []),
+  ]
+}
+
+/** What the row menu's Copy submenu holds. */
+export function rowCopyItems({
+  resume,
+  rename,
+}: {
+  resume: boolean
+  rename: boolean
+}): SessionMenuItem[] {
+  return [
+    ...(resume ? (['copyResume'] as const) : []),
+    'copySessionId',
+    ...(rename ? (['regenerateTitle'] as const) : []),
+  ]
 }
 
 export type MultiSessionMenuItem =

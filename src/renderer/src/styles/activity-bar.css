@@ -448,20 +448,14 @@
 .kettu-ab-view__sum + .kettu-ab-view__tools {
   margin-left: 0;
 }
-.kettu-ab-view:hover > .kettu-ab-view__head .kettu-ab-view__tools,
-.kettu-ab-view:focus-within > .kettu-ab-view__head .kettu-ab-view__tools,
-.kettu-ab-view[data-hot] > .kettu-ab-view__head .kettu-ab-view__tools,
-.kettu-ab-view__tools:has(.kettu-projects-view[data-active]) {
+/* R1: a heading shows its two tools while the pointer or focus is on the heading itself. */
+.kettu-ab-view__head:hover .kettu-ab-view__tools,
+.kettu-ab-view__head:focus-within .kettu-ab-view__tools,
+.kettu-ab-view[data-hot] > .kettu-ab-view__head .kettu-ab-view__tools {
   opacity: 1;
 }
-.kettu-ab-view:not(:hover):not(:focus-within):not([data-hot])
-  > .kettu-ab-view__head
-  .kettu-ab-view__tools:has(.kettu-projects-view[data-active])
-  > :not(.kettu-projects-view[data-active]) {
-  display: none;
-}
-.kettu-ab-view:hover > .kettu-ab-view__head .kettu-ab-view__sum,
-.kettu-ab-view:focus-within > .kettu-ab-view__head .kettu-ab-view__sum,
+.kettu-ab-view__head:hover .kettu-ab-view__sum,
+.kettu-ab-view__head:focus-within .kettu-ab-view__sum,
 .kettu-ab-view[data-hot] > .kettu-ab-view__head .kettu-ab-view__sum {
   display: none;
 }
@@ -487,40 +481,6 @@
 }
 .kettu-ab-tool[aria-expanded='true'],
 .kettu-ab-tool[data-on] {
-  background: var(--hover);
-  color: var(--ink);
-}
-.kettu-ab-tool.kettu-projects-view {
-  margin: 0;
-  opacity: 1;
-}
-.kettu-ab-tool.kettu-projects-view[data-active] {
-  background: var(--control-on-tint);
-  color: var(--control-on);
-}
-.kettu-ab-tool.kettu-projects-view[data-active]:hover,
-.kettu-ab-tool.kettu-projects-view[data-active][aria-expanded='true'] {
-  background: color-mix(in srgb, var(--control-on) 14%, transparent);
-  color: var(--control-on);
-}
-.kettu-ab-dens {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  height: 24px;
-  padding: 0 6px;
-  border-radius: 6px;
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  transition:
-    background-color var(--duration-sm) ease,
-    color var(--duration-sm) ease;
-}
-.kettu-ab-dens:hover {
   background: var(--hover);
   color: var(--ink);
 }

@@ -27,14 +27,6 @@ import {
 import { folderStatusCounts } from './folder-status'
 import type { RowStatus } from './row-status'
 
-/** Bot 侧边栏卡片的缩放密度档位：紧凑 S(30px)、舒适 M(38px)、详览 L(44px)。 */
-export type BotSidebarDensity = 'compact' | 'comfortable' | 'detailed'
-
-/** 校验并读取持久化的 Bot 侧边栏密度，无效值默认回退到舒适档。 */
-export function readBotSidebarDensity(value: unknown): BotSidebarDensity {
-  return value === 'compact' || value === 'detailed' ? value : 'comfortable'
-}
-
 /** 跨主机任务正在执行或等待的目标电脑信息。 */
 export type BotLineHost = BotSidebarWorkingHost
 

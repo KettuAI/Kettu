@@ -54,31 +54,30 @@
     "emptyInline": "· None",
     "newShort": "New",
     "add": "New Bot",
-    "importBot": "Import Bot",
     "empty": "Create a persistent Bot to coordinate projects, receive Telegram, Feishu, GitHub & Routine triggers, and dispatch real sessions.",
     "pendingHost": "{{count}} pending offline",
     "subReady": "Ready",
     "subNeedsYou": "{{count}} waiting for you",
     "openNeedsYou": "Show items needing you",
     "subWorking": "{{count}} working",
-    "runningCount_one": "{{count}} Bot session running",
-    "runningCount_other": "{{count}} Bot sessions running",
     "newOn": "New Bot…",
     "newOnHostTitle": "New Bot on",
     "newChatIn": "New chat with {{name}}",
     "assign": "Give {{name}} a job",
-    "density": {
-      "compact": "Compact (S)",
-      "comfortable": "Comfortable (M)",
-      "detailed": "Detailed (L)"
+    "headMenu": "Bot menu",
+    "fold": {
+      "more_one": "{{count}} more Bot · show them all",
+      "more_other": "{{count}} more Bots · show them all",
+      "unread": "Unread"
     },
     "menu": {
       "edit": "Edit Bot…",
-      "rowSize": "Row size",
-      "showIn": "Show in {{name}}",
+      "showIn": "Show workspace in {{name}}",
       "export": "Export Bot…",
       "exportedToast": "Exported {{name}}",
-      "delete": "Delete Bot…"
+      "delete": "Delete Bot…",
+      "importBot": "Import Bot…",
+      "openBotPage": "Open Bot page"
     },
     "chatCount_one": "{{count}} chat",
     "chatCount_other": "{{count}} chats",
