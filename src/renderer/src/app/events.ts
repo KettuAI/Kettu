@@ -25,6 +25,22 @@ export type AppEvent =
     }
   // Inline text (such as a dragged GitHub reference) inserted right after the active caret.
   | { kind: 'insert-at-caret'; sessionId: string | null; text: string }
+  // One or more session references inserted at the active caret (or end) as inline chips.
+  | {
+      kind: 'session-into-composer'
+      draft: string
+      paneId?: string | null
+      sessions: readonly {
+        sessionId: string
+        hostId: string | null
+        clientHostId?: string | null
+        hostName?: string
+        projectPath: string
+        projectName: string
+        title: string
+        status?: import('@shared/agent-host').SessionSummary['status']
+      }[]
+    }
   // A mention, such as a terminal's, put after the text of the composer of `draft`.
   | { kind: 'mention-into-composer'; draft: string; mention: string }
   | { kind: 'command-into-composer'; sessionId: string; name: string; skill?: boolean } // a sent command or skill, clicked

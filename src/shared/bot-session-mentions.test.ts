@@ -2,10 +2,14 @@ import { describe, expect, it } from 'vitest'
 import type { BotGrant } from './bots'
 import { resolveBotEmptyComposerTarget, resolvePromptBoxBotId } from './sidebar-drafts'
 import {
+  botGrantForSessionCandidate,
   filterGrantedBotSessions,
+  filterMentionableSessions,
   findSessionMentionTokens,
+  isMentionableRegularCandidate,
   isSessionMentionRef,
   referencedSessionMentions,
+  restoreSessionMentionTokens,
   serializeSessionMentionsPrompt,
   sessionMentionToken,
   splitSessionMentionsPrompt,
@@ -310,7 +314,9 @@ describe('session mention tokens, serialization, and parsing', () => {
     const draft = `Compare ${sessionMentionToken('s1')}, ${sessionMentionToken('s2')}, and ${sessionMentionToken('s1')}`
     const serialized = serializeSessionMentionsPrompt(draft, [localRef, remoteRef])
 
-    expect(serialized).toContain('Referenced project sessions (use `get_session`')
+    expect(serialized).toContain(
+      'Referenced sessions (the user picked these; read them with get_session / read_session_history and message them with send_message, using the exact id):',
+    )
     expect(serialized).toContain('`host`: `deadbeef00112233445566778899aabb`')
     expect(serialized).toContain('`hostName`: `Linux Server`')
 
@@ -415,5 +421,252 @@ describe('session mention tokens, serialization, and parsing', () => {
         projectPath: '/srv/remote-app',
       })
     }
+  })
+
+  it('serializes status, omits deleted sessions, parses legacy headers, and restores inline tokens', () => {
+    const withStatus: SessionMentionRef = {
+      ...localRef,
+      status: 'running',
+    }
+    const deletedRef: SessionMentionRef = {
+      ...remoteRef,
+      id: 's_del',
+      sessionId: 'sess_deleted',
+      title: 'Gone session',
+    }
+    const draft = `Review ${sessionMentionToken('s1')} and ${sessionMentionToken('s_del')}`
+    const serialized = serializeSessionMentionsPrompt(draft, [withStatus, deletedRef], {
+      omitSessionIds: new Set(['sess_deleted']),
+    })
+
+    expect(serialized).toContain('`status`: `running`')
+    expect(serialized).not.toContain('sess_deleted')
+    expect(serialized).not.toContain('Gone session')
+
+    const parsed = splitSessionMentionsPrompt(serialized)
+    expect(parsed?.sessions).toEqual([
+      {
+        kind: 'session',
+        sessionId: 'sess_01abc',
+        hostId: null,
+        projectPath: '/Users/dev/kettu',
+        projectName: 'kettu',
+        title: 'Fix [OAuth] redirect',
+        status: 'running',
+      },
+    ])
+
+    const restored = restoreSessionMentionTokens(parsed!.text, parsed!.sessions, 'r')
+    expect(restored.text).toBe('Review [[session:r0]] and')
+    expect(restored.unplaced).toEqual([])
+    expect(restored.refs[0]).toMatchObject({
+      id: 'r0',
+      sessionId: 'sess_01abc',
+      status: 'running',
+    })
+
+    // Backwards-compatible parsing of legacy single & plural headers without status.
+    const legacySingle = [
+      'Check "Legacy one"',
+      '',
+      'Referenced project session (use `get_session`, `read_session_history`, or `send_message` with exact `id`):',
+      '- [Legacy one](kettu://session/sess_leg1) (`sessionId`: `sess_leg1`, `project`: `/Users/dev/kettu`)',
+    ].join('\n')
+    expect(splitSessionMentionsPrompt(legacySingle)).toEqual({
+      text: 'Check "Legacy one"',
+      sessions: [
+        {
+          kind: 'session',
+          sessionId: 'sess_leg1',
+          hostId: null,
+          projectPath: '/Users/dev/kettu',
+          projectName: 'kettu',
+          title: 'Legacy one',
+        },
+      ],
+    })
+
+    const legacyPlural = [
+      'Check "Legacy one" and "Legacy two"',
+      '',
+      'Referenced project sessions (use `get_session`, `read_session_history`, or `send_message` with exact `id`):',
+      '- [Legacy one](kettu://session/sess_leg1) (`sessionId`: `sess_leg1`, `project`: `/Users/dev/kettu`)',
+      '- [Legacy two](kettu://session/sess_leg2) (`sessionId`: `sess_leg2`, `project`: `/srv/app`, `host`: `h1`, `hostName`: `Box`)',
+    ].join('\n')
+    expect(splitSessionMentionsPrompt(legacyPlural)?.sessions.map((s) => s.sessionId)).toEqual([
+      'sess_leg1',
+      'sess_leg2',
+    ])
+  })
+})
+
+describe('filterMentionableSessions (regular chats)', () => {
+  it('filters candidates, includes no-project and project-visible bot_work, and enforces exclusions', () => {
+    const candidates: BotSessionMentionCandidate[] = [
+      makeCandidate({ sessionId: 'current', title: 'Current chat', updatedAt: 900 }),
+      makeCandidate({ sessionId: 'proj_recent', title: 'Idle in project', updatedAt: 500 }),
+      makeCandidate({
+        sessionId: 'proj_running',
+        title: 'Running in project',
+        status: 'running',
+        updatedAt: 200,
+      }),
+      makeCandidate({
+        sessionId: 'proj_approval',
+        title: 'Waiting approval',
+        permissionCount: 1,
+        updatedAt: 100,
+      }),
+      makeCandidate({
+        sessionId: 'proj_bot_work_visible',
+        title: 'Bot PR check',
+        origin: 'bot_work',
+        botWorkVisibility: 'project',
+        updatedAt: 300,
+      }),
+      makeCandidate({
+        sessionId: 'proj_bot_work_private',
+        title: 'Bot private task',
+        origin: 'bot_work',
+        botWorkVisibility: 'bot_private',
+        updatedAt: 950,
+      }),
+      makeCandidate({
+        sessionId: 'child_session',
+        title: 'Child session',
+        parentId: 'proj_recent',
+        updatedAt: 960,
+      }),
+      makeCandidate({ sessionId: 'subagent', origin: 'subagent', updatedAt: 970 }),
+      makeCandidate({ sessionId: 'bot_main', origin: 'bot_main', updatedAt: 980 }),
+      makeCandidate({ sessionId: 'routine', origin: 'routine', updatedAt: 990 }),
+      makeCandidate({ sessionId: 'task', origin: 'task', updatedAt: 995 }),
+      makeCandidate({
+        sessionId: 'scratch_sess',
+        title: 'Quick question',
+        scratch: true,
+        projectPath: '/tmp/scratch-1',
+        projectName: null,
+        updatedAt: 400,
+      }),
+      makeCandidate({
+        sessionId: 'other_proj_offline',
+        title: 'Build server job',
+        clientHostId: 'host_build',
+        hostName: 'Build Mac',
+        offline: true,
+        status: 'running',
+        projectPath: '/srv/relay',
+        projectName: 'relay',
+        updatedAt: 800,
+      }),
+      makeCandidate({
+        sessionId: 'proj_archived',
+        title: 'Old archived chat',
+        archivedAt: 150,
+        updatedAt: 150,
+      }),
+    ]
+
+    const withoutArchived = filterMentionableSessions(candidates, {
+      excludeSessionId: 'current',
+      currentHostId: null,
+      currentProjectPath: '/Users/dev/kettu',
+      currentProjectPlatform: 'darwin',
+      includeArchived: false,
+    })
+
+    // Within thisProject: needs approval -> running -> most recent.
+    expect(withoutArchived.thisProject.map((r) => r.sessionId)).toEqual([
+      'proj_approval',
+      'proj_running',
+      'proj_recent',
+      'proj_bot_work_visible',
+    ])
+    // Within other: offline session kept with offline=true (not running), scratch included.
+    expect(withoutArchived.other.map((r) => r.sessionId)).toEqual([
+      'other_proj_offline',
+      'scratch_sess',
+    ])
+    expect(withoutArchived.other[0]).toMatchObject({
+      sessionId: 'other_proj_offline',
+      offline: true,
+      running: false,
+      needsApproval: false,
+      hostName: 'Build Mac',
+    })
+    expect(withoutArchived.other[1]).toMatchObject({
+      sessionId: 'scratch_sess',
+      scratch: true,
+      projectPath: '',
+      projectName: 'No project',
+    })
+
+    // Toggling includeArchived surfaces archived sessions with archived: true.
+    const withArchived = filterMentionableSessions(candidates, {
+      excludeSessionId: 'current',
+      currentHostId: null,
+      currentProjectPath: '/Users/dev/kettu',
+      currentProjectPlatform: 'darwin',
+      includeArchived: true,
+    })
+    expect(withArchived.thisProject.map((r) => r.sessionId)).toContain('proj_archived')
+    expect(withArchived.thisProject.find((r) => r.sessionId === 'proj_archived')?.archived).toBe(
+      true,
+    )
+
+    // Typing filters by title and project name, keeping thisProject first.
+    const queried = filterMentionableSessions(candidates, {
+      excludeSessionId: 'current',
+      currentHostId: null,
+      currentProjectPath: '/Users/dev/kettu',
+      currentProjectPlatform: 'darwin',
+      query: 'relay',
+    })
+    expect(queried.all.map((r) => r.sessionId)).toEqual(['other_proj_offline'])
+
+    // No project selected (New session without project) places everything in `other`.
+    const noProj = filterMentionableSessions(candidates, {
+      excludeSessionId: null,
+      currentHostId: null,
+      currentProjectPath: null,
+    })
+    expect(noProj.thisProject).toEqual([])
+    expect(noProj.other.length).toBeGreaterThan(0)
+  })
+
+  it('checks single-candidate eligibility for regular and Bot grant helpers', () => {
+    expect(isMentionableRegularCandidate(makeCandidate({ origin: 'user', parentId: null }))).toBe(
+      true,
+    )
+    expect(
+      isMentionableRegularCandidate(makeCandidate({ origin: 'user', parentId: 'parent_1' })),
+    ).toBe(false)
+    expect(
+      isMentionableRegularCandidate(
+        makeCandidate({ origin: 'bot_work', botWorkVisibility: 'project' }),
+      ),
+    ).toBe(true)
+    expect(
+      isMentionableRegularCandidate(
+        makeCandidate({ origin: 'bot_work', botWorkVisibility: 'bot_private' }),
+      ),
+    ).toBe(false)
+
+    const grants: BotGrant[] = [
+      { kind: 'project', hostId: null, path: '/Users/dev/kettu', level: 'read' },
+    ]
+    expect(
+      botGrantForSessionCandidate(makeCandidate({ projectPath: '/Users/dev/kettu' }), {
+        grants,
+        botHomeHostId: null,
+      }),
+    ).toEqual({ hostId: null, grantLevel: 'read' })
+    expect(
+      botGrantForSessionCandidate(makeCandidate({ projectPath: '/Users/dev/cloud' }), {
+        grants,
+        botHomeHostId: null,
+      }),
+    ).toBeNull()
   })
 })

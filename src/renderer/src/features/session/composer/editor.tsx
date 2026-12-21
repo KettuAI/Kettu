@@ -49,6 +49,8 @@ export interface ComposerEditorHandle {
   insert(text: string): void
   /** Replaces the whole text and puts the caret at `caret`, the end by default. */
   setText(text: string, caret?: number): void
+  /** Moves the caret to `pos` without changing the document text. */
+  setSelection(pos: number): void
   /** Keeps the link from `from` to `to` as text rather than a chip. */
   keepAsText(from: number, to: number): void
   /** The chip that starts at `pos`, as drawn. */
@@ -466,6 +468,15 @@ export function ComposerEditor({
         editor.dispatch({
           ...composerReplaceSpec(editor.state, text, caret),
           annotations: fromBox.of(true),
+          scrollIntoView: true,
+        })
+      },
+      setSelection: (pos) => {
+        const editor = view.current
+        if (!editor) return
+        const clamped = clampSelectionOffset(pos, editor.state.doc.length)
+        editor.dispatch({
+          selection: { anchor: clamped },
           scrollIntoView: true,
         })
       },

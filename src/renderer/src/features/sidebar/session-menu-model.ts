@@ -37,6 +37,7 @@ export type SessionMenuItem =
   | 'newInWorktree'
   | 'newSubSession'
   | 'subagents'
+  | 'referenceInConversation'
   | 'openInSplit'
   | 'pullRequest'
   | 'openInEditor'
@@ -119,6 +120,8 @@ export interface SessionMenuContext {
   canFork: boolean
   /** A pane shows the session already. */
   shown?: boolean
+  /** This session is the currently active session in front (hides Reference in conversation). */
+  current?: boolean
   place?: SessionMenuPlace
   /** Its folder is on this computer, which its file manager and editors open. */
   local: boolean
@@ -167,6 +170,7 @@ export function sessionMenuGroups(
   {
     canFork,
     shown = false,
+    current = false,
     place = 'row',
     local,
     terminal,
@@ -229,6 +233,7 @@ export function sessionMenuGroups(
         : [
             [...editItems, ...visibilityItem],
             [
+              ...(projectVisible && !current ? (['referenceInConversation'] as const) : []),
               ...(shown ? [] : (['openInSplit'] as const)),
               ...((summary.prs?.length ?? (summary.pr ? 1 : 0)) > 0
                 ? (['pullRequest'] as const)
@@ -318,6 +323,9 @@ export function sessionMenuGroups(
             ...(subagents ? (['subagents'] as const) : []),
           ],
           [
+            ...(topLevel && summary.origin === 'user' && !current
+              ? (['referenceInConversation'] as const)
+              : []),
             ...(shown ? [] : (['openInSplit'] as const)),
             ...((summary.prs?.length ?? (summary.pr ? 1 : 0)) > 0
               ? (['pullRequest'] as const)
@@ -342,7 +350,16 @@ export function sessionMenuGroups(
 }
 
 export type MultiSessionMenuItem =
-  'stop' | 'read' | 'unread' | 'pin' | 'pinProject' | 'pinGlobal' | 'unpin' | 'archive' | 'delete'
+  | 'referenceInConversation'
+  | 'stop'
+  | 'read'
+  | 'unread'
+  | 'pin'
+  | 'pinProject'
+  | 'pinGlobal'
+  | 'unpin'
+  | 'archive'
+  | 'delete'
 
 export const MULTI_ACCELERATORS: Partial<Record<MultiSessionMenuItem, string>> = {
   stop: 'Mod+.',
@@ -412,7 +429,11 @@ export function multiSessionMenuGroups(
           ? ['pinProject', 'pinGlobal']
           : ['pin']
         : []
+  const canReference = every(
+    (s) => s.parentId === null && (s.origin === 'user' || s.origin === 'bot_work'),
+  )
   const groups: MultiSessionMenuItem[][] = [
+    canReference ? ['referenceInConversation'] : [],
     own ? [...reading, ...pinning] : [],
     [
       ...(running ? (['stop'] as const) : []),

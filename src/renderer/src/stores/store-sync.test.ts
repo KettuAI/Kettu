@@ -27755,6 +27755,144 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(subSession.flat()).not.toContain('newInWorktree')
     })
 
+    it('places referenceInConversation first in the Open in split view group for row menus only, enforces dedupe & 12-session limit, and strips block in outlineText', async () => {
+      const { multiSessionMenuGroups, sessionMenuGroups } =
+        await import('@renderer/features/sidebar/session-menu-model')
+      const sessionMentionsMod =
+        await import('@renderer/features/session/composer/session-mentions')
+      const { SESSION_MENTION_LIMIT, serializeSessionMentionsPrompt } =
+        await import('@shared/bot-session-mentions')
+      const { outlineText } = await import('@shared/outline')
+
+      const base = { status: 'ready' as const, parentId: null, origin: 'user' as const, pr: null }
+      const rowGroups = sessionMenuGroups(base, {
+        canFork: false,
+        local: true,
+        terminal: true,
+        resume: false,
+        place: 'row',
+        current: false,
+      })
+      const splitGroup = rowGroups.find((g) => g.includes('openInSplit'))
+      expect(splitGroup?.[0]).toBe('referenceInConversation')
+      expect(splitGroup?.[1]).toBe('openInSplit')
+
+      // Hidden on the current session's own row and in the top bar More menu.
+      expect(
+        sessionMenuGroups(base, {
+          canFork: false,
+          local: true,
+          terminal: true,
+          resume: false,
+          place: 'row',
+          current: true,
+        }).flat(),
+      ).not.toContain('referenceInConversation')
+      expect(
+        sessionMenuGroups(base, {
+          canFork: false,
+          local: true,
+          terminal: true,
+          resume: false,
+          place: 'more',
+          current: false,
+        }).flat(),
+      ).not.toContain('referenceInConversation')
+
+      // Included for project-visible bot_work, hidden for bot_private, subagent, and bot_main.
+      expect(
+        sessionMenuGroups(
+          { ...base, origin: 'bot_work' },
+          {
+            canFork: false,
+            local: true,
+            terminal: false,
+            resume: false,
+            place: 'row',
+            botWorkVisibility: 'project',
+          },
+        ).flat(),
+      ).toContain('referenceInConversation')
+      expect(
+        sessionMenuGroups(
+          { ...base, origin: 'bot_work' },
+          {
+            canFork: false,
+            local: true,
+            terminal: false,
+            resume: false,
+            place: 'row',
+            botWorkVisibility: 'bot_private',
+          },
+        ).flat(),
+      ).not.toContain('referenceInConversation')
+      expect(
+        sessionMenuGroups(
+          { ...base, origin: 'subagent' },
+          { canFork: false, local: true, terminal: false, resume: false, place: 'row' },
+        ).flat(),
+      ).not.toContain('referenceInConversation')
+      expect(
+        sessionMenuGroups(
+          { ...base, origin: 'bot_main' },
+          { canFork: false, local: true, terminal: false, resume: false, place: 'row' },
+        ).flat(),
+      ).not.toContain('referenceInConversation')
+
+      // Multi-select offers referenceInConversation for top-level sessions.
+      const multi = multiSessionMenuGroups([
+        { ...base, attention: 'none', pinnedAt: null },
+        { ...base, attention: 'none', pinnedAt: null },
+      ])
+      expect(multi[0]).toEqual(['referenceInConversation'])
+
+      // Draft dedupe & 12-session limit.
+      const draftId = `test-session-mention-limit-${Date.now()}`
+      let text = ''
+      for (let i = 0; i < SESSION_MENTION_LIMIT; i++) {
+        const token = sessionMentionsMod.addDraftSessionMention(draftId, text, {
+          sessionId: `sess_${i}`,
+          hostId: null,
+          projectPath: '/Users/dev/kettu',
+          projectName: 'kettu',
+          title: `Session ${i}`,
+          status: 'ready',
+        })
+        expect(token).not.toBeNull()
+        text = `${text}${text ? ' ' : ''}${token}`
+      }
+      // 13th distinct session is rejected by the limit.
+      expect(
+        sessionMentionsMod.addDraftSessionMention(draftId, text, {
+          sessionId: 'sess_overflow',
+          hostId: null,
+          projectPath: '/Users/dev/kettu',
+          projectName: 'kettu',
+          title: 'Overflow',
+        }),
+      ).toBeNull()
+      // Existing session is located by findExistingSessionMentionEnd for caret movement.
+      const endPos = sessionMentionsMod.findExistingSessionMentionEnd(draftId, text, 'sess_0')
+      expect(endPos).not.toBeNull()
+      expect(text.slice(0, endPos!)).toMatch(/^\[\[session:[A-Za-z0-9_-]+\]\]$/)
+      sessionMentionsMod.setDraftSessionMentions(draftId, [])
+
+      // Outline strips the appended referenced-sessions block.
+      const serialized = serializeSessionMentionsPrompt('Compare [[session:s1]]', [
+        {
+          kind: 'session',
+          id: 's1',
+          sessionId: 'sess_outline',
+          hostId: null,
+          projectPath: '/Users/dev/kettu',
+          projectName: 'kettu',
+          title: 'Push retry',
+          status: 'running',
+        },
+      ])
+      expect(outlineText([{ type: 'text', text: serialized }])).toBe('Compare "Push retry"')
+    })
+
     it('pre-selects an existing worktree via openNewSessionInWorktree, allows switching away and back, and restores on failed create', async () => {
       const actionsMod = await import('@renderer/app/actions')
       const pendingMod = await import('./pending-sessions')
