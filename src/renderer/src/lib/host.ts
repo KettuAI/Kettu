@@ -604,6 +604,9 @@ export function toHost(method: string, params: unknown, depth: number): unknown 
     if (
       typeof value === 'string' &&
       (key === 'projectPath' ||
+        (key === 'overrideCwd' &&
+          (method === 'sessions.import' || method === 'sessions.importBatch')) ||
+        (key === 'cwd' && method === 'sessions.previewImportable') ||
         (key === 'project' && method.startsWith('memory.')) ||
         ((key === 'folderPath' || key === 'filePath') && method === 'attachments.add') ||
         ((key === 'path' || key === 'before') && isProjectCall(method)) ||
@@ -711,6 +714,14 @@ export function fromHost(
     }
   }
   if (method === 'git.repositories') qualifyRepositorySummaries(hostId, result)
+  if (method === 'sessions.importBatch' && result && typeof result === 'object') {
+    const batch = result as { addedProjects?: unknown }
+    if (Array.isArray(batch.addedProjects)) {
+      batch.addedProjects = batch.addedProjects.map((entry) =>
+        typeof entry === 'string' && hostOfPath(entry) === null ? onHost(hostId, entry) : entry,
+      )
+    }
+  }
   if (method === 'sessions.list') {
     qualifySessions(hostId, result)
     return result
