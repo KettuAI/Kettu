@@ -376,13 +376,10 @@
       "bodyNoSessions": "它会从侧边栏移除；随时可以再打开。"
     },
     "repos": {
-      "summaryAria_one": "{{count}} 个仓库",
       "summaryAria_other": "{{count}} 个仓库",
       "summaryAriaWithChanges": "{{repos}} 个仓库，{{changes}} 处更改",
-      "headerCount_one": "{{count}} 个仓库",
       "headerCount_other": "{{count}} 个仓库",
       "headerWithChanges": "{{repos}} 个仓库 · {{changes}} 处更改",
-      "moreClean_one": "+{{count}} 个无改动仓库",
       "moreClean_other": "+{{count}} 个无改动仓库",
       "clickToOpenGit": "点击仓库在 Git 面板打开"
     }
@@ -413,17 +410,12 @@
     "dissolved": "已解散分组「{{name}}」"
   },
   "prs": {
-    "count_one": "{{count}} 个 PR",
     "count_other": "{{count}} 个 PR",
     "all": "全部{{state}}",
-    "failing_one": "{{count}} 个检查失败",
     "failing_other": "{{count}} 个检查失败",
     "separator": "，",
-    "title_one": "{{count}} 个 PR",
     "title_other": "{{count}} 个 PR",
-    "more_one": "还有 {{count}} 个",
     "more_other": "还有 {{count}} 个",
-    "moreInBoard_one": "还有 {{count}} 个，在看板查看全部",
     "moreInBoard_other": "还有 {{count}} 个，在看板查看全部"
   },
   "row": {
@@ -538,8 +530,7 @@
     "archiveRunningTitleNamed": "停止工作并归档「{{title}}」？",
     "archiveRunningTitleCount_other": "停止工作并归档 {{count}} 个会话？",
     "archiveUnknownTitleNamed": "归档「{{title}}」？",
-    "archiveUnknownTitleCount_other": "归档 {{count}} 个会话？",
-    "archivedWithSubs_other": "已归档「{{title}}」和 {{count}} 个子会话"
+    "archiveUnknownTitleCount_other": "归档 {{count}} 个会话？"
   },
   "routine": {
     "off": "已关闭",
@@ -786,14 +777,12 @@
     "signedInToast": "已登录为 {{name}}",
     "editProfile": "编辑个人资料",
     "remote_zero": "远程访问",
-    "remote_one": "远程访问：{{count}} 台设备",
     "remote_other": "远程访问：{{count}} 台设备",
     "settings": "设置",
     "settingsAttention": "设置：有事需要你处理",
     "lockWeb": "锁定 Kettu",
     "lockWebWithShortcut": "锁定 Kettu（{{shortcut}}）",
     "controls": "当前窗口连接的是",
-    "hostLine_one": "{{route}} · {{count}} 个会话",
     "hostLine_other": "{{route}} · {{count}} 个会话",
     "allHostsLine": "同时显示 {{count}} 台电脑",
     "onlineHostsLine": "自动过滤离线电脑",

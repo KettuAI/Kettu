@@ -864,7 +864,11 @@ function WaitingCard({
         }
         icon={<SubjectMark agentId={offer.agentId} state="waiting" />}
         title={label}
-        note={t('harness.waitingNote', { count: item.running })}
+        note={
+          item.running === 1
+            ? t('harness.waitingNoteSingle')
+            : t('harness.waitingNote', { count: item.running })
+        }
         action={
           <CardButton quiet onClick={() => setAsking(true)}>
             {t('harness.now')}

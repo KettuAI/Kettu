@@ -1461,6 +1461,7 @@
       },
       "secrets": {
         "title": "No secrets",
+        "detailSingle": "No keys or tokens in its file",
         "detail_one": "No keys or tokens in its file",
         "detail_other": "No keys or tokens in its {{count}} files"
       },

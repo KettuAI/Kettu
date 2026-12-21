@@ -19056,7 +19056,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             (el) => el.type === alertDialogMod.AlertDialogTitle,
           )[0]!
           expect(updatedTitle.props.children).toBe(
-            `harness.nowTitleHost:${JSON.stringify({ name: 'Codex', count: 1, host: remoteHostName })}`,
+            `harness.nowTitleHostSingle:${JSON.stringify({ name: 'Codex', host: remoteHostName })}`,
           )
         } finally {
           liveDialog.unmount()

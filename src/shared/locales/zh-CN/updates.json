@@ -32,7 +32,7 @@
     "stop": "停止更新",
     "more": "之后还有 {{count}} 个",
     "waiting": "{{name}} {{version}} 正在等待",
-    "waitingNote_one": "等它正在运行的会话结束",
+    "waitingNoteSingle": "等它正在运行的会话结束",
     "waitingNote_other": "等它正在运行的 {{count}} 个会话结束",
     "now": "现在",
     "dontWait": "不再等待",
@@ -42,9 +42,9 @@
     "otherWay": "换一种方式安装",
     "logTitle": "{{name}} 更新",
     "noLog": "还没输出任何内容就停止了。",
-    "nowTitle_one": "停止 {{name}} 正在运行的会话？",
+    "nowTitleSingle": "停止 {{name}} 正在运行的会话？",
     "nowTitle_other": "停止 {{name}} 正在运行的 {{count}} 个会话？",
-    "nowTitleHost_one": "停止 {{host}} 上 {{name}} 正在运行的会话？",
+    "nowTitleHostSingle": "停止 {{host}} 上 {{name}} 正在运行的会话？",
     "nowTitleHost_other": "停止 {{host}} 上 {{name}} 正在运行的 {{count}} 个会话？",
     "nowBody": "Kettu 先停止当前这一轮，再更新 {{name}}；会话会保留，之后可以继续。",
     "nowBodyHost": "Kettu 先停止 {{host}} 上当前这一轮，再更新 {{name}}；会话会保留，之后可以继续。",
@@ -60,9 +60,7 @@
   "batch": {
     "of": "{{done}}/{{total}}",
     "waits": "{{name}} 等会话结束",
-    "updated_one": "{{count}} 个 Harness 已更新",
     "updated_other": "{{count}} 个 Harness 已更新",
-    "othersUpdated_one": "其余 {{count}} 个已更新",
     "othersUpdated_other": "其余 {{count}} 个已更新"
   },
   "done": {
@@ -71,7 +69,6 @@
   "review": {
     "title": "更新",
     "background": "在后台安装",
-    "waits_one": "等 {{count}} 个正在运行的会话结束",
     "waits_other": "等 {{count}} 个正在运行的会话结束",
     "queued": "已排队",
     "skipped": "已跳过这个版本",

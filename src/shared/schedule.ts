@@ -839,9 +839,13 @@ export function scheduleWords(
     case 'every': {
       const from = new Date(schedule.from)
       const time = clockWords(locale, from.getHours(), from.getMinutes())
-      return schedule.minutes % 60 === 0
-        ? t('schedule.everyHours', { count: schedule.minutes / 60, time })
-        : t('schedule.everyMinutes', { count: schedule.minutes, time })
+      if (schedule.minutes % 60 === 0) {
+        const hours = schedule.minutes / 60
+        return hours === 1
+          ? t('schedule.everyHour', { time })
+          : t('schedule.everyHours', { count: hours, time })
+      }
+      return t('schedule.everyMinutes', { count: schedule.minutes, time })
     }
     case 'weekly': {
       const days = [...schedule.days].sort((a, b) => a - b)

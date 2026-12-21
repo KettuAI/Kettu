@@ -617,7 +617,10 @@ function checkText(
     case 'secrets':
       return {
         title: t('published.checks.secrets.title'),
-        detail: t('published.checks.secrets.detail', { count: version.files }),
+        detail:
+          version.files === 1
+            ? t('published.checks.secrets.detailSingle')
+            : t('published.checks.secrets.detail', { count: version.files }),
       }
     case 'package':
     case 'remote':

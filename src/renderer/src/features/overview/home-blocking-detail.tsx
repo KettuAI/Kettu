@@ -960,7 +960,7 @@ export function NativeBotDeliveryDetail({
   }
   if (delivery.rule) {
     facts.push({
-      label: tb('delivery.ruleLabel', { defaultValue: 'Rule' }),
+      label: tb('delivery.ruleLabel'),
       value: delivery.rule,
     })
   }
