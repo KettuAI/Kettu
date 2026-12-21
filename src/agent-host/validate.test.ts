@@ -6740,4 +6740,22 @@ describe('static model provider requests', () => {
       }),
     )
   })
+
+  it('validates proxy.status and proxy.test parameters strictly', () => {
+    const status = posix['proxy.status']
+    const test = posix['proxy.test']
+    expect(status(undefined)).toBeUndefined()
+    expect(test(undefined)).toEqual({})
+    expect(test({})).toEqual({})
+    expect(test({ url: 'http://127.0.0.1:7890' })).toEqual({ url: 'http://127.0.0.1:7890' })
+    expect(test({ agentId: 'codex', url: 'socks5://127.0.0.1:10808' })).toEqual({
+      agentId: 'codex',
+      url: 'socks5://127.0.0.1:10808',
+    })
+    rejects(() => test({ agentId: 'unknown-agent' }))
+    rejects(() => test({ url: 123 }))
+    rejects(() => test({ url: 'http://127.0.0.1:7890\nHost: evil' }))
+    rejects(() => test({ url: 'http://127.0.0.1:7890\0' }))
+    rejects(() => test({ url: `http://example.com/${'a'.repeat(2049)}` }))
+  })
 })

@@ -15,6 +15,7 @@ import { canonicalClaudeModel } from '@shared/agents'
 import { carriedEffort, carriedLevel } from '@shared/effort'
 import { mcpCallOf } from '@shared/mcp-call'
 import type { Platform } from '@shared/platform'
+import { isTransientOrProxyNetworkError } from '../proxy-health'
 import type { ConfigOption, PendingElicitation, TokenTotals, ToolEntry } from '@shared/thread'
 import {
   AgentRequestError,
@@ -333,6 +334,8 @@ export function isClaudeSignInError(
 ): boolean {
   if (hasQuotaOrRateLimitJsonError(text)) return false
   if (notice && notice !== text && hasQuotaOrRateLimitJsonError(notice)) return false
+  if (isTransientOrProxyNetworkError(text)) return false
+  if (notice && notice !== text && isTransientOrProxyNetworkError(notice)) return false
   return failure === 'authentication_failed' || SIGN_IN_TEXT.test(text)
 }
 

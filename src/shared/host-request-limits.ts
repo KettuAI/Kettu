@@ -19,6 +19,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'agents.reloadEnvironment': AGENT_MS,
   'agents.detectedPrograms': AGENT_MS,
   'agents.environment': HOST_MS,
+  'proxy.status': HOST_MS,
+  'proxy.test': HOST_MS,
   'agents.authenticate': NONE,
   'agents.cancelSignIn': HOST_MS,
   'agents.startAgyLogin': AGENT_MS,

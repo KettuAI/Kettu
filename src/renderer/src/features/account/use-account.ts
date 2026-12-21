@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import { needsAgentSignInPrompt } from '@shared/agent-availability'
+import { isAgentAffectedByProxyOutage } from '@shared/proxy-health'
 import { deriveBrowserExtensionUpdateOffer } from '@shared/browser-extension-updates'
 import { deriveFleetCombinedView } from '@shared/fleet-harness-updates'
 import { isBetaVotingOpen } from '@shared/updates'
@@ -26,6 +27,7 @@ import {
   useSessionsStore,
 } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { useProxyHealthStore } from '@renderer/stores/proxy-health'
 import { useSignInNotice } from '@renderer/stores/sign-in-notice'
 import { useUpdatesStore } from '@renderer/stores/updates'
 
@@ -42,17 +44,21 @@ function hasPendingSignIn(): boolean {
   const { order, byId } = useAgentsStore.getState()
   const { dismissed } = useSignInNotice.getState()
   const localProviders = getHostProviderState(null)
+  const proxyHealth = useProxyHealthStore.getState().status
+  const { proxy, agentProxies } = useSettingsStore.getState().settings
   return order.some((id) => {
     const status = byId[id]
     return (
       status !== undefined &&
       needsAgentSignInPrompt(status, localProviders) &&
+      !isAgentAffectedByProxyOutage(status.id, proxyHealth, { proxy, agentProxies }) &&
       !dismissed.includes(status.id)
     )
   })
 }
 
 function readSettingsAttention(): boolean {
+  if (useProxyHealthStore.getState().status?.state === 'unreachable') return true
   if (hasPendingSignIn()) return true
   const updates = useUpdatesStore.getState()
   if (!updates.settingsDot) return false
@@ -179,6 +185,17 @@ function subscribeSettingsAttention(onStoreChange: () => void): () => void {
     }
   })
   const unsubSignIn = useSignInNotice.subscribe(check)
+  const unsubProxyHealth = useProxyHealthStore.subscribe((state, prev) => {
+    if (state.status !== prev.status) check()
+  })
+  const unsubSettings = useSettingsStore.subscribe((state, prev) => {
+    if (
+      state.settings.proxy !== prev.settings.proxy ||
+      state.settings.agentProxies !== prev.settings.agentProxies
+    ) {
+      check()
+    }
+  })
   const unsubUpdates = useUpdatesStore.subscribe((state, prev) => {
     if (state.settingsDot !== prev.settingsDot) syncDotListeners()
     if (!state.settingsDot && !prev.settingsDot) return
@@ -203,6 +220,8 @@ function subscribeSettingsAttention(onStoreChange: () => void): () => void {
     unsubAgents()
     unsubProviders()
     unsubSignIn()
+    unsubProxyHealth()
+    unsubSettings()
     unsubUpdates()
     stopDotListeners?.()
     stopDotListeners = null

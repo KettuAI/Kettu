@@ -683,6 +683,9 @@
     "estimateHours_other": "按 {{count}} 小时估算"
   },
   "footer": {
+    "proxyUnreachableTitle": "代理服务连接失败",
+    "proxyUnreachableDetail": "无法连接 {{url}}，点击打开「设置 › 高级 › 代理」检查配置",
+    "proxyUnreachableAgentDetail": "无法连接 {{url}}，点击打开该智能体的代理设置检查配置",
     "signInOne": "{{name}} 需要登录",
     "signInProviderOne": "{{name}} 需要配置模型厂商",
     "signInMany": "{{count}} 个智能体需要登录",

@@ -29,6 +29,7 @@ import {
 } from '@agentclientprotocol/sdk/experimental/v2/unstable'
 import { isFullAccessMode } from '@shared/agents'
 import { clampConfigThoughtLevel } from '@shared/effort'
+import { isTransientOrProxyNetworkError } from '../../proxy-health'
 import {
   harnessOf,
   parseAgyInlineWarning,
@@ -1951,7 +1952,11 @@ export class AcpV2Connection implements AgentConnection {
       }
     }
     if (code === AUTH_REQUIRED) {
-      return new AgentRequestError('auth_required', formatRpcErrorMessage(errorLike), code, data)
+      const formatted = formatRpcErrorMessage(errorLike)
+      if (isTransientOrProxyNetworkError(errorLike) || isTransientOrProxyNetworkError(formatted)) {
+        return new AgentRequestError('agent_error', formatted, code, data)
+      }
+      return new AgentRequestError('auth_required', formatted, code, data)
     }
     if (this.hooks.agentId && harnessOf(this.hooks.agentId) === 'glm') {
       const missingKey = glmMissingKeyText(errorLike)

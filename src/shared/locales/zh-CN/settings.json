@@ -1445,7 +1445,22 @@
       "environmentNote": "填入 URL 前，将优先使用环境变量代理，未设置时跟随系统代理。",
       "browserFollowNote": "内置浏览器默认跟随系统代理；如需单独指定或关闭浏览器代理，请前往<link>浏览器 › 代理</link>。",
       "browserOverriddenDirectNote": "内置浏览器当前已单独设为「不使用代理」，不受此处设置与系统代理影响。前往<link>浏览器 › 代理</link>调整。",
-      "browserOverriddenCustomNote": "内置浏览器当前已使用独立自定义代理（{{url}}），不受此处设置与系统代理影响。前往<link>浏览器 › 代理</link>调整。"
+      "browserOverriddenCustomNote": "内置浏览器当前已使用独立自定义代理（{{url}}），不受此处设置与系统代理影响。前往<link>浏览器 › 代理</link>调整。",
+      "test": {
+        "button": "测试连接",
+        "testing": "正在测试代理连接…",
+        "hint": "检测代理服务当前是否可连接。",
+        "reachable": "已连接到 {{url}}（{{ms}} ms）",
+        "direct": "当前未检测到环境或系统代理（直连网络）",
+        "unreachable": "无法连接到 {{url}}（{{reason}}）",
+        "reasons": {
+          "refused": "连接被拒绝",
+          "timedOut": "连接超时",
+          "dns": "域名解析失败",
+          "network": "网络不可达",
+          "generic": "连接失败"
+        }
+      }
     },
     "report": {
       "name": "报告问题",

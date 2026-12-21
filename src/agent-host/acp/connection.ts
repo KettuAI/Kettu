@@ -32,6 +32,7 @@ import type { PlanLimit } from '@shared/agent-host'
 import type { ContextBreakdown, ContextEstimates } from '@shared/context'
 import { clampConfigThoughtLevel } from '@shared/effort'
 import type { Platform } from '@shared/platform'
+import { isTransientOrProxyNetworkError } from '../proxy-health'
 import {
   harnessOf,
   parseAgyInlineWarning,
@@ -3157,12 +3158,11 @@ export class AcpConnection implements AgentConnection {
         }
       }
       if (error.code === AUTH_REQUIRED) {
-        return new AgentRequestError(
-          'auth_required',
-          formatRpcErrorMessage(error),
-          error.code,
-          error.data,
-        )
+        const formatted = formatRpcErrorMessage(error)
+        if (isTransientOrProxyNetworkError(error) || isTransientOrProxyNetworkError(formatted)) {
+          return new AgentRequestError('agent_error', formatted, error.code, error.data)
+        }
+        return new AgentRequestError('auth_required', formatted, error.code, error.data)
       }
       // glm-acp-agent throws an uncoded Error when Z_AI_API_KEY and credentials.json are both absent.
       if (this.hooks.agentId && harnessOf(this.hooks.agentId) === 'glm') {

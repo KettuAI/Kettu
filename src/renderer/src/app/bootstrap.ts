@@ -79,6 +79,7 @@ import {
   receiveSignInLink,
   useAgentsStore,
 } from '@renderer/stores/agents'
+import { loadProxyHealth, receiveProxyHealth } from '@renderer/stores/proxy-health'
 import { clearArtifactViewerState } from '@renderer/stores/artifact-viewer'
 import {
   artifactsAccountChanged,
@@ -478,6 +479,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'environment.changed':
       useAgentsStore.setState({ environment: event.info })
       break
+    case 'proxy.healthChanged':
+      receiveProxyHealth(event.status)
+      break
     case 'usage.changed':
       usageChanged()
       break
@@ -591,6 +595,7 @@ export async function loadHostState(): Promise<void> {
   await Promise.allSettled([
     loadSessionState(),
     loadAgents(),
+    loadProxyHealth(),
     loadGitTools(),
     loadAutoFixSnapshot(null),
     loadGitHubStar(),

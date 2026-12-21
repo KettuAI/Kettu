@@ -403,6 +403,8 @@ import { claudeJsonPath, readClaudeProfile } from './plan-tier'
 import { watchSettings } from './prepared'
 import { QUIT_REASON, type ToolOptions } from './process-tree'
 import { proxyFetch, type Fetch } from './proxy-fetch'
+import { isTransientOrProxyNetworkError, type ProxyHealthMonitor } from './proxy-health'
+import { isAgentAffectedByProxyOutage } from '@shared/proxy-health'
 import { shellKindForPath } from '@shared/windows-shell'
 import { formatCommand, formatCommandForShell, type CommandLine, type ShellKind } from './quote'
 import {
@@ -669,6 +671,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   isOfficialDisabled?(agentId: AgentId): boolean
   /** True when the agent has at least one routable bound Model API provider. */
   hasUsableBoundProvider?(agentId: AgentId): boolean
+  /** Optional host-wide proxy reachability monitor guarding against false sign-out prompts. */
+  proxyHealth?: ProxyHealthMonitor
 }
 
 /** Read-only cached usage/quota snapshot of one configured agent slot (never triggers network I/O). */
@@ -969,6 +973,10 @@ class Slot {
   proxyRestartPending = false
   /** Pending idle restart flush triggered once sessions become idle after a proxy change. */
   proxyIdleFlush: Promise<void> | null = null
+  /** Monotonic sequence invalidating deferred proxy-guarded sign-out transitions after newer auth updates. */
+  proxyAuthGuardSeq = 0
+  /** True when an auth or limits failure was suppressed during a proxy outage and should silently refresh on recovery. */
+  proxySuppressedAuth = false
   /** Deferred recycle queued when an unhealthy subprocess (e.g. empty-model agy) could not stop yet. */
   unhealthyRestartPending = false
   /** Pending idle recycle flush for an unhealthy subprocess. */
@@ -2733,9 +2741,17 @@ export class AgentManager {
       const info = await launched.stop(this.tools())
       if (!launched.hasExited) this.letGo(slot, launched, info)
       if (error instanceof AgentRequestError && error.kind === 'auth_required') {
-        this.authRequired(slot.id, { credentialExpired: /\bexpired\b/i.test(error.message) })
+        if (await this.checkProxyUnreachable(slot.id, error)) {
+          slot.proxySuppressedAuth = true
+          throw new HostError('agent_error', agentError(error).message)
+        }
+        this.authRequired(slot.id, {
+          credentialExpired: /\bexpired\b/i.test(error.message),
+          error,
+        })
         throw agentError(error)
       }
+      this.noteNetworkError(slot.id, error)
       throw error instanceof AgentRequestError
         ? new Error(t('agent.initializeFailed', { agent: slot.name, reason: error.message }))
         : error
@@ -5911,21 +5927,30 @@ export class AgentManager {
         })
       },
       authState: (state) => {
-        const before = accountSnapshot(slot)
-        if (state === 'authenticated') {
+        if (state === 'authenticated' || state === 'not_required') {
+          slot.proxyAuthGuardSeq++
+          slot.proxySuppressedAuth = false
+          const before = accountSnapshot(slot)
           slot.signIn = 'signed-in'
           slot.credentialExpired = false
-        } else if (state === 'not_required') {
-          slot.signIn = 'signed-in'
-          slot.credentialExpired = false
-        } else if (state === 'unauthenticated') {
-          slot.signIn = 'required'
-          slot.account = null
+          this.emit(slot)
+          if (accountIdentityChanged(before, accountSnapshot(slot))) {
+            this.resetLimitsBackoff(slot)
+            void this.hooks.accountChanged(slot.id)
+          }
+          return
         }
-        this.emit(slot)
-        if (accountIdentityChanged(before, accountSnapshot(slot))) {
-          this.resetLimitsBackoff(slot)
-          void this.hooks.accountChanged(slot.id)
+        if (state === 'unauthenticated') {
+          this.guardAuthFlip(slot, () => {
+            const before = accountSnapshot(slot)
+            slot.signIn = 'required'
+            slot.account = null
+            this.emit(slot)
+            if (accountIdentityChanged(before, accountSnapshot(slot))) {
+              this.resetLimitsBackoff(slot)
+              void this.hooks.accountChanged(slot.id)
+            }
+          })
         }
       },
       ignored: (sessionId, what) => diagnostics.ignored(agentId, sessionId, what),
@@ -5987,6 +6012,20 @@ export class AgentManager {
   }
 
   private setAccount(
+    slot: Slot,
+    account: AgentAccount,
+    options?: { skipClaudeProfile?: boolean },
+  ): void {
+    if (account.kind === 'none') {
+      this.guardAuthFlip(slot, () => this.applyAccount(slot, account, options))
+      return
+    }
+    slot.proxyAuthGuardSeq++
+    slot.proxySuppressedAuth = false
+    this.applyAccount(slot, account, options)
+  }
+
+  private applyAccount(
     slot: Slot,
     account: AgentAccount,
     options?: { skipClaudeProfile?: boolean },
@@ -6370,6 +6409,11 @@ export class AgentManager {
     slot.claudeAuthStatusOAuthToken = status.kind === 'account' && usesOAuthToken
     const account = slot.account
     if (status.kind === 'none') {
+      if (isTransientOrProxyNetworkError(run.output.toString())) {
+        slot.proxySuppressedAuth = true
+        this.noteNetworkError(slot.id, run.output.toString())
+        return
+      }
       if (slot.claudeAuthStatusReportSignedOut) this.setAccount(slot, status)
       return
     }
@@ -6794,6 +6838,7 @@ export class AgentManager {
         },
         (error: unknown) => {
           if (this.isOfficialDisabled(slot.id)) return
+          this.noteNetworkError(slot.id, error)
           this.noteLimitsFailure(slot, error)
           this.limitsReadEnded(slot, agentError(error).message, limitsErrorActionOf(error))
           throw error
@@ -7098,10 +7143,11 @@ export class AgentManager {
             !status.account &&
             /\b(not authenticated|unauthenticated|not logged in|unauthorized|sign in)\b/i.test(
               status.quotaError,
-            )
+            ) &&
+            !isTransientOrProxyNetworkError(status.quotaError)
           ) {
             this.clearLimitsError(slot)
-            this.signedOut(slot)
+            this.signedOut(slot, { error: status.quotaError })
             return
           }
           throw this.limitsError(slot, new Error(status.quotaError))
@@ -7144,10 +7190,11 @@ export class AgentManager {
             !status.account &&
             /\b(not authenticated|unauthenticated|not logged in|not signed in|unauthorized|sign in|no credentials)\b/i.test(
               status.quotaError,
-            )
+            ) &&
+            !isTransientOrProxyNetworkError(status.quotaError)
           ) {
             this.clearLimitsError(slot)
-            this.signedOut(slot)
+            this.signedOut(slot, { error: status.quotaError })
             return
           }
           throw this.limitsError(slot, new Error(status.quotaError))
@@ -7505,7 +7552,13 @@ export class AgentManager {
     }
     if (run.code !== 0) {
       if (authNeeded) {
-        this.authRequired(agentId)
+        const combined = `${run.stdout}\n${stderr}`
+        if (await this.checkProxyUnreachable(agentId, combined)) {
+          slot.proxySuppressedAuth = true
+          if (strict) throw noOptionsError()
+          return null
+        }
+        this.authRequired(agentId, { error: combined })
         return null
       }
       log(`--list-models exited with code ${run.code ?? 'null'}`)
@@ -7515,7 +7568,13 @@ export class AgentManager {
     const option = cursorModelsConfigOption(parseCursorModelList(run.stdout))
     if (!option) {
       if (authNeeded) {
-        this.authRequired(agentId)
+        const combined = `${run.stdout}\n${stderr}`
+        if (await this.checkProxyUnreachable(agentId, combined)) {
+          slot.proxySuppressedAuth = true
+          if (strict) throw noOptionsError()
+          return null
+        }
+        this.authRequired(agentId, { error: combined })
         return null
       }
       log('--list-models returned no recognizable models')
@@ -7895,8 +7954,10 @@ export class AgentManager {
       if (
         error instanceof AgentRequestError &&
         error.kind === 'auth_required' &&
-        isAgyTransientNetworkError(error.message)
+        (isAgyTransientNetworkError(error.message) ||
+          (await this.checkProxyUnreachable(slot.id, error)))
       ) {
+        slot.proxySuppressedAuth = true
         throw new HostError('agent_error', error.message)
       }
       throw this.limitsError(slot, error)
@@ -7925,6 +7986,13 @@ export class AgentManager {
         })
       }
       return agentError(error)
+    }
+    if (
+      isTransientOrProxyNetworkError(error) ||
+      (await this.checkProxyUnreachable(slot.id, error))
+    ) {
+      slot.proxySuppressedAuth = true
+      return new HostError('agent_error', error.message)
     }
     const kind = antigravityAuthFailureKind(error)
     if (kind === 'confirmed') {
@@ -8312,8 +8380,11 @@ export class AgentManager {
       return true
     } catch (error) {
       if (error instanceof AgentRequestError && error.kind === 'auth_required') {
-        if (!isAgyTransientNetworkError(error.message)) {
-          this.authRequired(slot.id)
+        if (
+          !isAgyTransientNetworkError(error.message) &&
+          !(await this.checkProxyUnreachable(slot.id, error))
+        ) {
+          this.authRequired(slot.id, { error })
         }
         return false
       }
@@ -8937,25 +9008,31 @@ export class AgentManager {
   }
 
   /** The agent says it is signed out: its account and the plan it read are gone. */
-  private signedOut(slot: Slot): void {
-    const before = accountSnapshot(slot)
-    slot.signIn = 'required'
-    slot.credentialExpired = false
-    slot.account = null
-    slot.claudeTokenIdentityAuthoritative = false
-    slot.claudeAuthStatusOAuthToken = false
-    slot.grokIdentityCache = null
-    slot.limits.clear()
-    this.clearAntigravityLimitsDeferred(slot)
-    slot.agyOptionsAllowShrink = false
-    slot.agyStaleCatalogProbedSignature = null
-    slot.balances = []
-    slot.resets = null
-    slot.resetsError = null
-    this.emit(slot)
-    if (accountIdentityChanged(before, accountSnapshot(slot))) {
-      void this.hooks.accountChanged(slot.id)
-    }
+  private signedOut(slot: Slot, options?: { localOnly?: boolean; error?: unknown }): void {
+    this.guardAuthFlip(
+      slot,
+      () => {
+        const before = accountSnapshot(slot)
+        slot.signIn = 'required'
+        slot.credentialExpired = false
+        slot.account = null
+        slot.claudeTokenIdentityAuthoritative = false
+        slot.claudeAuthStatusOAuthToken = false
+        slot.grokIdentityCache = null
+        slot.limits.clear()
+        this.clearAntigravityLimitsDeferred(slot)
+        slot.agyOptionsAllowShrink = false
+        slot.agyStaleCatalogProbedSignature = null
+        slot.balances = []
+        slot.resets = null
+        slot.resetsError = null
+        this.emit(slot)
+        if (accountIdentityChanged(before, accountSnapshot(slot))) {
+          void this.hooks.accountChanged(slot.id)
+        }
+      },
+      options,
+    )
   }
 
   private applyVendorUsage(
@@ -8993,6 +9070,8 @@ export class AgentManager {
       slot.account = { kind: 'account', label: '', email: slot.agyEmail }
     }
     // 成功读到厂商配额即证明当前凭据有效，需同步翻转登录态避免卡在「需要登录」。
+    slot.proxyAuthGuardSeq++
+    slot.proxySuppressedAuth = false
     slot.signIn = 'signed-in'
     slot.credentialExpired = false
     slot.accountRefused = false
@@ -9110,7 +9189,14 @@ export class AgentManager {
 
   private limitsError(slot: Slot, error: unknown): HostError {
     if (error instanceof AgentRequestError && error.kind === 'auth_required') {
-      this.authRequired(slot.id)
+      if (isTransientOrProxyNetworkError(error) || this.isProxyUnreachable(slot.id)) {
+        slot.proxySuppressedAuth = true
+        this.noteNetworkError(slot.id, error)
+        return new HostError('agent_error', error.message, error.data)
+      }
+      this.authRequired(slot.id, { error })
+    } else {
+      this.noteNetworkError(slot.id, error)
     }
     return agentError(error)
   }
@@ -9319,9 +9405,14 @@ export class AgentManager {
       return config
     } catch (error) {
       if (error instanceof AgentRequestError && error.kind === 'auth_required') {
-        this.authRequired(agentId)
+        if (await this.checkProxyUnreachable(agentId, error)) {
+          slot.proxySuppressedAuth = true
+          return null
+        }
+        this.authRequired(agentId, { error })
         return null
       }
+      this.noteNetworkError(agentId, error)
       if (genericCheck?.stale) {
         slot.genericOptionsProbedAt = Date.now()
         slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
@@ -9484,9 +9575,14 @@ export class AgentManager {
       })
     } catch (error) {
       if (error instanceof AgentRequestError && error.kind === 'auth_required') {
-        this.authRequired(agentId)
+        if (await this.checkProxyUnreachable(agentId, error)) {
+          slot.proxySuppressedAuth = true
+          throw new HostError('agent_error', agentError(error).message)
+        }
+        this.authRequired(agentId, { error })
         return
       }
+      this.noteNetworkError(agentId, error)
       if (genericCheck?.stale) {
         slot.genericOptionsProbedAt = Date.now()
         slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
@@ -11548,25 +11644,158 @@ export class AgentManager {
     return slot.providerActionRun
   }
 
-  authRequired(agentId: AgentId, options?: { credentialExpired?: boolean }): void {
-    const slot = this.slots.get(agentId)
-    if (!slot || slot.signInCheck) return
-    const expired =
-      options?.credentialExpired === true ||
-      slot.signIn === 'signed-in' ||
-      (slot.account !== null && slot.account.kind !== 'none')
-    if (this.checksSavedSignIn(slot)) {
-      slot.signInCheck = this.checkSavedSignIn(slot, expired).finally(() => {
-        slot.signInCheck = null
-      })
+  /** Synchronous check for whether `agentId` is currently behind a known-unreachable proxy. */
+  isProxyUnreachable(agentId: AgentId): boolean {
+    return this.deps.proxyHealth?.isKnownUnreachableFor(agentId) === true
+  }
+
+  /**
+   * Triggers a coalesced lightweight proxy TCP probe when a transient/proxy network error is
+   * observed so unreachable proxy notices surface promptly even on non-auth failures.
+   */
+  noteNetworkError(agentId: AgentId, error: unknown): void {
+    const monitor = this.deps.proxyHealth
+    if (!monitor || !monitor.mightHaveActiveProxy(agentId)) return
+    if (!isTransientOrProxyNetworkError(error)) return
+    void monitor.checkForAgent(agentId).catch(() => {})
+  }
+
+  /**
+   * Async proxy/transient disconnect guard: returns true when `error` is a transient/proxy
+   * network error or a lightweight TCP probe confirms the agent's active proxy is unreachable.
+   */
+  async checkProxyUnreachable(agentId: AgentId, error?: unknown): Promise<boolean> {
+    const monitor = this.deps.proxyHealth
+    if (error !== undefined && isTransientOrProxyNetworkError(error)) {
+      if (monitor?.mightHaveActiveProxy(agentId)) {
+        await monitor.checkForAgent(agentId).catch(() => {})
+      }
+      return true
+    }
+    if (!monitor) return false
+    if (monitor.isKnownUnreachableFor(agentId)) return true
+    if (!monitor.mightHaveActiveProxy(agentId)) return false
+    const check = await monitor.checkForAgent(agentId).catch(() => null)
+    return check?.unreachable === true
+  }
+
+  /**
+   * Guards non-explicit transitions into `signIn = 'required'` against transient/proxy failures.
+   * Runs synchronously when no proxy is configured; probes via TCP before flipping otherwise.
+   */
+  private guardAuthFlip(
+    slot: Slot,
+    apply: () => void,
+    options?: { error?: unknown; localOnly?: boolean },
+  ): void {
+    if (options?.localOnly) {
+      slot.proxyAuthGuardSeq++
+      apply()
       return
     }
-    const nextExpired = slot.credentialExpired || expired
-    if (slot.signIn === 'required' && slot.credentialExpired === nextExpired) return
-    slot.signIn = 'required'
-    slot.credentialExpired = nextExpired
-    this.clearAntigravityLimitsDeferred(slot)
-    this.emit(slot)
+    if (options?.error !== undefined && isTransientOrProxyNetworkError(options.error)) {
+      slot.proxySuppressedAuth = true
+      this.noteNetworkError(slot.id, options.error)
+      return
+    }
+    const monitor = this.deps.proxyHealth
+    if (monitor?.isKnownUnreachableFor(slot.id)) {
+      slot.proxySuppressedAuth = true
+      return
+    }
+    if (monitor?.mightHaveActiveProxy(slot.id)) {
+      const seq = ++slot.proxyAuthGuardSeq
+      void monitor.checkForAgent(slot.id).then(
+        (check) => {
+          if (this.stopped || slot.proxyAuthGuardSeq !== seq) return
+          if (check.unreachable) {
+            slot.proxySuppressedAuth = true
+            return
+          }
+          apply()
+        },
+        () => {
+          if (this.stopped || slot.proxyAuthGuardSeq !== seq) return
+          apply()
+        },
+      )
+      return
+    }
+    slot.proxyAuthGuardSeq++
+    apply()
+  }
+
+  /**
+   * Silently refreshes affected running or previously erroring agents after a proxy outage
+   * recovers so limits and auth states converge without starting unused agents.
+   */
+  onProxyRecovered(info: { scope: 'global' | 'agent'; affectedAgents: AgentId[] }): void {
+    if (this.stopped) return
+    const settings = this.deps.settings()
+    const syntheticOutage = {
+      state: 'unreachable' as const,
+      proxyUrl: null,
+      source: null,
+      scope: info.scope,
+      affectedAgents: info.affectedAgents,
+      errorCode: null,
+      checkedAt: Date.now(),
+    }
+    for (const slot of this.slots.values()) {
+      if (!this.has(slot.id) || this.isDisabled(slot.id)) continue
+      if (this.isOfficialDisabled(slot.id)) continue
+      const affected =
+        slot.proxySuppressedAuth || isAgentAffectedByProxyOutage(slot.id, syntheticOutage, settings)
+      if (!affected) continue
+      const shouldRefresh =
+        slot.proxySuppressedAuth ||
+        slot.limitsError !== null ||
+        slot.runtime !== null ||
+        slot.limits.size > 0
+      slot.proxySuppressedAuth = false
+      if (!shouldRefresh) continue
+      this.resetLimitsBackoff(slot)
+      if (
+        slot.runtime &&
+        !slot.runtime.connection.isClosed &&
+        slot.runtime.init.capabilities.authStatus &&
+        slot.runtime.connection.readAuthStatus
+      ) {
+        void slot.runtime.connection.readAuthStatus().catch(() => {})
+      } else if (slot.def.id === 'claude-code') {
+        void this.readClaudeAuthStatus(slot, { force: true, reportSignedOut: false })
+      }
+      if (this.hasLimits(slot.id) && slot.signIn !== 'required') {
+        void this.refreshLimits(slot.id, { skipCooldown: true }).catch(() => {})
+      }
+    }
+  }
+
+  authRequired(agentId: AgentId, options?: { credentialExpired?: boolean; error?: unknown }): void {
+    const slot = this.slots.get(agentId)
+    if (!slot || slot.signInCheck) return
+    this.guardAuthFlip(
+      slot,
+      () => {
+        const expired =
+          options?.credentialExpired === true ||
+          slot.signIn === 'signed-in' ||
+          (slot.account !== null && slot.account.kind !== 'none')
+        if (this.checksSavedSignIn(slot)) {
+          slot.signInCheck = this.checkSavedSignIn(slot, expired).finally(() => {
+            slot.signInCheck = null
+          })
+          return
+        }
+        const nextExpired = slot.credentialExpired || expired
+        if (slot.signIn === 'required' && slot.credentialExpired === nextExpired) return
+        slot.signIn = 'required'
+        slot.credentialExpired = nextExpired
+        this.clearAntigravityLimitsDeferred(slot)
+        this.emit(slot)
+      },
+      { error: options?.error },
+    )
   }
 
   /**
@@ -11680,6 +11909,8 @@ export class AgentManager {
       return
     }
     const wasRequired = slot.signIn === 'required'
+    slot.proxyAuthGuardSeq++
+    slot.proxySuppressedAuth = false
     slot.signIn = 'signed-in'
     slot.credentialExpired = false
     slot.accountRefused = false
@@ -11766,6 +11997,8 @@ export class AgentManager {
       this.resetLimitsBackoff(slot)
     }
     if (slot.account?.kind === 'none') slot.account = null
+    slot.proxyAuthGuardSeq++
+    slot.proxySuppressedAuth = false
     slot.signIn = 'signed-in'
     slot.credentialExpired = false
     slot.accountRefused = false
@@ -11907,6 +12140,8 @@ export class AgentManager {
         if (changed) this.emit(slot)
         throw this.agyLocalLogoutError(slot, error, { remoteLogoutSucceeded, remoteLogoutError })
       }
+      slot.proxyAuthGuardSeq++
+      slot.proxySuppressedAuth = false
       slot.signIn = 'required'
       slot.credentialExpired = false
       slot.account = null
@@ -11940,6 +12175,8 @@ export class AgentManager {
     } catch (error) {
       throw agentError(error)
     }
+    slot.proxyAuthGuardSeq++
+    slot.proxySuppressedAuth = false
     slot.signIn = 'required'
     slot.credentialExpired = false
     slot.account = null
@@ -12058,6 +12295,8 @@ export class AgentManager {
       'credentials cleared',
       removed.length > 0 ? `${removed.length} file(s)` : 'already absent',
     )
+    slot.proxyAuthGuardSeq++
+    slot.proxySuppressedAuth = false
     slot.signIn = 'required'
     slot.credentialExpired = false
     slot.account = null
@@ -12394,7 +12633,7 @@ export class AgentManager {
         this.hooks.signedIn(slot.id)
       }
     } else {
-      this.signedOut(slot)
+      this.signedOut(slot, { localOnly: true })
     }
   }
 
@@ -12425,7 +12664,7 @@ export class AgentManager {
     if (state.signedIn && state.account) {
       this.setAccount(slot, state.account)
     } else {
-      this.signedOut(slot)
+      this.signedOut(slot, { localOnly: true })
     }
   }
 

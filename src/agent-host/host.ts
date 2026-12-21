@@ -446,6 +446,7 @@ import {
   type CacheTtlReader,
 } from './prompt-cache'
 import { proxyFetch } from './proxy-fetch'
+import { ProxyHealthMonitor } from './proxy-health'
 import { createProxyAgent, resolveProxyForUrl, type SystemProxyResolver } from './proxy-resolve'
 import { claudeModelRequests } from './model-requests/claude'
 import { clineModelRequests } from './model-requests/cline'
@@ -1068,6 +1069,8 @@ export class AgentHost {
   /** The host's proxy-aware fetch and anti-DNS-rebinding public fetch for remote MCP checks. */
   private readonly net: typeof fetch
   private readonly publicNet: typeof fetch
+  /** Tracks active proxy TCP reachability, recovery polling, and Settings connection tests. */
+  private readonly proxyHealth: ProxyHealthMonitor
   /** The sign-ins of the Marketplace's OAuth servers. */
   private readonly marketConnections: MarketConnectionsService
   private readonly mcpAnswers: Answers
@@ -1496,6 +1499,16 @@ export class AgentHost {
       options.resolveSystemProxy || options.canResolveSystemProxy
         ? (url) => this.resolveSystemProxy(url)
         : undefined
+    this.proxyHealth = new ProxyHealthMonitor({
+      settings: () => this.settings,
+      env: (agentId) => this.env.agentEnv(agentId),
+      platform,
+      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
+      agentIds: () => this.agents?.ids() ?? [],
+      onChange: (status) => this.hub.broadcast({ type: 'proxy.healthChanged', status }),
+      onRecovered: (info) => this.agents?.onProxyRecovered(info),
+      log: (level, message) => writeLog(level, 'proxy', message),
+    })
     const net = proxyFetch(() => this.env.agentEnv(), platform, {
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
     })
@@ -3159,6 +3172,7 @@ export class AgentHost {
         typeof this.agentEnvKeys[agentId]?.[variable] === 'string',
       isOfficialDisabled: (agentId) => this.agentProviders?.isOfficialDisabled(agentId) ?? false,
       hasUsableBoundProvider: (agentId) => this.hasUsableBoundProviderFor(agentId),
+      proxyHealth: this.proxyHealth,
     })
     const routineHooks: RoutineSessionHooksRef = { current: null }
     const taskHooks: TaskSessionHooksRef = { current: null }
@@ -5132,6 +5146,10 @@ export class AgentHost {
     host.agents.startLimitReads()
     void host.agents.removeAntigravityUsageServer()
     const agentsDetected = host.agents.detectAll()
+    void host.env
+      .ready()
+      .then(() => host.proxyHealth.checkActiveProxies())
+      .catch(() => {})
     void agentsDetected.then(() => {
       host.agents.scheduleUpdateChecks()
       host.agents.scheduleRegistryReads()
@@ -5638,9 +5656,16 @@ export class AgentHost {
       if (proxyChanged) void this.bots.reconnectChannels()
       void this.protocolBridge.refreshProxy()
     }
-    if (JSON.stringify(previous.agentProxies ?? {}) !== JSON.stringify(next.agentProxies ?? {})) {
+    const agentProxiesChanged =
+      JSON.stringify(previous.agentProxies ?? {}) !== JSON.stringify(next.agentProxies ?? {})
+    const disabledAgentsChanged =
+      JSON.stringify(previous.disabledAgents) !== JSON.stringify(next.disabledAgents)
+    if (agentProxiesChanged) {
       this.env.setAgentProxies(next.agentProxies ?? {})
       void this.protocolBridge.refreshProxy()
+    }
+    if (proxyChanged || agentProxiesChanged || disabledAgentsChanged) {
+      void this.proxyHealth.onSettingsChanged().catch(() => {})
     }
     if ((previous.terminalShellPath ?? null) !== (next.terminalShellPath ?? null)) {
       void this.env.setTerminalShellPath(next.terminalShellPath ?? null)
@@ -9839,6 +9864,7 @@ export class AgentHost {
         this.usage.close(),
       ])
       this.stopStorageWatch()
+      this.proxyHealth.stop()
       this.hub.closeAll()
       this.browserRoutes.clear()
       this.failBrowserCalls()
@@ -10001,6 +10027,7 @@ export class AgentHost {
         const result = await agents.reloadEnvironment()
         // A tool installed since the last probe shows up without a restart.
         if (this.git) await this.gitCall((g) => g.reloadTools())
+        void this.proxyHealth.onSettingsChanged().catch(() => {})
         return result
       },
       'agents.detectedPrograms': async () => {
@@ -10008,6 +10035,8 @@ export class AgentHost {
         return agents.userPrograms()
       },
       'agents.environment': () => this.env.info(),
+      'proxy.status': () => this.proxyHealth.status(),
+      'proxy.test': (params) => this.proxyHealth.testProxy(params),
       'agents.authenticate': ({ agentId, methodId }, ctx) =>
         agents.authenticate(agentId, methodId, {
           device: ctx.device !== null,

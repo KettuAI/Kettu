@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus } from '@shared/agent-host'
 import { needsAgentSignInPrompt } from '@shared/agent-availability'
+import { isAgentAffectedByProxyOutage, type ProxyHealthStatus } from '@shared/proxy-health'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { updateCardLabel, type UpdateCard } from '@renderer/features/updates/card-model'
 import { deriveFleetViewModel } from '@renderer/features/updates/fleet-view-model'
@@ -11,11 +12,15 @@ import { useClock } from '@renderer/lib/use-now'
 import { hostProviderStateOf, useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { useAgentsStore } from '@renderer/stores/agents'
 import { useFleetSidebarSummary, type FleetSidebarState } from '@renderer/stores/fleet-updates'
+import { proxyNoticeKey, useProxyHealthStore } from '@renderer/stores/proxy-health'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { clearSignInDismissed, useSignInNotice } from '@renderer/stores/sign-in-notice'
 
 /** What the footer's notices show, each empty while it has nothing to say. */
 export interface Notices {
-  /** The agents that need sign-in and have not been dismissed. */
+  /** Unreachable active proxy notice, when an active proxy failed connectivity checks. */
+  proxyUnreachable: ProxyHealthStatus | null
+  /** The agents that need sign-in and have not been dismissed or suppressed by a proxy outage. */
   signIn: AgentStatus[]
   /** The one update card, for Kettu and the harnesses alike. */
   update: UpdateCard | null
@@ -46,8 +51,14 @@ export function signInLabel(
 }
 
 /** The notices' words and their sentence; null while no notice shows. */
-export function noticeSummary({ signIn, update, fleetLabel }: Notices): NoticeSummary | null {
+export function noticeSummary({
+  proxyUnreachable,
+  signIn,
+  update,
+  fleetLabel,
+}: Notices): NoticeSummary | null {
   const labels = [
+    proxyUnreachable ? i18n.t('sidebar:footer.proxyUnreachableTitle') : null,
     signIn.length > 0 ? signInLabel(signIn) : null,
     fleetLabel ?? (update ? updateCardLabel(update) : null),
   ].filter((label) => label !== null)
@@ -70,14 +81,23 @@ function fleetNoticeLabel(fleet: FleetSidebarState | null, now: number): string 
   }).sidebarTitle
 }
 
-/** The sign-in and update notices, from the agents and the updater, and their summary. */
+/** The sign-in, proxy and update notices, from the agents and the updater, and their summary. */
 export function useNotices(): Notices & { summary: NoticeSummary | null } {
   const localProviders = useAgentProvidersStore((s) => hostProviderStateOf(s.byHost, null))
+  const proxyHealth = useProxyHealthStore((s) => s.status)
+  const dismissedProxyKey = useProxyHealthStore((s) => s.dismissedKey)
+  const proxySettings = useSettingsStore(
+    useShallow((s) => ({ proxy: s.settings.proxy, agentProxies: s.settings.agentProxies })),
+  )
   const requiredSignIn = useAgentsStore(
     useShallow((s) =>
       s.order.flatMap((id) => {
         const status = s.byId[id]
-        return status && needsAgentSignInPrompt(status, localProviders) ? [status] : []
+        return status &&
+          needsAgentSignInPrompt(status, localProviders) &&
+          !isAgentAffectedByProxyOutage(status.id, proxyHealth, proxySettings)
+          ? [status]
+          : []
       }),
     ),
   )
@@ -89,9 +109,15 @@ export function useNotices(): Notices & { summary: NoticeSummary | null } {
     if (signedInAgain.length > 0) clearSignInDismissed(signedInAgain)
   }, [signedInAgain])
   const signIn = requiredSignIn.filter((status) => !dismissedSignIn.includes(status.id))
+  const currentProxyKey = proxyNoticeKey(proxyHealth)
+  const proxyUnreachable =
+    proxyHealth && currentProxyKey !== null && dismissedProxyKey !== currentProxyKey
+      ? proxyHealth
+      : null
   const now = useClock((at) => Math.floor(at / MINUTE)) * MINUTE
   const fleet = useFleetSidebarSummary()
   const notices: Notices = {
+    proxyUnreachable,
     signIn,
     update: useUpdates().card,
     fleetLabel: fleetNoticeLabel(fleet, now),

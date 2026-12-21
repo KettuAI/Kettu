@@ -3195,6 +3195,19 @@ export function createValidators(platform: Platform): Validators {
     'agents.reloadEnvironment': none,
     'agents.detectedPrograms': none,
     'agents.environment': none,
+    'proxy.status': none,
+    'proxy.test': (params) => {
+      const o = params === undefined || params === null ? {} : fields(params)
+      const parsedAgentId = o.agentId === undefined ? undefined : agentId(o)
+      const url = optionalString(o, 'url', 2048)
+      if (url !== undefined && /[\r\n\0]/.test(url)) {
+        throw invalidParams('url must be a single-line proxy URL')
+      }
+      return {
+        ...(parsedAgentId !== undefined ? { agentId: parsedAgentId } : {}),
+        ...(url !== undefined ? { url } : {}),
+      }
+    },
     'agents.authenticate': (params) => {
       const o = fields(params)
       return { agentId: agentId(o), methodId: string(o, 'methodId', ID_CHARS) }

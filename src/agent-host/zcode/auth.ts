@@ -7,6 +7,7 @@ import { AgentRequestError, type AuthMethodInfo, type SignInClient } from '../co
 import type { HostedSpawn } from '../driver'
 import type { Env } from '../find-command'
 import { t } from '../i18n'
+import { isTransientOrProxyNetworkError } from '../proxy-health'
 import {
   applyZCodeEnvCompat,
   clearZCodeAccountCache,
@@ -87,6 +88,7 @@ export function zcodeProviderForMethod(methodId: string): ZCodeLoginProvider | n
 
 /** 判断一段错误信息是否表示 ZCode 未登录、令牌过期、未配置凭据或系统安全存储不可用。 */
 export function isZCodeAuthError(text: string): boolean {
+  if (isTransientOrProxyNetworkError(text)) return false
   return AUTH_ERROR_RE.test(text)
 }
 
