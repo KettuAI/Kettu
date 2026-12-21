@@ -19,9 +19,11 @@ import {
   MAX_SSH_READ_BYTES,
   MAX_SSH_READ_LINES,
   MIN_SSH_LOCAL_FORWARD_PORT,
+  findSshServerBySelector,
   normalizeSshForwardRemoteHost,
   resolveSshTargets,
   serverSignInMode,
+  sshServerDisplayName,
   validateSshCommand,
   validateSshForwardLocalPort,
   type ManagedSshServer,
@@ -90,9 +92,10 @@ export const SSH_TOOLS: Tool[] = [
     name: SSH_LIST_SERVERS,
     title: 'List managed SSH servers',
     description:
-      'Lists remote SSH servers managed by Kettu on this host (aliases, groups, environment tier, ' +
-      'purpose notes, fingerprint verification status, and active session leases). Never exposes ' +
-      'credentials or private keys.',
+      'Lists remote SSH servers managed by Kettu on this host (display names, aliases, groups, ' +
+      'environment tier, purpose notes, fingerprint verification status, and active session ' +
+      'leases). Other SSH tools take a server by its name, alias or address (user@host:port). ' +
+      'Never exposes credentials or private keys.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -105,7 +108,7 @@ export const SSH_TOOLS: Tool[] = [
         query: {
           type: 'string',
           maxLength: 120,
-          description: 'Optional substring filter over alias, group, or note.',
+          description: 'Optional substring filter over name, alias, group, or note.',
         },
       },
       additionalProperties: false,
@@ -116,8 +119,8 @@ export const SSH_TOOLS: Tool[] = [
     name: SSH_REQUEST_ACCESS,
     title: 'Request managed SSH access lease',
     description:
-      'Requests a time-limited session access lease for one or more managed SSH servers (by alias ' +
-      'or "group:<name>"). Grants immediately in Full access mode; otherwise displays an approval ' +
+      'Requests a time-limited session access lease for one or more managed SSH servers (by name, ' +
+      'alias, address or "group:<name>"). Grants immediately in Full access mode; otherwise displays an approval ' +
       'card to the user. If the user has not ' +
       'answered within ~20s, returns status "pending" (not yet approved or denied); call again ' +
       'with the exact same arguments to continue waiting without opening a second card, or end ' +
@@ -130,8 +133,9 @@ export const SSH_TOOLS: Tool[] = [
           type: 'array',
           minItems: 1,
           maxItems: 200,
-          items: { type: 'string', minLength: 1, maxLength: 80 },
-          description: 'Server aliases or "group:<groupName>" selectors.',
+          items: { type: 'string', minLength: 1, maxLength: 300 },
+          description:
+            'Servers by name, alias or address (user@host:port), or "group:<groupName>" selectors.',
         },
         level: {
           type: 'string',
@@ -168,8 +172,8 @@ export const SSH_TOOLS: Tool[] = [
         server: {
           type: 'string',
           minLength: 1,
-          maxLength: 64,
-          description: 'Target server alias.',
+          maxLength: 300,
+          description: 'Target server: its name, alias or address (user@host:port).',
         },
         path: {
           type: 'string',
@@ -199,8 +203,8 @@ export const SSH_TOOLS: Tool[] = [
     name: SSH_EXEC,
     title: 'Run a non-interactive command over managed SSH',
     description:
-      'Executes a non-interactive shell command on one or more managed SSH servers (by alias or ' +
-      '"group:<name>"). In Full access mode, runs directly without approval cards. In other modes, ' +
+      'Executes a non-interactive shell command on one or more managed SSH servers (by name, ' +
+      'alias, address or "group:<name>"). In Full access mode, runs directly without approval cards. In other modes, ' +
       'requires an active "exec" lease, and production servers, high-risk commands, ' +
       'and batches over 3 servers ask for explicit confirmation with ' +
       'canary-first execution and automatic circuit breaking on error. If confirmation is ' +
@@ -220,8 +224,9 @@ export const SSH_TOOLS: Tool[] = [
           type: 'array',
           minItems: 1,
           maxItems: 200,
-          items: { type: 'string', minLength: 1, maxLength: 80 },
-          description: 'Target server aliases or "group:<groupName>" selectors.',
+          items: { type: 'string', minLength: 1, maxLength: 300 },
+          description:
+            'Target servers by name, alias or address (user@host:port), or "group:<groupName>" selectors.',
         },
         command: {
           type: 'string',
@@ -264,8 +269,8 @@ export const SSH_TOOLS: Tool[] = [
         server: {
           type: 'string',
           minLength: 1,
-          maxLength: 64,
-          description: 'Target server alias.',
+          maxLength: 300,
+          description: 'Target server: its name, alias or address (user@host:port).',
         },
       },
       required: ['server'],
@@ -288,8 +293,8 @@ export const SSH_TOOLS: Tool[] = [
         server: {
           type: 'string',
           minLength: 1,
-          maxLength: 64,
-          description: 'Target server alias.',
+          maxLength: 300,
+          description: 'Target server: its name, alias or address (user@host:port).',
         },
         remotePort: {
           type: 'integer',
@@ -507,13 +512,16 @@ function clipText(value: string, maxChars: number): string {
 
 function formatListedServer(item: {
   alias: string
+  name: string
   groups: readonly string[]
   tier: string
   note: string
   fingerprintVerified: boolean
   activeLease: { leaseId: string; level: string; expiresAt: number | null } | null
 }): string {
-  const parts: string[] = [`tier=${item.tier}`]
+  const parts: string[] = []
+  if (item.name !== item.alias) parts.push(`name=${JSON.stringify(item.name)}`)
+  parts.push(`tier=${item.tier}`)
   if (item.groups.length > 0) parts.push(`groups=${item.groups.join(',')}`)
   parts.push(`fingerprint=${item.fingerprintVerified ? 'verified' : 'unverified'}`)
   if (item.activeLease) {
@@ -948,7 +956,7 @@ export class SshTools {
       if (tierFilter && s.tier !== tierFilter) return false
       if (groupFilter && !s.groups.some((g) => g.toLowerCase() === groupFilter)) return false
       if (query) {
-        const hay = `${s.alias} ${s.groups.join(' ')} ${s.note}`.toLowerCase()
+        const hay = `${s.name ?? ''} ${s.alias} ${s.groups.join(' ')} ${s.note}`.toLowerCase()
         if (!hay.includes(query)) return false
       }
       return true
@@ -961,6 +969,7 @@ export class SshTools {
         : this.leases.leaseFor(caller.sessionId, s.id)
       return {
         alias: s.alias,
+        name: sshServerDisplayName(s),
         groups: s.groups,
         tier: s.tier,
         note: s.note,
@@ -1316,7 +1325,7 @@ export class SshTools {
     const remotePath = typeof args.path === 'string' ? args.path.trim() : ''
     if (!alias || !remotePath) return failed('Both "server" and "path" are required.')
 
-    const server = snap.servers.find((s) => s.alias.toLowerCase() === alias.toLowerCase())
+    const server = findSshServerBySelector(snap.servers, alias)
     if (!server) return failed(`Unknown managed SSH server "${alias}".${bot ? BOT_ASK_HINT : ''}`)
 
     const sessionInfo = this.sessionInfoOf(caller.sessionId, bot)
@@ -2367,7 +2376,7 @@ export class SshTools {
     const alias = typeof args.server === 'string' ? args.server.trim() : ''
     if (!alias) return failed('"server" alias is required.')
 
-    const server = snap.servers.find((s) => s.alias.toLowerCase() === alias.toLowerCase())
+    const server = findSshServerBySelector(snap.servers, alias)
     if (!server) return failed(`Unknown managed SSH server "${alias}".${bot ? BOT_ASK_HINT : ''}`)
 
     const sessionInfo = this.sessionInfoOf(caller.sessionId, bot)
@@ -2482,7 +2491,7 @@ export class SshTools {
         ? 'localPort must be a valid integer.'
         : validateSshForwardLocalPort(rawLocalPort)
 
-    const server = snap.servers.find((s) => s.alias.toLowerCase() === alias.toLowerCase())
+    const server = findSshServerBySelector(snap.servers, alias)
     if (!server) return failed(`Unknown managed SSH server "${alias}".${bot ? BOT_ASK_HINT : ''}`)
 
     const sessionInfo = this.sessionInfoOf(caller.sessionId, bot)

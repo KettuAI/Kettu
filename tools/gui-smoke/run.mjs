@@ -270,6 +270,7 @@ async function walkSettings() {
     })
     if (id === 'remote') await walkTopology()
   }
+  await walkSshAddDialog(ids)
   await step('settings: close', () => page.keyboard.press('Escape'))
 }
 
@@ -292,6 +293,30 @@ async function walkTopology() {
       .first()
       .waitFor({ state: 'detached' })
       .catch(() => {})
+  })
+}
+
+/**
+ * Opens and closes SSH servers' Add server dialog, wherever the section that has it sits.
+ * @param {string[]} ids
+ */
+async function walkSshAddDialog(ids) {
+  const section = ids.includes('ssh-servers') ? 'ssh-servers' : 'devtools'
+  if (!ids.includes(section)) return
+  await step('settings: ssh add dialog', async () => {
+    if (!(await page.locator('[data-settings-section]').first().isVisible())) {
+      await page.locator(SETTINGS_BUTTON).first().click()
+    }
+    await page.locator(`[data-settings-section="${section}"]`).click()
+    const trigger = page.locator('[data-ssh-add-trigger]').first()
+    await trigger.waitFor()
+    await trigger.scrollIntoViewIfNeeded()
+    await trigger.click()
+    await page.locator('[data-ssh-add-dialog]').first().waitFor()
+  })
+  await step('settings: ssh add dialog close', async () => {
+    await page.keyboard.press('Escape')
+    await page.locator('[data-ssh-add-dialog]').first().waitFor({ state: 'detached' })
   })
 }
 

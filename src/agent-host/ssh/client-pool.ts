@@ -248,7 +248,7 @@ function isParsedKey(value: unknown): value is ParsedKey {
 }
 
 /** 从 OpenSSHAgent.getIdentities 返回的条目中提取标准 ParsedKey。 */
-function extractParsedKey(entry: ParsedKey | PublicKeyEntry): ParsedKey | null {
+export function extractParsedKey(entry: ParsedKey | PublicKeyEntry): ParsedKey | null {
   if (isParsedKey(entry)) return entry
   const inner = entry.pubKey
   if (isParsedKey(inner)) return inner
@@ -259,7 +259,7 @@ function extractParsedKey(entry: ParsedKey | PublicKeyEntry): ParsedKey | null {
 }
 
 /** OpenSSHAgent subclass that destroys active agent sockets immediately when aborted. */
-class CancellableOpenSSHAgent extends OpenSSHAgent {
+export class CancellableOpenSSHAgent extends OpenSSHAgent {
   private readonly activeStreams = new Set<Duplex>()
   private readonly onAbort = (): void => {
     for (const stream of [...this.activeStreams]) {
@@ -513,6 +513,8 @@ function connectSingleHop(
     requireVerified: boolean
     authError?: Error
     signal?: AbortSignal
+    /** Handshake deadline; an SSH agent login keeps its own longer one. */
+    readyTimeoutMs?: number
   },
 ): Promise<ConnectOneResult> {
   if (options.signal?.aborted) {
@@ -681,7 +683,7 @@ function connectSingleHop(
     const config: ConnectConfig = {
       ...(options.sock ? { sock: options.sock } : { host: server.host, port: server.port }),
       username: server.username,
-      readyTimeout: CONNECT_TIMEOUT_MS,
+      readyTimeout: options.readyTimeoutMs ?? CONNECT_TIMEOUT_MS,
       ...(auth ? auth.connectConfig : { authHandler: () => false }),
       keepaliveInterval: 20_000,
       keepaliveCountMax: 2,
@@ -841,6 +843,7 @@ export async function probeManagedSshServer(
   credentials: readonly SshCredentialMeta[],
   secrets: SshSecretsPush,
   systemTransport?: SystemSshTransport | SystemSshTransportOptions,
+  options?: { timeoutMs?: number; signal?: AbortSignal },
 ): Promise<SshTestResult> {
   if (serverSignInMode(server) === 'ssh_config') {
     const transport =
@@ -879,7 +882,7 @@ export async function probeManagedSshServer(
       if (isLeaf) {
         if (hop.hostKey) {
           try {
-            auth = await resolveAuth(hop, credsById, secrets)
+            auth = await resolveAuth(hop, credsById, secrets, options?.signal)
           } catch (err) {
             authError = err instanceof Error ? err : new Error(String(err))
           }
@@ -888,17 +891,22 @@ export async function probeManagedSshServer(
         if (!hop.hostKey) {
           throw new SshUnverifiedHostError(hop)
         }
-        auth = await resolveAuth(hop, credsById, secrets)
+        auth = await resolveAuth(hop, credsById, secrets, options?.signal)
       }
       const conn = await connectSingleHop(hop, auth, {
         sock,
         requireVerified: !isLeaf,
         authError,
+        signal: options?.signal,
+        readyTimeoutMs: options?.timeoutMs,
       })
       opened.push(conn.client)
       if (!isLeaf) {
         const nextHop = chain[i + 1]!
-        sock = await openForwardStream(conn.client, nextHop.host, nextHop.port)
+        sock = await openForwardStream(conn.client, nextHop.host, nextHop.port, {
+          signal: options?.signal,
+          alias: nextHop.alias,
+        })
       } else {
         leafResult = conn
       }

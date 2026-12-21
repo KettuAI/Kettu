@@ -255,6 +255,8 @@ import { probeFullDiskAccess } from './file-access/probe'
 import { consumeFileAccessReopen, saveFileAccessReopen } from './file-access/reopen'
 import { FileAccessTools } from './file-access/service'
 import { SshTools } from './ssh/tools'
+import { probeSshDraft } from './ssh/draft-probe'
+import { listLocalSshKeyFiles, listSshAgentKeys } from './ssh/local-keys'
 import type { SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
 import { ArtifactError, ArtifactStore, versionSummary } from './artifacts/store'
 import { registerContentCapability } from './artifacts/types/capability'
@@ -1234,6 +1236,8 @@ export class AgentHost {
     plainTextSecrets: false,
   }
   private sshSecrets: SshSecretsPush = { byId: {}, plainText: false }
+  /** The Add server dialog's checks in flight, by request id, so a closed dialog can stop one. */
+  private readonly sshDraftProbes = new Map<string, AbortController>()
   /** What was put off or refused, to publish later. */
   private readonly publishDrafts: PublishDrafts
   /** Managed temp staging directories for GitHub snapshots and `.zip` publish flows. */
@@ -12770,6 +12774,31 @@ export class AgentHost {
         }
         return results
       },
+      'ssh.probeDraft': async (params) => {
+        this.sshDraftProbes.get(params.requestId)?.abort()
+        const controller = new AbortController()
+        this.sshDraftProbes.set(params.requestId, controller)
+        try {
+          const snap = this.sshVault
+          return await probeSshDraft(params, {
+            servers: snap.servers,
+            credentials: snap.credentials,
+            secrets: this.sshSecrets,
+            signal: controller.signal,
+            dataPath: this.options.userDataPath,
+          })
+        } finally {
+          if (this.sshDraftProbes.get(params.requestId) === controller) {
+            this.sshDraftProbes.delete(params.requestId)
+          }
+        }
+      },
+      'ssh.cancelDraftProbe': ({ requestId }) => {
+        this.sshDraftProbes.get(requestId)?.abort()
+        this.sshDraftProbes.delete(requestId)
+      },
+      'ssh.listKeyFiles': () => listLocalSshKeyFiles(),
+      'ssh.listAgentKeys': (params) => listSshAgentKeys(params),
       'memory.overview': () => memoryCall(() => memory.overview()),
       'memory.list': ({ scope, query, offset, limit }) =>
         memoryCall(() => memory.list(scope, { query, offset, limit })),

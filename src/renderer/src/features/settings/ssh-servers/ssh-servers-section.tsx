@@ -1,66 +1,56 @@
-// Settings › Developer tools › SSH servers section definition hook.
-// Exposes one card containing the master switch and three item rows (Servers, Credentials,
-// Audit log), each opening its own dedicated sub-page.
+// The SSH servers section: the master switch, then the page body with the servers on it. The
+// audit log is its one subpage. The body is a single row so the section can be mounted inside
+// Developer tools or as a Settings entry of its own.
 
 import { ServerStack02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { useHostScope } from '@renderer/stores/host-scope'
+import { useHostSshState } from '@renderer/stores/ssh-vault'
 import { openSettingsItem } from '@renderer/stores/view'
 import type { SectionDef } from '../model'
 import { SshAuditPage } from './ssh-audit-page'
-import { SshCredentialsPage } from './ssh-credentials-page'
-import {
-  SshDevtoolsAuditRow,
-  SshDevtoolsCredentialsRow,
-  SshDevtoolsServersRow,
-  SshMasterSwitch,
-  SshServersPage,
-} from './ssh-servers-workbench'
+import { SshMasterSwitch, SshServersBody } from './ssh-servers-workbench'
 import './ssh-servers.css'
 
 export function useSshServersSection(): SectionDef {
   const { t } = useTranslation('settings')
+  const scope = useHostScope()
+  const { snapshot } = useHostSshState(scope.hostId)
+  const off = snapshot !== null && !snapshot.enabled
   const group = { id: 'ssh-servers', label: t('sections.ssh-servers') }
   return {
     id: 'ssh-servers',
     title: t('sections.ssh-servers'),
     description: t('pages.ssh-servers'),
     icon: ServerStack02Icon,
-    itemPage: (item) => {
-      if (item === 'servers') return <SshServersPage />
-      if (item === 'credentials') return <SshCredentialsPage />
-      if (item === 'audit') return <SshAuditPage />
-      return null
-    },
+    itemPage: (item) => (item === 'audit' ? <SshAuditPage /> : null),
     rows: [
       {
         id: 'enabled',
         setting: 'ssh-servers.enabled',
         group,
+        ...(off ? { description: t('sshServers.enabled.offDescription') } : {}),
         render: () => <SshMasterSwitch />,
       },
       {
         id: 'servers',
         setting: 'ssh-servers.servers',
-        group,
+        group: {
+          id: 'ssh-servers-list',
+          label: t('sshServers.list.title'),
+          unlabeled: true,
+          plain: true,
+        },
         layout: 'custom',
-        open: () => openSettingsItem('ssh-servers', 'servers'),
-        render: () => <SshDevtoolsServersRow />,
-      },
-      {
-        id: 'credentials',
-        setting: 'ssh-servers.credentials',
-        group,
-        layout: 'custom',
-        open: () => openSettingsItem('ssh-servers', 'credentials'),
-        render: () => <SshDevtoolsCredentialsRow />,
+        render: () => <SshServersBody />,
       },
       {
         id: 'audit',
         setting: 'ssh-servers.audit',
         group,
-        layout: 'custom',
+        searchOnly: true,
         open: () => openSettingsItem('ssh-servers', 'audit'),
-        render: () => <SshDevtoolsAuditRow />,
+        render: () => null,
       },
     ],
   }

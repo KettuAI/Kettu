@@ -6,6 +6,8 @@ import { lstat, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path, { dirname, isAbsolute, join } from 'node:path'
 import {
+  findSshServerNameConflict,
+  generateSshServerAlias,
   isValidSshAgentProvider,
   isValidSshAlias,
   isValidSshHost,
@@ -16,6 +18,7 @@ import {
   normalizeSshAgentSocketPath,
   normalizeSshGroups,
   normalizeSshKeyFilePath,
+  normalizeSshServerName,
   sanitizeSshRawError,
   serverSignInMode,
   sshAliasErrorMessage,
@@ -182,6 +185,7 @@ function isValidStoredServer(raw: unknown): raw is ManagedSshServer {
     Array.isArray(raw.groups) &&
     (raw.tier === 'standard' || raw.tier === 'production') &&
     typeof raw.note === 'string' &&
+    (raw.name === undefined || typeof raw.name === 'string') &&
     (raw.configFile === undefined || typeof raw.configFile === 'string') &&
     typeof raw.updatedAt === 'number'
   )
@@ -519,15 +523,18 @@ export class SshVault {
     input: SshServerUpsertInput,
     options?: { preserveId?: boolean; hostKey?: SshHostKey },
   ): Promise<ManagedSshServer> {
-    const alias = input.alias.trim()
+    if (input.alias !== undefined && typeof input.alias !== 'string') {
+      throw new TypeError('alias must be a string')
+    }
+    if (input.name !== undefined && input.name !== null && typeof input.name !== 'string') {
+      throw new TypeError('name must be a string')
+    }
     const host = input.host.trim()
     const username = input.username.trim()
     const port = input.port ?? 22
     const note = (input.note ?? '').trim().slice(0, MAX_NOTE_CHARS)
     const groups = normalizeSshGroups(input.groups)
 
-    const aliasError = validateSshAlias(alias)
-    if (aliasError) throw new Error(sshAliasErrorMessage(aliasError, alias))
     if (!isValidSshHost(host)) throw new Error(`Invalid host "${host}".`)
     if (!isValidSshUsername(username)) throw new Error(`Invalid username "${username}".`)
     if (!isValidSshPort(port)) throw new Error(`Invalid port ${port}.`)
@@ -537,10 +544,43 @@ export class SshVault {
       : -1
     const existing = existingIndex >= 0 ? this.servers[existingIndex] : undefined
 
+    // A server added by hand gets an internal alias made from its address; the user sees its name.
+    const alias =
+      input.alias?.trim() ||
+      existing?.alias ||
+      generateSshServerAlias(
+        host,
+        new Set(
+          this.servers
+            .filter((s) => !s.deletedAt)
+            .flatMap((s) => [s.alias, s.name ?? ''])
+            .map((value) => value.toLowerCase()),
+        ),
+        port,
+      )
+    const aliasError = validateSshAlias(alias)
+    if (aliasError) throw new Error(sshAliasErrorMessage(aliasError, alias))
+
     const duplicate = this.servers.find(
       (s) => !s.deletedAt && s.id !== existing?.id && s.alias.toLowerCase() === alias.toLowerCase(),
     )
     if (duplicate) throw new Error(`A server named "${alias}" already exists.`)
+
+    const name =
+      input.name === null
+        ? ''
+        : input.name !== undefined
+          ? normalizeSshServerName(input.name)
+          : (existing?.name ?? '')
+    const nameTaken = name ? findSshServerNameConflict(this.servers, name, existing?.id) : undefined
+    if (nameTaken) throw new Error(`A server named "${name}" already exists.`)
+    const aliasTakenByName = this.servers.find(
+      (s) =>
+        !s.deletedAt &&
+        s.id !== existing?.id &&
+        (s.name ?? '').trim().toLowerCase() === alias.toLowerCase(),
+    )
+    if (aliasTakenByName) throw new Error(`A server named "${alias}" already exists.`)
 
     if (!existing && this.activeServerCount() >= MAX_MANAGED_SSH_SERVERS) {
       throw new Error(`Maximum of ${MAX_MANAGED_SSH_SERVERS} managed SSH servers reached.`)
@@ -620,6 +660,7 @@ export class SshVault {
     const record: ManagedSshServer = {
       id: targetId,
       alias,
+      ...(name && name !== alias ? { name } : {}),
       host,
       port,
       username,
@@ -730,6 +771,10 @@ export class SshVault {
     return this.snapshot()
   }
 
+  /**
+   * Deletes servers, and with them each login only they used; a login another server still uses
+   * stays. Jump references to deleted servers are cleared.
+   */
   async deleteServers(ids: readonly string[]): Promise<SshVaultSnapshot> {
     const targetSet = new Set(ids)
     const now = Date.now()
@@ -760,6 +805,24 @@ export class SshVault {
       }
     }
 
+    const stillUsed = new Set(
+      this.servers.filter((s) => !s.deletedAt && s.credentialId).map((s) => s.credentialId!),
+    )
+    const orphaned = new Set(
+      deletedServers
+        .map(({ server }) => server.credentialId)
+        .filter((id): id is string => Boolean(id) && !stillUsed.has(id!)),
+    )
+    const deletedCreds: Array<{ cred: SshCredentialMeta; prevUpdatedAt: number }> = []
+    for (const cred of this.credentials) {
+      if (cred.deletedAt || !orphaned.has(cred.id)) continue
+      // A read-only secrets file cannot lose the secret, so keep the login rather than orphan it.
+      if (this.secrets.isReadOnly() && credentialMayStoreSecret(cred)) continue
+      deletedCreds.push({ cred, prevUpdatedAt: cred.updatedAt })
+      cred.deletedAt = now
+      cred.updatedAt = now
+    }
+
     if (deletedServers.length > 0 || clearedJumps.length > 0) {
       try {
         await this.persistAndEmit()
@@ -776,7 +839,16 @@ export class SshVault {
             server.updatedAt = prevUpdatedAt
           }
         }
+        for (const { cred, prevUpdatedAt } of deletedCreds) {
+          if (cred.deletedAt === now) {
+            delete cred.deletedAt
+            cred.updatedAt = prevUpdatedAt
+          }
+        }
         throw error
+      }
+      if (!this.secrets.isReadOnly()) {
+        for (const { cred } of deletedCreds) await this.secrets.delete(cred.id)
       }
     }
     return this.snapshot()
@@ -1199,6 +1271,15 @@ export class SshVault {
   async deleteCredential(id: string): Promise<SshVaultSnapshot> {
     const cred = this.credentials.find((c) => c.id === id && !c.deletedAt)
     if (!cred) return this.snapshot()
+    const users = this.servers.filter(
+      (s) => !s.deletedAt && s.credentialId === id && serverSignInMode(s) !== 'ssh_config',
+    )
+    if (users.length > 0) {
+      // Deleting a login never silently unbinds servers: they would stop signing in.
+      throw new Error(
+        `This login is still used by ${users.map((s) => s.name?.trim() || s.alias).join(', ')}.`,
+      )
+    }
     if (this.secrets.isReadOnly() && credentialMayStoreSecret(cred)) {
       // Fail before mutating ssh-servers.json so metadata stays consistent with the read-only secrets file.
       this.secrets.assertWritable()

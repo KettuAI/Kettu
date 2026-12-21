@@ -3674,6 +3674,19 @@ describe('Single-host cross-device Bot sync (#6194)', () => {
         signIn: 'credential',
         credentialId: null,
       })
+      // A login still in use cannot be deleted, so unbind it first.
+      await devA.sshVault.upsertServer({
+        id: srvManagedKey.id,
+        alias: srvManagedKey.alias,
+        host: srvManagedKey.host,
+        port: srvManagedKey.port,
+        username: srvManagedKey.username,
+        groups: srvManagedKey.groups,
+        tier: srvManagedKey.tier,
+        note: srvManagedKey.note,
+        signIn: 'credential',
+        credentialId: null,
+      })
       await devA.sshVault.deleteCredential(managedKey.id)
 
       await devA.service.syncNow()

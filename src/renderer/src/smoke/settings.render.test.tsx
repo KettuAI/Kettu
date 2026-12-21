@@ -1,8 +1,9 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { SettingsContent } from '@renderer/features/settings/settings-page'
 import { useClientParts, useSettingsSections } from '@renderer/features/settings/pages'
+import { receiveSshVault } from '@renderer/stores/ssh-vault'
 import { openSettings, type SettingsPart } from '@renderer/stores/view'
 import { mountGuard, seedStores, settle } from './fixtures'
 
@@ -37,6 +38,31 @@ describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (l
         await settle()
         guard.expectNoCrash(`Settings › ${id}`)
       }
+    } finally {
+      guard.restore()
+    }
+  })
+})
+
+describe.each(['en', 'zh-CN'] as const)('SSH servers opens its Add dialog (%s)', (locale) => {
+  it('opens Add server without a crash', async () => {
+    applyLanguage(locale)
+    seedStores()
+    receiveSshVault(null, { enabled: true, servers: [], credentials: [], plainTextSecrets: false })
+    openSettings('ssh-servers')
+
+    const guard = mountGuard()
+    try {
+      const view = render(<SettingsContent />, guard.rootOptions)
+      await settle()
+      const trigger = view.baseElement.querySelector('[data-ssh-add-trigger]')
+      expect(trigger).not.toBeNull()
+      act(() => {
+        fireEvent.click(trigger!)
+      })
+      await settle()
+      expect(view.baseElement.querySelector('[data-ssh-add-dialog]')).not.toBeNull()
+      guard.expectNoCrash('Settings › SSH servers › Add server')
     } finally {
       guard.restore()
     }
