@@ -6781,9 +6781,25 @@ export class TaskEngine implements TaskSessionHooks {
       ) {
         throw invalidParams(t('tasks.attachmentsNotAllowed'))
       }
+      const hasInput = Boolean(text || choice || rawAttachments.length > 0)
+      let personOutcome: WorkflowOutcome | undefined
+      if (step.by === 'you' && (hasInput || params.outcome !== undefined)) {
+        if (params.outcome !== undefined) {
+          personOutcome = outcomeOf(step, params.outcome)
+          if (!personOutcome) {
+            throw invalidParams(t('tasks.noOutcome', { step: step.name, outcome: params.outcome }))
+          }
+        } else if (choice && outcomeOf(step, choice)) {
+          personOutcome = outcomeOf(step, choice)
+        } else if (step.outcomes.length === 1) {
+          personOutcome = step.outcomes[0]
+        }
+        if (personOutcome && step.input?.required === true && !hasInput) {
+          throw invalidParams(t('tasks.inputRequired'))
+        }
+      }
       const { materialized: attachments, releaseIds } =
         await this.materializeInputAttachments(rawAttachments)
-      const hasInput = Boolean(text || choice || attachments.length > 0)
       const userInput: StepUserInput | null = hasInput
         ? {
             text: text || null,
@@ -6829,38 +6845,26 @@ export class TaskEngine implements TaskSessionHooks {
       }
       this.advance(task)
 
-      if (step.by === 'you' && (hasInput || params.outcome !== undefined)) {
+      if (personOutcome) {
         const fresh = task.rounds.findLast((r) => r.stepId === step.id && r.state === 'person')
         if (fresh) {
-          const outcome = params.outcome
-            ? outcomeOf(step, params.outcome)
-            : choice && outcomeOf(step, choice)
-              ? outcomeOf(step, choice)
-              : step.outcomes.length === 1
-                ? step.outcomes[0]
-                : undefined
-          if (outcome) {
-            if (step.input?.required === true && !hasInput) {
-              throw invalidParams(t('tasks.inputRequired'))
-            }
-            fresh.userInput = userInput ?? { text: null, at: this.now() }
-            const noteParts = [
-              choice && choice !== outcome.name ? choice : null,
-              text || null,
-            ].filter(Boolean)
-            fresh.outcome = outcome.name
-            fresh.note = noteParts.length > 0 ? noteParts.join('\n\n') : null
-            fresh.startedAt ??= fresh.queuedAt
-            const summary = [choice, text].filter(Boolean).join(' · ')
-            if (summary) {
-              this.maybeGenerateStepTitle(task, fresh, summary, {
-                directTitle: firstLine(summary).slice(0, 48),
-              })
-            }
-            await this.follow(task, fresh)
-            await this.releaseInputAttachments(releaseIds)
-            return this.view(task)
+          fresh.userInput = userInput ?? { text: null, at: this.now() }
+          const noteParts = [
+            choice && choice !== personOutcome.name ? choice : null,
+            text || null,
+          ].filter(Boolean)
+          fresh.outcome = personOutcome.name
+          fresh.note = noteParts.length > 0 ? noteParts.join('\n\n') : null
+          fresh.startedAt ??= fresh.queuedAt
+          const summary = [choice, text].filter(Boolean).join(' · ')
+          if (summary) {
+            this.maybeGenerateStepTitle(task, fresh, summary, {
+              directTitle: firstLine(summary).slice(0, 48),
+            })
           }
+          await this.follow(task, fresh)
+          await this.releaseInputAttachments(releaseIds)
+          return this.view(task)
         }
       }
 
