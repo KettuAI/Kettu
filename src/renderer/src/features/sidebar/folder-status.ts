@@ -5,6 +5,7 @@ import {
   type CollapsedFolderBackground,
   type CollapsedFolderIndicatorKind,
   type CollapsedFolderStatusCounts,
+  type CollapsedRoutineSummary,
 } from '@shared/sidebar-collapsed'
 import type { TaskSummary } from '@shared/workflow'
 import type { SessionNode } from '@renderer/stores/sessions'
@@ -38,17 +39,20 @@ export function folderStatusCounts(
   {
     away = false,
     tasks = [],
+    routines = [],
   }: {
     away?: boolean
     tasks?: readonly TaskSummary[]
+    routines?: readonly CollapsedRoutineSummary[]
   } = {},
 ): FolderStatusCounts | null {
-  return collectCollapsedFolderStatus(nodes, { away, tasks })?.counts ?? null
+  return collectCollapsedFolderStatus(nodes, { away, tasks, routines })?.counts ?? null
 }
 
 /**
  * Aggregated status for a project folder header. Returns null while the folder is expanded, while
- * its host is unreachable, or when no session or task inside is running or needs attention.
+ * its host is unreachable, or when no session, task, or routine inside is running or needs
+ * attention.
  */
 export function collapsedFolderStatus(
   nodes: readonly SessionNode[],
@@ -56,15 +60,17 @@ export function collapsedFolderStatus(
     collapsed,
     away = false,
     tasks = [],
+    routines = [],
   }: {
     collapsed: boolean
     away?: boolean
     tasks?: readonly TaskSummary[]
+    routines?: readonly CollapsedRoutineSummary[]
   },
 ): FolderStatus | null {
   if (!collapsed || away) return null
 
-  const collected = collectCollapsedFolderStatus(nodes, { away, tasks })
+  const collected = collectCollapsedFolderStatus(nodes, { away, tasks, routines })
   if (!collected) return null
 
   const activeRunning = collected.counts.running > 0 || collected.hasConcurrentRunning

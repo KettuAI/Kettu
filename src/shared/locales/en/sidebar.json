@@ -200,6 +200,7 @@
     "importSessions": "Import sessions…",
     "menu": {
       "newSession": "New session",
+      "newRoutine": "New routine",
       "edit": "Edit project…",
       "pin": "Pin project",
       "unpin": "Unpin project",
@@ -580,6 +581,10 @@
     "archiveUnknownTitleCount_other": "Archive {{count}} sessions?",
     "archivedWithSubs_one": "Archived “{{title}}” and 1 sub-session",
     "archivedWithSubs_other": "Archived “{{title}}” and {{count}} sub-sessions"
+  },
+  "routine": {
+    "off": "Off",
+    "open": "Open routine"
   },
   "botWork": {
     "groupTitle_one": "{{count}} session {{bot}} started in this project",

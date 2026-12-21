@@ -80,7 +80,7 @@ import { FleetSidebarCard } from '@renderer/features/updates/fleet-sidebar-card'
 import { NoticeCard } from '@renderer/features/updates/update-notice'
 import { useUpdates } from '@renderer/features/updates/use-updates'
 import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
-import { errorMessage, hostAt } from '@renderer/lib/host'
+import { errorMessage, hostAt, routineHost } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -134,8 +134,11 @@ import {
 } from '@renderer/stores/sessions'
 import { registerSidebarSortGroup } from '@renderer/features/split/sidebar-reorder'
 import { listedTasks, pinnedTasks, useTasksStore } from '@renderer/stores/tasks'
+import { useRoutinesStore } from '@renderer/stores/routines'
+import { useShowsHost } from '@renderer/stores/window-host'
 import { isRunningTerminal, useTerminalsStore } from '@renderer/stores/terminals'
 import { visibleBotsForHost } from '@shared/bot-sidebar-dedupe'
+import { selectProjectRoutines, selectProjectsRoutines } from '@shared/sidebar-project-routines'
 import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@renderer/stores/bots'
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import {
@@ -210,6 +213,7 @@ import {
   type FolderStatus,
 } from './folder-status'
 import { MIN_HIDDEN_ROWS, resolveGroupRows, ROWS_SHOWN } from './row-limit'
+import { RoutineRow } from './routine-row'
 import { CollapsedFolderIndicator, RowEnd } from './session-indicator'
 import { SessionRow } from './session-row'
 import {
@@ -1553,6 +1557,16 @@ export const FoldedHostStatus = memo(function FoldedHostStatus({
     [includePins, projects],
   )
   const folders = useMemo(() => scopedProjects.flatMap(projectFolders), [scopedProjects])
+  const showsHost = useShowsHost()
+  const scopedRoutines = useRoutinesStore(
+    useShallow((s) =>
+      selectProjectsRoutines(s.order, s.byId, scopedProjects, allProjects, {
+        showsHost,
+        hostOfRoutine: routineHost,
+        hostOfPath,
+      }),
+    ),
+  )
   const tasks = useTasksStore(
     useShallow((s) => [
       ...listedTasks(s.summaries, folders),
@@ -1590,7 +1604,7 @@ export const FoldedHostStatus = memo(function FoldedHostStatus({
           ...(includePins || !noProjPinned ? sessionTree(s.byId, null, hostId) : []),
           ...scopedProjects.flatMap((project) => projectSessionTree(s.byId, project, allProjects)),
         ],
-        { collapsed: true, away, tasks },
+        { collapsed: true, away, tasks, routines: scopedRoutines },
       )
       if (!next) return EMPTY_FOLDED_HOST_TUPLE
       const bg = next.background
@@ -1701,7 +1715,7 @@ const ProjectGroup = memo(function ProjectGroup({
   handleRef?: (element: Element | null) => void
 }) {
   const key = project?.path ?? noProjectGroup(hostId)
-  const { t } = useTranslation('sidebar')
+  const { t, i18n } = useTranslation('sidebar')
   const name = project?.name ?? t('project.noProject')
   const allProjects = useProjectsStore((s) => s.projects)
   const remoteHost = useOtherHost(hostId)
@@ -1746,9 +1760,23 @@ const ProjectGroup = memo(function ProjectGroup({
     ),
   )
   const tasks = useTasksStore(useShallow((s) => (project ? listedTasks(s.summaries, folders) : [])))
+  const showsHost = useShowsHost()
+  const projectRoutines = useRoutinesStore(
+    useShallow((s) =>
+      selectProjectRoutines(s.order, s.byId, project, allProjects, {
+        showsHost,
+        hostOfRoutine: routineHost,
+        hostOfPath,
+        hostId,
+        locale: i18n.language || undefined,
+      }),
+    ),
+  )
+  const routineRowCount = projectRoutines.length
   const baseRows = useMemo(
-    () => sortedSidebarRows(tree, tasks, sortMode, customOrder, 'top', undefined, key),
-    [tree, tasks, sortMode, customOrder, key],
+    () =>
+      sortedSidebarRows(tree, tasks, sortMode, customOrder, 'top', undefined, key, projectRoutines),
+    [tree, tasks, sortMode, customOrder, key, projectRoutines],
   )
   const projectDraftKey = useDraftedSelector((ids) => draftedIdsKeyForRows(baseRows, ids), '')
   const draftProjectPath = useDraftedSelector(
@@ -1772,13 +1800,15 @@ const ProjectGroup = memo(function ProjectGroup({
     [baseRows, projectDraftedIds, sortMode],
   )
   // Only re-render when the active session/task falls into the truncated tail past ROWS_SHOWN.
+  // Routine rows sit above sessions and do not count toward the 5-row limit.
   const shownRowIdInTail = useViewStore((s) => {
-    if (!open || rows.length < ROWS_SHOWN + MIN_HIDDEN_ROWS) return null
+    if (!open || rows.length - routineRowCount < ROWS_SHOWN + MIN_HIDDEN_ROWS) return null
     const id =
       s.main.kind === 'session' ? s.main.sessionId : s.main.kind === 'task' ? s.main.taskId : null
     if (!id) return null
-    for (let i = ROWS_SHOWN; i < rows.length; i++) {
+    for (let i = routineRowCount + ROWS_SHOWN; i < rows.length; i++) {
       const r = rows[i]!
+      if (r.kind === 'routine') continue
       if (r.kind === 'session') {
         if (r.node.summary.id === id || r.node.children.some((c) => c.summary.id === id)) {
           return id
@@ -1862,12 +1892,14 @@ const ProjectGroup = memo(function ProjectGroup({
     [projectPath, hostId],
   )
 
+  const sortableRowCount = rows.length - routineRowCount
+
   const handleSortChange = useCallback(
     (nextSort: SessionSortMode) => {
       if (nextSort === 'custom' && (!customOrder || customOrder.length === 0)) {
         persistSort(
           'custom',
-          rows.map((r) => r.id),
+          rows.filter((r) => r.kind !== 'routine').map((r) => r.id),
         )
       } else {
         persistSort(nextSort)
@@ -1879,10 +1911,12 @@ const ProjectGroup = memo(function ProjectGroup({
   const handleReorder = useCallback(
     (rowId: string, targetId: string, position: 'before' | 'after') => {
       const nextOrder = reorderSectionRowIds(
-        rows.map((r) => ({
-          id: r.id,
-          projectPinned: r.kind === 'session' && isProjectPinned(r.node.summary),
-        })),
+        rows
+          .filter((r) => r.kind !== 'routine')
+          .map((r) => ({
+            id: r.id,
+            projectPinned: r.kind === 'session' && isProjectPinned(r.node.summary),
+          })),
         rowId,
         targetId,
         position,
@@ -1904,16 +1938,16 @@ const ProjectGroup = memo(function ProjectGroup({
   const listRef = useRef<HTMLUListElement>(null)
   useEffect(() => {
     const element = listRef.current
-    if (!open || !canSort || !element || rows.length < 2) {
+    if (!open || !canSort || !element || sortableRowCount < 2) {
       registerSidebarSortGroup(key, null)
       return
     }
     registerSidebarSortGroup(key, { element, onReorder: handleReorder })
     return () => registerSidebarSortGroup(key, null)
-  }, [key, open, canSort, rows.length, handleReorder])
+  }, [key, open, canSort, sortableRowCount, handleReorder])
   const folderSummary = useMemo(
-    () => collapsedFolderStatus(tree, { collapsed: !open, away, tasks }),
-    [tree, open, away, tasks],
+    () => collapsedFolderStatus(tree, { collapsed: !open, away, tasks, routines: projectRoutines }),
+    [tree, open, away, tasks, projectRoutines],
   )
   const hiddenDraftCount = useMemo(
     () => (open ? 0 : countDraftedRows(rows, projectDraftedIds)),
@@ -2312,8 +2346,12 @@ const ProjectGroup = memo(function ProjectGroup({
                   key={row.id}
                   row={row}
                   indent
-                  sortGroupKey={canSort && rows.length > 1 ? key : undefined}
-                  pastLimit={limited.hidden > 0 && index >= ROWS_SHOWN}
+                  sortGroupKey={canSort && sortableRowCount > 1 ? key : undefined}
+                  pastLimit={
+                    limited.hidden > 0 &&
+                    row.kind !== 'routine' &&
+                    index >= routineRowCount + ROWS_SHOWN
+                  }
                 />
               ))}
             </AnimatePresence>
@@ -2368,6 +2406,9 @@ const GroupRow = memo(function GroupRow({
   }
   if (row.kind === 'bot-work') {
     return <BotWorkGroupRow groupKey={row.id} botId={row.botId} nodes={row.nodes} />
+  }
+  if (row.kind === 'routine') {
+    return <RoutineRow routine={row.routine} indent={indent} />
   }
   return (
     <TaskRow
