@@ -52,7 +52,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'unit',
-          include: ['src/**/*.test.ts'],
+          include: ['src/**/*.test.ts', 'tools/lint/eslint-plugin.test.mjs'],
           exclude: [
             '**/node_modules/**',
             '**/.git/**',
