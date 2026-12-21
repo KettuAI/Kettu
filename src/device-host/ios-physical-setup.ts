@@ -346,9 +346,16 @@ export async function readRunnerLogTail(
         }
       }),
     )
-    const inside = allowed.some(
-      (root) => resolved === root || resolved.startsWith(`${root}${path.sep}`),
-    )
+    const normalize = (value: string): string =>
+      process.platform === 'win32' ? value.toLowerCase() : value
+    const normalizedResolved = normalize(resolved)
+    const inside = allowed.some((root) => {
+      const normalizedRoot = normalize(root)
+      return (
+        normalizedResolved === normalizedRoot ||
+        normalizedResolved.startsWith(`${normalizedRoot}${path.sep}`)
+      )
+    })
     if (!inside) return null
     const handle = await open(resolved, 'r')
     try {
