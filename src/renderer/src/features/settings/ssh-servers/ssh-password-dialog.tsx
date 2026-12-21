@@ -40,7 +40,7 @@ export function SshPasswordDialog({
   onOpenChange: (open: boolean) => void
   credentials: SshCredentialMeta[]
   usage: Map<string, ManagedSshServer[]>
-  onSaved: (serverId: string) => void
+  onSaved: (serverIds: string[]) => void
 }) {
   return (
     <Dialog open={server !== null} onOpenChange={onOpenChange}>
@@ -69,7 +69,7 @@ function Body({
   credentials: SshCredentialMeta[]
   usage: Map<string, ManagedSshServer[]>
   onClose: () => void
-  onSaved: (serverId: string) => void
+  onSaved: (serverIds: string[]) => void
 }) {
   const { t } = useTranslation('settings')
   const scope = useHostScope()
@@ -112,7 +112,7 @@ function Body({
         })
       }
       onClose()
-      onSaved(server.id)
+      onSaved([server.id, ...(applied.created ? [] : others.map((s) => s.id))])
     } catch (err) {
       await rollbackCreatedSshLogin(api, created)
       setError(formatSshDialogError(err))

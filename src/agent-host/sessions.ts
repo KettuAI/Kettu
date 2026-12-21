@@ -10299,6 +10299,23 @@ export class SessionManager {
     resolve?.({ ...outcome, ...(device ? { device } : {}) })
   }
 
+  /** Ends every SSH card still waiting for the user, in every session: managed SSH was turned off. */
+  endSshAsks(): void {
+    for (const live of [...this.live.values()]) {
+      for (const [origin, entryId] of [...live.origins]) {
+        if (origin.startsWith('ssh-access:')) {
+          this.settleSshAccessWait(live.id, entryId, { decision: 'ended' })
+        } else if (origin.startsWith('ssh-exec:')) {
+          this.settleSshExecWait(live.id, entryId, { decision: 'ended' })
+        } else if (origin.startsWith('ssh-rollout:')) {
+          this.settleSshRolloutWait(live.id, entryId, { decision: 'ended' })
+        } else if (origin.startsWith('bot-ssh:')) {
+          this.settleBotSshAccess(live.id, entryId, { decision: 'ended' })
+        }
+      }
+    }
+  }
+
   private sshWaitKey(sessionId: string, entryId: string): string {
     return `${sessionId}:${entryId}`
   }

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Server as SshServer, utils as sshUtils } from 'ssh2'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { SshDraftProbeParams } from '@shared/ssh-vault'
+import type { ManagedSshServer, SshDraftProbeParams } from '@shared/ssh-vault'
 import { formatHostKeyFingerprint } from '../../main/ssh-secrets'
 import { probeSshDraft, type SshDraftProbeOptions } from './draft-probe'
 
@@ -197,6 +197,42 @@ describe('probeSshDraft', () => {
     await writeFile(kettuKnownHosts, `[127.0.0.1]:${s.port} ${key.algorithm} ${key.base64}\n`)
     const result = await probeSshDraft(params(s.port), options())
     expect(result).toMatchObject({ status: 'verified', trustSource: 'kettu_known_hosts' })
+  })
+
+  it('answers mismatch when a saved server at the address trusts another key', async () => {
+    const s = await sshd(key)
+    const saved = (id: string, fingerprint: string, extra?: Partial<ManagedSshServer>) => ({
+      id,
+      alias: id,
+      host: '127.0.0.1',
+      port: s.port,
+      username: 'root',
+      groups: [],
+      tier: 'standard' as const,
+      note: '',
+      hostKey: { algorithm: key.algorithm, fingerprint, verifiedAt: 1 },
+      updatedAt: 1,
+      ...extra,
+    })
+    const old = saved('old', otherKey.fingerprint)
+    await expect(probeSshDraft(params(s.port), options({ servers: [old] }))).resolves.toMatchObject(
+      {
+        status: 'mismatch',
+        fingerprint: key.fingerprint,
+        expectedFingerprint: otherKey.fingerprint,
+      },
+    )
+    expect(sentPassword(s.attempts)).toBe(false)
+
+    // One of them trusts the new key already, or it is another machine behind a jump host.
+    for (const servers of [
+      [old, saved('new', key.fingerprint)],
+      [saved('far', otherKey.fingerprint, { jumpServerId: 'jump' })],
+      [saved('gone', otherKey.fingerprint, { deletedAt: 1 })],
+    ]) {
+      const result = await probeSshDraft(params(s.port), options({ servers }))
+      expect(result.status).toBe('new_fingerprint')
+    }
   })
 
   it('answers mismatch and sends no password when known_hosts records another key', async () => {

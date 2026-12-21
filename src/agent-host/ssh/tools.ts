@@ -700,6 +700,8 @@ export class SshTools {
   /** Session-scoped aborts for user-approved segmented ssh_exec jobs; survive normal turn ends. */
   private readonly approvedAborts = new Map<string, Set<AbortController>>()
   private readonly waitMs: number
+  /** How often everything was disconnected; an ask from before the last time is void. */
+  private disconnects = 0
 
   constructor(private readonly deps: SshToolsDeps) {
     this.pool = new SshClientPool(deps.systemTransport)
@@ -748,6 +750,7 @@ export class SshTools {
 
   /** Called when the master toggle is turned off or the host shuts down. */
   disconnectAll(): void {
+    this.disconnects++
     for (const controllers of this.turnAborts.values()) {
       for (const ac of controllers) ac.abort()
     }
@@ -814,6 +817,15 @@ export class SshTools {
     if (serverIds.length === 0) return
     this.portForwards.stopByServerIds(serverIds)
     this.pool.disconnectServersAcrossSessions(serverIds)
+  }
+
+  /** The user's answer to a card, or `ended` when managed SSH was turned off while it waited. */
+  private async answerOf<T extends { decision: string }>(
+    answer: Promise<T>,
+  ): Promise<T | { decision: 'ended'; device?: undefined }> {
+    const asked = this.disconnects
+    const given = await answer
+    return asked === this.disconnects ? given : { decision: 'ended' }
   }
 
   /** Revokes one SSH access lease or all active leases for host RPC / settings UI callers. */
@@ -1101,7 +1113,7 @@ export class SshTools {
           reason,
         })
         if (!asked) return failed('This session cannot display an SSH authorization card.')
-        const answer = await asked.answer
+        const answer = await this.answerOf(asked.answer)
         if (answer.decision === 'allow_once' || answer.decision === 'allow_permanent') {
           const permanent = answer.decision === 'allow_permanent'
           try {
@@ -1247,7 +1259,7 @@ export class SshTools {
         })
         if (!asked) return failed('This session cannot display an SSH authorization card.')
 
-        const answer = await asked.answer
+        const answer = await this.answerOf(asked.answer)
         if (answer.decision === 'allow' || answer.decision === 'allow_readonly') {
           const grantedLevel: SshAccessLevel =
             answer.decision === 'allow_readonly' ? 'read' : requestedLevel
@@ -1555,7 +1567,7 @@ export class SshTools {
         const asked = this.deps.askExec(caller.sessionId, draft)
         if (!asked) return failed('This session cannot display an SSH execution approval card.')
 
-        const answer = await asked.answer
+        const answer = await this.answerOf(asked.answer)
         if (answer.decision !== 'run') {
           const kind =
             answer.decision === 'expired'
@@ -1671,7 +1683,7 @@ export class SshTools {
           progress: { completed: 1, total: matched.length },
         })
 
-        const rollout = await this.deps.askRollout(caller.sessionId, asked.entryId)
+        const rollout = await this.answerOf(this.deps.askRollout(caller.sessionId, asked.entryId))
         if (rollout.decision !== 'continue') {
           const skippedNodes: SshExecNodeOutcome[] = remaining.map((s) => ({
             serverId: s.id,

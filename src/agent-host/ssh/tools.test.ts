@@ -792,6 +792,47 @@ describe('SshTools approval wait and late-answer contract', () => {
   })
 })
 
+describe('SshTools after the master switch goes off', () => {
+  it('voids cards asked before it: a late approval runs nothing and grants nothing', async () => {
+    const h = createHarness()
+    const caller = { sessionId: 's-off' } as never
+    h.tools.leases.grant({
+      sessionId: 's-off',
+      agentName: 'agy',
+      servers: [PROD_SERVER],
+      level: 'exec',
+      durationMinutes: 15,
+      approvedByDevice: 'Mac',
+    })
+    const run = h.tools.call(
+      SSH_EXEC,
+      { servers: ['prod-web-01'], command: 'sudo systemctl restart nginx' },
+      caller,
+    )
+    const access = h.tools.call(
+      SSH_REQUEST_ACCESS,
+      { servers: ['stage-web-01'], level: 'exec', reason: 'Look at the logs' },
+      caller,
+    )
+    await vi.waitFor(() => {
+      expect(h.execAsks).toHaveLength(1)
+      expect(h.accessAsks).toHaveLength(1)
+    })
+
+    h.tools.disconnectAll()
+    h.answerExec({ decision: 'run', canary: false })
+    h.answerAccess({ decision: 'allow', durationMinutes: 15 })
+
+    await Promise.all([run, access])
+    await vi.waitFor(() => {
+      expect(h.execUpdates.at(-1)?.changes).toMatchObject({ outcome: { kind: 'ended' } })
+      expect(h.accessSettlements.at(-1)?.outcome).toEqual({ kind: 'ended' })
+    })
+    expect(h.execSpy).not.toHaveBeenCalled()
+    expect(h.tools.leases.listActive()).toEqual([])
+  })
+})
+
 describe('SshTools content text output for content-only MCP clients (#6543)', () => {
   afterEach(() => {
     vi.useRealTimers()

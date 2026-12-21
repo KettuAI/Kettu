@@ -881,7 +881,7 @@ export function SshServersBody() {
         credentials={credentials}
         usage={usage}
         allGroups={allGroups}
-        onSaved={(saved) => void runChecks([saved.id])}
+        onSaved={(ids) => void runChecks(ids)}
         onDelete={handleDelete}
         onDeleteSavedLogin={handleDeleteSavedLogin}
       />
@@ -892,7 +892,7 @@ export function SshServersBody() {
         }}
         credentials={credentials}
         usage={usage}
-        onSaved={(id) => void runChecks([id])}
+        onSaved={(ids) => void runChecks(ids)}
       />
     </div>
   )
