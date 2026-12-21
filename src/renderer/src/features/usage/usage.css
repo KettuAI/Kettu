@@ -1414,6 +1414,39 @@
 .k-u-qfoot__v[data-wide] {
   grid-column: 1 / 3;
 }
+.k-u-qfoot__err {
+  grid-column: 1 / 3;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  color: var(--thread-muted);
+}
+.k-u-qfoot__reason {
+  overflow-wrap: anywhere;
+}
+.k-u-qfoot__hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 6px;
+  row-gap: 2px;
+  color: var(--thread-muted);
+}
+.k-u-qfoot__link {
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.k-u-qfoot__link:hover {
+  color: var(--fill-ink);
+}
+.k-u-qfoot__link:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+  border-radius: 3px;
+}
 .k-u-qfoot__v > span {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1483,6 +1516,17 @@
 }
 .k-u-qtip__empty {
   color: var(--thread-muted);
+  overflow-wrap: anywhere;
+}
+.k-u-qtip__empty[data-tone='bad'] {
+  color: var(--plan-bad-text);
+}
+.k-u-qtip__err {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+  color: var(--plan-bad-text);
+  overflow-wrap: anywhere;
 }
 .k-u-qtip__r {
   display: flex;

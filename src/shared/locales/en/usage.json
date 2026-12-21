@@ -298,9 +298,21 @@
       "windowLeft": "Window left",
       "atPace": "At this pace",
       "runsOutAt": "Runs out ~{{time}}",
-      "projectedAtReset": "~{{percent}}% at reset",
+      "projectedUsedAtReset": "~{{percent}}% used at reset",
+      "projectedLeftAtReset": "~{{percent}}% left at reset",
       "status": "Status",
       "resets": "Resets"
+    },
+    "failure": {
+      "networkHost": "Network or proxy error reaching {{host}}",
+      "network": "Network or proxy error",
+      "proxyHint": "Set a per-agent proxy in <link>Settings › Agents</link>",
+      "verifyAccount": "Account verification required",
+      "verifyAction": "Verify account",
+      "learnMore": "Learn more",
+      "auth": "Sign-in expired; sign in again",
+      "openAgentSettings": "Open Settings › Agents",
+      "detail": "Couldn’t read plan usage: {{detail}}"
     },
     "empty": {
       "title": "No subscription agents signed in yet",

@@ -1,7 +1,7 @@
 // Pure logic for the Usage page's plan-quota view: window pace, row tone and status,
 // model-group grouping, account card sorting, and summary tile aggregation.
 
-import type { PlanLimit } from './agent-host'
+import type { LimitsErrorAction, PlanLimit } from './agent-host'
 import {
   isResourcePackWindowKind,
   limitLevel,
@@ -658,5 +658,265 @@ export function planCardResetPlan(rings: readonly CardRing[], now: number): Plan
     footerReset: earliestAlreadyShownBelow
       ? { kind: 'none' }
       : { kind: 'compact-next', ring: earliest.ring },
+  }
+}
+
+export interface ProjectedAtResetDisplay {
+  mode: 'used' | 'left'
+  percent: number
+}
+
+/**
+ * Converts a window's projected used percentage at reset (`pace.projected`) into the percentage
+ * and unit matching the active limit display mode (`'used'` or `'left'`).
+ */
+export function projectedAtResetDisplay(
+  projectedUsed: number,
+  view: 'used' | 'left',
+): ProjectedAtResetDisplay {
+  const clampedUsed = Math.min(100, Math.max(0, projectedUsed))
+  if (view === 'left') {
+    return {
+      mode: 'left',
+      percent: Math.round(Math.max(0, 100 - clampedUsed)) || 0,
+    }
+  }
+  return {
+    mode: 'used',
+    percent: Math.round(clampedUsed) || 0,
+  }
+}
+
+export type QuotaReadErrorKind = 'network' | 'verify-account' | 'auth' | 'unknown'
+
+export interface ClassifiedQuotaReadError {
+  kind: QuotaReadErrorKind
+  /** Target hostname or proxy host:port extracted from the error, when available. */
+  host: string | null
+  /** Validated HTTPS account verification URL, when `kind === 'verify-account'`. */
+  verifyUrl: string | null
+  /** Validated HTTPS vendor help URL, when `kind === 'verify-account'`. */
+  learnMoreUrl: string | null
+  /** Concise single-line sanitized excerpt for fallback display. */
+  excerpt: string | null
+  /** Sanitized full error detail for hover tooltips (secrets redacted). */
+  detail: string | null
+}
+
+const GOOGLE_VERIFY_LEARN_MORE_URL = 'https://support.google.com/accounts?p=al_alert'
+const MAX_QUOTA_ERROR_DETAIL = 400
+const MAX_QUOTA_ERROR_EXCERPT = 140
+
+const QUOTA_NETWORK_ERROR_RE =
+  /\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ECONNABORTED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EPIPE|ERR_SOCKET_CLOSED|ERR_SSL_[A-Z0-9_]+|CERT_[A-Z0-9_]+|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT|UND_ERR_SOCKET)\b|\b(?:unexpected\s+eof|eof)\b|tls\s+handshake\s+timeout|i\/o\s+timeout|timed\s+out|context\s+deadline\s+exceeded|client\.timeout|request\s+timeout|gateway\s+timeout|connection\s+(?:reset|refused|closed|aborted|timed\s*out)|broken\s+pipe|socket\s+(?:hang\s+up|closed|reset)|no\s+such\s+host|temporary\s+failure\s+in\s+name\s+resolution|getaddrinfo|network\s+(?:is\s+unreachable|unreachable|error)|host\s+is\s+unreachable|no\s+route\s+to\s+host|dial\s+tcp|proxyconnect|proxy\s+(?:error|connection|timeout|unreachable|authentication)|tunneling\s+socket\s+could\s+not\s+be\s+established|error\s+connecting\s+to|fetch\s+failed|failed\s+to\s+fetch|ssl\s+(?:error|handshake)|certificate\s+(?:error|expired|verify\s+failed)|bad\s+gateway|service\s+unavailable|\bHTTP(?:\/[\d.]+)?\s+50[234]\b|\b50[234]\s+(?:Bad\s+Gateway|Service\s+Unavailable|Gateway\s+Timeout)\b|gave\s+no\s+(?:plan\s+limits|answer)\s+within\s+\d+\s*s|did\s+not\s+answer\b.*?\bwithin\s+\d+\s*s|在\s*\d+\s*秒内没有给出套餐限额|没有在\s*\d+\s*秒内(?:给出回复|响应)/i
+
+const QUOTA_VERIFY_ERROR_RE =
+  /\bVALIDATION_REQUIRED\b|verify\s+your\s+account|account\s+verification|\bnot\s+eligible\b/i
+
+const QUOTA_AUTH_ERROR_RE =
+  /\bHTTP(?:\/[\d.]+)?\s+401\b|\bstatus(?:\s+code)?[:=\s]+401\b|\b401\s+Unauthorized\b|\bUNAUTHENTICATED\b|\bunauthorized(?:_client)?\b|\binvalid_(?:grant|token|client)\b|\bdeleted_client\b|token\s+(?:has\s+been\s+)?(?:expired|revoked|invalid)|refresh\s+token\s+was\s+rejected|session\s+(?:has\s+)?expired|sign-in\s+has\s+expired|authentication\s+(?:required|failed|expired)|not\s+signed\s+in|is\s+signed\s+out|\bsigned\s+out\b|sign\s+in\s+(?:again|required|to\s+view)|please\s+sign\s+in|login\s+(?:required|expired)|re-?authenticate|oauth2:\s*(?:token\s+expired|cannot\s+fetch\s+token|failed\s+to\s+refresh)|已登出|登录已过期|登录已失效|请重新登录|尚未登录|未登录|请先登录|刷新令牌被\s*Google\s*拒绝/i
+
+const URL_MATCH_RE = /https?:\/\/[^\s"'<>)\]]+/gi
+const GETADDRINFO_HOST_RE =
+  /\bgetaddrinfo\s+(?:ENOTFOUND|EAI_AGAIN|EAI_NONAME|EAI_FAIL)\s+([^\s:,'"]+)/i
+const LOOKUP_HOST_RE = /\blookup\s+([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::|\s|$)/i
+const CONNECT_HOST_RE =
+  /\bconnect\s+(?:ECONNREFUSED|ETIMEDOUT|ECONNRESET|EHOSTUNREACH|ENETUNREACH)\s+([a-z0-9.:[\]-]+)/i
+const DIAL_TCP_HOST_RE = /\bdial\s+tcp(?:[46])?\s+([a-z0-9.:[\]-]+)/i
+const ALLOWED_INLINE_VERIFY_HOSTS = new Set(['accounts.google.com', 'myaccount.google.com'])
+
+function safeHttpsUrl(url: string | undefined): string | null {
+  if (!url) return null
+  const trimmed = url.trim()
+  if (!trimmed || trimmed.length > 2_048 || /[\r\n\t\0]/.test(trimmed)) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '') {
+      return null
+    }
+    return parsed.href
+  } catch {
+    return null
+  }
+}
+
+function extractInlineVerifyUrl(raw: string): string | null {
+  URL_MATCH_RE.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = URL_MATCH_RE.exec(raw)) !== null) {
+    const candidate = match[0].replace(/[.,;:]+$/, '')
+    const safe = safeHttpsUrl(candidate)
+    if (!safe) continue
+    const host = new URL(safe).hostname.toLowerCase()
+    if (ALLOWED_INLINE_VERIFY_HOSTS.has(host)) return safe
+  }
+  return null
+}
+
+function trimTrailingPunct(text: string): string {
+  return text.replace(/[.,;:]+$/, '')
+}
+
+function isPlausibleHost(candidate: string): boolean {
+  if (!candidate || candidate.length > 253) return false
+  if (candidate.startsWith('[') && candidate.includes(']')) return true
+  if (/^\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?$/.test(candidate)) return true
+  const withoutPort = candidate.replace(/:\d{1,5}$/, '')
+  if (!withoutPort.includes('.')) return withoutPort.toLowerCase() === 'localhost'
+  return /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i.test(
+    withoutPort,
+  )
+}
+
+/** Extracts the remote hostname (or proxy host:port) from a quota read error, if present. */
+export function extractQuotaErrorHost(raw: string): string | null {
+  URL_MATCH_RE.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = URL_MATCH_RE.exec(raw)) !== null) {
+    const cleaned = trimTrailingPunct(match[0])
+    try {
+      const parsed = new URL(cleaned)
+      if (parsed.hostname) return parsed.hostname.toLowerCase()
+    } catch {
+      // Ignore malformed URL fragments.
+    }
+  }
+  for (const pattern of [GETADDRINFO_HOST_RE, LOOKUP_HOST_RE, CONNECT_HOST_RE, DIAL_TCP_HOST_RE]) {
+    const found = pattern.exec(raw)?.[1]
+    if (!found) continue
+    const cleaned = trimTrailingPunct(found)
+    if (isPlausibleHost(cleaned)) return cleaned.toLowerCase()
+  }
+  return null
+}
+
+/** Redacts tokens, API keys, JWTs, and URL credentials from a quota read error before display. */
+export function sanitizeQuotaErrorDetail(
+  raw: string,
+  maxLength: number = MAX_QUOTA_ERROR_DETAIL,
+): string {
+  let text = raw
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+  if (!text) return ''
+
+  // Redact basic-auth credentials in URLs while preserving scheme and hostname.
+  text = text.replace(/\b(https?|socks5h?|socks4a?):\/\/([^/\s@]+)@/gi, '$1://[redacted]@')
+  // Redact Bearer / Authorization headers.
+  text = text.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi, 'Bearer [redacted]')
+  // Redact JWTs (three base64url segments starting with header `eyJ`).
+  text = text.replace(
+    /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+    '[redacted]',
+  )
+  // Redact common vendor OAuth tokens and API keys.
+  text = text.replace(/\bya29\.[A-Za-z0-9._-]{8,}/g, '[redacted]')
+  text = text.replace(/\b1\/\/[A-Za-z0-9._-]{8,}/g, '[redacted]')
+  text = text.replace(/\bsk-(?:ant-|proj-)?[A-Za-z0-9._-]{12,}/g, '[redacted]')
+  text = text.replace(/\bgh[pousr]_[A-Za-z0-9_]{12,}/g, '[redacted]')
+  text = text.replace(/\bgithub_pat_[A-Za-z0-9_]{12,}/g, '[redacted]')
+  text = text.replace(/\bAIza[0-9A-Za-z_-]{20,}/g, '[redacted]')
+  text = text.replace(/\bxox[baprs]-[A-Za-z0-9-]{10,}/g, '[redacted]')
+  // Redact sensitive key=value / key: value pairs in error strings and URL query params.
+  text = text.replace(
+    /\b(access_token|refresh_token|id_token|api_key|apikey|token|secret|password|client_secret|plt)(\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s&;,)"']+)/gi,
+    '$1$2[redacted]',
+  )
+
+  if (text.length > maxLength) {
+    return `${text.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`
+  }
+  return text
+}
+
+function summarizeUnknownQuotaError(sanitized: string): string {
+  let text = sanitized
+  // Strip redundant RPC / wrapper prefixes so the card shows the underlying reason directly.
+  text = text.replace(/^(?:agents\.refreshLimits\s+failed:\s*)+/i, '')
+  text = text.replace(/^(?:HostError:\s*)+/i, '')
+  text = text.replace(
+    /^[^:：]{1,80}(?:\s+could not read its plan limits:\s*|\s*没能读出套餐限额[：:]\s*)/i,
+    '',
+  )
+  text = text.replace(/^(?:Error:\s*)+/i, '')
+  text = text.trim()
+  if (!text) text = sanitized
+  if (text.length > MAX_QUOTA_ERROR_EXCERPT) {
+    return `${text.slice(0, MAX_QUOTA_ERROR_EXCERPT - 1).trimEnd()}…`
+  }
+  return text
+}
+
+/**
+ * Classifies a failed plan-limits read error into a concise user-facing category, extracting safe
+ * recovery details (target host, verified HTTPS links) and redacting any embedded secrets.
+ */
+export function classifyQuotaReadError(
+  rawError: string | null | undefined,
+  options?: {
+    action?: LimitsErrorAction | null
+    harnessId?: string | null
+  },
+): ClassifiedQuotaReadError | null {
+  const raw = typeof rawError === 'string' ? rawError.trim() : ''
+  const action = options?.action ?? null
+  if (!raw && action?.kind !== 'verify-account') return null
+
+  const detail = raw ? sanitizeQuotaErrorDetail(raw) : null
+  const host = raw ? extractQuotaErrorHost(raw) : null
+  const isNetwork = raw !== '' && QUOTA_NETWORK_ERROR_RE.test(raw)
+  const isVerify =
+    action?.kind === 'verify-account' ||
+    (!isNetwork && raw !== '' && QUOTA_VERIFY_ERROR_RE.test(raw))
+
+  if (isVerify) {
+    const verifyUrl = safeHttpsUrl(action?.url) ?? (raw ? extractInlineVerifyUrl(raw) : null)
+    const learnMoreUrl =
+      safeHttpsUrl(action?.learnMoreUrl) ??
+      (options?.harnessId === 'antigravity' &&
+      (action?.kind === 'verify-account' ||
+        /\bVALIDATION_REQUIRED\b|verify\s+your\s+account/i.test(raw))
+        ? GOOGLE_VERIFY_LEARN_MORE_URL
+        : null)
+    return {
+      kind: 'verify-account',
+      host,
+      verifyUrl,
+      learnMoreUrl,
+      excerpt: null,
+      detail,
+    }
+  }
+
+  if (isNetwork) {
+    return {
+      kind: 'network',
+      host,
+      verifyUrl: null,
+      learnMoreUrl: null,
+      excerpt: null,
+      detail,
+    }
+  }
+
+  if (raw !== '' && QUOTA_AUTH_ERROR_RE.test(raw)) {
+    return {
+      kind: 'auth',
+      host,
+      verifyUrl: null,
+      learnMoreUrl: null,
+      excerpt: null,
+      detail,
+    }
+  }
+
+  return {
+    kind: 'unknown',
+    host,
+    verifyUrl: null,
+    learnMoreUrl: null,
+    excerpt: detail ? summarizeUnknownQuotaError(detail) : null,
+    detail,
   }
 }
