@@ -202,6 +202,7 @@ export const BotWorkGroupRow = memo(function BotWorkGroupRow({
         data-menu={menuOpen || moreOpen || undefined}
         data-has-tools="1"
         data-has-badges=""
+        data-reserve-end=""
       >
         <ContextMenu
           onOpenChange={(next) => {

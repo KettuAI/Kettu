@@ -1135,7 +1135,7 @@
     > .ui-as-chat-folder {
     padding-right: 6px;
   }
-  .ui-as-chat-row .kettu-row-end[data-empty] {
+  .ui-as-chat-row:not([data-reserve-end]) .kettu-row-end[data-empty] {
     display: none;
   }
   .ui-as-chat-folder-row[data-has-tools] .kettu-row-end {
@@ -1175,13 +1175,32 @@
       margin-left: 0;
       transition: opacity var(--duration-fast) ease;
     }
-    &[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu], [data-badge-open]) {
+    &[data-has-tools]:not([data-reserve-end]):is(
+        :hover,
+        :has(:focus-visible),
+        [data-menu],
+        [data-badge-open]
+      ) {
       .kettu-row-body {
         margin-right: var(--kettu-row-tools-reserve);
       }
       .kettu-row-end {
         display: none;
       }
+    }
+  }
+  /* Foldable group rows with a single More button (e.g. BotWorkGroupRow) keep the 1-tool end slot
+     reserved permanently (18 px + 8 px flex gap = 26 px) and fade only RowEnd on hover so the
+     inline count + chevron never shifts or jitters under the pointer. */
+  .ui-as-chat-row[data-reserve-end][data-has-tools='1'] {
+    .kettu-row-end {
+      min-width: 18px;
+      margin-left: 0;
+    }
+    &:is(:hover, :has(:focus-visible), [data-menu], [data-badge-open]) .kettu-row-end {
+      opacity: 0;
+      pointer-events: none;
+      transition: none;
     }
   }
   /* Plain rows mask their trailing end statically before the hover tools without per-frame
