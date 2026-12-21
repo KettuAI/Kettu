@@ -22,12 +22,18 @@ import { UtilityHost, type UtilityHostEvent, type UtilityHostState } from './uti
 const log = createLogger('device-host')
 const DEVICE_HOST_IDLE_MS = 5 * 60 * 1000
 const DEVICE_HOST_EXEC_ARGV = ['--max-old-space-size=256']
+const MAX_PENDING_ENDED_SESSIONS = 2_000
 
 export interface DeviceHostDeps {
   /** Whether paired devices may use this computer's mobile devices. */
   allowDevices(): boolean
   /** The user handed a device back to the turn of `sessionId` after holding it for `durationMs`. */
   onHandedBack?(sessionId: string, durationMs: number): void
+  /**
+   * Asks the agent host which persisted lease holder session IDs are archived, deleted, or
+   * disconnected; returns null while the agent host is unavailable so reconciliation defers.
+   */
+  reconcileLeases?(sessionIds: string[]): Promise<string[] | null>
 }
 
 /**
@@ -40,11 +46,17 @@ export class DeviceHost {
   private readonly pending: { callId: number; call: DeviceCall }[] = []
   private readonly pendingDevicePorts: { device: PortDevice; port: MessagePortMain }[] = []
   private readonly activeAgentLeases = new Map<string, Set<string>>()
+  private readonly pendingEndedSessions = new Set<string>()
+  private readonly inflightEndedSessions = new Set<string>()
+  private readonly deferredReconciles = new Map<
+    number,
+    { sessionIds: string[]; active: boolean; retry: boolean }
+  >()
   private devicePortOpened = false
   private nextCall = 1
   private windowsVisible = true
 
-  constructor(deps: DeviceHostDeps) {
+  constructor(private readonly deps: DeviceHostDeps) {
     this.host = new UtilityHost<MainToDeviceHost, DeviceHostToMain>({
       label: 'device-host',
       channel: 'device-host',
@@ -57,26 +69,42 @@ export class DeviceHost {
         this.pending.length === 0 &&
         !this.devicePortOpened &&
         this.activeAgentLeases.size === 0,
-      initMessage: () => ({
-        type: 'device-host:init',
-        platform: process.platform,
-        appVersion: app.getVersion(),
-        locale: currentLocale(),
-        nodeRuntime: electronNodeRuntime(),
-        dataDir: app.getPath('userData'),
-        resourcesPath: app.isPackaged ? process.resourcesPath : null,
-        allowDevices: deps.allowDevices(),
-        windowsVisible: this.windowsVisible,
-      }),
+      initMessage: () => {
+        const endedSessionIds = [...this.pendingEndedSessions]
+        this.inflightEndedSessions.clear()
+        for (const sessionId of endedSessionIds) this.inflightEndedSessions.add(sessionId)
+        return {
+          type: 'device-host:init',
+          platform: process.platform,
+          appVersion: app.getVersion(),
+          locale: currentLocale(),
+          nodeRuntime: electronNodeRuntime(),
+          dataDir: app.getPath('userData'),
+          resourcesPath: app.isPackaged ? process.resourcesPath : null,
+          allowDevices: deps.allowDevices(),
+          windowsVisible: this.windowsVisible,
+          ...(endedSessionIds.length > 0 ? { endedSessionIds } : {}),
+          ...(deps.reconcileLeases ? { reconcileLeases: true } : {}),
+        }
+      },
       connectMessage: (windowId) => ({ type: 'device-host:connect', windowId }),
       shutdownMessage: { type: 'device-host:shutdown' },
       readyType: 'device-host:ready',
       stoppedType: 'device-host:stopped',
       onMessage: (message) => this.receive(message, deps),
-      onReady: () => this.flushPending(),
+      onReady: () => {
+        for (const sessionId of this.inflightEndedSessions) {
+          this.pendingEndedSessions.delete(sessionId)
+        }
+        this.inflightEndedSessions.clear()
+        this.flushPendingEndedSessions()
+        this.flushPending()
+      },
       onExit: (_clean, reason) => {
         this.devicePortOpened = false
         this.activeAgentLeases.clear()
+        this.inflightEndedSessions.clear()
+        this.deferredReconciles.clear()
         if (reason === 'idle') {
           const queuedIds = new Set(this.pending.map((item) => item.callId))
           for (const [callId, resolve] of [...this.calls]) {
@@ -156,9 +184,37 @@ export class DeviceHost {
   }
 
   endSessions(sessionIds: string[]): void {
+    if (sessionIds.length === 0) return
     for (const sessionId of sessionIds) this.activeAgentLeases.delete(sessionId)
-    this.host.touch()
-    this.host.post({ type: 'device-host:sessions-ended', sessionIds })
+    const state = this.host.state
+    if (state === 'ready' && this.host.post({ type: 'device-host:sessions-ended', sessionIds })) {
+      return
+    }
+    if (
+      state === 'starting' &&
+      this.host.post({ type: 'device-host:sessions-ended', sessionIds })
+    ) {
+      // Sent in FIFO order ahead of later calls, and retained until ready in case startup crashes.
+      for (const sessionId of sessionIds) {
+        this.queueEndedSession(sessionId)
+        this.inflightEndedSessions.add(sessionId)
+      }
+      return
+    }
+    // Host is idle, stopping, or restarting; buffer until startup delivers them reliably.
+    for (const sessionId of sessionIds) this.queueEndedSession(sessionId)
+  }
+
+  /** Retries any startup lease reconciliation that arrived while the agent host was still starting. */
+  flushDeferredReconcile(): void {
+    if (this.deferredReconciles.size === 0) return
+    for (const [requestId, entry] of [...this.deferredReconciles.entries()]) {
+      if (entry.active) {
+        entry.retry = true
+      } else {
+        this.runReconcile(requestId, entry.sessionIds)
+      }
+    }
   }
 
   /** The turn of a session whose agent acted on devices ended; null: every turn of the host. */
@@ -192,8 +248,17 @@ export class DeviceHost {
 
   private trackLease(call: DeviceCall, answer: DeviceCallAnswer): void {
     if (call.kind === 'open' && 'result' in answer) {
-      const value = answer.result.value as { device?: { id?: unknown } } | undefined
+      const value = answer.result.value as
+        { device?: { id?: unknown }; reclaimedFrom?: unknown } | undefined
       const openedId = typeof value?.device?.id === 'string' ? value.device.id : call.deviceId
+      if (typeof value?.reclaimedFrom === 'string') {
+        const previous = this.activeAgentLeases.get(value.reclaimedFrom)
+        if (previous) {
+          previous.delete(openedId)
+          previous.delete(call.deviceId)
+          if (previous.size === 0) this.activeAgentLeases.delete(value.reclaimedFrom)
+        }
+      }
       let set = this.activeAgentLeases.get(call.sessionId)
       if (!set) {
         set = new Set()
@@ -207,7 +272,72 @@ export class DeviceHost {
       if (!set) return
       set.delete(call.deviceId)
       if (set.size === 0) this.activeAgentLeases.delete(call.sessionId)
+      return
     }
+    if (call.kind === 'reclaim_ended') {
+      for (const sessionId of call.sessionIds) this.activeAgentLeases.delete(sessionId)
+    }
+  }
+
+  private queueEndedSession(sessionId: string): void {
+    this.inflightEndedSessions.delete(sessionId)
+    this.pendingEndedSessions.delete(sessionId)
+    this.pendingEndedSessions.add(sessionId)
+    while (this.pendingEndedSessions.size > MAX_PENDING_ENDED_SESSIONS) {
+      const oldest = this.pendingEndedSessions.values().next().value
+      if (oldest === undefined) break
+      this.pendingEndedSessions.delete(oldest)
+    }
+  }
+
+  private flushPendingEndedSessions(): void {
+    if (this.pendingEndedSessions.size === 0) return
+    const sessionIds = [...this.pendingEndedSessions]
+    this.pendingEndedSessions.clear()
+    if (!this.host.post({ type: 'device-host:sessions-ended', sessionIds })) {
+      for (const sessionId of sessionIds) this.queueEndedSession(sessionId)
+    }
+  }
+
+  private runReconcile(requestId: number, sessionIds: string[]): void {
+    const reconcile = this.deps.reconcileLeases
+    if (!reconcile || sessionIds.length === 0) {
+      this.deferredReconciles.delete(requestId)
+      this.host.post({
+        type: 'device-host:reconcile-leases-result',
+        requestId,
+        endedSessionIds: [],
+      })
+      return
+    }
+    const entry = { sessionIds, active: true, retry: false }
+    this.deferredReconciles.set(requestId, entry)
+    void reconcile(sessionIds)
+      .catch(() => null)
+      .then((endedSessionIds) => {
+        if (this.deferredReconciles.get(requestId) !== entry) return
+        if (endedSessionIds === null) {
+          entry.active = false
+          if (this.host.state !== 'starting' && this.host.state !== 'ready') {
+            this.deferredReconciles.delete(requestId)
+            return
+          }
+          if (entry.retry) {
+            this.runReconcile(requestId, sessionIds)
+          }
+          return
+        }
+        this.deferredReconciles.delete(requestId)
+        for (const sessionId of endedSessionIds) this.activeAgentLeases.delete(sessionId)
+        const posted = this.host.post({
+          type: 'device-host:reconcile-leases-result',
+          requestId,
+          endedSessionIds,
+        })
+        if (!posted && endedSessionIds.length > 0) {
+          for (const sessionId of endedSessionIds) this.queueEndedSession(sessionId)
+        }
+      })
   }
 
   flushPending(): void {
@@ -237,6 +367,17 @@ export class DeviceHost {
       const { sessionId, durationMs } = message
       if (typeof sessionId === 'string' && Number.isSafeInteger(durationMs) && durationMs >= 0) {
         deps.onHandedBack?.(sessionId, durationMs)
+      }
+      return
+    }
+    if (message.type === 'device-host:reconcile-leases') {
+      const { requestId, sessionIds } = message
+      if (
+        Number.isSafeInteger(requestId) &&
+        Array.isArray(sessionIds) &&
+        sessionIds.every((id) => typeof id === 'string')
+      ) {
+        this.runReconcile(requestId, sessionIds)
       }
       return
     }

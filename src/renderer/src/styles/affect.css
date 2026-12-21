@@ -5276,6 +5276,21 @@ li[data-row-exit='dust'] > * {
 .kp-devrow > svg {
   color: var(--pane-muted);
 }
+.kp-devrow__holder {
+  display: flex;
+  align-items: center;
+  gap: calc(4px * var(--spacing-scale));
+  min-width: 0;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+.kp-devrow__id {
+  flex: 0 1 auto;
+  min-width: 8ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* A device's state after its name: in its tab, at the end of its row, and the recording's time. */
 .kp-device-state > span[aria-hidden] {
   width: 6px;

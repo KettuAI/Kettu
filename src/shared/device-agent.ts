@@ -2,6 +2,7 @@
 // messages that carry a call from the agent host to the device host and back.
 
 import type { DeviceButton, DeviceOrientation } from './device-host'
+import type { SessionStatus } from './thread'
 
 export const DEVICE_TOOL_NAMES = [
   'device_list',
@@ -56,11 +57,43 @@ export interface DeviceActionResult {
   imageMimeType?: 'image/jpeg' | 'image/png'
 }
 
+export type DeviceLeaseHolderStatus = SessionStatus | 'archived' | 'missing' | 'external'
+
+export interface DeviceLeaseHolder {
+  sessionId: string
+  title: string | null
+  status: DeviceLeaseHolderStatus
+  /** True when the session is actively starting, running, awaiting permission, or doing background work. */
+  running: boolean
+  /** True when any window or paired client currently displays this session in front. */
+  showing: boolean
+  /** True when the session is archived, deleted/missing, or a disconnected external MCP session. */
+  ended: boolean
+}
+
+export interface DeviceLeaseReclaim {
+  /** Expected current lease holder session ID (atomic compare-and-swap guard). */
+  sessionId: string
+  /**
+   * `ended`: holder session is archived, deleted, or disconnected (orphan lease; any device kind).
+   * `idle_virtual`: holder is an unarchived, non-running, unwatched session holding a simulator or emulator.
+   */
+  reason: 'ended' | 'idle_virtual'
+}
+
 /** What the agent host asks of the device host for one tool call. */
 export type DeviceCall =
   | { kind: 'list'; sessionId: string }
-  | { kind: 'open'; sessionId: string; agentName: string; deviceId: string }
+  | {
+      kind: 'open'
+      sessionId: string
+      agentName: string
+      deviceId: string
+      /** Optional atomic lease reclamation when the expected holder is ended or idle/unwatched. */
+      reclaimFrom?: DeviceLeaseReclaim
+    }
   | { kind: 'close'; sessionId: string; deviceId: string; shutdown: boolean }
+  | { kind: 'reclaim_ended'; sessionIds: string[] }
   | {
       kind: 'action'
       sessionId: string

@@ -86,6 +86,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/computer-use.test.ts',
   'src/main/conversation-export.test.ts',
   'src/main/debug-mode.test.ts',
+  'src/main/device-host.test.ts',
   'src/main/editors.test.ts',
   'src/main/host-bridge.test.ts',
   'src/main/host-sessions.test.ts',

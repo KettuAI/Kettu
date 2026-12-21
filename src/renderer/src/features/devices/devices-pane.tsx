@@ -612,7 +612,7 @@ function NoDevice({ sessionId, readOnly }: { sessionId: string; readOnly: boolea
               key={device.id}
               type="button"
               onClick={() => void rowOf(device).act(sessionId)}
-              className="kp-devrow"
+              className={cn('kp-devrow', device.sessionId !== null && 'items-start py-1.5')}
             >
               <DeviceRow device={device} />
             </button>

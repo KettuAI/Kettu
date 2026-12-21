@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
 import type { DeviceEnvironment, DeviceInfo, DeviceOperator } from '@shared/device-host'
+import { isExternalStarter } from '@shared/external-mcp'
 import {
   beginSessionDeviceMove,
   beginSessionDeviceOpen,
@@ -55,12 +56,34 @@ export const useDevicesStore = create<DevicesStore>()(() => ({
   recording: null,
 }))
 
-/** Why the host refused: its own words, or the pane's for a session that is full. */
+/** Why the host refused: its own words, the room limit, or the holding session's details. */
 function refusal(error: unknown): string {
-  const data = (error as { data?: { limit?: unknown } } | null)?.data
-  return typeof data?.limit === 'number'
-    ? i18n.t('devices:add.full', { count: data.limit })
-    : errorMessage(error)
+  const data = (error as { data?: { limit?: unknown; sessionId?: unknown } } | null)?.data
+  if (typeof data?.limit === 'number') {
+    return i18n.t('devices:add.full', { count: data.limit })
+  }
+  if (typeof data?.sessionId === 'string' && data.sessionId.length > 0) {
+    const holderId = data.sessionId
+    const summary = useSessionsStore.getState().byId[holderId]
+    const statusKey = summary
+      ? summary.archivedAt !== null
+        ? 'archived'
+        : summary.status
+      : isExternalStarter(holderId)
+        ? 'external'
+        : 'unknown'
+    const title = summary
+      ? summary.title?.trim() || i18n.t('devices:row.holderUntitled')
+      : isExternalStarter(holderId)
+        ? i18n.t('devices:row.holderExternal')
+        : i18n.t('devices:row.holderUnknown')
+    return i18n.t('devices:row.holderBusy', {
+      title,
+      status: i18n.t(`devices:row.holderStatus.${statusKey}`),
+      id: holderId,
+    })
+  }
+  return errorMessage(error)
 }
 
 // Number of mounted views needing live device list updates in this window.

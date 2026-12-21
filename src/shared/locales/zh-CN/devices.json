@@ -93,7 +93,23 @@
     "plugIn": "插上线",
     "notAllowed": "还没允许",
     "elsewhere": "在另一个会话",
-    "move": "移到这里"
+    "move": "移到这里",
+    "holderUntitled": "未命名会话",
+    "holderExternal": "外部 MCP",
+    "holderUnknown": "其他会话",
+    "holderBusy": "正被会话“{{title}}”（{{status}}，{{id}}）占用",
+    "holderStatus": {
+      "starting": "启动中",
+      "auth_required": "需登录",
+      "ready": "空闲",
+      "running": "运行中",
+      "awaiting_permission": "等待确认",
+      "failed": "出错",
+      "closed": "已结束",
+      "archived": "已归档",
+      "external": "外部连接",
+      "unknown": "占用中"
+    }
   },
   "more": {
     "appearance": "外观",

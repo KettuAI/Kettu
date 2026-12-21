@@ -472,6 +472,24 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withCreatedHost((h) => h.deviceResult(message.callId, message.answer))
         }
         break
+      case 'host:reconcile-device-leases':
+        if (
+          Number.isSafeInteger(message.requestId) &&
+          Array.isArray(message.sessionIds) &&
+          message.sessionIds.every((id) => typeof id === 'string')
+        ) {
+          const dispatched = withHost((h) =>
+            h.reconcileDeviceLeases(message.requestId, message.sessionIds),
+          )
+          if (!dispatched) {
+            send({
+              type: 'host:device-leases-reconciled',
+              requestId: message.requestId,
+              endedSessionIds: [],
+            })
+          }
+        }
+        break
       case 'terminal-result':
         if (Number.isSafeInteger(message.callId) && typeof message.answer === 'object') {
           withCreatedHost((h) => h.terminalResult(message.callId, message.answer))

@@ -4235,6 +4235,18 @@ export class SessionManager {
     return this.live.has(sessionId) || this.records.has(sessionId)
   }
 
+  /** Whether a session itself, an ancestor, or its owning project is archived. */
+  isSessionArchived(sessionId: string): boolean {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    return record ? this.isArchived(record) || this.isProjectArchived(record) : false
+  }
+
+  /** Whether a live session currently has an active turn, pending work, or running subagent. */
+  hasOpenSessionWork(sessionId: string): boolean {
+    const live = this.live.get(sessionId)
+    return live ? this.workOpen(live, true) : false
+  }
+
   /** The titles of a project's sessions, which a fork's title is chosen to differ from. */
   private titlesIn(projectPath: string): Set<string> {
     const titles = new Set<string>()
