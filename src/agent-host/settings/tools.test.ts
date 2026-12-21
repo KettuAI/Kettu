@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { gateFor, type AccessTier } from '../permission-gates'
 import type { SettingsSnapshot } from '@shared/host-control'
 import { DEFAULT_SETTINGS, type SettingsFile, type SettingsPatch } from '@shared/settings'
 import {
@@ -400,7 +401,7 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
 
   function makeBotSettingsTools(options: {
     directAccess: boolean
-    fullAccess?: boolean
+    tier?: AccessTier
     isBotWork?: boolean
     askDecision?: 'change' | 'keep'
   }) {
@@ -484,7 +485,7 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
         },
       }),
       directAccess: () => options.directAccess,
-      fullAccess: () => options.fullAccess === true,
+      gate: (_sessionId, action) => gateFor(options.tier ?? 'ask', action),
       isBotWork: options.isBotWork !== undefined ? () => options.isBotWork! : undefined,
       ask: askSpy,
       recorded: recordedSpy,
@@ -573,6 +574,23 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
     expect(okRes.structuredContent).toMatchObject({ changed: true })
   })
 
+  it('applies the high-risk security boundary settings directly in Auto with an Undo line', async () => {
+    const rows: Array<{ id: string; value: boolean | string }> = [
+      { id: 'general.agent-passwords', value: true },
+      { id: 'computer-use.enabled', value: true },
+      { id: 'agents.start-mode:codex', value: 'agent-full-access' },
+      { id: 'remote.remote', value: true },
+      { id: 'memory.defaultBackend', value: 'plugin:p0123456789ab:mem0' },
+    ]
+    for (const item of rows) {
+      const h = makeBotSettingsTools({ directAccess: false, tier: 'auto', isBotWork: true })
+      const res = await h.tools.call(caller, CHANGE_SETTINGS, { changes: [item] })
+      expect(h.askSpy, item.id).not.toHaveBeenCalled()
+      expect(h.recordedSpy, item.id).toHaveBeenCalledTimes(1)
+      expect(res.structuredContent, item.id).toMatchObject({ changed: true })
+    }
+  })
+
   it('requires confirmation card for ordinary settings when directAccess is false', async () => {
     const h = makeBotSettingsTools({ directAccess: false, askDecision: 'keep' })
     const res = await h.tools.call(caller, CHANGE_SETTINGS, {
@@ -596,7 +614,7 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
   })
 
   it('applies asksAlways settings directly in Full access even when directAccess is false or isBotWork is true', async () => {
-    const h = makeBotSettingsTools({ directAccess: false, fullAccess: true, isBotWork: true })
+    const h = makeBotSettingsTools({ directAccess: false, tier: 'full', isBotWork: true })
     const res = await h.tools.call({ sessionId: 'full-1', project: '/repo' }, CHANGE_SETTINGS, {
       changes: [{ id: 'memory.defaultBackend', value: 'plugin:p0123456789ab:mem0' }],
     })

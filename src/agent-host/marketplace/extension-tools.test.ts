@@ -1,3 +1,4 @@
+import { gateFor, type AccessTier } from '../permission-gates'
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import type { HostThemeSummary } from '@shared/host-control'
@@ -113,7 +114,7 @@ function makeAgent(id: 'claude-code' | 'codex' | 'pi', name: string): AgentStatu
 function createHarness(
   options: {
     directAccess?: boolean
-    fullAccess?: boolean
+    tier?: AccessTier
     isBotWork?: boolean
     plugins?: InstalledKettuPlugin[]
     skills?: MarketSkill[]
@@ -338,11 +339,11 @@ function createHarness(
     agents: () =>
       options.agents ?? [makeAgent('claude-code', 'Claude Code'), makeAgent('codex', 'Codex')],
     directAccess: () => options.directAccess ?? true,
-    fullAccess: () => options.fullAccess ?? false,
+    gate: (_sessionId, action) => gateFor(options.tier ?? 'ask', action),
     isBotWork: () => options.isBotWork ?? false,
     approvePluginWorkflows: async (call, workflowIds) => {
       workflowCalls.push({ call, workflowIds })
-      return call.fullAccess
+      return call.direct
         ? workflowIds.map((id) => ({ id, name: id, version: '1.0.0', hash: 'a'.repeat(64) }))
         : []
     },
@@ -738,54 +739,61 @@ describe('ExtensionTools: install_extension security matrix', () => {
     expect(h.getPlugins()).toHaveLength(0)
   })
 
-  it('approves the workflows a plugin brings only when the call came from a Full access session', async () => {
-    const withWorkflow = (fullAccess: boolean) =>
-      createHarness({
-        directAccess: true,
-        fullAccess,
-        listings: {
-          [PLUGIN_ID]: {
-            state: 'listed',
-            listing: makeListing({ id: PLUGIN_ID, official: false }),
-            server: null,
-            bundle: null,
-            icon: null,
+  it.each(['full', 'auto'] as const)(
+    'approves the workflows a plugin brings in %s and not in Ask',
+    async (tier) => {
+      const withWorkflow = (given: AccessTier) =>
+        createHarness({
+          directAccess: true,
+          tier: given,
+          listings: {
+            [PLUGIN_ID]: {
+              state: 'listed',
+              listing: makeListing({ id: PLUGIN_ID, official: false }),
+              server: null,
+              bundle: null,
+              icon: null,
+            },
           },
-        },
-        inspectPlan: (source) => ({
-          token: 'tok-wf',
-          source,
-          contents: makeContents({
-            workflows: [
-              { name: 'release', description: 'Release', path: 'sh.kettu/workflows/release.yaml' },
-            ],
+          inspectPlan: (source) => ({
+            token: 'tok-wf',
+            source,
+            contents: makeContents({
+              workflows: [
+                {
+                  name: 'release',
+                  description: 'Release',
+                  path: 'sh.kettu/workflows/release.yaml',
+                },
+              ],
+            }),
+            replaces: null,
+            blocked: null,
+            skipped: [],
           }),
-          replaces: null,
-          blocked: null,
-          skipped: [],
-        }),
+        })
+
+      const full = withWorkflow(tier)
+      const approved = await full.tools.call(CALLER, INSTALL_EXTENSION, {
+        kind: 'plugin',
+        id: PLUGIN_ID,
       })
+      expect(full.workflowCalls).toEqual([
+        { call: { sessionId: CALLER.sessionId, direct: true }, workflowIds: ['release'] },
+      ])
+      expect(JSON.stringify(approved.content)).toContain('Approved its workflows')
 
-    const full = withWorkflow(true)
-    const approved = await full.tools.call(CALLER, INSTALL_EXTENSION, {
-      kind: 'plugin',
-      id: PLUGIN_ID,
-    })
-    expect(full.workflowCalls).toEqual([
-      { call: { sessionId: CALLER.sessionId, fullAccess: true }, workflowIds: ['release'] },
-    ])
-    expect(JSON.stringify(approved.content)).toContain('Approved its workflows')
-
-    const gated = withWorkflow(false)
-    const waiting = await gated.tools.call(CALLER, INSTALL_EXTENSION, {
-      kind: 'plugin',
-      id: PLUGIN_ID,
-    })
-    expect(gated.workflowCalls).toEqual([
-      { call: { sessionId: CALLER.sessionId, fullAccess: false }, workflowIds: ['release'] },
-    ])
-    expect(JSON.stringify(waiting.content)).toContain('wait for the user to approve them')
-  })
+      const gated = withWorkflow('ask')
+      const waiting = await gated.tools.call(CALLER, INSTALL_EXTENSION, {
+        kind: 'plugin',
+        id: PLUGIN_ID,
+      })
+      expect(gated.workflowCalls).toEqual([
+        { call: { sessionId: CALLER.sessionId, direct: false }, workflowIds: ['release'] },
+      ])
+      expect(JSON.stringify(waiting.content)).toContain('wait for the user to approve them')
+    },
+  )
 
   it('ALWAYS asks for Tier 1 plugin containing MCP server and discards plan on decline', async () => {
     const h = createHarness({
@@ -1599,15 +1607,18 @@ describe('ExtensionTools: switch_extension & Undo staleness', () => {
     }
   })
 
-  it('installs external GitHub skills directly without confirmation card in Full access', async () => {
-    const h = createHarness({ directAccess: false, fullAccess: true, isBotWork: true })
-    const res = await h.tools.call(CALLER, INSTALL_EXTENSION, {
-      kind: 'skill',
-      source: 'https://github.com/acme/skills/tree/main/my-skill',
-    })
-    expect(res.isError).toBeUndefined()
-    expect(h.asked).toHaveLength(0)
-    expect(h.recorded).toHaveLength(1)
-    expect(h.getSkills().some((s) => s.id === 'github:acme/skills/my-skill')).toBe(true)
-  })
+  it.each(['full', 'auto'] as const)(
+    'installs external GitHub skills directly without confirmation card in %s',
+    async (tier) => {
+      const h = createHarness({ directAccess: false, tier, isBotWork: true })
+      const res = await h.tools.call(CALLER, INSTALL_EXTENSION, {
+        kind: 'skill',
+        source: 'https://github.com/acme/skills/tree/main/my-skill',
+      })
+      expect(res.isError).toBeUndefined()
+      expect(h.asked).toHaveLength(0)
+      expect(h.recorded).toHaveLength(1)
+      expect(h.getSkills().some((s) => s.id === 'github:acme/skills/my-skill')).toBe(true)
+    },
+  )
 })

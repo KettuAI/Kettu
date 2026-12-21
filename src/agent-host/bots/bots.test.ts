@@ -14786,7 +14786,7 @@ describe('Authorized project subdirectory inheritance & owner handoff_to_bot lev
           mgr.botIdOfMainSession(sid) ?? (mgr.isFolderWorkSession(sid) ? bot.id : null),
         sessionAgent: () => 'antigravity',
         agents: () => [fakeAgent('antigravity', 'Antigravity', true)],
-        fullAccess: () => true,
+        gate: () => 'allow',
         ask: () => null,
         settle: () => {},
         askTargetAccess: () => null,

@@ -2230,7 +2230,7 @@ export type RoutineChangeOutcome =
 
 /**
  * An agent's creation, change, deletion or run of a Routine: a card while it waits for the user
- * (`outcome` null), then the line it leaves. Every one asks, in Full access too.
+ * (`outcome` null), then the line it leaves; Full access and Auto leave only the line.
  */
 export interface RoutineChangeEntry {
   kind: 'routine_change'

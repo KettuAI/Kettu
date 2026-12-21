@@ -51,7 +51,7 @@ describe('workflows an agent brought in', () => {
 
     const first = await approveForAgent(
       deps,
-      { sessionId: 's1', fullAccess: true },
+      { sessionId: 's1', direct: true },
       (e) => e.id === id,
       { version: '1.0.0' },
     )
@@ -60,7 +60,7 @@ describe('workflows an agent brought in', () => {
 
     await library.installPlugin(FLOW('Push to main.'), ORIGIN)
     const waiting = (await library.read(id)).entry.pending!
-    await approveForAgent(deps, { sessionId: 's1', fullAccess: true }, (e) => e.id === id, {
+    await approveForAgent(deps, { sessionId: 's1', direct: true }, (e) => e.id === id, {
       version: '1.1.0',
     })
 
@@ -78,13 +78,13 @@ describe('workflows an agent brought in', () => {
     const id = await library.installPlugin(FLOW('Do the work.'), ORIGIN)
 
     expect(
-      await approveForAgent(deps, { sessionId: 's1', fullAccess: false }, (e) => e.id === id),
+      await approveForAgent(deps, { sessionId: 's1', direct: false }, (e) => e.id === id),
     ).toEqual([])
     await expect(library.resolve(id)).rejects.toMatchObject({ code: 'restricted' })
 
     await library.approve(id, (await library.read(id)).entry.hash)
     await library.installPlugin(FLOW('Push to main.'), ORIGIN)
-    await approveForAgent(deps, { sessionId: 's1', fullAccess: false }, (e) => e.id === id)
+    await approveForAgent(deps, { sessionId: 's1', direct: false }, (e) => e.id === id)
 
     expect((await library.resolve(id)).workflow.steps[0]!.prompt).toBe('Do the work.')
     expect((await library.read(id)).entry.pending).not.toBeNull()
@@ -96,7 +96,7 @@ describe('workflows an agent brought in', () => {
     const id = await library.installPlugin(FLOW('Do the work.'), ORIGIN)
     const other = await library.installPlugin(FLOW('Other work.'), { ...ORIGIN, name: 'other' })
 
-    await approveForAgent(deps, { sessionId: 's1', fullAccess: true }, (e) => e.id === id)
+    await approveForAgent(deps, { sessionId: 's1', direct: true }, (e) => e.id === id)
 
     await expect(library.resolve(other)).rejects.toMatchObject({ code: 'restricted' })
   })
@@ -106,7 +106,7 @@ describe('workflows an agent brought in', () => {
 
     const saved = await saveForAgent(
       deps,
-      { sessionId: 's1', fullAccess: true },
+      { sessionId: 's1', direct: true },
       FLOW('Do the work.'),
       'claude-code',
     )
@@ -128,7 +128,7 @@ describe('workflows an agent brought in', () => {
     expect(
       await saveForAgent(
         deps,
-        { sessionId: 's1', fullAccess: false },
+        { sessionId: 's1', direct: false },
         FLOW('Do the work.'),
         'claude-code',
       ),

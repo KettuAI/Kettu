@@ -66,7 +66,7 @@ function createHarness(options: { waitMs?: number } = {}) {
     hostName: () => 'Test Host',
     vault: () => VAULT,
     secrets: () => ({ byId: {}, plainText: false }),
-    sessionMode: () => ({ mode: 'auto', unattended: false, agentName: 'agy' }),
+    sessionMode: () => ({ mode: 'auto', tier: 'ask', unattended: false, agentName: 'agy' }),
     askAccess: () => {
       const entryId = `access-${accessAsks.length + 1}`
       accessAsks.push(entryId)
@@ -820,7 +820,7 @@ describe('SshTools content text output for content-only MCP clients (#6543)', ()
       hostName: () => 'Test Host',
       vault: () => customVault,
       secrets: () => ({ byId: {}, plainText: false }),
-      sessionMode: () => ({ mode: 'auto', unattended: false, agentName: 'agy' }),
+      sessionMode: () => ({ mode: 'auto', tier: 'ask', unattended: false, agentName: 'agy' }),
       askAccess: () => null,
       settleAccess: () => {},
       askExec: () => null,

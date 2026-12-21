@@ -166,8 +166,8 @@ export type SettingKind =
   'switch' | 'choice' | 'number' | 'text' | 'path' | 'secret' | 'list' | 'info' | 'action'
 
 /**
- * `read`: agents never change it. `change`: as the session's mode allows. `ask`: always asks.
- * `raise`: a number that always asks when raised, and is lowered as the session's mode allows.
+ * `read`: agents never change it. `change`: as the session's mode allows. `ask`: asks below Auto.
+ * `raise`: a number that asks below Auto when raised, and is lowered as the session's mode allows.
  */
 export type SettingAccess = 'read' | 'change' | 'ask' | 'raise'
 
@@ -4083,7 +4083,7 @@ export function changeable(entry: CatalogEntry): boolean {
   )
 }
 
-/** Whether changing a row from one value to another asks the user in every mode, Full access too. */
+/** Whether changing a row from one value to another asks the user in every mode below Auto. */
 export function asksAlways(entry: CatalogEntry, from: SettingScalar, to: SettingScalar): boolean {
   if (entry.access === 'ask') return true
   if (entry.access !== 'raise') return false

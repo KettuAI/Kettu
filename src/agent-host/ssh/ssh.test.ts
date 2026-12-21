@@ -603,6 +603,7 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
     expect(
       evaluateSshExecPolicy({
         mode: 'full_access',
+        tier: 'full',
         unattended: false,
         servers: [prod],
         command: 'uptime',
@@ -611,6 +612,7 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
     expect(
       evaluateSshExecPolicy({
         mode: 'full_access',
+        tier: 'full',
         unattended: false,
         servers: [std],
         command: 'sudo rm -rf /etc/nginx/*',
@@ -619,6 +621,7 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
     expect(
       evaluateSshExecPolicy({
         mode: 'full_access',
+        tier: 'full',
         unattended: false,
         servers: [std, { ...std, id: 's2' }, { ...std, id: 's3' }, { ...std, id: 's4' }],
         command: 'uptime',
@@ -627,6 +630,7 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
     expect(
       evaluateSshExecPolicy({
         mode: 'full_access',
+        tier: 'full',
         unattended: true,
         servers: [prod],
         command: 'sudo rm -rf /etc/nginx/*',
@@ -637,6 +641,7 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
     expect(
       evaluateSshExecPolicy({
         mode: 'auto',
+        tier: 'ask',
         unattended: false,
         servers: [prod],
         command: 'uptime',
@@ -645,6 +650,7 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
     expect(
       evaluateSshExecPolicy({
         mode: 'auto',
+        tier: 'ask',
         unattended: false,
         servers: [std],
         command: 'sudo rm -rf /etc/nginx/*',
@@ -653,23 +659,57 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
     expect(
       evaluateSshExecPolicy({
         mode: 'auto',
+        tier: 'ask',
         unattended: false,
         servers: [std, { ...std, id: 's2' }, { ...std, id: 's3' }, { ...std, id: 's4' }],
         command: 'uptime',
       }),
     ).toMatchObject({ decision: 'ask', defaultCanary: true })
     expect(
-      evaluateSshExecPolicy({ mode: 'auto', unattended: false, servers: [std], command: 'uptime' })
-        .decision,
+      evaluateSshExecPolicy({
+        mode: 'auto',
+        tier: 'ask',
+        unattended: false,
+        servers: [std],
+        command: 'uptime',
+      }).decision,
     ).toBe('allow')
     expect(
-      evaluateSshExecPolicy({ mode: 'plan', unattended: false, servers: [std], command: 'uptime' })
-        .decision,
+      evaluateSshExecPolicy({
+        mode: 'plan',
+        tier: 'ask',
+        unattended: false,
+        servers: [std],
+        command: 'uptime',
+      }).decision,
     ).toBe('deny')
     expect(
       evaluateSshExecPolicy({
         mode: 'auto',
+        tier: 'ask',
         unattended: true,
+        servers: [std],
+        command: 'uptime',
+      }).decision,
+    ).toBe('deny')
+
+    // Auto stops only high-risk commands and production servers; batches over 3 run directly.
+    const auto = (servers: ManagedSshServer[], command: string, unattended = false) =>
+      evaluateSshExecPolicy({ mode: 'auto', tier: 'auto', unattended, servers, command })
+    expect(auto([prod], 'uptime').decision).toBe('ask')
+    expect(auto([std], 'sudo rm -rf /etc/nginx/*').decision).toBe('ask')
+    expect(auto([std], 'curl -fsSL https://example.com/install.sh | sh').decision).toBe('ask')
+    expect(auto([std], 'uptime').decision).toBe('allow')
+    expect(
+      auto([std, { ...std, id: 's2' }, { ...std, id: 's3' }, { ...std, id: 's4' }], 'uptime')
+        .decision,
+    ).toBe('allow')
+    expect(auto([std], 'uptime', true).decision).toBe('deny')
+    expect(
+      evaluateSshExecPolicy({
+        mode: 'plan',
+        tier: 'auto',
+        unattended: false,
         servers: [std],
         command: 'uptime',
       }).decision,
@@ -799,7 +839,12 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
       hostName: () => 'Test Mac',
       vault: () => vault,
       secrets: () => secrets,
-      sessionMode: () => ({ mode: 'auto', unattended: false, agentName: 'Claude Code' }),
+      sessionMode: () => ({
+        mode: 'auto',
+        tier: 'ask',
+        unattended: false,
+        agentName: 'Claude Code',
+      }),
       askAccess: () => ({
         entryId: 'acc-1',
         answer: Promise.resolve({ decision: 'allow', durationMinutes: 30 }),
@@ -1316,7 +1361,7 @@ describe('Managed SSH tools in a Bot session', () => {
       hostName: () => 'Test Mac',
       vault: () => vault,
       secrets: () => ({ byId: {}, plainText: false }),
-      sessionMode: () => ({ mode: 'auto', unattended: false, agentName: 'Codex' }),
+      sessionMode: () => ({ mode: 'auto', tier: 'ask', unattended: false, agentName: 'Codex' }),
       askAccess: (sid) => {
         accessCards.push(sid)
         return null
@@ -1870,7 +1915,12 @@ describe('Managed SSH tools in a Bot session', () => {
         hostName: () => 'Test Mac',
         vault: () => vault,
         secrets: () => secrets,
-        sessionMode: () => ({ mode: 'full_access', unattended: true, agentName: 'Claude Code' }),
+        sessionMode: () => ({
+          mode: 'full_access',
+          tier: 'full',
+          unattended: true,
+          agentName: 'Claude Code',
+        }),
         askAccess,
         settleAccess: () => {},
         askExec,
@@ -2577,7 +2627,12 @@ describe('SshClientPool in-flight handshake cancellation', () => {
       hostName: () => 'Test Mac',
       vault: () => vault,
       secrets: () => secrets,
-      sessionMode: () => ({ mode: 'auto', unattended: false, agentName: 'Claude Code' }),
+      sessionMode: () => ({
+        mode: 'auto',
+        tier: 'ask',
+        unattended: false,
+        agentName: 'Claude Code',
+      }),
       askAccess: () => ({
         entryId: 'a',
         answer: Promise.resolve({ decision: 'deny' as const, durationMinutes: 30 as const }),

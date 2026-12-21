@@ -9632,7 +9632,7 @@ export class BotManager {
 
   /**
    * Validates a local folder path for explicit user-confirmed sidebar project registration
-   * (`register_project`). Never auto-registers or skips confirmation even in Full access mode.
+   * (`register_project`); the tool applies it directly only in Full access and Auto.
    */
   async inspectRegisterProject(params: {
     botId: string

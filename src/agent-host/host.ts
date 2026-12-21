@@ -1681,8 +1681,9 @@ export class AgentHost {
       account: () => this.marketAccount,
       call: (call) => this.marketCall(call),
       ask: (sessionId, ask) => this.sessions.marketAsked(sessionId, ask, MARKET_WAIT_MS),
-      isFullAccess: (sessionId) =>
-        !isExternalStarter(sessionId) && this.sessions.isSessionFullAccess(sessionId),
+      // An external MCP client never counts as Full access or Auto.
+      gate: (sessionId, action) =>
+        isExternalStarter(sessionId) ? 'default' : this.sessions.gate(sessionId, action),
       record: (sessionId, ask) => this.sessions.marketRecorded(sessionId, ask),
       settle: (sessionId, entryId, outcome) =>
         this.sessions.marketSettled(sessionId, entryId, outcome),
@@ -1756,7 +1757,7 @@ export class AgentHost {
       },
       local: () => this.settingsLocal(),
       directAccess: (sessionId) => this.sessions.directConfigAccess(sessionId),
-      fullAccess: (sessionId) => this.sessions.isSessionFullAccess(sessionId),
+      gate: (sessionId, action) => this.sessions.gate(sessionId, action),
       isBotWork: (sessionId) => this.sessions.isBotWork(sessionId),
       ask: (sessionId, ask) => this.sessions.settingsAsked(sessionId, ask, SETTINGS_WAIT_MS),
       recorded: (sessionId, items) => this.sessions.settingsRecorded(sessionId, items),
@@ -1901,7 +1902,7 @@ export class AgentHost {
       settle: (sessionId, entryId, outcome) =>
         this.sessions.routineSettled(sessionId, entryId, outcome),
       directApply: (sessionId) => this.sessions.directConfigAccess(sessionId),
-      fullAccess: (sessionId) => this.sessions.isSessionFullAccess(sessionId),
+      gate: (sessionId, action) => this.sessions.gate(sessionId, action),
       recordApplied: (sessionId, ask, outcome) =>
         this.sessions.routineApplied(sessionId, ask, outcome),
     })
@@ -1941,7 +1942,7 @@ export class AgentHost {
         })
       },
       directSwitch: (sessionId) => this.sessions.directConfigAccess(sessionId),
-      fullAccess: (sessionId) => this.sessions.isSessionFullAccess(sessionId),
+      gate: (sessionId, action) => this.sessions.gate(sessionId, action),
       recorded: (sessionId, ask, restore) => this.sessions.mcpRecorded(sessionId, ask, restore),
       ask: (sessionId, ask) => this.sessions.mcpAsked(sessionId, ask, MCP_WAIT_MS),
       settle: (sessionId, entryId, outcome, restore) =>
@@ -2036,7 +2037,7 @@ export class AgentHost {
       },
       agents: () => this.agents.statuses(),
       directAccess: (sessionId) => this.sessions.directConfigAccess(sessionId),
-      fullAccess: (sessionId) => this.sessions.isSessionFullAccess(sessionId),
+      gate: (sessionId, action) => this.sessions.gate(sessionId, action),
       isBotWork: (sessionId) => this.sessions.isBotWork(sessionId),
       approvePluginWorkflows: (call, workflowIds, version) =>
         approveForAgent(
@@ -2113,7 +2114,7 @@ export class AgentHost {
       ask: (sessionId, ask, waitMs) => this.sessions.botAsked(sessionId, ask, waitMs),
       settle: (sessionId, entryId, outcome) =>
         this.sessions.botSettled(sessionId, entryId, outcome),
-      fullAccess: (sessionId) => this.sessions.isSessionFullAccess(sessionId),
+      gate: (sessionId, action) => this.sessions.gate(sessionId, action),
       canAutoApplyBotChange: (sessionId) => this.sessions.directConfigAccess(sessionId),
       canAutoApplySelfUpdate: (sessionId) =>
         this.settings.strictPermissions !== true &&
@@ -2769,7 +2770,7 @@ export class AgentHost {
           (this.tasks?.refOf(sessionId) ?? null) !== null ||
           this.sessions.isTaskStepSession(sessionId),
         agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
-        fullAccess: (sessionId) => this.sessions.isSessionFullAccess(sessionId),
+        approvesWorkflows: (sessionId) => this.sessions.gatePasses(sessionId, 'workflow.approve'),
         saveApproved: async (sessionId, text) => {
           const agentId = this.sessions.sessionAgent(sessionId)
           if (!agentId) return null
@@ -2778,7 +2779,7 @@ export class AgentHost {
               library: this.workflowLibrary,
               record: (id, approved) => this.sessions.workflowApproved(id, approved),
             },
-            { sessionId, fullAccess: true },
+            { sessionId, direct: true },
             text,
             agentId,
           )
@@ -2821,10 +2822,14 @@ export class AgentHost {
         requiresConfirmation: (caller) =>
           !this.sessions.isSessionFullAccess(caller.sessionId) &&
           this.sessions.isExternalBotSession(caller.sessionId),
-        directGlobal: (caller) =>
-          !caller.external &&
-          (this.sessions.isSessionFullAccess(caller.sessionId) ||
-            this.sessions.directConfigAccess(caller.sessionId)),
+        directGlobal: (caller) => {
+          if (caller.external) return false
+          const gate = this.sessions.gate(caller.sessionId, 'memory.global')
+          return (
+            gate === 'allow' ||
+            (gate === 'default' && this.sessions.directConfigAccess(caller.sessionId))
+          )
+        },
         written: (sessionId, write) => this.sessions.memoryWritten(sessionId, write),
         proposed: (sessionId, proposal) =>
           this.sessions.memoryProposed(sessionId, proposal, (entryId) => {
@@ -2844,8 +2849,8 @@ export class AgentHost {
             ? false
             : this.sessions.surfaceAccessOf(sessionId).fullAccess ||
               this.sessions.relaxedSurfaceAccess(sessionId),
-        isFullAccess: (sessionId) =>
-          !isExternalStarter(sessionId) && this.sessions.isSessionFullAccess(sessionId),
+        uploadDirect: (sessionId) =>
+          !isExternalStarter(sessionId) && this.sessions.gatePasses(sessionId, 'browser.upload'),
         ask: (sessionId, tab) =>
           this.sessions.surfaceAccessAsked(
             sessionId,
@@ -2893,8 +2898,8 @@ export class AgentHost {
             ? false
             : this.sessions.surfaceAccessOf(sessionId).fullAccess ||
               this.sessions.relaxedSurfaceAccess(sessionId),
-        isFullAccess: (sessionId) =>
-          !isExternalStarter(sessionId) && this.sessions.isSessionFullAccess(sessionId),
+        physicalDirect: (sessionId) =>
+          !isExternalStarter(sessionId) && this.sessions.gatePasses(sessionId, 'device.physical'),
         used: (sessionId, name) => this.sessions.surfaceUsed(sessionId, 'device', name),
         shared: (sessionId, deviceId) => sharedWith(this.sharedDevices, deviceId, sessionId),
         allowAlways: (deviceId) => this.deviceAccess.add(deviceId),

@@ -1,11 +1,14 @@
 // The Routine tools of Kettu's MCP service: an agent lists the Routines of the host its session
-// runs on, and creates, changes, deletes or runs one for the user. Listing never asks; the other
-// four always wait for the user's answer in a card, in Full access too, since a Routine later runs
+// runs on, and creates, changes, deletes or runs one for the user. Listing never asks. In Full
+// access and Auto the other four apply directly and leave a line in the thread. Below Auto,
+// creating, changing and running apply directly in interactive sessions, while deleting, and
+// everything in other sessions, waits for the user's answer in a card, since a Routine later runs
 // on its own while nobody watches and spends the user's plan. They keep the rules of the Routines
 // page: any installed and enabled agent, a schedule that runs, and its defaults where none is
 // named.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
+import type { GateAction, GateDecision } from '../permission-gates'
 import type { AgentOptions, AgentStatus, RoutineList } from '@shared/agent-host'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
 import { capBotRoutinePermissionMode } from '@shared/bot-grants'
@@ -225,8 +228,9 @@ const ROUTINE_ARG: Record<string, object> = {
 }
 
 const WAITS =
-  'It waits for the user to answer a card in this session, in every mode, Full access too, and ' +
-  'nothing happens until they approve; declined or unanswered for 10 minutes, nothing happens. ' +
+  'In Full access and Auto it is done at once and the thread keeps a line of it. Otherwise it ' +
+  'may wait for the user to answer a card in this session, and nothing happens until they ' +
+  'approve; declined or unanswered for 10 minutes, nothing happens. ' +
   'This call returns within a minute: if it says the user has not answered yet, call it again ' +
   'with the same arguments, which shows no second card and returns what became of this one.'
 
@@ -395,8 +399,11 @@ export interface RoutineToolsDeps {
    * (interactive / owner-direct session when Strict permissions is off). Never applies to delete.
    */
   directApply?(sessionId: string): boolean
-  /** True when `sessionId` is in Full access mode (applies create, update, delete, and run directly). */
-  fullAccess?(sessionId: string): boolean
+  /**
+   * Kettu's shared gate for the session (`gateFor`): `allow` applies create, update, delete and
+   * run directly; `default` keeps `directApply`.
+   */
+  gate?(sessionId: string, action: GateAction): GateDecision
   /** Records an inline receipt entry for a Routine action applied directly without a card. */
   recordApplied?(sessionId: string, ask: RoutineAsk, outcome: RoutineChangeOutcome): string | null
   now?(): number
@@ -709,9 +716,12 @@ export class RoutineTools {
               ? await this.planDelete(input)
               : await this.planRun(input)
       if ('result' in plan) return plan.result
+      const gate = this.deps.gate?.(caller.sessionId, 'routine.change') ?? 'default'
       if (
-        this.deps.fullAccess?.(caller.sessionId) ||
-        (plan.ask.action !== 'delete' && this.deps.directApply?.(caller.sessionId))
+        gate === 'allow' ||
+        (gate === 'default' &&
+          plan.ask.action !== 'delete' &&
+          this.deps.directApply?.(caller.sessionId))
       ) {
         return await this.applyDirectly(caller.sessionId, plan)
       }

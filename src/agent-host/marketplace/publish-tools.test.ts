@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { gateFor, type AccessTier } from '../permission-gates'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   LISTING_LINE_CHARS,
@@ -65,8 +66,10 @@ function createHarness(options: {
   mine: MarketMine
   publishResult?: MarketResults['publish']
   answer?: MarketAnswer
-  /** Whether the calling session is in full access when the tool is called. */
-  fullAccess?: boolean
+  /** The calling session's access tier when the tool is called; Ask by default. */
+  tier?: AccessTier
+  /** The gate as the host gives it, in place of the tier's (an external MCP client's). */
+  gate?: MarketToolsDeps['gate']
 }) {
   const calls: MarketCall[] = []
   const asks: MarketAsk[] = []
@@ -104,7 +107,7 @@ function createHarness(options: {
         ),
       }
     },
-    isFullAccess: () => options.fullAccess === true,
+    gate: options.gate ?? ((_sessionId, action) => gateFor(options.tier ?? 'ask', action)),
     record: (_sessionId, ask) => {
       records.push(ask)
       return 'record-1'
@@ -530,7 +533,7 @@ describe('publishing from a session in full access', () => {
     const harness = createHarness({
       mine: MINE,
       publishResult: makeListing(),
-      fullAccess: true,
+      tier: 'full',
       answer: { decision: 'later' },
     })
     const result = await harness.tools.call(CALLER, MARKET_PUBLISH, { path: dir })
@@ -549,7 +552,7 @@ describe('publishing from a session in full access', () => {
 
   it('uploads nothing outside full access until the user answers the card', async () => {
     const dir = await skill()
-    const harness = createHarness({ mine: MINE, fullAccess: false, answer: { decision: 'later' } })
+    const harness = createHarness({ mine: MINE, tier: 'ask', answer: { decision: 'later' } })
     // Not now keeps it as a draft, which this harness refuses to store; either way nothing uploads.
     await harness.tools.call(CALLER, MARKET_PUBLISH, { path: dir }).catch(() => null)
     expect(harness.records).toHaveLength(0)
@@ -562,7 +565,7 @@ describe('publishing from a session in full access', () => {
     const harness = createHarness({
       mine: { ...MINE, publisher: null },
       publishResult: makeListing(),
-      fullAccess: true,
+      tier: 'full',
       answer: { decision: 'later' },
     })
     const result = await harness.tools.call(CALLER, MARKET_PUBLISH, { path: dir })
@@ -582,7 +585,7 @@ describe('publishing from a session in full access', () => {
     const dir = await skill()
     const harness = createHarness({
       mine: { ...MINE, publisher: null },
-      fullAccess: false,
+      tier: 'ask',
       answer: { decision: 'later' },
     })
     await harness.tools.call(CALLER, MARKET_PUBLISH, { path: dir }).catch(() => null)
@@ -596,16 +599,174 @@ describe('publishing from a session in full access', () => {
   it('unlists at once in full access, and only after the card otherwise', async () => {
     const listing = makeListing({ id: 'publ234567', slug: 'public-one', visibility: 'public' })
     const mine: MarketMine = { ...MINE, listings: [listing] }
-    const auto = createHarness({ mine, fullAccess: true, answer: { decision: 'later' } })
+    const auto = createHarness({ mine, tier: 'full', answer: { decision: 'later' } })
     await auto.tools.call(CALLER, MARKET_UNLIST, { listing: '@ada/public-one' })
     expect(auto.asks).toHaveLength(0)
     expect(auto.records).toHaveLength(1)
     expect(auto.calls.some((call) => call.kind === 'update')).toBe(true)
 
-    const asked = createHarness({ mine, fullAccess: false, answer: { decision: 'later' } })
+    const asked = createHarness({ mine, tier: 'ask', answer: { decision: 'later' } })
     await asked.tools.call(CALLER, MARKET_UNLIST, { listing: '@ada/public-one' })
     expect(asked.records).toHaveLength(0)
     expect(asked.asks).toHaveLength(1)
     expect(asked.calls.some((call) => call.kind === 'update')).toBe(false)
+  })
+})
+
+describe('Marketplace gates by access tier', () => {
+  const MINE: MarketMine = {
+    publisher: { handle: 'ada', since: '2026-11-01' },
+    listings: [],
+    storage: { bytes: 0, limit: 10_000 },
+  }
+
+  async function skill(): Promise<string> {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-mkt-tier-'))
+    tempDirs.push(dir)
+    await writeFile(
+      path.join(dir, 'SKILL.md'),
+      '---\nname: sample-skill\ndescription: Writes the changelog.\n---\n\nRun checks.\n',
+    )
+    return dir
+  }
+
+  /** Publishes with the card's answer Not now, so only a direct publish uploads. */
+  async function publish(
+    tier: AccessTier,
+    args: Record<string, unknown>,
+    mine: MarketMine = MINE,
+    gate?: MarketToolsDeps['gate'],
+  ) {
+    const dir = await skill()
+    const harness = createHarness({
+      mine,
+      publishResult: makeListing(),
+      tier,
+      ...(gate ? { gate } : {}),
+      answer: { decision: 'later' },
+    })
+    await harness.tools.call(CALLER, MARKET_PUBLISH, { path: dir, ...args }).catch(() => null)
+    return {
+      carded: harness.asks.length,
+      recorded: harness.records.length,
+      uploaded: harness.calls.some((call) => call.kind === 'publish'),
+      calls: harness.calls,
+      records: harness.records,
+    }
+  }
+
+  it.each([
+    ['full', 0, 1, true],
+    ['auto', 1, 0, false],
+    ['ask', 1, 0, false],
+  ] as const)('a public publish in %s: %i card(s)', async (tier, carded, recorded, uploaded) => {
+    expect(await publish(tier, {})).toMatchObject({ carded, recorded, uploaded })
+    expect(await publish(tier, { visibility: 'public' })).toMatchObject({
+      carded,
+      recorded,
+      uploaded,
+    })
+  })
+
+  it.each([
+    ['full', 0, 1, true],
+    ['auto', 0, 1, true],
+    ['ask', 1, 0, false],
+  ] as const)(
+    'a link or private publish in %s: %i card(s)',
+    async (tier, carded, recorded, uploaded) => {
+      for (const visibility of ['link', 'private']) {
+        expect(await publish(tier, { visibility }), visibility).toMatchObject({
+          carded,
+          recorded,
+          uploaded,
+        })
+      }
+    },
+  )
+
+  it('sets the suggested publisher name for good on a first link publish in Auto', async () => {
+    const result = await publish('auto', { visibility: 'link' }, { ...MINE, publisher: null })
+    expect(result.carded).toBe(0)
+    const named = result.calls.find((call) => call.kind === 'set-publisher')
+    expect(named).toBeDefined()
+    expect(result.records[0]?.publisher).toMatchObject({ set: true })
+  })
+
+  it('stops a first public publish in Auto before it sets a publisher name', async () => {
+    const result = await publish('auto', {}, { ...MINE, publisher: null })
+    expect(result.carded).toBe(1)
+    expect(result.calls.some((call) => call.kind === 'set-publisher')).toBe(false)
+  })
+
+  it.each([
+    ['full', 0, true],
+    ['auto', 1, false],
+    ['ask', 1, false],
+  ] as const)('making a link listing public in %s: %i card(s)', async (tier, carded, uploaded) => {
+    const mine: MarketMine = {
+      ...MINE,
+      listings: [
+        makeListing({
+          slug: 'sample-skill',
+          name: 'sample-skill',
+          visibility: 'link',
+          current: null,
+          versions: [],
+        }),
+      ],
+    }
+    expect(await publish(tier, { visibility: 'public' }, mine)).toMatchObject({
+      carded,
+      uploaded,
+    })
+  })
+
+  it.each([
+    ['full', 0],
+    ['auto', 0],
+    ['ask', 1],
+  ] as const)('unlisting in %s: %i card(s)', async (tier, carded) => {
+    const listing = makeListing({ id: 'publ234567', slug: 'public-one', visibility: 'public' })
+    const harness = createHarness({
+      mine: { ...MINE, listings: [listing] },
+      tier,
+      answer: { decision: 'later' },
+    })
+    await harness.tools.call(CALLER, MARKET_UNLIST, { listing: '@ada/public-one' })
+    expect(harness.asks).toHaveLength(carded)
+    expect(harness.calls.some((call) => call.kind === 'update')).toBe(carded === 0)
+  })
+
+  it.each([
+    ['full', 0],
+    ['auto', 1],
+    ['ask', 1],
+  ] as const)('deleting in %s: %i card(s)', async (tier, carded) => {
+    const listing = makeListing({ id: 'priv234567', slug: 'private-one', visibility: 'private' })
+    const harness = createHarness({
+      mine: { ...MINE, listings: [listing] },
+      tier,
+      answer: { decision: 'later' },
+    })
+    await harness.tools.call(CALLER, MARKET_DELETE, { listing: '@ada/private-one' })
+    expect(harness.asks).toHaveLength(carded)
+    expect(harness.calls.some((call) => call.kind === 'delete')).toBe(carded === 0)
+  })
+
+  it('asks an external MCP client for everything, as the host gives it the Ask rule', async () => {
+    const external: MarketToolsDeps['gate'] = () => 'default'
+    expect(await publish('full', { visibility: 'link' }, MINE, external)).toMatchObject({
+      carded: 1,
+      uploaded: false,
+    })
+    const listing = makeListing({ id: 'publ234567', slug: 'public-one', visibility: 'public' })
+    const harness = createHarness({
+      mine: { ...MINE, listings: [listing] },
+      gate: external,
+      answer: { decision: 'later' },
+    })
+    await harness.tools.call(CALLER, MARKET_UNLIST, { listing: '@ada/public-one' })
+    expect(harness.asks).toHaveLength(1)
   })
 })
