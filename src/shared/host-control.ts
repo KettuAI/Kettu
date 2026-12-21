@@ -917,7 +917,7 @@ export type MainToTerminalHost =
       socketPath?: string
     }
   // The port travels in the transfer list; `device` names the paired device it serves, if any.
-  | { type: 'terminal-host:connect'; windowId: number; device?: PortDevice }
+  | { type: 'terminal-host:connect'; windowId: number; device?: PortDevice; devicePortId?: number }
   | { type: 'terminal-host:settings'; settings: TerminalSettings }
   | { type: 'terminal-host:proxy'; proxy: ProxySettings }
   | { type: 'terminal-host:locale'; locale: Locale }
@@ -936,6 +936,7 @@ export type TerminalHostToMain =
   | { type: 'terminal-host:busy'; requestId: number; terminals: BusyTerminal[] }
   | { type: 'terminal-host:answer'; callId: number; answer: TerminalCallAnswer }
   | { type: 'terminal-host:handed-back'; sessionId: string; durationMs: number }
+  | { type: 'terminal-host:device-port-closed'; devicePortId: number }
   | { type: 'terminal-host:stopped' }
 
 export type MainToDeviceHost =
@@ -961,7 +962,7 @@ export type MainToDeviceHost =
       reconcileLeases?: boolean
     }
   // The port travels in the transfer list; `device` names the paired device it serves, if any.
-  | { type: 'device-host:connect'; windowId: number; device?: PortDevice }
+  | { type: 'device-host:connect'; windowId: number; device?: PortDevice; devicePortId?: number }
   | { type: 'device-host:allow-devices'; allowed: boolean }
   // Every desktop window was hidden or minimized, or one shows again.
   | { type: 'device-host:windows-visible'; visible: boolean }
@@ -982,6 +983,7 @@ export type DeviceHostToMain =
   | { type: 'device-host:reconcile-leases'; requestId: number; sessionIds: string[] }
   /** The user handed a device back to the turn of `sessionId` after holding it for `durationMs`. */
   | { type: 'device-host:handed-back'; sessionId: string; durationMs: number }
+  | { type: 'device-host:device-port-closed'; devicePortId: number }
   | { type: 'device-host:stopped' }
 
 export type RemoteHostStopReason = 'remote_off' | 'stopping'

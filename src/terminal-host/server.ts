@@ -20,21 +20,30 @@ export class PortServer {
   private readonly ports = new Map<string, Port>()
   /** 记录已配对设备的端口映射 */
   private readonly devices = new Map<string, PortDevice>()
+  private readonly devicePortIds = new Map<string, number>()
   private nextPort = 1
 
   constructor(
     private readonly handlers: Handlers,
-    private readonly onClose: (port: string) => void,
+    private readonly onClose: (port: string, devicePortId?: number) => void,
     private readonly warn: (message: string) => void,
   ) {}
 
   /** Serves a window's port, or a paired device's when `device` names it. */
-  attach(port: Port, windowId: number, device: PortDevice | null = null): void {
+  attach(
+    port: Port,
+    windowId: number,
+    device: PortDevice | null = null,
+    devicePortId?: number,
+  ): void {
     const id = `${windowId}:${this.nextPort++}`
     this.ports.set(id, port)
-    if (device) this.devices.set(id, device)
-    port.onMessage((data) => void this.receive(id, data))
+    if (device) {
+      this.devices.set(id, device)
+      if (devicePortId !== undefined) this.devicePortIds.set(id, devicePortId)
+    }
     port.onClose(() => this.closed(id))
+    port.onMessage((data) => void this.receive(id, data))
   }
 
   isOpen(portId: string): boolean {
@@ -56,9 +65,11 @@ export class PortServer {
   }
 
   closeAll(): void {
-    for (const port of this.ports.values()) port.close()
+    const ports = [...this.ports.values()]
     this.ports.clear()
     this.devices.clear()
+    this.devicePortIds.clear()
+    for (const port of ports) port.close()
   }
 
   private async receive(portId: string, data: unknown): Promise<void> {
@@ -110,7 +121,10 @@ export class PortServer {
   private closed(id: string): void {
     if (!this.ports.delete(id)) return
     this.devices.delete(id)
-    this.onClose(id)
+    const devicePortId = this.devicePortIds.get(id)
+    this.devicePortIds.delete(id)
+    if (devicePortId !== undefined) this.onClose(id, devicePortId)
+    else this.onClose(id)
   }
 
   private reply(portId: string, id: number, error: PortError): void {

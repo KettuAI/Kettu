@@ -317,6 +317,7 @@ const { BrowserOriginStore } = await import('./origins')
 const { BrowserViews, NAVIGATION_TIMEOUT_MS } = await import('./views')
 const { ExternalBrowserManager } = await import('./external')
 const { BrowserTools } = await import('./tools')
+const { createPanelWindow, markPanel } = await import('../window')
 
 describe('BrowserViews host window re-attachment across engine switches (#5852)', () => {
   const cleanups: (() => Promise<void> | void)[] = []
@@ -2204,5 +2205,39 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     views.setDevToolsBounds(sessionId, restoredDtBounds)
     expect(dtView.visible).toBe(true)
     expect(dtView.bounds).toEqual({ x: 400, y: 380, width: 720, height: 160 })
+  })
+
+  it('refuses to attach built-in browser views or docked DevTools onto TrayPanel windows (#8302)', async () => {
+    const mainWindow = new FakeBrowserWindow()
+    const { views } = await setup(mainWindow)
+    const sessionId = 'sess-tray-guard-8302'
+
+    views.show(sessionId)
+    views.setBounds(sessionId, { x: 320, y: 40, width: 640, height: 480, radius: 8 })
+    views.navigate(sessionId, 'https://example.com/app')
+    expect(views.setDevTools(sessionId, 'docked')).toBe('docked')
+    views.setDevToolsBounds(sessionId, { x: 320, y: 520, width: 640, height: 220, radius: 8 })
+
+    const pageView = createdViews[0]!
+    const dtView = createdViews[1]!
+    expect(mainWindow.childViews.has(pageView)).toBe(true)
+    expect(mainWindow.childViews.has(dtView)).toBe(true)
+
+    const trayWindow = createPanelWindow({
+      width: 340,
+      height: 420,
+      show: false,
+    }) as unknown as FakeBrowserWindow
+    views.attachWindow(trayWindow as unknown as BrowserWindow)
+
+    const markedPanelWindow = new FakeBrowserWindow()
+    markPanel(markedPanelWindow as unknown as BrowserWindow)
+    views.attachWindow(markedPanelWindow as unknown as BrowserWindow)
+
+    // Both page view and docked DevTools stay attached to the main window, never moved to tray panel.
+    expect(mainWindow.childViews.has(pageView)).toBe(true)
+    expect(mainWindow.childViews.has(dtView)).toBe(true)
+    expect(trayWindow.childViews.size).toBe(0)
+    expect(markedPanelWindow.childViews.size).toBe(0)
   })
 })

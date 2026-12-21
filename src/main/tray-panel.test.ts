@@ -1,0 +1,175 @@
+import { EventEmitter } from 'node:events'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+const state = {
+  appEmitter: new EventEmitter(),
+  throwOnConstruct: false,
+  windows: [] as FakeBrowserWindow[],
+}
+
+class FakeWebContents extends EventEmitter {
+  readonly send = vi.fn()
+  readonly setWindowOpenHandler = vi.fn()
+  readonly loadURL = vi.fn(async () => {})
+  readonly loadFile = vi.fn(async () => {})
+  destroyed = false
+  offscreen = false
+
+  isDestroyed(): boolean {
+    return this.destroyed
+  }
+
+  isOffscreen(): boolean {
+    return this.offscreen
+  }
+}
+
+class FakeBrowserWindow extends EventEmitter {
+  readonly webContents = new FakeWebContents()
+  readonly setAlwaysOnTop = vi.fn()
+  readonly setVisibleOnAllWorkspaces = vi.fn()
+  readonly setVibrancy = vi.fn()
+  readonly setBounds = vi.fn()
+  readonly show = vi.fn()
+  readonly hide = vi.fn()
+  readonly focus = vi.fn()
+  destroyed = false
+  visible = false
+
+  constructor(readonly options: Record<string, unknown> = {}) {
+    super()
+    if (state.throwOnConstruct) {
+      throw new Error('BrowserWindow construction failed')
+    }
+    state.windows.push(this)
+    // Electron emits browser-window-created synchronously during `new BrowserWindow(...)`.
+    state.appEmitter.emit('browser-window-created', {}, this)
+  }
+
+  isDestroyed(): boolean {
+    return this.destroyed
+  }
+
+  isVisible(): boolean {
+    return this.visible && !this.destroyed
+  }
+
+  destroy(): void {
+    if (this.destroyed) return
+    this.destroyed = true
+    this.webContents.destroyed = true
+    this.emit('closed')
+  }
+
+  static getAllWindows(): FakeBrowserWindow[] {
+    return state.windows
+  }
+
+  static getFocusedWindow(): FakeBrowserWindow | null {
+    return null
+  }
+
+  static fromWebContents(contents: FakeWebContents): FakeBrowserWindow | null {
+    return state.windows.find((w) => w.webContents === contents) ?? null
+  }
+}
+
+vi.mock('electron', () => ({
+  BaseWindow: FakeBrowserWindow,
+  BrowserWindow: FakeBrowserWindow,
+  app: state.appEmitter,
+  nativeTheme: Object.assign(new EventEmitter(), {
+    shouldUseDarkColors: false,
+    themeSource: 'system',
+    prefersReducedTransparency: false,
+  }),
+  screen: {
+    getDisplayMatching: () => ({
+      workArea: { x: 0, y: 24, width: 1440, height: 876 },
+    }),
+    getAllDisplays: () => [{ workArea: { x: 0, y: 24, width: 1440, height: 876 } }],
+    getPrimaryDisplay: () => ({ workArea: { x: 0, y: 24, width: 1440, height: 876 } }),
+  },
+  shell: {
+    openExternal: vi.fn(async () => {}),
+  },
+}))
+
+vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }))
+
+vi.mock('./log', () => ({
+  createLogger: () => ({
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+  }),
+}))
+
+vi.mock('./renderer', () => ({
+  loadRenderer: vi.fn(async () => {}),
+  rendererPage: () => 'tray',
+}))
+
+const { TrayPanel } = await import('./tray-panel')
+const { createPanelWindow, isAuxiliaryWindow, isPanel, isPanelWindow } = await import('./window')
+
+describe('TrayPanel window creation and browser-window-created exclusion (#8302)', () => {
+  afterEach(() => {
+    state.appEmitter.removeAllListeners()
+    state.throwOnConstruct = false
+    for (const win of state.windows.splice(0)) win.destroy()
+  })
+
+  it('marks TrayPanel windows before browser-window-created fires so main-window hooks skip them', () => {
+    const observedDuringCreated: Array<{
+      isPanelWindow: boolean
+      isAuxiliaryWindow: boolean
+    }> = []
+
+    state.appEmitter.on('browser-window-created', (_event, window: FakeBrowserWindow) => {
+      observedDuringCreated.push({
+        isPanelWindow: isPanelWindow(window as unknown as Electron.BrowserWindow),
+        isAuxiliaryWindow: isAuxiliaryWindow(window as unknown as Electron.BrowserWindow),
+      })
+    })
+
+    const panel = new TrayPanel({
+      systemLocale: 'en',
+      open: vi.fn(),
+      quit: vi.fn(),
+      toggle: vi.fn(),
+    })
+
+    panel.toggle({ x: 800, y: 0, width: 24, height: 22 })
+
+    expect(state.windows).toHaveLength(1)
+    const trayWindow = state.windows[0]!
+
+    // Inside synchronous browser-window-created, both guards already identify the tray panel.
+    expect(observedDuringCreated).toEqual([{ isPanelWindow: true, isAuxiliaryWindow: true }])
+
+    // After construction completes, the tray window stays marked as a panel/auxiliary window.
+    expect(isPanelWindow(trayWindow as unknown as Electron.BrowserWindow)).toBe(true)
+    expect(isAuxiliaryWindow(trayWindow as unknown as Electron.BrowserWindow)).toBe(true)
+    expect(isPanel(trayWindow.webContents as unknown as Electron.WebContents)).toBe(true)
+
+    // Subsequent ordinary main windows are NOT misclassified as tray panels.
+    const mainWindow = new FakeBrowserWindow()
+    expect(observedDuringCreated[1]).toEqual({ isPanelWindow: false, isAuxiliaryWindow: false })
+    expect(isPanelWindow(mainWindow as unknown as Electron.BrowserWindow)).toBe(false)
+    expect(isAuxiliaryWindow(mainWindow as unknown as Electron.BrowserWindow)).toBe(false)
+
+    panel.dispose()
+  })
+
+  it('resets the creatingPanel guard when BrowserWindow construction throws', () => {
+    state.throwOnConstruct = true
+    expect(() => createPanelWindow({})).toThrow('BrowserWindow construction failed')
+
+    state.throwOnConstruct = false
+    const mainWindow = new FakeBrowserWindow()
+    expect(isPanelWindow(mainWindow as unknown as Electron.BrowserWindow)).toBe(false)
+    expect(isAuxiliaryWindow(mainWindow as unknown as Electron.BrowserWindow)).toBe(false)
+  })
+})

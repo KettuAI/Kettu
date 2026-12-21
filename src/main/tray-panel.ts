@@ -3,7 +3,7 @@
 // hidden, it takes no broadcasts and no host events, and a minute later its window and renderer go.
 
 import { join } from 'node:path'
-import { BrowserWindow, screen, type Rectangle, type WebContents } from 'electron'
+import { screen, type BrowserWindow, type Rectangle, type WebContents } from 'electron'
 import type { Locale } from '@shared/locale'
 import {
   TRAY_BROADCASTS,
@@ -18,7 +18,7 @@ import { limitBroadcasts, sendCommand } from './events'
 import { createLogger } from './log'
 import { loadRenderer, rendererPage } from './renderer'
 import { LimitReads } from './tray-limit-reads'
-import { markPanel, showMainWindow } from './window'
+import { createPanelWindow, showMainWindow } from './window'
 
 const log = createLogger('tray-panel')
 
@@ -276,7 +276,7 @@ export class TrayPanel {
 
   private create(): BrowserWindow {
     this.failed = false
-    const window = new BrowserWindow({
+    const window = createPanelWindow({
       width: PANEL_WIDTH,
       height: this.height,
       show: false,
@@ -305,7 +305,6 @@ export class TrayPanel {
         additionalArguments: [`--kettu-system-locale=${this.deps.systemLocale}`],
       },
     })
-    markPanel(window)
     window.setAlwaysOnTop(true, 'pop-up-menu')
     window.setVisibleOnAllWorkspaces(true, {
       visibleOnFullScreen: true,

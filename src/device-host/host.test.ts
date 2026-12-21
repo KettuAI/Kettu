@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DeviceCall, DeviceCallAnswer } from '@shared/device-agent'
 import type { DeviceEvent, DeviceInput } from '@shared/device-host'
 import type { DeviceHostToMain, MainToDeviceHost } from '@shared/host-control'
+import type { PortChannel } from '@shared/port-channel'
 import type { FromPort } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
 import { DriverError, type DriverEvents } from './driver'
@@ -2315,5 +2316,65 @@ describe('DeviceManager orphan lease recovery and atomic reclaim (#6621)', () =>
       expect(value.devices.find((d) => d.id === EMULATOR.id)?.sessionId).toBeNull()
       expect(value.watchedIds).toEqual([])
     }
+  })
+
+  it('notifies main with device-host:device-port-closed when tracked remote device ports close (#8317)', () => {
+    const told: DeviceHostToMain[] = []
+    let control: ((message: MainToDeviceHost) => void) | null = null
+    const host = startDeviceHost({
+      send: (message) => told.push(message),
+      onMessage: (listener) => {
+        control = listener
+      },
+    })
+
+    const makeChannel = () => {
+      let onClose: (() => void) | null = null
+      let closed = false
+      const channel: PortChannel<FromPort<DeviceEvent>> = {
+        send: () => {},
+        onMessage: () => {},
+        onClose: (listener) => {
+          onClose = listener
+        },
+        close: () => {
+          if (closed) return
+          closed = true
+          onClose?.()
+        },
+      }
+      return { channel, isClosed: () => closed }
+    }
+
+    // Pre-init rejection still releases the tracked devicePortId immediately.
+    const early = makeChannel()
+    host.connect(early.channel, -1, { id: 'dev-early', name: 'Early' }, 10)
+    expect(early.isClosed()).toBe(true)
+    expect(told).toContainEqual({ type: 'device-host:device-port-closed', devicePortId: 10 })
+
+    control!({
+      type: 'device-host:init',
+      platform: 'darwin',
+      appVersion: '0.0.0',
+      locale: 'en',
+      nodeRuntime: { command: 'node', env: {} },
+      dataDir: '',
+      resourcesPath: null,
+      allowDevices: true,
+    })
+
+    const p1 = makeChannel()
+    const p2 = makeChannel()
+    host.connect(p1.channel, -1, { id: 'dev-1', name: 'Phone 1' }, 11)
+    host.connect(p2.channel, -1, { id: 'dev-2', name: 'Phone 2' }, 12)
+
+    // Peer-initiated close emits device-port-closed for port 11.
+    p1.channel.close()
+    expect(told).toContainEqual({ type: 'device-host:device-port-closed', devicePortId: 11 })
+
+    // Disabling allowDevices closes remaining device port 12 and emits device-port-closed.
+    control!({ type: 'device-host:allow-devices', allowed: false })
+    expect(p2.isClosed()).toBe(true)
+    expect(told).toContainEqual({ type: 'device-host:device-port-closed', devicePortId: 12 })
   })
 })

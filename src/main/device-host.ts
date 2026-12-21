@@ -44,7 +44,12 @@ export class DeviceHost {
   private readonly host: UtilityHost<MainToDeviceHost, DeviceHostToMain>
   private readonly calls = new Map<number, (answer: DeviceCallAnswer) => void>()
   private readonly pending: { callId: number; call: DeviceCall }[] = []
-  private readonly pendingDevicePorts: { device: PortDevice; port: MessagePortMain }[] = []
+  private readonly pendingDevicePorts: {
+    devicePortId: number
+    device: PortDevice
+    port: MessagePortMain
+  }[] = []
+  private readonly activeDevicePorts = new Set<number>()
   private readonly activeAgentLeases = new Map<string, Set<string>>()
   private readonly pendingEndedSessions = new Set<string>()
   private readonly inflightEndedSessions = new Set<string>()
@@ -52,7 +57,7 @@ export class DeviceHost {
     number,
     { sessionIds: string[]; active: boolean; retry: boolean }
   >()
-  private devicePortOpened = false
+  private nextDevicePortId = 1
   private nextCall = 1
   private windowsVisible = true
 
@@ -67,7 +72,8 @@ export class DeviceHost {
       isIdle: () =>
         this.calls.size === 0 &&
         this.pending.length === 0 &&
-        !this.devicePortOpened &&
+        this.activeDevicePorts.size === 0 &&
+        this.pendingDevicePorts.length === 0 &&
         this.activeAgentLeases.size === 0,
       initMessage: () => {
         const endedSessionIds = [...this.pendingEndedSessions]
@@ -101,11 +107,14 @@ export class DeviceHost {
         this.flushPending()
       },
       onExit: (_clean, reason) => {
-        this.devicePortOpened = false
         this.activeAgentLeases.clear()
         this.inflightEndedSessions.clear()
         this.deferredReconciles.clear()
         if (reason === 'idle') {
+          const queuedPortIds = new Set(this.pendingDevicePorts.map((item) => item.devicePortId))
+          for (const portId of [...this.activeDevicePorts]) {
+            if (!queuedPortIds.has(portId)) this.activeDevicePorts.delete(portId)
+          }
           const queuedIds = new Set(this.pending.map((item) => item.callId))
           for (const [callId, resolve] of [...this.calls]) {
             if (queuedIds.has(callId)) continue
@@ -114,6 +123,7 @@ export class DeviceHost {
           }
           return
         }
+        this.activeDevicePorts.clear()
         for (const resolve of this.calls.values()) {
           resolve({ error: { code: 'unavailable', message: t('deviceHost.stopped') } })
         }
@@ -145,13 +155,16 @@ export class DeviceHost {
     this.host.touch()
     this.host.start()
     const { port1, port2 } = new MessageChannelMain()
-    if (this.host.post({ type: 'device-host:connect', windowId: -1, device }, [port1])) {
-      this.devicePortOpened = true
+    const devicePortId = this.nextDevicePortId++
+    if (
+      this.host.post({ type: 'device-host:connect', windowId: -1, device, devicePortId }, [port1])
+    ) {
+      this.activeDevicePorts.add(devicePortId)
       return port2
     }
     if (this.host.state === 'stopping') {
-      this.devicePortOpened = true
-      this.pendingDevicePorts.push({ device, port: port1 })
+      this.activeDevicePorts.add(devicePortId)
+      this.pendingDevicePorts.push({ devicePortId, device, port: port1 })
       return port2
     }
     port1.close()
@@ -165,7 +178,8 @@ export class DeviceHost {
 
   setAllowDevices(allowed: boolean): void {
     if (!allowed) {
-      this.devicePortOpened = false
+      this.activeDevicePorts.clear()
+      for (const entry of this.pendingDevicePorts.splice(0)) entry.port.close()
       this.host.touch()
     }
     this.host.post({ type: 'device-host:allow-devices', allowed })
@@ -343,12 +357,19 @@ export class DeviceHost {
   flushPending(): void {
     for (const entry of this.pendingDevicePorts.splice(0)) {
       if (
-        this.host.post({ type: 'device-host:connect', windowId: -1, device: entry.device }, [
-          entry.port,
-        ])
+        this.host.post(
+          {
+            type: 'device-host:connect',
+            windowId: -1,
+            device: entry.device,
+            devicePortId: entry.devicePortId,
+          },
+          [entry.port],
+        )
       ) {
-        this.devicePortOpened = true
+        this.activeDevicePorts.add(entry.devicePortId)
       } else {
+        this.activeDevicePorts.delete(entry.devicePortId)
         entry.port.close()
       }
     }
@@ -378,6 +399,16 @@ export class DeviceHost {
         sessionIds.every((id) => typeof id === 'string')
       ) {
         this.runReconcile(requestId, sessionIds)
+      }
+      return
+    }
+    if (message.type === 'device-host:device-port-closed') {
+      if (
+        Number.isSafeInteger(message.devicePortId) &&
+        this.activeDevicePorts.delete(message.devicePortId) &&
+        this.activeDevicePorts.size === 0
+      ) {
+        this.host.touch()
       }
       return
     }

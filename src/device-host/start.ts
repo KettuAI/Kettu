@@ -44,6 +44,7 @@ export interface StartedDeviceHost {
     port: PortChannel<FromPort<DeviceEvent>>,
     windowId: number,
     device?: PortDevice | null,
+    devicePortId?: number,
   ): void
 }
 
@@ -65,6 +66,7 @@ export function startDeviceHost(
   const localListWatchers = new Set<string>()
   const remoteListWatchers = new Set<string>()
   let windowsVisible = true
+  let shuttingDown = false
 
   function syncPolling(): void {
     const local = !!server && windowsVisible && localListWatchers.size > 0
@@ -196,11 +198,14 @@ export function startDeviceHost(
         }),
       },
       syncPolling,
-      (port) => {
+      (port, devicePortId) => {
         localListWatchers.delete(port)
         remoteListWatchers.delete(port)
         devices.portClosed(port)
         syncPolling()
+        if (!shuttingDown && devicePortId !== undefined) {
+          send({ type: 'device-host:device-port-closed', devicePortId })
+        }
       },
       warn,
     )
@@ -396,6 +401,8 @@ export function startDeviceHost(
         )
         break
       case 'device-host:shutdown':
+        if (shuttingDown) return
+        shuttingDown = true
         for (const resolve of [...pendingReconciles.values()]) resolve([])
         pendingReconciles.clear()
         for (const controller of running.values()) controller.abort()
@@ -409,9 +416,15 @@ export function startDeviceHost(
   })
 
   return {
-    connect: (port, windowId, device = null) => {
-      if (server) server.attach(port, windowId, device)
-      else port.close()
+    connect: (port, windowId, device = null, devicePortId) => {
+      if (!shuttingDown && server) {
+        server.attach(port, windowId, device, devicePortId)
+        return
+      }
+      port.close()
+      if (!shuttingDown && devicePortId !== undefined) {
+        send({ type: 'device-host:device-port-closed', devicePortId })
+      }
     },
   }
 }

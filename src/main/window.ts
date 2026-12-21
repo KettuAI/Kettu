@@ -67,9 +67,34 @@ let alwaysOnTop: boolean = DEFAULT_SETTINGS.appearance.alwaysOnTop
 // The menu bar panel's window: never the one to talk to, transparent over the system's material,
 // and sized for the menu bar rather than the app's zoom.
 const panels = new WeakSet<BrowserWindow>()
+const trayPanels = new WeakSet<BrowserWindow>()
+let creatingPanel = false
 
 export function markPanel(window: BrowserWindow): void {
+  trayPanels.add(window)
   panels.add(window)
+}
+
+/**
+ * Creates the menu bar panel's window. Tracked while under construction so `browser-window-created`
+ * skips it before `new BrowserWindow(...)` returns.
+ */
+export function createPanelWindow(
+  options: Electron.BrowserWindowConstructorOptions,
+): BrowserWindow {
+  creatingPanel = true
+  try {
+    const window = new BrowserWindow(options)
+    markPanel(window)
+    return window
+  } finally {
+    creatingPanel = false
+  }
+}
+
+/** Whether `window` is the menu bar panel's window, or one being created. */
+export function isPanelWindow(window: BrowserWindow): boolean {
+  return creatingPanel || trayPanels.has(window)
 }
 
 /** Whether `contents` is the menu bar panel's page. */
@@ -189,6 +214,21 @@ export function isDevToolsWindow(window: BaseWindow): boolean {
 export function isDevToolsContents(contents: WebContents): boolean {
   const window = BrowserWindow.fromWebContents(contents)
   return window !== null && devtoolsWindows.has(window)
+}
+
+/**
+ * Whether `window` is a secondary helper window (menu bar tray panel, computer-use overlay, hidden
+ * browser host, detached DevTools, or offscreen renderer) rather than an interactive main window.
+ */
+export function isAuxiliaryWindow(window: BrowserWindow): boolean {
+  return (
+    window.isDestroyed() ||
+    isPanelWindow(window) ||
+    isOverlayWindow(window) ||
+    isHiddenBrowserHostWindow(window) ||
+    isDevToolsWindow(window) ||
+    window.webContents?.isOffscreen?.() === true
+  )
 }
 
 /** Whether one of the app's own windows, not a panel or overlay, has the focus. */
