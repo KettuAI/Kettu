@@ -413,25 +413,17 @@
   line-height: 20px;
   font-weight: 600;
   color: var(--fill-ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .mk4-fc__meta {
   font-size: 12.5px;
   line-height: 17px;
   color: var(--thread-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .mk4-fc__desc {
   margin: 6px 0 0;
   min-height: 38px;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
   font-size: 13px;
   line-height: 19px;
   color: var(--text-secondary);
@@ -451,9 +443,7 @@
 }
 .mk4-fc__why > span {
   min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .mk4-fc__body > .mk4-fc__desc {
   margin-bottom: 10px;
@@ -463,11 +453,11 @@
   color: var(--thread-faint);
 }
 
-/* ── Borderless 2-column uniform-height rows ─────────────────────── */
+/* ── Borderless 2-column rows: a row grows with its text ─────────── */
 .mx-rows {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-auto-rows: 80px;
+  grid-auto-rows: minmax(80px, auto);
   column-gap: 24px;
   align-items: stretch;
 }
@@ -479,7 +469,7 @@
   grid-template-columns: 52px minmax(0, 1fr) auto;
   align-items: center;
   column-gap: 14px;
-  height: 80px;
+  min-height: 80px;
   padding: 12px 10px;
   margin: 0 -10px;
   border-radius: 11px;
@@ -563,25 +553,19 @@
   line-height: 19px;
   font-weight: 500;
   color: var(--fill-ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .mx-drow__desc {
   font-size: 12.5px;
   line-height: 17px;
   color: var(--text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .mx-drow__meta {
   font-size: 12px;
   line-height: 16px;
   color: var(--thread-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .mx-drow__meta b {
   font-weight: 500;
@@ -793,6 +777,58 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+/* Appearance: two columns of large cards so a theme can be judged from its card. */
+.mk4-themes--gallery {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@container ui-as-main (max-width: 620px) {
+  .mk4-themes--gallery {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.mk4-themes--gallery .mk4-tc__pv {
+  height: 236px;
+}
+.mk4-themes--gallery .mk4-tc__sd {
+  padding: 18px 14px;
+  gap: 10px;
+}
+.mk4-themes--gallery .mk4-tc__sd b {
+  height: 7px;
+}
+.mk4-themes--gallery .mk4-tc__sd-on {
+  height: 18px !important;
+}
+.mk4-themes--gallery .mk4-tc__mn {
+  padding: 20px 18px;
+  gap: 12px;
+}
+.mk4-themes--gallery .mk4-tc__bb {
+  height: 24px;
+  border-radius: 12px;
+}
+.mk4-themes--gallery .mk4-tc__ln {
+  height: 7px;
+}
+.mk4-themes--gallery .mk4-tc__cd {
+  height: 44px;
+  border-radius: 8px;
+}
+.mk4-themes--gallery .mk4-tc__cp {
+  height: 30px;
+  border-radius: 15px;
+}
+.mk4-themes--gallery .mk4-tc__cp i {
+  width: 18px;
+  height: 18px;
+}
+.mk4-themes--gallery .mk4-tc__b {
+  padding: 14px 16px;
+}
+.mk4-themes--gallery .mk4-tc__n {
+  font-size: 14.5px;
+  line-height: 20px;
+}
 .mk4-tc {
   display: flex;
   flex-direction: column;
@@ -944,31 +980,24 @@
 .mk4-tc__n {
   display: flex;
   align-items: center;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 5px;
   min-width: 0;
   font-size: 13.5px;
   line-height: 18px;
   font-weight: 600;
   color: var(--fill-ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .mk4-tc__n > span:first-child {
   min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .mk4-tc__m {
   margin-top: 2px;
   font-size: 12px;
   line-height: 16px;
   color: var(--thread-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .mk4-tc__act {
   flex: none;
@@ -1167,28 +1196,20 @@
   line-height: 19px;
   font-weight: 500;
   color: var(--fill-ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .mx-hit__meta {
   margin-top: 1px;
   font-size: 12px;
   line-height: 16px;
   color: var(--thread-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .mx-hit__desc {
   grid-column: 1 / 3;
   align-self: center;
   margin: 0;
   min-height: 36px;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
   font-size: 12.5px;
   line-height: 18px;
   color: var(--text-secondary);

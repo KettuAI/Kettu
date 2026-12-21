@@ -1967,6 +1967,8 @@
       "pluginServer": "The MCP server {{name}} can’t be read, so installing would leave it out. Give it an explicit type (stdio, streamable-http or sse): for stdio one program or a file of the package, for a remote one an https address.",
       "scriptNotAllowed": "A plugin with a script can only be published by Kettu’s own publisher for now.",
       "pluginRead": "The package can’t be installed as it is: {{reason}}",
+      "themeAssetMissing": "theme.json names {{file}}, which isn’t in the package. Add the file or fix the path.",
+      "themeAssetTooLarge": "{{file}} is larger than a theme package allows. Make it smaller.",
       "closedPlugin": "{{listing}} is a Claude Code or Codex plugin the user published, which takes no new versions. Give this plugin another name to publish it as a new listing.",
       "listingFile": {
         "json": ".kettu/listing.json isn’t valid JSON in UTF-8.",
@@ -2241,6 +2243,8 @@
     "draftFailed": "{{agent}} could not draft the description: {{reason}}"
   },
   "thought": {
+    "listingNoAgent": "No agent is available to translate this description. Enable an agent or check Settings › General › Model for lightweight tasks.",
+    "listingFailed": "{{agent}} could not translate this description: {{reason}}",
     "translateNoAgent": "No agent is available to translate this thinking summary. Enable an agent or check Settings › General › Model for lightweight tasks.",
     "translateSingleNoHidden": "{{agent}} cannot clean up temporary sessions without leaving history, so it cannot translate thinking summaries in the background. Enable a supported agent, update {{agent}}, or check Settings › General › Model for lightweight tasks.",
     "translateNoHiddenAgent": "None of your enabled agents can clean up temporary sessions without leaving history, so Kettu cannot translate thinking summaries in the background. Enable a supported agent or check Settings › General › Model for lightweight tasks.",

@@ -1954,6 +1954,8 @@
       "pluginServer": "MCP 服务器 {{name}} 读不出来，安装时会被略过。请写明 type（stdio、streamable-http 或 sse）：stdio 要给一个程序或包里的文件，远程的要给 https 地址。",
       "scriptNotAllowed": "带脚本的插件暂时只有 Kettu 自己的发布者能发布。",
       "pluginRead": "这个包按现在的样子装不了：{{reason}}",
+      "themeAssetMissing": "theme.json 写了 {{file}}，但包里没有这个文件。补上文件或改对路径。",
+      "themeAssetTooLarge": "{{file}} 超出了主题包允许的大小，请换一张小一点的。",
       "closedPlugin": "{{listing}} 是你发布过的 Harness 插件，不再接收新版本。请给这个插件换个名字，作为新条目发布。",
       "listingFile": {
         "json": ".kettu/listing.json 不是 UTF-8 的有效 JSON。",
@@ -2227,6 +2229,8 @@
     "draftFailed": "{{agent}} 没能起草描述：{{reason}}"
   },
   "thought": {
+    "listingNoAgent": "没有可用的智能体来翻译这段说明。请开启一个智能体，或检查「设置 › 通用 › 轻量任务的模型」。",
+    "listingFailed": "{{agent}} 没能翻译这段说明：{{reason}}",
     "translateNoAgent": "没有可用来翻译思考摘要的智能体。请先开启可用智能体，或在「设置 › 通用 › 轻量任务的模型」中检查配置。",
     "translateSingleNoHidden": "{{agent}} 当前不支持临时会话无痕清理，无法在后台翻译思考摘要。请开启其他支持临时会话清理的智能体、更新 {{agent}}，或在「设置 › 通用 › 轻量任务的模型」中更换。",
     "translateNoHiddenAgent": "当前已启用的智能体均不支持临时会话无痕清理，无法在后台翻译思考摘要。请开启支持临时会话清理的智能体，或在「设置 › 通用 › 轻量任务的模型」中检查配置。",

@@ -3705,6 +3705,20 @@ describe('worktree requests', () => {
     )
   })
 
+  it('validates market.translateListing payloads strictly', () => {
+    expect(
+      posix['market.translateListing']({ text: 'Builds pages.', language: 'zh-CN', extra: 1 }),
+    ).toEqual({ text: 'Builds pages.', language: 'zh-CN' })
+    rejects(() => posix['market.translateListing']({ text: '  ', language: 'zh-CN' }))
+    rejects(() =>
+      posix['market.translateListing']({
+        text: 'x'.repeat(THOUGHT_TRANSLATE_MAX_CHARS + 1),
+        language: 'zh-CN',
+      }),
+    )
+    rejects(() => posix['market.translateListing']({ text: 'Hi', language: 'zh_CN; rm -rf /' }))
+  })
+
   it('validates sessions.translateThought payloads strictly', () => {
     expect(
       posix['sessions.translateThought']({

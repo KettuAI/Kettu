@@ -680,6 +680,22 @@ function readTheme(check: FolderCheck): void {
     check.files.map((file) => ({ path: file.path, data: file.data })),
   )
   if (!checked.ok) {
+    if (checked.error.code === 'missing-asset') {
+      check.problems.push(
+        problem(checked.error.file ?? THEME_FILE, 'marketPublish.check.themeAssetMissing', {
+          file: checked.error.asset,
+        }),
+      )
+      return
+    }
+    if (checked.error.code === 'file-too-large' && checked.error.file) {
+      check.problems.push(
+        problem(checked.error.file, 'marketPublish.check.themeAssetTooLarge', {
+          file: checked.error.file,
+        }),
+      )
+      return
+    }
     const file = checked.error.file ?? THEME_FILE
     const reason =
       'path' in checked.error

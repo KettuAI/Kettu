@@ -3533,6 +3533,44 @@
       "genericInspect": "Check my recent activity in {{name}} and summarize what needs attention",
       "genericSummarize": "Use {{name}} to gather context before making changes in this project",
       "genericSkill": "Apply {{name}} to the current task in this repository"
+    },
+    "v5": {
+      "facts": {
+        "installs": "Installs",
+        "installedOn": "Installed on",
+        "size": "Size",
+        "languages": "Languages",
+        "license": "License",
+        "homepage": "Homepage",
+        "steps": "Steps",
+        "runsOn": "Runs on",
+        "files": "{{size}} · {{count}} files",
+        "stepsValue": "{{count}} steps",
+        "stepsWaiting": "{{count}} steps · {{waits}} wait for you",
+        "machineNote": "{{languages}} by Kettu"
+      },
+      "whatHappens": {
+        "title": "What happens after you install",
+        "computed": "Worked out from its files",
+        "adds": "Adds",
+        "prepare": "You prepare",
+        "can": "What it can do",
+        "who": "Who uses it"
+      },
+      "screenshots": "Screenshots",
+      "screenshotAlt": "{{name}} screenshot {{count}}",
+      "readme": {
+        "title": "About",
+        "original": "Original",
+        "originalIs": "The original is in {{language}}",
+        "translate": "Translate",
+        "translating": "Translating",
+        "machine": "Machine translated",
+        "showOriginal": "See original",
+        "showTranslation": "See translation",
+        "language": "Language of the description",
+        "translateFailed": "Couldn’t translate: {{reason}}"
+      }
     }
   },
   "installSheet": {

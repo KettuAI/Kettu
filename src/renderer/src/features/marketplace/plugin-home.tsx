@@ -1236,6 +1236,8 @@ export function PluginHome({
         </p>
       )}
 
+      <PluginInstalledSide plugin={plugin} />
+
       <div className="k-mkt-body">
         <PluginBody
           plugin={plugin}
@@ -1245,7 +1247,6 @@ export function PluginHome({
           flash={flash}
           onRemoved={back}
         />
-        <PluginInstalledSide plugin={plugin} publisher={publisher(plugin)} />
       </div>
     </ListingFrame>
   )

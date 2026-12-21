@@ -370,6 +370,16 @@ export interface MarketListing {
   installs: number
   updatedAt: string
   mine: boolean
+  /** An https address; none from a service that stores none. */
+  homepage?: string | null
+  /** An SPDX identifier. */
+  license?: string | null
+  /** Where its source code is; absent for a private repository. */
+  source?: { url?: string; repository?: string } | null
+  /** Screenshots in order, fetched like icons. */
+  screenshots?: MarketIcon[]
+  /** Up to two category slugs, the first the same as `category`. */
+  categories?: string[]
 }
 
 export interface MarketDirectory {
@@ -450,6 +460,7 @@ export type MarketCall =
       cursor?: string
     }
   | { kind: 'listing'; id: string }
+  | { kind: 'featured' }
   | { kind: 'standings'; ids: string[] }
   | { kind: 'version'; id: string; version: string }
   | { kind: 'file'; id: string; version: string; path: string }
@@ -468,6 +479,8 @@ export interface MarketResults {
   delete: null
   directory: MarketDirectory
   listing: MarketListing
+  /** What a person at Kettu picked for Featured, in order; empty when nobody did. */
+  featured: MarketListing[]
   standings: Record<string, MarketStandingRecord>
   version: MarketVersionFiles
   file: { data: string; sha256: string | null }

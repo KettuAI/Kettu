@@ -3433,6 +3433,44 @@
       "genericInspect": "查看我在 {{name}} 中的最新动态并汇总需要关注的事项",
       "genericSummarize": "在改动当前项目前，先用 {{name}} 收集相关上下文",
       "genericSkill": "在当前仓库任务中应用「{{name}}」技能"
+    },
+    "v5": {
+      "facts": {
+        "installs": "安装",
+        "installedOn": "装于",
+        "size": "大小",
+        "languages": "语言",
+        "license": "许可证",
+        "homepage": "主页",
+        "steps": "步骤",
+        "runsOn": "运行在",
+        "files": "{{size}} · {{count}} 个文件",
+        "stepsValue": "{{count}} 步",
+        "stepsWaiting": "{{count}} 步 · {{waits}} 处等你",
+        "machineNote": "{{languages}}由 Kettu 翻译"
+      },
+      "whatHappens": {
+        "title": "装好以后会怎样",
+        "computed": "按文件算出来",
+        "adds": "会加什么",
+        "prepare": "要你准备",
+        "can": "它能做什么",
+        "who": "给谁用"
+      },
+      "screenshots": "截图",
+      "screenshotAlt": "{{name}} 截图 {{count}}",
+      "readme": {
+        "title": "说明",
+        "original": "原文",
+        "originalIs": "原文是{{language}}",
+        "translate": "翻译",
+        "translating": "正在翻译",
+        "machine": "机器翻译",
+        "showOriginal": "看原文",
+        "showTranslation": "看译文",
+        "language": "说明的语言",
+        "translateFailed": "没能翻译：{{reason}}"
+      }
     }
   },
   "installSheet": {
