@@ -61,6 +61,31 @@
   width: 12px;
   height: 12px;
 }
+/* An author's avatar standing in for a listing's missing icon: a person round, an organization
+   a rounded square like any tile, their initials when there is no picture */
+.k-mkt-tile.mk-author-tile[data-shape='person'] {
+  border-radius: 999px;
+}
+.mk-author-tile__initials {
+  font-size: calc(14px * var(--type-scale-caption, 1));
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0;
+}
+.k-mkt-tile[data-size='big'] .mk-author-tile__initials {
+  font-size: 24px;
+}
+.k-mkt-tile[data-size='small'] .mk-author-tile__initials {
+  font-size: 9px;
+}
+.k-mkt-tile[data-size='compact'] .mk-author-tile__initials {
+  font-size: 12px;
+}
+.mk-author-tile__img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
 /* A tile in a color keeps a hairline edge, so a dark one stays a tile on the dark theme */
 .k-mkt-scroll .k-mkt-tile[data-filled] {
   box-shadow: inset 0 0 0 0.5px var(--line);

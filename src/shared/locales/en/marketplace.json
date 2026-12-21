@@ -463,7 +463,7 @@
     "plugins": "A Kettu plugin works on every agent you run. Add one from GitHub or a folder with Add.",
     "pluginsWeb": "A Kettu plugin works on every agent you run. Add one from GitHub with Add.",
     "themesTitle": "No themes to show",
-    "themes": "No Marketplace themes are listed yet. You can still install a theme from a file or folder in Installed > Themes."
+    "themes": "No Marketplace themes are listed yet. You can still use + to add a theme from a file or folder."
   },
   "plugin": {
     "installs_one": "{{value}} install",
@@ -2832,7 +2832,7 @@
       "dark": "Dark only"
     },
     "whatItIncludes": "What it includes",
-    "cloudOffNote": "Kettu’s catalog is off in Local mode. Installed themes keep working, and you can install themes from files or folders.",
+    "cloudOffNote": "Kettu’s catalog is off in Local mode. Installed themes keep working, and + adds a theme from a file or folder.",
     "loadFailedMarker": "Theme failed to load",
     "loadFailedAttentionNote": "Kettu switched to its built-in theme. Open Themes to recover or reinstall.",
     "installFailed": "Could not install {{name}}: {{reason}}.",
@@ -4299,8 +4299,8 @@
     "removedToast": "Removed {{name}} avatar pack.",
     "appliedToast": "Applied {{avatar}} to {{bot}}.",
     "installFailed": "Could not install avatar pack.",
-    "emptyInstalled": "No Bot avatar packs installed yet. Browse Discover > Appearance or install one from a local folder.",
-    "emptyDiscover": "No Marketplace Bot avatar packs published yet. You can still install a local pack in Installed > Appearance."
+    "emptyInstalled": "No Bot avatar packs installed yet. Browse Discover > Appearance, or use + to add one from a folder.",
+    "emptyDiscover": "No Marketplace Bot avatar packs published yet. You can still use + to add one from a folder."
   },
   "rail": {
     "updates": "Updates",
@@ -4838,6 +4838,93 @@
       "add": "Add screenshot",
       "fromFolder": "Add screenshots once the listing is published, or name them in .kettu/listing.json",
       "bad": "PNG, JPEG or WebP, up to 2 MB each"
+    }
+  },
+  "v5": {
+    "rail": {
+      "publish": "Publish"
+    },
+    "add": {
+      "title": "Add",
+      "subtitle": "Bring something in from outside; Kettu works out what it is.",
+      "tabGithub": "GitHub",
+      "tabLocal": "Folder or file",
+      "tabMcp": "MCP server",
+      "agentSkillsTitle": "Skills your agents already have are not here",
+      "agentSkillsBody": "Import them in Installed › Skills › Found elsewhere."
+    },
+    "installed": {
+      "steps": {
+        "openSettings": "Open settings",
+        "reviewUpdate": "Review update",
+        "update": "Update",
+        "signIn": "Sign in"
+      },
+      "tabs": {
+        "themes": "Themes",
+        "avatars": "Avatar packs"
+      },
+      "intro": {
+        "plugins": "What adds to Kettu itself: Bot channels, notifications, menu bar tools.",
+        "mcp": "Outside tools your agents can call. Kettu's own come first and can't be uninstalled.",
+        "skills": "Ways of working your agents read when they need them; you can give one to some agents only.",
+        "workflows": "The flows you can pick when you start a request.",
+        "themes": "The colors, fonts and background of the whole app.",
+        "avatars": "Avatars for your Bots. You change a Bot's avatar in its settings; here you only install and uninstall."
+      },
+      "needsYou": {
+        "title": "Needs you",
+        "collapses": "This goes away once everything is handled",
+        "updates_one": "{{count}} update ready",
+        "updates_other": "{{count}} updates ready"
+      },
+      "columns": {
+        "name": "Name",
+        "does": "What it does",
+        "whoCanUse": "Who can use it",
+        "flow": "Flow",
+        "status": "Status"
+      },
+      "allAgents": "All agents",
+      "kettuTools": {
+        "name": "Kettu tools",
+        "author": "Built into Kettu · can't be uninstalled",
+        "toolsOn_one": "{{count}} tool on",
+        "toolsOn_other": "{{count}} tools on"
+      },
+      "updateTo": "{{version}} is out",
+      "updateAvailable": "Update ready",
+      "ok": "Working",
+      "connectedAs": "Connected as {{account}}",
+      "approvedVersion": "Approved · {{version}}",
+      "approved": "Approved",
+      "flowWaits_one": "{{count}} step · {{waits}} waits for you",
+      "flowWaits_other": "{{count}} steps · {{waits}} wait for you",
+      "skills": {
+        "usedOn": "Used {{date}}",
+        "foundElsewhere": "Found elsewhere",
+        "foundElsewhereSub": "In your agents' own folders; Kettu doesn't manage them yet",
+        "importAll": "Import all",
+        "onlyAgents": "Only {{agents}}",
+        "importGivesAll": "Every agent can use it once imported",
+        "import": "Import"
+      },
+      "themes": {
+        "builtIn": "Built in · can't be uninstalled",
+        "others": "Other themes",
+        "hasUpdate": "Update ready",
+        "customize": "Customize",
+        "updateTo": "Update to {{version}}",
+        "findAnother": "Find another theme",
+        "findInMarket": "Browse themes"
+      },
+      "avatars": {
+        "usedBy_one": "{{avatars}} characters · {{count}} Bot uses it",
+        "usedBy_other": "{{avatars}} characters · {{count}} Bots use it",
+        "unused": "{{avatars}} characters · no Bot uses it yet",
+        "goToBot": "Change in Bot settings",
+        "changeInBot": "A Bot's avatar is changed in its settings, from its avatar picker."
+      }
     }
   }
 }

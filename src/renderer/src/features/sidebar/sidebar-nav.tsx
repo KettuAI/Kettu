@@ -98,12 +98,8 @@ export function useSidebarNavModel(): SidebarNavModel {
   })
   const openMarketplaceSmart = () => {
     if (current !== 'marketplace') {
-      if (marketplaceSummary.attentionCount > 0) {
+      if (marketplaceSummary.attentionCount > 0 || marketplaceSummary.updateCount > 0) {
         openMarketplace({ tab: 'installed' })
-        return
-      }
-      if (marketplaceSummary.updateCount > 0) {
-        openMarketplace({ tab: 'updates' })
         return
       }
     }

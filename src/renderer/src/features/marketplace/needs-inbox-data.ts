@@ -808,12 +808,7 @@ export function useMarketInboxMonitor(): void {
       title,
       {
         label: tm('inbox.toast.goToIt'),
-        onClick: () =>
-          openMarketInbox({
-            focus: candidate.id,
-            fromToast: true,
-            source: 'toast',
-          }),
+        onClick: () => openMarketInbox(),
       },
       {
         tone: 'warning',

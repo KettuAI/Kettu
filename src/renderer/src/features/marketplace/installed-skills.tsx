@@ -1,6 +1,6 @@
-// Marketplace › Installed › Skills: built for users with dozens of installed Skills.
-// Groups by use in folding cards with compact 1-line rows, search, Publisher and Group by menus,
-// a 30-day unused hint, removable "Not used in 30 days" filter chip, and one-step Turn all off.
+// Marketplace › Installed › Skills: a list with who can use each skill, search, Publisher and
+// Group by menus for people with dozens, a 30-day unused hint with one-step Turn all off, and
+// "Found elsewhere" last: what the agents keep in their own folders, ready to import.
 
 import { useMemo, useState } from 'react'
 import {
@@ -13,6 +13,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { SKILL_SCENARIO_ORDER } from '@shared/marketplace-discover'
+import type { MarketSkill } from '@shared/marketplace'
 import { Dropdown, EmptyState, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { SettingSwitch } from '@renderer/features/settings/controls'
@@ -20,9 +21,21 @@ import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace } from '@renderer/stores/view'
 import { useHostAway } from '@renderer/stores/window-host'
-import { setSkillOn, setSkillsOnBatch, updateCommunitySkill, updateManagedSkill } from './actions'
-import { GetPill } from './discover-views'
-import { cardKeyDown } from './installed-common'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
+import {
+  importExternalSkillAction,
+  setSkillOn,
+  setSkillsOnBatch,
+  updateCommunitySkill,
+  updateManagedSkill,
+} from './actions'
+import { useAgentName } from './hooks'
+import {
+  collectExternalSkills,
+  formatSourceList,
+  type ExternalSkillCandidate,
+} from './import-model'
+import { InstalledRow, InstalledTable, RowStatus, WhoCanUse } from './installed-rows'
 import {
   SKILL_USE_DOT_VAR,
   formatShortCalendarDate,
@@ -30,9 +43,11 @@ import {
   type InstalledSkillUseGroup,
   type SkillGroupBy,
 } from './installed-skills-model'
+import { SkillConflictDialog, type SkillConflictState } from './local-skill-dialog'
 import { PublisherField } from './market-card'
 import { keptItemKey, matchesText } from './model'
 import { usePluginItemOff } from './plugin-hooks'
+import { skillSubject } from './tile-art'
 import { ItemTile } from './tiles'
 
 interface SkillGroupBucket {
@@ -76,114 +91,193 @@ function SkillRow({ item, now }: { item: EnrichedInstalledSkill; now: number }) 
   const todayLabel = t('installedView.skillsTab.today')
   const yesterdayLabel = t('installedView.skillsTab.yesterday')
 
-  const usageNode = (() => {
+  const usageText = (() => {
     const { usage } = item
-    if (usage.kind === 'unknown') return null
-    if (usage.kind === 'off') {
-      if (usage.disabledAt !== null) {
-        const date = formatShortCalendarDate(
-          usage.disabledAt,
-          now,
-          locale,
-          todayLabel,
-          yesterdayLabel,
-        )
-        return <span>{t('installedView.skillsTab.offSince', { date })}</span>
-      }
-      return <span>{t('installedView.off')}</span>
+    if (usage.kind === 'used' || usage.kind === 'stale') {
+      if (usage.lastUsedAt === null) return null
+      return t('v5.installed.skills.usedOn', {
+        date: formatShortCalendarDate(usage.lastUsedAt, now, locale, todayLabel, yesterdayLabel),
+      })
     }
-    if (usage.kind === 'used' && usage.lastUsedAt !== null) {
-      return (
-        <span>
-          {formatShortCalendarDate(usage.lastUsedAt, now, locale, todayLabel, yesterdayLabel)}
-        </span>
-      )
-    }
-    if (usage.kind === 'stale' && usage.lastUsedAt !== null) {
-      return (
-        <>
-          <Icon icon={Clock01Icon} size={12} />
-          <span>
-            {formatShortCalendarDate(usage.lastUsedAt, now, locale, todayLabel, yesterdayLabel)}
-          </span>
-        </>
-      )
-    }
-    if (usage.kind === 'never_stale') {
-      return (
-        <>
-          <Icon icon={Clock01Icon} size={12} />
-          <span>{t('installedView.skillsTab.notUsedYet')}</span>
-        </>
-      )
-    }
-    if (usage.kind === 'never_fresh') {
-      return <span>{t('installedView.skillsTab.notUsedYet')}</span>
+    if (usage.kind === 'never_stale' || usage.kind === 'never_fresh') {
+      return t('installedView.skillsTab.notUsedYet')
     }
     return null
   })()
-
-  const isStale = item.usage.kind === 'stale' || item.usage.kind === 'never_stale'
 
   const handleUpdate = () =>
     void (item.skill.source === 'kettu'
       ? updateCommunitySkill(scope, item.skill)
       : updateManagedSkill(scope, item.skill))
 
+  const status = !item.skill.on ? (
+    <RowStatus tone="off">
+      {item.usage.kind === 'off' && item.usage.disabledAt !== null
+        ? t('installedView.skillsTab.offSince', {
+            date: formatShortCalendarDate(
+              item.usage.disabledAt,
+              now,
+              locale,
+              todayLabel,
+              yesterdayLabel,
+            ),
+          })
+        : t('installedView.off')}
+    </RowStatus>
+  ) : item.hasUpdate || item.updating ? (
+    <RowStatus tone="update">{t('v5.installed.updateAvailable')}</RowStatus>
+  ) : (
+    <RowStatus tone="ok">{usageText ?? t('v5.installed.ok')}</RowStatus>
+  )
+
   return (
-    <div
-      className="mk4-sr"
-      data-off={!item.skill.on ? '' : undefined}
-      role="link"
-      tabIndex={0}
-      onClick={open}
-      onKeyDown={cardKeyDown(open)}
-    >
-      <ItemTile subject={item.tileSubject} />
-      <div className="mk4-sr__n">
-        <b>
-          <span>{item.title}</span>
+    <InstalledRow
+      onOpen={open}
+      off={!item.skill.on}
+      tile={<ItemTile subject={item.tileSubject} />}
+      name={
+        <>
+          {item.title}
           {item.isPublishedByYou && (
             <span className="mk4-sr__lbl">{t('installedView.skillsTab.publishedBadge')}</span>
           )}
-        </b>
-        <span className="mk4-sr__by">
-          {item.isYou ? (
-            <span className="mk4-pub">{item.publisherName}</span>
-          ) : (
-            <PublisherField name={item.publisherName} verified={item.publisherVerified} size={11} />
-          )}
-        </span>
-      </div>
-      <div className="mk4-sr__d">{item.summary}</div>
-      <div className="mk4-sr__u" data-old={isStale ? '' : undefined}>
-        {usageNode}
-      </div>
-      <div
-        className="mk4-r__end"
-        onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => event.stopPropagation()}
-      >
-        {(item.updating || item.hasUpdate) && (
-          <GetPill
-            state={item.updating ? 'busy' : 'update'}
-            label={item.updating ? '' : t('workflow.update.button')}
-            ariaLabel={`${t('workflow.update.button')} ${item.title}`}
+        </>
+      }
+      author={
+        item.isYou ? (
+          item.publisherName
+        ) : (
+          <PublisherField name={item.publisherName} verified={item.publisherVerified} size={11} />
+        )
+      }
+      middle={<WhoCanUse agents={item.skill.agents} />}
+      status={status}
+      step={
+        item.hasUpdate || item.updating ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            loading={item.updating}
             disabled={offline}
             onClick={handleUpdate}
-          />
-        )}
+          >
+            {t('v5.installed.steps.update')}
+          </Button>
+        ) : null
+      }
+      end={
         <SettingSwitch
           label={t('listing.switch', { name: item.title })}
           checked={item.skill.on}
           disabled={pluginOff || offline}
           onChange={(on) => void setSkillOn(scope, item.skill.id, on)}
         />
-        <span className="mk4-r__chev" aria-hidden="true">
-          <Icon icon={ArrowRight01Icon} size={15} />
+      }
+    />
+  )
+}
+
+/**
+ * Installed › Skills › Found elsewhere: skills the agents keep in their own folders. Importing
+ * one gives it to every agent; when the import finds a skill it would replace, it compares first.
+ */
+function FoundElsewhere({
+  kept,
+  onImportAll,
+}: {
+  kept: readonly MarketSkill[]
+  onImportAll: () => void
+}) {
+  const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
+  const agentName = useAgentName()
+  const skillsData = scope.useMarketplaceStore((s) => s.skills)
+  const [conflict, setConflict] = useState<SkillConflictState | null>(null)
+  const [conflictFolder, setConflictFolder] = useState<string | null>(null)
+  const [busyFolder, setBusyFolder] = useState<string | null>(null)
+
+  const found = useMemo(() => collectExternalSkills(skillsData?.own, kept), [skillsData, kept])
+
+  if (found.length === 0) return null
+
+  const importOne = async (item: ExternalSkillCandidate) => {
+    if (busyFolder) return
+    setBusyFolder(item.folder)
+    try {
+      const res = await importExternalSkillAction(scope, { path: item.folder, conflict: 'check' })
+      if (res?.status === 'conflict') {
+        setConflictFolder(item.folder)
+        setConflict({ existing: res.existing, incoming: res.incoming })
+      }
+    } finally {
+      setBusyFolder(null)
+    }
+  }
+
+  return (
+    <section className="mk5-found">
+      <div className="mk4-gh">
+        <h2>{t('v5.installed.skills.foundElsewhere')}</h2>
+        <span className="mk4-gh__n">{found.length}</span>
+        <span className="mk4-gh__sub">{t('v5.installed.skills.foundElsewhereSub')}</span>
+        <span className="mk4-gh__end">
+          <Button size="sm" variant="ghost" disabled={offline} onClick={onImportAll}>
+            {t('v5.installed.skills.importAll')}
+          </Button>
         </span>
       </div>
-    </div>
+      <InstalledTable middle={t('v5.installed.columns.whoCanUse')}>
+        {found.map((item) => {
+          const names = formatSourceList(
+            item.agents.map((id) => agentName(id)),
+            currentLocale(),
+          )
+          return (
+            <InstalledRow
+              key={item.path}
+              onOpen={() => void scope.api.showItem(item.path)}
+              tile={<ItemTile subject={skillSubject(item.name)} />}
+              name={item.name}
+              author={item.folderShort}
+              middle={
+                <span className="mk5-who">
+                  <span className="mk5-who__marks" aria-hidden="true">
+                    {item.agents.slice(0, 3).map((id) => (
+                      <AgentMark key={id} agent={id} size={14} hostId={scope.hostId} dot={null} />
+                    ))}
+                  </span>
+                  <span>{t('v5.installed.skills.onlyAgents', { agents: names })}</span>
+                </span>
+              }
+              status={<RowStatus tone="info">{t('v5.installed.skills.importGivesAll')}</RowStatus>}
+              end={
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={busyFolder === item.folder}
+                  disabled={offline}
+                  onClick={() => void importOne(item)}
+                >
+                  {t('v5.installed.skills.import')}
+                </Button>
+              }
+            />
+          )
+        })}
+      </InstalledTable>
+      <SkillConflictDialog
+        conflict={conflict}
+        onClose={() => {
+          setConflict(null)
+          setConflictFolder(null)
+        }}
+        onResolve={async (strategy) => {
+          if (!conflictFolder) return
+          await importExternalSkillAction(scope, { path: conflictFolder, conflict: strategy })
+        }}
+      />
+    </section>
   )
 }
 
@@ -192,18 +286,22 @@ export function InstalledSkillsTab({
   unusedCount,
   now,
   onOpenDiscover,
+  onOpenImport,
 }: {
   items: readonly EnrichedInstalledSkill[]
   unusedCount: number
   now: number
   onOpenDiscover: () => void
+  /** Imports everything the agents keep themselves. */
+  onOpenImport: () => void
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const [search, setSearch] = useState('')
   const [publisherFilter, setPublisherFilter] = useState('all')
-  const [groupBy, setGroupBy] = useState<SkillGroupBy>('use')
-  const [savedGroupBy, setSavedGroupBy] = useState<SkillGroupBy>('use')
+  const [groupBy, setGroupBy] = useState<SkillGroupBy>('none')
+  const [savedGroupBy, setSavedGroupBy] = useState<SkillGroupBy>('none')
+  const kept = useMemo(() => items.map((item) => item.skill), [items])
   const [unusedOnly, setUnusedOnly] = useState(false)
   const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>({})
   const [turningAllOff, setTurningAllOff] = useState(false)
@@ -357,18 +455,23 @@ export function InstalledSkillsTab({
     `installedView.skillsTab.groupBy.${groupBy}` as 'installedView.skillsTab.groupBy.use',
   )
 
+  const found = <FoundElsewhere kept={kept} onImportAll={onOpenImport} />
+
   if (items.length === 0) {
     return (
-      <div className="mk4-tab-empty">
-        <EmptyState
-          title={t('installedView.skillsTab.emptyTitle')}
-          text={t('installedView.skillsTab.emptyBody')}
-          action={
-            <Button size="sm" variant="primary" onClick={onOpenDiscover}>
-              {t('redesign.empty.browseDiscover')}
-            </Button>
-          }
-        />
+      <div className="mk4-skills-tab">
+        <div className="mk4-tab-empty">
+          <EmptyState
+            title={t('installedView.skillsTab.emptyTitle')}
+            text={t('installedView.skillsTab.emptyBody')}
+            action={
+              <Button size="sm" variant="primary" onClick={onOpenDiscover}>
+                {t('redesign.empty.browseDiscover')}
+              </Button>
+            }
+          />
+        </div>
+        {found}
       </div>
     )
   }
@@ -502,11 +605,11 @@ export function InstalledSkillsTab({
             )}
           </div>
           {flatRows.length > 0 ? (
-            <div className="mk4-grp" data-open="" data-flat="">
+            <InstalledTable middle={t('v5.installed.columns.whoCanUse')}>
               {flatRows.map((item) => (
                 <SkillRow key={item.skill.id} item={item} now={now} />
               ))}
-            </div>
+            </InstalledTable>
           ) : (
             <p className="mx-side-caption">{t('installedView.skillsTab.emptyUnused')}</p>
           )}
@@ -520,11 +623,11 @@ export function InstalledSkillsTab({
           {t('installedView.noMatchingItems', { query: q || activePublisherLabel })}
         </p>
       ) : groupBy === 'none' ? (
-        <div className="mk4-grp" data-open="" data-flat="" style={{ marginTop: 14 }}>
+        <InstalledTable middle={t('v5.installed.columns.whoCanUse')}>
           {flatRows.map((item) => (
             <SkillRow key={item.skill.id} item={item} now={now} />
           ))}
-        </div>
+        </InstalledTable>
       ) : (
         <div className="mk4-grps">
           {groups.map((group) => {
@@ -577,6 +680,7 @@ export function InstalledSkillsTab({
           })}
         </div>
       )}
+      {found}
     </div>
   )
 }

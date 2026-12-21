@@ -457,7 +457,7 @@
     "plugins": "Kettu 插件在你用的每个智能体上都能用。可以用“添加”从 GitHub 或文件夹加入插件。",
     "pluginsWeb": "Kettu 插件在你用的每个智能体上都能用。可以用“添加”从 GitHub 加入插件。",
     "themesTitle": "暂无可显示的主题",
-    "themes": "市场里还没有上架主题。你仍可以在“已安装 > 主题”中从文件或文件夹安装主题。"
+    "themes": "市场里还没有上架主题。你仍可以点「+」从文件或文件夹添加主题。"
   },
   "plugin": {
     "installs_other": "{{value}} 次安装",
@@ -2739,7 +2739,7 @@
       "dark": "仅深色"
     },
     "whatItIncludes": "包含内容",
-    "cloudOffNote": "本地模式下已关闭 Kettu 目录。已安装的主题仍可正常使用，你也可以从本地文件或文件夹安装主题。",
+    "cloudOffNote": "本地模式下已关闭 Kettu 目录。已安装的主题仍可正常使用，也可以点「+」从文件或文件夹添加主题。",
     "loadFailedMarker": "主题加载失败",
     "loadFailedAttentionNote": "已回退到 Kettu 内置主题。请打开“主题”恢复或重新安装。",
     "installFailed": "无法安装 {{name}}：{{reason}}。",
@@ -4158,8 +4158,8 @@
     "removedToast": "已移除「{{name}}」头像包。",
     "appliedToast": "已将「{{avatar}}」应用到 {{bot}}。",
     "installFailed": "安装头像包失败。",
-    "emptyInstalled": "尚未安装 Bot 头像包。可前往「发现 › 外观」浏览，或从本机文件夹安装。",
-    "emptyDiscover": "市场暂未上架 Bot 头像包，可在「已安装 › 外观」从本机文件夹安装试用。"
+    "emptyInstalled": "尚未安装 Bot 头像包。可前往「发现 › 外观」浏览，或点「+」从文件夹添加。",
+    "emptyDiscover": "市场暂未上架 Bot 头像包，可以点「+」从文件夹添加试用。"
   },
   "rail": {
     "updates": "更新",
@@ -4684,6 +4684,89 @@
       "add": "添加截图",
       "fromFolder": "条目发布后可以上传截图，也可以在 .kettu/listing.json 里列出",
       "bad": "支持 PNG、JPEG、WebP，单张不超过 2 MB"
+    }
+  },
+  "v5": {
+    "rail": {
+      "publish": "发布"
+    },
+    "add": {
+      "title": "添加",
+      "subtitle": "从外面加进来，Kettu 会认出是什么",
+      "tabGithub": "GitHub",
+      "tabLocal": "文件夹或文件",
+      "tabMcp": "MCP 服务器",
+      "agentSkillsTitle": "智能体自己目录里已有的技能不在这里",
+      "agentSkillsBody": "在「已安装 › 技能 › 在别处发现的」里导入。"
+    },
+    "installed": {
+      "steps": {
+        "openSettings": "去设置",
+        "reviewUpdate": "查看更新",
+        "update": "更新",
+        "signIn": "去登录"
+      },
+      "tabs": {
+        "themes": "主题",
+        "avatars": "头像包"
+      },
+      "intro": {
+        "plugins": "给 Kettu 本身加的功能：Bot 渠道、通知、菜单栏上的小工具。",
+        "mcp": "智能体能调用的外部工具。Kettu 自带的排第一，不能卸载。",
+        "skills": "智能体按需读取的做事方法，可以只给部分智能体用。",
+        "workflows": "新建需求时能选的流程。",
+        "themes": "整个 App 的颜色、字体和背景。",
+        "avatars": "给 Bot 用的头像。给 Bot 换头像在 Bot 设置里，这里只管装和卸载。"
+      },
+      "needsYou": {
+        "title": "要你处理",
+        "collapses": "处理完这一块就收起",
+        "updates_other": "{{count}} 项可以更新"
+      },
+      "columns": {
+        "name": "名称",
+        "does": "做什么",
+        "whoCanUse": "谁能用",
+        "flow": "流程",
+        "status": "状态"
+      },
+      "allAgents": "所有智能体",
+      "kettuTools": {
+        "name": "Kettu 工具",
+        "author": "Kettu 自带 · 不能卸载",
+        "toolsOn_other": "{{count}} 个工具开着"
+      },
+      "updateTo": "{{version}} 可以更新",
+      "updateAvailable": "可以更新",
+      "ok": "正常",
+      "connectedAs": "已连接 {{account}}",
+      "approvedVersion": "已批准 · {{version}}",
+      "approved": "已批准",
+      "flowWaits_other": "{{count}} 步 · {{waits}} 处等你确认",
+      "skills": {
+        "usedOn": "{{date}}用过",
+        "foundElsewhere": "在别处发现的",
+        "foundElsewhereSub": "在智能体自己的目录里，Kettu 还没接管",
+        "importAll": "全部导入",
+        "onlyAgents": "只有 {{agents}}",
+        "importGivesAll": "导入后所有智能体都能用",
+        "import": "导入"
+      },
+      "themes": {
+        "builtIn": "内置 · 不能卸载",
+        "others": "其他主题",
+        "hasUpdate": "有更新",
+        "customize": "定制",
+        "updateTo": "更新到 {{version}}",
+        "findAnother": "再找一个主题",
+        "findInMarket": "去市场找主题"
+      },
+      "avatars": {
+        "usedBy_other": "{{avatars}} 个角色 · {{count}} 个 Bot 在用",
+        "unused": "{{avatars}} 个角色 · 还没有 Bot 在用",
+        "goToBot": "去 Bot 设置换上",
+        "changeInBot": "给 Bot 换头像在 Bot 设置的头像选择里。"
+      }
     }
   }
 }

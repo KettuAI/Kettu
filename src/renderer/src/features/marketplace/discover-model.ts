@@ -32,7 +32,6 @@ import {
 } from '@shared/marketplace-discover'
 import type { CommunityPages, MarketSearchState } from '@renderer/stores/marketplace'
 import { SEARCH_MAX, communityScopeKey } from '@renderer/stores/marketplace'
-import type { MarketplaceInstalledTab } from '@renderer/stores/view'
 import {
   catalogServers,
   fromCatalog,
@@ -75,20 +74,6 @@ export {
 }
 
 export type DiscoverKind = 'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'themes'
-
-export function discoverKindToInstalledSubtab(kind: DiscoverKind): MarketplaceInstalledTab {
-  if (kind === 'all') return 'overview'
-  if (kind === 'workflow') return 'workflows'
-  return kind
-}
-
-export function installedSubtabToDiscoverKind(subtab: MarketplaceInstalledTab): DiscoverKind {
-  if (subtab === 'plugins' || subtab === 'skills' || subtab === 'mcp' || subtab === 'themes') {
-    return subtab
-  }
-  if (subtab === 'workflows') return 'workflow'
-  return 'all'
-}
 
 export type DiscoverUseGroup = 'development' | 'design' | 'documents' | 'bots'
 

@@ -106,7 +106,7 @@ function leave(tab: MarketplaceTab, subtab?: MarketplaceInstalledTab): void {
     {
       kind: 'marketplace',
       ...(tab !== 'all' ? { tab } : {}),
-      ...(tab === 'installed' && subtab && subtab !== 'overview' ? { subtab } : {}),
+      ...(tab === 'installed' && subtab ? { subtab } : {}),
     },
     () =>
       openMarketplace({

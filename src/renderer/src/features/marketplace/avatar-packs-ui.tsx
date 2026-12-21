@@ -2,15 +2,11 @@
 // - Sub-filter bar (All / Themes / Bot avatars) under Marketplace › Appearance
 // - 3-column interactive 5-state AvatarPackCard (Discover & Installed)
 // - Interactive 5-state Pack Detail dialog with 56/38/22px scale comparison
-// - Centered 2-column Apply to a Bot card picker dialog (v3 card-pick rule)
+// The Marketplace only installs and uninstalls packs: a Bot's avatar changes in Bot settings,
+// which "Change in Bot settings" opens with its avatar picker.
 
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
-import {
-  Delete02Icon,
-  FolderOpenIcon,
-  InformationCircleIcon,
-  PlusSignIcon,
-} from '@hugeicons/core-free-icons'
+import { ArrowRight01Icon, InformationCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   AVATAR_PACK_STATES,
@@ -37,12 +33,10 @@ import {
 } from '@renderer/components/ui/dialog'
 import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
-import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { BotFigureMark } from '@renderer/features/bots/bot-figure'
 import { BotRig } from '@renderer/features/bots/bot-rig'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
-import { isWeb } from '@renderer/lib/platform'
 import {
   avatarPackHostKey,
   EMPTY_AVATAR_PACKS,
@@ -50,13 +44,12 @@ import {
 } from '@renderer/stores/avatar-packs'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { openBotEditor, setMarketplaceTab } from '@renderer/stores/view'
 import { LocalCatalogOffCard } from './catalog-off-card'
 import { formatPublisherLabel } from './discover-model'
 import { GetPill } from './discover-views'
 import { PublisherField } from './market-card'
 import { matchesText } from './model'
-import { avatarPackReady } from './ready'
+import { avatarPackReady, chooseBotAvatar } from './ready'
 import './avatar-packs.css'
 
 const TINTED_STYLE: Record<BotAvatarPalette, CSSProperties> = {
@@ -288,78 +281,67 @@ export function InstalledAvatarPackCard({
   usedCount,
   hostId,
   onOpenDetail,
-  onApply,
-  onRemove,
 }: {
   pack: InstalledAvatarPack
   usedCount: number
   hostId: string | null
   onOpenDetail: () => void
-  onApply: () => void
-  onRemove: () => void
 }) {
   const { t, i18n } = useTranslation('marketplace')
-  const [previewState, setPreviewState] = useState<AvatarPackState>('idle')
+  // As the Ready toast does: no Bot, no button; one opens its picker, more ask which first.
+  const hasBots = useBotsStore((s) => Object.keys(s.byId).length > 0)
   const sample = pack.avatars.slice(0, 4)
   const localized = resolveAvatarPackLocaleText(pack, i18n.language)
+  // Packs keep their publisher's handle only; Kettu's own publisher is the verified one.
+  const official = pack.source.kind === 'marketplace' && pack.source.handle === 'kettu-labs'
+  const author =
+    pack.source.kind === 'marketplace' && pack.source.handle
+      ? formatPublisherLabel(pack.source.handle, official)
+      : pack.source.kind === 'github'
+        ? pack.source.repo
+        : null
 
   const meta =
     usedCount > 0
-      ? t('appearance.usedByBots', { count: usedCount, avatars: pack.avatars.length })
-      : t('appearance.unusedPack', { avatars: pack.avatars.length, states: pack.states.length })
+      ? t('v5.installed.avatars.usedBy', { avatars: pack.avatars.length, count: usedCount })
+      : t('v5.installed.avatars.unused', { avatars: pack.avatars.length })
 
   return (
     <article data-kettu-slot="marketplace-card" className="mx-ap-card">
-      <div className="mx-ap-card__stage">
+      <button type="button" className="mx-ap-card__stage" onClick={onOpenDetail}>
         <div className="mx-ap-card__strip">
           {sample.map((av) => (
             <PackAvatarThumb
               key={av.id}
               pack={pack}
               avatar={av}
-              state={previewState}
+              state="idle"
               size={46}
               hostId={hostId}
             />
           ))}
         </div>
-        <div className="mx-ap-card__states">
-          <StateDotsBar value={previewState} onChange={setPreviewState} compact />
-        </div>
-      </div>
+      </button>
       <div className="mx-ap-card__body">
-        <div className="mx-ap-card__head">
-          <button
-            type="button"
-            className="mx-ap-card__title"
-            title={localized.name}
-            onClick={onOpenDetail}
-          >
-            {localized.name}
-          </button>
-          <GetPill
-            state="use"
-            label={t('appearance.apply')}
-            ariaLabel={`${t('appearance.apply')} ${localized.name}`}
-            onClick={onApply}
-          />
-        </div>
-        {localized.description && (
-          <div className="mx-ap-card__desc" title={localized.description}>
-            {localized.description}
-          </div>
-        )}
+        <button type="button" className="mx-ap-card__title" onClick={onOpenDetail}>
+          {localized.name}
+        </button>
+        {author && <PublisherField name={author} verified={official} size={12} />}
         <div className="mx-ap-card__meta">
           <span>{meta}</span>
-          <button
-            type="button"
-            className="inline-flex items-center gap-1 text-(--text-tertiary) hover:text-(--danger)"
-            title={t('appearance.removePack')}
-            onClick={onRemove}
-          >
-            <Icon icon={Delete02Icon} size={13} />
-          </button>
         </div>
+        {hasBots && (
+          <div className="mx-ap-card__acts">
+            <Button
+              size="sm"
+              variant="secondary"
+              iconRight={<Icon icon={ArrowRight01Icon} size={13} />}
+              onClick={chooseBotAvatar}
+            >
+              {t('v5.installed.avatars.goToBot')}
+            </Button>
+          </div>
+        )}
       </div>
     </article>
   )
@@ -478,15 +460,18 @@ function AvatarPackDetailDialog({
   hostId,
   open,
   onOpenChange,
-  onPickToApply,
+  onRemove,
 }: {
   pack: InstalledAvatarPack | null
   hostId: string | null
   open: boolean
   onOpenChange: (open: boolean) => void
-  onPickToApply: (avatar: AvatarPackAvatar) => void
+  /** Uninstalls the pack; absent where the pack is only shown. */
+  onRemove?: (pack: InstalledAvatarPack) => void
 }) {
   const { t, i18n } = useTranslation(['marketplace', 'common'])
+  // As the Ready toast does: no Bot, no button; one opens its picker, more ask which first.
+  const hasBots = useBotsStore((s) => Object.keys(s.byId).length > 0)
   const [state, setState] = useState<AvatarPackState>('working')
   const [selectedId, setSelectedId] = useState<string | null>(null)
 
@@ -584,176 +569,48 @@ function AvatarPackDetailDialog({
           </div>
         </div>
 
+        <DialogNote tone="info">{t('marketplace:v5.installed.avatars.changeInBot')}</DialogNote>
         <DialogFooter>
-          <UiButton
-            size="md"
-            onClick={() => {
-              onOpenChange(false)
-              onPickToApply(activeAvatar)
-            }}
-          >
-            {t('appearance.applyNamed', { name: activeName })}
-          </UiButton>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-/** Centered 2-column card-pick dialog to apply a pack character to an existing Bot or create a new one. */
-function ApplyAvatarToBotDialog({
-  pack,
-  avatar,
-  hostId,
-  open,
-  onOpenChange,
-}: {
-  pack: InstalledAvatarPack | null
-  avatar: AvatarPackAvatar | null
-  hostId: string | null
-  open: boolean
-  onOpenChange: (open: boolean) => void
-}) {
-  const { t, i18n } = useTranslation(['marketplace', 'common'])
-  const botsById = useBotsStore((s) => s.byId)
-  const homes = useBotsStore((s) => s.homes)
-  const bots = useMemo(() => {
-    const all = Object.values(botsById)
-    if (hostId !== null) return all.filter((b) => (homes[b.id] ?? null) === hostId)
-    // Packs installed on this computer can be transferred and applied to WSL2 / remote Bots too.
-    return all.sort((a, b) => {
-      const aLocal = (homes[a.id] ?? null) === null ? 0 : 1
-      const bLocal = (homes[b.id] ?? null) === null ? 0 : 1
-      return aLocal - bLocal
-    })
-  }, [botsById, homes, hostId])
-  const applyPackAvatar = useBotsStore((s) => s.applyPackAvatar)
-  const [pickedBotId, setPickedBotId] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
-
-  if (!pack || !avatar) return null
-  const avatarName = resolveAvatarLocalizedName(avatar.name, avatar.locales, i18n.language)
-  const pickedBot = bots.find((b) => b.id === pickedBotId) ?? bots[0] ?? null
-
-  const apply = async () => {
-    if (!pickedBot) return
-    setBusy(true)
-    try {
-      await applyPackAvatar(
-        pickedBot.id,
-        pack.id,
-        avatar.id,
-        avatar.mode === 'tinted' ? (avatar.defaultPalette ?? 'indigo') : undefined,
-        { sourceHostId: hostId },
-      )
-      toast(t('appearance.appliedToast', { avatar: avatarName, bot: pickedBot.name }))
-      onOpenChange(false)
-    } catch (error) {
-      toast(errorMessage(error), undefined, { tone: 'warning' })
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent size="wide" showCloseButton={false}>
-        <DialogHeader>
-          <DialogTitle>{t('appearance.applyTitle', { name: avatarName })}</DialogTitle>
-          <DialogDescription>
-            {t('appearance.applyDesc', { pack: pack.name, count: pack.states.length })}
-          </DialogDescription>
-        </DialogHeader>
-
-        <div>
-          <div className="flex items-center justify-between text-caption text-(--text-secondary)">
-            <span>{t('appearance.chooseBot')}</span>
-            {pickedBot && (
-              <span className="font-medium text-(--control-on)">{t('appearance.onePicked')}</span>
-            )}
-          </div>
-          <div className="mx-ap-bot-cards">
-            {bots.map((bot) => (
-              <button
-                key={bot.id}
-                type="button"
-                className="mx-ap-bot-card"
-                data-picked={pickedBot?.id === bot.id ? 'true' : undefined}
-                onClick={() => setPickedBotId(bot.id)}
-              >
-                <BotAvatar
-                  avatar={bot.avatar}
-                  name={bot.name}
-                  botId={bot.id}
-                  size={36}
-                  surface="sidebar"
-                />
-                <div className="min-w-0">
-                  <b>{bot.name}</b>
-                  <small>@{bot.handle}</small>
-                </div>
-              </button>
-            ))}
-            <button
-              type="button"
-              className="mx-ap-bot-card"
+          {onRemove && (
+            <UiButton
+              size="md"
+              variant="ghost"
               onClick={() => {
                 onOpenChange(false)
-                openBotEditor(null, { hostId })
+                onRemove(pack)
               }}
             >
-              <span className="grid size-9 shrink-0 place-items-center rounded-[10px] border border-dashed border-(--border-strong) text-(--text-secondary)">
-                <Icon icon={PlusSignIcon} size={16} />
-              </span>
-              <div className="min-w-0">
-                <b>{t('appearance.createNewBot')}</b>
-                <small>{t('appearance.createNewBotDesc')}</small>
-              </div>
-            </button>
-          </div>
-          <DialogNote tone="info" className="mt-3">
-            {t('appearance.removeSafeNote')}
-          </DialogNote>
-        </div>
-
-        <DialogFooter>
-          <UiButton variant="outline" size="md" onClick={() => onOpenChange(false)}>
-            {t('common:actions.cancel')}
-          </UiButton>
-          <UiButton size="md" disabled={!pickedBot || busy} onClick={() => void apply()}>
-            {pickedBot
-              ? t('appearance.applyToBot', { bot: pickedBot.name })
-              : t('appearance.apply')}
-          </UiButton>
+              {t('marketplace:appearance.removePack')}
+            </UiButton>
+          )}
+          {hasBots && (
+            <UiButton
+              size="md"
+              onClick={() => {
+                onOpenChange(false)
+                chooseBotAvatar()
+              }}
+            >
+              {t('marketplace:v5.installed.avatars.goToBot')}
+            </UiButton>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>
   )
 }
 
-/** Installed › Appearance: Bot avatar packs 3-column grid (shown right under Installed Themes). */
-export function InstalledAvatarPacksSection({
-  query = '',
-  compact = false,
-}: {
-  query?: string
-  compact?: boolean
-}) {
+export function InstalledAvatarPacksSection({ query = '' }: { query?: string }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const hKey = avatarPackHostKey(scope.hostId)
   const packs = useAvatarPacksStore((s) => s.packsByHost[hKey] ?? EMPTY_AVATAR_PACKS)
   const refresh = useAvatarPacksStore((s) => s.refresh)
-  const installFolder = useAvatarPacksStore((s) => s.installFolder)
   const remove = useAvatarPacksStore((s) => s.remove)
   const botsById = useBotsStore((s) => s.byId)
   const bots = useMemo(() => Object.values(botsById), [botsById])
 
   const [detailPack, setDetailPack] = useState<InstalledAvatarPack | null>(null)
-  const [applyTarget, setApplyTarget] = useState<{
-    pack: InstalledAvatarPack
-    avatar: AvatarPackAvatar
-  } | null>(null)
 
   useEffect(() => {
     void refresh(scope.hostId)
@@ -775,24 +632,6 @@ export function InstalledAvatarPacksSection({
     return packs.filter((p) => matchesText([p.name, p.description, p.id], q))
   }, [packs, query])
 
-  const handleInstallFromFolder = async () => {
-    if (isWeb || scope.hostId !== null) return
-    const folder = await scope.api.dialogs.openProject()
-    if (!folder) return
-    try {
-      const res = await installFolder(folder, scope.hostId)
-      if (!res.ok) {
-        toast(res.problems[0]?.message ?? t('appearance.installFailed'), undefined, {
-          tone: 'warning',
-        })
-      } else {
-        toast(t('appearance.installedToast', { name: res.pack.name }))
-      }
-    } catch (error) {
-      toast(errorMessage(error), undefined, { tone: 'warning' })
-    }
-  }
-
   const handleRemove = async (pack: InstalledAvatarPack) => {
     try {
       await remove(pack.id, scope.hostId)
@@ -802,55 +641,25 @@ export function InstalledAvatarPacksSection({
     }
   }
 
-  if (compact && filtered.length === 0) return null
-
   return (
     <section className="mx-igroup">
-      <div className="mx-igroup__head">
-        <h2>{t('appearance.avatarPacksHeading')}</h2>
-        <span className="mx-igroup__n">{filtered.length}</span>
-        {!compact && !isWeb && scope.hostId === null && (
-          <div className="mx-igroup__acts">
-            <Button
-              size="sm"
-              variant="secondary"
-              icon={<Icon icon={FolderOpenIcon} size={14} />}
-              onClick={() => void handleInstallFromFolder()}
-            >
-              {t('appearance.installFromFolder')}
-            </Button>
-          </div>
-        )}
-      </div>
-
       {filtered.length === 0 ? (
         <div className="mx-ap-note">
           <Icon icon={InformationCircleIcon} size={14} />
           <span>{t('appearance.emptyInstalled')}</span>
         </div>
       ) : (
-        <>
-          <div className="mx-ap-grid">
-            {filtered.map((pack) => (
-              <InstalledAvatarPackCard
-                key={pack.id}
-                pack={pack}
-                usedCount={usageCounts[pack.id] ?? 0}
-                hostId={scope.hostId}
-                onOpenDetail={() => setDetailPack(pack)}
-                onApply={() => {
-                  const first = pack.avatars[0]
-                  if (first) setApplyTarget({ pack, avatar: first })
-                }}
-                onRemove={() => void handleRemove(pack)}
-              />
-            ))}
-          </div>
-          <div className="mx-ap-note">
-            <Icon icon={InformationCircleIcon} size={14} />
-            <span>{t('appearance.removeSafeNote')}</span>
-          </div>
-        </>
+        <div className="mx-ap-grid">
+          {filtered.map((pack) => (
+            <InstalledAvatarPackCard
+              key={pack.id}
+              pack={pack}
+              usedCount={usageCounts[pack.id] ?? 0}
+              hostId={scope.hostId}
+              onOpenDetail={() => setDetailPack(pack)}
+            />
+          ))}
+        </div>
       )}
 
       <AvatarPackDetailDialog
@@ -860,19 +669,7 @@ export function InstalledAvatarPacksSection({
         onOpenChange={(open) => {
           if (!open) setDetailPack(null)
         }}
-        onPickToApply={(avatar) => {
-          if (detailPack) setApplyTarget({ pack: detailPack, avatar })
-        }}
-      />
-
-      <ApplyAvatarToBotDialog
-        pack={applyTarget?.pack ?? null}
-        avatar={applyTarget?.avatar ?? null}
-        hostId={scope.hostId}
-        open={applyTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setApplyTarget(null)
-        }}
+        onRemove={(pack) => void handleRemove(pack)}
       />
     </section>
   )
@@ -912,10 +709,6 @@ export function AppearanceDiscoverView({
   }
   const [busyId, setBusyId] = useState<string | null>(null)
   const [detailPack, setDetailPack] = useState<InstalledAvatarPack | null>(null)
-  const [applyTarget, setApplyTarget] = useState<{
-    pack: InstalledAvatarPack
-    avatar: AvatarPackAvatar
-  } | null>(null)
 
   useEffect(() => {
     void refresh(scope.hostId)
@@ -1030,11 +823,6 @@ export function AppearanceDiscoverView({
                       usedCount={0}
                       hostId={scope.hostId}
                       onOpenDetail={() => setDetailPack(pack)}
-                      onApply={() => {
-                        const first = pack.avatars[0]
-                        if (first) setApplyTarget({ pack, avatar: first })
-                      }}
-                      onRemove={() => setMarketplaceTab('installed', 'themes')}
                     />
                   ))}
                 </div>
@@ -1055,19 +843,6 @@ export function AppearanceDiscoverView({
         open={detailPack !== null}
         onOpenChange={(open) => {
           if (!open) setDetailPack(null)
-        }}
-        onPickToApply={(avatar) => {
-          if (detailPack) setApplyTarget({ pack: detailPack, avatar })
-        }}
-      />
-
-      <ApplyAvatarToBotDialog
-        pack={applyTarget?.pack ?? null}
-        avatar={applyTarget?.avatar ?? null}
-        hostId={scope.hostId}
-        open={applyTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setApplyTarget(null)
         }}
       />
     </>

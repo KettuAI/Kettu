@@ -24,7 +24,6 @@ import {
 } from '@renderer/stores/marketplace'
 import {
   setMarketplaceSubtab,
-  setMarketplaceTab,
   type MarketplaceInstalledTab,
   type MarketplaceTab,
 } from '@renderer/stores/view'
@@ -57,7 +56,6 @@ import { useMarketplaceScopeInfo } from './multi-host'
 import { useNativePlugins, useNativePluginsStore } from './native-plugin-hooks'
 import { notifyMarketUpdateCheckCompleted } from './needs-inbox-store'
 import { MarketAway } from './parts'
-import { openPublishFolder } from './publish-flow'
 import { QuietNote, SkeletonSection } from './rows'
 import { useInstalledSearchMatches, type InstalledSearchMatches } from './search-installed-hooks'
 import { ThemesGalleryView } from './theme-gallery'
@@ -65,7 +63,6 @@ import { retryWorkflows, useWorkflows } from './workflow-actions'
 
 const loadInstalledView = () => import('./installed')
 const loadYourListings = () => import('./your-listings')
-const loadUpdatesPage = () => import('./updates-page')
 
 const InstalledView = lazy(() =>
   loadInstalledView().then((module) => ({ default: module.InstalledView })),
@@ -182,15 +179,13 @@ export function Directory({
   subtab,
   forceSearch = false,
   onOpenAddGithub,
-  onOpenAddMcp,
   onOpenImport,
 }: {
   tab: MarketplaceTab
   subtab: MarketplaceInstalledTab
   forceSearch?: boolean
   onOpenAddGithub: () => void
-  onOpenAddMcp: () => void
-  onOpenImport: (targetHostId?: string | null) => void
+  onOpenImport?: (targetHostId?: string | null) => void
 }) {
   const { i18n } = useTranslation('marketplace')
   const scope = useHostScope()
@@ -213,7 +208,6 @@ export function Directory({
     const prefetch = () => {
       void loadInstalledView()
       void loadYourListings()
-      void loadUpdatesPage()
     }
     if (typeof window.requestIdleCallback === 'function') {
       const id = window.requestIdleCallback(prefetch, { timeout: 600 })
@@ -368,12 +362,7 @@ export function Directory({
               query=""
               subtab={subtab}
               onSubtabChange={(next) => setMarketplaceSubtab(next)}
-              onOpenImport={onOpenImport}
-              onOpenAddMcp={onOpenAddMcp}
-              onOpenDiscover={() => setMarketplaceTab('all')}
-              onPublishPath={
-                cloudOff ? undefined : (path) => openPublishFolder({ path, draftId: null })
-              }
+              onOpenImport={onOpenImport ?? (() => {})}
               checkingUpdates={checkingUpdates}
               latestCheckedAt={latestCheckedAt}
               checkUpdatesDisabled={chosenOffline}

@@ -582,6 +582,7 @@ export function openBuiltinMcpGroup(group: KettuBuiltinGroup, hostId?: string | 
   openMarketplace({
     item: KETTU_ITEM,
     tab: 'installed',
+    subtab: 'mcp',
     ...(hostId !== undefined ? { hostId } : {}),
   })
 }
