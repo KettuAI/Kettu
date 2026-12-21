@@ -1,14 +1,15 @@
-// Workflows an agent's tool call brought into the library, such as those of a plugin it installed.
-// In a Full access session the agent may do anything without asking, so each new version is
-// approved at once and the thread says which one; any other session leaves them at the approval
-// gate for the user to compare and approve.
+// Workflows an agent's tool call brought into the library, such as those of a plugin it installed
+// or one it wrote for the user to keep. In a Full access session the agent may do anything without
+// asking, so each new version is approved at once and the thread says which one; any other session
+// leaves them at the approval gate, or the card, for the user to decide.
 
 import type { ApprovedWorkflowNotice } from '@shared/thread'
-import type { WorkflowEntry } from '@shared/workflow'
+import type { AgentId } from '@shared/thread'
+import type { WorkflowEntry, WorkflowProblem } from '@shared/workflow'
 import type { WorkflowLibrary } from './library'
 
 export interface AgentApprovalDeps {
-  library: Pick<WorkflowLibrary, 'list' | 'approve'>
+  library: Pick<WorkflowLibrary, 'list' | 'approve' | 'create'>
   /** Adds the line naming an approved version to the session's thread. */
   record(sessionId: string, approved: ApprovedWorkflowNotice): void
 }
@@ -23,13 +24,14 @@ export interface AgentCall {
  * Approves the version waiting in each workflow `brought` picks, or the workflow itself when it
  * was never approved, if the call came from a Full access session; otherwise nothing is approved.
  * A workflow that does not read or has problems is left for the user. `version` names the version
- * in the thread when the library does not know it, such as a plugin's.
+ * in the thread when the library does not know it, such as a plugin's; `saved` marks one the call
+ * saved, which the thread's Undo removes from the library again.
  */
 export async function approveForAgent(
   deps: AgentApprovalDeps,
   call: AgentCall,
   brought: (entry: WorkflowEntry) => boolean,
-  version: string | null = null,
+  how: { version?: string | null; saved?: boolean } = {},
 ): Promise<ApprovedWorkflowNotice[]> {
   if (!call.fullAccess) return []
   const approved: ApprovedWorkflowNotice[] = []
@@ -48,11 +50,33 @@ export async function approveForAgent(
       version:
         done.origin?.kind === 'community'
           ? done.origin.version
-          : (entry.pending?.version ?? version),
+          : (entry.pending?.version ?? how.version ?? null),
       hash: done.hash,
+      ...(how.saved ? { saved: true } : {}),
     }
     deps.record(call.sessionId, notice)
     approved.push(notice)
   }
   return approved
+}
+
+/**
+ * Saves a workflow an agent wrote for the user to keep straight into the library, approved, when
+ * the call came from a Full access session, where the card asking the user to save it would only
+ * confirm what the agent may do anyway. Null outside Full access, where the card asks as before;
+ * the problems when the workflow does not read, so the agent can fix it.
+ */
+export async function saveForAgent(
+  deps: AgentApprovalDeps,
+  call: AgentCall,
+  text: string,
+  agentId: AgentId,
+): Promise<ApprovedWorkflowNotice | { problems: WorkflowProblem[] } | null> {
+  if (!call.fullAccess) return null
+  const created = await deps.library.create(text, { sessionId: call.sessionId, agentId })
+  if (!('id' in created)) return created
+  const [approved] = await approveForAgent(deps, call, (entry) => entry.id === created.id, {
+    saved: true,
+  })
+  return approved ?? { problems: created.problems }
 }

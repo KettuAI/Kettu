@@ -488,7 +488,7 @@ import {
 import { STEP_HARNESSES } from './workflow/picks'
 import { createTaskGit } from './workflow/git'
 import { optionsOfPick, pickOfOptions, workflowAgents } from './workflow/host-agents'
-import { approveForAgent } from './workflow/agent-approval'
+import { approveForAgent, saveForAgent } from './workflow/agent-approval'
 import { WorkflowLibrary, workflowsFile } from './workflow/library'
 import { WorkflowSuggestions, suggestionsFile } from './workflow/suggestions'
 import { publishWorkflowPrompt } from './workflow/prompts'
@@ -2027,7 +2027,7 @@ export class AgentHost {
           },
           call,
           (entry) => workflowIds.includes(entry.id),
-          version,
+          { version },
         ),
       recorded: (sessionId, ask, outcome, restore) =>
         this.sessions.extensionRecorded(sessionId, ask, outcome, restore),
@@ -2746,6 +2746,20 @@ export class AgentHost {
           (this.tasks?.refOf(sessionId) ?? null) !== null ||
           this.sessions.isTaskStepSession(sessionId),
         agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
+        fullAccess: (sessionId) => this.sessions.isSessionFullAccess(sessionId),
+        saveApproved: async (sessionId, text) => {
+          const agentId = this.sessions.sessionAgent(sessionId)
+          if (!agentId) return null
+          return saveForAgent(
+            {
+              library: this.workflowLibrary,
+              record: (id, approved) => this.sessions.workflowApproved(id, approved),
+            },
+            { sessionId, fullAccess: true },
+            text,
+            agentId,
+          )
+        },
         enabled: () => this.settings.workflow.enabled !== false,
       },
       workflowCalled: (sessionId, name, result) =>

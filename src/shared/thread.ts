@@ -3374,6 +3374,8 @@ export interface ApprovedWorkflowNotice {
   version: string | null
   /** SHA-256 of the approved file, hex. */
   hash: string
+  /** The session saved it to the library, so Undo removes it again. */
+  saved?: boolean
 }
 
 function isApprovedWorkflowNotice(value: unknown): value is ApprovedWorkflowNotice {
@@ -3383,7 +3385,8 @@ function isApprovedWorkflowNotice(value: unknown): value is ApprovedWorkflowNoti
     typeof v.id === 'string' &&
     typeof v.name === 'string' &&
     (v.version === null || typeof v.version === 'string') &&
-    typeof v.hash === 'string'
+    typeof v.hash === 'string' &&
+    (v.saved === undefined || typeof v.saved === 'boolean')
   )
 }
 

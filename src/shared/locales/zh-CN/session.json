@@ -1861,7 +1861,9 @@
       "tooltipWith": "{{state}} · 跳到最新",
       "failed": "出错停止"
     },
-    "openWorkflow": "打开工作流页"
+    "openWorkflow": "打开工作流页",
+    "undoWorkflow": "撤销",
+    "workflowRemoved": "已从库里删掉。"
   },
   "routine": {
     "link": "打开定时任务 {{name}}",

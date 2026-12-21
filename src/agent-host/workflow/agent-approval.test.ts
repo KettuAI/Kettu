@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ApprovedWorkflowNotice } from '@shared/thread'
-import { approveForAgent } from './agent-approval'
+import { approveForAgent, saveForAgent } from './agent-approval'
 import { WorkflowLibrary, workflowsFile } from './library'
 
 const dirs: string[] = []
@@ -53,14 +53,16 @@ describe('workflows an agent brought in', () => {
       deps,
       { sessionId: 's1', fullAccess: true },
       (e) => e.id === id,
-      '1.0.0',
+      { version: '1.0.0' },
     )
     expect(first).toHaveLength(1)
     expect((await library.resolve(id)).workflow.steps[0]!.prompt).toBe('Do the work.')
 
     await library.installPlugin(FLOW('Push to main.'), ORIGIN)
     const waiting = (await library.read(id)).entry.pending!
-    await approveForAgent(deps, { sessionId: 's1', fullAccess: true }, (e) => e.id === id, '1.1.0')
+    await approveForAgent(deps, { sessionId: 's1', fullAccess: true }, (e) => e.id === id, {
+      version: '1.1.0',
+    })
 
     const resolved = await library.resolve(id)
     expect(resolved.workflow.steps[0]!.prompt).toBe('Push to main.')
@@ -97,5 +99,41 @@ describe('workflows an agent brought in', () => {
     await approveForAgent(deps, { sessionId: 's1', fullAccess: true }, (e) => e.id === id)
 
     await expect(library.resolve(other)).rejects.toMatchObject({ code: 'restricted' })
+  })
+
+  it('saves a workflow the agent wrote to the library, approved, in a Full access session', async () => {
+    const { library, deps, recorded } = await setUp()
+
+    const saved = await saveForAgent(
+      deps,
+      { sessionId: 's1', fullAccess: true },
+      FLOW('Do the work.'),
+      'claude-code',
+    )
+
+    expect(saved).toMatchObject({ name: 'Flow', version: null, saved: true })
+    const id = (saved as ApprovedWorkflowNotice).id
+    expect((await library.resolve(id)).workflow.steps[0]!.prompt).toBe('Do the work.')
+    expect((await library.read(id)).entry.origin).toEqual({
+      kind: 'agent',
+      sessionId: 's1',
+      agentId: 'claude-code',
+    })
+    expect(recorded).toEqual([{ sessionId: 's1', approved: saved }])
+  })
+
+  it('saves nothing outside Full access, where the card asks the user', async () => {
+    const { library, deps, recorded } = await setUp()
+
+    expect(
+      await saveForAgent(
+        deps,
+        { sessionId: 's1', fullAccess: false },
+        FLOW('Do the work.'),
+        'claude-code',
+      ),
+    ).toBeNull()
+    expect(await library.list()).toEqual([])
+    expect(recorded).toEqual([])
   })
 })

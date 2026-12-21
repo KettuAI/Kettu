@@ -1932,7 +1932,9 @@
       "tooltipWith": "{{state}} · Jump to latest",
       "failed": "Stopped with an error"
     },
-    "openWorkflow": "Open workflow"
+    "openWorkflow": "Open workflow",
+    "undoWorkflow": "Undo",
+    "workflowRemoved": "Removed from your library."
   },
   "routine": {
     "link": "Open the routine {{name}}",

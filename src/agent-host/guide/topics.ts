@@ -372,7 +372,7 @@ A workflow runs a requirement as a task through steps the user approved, such as
 
 ${suggest ? SUGGESTING : ''}## Writing a workflow (\`format: 2\`)
 
-When the user asks for a workflow to keep, write it with \`create_workflow\` and \`keep: true\`: the user sees it drawn and saves it to their library. A file with problems is refused with each problem and where it is: fix them and call again.
+When the user asks for a workflow to keep, write it with \`create_workflow\` and \`keep: true\`: the user sees it drawn and saves it to their library, or in a Full access session it is saved and approved at once, with Undo in the thread. A file with problems is refused with each problem and where it is: fix them and call again.
 
 - YAML, at most ${WORKFLOW_FILE_BYTES / 1024} KB: \`format: 2\`, \`name\`, optional \`short_name\` (compact prefix for flat views), \`description\`, optional \`when\` (one line saying when to use it), optional \`limits\` (\`send_back\`, ${DEFAULT_SEND_BACK_LIMIT} by default; optional global circuit breakers \`max_rounds\` and \`max_minutes\`), optional \`locales\`, and \`steps\` in order, at most ${MAX_WORKFLOW_STEPS}, the first being the start.
 - Add translated text under a language code in \`locales\`: \`name\`, \`short_name\`, \`description\`, \`when\`, \`steps\` (step id to name), \`prefixes\` (step id to prefix), and \`branches\` / \`outcomes\` (step id to each branch label and its translation). Translations are only shown; a step still reports a branch by its original label.
