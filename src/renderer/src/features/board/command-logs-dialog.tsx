@@ -35,6 +35,7 @@ import {
   projectMatchesToRuns,
   type LogMatchRange,
 } from '@shared/board-run-log'
+import { createImeCompositionGuard, resolveSearchEnterNavigationDelta } from '@shared/ime-guard'
 import { lastLine } from './board-model'
 import {
   classifyLogLine,
@@ -259,6 +260,7 @@ export function CommandLogsDialog({
   const [pausedAtLineCount, setPausedAtLineCount] = useState<number | null>(null)
   const [copiedKey, setCopiedKey] = useState<'cmd' | 'log' | 'path' | null>(null)
   const [seenRunId, setSeenRunId] = useState<string | null>(openRunId)
+  const [searchIme] = useState(createImeCompositionGuard)
 
   const searchInputRef = useRef<HTMLInputElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
@@ -296,6 +298,10 @@ export function CommandLogsDialog({
     setFollowLive(true)
     setPausedAtLineCount(null)
   }
+
+  useEffect(() => {
+    searchIme.reset()
+  }, [open, selectedId, selectedRun?.isSchedule, searchIme])
 
   useEffect(() => {
     if (!copiedKey) return
@@ -714,10 +720,16 @@ export function CommandLogsDialog({
                           setSearchQuery(event.target.value)
                           setActiveMatch(0)
                         }}
+                        onBlur={() => searchIme.reset()}
+                        onCompositionStart={() => searchIme.onCompositionStart()}
+                        onCompositionEnd={() => searchIme.onCompositionEnd()}
                         onKeyDown={(event) => {
-                          if (event.key === 'Enter') {
+                          const delta = resolveSearchEnterNavigationDelta(event, {
+                            imeGuard: searchIme,
+                          })
+                          if (delta !== 0) {
                             event.preventDefault()
-                            stepMatch(event.shiftKey ? -1 : 1)
+                            stepMatch(delta)
                           }
                         }}
                       />
@@ -751,6 +763,7 @@ export function CommandLogsDialog({
                               title={t('logs.clearSearch')}
                               aria-label={t('logs.clearSearch')}
                               onClick={() => {
+                                searchIme.reset()
                                 setSearchQuery('')
                                 setActiveMatch(0)
                               }}

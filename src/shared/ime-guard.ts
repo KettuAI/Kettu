@@ -261,3 +261,21 @@ export function resolveOverviewBlockingCardCaptureKey(
   if (modEnter) return 'allowed'
   return 'none'
 }
+
+export type SearchEnterNavigationDelta = -1 | 0 | 1
+
+/**
+ * Resolves the match-navigation step (`1` for `Enter`, `-1` for `Shift+Enter`, `0` otherwise)
+ * for a search input while ignoring IME composition and post-`compositionend` confirmation events.
+ */
+export function resolveSearchEnterNavigationDelta(
+  event: ImeKeyEventLike,
+  options?: {
+    imeGuard?: ImeCompositionGuard
+    now?: number
+  },
+): SearchEnterNavigationDelta {
+  if (isComposing(event, options?.imeGuard, options?.now)) return 0
+  if (!isEnterKey(event)) return 0
+  return event.shiftKey ? -1 : 1
+}

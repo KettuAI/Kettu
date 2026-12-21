@@ -8,6 +8,7 @@ import {
   resolveOverviewBlockingCardCaptureKey,
   resolvePermissionRequestKey,
   resolvePlanCardNoteKey,
+  resolveSearchEnterNavigationDelta,
   shouldBlurFieldOnEscape,
   shouldSubmitOnEnterKeyDown,
 } from './ime-guard'
@@ -638,5 +639,116 @@ describe('resolveOverviewBlockingCardCaptureKey', () => {
         { isDecision: false },
       ),
     ).toBe('none')
+  })
+})
+
+describe('resolveSearchEnterNavigationDelta', () => {
+  const plainEnter = {
+    key: 'Enter',
+    keyCode: 13,
+    shiftKey: false,
+    nativeEvent: { isComposing: false, keyCode: 13 },
+  }
+  const shiftEnter = {
+    key: 'Enter',
+    keyCode: 13,
+    shiftKey: true,
+    nativeEvent: { isComposing: false, keyCode: 13 },
+  }
+
+  it('ignores Enter and Shift+Enter while IME composition signals are active', () => {
+    const guard = createImeCompositionGuard()
+
+    expect(
+      resolveSearchEnterNavigationDelta(
+        { key: 'Enter', nativeEvent: { isComposing: true } },
+        { imeGuard: guard, now: 100 },
+      ),
+    ).toBe(0)
+    expect(
+      resolveSearchEnterNavigationDelta(
+        { key: 'Enter', shiftKey: true, isComposing: true },
+        { imeGuard: guard, now: 100 },
+      ),
+    ).toBe(0)
+    expect(
+      resolveSearchEnterNavigationDelta(
+        { key: 'Enter', keyCode: 229, nativeEvent: { isComposing: false } },
+        { imeGuard: guard, now: 100 },
+      ),
+    ).toBe(0)
+    expect(
+      resolveSearchEnterNavigationDelta(
+        { key: 'Enter', shiftKey: true, nativeEvent: { keyCode: 229 } },
+        { imeGuard: guard, now: 100 },
+      ),
+    ).toBe(0)
+    expect(
+      resolveSearchEnterNavigationDelta(
+        { key: 'Process', keyCode: 13 },
+        { imeGuard: guard, now: 100 },
+      ),
+    ).toBe(0)
+    expect(
+      resolveSearchEnterNavigationDelta(
+        { key: 'Process', shiftKey: true, keyCode: 13 },
+        { imeGuard: guard, now: 100 },
+      ),
+    ).toBe(0)
+  })
+
+  it('blocks active composition spans and trailing post-compositionend Enter and Shift+Enter', () => {
+    const guard = createImeCompositionGuard()
+
+    // Active composition blocks both Enter and Shift+Enter even if isComposing is false.
+    guard.onCompositionStart()
+    expect(resolveSearchEnterNavigationDelta(plainEnter, { imeGuard: guard, now: 200 })).toBe(0)
+    expect(resolveSearchEnterNavigationDelta(shiftEnter, { imeGuard: guard, now: 205 })).toBe(0)
+
+    // Trailing Enter immediately after compositionend is left to the IME; next Enter navigates.
+    guard.onCompositionEnd(300)
+    expect(resolveSearchEnterNavigationDelta(plainEnter, { imeGuard: guard, now: 305 })).toBe(0)
+    expect(resolveSearchEnterNavigationDelta(plainEnter, { imeGuard: guard, now: 310 })).toBe(1)
+
+    // Trailing Shift+Enter immediately after compositionend is also ignored; next one steps back.
+    guard.onCompositionStart()
+    guard.onCompositionEnd(400)
+    expect(resolveSearchEnterNavigationDelta(shiftEnter, { imeGuard: guard, now: 405 })).toBe(0)
+    expect(resolveSearchEnterNavigationDelta(shiftEnter, { imeGuard: guard, now: 410 })).toBe(-1)
+
+    // Enter once the post-compositionend guard window has elapsed navigates immediately.
+    guard.onCompositionStart()
+    guard.onCompositionEnd(500)
+    expect(
+      resolveSearchEnterNavigationDelta(plainEnter, {
+        imeGuard: guard,
+        now: 500 + IME_COMPOSITION_END_ENTER_GUARD_MS + 1,
+      }),
+    ).toBe(1)
+  })
+
+  it('restores Enter and Shift+Enter navigation immediately after guard reset on blur or close', () => {
+    const guard = createImeCompositionGuard()
+
+    guard.onCompositionStart()
+    guard.reset()
+    expect(resolveSearchEnterNavigationDelta(plainEnter, { imeGuard: guard, now: 1000 })).toBe(1)
+    expect(resolveSearchEnterNavigationDelta(shiftEnter, { imeGuard: guard, now: 1005 })).toBe(-1)
+
+    guard.onCompositionStart()
+    guard.onCompositionEnd(2000)
+    guard.reset()
+    expect(resolveSearchEnterNavigationDelta(plainEnter, { imeGuard: guard, now: 2005 })).toBe(1)
+    expect(resolveSearchEnterNavigationDelta(shiftEnter, { imeGuard: guard, now: 2010 })).toBe(-1)
+  })
+
+  it('navigates forward on committed Enter, backward on Shift+Enter, and ignores other keys', () => {
+    expect(resolveSearchEnterNavigationDelta(plainEnter)).toBe(1)
+    expect(resolveSearchEnterNavigationDelta(shiftEnter)).toBe(-1)
+    expect(resolveSearchEnterNavigationDelta({ keyCode: 13 })).toBe(1)
+    expect(resolveSearchEnterNavigationDelta({ keyCode: 13, shiftKey: true })).toBe(-1)
+    expect(resolveSearchEnterNavigationDelta({ key: 'a' })).toBe(0)
+    expect(resolveSearchEnterNavigationDelta({ key: 'Escape' })).toBe(0)
+    expect(resolveSearchEnterNavigationDelta({ key: 'ArrowDown' })).toBe(0)
   })
 })
