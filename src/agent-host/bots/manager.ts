@@ -4254,6 +4254,16 @@ export class BotManager {
     return this.storage.listWorkspace(bot.id, relPath, this.deps.platform)
   }
 
+  /** Safely writes imported non-credential files into a newly created Bot's `workspace/` folder. */
+  async importWorkspaceFiles(botId: string, files: readonly BotMoveFile[]): Promise<void> {
+    if (files.length === 0) return
+    await this.load()
+    const bot = this.bots.get(botId)
+    if (!bot) throw notFound(`Bot ${botId} not found`)
+    await writeMoveFiles(this.storage.workspaceDir(bot.id), files)
+    this.storage.invalidateWorkspaceBytesCache(bot.id)
+  }
+
   /** Reads one file in the Bot's folder for preview (text up to 512 KB, or media/document grant). */
   async readWorkspaceFile(
     botId: string,

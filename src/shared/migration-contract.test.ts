@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  isBotOnlyMigrationPlan,
   MIGRATION_SCHEMA_VERSION,
+  proposeStandaloneBotIdentity,
   validateMigrationPlanV1,
   validateMigratorManifest,
 } from './migration-contract'
@@ -169,5 +171,64 @@ describe('migration-contract validators', () => {
         },
       }).ok,
     ).toBe(false)
+  })
+
+  it('classifies bot-only plans and proposes non-colliding standalone Bot identities', () => {
+    const base = samplePlan()
+    const parsed = validateMigrationPlanV1({
+      ...base,
+      projects: [],
+      sessions: [],
+      repoInitScripts: [],
+      bots: [
+        {
+          ...base.bots[0],
+          origin: 'kettu-zip',
+          roleSource: 'ROLE.md',
+          avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+          workspaceFileCount: 3,
+          workspaceMarkdownCount: 2,
+          archiveSizeBytes: 49_152,
+          zipChecked: true,
+        },
+      ],
+    })
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(isBotOnlyMigrationPlan(parsed.plan)).toBe(true)
+    expect(parsed.plan.bots[0]?.origin).toBe('kettu-zip')
+    expect(parsed.plan.bots[0]?.avatar).toEqual({ kind: 'preset', preset: 'fox', palette: 'fox' })
+    expect(parsed.plan.bots[0]?.zipChecked).toBe(true)
+
+    const nonColliding = proposeStandaloneBotIdentity('Writer', 'writer', [
+      { name: 'DevOps', handle: 'devops' },
+    ])
+    expect(nonColliding).toEqual({
+      name: 'Writer',
+      handle: 'writer',
+      collided: false,
+      existingName: null,
+    })
+
+    const colliding = proposeStandaloneBotIdentity('Release Helper', 'release-helper', [
+      { name: 'Release Helper', handle: 'release-helper' },
+      { name: 'Release Helper 2', handle: 'release-helper-2' },
+    ])
+    expect(colliding).toEqual({
+      name: 'Release Helper 3',
+      handle: 'release-helper-3',
+      collided: true,
+      existingName: 'Release Helper',
+    })
+
+    // Image avatars with arbitrary filenames must be stripped when validating JSON plans.
+    const strippedAvatar = validateMigrationPlanV1({
+      ...base,
+      bots: [{ ...base.bots[0], avatar: { kind: 'image', file: 'avatar.png' } }],
+    })
+    expect(strippedAvatar.ok).toBe(true)
+    if (strippedAvatar.ok) {
+      expect(strippedAvatar.plan.bots[0]?.avatar).toBeUndefined()
+    }
   })
 })

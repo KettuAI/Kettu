@@ -14,7 +14,11 @@ export {
   type RunMigratorScanOptions,
   type RunMigratorScanResult,
 } from './migrator-runner'
-export { inspectOfflineMigrationTarget, type OfflineImportInspectResult } from './offline-import'
+export {
+  extractBotWorkspaceFilesFromTarget,
+  inspectOfflineMigrationTarget,
+  type OfflineImportInspectResult,
+} from './offline-import'
 export {
   isMigrationCredentialPath,
   sanitizeMigrationPlanSecrets,

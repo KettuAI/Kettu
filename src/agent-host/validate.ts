@@ -5,8 +5,10 @@ import type { McpImportChoice } from '@shared/mcp-discovery'
 import { isHarnessId, START_MODE_CHARS, type HarnessId } from '@shared/agents'
 import {
   isMigrationSourceId,
+  MIGRATION_MAX_BOTS,
   validateMigrationPlanV1,
   type MigrationApplyOptions,
+  type MigrationBotImportOverride,
 } from '@shared/migration-contract'
 import {
   isSessionImportTier,
@@ -8235,6 +8237,40 @@ export function createValidators(platform: Platform): Validators {
       const validated = validateMigrationPlanV1(o.plan)
       if (!validated.ok) throw invalidParams(validated.error)
       const rawOpts = fields(o.options)
+      let botOverrides: MigrationBotImportOverride[] | undefined
+      if (rawOpts.botOverrides !== undefined) {
+        if (
+          !Array.isArray(rawOpts.botOverrides) ||
+          rawOpts.botOverrides.length > MIGRATION_MAX_BOTS
+        ) {
+          throw invalidParams('botOverrides must be a bounded array')
+        }
+        botOverrides = rawOpts.botOverrides.map((entry) => {
+          const item = fields(entry)
+          const botId = string(item, 'botId', 256)
+          const name = item.name === undefined ? undefined : string(item, 'name', BOT_NAME_CHARS)
+          const handle = item.handle === undefined ? undefined : string(item, 'handle', 128)
+          let avatar = undefined
+          if (item.avatar !== undefined) {
+            const normalized = normalizeBotAvatar(item.avatar)
+            if (!normalized || (normalized.kind !== 'preset' && normalized.kind !== 'monogram')) {
+              throw invalidParams('botOverrides[].avatar must be a preset or monogram avatar')
+            }
+            avatar = normalized
+          }
+          const grants =
+            item.grants === undefined
+              ? undefined
+              : botGrants(item.grants).filter((g) => g.kind === 'project')
+          return {
+            botId,
+            ...(name !== undefined ? { name } : {}),
+            ...(handle !== undefined ? { handle } : {}),
+            ...(avatar !== undefined ? { avatar } : {}),
+            ...(grants !== undefined ? { grants } : {}),
+          }
+        })
+      }
       const options: MigrationApplyOptions = {
         importProjects: rawOpts.importProjects === true,
         importSessions: rawOpts.importSessions === true,
@@ -8243,6 +8279,7 @@ export function createValidators(platform: Platform): Validators {
         ...(typeof rawOpts.clearCacheAfter === 'boolean'
           ? { clearCacheAfter: rawOpts.clearCacheAfter }
           : {}),
+        ...(botOverrides !== undefined ? { botOverrides } : {}),
       }
       return { plan: validated.plan, options }
     },

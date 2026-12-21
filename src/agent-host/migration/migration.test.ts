@@ -13,7 +13,7 @@ import type { SessionImportParams } from '@shared/session-import'
 import { tempFolder } from '../testing/temp'
 import { detectExternalWorkbenches } from './detect'
 import { MigratorCancelledError, MigratorIntegrityError, MigratorRunner } from './migrator-runner'
-import { inspectOfflineMigrationTarget } from './offline-import'
+import { extractBotWorkspaceFilesFromTarget, inspectOfflineMigrationTarget } from './offline-import'
 import {
   isMigrationCredentialPath,
   sanitizeMigrationPlanSecrets,
@@ -614,5 +614,147 @@ describe('external migration engine (#3451)', () => {
     expect(optInReceipt.repoInitScriptsSaved).toBe(1)
     expect(updatedScripts.get(newProjDir)?.[0]?.command).toBe('pnpm install --frozen-lockfile')
     expect(optInReceipt.cacheCleared).toBe(false)
+  })
+
+  it('supports Unified Import Bot (#6809) zip/folder safety checks, overrides, and workspace restore', async () => {
+    const dir = await makeTempDir()
+    const projDir = path.join(dir, 'repo')
+    await mkdir(projDir, { recursive: true })
+
+    // Build a Kettu Bot export .zip with avatar, space templates, symlink, zip-slip, credentials, and secret memory.
+    const zip = new JSZip()
+    zip.file(
+      'bot.json',
+      JSON.stringify({
+        name: 'Release Helper',
+        handle: 'release-helper',
+        description: 'Handles release notes and checks',
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+        routines: [{ name: 'Weekly check', schedule: '0 9 * * 1', enabled: true }],
+      }),
+    )
+    zip.file('ROLE.md', '# Release Helper\nNever merge straight to main.\n')
+    zip.file('MEMORY.md', '# Index\nRelease playbook.\n')
+    zip.file('memory/clean.md', 'Tag releases after CI passes.')
+    zip.file('memory/leaked.md', `Do not import ${FAKE_GITHUB_TOKEN}`)
+    zip.file('space/templates/notes.md', '# Release Notes Template\n')
+    zip.file('space/secret.md', `Token: ${FAKE_ANTHROPIC_KEY}`)
+    zip.file('auth.json', '{"token":"nope"}')
+    zip.file('../escape.md', 'zip slip payload')
+    zip.file('space/link-escape', 'symlink target', { unixPermissions: 0o120777 })
+    const zipPath = path.join(dir, 'release-helper-2026-12.zip')
+    await writeFile(zipPath, await zip.generateAsync({ type: 'nodebuffer', platform: 'UNIX' }))
+
+    const inspected = await inspectOfflineMigrationTarget(zipPath)
+    const bot = inspected.plan.bots[0]!
+    expect(bot.origin).toBe('kettu-zip')
+    expect(bot.roleSource).toBe('ROLE.md')
+    expect(bot.avatar).toEqual({ kind: 'preset', preset: 'fox', palette: 'fox' })
+    expect(bot.zipChecked).toBe(true)
+    expect(bot.archiveSizeBytes).toBeGreaterThan(0)
+    expect(bot.workspaceFileCount).toBe(2)
+    expect(bot.workspaceMarkdownCount).toBe(2)
+    expect(bot.routines[0]?.enabled).toBe(false)
+    expect(bot.memories.map((m) => m.filename)).toEqual(['MEMORY.md', 'memory/clean.md'])
+    expect(inspected.plan.skipped.some((s) => s.category === 'symlink-escape')).toBe(true)
+    expect(inspected.plan.skipped.some((s) => s.category === 'credential')).toBe(true)
+    expect(inspected.plan.skipped.some((s) => s.category === 'secret-memory')).toBe(true)
+
+    const extracted = await extractBotWorkspaceFilesFromTarget(zipPath, 'Release Helper')
+    expect(extracted.files.map((f) => f.path)).toEqual(['templates/notes.md'])
+    expect(extracted.skipped.some((s) => s.path === 'secret.md')).toBe(true)
+    expect(extracted.skipped.some((s) => s.category === 'symlink-escape')).toBe(true)
+
+    // Also test standard Bot folder with SOUL.md, .agents/skills, and symlink escape.
+    const folder = path.join(dir, 'orca-bot')
+    await mkdir(path.join(folder, 'memory'), { recursive: true })
+    await mkdir(path.join(folder, '.agents', 'skills', 'ci-audit'), { recursive: true })
+    await mkdir(path.join(folder, 'space'), { recursive: true })
+    await writeFile(path.join(folder, 'SOUL.md'), '# Orca Bot\nCheck CI.\n')
+    await writeFile(path.join(folder, 'space', 'guide.md'), '# Guide\n')
+    const outsideFile = path.join(dir, 'outside.md')
+    await writeFile(outsideFile, 'secret outside')
+    await symlink(outsideFile, path.join(folder, 'memory', 'escape.md'))
+
+    const folderInspected = await inspectOfflineMigrationTarget(folder)
+    const folderBot = folderInspected.plan.bots[0]!
+    expect(folderBot.origin).toBe('folder')
+    expect(folderBot.roleSource).toBe('SOUL.md')
+    expect(folderBot.skillRefs).toContain('.agents/skills/ci-audit')
+    expect(folderBot.workspaceFileCount).toBe(1)
+    expect(folderInspected.plan.skipped.some((s) => s.category === 'symlink-escape')).toBe(true)
+
+    // Apply with explicit botOverrides (non-colliding copy name, explicit read-only grant, workspace files restored).
+    const createdBots: BotDraft[] = []
+    const writtenWorkspace: { botId: string; paths: string[] }[] = []
+    const createdRoutines: RoutineDraft[] = []
+
+    const runner = new MigratorRunner({
+      cacheDir: path.join(dir, 'cache'),
+      nodeRuntime: { command: process.execPath, env: {} },
+      platform: process.platform as 'darwin' | 'linux' | 'win32',
+    })
+    const service = new MigrationService({
+      platform: process.platform as 'darwin' | 'linux' | 'win32',
+      homeDir: dir,
+      env: () => ({}),
+      runner,
+      listProjects: () => [{ name: 'Kettu', path: projDir } as Project],
+      addProject: async (p) => ({ name: path.basename(p), path: p }) as Project,
+      updateProjectScripts: async (p) => ({ name: path.basename(p), path: p }) as Project,
+      listAgents: () => [
+        { id: 'claude-code', harnessId: 'claude-code', disabled: false, configDir: null },
+      ],
+      defaultAgentId: () => 'claude-code',
+      findImportedSession: () => null,
+      importSession: async () => ({}) as SessionSummary,
+      listBots: async () =>
+        [{ id: 'existing-rh', name: 'Release Helper', handle: 'release-helper' }] as BotView[],
+      createBot: async (draft) => {
+        createdBots.push(draft)
+        return { id: 'new-bot-rh2', name: draft.name, handle: draft.handle ?? '' } as BotView
+      },
+      writeBotWorkspaceFiles: async (botId, files) => {
+        writtenWorkspace.push({ botId, paths: files.map((f) => f.path) })
+      },
+      saveBotMemory: async () => ({}),
+      createRoutine: async (draft) => {
+        createdRoutines.push(draft)
+        return { id: 'r1' } as RoutineView
+      },
+    })
+
+    const receipt = await service.apply({
+      plan: inspected.plan,
+      options: {
+        importProjects: false,
+        importSessions: false,
+        importBots: true,
+        importRepoInitScripts: false,
+        botOverrides: [
+          {
+            botId: bot.id,
+            name: 'Release Helper 2',
+            handle: 'release-helper-2',
+            avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+            grants: [
+              { kind: 'project', hostId: null, path: projDir, name: 'Kettu', level: 'read' },
+            ],
+          },
+        ],
+      },
+    })
+
+    expect(receipt.botsCreated).toBe(1)
+    expect(receipt.createdBotIds).toEqual(['new-bot-rh2'])
+    expect(createdBots[0]?.name).toBe('Release Helper 2')
+    expect(createdBots[0]?.handle).toBe('release-helper-2')
+    expect(createdBots[0]?.avatar).toEqual({ kind: 'preset', preset: 'fox', palette: 'fox' })
+    expect(createdBots[0]?.grants).toEqual([
+      { kind: 'project', hostId: null, path: projDir, name: 'Kettu', level: 'read' },
+    ])
+    expect(writtenWorkspace).toEqual([{ botId: 'new-bot-rh2', paths: ['templates/notes.md'] }])
+    expect(createdRoutines[0]?.enabled).toBe(false)
+    expect(receipt.skippedItems.some((s) => s.path === 'secret.md')).toBe(true)
   })
 })
