@@ -27008,6 +27008,65 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(worktreeChoiceMod.useWorktreeChoice.getState().existing[projectPath]).toBeUndefined()
       expect(worktreeChoiceMod.useWorktreeChoice.getState().manual[projectPath]).toBeUndefined()
     })
+
+    it('clearLayoutForPageRecovery clears persisted crashing sessions immediately while keeping launch state and preferences', async () => {
+      const projectPath = '/repo/app'
+      const crashedSessionId = 'sess-paused-crash'
+      const savedLayout = {
+        root: {
+          kind: 'pane',
+          id: 'pane-1',
+          share: 1,
+          view: { kind: 'session', sessionId: crashedSessionId, projectPath },
+        },
+        focus: 'pane-1',
+      }
+      localStorage.setItem(
+        'view:v1',
+        JSON.stringify({
+          projectPath,
+          lastSessionId: crashedSessionId,
+          sidebarCollapsed: true,
+          collapsedProjects: { [projectPath]: true },
+          expandedParents: {},
+          layout: savedLayout,
+        }),
+      )
+
+      vi.resetModules()
+      const viewMod = await import('@renderer/stores/view')
+
+      expect(viewMod.useViewStore.getState().main).toEqual({ kind: 'launch' })
+      expect(viewMod.layoutSessions(viewMod.useViewStore.getState().layout)).toEqual([
+        crashedSessionId,
+      ])
+
+      viewMod.clearLayoutForPageRecovery()
+
+      const recovered = viewMod.useViewStore.getState()
+      expect(recovered.main).toEqual({ kind: 'launch' })
+      expect(recovered.projectPath).toBe(projectPath)
+      expect(recovered.sidebarCollapsed).toBe(true)
+      expect(viewMod.layoutSessions(recovered.layout)).toEqual([])
+
+      // localStorage must be scrubbed synchronously so a subsequent reload or restart cannot loop.
+      const persisted = JSON.parse(localStorage.getItem('view:v1') ?? '{}') as {
+        lastSessionId?: string | null
+        sidebarCollapsed?: boolean
+        layout?: unknown
+      }
+      expect(persisted.lastSessionId).toBeNull()
+      expect(persisted.sidebarCollapsed).toBe(true)
+      const layoutMod = await import('@renderer/features/split/layout')
+      const reloadedLayout = layoutMod.readLayout(persisted.layout)
+      expect(reloadedLayout).not.toBeNull()
+      expect(viewMod.layoutSessions(reloadedLayout!)).toEqual([])
+
+      // Navigating away before finishLaunch() cannot leak the crashed session back into layout.
+      viewMod.openOverview()
+      expect(viewMod.useViewStore.getState().main).toEqual({ kind: 'overview' })
+      expect(viewMod.layoutSessions(viewMod.useViewStore.getState().layout)).toEqual([])
+    })
   })
 
   describe('mutually paired update restart prompts: non-batch vs batch (#6738)', () => {

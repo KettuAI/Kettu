@@ -220,6 +220,7 @@ import {
   usageChanged,
 } from '@renderer/stores/usage'
 import {
+  clearLayoutForPageRecovery,
   closeHiddenArtifacts,
   lastSessionId,
   layoutSessions,
@@ -766,7 +767,7 @@ function showFront(again = false): void {
     : botMainSessionId && !layoutShown.includes(botMainSessionId)
       ? [...layoutShown, botMainSessionId]
       : layoutShown
-  const layoutIds = layoutSessions(state.layout)
+  const layoutIds = state.main.kind === 'launch' ? [] : layoutSessions(state.layout)
   keepWatched(
     botMainSessionId && !layoutIds.includes(botMainSessionId)
       ? [...layoutIds, botMainSessionId]
@@ -840,12 +841,14 @@ let wasDisconnected = false
  */
 export function bootstrap(): Promise<unknown> {
   recoveredFromPageCrash = consumePageRecoveryHash(window.location, window.history)
+  if (recoveredFromPageCrash) clearLayoutForPageRecovery()
   // Platform styles, such as the Windows scrollbars, key off these.
   document.documentElement.dataset.platform = platform
   syncPlatformStyles(platform)
   document.documentElement.dataset.client = window.kettu.client
   registerOpenSessionIdsReader(() => {
     const state = useViewStore.getState()
+    if (state.main.kind === 'launch') return new Set<string>()
     const ids = new Set<string>(layoutSessions(state.layout))
     if (state.main.kind === 'session') ids.add(state.main.sessionId)
     return ids

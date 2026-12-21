@@ -36,14 +36,29 @@ export function overlayEntry(): RendererEntry & { url: string } {
   return { ...entry, url: pathToFileURL(entry.path).href }
 }
 
+/** Appends or replaces the fragment on a dev-server renderer URL without duplicating `#`. */
+export function rendererLoadUrl(baseUrl: string, hash?: string): string {
+  const normalizedHash = hash ? hash.replace(/^#/, '') : ''
+  if (!normalizedHash) return baseUrl
+  const parsed = URL.parse(baseUrl)
+  if (parsed) {
+    parsed.hash = normalizedHash
+    return parsed.href
+  }
+  return `${baseUrl.split('#')[0]}#${normalizedHash}`
+}
+
 export function loadRenderer(
   window: BrowserWindow,
   page: RendererPage = 'index',
   hash?: string,
 ): Promise<void> {
   const entry = entries[page]
-  if (entry.kind === 'file') return window.loadFile(entry.path, hash ? { hash } : undefined)
-  return window.loadURL(hash ? `${entry.url}#${hash}` : entry.url)
+  const normalizedHash = hash ? hash.replace(/^#/, '') : undefined
+  if (entry.kind === 'file') {
+    return window.loadFile(entry.path, normalizedHash ? { hash: normalizedHash } : undefined)
+  }
+  return window.loadURL(rendererLoadUrl(entry.url, normalizedHash))
 }
 
 /**
