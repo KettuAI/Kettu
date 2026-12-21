@@ -1,11 +1,18 @@
 import { effectiveBrowserPanelEngine, hasOpenBrowserSurfaceTab } from '@shared/browser'
+import { resolveSidePanelToggleAction, type SidePanelToggleTarget } from '@shared/side-panel-toggle'
+import { allPanes, focusedPane, type Pane } from '@renderer/features/split/layout'
+import { markSwarmAutoOpenDismissed } from '@renderer/features/swarm/swarm-store'
+import { deepActiveElement } from '@renderer/lib/affect-popover'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
+import { sessionFolder } from '@renderer/lib/session-folder'
 import { openBotBrowser } from '@renderer/stores/bot-panel'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { devicesOf, selectDevice, useDevicesStore } from '@renderer/stores/devices'
 import { allowsTerminal } from '@renderer/stores/hosts'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useTasksStore } from '@renderer/stores/tasks'
 import {
   arrangeSurfaceKeys,
   isSurfaceKind,
@@ -22,17 +29,22 @@ import {
 } from '@renderer/stores/terminals'
 import {
   botOfPanel,
+  closeSidePanel,
   docKey,
   hasSessionSidePanel,
   isBoardFloatingNow,
   isDocKind,
   isNewSessionPanel,
   newSessionPanelHost,
+  paneProjectPath,
   panelBrowserSession,
+  panelOf,
   panelSession,
   selectDoc,
+  sessionsShown,
   setBoardPlacement,
   setTerminalPlacement,
+  taskPanel,
   toggleSidePane,
   toggleTerminal,
   useViewStore,
@@ -42,6 +54,7 @@ import {
   type SidePanelFallback,
   type TerminalPlacement,
 } from '@renderer/stores/view'
+import { requestSurfaceListFocus } from './surface-rows'
 
 /**
  * Opens a closed side panel on the tab it showed last when the row still has it, else on any tab
@@ -143,6 +156,94 @@ export function reopenSidePanel(panel: string, projectPath: string | null): bool
   if (key && isDocKind(pane)) selectDoc(panel, key)
   else toggleSidePane(panel, pane, true)
   return pane === 'surfaces'
+}
+
+/**
+ * Toggles the active view's right side panel: closes it when visible, or reopens its last tab
+ * (falling back to the panel list) when closed. No-op while Settings is open or on pages without
+ * a side panel.
+ */
+export function toggleActiveSidePanel(): void {
+  const view = useViewStore.getState()
+  const projects = useProjectsStore.getState().projects
+  const sessions = useSessionsStore.getState().byId
+  const tasks = useTasksStore.getState().summaries
+
+  const activeEl = deepActiveElement() as { closest?: (s: string) => Element | null } | null
+  const focusedSidePanelKey =
+    typeof activeEl?.closest === 'function'
+      ? activeEl.closest('[data-side-panel]')?.getAttribute('data-side-panel') || null
+      : null
+
+  const targetForPane = (pane: Pane): SidePanelToggleTarget | null => {
+    const panel = panelOf(pane.view, view.projectPath, projects)
+    if (!panel) return null
+    const summary = pane.view.kind === 'session' ? sessions[pane.view.sessionId] : undefined
+    const folder = summary ? sessionFolder(summary) : null
+    return {
+      panel,
+      projectPath: folder || paneProjectPath(pane.view, view.projectPath, projects),
+    }
+  }
+
+  let focusedPaneTarget: SidePanelToggleTarget | null = null
+  let sidePanelTarget: SidePanelToggleTarget | null = null
+  if (sessionsShown(view.main)) {
+    focusedPaneTarget = targetForPane(focusedPane(view.layout))
+    if (focusedSidePanelKey) {
+      const matched = allPanes(view.layout).find(
+        (pane) => panelOf(pane.view, view.projectPath, projects) === focusedSidePanelKey,
+      )
+      sidePanelTarget = matched ? targetForPane(matched) : null
+    }
+  }
+
+  let taskTarget: SidePanelToggleTarget | null = null
+  if (view.main.kind === 'task') {
+    const task = tasks[view.main.taskId]
+    const taskFolder = task ? (task.worktreePath ?? task.projectPath) : null
+    if (taskFolder) {
+      taskTarget = { panel: taskPanel(view.main.taskId), projectPath: taskFolder }
+    }
+  }
+
+  const action = resolveSidePanelToggleAction({
+    settingsOpen: view.settings.open,
+    mainKind: view.main.kind,
+    focusedSidePanelKey,
+    sidePanelTarget,
+    focusedPaneTarget,
+    taskTarget,
+    visiblePaneFor: ({ panel, projectPath }) => {
+      const sessionId = panelSession(panel)
+      const remote =
+        projectPath !== null
+          ? hostOfPath(projectPath) !== null
+          : isNewSessionPanel(panel) && newSessionPanelHost(panel) !== null
+      const terminalAllowed = projectPath !== null && allowsTerminal(hostOfPath(projectPath))
+      const isBotMain =
+        botOfPanel(panel) !== null ||
+        (sessionId ? sessions[sessionId]?.origin === 'bot_main' : false)
+      return visibleSidePane(view, panel, {
+        remote,
+        terminalAllowed,
+        botMain: isBotMain,
+      })
+    },
+    sessionIdFor: panelSession,
+  })
+
+  if (action.kind === 'noop') return
+  if (action.kind === 'close') {
+    if (action.dismissSwarmSessionId) {
+      markSwarmAutoOpenDismissed(action.dismissSwarmSessionId)
+    }
+    closeSidePanel(action.panel)
+    return
+  }
+  if (reopenSidePanel(action.panel, action.projectPath)) {
+    requestSurfaceListFocus(action.panel)
+  }
 }
 
 /** Opens the row on one terminal, browser tab or device, such as a message's chip names. */

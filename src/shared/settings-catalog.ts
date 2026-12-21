@@ -3933,6 +3933,7 @@ const ENTRIES = {
   'shortcuts.openProject': customShortcut('openProject'),
   'shortcuts.settings': customShortcut('settings'),
   'shortcuts.toggleSidebar': customShortcut('toggleSidebar'),
+  'shortcuts.toggleSidePanel': customShortcut('toggleSidePanel'),
   'shortcuts.toggleAlwaysOnTop': customShortcut('toggleAlwaysOnTop'),
   'shortcuts.showShortcuts': customShortcut('showShortcuts'),
   'shortcuts.previousSession': customShortcut('previousSession'),

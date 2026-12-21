@@ -4634,15 +4634,25 @@ describe('customizable keyboard shortcuts settings (#4388)', () => {
         overrides: {
           searchSessions: 'shift+cmd+k',
           toggleSidebar: 'Mod+B',
+          toggleSidePanel: 'Mod+Shift+B',
           toggleTerminal: 'F12',
         },
       },
     })
     const merged = mergeSettings(DEFAULT_SETTINGS, valid)
-    // 归一化格式并自动剔除与默认值相同的 toggleSidebar (Mod+B)。
+    // Normalizes formatting and drops redundant default overrides (Mod+B and Mod+Shift+B).
     expect(merged.shortcuts.overrides).toEqual({
       searchSessions: 'Mod+Shift+K',
       toggleTerminal: 'F12',
+    })
+    const customSidePanel = mergeSettings(
+      DEFAULT_SETTINGS,
+      validateSettingsPatch({
+        shortcuts: { overrides: { toggleSidePanel: 'alt+cmd+b' } },
+      }),
+    )
+    expect(customSidePanel.shortcuts.overrides).toEqual({
+      toggleSidePanel: 'Mod+Alt+B',
     })
     expect(changedSections(DEFAULT_SETTINGS, merged).has('shortcuts')).toBe(true)
 

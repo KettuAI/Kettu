@@ -6003,6 +6003,10 @@
         "name": "Toggle sidebar",
         "description": "Show or hide the left sidebar."
       },
+      "toggleSidePanel": {
+        "name": "Show or hide side panel",
+        "description": "Show or hide the right side panel."
+      },
       "toggleAlwaysOnTop": {
         "name": "Toggle always on top",
         "description": "Pin or unpin the main window above other windows."

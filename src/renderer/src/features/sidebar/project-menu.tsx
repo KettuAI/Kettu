@@ -3,6 +3,7 @@ import {
   Archive01Icon,
   ArrowUpDownIcon,
   ComputerTerminal01Icon,
+  Copy01Icon,
   Download04Icon,
   FolderEditIcon,
   FolderMinusIcon,
@@ -41,6 +42,7 @@ import {
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { openWorktreeSettings } from '@renderer/features/worktrees/worktree-settings-model'
+import { copyWithToast } from '@renderer/lib/clipboard'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
@@ -61,6 +63,7 @@ import {
   isProjectMenuItemDisabled,
   noProjectMenuGroups,
   openProjectTerminal,
+  projectCopyPathText,
   projectMenuGroups,
   type NoProjectMenuItem,
   type ProjectMenuItem,
@@ -220,6 +223,17 @@ export function ProjectMenuItems({
           >
             <MenuGlyph icon={FolderOpenIcon} />
             {t('project.menu.showIn', { name: fileManagerName() })}
+          </DropdownMenuItem>
+        )
+      case 'copyPath':
+        return (
+          <DropdownMenuItem
+            key={item}
+            disabled={disabled}
+            onClick={() => copyWithToast(projectCopyPathText(project), t('project.copiedPath'))}
+          >
+            <MenuGlyph icon={Copy01Icon} />
+            {t('project.menu.copyPath')}
           </DropdownMenuItem>
         )
       case 'worktreeSettings':

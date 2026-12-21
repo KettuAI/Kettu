@@ -27,6 +27,7 @@
     "stopSpeaking": "Stop Speaking",
     "view": "View",
     "toggleSidebar": "Toggle Sidebar",
+    "toggleSidePanel": "Show or Hide Side Panel",
     "resetZoom": "Reset Zoom",
     "zoomIn": "Zoom In",
     "zoomOut": "Zoom Out",

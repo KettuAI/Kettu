@@ -82,6 +82,7 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
+import { copyWithToast } from '@renderer/lib/clipboard'
 import { basename, tokens } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
@@ -198,14 +199,6 @@ function useListedSubSessions(ids: readonly string[]): number {
       0,
     )
   })
-}
-
-/** Copies the text and says so in a toast. */
-function copyWithToast(text: string, done: string): void {
-  void navigator.clipboard.writeText(text).then(
-    () => toast(done),
-    (error: unknown) => toast(errorMessage(error)),
-  )
 }
 
 /**

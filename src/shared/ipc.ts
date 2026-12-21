@@ -296,6 +296,7 @@ export type AppCommand =
   /** Kettu was started again to debug, while this run is a normal one. */
   | { kind: 'confirm-debug-restart' }
   | { kind: 'toggle-sidebar' }
+  | { kind: 'toggle-side-panel' }
   | {
       kind: 'open-session'
       sessionId: string
