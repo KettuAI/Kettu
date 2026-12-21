@@ -120,7 +120,7 @@ function FootBar({ hosts }: { hosts: OtherHost[] }) {
             {aggregate ? (
               <Glyph icon={Layers01Icon} size={15} />
             ) : (
-              <HostIcon platform={state.platform ?? hostPlatform()} />
+              <HostIcon platform={state.platform ?? hostPlatform()} className="size-3.5 shrink-0" />
             )}
           </span>
           <span className="kettu-host-bar__name">{state.name}</span>
@@ -252,7 +252,7 @@ function HostMenu({
       rows.push(
         <MenuRow
           key="self"
-          icon={<HostIcon platform={hostPlatform()} />}
+          icon={<HostIcon platform={hostPlatform()} className="size-3.5 shrink-0" />}
           name={selfName}
           end={acts(null) ?? thisDevice}
           checked={entry.checked}
@@ -280,7 +280,7 @@ function HostMenu({
       rows.push(
         <MenuRow
           key={host.id}
-          icon={<HostIcon platform={host.platform} />}
+          icon={<HostIcon platform={host.platform} className="size-3.5 shrink-0" />}
           name={host.name}
           end={end}
           checked={entry.checked}
