@@ -71,19 +71,38 @@ export function compareVersions(a: string, b: string): number {
   )
 }
 
+// Calendar versions carrying a git commit build hash, such as Cursor's `2026.10.22-27dcf5f`.
+// Semver would treat `-<hash>` as a prerelease and reject same-day builds whose hash sorts lower
+// or is all-numeric.
+const CALVER_BUILD_HASH =
+  /^(20\d{2})\.(0?[1-9]|1[0-2])\.(0?[1-9]|[12]\d|3[01])-[0-9a-fA-F]{7,64}(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
+
+function stripCalVerBuildHash(text: string): string {
+  const clean = stripPrefix(text)
+  if (clean.length > 256) return text
+  const match = CALVER_BUILD_HASH.exec(clean)
+  return match ? `${Number(match[1])}.${Number(match[2])}.${Number(match[3])}` : text
+}
+
 /**
- * Whether `version` is `checked` or newer. A version that is not semver, such as Junie's
- * `26.10.27 (3893.5)`, compares by its numbers in order; with none, only the same text holds.
+ * Whether `version` is `checked` or newer. CalVer build-hash suffixes such as Cursor's
+ * `2026.10.22-27dcf5f` are ignored so same-day builds compare by date rather than hash order,
+ * while semver prereleases like `1.2.3-beta.1` keep standard precedence. A version that is not
+ * semver, such as Junie's `26.10.27 (3893.5)`, compares by its numbers in order; with none, only
+ * the same text holds.
  */
 export function versionAtLeast(version: string | null | undefined, checked: string): boolean {
   if (!version) return false
   if (version === checked) return true
-  const aSemver = normalizeVersion(version)
-  const bSemver = normalizeVersion(checked)
+  const rawA = stripCalVerBuildHash(version)
+  const rawB = stripCalVerBuildHash(checked)
+  if (rawA === rawB) return true
+  const aSemver = normalizeVersion(rawA)
+  const bSemver = normalizeVersion(rawB)
   if (aSemver && bSemver) return compareVersions(aSemver, bSemver) >= 0
   const numbers = (text: string): number[] => (text.match(/\d+/g) ?? []).map(Number)
-  const a = numbers(version)
-  const b = numbers(checked)
+  const a = numbers(rawA)
+  const b = numbers(rawB)
   if (a.length === 0 || b.length === 0) return false
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
     const x = a[i] ?? 0
