@@ -17,6 +17,11 @@ export interface FileList {
   /** Folders git ignores as a whole, whose insides are read with `files.listFolder` when opened. */
   ignoredFolders?: string[]
   /**
+   * Folders whose contents were truncated or omitted when the project exceeded FILE_LIST_LIMIT,
+   * omitted when empty. Their direct children are read on demand with `files.listFolder`.
+   */
+  partialFolders?: string[]
+  /**
    * Symlinked folders pointing outside the project root, omitted when empty. Not expanded into to
    * preserve workspace boundaries.
    */
@@ -548,32 +553,118 @@ function isWithinAnyFolder(entryPath: string, roots: ReadonlySet<string>): boole
 }
 
 /**
+ * Whether `folder` should be loaded on demand with `files.listFolder` when expanded in the file
+ * tree: always for truncated `partialFolders` and their descendants, and for `ignoredFolders` (and
+ * their descendants) whenever ignored files are shown.
+ */
+export function shouldReadFolderOnDemand(options: {
+  folder: string
+  ignoredFolders?: readonly string[]
+  partialFolders?: readonly string[]
+  hideIgnored: boolean
+}): boolean {
+  const { folder, ignoredFolders, partialFolders, hideIgnored } = options
+  if (!folder) return false
+  if (partialFolders?.length && isWithinAnyFolder(folder, new Set(partialFolders))) return true
+  if (
+    !hideIgnored &&
+    ignoredFolders?.length &&
+    isWithinAnyFolder(folder, new Set(ignoredFolders))
+  ) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Returns the cached `folderReads` keys that still belong to an ignored or partial folder root so
+ * project refreshes re-read them in place and prune folders now fully covered by `files.list`.
+ */
+export function retainLazyFolderReadKeys(
+  folders: readonly string[],
+  ignoredFolders: readonly string[],
+  partialFolders: readonly string[] = [],
+): string[] {
+  if (folders.length === 0) return []
+  const roots = new Set([...ignoredFolders, ...partialFolders])
+  if (roots.size === 0) return []
+  return folders.filter((folder) => isWithinAnyFolder(folder, roots))
+}
+
+/**
+ * Filters a `files.listFolder` response for tree display when `hideIgnored` is enabled, hiding
+ * entries already known to be gitignored while leaving non-ignored children of partial folders
+ * visible.
+ */
+export function filterFolderReadEntries<
+  T extends Pick<FolderList, 'files' | 'folders' | 'externalSymlinks'>,
+>(
+  read: T,
+  options: {
+    hideIgnored: boolean
+    ignored?: ReadonlySet<string>
+    ignoredFolders?: ReadonlySet<string>
+  },
+): T {
+  const { hideIgnored, ignored, ignoredFolders } = options
+  if (!hideIgnored) return read
+  const hasIgnoredFiles = (ignored?.size ?? 0) > 0
+  const hasIgnoredFolders = (ignoredFolders?.size ?? 0) > 0
+  if (!hasIgnoredFiles && !hasIgnoredFolders) return read
+  const isIgnoredFile = (entry: string): boolean =>
+    (hasIgnoredFiles && ignored!.has(entry)) ||
+    (hasIgnoredFolders && isWithinAnyFolder(entry, ignoredFolders!))
+  const isIgnoredFolder = (entry: string): boolean =>
+    hasIgnoredFolders && isWithinAnyFolder(entry, ignoredFolders!)
+  const files = read.files.filter((entry) => !isIgnoredFile(entry))
+  const folders = read.folders.filter((entry) => !isIgnoredFolder(entry))
+  const externalSymlinks = read.externalSymlinks?.filter((entry) => !isIgnoredFolder(entry))
+  return {
+    ...read,
+    files,
+    folders,
+    ...(read.externalSymlinks !== undefined ? { externalSymlinks } : {}),
+  }
+}
+
+/**
  * Collects external symlink folder paths currently visible in a project's file tree, respecting
- * `hideIgnored` so links inside hidden ignored folders do not leak into the notice.
+ * `hideIgnored` so links inside hidden ignored folders do not leak into the notice while links
+ * discovered inside expanded partial folders still surface.
  */
 export function collectVisibleExternalSymlinks(options: {
   externalSymlinks?: readonly string[]
   ignoredFolders?: readonly string[]
+  partialFolders?: readonly string[]
   hideIgnored: boolean
   folderReads?: Readonly<
     Record<string, { status?: string; externalSymlinks?: readonly string[] } | undefined>
   >
 }): string[] {
-  const { externalSymlinks, ignoredFolders, hideIgnored, folderReads } = options
+  const { externalSymlinks, ignoredFolders, partialFolders, hideIgnored, folderReads } = options
   const ignoredRoots = new Set(ignoredFolders ?? [])
+  const partialRoots = new Set(partialFolders ?? [])
   const visible = new Set<string>()
   for (const link of externalSymlinks ?? []) {
     if (!link) continue
     if (hideIgnored && ignoredRoots.size > 0 && isWithinAnyFolder(link, ignoredRoots)) continue
     visible.add(link)
   }
-  if (!hideIgnored && folderReads && ignoredRoots.size > 0) {
+  if (folderReads && (ignoredRoots.size > 0 || partialRoots.size > 0)) {
     for (const [folder, read] of Object.entries(folderReads)) {
       if (!read || (read.status !== undefined && read.status !== 'read')) continue
       if (!read.externalSymlinks?.length) continue
-      if (!isWithinAnyFolder(folder, ignoredRoots)) continue
+      const inIgnored = ignoredRoots.size > 0 && isWithinAnyFolder(folder, ignoredRoots)
+      const inPartial = partialRoots.size > 0 && isWithinAnyFolder(folder, partialRoots)
+      if (hideIgnored) {
+        if (!inPartial || inIgnored) continue
+      } else if (!inIgnored && !inPartial) {
+        continue
+      }
       for (const link of read.externalSymlinks) {
-        if (link) visible.add(link)
+        if (!link) continue
+        if (hideIgnored && ignoredRoots.size > 0 && isWithinAnyFolder(link, ignoredRoots)) continue
+        visible.add(link)
       }
     }
   }

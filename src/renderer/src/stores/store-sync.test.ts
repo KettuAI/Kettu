@@ -7605,6 +7605,99 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       stop()
     })
 
+    it('tracks partialFolders, loads them on demand, refreshes them, and prunes reads once untruncated (#6748)', async () => {
+      const filesMod = await import('./files')
+      const largeProject = `kettu-host:${REMOTE_HOST}:/Users/dev/monorepo`
+      let phase: 'truncated-v1' | 'truncated-v2' | 'complete' = 'truncated-v1'
+      const listFolderPaths: string[] = []
+
+      hostMock.mockImplementation(
+        (method: string, params?: { projectPath?: string; path?: string }) => {
+          if (method === 'files.list' && params?.projectPath === largeProject) {
+            if (phase === 'complete') {
+              return Promise.resolve({
+                paths: ['README.md', 'data/a.json', 'data/b.json'],
+                folders: [],
+                ignored: [],
+                ignoredFolders: ['dist'],
+                truncated: false,
+              })
+            }
+            return Promise.resolve({
+              paths: ['README.md'],
+              folders: [],
+              ignored: [],
+              ignoredFolders: ['dist'],
+              partialFolders: ['data'],
+              truncated: true,
+            })
+          }
+          if (method === 'files.listFolder' && params?.projectPath === largeProject) {
+            const folder = params.path ?? ''
+            listFolderPaths.push(folder)
+            if (folder === 'data') {
+              return Promise.resolve({
+                files: phase === 'truncated-v2' ? ['data/a.json', 'data/b.json'] : ['data/a.json'],
+                folders: ['data/sub'],
+                truncated: false,
+              })
+            }
+            if (folder === 'data/sub') {
+              return Promise.resolve({
+                files: ['data/sub/deep.json'],
+                folders: [],
+                truncated: false,
+              })
+            }
+            if (folder === 'dist') {
+              return Promise.resolve({
+                files: ['dist/out.js'],
+                folders: [],
+                truncated: false,
+              })
+            }
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      await filesMod.loadFiles(largeProject)
+      const initial = filesMod.useFilesStore.getState().byProject[largeProject]
+      expect(initial?.truncated).toBe(true)
+      expect(initial?.partialFolders).toEqual(['data'])
+      expect(initial?.knownFolders.has('data')).toBe(true)
+
+      // Expand a partial folder, a nested subfolder inside it, and an ignored folder.
+      await filesMod.readProjectFolder(largeProject, 'data')
+      await filesMod.readProjectFolder(largeProject, 'data/sub')
+      await filesMod.readProjectFolder(largeProject, 'dist')
+      expect(filesMod.useFilesStore.getState().folderReads[largeProject]?.data).toMatchObject({
+        status: 'read',
+        files: ['data/a.json'],
+        folders: ['data/sub'],
+      })
+
+      // Refresh while still truncated re-reads both partialFolders (including descendants) and ignoredFolders.
+      phase = 'truncated-v2'
+      listFolderPaths.length = 0
+      await filesMod.loadFiles(largeProject)
+      expect(listFolderPaths.sort()).toEqual(['data', 'data/sub', 'dist'])
+      expect(filesMod.useFilesStore.getState().folderReads[largeProject]?.data).toMatchObject({
+        status: 'read',
+        files: ['data/a.json', 'data/b.json'],
+      })
+
+      // Once the project is no longer truncated, partial folder reads are pruned while ignored ones stay.
+      phase = 'complete'
+      listFolderPaths.length = 0
+      await filesMod.loadFiles(largeProject)
+      expect(listFolderPaths).toEqual(['dist'])
+      const afterComplete = filesMod.useFilesStore.getState()
+      expect(afterComplete.byProject[largeProject]?.truncated).toBe(false)
+      expect(afterComplete.byProject[largeProject]?.partialFolders).toEqual([])
+      expect(Object.keys(afterComplete.folderReads[largeProject] ?? {})).toEqual(['dist'])
+    })
+
     it('sessionWorkspaceRoots includes session folders and multi-repo worktree roots without leaking main checkout', async () => {
       const { sessionWorkspaceRoots } = await import('@renderer/features/files/multi-root')
       const remotePrimary = `kettu-host:${REMOTE_HOST}:/Users/dev/a`

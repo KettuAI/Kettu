@@ -3947,7 +3947,7 @@ export interface HostContract {
   // until `files.unwatch`.
   'files.watch': { params: { projectPath: string }; result: void }
   'files.unwatch': { params: { projectPath: string }; result: void }
-  // A folder's direct children, for an ignored folder that `files.list` leaves unread.
+  // A folder's direct children, for an ignored or truncated folder that `files.list` leaves unread.
   // Optional `sessionId` allows read-only access inside directories granted to that session's Bot.
   'files.listFolder': {
     params: { projectPath: string; path: string; sessionId?: string }

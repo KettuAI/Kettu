@@ -188,9 +188,9 @@ export function ignoredOnly(
 }
 
 /**
- * The index with the insides of folders read one at a time, which the list left empty; a read
- * folder's own folders come in empty until they are read too. Only folders `unread` names take
- * their read.
+ * The index with the insides of folders read one at a time, which the list left empty or partial;
+ * a read folder's own folders come in empty until they are read too. Only folders `unread` names
+ * take their read.
  */
 export function withReads(
   index: ReadonlyMap<string, Folder>,
@@ -263,13 +263,14 @@ export function foldersAbove(path: string): string[] {
   return folders
 }
 
-/** 汇总项目内所有已知目录（含文件祖先目录、空目录与被忽略目录），用于 O(1) 判断路径是否为文件夹。 */
+/** Collects all known project folders (file ancestors, empty, ignored, and partial) for O(1) lookup. */
 export function collectKnownFolders(
   paths: readonly string[],
   folders: readonly string[] = [],
   ignored: readonly string[] = [],
   ignoredFolders: readonly string[] = [],
   externalSymlinks: readonly string[] = [],
+  partialFolders: readonly string[] = [],
 ): ReadonlySet<string> {
   const knownFolders = new Set<string>()
   const addWithAncestors = (folder: string): void => {
@@ -285,6 +286,7 @@ export function collectKnownFolders(
   for (const folder of folders) addWithAncestors(folder)
   for (const file of ignored) addWithAncestors(folderOf(file))
   for (const folder of ignoredFolders) addWithAncestors(folder)
+  for (const folder of partialFolders) addWithAncestors(folder)
   // Add only ancestor folders of external symlinks, never the non-expandable links themselves.
   for (const link of externalSymlinks) addWithAncestors(folderOf(link))
   return knownFolders

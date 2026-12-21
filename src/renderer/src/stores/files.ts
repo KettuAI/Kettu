@@ -8,6 +8,7 @@ import {
   isRelativePathWithin,
   pruneClipboardPathsForRemoval,
   remapMovedRelativePath,
+  retainLazyFolderReadKeys,
   syncClipboardPathsForMoves,
   type FileContent,
   type FolderList,
@@ -28,7 +29,7 @@ import { i18n } from '@renderer/lib/i18n'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { invalidateFilePreviewCache } from '@renderer/features/files/file-hover-cache'
-import { collectKnownFolders, insideAny } from '@renderer/features/files/paths'
+import { collectKnownFolders } from '@renderer/features/files/paths'
 import { resolveRootFileRef, rootFileTabId } from '@renderer/features/files/multi-root'
 import {
   FOCUS_MEDIA_INVALIDATE_COOLDOWN_MS,
@@ -76,8 +77,10 @@ export interface ProjectFiles {
   folders: string[]
   /** Files git ignores, outside `ignoredFolders`; in no other list of the project. */
   ignored: string[]
-  /** Folders git ignores as a whole, read with `readIgnoredFolder` only once opened. */
+  /** Folders git ignores as a whole, read with `readProjectFolder` only once opened. */
   ignoredFolders: string[]
+  /** Folders truncated or omitted when the list hit FILE_LIST_LIMIT, read on demand when opened. */
+  partialFolders: string[]
   /** Symlinked folders pointing outside the project root; shown as non-expandable notices. */
   externalSymlinks: string[]
   /** The same paths, for telling whether a reference in a reply names a file. */
@@ -208,7 +211,7 @@ interface FilesStore {
   /** By `agentFolderKey`, the folder a session's agent keeps its own files in, null for none. */
   agentFolders: Record<string, string | null>
   clipboard: FileClipboard | null
-  /** By project, then by folder, what was read of the ignored folders opened in its trees. */
+  /** By project, then by folder, what was read on demand of ignored or partial folders opened in its trees. */
   folderReads: Record<string, Record<string, FolderRead>>
   /**
    * By project, then by normalized project-relative path, on-demand disk verification results
@@ -404,6 +407,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
         folders = [],
         ignored = [],
         ignoredFolders = [],
+        partialFolders = [],
         externalSymlinks = [],
         truncated,
       }): ProjectFiles => {
@@ -417,6 +421,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
           samePaths(before.folders, folders) &&
           samePaths(before.ignored, ignored) &&
           samePaths(before.ignoredFolders, ignoredFolders) &&
+          samePaths(before.partialFolders, partialFolders) &&
           samePaths(before.externalSymlinks, externalSymlinks)
         ) {
           return before
@@ -427,6 +432,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
           ignored,
           ignoredFolders,
           externalSymlinks,
+          partialFolders,
         )
         const normalizedKnown = buildNfcPathMap(paths)
         const normalizedIgnored = buildNfcPathMap(ignored)
@@ -436,6 +442,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
           folders,
           ignored,
           ignoredFolders,
+          partialFolders,
           externalSymlinks,
           known: new Set(paths),
           knownFolders,
@@ -457,6 +464,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
         folders: before?.folders ?? [],
         ignored: before?.ignored ?? [],
         ignoredFolders: before?.ignoredFolders ?? [],
+        partialFolders: before?.partialFolders ?? [],
         externalSymlinks: before?.externalSymlinks ?? [],
         known: before?.known ?? new Set<string>(),
         knownFolders: before?.knownFolders ?? new Set<string>(),
@@ -511,7 +519,9 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
           return linkChecks === s.linkChecks ? s : { linkChecks }
         })
       }
-      return files.error ? undefined : readFoldersAgain(projectPath, files.ignoredFolders)
+      return files.error
+        ? undefined
+        : readFoldersAgain(projectPath, files.ignoredFolders, files.partialFolders)
     })
     .finally(() => {
       inFlight.delete(projectPath)
@@ -535,10 +545,10 @@ function setFolderRead(projectPath: string, folder: string, read: FolderRead | n
 }
 
 /**
- * Reads the files and folders directly in `folder`, inside a folder git ignores, which the list
- * leaves unread; one request at a time per folder.
+ * Reads the files and folders directly in `folder`, inside an ignored or truncated folder that
+ * `files.list` leaves unread or partial; one request at a time per folder.
  */
-export function readIgnoredFolder(projectPath: string, folder: string): Promise<FolderRead> {
+export function readProjectFolder(projectPath: string, folder: string): Promise<FolderRead> {
   const key = `${projectPath}\0${folder}`
   const running = readingFolders.get(key)
   if (running) return running
@@ -557,6 +567,8 @@ export function readIgnoredFolder(projectPath: string, folder: string): Promise<
   return request
 }
 
+export const readIgnoredFolder = readProjectFolder
+
 const sameRead = (read: FolderRead | undefined, list: FolderList): boolean =>
   read?.status === 'read' &&
   read.truncated === list.truncated &&
@@ -565,18 +577,21 @@ const sameRead = (read: FolderRead | undefined, list: FolderList): boolean =>
   samePaths(read.externalSymlinks ?? [], list.externalSymlinks ?? [])
 
 /**
- * Reads again the folders read before that are still in an ignored folder of the new list, and
- * forgets the others, which the list itself now names or which are gone. What cannot be read
- * again for another reason keeps what it showed.
+ * Reads again the folders read before that are still in an ignored or partial folder of the new
+ * list, and forgets the others, which the list itself now names completely or which are gone.
+ * What cannot be read again for another reason keeps what it showed.
  */
-async function readFoldersAgain(projectPath: string, ignoredFolders: string[]): Promise<void> {
+async function readFoldersAgain(
+  projectPath: string,
+  ignoredFolders: string[],
+  partialFolders: string[],
+): Promise<void> {
   const reads = useFilesStore.getState().folderReads[projectPath]
   if (!reads) return
-  const roots = new Set(ignoredFolders)
-  const inIgnored = (folder: string) => roots.has(folder) || insideAny(folder, roots)
-  const again = Object.keys(reads).filter(
-    (folder) => inIgnored(folder) && reads[folder]!.status === 'read',
+  const retained = new Set(
+    retainLazyFolderReadKeys(Object.keys(reads), ignoredFolders, partialFolders),
   )
+  const again = [...retained].filter((folder) => reads[folder]?.status === 'read')
   const results = await Promise.all(
     again.map((folder) =>
       host('files.listFolder', { projectPath, path: folder }).then(
@@ -588,7 +603,9 @@ async function readFoldersAgain(projectPath: string, ignoredFolders: string[]): 
   // All at once, so a folder and the folders gone from it change together.
   useFilesStore.setState((s) => {
     const before = s.folderReads[projectPath] ?? {}
-    const next = Object.fromEntries(Object.entries(before).filter(([folder]) => inIgnored(folder)))
+    const next = Object.fromEntries(
+      Object.entries(before).filter(([folder]) => retained.has(folder)),
+    )
     for (const { folder, list, gone } of results) {
       if (list && !sameRead(next[folder], list)) next[folder] = { status: 'read', ...list }
       else if (gone) delete next[folder]

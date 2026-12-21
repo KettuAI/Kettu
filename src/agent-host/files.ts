@@ -164,12 +164,12 @@ function groupByTopSegment(paths: readonly string[]): string[][] {
 /**
  * Picks up to `limit` paths across groups with water-filling fairness: smaller groups keep all
  * paths while oversized groups share the remaining budget equally, keeping shallowest paths first
- * inside each group. Returns paths sorted by code unit.
+ * inside each group. Returns kept paths sorted by code unit alongside any dropped paths.
  */
 function selectFairPaths(
   groups: readonly (readonly string[])[],
   limit: number,
-): { paths: string[]; truncated: boolean } {
+): { paths: string[]; dropped: string[]; truncated: boolean } {
   const nonEmpty: string[][] = []
   let rawTotal = 0
   for (const group of groups) {
@@ -178,15 +178,21 @@ function selectFairPaths(
     nonEmpty.push(unique)
     rawTotal += unique.length
   }
-  if (rawTotal === 0) return { paths: [], truncated: false }
+  if (rawTotal === 0) return { paths: [], dropped: [], truncated: false }
   if (rawTotal <= limit) {
     const merged: string[] = []
     for (const group of nonEmpty) {
       for (const file of group) merged.push(file)
     }
-    return { paths: sortedUnique(merged), truncated: false }
+    return { paths: sortedUnique(merged), dropped: [], truncated: false }
   }
-  if (limit <= 0) return { paths: [], truncated: true }
+  if (limit <= 0) {
+    const merged: string[] = []
+    for (const group of nonEmpty) {
+      for (const file of group) merged.push(file)
+    }
+    return { paths: [], dropped: sortedUnique(merged), truncated: true }
+  }
 
   const seen = new Set<string>()
   const deduped: string[][] = []
@@ -208,7 +214,7 @@ function selectFairPaths(
     for (const group of deduped) {
       for (const file of group) merged.push(file)
     }
-    return { paths: sortedUnique(merged), truncated: false }
+    return { paths: sortedUnique(merged), dropped: [], truncated: false }
   }
 
   const ordered = deduped
@@ -239,18 +245,121 @@ function selectFairPaths(
   }
 
   const picked: string[] = []
+  const dropped: string[] = []
   for (let i = 0; i < ordered.length; i++) {
     const group = ordered[i]!.group
     const quota = quotas[i] ?? 0
-    if (quota <= 0) continue
+    if (quota <= 0) {
+      for (const file of group) dropped.push(file)
+      continue
+    }
     if (quota >= group.length) {
       for (const file of group) picked.push(file)
     } else {
       const shallowFirst = [...group].sort(byDepthThenCodeUnit)
       for (let j = 0; j < quota; j++) picked.push(shallowFirst[j]!)
+      for (let j = quota; j < shallowFirst.length; j++) dropped.push(shallowFirst[j]!)
     }
   }
-  return { paths: sortedUnique(picked), truncated: true }
+  return { paths: sortedUnique(picked), dropped, truncated: true }
+}
+
+function hasAncestorFolder(folder: string, set: ReadonlySet<string>): boolean {
+  for (let slash = folder.lastIndexOf('/'); slash > 0; slash = folder.lastIndexOf('/', slash - 1)) {
+    if (set.has(folder.slice(0, slash))) return true
+  }
+  return false
+}
+
+function firstMissingFolderPrefix(folder: string, knownFolders: ReadonlySet<string>): string {
+  for (let slash = folder.indexOf('/'); slash > 0; slash = folder.indexOf('/', slash + 1)) {
+    const prefix = folder.slice(0, slash)
+    if (!knownFolders.has(prefix)) return prefix
+  }
+  return folder
+}
+
+function outermostFolders(candidates: Iterable<string>): Set<string> {
+  const ordered = [...candidates].sort(byDepthThenCodeUnit)
+  const minimal = new Set<string>()
+  for (const folder of ordered) {
+    if (!hasAncestorFolder(folder, minimal)) minimal.add(folder)
+  }
+  return minimal
+}
+
+/**
+ * Resolves the outermost folders whose contents were dropped or left unread during a truncated
+ * listing, bounded to `limit` by collapsing deepest folders into their parent when needed so
+ * every truncated branch remains reachable via on-demand `files.listFolder` expansion.
+ */
+function collectPartialFolders(options: {
+  keptPaths: readonly string[]
+  keptFolders: readonly string[]
+  droppedPaths: readonly string[]
+  extraPartial?: readonly string[]
+  limit: number
+}): { partialFolders: string[]; rootTruncated: boolean } {
+  const { keptPaths, keptFolders, droppedPaths, extraPartial, limit } = options
+  const keptKnownFolders = new Set<string>()
+  const addAncestors = (folder: string): void => {
+    for (let cur = folder; cur !== '' && !keptKnownFolders.has(cur); cur = folderOf(cur)) {
+      keptKnownFolders.add(cur)
+    }
+  }
+  for (const file of keptPaths) addAncestors(folderOf(file))
+  for (const folder of keptFolders) addAncestors(folder)
+
+  const candidates = new Set<string>()
+  let rootTruncated = false
+  for (const file of droppedPaths) {
+    const parent = folderOf(file)
+    if (parent === '') {
+      rootTruncated = true
+      continue
+    }
+    candidates.add(firstMissingFolderPrefix(parent, keptKnownFolders))
+  }
+  for (const folder of extraPartial ?? []) {
+    if (folder === '') {
+      rootTruncated = true
+      continue
+    }
+    candidates.add(firstMissingFolderPrefix(folder, keptKnownFolders))
+  }
+  if (candidates.size === 0) return { partialFolders: [], rootTruncated }
+  if (limit <= 0) return { partialFolders: [], rootTruncated: true }
+
+  let minimal = outermostFolders(candidates)
+  while (minimal.size > limit) {
+    let maxDepth = 0
+    for (const folder of minimal) {
+      const depth = pathDepth(folder)
+      if (depth > maxDepth) maxDepth = depth
+    }
+    if (maxDepth === 0) {
+      rootTruncated = true
+      return { partialFolders: [...minimal].sort(byCodeUnit).slice(0, limit), rootTruncated }
+    }
+    const next = new Set<string>()
+    for (const folder of minimal) {
+      if (pathDepth(folder) === maxDepth) {
+        const parent = folderOf(folder)
+        if (parent !== '') next.add(parent)
+        else rootTruncated = true
+      } else {
+        next.add(folder)
+      }
+    }
+    minimal = outermostFolders(next)
+  }
+  return { partialFolders: [...minimal].sort(byCodeUnit), rootTruncated }
+}
+
+interface InternalFileList {
+  list: FileList
+  /** Whether entries directly at this folder's root were dropped or omitted. */
+  rootTruncated: boolean
 }
 
 /**
@@ -867,7 +976,9 @@ export class FilesService {
 
   /** The files under `root`, relative and sorted. `root` is a canonical project path. */
   async list(root: string): Promise<FileList> {
-    return (await this.listGit(root, this.limits.list, 0)) ?? this.walk(root, this.limits.list)
+    return (
+      (await this.listGit(root, this.limits.list, 0)) ?? (await this.walk(root, this.limits.list))
+    ).list
   }
 
   /**
@@ -875,7 +986,11 @@ export class FilesService {
    * reported with a trailing slash and tracked gitlink submodules) instead of dropping them.
    * Returns null when `root` is not in a git repository or git is unavailable.
    */
-  private async listGit(root: string, limit: number, depth: number): Promise<FileList | null> {
+  private async listGit(
+    root: string,
+    limit: number,
+    depth: number,
+  ): Promise<InternalFileList | null> {
     const [staged, others, deleted, untracked, excluded] = await Promise.all([
       this.git(root, ['ls-files', '-z', '--stage']),
       this.git(root, ['ls-files', '-z', '--others', '--exclude-standard']),
@@ -943,15 +1058,29 @@ export class FilesService {
     if (depth === 0 && ignored.split('\0').includes('./')) {
       const truncated = ownPaths.length > limit
       const kept = truncated ? ownPaths.slice(0, limit) : ownPaths
+      const dropped = truncated ? ownPaths.slice(limit) : []
       const top = await this.realRoot(root)
       const own = await this.children(top, top, '', limit)
+      const { partialFolders, rootTruncated } =
+        dropped.length > 0
+          ? collectPartialFolders({
+              keptPaths: kept,
+              keptFolders: empty,
+              droppedPaths: dropped,
+              limit: this.limits.folders,
+            })
+          : { partialFolders: [], rootTruncated: false }
       return {
-        paths: kept,
-        folders: empty,
-        ignored: own.files,
-        ignoredFolders: own.folders,
-        ...(own.externalSymlinks && { externalSymlinks: own.externalSymlinks }),
-        truncated: truncated || own.truncated,
+        list: {
+          paths: kept,
+          folders: empty,
+          ignored: own.files,
+          ignoredFolders: own.folders,
+          ...(partialFolders.length > 0 && { partialFolders }),
+          ...(own.externalSymlinks && { externalSymlinks: own.externalSymlinks }),
+          truncated: truncated || own.truncated,
+        },
+        rootTruncated: rootTruncated || own.truncated,
       }
     }
 
@@ -959,6 +1088,7 @@ export class FilesService {
     const nestedFolders: string[] = []
     const nestedIgnoredFiles: string[] = []
     const nestedIgnoredFolders: string[] = []
+    const nestedPartialFolders: string[] = []
     const nestedExternalSymlinks: string[] = []
     let nestedTruncated = false
 
@@ -983,19 +1113,26 @@ export class FilesService {
       })
       for (const item of results) {
         if (!item) continue
-        const { prefix, sub } = item
+        const { prefix, sub: subResult } = item
+        const { list: sub, rootTruncated: subRootTruncated } = subResult
         const withPrefix = (entry: string): string => `${prefix}/${entry}`
         if (sub.paths.length > 0) nestedGroups.push(sub.paths.map(withPrefix))
         for (const f of sub.folders) nestedFolders.push(withPrefix(f))
         for (const p of sub.ignored ?? []) nestedIgnoredFiles.push(withPrefix(p))
         for (const f of sub.ignoredFolders ?? []) nestedIgnoredFolders.push(withPrefix(f))
+        if (subRootTruncated) nestedPartialFolders.push(prefix)
+        else {
+          for (const f of sub.partialFolders ?? []) nestedPartialFolders.push(withPrefix(f))
+        }
         for (const link of sub.externalSymlinks ?? []) nestedExternalSymlinks.push(withPrefix(link))
         if (
           sub.paths.length === 0 &&
           sub.folders.length === 0 &&
           (sub.ignored?.length ?? 0) === 0 &&
           (sub.ignoredFolders?.length ?? 0) === 0 &&
-          (sub.externalSymlinks?.length ?? 0) === 0
+          (sub.partialFolders?.length ?? 0) === 0 &&
+          (sub.externalSymlinks?.length ?? 0) === 0 &&
+          !subRootTruncated
         ) {
           nestedFolders.push(prefix)
         }
@@ -1003,18 +1140,29 @@ export class FilesService {
       }
     } else if (nested.length > 0 && ownPaths.length > limit) {
       nestedTruncated = true
+      for (const prefix of nested) nestedPartialFolders.push(prefix)
     }
 
     const selected =
       ownPaths.length > limit || nestedGroups.length > 0
         ? selectFairPaths([...ownGroups, ...nestedGroups], limit)
-        : { paths: ownPaths, truncated: false }
+        : { paths: ownPaths, dropped: [], truncated: false }
     const truncatedPaths = selected.truncated || nestedTruncated
     const kept = selected.paths
     const allFolders =
       nestedFolders.length > 0
         ? sortedUnique([...empty, ...nestedFolders]).slice(0, this.limits.folders)
         : empty
+    const { partialFolders, rootTruncated } =
+      selected.dropped.length > 0 || nestedPartialFolders.length > 0
+        ? collectPartialFolders({
+            keptPaths: kept,
+            keptFolders: allFolders,
+            droppedPaths: selected.dropped,
+            extraPartial: nestedPartialFolders,
+            limit: this.limits.folders,
+          })
+        : { partialFolders: [], rootTruncated: false }
     const allExternalSymlinks =
       nestedExternalSymlinks.length > 0
         ? sortedUnique(nestedExternalSymlinks).slice(0, this.limits.folders)
@@ -1024,12 +1172,16 @@ export class FilesService {
     const ownIgnored = this.ignoredEntries(ignored, ignoredBudget)
     if (nestedIgnoredFiles.length === 0 && nestedIgnoredFolders.length === 0) {
       return {
-        paths: kept,
-        folders: allFolders,
-        ignored: ownIgnored.files,
-        ignoredFolders: ownIgnored.folders,
-        ...(allExternalSymlinks.length > 0 && { externalSymlinks: allExternalSymlinks }),
-        truncated: truncatedPaths || ownIgnored.truncated,
+        list: {
+          paths: kept,
+          folders: allFolders,
+          ignored: ownIgnored.files,
+          ignoredFolders: ownIgnored.folders,
+          ...(partialFolders.length > 0 && { partialFolders }),
+          ...(allExternalSymlinks.length > 0 && { externalSymlinks: allExternalSymlinks }),
+          truncated: truncatedPaths || ownIgnored.truncated,
+        },
+        rootTruncated,
       }
     }
     const mergedIgnored = this.mergeIgnored(
@@ -1040,12 +1192,16 @@ export class FilesService {
       ignoredBudget,
     )
     return {
-      paths: kept,
-      folders: allFolders,
-      ignored: mergedIgnored.files,
-      ignoredFolders: mergedIgnored.folders,
-      ...(allExternalSymlinks.length > 0 && { externalSymlinks: allExternalSymlinks }),
-      truncated: truncatedPaths || ownIgnored.truncated || mergedIgnored.truncated,
+      list: {
+        paths: kept,
+        folders: allFolders,
+        ignored: mergedIgnored.files,
+        ignoredFolders: mergedIgnored.folders,
+        ...(partialFolders.length > 0 && { partialFolders }),
+        ...(allExternalSymlinks.length > 0 && { externalSymlinks: allExternalSymlinks }),
+        truncated: truncatedPaths || ownIgnored.truncated || mergedIgnored.truncated,
+      },
+      rootTruncated,
     }
   }
 
@@ -2070,7 +2226,7 @@ export class FilesService {
     limit: number,
     nestedDepth = 0,
     maxDepth = this.limits.depth,
-  ): Promise<FileList> {
+  ): Promise<InternalFileList> {
     const top = await this.realRoot(root)
     const dirGroups = new Map<string, string[]>()
     const overflowDirGroups = new Set<string>()
@@ -2079,10 +2235,13 @@ export class FilesService {
     const nestedFolders: string[] = []
     const nestedIgnoredFiles: string[] = []
     const nestedIgnoredFolders: string[] = []
+    const walkPartial: string[] = []
+    const nestedPartialFolders: string[] = []
     const externalSymlinks: string[] = []
     const nestedExternalSymlinks: string[] = []
     let truncated = false
     let nestedTruncated = false
+    let walkRootTruncated = false
     let overflowCount = 0
     // Files in non-overflowed branches; once these alone exceed `limit`, deeper levels cannot fit.
     let activeCount = 0
@@ -2109,9 +2268,13 @@ export class FilesService {
       for (const directory of level) {
         const groupKey = directoryGroupKey(directory)
         if (directory !== '') {
-          if (overflowDirGroups.has(groupKey)) continue
+          if (overflowDirGroups.has(groupKey)) {
+            walkPartial.push(directory)
+            continue
+          }
           if ((dirGroups.get(groupKey)?.length ?? 0) >= currentCap()) {
             markDirOverflow(groupKey)
+            walkPartial.push(directory)
             continue
           }
         }
@@ -2154,7 +2317,10 @@ export class FilesService {
             continue
           }
           if (entry.isSymbolicLink()) {
-            if (directory !== '' && overflowDirGroups.has(groupKey)) break
+            if (directory !== '' && overflowDirGroups.has(groupKey)) {
+              walkPartial.push(directory)
+              break
+            }
             // Never recurse into symlinked folders; record external ones so the UI can explain why.
             const kind = await this.linkKind(top, this.paths.join(root, relative))
             if (kind === 'external-folder') {
@@ -2165,6 +2331,7 @@ export class FilesService {
           } else {
             if (overflowDirGroups.has(groupKey)) {
               if (directory === '') continue
+              walkPartial.push(directory)
               break
             }
             if (!entry.isFile()) continue
@@ -2175,7 +2342,11 @@ export class FilesService {
           }
           if (bucket.length >= cap) {
             markDirOverflow(groupKey)
-            if (directory === '') continue
+            if (directory === '') {
+              walkRootTruncated = true
+              continue
+            }
+            walkPartial.push(directory)
             break
           }
           bucket.push(relative)
@@ -2205,7 +2376,8 @@ export class FilesService {
         })
         for (const item of results) {
           if (!item) continue
-          const { prefix, sub } = item
+          const { prefix, sub: subResult } = item
+          const { list: sub, rootTruncated: subRootTruncated } = subResult
           const withPrefix = (entry: string): string => `${prefix}/${entry}`
           if (sub.paths.length > 0) {
             const prefixed = sub.paths.map(withPrefix)
@@ -2219,6 +2391,10 @@ export class FilesService {
           for (const f of sub.folders) nestedFolders.push(withPrefix(f))
           for (const p of sub.ignored ?? []) nestedIgnoredFiles.push(withPrefix(p))
           for (const f of sub.ignoredFolders ?? []) nestedIgnoredFolders.push(withPrefix(f))
+          if (subRootTruncated) nestedPartialFolders.push(prefix)
+          else {
+            for (const f of sub.partialFolders ?? []) nestedPartialFolders.push(withPrefix(f))
+          }
           for (const link of sub.externalSymlinks ?? []) {
             nestedExternalSymlinks.push(withPrefix(link))
           }
@@ -2227,7 +2403,9 @@ export class FilesService {
             sub.folders.length === 0 &&
             (sub.ignored?.length ?? 0) === 0 &&
             (sub.ignoredFolders?.length ?? 0) === 0 &&
-            (sub.externalSymlinks?.length ?? 0) === 0
+            (sub.partialFolders?.length ?? 0) === 0 &&
+            (sub.externalSymlinks?.length ?? 0) === 0 &&
+            !subRootTruncated
           ) {
             nestedFolders.push(prefix)
           }
@@ -2236,7 +2414,10 @@ export class FilesService {
       }
 
       if (depth >= 1 && activeCount > limit) {
-        if (next.length > 0) truncated = true
+        if (next.length > 0) {
+          truncated = true
+          for (const dir of next) walkPartial.push(dir)
+        }
         break
       }
       level = next
@@ -2250,6 +2431,16 @@ export class FilesService {
       nestedFolders.length > 0
         ? sortedUnique([...ownFolders, ...nestedFolders]).slice(0, this.limits.folders)
         : ownFolders
+    const { partialFolders, rootTruncated } =
+      selected.dropped.length > 0 || walkPartial.length > 0 || nestedPartialFolders.length > 0
+        ? collectPartialFolders({
+            keptPaths: kept,
+            keptFolders: allFolders,
+            droppedPaths: selected.dropped,
+            extraPartial: [...walkPartial, ...nestedPartialFolders],
+            limit: this.limits.folders,
+          })
+        : { partialFolders: [], rootTruncated: false }
     const allExternalSymlinks =
       externalSymlinks.length > 0 || nestedExternalSymlinks.length > 0
         ? sortedUnique([...externalSymlinks, ...nestedExternalSymlinks]).slice(
@@ -2260,10 +2451,14 @@ export class FilesService {
 
     if (nestedIgnoredFiles.length === 0 && nestedIgnoredFolders.length === 0) {
       return {
-        paths: kept,
-        folders: allFolders,
-        ...(allExternalSymlinks.length > 0 && { externalSymlinks: allExternalSymlinks }),
-        truncated: truncatedPaths,
+        list: {
+          paths: kept,
+          folders: allFolders,
+          ...(partialFolders.length > 0 && { partialFolders }),
+          ...(allExternalSymlinks.length > 0 && { externalSymlinks: allExternalSymlinks }),
+          truncated: truncatedPaths,
+        },
+        rootTruncated: walkRootTruncated || rootTruncated,
       }
     }
     const ignoredBudget = Math.max(0, limit - kept.length)
@@ -2275,18 +2470,24 @@ export class FilesService {
       ignoredBudget,
     )
     return {
-      paths: kept,
-      folders: allFolders,
-      ignored: mergedIgnored.files,
-      ignoredFolders: mergedIgnored.folders,
-      ...(allExternalSymlinks.length > 0 && { externalSymlinks: allExternalSymlinks }),
-      truncated: truncatedPaths || mergedIgnored.truncated,
+      list: {
+        paths: kept,
+        folders: allFolders,
+        ignored: mergedIgnored.files,
+        ignoredFolders: mergedIgnored.folders,
+        ...(partialFolders.length > 0 && { partialFolders }),
+        ...(allExternalSymlinks.length > 0 && { externalSymlinks: allExternalSymlinks }),
+        truncated: truncatedPaths || mergedIgnored.truncated,
+      },
+      rootTruncated: walkRootTruncated || rootTruncated,
     }
   }
 
   /** Search for a project that git cannot answer for: reads the walk's files one by one. */
   private async scan(root: string, query: string): Promise<FileSearch> {
-    const { paths, truncated: walkTruncated } = await this.walk(root, this.limits.scanFiles)
+    const {
+      list: { paths, truncated: walkTruncated },
+    } = await this.walk(root, this.limits.scanFiles)
     const needle = query.toLowerCase()
     const matches: FileMatch[] = []
     let truncated = walkTruncated

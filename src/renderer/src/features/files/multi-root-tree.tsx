@@ -10,7 +10,11 @@ import {
   Link01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { collectVisibleExternalSymlinks, folderEntryCount } from '@shared/files'
+import {
+  collectVisibleExternalSymlinks,
+  filterFolderReadEntries,
+  folderEntryCount,
+} from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
 import {
   collectRootExpandedFolders,
@@ -36,7 +40,7 @@ import { fileManagerName } from '@renderer/lib/platform'
 import {
   loadFiles,
   openFile,
-  readIgnoredFolder,
+  readProjectFolder,
   useFilesStore,
   type FolderRead,
   type ProjectFiles,
@@ -53,6 +57,7 @@ import {
 import { ChangeBadge } from './change-badge'
 import { columnOf, NO_PATHS, saveColumn } from './column'
 import { ExternalSymlinkNotice, ExternalSymlinkRow } from './external-symlinks'
+import { TruncatedListNotice } from './truncated-notice'
 import { useAnchoredFileHover } from './file-hover-anchor'
 import { AnchoredFileHoverPopover } from './file-hover-popover'
 import { FileTypeIcon } from './file-type-icon'
@@ -79,13 +84,20 @@ const NO_READS: Record<string, FolderRead> = {}
 interface RootTreeIndex {
   folders: Map<string, Folder>
   ignored: ReadonlySet<string>
-  unread: ReadonlySet<string>
+  ignoredUnread: ReadonlySet<string>
+  partialUnread: ReadonlySet<string>
+  hiddenIgnoredFiles: ReadonlySet<string>
+  hiddenIgnoredFolders: ReadonlySet<string>
+  hideIgnored: boolean
 }
 
 const treeIndexes = new WeakMap<ProjectFiles, { shown?: RootTreeIndex; hidden?: RootTreeIndex }>()
 
 const isUnread = (index: RootTreeIndex, folder: string): boolean =>
-  index.unread.has(folder) || insideAny(folder, index.unread)
+  index.ignoredUnread.has(folder) ||
+  insideAny(folder, index.ignoredUnread) ||
+  index.partialUnread.has(folder) ||
+  insideAny(folder, index.partialUnread)
 
 function buildRootIndex(files: ProjectFiles, hideIgnored: boolean): RootTreeIndex {
   let cached = treeIndexes.get(files)
@@ -97,39 +109,67 @@ function buildRootIndex(files: ProjectFiles, hideIgnored: boolean): RootTreeInde
   const known = cached[key]
   if (known) return known
   const ignoring = !hideIgnored && files.ignored.length + files.ignoredFolders.length > 0
+  const nonIgnoredFolders =
+    files.partialFolders.length > 0 ? [...files.folders, ...files.partialFolders] : files.folders
   const folders = ignoring
     ? indexFolders(
         [...files.paths, ...files.ignored],
-        [...files.folders, ...files.ignoredFolders],
+        [...nonIgnoredFolders, ...files.ignoredFolders],
         files.externalSymlinks,
       )
-    : indexFolders(files.paths, files.folders, files.externalSymlinks)
+    : indexFolders(files.paths, nonIgnoredFolders, files.externalSymlinks)
+  const partialUnread = files.partialFolders.length > 0 ? new Set(files.partialFolders) : NO_PATHS
   const index: RootTreeIndex = ignoring
     ? {
         folders,
         ignored: new Set([
           ...files.ignored,
-          ...ignoredOnly(folders, files.paths, files.folders, files.externalSymlinks),
+          ...ignoredOnly(folders, files.paths, nonIgnoredFolders, files.externalSymlinks),
         ]),
-        unread: new Set(files.ignoredFolders),
+        ignoredUnread: new Set(files.ignoredFolders),
+        partialUnread,
+        hiddenIgnoredFiles: NO_PATHS,
+        hiddenIgnoredFolders: NO_PATHS,
+        hideIgnored: false,
       }
-    : { folders, ignored: NO_PATHS, unread: NO_PATHS }
+    : {
+        folders,
+        ignored: NO_PATHS,
+        ignoredUnread: NO_PATHS,
+        partialUnread,
+        hiddenIgnoredFiles:
+          hideIgnored && files.ignored.length > 0 ? new Set(files.ignored) : NO_PATHS,
+        hiddenIgnoredFolders:
+          hideIgnored && files.ignoredFolders.length > 0 ? new Set(files.ignoredFolders) : NO_PATHS,
+        hideIgnored,
+      }
   cached[key] = index
   return index
 }
 
 function applyReads(index: RootTreeIndex, reads: Record<string, FolderRead>): Map<string, Folder> {
-  if (index.unread.size === 0) return index.folders
+  if (index.ignoredUnread.size === 0 && index.partialUnread.size === 0) return index.folders
   const opened = Object.entries(reads).flatMap(([folder, read]) =>
-    read.status === 'read' ? [[folder, read] as const] : [],
+    read.status === 'read'
+      ? [
+          [
+            folder,
+            filterFolderReadEntries(read, {
+              hideIgnored: index.hideIgnored,
+              ignored: index.hiddenIgnoredFiles,
+              ignoredFolders: index.hiddenIgnoredFolders,
+            }),
+          ] as const,
+        ]
+      : [],
   )
   return opened.length === 0
     ? index.folders
     : withReads(index.folders, opened, (folder) => isUnread(index, folder))
 }
 
-async function readIgnored(rootPath: string, folder: string): Promise<void> {
-  const read = await readIgnoredFolder(rootPath, folder)
+async function readLazyFolder(rootPath: string, folder: string): Promise<void> {
+  const read = await readProjectFolder(rootPath, folder)
   const name = nameOf(folder)
   if (read.status === 'failed') {
     toast(i18n.t('files:tree.readFailed', { name, message: read.error }))
@@ -300,7 +340,7 @@ export function MultiRootFileTree({
   useEffect(() => {
     if (!pendingKey) return
     for (const item of pendingReads) {
-      void readIgnored(item.rootPath, item.folder)
+      void readLazyFolder(item.rootPath, item.folder)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingKey])
@@ -335,7 +375,7 @@ export function MultiRootFileTree({
           depth: row.depth + 1,
           folder: row.folder,
           ...(row.externalSymlink && { externalSymlink: true }),
-          ignored: base.ignored.has(row.path) || insideAny(row.path, base.unread),
+          ignored: base.ignored.has(row.path) || insideAny(row.path, base.ignoredUnread),
           loading: row.folder && reads[row.path]?.status === 'loading',
         })
       }
@@ -352,6 +392,7 @@ export function MultiRootFileTree({
       const links = collectVisibleExternalSymlinks({
         externalSymlinks: files.externalSymlinks,
         ignoredFolders: files.ignoredFolders,
+        partialFolders: files.partialFolders,
         hideIgnored,
         folderReads: folderReads[root.path] ?? NO_READS,
       })
@@ -359,6 +400,13 @@ export function MultiRootFileTree({
     }
     return out
   }, [roots, expanded, byProject, hideIgnored, folderReads])
+  const truncatedRoots = useMemo(() => {
+    const names: string[] = []
+    for (const root of roots) {
+      if (byProject[root.path]?.truncated) names.push(root.label)
+    }
+    return names
+  }, [roots, byProject])
   const [externalNoticeOpen, setExternalNoticeOpen] = useState(false)
 
   const openKey = openTarget?.entryKey ?? null
@@ -384,7 +432,7 @@ export function MultiRootFileTree({
     setScrollFolderKey(null)
     const key = entryKey(root.path, folder)
     const reads = folderReads[root.path] ?? NO_READS
-    if (open && reads[folder]?.status === 'failed') void readIgnored(root.path, folder)
+    if (open && reads[folder]?.status === 'failed') void readLazyFolder(root.path, folder)
     setExpanded((current) => {
       const next = new Set(current)
       if (open) next.add(key)
@@ -467,6 +515,10 @@ export function MultiRootFileTree({
       }}
     >
       <ContextMenuTrigger className="kp-tree select-none" onContextMenu={onContextMenu}>
+        <TruncatedListNotice
+          truncated={truncatedRoots.length > 0}
+          truncatedRoots={truncatedRoots}
+        />
         <VirtualRows
           count={rows.length}
           scrollTo={scrollTo}

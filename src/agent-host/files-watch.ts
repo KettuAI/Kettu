@@ -188,6 +188,7 @@ class FolderWatch {
     for (const file of list.paths) addParents(file)
     for (const file of list.ignored ?? []) addParents(file)
     for (const folder of list.ignoredFolders ?? []) addParents(folder)
+    for (const folder of list.partialFolders ?? []) addParents(folder)
     for (const folder of list.folders) {
       folders.add(folder)
       addParents(folder)
