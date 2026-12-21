@@ -1339,6 +1339,7 @@
     "moreBots": "More Bots…",
     "botTarget": "Bot: {{name}}",
     "botOnHost": "Bot: {{name}} on {{host}}",
+    "pinned": "Pinned",
     "recent": "Recent",
     "noMatchingProjects": "No matching projects",
     "noMatchingTargets": "No matching projects or Bots",
