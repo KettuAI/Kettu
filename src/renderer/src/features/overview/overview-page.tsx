@@ -67,6 +67,11 @@ import {
   type OverviewUndoFailure,
   type OverviewUndoTarget,
 } from '@shared/home-inbox'
+import {
+  createImeCompositionGuard,
+  isImeComposingKeyEvent,
+  resolveOverviewBlockingCardCaptureKey,
+} from '@shared/ime-guard'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { useRefresh } from '@renderer/components/refresh'
@@ -289,6 +294,7 @@ export default function OverviewPage() {
   const [undoing, setUndoing] = useState(false)
   const [narrow, setNarrow] = useState(false)
   const [narrowView, setNarrowView] = useState<'list' | 'detail'>('list')
+  const [enlargedDecisionIme] = useState(createImeCompositionGuard)
 
   const rootRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -1498,7 +1504,7 @@ export default function OverviewPage() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      if (event.defaultPrevented || isImeComposingKeyEvent(event)) return
       const view = useViewStore.getState()
       if (
         view.main.kind !== 'overview' ||
@@ -2381,6 +2387,9 @@ export default function OverviewPage() {
                 {enlargedBlockingDecision ? (
                   <div
                     className="k-ov-enlarged-wrap"
+                    onCompositionStart={() => enlargedDecisionIme.onCompositionStart()}
+                    onCompositionEnd={() => enlargedDecisionIme.onCompositionEnd()}
+                    onBlur={() => enlargedDecisionIme.reset()}
                     onClickCapture={(event) => {
                       const btn = (event.target as HTMLElement | null)?.closest('button')
                       if (btn?.closest('.ks-dec__actions')) {
@@ -2388,7 +2397,12 @@ export default function OverviewPage() {
                       }
                     }}
                     onKeyDownCapture={(event) => {
-                      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+                      if (
+                        resolveOverviewBlockingCardCaptureKey(event, {
+                          isDecision: true,
+                          imeGuard: enlargedDecisionIme,
+                        }) === 'acted'
+                      ) {
                         markActed(enlargedBlockingDecision.item)
                       }
                     }}

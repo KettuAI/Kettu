@@ -10,6 +10,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
+import { createImeCompositionGuard, resolvePlanCardNoteKey } from '@shared/ime-guard'
 import { foldBulk } from '@shared/search-fold'
 import type { ConfigOption, ToolEntry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
@@ -159,6 +160,7 @@ export function PlanCard({
     () => (choices.find((o) => o.preferred) ?? choices[0])?.id ?? '',
   )
   const [note, setNote] = useState('')
+  const [noteIme] = useState(createImeCompositionGuard)
   const findReveal = useFindReveal(sessionId, entry.id)
   const revealNonce = findReveal?.nonce ?? 0
   const shouldShowFullPlan = (words: readonly string[]): boolean => {
@@ -289,24 +291,21 @@ export function PlanCard({
                     placeholder={t('planCard.keepPlanning', { agent: agentName })}
                     aria-label={keepOption.name}
                     onChange={(event) => setNote(event.target.value)}
+                    onBlur={() => noteIme.reset()}
+                    onCompositionStart={() => noteIme.onCompositionStart()}
+                    onCompositionEnd={() => noteIme.onCompositionEnd()}
                     onKeyDown={(event) => {
-                      // Esc leaves the field rather than sending a half-written note.
-                      if (event.key === 'Escape') {
+                      const action = resolvePlanCardNoteKey(event, { imeGuard: noteIme })
+                      if (action === 'blur') {
+                        // Esc leaves the field rather than sending a half-written note.
                         event.stopPropagation()
                         event.currentTarget.blur()
                         return
                       }
-                      if (
-                        event.key !== 'Enter' ||
-                        event.metaKey ||
-                        event.ctrlKey ||
-                        event.nativeEvent.isComposing ||
-                        event.keyCode === 229
-                      ) {
-                        return
+                      if (action === 'submit') {
+                        event.preventDefault()
+                        if (note.trim()) keepPlanning()
                       }
-                      event.preventDefault()
-                      if (note.trim()) keepPlanning()
                     }}
                   />
                 )}

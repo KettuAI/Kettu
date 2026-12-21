@@ -9,6 +9,11 @@ import {
 import type { TFunction } from 'i18next'
 import { getDomain } from 'tldts'
 import { useTranslation } from 'react-i18next'
+import {
+  createImeCompositionGuard,
+  shouldBlurFieldOnEscape,
+  type ImeCompositionGuard,
+} from '@shared/ime-guard'
 import type { FormField, FormValues, PendingElicitation, ToolEntry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -33,11 +38,12 @@ import { useAnswering } from './use-answering'
 const SEGMENTED_MAX = 5
 
 /** A form's own Esc leaves the field, so it never declines the request on its card. */
-function keepEscape(event: KeyboardEvent<HTMLDivElement>) {
-  const target = event.target as HTMLElement
-  if (event.key !== 'Escape' || !target.closest('input, textarea, [role="combobox"]')) return
+function keepEscape(event: KeyboardEvent<HTMLDivElement>, imeGuard: ImeCompositionGuard) {
+  const target = event.target as HTMLElement | null
+  const inEditableField = Boolean(target?.closest('input, textarea, [role="combobox"]'))
+  if (!shouldBlurFieldOnEscape(event, { inEditableField, imeGuard })) return
   event.stopPropagation()
-  target.blur()
+  target?.blur()
 }
 
 /** The address a link goes to, http and https only; null for anything else. */
@@ -350,6 +356,7 @@ function FormCard({
   const permission = entry.permission!
   const [draft, setDraft] = useState(() => startValues(request.fields))
   const [tried, setTried] = useState(false)
+  const [formIme] = useState(createImeCompositionGuard)
   const targetSessionId = respondSessionId ?? sessionId
   const { answering, error, away, send } = useAnswering(sessionId, targetSessionId)
   const body = useRef<HTMLDivElement>(null)
@@ -379,7 +386,14 @@ function FormCard({
   return (
     <div ref={ref} data-entry-id={entry.id} className={cn('min-w-0', className)}>
       <ProtectedSurface surface="permission" scope="thread" elevated>
-        <div ref={body} className="min-w-0" onKeyDownCapture={keepEscape}>
+        <div
+          ref={body}
+          className="min-w-0"
+          onCompositionStart={() => formIme.onCompositionStart()}
+          onCompositionEnd={() => formIme.onCompositionEnd()}
+          onBlur={() => formIme.reset()}
+          onKeyDownCapture={(event) => keepEscape(event, formIme)}
+        >
           <ApprovalCard
             className="ks-plan"
             title={request.server}
