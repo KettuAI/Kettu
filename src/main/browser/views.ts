@@ -55,6 +55,7 @@ import { forwardedKey } from '../artifacts/guards'
 import { limitBroadcasts } from '../events'
 import { sendEvent } from '../events'
 import { createLogger } from '../log'
+import { isAuxiliaryWindow } from '../window'
 import { notifyWindowChildBlur, notifyWindowChildFocus } from '../window-focus'
 import type { AllowedSites } from '@shared/ipc'
 import {
@@ -1294,7 +1295,7 @@ export class BrowserViews {
    * 并销毁不再需要的隐藏宿主窗口。
    */
   attachWindow(window: BrowserWindow): void {
-    if (window.isDestroyed()) return
+    if (isAuxiliaryWindow(window)) return
     this.syncHostFocus(window)
     let moved = false
     this.preservingHostFocus(window, () => {

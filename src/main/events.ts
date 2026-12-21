@@ -32,17 +32,23 @@ export function broadcast<C extends IpcEventChannel>(
   payload: IpcEventContract[C],
 ): void {
   for (const window of BrowserWindow.getAllWindows()) {
+    if (window.isDestroyed()) continue
     if (isOverlayWindow(window) || isHiddenBrowserHostWindow(window) || isDevToolsWindow(window)) {
       continue
     }
-    if (limited.get(window.webContents)?.has(channel) === false) continue
-    sendEvent(window.webContents, channel, payload)
+    const contents = window.webContents
+    if (!contents || contents.isDestroyed()) continue
+    if (limited.get(contents)?.has(channel) === false) continue
+    sendEvent(contents, channel, payload)
   }
 }
 
 /** Brings a window forward and sends it a command once its page has loaded. */
 export function sendCommand(command: AppCommand): void {
-  const { webContents } = showMainWindow()
+  const window = showMainWindow()
+  if (window.isDestroyed()) return
+  const { webContents } = window
+  if (webContents.isDestroyed()) return
   if (webContents.isLoadingMainFrame()) {
     webContents.once('did-finish-load', () => sendEvent(webContents, 'app:command', command))
   } else {

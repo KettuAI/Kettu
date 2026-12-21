@@ -320,10 +320,8 @@ import {
   createMainWindow,
   currentWindow,
   isAppHidden,
-  isDevToolsWindow,
-  isHiddenBrowserHostWindow,
+  isAuxiliaryWindow,
   isHiddenOnClose,
-  isOverlayWindow,
   reloadMainWindow,
   setBeforeShowWindow,
   setWindowHistoryHandler,
@@ -3567,13 +3565,9 @@ async function start(): Promise<void> {
   })
 
   app.on('browser-window-created', (_, window) => {
-    // 跳过离屏缩略图窗口、Computer use 悬浮覆盖层及后台内置浏览器隐藏宿主窗口
-    if (
-      window.webContents.isOffscreen() ||
-      isOverlayWindow(window) ||
-      isHiddenBrowserHostWindow(window) ||
-      isDevToolsWindow(window)
-    ) {
+    // Skip offscreen windows, the menu bar tray panel, computer-use overlays, hidden browser hosts,
+    // and detached DevTools windows.
+    if (isAuxiliaryWindow(window)) {
       return
     }
     // 真实主窗口打开后，将后台隐藏宿主窗口中存活的内置浏览器视图平滑迁回可见窗口

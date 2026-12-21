@@ -25,15 +25,18 @@ const mocks = vi.hoisted(() => {
     state: UtilityHostState = 'idle'
     init: MainToDeviceHost | null = null
     inits: MainToDeviceHost[] = []
+    touchCount = 0
 
     constructor(readonly config: UtilityHostConfig<MainToDeviceHost, DeviceHostToMain>) {
       instances.push(this)
     }
 
-    touch(): void {}
+    touch(): void {
+      this.touchCount += 1
+    }
 
     start(): void {
-      if (this.state === 'starting' || this.state === 'ready') return
+      if (this.state === 'starting' || this.state === 'ready' || this.state === 'stopping') return
       this.state = 'starting'
       this.init = this.config.initMessage()
       this.inits.push(this.init)
@@ -281,6 +284,92 @@ describe('DeviceHost offline sessions-ended buffering and startup reconcile (#66
       answer: { result: { text: 'Closed.' } },
     })
     await close2
+    expect(host.config.isIdle?.()).toBe(true)
+  })
+
+  it('tracks open remote device ports and re-enables idle shutdown when all close (#8317)', () => {
+    const deviceHost = new DeviceHost({ allowDevices: () => true })
+    const host = mocks.instances[0]!
+
+    const port1 = deviceHost.connectDevice({ id: 'dev-1', name: 'Phone 1' })
+    expect(port1).not.toBeNull()
+    host.becomeReady()
+    const port2 = deviceHost.connectDevice({ id: 'dev-2', name: 'Phone 2' })
+    expect(port2).not.toBeNull()
+
+    const connects = host.posted.filter(
+      (m): m is Extract<MainToDeviceHost, { type: 'device-host:connect' }> =>
+        m.type === 'device-host:connect',
+    )
+    expect(connects).toHaveLength(2)
+    const id1 = connects[0]!.devicePortId!
+    const id2 = connects[1]!.devicePortId!
+
+    expect(host.config.isIdle?.()).toBe(false)
+
+    // Closing the first device port leaves the second open.
+    const touchesBefore = host.touchCount
+    host.emit({ type: 'device-host:device-port-closed', devicePortId: id1 })
+    expect(host.touchCount).toBe(touchesBefore)
+    expect(host.config.isIdle?.()).toBe(false)
+
+    // Duplicate close for id1 is ignored.
+    host.emit({ type: 'device-host:device-port-closed', devicePortId: id1 })
+    expect(host.config.isIdle?.()).toBe(false)
+
+    // Closing the second device port allows idle shutdown and refreshes the idle timer.
+    host.emit({ type: 'device-host:device-port-closed', devicePortId: id2 })
+    expect(host.touchCount).toBe(touchesBefore + 1)
+    expect(host.config.isIdle?.()).toBe(true)
+  })
+
+  it('ignores stale close events after setAllowDevices(false) and preserves queued ports across idle respawn (#8317)', () => {
+    const deviceHost = new DeviceHost({ allowDevices: () => true })
+    const host = mocks.instances[0]!
+
+    deviceHost.connectDevice({ id: 'dev-old', name: 'Old Phone' })
+    host.becomeReady()
+    const oldId = host.posted.find(
+      (m): m is Extract<MainToDeviceHost, { type: 'device-host:connect' }> =>
+        m.type === 'device-host:connect',
+    )!.devicePortId!
+    expect(host.config.isIdle?.()).toBe(false)
+
+    // Disabling device access clears active ports and allows idle shutdown.
+    deviceHost.setAllowDevices(false)
+    expect(host.config.isIdle?.()).toBe(true)
+
+    // Re-enabling and connecting a new device must not be cleared by a delayed close from oldId.
+    deviceHost.setAllowDevices(true)
+    deviceHost.connectDevice({ id: 'dev-new', name: 'New Phone' })
+    const newId = host.posted
+      .filter(
+        (m): m is Extract<MainToDeviceHost, { type: 'device-host:connect' }> =>
+          m.type === 'device-host:connect',
+      )
+      .at(-1)!.devicePortId!
+    host.emit({ type: 'device-host:device-port-closed', devicePortId: oldId })
+    expect(host.config.isIdle?.()).toBe(false)
+
+    host.emit({ type: 'device-host:device-port-closed', devicePortId: newId })
+    expect(host.config.isIdle?.()).toBe(true)
+
+    // Queued device ports during `stopping` survive an idle respawn and release once closed.
+    host.state = 'stopping'
+    const queued = deviceHost.connectDevice({ id: 'dev-queued', name: 'Queued Phone' })
+    expect(queued).not.toBeNull()
+    host.exit(true, 'idle')
+    host.state = 'starting'
+    host.becomeReady()
+    const queuedId = host.posted
+      .filter(
+        (m): m is Extract<MainToDeviceHost, { type: 'device-host:connect' }> =>
+          m.type === 'device-host:connect',
+      )
+      .at(-1)!.devicePortId!
+    expect(host.config.isIdle?.()).toBe(false)
+
+    host.emit({ type: 'device-host:device-port-closed', devicePortId: queuedId })
     expect(host.config.isIdle?.()).toBe(true)
   })
 })

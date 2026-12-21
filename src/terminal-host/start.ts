@@ -30,6 +30,7 @@ export interface StartedTerminalHost {
     port: PortChannel<FromPort<TerminalEvent>>,
     windowId: number,
     device?: PortDevice | null,
+    devicePortId?: number,
   ): void
 }
 
@@ -135,7 +136,12 @@ export function startTerminalHost(
         'terminals.takeOver': (_, params) => terminals.takeOver(params.id),
         'terminals.handBack': (_, params) => terminals.handBack(params.id),
       },
-      (port) => terminals.detach(port),
+      (port, devicePortId) => {
+        terminals.detach(port)
+        if (!shuttingDown && devicePortId !== undefined) {
+          send({ type: 'terminal-host:device-port-closed', devicePortId })
+        }
+      },
       warn,
     )
     send({ type: 'terminal-host:ready' })
@@ -223,9 +229,15 @@ export function startTerminalHost(
   })
 
   return {
-    connect: (port, windowId, device = null) => {
-      if (!shuttingDown && server) server.attach(port, windowId, device)
-      else port.close()
+    connect: (port, windowId, device = null, devicePortId) => {
+      if (!shuttingDown && server) {
+        server.attach(port, windowId, device, devicePortId)
+        return
+      }
+      port.close()
+      if (!shuttingDown && devicePortId !== undefined) {
+        send({ type: 'terminal-host:device-port-closed', devicePortId })
+      }
     },
   }
 }

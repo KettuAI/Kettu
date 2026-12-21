@@ -587,6 +587,8 @@ export class Hosts {
             terminals: Array.isArray(message.terminals) ? message.terminals : [],
             covered: true,
           })
+        } else if (message.type === 'terminal-host:device-port-closed') {
+          // Desktop idle shutdown tracking only; daemon keeps socket-backed hosts running.
         } else {
           log.warn(`Ignored terminal host message "${message.type}"`)
         }
@@ -650,6 +652,8 @@ export class Hosts {
           ) {
             this.runDeviceLeaseReconcile(requestId, sessionIds)
           }
+        } else if (message.type === 'device-host:device-port-closed') {
+          // Desktop idle shutdown tracking only; daemon keeps socket-backed hosts running.
         } else {
           log.warn(`Ignored device host message "${(message as { type: string }).type}"`)
         }
