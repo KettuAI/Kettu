@@ -28,6 +28,7 @@ export function useSignOut(
         body={t('get.signOut.body', { name: server.title })}
         sub={account ?? undefined}
         confirm={t('get.signOut.confirm')}
+        surface="sign-in"
         action={() => disconnectServer(scope, server)}
       />
     ),

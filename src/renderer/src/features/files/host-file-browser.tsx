@@ -1168,6 +1168,8 @@ export function HostFileBrowserDialog({
         </DialogContent>
       </Dialog>
       <AlertDialog
+        protected
+        surface="confirm"
         open={permanentDelete !== null}
         onOpenChange={(next) => {
           if (!next) setPermanentDelete(null)

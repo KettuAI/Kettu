@@ -664,6 +664,8 @@ function MultiRelayCard() {
 
       {!readOnly && (
         <AlertDialog
+          protected
+          surface="confirm"
           open={confirmRemove !== null}
           onOpenChange={(open) => !open && settleRemove(false)}
         >

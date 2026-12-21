@@ -543,7 +543,7 @@ export function ResetRemote() {
       <DangerButton busy={busy} disabled={!on} onClick={() => setOpen(true)}>
         {t('remote.reset.button')}
       </DangerButton>
-      <AlertDialog open={open} onOpenChange={setOpen}>
+      <AlertDialog protected surface="confirm" open={open} onOpenChange={setOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('remote.reset.title')}</AlertDialogTitle>

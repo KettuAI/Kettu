@@ -145,7 +145,7 @@ const GRADIENT_TARGET_ENTRIES: Readonly<
         "[data-kettu-slot='tooltip'], .kettu-agent-picker__rtip, .kmp-tip, .kp-sel-pills, .bg-tooltip-bg",
     },
   ],
-  toast: [{ selector: '.bg-toast, .k-arts__bulk, .kfc-sel-pop' }],
+  toast: [{ selector: '.bg-toast, .k-arts__bulk, .kfc-sel-pop, .ui-ts .ui-ts__card' }],
   scrim: [
     {
       selector:

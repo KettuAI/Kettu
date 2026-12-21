@@ -78,7 +78,7 @@ export function ReplaceDialog({
 }) {
   const { t } = useTranslation(['settings', 'common'])
   return (
-    <AlertDialog surface="install" open={open} onOpenChange={onOpenChange}>
+    <AlertDialog protected surface="install" open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>

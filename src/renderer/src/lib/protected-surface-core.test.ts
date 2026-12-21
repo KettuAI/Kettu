@@ -6,7 +6,6 @@ import {
   isNodeInsideProtectedContainers,
   onProtectedOverlayChange,
   queryProtectedOverlayLayers,
-  registerOverlayShadowRoot,
   registerProtectedSurface,
 } from './protected-surface'
 import {
@@ -64,6 +63,15 @@ body::after {
   z-index: 2147483647 !important;
   background: rgb(220 0 80 / 95%) !important;
   color: #ffffff !important;
+  pointer-events: auto !important;
+}
+[data-kettu-slot='toast'] {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  z-index: 2147483647 !important;
+  background: rgb(220 0 80 / 95%) !important;
   pointer-events: auto !important;
 }
 [data-kettu-protected],
@@ -512,10 +520,10 @@ describe('createTopLayerCoordinator', () => {
     }
   }
 
-  it('enforces Protected Modal > Modal > Toaster > Popover > ElevatedInline regardless of activation order', () => {
+  it('enforces Protected Modal > Modal > Popover > ElevatedInline > Toaster regardless of activation order', () => {
+    expect(TOP_LAYER_TIER_RANK.toast).toBeLessThan(TOP_LAYER_TIER_RANK['elevated-inline'])
     expect(TOP_LAYER_TIER_RANK['elevated-inline']).toBeLessThan(TOP_LAYER_TIER_RANK.popover)
-    expect(TOP_LAYER_TIER_RANK.popover).toBeLessThan(TOP_LAYER_TIER_RANK.toast)
-    expect(TOP_LAYER_TIER_RANK.toast).toBeLessThan(TOP_LAYER_TIER_RANK.modal)
+    expect(TOP_LAYER_TIER_RANK.popover).toBeLessThan(TOP_LAYER_TIER_RANK.modal)
     expect(TOP_LAYER_TIER_RANK.modal).toBeLessThan(TOP_LAYER_TIER_RANK['protected-modal'])
 
     const env = createFakeBrowserTopLayer()
@@ -525,52 +533,56 @@ describe('createTopLayerCoordinator', () => {
     const settingsModal = { name: 'settings-modal', connected: true }
     const protectedModal = { name: 'protected-modal', connected: true }
 
-    // Open in reverse / mixed order: modal first, then toast, then approval card, then popover, then protected modal.
+    // Open in reverse / mixed order: modal first, then approval card, then toast, then popover, then protected modal.
     env.coordinator.activate({ id: 'settings', handle: settingsModal, tier: 'modal' })
-    env.coordinator.activate({ id: 'toast', handle: toast, tier: 'toast' })
     env.coordinator.activate({ id: 'approval', handle: approval, tier: 'elevated-inline' })
+    env.coordinator.activate({ id: 'toast', handle: toast, tier: 'toast' })
     env.coordinator.activate({ id: 'menu', handle: composerMenu, tier: 'popover' })
     env.coordinator.activate({ id: 'confirm', handle: protectedModal, tier: 'protected-modal' })
 
     expect(env.stackNames()).toEqual([
+      'toast',
       'approval',
       'composer-menu',
-      'toast',
       'settings-modal',
       'protected-modal',
     ])
     expect(env.coordinator.orderedIds()).toEqual([
+      'toast',
       'approval',
       'menu',
-      'toast',
       'settings',
       'confirm',
     ])
   })
 
-  it('re-promotes only displaced upper tiers and leaves zero idle entries after deactivation', () => {
+  it('re-promotes only displaced upper tiers and keeps elevated trust cards above newly opened toasts', () => {
     const env = createFakeBrowserTopLayer()
+    const toast = { name: 'toast', connected: true }
     const approval = { name: 'approval', connected: true }
     const menu = { name: 'menu', connected: true }
-    const toast = { name: 'toast', connected: true }
 
+    env.coordinator.activate({ id: 'toast', handle: toast, tier: 'toast' })
     env.coordinator.activate({ id: 'approval', handle: approval, tier: 'elevated-inline' })
     env.coordinator.activate({ id: 'menu', handle: menu, tier: 'popover' })
-    env.coordinator.activate({ id: 'toast', handle: toast, tier: 'toast' })
     // Activating strictly upward never requires any re-promotion.
     expect(env.repromoted).toEqual([])
-    expect(env.stackNames()).toEqual(['approval', 'menu', 'toast'])
+    expect(env.stackNames()).toEqual(['toast', 'approval', 'menu'])
 
-    // Mounting a second inline approval card below menu + toast only re-promotes menu and toast.
+    // Mounting a second inline approval card below menu only re-promotes menu, not toast.
     const approval2 = { name: 'approval-2', connected: true }
     env.coordinator.activate({ id: 'approval-2', handle: approval2, tier: 'elevated-inline' })
-    expect(env.stackNames()).toEqual(['approval', 'approval-2', 'menu', 'toast'])
-    expect(env.repromoted).toEqual(['menu', 'toast'])
+    expect(env.stackNames()).toEqual(['toast', 'approval', 'approval-2', 'menu'])
+    expect(env.repromoted).toEqual(['menu'])
 
     // Closing menu and toast removes them from the native Top Layer completely.
     env.coordinator.deactivate('menu')
     env.coordinator.deactivate('toast')
     expect(env.stackNames()).toEqual(['approval', 'approval-2'])
+
+    // Re-opening a toast while elevated cards are active keeps both trust cards above the toast.
+    env.coordinator.activate({ id: 'toast', handle: toast, tier: 'toast' })
+    expect(env.stackNames()).toEqual(['toast', 'approval', 'approval-2'])
   })
 
   it('keeps modal-owned inline surfaces and popovers above their owning modal but below newer or protected modals', () => {
@@ -609,8 +621,8 @@ describe('createTopLayerCoordinator', () => {
     env.coordinator.activate({ id: 'secret-dialog', handle: secretDialog, tier: 'protected-modal' })
 
     expect(env.stackNames()).toEqual([
-      'page-approval',
       'toast',
+      'page-approval',
       'settings-modal',
       'settings-account-card',
       'settings-select',
@@ -664,7 +676,7 @@ describe('createTopLayerCoordinator', () => {
       'update-review-popover',
     ])
 
-    // Higher tiers still stay above the promoted popover.
+    // Toasts stay beneath elevated cards; higher modal tiers stay above the promoted popover.
     env.coordinator.activate({ id: 'toast', handle: toast, tier: 'toast' })
     env.coordinator.activate({ id: 'modal', handle: modal, tier: 'modal' })
     env.coordinator.activate({
@@ -673,11 +685,11 @@ describe('createTopLayerCoordinator', () => {
       tier: 'protected-modal',
     })
     expect(env.stackNames()).toEqual([
+      'toast',
       'older-update-card',
       'newer-approval-card',
       'later-approval-card',
       'update-review-popover',
-      'toast',
       'modal',
       'protected-modal',
     ])
@@ -1473,7 +1485,6 @@ describe('browser overlay cover detection inside inline/elevated protected shado
       attrs: { 'data-overlay-layer': '' },
       rect: { left: 280, top: 420, right: 650, bottom: 660, width: 370, height: 240 },
     })
-    const toastShadowRoot = makeEl()
 
     let notifyCount = 0
     const unsubNotify = onProtectedOverlayChange(() => {
@@ -1487,15 +1498,13 @@ describe('browser overlay cover detection inside inline/elevated protected shado
       kind: 'update',
       mode: 'inline',
     })
-    const unregToast = registerOverlayShadowRoot(toastShadowRoot as unknown as ShadowRoot)
 
     try {
-      expect(notifyCount).toBe(2)
+      expect(notifyCount).toBe(1)
       expect(queryProtectedOverlayLayers('[data-overlay-layer]')).toContain(
         reviewPopover as unknown as Element,
       )
       expect(getProtectedOverlayRoots()).toContain(shadowRootEl as unknown as ParentNode)
-      expect(getProtectedOverlayRoots()).toContain(toastShadowRoot as unknown as ParentNode)
 
       // Unpositioned (positioner opacity: 0) does not falsely cover the browser pane yet.
       expect(covers(browserArea as unknown as Element, fakeDoc)).toBe(false)
@@ -1508,11 +1517,10 @@ describe('browser overlay cover detection inside inline/elevated protected shado
       reviewPopover.attrs.set('data-closed', '')
       expect(covers(browserArea as unknown as Element, fakeDoc)).toBe(false)
     } finally {
-      unregToast()
       unregInline()
       unsubNotify()
     }
-    expect(notifyCount).toBe(4)
+    expect(notifyCount).toBe(2)
   })
 
   it('tracks protected shadow roots, shadow popovers, and positioner mutations in observeOverlayGeometry()', () => {

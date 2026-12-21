@@ -402,4 +402,51 @@ describe('resolvePreviewColors and resolveThemeColors (#8070)', () => {
     expect(resolved['pane-asks']).toBe('#6f4d69')
     expect(resolved['composer-ultra-text']).toBe('#6f4d69')
   })
+
+  it('derives toast-* tokens from the theme surface palette only when bg-surface is set and toast is omitted', () => {
+    const tinted = resolveThemeColors(
+      {
+        'bg-surface': '#eceff4',
+        'text-primary': '#2e3440',
+        'text-tertiary': '#4c566a',
+        success: '#576f41',
+        warning: '#816424',
+        info: '#42638c',
+      },
+      LIGHT_BUILTIN,
+    )
+    expect(tinted.toast).toBe('#eceff4')
+    expect(tinted['toast-foreground']).toBe('#2e3440')
+    expect(tinted['toast-muted']).toBe('#4c566a')
+    expect(tinted['toast-success']).toBe('#576f41')
+    expect(tinted['toast-warning']).toBe('#816424')
+    expect(tinted['toast-info']).toBe('#42638c')
+
+    // Explicit toast color keeps its own polarity instead of inheriting light text-primary.
+    const customToast = resolveThemeColors(
+      {
+        'bg-surface': '#ffffff',
+        'text-primary': '#1c1b18',
+        toast: '#221144',
+        'toast-foreground': '#f7eefc',
+      },
+      LIGHT_BUILTIN,
+    )
+    expect(customToast.toast).toBe('#221144')
+    expect(customToast['toast-foreground']).toBe('#f7eefc')
+
+    // Minimal theme omitting bg-surface keeps the built-in toast pair intact.
+    const minimal = resolveThemeColors(
+      {
+        'bg-app': '#fff8ee',
+        'text-primary': '#221a10',
+      },
+      builtinPalette({
+        toast: '#161c24',
+        'toast-foreground': '#e9edf2',
+      }),
+    )
+    expect(minimal.toast).toBe('#161c24')
+    expect(minimal['toast-foreground']).toBe('#e9edf2')
+  })
 })

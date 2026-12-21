@@ -821,7 +821,7 @@ function UpdateHostRelay({ host }: { host: HostStatus }) {
       <SetButton ref={trigger} onClick={() => onOpenChange(true)}>
         {t('hosts.page.updateRelay.button')}
       </SetButton>
-      <Dialog open={open} onOpenChange={onOpenChange}>
+      <Dialog protected surface="sign-in" open={open} onOpenChange={onOpenChange}>
         <SettingsDialogContent finalFocus={trigger}>
           <UpdateHostRelayFlow key={round} host={host} open={open} onDone={() => setOpen(false)} />
         </SettingsDialogContent>
@@ -1136,7 +1136,7 @@ function RemoveHost({ host }: { host: HostStatus }) {
       <DangerButton busy={busy} onClick={() => setOpen(true)}>
         {t('hosts.page.remove.button')}
       </DangerButton>
-      <AlertDialog open={open} onOpenChange={setOpen}>
+      <AlertDialog protected surface="confirm" open={open} onOpenChange={setOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('hosts.page.remove.title', { name })}</AlertDialogTitle>

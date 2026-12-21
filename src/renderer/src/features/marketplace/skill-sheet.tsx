@@ -67,6 +67,7 @@ function SkillSheet({
   return (
     <Dialog
       protected
+      surface="install"
       open
       onOpenChange={(open) => {
         if (!open) onDone()

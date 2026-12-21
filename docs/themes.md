@@ -12,6 +12,7 @@ This reference documents the tokens and stable DOM selectors exposed by the Kett
 - **Reduce motion wins over themes**: When the operating system enables `prefers-reduced-motion: reduce` or the user sets Settings > Appearance > Reduce motion to `always`, Kettu forces `--motion-scale: 0` and `--motion-none: on` with `!important` and disables JavaScript-driven transitions and animations.
 - **Reduce transparency wins over themes**: When the operating system enables `prefers-reduced-transparency: reduce`, Kettu forces every `--blur-*` token to `0px`, disables `backdrop-filter`, and flattens translucent sidebar, popover, and dialog backgrounds to opaque colors.
 - **Brand marks stay outside themes**: Kettu's app mark (`--app-mark`, `--app-mark-tile`, `--kettu-tile`) and each agent's brand colors (`--brand-*`) are intentionally excluded from `THEME_TOKENS` and `THEME_VALUE_TOKENS`.
+- **Trust surfaces stay in the built-in theme**: Permission and command approvals, install and publish confirmations, plugin permission consent, sign-in and secret entry, delete confirmations, update and install-source prompts, theme error notices, and "Restore default appearance" render in the built-in theme (following only light/dark color mode) inside an isolated Shadow DOM layer above anything themeable. Toasts and non-trust confirmations (archive, discard, undo, unsaved changes, and similar) render in the theme layer and take theme tokens, fonts, and `theme.css`.
 - **All other interface colors derive from theme tokens**: Every other custom property in `tokens.css` is either a documented token in `THEME_TOKENS` / `THEME_VALUE_TOKENS` or derived from one via `color-mix()` or relative colors (`rgb(from ...)` / `oklch(from ...)`), enforced by `pnpm lint`. Palette-only themes therefore theme the whole interface cohesively without specifying every area token.
 - **Component slots fall back to the theme palette**: Every component-slot and area color token defaults to the semantic palette token it derives from, so themes that only define base palette tokens stay cohesive automatically.
 - **Mobile client compatibility**: Mobile clients ignore desktop/web-specific color tokens they do not consume (such as menu bar tray panel, embedded renderer, onboarding, or desktop pane tokens) and fall back to each platform's built-in colors.
@@ -250,6 +251,14 @@ Each component slot exposes both non-color geometry tokens (`THEME_VALUE_TOKENS`
 - **Color tokens**: `status-dot-running` (`control-on`), `status-dot-active` (`send`), `status-dot-waiting` (`attention-dot`), `status-dot-done` (`success`), `status-dot-error` (`danger`), `status-dot-warning` (`warning`), `status-dot-idle` (`border-strong`), `status-dot-live` (`success`), `status-dot-unread` (`control-on`).
 - **Selectors**: `[data-kettu-slot="status-dot"]` with `[data-status]` where applicable (`running`, `active`, `waiting`, `done`, `error`, `warning`, `idle`, `live`, `unread`).
 
+### 12. Toasts
+
+- **Value tokens**:
+  - `elevation-toast` (`shadow`, default `0 0 0 1px rgb(255 255 255 / 6%), 0 12px 30px -10px rgb(10 16 24 / 50%)`)
+  - `blur-surface` (`length`, `0..40`, default `0`)
+- **Color tokens**: `toast` (fallback `bg-surface` when a theme defines `bg-surface`), `toast-foreground` (`text-primary`), `toast-success` (`success`), `toast-warning` (`warning`), `toast-info` (`info`), `toast-muted` (`text-tertiary`).
+- **Selectors**: `[data-kettu-slot="toast"]` (with `[data-toast-placement="bottom" | "top"]`). Toasts always sit below elevated inline trust cards in the Top Layer so themed toast CSS can never cover trust decisions.
+
 ## Extended Color Tokens (Embedded Renderers and Interface Areas)
 
 All color tokens live in `THEME_TOKENS` (`src/shared/themes.ts`) with light and dark defaults in `src/renderer/src/styles/tokens.css`. Every token below has a palette fallback or `color-mix()` derivation when omitted by a palette-only theme, so themes do not need to define these unless they want finer control. Mobile clients ignore newly added tokens they do not map and fall back to each platform's built-in values.
@@ -422,10 +431,10 @@ Theme stylesheets should target these documented `data-kettu-region` and `data-k
 | `[data-kettu-slot="scrollbar-thumb"]`     | Custom ScrollArea thumb                              | -                                                                                     |
 | `[data-kettu-slot="subagent-result"]`     | Subagent progress card or ended row                  | `[data-state="done" \| "stopped" \| "failed" \| "running" \| "waiting" \| "pending"]` |
 | `[data-kettu-slot="status-dot"]`          | Status indicator dot                                 | `[data-status]`                                                                       |
-| `[data-kettu-slot="dialog"]`              | Dialog popup surface                                 | -                                                                                     |
+| `[data-kettu-slot="dialog"]`              | Dialog or non-trust AlertDialog popup surface        | -                                                                                     |
 | `[data-kettu-slot="popover"]`             | Popover, menu, select, combobox, or hover card popup | -                                                                                     |
 | `[data-kettu-slot="tooltip"]`             | Tooltip popup                                        | -                                                                                     |
-| `[data-kettu-slot="toast"]`               | Toast stack container                                | -                                                                                     |
+| `[data-kettu-slot="toast"]`               | Toast stack container                                | `[data-toast-placement="bottom" \| "top"]`                                            |
 
 ### Example Theme CSS
 

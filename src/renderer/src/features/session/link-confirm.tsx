@@ -112,7 +112,12 @@ export function LinkConfirm({
           ? t('link.alwaysSiteSession', { site })
           : t('link.alwaysSite', { site, browser: browserName })
   return (
-    <AlertDialog surface="permission" open={open} onOpenChange={(next) => !next && onClose()}>
+    <AlertDialog
+      protected
+      surface="permission"
+      open={open}
+      onOpenChange={(next) => !next && onClose()}
+    >
       <AlertDialogContent initialFocus={userinfo ? cancel : confirm}>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('link.title')}</AlertDialogTitle>

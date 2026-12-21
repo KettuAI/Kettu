@@ -759,7 +759,7 @@ function UninstallRow({ status }: { status: AgentStatus }) {
           {t('harnesses.uninstall.button')}
         </DangerButton>
       </RowFrame>
-      <AlertDialog open={open} onOpenChange={setOpen}>
+      <AlertDialog protected surface="confirm" open={open} onOpenChange={setOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>

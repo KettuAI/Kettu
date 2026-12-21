@@ -379,7 +379,12 @@ function DeleteDialog({
     }
   }
   return (
-    <AlertDialog open={dialog !== null} onOpenChange={(open) => !open && onClose()}>
+    <AlertDialog
+      protected
+      surface="confirm"
+      open={dialog !== null}
+      onOpenChange={(open) => !open && onClose()}
+    >
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
@@ -425,7 +430,12 @@ function BatchDeleteDialog({
   }
 
   return (
-    <AlertDialog open={dialog !== null} onOpenChange={(open) => !open && onClose()}>
+    <AlertDialog
+      protected
+      surface="confirm"
+      open={dialog !== null}
+      onOpenChange={(open) => !open && onClose()}
+    >
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('dialog.deleteBatchTitle', { count })}</AlertDialogTitle>
@@ -480,7 +490,12 @@ function BatchEraseDialog({
   }
 
   return (
-    <AlertDialog open={dialog !== null} onOpenChange={(open) => !open && onClose()}>
+    <AlertDialog
+      protected
+      surface="confirm"
+      open={dialog !== null}
+      onOpenChange={(open) => !open && onClose()}
+    >
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
@@ -550,7 +565,12 @@ function EraseDialog({
     }
   }
   return (
-    <AlertDialog open={dialog !== null} onOpenChange={(open) => !open && onClose()}>
+    <AlertDialog
+      protected
+      surface="confirm"
+      open={dialog !== null}
+      onOpenChange={(open) => !open && onClose()}
+    >
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>

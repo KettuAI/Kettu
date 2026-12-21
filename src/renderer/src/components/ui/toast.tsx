@@ -18,17 +18,11 @@ import {
   type ToastId,
   type ToastOptions as AffectToastOptions,
 } from '@renderer/components/affect/toaster'
+import { applyHostTopLayerWrapperStyle } from '@renderer/components/ui/top-layer'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { isComposerMenuOpen, subscribeComposerMenuOpen } from '@renderer/lib/composer-menu-state'
 import {
-  attachProtectedShadowMirror,
-  createProtectedRootElement,
-  hideTopLayer,
-  registerOverlayShadowRoot,
-} from '@renderer/lib/protected-surface'
-import {
   createToastFloorStore,
-  PROTECTED_TOP_LAYER_CLASS,
   resolveToastAnchorLayout,
   resolveToastFloorTop,
   type ToastAnchorLayout,
@@ -137,10 +131,15 @@ export function showToast(
         icon={Alert02Icon}
         strokeWidth={1.9}
         aria-hidden
-        className="size-3.75 text-warning"
+        className="size-3.75 text-toast-warning"
       />
     ) : icon ? (
-      <HugeiconsIcon icon={icon} strokeWidth={1.9} aria-hidden className="size-3.75 text-icon" />
+      <HugeiconsIcon
+        icon={icon}
+        strokeWidth={1.9}
+        aria-hidden
+        className="size-3.75 text-toast-muted"
+      />
     ) : undefined
   return track((settings) => show(title, settings), {
     icon: mark,
@@ -185,14 +184,14 @@ export function undoToast(
         icon={Alert02Icon}
         strokeWidth={1.9}
         aria-hidden
-        className="size-3.75 text-warning"
+        className="size-3.75 text-toast-warning"
       />
     ) : options.icon ? (
       <HugeiconsIcon
         icon={options.icon}
         strokeWidth={1.9}
         aria-hidden
-        className="size-3.75 text-icon"
+        className="size-3.75 text-toast-muted"
       />
     ) : undefined
   const id = show(content.title, {
@@ -252,7 +251,7 @@ export function progressToast(title: string) {
             icon={Alert02Icon}
             strokeWidth={1.9}
             aria-hidden
-            className="size-3.75 text-warning"
+            className="size-3.75 text-toast-warning"
           />
         ),
         action: actionOf(action),
@@ -281,7 +280,7 @@ export function eventToast(
         icon={Alert02Icon}
         strokeWidth={1.9}
         aria-hidden
-        className="size-3.75 text-warning"
+        className="size-3.75 text-toast-warning"
       />
     ) : undefined,
     action: actionOf(action),
@@ -309,7 +308,7 @@ export function noticeToast(
       icon={Alert02Icon}
       strokeWidth={1.9}
       aria-hidden
-      className="size-3.75 text-warning"
+      className="size-3.75 text-toast-warning"
     />
   )
   const id = affectToast(title, {
@@ -408,29 +407,19 @@ function measureToastFloorCandidate(el: HTMLElement): ToastFloorCandidate | null
 interface ToastHostRecord {
   layerId: string
   host: HTMLDivElement
-  topLayer: HTMLDivElement
-  rootEl: HTMLDivElement
-  cleanupMirror: () => void
-  cleanupOverlayRegistry: () => void
 }
 
 function createToastHostRecord(): ToastHostRecord {
   const layerId = nextTopLayerId('host-toast')
   const host = document.createElement('div')
+  host.setAttribute('popover', 'manual')
   host.setAttribute('data-kettu-top-layer', 'toast')
-  const shadowRoot = host.attachShadow({ mode: 'open' })
-  const topLayer = document.createElement('div')
-  topLayer.setAttribute('popover', 'manual')
-  topLayer.className = PROTECTED_TOP_LAYER_CLASS
-  const rootEl = createProtectedRootElement()
-  topLayer.appendChild(rootEl)
-  shadowRoot.appendChild(topLayer)
-  // Mount as a sibling of <body> inside a shadow root so third-party theme CSS cannot stretch the
-  // toast layer across the viewport to cover elevated inline trust cards.
-  document.documentElement.appendChild(host)
-  const cleanupMirror = attachProtectedShadowMirror(shadowRoot, 'overlay', rootEl)
-  const cleanupOverlayRegistry = registerOverlayShadowRoot(shadowRoot)
-  return { layerId, host, topLayer, rootEl, cleanupMirror, cleanupOverlayRegistry }
+  host.className = 'kettu-host-top-layer'
+  applyHostTopLayerWrapperStyle(host)
+  // Mount in Light DOM inside document.body so toasts take theme tokens, fonts, and theme.css
+  // while staying strictly below elevated inline trust cards in the coordinated Top Layer.
+  document.body.appendChild(host)
+  return { layerId, host }
 }
 
 /** The toasts' layer, mounted once at the app's root. */
@@ -449,19 +438,16 @@ export function Toaster() {
   const floorAnimRef = useRef<Animation | null>(null)
 
   useLayoutEffect(() => {
-    if (typeof document === 'undefined') return
+    if (typeof document === 'undefined' || !document.body) return
     const record = createToastHostRecord()
     hostRef.current = record
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- sync shadow portal container lifecycle
-    setPortalRoot(record.rootEl)
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- sync Light DOM portal container lifecycle
+    setPortalRoot(record.host)
     return () => {
       floorAnimRef.current?.cancel()
       floorAnimRef.current = null
       prevLayoutRef.current = null
       deactivateTopLayer(record.layerId)
-      hideTopLayer(record.topLayer)
-      record.cleanupOverlayRegistry()
-      record.cleanupMirror()
       record.host.remove()
       hostRef.current = null
       setPortalRoot(null)
@@ -474,10 +460,9 @@ export function Toaster() {
     const record = hostRef.current
     if (!record) return
     if (shown) {
-      activateTopLayer({ id: record.layerId, element: record.topLayer, tier: 'toast' })
+      activateTopLayer({ id: record.layerId, element: record.host, tier: 'toast' })
     } else {
       deactivateTopLayer(record.layerId)
-      hideTopLayer(record.topLayer)
     }
   }, [shown, portalRoot])
 

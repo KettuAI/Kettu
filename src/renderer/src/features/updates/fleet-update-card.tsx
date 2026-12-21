@@ -913,7 +913,7 @@ export function FleetTaskDialog({
       node.manualCommand ??
       (variant === 'container' ? containerManualUpdateCommand(node.targetVersion) : 'kettu update')
     return (
-      <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <Dialog protected surface="update" open={open} onOpenChange={(next) => !next && onClose()}>
         <DialogContent size="confirm" showCloseButton>
           <DialogHeader>
             <DialogTitle>
@@ -940,7 +940,7 @@ export function FleetTaskDialog({
     const host = node.isSelf ? t('fleet.thisComputer') : node.name
     const version = node.targetVersion ?? ''
     return (
-      <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <Dialog protected surface="update" open={open} onOpenChange={(next) => !next && onClose()}>
         <DialogContent size="confirm" showCloseButton>
           <DialogHeader>
             <DialogTitle>{t('fleet.taskLinkOnlyTitle', { host, version })}</DialogTitle>
@@ -995,7 +995,7 @@ export function FleetTaskDialog({
   const offersNow = Boolean(conf?.choices.includes('now'))
 
   return (
-    <AlertDialog open={open} onOpenChange={(next) => !next && onClose()}>
+    <AlertDialog protected surface="update" open={open} onOpenChange={(next) => !next && onClose()}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>

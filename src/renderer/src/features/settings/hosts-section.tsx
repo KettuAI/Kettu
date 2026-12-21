@@ -258,6 +258,8 @@ export function ConnectPhoneButton() {
       </SetButton>
       <HostScopeContext.Provider value={LOCAL_SCOPE}>
         <Dialog
+          protected
+          surface="sign-in"
           open={open}
           onOpenChange={(next, details) => {
             if (next) return setOpen(true)

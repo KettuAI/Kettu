@@ -84,18 +84,34 @@
 }
 
 .ui-ts.ui-ts {
-  --ui-ts-card: var(--bg-surface);
-  --ui-ts-line: var(--border-subtle);
-  --ui-ts-ink: var(--text-primary);
-  --ui-ts-text: var(--text-secondary);
-  --ui-ts-muted: var(--text-tertiary);
-  --ui-ts-faint: var(--text-disabled);
-  --ui-ts-button: var(--bg-subtle);
-  --ui-ts-button-hover: var(--bg-selected);
-  --ui-ts-hairline: var(--border-default);
-  --ui-ts-success: var(--success);
+  font-family: inherit;
+  --ui-ts-card: var(--toast);
+  --ui-ts-line: color-mix(in srgb, var(--toast-foreground) 12%, transparent);
+  --ui-ts-ink: var(--toast-foreground);
+  --ui-ts-text: color-mix(in srgb, var(--toast-foreground) 80%, var(--toast));
+  --ui-ts-muted: var(--toast-muted);
+  --ui-ts-faint: color-mix(in srgb, var(--toast-muted) 65%, var(--toast));
+  --ui-ts-button: color-mix(in srgb, var(--toast-foreground) 12%, transparent);
+  --ui-ts-button-hover: color-mix(in srgb, var(--toast-foreground) 18%, transparent);
+  --ui-ts-hairline: color-mix(in srgb, var(--toast-foreground) 18%, transparent);
+  --ui-ts-success: var(--toast-success);
   --ui-ts-danger: var(--danger);
+  --ui-ts-shadow: 0 0 0 var(--hairline) var(--ui-ts-line), var(--elevation-toast);
   --ui-ts-focus: color-mix(in srgb, var(--focus) 50%, transparent);
+}
+@container style(--elevation-toast: none) {
+  .ui-ts.ui-ts {
+    --ui-ts-shadow: 0 0 0 var(--hairline) var(--ui-ts-line);
+  }
+}
+@container not style(--blur-surface: 0px) {
+  [data-kettu-slot='toast'] .ui-ts__card {
+    backdrop-filter: blur(var(--blur-surface));
+    -webkit-backdrop-filter: blur(var(--blur-surface));
+  }
+}
+.ui-ts .ui-ts__icon[data-type='info'] {
+  color: var(--toast-info);
 }
 .ui-ts.ui-ts:has([data-multi-action]) {
   --ui-ts-width: 560px;
@@ -129,7 +145,7 @@
   right: -7px;
   left: auto;
   box-shadow:
-    0 0 0 1px var(--border-default),
+    0 0 0 1px var(--ui-ts-line),
     var(--elevation-card);
   transition:
     opacity var(--duration-md) ease,
@@ -161,9 +177,9 @@
 .ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close:focus-visible {
   opacity: 1;
   color: var(--ui-ts-ink);
-  background: var(--ui-ts-button);
+  background: color-mix(in srgb, var(--toast-foreground) 12%, var(--toast));
   box-shadow:
-    0 0 0 1px var(--border-strong),
+    0 0 0 1px color-mix(in srgb, var(--toast-foreground) 24%, transparent),
     var(--elevation-card);
 }
 .ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close:hover .ui-ts__glyph,
@@ -171,7 +187,7 @@
   opacity: 1;
 }
 .ui-ts .ui-ts__toast:not([data-behind]) .ui-ts__close:active {
-  background: color-mix(in srgb, var(--ui-ts-ink) 8%, var(--ui-ts-button));
+  background: color-mix(in srgb, var(--toast-foreground) 18%, var(--toast));
   transform: scale(0.94);
 }
 :root[data-reduce-motion='always'] .ui-ts .ui-ts__close,
@@ -11853,11 +11869,12 @@ li[data-row-exit='dust'] > * {
 /* The model and permission menus open inside the main area, which sits under the toast layer, so
    the toasts step aside while one is open. Maintained via a reference-counted attribute on body
    rather than a body-level :has() selector to avoid full-document style invalidation. */
-body[data-composer-menu-open] .kettu-toasts {
+body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
   opacity: 0;
   visibility: hidden;
 }
 .kettu-toasts {
+  font-family: var(--font-sans);
   transition:
     opacity var(--duration-fast) var(--ease-standard),
     visibility 0s;

@@ -9,9 +9,12 @@ import {
   ProtectedDialogContext,
   ProtectedHostModeContext,
   ProtectedPortalContext,
+  useProtectedContainer,
   useProtectedDialogState,
   useProtectedOverlayContainer,
+  type ProtectedDialogProps,
 } from '@renderer/components/ui/protected-surface'
+import { HostModalLayerContext, useHostModalContainer } from '@renderer/components/ui/top-layer'
 import type { ProtectedSurfaceKind } from '@renderer/lib/protected-surface-core'
 import { useOverlayControl } from '@renderer/stores/back-layers'
 import { useOverlayRoot } from '@renderer/stores/overlays'
@@ -20,17 +23,20 @@ function AlertDialog({
   open,
   defaultOpen,
   onOpenChange,
+  protected: isProtected = false,
   surface = 'confirm',
+  activationKey,
   ...props
-}: AlertDialogPrimitive.Root.Props & {
-  /** Trust category reported on the isolated shadow host. */
-  surface?: ProtectedSurfaceKind
-}) {
+}: AlertDialogPrimitive.Root.Props &
+  ProtectedDialogProps & {
+    /** Promotes the dialog to the top of its layer tier when a new request replaces an open one. */
+    activationKey?: string | number | null
+  }) {
   const ctrl = useOverlayControl(open, defaultOpen, onOpenChange)
   const change = useOverlayRoot(ctrl.open, undefined, ctrl.onOpenChange, { modal: true })
   const state = React.useMemo(
-    () => ({ open: ctrl.open, protected: true, surface }),
-    [ctrl.open, surface],
+    () => ({ open: ctrl.open, protected: isProtected, surface, activationKey }),
+    [ctrl.open, isProtected, surface, activationKey],
   )
   return (
     <ProtectedDialogContext value={state}>
@@ -48,15 +54,33 @@ function AlertDialogTrigger({ ...props }: AlertDialogPrimitive.Trigger.Props) {
   return <AlertDialogPrimitive.Trigger data-slot="alert-dialog-trigger" {...props} />
 }
 
-function AlertDialogPortal({ container, children, ...props }: AlertDialogPrimitive.Portal.Props) {
+function AlertDialogPortal({
+  container,
+  protected: isProtected,
+  surface,
+  children,
+  ...props
+}: AlertDialogPrimitive.Portal.Props & {
+  protected?: boolean
+  surface?: ProtectedSurfaceKind
+}) {
   const dialogState = useProtectedDialogState()
-  const useProtected = container === undefined
+  const outerProtected = useProtectedContainer()
+  const isolate = Boolean(isProtected ?? dialogState?.protected) && container === undefined
+  const hostTopLayer = !isolate && outerProtected === null && container === undefined
+  const resolvedSurface = surface ?? dialogState?.surface ?? 'confirm'
   const overlay = useProtectedOverlayContainer(
-    useProtected,
+    isolate,
     dialogState?.open ?? true,
-    dialogState?.surface ?? 'confirm',
+    resolvedSurface,
+    dialogState?.activationKey,
   )
-  if (useProtected) {
+  const hostModal = useHostModalContainer(
+    hostTopLayer,
+    dialogState?.open ?? true,
+    dialogState?.activationKey,
+  )
+  if (isolate) {
     if (!overlay.container) return null
     return (
       <AlertDialogPrimitive.Portal
@@ -71,8 +95,25 @@ function AlertDialogPortal({ container, children, ...props }: AlertDialogPrimiti
       </AlertDialogPrimitive.Portal>
     )
   }
+  if (hostTopLayer) {
+    if (!hostModal.container) return null
+    return (
+      <AlertDialogPrimitive.Portal
+        data-slot="alert-dialog-portal"
+        container={hostModal.container}
+        {...props}
+      >
+        {hostModal.portalProbe}
+        <HostModalLayerContext value={hostModal.layerId}>{children}</HostModalLayerContext>
+      </AlertDialogPrimitive.Portal>
+    )
+  }
   return (
-    <AlertDialogPrimitive.Portal data-slot="alert-dialog-portal" container={container} {...props}>
+    <AlertDialogPrimitive.Portal
+      data-slot="alert-dialog-portal"
+      container={container ?? outerProtected ?? undefined}
+      {...props}
+    >
       {children}
     </AlertDialogPrimitive.Portal>
   )
@@ -153,6 +194,7 @@ function AlertDialogContent({
       <AlertDialogPrimitive.Popup
         ref={mergeRefs(popupRef, ref)}
         data-slot="alert-dialog-content"
+        data-kettu-slot="dialog"
         data-overlay-layer=""
         data-size={size}
         initialFocus={initialFocus ?? defaultInitialFocus}

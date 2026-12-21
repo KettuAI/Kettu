@@ -78,8 +78,17 @@ export function QuitConfirmView({
         : t('quit.keepRunningSessions', { count: sessions.length })
       : t('quit.keepRunningTerminals', { count: terminals.length })
 
+  const protection =
+    reason === 'update'
+      ? ({ protected: true, surface: 'update' } as const)
+      : ({ protected: false } as const)
+
   return (
-    <AlertDialog open={open} onOpenChange={(next) => !next && !saving && onAnswer(false)}>
+    <AlertDialog
+      {...protection}
+      open={open}
+      onOpenChange={(next) => !next && !saving && onAnswer(false)}
+    >
       <AlertDialogContent
         initialFocus={keepRunning ? keepRef : whenIdle ? waitRef : true}
         className="flex max-h-[calc(100%-64px)] flex-col overflow-hidden"

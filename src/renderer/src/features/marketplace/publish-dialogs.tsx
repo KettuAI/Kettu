@@ -91,6 +91,7 @@ export function ListingDialogs({
         </SettingsDialogContent>
       </Dialog>
       <ConfirmDialog
+        surface="publish"
         open={dialog?.kind === 'delete'}
         onOpenChange={close}
         title={t('published.dialogs.delete.title', { name: listing?.name ?? '' })}
@@ -107,6 +108,7 @@ export function ListingDialogs({
         }}
       />
       <ConfirmDialog
+        surface="publish"
         open={dialog?.kind === 'withdraw'}
         onOpenChange={close}
         title={t('published.dialogs.withdraw.title', {

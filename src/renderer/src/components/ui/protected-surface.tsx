@@ -54,6 +54,19 @@ export {
   useProtectedHostMode,
 }
 
+export type ProtectedDialogProps =
+  | {
+      /** Isolates this dialog in a theme-proof top-layer shadow root. */
+      protected?: false
+      surface?: never
+    }
+  | {
+      /** Isolates this dialog in a theme-proof top-layer shadow root. */
+      protected: true
+      /** Trust category reported on the isolated shadow host. */
+      surface: ProtectedSurfaceKind
+    }
+
 export interface ProtectedDialogState {
   open: boolean
   protected: boolean

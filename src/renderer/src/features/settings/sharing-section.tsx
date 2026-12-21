@@ -226,7 +226,7 @@ export function SharingAccount() {
           {t('sharing.account.remove')}
         </SetButton>
       </span>
-      <AlertDialog open={asking} onOpenChange={setAsking}>
+      <AlertDialog protected surface="confirm" open={asking} onOpenChange={setAsking}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('sharing.account.removeTitle')}</AlertDialogTitle>
@@ -562,7 +562,7 @@ export function PublishedRow({ page, title }: { page: PublishedArtifact; title?:
           button
         )}
       </span>
-      <AlertDialog open={asking} onOpenChange={setAsking}>
+      <AlertDialog protected surface="publish" open={asking} onOpenChange={setAsking}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>

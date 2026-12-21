@@ -172,7 +172,7 @@ export function ForgetHost() {
       <DangerButton busy={busy} onClick={() => setOpen(true)}>
         {t('hosts.web.forget.button')}
       </DangerButton>
-      <AlertDialog open={open} onOpenChange={setOpen}>
+      <AlertDialog protected surface="confirm" open={open} onOpenChange={setOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('hosts.web.forget.title', { name })}</AlertDialogTitle>

@@ -700,7 +700,12 @@ export function WebhookPage({
         </Section>
       </div>
 
-      <AlertDialog open={confirm !== null} onOpenChange={(open) => !open && setConfirm(null)}>
+      <AlertDialog
+        protected
+        surface={confirm === 'rotate' ? 'secret-entry' : 'confirm'}
+        open={confirm !== null}
+        onOpenChange={(open) => !open && setConfirm(null)}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
