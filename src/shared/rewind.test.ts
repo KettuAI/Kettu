@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { canEditAt, hasAgentOutput, isEditablePrompt, isForkRewindBlockedAt } from './rewind'
+import {
+  canEditAt,
+  hasAgentOutput,
+  isEditablePrompt,
+  isForkRewindBlockedAt,
+  userEditPlacement,
+} from './rewind'
 import type { AgentId, StopReason, ThreadEntry } from './thread'
 
 const userEntry = (id = 'e:1', text = 'hello'): ThreadEntry => ({
@@ -196,5 +202,120 @@ describe('Antigravity subagent edit guard (#6243)', () => {
     ])
     expect(canEditAt(afterTakeover, 3, 2, true)).toBe(true)
     expect(canEditAt(afterTakeover, 6, 2, true)).toBe(false)
+  })
+})
+
+describe('userEditPlacement (#8400)', () => {
+  it('hides the hover edit icon when the cancelled last-turn inline Edit button is shown', () => {
+    expect(
+      userEditPlacement({
+        editable: true,
+        lastTurn: true,
+        stopReason: 'cancelled',
+        popoverOpen: false,
+      }),
+    ).toEqual({
+      showCancelledEdit: true,
+      showHoverEdit: false,
+      keepHoverRowOpen: false,
+    })
+
+    // Opening confirmation from the inline Edit button does not pin the hover meta row open.
+    expect(
+      userEditPlacement({
+        editable: true,
+        lastTurn: true,
+        stopReason: 'cancelled',
+        popoverOpen: true,
+      }),
+    ).toEqual({
+      showCancelledEdit: true,
+      showHoverEdit: false,
+      keepHoverRowOpen: false,
+    })
+  })
+
+  it('keeps the hover edit icon on normal editable messages without an inline Edit button', () => {
+    for (const lastTurn of [true, false]) {
+      expect(
+        userEditPlacement({
+          editable: true,
+          lastTurn,
+          stopReason: undefined,
+          popoverOpen: false,
+        }),
+      ).toEqual({
+        showCancelledEdit: false,
+        showHoverEdit: true,
+        keepHoverRowOpen: false,
+      })
+
+      expect(
+        userEditPlacement({
+          editable: true,
+          lastTurn,
+          stopReason: undefined,
+          popoverOpen: true,
+        }),
+      ).toEqual({
+        showCancelledEdit: false,
+        showHoverEdit: true,
+        keepHoverRowOpen: true,
+      })
+    }
+  })
+
+  it('keeps the hover edit icon on earlier cancelled turns and non-cancelled no-reply endings', () => {
+    expect(
+      userEditPlacement({
+        editable: true,
+        lastTurn: false,
+        stopReason: 'cancelled',
+        popoverOpen: true,
+      }),
+    ).toEqual({
+      showCancelledEdit: false,
+      showHoverEdit: true,
+      keepHoverRowOpen: true,
+    })
+
+    const otherReasons: StopReason[] = ['end_turn', 'max_tokens', 'max_turn_requests', 'refusal']
+    for (const stopReason of otherReasons) {
+      expect(
+        userEditPlacement({
+          editable: true,
+          lastTurn: true,
+          stopReason,
+          popoverOpen: false,
+        }),
+      ).toEqual({
+        showCancelledEdit: false,
+        showHoverEdit: true,
+        keepHoverRowOpen: false,
+      })
+    }
+  })
+
+  it('hides both edit entries when the message is not editable and never shows both at once', () => {
+    const reasons: (StopReason | undefined)[] = [
+      undefined,
+      'cancelled',
+      'end_turn',
+      'max_tokens',
+      'max_turn_requests',
+      'refusal',
+    ]
+    for (const editable of [false, true]) {
+      for (const lastTurn of [false, true]) {
+        for (const stopReason of reasons) {
+          for (const popoverOpen of [false, true]) {
+            const placement = userEditPlacement({ editable, lastTurn, stopReason, popoverOpen })
+            expect(placement.showCancelledEdit && placement.showHoverEdit).toBe(false)
+            expect(placement.showCancelledEdit || placement.showHoverEdit).toBe(editable)
+            expect(placement.keepHoverRowOpen).toBe(placement.showHoverEdit && popoverOpen)
+          }
+        }
+      }
+    }
   })
 })
