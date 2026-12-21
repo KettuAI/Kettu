@@ -301,38 +301,7 @@ describe('sidebar-view helpers (#3380)', () => {
       expect(matchesSidebarStatusFilters(botDirectWait, ['waiting'], { away: true })).toBe(false)
     })
 
-    it('filters tasks, routines, and partially matching folded bot-work groups cleanly', () => {
-      const idleRoutine: SidebarViewRow = {
-        kind: 'routine',
-        id: 'rt-idle',
-        routine: { activeRun: null, unseen: { ended: 0, failed: 0 } },
-      }
-      const runningRoutine: SidebarViewRow = {
-        kind: 'routine',
-        id: 'rt-run',
-        routine: {
-          activeRun: {
-            id: '1',
-            routineId: 'rt-run',
-            trigger: 'manual',
-            scheduledFor: null,
-            count: 1,
-            status: 'running',
-            reason: null,
-            sessionId: 's1',
-            startedAt: 1,
-            endedAt: null,
-            workingMs: 0,
-            stopReason: null,
-            error: null,
-            output: null,
-            usage: null,
-            changedFiles: [],
-            seen: false,
-          },
-          unseen: { ended: 0, failed: 0 },
-        },
-      }
+    it('filters tasks and partially matching folded bot-work groups cleanly', () => {
       const waitingTask: SidebarViewRow = {
         kind: 'task',
         id: 't-wait',
@@ -353,21 +322,18 @@ describe('sidebar-view helpers (#3380)', () => {
         ],
       }
 
-      const rows = [idleRoutine, runningRoutine, waitingTask, unreadTask, foldedBotWork]
+      const rows = [waitingTask, unreadTask, foldedBotWork]
 
-      // Idle routine is hidden; single matching bot-work session unwraps to a session row.
+      // Single matching bot-work session unwraps to a session row.
       const runningOnly = filterSidebarRowsByStatus(rows, ['running'])
-      expect(runningOnly.map((r) => `${r.kind}:${r.id}`)).toEqual([
-        'routine:rt-run',
-        'session:bw-1',
-      ])
+      expect(runningOnly.map((r) => `${r.kind}:${r.id}`)).toEqual(['session:bw-1'])
 
       // Waiting + unread OR match.
       const waitOrUnread = filterSidebarRowsByStatus(rows, ['waiting', 'unread'])
       expect(waitOrUnread.map((r) => `${r.kind}:${r.id}`)).toEqual(['task:t-wait', 'task:t-unread'])
 
       // Project with only idle rows reports no match so the project hides.
-      expect(hasMatchingSidebarRow([idleRoutine, makeSessionRow('idle')], ['running'])).toBe(false)
+      expect(hasMatchingSidebarRow([makeSessionRow('idle')], ['running'])).toBe(false)
     })
 
     it('supports per-row away predicates for multi-host global Pinned groups', () => {
@@ -403,15 +369,9 @@ describe('sidebar-view helpers (#3380)', () => {
       expect(snapshot).toBeNull()
     })
 
-    it('floats waiting -> running -> starting above inactive rows while preserving routines, project pins, and inactive sort order', () => {
-      const routine: SidebarViewRow = {
-        kind: 'routine',
-        id: 'rt-1',
-        routine: { activeRun: null, unseen: { ended: 0, failed: 0 } },
-      }
+    it('floats waiting -> running -> starting above inactive rows while preserving project pins and inactive sort order', () => {
       const pinnedIdle = makeSessionRow('pin-idle', { pinnedAt: 10, pinScope: 'project' })
       const rows: SidebarViewRow[] = [
-        routine,
         pinnedIdle,
         makeSessionRow('idle-a'),
         makeSessionRow('start-1', { status: 'starting' }),
@@ -424,7 +384,6 @@ describe('sidebar-view helpers (#3380)', () => {
 
       const { rows: ordered } = orderSidebarRowsActiveFirst(rows, { enabled: true })
       expect(ordered.map((r) => r.id)).toEqual([
-        'rt-1',
         'pin-idle',
         'wait-1',
         'run-1',

@@ -115,7 +115,7 @@ export type SettledPartitionRow<
   >,
 > =
   | { kind: 'session'; id: string; node: { summary: TSummary } }
-  | { kind: 'task' | 'bot-work' | 'routine'; id: string }
+  | { kind: 'task' | 'bot-work'; id: string }
 
 /**
  * Splits a project or No-project group's rows into active rows (subject to sorting, active-first,

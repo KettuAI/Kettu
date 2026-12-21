@@ -539,7 +539,7 @@ function projectRevealRows(params: {
     if (summary.archivedAt != null || summary.settledAt != null) continue
     if (!sessionBelongsToProject(summary, project, allProjects, shownBotIds)) continue
     if (summary.parentId && sessionsById[summary.parentId]) continue
-    if (summary.origin === 'subagent') continue
+    if (summary.origin === 'subagent' || isGloballyPinned(summary)) continue
     roots.set(summary.id, summary)
   }
 
@@ -677,7 +677,7 @@ function isTopRowTruncatedInNoProject(params: {
     if (!summary.scratch || !isListedOrigin(summary)) continue
     if (hostOfPath(summary.projectPath) !== hostId) continue
     if (summary.parentId && sessionsById[summary.parentId]) continue
-    if (summary.origin === 'subagent') continue
+    if (summary.origin === 'subagent' || isGloballyPinned(summary)) continue
     if (draftedRoots.has(summary.id)) draftedRowIds.add(summary.id)
     rows.push({
       id: summary.id,

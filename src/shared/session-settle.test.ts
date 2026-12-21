@@ -181,7 +181,6 @@ describe('session-settle capability gate and helpers (#3439)', () => {
     }
 
     const mixed: TestRow[] = [
-      { kind: 'routine', id: 'routine-1' },
       makeRow('active-1', { updatedAt: 500 }),
       makeRow('settled-old', { updatedAt: 490, settledAt: 1_000 }),
       makeRow('active-2', { updatedAt: 480 }),
@@ -194,7 +193,6 @@ describe('session-settle capability gate and helpers (#3439)', () => {
 
     const { activeRows, settledRows } = partitionSettledRows(mixed)
     expect(activeRows.map((row) => row.id)).toEqual([
-      'routine-1',
       'active-1',
       'active-2',
       'active-3',
@@ -211,7 +209,6 @@ describe('session-settle capability gate and helpers (#3439)', () => {
     expect(resolved.collapsible).toBe(false)
     expect(resolved.hidden).toBe(0)
     expect(resolved.rows.map((row) => row.id)).toEqual([
-      'routine-1',
       'active-1',
       'active-2',
       'active-3',

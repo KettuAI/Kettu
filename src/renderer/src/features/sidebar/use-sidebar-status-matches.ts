@@ -1,17 +1,9 @@
 import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { Project } from '@shared/agent-host'
-import { selectProjectRoutines } from '@shared/sidebar-project-routines'
-import {
-  hasMatchingSidebarRow,
-  matchesSidebarStatusFilters,
-  type SidebarStatusFilter,
-  type SidebarViewRow,
-} from '@shared/sidebar-view'
-import { routineHost } from '@renderer/lib/host'
+import { matchesSidebarStatusFilters, type SidebarStatusFilter } from '@shared/sidebar-view'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { ownedProjectFolders } from '@renderer/stores/projects'
-import { useRoutinesStore } from '@renderer/stores/routines'
 import {
   projectSessionTree,
   sessionTree,
@@ -20,7 +12,6 @@ import {
 } from '@renderer/stores/sessions'
 import { listedTasks, useTasksStore } from '@renderer/stores/tasks'
 import { useViewStore } from '@renderer/stores/view'
-import { useShowsHost } from '@renderer/stores/window-host'
 
 const EMPTY_STRING_LIST: readonly string[] = []
 const LOCAL_SCRATCH_TOKEN = '__local__'
@@ -67,9 +58,6 @@ export function useSidebarStatusMatches({
   const active = filters.length > 0
   const awaySet = useMemo(() => new Set(away ?? EMPTY_STRING_LIST), [away])
   const tasksById = useTasksStore((s) => (active ? s.summaries : null))
-  const showsHost = useShowsHost()
-  const routineOrder = useRoutinesStore((s) => (active ? s.order : EMPTY_STRING_LIST))
-  const routinesById = useRoutinesStore((s) => (active ? s.byId : null))
 
   const matchedProjectTokens = useSessionsStore(
     useShallow((s): string[] => {
@@ -92,23 +80,6 @@ export function useSidebarStatusMatches({
           )
         ) {
           out.push(project.path)
-          continue
-        }
-        if (routinesById) {
-          const routines = selectProjectRoutines(routineOrder, routinesById, project, allProjects, {
-            showsHost,
-            hostOfRoutine: routineHost,
-            hostOfPath,
-            hostId,
-          })
-          const routineRows: SidebarViewRow[] = routines.map((routine) => ({
-            kind: 'routine',
-            id: routine.id,
-            routine,
-          }))
-          if (hasMatchingSidebarRow(routineRows, filters)) {
-            out.push(project.path)
-          }
         }
       }
       return out

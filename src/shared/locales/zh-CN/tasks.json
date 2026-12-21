@@ -14,6 +14,7 @@
     "step": "{{task}} 的步骤：{{step}}"
   },
   "card": {
+    "project": "项目",
     "agents": "智能体",
     "branch": "分支",
     "lastActivity": "最近的动静"
