@@ -18,7 +18,7 @@ patchedDependencies:
     hash: 6fea0f7d0df3faeff6baa557d4d369dbe7a45cce70629e4bbefe986e2617d1e2
     path: patches/@xterm__addon-webgl@0.19.0.patch
   agent-device@0.22.7:
-    hash: 015a46ab1d6310a7e8901a94db28de394038a9728dd69f380b89dfc30298d95c
+    hash: f5c661cf6bad3e67aee0c6b3b4ccac0f5ee9009b4a4efea6a573d1f7c331993b
     path: patches/agent-device@0.22.7.patch
   app-builder-lib@26.18.0:
     hash: 44381aff4bfa7e04051e5fd2ccd78c2a30ce265378dff16a22da841b510bfd0d
@@ -42,7 +42,7 @@ importers:
         version: 4.0.0(electron@44.9.2)
       agent-device:
         specifier: 0.22.7
-        version: 0.22.7(patch_hash=015a46ab1d6310a7e8901a94db28de394038a9728dd69f380b89dfc30298d95c)
+        version: 0.22.7(patch_hash=f5c661cf6bad3e67aee0c6b3b4ccac0f5ee9009b4a4efea6a573d1f7c331993b)
       decompress:
         specifier: 4.2.1
         version: 4.2.1
@@ -9472,7 +9472,7 @@ snapshots:
 
   agent-base@7.1.4: {}
 
-  agent-device@0.22.7(patch_hash=015a46ab1d6310a7e8901a94db28de394038a9728dd69f380b89dfc30298d95c): {}
+  agent-device@0.22.7(patch_hash=f5c661cf6bad3e67aee0c6b3b4ccac0f5ee9009b4a4efea6a573d1f7c331993b): {}
 
   ajv-formats@2.1.1(ajv@8.20.0):
     optionalDependencies:
