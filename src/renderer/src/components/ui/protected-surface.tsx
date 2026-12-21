@@ -759,8 +759,16 @@ function ElevatedInlineSurface({
       startSettle(220)
     })
 
+    // The slot can move without changing size, when something beside it mounts or grows. That
+    // resizes a box around it, so its ancestors are watched too.
     const slotObserver = new ResizeObserver(syncGeometry)
-    slotObserver.observe(slotHost)
+    for (
+      let box: HTMLElement | null = slotHost;
+      box && box !== document.body;
+      box = box.parentElement
+    ) {
+      slotObserver.observe(box)
+    }
 
     nodesRef.current = { topHost, topLayer, root, frame, spacer, syncGeometry }
     setPortalTarget({ frame, root })
