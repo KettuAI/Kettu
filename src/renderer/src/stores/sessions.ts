@@ -2672,7 +2672,7 @@ export async function resumeInterruptedSession(sessionId: string): Promise<{ res
 /** Whether a folder is the scratch folder of a session started with No project. */
 export function isScratchFolder(byId: Record<string, SessionSummary>, path: string): boolean {
   const list = indexOf(byId).byProject.get(path)
-  return list ? list.some((s) => s.scratch) : false
+  return list ? list.length > 0 && list.every((s) => s.scratch) : false
 }
 
 export interface SessionNode {

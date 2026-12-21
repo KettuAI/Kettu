@@ -369,7 +369,9 @@
       "systemRoot": "Cannot use the system root directory (/) as the no-project session folder. Choose a dedicated subfolder instead.",
       "driveRoot": "Cannot use a drive or network share root directory (such as C:\\) as the no-project session folder. Choose a dedicated subfolder instead.",
       "homeRoot": "Cannot use your home directory root as the no-project session folder. Choose a subfolder instead.",
-      "notDirectory": "The selected path is not a folder. Choose an existing or new folder path."
+      "notDirectory": "The selected path is not a folder. Choose an existing or new folder path.",
+      "registeredProject": "Cannot use a registered project folder (or a subfolder inside one) directly as the no-project session folder. Choose a separate folder or keep per-session scratch-* subfolders turned on.",
+      "projectAncestor": "Cannot use an ancestor of a registered project directly as the no-project session folder. Choose a separate folder or keep per-session scratch-* subfolders turned on."
     },
     "loginItem": {
       "enableFailed": "Could not turn on Open at login ({{reason}}).",

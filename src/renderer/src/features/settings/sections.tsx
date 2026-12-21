@@ -2333,7 +2333,7 @@ export function ScratchRootLocation({ text }: { text: ReactNode }) {
 
   const reset = () => {
     setPickError(null)
-    apply({ general: { scratchRoot: null } })
+    apply({ general: { scratchRoot: null, scratchSessionSubdirs: true } })
   }
 
   const shownError = error ?? pickError
@@ -2358,6 +2358,38 @@ export function ScratchRootLocation({ text }: { text: ReactNode }) {
       {shownError && (
         <p role="alert" className="k-row-note k-error" data-wrap="">
           {shownError}
+        </p>
+      )}
+    </>
+  )
+}
+
+/**
+ * Toggle for whether new no-project sessions under a custom scratch root create isolated
+ * `scratch-*` subfolders or share the selected folder directly.
+ */
+export function ScratchSessionSubdirs({ text }: { text: ReactNode }) {
+  const { t } = useTranslation('settings')
+  const enabled = useSettings().general.scratchSessionSubdirs
+  const [apply, error] = useApply()
+
+  return (
+    <>
+      <RowLine text={text}>
+        <SettingSwitch
+          label={t('advanced.scratchSessionSubdirs.name')}
+          checked={enabled}
+          onChange={(value) => apply({ general: { scratchSessionSubdirs: value } })}
+        />
+      </RowLine>
+      {!enabled && (
+        <p role="note" className="k-row-note" data-wrap="">
+          {t('advanced.scratchSessionSubdirs.directWarning')}
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="k-row-note k-error" data-wrap="">
+          {error}
         </p>
       )}
     </>

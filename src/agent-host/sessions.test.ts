@@ -4,6 +4,7 @@ import {
   access,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   realpath,
   rm,
@@ -69,7 +70,7 @@ import { ProjectHooksAnswers } from './project-hooks'
 import { ProjectMcpAnswers } from './project-mcp'
 import { folderServers, folderSettings } from './project-settings'
 import { Projects } from './projects'
-import { ScratchFolders } from './scratch'
+import { isScratchSubdirPath, ScratchFolders } from './scratch'
 import { HostError } from './errors'
 import { SessionTools, type SessionToolsDeps } from './session-tools'
 import { SYNTHETIC_MODE_ID, toolEntryId } from './session-updates'
@@ -30908,6 +30909,145 @@ describe('custom scratch session root (#4565)', () => {
     })
     expect(restartedScratch.contains(legacy.projectPath)).toBe(true)
     expect(restartedScratch.contains(custom.projectPath)).toBe(true)
+    expect(restarted.added).toHaveLength(0)
+  })
+
+  it('uses custom scratch root directly when sessionSubdirs is false, preserves empty root on dropPreparedScratch, keeps detached bot_main isolated, and shields scratch history from removeProject (#6564)', async () => {
+    const defaultRoot = path.join(dir, 'scratch')
+    const customDirect = path.join(dir, 'ai-work')
+    const botWorkspace = path.join(dir, 'bots', 'bot-direct', 'workspace')
+    const fakeHome = path.join(dir, 'fake-home')
+    await mkdir(customDirect, { recursive: true })
+    await mkdir(botWorkspace, { recursive: true })
+
+    const file = sessionsFile(dir, log)
+    file.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'bot-main-archived',
+          agentId: 'claude-code',
+          acpSessionId: 'acp-bot-main-archived',
+          projectPath: botWorkspace,
+          title: 'Archived Bot chat',
+          titleSource: 'written',
+          createdAt: 1_000,
+          updatedAt: 1_000,
+          lastViewedAt: 1_000,
+          parentId: null,
+          origin: 'bot_main',
+          archivedAt: 2_000,
+          hasMessages: true,
+          description: null,
+          branch: null,
+          bot: {
+            botId: 'bot-direct',
+            role: 'main',
+            homeHostId: null,
+            botName: 'Direct Bot',
+            botHandle: 'directbot',
+          },
+        },
+      ],
+    })
+    await file.flush()
+
+    const scratch = new ScratchFolders(defaultRoot, process.platform, undefined, {
+      customRoot: customDirect,
+      sessionSubdirs: true,
+      homedir: fakeHome,
+    })
+    await scratch.ready()
+
+    const agents = makeScratchAgent()
+    const { sessions, added } = manager({}, { agents, scratch })
+    await sessions.load()
+
+    const realDirect = await realpath(customDirect)
+
+    // 1. Prepare a scratch draft while isolated subdirs are ON, then switch to direct mode.
+    const preparedIsolated = await sessions.prepare(
+      { agentId: 'claude-code', projectPath: null },
+      'port-direct-1',
+    )
+    expect(preparedIsolated.projectPath).not.toBe(realDirect)
+    expect(isScratchSubdirPath(preparedIsolated.projectPath, process.platform)).toBe(true)
+
+    scratch.setSessionSubdirs(false)
+    await sessions.dropPreparedScratch()
+    // Unused isolated scratch-* subdir is cleaned up cleanly.
+    await expect(access(preparedIsolated.projectPath)).rejects.toThrow()
+
+    // 2. Prepare a draft in direct mode and drop it - empty customDirect must NEVER be deleted.
+    const preparedDirect = await sessions.prepare(
+      { agentId: 'claude-code', projectPath: null },
+      'port-direct-2',
+    )
+    expect(preparedDirect.projectPath).toBe(realDirect)
+    await sessions.dropPreparedScratch()
+    await expect(access(realDirect)).resolves.toBeUndefined()
+    expect(await readdir(realDirect)).toEqual([])
+
+    // 3. Multiple new no-project sessions share customDirect directly with scratch: true.
+    const s1 = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: null,
+      prompt: [{ type: 'text', text: 'Direct scratch 1' }],
+    })
+    const s2 = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: null,
+      prompt: [{ type: 'text', text: 'Direct scratch 2' }],
+    })
+    await vi.waitFor(() => {
+      expect(sessions.summary(s1.id).status).toBe('ready')
+      expect(sessions.summary(s2.id).status).toBe('ready')
+    })
+    expect(s1.projectPath).toBe(realDirect)
+    expect(s2.projectPath).toBe(realDirect)
+    expect(s1.scratch).toBe(true)
+    expect(s2.scratch).toBe(true)
+    expect(await readdir(realDirect)).toEqual([])
+    expect(added).toHaveLength(0)
+
+    // 4. Detaching an archived bot_main still allocates an isolated scratch-* subfolder.
+    await sessions.unarchive('bot-main-archived')
+    const detached = sessions.summary('bot-main-archived')
+    expect(detached.scratch).toBe(true)
+    expect(detached.origin).toBe('user')
+    expect(detached.projectPath).not.toBe(realDirect)
+    expect(detached.projectPath.startsWith(realDirect + path.sep)).toBe(true)
+    expect(isScratchSubdirPath(detached.projectPath, process.platform)).toBe(true)
+
+    // 5. Archiving or removing a project at realDirect must never delete historical scratch sessions.
+    await sessions.archiveProject(realDirect)
+    await sessions.removeProject(realDirect)
+    expect(sessions.summary(s1.id)).toMatchObject({ projectPath: realDirect, scratch: true })
+    expect(sessions.summary(s2.id)).toMatchObject({ projectPath: realDirect, scratch: true })
+
+    await sessions.flush()
+
+    // 6. Restarting with remember() preserves exact-match direct recognition without prefix leakage.
+    const restartedScratch = new ScratchFolders(defaultRoot, process.platform, undefined, {
+      customRoot: null,
+      sessionSubdirs: true,
+      homedir: fakeHome,
+    })
+    await restartedScratch.ready()
+    const restarted = manager({}, { agents, scratch: restartedScratch })
+    await restarted.sessions.load()
+
+    expect(restarted.sessions.summary(s1.id)).toMatchObject({
+      projectPath: realDirect,
+      scratch: true,
+    })
+    expect(restarted.sessions.summary(detached.id)).toMatchObject({
+      projectPath: detached.projectPath,
+      scratch: true,
+    })
+    expect(restartedScratch.contains(realDirect)).toBe(true)
+    expect(restartedScratch.contains(path.join(realDirect, 'nested-project'))).toBe(false)
+    expect(restartedScratch.contains(detached.projectPath)).toBe(true)
     expect(restarted.added).toHaveLength(0)
   })
 })

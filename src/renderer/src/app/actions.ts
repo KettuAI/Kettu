@@ -312,6 +312,7 @@ function newSessionStart(
     !newSessionDraft &&
     projectPath === null &&
     selected !== null &&
+    !useProjectsStore.getState().projects.some((project) => projectOwnsPath(project, selected)) &&
     isScratchFolder(useSessionsStore.getState().byId, selected)
   const resolvedHost =
     hostId !== undefined

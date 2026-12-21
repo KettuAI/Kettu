@@ -3707,6 +3707,18 @@ const ENTRIES = {
     kind: 'path',
     get: (file) => file.general.scratchRoot,
   },
+  'advanced.scratch-session-subdirs': {
+    section: 'storage',
+    row: 'scratch-session-subdirs',
+    group: 'storage.groups.sessions',
+    name: 'advanced.scratchSessionSubdirs.name',
+    description: 'advanced.scratchSessionSubdirs.description',
+    keywords: 'advanced.scratchSessionSubdirs.keywords',
+    part: 'host',
+    access: 'ask',
+    warning: 'advanced.scratchSessionSubdirs.directWarning',
+    ...flag('general', 'scratchSessionSubdirs', (file) => file.general.scratchSessionSubdirs),
+  },
   'advanced.data-folder': {
     section: 'storage',
     row: 'data-folder',

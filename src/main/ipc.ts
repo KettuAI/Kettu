@@ -156,7 +156,7 @@ import type { QuitFlow } from './quit'
 import type { HostMedia } from './host-media'
 import type { HostSessions } from './host-sessions'
 import {
-  assertSafeScratchRootOnDisk,
+  assertSafeScratchSettingsOnDisk,
   mergeSettings,
   validateSettingsPatch,
 } from './settings-schema'
@@ -1034,10 +1034,10 @@ export function registerIpcHandlers({
   handle('settings:get', 0, () => settings.get())
   handle('settings:update', 1, async (_, patch) => {
     const validated = validateSettingsPatch(patch)
-    mergeSettings(settings.get(), validated)
-    if (typeof validated.general?.scratchRoot === 'string') {
-      await assertSafeScratchRootOnDisk(validated.general.scratchRoot)
-    }
+    const merged = mergeSettings(settings.get(), validated)
+    await assertSafeScratchSettingsOnDisk(merged, validated, {
+      userDataPath: settings.dataPath,
+    })
     if (validated.general?.openAtLogin !== undefined) {
       await applyLoginItemChange(validated.general.openAtLogin, settings)
     }
