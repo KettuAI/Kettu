@@ -57,7 +57,6 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
@@ -86,6 +85,7 @@ import {
 } from '@renderer/stores/hosts'
 import {
   botWorkTrees,
+  hostGroup,
   sessionTitle,
   useSessionsStore,
   type SessionNode,
@@ -116,17 +116,11 @@ import {
   useHostBots,
   useHostBotsRunningCount,
 } from './bot-group-hooks'
-import {
-  BotMenuItems,
-  BotSizeMenuItems,
-  BotSubChatDialogs,
-  BotSubChatMenuItems,
-  SidebarBotsMenu,
-} from './bot-menu'
+import { BotMenuItems, BotSizeMenuItems, BotSubChatDialogs, BotSubChatMenuItems } from './bot-menu'
 import { startNewBotChat } from './bot-menu-model'
 import { useHostLabel } from './host-label'
 import { RemoteHostPill } from './host-pill'
-import { resolveRemoteHostPill, showsHostAcrossHosts } from './host-pill-model'
+import { resolveRemoteHostPill } from './host-pill-model'
 
 const DeleteBotDialog = lazy(() =>
   import('@renderer/features/bots/delete-bot-dialog').then((m) => ({ default: m.DeleteBotDialog })),
@@ -306,7 +300,6 @@ function BotsSectionHeader({
   open,
   runningCount,
   showSizeControl,
-  showPlacementControl = false,
   density,
   groupKey,
   onToggle,
@@ -318,7 +311,6 @@ function BotsSectionHeader({
   open: boolean
   runningCount: number
   showSizeControl: boolean
-  showPlacementControl?: boolean
   density: BotSidebarDensity
   groupKey: string
   onToggle: () => void
@@ -331,16 +323,10 @@ function BotsSectionHeader({
   const [sizeMounted, setSizeMounted] = useState(false)
   const [ctxOpen, setCtxOpen] = useState(false)
   const [ctxMounted, setCtxMounted] = useState(false)
-  const showHeaderMenu = showSizeControl || showPlacementControl
+  const showHeaderMenu = showSizeControl
   const headerMenuItems =
-    sizeMounted || ctxMounted ? (
-      <>
-        {showSizeControl && <BotSizeMenuItems value={density} onChange={setBotDensity} />}
-        {showSizeControl && showPlacementControl && <DropdownMenuSeparator />}
-        {showPlacementControl && <SidebarBotsMenu />}
-      </>
-    ) : null
-  const headerToolLabel = showSizeControl ? t('sidebar.menu.rowSize') : t('sidebar.placementLabel')
+    sizeMounted || ctxMounted ? <BotSizeMenuItems value={density} onChange={setBotDensity} /> : null
+  const headerToolLabel = t('sidebar.menu.rowSize')
   const showRunningBadge = shouldShowBotsSectionRunningBadge({ open, runningCount })
   const runningLabel = showRunningBadge ? t('sidebar.runningCount', { count: runningCount }) : ''
 
@@ -495,9 +481,8 @@ export const BotsGroup = memo(function BotsGroup({
 })
 
 /**
- * Multi-host global Bots section placed above Needs you when `appearance.sidebarBots === 'global'`:
- * merges Bots of all shown hosts with cross-host ordering, RemoteHostPill on remote rows, and
- * host-aware New Bot creation.
+ * The Flat arrangement's Bot section: every shown computer's Bots in one list with cross-host
+ * ordering and host-aware New Bot creation. No row names its computer; hovering one points it out.
  */
 export const GlobalBotsGroup = memo(function GlobalBotsGroup({
   hosts,
@@ -530,7 +515,6 @@ export const GlobalBotsGroup = memo(function GlobalBotsGroup({
         open={open}
         runningCount={runningCount}
         showSizeControl={entries.length > 0}
-        showPlacementControl={showsHostAcrossHosts(hosts)}
         density={density}
         groupKey={GLOBAL_BOTS_GROUP}
         onToggle={toggleGlobalBotsGroup}
@@ -568,7 +552,7 @@ export const GlobalBotsGroup = memo(function GlobalBotsGroup({
   )
 })
 
-/** Merged cross-host Bot list for global placement, supporting local cross-host drag ordering. */
+/** Merged cross-host Bot list for the Flat arrangement, supporting local cross-host drag ordering. */
 export function GlobalBotList({
   hosts,
   away,
@@ -578,7 +562,6 @@ export function GlobalBotList({
 }) {
   const entries = useGlobalBots(hosts, away)
   const density = useViewStore((s) => s.botDensity)
-  const showHost = showsHostAcrossHosts(hosts)
   const movable = entries.length > 1
   return (
     <div className="kettu-bot-list" data-density={density}>
@@ -594,13 +577,18 @@ export function GlobalBotList({
         onPress={(id) => openBot(id)}
       >
         {entries.map((entry, index) => (
-          <SortableGroup key={entry.bot.id} id={entry.bot.id} index={index} disabled={!movable}>
+          <SortableGroup
+            key={entry.bot.id}
+            id={entry.bot.id}
+            index={index}
+            disabled={!movable}
+            host={hostGroup(entry.hostId)}
+          >
             {(handleRef) => (
               <BotRow
                 bot={entry.bot}
                 hostId={entry.hostId}
                 away={entry.away}
-                showHost={showHost}
                 density={density}
                 handleRef={handleRef}
               />
@@ -1002,6 +990,7 @@ const BotRow = memo(function BotRow({
     <div className="kettu-bot-card-wrap">
       <div
         className="ui-as-chat-folder-row kettu-bot-row"
+        data-bot-id={bot.id}
         data-has-tools=""
         data-menu={moreOpen || menuOpen || undefined}
         data-away={away || undefined}

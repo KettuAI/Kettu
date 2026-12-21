@@ -676,19 +676,20 @@
       "description": "关掉侧边栏最后一个标签页时直接收起侧边栏，不再停留在面板列表。",
       "keywords": "侧边栏 侧边面板 右侧 面板 关闭 收起 折叠 最后一个 标签页 面板列表 side panel sidebar close collapse last tab"
     },
-    "sidebarPins": {
-      "name": "多电脑置顶位置",
-      "description": "显示全部电脑时，置顶的项目和会话归在各自电脑下，或汇总到侧边栏顶部。",
-      "keywords": "侧边栏 置顶 全局置顶 全局 按电脑 电脑 顶部 多电脑 sidebar pinned global host",
-      "byHost": "按电脑",
-      "global": "全局顶部"
-    },
-    "sidebarBots": {
-      "name": "Bot 位置",
-      "description": "显示全部电脑时，将 Bot 留在各自电脑下，或汇总到侧边栏顶部。",
-      "keywords": "侧边栏 Bot 位置 全局顶部 按电脑 置顶 电脑 顶部 多电脑 sidebar bots placement global host",
-      "byHost": "按电脑",
-      "global": "全局顶部"
+    "sidebarArrangement": {
+      "name": "多台电脑时怎么排",
+      "description": "看「全部电脑」时生效；只看一台电脑时两种一样。选电脑在侧边栏最下面。",
+      "single": "只有一台电脑时两种一样，添加电脑后才用得上。",
+      "keywords": "侧边栏 排法 排列 平铺 按电脑 多台电脑 多电脑 全部电脑 置顶 Bot 位置 sidebar arrangement flat by computer multi-host pinned bots",
+      "default": "默认",
+      "byHost": {
+        "name": "按电脑",
+        "description": "每台电脑一组，里面是它的 Bot 和项目"
+      },
+      "flat": {
+        "name": "平铺",
+        "description": "Bot 在上，所有电脑的项目排在一起"
+      }
     },
     "sidebarPages": {
       "headingClassic": "侧边栏里的页面",

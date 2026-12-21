@@ -45,6 +45,7 @@ import { QuitConfirm } from '@renderer/features/updates/quit-confirm'
 import { useCommandQuestion } from '@renderer/features/updates/command-confirm-model'
 import { useInstallWindow } from '@renderer/features/settings/harness-install'
 import { useAccountShell } from '@renderer/features/account/account-row'
+import { HostFootBar } from '@renderer/features/account/host-foot-bar'
 import { HostSwitcher } from '@renderer/features/account/host-switcher'
 import { ActivitySidebarBody } from '@renderer/features/sidebar/activity-sidebar'
 import { SidebarList, SidebarNotices } from '@renderer/features/sidebar/app-sidebar'
@@ -560,7 +561,12 @@ const SIDEBAR_WIDTH_ACTIVITY = `${SIDEBAR_WIDTH_STORAGE_KEY}-activity`
 const SIDEBAR_HEAD_ACTIONS = <SidebarHeadActions />
 const HOST_SWITCHER = <HostSwitcher />
 const SIDEBAR_LIST = <SidebarList />
-const SIDEBAR_NOTICES = <SidebarNotices />
+const SIDEBAR_NOTICES = (
+  <>
+    <SidebarNotices />
+    <HostFootBar />
+  </>
+)
 const ACTIVITY_SIDEBAR_BODY = <ActivitySidebarBody />
 const EMPTY_NAV: ShellNavItem[] = []
 const CORNER = <CornerControls />

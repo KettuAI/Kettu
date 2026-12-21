@@ -3444,8 +3444,8 @@ export interface SidebarView {
   draftedIds?: ReadonlySet<string>
   /** Bot IDs whose project work sessions default to shown in the project sidebar. */
   shownBotIds?: ReadonlySet<string>
-  /** Collect pinned items from all shown hosts into one top-level Pinned group. */
-  globalPins?: boolean
+  /** Flat arrangement: no host headings; every shown host's pins sit together above the projects. */
+  flat?: boolean
 }
 
 /** The key of a host's No project group; this computer's is `NO_PROJECT_GROUP`. */
@@ -3460,11 +3460,11 @@ export function hostGroup(hostId: string | null): string {
 
 /** Render collapsible host headings only in multi-host views (2 or more shown hosts). */
 function hasHostHeadings(view: SidebarView): boolean {
-  return hasMultiHostHeadings(view.hosts)
+  return hasMultiHostHeadings(view.hosts, view.flat)
 }
 
 function pinsUnderHost(view: SidebarView): boolean {
-  return pinsUnderHostHeadings(view.hosts, view.globalPins)
+  return pinsUnderHostHeadings(view.hosts, view.flat)
 }
 
 type SessionProjectPathIndex = ProjectOwnershipIndex<Project>
@@ -3784,10 +3784,6 @@ export function visibleOrder(
     !isSessionInArchivedProject(node.summary, projects)
   const shownTask = (task: TaskSummary) =>
     hosts.includes(hostOfPath(task.projectPath)) && !isArchivedPath(task.projectPath)
-  const reachable = (path: string) => {
-    const hostId = hostOfPath(path)
-    return !(hostId !== null && awaySet.has(hostId))
-  }
   const computeProjectRows = (project: Project): SidebarRow[] => {
     const sortMode = projectSessionSort(project)
     const away = isHostAway(hostOfPath(project.path))
@@ -3826,12 +3822,6 @@ export function visibleOrder(
   }
 
   return collectVisibleSidebarOrder<Project, SessionNode, SidebarRow>(view, {
-    needsYouRows: () =>
-      sidebarRows(
-        needsYouTree(byId).filter((n) => shown(n) && reachable(n.summary.projectPath)),
-        needingTasks(tasks).filter((t) => shownTask(t) && reachable(t.projectPath)),
-        byActivity,
-      ),
     pinnedFolders: () => {
       const folders = pinnedFolders(visibleProjects, noProjects, hosts)
       if (!hasFilters) return folders
@@ -3984,8 +3974,8 @@ function isFastVisibleSession(
   for (const key in tasks) {
     if (tasks[key]?.from?.sessionId === sessionId) return false
   }
-  // With host headings and per-host pins, pins sit under their host's heading; with globalPins on,
-  // pins collect into the top-level Pinned group above the hosts.
+  // With host headings and per-host pins, pins sit under their host's heading; with flat on,
+  // pins sit together above the projects.
   const hostHidden = hasHostHeadings(view) && !!view.collapsedProjects[hostGroup(hostId)]
   const pinsHidden = pinsUnderHost(view) ? hostHidden : !!view.collapsedProjects[PINNED_GROUP]
   if (isGloballyPinned(s)) {
@@ -4350,8 +4340,16 @@ export function sidebarTabStop(
             away: isHostAway(hostOfPath(task.projectPath)),
           })),
     )
-  // With per-host pins under host headings, each host's heading takes the stop for its pins.
-  if (!pinsUnderHost(view) && hasPins(hosts)) return { kind: 'group', key: PINNED_GROUP }
+  // With per-host pins under host headings, each host's heading takes the stop for its pins;
+  // otherwise the pins have no heading, so their first folder takes it.
+  if (!pinsUnderHost(view) && hasPins(hosts)) {
+    const folder = pinnedFolders(visibleProjects, noProjects, hosts).find((entry) =>
+      entry.project ? !hasFilters || projectHasRows(entry.project) : noProjectHasRows(entry.hostId),
+    )
+    if (folder) {
+      return { kind: 'group', key: folder.project?.path ?? noProjectGroup(folder.hostId) }
+    }
+  }
   let firstStopKey: string | undefined
   for (const hostId of hosts) {
     if (

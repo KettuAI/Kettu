@@ -426,7 +426,7 @@ describe('computeSessionRevealPlan', () => {
       sessionsById: scratchSessions,
       projects: [pinnedProject],
       hosts: [null, REMOTE_HOST_ID],
-      globalPins: true,
+      flat: true,
     })
     expect(multiHostTopPinnedPlan.ok && multiHostTopPinnedPlan.expandCollapsedKeys).toEqual([
       SIDEBAR_PINNED_GROUP,
@@ -450,7 +450,7 @@ describe('computeSessionRevealPlan', () => {
       projects: [pinnedProject],
       projectGroups: { '': [{ id: 'grp-ignored-while-pinned', name: 'G', order: 0 }] },
       hosts: [null, REMOTE_HOST_ID],
-      globalPins: true,
+      flat: true,
     })
     expect(pinnedProjGlobalPlan.ok && pinnedProjGlobalPlan.expandCollapsedKeys).toEqual([
       SIDEBAR_PINNED_GROUP,

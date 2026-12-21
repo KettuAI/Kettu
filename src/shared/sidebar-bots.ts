@@ -1,51 +1,10 @@
 import type { BotView } from './bots'
 import { visibleBotsForHost } from './bot-sidebar-dedupe'
 import type { SyncedRemoteBotBackup } from './config-sync'
-import { SIDEBAR_BOTS_MODES, type SidebarBotsMode } from './settings'
-import type { ActivityViewId } from './sidebar-activity-layout'
-import { hasMultiHostHeadings } from './sidebar-pins'
 import { SIDEBAR_THIS_COMPUTER } from './sidebar-reveal'
 
 /** Persistence key in `collapsedProjects` for the merged cross-host Bots group. */
 export const GLOBAL_BOTS_GROUP = 'bots:global'
-
-/** Effective placement of Bots in the sidebar for the currently shown hosts. */
-export type SidebarBotsPlacement = 'single' | 'byHost' | 'global'
-
-/** Type guard for persisted `appearance.sidebarBots` values. */
-export function isSidebarBotsMode(value: unknown): value is SidebarBotsMode {
-  return (SIDEBAR_BOTS_MODES as readonly unknown[]).includes(value)
-}
-
-/** Normalizes a persisted `appearance.sidebarBots` value, defaulting invalid entries to `byHost`. */
-export function readSidebarBotsMode(value: unknown): SidebarBotsMode {
-  return value === 'global' ? 'global' : 'byHost'
-}
-
-/**
- * Resolves where Bots render for the currently shown hosts and `appearance.sidebarBots`:
- * - `'single'`: single-host view (`hosts` absent or length <= 1), unchanged regardless of mode.
- * - `'byHost'`: 2+ hosts shown and `sidebarBots !== 'global'` (Bots stay under each computer).
- * - `'global'`: 2+ hosts shown and `sidebarBots === 'global'` (one merged Bots group at the top).
- */
-export function resolveSidebarBotsPlacement(params: {
-  hosts: readonly (string | null)[] | null | undefined
-  sidebarBots: SidebarBotsMode
-}): SidebarBotsPlacement {
-  if (!hasMultiHostHeadings(params.hosts)) return 'single'
-  return params.sidebarBots === 'global' ? 'global' : 'byHost'
-}
-
-/**
- * Whether changing `appearance.sidebarBots` should expand the global Bots group so a stale
- * collapsed state from an earlier run never hides Bots the user just moved to the top.
- */
-export function shouldAutoExpandGlobalBotsGroup(
-  previous: SidebarBotsMode,
-  next: SidebarBotsMode,
-): boolean {
-  return previous !== 'global' && next === 'global'
-}
 
 export interface GlobalSidebarBotEntry {
   bot: BotView
@@ -190,24 +149,4 @@ export function resolveGlobalNewBotTarget(
   if (online.length === 0) return { kind: 'none' }
   if (online.length === 1) return { kind: 'direct', hostId: online[0]! }
   return { kind: 'pick', hostIds: online }
-}
-
-/** Resolves the ordered list of visible explorer sections in the Activity bar panel. */
-export function resolveActivityExplorerViewOrder(params: {
-  showNeedsYou: boolean
-  showBots: boolean
-  showTopPinned: boolean
-  botsAboveNeedsYou: boolean
-}): ActivityViewId[] {
-  const list: ActivityViewId[] = []
-  if (params.botsAboveNeedsYou) {
-    if (params.showBots) list.push('bots')
-    if (params.showNeedsYou) list.push('needsYou')
-  } else {
-    if (params.showNeedsYou) list.push('needsYou')
-    if (params.showBots) list.push('bots')
-  }
-  if (params.showTopPinned) list.push('pinned')
-  list.push('projects')
-  return list
 }

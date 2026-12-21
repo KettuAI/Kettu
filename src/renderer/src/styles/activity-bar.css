@@ -865,6 +865,70 @@
     0 0 0 2px var(--control-on),
     var(--card-shadow);
 }
+:is(.kettu-settings, .kettu-sd) .kettu-sidebar-styles .k-theme:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+:is(.kettu-settings, .kettu-sd) .kettu-sidebar-styles .k-theme:disabled:hover {
+  background: none;
+}
+:is(.kettu-settings, .kettu-sd) .kettu-sidebar-styles__tag {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  color: var(--text-tertiary);
+  font-size: var(--text-caption);
+  font-weight: 400;
+  line-height: 16px;
+}
+:is(.kettu-settings, .kettu-sd) .kettu-sidebar-arrangement__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 2px 8px;
+}
+:is(.kettu-settings, .kettu-sd) .kettu-sidebar-arrangement__text b {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+:is(.kettu-settings, .kettu-sd) .kettu-sidebar-arrangement__text span {
+  color: var(--text-tertiary);
+  font-size: var(--text-small);
+}
+:is(.kettu-settings, .kettu-sd) .kettu-sidebar-preview__side--wide {
+  width: 42%;
+}
+:is(.kettu-settings, .kettu-sd)
+  .kettu-sidebar-preview__row[data-kind='bot']
+  .kettu-sidebar-preview__ic {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--attention-dot) 35%, transparent);
+}
+:is(.kettu-settings, .kettu-sd)
+  .kettu-sidebar-preview__row[data-kind='folder']
+  .kettu-sidebar-preview__ic {
+  background: var(--project-folder-body);
+}
+:is(.kettu-settings, .kettu-sd) .kettu-sidebar-preview__row[data-kind='host'] {
+  margin-top: 2px;
+}
+:is(.kettu-settings, .kettu-sd)
+  .kettu-sidebar-preview__row[data-kind='host']
+  .kettu-sidebar-preview__ic {
+  border-radius: 50%;
+  background: var(--text-disabled);
+}
+:is(.kettu-settings, .kettu-sd) .kettu-sidebar-preview__foot {
+  display: block;
+  height: 3px;
+  width: 50%;
+  margin-top: auto;
+  border-radius: 2px;
+  background: var(--border-strong);
+  box-shadow: 0 -3px 0 -2px var(--border-subtle);
+}
 :is(.kettu-settings, .kettu-sd) .kettu-sidebar-preview {
   display: flex;
   gap: 5px;

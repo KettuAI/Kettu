@@ -337,8 +337,8 @@ export interface VisibleOrderView {
   expandedParents: Readonly<Record<string, boolean>>
   hosts?: readonly (string | null)[] | null
   away?: readonly string[]
-  /** Collect pinned items from all shown hosts into one top-level Pinned group. */
-  globalPins?: boolean
+  /** Flat arrangement: no host headings; every shown host's pins sit together above the projects. */
+  flat?: boolean
 }
 
 /** Pinned project or No-project folder entry in Pinned order. */
@@ -366,7 +366,6 @@ export interface VisibleOrderSources<
   TNode extends CollapsedSessionNode,
   TRow extends CollapsedSidebarRow<TNode>,
 > {
-  needsYouRows: () => readonly TRow[]
   pinnedFolders: () => readonly VisibleOrderPinnedFolder<TProject>[]
   /** The pinned sessions and tasks in Pinned order; with a host, only that host's. */
   pinnedRows: (hostId?: string | null) => readonly TRow[]
@@ -379,10 +378,10 @@ export interface VisibleOrderSources<
 }
 
 /**
- * Computes the deduplicated visible sidebar row ID order across Needs you, Pinned, and each host's
- * No project, named project groups, and projects. With host headings and `globalPins` off, each
+ * Computes the deduplicated visible sidebar row ID order across Pinned and each host's
+ * No project, named project groups, and projects. With host headings and `flat` off, each
  * host lists its own pins under its heading and there is no top-level Pinned group; with
- * `globalPins` on, all shown hosts' pins appear in the top-level Pinned group above the hosts. Any
+ * `flat` on there are no host headings and all shown hosts' pins sit above the projects. Any
  * collapsed container (Pinned, host, named project group, project folder, No-project folder,
  * parent session, or workflow task) hides all of its contents.
  */
@@ -393,13 +392,13 @@ export function collectVisibleSidebarOrder<
 >(view: VisibleOrderView, sources: VisibleOrderSources<TProject, TNode, TRow>): string[] {
   const expanded = (id: string) => view.expandedParents[id] ?? false
   const hosts = view.hosts ?? [null]
-  const hasHostHeadings = hasMultiHostHeadings(view.hosts)
-  const pinsUnderHost = pinsUnderHostHeadings(view.hosts, view.globalPins)
+  const hasHostHeadings = hasMultiHostHeadings(view.hosts, view.flat)
+  const pinsUnderHost = pinsUnderHostHeadings(view.hosts, view.flat)
   const pinnedGroup = sources.keys?.pinnedGroup ?? SIDEBAR_PINNED_GROUP
   const getNoProjectGroup = sources.keys?.noProjectGroup ?? noProjectGroupKey
   const getHostGroup = sources.keys?.hostGroup ?? hostGroupKey
 
-  // A row Needs you lists is listed in its project as well; keyboard navigation visits it once.
+  // A pinned folder's rows may repeat in the host lists; keyboard navigation visits each once.
   const out: string[] = []
   const seen = new Set<string>()
   const push = (id: string) => {
@@ -444,8 +443,6 @@ export function collectVisibleSidebarOrder<
     if (folder.project) pushProjectRows(folder.project)
     else pushNoProjectRows(folder.hostId)
   }
-
-  if (view.hosts) pushRows(sources.needsYouRows(), false)
 
   if (!pinsUnderHost && !view.collapsedProjects[pinnedGroup]) {
     for (const folder of sources.pinnedFolders()) pushFolderRows(folder)
