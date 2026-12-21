@@ -1,12 +1,13 @@
 // Settings › Model providers section: compact header, discovered config strip,
 // compact 4-column table (no "Used in"), and flat inline catalog empty state.
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Add01Icon, PlugSocketIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { DiscoveredConfigProvider, ModelProvider } from '@shared/providers'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { toast } from '@renderer/components/ui/toast'
+import type { HostRequest } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
 import { agentName } from '@renderer/stores/agents'
 import { reloadAgentProviderConfig } from '@renderer/stores/agent-providers'
@@ -29,6 +30,24 @@ import { hostOfEndpoints } from './helpers'
 import { UpdateKeyDialog } from './provider-detail-dialogs'
 import { ProviderDetailPage } from './provider-detail-page'
 import { DiscoveredStrip, EmptyProvidersCatalog, ProviderListTable } from './providers-rows'
+import {
+  applyProvidersDiscoverError,
+  applyProvidersDiscoverResult,
+  createProvidersSectionState,
+  createStaleProviderTargetError,
+  finishProviderRetry,
+  isProvidersHostTargetCurrent,
+  openAddProviderDialog,
+  providersHostTargetOf,
+  setAddProviderDialogOpen,
+  setImportDialogTarget,
+  setKeyDialogTarget,
+  startProviderRetry,
+  syncProvidersSectionState,
+  type LiveProvidersHostTarget,
+  type ProvidersHostTarget,
+  type ProvidersSectionState,
+} from './providers-section-state'
 import './providers.css'
 
 export function useProvidersSection(): SectionDef {
@@ -40,40 +59,120 @@ export function useProvidersSection(): SectionDef {
   const connectionRevoked = useConnectionStore((s) => s.agentHost === 'revoked')
   const windowRevoked = state.windowRevoked || connectionRevoked
   const actions = useProvidersActions()
-  const [discovered, setDiscovered] = useState<DiscoveredConfigProvider[]>([])
-  const [importing, setImporting] = useState<DiscoveredConfigProvider | null>(null)
-  const [retryingId, setRetryingId] = useState<string | null>(null)
-  const [keyTarget, setKeyTarget] = useState<ModelProvider | null>(null)
+  const [sectionState, setSectionState] = useState<ProvidersSectionState>(() =>
+    createProvidersSectionState(hostId),
+  )
+  const currentState = syncProvidersSectionState(sectionState, hostId, active)
+  if (currentState !== sectionState) {
+    setSectionState(currentState)
+  }
+  const { hostEpoch, discovered, importing, retrying, keyTarget, addState } = currentState
+  const currentTarget = providersHostTargetOf(currentState)
+  const retryingId = retrying?.providerId ?? null
 
-  const refreshDiscovered = useCallback(async () => {
-    try {
-      const found = await request('providers.discover', undefined)
-      setDiscovered(found)
-    } catch {
-      setDiscovered([])
+  const liveTargetRef = useRef<LiveProvidersHostTarget>({
+    hostId,
+    hostEpoch,
+    mounted: true,
+    active,
+  })
+  const discoverSeqRef = useRef(0)
+  const retrySeqRef = useRef(0)
+
+  useLayoutEffect(() => {
+    liveTargetRef.current = {
+      hostId,
+      hostEpoch,
+      mounted: true,
+      active,
     }
-  }, [request])
+    discoverSeqRef.current += 1
+  }, [hostId, hostEpoch, active])
+
+  useEffect(() => {
+    return () => {
+      liveTargetRef.current = {
+        ...liveTargetRef.current,
+        mounted: false,
+      }
+      discoverSeqRef.current += 1
+    }
+  }, [])
+
+  const refreshDiscoveredFor = useCallback(
+    async (expectedTarget: ProvidersHostTarget, scopedRequest: HostRequest) => {
+      if (
+        !liveTargetRef.current.active ||
+        !isProvidersHostTargetCurrent(liveTargetRef.current, expectedTarget)
+      ) {
+        return
+      }
+      const seq = ++discoverSeqRef.current
+      try {
+        const found = await scopedRequest('providers.discover', undefined)
+        if (
+          !liveTargetRef.current.active ||
+          !isProvidersHostTargetCurrent(liveTargetRef.current, expectedTarget) ||
+          discoverSeqRef.current !== seq
+        ) {
+          return
+        }
+        setSectionState((prev) =>
+          applyProvidersDiscoverResult(prev, expectedTarget, seq, discoverSeqRef.current, found),
+        )
+      } catch {
+        if (
+          !liveTargetRef.current.active ||
+          !isProvidersHostTargetCurrent(liveTargetRef.current, expectedTarget) ||
+          discoverSeqRef.current !== seq
+        ) {
+          return
+        }
+        setSectionState((prev) =>
+          applyProvidersDiscoverError(prev, expectedTarget, seq, discoverSeqRef.current),
+        )
+      }
+    },
+    [],
+  )
 
   useEffect(() => {
     if (!active) return
     let alive = true
+    const expectedTarget: ProvidersHostTarget = { hostId, hostEpoch }
+    const seq = ++discoverSeqRef.current
     void loadHostProviders({ hostId, request })
     void request('providers.discover', undefined)
       .then((found) => {
-        if (alive) setDiscovered(found)
+        if (
+          !alive ||
+          discoverSeqRef.current !== seq ||
+          !isProvidersHostTargetCurrent(liveTargetRef.current, expectedTarget)
+        ) {
+          return
+        }
+        setSectionState((prev) =>
+          applyProvidersDiscoverResult(prev, expectedTarget, seq, discoverSeqRef.current, found),
+        )
       })
       .catch(() => {
-        if (alive) setDiscovered([])
+        if (
+          !alive ||
+          discoverSeqRef.current !== seq ||
+          !isProvidersHostTargetCurrent(liveTargetRef.current, expectedTarget)
+        ) {
+          return
+        }
+        setSectionState((prev) =>
+          applyProvidersDiscoverError(prev, expectedTarget, seq, discoverSeqRef.current),
+        )
       })
     return () => {
       alive = false
+      discoverSeqRef.current += 1
     }
-  }, [active, hostId, request])
+  }, [active, hostId, hostEpoch, request])
 
-  const [addState, setAddState] = useState<{ open: boolean; start: AddProviderStart }>({
-    open: false,
-    start: { kind: 'pick' },
-  })
   const pendingImport = usePendingProviderImport()
   const activeImport =
     active && hostId === null && state.loaded && pendingImport ? pendingImport : null
@@ -85,16 +184,32 @@ export function useProvidersSection(): SectionDef {
   const presets = state.presets?.presets ?? []
 
   const openAdd = (start: AddProviderStart = { kind: 'pick' }) => {
-    if (pendingImport) clearPendingProviderImport(pendingImport.nonce)
-    setAddState({ open: true, start })
+    if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) return
+    if (hostId === null && pendingImport) clearPendingProviderImport(pendingImport.nonce)
+    setSectionState((prev) => openAddProviderDialog(prev, currentTarget, start))
+  }
+
+  const openImport = (entry: DiscoveredConfigProvider) => {
+    if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) return
+    setSectionState((prev) => setImportDialogTarget(prev, currentTarget, entry))
+  }
+
+  const openChangeKey = (provider: ModelProvider) => {
+    if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) return
+    setSectionState((prev) => setKeyDialogTarget(prev, currentTarget, provider))
   }
 
   const handleRetry = (provider: ModelProvider) => {
-    setRetryingId(provider.id)
+    if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) return
+    const seq = ++retrySeqRef.current
+    setSectionState((prev) => startProviderRetry(prev, currentTarget, provider.id, seq))
     void actions
       .test({ providerId: provider.id })
       .then(() => actions.refresh())
-      .finally(() => setRetryingId((cur) => (cur === provider.id ? null : cur)))
+      .catch(() => {})
+      .finally(() => {
+        setSectionState((prev) => finishProviderRetry(prev, currentTarget, provider.id, seq))
+      })
   }
 
   const hero = (
@@ -131,13 +246,24 @@ export function useProvidersSection(): SectionDef {
         presets={presets}
         existingProviders={state.providers}
         onOpenChange={(next) => {
+          if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) return
           if (!next && activeImport) clearPendingProviderImport(activeImport.nonce)
-          setAddState((prev) => ({ ...prev, open: next }))
+          setSectionState((prev) => setAddProviderDialogOpen(prev, currentTarget, next))
         }}
-        onTest={actions.test}
+        onTest={async (input) => {
+          if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) {
+            throw createStaleProviderTargetError()
+          }
+          return actions.test(input)
+        }}
         onCreate={async (input) => {
+          if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) {
+            throw createStaleProviderTargetError()
+          }
           const added = await actions.createProvider(input)
-          toast(t('providers.toast.providerAdded'))
+          if (isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) {
+            toast(t('providers.toast.providerAdded'))
+          }
           void actions
             .test({
               providerId: added.id,
@@ -155,14 +281,26 @@ export function useProvidersSection(): SectionDef {
           open
           provider={keyTarget}
           onOpenChange={(open) => {
-            if (!open) setKeyTarget(null)
+            if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) return
+            if (!open) {
+              setSectionState((prev) => setKeyDialogTarget(prev, currentTarget, null))
+            }
           }}
           onSetKey={async (apiKey) => {
+            if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) {
+              throw createStaleProviderTargetError()
+            }
             const id = keyTarget.id
             await actions.setKey(id, apiKey)
-            void actions.test({ providerId: id }).then(() => actions.refresh())
+            void actions
+              .test({ providerId: id })
+              .then(() => actions.refresh())
+              .catch(() => {})
           }}
           onClearKey={async () => {
+            if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) {
+              throw createStaleProviderTargetError()
+            }
             await actions.clearKey(keyTarget.id)
           }}
         />
@@ -171,18 +309,29 @@ export function useProvidersSection(): SectionDef {
       {importing && (
         <ImportConfigProviderDialog
           open
+          targetHostId={hostId}
           onOpenChange={(open) => {
-            if (!open) setImporting(null)
+            if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) return
+            if (!open) {
+              setSectionState((prev) => setImportDialogTarget(prev, currentTarget, null))
+            }
           }}
           agentName={agentName(importing.agentId, hostId)}
           entry={importing}
+          onImport={async (input) => {
+            if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) {
+              throw createStaleProviderTargetError()
+            }
+            return request('providers.import', input)
+          }}
           onImported={() => {
             const importedAgentId = importing.agentId
-            setImporting(null)
-            toast(t('providers.toast.providerAdded'))
             void actions.refresh()
             void reloadAgentProviderConfig(hostId, importedAgentId)
-            void refreshDiscovered()
+            if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) return
+            setSectionState((prev) => setImportDialogTarget(prev, currentTarget, null))
+            toast(t('providers.toast.providerAdded'))
+            void refreshDiscoveredFor(currentTarget, request)
           }}
         />
       )}
@@ -224,14 +373,14 @@ export function useProvidersSection(): SectionDef {
               className={state.providers.length > 0 ? 'kmp-detail-alert' : undefined}
             />
           )}
-          <DiscoveredStrip entries={discovered} onImport={setImporting} />
+          <DiscoveredStrip entries={discovered} onImport={openImport} />
           {state.providers.length > 0 ? (
             <ProviderListTable
               providers={state.providers}
               retryingId={retryingId}
               onOpen={(id) => openProviderSettings(id)}
               onRetry={handleRetry}
-              onChangeKey={setKeyTarget}
+              onChangeKey={openChangeKey}
             />
           ) : windowRevoked ? null : (
             <EmptyProvidersCatalog
