@@ -1,19 +1,31 @@
 import { describe, expect, it } from 'vitest'
+import enMain from './locales/en/main.json'
+import enSettings from './locales/en/settings.json'
+import enShell from './locales/en/shell.json'
+import zhMain from './locales/zh-CN/main.json'
+import zhSettings from './locales/zh-CN/settings.json'
+import zhShell from './locales/zh-CN/shell.json'
 import { resolveShownBotChatSession, type Bot } from './bots'
 import { defaultStopShortcut } from './computer-use'
+import { CATALOG } from './settings-catalog'
 import {
   CUSTOMIZABLE_SHORTCUTS,
+  CUSTOMIZABLE_SHORTCUT_IDS,
   buildShortcutList,
   canTriggerFindInSession,
   eventToShortcut,
   findAllShortcutConflicts,
   findShortcutConflict,
   findToggleWindowConflict,
+  formatShortcutForPlatform,
   historyShortcutsForPlatform,
   isValidToggleWindowShortcut,
   matchesShortcutEvent,
+  menuRegistersAcceleratorOnMac,
+  pageHandlesCustomizableShortcut,
   resolveShortcut,
   sanitizeToggleWindowShortcut,
+  shouldAllowShortcutInFocus,
   toElectronAccelerator,
   tryResetShortcutOverride,
   validateCustomShortcut,
@@ -21,6 +33,7 @@ import {
   type BotFindInSessionContext,
   type CustomShortcutOverrides,
   type FindInSessionContext,
+  type ShortcutFocusContext,
 } from './shortcuts'
 
 describe('global toggle window shortcut validation and conflict detection (#4242)', () => {
@@ -885,7 +898,7 @@ describe('single-row shortcut reset conflict detection (#8071)', () => {
   it('preserves unrelated overrides when a non-conflicting single-row reset succeeds', () => {
     const overrides: CustomShortcutOverrides = {
       searchSessions: 'Mod+Shift+K',
-      toggleSidebar: 'Mod+Shift+B',
+      toggleSidebar: 'Mod+Alt+B',
       settings: 'Mod+Shift+,',
     }
     expect(
@@ -893,7 +906,7 @@ describe('single-row shortcut reset conflict detection (#8071)', () => {
     ).toEqual({
       ok: true,
       overrides: {
-        toggleSidebar: 'Mod+Shift+B',
+        toggleSidebar: 'Mod+Alt+B',
         settings: 'Mod+Shift+,',
       },
     })
@@ -994,5 +1007,180 @@ describe('shortcut list desktopOnly filtering (#8073)', () => {
     expect(defaultDesktop.find((row) => row.action === 'send')?.keys).toBe('Mod+Enter')
     expect(defaultDesktop.find((row) => row.action === 'queue')?.keys).toBe('Mod+Shift+Enter')
     expect(defaultDesktop.find((row) => row.action === 'newLine')?.keys).toBe('Enter')
+  })
+})
+
+describe('toggleSidePanel shortcut (#6440)', () => {
+  it('registers directly after toggleSidebar in general group for Desktop, Web, and macOS menu', () => {
+    const sidebarIdx = CUSTOMIZABLE_SHORTCUT_IDS.indexOf('toggleSidebar')
+    expect(CUSTOMIZABLE_SHORTCUT_IDS[sidebarIdx + 1]).toBe('toggleSidePanel')
+
+    const def = CUSTOMIZABLE_SHORTCUTS[sidebarIdx + 1]
+    expect(def).toEqual({
+      id: 'toggleSidePanel',
+      group: 'general',
+      defaultKeys: 'Mod+Shift+B',
+      macMenu: true,
+    })
+
+    for (const desktop of [true, false]) {
+      const list = buildShortcutList({ sendKey: 'enter', desktop })
+      const idx = list.findIndex((row) => row.action === 'toggleSidebar')
+      expect(list[idx + 1]).toEqual({
+        group: 'general',
+        action: 'toggleSidePanel',
+        keys: 'Mod+Shift+B',
+      })
+    }
+
+    expect(formatShortcutForPlatform('Mod+Shift+B', 'darwin')).toBe('⇧⌘B')
+    expect(formatShortcutForPlatform('Mod+Shift+B', 'win32')).toBe('Ctrl+Shift+B')
+    expect(formatShortcutForPlatform('Mod+Shift+B', 'linux')).toBe('Ctrl+Shift+B')
+    expect(toElectronAccelerator('Mod+Shift+B', 'darwin')).toBe('Shift+Cmd+B')
+    expect(toElectronAccelerator('Mod+Shift+B', 'win32')).toBe('Control+Shift+B')
+  })
+
+  it('matches Cmd+Shift+B on macOS and Ctrl+Shift+B on Windows/Linux without colliding with Mod+B', () => {
+    expect(
+      matchesShortcutEvent(
+        { key: 'B', code: 'KeyB', metaKey: true, shiftKey: true },
+        'Mod+Shift+B',
+        'darwin',
+      ),
+    ).toBe(true)
+    expect(
+      matchesShortcutEvent({ key: 'b', code: 'KeyB', metaKey: true }, 'Mod+Shift+B', 'darwin'),
+    ).toBe(false)
+    expect(
+      matchesShortcutEvent(
+        { key: 'B', code: 'KeyB', ctrlKey: true, shiftKey: true },
+        'Mod+Shift+B',
+        'win32',
+      ),
+    ).toBe(true)
+    expect(
+      matchesShortcutEvent(
+        { key: 'B', code: 'KeyB', ctrlKey: true, shiftKey: true },
+        'Mod+Shift+B',
+        'linux',
+      ),
+    ).toBe(true)
+    expect(
+      matchesShortcutEvent(
+        { key: 'B', code: 'KeyB', ctrlKey: true, altKey: true, shiftKey: true },
+        'Mod+Shift+B',
+        'win32',
+      ),
+    ).toBe(false)
+  })
+
+  it('detects conflicts with Mod+Shift+B and respects custom overrides and resets', () => {
+    for (const platform of ['darwin', 'win32', 'linux'] as const) {
+      expect(findShortcutConflict('toggleSidebar', 'Mod+Shift+B', {}, platform)).toEqual({
+        kind: 'custom',
+        actionId: 'toggleSidePanel',
+        binding: 'Mod+Shift+B',
+      })
+      expect(findShortcutConflict('toggleSidePanel', 'Mod+B', {}, platform)).toEqual({
+        kind: 'custom',
+        actionId: 'toggleSidebar',
+        binding: 'Mod+B',
+      })
+      expect(findToggleWindowConflict('Mod+Shift+B', {}, platform)).toEqual({
+        kind: 'custom',
+        actionId: 'toggleSidePanel',
+        binding: 'Mod+Shift+B',
+      })
+    }
+
+    // Rebinding toggleSidePanel frees Mod+Shift+B for another action, and blocks resetting back while taken.
+    const swapped: CustomShortcutOverrides = {
+      toggleSidePanel: 'Mod+Alt+B',
+      toggleSidebar: 'Mod+Shift+B',
+    }
+    expect(
+      findShortcutConflict(
+        'toggleSidebar',
+        'Mod+Shift+B',
+        { toggleSidePanel: 'Mod+Alt+B' },
+        'darwin',
+      ),
+    ).toBeNull()
+    expect(
+      tryResetShortcutOverride(swapped, 'toggleSidePanel', 'darwin', { desktop: true }),
+    ).toEqual({
+      ok: false,
+      conflict: { kind: 'custom', actionId: 'toggleSidebar', binding: 'Mod+Shift+B' },
+    })
+    expect(
+      tryResetShortcutOverride({ toggleSidePanel: 'Mod+Alt+B' }, 'toggleSidePanel', 'win32', {
+        desktop: false,
+      }),
+    ).toEqual({ ok: true, overrides: {} })
+  })
+
+  it('uses the same focus policy as toggleSidebar across every focus context and platform', () => {
+    const base: ShortcutFocusContext = {
+      recording: false,
+      inTerminal: false,
+      inCodeEditor: false,
+      inTextInput: false,
+      inComposer: false,
+    }
+    const contexts: ShortcutFocusContext[] = [
+      base,
+      { ...base, recording: true },
+      { ...base, inTerminal: true },
+      { ...base, inCodeEditor: true },
+      { ...base, inTextInput: true },
+      { ...base, inComposer: true },
+    ]
+    for (const platform of ['darwin', 'win32', 'linux'] as const) {
+      for (const focus of contexts) {
+        expect(
+          shouldAllowShortcutInFocus('toggleSidePanel', 'Mod+Shift+B', focus, platform, false),
+        ).toBe(shouldAllowShortcutInFocus('toggleSidebar', 'Mod+B', focus, platform, false))
+        expect(
+          shouldAllowShortcutInFocus('toggleSidePanel', 'Alt+Shift+B', focus, platform, true),
+        ).toBe(shouldAllowShortcutInFocus('toggleSidebar', 'Alt+Shift+B', focus, platform, true))
+      }
+    }
+  })
+
+  it('registers on macOS View menu by default and lets the page handle Web, Windows/Linux, and custom bindings', () => {
+    expect(menuRegistersAcceleratorOnMac('toggleSidePanel', {})).toBe(true)
+    expect(menuRegistersAcceleratorOnMac('toggleSidePanel', { toggleSidePanel: 'Mod+Alt+B' })).toBe(
+      false,
+    )
+
+    expect(pageHandlesCustomizableShortcut('toggleSidePanel', {}, 'darwin', 'desktop')).toBe(false)
+    expect(
+      pageHandlesCustomizableShortcut(
+        'toggleSidePanel',
+        { toggleSidePanel: 'Mod+Alt+B' },
+        'darwin',
+        'desktop',
+      ),
+    ).toBe(true)
+    expect(pageHandlesCustomizableShortcut('toggleSidePanel', {}, 'darwin', 'web')).toBe(true)
+    expect(pageHandlesCustomizableShortcut('toggleSidePanel', {}, 'win32', 'desktop')).toBe(true)
+    expect(pageHandlesCustomizableShortcut('toggleSidePanel', {}, 'win32', 'web')).toBe(true)
+    expect(pageHandlesCustomizableShortcut('toggleSidePanel', {}, 'linux', 'desktop')).toBe(true)
+  })
+
+  it('registers toggleSidePanel in settings catalog and en/zh-CN shell, settings, and main locales', () => {
+    expect(CATALOG['shortcuts.toggleSidePanel']).toMatchObject({
+      section: 'shortcuts',
+      row: 'shortcut-toggleSidePanel',
+      group: 'shortcuts.groups.general',
+      name: 'shortcuts.items.toggleSidePanel.name',
+      description: 'shortcuts.items.toggleSidePanel.description',
+    })
+    expect(enShell.shortcuts.toggleSidePanel).toBe('Show or hide side panel')
+    expect(zhShell.shortcuts.toggleSidePanel).toBe('显示或隐藏侧边面板')
+    expect(enSettings.shortcuts.items.toggleSidePanel.name).toBe('Show or hide side panel')
+    expect(zhSettings.shortcuts.items.toggleSidePanel.name).toBe('显示或隐藏侧边面板')
+    expect(enMain.menu.toggleSidePanel).toBe('Show or Hide Side Panel')
+    expect(zhMain.menu.toggleSidePanel).toBe('显示或隐藏侧边面板')
   })
 })

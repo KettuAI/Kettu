@@ -311,12 +311,14 @@ export function ClosePaneButton() {
 /** 顶栏 28px 图标按钮，悬停展示提示。 */
 function BarButton({
   label,
+  shortcut,
   notices,
   pressed,
   onClick,
   children,
 }: {
   label: string
+  shortcut?: string
   notices?: readonly string[]
   pressed?: boolean
   onClick: () => void
@@ -339,7 +341,15 @@ function BarButton({
         {children}
       </TooltipTrigger>
       <TooltipContent className={cn(hasNotices && 'flex-col items-start gap-0.5')}>
-        <span>{label}</span>
+        <span>
+          {label}
+          {shortcut && (
+            <>
+              {' '}
+              <span className="opacity-60">{shortcut}</span>
+            </>
+          )}
+        </span>
         {notices?.map((notice) => (
           <span key={notice} className="opacity-60">
             {notice}
@@ -371,6 +381,7 @@ export function SidePanelButton({
   const pageNews = useBrowserStore((s) => (browserSessionId ? !!s.unseen[browserSessionId] : false))
   const deviceNews = useDevicesStore((s) => (sessionId ? !!s.unseen[sessionId] : false))
   const chatNews = useSideChatNews(sessionId)
+  const sidePanelShortcut = useFormattedShortcut('toggleSidePanel')
   if (shown) return null
   const hiddenDot = hiddenTools.some((tool) => tool.dot === 'needs')
     ? 'needs'
@@ -396,6 +407,7 @@ export function SidePanelButton({
   return (
     <BarButton
       label={t('common:pane.open')}
+      shortcut={sidePanelShortcut}
       notices={notices}
       onClick={() => {
         if (context && !context.focused) focusPane(context.paneId)

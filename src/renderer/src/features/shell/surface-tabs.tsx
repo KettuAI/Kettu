@@ -101,6 +101,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { isMac, isWeb } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
@@ -815,6 +816,7 @@ export function SurfaceTabs({
   const readOnly = useSessionBotWorkReadOnly(sessionId)
   const narrow = useNarrowWindow()
   const phone = usePhoneWindow()
+  const sidePanelShortcut = useFormattedShortcut('toggleSidePanel')
   const corneredArea = useCornered()
   const terminalPlacement = useViewStore((s) => s.terminalPlacement)
   const terminalInBottom = terminalPlacement === 'bottom' && !phone
@@ -1215,6 +1217,7 @@ export function SurfaceTabs({
         )}
         <PanelButton
           label={t('common:pane.collapse')}
+          shortcut={sidePanelShortcut}
           pressed
           className="kp-head__toggle"
           onClick={() => {

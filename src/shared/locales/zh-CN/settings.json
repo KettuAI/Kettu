@@ -5912,6 +5912,10 @@
         "name": "显示或隐藏侧边栏",
         "description": "展开或收起左侧侧边栏。"
       },
+      "toggleSidePanel": {
+        "name": "显示或隐藏侧边面板",
+        "description": "展开或收起右侧侧边面板。"
+      },
       "toggleAlwaysOnTop": {
         "name": "切换窗口置顶",
         "description": "将主窗口置顶于其他应用窗口之上，或取消置顶。"

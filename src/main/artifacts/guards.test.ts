@@ -244,6 +244,32 @@ describe('forwardedKey', () => {
     ).toBeNull()
   })
 
+  it('forwards Ctrl+Shift+B on Windows/Linux and delegates default Cmd+Shift+B to the macOS View menu (#6440)', () => {
+    const winKey = keyInput({ key: 'B', code: 'KeyB', control: true, shift: true })
+    expect(forwardedKey(winKey, 'win32')).toMatchObject({
+      key: 'B',
+      code: 'KeyB',
+      ctrlKey: true,
+      shiftKey: true,
+    })
+    expect(forwardedKey(winKey, 'linux')).toMatchObject({
+      key: 'B',
+      code: 'KeyB',
+      ctrlKey: true,
+      shiftKey: true,
+    })
+    // Default Cmd+Shift+B on macOS is handled by the native View menu accelerator.
+    expect(
+      forwardedKey(keyInput({ key: 'B', code: 'KeyB', meta: true, shift: true }), 'darwin'),
+    ).toBeNull()
+    // Once overridden on macOS, the page handles the custom binding and Artifact frames forward it.
+    expect(
+      forwardedKey(keyInput({ key: 'B', code: 'KeyB', meta: true, alt: true }), 'darwin', {
+        toggleSidePanel: 'Mod+Alt+B',
+      }),
+    ).toMatchObject({ code: 'KeyB', metaKey: true, altKey: true })
+  })
+
   it('forwards overridden custom shortcuts dynamically across platforms', () => {
     const overrides = {
       newSession: 'Mod+Shift+E',
