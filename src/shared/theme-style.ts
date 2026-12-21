@@ -129,7 +129,7 @@ const GRADIENT_TARGET_ENTRIES: Readonly<
     },
     {
       selector:
-        "[data-slot='dropdown-menu-sub-trigger']:is([data-popup-open], [data-open]), [data-slot='context-menu-sub-trigger']:is([data-popup-open], [data-open]), .ks-q__more, .bg-selected",
+        "[data-slot='dropdown-menu-sub-trigger']:is([data-popup-open], [data-open]), [data-slot='context-menu-sub-trigger']:is([data-popup-open], [data-open]), .bg-selected",
     },
   ],
   'bg-raised': [
@@ -138,7 +138,7 @@ const GRADIENT_TARGET_ENTRIES: Readonly<
         ".bg-raised, .bg-segment-thumb, [data-kettu-slot='tabs'][data-variant='default'] [data-kettu-slot='tab']:is([data-active], [data-selected], [aria-selected='true'])",
     },
   ],
-  'queue-back': [{ selector: '.ks-q__edge' }],
+  'queue-back': [{ selector: '.kettu-queue__card[data-back]' }],
   'tooltip-bg': [
     {
       selector:

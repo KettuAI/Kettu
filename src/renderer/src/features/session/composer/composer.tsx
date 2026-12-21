@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from 'react'
 import { Alert02Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -114,6 +115,7 @@ import { SwarmWorkerModelControl } from '@renderer/features/swarm/swarm-worker-b
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { ComposerTray, type ComposerTrayStashProps } from '../composer-tray'
+import { QueueStack } from '../queue-stack'
 import { useSessionView } from '../use-thread'
 import { WORKTREE_ICON } from '../worktree/worktree-icon'
 import { WorktreeTrayTag } from '../worktree/worktree-tag'
@@ -274,6 +276,47 @@ interface ComposerSessionSlice {
   subagentCanCancel: boolean | undefined
 }
 
+const ComposerQueueSlot = memo(function ComposerQueueSlot({
+  sessionId,
+  onBeforeOpen,
+  closeRef,
+}: {
+  sessionId: string
+  onBeforeOpen?: () => void
+  closeRef?: RefObject<(() => void) | null>
+}) {
+  const [queueError, setQueueError] = useState<string | null>(null)
+  const queueData = useThreadsStore(
+    useShallow((s) => {
+      const sess = s.replicas[sessionId]?.state?.session
+      if (!sess || sess.queue.length === 0) return null
+      return {
+        id: sess.id,
+        agentId: sess.agentId,
+        origin: sess.origin,
+        status: sess.status,
+        waitingBackground: sess.waitingBackground,
+        heldOutside: sess.heldOutside,
+        turnStartedAt: sess.turnStartedAt,
+        queue: sess.queue,
+        queuePaused: sess.queuePaused,
+      }
+    }),
+  )
+  const session = useThreadsStore.getState().replicas[sessionId]?.state?.session
+  if (!queueData || !session || session.queue.length === 0) return null
+  return (
+    <QueueStack
+      key={sessionId}
+      session={session}
+      error={queueError}
+      onError={setQueueError}
+      onBeforeOpen={onBeforeOpen}
+      closeRef={closeRef}
+    />
+  )
+})
+
 const ComposerTopTray = memo(function ComposerTopTray({
   sessionId,
   state,
@@ -283,6 +326,8 @@ const ComposerTopTray = memo(function ComposerTopTray({
   showBackground,
   swarmWorker,
   stash,
+  onBeforeOpen,
+  closeRef,
 }: {
   sessionId: string
   state?: ReactNode
@@ -292,6 +337,8 @@ const ComposerTopTray = memo(function ComposerTopTray({
   showBackground: boolean
   swarmWorker?: SwarmMemberInfo
   stash?: ComposerTrayStashProps
+  onBeforeOpen?: () => void
+  closeRef?: RefObject<(() => void) | null>
 }) {
   const trayData = useThreadsStore(
     useShallow((s) => {
@@ -306,8 +353,6 @@ const ComposerTopTray = memo(function ComposerTopTray({
         waitingBackground: sess.waitingBackground,
         heldOutside: sess.heldOutside,
         turnStartedAt: sess.turnStartedAt,
-        queue: sess.queue,
-        queuePaused: sess.queuePaused,
         pendingInterSession: sess.pendingInterSession,
         computer: showComputer ? (sess.computer ?? null) : null,
       }
@@ -326,6 +371,8 @@ const ComposerTopTray = memo(function ComposerTopTray({
       showBackground={showBackground}
       swarmWorker={swarmWorker}
       stash={stash}
+      onBeforeOpen={onBeforeOpen}
+      closeRef={closeRef}
     />
   )
 })
@@ -3096,6 +3143,10 @@ function ComposerInner({
     if (!wt || !isUsableExistingWorktree(wt)) return 0
     return runningSessionsInWorktree(Object.values(s.byId), wt.path, sessionId)
   })
+  const closeQueueRef = useRef<(() => void) | null>(null)
+  const closeTrayRef = useRef<(() => void) | null>(null)
+  const closeQueueFan = useCallback(() => closeQueueRef.current?.(), [])
+  const closeTray = useCallback(() => closeTrayRef.current?.(), [])
   const topTray = useMemo(
     () => (
       <>
@@ -3120,6 +3171,8 @@ function ComposerInner({
           showBackground={trayShowBackground}
           swarmWorker={swarmWorker}
           stash={trayStash}
+          onBeforeOpen={closeQueueFan}
+          closeRef={closeTrayRef}
         />
       </>
     ),
@@ -3134,6 +3187,7 @@ function ComposerInner({
       trayShowBackground,
       swarmWorker,
       trayStash,
+      closeQueueFan,
     ],
   )
   const footTray = useMemo(
@@ -3249,6 +3303,7 @@ function ComposerInner({
         onUndoProviderSwitch={stableUndoProviderSwitch}
         onDismissProviderSwitch={stableDismissProviderSwitch}
       />
+      <ComposerQueueSlot sessionId={sessionId} onBeforeOpen={closeTray} closeRef={closeQueueRef} />
       <ChatComposer
         field={
           <PromptBox
