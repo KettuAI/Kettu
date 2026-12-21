@@ -1,5 +1,6 @@
 import { execFileSync, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import {
   access,
   mkdir,
@@ -14,6 +15,7 @@ import {
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { PassThrough } from 'node:stream'
 import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
@@ -34317,6 +34319,367 @@ describe('toolSkills and dsh slash commands', () => {
         source: { kind: 'kettu' },
       })
     } finally {
+      connection.close()
+    }
+  })
+
+  it('serializes DeepSeek write handles across remote open, show, attachEarly, prompt, and retry (#8278)', async () => {
+    const repo = path.join(dir, 'repo-dsh-write-handle')
+    const dshHome = path.join(dir, 'dsh-home-write-handle')
+    await mkdir(repo, { recursive: true })
+    await mkdir(dshHome, { recursive: true })
+    await writeFile(
+      path.join(dshHome, 'cordis.patch.yml'),
+      '- id: llm-pi-ai\n  config:\n    providers:\n      custom:\n        displayName: Custom\n        models:\n          - id: deepseek-chat\n            name: DeepSeek Chat\n',
+      'utf8',
+    )
+
+    const activeWriters = new Map<string, number>()
+    const procs: {
+      procId: number
+      stdout: PassThrough
+      received: { id?: number; method?: string; params?: unknown }[]
+      notify: (method: string, params: unknown) => void
+      finishExit: (code?: number) => void
+      isKilled: () => boolean
+      isSignalAborted: () => boolean
+    }[] = []
+    let spawnIndex = 0
+
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: dir, DSH_HOME: dshHome },
+      spawn: (req) => {
+        if (req.args.includes('acp')) {
+          const stdin = new PassThrough()
+          const stdout = new PassThrough()
+          const listingChild = Object.assign(new EventEmitter(), {
+            stdin,
+            stdout,
+            stderr: new PassThrough(),
+            exitCode: 0 as number | null,
+            signalCode: null as NodeJS.Signals | null,
+            kill: () => true,
+          })
+          stdout.end()
+          queueMicrotask(() => listingChild.emit('exit', 0, null))
+          return listingChild as unknown as ChildProcess
+        }
+        const procId = ++spawnIndex
+        const stdin = new PassThrough()
+        const stdout = new PassThrough()
+        const owned = new Set<string>()
+        let killed = false
+        let signalAborted = false
+        req.signal?.addEventListener(
+          'abort',
+          () => {
+            signalAborted = true
+          },
+          { once: true },
+        )
+        const finishExit = (code = 0): void => {
+          if (rawChild.exitCode !== null || rawChild.signalCode !== null) return
+          for (const sid of owned) {
+            if (activeWriters.get(sid) === procId) activeWriters.delete(sid)
+          }
+          owned.clear()
+          rawChild.exitCode = code
+          if (!stdout.writableEnded) stdout.end()
+          rawChild.emit('exit', code, null)
+        }
+        const rawChild = Object.assign(new EventEmitter(), {
+          stdin,
+          stdout,
+          stderr: new PassThrough(),
+          exitCode: null as number | null,
+          signalCode: null as NodeJS.Signals | null,
+          kill: () => {
+            killed = true
+            // Delay P1 and P2 exit so retry / follow-up prompt races directly against teardown.
+            if (procId > 2) finishExit(0)
+            return true
+          },
+        })
+        const received: { id?: number; method?: string; params?: unknown }[] = []
+        const notify = (method: string, params: unknown): void => {
+          stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`)
+        }
+        let buf = ''
+        stdin.on('data', (chunk: Buffer) => {
+          buf += chunk.toString()
+          let nl: number
+          while ((nl = buf.indexOf('\n')) >= 0) {
+            const line = buf.slice(0, nl).trim()
+            buf = buf.slice(nl + 1)
+            if (!line) continue
+            const msg = JSON.parse(line) as { id?: number; method?: string; params?: unknown }
+            received.push(msg)
+            if (msg.id === undefined || msg.method === undefined) continue
+            if (msg.method === 'session/resume' || msg.method === 'session/prompt') {
+              const sid = (msg.params as { sessionId?: string } | undefined)?.sessionId
+              if (sid) {
+                const holder = activeWriters.get(sid)
+                if (holder !== undefined && holder !== procId) {
+                  stdout.write(
+                    `${JSON.stringify({
+                      jsonrpc: '2.0',
+                      id: msg.id,
+                      error: {
+                        code: -32000,
+                        message: `session "${sid}" is already owned by an active write handle`,
+                      },
+                    })}\n`,
+                  )
+                  continue
+                }
+                activeWriters.set(sid, procId)
+                owned.add(sid)
+              }
+            }
+            // P1 acquires the write handle via session/resume and then fails handshake session/query.
+            if (procId === 1 && msg.method === 'session/query') {
+              stdout.write(
+                `${JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: msg.id,
+                  error: { code: -32000, message: 'handshake permission sync failed' },
+                })}\n`,
+              )
+              continue
+            }
+            stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} })}\n`)
+          }
+        })
+        procs.push({
+          procId,
+          stdout,
+          received,
+          notify,
+          finishExit,
+          isKilled: () => killed,
+          isSignalAborted: () => signalAborted,
+        })
+        return rawChild as unknown as ChildProcess
+      },
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+
+    const runtime = {
+      connection,
+      init: {
+        name: 'DeepSeek Harness',
+        version: '0.3.0-rc.4',
+        capabilities: {
+          loadSession: false,
+          listSessions: false,
+          resumeSession: true,
+          closeSession: true,
+          deleteSession: false,
+          forkSession: false,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: false,
+          mcpHttp: true,
+          mcpSse: false,
+          mcpStdio: true,
+          prompt: { image: true, audio: false, embeddedContext: true },
+        },
+        authMethods: [],
+        raw: {},
+      },
+      kettu: true,
+    } as unknown as AgentRuntime
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          ensureReady: async () => runtime,
+          start: async () => runtime,
+          runtime: () => runtime,
+          name: () => 'DeepSeek Harness',
+          signedIn: () => {},
+          status: () => ({
+            state: 'ready',
+            capabilities: runtime.init.capabilities,
+            limits: [],
+          }),
+        },
+      },
+    )
+
+    try {
+      await sessions.load()
+      // Seed an existing persisted DeepSeek session (matching the remote reopen flow in #8278).
+      const created = await sessions.create({ agentId: 'deepseek', projectPath: repo }, 'remote-1')
+      const createdSnap = await sessions.open(created.id)
+      const dshSessionId = createdSnap.session.acpSessionId!
+      expect(dshSessionId).toMatch(/^kettu-/)
+      await sessions.close(created.id)
+
+      // 1. Remote device sequence: open -> show -> attachEarly -> prompt -> retry.
+      await sessions.open(created.id)
+      sessions.show([created.id], 'remote-1')
+      await sessions.attachEarly(created.id)
+      await sessions.prompt(created.id, [{ type: 'text', text: 'first prompt' }], 'remote-1')
+
+      await vi.waitFor(async () => {
+        const snap = await sessions.open(created.id)
+        expect(snap.session.status).toBe('ready')
+        expect(
+          snap.entries.some(
+            (e) =>
+              e.kind === 'notice' &&
+              e.severity === 'error' &&
+              e.cause === 'turn_failed' &&
+              (e.description ?? '').includes('handshake permission sync failed'),
+          ),
+        ).toBe(true)
+      })
+      expect(procs).toHaveLength(1)
+      expect(activeWriters.get(dshSessionId)).toBe(1)
+      await vi.waitFor(() => expect(procs[0]!.isSignalAborted()).toBe(true))
+      expect(procs[0]!.isKilled()).toBe(true)
+
+      // Trigger sessions.retry while P1 still holds the write lock until OS exit.
+      await sessions.retry(created.id, 'remote-1')
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(procs).toHaveLength(1)
+
+      // P1 completes OS exit and releases its write lock -> P2 resumes cleanly with zero conflict.
+      procs[0]!.finishExit(0)
+      await vi.waitFor(() => expect(procs).toHaveLength(2))
+      await vi.waitFor(() =>
+        expect(procs[1]!.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      expect(activeWriters.get(dshSessionId)).toBe(2)
+      procs[1]!.notify('session.event', {
+        sessionId: dshSessionId,
+        event: {
+          type: 'assistant/message',
+          seq: 1,
+          time: 1,
+          data: {
+            turn: 1,
+            step: 1,
+            message: {
+              id: 'a-recovered-retry',
+              role: 'assistant',
+              content: [{ type: 'text', text: 'Recovered via retry without handle conflict' }],
+            },
+          },
+        },
+      })
+      procs[1]!.notify('session.event', {
+        sessionId: dshSessionId,
+        event: {
+          type: 'turn/end',
+          seq: 2,
+          time: 2,
+          data: { turn: 1, reason: { kind: 'completed' } },
+        },
+      })
+      await vi.waitFor(async () => {
+        const snap = await sessions.open(created.id)
+        expect(snap.session.status).toBe('ready')
+        expect(
+          snap.entries.some(
+            (e) =>
+              e.kind === 'agent' &&
+              e.markdown.includes('Recovered via retry without handle conflict'),
+          ),
+        ).toBe(true)
+      })
+
+      // 2. Premature RPC drop on P2 while P2's OS process still holds the write handle:
+      //    follow-up prompt waits until P2 exits and resumes on P3 without conflict.
+      await sessions.prompt(created.id, [{ type: 'text', text: 'second prompt' }], 'remote-1')
+      await vi.waitFor(() =>
+        expect(procs[1]!.received.filter((m) => m.method === 'session/prompt')).toHaveLength(2),
+      )
+      procs[1]!.stdout.end()
+      await vi.waitFor(async () => {
+        const snap = await sessions.open(created.id)
+        expect(snap.session.status).toBe('ready')
+        expect(
+          snap.entries.some(
+            (e) => e.kind === 'notice' && e.severity === 'error' && e.cause === 'agent_stopped',
+          ),
+        ).toBe(true)
+      })
+      await vi.waitFor(() => expect(procs[1]!.isSignalAborted()).toBe(true))
+      expect(procs[1]!.isKilled()).toBe(true)
+
+      await sessions.prompt(created.id, [{ type: 'text', text: 'after drop' }], 'remote-1')
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(procs).toHaveLength(2)
+
+      procs[1]!.finishExit(0)
+      await vi.waitFor(() => expect(procs).toHaveLength(3))
+      await vi.waitFor(() =>
+        expect(procs[2]!.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      expect(activeWriters.get(dshSessionId)).toBe(3)
+      procs[2]!.notify('session.event', {
+        sessionId: dshSessionId,
+        event: {
+          type: 'assistant/message',
+          seq: 3,
+          time: 3,
+          data: {
+            turn: 2,
+            step: 1,
+            message: {
+              id: 'a-recovered-drop',
+              role: 'assistant',
+              content: [{ type: 'text', text: 'Recovered after RPC drop' }],
+            },
+          },
+        },
+      })
+      procs[2]!.notify('session.event', {
+        sessionId: dshSessionId,
+        event: {
+          type: 'turn/end',
+          seq: 4,
+          time: 4,
+          data: { turn: 2, reason: { kind: 'completed' } },
+        },
+      })
+      await vi.waitFor(async () => {
+        const snap = await sessions.open(created.id)
+        expect(snap.session.status).toBe('ready')
+        expect(
+          snap.entries.some(
+            (e) => e.kind === 'agent' && e.markdown.includes('Recovered after RPC drop'),
+          ),
+        ).toBe(true)
+      })
+
+      const finalSnap = await sessions.open(created.id)
+      const errorText = finalSnap.entries
+        .filter(
+          (e): e is Extract<ThreadEntry, { kind: 'notice' }> =>
+            e.kind === 'notice' && e.severity === 'error',
+        )
+        .map((e) => `${e.title} ${e.description ?? ''}`)
+        .join('\n')
+      expect(errorText).not.toMatch(/already owned by an active write handle/i)
+
+      sessions.show([], 'remote-1')
+      await sessions.close(created.id)
+      expect(activeWriters.has(dshSessionId)).toBe(false)
+    } finally {
+      for (const p of procs) p.finishExit(0)
       connection.close()
     }
   })

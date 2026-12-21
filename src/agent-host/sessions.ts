@@ -39750,6 +39750,9 @@ export class SessionManager {
     if (closed && turn.cancelRequested) {
       // The user had stopped it before the agent exited, so it ends stopped, as on the exit event,
       // and a prompt Send now chose waits first in the paused queue.
+      if (live.connection && !live.connection.isClosed && live.record.acpSessionId !== '') {
+        live.connection.unregister(live.record.acpSessionId, live.target)
+      }
       live.connection = null
       live.connectionAgentId = null
       this.releaseLiveBridgeLease(live)
@@ -39921,6 +39924,9 @@ export class SessionManager {
       live.record.lastTurn = nextLastTurn
       if (!allowLimit) this.nonLimitFailedTurns.add(live.id)
       if (closed) {
+        if (live.connection && !live.connection.isClosed && live.record.acpSessionId !== '') {
+          live.connection.unregister(live.record.acpSessionId, live.target)
+        }
         live.connection = null
         live.connectionAgentId = null
         this.releaseLiveBridgeLease(live)
@@ -40154,6 +40160,9 @@ export class SessionManager {
       })
     } else if (closed) {
       // The agent's exit, which follows, closes the session; a send before it attaches anew.
+      if (live.connection && !live.connection.isClosed && live.record.acpSessionId !== '') {
+        live.connection.unregister(live.record.acpSessionId, live.target)
+      }
       live.connection = null
       live.connectionAgentId = null
       this.releaseLiveBridgeLease(live)
