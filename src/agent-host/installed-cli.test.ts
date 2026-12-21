@@ -1330,6 +1330,33 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
     })
     expect(freshOnOlderNode.state).toBe('node-outdated')
   })
+
+  it('does not permanently cache persistent spawn EBUSY failures in CliVersions (#7028)', async () => {
+    const codexExe = 'C:\\Users\\alice\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.exe'
+    let callCount = 0
+    const versions = new CliVersions({
+      platform: 'win32',
+      stat: async () => ({ size: 1024, mtimeMs: 99 }),
+      isDesktopApp: async () => false,
+      run: async () => {
+        callCount++
+        if (callCount <= 2) {
+          return makeProgramRun({ code: null, error: 'spawn EBUSY', errorCode: 'EBUSY' })
+        }
+        return makeProgramRun({ stdout: 'codex-cli 0.166.0\n' })
+      },
+    })
+
+    const first = await versions.probe(codexExe, {})
+    expect('error' in first).toBe(true)
+    if ('error' in first) expect(first.error).toContain('spawn EBUSY')
+    expect(callCount).toBe(2)
+
+    // Subsequent probe must retry instead of serving a stale cached EBUSY failure.
+    const second = await versions.probe(codexExe, {})
+    expect(second).toEqual({ version: '0.166.0' })
+    expect(callCount).toBe(3)
+  })
 })
 
 describe('Windows .cjs / .js / .mjs binaryOverride resolution, probing, and launching (#7495)', () => {

@@ -1,5 +1,7 @@
 // AgentManager 能力缓存防闪烁与跨目录会话列表降级持久化单元测试（KettuAI/Kettu#4778）。
 
+import type { ChildProcess } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { chmod, mkdir, realpath, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -9,8 +11,9 @@ import type { AgentAccount, AgentStatus, PlanLimit, ProviderBalance } from '@sha
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { AgentOptionsStore, hasModelOption, type AgentOptionsFile } from './agent-options'
-import { agentError, AgentManager } from './agents'
-import type { ExitInfo, SpawnedAgent } from './agent-process'
+import { agentError, AgentManager, processLauncher, type AgentLauncher } from './agents'
+import type { ExitInfo, SpawnedAgent, SpawnImpl } from './agent-process'
+import { sleepWithAbort } from './spawn-retry'
 import {
   AgentRequestError,
   type AgentConnection,
@@ -7880,6 +7883,351 @@ describe('pnpm 12 global install detection (#7053)', () => {
       }
     } finally {
       homedirSpy.mockRestore()
+    }
+  })
+})
+
+describe('Codex transient spawn EBUSY startup retry (#7028)', () => {
+  interface FakeSpawnChild extends EventEmitter {
+    pid: number | undefined
+    stdin: PassThrough
+    stdout: PassThrough
+    stderr: PassThrough
+    kill: () => boolean
+  }
+
+  function makeFakeChild(pid = 7028): FakeSpawnChild {
+    const child = new EventEmitter() as FakeSpawnChild
+    child.pid = pid
+    child.stdin = new PassThrough()
+    child.stdout = new PassThrough()
+    child.stderr = new PassThrough()
+    child.kill = () => true
+    return child
+  }
+
+  function makeCodexDriver(onClose?: () => void): Record<'codex-app-server', AgentDriver> {
+    return {
+      'codex-app-server': {
+        kind: 'process',
+        connect: () => {
+          let resolveClosed!: () => void
+          const closed = new Promise<void>((resolve) => {
+            resolveClosed = resolve
+          })
+          let isClosed = false
+          return {
+            initialize: async (): Promise<AgentInit> => ({
+              name: 'codex',
+              version: '0.177.0',
+              authMethods: [],
+              raw: {},
+              capabilities: {
+                loadSession: true,
+                listSessions: true,
+                resumeSession: true,
+                closeSession: false,
+                deleteSession: false,
+                forkSession: false,
+                forkAtMessage: false,
+                ownTitles: null,
+                logout: false,
+                steering: false,
+                mcpHttp: false,
+                mcpSse: false,
+                mcpStdio: false,
+                prompt: { image: false, audio: false, embeddedContext: false },
+              },
+            }),
+            authenticate: async () => {},
+            openSession: async () => {
+              throw new Error('not used')
+            },
+            loadSession: async () => {
+              throw new Error('not used')
+            },
+            listSessions: async () => [],
+            prompt: async () => ({ stopReason: 'end_turn' }),
+            cancel: async () => {},
+            setConfig: async () => [],
+            answerPermission: () => {},
+            close: () => {
+              if (isClosed) return
+              isClosed = true
+              onClose?.()
+              resolveClosed()
+            },
+            closed,
+            get isClosed() {
+              return isClosed
+            },
+          } as unknown as AgentConnection
+        },
+      },
+    }
+  }
+
+  async function makeCodexManager(options: {
+    launcher: AgentLauncher
+    onConnectionClose?: () => void
+    spawnRetryDelaysMs?: readonly number[]
+  }) {
+    const root = await tempFolder('kettu-codex-ebusy-')
+    const codexExe = path.join(root, 'codex.exe')
+    await writeFile(codexExe, '')
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const diagnostics = new Diagnostics()
+    const agents = new AgentManager({
+      catalog: [CODEX],
+      platform: 'win32',
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform: 'win32',
+        nodeRuntime,
+        baseEnv: { PATH: '', USERPROFILE: root },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+      }),
+      diagnostics,
+      launcher: options.launcher,
+      drivers: makeCodexDriver(options.onConnectionClose),
+      settings: () => makeSettings({ agents: { codex: { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => ({
+        ...availableBinaryDetection(codexExe, ['app-server']),
+        cli: { path: codexExe, version: '0.177.0', variable: null, problem: null },
+      }),
+      ...(options.spawnRetryDelaysMs
+        ? { timings: { spawnRetryDelaysMs: options.spawnRetryDelaysMs } }
+        : {}),
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+    return { agents, diagnostics }
+  }
+
+  it('recovers Codex startup via processLauncher after transient Windows spawn EBUSY errors', async () => {
+    let attempts = 0
+    const sleeps: number[] = []
+    const healthy = makeFakeChild(7028)
+    const launcher = processLauncher('win32', undefined, {
+      retryDelaysMs: [10, 20, 40],
+      sleep: async (ms) => {
+        sleeps.push(ms)
+        return true
+      },
+      spawnImpl: (() => {
+        attempts++
+        if (attempts <= 2) {
+          throw Object.assign(new Error('spawn EBUSY'), { code: 'EBUSY', syscall: 'spawn' })
+        }
+        return healthy as unknown as ChildProcess
+      }) as unknown as SpawnImpl,
+    })
+
+    const { agents, diagnostics } = await makeCodexManager({ launcher })
+    try {
+      const runtime = await agents.ensureReady('codex')
+      expect(runtime.agentId).toBe('codex')
+      expect(attempts).toBe(3)
+      expect(sleeps).toEqual([10, 20])
+      expect(agents.status('codex').state).toBe('ready')
+      const retryEvents = diagnostics
+        .agentEvents('codex')
+        .filter((entry) => entry.event === 'spawn retry')
+      expect(retryEvents).toHaveLength(2)
+    } finally {
+      healthy.emit('exit', 0, null)
+      await agents.stopAll()
+    }
+  })
+
+  it('surfaces persistent spawn EBUSY cleanly without double-retrying when processLauncher exhausts retries', async () => {
+    let attempts = 0
+    const launcher = processLauncher('win32', undefined, {
+      retryDelaysMs: [5, 10],
+      sleep: async () => true,
+      spawnImpl: (() => {
+        attempts++
+        throw Object.assign(new Error('spawn EBUSY'), { code: 'EBUSY', syscall: 'spawn' })
+      }) as unknown as SpawnImpl,
+    })
+
+    const { agents } = await makeCodexManager({
+      launcher,
+      spawnRetryDelaysMs: [5, 10],
+    })
+    try {
+      await expect(agents.ensureReady('codex')).rejects.toMatchObject({
+        code: 'agent_unavailable',
+        message: expect.stringContaining('spawn EBUSY'),
+      })
+      // Bounded single retry loop in processLauncher (1 initial + 2 retries = 3 attempts, never 3*3).
+      expect(attempts).toBe(3)
+      expect(agents.status('codex').state).toBe('failed')
+      expect(agents.status('codex').detail).toContain('spawn EBUSY')
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('aborts Codex spawn retry backoff cleanly on host stopAll without marking Codex failed', async () => {
+    let attempts = 0
+    let markSleeping!: () => void
+    const enteredBackoff = new Promise<void>((resolve) => {
+      markSleeping = resolve
+    })
+    const launcher = processLauncher('win32', undefined, {
+      retryDelaysMs: [5_000, 5_000],
+      sleep: (ms, signal) => {
+        markSleeping()
+        return sleepWithAbort(ms, signal)
+      },
+      spawnImpl: (() => {
+        attempts++
+        throw Object.assign(new Error('spawn EBUSY'), { code: 'EBUSY', syscall: 'spawn' })
+      }) as unknown as SpawnImpl,
+    })
+
+    const { agents } = await makeCodexManager({ launcher })
+    const starting = agents.ensureReady('codex').catch((error: unknown) => error)
+    await enteredBackoff
+
+    const stopStart = Date.now()
+    await agents.stopAll()
+    const error = await starting
+    expect(Date.now() - stopStart).toBeLessThan(1_000)
+    expect(attempts).toBe(1)
+    expect(error).toMatchObject({ code: 'agent_unavailable' })
+    expect(agents.status('codex').state).not.toBe('failed')
+  })
+
+  it('retries pre-ready async EBUSY exits for sync-only launchers and cleans up failed attempts', async () => {
+    let attempts = 0
+    let stopCalls = 0
+    let connectionCloses = 0
+    let resolveHealthyExit!: (info: ExitInfo) => void
+    const launcher: AgentLauncher = {
+      launch: () => {
+        attempts++
+        if (attempts === 1) {
+          const info: ExitInfo = {
+            code: null,
+            signal: null,
+            error: 'spawn EBUSY',
+            errorCode: 'EBUSY',
+          }
+          return {
+            pid: null,
+            startedAt: Date.now(),
+            exited: Promise.resolve(info),
+            hasExited: true,
+            stop: async () => {
+              stopCalls++
+              return info
+            },
+            kill: async () => {},
+            transport: {
+              kind: 'stdio',
+              stdin: new PassThrough(),
+              stdout: new PassThrough(),
+            },
+          }
+        }
+        let exitedDone = false
+        const exited = new Promise<ExitInfo>((resolve) => {
+          resolveHealthyExit = (info) => {
+            exitedDone = true
+            resolve(info)
+          }
+        })
+        return {
+          pid: 7029,
+          startedAt: Date.now(),
+          exited,
+          get hasExited() {
+            return exitedDone
+          },
+          stop: async () => {
+            const info: ExitInfo = { code: 0, signal: null }
+            resolveHealthyExit(info)
+            return info
+          },
+          kill: async () => {
+            resolveHealthyExit({ code: null, signal: 'SIGKILL' })
+          },
+          transport: {
+            kind: 'stdio',
+            stdin: new PassThrough(),
+            stdout: new PassThrough(),
+          },
+        }
+      },
+    }
+
+    const { agents } = await makeCodexManager({
+      launcher,
+      onConnectionClose: () => {
+        connectionCloses++
+      },
+      spawnRetryDelaysMs: [5, 10],
+    })
+    try {
+      const runtime = await agents.ensureReady('codex')
+      expect(runtime.agentId).toBe('codex')
+      expect(attempts).toBe(2)
+      expect(stopCalls).toBe(1)
+      expect(connectionCloses).toBe(1)
+      expect(agents.status('codex').state).toBe('ready')
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('cancels sync-only launcher retry backoff on agents.stop() without marking Codex failed', async () => {
+    let attempts = 0
+    let markAttempted!: () => void
+    const attempted = new Promise<void>((resolve) => {
+      markAttempted = resolve
+    })
+    const launcher: AgentLauncher = {
+      launch: () => {
+        attempts++
+        markAttempted()
+        throw Object.assign(new Error('spawn EBUSY'), { code: 'EBUSY', syscall: 'spawn' })
+      },
+    }
+
+    const { agents, diagnostics } = await makeCodexManager({
+      launcher,
+      spawnRetryDelaysMs: [5_000, 5_000],
+    })
+    try {
+      const starting = agents.ensureReady('codex').catch((error: unknown) => error)
+      await attempted
+      await vi.waitFor(() => {
+        expect(
+          diagnostics.agentEvents('codex').some((entry) => entry.event === 'spawn retry'),
+        ).toBe(true)
+      })
+      const stopStart = Date.now()
+      await agents.stop('codex')
+      const error = await starting
+      expect(Date.now() - stopStart).toBeLessThan(1_000)
+      expect(attempts).toBe(1)
+      expect(error).toMatchObject({ code: 'agent_unavailable' })
+      expect(agents.status('codex').state).toBe('available')
+    } finally {
+      await agents.stopAll()
     }
   })
 })

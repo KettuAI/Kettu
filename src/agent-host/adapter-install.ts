@@ -1,17 +1,22 @@
 // Installs the ACP adapters from npm into the data directory, once per version or update, so a
 // launch runs `node <entry>` with no registry round trip.
 
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
-import { spawnArguments } from './agent-process'
+import { spawnArguments, type SpawnImpl } from './agent-process'
 import { needsShell, type Env } from './find-command'
 import { staleInstalls } from './harness-versions'
 import { t } from './i18n'
 import { processControl, QUIT_REASON, type ProcessControl, type ToolOptions } from './process-tree'
 import { TextRing } from './ring'
+import {
+  DEFAULT_SPAWN_BUSY_RETRY_DELAYS_MS,
+  isTransientSpawnBusyFailure,
+  sleepWithAbort,
+} from './spawn-retry'
 import { compareVersions } from './versions'
 
 export const INSTALLED_FILE = 'installed.json'
@@ -198,6 +203,8 @@ export interface ProgramRun {
   signal: string | null
   /** Set when the process could not be started at all. */
   error?: string
+  /** Optional errno code (such as `EBUSY`, `ETXTBSY`, or `ENOENT`) when spawning failed. */
+  errorCode?: string
   timedOut: boolean
   aborted: boolean
   output: TextRing
@@ -224,6 +231,12 @@ export interface ProgramOptions {
   keepStdinOpen?: boolean
   /** The process tools that stop it; tests pass their own. */
   control?: ProcessControl
+  /** Optional `child_process.spawn` override for tests. */
+  spawnImpl?: SpawnImpl
+  /** Bounded backoff delays (ms) when spawn fails with transient `EBUSY`/`ETXTBSY`. */
+  retryDelaysMs?: readonly number[]
+  /** Optional abortable sleep override for tests. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<boolean>
 }
 
 export interface NpmOptions extends Omit<ProgramOptions, 'program'> {
@@ -254,8 +267,26 @@ function stopTree(
   void exited.then(() => clearTimeout(timer))
 }
 
-/** Runs a tool such as npm or brew to its end, its time limit, or the signal's abort. */
-export function runProgram(options: ProgramOptions): Promise<ProgramRun> {
+function cleanupFailedProgramChild(child: ChildProcess): void {
+  for (const stream of [child.stdin, child.stdout, child.stderr]) {
+    if (!stream) continue
+    stream.removeAllListeners()
+    stream.on('error', () => {})
+    if (!stream.destroyed) stream.destroy()
+  }
+  child.removeAllListeners()
+  child.on('error', () => {})
+}
+
+type ProgramAttemptResult =
+  | { kind: 'done'; code: number | null; signal: string | null }
+  | { kind: 'spawn-error'; error: string; errorCode?: string }
+
+/**
+ * Runs a tool such as npm, brew, or a harness CLI to its end, its time limit, or the signal's
+ * abort. Retries transient `EBUSY`/`ETXTBSY` spawn errors within the overall timeout budget.
+ */
+export async function runProgram(options: ProgramOptions): Promise<ProgramRun> {
   const { platform } = options
   const { file, args, shell } = spawnArguments({
     command: options.program,
@@ -268,69 +299,146 @@ export function runProgram(options: ProgramOptions): Promise<ProgramRun> {
   let stdout = ''
   let timedOut = false
   let aborted = false
-  return new Promise((resolve) => {
-    if (options.signal?.aborted) {
-      resolve({ code: null, signal: null, timedOut, aborted: true, output, stdout })
-      return
-    }
-    let child: ChildProcessWithoutNullStreams
-    try {
-      child = spawn(file, args, {
-        cwd: options.cwd,
-        env: options.env as NodeJS.ProcessEnv,
-        stdio: 'pipe',
-        detached: platform !== 'win32',
-        windowsHide: true,
-        shell,
-      })
-    } catch (error) {
-      // Node throws instead of emitting `error` when a start fails for any reason but a missing or
-      // forbidden file, such as a file Windows cannot run (`spawn UNKNOWN`).
-      const message = error instanceof Error ? error.message : String(error)
-      resolve({ code: null, signal: null, error: message, timedOut, aborted, output, stdout })
-      return
-    }
-    // A program that exits before reading it all closes the pipe, which is no failure of ours.
-    child.stdin.on('error', () => {})
-    if (options.keepStdinOpen) {
-      if (options.input !== undefined) child.stdin.write(options.input)
-    } else {
-      child.stdin.end(options.input)
-    }
-    const exited = new Promise<void>((done) => child.once('close', () => done()))
-    const take = (text: string): void => {
-      output.push(text)
-      options.onOutput?.(text)
-    }
-    child.stdout.setEncoding('utf8').on('data', (text: string) => {
-      stdout += text
-      options.onStdout?.(text)
-      take(text)
+  if (options.signal?.aborted) {
+    return { code: null, signal: null, timedOut, aborted: true, output, stdout }
+  }
+
+  const spawnFn = options.spawnImpl ?? spawn
+  const delays = options.retryDelaysMs ?? DEFAULT_SPAWN_BUSY_RETRY_DELAYS_MS
+  const sleep = options.sleep ?? sleepWithAbort
+  const attemptAbort = new AbortController()
+
+  const timer = setTimeout(() => {
+    timedOut = true
+    attemptAbort.abort()
+  }, options.timeoutMs)
+  const onExternalAbort = (): void => {
+    aborted = true
+    attemptAbort.abort()
+  }
+  options.signal?.addEventListener('abort', onExternalAbort, { once: true })
+
+  const runOnce = (): Promise<ProgramAttemptResult> =>
+    new Promise<ProgramAttemptResult>((resolve) => {
+      let child: ChildProcessWithoutNullStreams
+      try {
+        child = spawnFn(file, args, {
+          cwd: options.cwd,
+          env: options.env as NodeJS.ProcessEnv,
+          stdio: 'pipe',
+          detached: platform !== 'win32',
+          windowsHide: true,
+          shell,
+        }) as ChildProcessWithoutNullStreams
+      } catch (error) {
+        // Node throws instead of emitting `error` when a start fails for any reason but a missing or
+        // forbidden file, such as a locked binary (`spawn EBUSY`) or one Windows cannot run (`spawn UNKNOWN`).
+        const message = error instanceof Error ? error.message : String(error)
+        const code = (error as NodeJS.ErrnoException).code
+        resolve({
+          kind: 'spawn-error',
+          error: message,
+          ...(typeof code === 'string' && code ? { errorCode: code } : {}),
+        })
+        return
+      }
+
+      let settled = false
+      // A program that exits before reading it all closes the pipe, which is no failure of ours.
+      child.stdin?.on('error', () => {})
+      if (options.keepStdinOpen) {
+        if (options.input !== undefined) child.stdin?.write(options.input)
+      } else {
+        child.stdin?.end(options.input)
+      }
+      const exited = new Promise<void>((done) => child.once('close', () => done()))
+      const take = (text: string): void => {
+        output.push(text)
+        options.onOutput?.(text)
+      }
+      const onStdout = (text: string): void => {
+        stdout += text
+        options.onStdout?.(text)
+        take(text)
+      }
+      child.stdout?.setEncoding('utf8').on('data', onStdout)
+      child.stderr?.setEncoding('utf8').on('data', take)
+
+      const stop = (tools: ToolOptions): void => {
+        if (options.keepStdinOpen && child.stdin && !child.stdin.writableEnded) child.stdin.end()
+        if (child.pid) stopTree(child.pid, platform, exited, tools, options.control)
+      }
+      const onAttemptAbort = (): void => {
+        stop({ quitting: aborted && options.signal?.reason === QUIT_REASON })
+      }
+      const cleanup = (): void => {
+        attemptAbort.signal.removeEventListener('abort', onAttemptAbort)
+        child.off('error', onError)
+        child.off('close', onClose)
+        child.stdout?.off('data', onStdout)
+        child.stderr?.off('data', take)
+      }
+      const finish = (result: ProgramAttemptResult): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        if (result.kind === 'spawn-error') cleanupFailedProgramChild(child)
+        resolve(result)
+      }
+      const onError = (error: Error): void => {
+        if (!child.pid) {
+          const code = (error as NodeJS.ErrnoException).code
+          finish({
+            kind: 'spawn-error',
+            error: error.message,
+            ...(typeof code === 'string' && code ? { errorCode: code } : {}),
+          })
+        }
+      }
+      const onClose = (code: number | null, signal: NodeJS.Signals | null): void => {
+        finish({ kind: 'done', code, signal })
+      }
+
+      attemptAbort.signal.addEventListener('abort', onAttemptAbort, { once: true })
+      child.once('error', onError)
+      child.once('close', onClose)
+      if (attemptAbort.signal.aborted) onAttemptAbort()
     })
-    child.stderr.setEncoding('utf8').on('data', take)
-    const stop = (tools: ToolOptions): void => {
-      if (options.keepStdinOpen && !child.stdin.writableEnded) child.stdin.end()
-      if (child.pid) stopTree(child.pid, platform, exited, tools, options.control)
+
+  try {
+    for (let attempt = 0; ; attempt++) {
+      if (aborted || timedOut) {
+        return { code: null, signal: null, timedOut, aborted, output, stdout }
+      }
+      const result = await runOnce()
+      if (result.kind === 'done') {
+        return { code: result.code, signal: result.signal, timedOut, aborted, output, stdout }
+      }
+      if (aborted || timedOut) {
+        return { code: null, signal: null, timedOut, aborted, output, stdout }
+      }
+      if (isTransientSpawnBusyFailure(result.errorCode, result.error) && attempt < delays.length) {
+        const waited = await sleep(delays[attempt]!, attemptAbort.signal)
+        if (!waited || aborted || timedOut) {
+          return { code: null, signal: null, timedOut, aborted, output, stdout }
+        }
+        continue
+      }
+      return {
+        code: null,
+        signal: null,
+        error: result.error,
+        ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+        timedOut,
+        aborted,
+        output,
+        stdout,
+      }
     }
-    const timer = setTimeout(() => {
-      timedOut = true
-      stop({})
-    }, options.timeoutMs)
-    const onAbort = (): void => {
-      aborted = true
-      stop({ quitting: options.signal?.reason === QUIT_REASON })
-    }
-    options.signal?.addEventListener('abort', onAbort, { once: true })
-    const finish = (run: Omit<ProgramRun, 'timedOut' | 'aborted' | 'output' | 'stdout'>): void => {
-      clearTimeout(timer)
-      options.signal?.removeEventListener('abort', onAbort)
-      resolve({ ...run, timedOut, aborted, output, stdout })
-    }
-    child.once('error', (error) => {
-      if (!child.pid) finish({ code: null, signal: null, error: error.message })
-    })
-    child.once('close', (code, signal) => finish({ code, signal }))
-  })
+  } finally {
+    clearTimeout(timer)
+    options.signal?.removeEventListener('abort', onExternalAbort)
+  }
 }
 
 export function runNpm(options: NpmOptions): Promise<NpmRun> {

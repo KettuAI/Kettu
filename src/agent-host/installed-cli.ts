@@ -12,6 +12,7 @@ import { codexBinary, npmCodexEnv } from './codex-binary'
 import { isDesktopAppBinary } from './desktop-app-binary'
 import { findCommand, findCommands, getEnv, needsShell, type Env } from './find-command'
 import { t } from './i18n'
+import { isTransientSpawnBusyFailure } from './spawn-retry'
 import { compareVersions } from './versions'
 import {
   resolveZCodeDesktopCli,
@@ -733,16 +734,15 @@ export type CliProbe = (
   options?: CliProbeOptions,
 ) => Promise<CliVersion>
 
-type TransientFailure = 'timeout' | 'start' | 'signal' | null
+type TransientFailure = 'timeout' | 'start' | 'busy' | 'signal' | null
 
 function transientOf(result: ProgramRun): TransientFailure {
-  return result.timedOut
-    ? 'timeout'
-    : result.error
-      ? 'start'
-      : result.signal || result.aborted
-        ? 'signal'
-        : null
+  if (result.timedOut) return 'timeout'
+  if (result.error) {
+    return isTransientSpawnBusyFailure(result.errorCode, result.error) ? 'busy' : 'start'
+  }
+  if (result.signal || result.aborted) return 'signal'
+  return null
 }
 
 export interface CliVersionsOptions {
@@ -802,8 +802,15 @@ export class CliVersions {
             : this.ask(program, words, env)
         const first = await askOnce()
         if (!first.transient) return first.answer
+        if (first.transient === 'busy' && !this.options.run) {
+          // `runProgram` already retried transient EBUSY/ETXTBSY with backoff; never cache a
+          // persistent busy lock permanently for this binary stat.
+          if (this.answers.get(key) === asked) this.answers.delete(key)
+          return first.answer
+        }
         const second = await askOnce()
-        const kept = !second.transient || second.transient === first.transient
+        const kept =
+          !second.transient || (second.transient !== 'busy' && second.transient === first.transient)
         if (!kept && this.answers.get(key) === asked) this.answers.delete(key)
         return second.answer
       })

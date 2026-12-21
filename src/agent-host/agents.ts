@@ -181,9 +181,11 @@ import {
 } from './agent-details'
 import {
   spawnAgent,
+  spawnAgentWithRetry,
   type AgentRun,
   type ExitInfo,
   type SpawnedAgent,
+  type SpawnRetryOptions,
   type StopTimings,
 } from './agent-process'
 import type { AgentTrees } from './agent-trees'
@@ -428,6 +430,14 @@ import {
 } from './session-updates'
 import { readSettings } from './settings-file'
 import { withHome, type EnvironmentService, type NodeProbe } from './shell-env'
+import {
+  DEFAULT_SPAWN_BUSY_RETRY_DELAYS_MS,
+  isSpawnRetryAbortedError,
+  sleepWithAbort,
+  SpawnRetryAbortedError,
+  transientSpawnBusyCode,
+  transientSpawnBusyFailureCode,
+} from './spawn-retry'
 import type {
   AgentsFile,
   AgentUpdatesFile,
@@ -455,6 +465,14 @@ export interface LaunchOutput {
 
 export interface AgentLauncher {
   launch(def: AgentDefinition, spec: LaunchSpec, env: Env, output: LaunchOutput): LaunchedAgent
+  /** Optional async launch path supporting bounded startup retries (e.g. transient `spawn EBUSY`). */
+  launchAsync?(
+    def: AgentDefinition,
+    spec: LaunchSpec,
+    env: Env,
+    output: LaunchOutput,
+    signal?: AbortSignal,
+  ): Promise<LaunchedAgent>
 }
 
 /**
@@ -462,16 +480,34 @@ export interface AgentLauncher {
  * Code and Cursor read a folder's own settings, hooks and MCP servers from their process's folder,
  * so it must never be a session's.
  */
-export function processLauncher(platform: Platform, timings?: StopTimings): AgentLauncher {
+export function processLauncher(
+  platform: Platform,
+  timings?: StopTimings,
+  retry?: Pick<SpawnRetryOptions, 'retryDelaysMs' | 'sleep' | 'spawnImpl'>,
+): AgentLauncher {
+  const cwdFor = (def: AgentDefinition): string =>
+    def.protocol === 'codex-app-server' ? neutralCodexCwd() : os.homedir()
   return {
     launch: (def, spec, env, output) =>
       spawnAgent(spec, {
         platform,
         env,
-        cwd: def.protocol === 'codex-app-server' ? neutralCodexCwd() : os.homedir(),
+        cwd: cwdFor(def),
         onStderr: output.stderr,
         onEvent: output.event,
         ...(timings ? { timings } : {}),
+        ...(retry?.spawnImpl ? { spawnImpl: retry.spawnImpl } : {}),
+      }),
+    launchAsync: (def, spec, env, output, signal) =>
+      spawnAgentWithRetry(spec, {
+        platform,
+        env,
+        cwd: cwdFor(def),
+        onStderr: output.stderr,
+        onEvent: output.event,
+        ...(timings ? { timings } : {}),
+        ...(signal ? { signal } : {}),
+        ...(retry ?? {}),
       }),
   }
 }
@@ -511,6 +547,8 @@ export interface AgentTimings {
    * state: main kills the host 6 s after `host:shutdown`, and the longest quit adds up to 5.25 s.
    */
   quitStopMs: number
+  /** Bounded backoff delays (ms) when retrying transient `spawn EBUSY`/`ETXTBSY` startup errors. */
+  spawnRetryDelaysMs: readonly number[]
 }
 
 export const AGENT_TIMINGS: AgentTimings = {
@@ -532,6 +570,7 @@ export const AGENT_TIMINGS: AgentTimings = {
   updateIntervalMs: 24 * 60 * 60_000,
   registryIntervalMs: 6 * 60 * 60_000,
   quitStopMs: 3_500,
+  spawnRetryDelaysMs: DEFAULT_SPAWN_BUSY_RETRY_DELAYS_MS,
 }
 
 export interface AgentRuntime {
@@ -854,6 +893,8 @@ class Slot {
   preferredFailed: string | null = null
   /** The configuration folder the running launch got, for an agent whose folder can be chosen. */
   launchConfig: RunningConfig | null = null
+  /** Cancels in-flight transient spawn retry backoff when the agent or host stops. */
+  launchAbort: AbortController | null = null
   intentionalStop = false
   failures: number[] = []
   signIn: AgentStatus['signIn'] = 'unknown'
@@ -2454,8 +2495,13 @@ export class AgentManager {
       return runtime
     } catch (error) {
       const message = (error as Error).message
-      // A start the quit stopped did not fail either.
-      if (error instanceof InstallCancelled || this.stopped || !this.has(slot.id)) {
+      // A start the quit or explicit stop cancelled did not fail either.
+      if (
+        error instanceof InstallCancelled ||
+        isSpawnRetryAbortedError(error) ||
+        this.stopped ||
+        !this.has(slot.id)
+      ) {
         slot.state = slot.h.detection?.state ?? 'available'
         slot.detail = null
         this.emit(slot)
@@ -2506,7 +2552,14 @@ export class AgentManager {
    */
   private leavePreferred(slot: Slot, error: unknown, spec: LaunchSpec): boolean {
     if (slot.protocol === null) return false
-    if (error instanceof InstallCancelled || this.stopped || !this.has(slot.id)) return false
+    if (
+      error instanceof InstallCancelled ||
+      isSpawnRetryAbortedError(error) ||
+      this.stopped ||
+      !this.has(slot.id)
+    ) {
+      return false
+    }
     slot.preferredFailed = this.programVersion(slot.h, spec)
     slot.protocol = null
     this.deps.diagnostics.event(
@@ -2525,7 +2578,14 @@ export class AgentManager {
   private async fallBack(slot: Slot, spec: LaunchSpec, error: unknown): Promise<LaunchSpec | null> {
     const { h } = slot
     const { version } = spec
-    if (error instanceof InstallCancelled || this.stopped || !this.has(slot.id)) return null
+    if (
+      error instanceof InstallCancelled ||
+      isSpawnRetryAbortedError(error) ||
+      this.stopped ||
+      !this.has(slot.id)
+    ) {
+      return null
+    }
     if (!version || (h.ran !== null && compareVersions(version, h.ran) === 0)) return null
     const before = h.failed
     h.failed = { version, reason: (error as Error).message }
@@ -2682,167 +2742,275 @@ export class AgentManager {
             chosen: this.chosenFolder(slot),
           })
         : null
-    const { launched, connection } = this.connect(
-      slot,
-      spec,
-      env,
-      folderConfigOff,
-      folderConfigOffArgs,
-    )
-    void launched.exited.then((info) => this.onExit(slot, launched, connection, info))
-
-    const abort = new AbortController()
+    const launchAbort = new AbortController()
+    slot.launchAbort = launchAbort
+    const driver = this.driver(slot)
+    const launcherHandlesRetry =
+      driver.kind === 'process' && typeof this.deps.launcher.launchAsync === 'function'
+    const retryDelays = launcherHandlesRetry ? [] : this.timings.spawnRetryDelaysMs
+    const maxAttempts = retryDelays.length + 1
     const geminiUnverifiedOAuth =
       geminiSavedAuth?.ok === true && geminiSavedAuth.localOAuthUnverified === true
     const timeoutMs = geminiUnverifiedOAuth
       ? Math.min(this.timings.initializeMs, GEMINI_UNVERIFIED_OAUTH_INITIALIZE_MS)
       : this.timings.initializeMs
-    let timer: ReturnType<typeof setTimeout> | null = null
+
     try {
-      const init = await Promise.race([
-        connection.initialize(this.deps.appVersion, abort.signal),
-        new Promise<never>((_, reject) => {
-          if (slot.def.id === 'gemini') {
-            slot.onStartAuthPrompt = () => {
-              abort.abort()
-              reject(geminiOAuthAuthError('missing'))
+      for (let attempt = 0; ; attempt++) {
+        this.registeredSlot(agentId)
+        this.assertEnabled(agentId)
+        if (this.stopped || launchAbort.signal.aborted) {
+          throw new SpawnRetryAbortedError(t('agent.hostStopping', { agent: slot.name }), {
+            cause: launchAbort.signal.reason,
+          })
+        }
+
+        let launched: AgentRun
+        let connection: AgentConnection
+        try {
+          const connected = await this.connect(
+            slot,
+            spec,
+            env,
+            folderConfigOff,
+            folderConfigOffArgs,
+            launchAbort.signal,
+          )
+          launched = connected.launched
+          connection = connected.connection
+        } catch (error) {
+          if (isSpawnRetryAbortedError(error)) throw error
+          const busyCode = transientSpawnBusyCode(error)
+          if (busyCode && (this.stopped || launchAbort.signal.aborted)) {
+            throw new SpawnRetryAbortedError(t('agent.hostStopping', { agent: slot.name }), {
+              cause: launchAbort.signal.reason,
+            })
+          }
+          if (
+            busyCode &&
+            attempt < retryDelays.length &&
+            this.has(agentId) &&
+            !this.isDisabled(agentId)
+          ) {
+            const delayMs = retryDelays[attempt]!
+            diagnostics.event(
+              agentId,
+              'spawn retry',
+              `${busyCode} (attempt ${attempt + 1}/${maxAttempts}, retrying in ${delayMs}ms)`,
+            )
+            const waited = await sleepWithAbort(delayMs, launchAbort.signal)
+            if (!waited || this.stopped || launchAbort.signal.aborted) {
+              throw new SpawnRetryAbortedError(t('agent.hostStopping', { agent: slot.name }), {
+                cause: launchAbort.signal.reason,
+              })
+            }
+            continue
+          }
+          throw error
+        }
+
+        if (launcherHandlesRetry && slot.launchAbort === launchAbort) {
+          slot.launchAbort = null
+        }
+
+        let exitedInfo: ExitInfo | null = null
+        const exitedPromise = launched.exited.then((info) => {
+          exitedInfo = info
+          this.onExit(slot, launched, connection, info)
+          return info
+        })
+
+        const abort = new AbortController()
+        let timer: ReturnType<typeof setTimeout> | null = null
+        try {
+          const failExited = (info: ExitInfo): never => {
+            const tail = slot.progress.lastLines(3).join(' ')
+            const exit = exitText(slot.name, info)
+            throw new Error(`${t('agent.exitedBeforeReady', { exit })}${tail ? ` ${tail}` : ''}`)
+          }
+          const init = launched.hasExited
+            ? await exitedPromise.then(failExited)
+            : await Promise.race([
+                connection.initialize(this.deps.appVersion, abort.signal),
+                new Promise<never>((_, reject) => {
+                  if (slot.def.id === 'gemini') {
+                    slot.onStartAuthPrompt = () => {
+                      abort.abort()
+                      reject(geminiOAuthAuthError('missing'))
+                    }
+                  }
+                  timer = setTimeout(() => {
+                    abort.abort()
+                    reject(
+                      geminiUnverifiedOAuth
+                        ? geminiOAuthAuthError('missing')
+                        : new Error(
+                            t('agent.initializeTimeout', {
+                              agent: slot.name,
+                              seconds: String(timeoutMs / 1000),
+                            }),
+                          ),
+                    )
+                  }, timeoutMs)
+                }),
+                exitedPromise.then(failExited),
+              ])
+          if (slot.launchAbort === launchAbort) slot.launchAbort = null
+          this.registeredSlot(agentId)
+          if (
+            slot.def.id === 'antigravity' &&
+            slot.added &&
+            init.version &&
+            !supportsAgyIsolation(init.version)
+          ) {
+            throw new HostError(
+              'agent_unavailable',
+              t('agent.agyIsolationTooOld', {
+                version: init.version,
+                minVersion: AGY_ISOLATION_MIN_VERSION,
+              }),
+            )
+          }
+          const runtime: AgentRuntime = {
+            agentId,
+            connection,
+            init,
+            kettu: this.kettuOn(agentId),
+          }
+          slot.init = init
+          // The state file keeps booleans; how an agent titles its sessions comes with `initialize`.
+          const remembered: Partial<AgentInit['capabilities']> = { ...init.capabilities }
+          delete remembered.ownTitles
+          // 握手本身不返回 version 时回退到已探测到的运行版本，避免重启后丢失能力缓存。
+          const rememberedVersion = init.version ?? runningVersion(slot)
+          slot.initRecord = rememberedVersion
+            ? { version: rememberedVersion, capabilities: remembered }
+            : null
+          slot.runtime = runtime
+          slot.proxyRestartPending = false
+          slot.unhealthyRestartPending = false
+          if (openCodeStartSnapshot) {
+            slot.openCodeRuntimeFingerprint = openCodeStartSnapshot.fingerprint
+            slot.openCodeRuntimeProjectFingerprints.clear()
+            slot.openCodeRestartPending = false
+            slot.openCodeProbedFingerprint = null
+          }
+          if (codexStartSnapshot) {
+            slot.codexRuntimeFingerprint = codexStartSnapshot.fingerprint
+            slot.codexRestartPending = false
+            slot.codexProbedFingerprint = null
+          }
+          if (claudeStartSnapshot) {
+            slot.claudeRuntimeFingerprint = claudeStartSnapshot.fingerprint
+            slot.claudeRuntimeConfigDir = claudeStartSnapshot.configDir
+            slot.claudeRuntimeProjectFingerprints.clear()
+            slot.claudeRefreshPending = false
+            slot.claudeRestartPending = false
+            slot.claudeProbedFingerprint = null
+          }
+          slot.state = 'ready'
+          slot.detail = null
+          if (init.capabilities.authStatus && connection.readAuthStatus) {
+            try {
+              await connection.readAuthStatus()
+            } catch (error) {
+              diagnostics.log(
+                'warn',
+                `${slot.name}: auth/status failed: ${(error as Error).message}`,
+              )
             }
           }
-          timer = setTimeout(() => {
-            abort.abort()
-            reject(
-              geminiUnverifiedOAuth
-                ? geminiOAuthAuthError('missing')
-                : new Error(
-                    t('agent.initializeTimeout', {
-                      agent: slot.name,
-                      seconds: String(timeoutMs / 1000),
-                    }),
-                  ),
-            )
-          }, timeoutMs)
-        }),
-        launched.exited.then((info): never => {
-          const tail = slot.progress.lastLines(3).join(' ')
-          const exit = exitText(slot.name, info)
-          throw new Error(`${t('agent.exitedBeforeReady', { exit })}${tail ? ` ${tail}` : ''}`)
-        }),
-      ])
-      this.registeredSlot(agentId)
-      if (
-        slot.def.id === 'antigravity' &&
-        slot.added &&
-        init.version &&
-        !supportsAgyIsolation(init.version)
-      ) {
-        throw new HostError(
-          'agent_unavailable',
-          t('agent.agyIsolationTooOld', {
-            version: init.version,
-            minVersion: AGY_ISOLATION_MIN_VERSION,
-          }),
-        )
-      }
-      const runtime: AgentRuntime = {
-        agentId,
-        connection,
-        init,
-        kettu: this.kettuOn(agentId),
-      }
-      slot.init = init
-      // The state file keeps booleans; how an agent titles its sessions comes with `initialize`.
-      const remembered: Partial<AgentInit['capabilities']> = { ...init.capabilities }
-      delete remembered.ownTitles
-      // 握手本身不返回 version 时回退到已探测到的运行版本，避免重启后丢失能力缓存。
-      const rememberedVersion = init.version ?? runningVersion(slot)
-      slot.initRecord = rememberedVersion
-        ? { version: rememberedVersion, capabilities: remembered }
-        : null
-      slot.runtime = runtime
-      slot.proxyRestartPending = false
-      slot.unhealthyRestartPending = false
-      if (openCodeStartSnapshot) {
-        slot.openCodeRuntimeFingerprint = openCodeStartSnapshot.fingerprint
-        slot.openCodeRuntimeProjectFingerprints.clear()
-        slot.openCodeRestartPending = false
-        slot.openCodeProbedFingerprint = null
-      }
-      if (codexStartSnapshot) {
-        slot.codexRuntimeFingerprint = codexStartSnapshot.fingerprint
-        slot.codexRestartPending = false
-        slot.codexProbedFingerprint = null
-      }
-      if (claudeStartSnapshot) {
-        slot.claudeRuntimeFingerprint = claudeStartSnapshot.fingerprint
-        slot.claudeRuntimeConfigDir = claudeStartSnapshot.configDir
-        slot.claudeRuntimeProjectFingerprints.clear()
-        slot.claudeRefreshPending = false
-        slot.claudeRestartPending = false
-        slot.claudeProbedFingerprint = null
-      }
-      slot.state = 'ready'
-      slot.detail = null
-      if (init.capabilities.authStatus && connection.readAuthStatus) {
-        try {
-          await connection.readAuthStatus()
+          if (slot.def.id === 'grok') {
+            await this.readGrokSignIn(slot, connection, init, false).catch((error: unknown) => {
+              diagnostics.log(
+                'warn',
+                `${slot.name}: its sign-in read failed: ${(error as Error).message}`,
+              )
+            })
+          }
+          if (slot.def.id === 'codebuddy' && !signsInWithKeyOnly(agentId)) {
+            await this.readCodebuddySignIn(slot, connection).catch((error: unknown) => {
+              diagnostics.log(
+                'warn',
+                `${slot.name}: its user info read failed: ${(error as Error).message}`,
+              )
+            })
+          }
+          if (slot.def.id === 'glm') {
+            await this.readGlmSignIn(slot)
+          }
+          if (slot.def.id === 'zcode') {
+            await this.readZCodeSignIn(slot)
+          }
+          await this.signInWithKey(slot, connection, init, env)
+          void this.readSignInMethod(slot)
+          diagnostics.event(agentId, 'ready', init.version ?? undefined)
+          this.emit(slot)
+          if (slot.optionsRefreshPending) {
+            slot.optionsRefreshPending = false
+            this.scheduleOptionsRefresh(slot)
+          }
+          return runtime
         } catch (error) {
-          diagnostics.log('warn', `${slot.name}: auth/status failed: ${(error as Error).message}`)
+          slot.intentionalStop = true
+          connection.close()
+          const info = await launched.stop(this.tools())
+          if (!launched.hasExited) this.letGo(slot, launched, info)
+          if (slot.launched === launched) slot.launched = null
+          const exit = exitedInfo ?? info
+          const busyCode =
+            transientSpawnBusyCode(error) ??
+            transientSpawnBusyFailureCode(exit.errorCode, exit.error)
+          if (busyCode && (this.stopped || launchAbort.signal.aborted)) {
+            throw new SpawnRetryAbortedError(t('agent.hostStopping', { agent: slot.name }), {
+              cause: launchAbort.signal.reason,
+            })
+          }
+          if (
+            busyCode &&
+            attempt < retryDelays.length &&
+            this.has(agentId) &&
+            !this.isDisabled(agentId)
+          ) {
+            const delayMs = retryDelays[attempt]!
+            diagnostics.event(
+              agentId,
+              'spawn retry',
+              `${busyCode} (attempt ${attempt + 1}/${maxAttempts}, retrying in ${delayMs}ms)`,
+            )
+            slot.intentionalStop = false
+            slot.progress.clear()
+            slot.runStderr.clear()
+            const waited = await sleepWithAbort(delayMs, launchAbort.signal)
+            if (!waited || this.stopped || launchAbort.signal.aborted) {
+              throw new SpawnRetryAbortedError(t('agent.hostStopping', { agent: slot.name }), {
+                cause: launchAbort.signal.reason,
+              })
+            }
+            continue
+          }
+          if (error instanceof AgentRequestError && error.kind === 'auth_required') {
+            if (await this.checkProxyUnreachable(slot.id, error)) {
+              slot.proxySuppressedAuth = true
+              throw new HostError('agent_error', agentError(error).message)
+            }
+            this.authRequired(slot.id, {
+              credentialExpired: /\bexpired\b/i.test(error.message),
+              error,
+            })
+            throw agentError(error)
+          }
+          this.noteNetworkError(slot.id, error)
+          throw error instanceof AgentRequestError
+            ? new Error(t('agent.initializeFailed', { agent: slot.name, reason: error.message }))
+            : error
+        } finally {
+          slot.onStartAuthPrompt = null
+          if (timer) clearTimeout(timer)
         }
       }
-      if (slot.def.id === 'grok') {
-        await this.readGrokSignIn(slot, connection, init, false).catch((error: unknown) => {
-          diagnostics.log(
-            'warn',
-            `${slot.name}: its sign-in read failed: ${(error as Error).message}`,
-          )
-        })
-      }
-      if (slot.def.id === 'codebuddy' && !signsInWithKeyOnly(agentId)) {
-        await this.readCodebuddySignIn(slot, connection).catch((error: unknown) => {
-          diagnostics.log(
-            'warn',
-            `${slot.name}: its user info read failed: ${(error as Error).message}`,
-          )
-        })
-      }
-      if (slot.def.id === 'glm') {
-        await this.readGlmSignIn(slot)
-      }
-      if (slot.def.id === 'zcode') {
-        await this.readZCodeSignIn(slot)
-      }
-      await this.signInWithKey(slot, connection, init, env)
-      void this.readSignInMethod(slot)
-      diagnostics.event(agentId, 'ready', init.version ?? undefined)
-      this.emit(slot)
-      if (slot.optionsRefreshPending) {
-        slot.optionsRefreshPending = false
-        this.scheduleOptionsRefresh(slot)
-      }
-      return runtime
-    } catch (error) {
-      slot.intentionalStop = true
-      connection.close()
-      const info = await launched.stop(this.tools())
-      if (!launched.hasExited) this.letGo(slot, launched, info)
-      if (error instanceof AgentRequestError && error.kind === 'auth_required') {
-        if (await this.checkProxyUnreachable(slot.id, error)) {
-          slot.proxySuppressedAuth = true
-          throw new HostError('agent_error', agentError(error).message)
-        }
-        this.authRequired(slot.id, {
-          credentialExpired: /\bexpired\b/i.test(error.message),
-          error,
-        })
-        throw agentError(error)
-      }
-      this.noteNetworkError(slot.id, error)
-      throw error instanceof AgentRequestError
-        ? new Error(t('agent.initializeFailed', { agent: slot.name, reason: error.message }))
-        : error
     } finally {
-      slot.onStartAuthPrompt = null
-      if (timer) clearTimeout(timer)
+      if (slot.launchAbort === launchAbort) slot.launchAbort = null
     }
   }
 
@@ -3050,13 +3218,14 @@ export class AgentManager {
     return version && !versionAtLeast(version, off.since) ? null : [...off.args]
   }
 
-  private connect(
+  private async connect(
     slot: Slot,
     spec: LaunchSpec,
     env: Env,
     folderConfigOff: Record<string, string> | null = null,
     folderConfigOffArgs: string[] | null = null,
-  ): { launched: AgentRun; connection: AgentConnection } {
+    launchSignal?: AbortSignal,
+  ): Promise<{ launched: AgentRun; connection: AgentConnection }> {
     const driver = this.driver(slot)
     const home = this.ownHome(slot)
     const context = {
@@ -3070,10 +3239,13 @@ export class AgentManager {
     if (driver.kind === 'process') {
       const folder = this.folderArgs(slot)
       const run = folder.length > 0 ? { ...spec, args: [...spec.args, ...folder] } : spec
-      const launched = this.deps.launcher.launch(slot.def, run, env, {
+      const output: LaunchOutput = {
         stderr: (text) => this.onStderr(slot, text),
         event: (event, detail) => this.deps.diagnostics.event(slot.id, event, detail),
-      })
+      }
+      const launched = this.deps.launcher.launchAsync
+        ? await this.deps.launcher.launchAsync(slot.def, run, env, output, launchSignal)
+        : this.deps.launcher.launch(slot.def, run, env, output)
       slot.launched = launched
       if (launched.pid !== null) {
         this.deps.trees?.launched({ pid: launched.pid, startedAt: launched.startedAt })
@@ -5794,6 +5966,7 @@ export class AgentManager {
     slot.idleTimer = slot.progressTimer = null
     slot.proxyRestartPending = false
     slot.unhealthyRestartPending = false
+    slot.launchAbort?.abort()
     if (slot.starting && !(this.stopped && slot.launched)) await slot.starting.catch(() => {})
     // The hidden session that read the options goes before the agent does. Only its removal is
     // waited for, not a `session/new` still unanswered, whose late answer is removed anyway.
@@ -5890,6 +6063,7 @@ export class AgentManager {
     this.openCodeWatchers.clear()
     this.deferredLimitsHomes.clear()
     for (const slot of this.slots.values()) {
+      slot.launchAbort?.abort(QUIT_REASON)
       this.clearAntigravityLimitsDeferred(slot)
       slot.openCodeRestartPending = false
       slot.openCodeOptionsDirty = false
@@ -11956,7 +12130,7 @@ export class AgentManager {
   }
 
   /** The user's `agy acp` as the agent runs it, with its folder in `folder` instead. */
-  private launchSignInCheck(slot: Slot, folder: string): LaunchedAgent {
+  private launchSignInCheck(slot: Slot, folder: string): LaunchedAgent | Promise<LaunchedAgent> {
     const words = this.display(slot)
     const program = this.binaryProgram(slot)
     const flag = slot.def.configFlag!
@@ -11971,7 +12145,10 @@ export class AgentManager {
       shell: needsShell(program, this.deps.platform),
       display: { ...words, args },
     }
-    return this.deps.launcher.launch(slot.def, spec, env, { stderr: () => {}, event: () => {} })
+    const output = { stderr: () => {}, event: () => {} }
+    return this.deps.launcher.launchAsync
+      ? this.deps.launcher.launchAsync(slot.def, spec, env, output)
+      : this.deps.launcher.launch(slot.def, spec, env, output)
   }
 
   /**

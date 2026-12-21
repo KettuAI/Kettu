@@ -14,13 +14,24 @@ import {
   type ToolOptions,
 } from './process-tree'
 import { quoteCmd } from './quote'
+import {
+  DEFAULT_SPAWN_BUSY_RETRY_DELAYS_MS,
+  SpawnRetryAbortedError,
+  sleepWithAbort,
+  transientSpawnBusyCode,
+  transientSpawnBusyFailureCode,
+} from './spawn-retry'
 import { ChildOutputDecoder } from './stderr-decode'
+
+export type SpawnImpl = typeof spawn
 
 export interface ExitInfo {
   code: number | null
   signal: string | null
   /** Set when the process could not be started at all, or when a stop did not end it. */
   error?: string
+  /** Optional errno code (such as `EBUSY`, `ETXTBSY`, or `ENOENT`) when spawning failed. */
+  errorCode?: string
   /** An agent run in the host ended its connection; `error` says so for diagnostics. */
   closed?: true
 }
@@ -75,6 +86,17 @@ export interface SpawnOptions {
   control?: ProcessControl
   /** Optional fallback encoding for non-UTF-8 Windows stderr bytes; probed automatically on win32. */
   stderrEncoding?: string
+  /** Optional `child_process.spawn` override for tests. */
+  spawnImpl?: SpawnImpl
+}
+
+export interface SpawnRetryOptions extends SpawnOptions {
+  /** Cancels any pending retry backoff or aborts before spawning. */
+  signal?: AbortSignal
+  /** Bounded backoff delays (ms) between transient `EBUSY`/`ETXTBSY` retries. */
+  retryDelaysMs?: readonly number[]
+  /** Optional abortable sleep override for tests. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<boolean>
 }
 
 /**
@@ -102,7 +124,8 @@ export function spawnAgent(spec: LaunchSpec, options: SpawnOptions): SpawnedAgen
   const timings = options.timings ?? STOP_TIMINGS
   const { file, args, shell } = spawnArguments(spec)
   const control = options.control ?? processControl(platform)
-  const child = spawn(file, args, {
+  const spawnFn = options.spawnImpl ?? spawn
+  const child = spawnFn(file, args, {
     cwd: options.cwd,
     env: { ...options.env, ...spec.env } as NodeJS.ProcessEnv,
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -118,7 +141,13 @@ export function spawnAgent(spec: LaunchSpec, options: SpawnOptions): SpawnedAgen
       // 'error' without a pid means the spawn failed; with one, 'exit' still follows.
       if (!child.pid) {
         hasExited = true
-        resolve({ code: null, signal: null, error: error.message })
+        const code = (error as NodeJS.ErrnoException).code
+        resolve({
+          code: null,
+          signal: null,
+          error: error.message,
+          ...(typeof code === 'string' && code ? { errorCode: code } : {}),
+        })
       } else {
         options.onEvent?.('process error', error.message)
       }
@@ -129,7 +158,7 @@ export function spawnAgent(spec: LaunchSpec, options: SpawnOptions): SpawnedAgen
     })
   })
   // A write to an exited agent fails with EPIPE; the exit itself is what reports it.
-  child.stdin.on('error', (error) => options.onEvent?.('stdin error', error.message))
+  child.stdin?.on('error', (error) => options.onEvent?.('stdin error', error.message))
   // Keep child.stderr in raw Buffer mode so hosted drivers attaching their own stderr listeners
   // still receive raw bytes and can decode non-UTF-8 Windows ANSI/OEM messages without mojibake.
   const stderrDecoder = new ChildOutputDecoder({
@@ -137,7 +166,7 @@ export function spawnAgent(spec: LaunchSpec, options: SpawnOptions): SpawnedAgen
     env: options.env,
     ...(options.stderrEncoding ? { fallbackEncoding: options.stderrEncoding } : {}),
   })
-  child.stderr.on('data', (chunk: Buffer | string) => {
+  child.stderr?.on('data', (chunk: Buffer | string) => {
     const text = stderrDecoder.push(chunk)
     if (text !== '') options.onStderr(text)
   })
@@ -145,8 +174,8 @@ export function spawnAgent(spec: LaunchSpec, options: SpawnOptions): SpawnedAgen
     const tail = stderrDecoder.flush()
     if (tail !== '') options.onStderr(tail)
   }
-  child.stderr.once('end', flushStderr)
-  child.stderr.once('close', flushStderr)
+  child.stderr?.once('end', flushStderr)
+  child.stderr?.once('close', flushStderr)
 
   let terminated: Terminated | null = null
   // Tracks an in-flight Windows taskkill so quit's kill() does not spawn a duplicate concurrent one.
@@ -194,7 +223,7 @@ export function spawnAgent(spec: LaunchSpec, options: SpawnOptions): SpawnedAgen
   const stop = (tools: ToolOptions = {}): Promise<ExitInfo> => {
     stopping ??= (async () => {
       if (!hasExited) {
-        child.stdin.end()
+        child.stdin?.end()
         if (!(await waitForExit(exited, timings.eofMs)) && child.pid)
           await endTree(child.pid, tools)
       }
@@ -225,7 +254,9 @@ export function spawnAgent(spec: LaunchSpec, options: SpawnOptions): SpawnedAgen
   }
 
   return {
-    pid: child.pid ?? null,
+    get pid() {
+      return child.pid ?? null
+    },
     startedAt,
     transport: { kind: 'stdio', stdin: child.stdin, stdout: child.stdout },
     child,
@@ -235,6 +266,147 @@ export function spawnAgent(spec: LaunchSpec, options: SpawnOptions): SpawnedAgen
     },
     stop,
     kill,
+  }
+}
+
+function cleanupFailedSpawnChild(child: ChildProcess): void {
+  for (const stream of [child.stdin, child.stdout, child.stderr]) {
+    if (!stream) continue
+    stream.removeAllListeners()
+    stream.on('error', () => {})
+    if (!stream.destroyed) stream.destroy()
+  }
+  child.removeAllListeners()
+  child.on('error', () => {})
+}
+
+type PendingSpawnOutcome =
+  | { kind: 'spawned' }
+  | { kind: 'exited'; info: ExitInfo; error: Error | null }
+  | { kind: 'aborted' }
+
+function waitForInitialSpawnOutcome(
+  spawned: SpawnedAgent,
+  signal?: AbortSignal,
+): Promise<PendingSpawnOutcome> {
+  return new Promise<PendingSpawnOutcome>((resolve) => {
+    let settled = false
+    let capturedError: Error | null = null
+
+    const cleanupWait = (): void => {
+      spawned.child.off('spawn', onSpawn)
+      spawned.child.off('error', onError)
+      signal?.removeEventListener('abort', onAbort)
+    }
+    const onError = (error: Error): void => {
+      capturedError ??= error
+    }
+    const onSpawn = (): void => {
+      if (settled) return
+      settled = true
+      cleanupWait()
+      if (signal?.aborted) {
+        void spawned.stop()
+        resolve({ kind: 'aborted' })
+        return
+      }
+      resolve({ kind: 'spawned' })
+    }
+    const onAbort = (): void => {
+      if (settled) return
+      settled = true
+      cleanupWait()
+      if (spawned.pid !== null) {
+        void spawned.stop()
+      } else {
+        const stopLateSpawn = (): void => {
+          void spawned.stop()
+        }
+        spawned.child.once('spawn', stopLateSpawn)
+        void spawned.exited.then(() => spawned.child.off('spawn', stopLateSpawn))
+      }
+      resolve({ kind: 'aborted' })
+    }
+
+    spawned.child.once('error', onError)
+    spawned.child.once('spawn', onSpawn)
+    signal?.addEventListener('abort', onAbort, { once: true })
+    void spawned.exited.then((info) => {
+      if (settled) return
+      settled = true
+      cleanupWait()
+      resolve({ kind: 'exited', info, error: capturedError })
+    })
+  })
+}
+
+/**
+ * Spawns an agent process with bounded short backoff retries on transient OS busy errors
+ * (`EBUSY` on Windows antivirus/sharing locks, `ETXTBSY` on POSIX). Handles both synchronous
+ * `spawn()` throws and asynchronous pre-PID `'error'` events, cleaning up failed attempts and
+ * respecting `options.signal` cancellation during backoff.
+ */
+export async function spawnAgentWithRetry(
+  spec: LaunchSpec,
+  options: SpawnRetryOptions,
+): Promise<SpawnedAgent> {
+  const delays = options.retryDelaysMs ?? DEFAULT_SPAWN_BUSY_RETRY_DELAYS_MS
+  const sleep = options.sleep ?? sleepWithAbort
+  const maxAttempts = delays.length + 1
+
+  for (let attempt = 0; ; attempt++) {
+    if (options.signal?.aborted) {
+      throw new SpawnRetryAbortedError(undefined, { cause: options.signal.reason })
+    }
+
+    let spawned: SpawnedAgent
+    try {
+      spawned = spawnAgent(spec, options)
+    } catch (error) {
+      const busyCode = transientSpawnBusyCode(error)
+      if (!busyCode || attempt >= delays.length) throw error
+      const delayMs = delays[attempt]!
+      options.onEvent?.(
+        'spawn retry',
+        `${busyCode} (attempt ${attempt + 1}/${maxAttempts}, retrying in ${delayMs}ms)`,
+      )
+      const waited = await sleep(delayMs, options.signal)
+      if (!waited || options.signal?.aborted) {
+        throw new SpawnRetryAbortedError(undefined, { cause: options.signal?.reason })
+      }
+      continue
+    }
+
+    // Node populates `child.pid` synchronously when `uv_spawn` succeeds.
+    if (spawned.pid !== null) return spawned
+
+    const outcome = await waitForInitialSpawnOutcome(spawned, options.signal)
+    if (outcome.kind === 'aborted') {
+      throw new SpawnRetryAbortedError(undefined, { cause: options.signal?.reason })
+    }
+    if (outcome.kind === 'spawned') return spawned
+
+    const busyCode = transientSpawnBusyFailureCode(outcome.info.errorCode, outcome.info.error)
+    if (!busyCode) return spawned
+
+    cleanupFailedSpawnChild(spawned.child)
+    if (attempt >= delays.length) {
+      throw (
+        outcome.error ??
+        Object.assign(new Error(outcome.info.error ?? `spawn ${busyCode}`), {
+          code: outcome.info.errorCode ?? busyCode,
+        })
+      )
+    }
+    const delayMs = delays[attempt]!
+    options.onEvent?.(
+      'spawn retry',
+      `${busyCode} (attempt ${attempt + 1}/${maxAttempts}, retrying in ${delayMs}ms)`,
+    )
+    const waited = await sleep(delayMs, options.signal)
+    if (!waited || options.signal?.aborted) {
+      throw new SpawnRetryAbortedError(undefined, { cause: options.signal?.reason })
+    }
   }
 }
 
