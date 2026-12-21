@@ -176,6 +176,8 @@ function manager(
     botWorkSuperseded?: SessionManagerDeps['botWorkSuperseded']
     botWorkReportsTo?: SessionManagerDeps['botWorkReportsTo']
     botWorkPermissionRequested?: SessionManagerDeps['botWorkPermissionRequested']
+    botWriteRoots?: SessionManagerDeps['botWriteRoots']
+    botHasMcpToolGrant?: SessionManagerDeps['botHasMcpToolGrant']
     onBotWorkActivity?: SessionManagerDeps['onBotWorkActivity']
     botMainReportedWorkSessions?: SessionManagerDeps['botMainReportedWorkSessions']
     botPaused?: SessionManagerDeps['botPaused']
@@ -272,6 +274,8 @@ function manager(
     ...(extra.botWorkPermissionRequested
       ? { botWorkPermissionRequested: extra.botWorkPermissionRequested }
       : {}),
+    ...(extra.botWriteRoots ? { botWriteRoots: extra.botWriteRoots } : {}),
+    ...(extra.botHasMcpToolGrant ? { botHasMcpToolGrant: extra.botHasMcpToolGrant } : {}),
     ...(extra.onBotWorkActivity ? { onBotWorkActivity: extra.onBotWorkActivity } : {}),
     ...(extra.botMainReportedWorkSessions
       ? { botMainReportedWorkSessions: extra.botMainReportedWorkSessions }
@@ -29701,6 +29705,385 @@ describe('Routine readRoots and full-access outside reads (#3821)', () => {
       expect(await autoEditPending).toEqual({ optionId: 'reject' })
     } finally {
       await f.cleanup()
+    }
+  })
+
+  it('honors full-access on Bot routines for MCP calls and post-turn-1 continuations, clamps lower tiers, and keeps scope-gated continuations inside routineScope (#6948)', async () => {
+    const base = await mkdtemp(path.join(tmpdir(), 'kettu-bot-routine-6948-'))
+    const repo = path.join(base, 'repo')
+    const botExtraWrite = path.join(base, 'bot-extra-write')
+    const outside = path.join(base, 'outside')
+    await mkdir(repo, { recursive: true })
+    await mkdir(botExtraWrite, { recursive: true })
+    await mkdir(outside, { recursive: true })
+
+    try {
+      let seq = 0
+      const targets = new Map<string, SessionTarget>()
+      const promptResolvers = new Map<string, Array<() => void>>()
+      const makeChoices = (harness: 'claude-code' | 'opencode') =>
+        harness === 'claude-code'
+          ? [
+              { value: 'default', name: 'Ask' },
+              { value: 'acceptEdits', name: 'Accept edits' },
+              { value: 'auto', name: 'Auto' },
+              { value: 'bypassPermissions', name: 'Full access' },
+            ]
+          : [
+              { value: 'plan', name: 'Plan' },
+              { value: 'build', name: 'Build' },
+            ]
+      const makeConn = (harness: 'claude-code' | 'opencode') => ({
+        newSession: vi.fn(async () => {
+          const sessionId = `${harness}-${++seq}`
+          return {
+            sessionId,
+            config: [
+              {
+                id: 'mode',
+                name: 'Mode',
+                category: 'mode' as const,
+                type: 'select' as const,
+                value: harness === 'claude-code' ? 'default' : 'build',
+                choices: makeChoices(harness),
+              },
+            ],
+          }
+        }),
+        setConfigOption: vi.fn(async (_sessionId: string, optionId: string, value: string) => [
+          {
+            id: optionId,
+            name: 'Mode',
+            category: 'mode' as const,
+            type: 'select' as const,
+            value,
+            choices: makeChoices(harness),
+          },
+        ]),
+        prompt: vi.fn((sessionId: string) => {
+          return new Promise<{ stopReason: 'end_turn' }>((resolve) => {
+            const list = promptResolvers.get(sessionId) ?? []
+            list.push(() => resolve({ stopReason: 'end_turn' }))
+            promptResolvers.set(sessionId, list)
+          })
+        }),
+        cancel: async () => {},
+        closeSession: async () => {},
+        deleteSession: async () => {},
+        reopen: () => {},
+        register: (sessionId: string, target: SessionTarget) => {
+          targets.set(sessionId, target)
+        },
+        unregister: (sessionId: string) => {
+          targets.delete(sessionId)
+        },
+        isClosed: false,
+      })
+
+      const conns = {
+        'claude-code': makeConn('claude-code'),
+        opencode: makeConn('opencode'),
+      }
+      const turnEndedRuns: string[] = []
+      const { sessions } = manager(
+        {},
+        {
+          agents: {
+            has: (id: string) => id in conns,
+            isDisabled: () => false,
+            assertEnabled: () => {},
+            name: (id: string) => id,
+            signedIn: () => {},
+            authRequired: () => {},
+            offersFullAccess: () => true,
+            status: () => ({ capabilities: { prompt: {} }, limits: [] }),
+            runtime: (id: keyof typeof conns) => ({
+              agentId: id,
+              init: { capabilities: { resumeSession: true, closeSession: true } },
+              connection: conns[id],
+            }),
+            ensureReady: async (id: keyof typeof conns) => ({
+              agentId: id,
+              init: { capabilities: { resumeSession: true, closeSession: true } },
+              connection: conns[id],
+            }),
+          },
+          routine: {
+            current: {
+              sessionCreated: () => {},
+              turnStarted: () => {},
+              waiting: () => {},
+              turnEnded: (sid: string) => {
+                turnEndedRuns.push(sid)
+              },
+              sessionGone: () => {},
+            },
+          },
+          botWriteRoots: () => [botExtraWrite],
+          botHasMcpToolGrant: (_botId: string, server: string, tool: string) =>
+            server === 'feishu' && tool === 'list_docs',
+          threads: {
+            write: async () => undefined,
+            putOrigin: async () => undefined,
+          },
+        },
+      )
+      await sessions.load()
+
+      const botRef = {
+        botId: 'bot-ops',
+        role: 'work' as const,
+        requestId: 'req-rt-1',
+        homeHostId: null,
+        botName: 'Ops',
+        botHandle: 'ops',
+        sourceKind: 'routine' as const,
+      }
+      const makeReq = (
+        id: string,
+        toolKind: 'read' | 'edit' | 'execute' | 'other',
+        locations: string[],
+        extra?: { title?: string; mcpTool?: { server: string; tool: string } },
+      ) => ({
+        toolEntryId: id,
+        toolCallId: id,
+        ...(extra?.mcpTool ? { mcpTool: extra.mcpTool } : {}),
+        options: [
+          { id: 'allow-once', name: 'Allow once', kind: 'allow_once' as const },
+          { id: 'reject', name: 'Deny', kind: 'reject_once' as const },
+        ],
+        output: {
+          patches: [
+            {
+              op: 'entry.add' as const,
+              entry: {
+                id,
+                kind: 'tool' as const,
+                title: extra?.title ?? `${toolKind} tool`,
+                toolKind,
+                status: 'in_progress' as const,
+                locations: locations.map((p) => ({ path: p })),
+                content: [],
+                permission: null,
+                permissionResult: null,
+                after: null,
+              },
+            },
+          ],
+          effects: [],
+        },
+      })
+
+      // 1. Bot-bound routine with permissionMode: full-access starts in bypassPermissions and
+      // auto-approves external MCP calls in turn 1 AND in post-turn-1 background continuations.
+      const fullBotRoutine = await sessions.createRun({
+        agentId: 'claude-code',
+        projectPath: repo,
+        options: {},
+        prompt: 'Call external MCP and monitor background task',
+        routine: {
+          routineId: 'r-bot-full',
+          runId: 'run-full',
+          trigger: 'manual',
+          scheduledFor: null,
+        },
+        scope: { level: 'commands', web: false },
+        mode: 'default',
+        permissionMode: 'full-access',
+        bot: botRef,
+      })
+      const fullAcpId = (await sessions.open(fullBotRoutine.id)).session.acpSessionId!
+      expect((await sessions.toolMode(fullBotRoutine.id))?.id).toBe('bypassPermissions')
+      const fullTarget = targets.get(fullAcpId)!
+      expect(
+        await fullTarget.requestPermission(
+          makeReq('t-mcp-1', 'other', [], {
+            title: 'mcp__github__list_issues',
+            mcpTool: { server: 'github', tool: 'list_issues' },
+          }),
+          new AbortController().signal,
+        ),
+      ).toEqual({ optionId: 'allow-once' })
+
+      // Finish turn 1 -> reportRun marks routineTurnEnded = true.
+      promptResolvers.get(fullAcpId)!.shift()!()
+      await vi.waitFor(() => expect(turnEndedRuns).toContain(fullBotRoutine.id))
+
+      // Post-turn-1 continuation still runs in Full access and auto-approves external MCP/commands.
+      expect(
+        await fullTarget.requestPermission(
+          makeReq('t-mcp-2', 'other', [], {
+            title: 'mcp__github__create_comment',
+            mcpTool: { server: 'github', tool: 'create_comment' },
+          }),
+          new AbortController().signal,
+        ),
+      ).toEqual({ optionId: 'allow-once' })
+
+      // 2. Bot-bound routine capped to ask (from a read-only project grant) cannot escalate to
+      // Full access on ranked or unranked harnesses and cannot write to Bot writeRoots.
+      const readCappedClaude = await sessions.createRun({
+        agentId: 'claude-code',
+        projectPath: repo,
+        options: {},
+        prompt: 'Read only audit',
+        routine: { routineId: 'r-bot-ro', runId: 'run-ro', trigger: 'manual', scheduledFor: null },
+        scope: { level: 'read', web: false },
+        mode: 'default',
+        permissionMode: 'ask',
+        bot: { ...botRef, requestId: 'req-rt-ro' },
+      })
+      expect((await sessions.toolMode(readCappedClaude.id))?.id).toBe('default')
+      const roAcpId = (await sessions.open(readCappedClaude.id)).session.acpSessionId!
+      const roTarget = targets.get(roAcpId)!
+      const roEditPending = roTarget.requestPermission(
+        makeReq('t-ro-write-extra', 'edit', [path.join(botExtraWrite, 'notes.md')]),
+        new AbortController().signal,
+      )
+      await vi.waitFor(async () => {
+        const snap = await sessions.snapshot(readCappedClaude.id)
+        const entry = snap?.entries.find((e) => e.id === 't-ro-write-extra')
+        expect(entry?.kind === 'tool' && entry.permission !== null).toBe(true)
+      })
+      const roSnap = await sessions.snapshot(readCappedClaude.id)
+      const roEntry = roSnap?.entries.find((e) => e.id === 't-ro-write-extra')
+      if (roEntry?.kind !== 'tool' || !roEntry.permission) {
+        throw new Error('Expected read-capped Bot routine edit to wait for approval')
+      }
+      await sessions.respond(readCappedClaude.id, roEntry.permission.requestId, {
+        optionId: 'reject',
+      })
+      expect(await roEditPending).toEqual({ optionId: 'reject' })
+
+      // Unranked harness (OpenCode) capped to ask starts in read-only plan mode instead of build.
+      const readCappedOpencode = await sessions.createRun({
+        agentId: 'opencode',
+        projectPath: repo,
+        options: {},
+        prompt: 'Read only opencode audit',
+        routine: {
+          routineId: 'r-bot-ro-oc',
+          runId: 'run-ro-oc',
+          trigger: 'manual',
+          scheduledFor: null,
+        },
+        scope: { level: 'read', web: false },
+        mode: 'plan',
+        permissionMode: 'ask',
+        bot: { ...botRef, requestId: 'req-rt-ro-oc' },
+      })
+      expect((await sessions.toolMode(readCappedOpencode.id))?.id).toBe('plan')
+
+      // 3. Scope-gated Bot routine (permissionMode: null) keeps routineScope active across
+      // background continuation turns AFTER turn 1 ends, honors persistent Bot MCP grants, and
+      // hands back control once a human user takes over with a prompt.
+      const scopedBotRoutine = await sessions.createRun({
+        agentId: 'claude-code',
+        projectPath: repo,
+        options: {},
+        prompt: 'Start background monitor and finish turn 1',
+        routine: {
+          routineId: 'r-bot-scoped',
+          runId: 'run-scoped',
+          trigger: 'manual',
+          scheduledFor: null,
+        },
+        scope: { level: 'commands', web: false },
+        mode: 'default',
+        permissionMode: null,
+        bot: { ...botRef, requestId: 'req-rt-scoped' },
+      })
+      const scopedAcpId = (await sessions.open(scopedBotRoutine.id)).session.acpSessionId!
+      const scopedTarget = targets.get(scopedAcpId)!
+
+      // Turn 1: in-scope command auto-approved; persistent Bot MCP grant auto-approved.
+      expect(
+        await scopedTarget.requestPermission(
+          makeReq('t-bg-1', 'execute', [repo]),
+          new AbortController().signal,
+        ),
+      ).toEqual({ optionId: 'allow-once' })
+      expect(
+        await scopedTarget.requestPermission(
+          makeReq('t-bot-mcp-granted', 'other', [], {
+            title: 'mcp__feishu__list_docs',
+            mcpTool: { server: 'feishu', tool: 'list_docs' },
+          }),
+          new AbortController().signal,
+        ),
+      ).toEqual({ optionId: 'allow-once' })
+
+      // Finish turn 1 -> reportRun runs and sets routineTurnEnded = true.
+      promptResolvers.get(scopedAcpId)!.shift()!()
+      await vi.waitFor(() => expect(turnEndedRuns).toContain(scopedBotRoutine.id))
+
+      // Background continuation turn started by the agent after turn 1 still stays inside routineScope!
+      scopedTarget.apply({
+        patches: [],
+        effects: [{ kind: 'agentTurn', phase: 'started' }],
+      })
+      expect(
+        await scopedTarget.requestPermission(
+          makeReq('t-bg-cont-cmd', 'execute', [repo]),
+          new AbortController().signal,
+        ),
+      ).toEqual({ optionId: 'allow-once' })
+
+      // Out-of-scope edit outside the project still waits for approval during background continuation.
+      const outsidePending = scopedTarget.requestPermission(
+        makeReq('t-bg-cont-outside', 'edit', [path.join(outside, 'secret.txt')]),
+        new AbortController().signal,
+      )
+      await vi.waitFor(async () => {
+        const snap = await sessions.snapshot(scopedBotRoutine.id)
+        const entry = snap?.entries.find((e) => e.id === 't-bg-cont-outside')
+        expect(entry?.kind === 'tool' && entry.permission !== null).toBe(true)
+      })
+      const outSnap = await sessions.snapshot(scopedBotRoutine.id)
+      const outEntry = outSnap?.entries.find((e) => e.id === 't-bg-cont-outside')
+      if (outEntry?.kind !== 'tool' || !outEntry.permission) {
+        throw new Error('Expected out-of-scope edit in background continuation to wait')
+      }
+      await sessions.respond(scopedBotRoutine.id, outEntry.permission.requestId, {
+        optionId: 'reject',
+      })
+      expect(await outsidePending).toEqual({ optionId: 'reject' })
+
+      // End background agentTurn, then human user takes over with an interactive prompt.
+      scopedTarget.apply({
+        patches: [],
+        effects: [
+          {
+            kind: 'agentTurn',
+            phase: 'ended',
+            result: { stopReason: 'end_turn', tokens: null, models: [] },
+          },
+        ],
+      })
+      await sessions.prompt(scopedBotRoutine.id, [{ type: 'text', text: 'Continue interactively' }])
+      const userTurnEditPending = scopedTarget.requestPermission(
+        makeReq('t-user-takeover-edit', 'edit', [path.join(repo, 'app.ts')]),
+        new AbortController().signal,
+      )
+      await vi.waitFor(async () => {
+        const snap = await sessions.snapshot(scopedBotRoutine.id)
+        const entry = snap?.entries.find((e) => e.id === 't-user-takeover-edit')
+        expect(entry?.kind === 'tool' && entry.permission !== null).toBe(true)
+      })
+      const userSnap = await sessions.snapshot(scopedBotRoutine.id)
+      const userEntry = userSnap?.entries.find((e) => e.id === 't-user-takeover-edit')
+      if (userEntry?.kind !== 'tool' || !userEntry.permission) {
+        throw new Error('Expected interactive user turn after takeover to prompt in default mode')
+      }
+      expect(
+        userEntry.permission.options.some((opt) => opt.id === KETTU_ALLOW_SESSION_OPTION_ID),
+      ).toBe(true)
+      await sessions.respond(scopedBotRoutine.id, userEntry.permission.requestId, {
+        optionId: 'allow-once',
+      })
+      expect(await userTurnEditPending).toEqual({ optionId: 'allow-once' })
+    } finally {
+      await rm(base, RM_TEMP_OPTIONS)
     }
   })
 })

@@ -1431,6 +1431,25 @@ button.k-run:focus-visible {
   border-bottom-left-radius: var(--radius-card);
   border-bottom-right-radius: var(--radius-card);
 }
+.k-perm-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: 10px 14px 11px 16px;
+  background: var(--tone-amber-fill);
+  box-shadow: inset 0 0.5px 0 var(--tone-amber-edge);
+  font-size: var(--text-small);
+  line-height: 17px;
+  color: var(--tone-amber);
+}
+.k-perm-notice > svg {
+  flex: none;
+  margin-top: 1px;
+}
+.k-perm-notice:last-child {
+  border-bottom-left-radius: var(--radius-card);
+  border-bottom-right-radius: var(--radius-card);
+}
 
 /* 定时任务权限卡片内的「额外可读文件夹」配置行与路径列表。 */
 .k-roots__add {

@@ -8,6 +8,8 @@
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { AgentOptions, AgentStatus, RoutineList } from '@shared/agent-host'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
+import { capBotRoutinePermissionMode } from '@shared/bot-grants'
+import type { BotGrantLevel } from '@shared/bots'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import { modelHasNoLevels } from '@shared/effort'
 import {
@@ -189,7 +191,9 @@ const SETTINGS: Record<string, object> = {
     enum: [...WORKFLOW_PERMISSION_MODES, null],
     description:
       'Optional session permission preset for runs: ask, accept-edits, auto, or full-access; ' +
-      'null (default) keeps the scope-gated sandbox.',
+      'null (default) keeps the scope-gated sandbox. For Bot-bound Routines, capped by the ' +
+      "Bot's grant for the target project/folder (full-access is allowed in the Bot's own " +
+      'workspace or on targets with a full grant).',
   },
   allowSubsessions: {
     type: 'boolean',
@@ -360,6 +364,14 @@ export interface RoutineToolsDeps {
   sessionBot?(sessionId: string): string | null
   /** Lists Bots on this Home Host for `bot` lookup, inheritance, and display. */
   listBots?(): Promise<readonly RoutineBotInfo[]> | readonly RoutineBotInfo[]
+  /**
+   * Resolves the Bot's effective grant ceiling for a Routine target (`'full'` for Bot workspace
+   * `projectPath === null`, target project/folder grant level, or `null` when ungranted).
+   */
+  botRoutineGrantLevel?(
+    botId: string,
+    projectPath: string | null,
+  ): Promise<BotGrantLevel | null> | BotGrantLevel | null
   /** Whether `sessionId` may see or reference `botId` (hides private Bots from other Bots). */
   canSeeBot?(sessionId: string, botId: string): boolean
   /** The canonical path of one of Kettu's projects on this host; null when it is none. */
@@ -709,6 +721,51 @@ export class RoutineTools {
     return new Map(list.map((bot) => [bot.id, bot]))
   }
 
+  /**
+   * Resolves the Bot's target grant ceiling when the host bridge is wired (or `'full'` for the
+   * Bot's own workspace). Returns `undefined` when no grant resolver is supplied by a test mock
+   * for a non-workspace path.
+   */
+  private async resolveBotGrantCeiling(
+    botId: string,
+    projectPath: string | null,
+  ): Promise<BotGrantLevel | null | undefined> {
+    if (this.deps.botRoutineGrantLevel) {
+      return await this.deps.botRoutineGrantLevel(botId, projectPath)
+    }
+    if (projectPath === null) return 'full'
+    return undefined
+  }
+
+  /** Rejects a Bot-bound routine permissionMode that exceeds the Bot's grant for its target. */
+  private async assertBotPermissionModeWithinGrant(
+    bot: RoutineBotInfo | null,
+    botId: string,
+    projectPath: string | null,
+    permissionMode: WorkflowPermissionMode | null | undefined,
+  ): Promise<void> {
+    if (!permissionMode) return
+    const grantLevel = await this.resolveBotGrantCeiling(botId, projectPath)
+    if (grantLevel === undefined) return
+    const botLabel = bot ? `"${bot.name}" (@${bot.handle})` : botId
+    const targetLabel = projectPath ?? 'its workspace'
+    if (grantLevel === null) {
+      throw new Refusal(
+        `Nothing was done: Bot ${botLabel} has no grant for ${targetLabel}, so permissionMode ` +
+          `"${permissionMode}" cannot be applied. Grant the Bot access first, target the Bot's ` +
+          'workspace (project: null), or set permissionMode to null.',
+      )
+    }
+    const capped = capBotRoutinePermissionMode(permissionMode, grantLevel)
+    if (capped !== permissionMode) {
+      throw new Refusal(
+        `Nothing was done: permissionMode "${permissionMode}" exceeds Bot ${botLabel}'s ` +
+          `"${grantLevel}" grant for ${targetLabel} (maximum allowed mode: "${capped}"). ` +
+          `Lower permissionMode to "${capped}" or null, or raise the Bot's grant first.`,
+      )
+    }
+  }
+
   /** Resolves a Bot id or @handle argument, checking existence and private-Bot visibility. */
   private resolveBotArg(
     value: unknown,
@@ -767,7 +824,15 @@ export class RoutineTools {
     if (routines.length === 0) {
       return reply(`There are no Routines${scopeLabel} on this computer.${note}`, { routines: [] })
     }
-    const lines = routines.map((routine) => this.describe(routine, bots))
+    const lines = await Promise.all(
+      routines.map(async (routine) => {
+        const grantLevel =
+          routine.botId && routine.permissionMode
+            ? await this.resolveBotGrantCeiling(routine.botId, routine.projectPath)
+            : undefined
+        return this.describe(routine, bots, grantLevel)
+      }),
+    )
     return reply(
       `${routines.length} Routine${routines.length === 1 ? '' : 's'}${scopeLabel} on this computer, in its local time:${note}\n${lines.map((l) => l.line).join('\n')}`,
       { routines: lines.map((l) => l.data) },
@@ -777,6 +842,7 @@ export class RoutineTools {
   private describe(
     view: RoutineView,
     bots: ReadonlyMap<string, RoutineBotInfo>,
+    botGrantLevel?: BotGrantLevel | null,
   ): { line: string; data: Record<string, unknown> } {
     const bot = view.botId ? (bots.get(view.botId) ?? null) : null
     const card = this.cardOf(view, bots)
@@ -796,11 +862,26 @@ export class RoutineTools {
         (run.error ? ` (${run.error.message})` : '')
       : 'no runs yet'
     const reportPolicy = effectiveRoutineReportPolicy(view.reportPolicy)
+    const configuredPermissionMode = view.permissionMode ?? null
+    const effectivePermissionMode =
+      view.botId && configuredPermissionMode !== null && botGrantLevel !== undefined
+        ? capBotRoutinePermissionMode(configuredPermissionMode, botGrantLevel)
+        : configuredPermissionMode
+    const modeCapped =
+      configuredPermissionMode !== null && effectivePermissionMode !== configuredPermissionMode
+    const modeText =
+      configuredPermissionMode === null
+        ? ''
+        : !modeCapped
+          ? `, mode ${effectivePermissionMode}`
+          : effectivePermissionMode !== null
+            ? `, mode ${effectivePermissionMode} (configured ${configuredPermissionMode}, capped by Bot ${botGrantLevel} grant)`
+            : `, mode none (configured ${configuredPermissionMode}, blocked: Bot has no grant)`
     const permissionExtra =
       (view.readRoots && view.readRoots.length > 0
         ? `, read roots ${view.readRoots.join(', ')}`
         : '') +
-      (view.permissionMode ? `, mode ${view.permissionMode}` : '') +
+      modeText +
       (view.allowSubsessions ? ', sub-sessions allowed' : '') +
       (reportPolicy !== DEFAULT_ROUTINE_REPORT_POLICY ? `, report ${reportPolicy}` : '')
     const botPrefix = view.botId
@@ -841,7 +922,13 @@ export class RoutineTools {
         readRoots: view.readRoots ?? [],
         scope: view.scope.level,
         web: view.scope.web,
-        permissionMode: view.permissionMode ?? null,
+        permissionMode: effectivePermissionMode,
+        ...(modeCapped
+          ? {
+              configuredPermissionMode,
+              botGrantLevel: botGrantLevel ?? null,
+            }
+          : {}),
         allowSubsessions: view.allowSubsessions === true,
         reportPolicy,
         timeLimitMinutes: view.timeLimitMinutes,
@@ -1161,6 +1248,14 @@ export class RoutineTools {
       web: o.web === undefined || o.web === null ? DEFAULT_SCOPE.web : webOf(o.web),
     }
     const permissionMode = permissionModeOf(o.permissionMode)
+    if (targetBot !== null && permissionMode) {
+      await this.assertBotPermissionModeWithinGrant(
+        targetBot,
+        targetBot.id,
+        projectPath,
+        permissionMode,
+      )
+    }
     const allowSubsessions = allowSubsessionsOf(o.allowSubsessions)
     const reportPolicy = reportPolicyOf(o.reportPolicy)
     const draft: RoutineDraft = {
@@ -1305,6 +1400,20 @@ export class RoutineTools {
     if ('permissionMode' in o && o.permissionMode !== undefined) {
       const nextMode = permissionModeOf(o.permissionMode) ?? null
       if (nextMode !== (view.permissionMode ?? null)) changes.permissionMode = nextMode
+    }
+    const resultingProjectPath =
+      changes.projectPath !== undefined ? changes.projectPath : view.projectPath
+    const resultingPermissionMode =
+      changes.permissionMode !== undefined ? changes.permissionMode : (view.permissionMode ?? null)
+    const permissionTargetTouched =
+      'permissionMode' in o || changes.botId !== undefined || changes.projectPath !== undefined
+    if (nextBotId !== null && resultingPermissionMode !== null && permissionTargetTouched) {
+      await this.assertBotPermissionModeWithinGrant(
+        bots.get(nextBotId) ?? null,
+        nextBotId,
+        resultingProjectPath,
+        resultingPermissionMode,
+      )
     }
     if (o.allowSubsessions !== undefined && o.allowSubsessions !== null) {
       const nextAllow = allowSubsessionsOf(o.allowSubsessions)

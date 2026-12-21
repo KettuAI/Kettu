@@ -23,6 +23,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { Project } from '@shared/agent-host'
+import { botRoutineGrantLevel } from '@shared/bot-routine-workspace'
 import { sortBotsByPriority } from '@shared/bot-sidebar-dedupe'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import { resolveRoutineBot } from '@shared/routine-bot'
@@ -87,6 +88,7 @@ import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-hos
 import { basename } from '@renderer/lib/format'
 import { botHost, errorMessage, routineHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { platform } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -97,6 +99,7 @@ import {
 } from '@renderer/stores/agent-options'
 import { agentName, agentsOn, useAgentsStore, type AgentsStore } from '@renderer/stores/agents'
 import { botsOn, useBotsStore } from '@renderer/stores/bots'
+import { hostPlatformById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
@@ -1259,6 +1262,9 @@ function RoutineFields({
   const { t } = useTranslation('routines')
   const { t: tBots } = useTranslation('bots')
   const projects = useProjectsStore((s) => s.projects)
+  const hostPlatform =
+    useHostPlatformsStore((s) => hostPlatformById(s, hostId)) ??
+    (hostId === null ? platform : 'linux')
   const hostOffline = useHostAway(hostId) !== null
   const botsById = useBotsStore((s) => s.byId)
   const botHomes = useBotsStore((s) => s.homes)
@@ -1285,6 +1291,10 @@ function RoutineFields({
     botsError,
     hostOffline,
   })
+  const botGrantLevel =
+    resolvedBot.bot !== null
+      ? botRoutineGrantLevel(resolvedBot.bot, projects, hostId, projectPath, hostPlatform)
+      : null
   const selectedBotValue = resolvedBot.scopedBotId ?? botId
   const hasSelectedBot =
     resolvedBot.bot !== null && hostBots.some((bot) => bot.id === resolvedBot.bot!.id)
@@ -1395,6 +1405,7 @@ function RoutineFields({
         allowSubsessions={allowSubsessions}
         onAllowSubsessions={onAllowSubsessions}
         botBound={botId !== null}
+        botGrantLevel={botGrantLevel}
       />
       <Head title={t('routine.limits')} />
       <div className="ui-sg-card">

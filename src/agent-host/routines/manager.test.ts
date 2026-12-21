@@ -2295,4 +2295,84 @@ describe('RoutinesManager', () => {
     expect(hStarting.runEvents.filter((run) => run.reason === 'bot_unavailable')).toEqual([])
     await hStarting.manager.shutdown()
   })
+
+  it('forwards Bot-approved permissionMode and level while keeping routine readRoots stripped (#6948)', async () => {
+    const recorded: Parameters<RoutineBotBridge['recordRun']>[0][] = []
+    const workspaceRoutine: Routine = {
+      ...ROUTINE,
+      id: 'r-bot-ws-full',
+      name: 'Workspace Full Access',
+      botId: 'bot-1',
+      projectPath: null,
+      readRoots: ['/outside/extra'],
+      scope: { level: 'commands', web: false },
+      permissionMode: 'full-access',
+    }
+    const cappedRoutine: Routine = {
+      ...ROUTINE,
+      id: 'r-bot-write-cap',
+      name: 'Write Grant Capped',
+      botId: 'bot-1',
+      projectPath: '/p',
+      readRoots: ['/outside/extra'],
+      scope: { level: 'commands', web: false },
+      permissionMode: 'full-access',
+    }
+    const bots: RoutineBotBridge = {
+      prepareRun: async (_botId, routine) => ({
+        ok: true,
+        scope:
+          routine.id === workspaceRoutine.id
+            ? { level: 'commands', web: false }
+            : { level: 'edit', web: false },
+        permissionMode: routine.id === workspaceRoutine.id ? 'full-access' : 'accept-edits',
+        level: routine.id === workspaceRoutine.id ? 'full' : 'write',
+        prompt: routine.prompt,
+        agentId: routine.agentId,
+        workspace: routine.projectPath === null,
+        workspaceDir: routine.projectPath === null ? '/bot-workspace' : undefined,
+        worktree: routine.projectPath !== null,
+        bot: {
+          botId: 'bot-1',
+          role: 'work',
+          requestId: `req-${routine.id}`,
+          homeHostId: null,
+          botName: 'Ops',
+          botHandle: 'ops',
+          sourceKind: 'routine',
+        },
+      }),
+      recordRun: async (params) => {
+        recorded.push(params)
+      },
+      notifyRunEnded: async () => {},
+    }
+
+    const h = setup({
+      initialRoutines: [workspaceRoutine, cappedRoutine],
+      bots,
+    })
+    await h.manager.load()
+
+    await h.manager.runNow(workspaceRoutine.id)
+    await h.manager.runNow(cappedRoutine.id)
+    await settle()
+
+    expect(h.createdRuns).toHaveLength(2)
+    expect(h.createdRuns[0]).toMatchObject({
+      projectPath: '/bot-workspace',
+      permissionMode: 'full-access',
+    })
+    expect(h.createdRuns[0]?.readRoots).toBeUndefined()
+
+    expect(h.createdRuns[1]).toMatchObject({
+      projectPath: '/p',
+      permissionMode: 'accept-edits',
+    })
+    expect(h.createdRuns[1]?.readRoots).toBeUndefined()
+
+    expect(recorded.find((r) => r.routine.id === workspaceRoutine.id)?.level).toBe('full')
+    expect(recorded.find((r) => r.routine.id === cappedRoutine.id)?.level).toBe('write')
+    await h.manager.shutdown()
+  })
 })
