@@ -11991,6 +11991,7 @@ export class AgentManager {
   onProxyRecovered(info: { scope: 'global' | 'agent'; affectedAgents: AgentId[] }): void {
     if (this.stopped) return
     const settings = this.deps.settings()
+    const recoveredAgents = new Set(info.affectedAgents)
     const syntheticOutage = {
       state: 'unreachable' as const,
       proxyUrl: null,
@@ -12003,8 +12004,12 @@ export class AgentManager {
     for (const slot of this.slots.values()) {
       if (!this.has(slot.id) || this.isDisabled(slot.id)) continue
       if (this.isOfficialDisabled(slot.id)) continue
+      if (this.isProxyUnreachable(slot.id)) continue
+      const agentProxyMode = settings.agentProxies?.[slot.id]?.mode ?? 'follow'
       const affected =
-        slot.proxySuppressedAuth || isAgentAffectedByProxyOutage(slot.id, syntheticOutage, settings)
+        recoveredAgents.has(slot.id) ||
+        isAgentAffectedByProxyOutage(slot.id, syntheticOutage, settings) ||
+        (info.scope === 'global' && agentProxyMode === 'follow' && settings.proxy.mode === 'off')
       if (!affected) continue
       const shouldRefresh =
         slot.proxySuppressedAuth ||

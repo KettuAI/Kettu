@@ -19,6 +19,8 @@ import {
 } from './proxy-health'
 import { EnvironmentService } from './shell-env'
 import { CODEX } from './agents/codex'
+import { COPILOT } from './agents/copilot'
+import { GROK } from './agents/grok'
 import { isZCodeAuthError } from './zcode/auth'
 
 async function startTcpServer(): Promise<{ port: number; close: () => Promise<void> }> {
@@ -330,6 +332,277 @@ describe('ProxyHealthMonitor & proxy.test RPC semantics', () => {
       proxyUrl: null,
     })
   })
+
+  it('triggers onRecovered for a recovered per-agent proxy while another per-agent proxy stays unreachable', async () => {
+    const reachability = new Map<string, boolean>([
+      ['http://127.0.0.1:8881', false],
+      ['http://127.0.0.1:8882', false],
+    ])
+    const changes: ProxyHealthStatus[] = []
+    const recovered: Array<{ scope: 'global' | 'agent'; affectedAgents: string[] }> = []
+    const settings = makeHostSettings({
+      proxy: { mode: 'off' },
+      agentProxies: {
+        codex: { mode: 'custom', url: 'http://127.0.0.1:8881', noProxy: '' },
+        grok: { mode: 'custom', url: 'http://127.0.0.1:8882', noProxy: '' },
+      },
+    })
+
+    const monitor = new ProxyHealthMonitor({
+      settings: () => settings,
+      env: () => ({}),
+      platform: 'darwin',
+      agentIds: () => ['codex', 'grok'],
+      probeTcp: async (url) => {
+        const reachable = reachability.get(url) ?? true
+        return {
+          reachable,
+          proxyUrl: url,
+          latencyMs: 2,
+          errorCode: reachable ? null : 'ECONNREFUSED',
+          error: reachable ? null : 'connect ECONNREFUSED',
+        }
+      },
+      onChange: (status) => changes.push(status),
+      onRecovered: (info) => recovered.push(info),
+      timings: { recoveryPollMs: 0, cacheTtlMs: 0 },
+    })
+    monitors.push(monitor)
+
+    const initial = await monitor.checkActiveProxies({ force: true })
+    expect(initial.state).toBe('unreachable')
+    expect(initial.scope).toBe('agent')
+    expect(initial.affectedAgents).toEqual(['codex', 'grok'])
+    expect(recovered).toEqual([])
+
+    // Restoring only codex's proxy must notify recovery for codex while keeping grok unreachable.
+    reachability.set('http://127.0.0.1:8881', true)
+    const testResult = await monitor.testProxy({ agentId: 'codex' })
+    expect(testResult.status).toBe('reachable')
+    expect(monitor.status()).toMatchObject({
+      state: 'unreachable',
+      scope: 'agent',
+      proxyUrl: 'http://127.0.0.1:8882',
+      affectedAgents: ['grok'],
+    })
+    expect(recovered).toEqual([{ scope: 'agent', affectedAgents: ['codex'] }])
+
+    // Another poll while grok stays down must not re-fire onRecovered.
+    await monitor.checkActiveProxies({ force: true })
+    expect(recovered).toEqual([{ scope: 'agent', affectedAgents: ['codex'] }])
+
+    // Restoring grok clears the remaining outage and notifies recovery for grok only.
+    reachability.set('http://127.0.0.1:8882', true)
+    const finalStatus = await monitor.checkActiveProxies({ force: true })
+    expect(finalStatus.state).toBe('ok')
+    expect(recovered).toEqual([
+      { scope: 'agent', affectedAgents: ['codex'] },
+      { scope: 'agent', affectedAgents: ['grok'] },
+    ])
+    expect(
+      changes.map((s) => ({ state: s.state, scope: s.scope, agents: s.affectedAgents })),
+    ).toEqual([
+      { state: 'unreachable', scope: 'agent', agents: ['codex', 'grok'] },
+      { state: 'unreachable', scope: 'agent', agents: ['grok'] },
+      { state: 'ok', scope: null, agents: [] },
+    ])
+  })
+
+  it('triggers onRecovered when global recovers while a per-agent custom proxy remains unreachable, and vice versa', async () => {
+    const reachability = new Map<string, boolean>([
+      ['http://127.0.0.1:7890', false],
+      ['http://127.0.0.1:8881', false],
+      ['http://127.0.0.1:8882', false],
+    ])
+    const recovered: Array<{ scope: 'global' | 'agent'; affectedAgents: string[] }> = []
+    const settings = makeHostSettings({
+      proxy: { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: '' },
+      agentProxies: {
+        codex: { mode: 'custom', url: 'http://127.0.0.1:8881', noProxy: '' },
+        grok: { mode: 'custom', url: 'http://127.0.0.1:8882', noProxy: '' },
+      },
+    })
+
+    const monitor = new ProxyHealthMonitor({
+      settings: () => settings,
+      env: () => ({}),
+      platform: 'darwin',
+      agentIds: () => ['codex', 'grok', 'copilot'],
+      probeTcp: async (url) => {
+        const reachable = reachability.get(url) ?? true
+        return {
+          reachable,
+          proxyUrl: url,
+          latencyMs: 2,
+          errorCode: reachable ? null : 'ECONNREFUSED',
+          error: reachable ? null : 'connect ECONNREFUSED',
+        }
+      },
+      onChange: () => {},
+      onRecovered: (info) => recovered.push(info),
+      timings: { recoveryPollMs: 0, cacheTtlMs: 0 },
+    })
+    monitors.push(monitor)
+
+    await monitor.checkActiveProxies({ force: true })
+    expect(monitor.status()).toMatchObject({
+      state: 'unreachable',
+      scope: 'global',
+      proxyUrl: 'http://127.0.0.1:7890',
+      affectedAgents: ['codex', 'grok'],
+    })
+
+    // Per-agent proxy codex recovers first while global and grok remain unreachable.
+    reachability.set('http://127.0.0.1:8881', true)
+    await monitor.checkActiveProxies({ force: true })
+    expect(monitor.status()).toMatchObject({
+      state: 'unreachable',
+      scope: 'global',
+      proxyUrl: 'http://127.0.0.1:7890',
+      affectedAgents: ['grok'],
+    })
+    expect(recovered).toEqual([{ scope: 'agent', affectedAgents: ['codex'] }])
+
+    // Global proxy recovers while grok remains unreachable (scope transitions global -> agent).
+    reachability.set('http://127.0.0.1:7890', true)
+    await monitor.testProxy({})
+    expect(monitor.status()).toMatchObject({
+      state: 'unreachable',
+      scope: 'agent',
+      proxyUrl: 'http://127.0.0.1:8882',
+      affectedAgents: ['grok'],
+    })
+    expect(recovered).toEqual([
+      { scope: 'agent', affectedAgents: ['codex'] },
+      { scope: 'global', affectedAgents: [] },
+    ])
+
+    // Finally grok recovers and aggregate health returns to ok.
+    reachability.set('http://127.0.0.1:8882', true)
+    await monitor.checkActiveProxies({ force: true })
+    expect(monitor.status().state).toBe('ok')
+    expect(recovered).toEqual([
+      { scope: 'agent', affectedAgents: ['codex'] },
+      { scope: 'global', affectedAgents: [] },
+      { scope: 'agent', affectedAgents: ['grok'] },
+    ])
+  })
+
+  it('handles config-change edge cases without falsely firing onRecovered', async () => {
+    const reachability = new Map<string, boolean>([
+      ['http://127.0.0.1:7890', false],
+      ['http://127.0.0.1:8881', false],
+      ['http://127.0.0.1:8882', false],
+      ['http://127.0.0.1:8883', false],
+    ])
+    const recovered: Array<{ scope: 'global' | 'agent'; affectedAgents: string[] }> = []
+    let settings = makeHostSettings({
+      proxy: { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: '' },
+      agentProxies: {
+        codex: { mode: 'custom', url: 'http://127.0.0.1:8881', noProxy: '' },
+        grok: { mode: 'custom', url: 'http://127.0.0.1:8882', noProxy: '' },
+      },
+    })
+
+    const monitor = new ProxyHealthMonitor({
+      settings: () => settings,
+      env: () => ({}),
+      platform: 'darwin',
+      agentIds: () => ['codex', 'grok', 'copilot'],
+      probeTcp: async (url) => {
+        const reachable = reachability.get(url) ?? true
+        return {
+          reachable,
+          proxyUrl: url,
+          latencyMs: 2,
+          errorCode: reachable ? null : 'ECONNREFUSED',
+          error: reachable ? null : 'connect ECONNREFUSED',
+        }
+      },
+      onChange: () => {},
+      onRecovered: (info) => recovered.push(info),
+      timings: { recoveryPollMs: 0, cacheTtlMs: 0 },
+    })
+    monitors.push(monitor)
+
+    await monitor.checkActiveProxies({ force: true })
+    expect(recovered).toEqual([])
+
+    // 1. Disabling an unreachable per-agent proxy clears it from status without firing onRecovered.
+    settings = makeHostSettings({
+      proxy: settings.proxy,
+      agentProxies: settings.agentProxies,
+      disabledAgents: ['grok'],
+    })
+    await monitor.onSettingsChanged()
+    expect(monitor.status().affectedAgents).toEqual(['codex'])
+    expect(recovered).toEqual([])
+
+    // 2. Switching an unreachable per-agent proxy to another unreachable URL must not fire onRecovered.
+    settings = makeHostSettings({
+      proxy: settings.proxy,
+      agentProxies: {
+        codex: { mode: 'custom', url: 'http://127.0.0.1:8883', noProxy: '' },
+      },
+    })
+    await monitor.onSettingsChanged()
+    expect(monitor.status().affectedAgents).toEqual(['codex'])
+    expect(recovered).toEqual([])
+
+    // 3. Removing codex's custom override (back to follow) while global proxy is STILL unreachable
+    //    must not fire onRecovered because codex is still behind the broken global proxy.
+    settings = makeHostSettings({
+      proxy: settings.proxy,
+      agentProxies: {},
+    })
+    await monitor.onSettingsChanged()
+    expect(monitor.status()).toMatchObject({
+      state: 'unreachable',
+      scope: 'global',
+      affectedAgents: [],
+    })
+    expect(recovered).toEqual([])
+
+    // 4. Switching copilot from follow to direct while global remains down recovers copilot only.
+    settings = makeHostSettings({
+      proxy: settings.proxy,
+      agentProxies: {
+        copilot: { mode: 'direct' },
+      },
+    })
+    await monitor.onSettingsChanged()
+    expect(monitor.status()).toMatchObject({
+      state: 'unreachable',
+      scope: 'global',
+      proxyUrl: 'http://127.0.0.1:7890',
+    })
+    expect(recovered).toEqual([{ scope: 'agent', affectedAgents: ['copilot'] }])
+
+    // 5. Setting an agent custom proxy to an invalid non-empty URL does not fire onRecovered.
+    settings = makeHostSettings({
+      proxy: { mode: 'off' },
+      agentProxies: {
+        codex: { mode: 'custom', url: 'http://127.0.0.1:8881', noProxy: '' },
+      },
+    })
+    await monitor.onSettingsChanged()
+    expect(recovered).toEqual([
+      { scope: 'agent', affectedAgents: ['copilot'] },
+      { scope: 'global', affectedAgents: [] },
+    ])
+    settings = makeHostSettings({
+      proxy: { mode: 'off' },
+      agentProxies: {
+        codex: { mode: 'custom', url: 'ftp://127.0.0.1:21', noProxy: '' },
+      },
+    })
+    await monitor.onSettingsChanged()
+    expect(monitor.status().state).toBe('ok')
+    expect(recovered).toEqual([
+      { scope: 'agent', affectedAgents: ['copilot'] },
+      { scope: 'global', affectedAgents: [] },
+    ])
+  })
 })
 
 describe('AgentManager false sign-in suppression during proxy outage', () => {
@@ -447,6 +720,290 @@ describe('AgentManager false sign-in suppression during proxy outage', () => {
       })
       await new Promise((resolve) => setTimeout(resolve, 20))
       expect(agents.status('codex').signIn).toBe('signed-in')
+    } finally {
+      monitor.stop()
+      await agents.stopAll()
+    }
+  })
+
+  it('refreshes only recovered per-agent proxies and preserves suppressed auth on still-unreachable agents', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-proxy-partial-agent-'))
+    dirs.push(dir)
+    const reachability = new Map<string, boolean>([
+      ['http://127.0.0.1:8881', false],
+      ['http://127.0.0.1:8882', false],
+    ])
+    const activeSettings = makeHostSettings({
+      agents: { codex: { enabled: true }, grok: { enabled: true } },
+      proxy: { mode: 'off' },
+      agentProxies: {
+        codex: { mode: 'custom', url: 'http://127.0.0.1:8881', noProxy: '' },
+        grok: { mode: 'custom', url: 'http://127.0.0.1:8882', noProxy: '' },
+      },
+    })
+
+    const env = new EnvironmentService({
+      platform: process.platform as 'darwin' | 'linux' | 'win32',
+      nodeRuntime: { command: process.execPath, env: {} },
+      baseEnv: {},
+      resolve: async () => ({
+        env: {},
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: 'v22.0.0', npmPath: null, nodePath: process.execPath }),
+    })
+    env.setProxy(activeSettings.proxy)
+    env.setAgentProxies(activeSettings.agentProxies ?? {})
+    await env.ready()
+
+    let agentsRef: AgentManager | null = null
+    const monitor = new ProxyHealthMonitor({
+      settings: () => activeSettings,
+      env: (agentId) => env.agentEnv(agentId),
+      platform: process.platform as 'darwin' | 'linux' | 'win32',
+      agentIds: () => agentsRef?.ids() ?? [],
+      probeTcp: async (url) => {
+        const reachable = reachability.get(url) ?? true
+        return {
+          reachable,
+          proxyUrl: url,
+          latencyMs: 2,
+          errorCode: reachable ? null : 'ECONNREFUSED',
+          error: reachable ? null : 'connect ECONNREFUSED',
+        }
+      },
+      onChange: () => {},
+      onRecovered: (info) => agentsRef?.onProxyRecovered(info),
+      timings: { recoveryPollMs: 0, cacheTtlMs: 0 },
+    })
+
+    const agents = new AgentManager({
+      catalog: [CODEX, GROK],
+      platform: process.platform as 'darwin' | 'linux' | 'win32',
+      nodeRuntime: { command: process.execPath, env: {} },
+      appVersion: '0.1.88',
+      env,
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('launcher not expected')
+        },
+      },
+      settings: () => activeSettings,
+      reportsDir: path.join(dir, 'reports'),
+      adaptersDir: path.join(dir, 'adapters'),
+      detect: async () => ({
+        state: 'not-installed',
+        detail: 'missing',
+        reason: { kind: 'not-installed' },
+      }),
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+      proxyHealth: monitor,
+    })
+    agentsRef = agents
+    const refreshLimitsSpy = vi.spyOn(agents, 'refreshLimits').mockResolvedValue(undefined)
+
+    try {
+      agents.signedIn('codex', { verified: true })
+      agents.signedIn('grok', { verified: true })
+
+      await monitor.checkActiveProxies({ force: true })
+      expect(monitor.status().affectedAgents).toEqual(['codex', 'grok'])
+
+      // Suppress auth failures for both agents while their distinct custom proxies are down.
+      agents.authRequired('codex', {
+        error: new AgentRequestError('auth_required', 'Authentication required'),
+      })
+      agents.authRequired('grok', {
+        error: new AgentRequestError('auth_required', 'Authentication required'),
+      })
+      expect(agents.status('codex').signIn).toBe('signed-in')
+      expect(agents.status('grok').signIn).toBe('signed-in')
+      expect(refreshLimitsSpy).not.toHaveBeenCalled()
+
+      // Only codex's proxy recovers; codex refreshes immediately while grok stays untouched.
+      reachability.set('http://127.0.0.1:8881', true)
+      await monitor.checkActiveProxies({ force: true })
+      expect(monitor.status()).toMatchObject({
+        state: 'unreachable',
+        scope: 'agent',
+        proxyUrl: 'http://127.0.0.1:8882',
+        affectedAgents: ['grok'],
+      })
+      expect(refreshLimitsSpy).toHaveBeenCalledTimes(1)
+      expect(refreshLimitsSpy).toHaveBeenCalledWith('codex', { skipCooldown: true })
+
+      // Confirm codex's proxySuppressedAuth was cleared: a duplicate recovery event does not re-refresh it.
+      agents.onProxyRecovered({ scope: 'agent', affectedAgents: ['codex'] })
+      expect(refreshLimitsSpy).toHaveBeenCalledTimes(1)
+
+      // When grok's proxy later recovers, grok refreshes (its proxySuppressedAuth was preserved)
+      // and codex is not refreshed again.
+      reachability.set('http://127.0.0.1:8882', true)
+      await monitor.checkActiveProxies({ force: true })
+      expect(monitor.status().state).toBe('ok')
+      expect(refreshLimitsSpy).toHaveBeenCalledTimes(2)
+      expect(refreshLimitsSpy).toHaveBeenNthCalledWith(2, 'grok', { skipCooldown: true })
+    } finally {
+      monitor.stop()
+      await agents.stopAll()
+    }
+  })
+
+  it('refreshes global-following agents when global proxy recovers while a per-agent custom proxy remains unreachable', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-proxy-partial-global-'))
+    dirs.push(dir)
+    const reachability = new Map<string, boolean>([
+      ['http://127.0.0.1:7890', false],
+      ['http://127.0.0.1:8882', false],
+    ])
+    let activeSettings = makeHostSettings({
+      agents: { codex: { enabled: true }, grok: { enabled: true }, copilot: { enabled: true } },
+      proxy: { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: '' },
+      agentProxies: {
+        grok: { mode: 'custom', url: 'http://127.0.0.1:8882', noProxy: '' },
+        copilot: { mode: 'direct' },
+      },
+    })
+
+    const env = new EnvironmentService({
+      platform: process.platform as 'darwin' | 'linux' | 'win32',
+      nodeRuntime: { command: process.execPath, env: {} },
+      baseEnv: {},
+      resolve: async () => ({
+        env: {},
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: 'v22.0.0', npmPath: null, nodePath: process.execPath }),
+    })
+    env.setProxy(activeSettings.proxy)
+    env.setAgentProxies(activeSettings.agentProxies ?? {})
+    await env.ready()
+
+    let agentsRef: AgentManager | null = null
+    const monitor = new ProxyHealthMonitor({
+      settings: () => activeSettings,
+      env: (agentId) => env.agentEnv(agentId),
+      platform: process.platform as 'darwin' | 'linux' | 'win32',
+      agentIds: () => agentsRef?.ids() ?? [],
+      probeTcp: async (url) => {
+        const reachable = reachability.get(url) ?? true
+        return {
+          reachable,
+          proxyUrl: url,
+          latencyMs: 2,
+          errorCode: reachable ? null : 'ECONNREFUSED',
+          error: reachable ? null : 'connect ECONNREFUSED',
+        }
+      },
+      onChange: () => {},
+      onRecovered: (info) => agentsRef?.onProxyRecovered(info),
+      timings: { recoveryPollMs: 0, cacheTtlMs: 0 },
+    })
+
+    const agents = new AgentManager({
+      catalog: [CODEX, GROK, COPILOT],
+      platform: process.platform as 'darwin' | 'linux' | 'win32',
+      nodeRuntime: { command: process.execPath, env: {} },
+      appVersion: '0.1.88',
+      env,
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('launcher not expected')
+        },
+      },
+      settings: () => activeSettings,
+      reportsDir: path.join(dir, 'reports'),
+      adaptersDir: path.join(dir, 'adapters'),
+      detect: async () => ({
+        state: 'not-installed',
+        detail: 'missing',
+        reason: { kind: 'not-installed' },
+      }),
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+      proxyHealth: monitor,
+    })
+    agentsRef = agents
+    const refreshLimitsSpy = vi.spyOn(agents, 'refreshLimits').mockResolvedValue(undefined)
+
+    try {
+      agents.signedIn('codex', { verified: true })
+      agents.signedIn('grok', { verified: true })
+      agents.signedIn('copilot', { verified: true })
+
+      await monitor.checkActiveProxies({ force: true })
+      expect(monitor.status()).toMatchObject({
+        state: 'unreachable',
+        scope: 'global',
+        proxyUrl: 'http://127.0.0.1:7890',
+        affectedAgents: ['grok'],
+      })
+
+      // Suppress auth failures on both codex (global) and grok (custom), plus a transient error on direct copilot.
+      agents.authRequired('codex', {
+        error: new AgentRequestError('auth_required', 'Authentication required'),
+      })
+      agents.authRequired('grok', {
+        error: new AgentRequestError('auth_required', 'Authentication required'),
+      })
+      agents.authRequired('copilot', {
+        error: new AgentRequestError('auth_required', 'connect ECONNRESET upstream'),
+      })
+      expect(refreshLimitsSpy).not.toHaveBeenCalled()
+
+      // Global proxy recovers while grok's custom proxy remains down:
+      // only codex (global-following) refreshes; grok stays suppressed and direct copilot is spared.
+      reachability.set('http://127.0.0.1:7890', true)
+      await monitor.checkActiveProxies({ force: true })
+      expect(monitor.status()).toMatchObject({
+        state: 'unreachable',
+        scope: 'agent',
+        proxyUrl: 'http://127.0.0.1:8882',
+        affectedAgents: ['grok'],
+      })
+      expect(refreshLimitsSpy).toHaveBeenCalledTimes(1)
+      expect(refreshLimitsSpy).toHaveBeenCalledWith('codex', { skipCooldown: true })
+
+      // Turning global proxy off after another global outage also refreshes global-following agents
+      // without touching still-unreachable grok or direct copilot.
+      reachability.set('http://127.0.0.1:7890', false)
+      await monitor.checkActiveProxies({ force: true })
+      agents.authRequired('codex', {
+        error: new AgentRequestError('auth_required', 'Authentication required'),
+      })
+      activeSettings = makeHostSettings({
+        agents: activeSettings.agents,
+        proxy: { mode: 'off' },
+        agentProxies: activeSettings.agentProxies,
+      })
+      env.setProxy(activeSettings.proxy)
+      await monitor.onSettingsChanged()
+      expect(monitor.status()).toMatchObject({
+        state: 'unreachable',
+        scope: 'agent',
+        proxyUrl: 'http://127.0.0.1:8882',
+        affectedAgents: ['grok'],
+      })
+      expect(refreshLimitsSpy).toHaveBeenCalledTimes(2)
+      expect(refreshLimitsSpy).toHaveBeenNthCalledWith(2, 'codex', { skipCooldown: true })
+
+      // Finally grok's custom proxy recovers and refreshes grok alone.
+      reachability.set('http://127.0.0.1:8882', true)
+      await monitor.checkActiveProxies({ force: true })
+      expect(monitor.status().state).toBe('ok')
+      expect(refreshLimitsSpy).toHaveBeenCalledTimes(3)
+      expect(refreshLimitsSpy).toHaveBeenNthCalledWith(3, 'grok', { skipCooldown: true })
     } finally {
       monitor.stop()
       await agents.stopAll()
