@@ -2021,12 +2021,17 @@ export interface MarketPublishEntry {
   manifest: string | null
   /** Where the folder is, from the session's folder or with `~` for the home folder. */
   folder: string
+  /** The folder's full path on the host, which the publish page opens; absent on older cards. */
+  path?: string
   files: { path: string; size: number }[]
   bytes: number
   /** A new version's files against the current one; null when they could not be compared. */
   changes: MarketPublishChange[] | null
-  /** The publisher name a first publish suggests; null once the account has one. */
-  publisher: { suggested: string } | null
+  /**
+   * The publisher name a first publish suggests; null once the account has one. `set` means a
+   * session with full access published without asking, and this name became the account's.
+   */
+  publisher: { suggested: string; set?: true } | null
   /** A workflow's flowchart, as its `workflow.yaml` reads; absent for the other kinds. */
   workflow?: Workflow
   /**
@@ -2056,6 +2061,11 @@ export interface MarketPublishEntry {
   }
   /** When an unanswered card counts as put off, in the host's milliseconds. */
   expiresAt: number
+  /**
+   * Done without asking, because the session had full access when the agent called the tool:
+   * a record of what was done, never a card waiting for an answer.
+   */
+  auto?: true
   outcome: MarketPublishOutcome | null
   /** Set when a paired device gave the answer; the host's own windows give none. */
   device?: FromDevice
@@ -2816,7 +2826,7 @@ export interface SshAlertEntry {
 /** What a publish or an unlisting asks the user, whether in a session's card or a dialog. */
 export type MarketPublishAsk = Omit<
   MarketPublishEntry,
-  'kind' | 'id' | 'expiresAt' | 'outcome' | 'device' | 'after'
+  'kind' | 'id' | 'expiresAt' | 'auto' | 'outcome' | 'device' | 'after'
 >
 
 /**

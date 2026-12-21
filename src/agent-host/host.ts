@@ -284,11 +284,13 @@ import {
 } from './device-browser'
 import { BrowserTurns } from './browser-turns'
 import { writeCommitMessage } from './commit-message'
+import { writeListing } from './marketplace/listing-writer'
 import { writePullRequestDraft } from './pull-request-draft'
 import { writePlannedWorkflow } from './workflow/planner'
 import {
   COMMIT_MESSAGE_ERROR_KEYS,
   formatHiddenLightTargetError,
+  MARKET_LISTING_ERROR_KEYS,
   formatLightFallbackFrom,
   HiddenLightExecutionError,
   HiddenLightTargetError,
@@ -1679,6 +1681,9 @@ export class AgentHost {
       account: () => this.marketAccount,
       call: (call) => this.marketCall(call),
       ask: (sessionId, ask) => this.sessions.marketAsked(sessionId, ask, MARKET_WAIT_MS),
+      isFullAccess: (sessionId) =>
+        !isExternalStarter(sessionId) && this.sessions.isSessionFullAccess(sessionId),
+      record: (sessionId, ask) => this.sessions.marketRecorded(sessionId, ask),
       settle: (sessionId, entryId, outcome) =>
         this.sessions.marketSettled(sessionId, entryId, outcome),
       tell: (sessionId, text) => {
@@ -8782,6 +8787,52 @@ export class AgentHost {
     }
   }
 
+  /** The publish page's listing text, written by the lightweight model from the folder's files. */
+  private async writeListingText(
+    request: HostParams<'market.writeListing'>,
+  ): Promise<HostResult<'market.writeListing'>> {
+    const dir = path.join(this.options.userDataPath, 'agent-reports')
+    try {
+      const { value } = await runHiddenLightTask({
+        setting: this.settings.lightModel,
+        preferredAgentId: this.preferredAgent(null),
+        candidates: this.lightCandidates(null),
+        inspect: (agentId) => this.inspectLightAgent(agentId),
+        ensureReady: (agentId) => this.agents.ensureReady(agentId),
+        agentName: (agentId) => this.agents.name(agentId),
+        log: (line) => this.diagnostics.log('warn', line),
+        run: async (runtime, target) => {
+          await mkdir(dir, { recursive: true })
+          return this.runLightWithProvider(target, null, null, (providerLaunch) =>
+            writeListing(runtime, {
+              dir,
+              request,
+              model: target.model,
+              log: (line) => this.diagnostics.log('warn', line),
+              ...(providerLaunch ? { providerLaunch } : {}),
+            }),
+          )
+        },
+      })
+      return value
+    } catch (error) {
+      if (error instanceof HiddenLightTargetError) {
+        throw new HostError(
+          'agent_error',
+          formatHiddenLightTargetError(error, MARKET_LISTING_ERROR_KEYS, (id) =>
+            this.agents.name(id),
+          ),
+        )
+      }
+      const agentId = error instanceof HiddenLightExecutionError ? error.agentId : null
+      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
+      const agent = agentId ? this.agents.name(agentId) : ''
+      const reason = cause instanceof Error ? cause.message : String(cause)
+      this.diagnostics.log('warn', `${agent}: could not write listing text: ${logText(cause)}`)
+      throw new HostError('agent_error', t('marketPublish.writeFailed', { agent, reason }))
+    }
+  }
+
   /** Generates or refines a `format: 2` workflow YAML in place using a hidden lightweight session. */
   private async planWorkflow(
     params: HostParams<'workflows.plan'>,
@@ -10712,6 +10763,9 @@ export class AgentHost {
         await this.publishDrafts.ready
         return { drafts: this.publishDrafts.list() }
       },
+      // Saved as the publisher types, so Published is not told: its list reads drafts on its own.
+      'market.saveDraftEdits': ({ path: folder, listingId, manifest, edits }) =>
+        this.publishDrafts.saveEdits(folder, listingId, manifest, edits),
       'market.discardPublishDraft': async ({ id }) => {
         await this.publishDrafts.remove(id)
         this.hub.broadcast({ type: 'market.publishedChanged' })
@@ -10723,6 +10777,11 @@ export class AgentHost {
       },
       'market.setPublisher': ({ handle }) => this.marketTools.renamePublisher(handle),
       'market.updateListing': ({ id, change }) => this.marketTools.updateListing(id, change),
+      'market.writeListingText': ({ id, locale, text }) =>
+        this.marketTools.writeListingText(id, locale, text),
+      'market.uploadScreenshot': ({ id, type, data }) =>
+        this.marketTools.uploadScreenshot(id, type, data),
+      'market.screenshot': ({ shot }) => this.marketIcons.waited(shot, 'preview'),
       'market.withdrawVersion': ({ id, version }) => this.marketTools.withdrawVersion(id, version),
       'market.deleteListing': ({ id }) => this.marketTools.deleteListing(id),
       'market.versionFiles': ({ id, version }) => this.marketTools.versionFiles(id, version),
@@ -10910,6 +10969,7 @@ export class AgentHost {
       'market.discardPublishStaging': async ({ path: targetPath }) => {
         await this.publishStaging.discard(targetPath)
       },
+      'market.writeListing': (params) => this.writeListingText(params),
       'market.convertFolder': ({ path: folder }) => this.pluginConverter.folder(folder),
       'market.convertListing': ({ id }) => this.pluginConverter.listing(id),
       'market.publishFolder': async ({

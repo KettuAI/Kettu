@@ -1265,6 +1265,7 @@
       "noMatch": "你发布的里没有和“{{query}}”匹配的。"
     },
     "visibility": {
+      "link": "有链接的人",
       "public": "所有人",
       "private": "只有我",
       "unlisted": "已下架",
@@ -1347,6 +1348,7 @@
         "aboutHint": "显示在它的页上。留空就不显示。",
         "visibleTo": "谁能看到",
         "hint": {
+          "link": "不进目录也搜不到，拿到链接的人能看到并安装。",
           "public": "列进市场，登录 Kettu 的人都能看到。",
           "privateToPublic": "从私有转为公开会触发安全扫描，命中规则或脚本/高危权限时将进入人工审核队列。",
           "private": "不进目录，只在登录了你账号的电脑上安装，算进云端存储。",
@@ -3996,6 +3998,7 @@
       "newVersion": "新版本",
       "elsewhere": "从其他位置",
       "state": {
+        "link": "有链接的人",
         "public": "已上架",
         "private": "仅自己",
         "unlisted": "已下架"
@@ -4455,6 +4458,232 @@
       "action": "退出登录",
       "notConnected": "未连接",
       "done": "已退出 {{name}} 的登录"
+    }
+  },
+  "publishPage": {
+    "refusedToast": "{{name}} {{version}} 被退回了，原因写在它的发布页上。",
+    "sheet": {
+      "tabs": "从哪里来",
+      "here": "这台电脑上的",
+      "github": "GitHub 仓库"
+    },
+    "list": {
+      "title": "发布",
+      "subtitle": "把你做的技能、插件、工作流、主题或头像包发到市场。",
+      "publishNew": "发布新内容",
+      "needs": "要你处理",
+      "inReview": "在审核",
+      "everyone": "所有人可见",
+      "withLink": "有链接的人",
+      "onlyYou": "只有你",
+      "refused": "{{kind}} · {{version}} · {{date}}被退回",
+      "reason": "原因：{{reason}}",
+      "reviewWait": "一般 1 天内审完",
+      "withdraw": "撤回",
+      "withdrawn": "已撤回 {{name}} {{version}}",
+      "newVersion": "发新版本",
+      "makePublic": "公开",
+      "madePublic": "{{name}} 先过审核，通过后所有人可见",
+      "onYourComputers": "在你的电脑上都能装",
+      "week_other": "本周 {{count}}"
+    },
+    "back": "发布",
+    "clickToEdit": "点一下就能改",
+    "barLabel": "发布栏",
+    "modeLabel": "编辑或预览",
+    "mode": {
+      "edit": "编辑",
+      "preview": "预览"
+    },
+    "state": {
+      "draft": "草稿",
+      "refused": "被退回",
+      "held": "在审核",
+      "listed": "所有人可见"
+    },
+    "lang": {
+      "label": "语言",
+      "title": "看哪种语言，就改哪种",
+      "original": "原文",
+      "originalFrom": "原文 · 从 {{file}}",
+      "originalTag": "原文 · {{language}}",
+      "confirmed": "你确认过",
+      "machine": "机器翻译",
+      "machineYours": "机器翻译 · 你的界面语言",
+      "machineShort": "机器翻译",
+      "missing": "还没有",
+      "foot": "必填的只有原文和 English。其他语言发布后由市场机器翻译并标出来，你懂哪种可以自己写。Kettu 多支持一种界面语言，这里就多一行。",
+      "machineLater": "发布后机器翻译"
+    },
+    "left": {
+      "ready": "可以发布",
+      "count_other": "还差 {{count}} 项",
+      "blocking": "发布前还差",
+      "suggested": "建议看一下",
+      "name": "{{language}}的名称",
+      "nameWhy": "别人按名称找到它",
+      "line": "{{language}}的简介",
+      "lineWhy": "列表里名称下面就是这一句",
+      "lineWhyEnglish": "其他语言都回落到 English",
+      "tooLong": "{{language}}的文字太长",
+      "tooLongWhy": "简介一行放得下，最多 {{line}} 个字；名称最多 {{name}} 个字",
+      "category": "选一个分类",
+      "categoryWhy": "别人在发现页按分类找",
+      "checks_other": "{{count}} 项检查没过",
+      "checksOk": "自动检查都过了",
+      "readme": "还没有说明",
+      "readmeWhy": "可以晚点补，没有时条目页只显示简介",
+      "readmeOriginal": "说明只有原文",
+      "readmeOriginalWhy": "其他语言先显示{{language}}原文并标出来",
+      "write": "去写",
+      "fix": "去改",
+      "pick": "去选"
+    },
+    "block": {
+      "name": "名称",
+      "line": "简介",
+      "category": "分类",
+      "readme": "说明",
+      "afterInstall": "装好以后会怎样",
+      "howToUse": "装好后怎么用",
+      "screenshots": "截图",
+      "examples": "可以这样说",
+      "links": "许可与主页"
+    },
+    "category": {
+      "pick": "选一个分类",
+      "title": "Kettu 的分类",
+      "titleMany": "最多选 {{max}} 个分类"
+    },
+    "originalIs": "原文：{{text}}",
+    "confirm": "确认",
+    "use": {
+      "describe": "描述任务即可",
+      "auto": "任务需要时自动读取"
+    },
+    "toast": {
+      "sent": "{{name}} 交出去了，结果写在会话里的卡片上"
+    },
+    "bar": {
+      "first": "第一次发布",
+      "version": "发新版本 {{version}}",
+      "newVersion": "发新版本：{{from}} → {{to}}",
+      "refusedOn": "{{date}}被退回",
+      "reason": "原因：{{reason}}",
+      "from": "从 {{source}} 读到",
+      "previewTitle": "预览：别人看到的就是这样",
+      "previewSub": "去掉了虚线框和来源标签，最上面加上发现页里的那一行"
+    },
+    "resubmit": "重新提交",
+    "install": "安装",
+    "inDiscover": "在发现页和搜索结果里",
+    "later": "可以晚点补",
+    "agentWrote": "智能体写的",
+    "letAgentWrite": "让智能体写",
+    "writeMyself": "自己写",
+    "writeFailed": "智能体没能写出来",
+    "fact": {
+      "version": "版本",
+      "previous": "上一版 {{version}}",
+      "auto": "自动",
+      "updated": "更新于",
+      "afterPublish": "发布后才有",
+      "installs": "安装",
+      "size": "大小",
+      "languages": "语言",
+      "languageCount_other": "{{count}} 种",
+      "originalIs": "原文 {{language}}",
+      "machineMore_other": "另 {{count}} 种是机器翻译"
+    },
+    "line": {
+      "empty": "写一句简介",
+      "emptyIn": "还没有{{language}}的简介"
+    },
+    "tag": {
+      "file": "从文件读到",
+      "fromFile": "从 {{file}}",
+      "machine": "机器翻译 · 建议看一下",
+      "confirmed": "你确认过",
+      "computed": "按文件算出来，这里改不了",
+      "computedFrom": "按 {{file}} 算出来，这里改不了",
+      "auto": "自动生成"
+    },
+    "readme": {
+      "notAdopted": "根据包里的文件写的，还没采用",
+      "again": "再写一版",
+      "edit": "自己改",
+      "adopt": "采用",
+      "hint": "Markdown。能做什么 · 装好后怎么用 · 要准备什么 · 权限说明 · 常见问题",
+      "none": "还没有说明。",
+      "emptyTitle": "{{language}}还没有说明",
+      "emptyText": "没有时条目页只显示简介。缺了也能发布。",
+      "originalIs": "原文是{{language}}",
+      "noneIn": "还没有{{language}}的说明"
+    },
+    "refused": {
+      "title": "审核意见",
+      "fix": "让智能体改",
+      "here": "审核意见说的是这里"
+    },
+    "version": {
+      "whatsNew": "这一版改了什么",
+      "notesHint": "会显示在别人的更新提示里",
+      "against": "和 {{version}} 比",
+      "files": "文件",
+      "filesRow": "文件",
+      "filesUnknown_other": "{{count}} 个文件，没能和当前版本比",
+      "change": {
+        "added": "加了 {{path}}",
+        "removed": "删了 {{path}}",
+        "changed": "{{path}} +{{added}} −{{removed}}"
+      },
+      "joiner": "，",
+      "textRow": "条目文字",
+      "textKept": "沿用你在市场里改过的，不会被包里的盖掉",
+      "reviewRow": "审核",
+      "reviewPrivate": "只有你能看到，不用审核",
+      "reviewPublic": "自动检查过了就上架"
+    },
+    "panel": {
+      "title": "发布 {{name}}",
+      "first": "第一次发布",
+      "newVersion": "新版本",
+      "who": "谁能看到",
+      "public": "所有人",
+      "publicLine": "在市场里搜得到。先审核，一般 1 天内",
+      "link": "有链接的人",
+      "linkLine": "搜不到，也不进列表。拿到链接的人能看到并安装。和所有人一样先审核",
+      "private": "只有你",
+      "privateLine": "只在你的电脑上能装。不用审核，马上就能用",
+      "handleOnce": "第一次发布时定",
+      "handleHint": "显示在你发布的每一项上，点它能看到你发布的所有东西。",
+      "checks": "检查",
+      "langs": "语言：{{list}}是你写的或确认过的",
+      "langsMachine": "{{list}}发布后由市场机器翻译，看的人会看到标记",
+      "langsAll": "每种语言都是你写的或确认过的",
+      "note": "提交后在「发布」里看进度。",
+      "notePrivate": "发布后马上就能在你的电脑上装。",
+      "submitReview": "提交审核",
+      "linkUnsupported": "这台服务器还不支持「有链接的人」，请换一个选项"
+    },
+    "examples": {
+      "none": "还没有示例",
+      "hint": "每行一句，像对 Agent 说话那样写",
+      "empty": "写几句能说明它用途的请求"
+    },
+    "links": {
+      "license": "许可",
+      "homepage": "主页",
+      "none": "未填写",
+      "badLicense": "请填 SPDX 标识，例如 MIT",
+      "badHomepage": "请填 https 开头的地址"
+    },
+    "shots": {
+      "remove": "移除截图",
+      "none": "还没有截图",
+      "add": "添加截图",
+      "fromFolder": "条目发布后可以上传截图，也可以在 .kettu/listing.json 里列出",
+      "bad": "支持 PNG、JPEG、WebP，单张不超过 2 MB"
     }
   }
 }

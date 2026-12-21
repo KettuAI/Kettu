@@ -1307,6 +1307,7 @@
       "noMatch": "Nothing you published matches “{{query}}”."
     },
     "visibility": {
+      "link": "Anyone with the link",
       "public": "Everyone",
       "private": "Only me",
       "unlisted": "Unlisted",
@@ -1389,6 +1390,7 @@
         "aboutHint": "Shown on its page. Leave it empty to show none.",
         "visibleTo": "Visible to",
         "hint": {
+          "link": "Not listed or found by search. Anyone with its link can see and install it.",
           "public": "Listed in the Marketplace for anyone signed in to Kettu.",
           "privateToPublic": "Switching from private to public runs a safety scan and may hold versions for review before listing.",
           "private": "Not listed. Installs on the computers signed in to your account, and counts against your cloud storage.",
@@ -4129,6 +4131,7 @@
       "newVersion": "New version",
       "elsewhere": "From somewhere else",
       "state": {
+        "link": "link only",
         "public": "listed",
         "private": "only me",
         "unlisted": "unlisted"
@@ -4603,6 +4606,238 @@
       "action": "Sign out",
       "notConnected": "Not connected",
       "done": "Signed out of {{name}}"
+    }
+  },
+  "publishPage": {
+    "refusedToast": "{{name}} {{version}} was refused. The reason is on its publish page.",
+    "sheet": {
+      "tabs": "Where it comes from",
+      "here": "On this computer",
+      "github": "GitHub repository"
+    },
+    "list": {
+      "title": "Publish",
+      "subtitle": "Put the skills, plugins, workflows, themes and avatar packs you made on the Marketplace.",
+      "publishNew": "Publish something new",
+      "needs": "Needs you",
+      "inReview": "In review",
+      "everyone": "Visible to everyone",
+      "withLink": "Anyone with the link",
+      "onlyYou": "Only you",
+      "refused": "{{kind}} · {{version}} · refused {{date}}",
+      "reason": "Reason: {{reason}}",
+      "reviewWait": "usually reviewed within a day",
+      "withdraw": "Withdraw",
+      "withdrawn": "Withdrew {{name}} {{version}}",
+      "newVersion": "New version",
+      "makePublic": "Make public",
+      "madePublic": "{{name}} goes to review before everyone can see it",
+      "onYourComputers": "installs on your computers",
+      "week_one": "{{count}} this week",
+      "week_other": "{{count}} this week"
+    },
+    "back": "Publish",
+    "clickToEdit": "Click to edit",
+    "barLabel": "Publish bar",
+    "modeLabel": "Edit or preview",
+    "mode": {
+      "edit": "Edit",
+      "preview": "Preview"
+    },
+    "state": {
+      "draft": "Draft",
+      "refused": "Refused",
+      "held": "In review",
+      "listed": "Listed"
+    },
+    "lang": {
+      "label": "Language",
+      "title": "Pick a language to see and edit it",
+      "original": "Original",
+      "originalFrom": "Original · from {{file}}",
+      "originalTag": "Original · {{language}}",
+      "confirmed": "Confirmed by you",
+      "machine": "Machine translation",
+      "machineYours": "Machine translation · your language",
+      "machineShort": "Machine translation",
+      "missing": "Not written yet",
+      "foot": "Only the original and English are required. The Marketplace machine-translates the others after publishing and marks them; write any you know yourself. Each language Kettu adds shows up here.",
+      "machineLater": "Machine-translated after publishing"
+    },
+    "left": {
+      "ready": "Ready to publish",
+      "count_one": "{{count}} thing left",
+      "count_other": "{{count}} things left",
+      "blocking": "Left before publishing",
+      "suggested": "Worth a look",
+      "name": "Name in {{language}}",
+      "nameWhy": "People find it by its name",
+      "line": "One-liner in {{language}}",
+      "lineWhy": "Lists show this line under the name",
+      "lineWhyEnglish": "English is what every other language falls back to",
+      "tooLong": "Text in {{language}} is too long",
+      "tooLongWhy": "A one-liner fits in {{line}} characters on one line, a name in {{name}}",
+      "category": "Pick a category",
+      "categoryWhy": "People browse Discover by category",
+      "checks_one": "{{count}} check failed",
+      "checks_other": "{{count}} checks failed",
+      "checksOk": "Automatic checks passed",
+      "readme": "No README yet",
+      "readmeWhy": "It can be added later; the item page shows the one-liner until then",
+      "readmeOriginal": "The README is only in the original",
+      "readmeOriginalWhy": "Other languages show the {{language}} original, marked as such",
+      "write": "Write it",
+      "fix": "Fix it",
+      "pick": "Pick one"
+    },
+    "block": {
+      "name": "Name",
+      "line": "One-liner",
+      "category": "Category",
+      "readme": "README",
+      "afterInstall": "What happens after install",
+      "howToUse": "How to use it",
+      "screenshots": "Screenshots",
+      "examples": "Things to say",
+      "links": "License and homepage"
+    },
+    "category": {
+      "pick": "Pick a category",
+      "title": "Kettu's categories",
+      "titleMany": "Up to {{max}} categories"
+    },
+    "originalIs": "Original: {{text}}",
+    "confirm": "Confirm",
+    "use": {
+      "describe": "Describe the task",
+      "auto": "Read when a task needs it"
+    },
+    "toast": {
+      "sent": "{{name}} is on its way. Its card in the session shows how it went."
+    },
+    "bar": {
+      "first": "First publish",
+      "version": "New version {{version}}",
+      "newVersion": "New version: {{from}} → {{to}}",
+      "refusedOn": "Refused on {{date}}",
+      "reason": "Reason: {{reason}}",
+      "from": "Read from {{source}}",
+      "previewTitle": "Preview: this is what others see",
+      "previewSub": "Without the dashed frames and source tags, with the row Discover shows on top"
+    },
+    "resubmit": "Submit again",
+    "install": "Install",
+    "inDiscover": "In Discover and search results",
+    "later": "Can be added later",
+    "agentWrote": "Written by an agent",
+    "letAgentWrite": "Let an agent write it",
+    "writeMyself": "Write it myself",
+    "writeFailed": "The agent could not write it",
+    "fact": {
+      "version": "Version",
+      "previous": "Last {{version}}",
+      "auto": "Automatic",
+      "updated": "Updated",
+      "afterPublish": "After publishing",
+      "installs": "Installs",
+      "size": "Size",
+      "languages": "Languages",
+      "languageCount_one": "{{count}} language",
+      "languageCount_other": "{{count}} languages",
+      "originalIs": "Original {{language}}",
+      "machineMore_one": "{{count}} more machine-translated",
+      "machineMore_other": "{{count}} more machine-translated"
+    },
+    "line": {
+      "empty": "Write a one-liner",
+      "emptyIn": "No {{language}} one-liner yet"
+    },
+    "tag": {
+      "file": "From the files",
+      "fromFile": "From {{file}}",
+      "machine": "Machine translation · worth a look",
+      "confirmed": "Confirmed by you",
+      "computed": "Computed from the files, not editable",
+      "computedFrom": "Computed from {{file}}, not editable",
+      "auto": "Generated"
+    },
+    "readme": {
+      "notAdopted": "Written from the files; not adopted yet",
+      "again": "Write another",
+      "edit": "Edit it",
+      "adopt": "Adopt",
+      "hint": "Markdown. What it does · How to use it · What it needs · Permissions · FAQ",
+      "none": "No README yet.",
+      "emptyTitle": "No README in {{language}} yet",
+      "emptyText": "Until then the item page shows the one-liner. It can be published without one.",
+      "originalIs": "Original is {{language}}",
+      "noneIn": "No README in {{language}} yet"
+    },
+    "refused": {
+      "title": "Review note",
+      "fix": "Let an agent fix it",
+      "here": "The review note is about this part"
+    },
+    "version": {
+      "whatsNew": "What changed in this version",
+      "notesHint": "Shown in other people's update notes",
+      "against": "Against {{version}}",
+      "files": "Files",
+      "filesRow": "Files",
+      "filesUnknown_one": "{{count}} file; could not compare with the current version",
+      "filesUnknown_other": "{{count}} files; could not compare with the current version",
+      "change": {
+        "added": "added {{path}}",
+        "removed": "removed {{path}}",
+        "changed": "{{path}} +{{added}} −{{removed}}"
+      },
+      "joiner": ", ",
+      "textRow": "Listing text",
+      "textKept": "Kept as you edited it on the Marketplace; the package's text does not replace it",
+      "reviewRow": "Review",
+      "reviewPrivate": "Only you can see it, so it needs no review",
+      "reviewPublic": "Goes live once the automatic checks pass"
+    },
+    "panel": {
+      "title": "Publish {{name}}",
+      "first": "First publish",
+      "newVersion": "New version",
+      "who": "Who can see it",
+      "public": "Everyone",
+      "publicLine": "Found by search in the Marketplace. Reviewed first, usually within a day",
+      "link": "Anyone with the link",
+      "linkLine": "Not in search or lists. Anyone you send the link to can see and install it. Reviewed first, like Everyone",
+      "private": "Only you",
+      "privateLine": "Installs only on your computers. No review; ready right away",
+      "handleOnce": "Set on your first publish",
+      "handleHint": "Shown on everything you publish; it leads to all of it.",
+      "checks": "Checks",
+      "langs": "Languages: {{list}} written by you",
+      "langsMachine": "{{list}} are machine-translated by the Marketplace after publishing, marked for the people who read them",
+      "langsAll": "Every language was written or confirmed by you",
+      "note": "Follow it in Publish once it is submitted.",
+      "notePrivate": "It is ready on your computers right away.",
+      "submitReview": "Submit for review",
+      "linkUnsupported": "This server doesn’t support “Anyone with the link” yet. Pick another option."
+    },
+    "examples": {
+      "none": "No examples yet",
+      "hint": "One request per line, as someone would say it to an agent",
+      "empty": "Add a few requests that show what it does"
+    },
+    "links": {
+      "license": "License",
+      "homepage": "Homepage",
+      "none": "Not set",
+      "badLicense": "Use an SPDX identifier, such as MIT",
+      "badHomepage": "Use an https address"
+    },
+    "shots": {
+      "remove": "Remove screenshot",
+      "none": "No screenshots",
+      "add": "Add screenshot",
+      "fromFolder": "Add screenshots once the listing is published, or name them in .kettu/listing.json",
+      "bad": "PNG, JPEG or WebP, up to 2 MB each"
     }
   }
 }

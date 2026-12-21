@@ -8,16 +8,21 @@ import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { PublishPlan } from '@shared/agent-host'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import {
+  DEFAULT_PUBLISH_VISIBILITY,
   LISTING_NOTES_CHARS,
+  LISTING_SCREENSHOTS,
+  PUBLISH_VISIBILITIES,
   VERSION,
   nextPatch,
   reviewVersions,
   suggestHandle,
   type ListingChange,
+  type ListingTextWrite,
   type MarketAccount,
   type MarketCall,
   type MarketFailure,
   type MarketIcon,
+  type MarketIconType,
   type MarketMine,
   type MarketProblem,
   type MarketPublished,
@@ -44,6 +49,7 @@ import { WORKFLOW_FILE_BYTES } from '@shared/workflow'
 import type { MarketPublishAsk, MarketPublishChange, MarketPublishOutcome } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
 import { HostError } from '../errors'
+import { checkPreviewImage } from '../plugins/icon'
 import { t } from '../i18n'
 import { pathKey } from '../paths'
 import { writeFileAtomic } from '../storage'
@@ -178,7 +184,9 @@ export const MARKET_TOOLS: Tool[] = [
       'Publishes a folder to the Kettu Marketplace, as a new listing or as a new version of one ' +
       'the user published. Check it with marketplace_check first. The user confirms every ' +
       'publish in a card in this session, which waits up to 10 minutes; nothing is uploaded ' +
-      'until they press Publish. This call returns within a minute: if it says the user has not ' +
+      'until they press Publish. In a session with full access it is published at once, with no ' +
+      'card, and a first publish sets the suggested publisher name, which cannot be changed ' +
+      'later; the session shows what was published. This call returns within a minute: if it says the user has not ' +
       'answered yet, call it again with the same arguments, which shows no second card and returns ' +
       'what became of this one, even when they answered between calls. If they choose Not now or ' +
       'do not answer, nothing is uploaded and it is kept as a draft they can publish later: do ' +
@@ -195,10 +203,11 @@ export const MARKET_TOOLS: Tool[] = [
         workflow: WORKFLOW_FIELD,
         visibility: {
           type: 'string',
-          enum: ['public', 'private'],
+          enum: ['public', 'link', 'private'],
           description:
-            'For a new listing: public lists it for everyone, private only for the user’s own ' +
-            'computers. The user can change it in the card. A new version keeps its listing’s.',
+            'For a new listing: public lists it for everyone; link lets anyone with its link see ' +
+            'and install it, unlisted in search; private only for the user’s own computers. The ' +
+            'user can change it on the publish page. A new version keeps its listing’s.',
         },
         version: {
           type: 'string',
@@ -243,7 +252,8 @@ export const MARKET_TOOLS: Tool[] = [
       'Takes a public listing the user published out of the Kettu Marketplace: it is no longer ' +
       'listed and gets no new installs, while people who have it keep it and its updates. For a ' +
       'private listing, use marketplace_delete instead. The user confirms it in a card in this ' +
-      'session, which waits up to 10 minutes. This call returns within a minute: if it says the ' +
+      'session, which waits up to 10 minutes; in a session with full access it is done at once. ' +
+      'This call returns within a minute: if it says the ' +
       'user has not answered yet, call it again with the same listing, which shows no second card ' +
       'and returns what became of this one, even when they answered between calls.',
     inputSchema: {
@@ -268,7 +278,8 @@ export const MARKET_TOOLS: Tool[] = [
       'Permanently deletes a private (visibility: private) listing the user published to the ' +
       'Kettu Marketplace and frees its cloud storage. Only private listings can be deleted with ' +
       'this tool; for a public listing, use marketplace_unlist instead. The user confirms it in a ' +
-      'card in this session, which waits up to 10 minutes. This call returns within a minute: if ' +
+      'card in this session, which waits up to 10 minutes; in a session with full access it is ' +
+      'done at once. This call returns within a minute: if ' +
       'it says the user has not answered yet, call it again with the same listing, which shows no ' +
       'second card and returns what became of this one, even when they answered between calls.',
     inputSchema: {
@@ -300,7 +311,13 @@ export type MarketAsk = MarketPublishAsk
 
 /** The user's answer to a card, or how it ended without one. */
 export type MarketAnswer =
-  | { decision: 'confirm'; visibility: PublishVisibility | null; notes: string | null }
+  | {
+      decision: 'confirm'
+      visibility: PublishVisibility | null
+      notes: string | null
+      /** The listing's text as the publish page left it, for a first publish. */
+      listing?: PublishListingText | null
+    }
   | { decision: 'later' | 'expired' | 'ended' }
 
 /** A call the main process or the daemon refused, with the service's reason. */
@@ -320,6 +337,16 @@ export interface MarketToolsDeps {
   ): Promise<MarketResults[K]>
   /** Adds the card to the session's thread; null for a session Kettu holds no thread for. */
   ask(sessionId: string, ask: MarketAsk): { entryId: string; answer: Promise<MarketAnswer> } | null
+  /**
+   * Whether the session is in full access right now, as the host decides it for every tool; such a
+   * session's publishes, unlistings and deletions go ahead without a card.
+   */
+  isFullAccess?(sessionId: string): boolean
+  /**
+   * Adds a record of an action done without asking to the session's thread, settled like a card;
+   * null for a session Kettu holds no thread for.
+   */
+  record?(sessionId: string, ask: MarketAsk): string | null
   /** What became of a card the user answered. */
   settle(sessionId: string, entryId: string, outcome: MarketPublishOutcome): void
   /**
@@ -466,9 +493,9 @@ export function parsePublishInput(input: unknown): Target & {
     'changes',
   ])
   const target = targetOf(o)
-  const visibility = o.visibility ?? null
-  if (visibility !== null && visibility !== 'public' && visibility !== 'private') {
-    throw invalid('visibility must be public or private.')
+  const visibility = (o.visibility ?? null) as PublishVisibility | null
+  if (visibility !== null && !PUBLISH_VISIBILITIES.includes(visibility)) {
+    throw invalid('visibility must be public, link or private.')
   }
   const version = text(o, 'version', 64, false)
   if (version !== null && !VERSION.test(version)) {
@@ -706,8 +733,8 @@ export class MarketTools {
             listingTextIssues({
               name: text?.name ?? plan.check.name,
               description: text?.description ?? plan.check.description,
-              language: plan.check.language,
-              locales: plan.check.locales,
+              language: text?.language ?? plan.check.language,
+              locales: text?.locales ?? plan.check.locales,
             }).filter((issue) => issue.problem === 'long'),
           )
     const problems = [...plan.problems, ...long]
@@ -750,6 +777,22 @@ export class MarketTools {
 
   async updateListing(id: string, change: ListingChange): Promise<MineListing> {
     return this.change(() => this.deps.call({ kind: 'update', id, change }))
+  }
+
+  /** Adds a screenshot to a listing, its bytes checked as an image of the type it says. */
+  async uploadScreenshot(id: string, type: MarketIconType, data: string): Promise<MineListing> {
+    const bytes = Buffer.from(data, 'base64')
+    const checked = checkPreviewImage(bytes, type)
+    if (!checked.ok) throw new HostError('invalid_params', `The screenshot ${checked.reason}.`)
+    if (bytes.length > LISTING_SCREENSHOTS.bytes) {
+      throw new HostError('invalid_params', 'A screenshot may be at most 2 MB.')
+    }
+    return this.change(() => this.deps.call({ kind: 'screenshot', id, type, data }))
+  }
+
+  /** Writes one language's text of a listing, at once and with no new version. */
+  async writeListingText(id: string, locale: string, text: ListingTextWrite): Promise<MineListing> {
+    return this.change(() => this.deps.call({ kind: 'text', id, locale, text }))
   }
 
   async withdrawVersion(id: string, version: string): Promise<MineListing> {
@@ -1087,11 +1130,12 @@ export class MarketTools {
         `Nothing was uploaded: ${plan.mineError ?? 'Kettu could not read the user’s listings.'}`,
       )
     }
-    const ask = await this.askOf(plan, args.visibility, args.notes, args)
+    const prepared = await this.askOf(plan, args.visibility, args.notes, args)
+    const ask = prepared ? await this.nameWithoutAsking(caller.sessionId, prepared) : null
     // Another call for the same folder may have opened its card while this one checked it.
     const opened = this.jobOf(caller.sessionId, 'publish', ref)
     if (opened) return this.follow(caller.sessionId, opened, deadline)
-    const asked = ask ? this.deps.ask(caller.sessionId, ask) : null
+    const asked = ask ? this.card(caller.sessionId, ask) : null
     if (!asked) throw new Refusal('not_found', 'This session is not open, so it shows no card.')
     const job = this.open(caller.sessionId, 'publish', [ref], check.name, asked.answer, (answer) =>
       this.answered(caller, plan, args, asked.entryId, answer),
@@ -1137,6 +1181,11 @@ export class MarketTools {
     if (answer.notes !== null) manifest.notes = answer.notes
     else delete manifest.notes
     if (!listing && answer.visibility) manifest.visibility = answer.visibility
+    if (!listing && answer.listing) {
+      const text = this.listingText(plan, answer.listing)
+      if (!text.about) delete manifest.about
+      Object.assign(manifest, text)
+    }
     let published: PublishResult
     try {
       published = await this.upload(plan, manifest, caller.sessionId)
@@ -1159,9 +1208,11 @@ export class MarketTools {
     const who =
       published.visibility === 'public'
         ? 'listed for everyone'
-        : published.visibility === 'private'
-          ? 'only for the user’s own computers'
-          : 'unlisted, for the people who have it'
+        : published.visibility === 'link'
+          ? 'for anyone with its link, not listed in search'
+          : published.visibility === 'private'
+            ? 'only for the user’s own computers'
+            : 'unlisted, for the people who have it'
     if (published.held !== undefined) {
       const heldVersion = published.versions.find((v) => v.version === published.held) ?? null
       const holdReason = published.holdReason ?? heldVersion?.holdReason
@@ -1253,12 +1304,13 @@ export class MarketTools {
       version: plan.version,
       previous: listing?.current ?? null,
       installs: listing?.installs.total ?? 0,
-      visibility: listing?.visibility ?? visibility ?? 'public',
+      visibility: listing?.visibility ?? visibility ?? DEFAULT_PUBLISH_VISIBILITY,
       notes,
       adds: check.adds,
       runs: check.runs,
       manifest: check.manifest,
       folder: plan.folder,
+      path: plan.target,
       files: check.files.map((file) => ({ path: file.path, size: file.size })),
       bytes: check.bytes,
       changes: listing ? await this.changes(listing, check) : null,
@@ -1324,20 +1376,46 @@ export class MarketTools {
     text: PublishListingText | null = null,
   ): PublishManifest {
     const { check, listing } = plan
-    const about = text?.about === undefined ? check.about : text.about.trim()
     return {
       slug: check.slug!,
-      name: text?.name ?? check.name!,
+      name: check.name!,
       kind: check.kind!,
-      description: text?.description ?? check.description ?? '',
-      ...(about ? { about } : {}),
+      description: check.description ?? '',
+      // The publish page's text decides the about itself, and may leave it out.
+      ...(check.about && !text ? { about: check.about } : {}),
       version: plan.version!,
       ...(notes ? { notes } : {}),
-      ...(listing ? {} : { visibility: visibility ?? 'public' }),
+      ...(listing ? {} : { visibility: visibility ?? DEFAULT_PUBLISH_VISIBILITY }),
       ...(check.server ? { server: check.server } : {}),
       ...(check.adds.length > 0 ? { adds: check.adds } : {}),
       ...(listing ? {} : firstListingText(check)),
+      // What the publisher wrote on the publish page wins over what the folder gave.
+      ...(text ? this.listingText(plan, text) : {}),
       ...from,
+    }
+  }
+
+  /**
+   * The parts of a first publish's manifest the publisher changed on the publish page: its name,
+   * one line, about, categories, other languages, examples, homepage and license; an `about`
+   * left empty leaves it out.
+   */
+  private listingText(plan: Plan, text: PublishListingText): Partial<PublishManifest> {
+    const about = text.about === undefined ? plan.check.about : text.about.trim()
+    const categories = text.categories ?? (text.category ? [text.category] : undefined)
+    const language = text.language ?? plan.check.language ?? null
+    return {
+      name: text.name ?? plan.check.name!,
+      description: text.description ?? plan.check.description ?? '',
+      ...(about ? { about } : {}),
+      ...(categories && categories.length > 0 ? { category: categories[0], categories } : {}),
+      ...(text.locales !== undefined ? { locales: text.locales } : {}),
+      ...(text.language ? { language: text.language } : {}),
+      ...(text.examples && language
+        ? { examples: { ...plan.check.listing?.examples, [language]: text.examples } }
+        : {}),
+      ...(text.homepage ? { homepage: text.homepage } : {}),
+      ...(text.license ? { license: text.license } : {}),
     }
   }
 
@@ -1540,7 +1618,7 @@ export class MarketTools {
         `${listingName(listing)} is private, not listed publicly. Use marketplace_delete to delete a private listing.`,
       )
     }
-    const asked = this.deps.ask(caller.sessionId, {
+    const asked = this.card(caller.sessionId, {
       action: 'unlist',
       item: {
         name: listing.name,
@@ -1652,7 +1730,7 @@ export class MarketTools {
         `Only private listings can be deleted with marketplace_delete (${listingName(listing)} is ${listing.visibility}). Use marketplace_unlist to remove a public listing from the catalog, or delete it in Marketplace › Published.`,
       )
     }
-    const asked = this.deps.ask(caller.sessionId, {
+    const asked = this.card(caller.sessionId, {
       action: 'delete',
       item: {
         name: listing.name,
@@ -1744,6 +1822,50 @@ export class MarketTools {
   }
 
   /** Follows a card past the call that opened it: what comes of its answer waits for a call. */
+  /** Whether the session's agent acts without asking: it has full access when the tool is called. */
+  private withoutAsking(sessionId: string): boolean {
+    return Boolean(this.deps.record && this.deps.isFullAccess?.(sessionId))
+  }
+
+  /**
+   * A first publish from a session with full access sets the suggested publisher name itself, as
+   * everything else there goes ahead without asking; the record says the name is set for good. A
+   * name the service refuses, such as one taken, leaves the choice to the user's card.
+   */
+  private async nameWithoutAsking(sessionId: string, ask: MarketAsk): Promise<MarketAsk> {
+    if (ask.action !== 'publish' || !ask.publisher || !this.withoutAsking(sessionId)) return ask
+    const handle = ask.publisher.suggested
+    try {
+      await this.deps.call({ kind: 'set-publisher', handle })
+    } catch (error) {
+      if (error instanceof MarketCallError) return ask
+      throw error
+    }
+    this.deps.changed()
+    return { ...ask, publisher: { suggested: handle, set: true } }
+  }
+
+  /**
+   * Asks the user in the session's card, or, in a session with full access when the tool is called,
+   * records the action and goes ahead as if they confirmed it. A first publish whose publisher
+   * name is still to be chosen asks.
+   */
+  private card(
+    sessionId: string,
+    ask: MarketAsk,
+  ): { entryId: string; answer: Promise<MarketAnswer> } | null {
+    const choosesName = ask.action === 'publish' && ask.publisher !== null && !ask.publisher.set
+    if (this.withoutAsking(sessionId) && !choosesName) {
+      const entryId = this.deps.record!(sessionId, ask)
+      if (entryId === null) return null
+      return {
+        entryId,
+        answer: Promise.resolve({ decision: 'confirm', visibility: null, notes: ask.notes }),
+      }
+    }
+    return this.deps.ask(sessionId, ask)
+  }
+
   private open(
     sessionId: string,
     action: CardJob['action'],
@@ -1846,10 +1968,10 @@ function stillWaiting(job: CardJob): CallToolResult {
       : 'Call marketplace_unlist again with the same listing'
   const text = job.confirmed
     ? publish
-      ? `The user pressed Publish and ${job.name} is uploading. ${again} for the outcome.`
+      ? `${job.name} is uploading. ${again} for the outcome.`
       : deleting
-        ? `The user confirmed, and ${job.name} is being deleted. ${again} for the outcome.`
-        : `The user confirmed, and ${job.name} is being unlisted. ${again} for the outcome.`
+        ? `${job.name} is being deleted. ${again} for the outcome.`
+        : `${job.name} is being unlisted. ${again} for the outcome.`
     : publish
       ? `The user has not answered the card to publish ${job.name} yet, and nothing was uploaded. ${again} to keep waiting on the same card; it shows no second one.`
       : deleting

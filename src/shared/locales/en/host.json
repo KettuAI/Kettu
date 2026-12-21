@@ -1883,6 +1883,13 @@
     "noCommit": "The branch to work from has no commit"
   },
   "marketPublish": {
+    "writeNoAgent": "No agent is available to write the listing text. Enable an agent or check Settings › General › Model for lightweight tasks.",
+    "writeSingleNoHidden": "{{agent}} cannot clean up temporary sessions without leaving history, so it cannot write listing text in the background. Enable a supported agent, update {{agent}}, or check Settings › General › Model for lightweight tasks.",
+    "writeNoHiddenAgent": "None of your enabled agents can clean up temporary sessions without leaving history, so Kettu cannot write listing text in the background. Enable a supported agent or check Settings › General › Model for lightweight tasks.",
+    "writePinnedNoHidden": "Settings › General › Model for lightweight tasks is pinned to {{agent}}, which cannot clean up temporary sessions without leaving history, and no fallback agent is available. Choose another model there or update {{agent}}.",
+    "writePinnedUnavailable": "Settings › General › Model for lightweight tasks is pinned to {{agent}}, which is turned off or unavailable, and no fallback agent is available. Turn it on or choose another model in Settings › General › Model for lightweight tasks.",
+    "writePinnedUnavailableReason": "Settings › General › Model for lightweight tasks is pinned to {{agent}}, which is currently unavailable, and no fallback agent is available. Switch or fix it in Settings › General › Model for lightweight tasks: {{reason}}",
+    "writeFailed": "{{agent}} could not write the listing text: {{reason}}",
     "handleInvalid": "A publisher name is 1 to 32 lowercase letters, digits and hyphens, starting and ending with a letter or digit.",
     "handleTaken": "@{{handle}} is taken. Choose another publisher name.",
     "publisherFailed": "Could not set the publisher name: {{reason}}",
@@ -2285,6 +2292,7 @@
     "timedOut": "generation did not finish within the {{seconds}} s limit",
     "cancelled": "generation was cancelled",
     "noCommitMessage": "its reply held no commit message",
+    "noListingText": "its reply held no listing text",
     "noPullRequestDraft": "its reply held no pull request title",
     "noTranslation": "its reply held no translation",
     "noTitle": "its reply held no title"

@@ -1,11 +1,4 @@
-import {
-  memo,
-  useRef,
-  useState,
-  type CSSProperties,
-  type KeyboardEvent,
-  type ReactNode,
-} from 'react'
+import { memo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
@@ -13,32 +6,32 @@ import {
   CheckmarkCircle02Icon,
   Clock01Icon,
   Globe02Icon,
+  Link01Icon,
   SquareLock02Icon,
   Store01Icon,
   Tick02Icon,
   ViewOffSlashIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import {
-  HANDLE,
-  LISTING_NOTES_CHARS,
-  type ListingVisibility,
-  type PublishVisibility,
-} from '@shared/market-publish'
+import type { ListingVisibility } from '@shared/market-publish'
 import type { MarketPublishAsk as Ask, MarketPublishEntry as Entry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
+import { Button } from '@renderer/components/affect/button'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { containsActiveElement } from '@renderer/lib/protected-surface'
-import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { bytes } from '@renderer/lib/format'
 import { host } from '@renderer/lib/host'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
-import { WorkflowChart } from '@renderer/features/tasks/workflow-chart'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import { openMarketplace } from '@renderer/stores/view'
 import { permissionRows } from '../../marketplace/plugin-model'
+import { openPublishReview } from '../../marketplace/publish-flow'
+import { previewItem } from '../../marketplace/published-keys'
 import { kettuPluginSubject, tileArt } from '../../marketplace/tile-art'
 import { Clamp } from '../clamp'
 import { Diff } from '../markdown'
@@ -49,6 +42,7 @@ const MAX_LIST_HEIGHT = 140
 const EVERY_AGENT = ['claude-code', 'codex', 'opencode', 'pi'] as const
 const VISIBILITY_ICON = {
   public: Globe02Icon,
+  link: Link01Icon,
   private: SquareLock02Icon,
   unlisted: ViewOffSlashIcon,
 } as const satisfies Record<ListingVisibility, unknown>
@@ -476,137 +470,30 @@ function FromTask({ from }: { from: NonNullable<Ask['fromTask']> }) {
 }
 
 /** Keys typed into a field of the card stay there: Esc leaves the field instead of Not now. */
-function stayInField(event: KeyboardEvent<HTMLElement>) {
-  if (event.key === 'Escape') {
-    event.stopPropagation()
-    event.currentTarget.blur()
-  }
-}
-
-/**
- * What a publish or an unlisting asks, as a session's card and Marketplace › Published's folder
- * dialog show it: the listing, who sees it, a new version's notes, what it adds and uploads, the
- * checks and a first publish's publisher name. `agentName` is null when no agent asked.
- */
-export function PublishForm({
-  ask,
-  fieldId,
-  agentName,
-  visibility,
-  onVisibility,
-  notes,
-  onNotes,
-  handle,
-  onHandle,
-  handleInvalid,
-}: {
-  ask: Ask
-  fieldId: string
-  agentName: string | null
-  visibility: PublishVisibility
-  onVisibility: (visibility: PublishVisibility) => void
-  notes: string
-  onNotes: (notes: string) => void
-  handle: string
-  onHandle: (handle: string) => void
-  handleInvalid: boolean
-}) {
+/** What an unlisting or a deletion asks, as a session's card shows it. */
+function ManageForm({ ask }: { ask: Ask }) {
   const { t } = useTranslation('session')
-  const unlist = ask.action === 'unlist'
-  const remove = ask.action === 'delete'
-  const managing = unlist || remove
-  const fresh = !managing && ask.listingId === null
-  const newVersion = !managing && ask.listingId !== null
-  const visibilityRow = fresh ? null : (
+  const visibilityRow = (
     <div>
       <dt>{t('marketPublish.visibleTo')}</dt>
       <dd>
         <Visibility value={ask.visibility} />
-        {!managing && <span className="ks-pub-faint">{t('marketPublish.asBefore')}</span>}
       </dd>
     </div>
   )
   return (
     <div className="ks-pub__body">
       <ListingLine entry={ask} />
-      {ask.workflow && <WorkflowChart workflow={ask.workflow} hostId={null} />}
-      {fresh && (
-        <div className="ks-pub-row">
-          <span className="ks-pub-label">{t('marketPublish.visibleTo')}</span>
-          <SegmentedControl
-            aria-label={t('marketPublish.visibleTo')}
-            variant="tray"
-            size="sm"
-            value={visibility}
-            onChange={onVisibility}
-            options={[
-              { value: 'public', label: t('marketPublish.visibility.public') },
-              { value: 'private', label: t('marketPublish.visibility.private') },
-            ]}
-          />
-          <small className="ks-pub-hint">{t(`marketPublish.visibilityHint.${visibility}`)}</small>
-        </div>
-      )}
-      {newVersion && (
-        <label className="ks-pub-notes">
-          <span className="ks-pub-label">
-            {agentName
-              ? t('marketPublish.notes', { agent: agentName })
-              : t('marketPublish.notesYours')}
-          </span>
-          <textarea
-            rows={3}
-            value={notes}
-            maxLength={LISTING_NOTES_CHARS}
-            placeholder={t('marketPublish.notesPlaceholder')}
-            onChange={(event) => onNotes(event.target.value)}
-            onKeyDown={stayInField}
-          />
-        </label>
-      )}
       <Facts entry={ask} visibility={visibilityRow} />
-      {ask.publisher && (
-        <div className="ks-pub-row ks-pub-handle">
-          <label className="ks-pub-label" htmlFor={`${fieldId}-handle`}>
-            {t('marketPublish.publisherName')}
-          </label>
-          <span className="ks-pub-input">
-            <span className="ks-pub-faint">@</span>
-            <input
-              id={`${fieldId}-handle`}
-              type="text"
-              autoComplete="off"
-              spellCheck={false}
-              maxLength={32}
-              value={handle}
-              aria-invalid={handleInvalid}
-              onChange={(event) => onHandle(event.target.value.toLowerCase())}
-              onKeyDown={stayInField}
-            />
-          </span>
-          <small className="ks-pub-hint">{t('marketPublish.publisherHint')}</small>
-        </div>
-      )}
-      {!managing && (
-        <div className="ks-pub-review-note" role="note">
-          <Icon icon={Clock01Icon} size={14} />
-          <span>
-            {visibility === 'private'
-              ? t('marketPublish.reviewNoticePrivate')
-              : t('marketPublish.reviewNoticePublic')}
-          </span>
-        </div>
-      )}
     </div>
   )
 }
 
 /**
- * An agent's publish to the Kettu Marketplace, or its unlisting, waiting for the user on Approval
- * Card: the listing, who sees it, what it adds and uploads and the checks, a new version's notes and
- * a first publish's publisher name. Publish uploads; Not now keeps a draft and uploads nothing.
+ * An agent filled in a publish. The card only says so and opens the publish page, where the
+ * listing is seen as everyone will see it and a person clicks Publish; Not now keeps a draft.
  */
-function PublishCard({
+function ReadyCard({
   sessionId,
   entry,
   agentName,
@@ -617,109 +504,118 @@ function PublishCard({
 }) {
   const { t } = useTranslation('session')
   const { answering, error, away, send } = useAnswering(sessionId)
-  const [visibility, setVisibility] = useState<PublishVisibility>(
-    entry.visibility === 'private' ? 'private' : 'public',
+  const hostId = useSessionsStore((s) => hostOfPath(s.byId[sessionId]?.projectPath ?? ''))
+  const newVersion = entry.listingId !== null
+  const look = () => {
+    if (!entry.path) return
+    openPublishReview(
+      { folder: entry.path, label: entry.folder, agentAsk: { sessionId, entryId: entry.id } },
+      hostId,
+    )
+  }
+  const later = () => {
+    if (away || answering !== null) return
+    void send('later', () =>
+      host('market.answerPublish', { sessionId, entryId: entry.id, decision: 'later' }),
+    )
+  }
+  return (
+    <div className="ks-pub-ready" role="group" aria-label={t('marketPublish.ready.title')}>
+      <div className="ks-pub-ready__head">
+        <Icon icon={Store01Icon} size={15} />
+        <span className="ks-pub-ready__title">
+          {newVersion && entry.version
+            ? t('marketPublish.ready.version', { name: entry.item.name, version: entry.version })
+            : t('marketPublish.ready.title')}
+        </span>
+        <span className="ks-pub-ready__by">{agentName} · marketplace_publish</span>
+      </div>
+      <ListingLine entry={entry} />
+      <p className="ks-pub-ready__text">
+        {entry.path ? t('marketPublish.ready.text') : t('marketPublish.ready.old')}
+      </p>
+      <div className="ks-pub-ready__acts">
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={away || answering !== null}
+          loading={answering === 'later'}
+          onClick={later}
+        >
+          {t('marketPublish.notNow')}
+        </Button>
+        <Button size="sm" variant="primary" disabled={!entry.path || away} onClick={look}>
+          {t('marketPublish.ready.look')}
+        </Button>
+      </div>
+      {error && (
+        <p role="alert" className="ks-card-error">
+          {error}
+        </p>
+      )}
+    </div>
   )
-  const [notes, setNotes] = useState(entry.notes ?? '')
-  const [handle, setHandle] = useState(entry.publisher?.suggested ?? '')
-  const [problem, setProblem] = useState<string | null>(null)
+}
+
+/**
+ * An agent's unlisting or deletion of a listing, waiting for the user on Approval Card: the
+ * listing, who sees it and what it holds. Unlist or Delete goes ahead; Not now leaves it.
+ */
+function ManageCard({
+  sessionId,
+  entry,
+  agentName,
+}: {
+  sessionId: string
+  entry: Entry
+  agentName: string
+}) {
+  const { t } = useTranslation('session')
+  const { answering, error, away, send } = useAnswering(sessionId)
   const root = useRef<HTMLDivElement>(null)
   const unlist = entry.action === 'unlist'
-  const remove = entry.action === 'delete'
-  const managing = unlist || remove
-  const fresh = !managing && entry.listingId === null
-  const newVersion = !managing && entry.listingId !== null
 
   const answer = async (decision: 'confirm' | 'later'): Promise<boolean> => {
     if (away || answering !== null) return false
     const focused = containsActiveElement(root.current)
     const sent = await send(decision, () =>
-      host('market.answerPublish', {
-        sessionId,
-        entryId: entry.id,
-        decision,
-        ...(decision === 'confirm' && fresh ? { visibility } : {}),
-        ...(decision === 'confirm' && newVersion ? { notes } : {}),
-        ...(decision === 'confirm' && entry.publisher ? { handle: handle.trim() } : {}),
-      }),
+      host('market.answerPublish', { sessionId, entryId: entry.id, decision }),
     )
     if (sent && focused) emitAppEvent({ kind: 'focus-composer' })
     return sent
   }
 
-  const publish = async () => {
-    if (entry.publisher && !HANDLE.test(handle.trim())) {
-      setProblem(t('marketPublish.handleInvalid'))
-      throw new Error('invalid handle')
-    }
-    setProblem(null)
-    // A refusal keeps the card waiting, with the reason under it.
+  const confirm = async () => {
     if (!(await answer('confirm'))) throw new Error('not sent')
   }
-
-  const title = unlist
-    ? t('marketPublish.title.unlist', { name: entry.item.name })
-    : remove
-      ? t('marketPublish.title.delete', { name: entry.item.name })
-      : newVersion
-        ? t('marketPublish.title.version', { name: entry.item.name, version: entry.version })
-        : t('marketPublish.title.new')
-  const description = unlist
-    ? t('marketPublish.description.unlist')
-    : remove
-      ? t('marketPublish.description.delete')
-      : newVersion && entry.installs > 0
-        ? t('marketPublish.description.version', {
-            count: entry.installs,
-            version: entry.version,
-          })
-        : t('marketPublish.description.new')
 
   return (
     <div ref={root} className="min-w-0">
       <ProtectedSurface surface="publish" scope="thread" elevated>
         <ApprovalCard
           className="ks-pub"
-          title={title}
-          description={description}
-          icon={<Icon icon={Store01Icon} size={15} />}
-          label={`${agentName} · ${unlist ? 'marketplace_unlist' : remove ? 'marketplace_delete' : 'marketplace_publish'}`}
-          approveLabel={
+          title={
             unlist
-              ? t('marketPublish.unlist')
-              : remove
-                ? t('marketPublish.delete')
-                : newVersion && entry.version
-                  ? t('marketPublish.publishVersion', { version: entry.version })
-                  : t('marketPublish.publish')
+              ? t('marketPublish.title.unlist', { name: entry.item.name })
+              : t('marketPublish.title.delete', { name: entry.item.name })
           }
+          description={
+            unlist ? t('marketPublish.description.unlist') : t('marketPublish.description.delete')
+          }
+          icon={<Icon icon={Store01Icon} size={15} />}
+          label={`${agentName} · ${unlist ? 'marketplace_unlist' : 'marketplace_delete'}`}
+          approveLabel={unlist ? t('marketPublish.unlist') : t('marketPublish.delete')}
           denyLabel={t('marketPublish.notNow')}
           allowAlways={false}
           shortcuts
           status="pending"
-          onApprove={publish}
+          onApprove={confirm}
           onDeny={() => void answer('later')}
-          preview={
-            <PublishForm
-              ask={entry}
-              fieldId={entry.id}
-              agentName={agentName}
-              visibility={visibility}
-              onVisibility={setVisibility}
-              notes={notes}
-              onNotes={setNotes}
-              handle={handle}
-              onHandle={(next) => {
-                setHandle(next)
-                setProblem(null)
-              }}
-              handleInvalid={problem !== null}
-            />
-          }
+          preview={<ManageForm ask={entry} />}
         />
-        {(problem ?? error) && (
+        {error && (
           <p role="alert" className="ks-card-error">
-            {problem ?? error}
+            {error}
           </p>
         )}
       </ProtectedSurface>
@@ -727,8 +623,57 @@ function PublishCard({
   )
 }
 
+/**
+ * Where a record of an action done without asking leads: the listing's page, and the publish page
+ * to change it or take it down; Published, once the listing is gone.
+ */
+function AutoLinks({ sessionId, entry }: { sessionId: string; entry: Entry }) {
+  const { t } = useTranslation('session')
+  const hostId = useSessionsStore((s) => hostOfPath(s.byId[sessionId]?.projectPath ?? ''))
+  const outcome = entry.outcome
+  const listingId =
+    outcome?.kind === 'published'
+      ? outcome.listingId
+      : entry.action === 'unlist'
+        ? entry.listingId
+        : null
+  const publishPage = entry.action === 'publish' && entry.path ? entry.path : null
+  return (
+    <div className="ks-answered__links">
+      {listingId && (
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() =>
+            openMarketplace({ item: previewItem(listingId), tab: 'published', hostId })
+          }
+        >
+          {t('marketPublish.auto.item')}
+        </Button>
+      )}
+      {publishPage ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => openPublishReview({ folder: publishPage, label: entry.folder }, hostId)}
+        >
+          {t('marketPublish.auto.page')}
+        </Button>
+      ) : (
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => openMarketplace({ tab: 'published', hostId })}
+        >
+          {t('marketPublish.auto.published')}
+        </Button>
+      )}
+    </div>
+  )
+}
+
 /** What became of a card once answered: on its way, done, refused, or kept as a draft. */
-function PublishSettled({ entry }: { entry: Entry }) {
+function PublishSettled({ sessionId, entry }: { sessionId: string; entry: Entry }) {
   const { t } = useTranslation('session')
   const [open, setOpen] = useState(false)
   const outcome = entry.outcome!
@@ -799,7 +744,18 @@ function PublishSettled({ entry }: { entry: Entry }) {
       : !busy && !done && !failed && !managing
         ? t('marketPublish.keptDraft')
         : null
-  const device = entry.device ? entry.device.name : null
+  const device = entry.device
+    ? entry.device.name
+    : entry.auto
+      ? [
+          t('marketPublish.auto.note'),
+          entry.publisher?.set
+            ? t('marketPublish.auto.handle', { handle: entry.publisher.suggested })
+            : null,
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : null
   const problems = failed ? outcome.problems : []
   const findings = outcome.kind === 'published' && held ? (outcome.findings ?? []) : []
   return (
@@ -875,6 +831,7 @@ function PublishSettled({ entry }: { entry: Entry }) {
           ))}
         </ul>
       )}
+      {entry.auto && !busy && <AutoLinks sessionId={sessionId} entry={entry} />}
       {!failed && !open && <div className="ks-answered__end" />}
     </div>
   )
@@ -896,9 +853,13 @@ export const MarketPublishEntry = memo(function MarketPublishEntry({
   return (
     <div data-entry-id={entry.id} className={cn('min-w-0', animation)}>
       {entry.outcome === null ? (
-        <PublishCard sessionId={sessionId} entry={entry} agentName={agentName} />
+        entry.action === 'publish' ? (
+          <ReadyCard sessionId={sessionId} entry={entry} agentName={agentName} />
+        ) : (
+          <ManageCard sessionId={sessionId} entry={entry} agentName={agentName} />
+        )
       ) : (
-        <PublishSettled entry={entry} />
+        <PublishSettled sessionId={sessionId} entry={entry} />
       )}
     </div>
   )

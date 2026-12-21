@@ -23,7 +23,7 @@ import type {
   GenUiUpdateRequest,
   GenUiUpdateResult,
 } from './genui/tools'
-import type { PublishVisibility } from '@shared/market-publish'
+import type { PublishListingText, PublishVisibility } from '@shared/market-publish'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import {
   summarizeReportPendingWork,
@@ -7406,6 +7406,35 @@ export class SessionManager {
   }
 
   /**
+   * A Marketplace action an agent did without asking, because its session had full access: a
+   * record in the thread, already under way, that `marketSettled` completes. It waits for nobody,
+   * so it neither marks the session as waiting nor raises attention.
+   */
+  marketRecorded(sessionId: string, ask: MarketAsk): string | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    const entry: MarketPublishEntry = {
+      kind: 'market_publish',
+      id: this.nextId(live),
+      ...ask,
+      expiresAt: Date.now(),
+      auto: true,
+      outcome: {
+        kind:
+          ask.action === 'unlist'
+            ? 'unlisting'
+            : ask.action === 'delete'
+              ? 'deleting'
+              : 'publishing',
+      },
+      after: agentEntryBefore(live.thread),
+    }
+    this.emit(live, [{ op: 'entry.add', entry }])
+    this.touch(live.id)
+    return entry.id
+  }
+
+  /**
    * A window's or a device's answer to a Marketplace card; the first one counts. Publish on a first
    * publish sets the publisher name before anything else, and a name the service refuses keeps the
    * card waiting with the reason.
@@ -7418,6 +7447,7 @@ export class SessionManager {
       visibility?: PublishVisibility
       notes?: string
       handle?: string
+      listing?: PublishListingText
     },
     setPublisher: (handle: string) => Promise<void>,
     device?: FromDevice,
@@ -7453,7 +7483,12 @@ export class SessionManager {
       entryId,
       given.decision === 'later'
         ? { decision: 'later' }
-        : { decision: 'confirm', visibility: given.visibility ?? null, notes },
+        : {
+            decision: 'confirm',
+            visibility: given.visibility ?? null,
+            notes,
+            ...(given.listing ? { listing: given.listing } : {}),
+          },
       device,
     )
   }

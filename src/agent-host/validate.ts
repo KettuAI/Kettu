@@ -191,9 +191,20 @@ import {
 import {
   DIRECTORY_CURSOR,
   HANDLE,
+  CATEGORY_SLUG,
   LISTING_ABOUT_CHARS,
   LISTING_DESCRIPTION_CHARS,
   LISTING_ID,
+  DRAFT_ABOUT_CHARS,
+  parseDraftEdits,
+  LICENSE_ID,
+  LISTING_CATEGORIES_MAX,
+  LISTING_EXAMPLES_MAX,
+  LISTING_SCREENSHOTS,
+  MARKET_ICON_TYPES,
+  PUBLISH_VISIBILITIES,
+  LISTING_LOCALES_MAX,
+  LOCALE_CODE,
   LISTING_LINE_CHARS,
   LISTING_NAME_CHARS,
   LISTING_NOTES_CHARS,
@@ -201,7 +212,11 @@ import {
   isPublishableKind,
   lineLength,
   type ListingChange,
+  type ListingLocales,
+  type MarketIconType,
+  type ListingTextWrite,
   type ListingVisibility,
+  type PublishVisibility,
   type MarketDirectorySort,
   type MarketRuntimeTier,
   type PublishListingText,
@@ -3066,6 +3081,38 @@ function listingVersion(o: Fields): string {
   return version
 }
 
+/** One language's text a publisher writes to their listing: only the parts given, each checked. */
+function listingTextWrite(value: unknown): ListingTextWrite {
+  const o = fields(value)
+  const text: ListingTextWrite = {}
+  const name = optionalString(o, 'name', LISTING_NAME_CHARS)
+  if (name !== undefined) text.name = name
+  const description = optionalString(o, 'description', LISTING_DESCRIPTION_CHARS)
+  if (description !== undefined) text.description = description
+  if (o.readme === null) text.readme = null
+  else {
+    const readme = optionalString(o, 'readme', DRAFT_ABOUT_CHARS)
+    if (readme !== undefined) text.readme = readme
+  }
+  if (o.examples === null) text.examples = null
+  else if (o.examples !== undefined) {
+    if (
+      !Array.isArray(o.examples) ||
+      o.examples.length > 6 ||
+      !o.examples.every((item) => typeof item === 'string' && item.length <= 240)
+    ) {
+      throw invalidParams('examples must be at most 6 short lines')
+    }
+    text.examples = o.examples as string[]
+  }
+  if (o.confirm !== undefined) {
+    if (o.confirm !== true) throw invalidParams('confirm must be true when given')
+    text.confirm = true
+  }
+  if (Object.keys(text).length === 0) throw invalidParams('text must change something')
+  return text
+}
+
 function publisherHandle(o: Fields, key: string): string | undefined {
   const handle = optionalString(o, key, 32)
   if (handle !== undefined && !HANDLE.test(handle)) {
@@ -3083,7 +3130,103 @@ function listingLine(o: Fields, key: string, max: number): string | undefined {
   return value
 }
 
-/** The text a first publish lists the item with: a name, a one line that fits, and an about. */
+/** A listing's name and one line in other languages, each that fits as the original's must. */
+function listingLocales(value: unknown, key: string): ListingLocales {
+  const o = fields(value)
+  const entries = Object.entries(o)
+  if (entries.length > LISTING_LOCALES_MAX) {
+    throw invalidParams(`${key} may name at most ${LISTING_LOCALES_MAX} languages`)
+  }
+  const out: ListingLocales = {}
+  for (const [code, raw] of entries) {
+    if (!LOCALE_CODE.test(code)) throw invalidParams(`${key} names a language code that is not one`)
+    const text = fields(raw)
+    const name = listingLine(text, 'name', LISTING_NAME_CHARS)
+    const description = listingLine(text, 'description', LISTING_DESCRIPTION_CHARS)
+    if (description !== undefined && lineLength(description.trim()) > LISTING_LINE_CHARS) {
+      throw invalidParams(
+        `${key}.${code}.description must be at most ${LISTING_LINE_CHARS} characters`,
+      )
+    }
+    if (name === undefined && description === undefined) continue
+    out[code] = {
+      ...(name !== undefined ? { name: name.trim() } : {}),
+      ...(description !== undefined ? { description: description.trim() } : {}),
+    }
+  }
+  return out
+}
+
+function listingCategory(o: Fields, key: string): string | undefined {
+  const value = optionalString(o, key, 40)
+  if (value !== undefined && !CATEGORY_SLUG.test(value)) {
+    throw invalidParams(`${key} must be lowercase letters, digits and hyphens`)
+  }
+  return value
+}
+
+/** The rest of a listing's text, as a first publish or a change gives it; each part optional. */
+function listingExtras(o: Fields): {
+  categories?: string[]
+  language?: string
+  examples?: string[]
+  homepage?: string | null
+  license?: string | null
+} {
+  const out: ReturnType<typeof listingExtras> = {}
+  if (o.categories !== undefined) {
+    if (
+      !Array.isArray(o.categories) ||
+      o.categories.length > LISTING_CATEGORIES_MAX ||
+      !o.categories.every((item) => typeof item === 'string' && CATEGORY_SLUG.test(item))
+    ) {
+      throw invalidParams(`categories must be at most ${LISTING_CATEGORIES_MAX} category slugs`)
+    }
+    out.categories = o.categories as string[]
+  }
+  if (o.language !== undefined) {
+    if (typeof o.language !== 'string' || !LOCALE_CODE.test(o.language)) {
+      throw invalidParams('language must be a language code')
+    }
+    out.language = o.language
+  }
+  if (o.examples !== undefined) {
+    if (
+      !Array.isArray(o.examples) ||
+      o.examples.length > LISTING_EXAMPLES_MAX ||
+      !o.examples.every(
+        (item) => typeof item === 'string' && item.length <= 240 && !/[\r\n]/.test(item),
+      )
+    ) {
+      throw invalidParams(`examples must be at most ${LISTING_EXAMPLES_MAX} short lines`)
+    }
+    out.examples = o.examples as string[]
+  }
+  if (o.homepage === null) out.homepage = null
+  else if (o.homepage !== undefined) {
+    if (
+      typeof o.homepage !== 'string' ||
+      o.homepage.length > 2048 ||
+      !/^https:\/\/[^\s]+$/.test(o.homepage)
+    ) {
+      throw invalidParams('homepage must be an https address')
+    }
+    out.homepage = o.homepage
+  }
+  if (o.license === null) out.license = null
+  else if (o.license !== undefined) {
+    if (typeof o.license !== 'string' || !LICENSE_ID.test(o.license)) {
+      throw invalidParams('license must be an SPDX identifier such as MIT')
+    }
+    out.license = o.license
+  }
+  return out
+}
+
+/**
+ * The text a first publish lists the item with: a name, a one line that fits, an about, its
+ * category and its text in other languages.
+ */
 function publishListingText(value: unknown): PublishListingText {
   const o = fields(value)
   const name = listingLine(o, 'name', LISTING_NAME_CHARS)
@@ -3098,6 +3241,8 @@ function publishListingText(value: unknown): PublishListingText {
       `listing.description must be at most ${LISTING_LINE_CHARS} characters wide (CJK counts as 2)`,
     )
   }
+  const category = listingCategory(o, 'category')
+  const locales = o.locales === undefined ? undefined : listingLocales(o.locales, 'locales')
   if (
     o.about !== undefined &&
     (typeof o.about !== 'string' || o.about.length > LISTING_ABOUT_CHARS)
@@ -3110,10 +3255,31 @@ function publishListingText(value: unknown): PublishListingText {
     ...(name !== undefined ? { name: name.trim() } : {}),
     ...(description !== undefined ? { description: description.trim() } : {}),
     ...(o.about !== undefined ? { about: o.about as string } : {}),
+    ...(category !== undefined ? { category } : {}),
+    ...(locales !== undefined ? { locales } : {}),
+    ...withoutNull(listingExtras(o)),
   }
 }
 
-const LISTING_VISIBILITIES: readonly unknown[] = ['public', 'private', 'unlisted']
+/** A first publish's extras, which leave a part out rather than clear it. */
+function withoutNull<T extends object>(value: T): { [K in keyof T]: Exclude<T[K], null> } {
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== null)) as {
+    [K in keyof T]: Exclude<T[K], null>
+  }
+}
+
+function screenshotHashes(value: unknown): string[] {
+  if (
+    !Array.isArray(value) ||
+    value.length > LISTING_SCREENSHOTS.max ||
+    !value.every((item) => typeof item === 'string' && /^[0-9a-f]{64}$/.test(item))
+  ) {
+    throw invalidParams(`screenshots must be at most ${LISTING_SCREENSHOTS.max} SHA-256 hashes`)
+  }
+  return value as string[]
+}
+
+const LISTING_VISIBILITIES: readonly unknown[] = ['public', 'link', 'private', 'unlisted']
 
 function listingChange(value: unknown): ListingChange {
   const o = fields(value)
@@ -3132,13 +3298,20 @@ function listingChange(value: unknown): ListingChange {
     throw invalidParams(`about must be a string of at most ${LISTING_ABOUT_CHARS} characters`)
   }
   if (o.visibility !== undefined && !LISTING_VISIBILITIES.includes(o.visibility)) {
-    throw invalidParams('visibility must be public, private or unlisted')
+    throw invalidParams('visibility must be public, link, private or unlisted')
   }
+  const category = o.category === null ? null : listingCategory(o, 'category')
+  const locales =
+    o.locales === undefined || o.locales === null ? o.locales : listingLocales(o.locales, 'locales')
   const change: ListingChange = {
     ...(name !== undefined ? { name } : {}),
     ...(description !== undefined ? { description } : {}),
     ...(o.about !== undefined ? { about: o.about as string } : {}),
     ...(o.visibility !== undefined ? { visibility: o.visibility as ListingVisibility } : {}),
+    ...(category !== undefined ? { category } : {}),
+    ...(locales !== undefined ? { locales } : {}),
+    ...listingExtras(o),
+    ...(o.screenshots !== undefined ? { screenshots: screenshotHashes(o.screenshots) } : {}),
   }
   if (Object.keys(change).length === 0) throw invalidParams('change names nothing to change')
   return change
@@ -4063,8 +4236,8 @@ export function createValidators(platform: Platform): Validators {
       if (o.decision !== 'confirm' && o.decision !== 'later') {
         throw invalidParams('decision must be confirm or later')
       }
-      if (o.visibility !== undefined && o.visibility !== 'public' && o.visibility !== 'private') {
-        throw invalidParams('visibility must be public or private')
+      if (o.visibility !== undefined && !PUBLISH_VISIBILITIES.includes(o.visibility as never)) {
+        throw invalidParams('visibility must be public, link or private')
       }
       if (
         o.notes !== undefined &&
@@ -4076,17 +4249,36 @@ export function createValidators(platform: Platform): Validators {
       if (handle !== undefined && !HANDLE.test(handle)) {
         throw invalidParams('handle must be lowercase letters, digits and hyphens')
       }
+      const listing = o.listing === undefined ? undefined : publishListingText(o.listing)
       return {
         sessionId: sessionId(o),
         entryId: string(o, 'entryId', ID_CHARS),
         decision: o.decision,
-        ...(o.visibility !== undefined ? { visibility: o.visibility } : {}),
+        ...(o.visibility !== undefined ? { visibility: o.visibility as PublishVisibility } : {}),
         ...(o.notes !== undefined ? { notes: o.notes as string } : {}),
         ...(handle !== undefined ? { handle } : {}),
+        ...(listing !== undefined ? { listing } : {}),
       }
     },
     'market.publishDrafts': none,
     'market.discardPublishDraft': (params) => ({ id: string(fields(params), 'id', ID_CHARS) }),
+    'market.saveDraftEdits': (params) => {
+      const o = fields(params)
+      const path = absolutePath(o, 'path', platform)
+      const listing = o.listingId === null ? null : listingId(fields({ id: o.listingId }))
+      const m = fields(o.manifest)
+      if (!isPublishableKind(m.kind)) throw invalidParams('manifest.kind is not a publishable kind')
+      const manifest = {
+        slug: string(m, 'slug', 64),
+        name: string(m, 'name', LISTING_NAME_CHARS * 4),
+        kind: m.kind,
+        description: optionalString(m, 'description', LISTING_DESCRIPTION_CHARS * 4) ?? '',
+        version: listingVersion(m),
+      }
+      const edits = parseDraftEdits(o.edits)
+      if (!edits) throw invalidParams('edits are not the publish page’s edits')
+      return { path, listingId: listing, manifest, edits }
+    },
     'market.community': (params) => {
       const o = params === undefined || params === null ? {} : fields(params)
       const q = optionalString(o, 'q', MARKET_QUERY_MAX)?.trim()
@@ -4205,6 +4397,36 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       return { id: listingId(o), change: listingChange(o.change) }
     },
+    'market.uploadScreenshot': (params) => {
+      const o = fields(params)
+      if (!MARKET_ICON_TYPES.includes(o.type as MarketIconType)) {
+        throw invalidParams('type must be image/png, image/jpeg or image/webp')
+      }
+      const data = string(o, 'data', Math.ceil((LISTING_SCREENSHOTS.bytes * 4) / 3) + 4)
+      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw invalidParams('data must be base64')
+      return { id: listingId(o), type: o.type as MarketIconType, data }
+    },
+    'market.screenshot': (params) => {
+      const shot = fields(fields(params).shot)
+      const url = string(shot, 'url', 1024)
+      if (
+        !/^\/api\/v1\/marketplace\/listings\/[A-Za-z0-9_-]+\/screenshots\/[0-9a-f]{64}$/.test(url)
+      ) {
+        throw invalidParams('shot.url is not a listing screenshot')
+      }
+      const sha256 = string(shot, 'sha256', 64)
+      if (!/^[0-9a-f]{64}$/.test(sha256)) throw invalidParams('shot.sha256 is not a SHA-256')
+      if (!MARKET_ICON_TYPES.includes(shot.type as MarketIconType)) {
+        throw invalidParams('shot.type must be image/png, image/jpeg or image/webp')
+      }
+      return { shot: { url, sha256, type: shot.type as MarketIconType } }
+    },
+    'market.writeListingText': (params) => {
+      const o = fields(params)
+      const locale = string(o, 'locale', 35)
+      if (!LOCALE_CODE.test(locale)) throw invalidParams('locale must be a language code')
+      return { id: listingId(o), locale, text: listingTextWrite(o.text) }
+    },
     'market.withdrawVersion': (params) => {
       const o = fields(params)
       return { id: listingId(o), version: listingVersion(o) }
@@ -4284,11 +4506,38 @@ export function createValidators(platform: Platform): Validators {
     }),
     'market.convertFolder': (params) => ({ path: absolutePath(fields(params), 'path', platform) }),
     'market.convertListing': (params) => ({ id: listingId(fields(params)) }),
+    'market.writeListing': (params) => {
+      const o = fields(params)
+      const path = absolutePath(o, 'path', platform)
+      const name = string(o, 'name', LISTING_NAME_CHARS)
+      const description = string(o, 'description', LISTING_DESCRIPTION_CHARS)
+      const code = (key: string): string => {
+        const value = string(o, key, 35)
+        if (!LOCALE_CODE.test(value)) throw invalidParams(`${key} must be a language code`)
+        return value
+      }
+      if (o.task === 'readme') {
+        return { task: 'readme', path, name, description, language: code('language') }
+      }
+      if (o.task !== 'category') throw invalidParams('task must be category or readme')
+      const categories = o.categories
+      if (
+        !Array.isArray(categories) ||
+        categories.length === 0 ||
+        categories.length > 40 ||
+        !categories.every(
+          (item) => typeof item === 'string' && item.length <= 40 && CATEGORY_SLUG.test(item),
+        )
+      ) {
+        throw invalidParams('categories must be a list of at most 40 category slugs')
+      }
+      return { task: 'category', path, name, description, categories: categories as string[] }
+    },
     'market.publishFolder': (params) => {
       const o = fields(params)
       const draftId = optionalString(o, 'draftId', ID_CHARS)
-      if (o.visibility !== undefined && o.visibility !== 'public' && o.visibility !== 'private') {
-        throw invalidParams('visibility must be public or private')
+      if (o.visibility !== undefined && !PUBLISH_VISIBILITIES.includes(o.visibility as never)) {
+        throw invalidParams('visibility must be public, link or private')
       }
       if (
         o.notes !== undefined &&
@@ -4301,7 +4550,7 @@ export function createValidators(platform: Platform): Validators {
       return {
         path: absolutePath(o, 'path', platform),
         ...(draftId !== undefined ? { draftId } : {}),
-        ...(o.visibility !== undefined ? { visibility: o.visibility } : {}),
+        ...(o.visibility !== undefined ? { visibility: o.visibility as PublishVisibility } : {}),
         ...(o.notes !== undefined ? { notes: o.notes as string } : {}),
         ...(handle !== undefined ? { handle } : {}),
         ...(listing !== undefined ? { listing } : {}),
