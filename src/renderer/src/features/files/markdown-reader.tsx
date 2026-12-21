@@ -61,6 +61,7 @@ import {
   handleSessionLinkClick,
 } from '@renderer/features/session/open-link'
 import { host } from '@renderer/lib/host'
+import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { resetTocWidth, setTocWidth, useTocWidth } from '@renderer/stores/toc-width'
 import {
   codeBlockHeads,
@@ -162,6 +163,9 @@ function drawDiagram(code: string, into: HTMLElement): void {
 
 const theme = (): 'light' | 'dark' =>
   document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
+
+let readerThemeStyleVersion = 0
+const diagramTheme = (): string => `${theme()}:${readerThemeStyleVersion}`
 
 /** The images of the file `preview` names, read from its project as the pane reads its files. */
 function useGrantedImages(sources: readonly string[], preview: PreviewFile | null) {
@@ -342,7 +346,7 @@ export default function MarkdownReader({
         copiedLabel: t('common:actions.copied'),
         write: (code) => navigator.clipboard.writeText(code),
       }),
-      pictures(drawDiagram, theme),
+      pictures(drawDiagram, diagramTheme),
     ],
     [t],
   )
@@ -368,14 +372,21 @@ export default function MarkdownReader({
     }
   }, [editor, content, granted])
 
-  // Diagrams and <picture> color-scheme sources follow the app theme when data-theme changes.
+  // Diagrams and <picture> color-scheme sources follow light/dark mode and custom theme styles.
   useEffect(() => {
     const observer = new MutationObserver(() => {
       if (!editor.isDestroyed) redrawPictures(editor.view)
       if (page.current) syncGrantedHtmlImages(page.current, grantedRef.current, theme())
     })
     observer.observe(document.documentElement, { attributeFilter: ['data-theme'] })
-    return () => observer.disconnect()
+    const unsubscribeThemeStyle = onThemeStyleChange(() => {
+      readerThemeStyleVersion += 1
+      if (!editor.isDestroyed) redrawPictures(editor.view)
+    })
+    return () => {
+      observer.disconnect()
+      unsubscribeThemeStyle()
+    }
   }, [editor])
 
   const measureBlockMetrics = useRef<() => PreviewBlockMetric[]>(() => [])

@@ -1,9 +1,10 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { Alert02Icon, Download01Icon, SourceCodeIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { CodeBlock } from 'streamdown'
 import { useDark } from '@renderer/hooks/use-dark'
+import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { useNearView } from '@renderer/features/session/media/near-view'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThemesStore } from '@renderer/stores/themes'
@@ -21,12 +22,37 @@ import { downloadText } from './download'
 import {
   getCachedMermaidPicture,
   getMermaidThemeSnapshot,
+  invalidateMermaidThemeSnapshot,
   mermaidCacheKey,
   refreshMermaidThemeSnapshot,
   requestMermaidPicture,
   type MermaidRenderResult,
 } from './mermaid-render'
 import { openPicture } from './open-picture'
+
+let themeStyleVersion = 0
+const themeStyleListeners = new Set<() => void>()
+let stopThemeStyleWatch: (() => void) | null = null
+
+function subscribeThemeStyle(listener: () => void): () => void {
+  themeStyleListeners.add(listener)
+  stopThemeStyleWatch ??= onThemeStyleChange(() => {
+    themeStyleVersion += 1
+    invalidateMermaidThemeSnapshot()
+    for (const notify of [...themeStyleListeners]) notify()
+  })
+  return () => {
+    themeStyleListeners.delete(listener)
+    if (themeStyleListeners.size === 0 && stopThemeStyleWatch) {
+      stopThemeStyleWatch()
+      stopThemeStyleWatch = null
+    }
+  }
+}
+
+function getThemeStyleVersion(): number {
+  return themeStyleVersion
+}
 
 /**
  * A Mermaid diagram, drawn in the theme's soft palette and redrawn when the theme changes, with
@@ -40,14 +66,21 @@ export default function MermaidBlock(props: BlockProps) {
   const { t } = useTranslation('session')
   const dark = useDark()
   const theme = useThemesStore((s) => s.shown)
+  const themeRevision = useThemesStore((s) => s.revision)
   const fonts = useSettingsStore((s) => s.settings.appearance.fonts)
+  const styleVersion = useSyncExternalStore(
+    subscribeThemeStyle,
+    getThemeStyleVersion,
+    getThemeStyleVersion,
+  )
+  const styleKey = `${themeRevision}:${styleVersion}`
   const uid = useId()
   const frameRef = useRef<HTMLDivElement>(null)
   const [source, setSource] = useState(false)
   const [peekSource, setPeekSource] = useState(false)
   const [settled, setSettled] = useState<{ key: string; result: MermaidRenderResult } | null>(null)
 
-  const snapshot = getMermaidThemeSnapshot(dark, theme, fonts)
+  const snapshot = getMermaidThemeSnapshot(dark, theme, fonts, styleKey)
   const cacheKey = mermaidCacheKey(code, snapshot.themeKey)
   const cached = isIncomplete ? undefined : getCachedMermaidPicture(code, snapshot.themeKey)
   const drawn: MermaidRenderResult | null =
@@ -62,7 +95,7 @@ export default function MermaidBlock(props: BlockProps) {
     let current = true
 
     // Re-read computed tokens in case appearance styles settled after render.
-    const live = refreshMermaidThemeSnapshot(dark, theme, fonts)
+    const live = refreshMermaidThemeSnapshot(dark, theme, fonts, styleKey)
     const liveCacheKey = mermaidCacheKey(code, live.themeKey)
 
     const handle = requestMermaidPicture({
@@ -78,7 +111,7 @@ export default function MermaidBlock(props: BlockProps) {
       current = false
       handle.cancel()
     }
-  }, [shouldRender, code, snapshot.themeKey, dark, theme, fonts])
+  }, [shouldRender, code, snapshot.themeKey, dark, theme, fonts, styleKey])
 
   if (isIncomplete || !drawn) {
     if (!peekSource) {
