@@ -144,6 +144,7 @@ try {
   await check('first screen')
   await walkOnboarding()
   await walkPages()
+  await walkSessionImport()
   await walkComposerMenus()
   await walkSettings()
 } catch (error) {
@@ -204,6 +205,23 @@ async function walkPages() {
   for (const [index, name] of names.entries()) {
     await step(`page: ${name || index + 1}`, () => page.locator(CLASSIC_PAGES).nth(index).click())
   }
+}
+
+async function walkSessionImport() {
+  await step('session-import: open', async () => {
+    if (sidebar === 'activity') {
+      const head = page.locator('[data-view="projects"] .kettu-ab-view__head').first()
+      await head.hover()
+    }
+    const trigger = page.locator('[data-import-sessions-trigger]').first()
+    await trigger.waitFor()
+    await trigger.click()
+    await page.locator('[data-session-import-dialog]').first().waitFor()
+  })
+  await step('session-import: close', async () => {
+    await page.keyboard.press('Escape')
+    await page.locator('[data-session-import-dialog]').first().waitFor({ state: 'detached' })
+  })
 }
 
 async function walkComposerMenus() {

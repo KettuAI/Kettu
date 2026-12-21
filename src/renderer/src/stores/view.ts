@@ -410,6 +410,21 @@ export function readTerminalPlacement(value: unknown): TerminalPlacement {
   return value === 'bottom' ? 'bottom' : 'side'
 }
 
+import {
+  registerDefaultImportProjectReader,
+  SESSION_IMPORT_OPEN_EVENT,
+  closeSessionImportDialog,
+  openSessionImportDialog,
+  type OpenSessionImportOptions,
+} from '@renderer/stores/session-import'
+
+export {
+  SESSION_IMPORT_OPEN_EVENT,
+  closeSessionImportDialog,
+  openSessionImportDialog,
+  type OpenSessionImportOptions,
+}
+
 export {
   readBoardPlacement,
   readNewSessionBoardMode,
@@ -699,6 +714,8 @@ export const useViewStore = create<ViewStore>()(() => ({
   retainedSidePanel: null,
   artifactsView: { arrange: savedArrange(saved.artifactsDisplay) },
 }))
+
+registerDefaultImportProjectReader(() => useViewStore.getState().projectPath)
 
 type SidePanels = Pick<
   ViewStore,

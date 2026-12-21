@@ -1,5 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AgentStatus, ImportableSession, Project, SessionSummary } from '@shared/agent-host'
+import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
+import type { HarnessId } from '@shared/agents'
+import type {
+  DiscoveredImportProject,
+  DiscoveredImportSession,
+  DiscoverImportableResult,
+  SessionImportBatchResult,
+  SessionImportPreview,
+} from '@shared/session-import'
 import type { AgentId } from '@shared/thread'
 
 interface EffectSlot {
@@ -19,6 +27,7 @@ interface HookInstance {
   states: { value: unknown }[]
   refs: { current: unknown }[]
   memos: { deps: readonly unknown[] | undefined; value: unknown }[]
+  callbacks: { deps: readonly unknown[] | undefined; fn: unknown }[]
   effects: (EffectSlot | undefined)[]
   stagedEffects: StagedEffect[]
   pendingEffects: number[]
@@ -92,6 +101,7 @@ function mountHook<T>(renderFn: () => T) {
     states: [],
     refs: [],
     memos: [],
+    callbacks: [],
     effects: [],
     stagedEffects: [],
     pendingEffects: [],
@@ -167,20 +177,40 @@ vi.mock('react', () => {
       }
       return prev.value as T
     },
+    useCallback: <T extends (...args: never[]) => unknown>(fn: T, deps?: readonly unknown[]): T => {
+      const inst = activeInstance!
+      const idx = inst.cursor++
+      const prev = inst.callbacks[idx]
+      if (!prev || depsChanged(prev.deps, deps)) {
+        inst.callbacks[idx] = { deps, fn }
+        return fn
+      }
+      return prev.fn as T
+    },
     useEffect: (create: () => void | (() => void), deps?: readonly unknown[]) => {
       const inst = activeInstance!
       const idx = inst.cursor++
       inst.stagedEffects.push({ idx, deps, create })
     },
+    useSyncExternalStore: <T>(
+      _subscribe: (onChange: () => void) => () => void,
+      getSnapshot: () => T,
+    ): T => getSnapshot(),
   }
   return { ...api, default: api }
 })
 
-const hostMock = vi.fn()
+const hostAtMock = vi.fn()
 const toastMock = vi.fn()
 const upsertMock = vi.fn()
 const openSessionMock = vi.fn()
+const openSettingsMock = vi.fn()
+const closeSettingsMock = vi.fn()
 const setViewStateMock = vi.fn()
+const refreshAgentsMock = vi.fn(() => Promise.resolve())
+const loadProjectsMock = vi.fn(() => Promise.resolve())
+const openProjectDialogMock = vi.fn()
+const askHostPathMock = vi.fn()
 
 let mockAgents: AgentStatus[] = []
 let mockProjects: Project[] = []
@@ -196,8 +226,11 @@ vi.mock('@renderer/lib/i18n', () => ({
   i18n: { t: (key: string) => key },
 }))
 
-vi.mock('zustand/react/shallow', () => ({
-  useShallow: <T>(selector: T) => selector,
+vi.mock('@renderer/components/refresh', () => ({
+  useRefresh: () => ({
+    phase: 'idle',
+    run: <T>(fn: () => Promise<T>) => fn(),
+  }),
 }))
 
 vi.mock('@renderer/components/ui/toast', () => ({
@@ -205,8 +238,22 @@ vi.mock('@renderer/components/ui/toast', () => ({
 }))
 
 vi.mock('@renderer/lib/host', () => ({
-  host: (...args: unknown[]) => hostMock(...args),
+  hostAt: (...args: unknown[]) => hostAtMock(...args),
+  errorCode: (error: unknown) => (error as { code?: string } | null)?.code ?? null,
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
+}))
+
+vi.mock('@renderer/lib/platform', () => ({
+  isWeb: false,
+  isMac: true,
+}))
+
+vi.mock('@renderer/web/host-path', () => ({
+  homeStart: () => '/Users/demo',
+}))
+
+vi.mock('@renderer/web/host-path-request', () => ({
+  askHostPath: (...args: unknown[]) => askHostPathMock(...args),
 }))
 
 vi.mock('@renderer/features/agents/readiness', () => ({
@@ -214,19 +261,50 @@ vi.mock('@renderer/features/agents/readiness', () => ({
 }))
 
 vi.mock('@renderer/stores/agents', () => ({
+  AGENT_NAMES: {
+    'claude-code': 'Claude Code',
+    codex: 'Codex',
+    opencode: 'OpenCode',
+    zcode: 'ZCode',
+    pi: 'Pi',
+  },
   agentsOn: () => ({
     order: mockAgents.map((a) => a.id),
     byId: Object.fromEntries(mockAgents.map((a) => [a.id, a])),
   }),
+  menuAgents: (order: AgentId[], byId: Record<string, AgentStatus>) =>
+    order.map((id) => byId[id]!).filter(Boolean),
   usableAgents: (order: AgentId[], byId: Record<string, AgentStatus>) =>
     order.map((id) => byId[id]!).filter(Boolean),
-  useAgentsStore: <T>(selector: (state: unknown) => T) => selector({}),
+  useAgentsStore: Object.assign(
+    <T>(selector: (state: unknown) => T) =>
+      selector({
+        order: mockAgents.map((a) => a.id),
+        byId: Object.fromEntries(mockAgents.map((a) => [a.id, a])),
+        hosts: {},
+      }),
+    {
+      getState: () => ({
+        refresh: () => refreshAgentsMock(),
+      }),
+    },
+  ),
+}))
+
+vi.mock('@renderer/stores/hosts', () => ({
+  useHostsStore: <T>(selector: (state: { status: null }) => T) => selector({ status: null }),
 }))
 
 vi.mock('@renderer/stores/projects', () => ({
   activeProjects: (projects: Project[]) => projects,
-  useProjectsStore: <T>(selector: (state: { projects: Project[] }) => T) =>
-    selector({ projects: mockProjects }),
+  useProjectsStore: Object.assign(
+    <T>(selector: (state: { projects: Project[] }) => T) => selector({ projects: mockProjects }),
+    {
+      getState: () => ({
+        refresh: () => loadProjectsMock(),
+      }),
+    },
+  ),
 }))
 
 vi.mock('@renderer/stores/sessions', () => ({
@@ -239,23 +317,33 @@ vi.mock('@renderer/stores/sessions', () => ({
 
 vi.mock('@renderer/stores/view', () => ({
   openSession: (...args: unknown[]) => openSessionMock(...args),
+  openSettings: (...args: unknown[]) => openSettingsMock(...args),
+  closeSettings: (...args: unknown[]) => closeSettingsMock(...args),
   useViewStore: {
     setState: (...args: unknown[]) => setViewStateMock(...args),
+    getState: () => ({ projectPath: mockProjects[0]?.path ?? null }),
   },
 }))
 
 import {
-  applySessionPage,
-  emptyScopedLists,
-  importableKeys,
-  importKey,
-  isSelectableForImport,
-  pruneSelectedForAgent,
-  selectedCountForAgent,
-  selectedSessions,
-  sessionListState,
-  shownAgent,
-  sourceCount,
+  SESSION_IMPORT_OPEN_EVENT,
+  closeSessionImportDialog,
+  installSessionImportEventBridge,
+  openSessionImportDialog,
+  registerDefaultImportProjectReader,
+  useSessionImportStore,
+} from '@renderer/stores/session-import'
+import {
+  computeHarnessChips,
+  countUnaddedSelectedProjects,
+  filterDiscoveredSessions,
+  groupDiscoveredByProject,
+  isSessionPickable,
+  matchesImportSearch,
+  resolveImportDialogViewState,
+  selectRowRange,
+  splitInlineCode,
+  toggleRowSelection,
 } from './import-sessions-model'
 import { useImportSessions } from './use-import-sessions'
 
@@ -270,7 +358,7 @@ function deferred<T>() {
 }
 
 async function flushMicrotasks(): Promise<void> {
-  for (let i = 0; i < 6; i++) await Promise.resolve()
+  for (let i = 0; i < 8; i++) await Promise.resolve()
 }
 
 function makeProject(path: string, name: string): Project {
@@ -282,28 +370,91 @@ function makeProject(path: string, name: string): Project {
   }
 }
 
-function makeAgent(id: AgentId, name: string, listAllSessions = false): AgentStatus {
+function makeAgent(id: AgentId, name: string): AgentStatus {
   return {
     id,
     name,
+    harnessId: id.split('~')[0] as HarnessId,
     disabled: false,
     capabilities: {
       listSessions: true,
-      listAllSessions,
+      listAllSessions: true,
     },
   } as unknown as AgentStatus
 }
 
-function makeSession(
+function makeDiscovered(
   acpSessionId: string,
-  overrides: Partial<ImportableSession> = {},
-): ImportableSession {
+  overrides: Partial<DiscoveredImportSession> = {},
+): DiscoveredImportSession {
+  const harnessId = overrides.harnessId ?? 'claude-code'
   return {
+    dedupeKey: `${harnessId}\0\0${acpSessionId}`,
+    harnessId,
+    agentId: overrides.agentId !== undefined ? overrides.agentId : harnessId,
     acpSessionId,
+    remoteSessionId: null,
     title: `Session ${acpSessionId}`,
-    updatedAt: '2026-12-20T00:00:00.000Z',
+    firstPrompt: `Prompt for ${acpSessionId}`,
+    createdAt: '2026-12-20T00:00:00.000Z',
+    updatedAt: '2026-12-21T00:00:00.000Z',
+    model: 'Opus 4.5',
+    messageCount: 10,
+    cwd: '/projects/kettu',
+    cwdExists: true,
+    attributedProjectPath: '/projects/kettu',
+    worktreePath: null,
+    worktreeBranch: null,
+    externalWorktree: false,
+    configDir: '~/.claude',
+    canonicalConfigDir: '/Users/demo/.claude',
+    unregisteredConfigDir: false,
+    canRegisterConfigDir: false,
+    tier: 'native',
+    historyInOriginalTool: false,
+    channel: 'disk',
+    cache: null,
+    held: false,
     imported: false,
+    importedSessionId: null,
+    importedProjectPath: null,
     ...overrides,
+  }
+}
+
+function makePreview(session: DiscoveredImportSession): SessionImportPreview {
+  return {
+    dedupeKey: session.dedupeKey,
+    harnessId: session.harnessId,
+    agentId: session.agentId,
+    nativeSessionId: session.acpSessionId,
+    title: session.title,
+    firstPrompt: session.firstPrompt,
+    latestReply: 'Updated `refreshInFlight` single-flight queue in `auth/client.ts`.',
+    recentTurns: [],
+    turnCount: 11,
+    messageCount: 22,
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
+    model: session.model,
+    cwd: session.cwd,
+    cwdExists: session.cwdExists,
+    attributedProjectPath: session.attributedProjectPath,
+    worktreePath: session.worktreePath,
+    worktreeBranch: session.worktreeBranch,
+    externalWorktree: session.externalWorktree,
+    configDir: session.configDir,
+    unregisteredConfigDir: session.unregisteredConfigDir,
+    canRegisterConfigDir: session.canRegisterConfigDir,
+    suggestedAgentName: session.suggestedAgentName,
+    tier: session.tier,
+    historyInOriginalTool: session.historyInOriginalTool,
+    remoteSessionId: session.remoteSessionId ?? null,
+    cache: session.cache ?? null,
+    held: session.held === true,
+    imported: session.imported,
+    importedSessionId: session.importedSessionId ?? null,
+    importedProjectPath: session.importedProjectPath ?? null,
   }
 }
 
@@ -319,770 +470,538 @@ function makeSummary(id: string, projectPath: string, agentId: AgentId = 'claude
   } as unknown as SessionSummary
 }
 
-describe('import-sessions-model invariants (#7183, #7185)', () => {
-  it('only reports empty state when sessions is empty AND nextCursor is null (#7183)', () => {
-    const emptyWithCursor = {
-      sessions: [],
-      nextCursor: 'cursor-page-21',
-      loading: false,
-      error: null,
-    }
-    const emptyDone = {
-      sessions: [],
-      nextCursor: null,
-      loading: false,
-      error: null,
-    }
-    const emptyBlankCursor = {
-      sessions: [],
-      nextCursor: '',
-      loading: false,
-      error: null,
-    }
+describe('import-sessions-model 2.0 invariants (#8560)', () => {
+  const kettuProject = makeProject('/projects/kettu', 'kettu')
 
-    expect(sessionListState(emptyWithCursor, 0)).toBe('empty_more')
-    expect(sessionListState(emptyDone, 0)).toBe('empty')
-    expect(sessionListState(emptyBlankCursor, 0)).toBe('empty')
-    expect(
-      sessionListState({ sessions: [], nextCursor: null, loading: true, error: null }, 0),
-    ).toBe('loading')
-
-    // Agents with an empty batch but a continuation cursor must not be skipped as empty.
-    expect(
-      shownAgent(
-        ['antigravity', 'codex'],
-        { antigravity: emptyWithCursor, codex: emptyDone },
-        null,
-      ),
-    ).toBe('antigravity')
-    expect(
-      shownAgent(
-        ['antigravity', 'codex'],
-        { antigravity: emptyDone, codex: emptyWithCursor },
-        null,
-      ),
-    ).toBe('codex')
-
-    expect(sourceCount('antigravity', emptyWithCursor, new Set())).toEqual({
-      importable: 0,
-      selected: 0,
-      more: true,
-      empty: false,
+  it('excludes terminal-held, already-imported, and unregistered profiles from regular pickability', () => {
+    const pickable = makeDiscovered('s1')
+    const held = makeDiscovered('s2', { held: true })
+    const imported = makeDiscovered('s3', { imported: true })
+    const unreg = makeDiscovered('s4', {
+      agentId: null,
+      unregisteredConfigDir: true,
+      canRegisterConfigDir: true,
     })
-    expect(sourceCount('antigravity', emptyDone, new Set())).toEqual({
-      importable: 0,
-      selected: 0,
-      more: false,
-      empty: true,
-    })
+
+    expect(isSessionPickable(pickable)).toBe(true)
+    expect(isSessionPickable(held)).toBe(false)
+    expect(isSessionPickable(imported)).toBe(false)
+    expect(isSessionPickable(unreg)).toBe(false)
   })
 
-  it('shares isSelectableForImport across keys, counts, submission, and cross-scope syncing (#7185)', () => {
-    const avail = makeSession('s-avail', { imported: false, held: false })
-    const held = makeSession('s-held', { imported: false, held: true })
-    const imported = makeSession('s-imported', { imported: true, held: false })
+  it('supports unified search and pasted CLI resume commands across harnesses', () => {
+    const claude = makeDiscovered('sess-oauth-991', {
+      harnessId: 'claude-code',
+      title: 'Refactor OAuth token refresh',
+      worktreeBranch: 'feat/oauth',
+    })
+    const codex = makeDiscovered('cx-4412', {
+      harnessId: 'codex',
+      title: 'Fix prompt cache drop',
+      worktreeBranch: 'fix/cache',
+    })
 
-    expect(isSelectableForImport(avail)).toBe(true)
-    expect(isSelectableForImport(held)).toBe(false)
-    expect(isSelectableForImport(imported)).toBe(false)
+    expect(matchesImportSearch(claude, 'claude --resume sess-oauth-991')).toBe(true)
+    expect(matchesImportSearch(codex, 'claude --resume sess-oauth-991')).toBe(false)
+    expect(matchesImportSearch(codex, 'codex resume cx-4412')).toBe(true)
+    expect(matchesImportSearch(claude, 'feat/oauth')).toBe(true)
+    expect(matchesImportSearch(codex, 'codex cache')).toBe(true)
 
-    expect(importableKeys('claude-code', [avail, held, imported])).toEqual(['claude-code\ns-avail'])
+    const filtered = filterDiscoveredSessions([claude, codex], {
+      query: 'oauth',
+      selectedHarnesses: new Set<HarnessId>(['claude-code']),
+    })
+    expect(filtered.map((s) => s.acpSessionId)).toEqual(['sess-oauth-991'])
+  })
 
-    // Even if `selected` still holds all three keys and `all` scope lacks `held`,
-    // neither selectedCountForAgent nor selectedSessions includes held or imported items.
-    let scoped = emptyScopedLists()
-    scoped = applySessionPage(
-      scoped,
-      'claude-code',
-      'all',
+  it('computes text-only Agent chips, project grouping, auto-add counts, and Shift range selection', () => {
+    const s1 = makeDiscovered('s1', {
+      harnessId: 'claude-code',
+      attributedProjectPath: '/projects/kettu',
+    })
+    const s2 = makeDiscovered('s2', {
+      harnessId: 'codex',
+      attributedProjectPath: '/projects/kettu',
+      held: true,
+    })
+    const s3 = makeDiscovered('s3', {
+      harnessId: 'claude-code',
+      attributedProjectPath: '/projects/website',
+    })
+    const s4 = makeDiscovered('s4', {
+      harnessId: 'zcode',
+      attributedProjectPath: '/projects/website',
+      tier: 'resumable',
+      historyInOriginalTool: true,
+    })
+
+    const chips = computeHarnessChips([s1, s2, s3, s4])
+    expect(chips.total).toBe(4)
+    expect(chips.chips.map((c) => `${c.label}:${c.count}`)).toEqual([
+      'Claude Code:2',
+      'Codex:1',
+      'ZCode:1',
+    ])
+
+    const discoveredProjects: DiscoveredImportProject[] = [
       {
-        sessions: [
-          makeSession('s-avail', { imported: false }),
-          makeSession('s-held', { imported: false }),
-          makeSession('s-imported', { imported: true }),
-        ],
-        nextCursor: null,
+        path: '/projects/kettu',
+        registered: true,
+        exists: true,
+        sessionCount: 2,
+        importableCount: 1,
+        latestUpdatedAt: 2,
+        worktrees: [],
+        harnesses: ['claude-code', 'codex'],
       },
-      false,
+      {
+        path: '/projects/website',
+        registered: false,
+        exists: true,
+        sessionCount: 2,
+        importableCount: 2,
+        latestUpdatedAt: 1,
+        worktrees: [],
+        harnesses: ['claude-code', 'zcode'],
+      },
+    ]
+    const groups = groupDiscoveredByProject(
+      [s1, s2, s3, s4],
+      discoveredProjects,
+      [kettuProject],
+      null,
+      'Other folders',
     )
-    scoped = applySessionPage(
-      scoped,
-      'claude-code',
-      'project',
-      { sessions: [avail, held, imported], nextCursor: null },
-      false,
-    )
-
-    // `project` scope's fresh `held: true` must also propagate to `all` scope.
-    expect(scoped.all['claude-code']?.sessions.find((s) => s.acpSessionId === 's-held')?.held).toBe(
-      true,
-    )
-
-    const staleSelected = new Set([
-      importKey('claude-code', 's-avail'),
-      importKey('claude-code', 's-held'),
-      importKey('claude-code', 's-imported'),
+    expect(
+      groups.map((g) => ({ name: g.name, registered: g.registered, count: g.sessions.length })),
+    ).toEqual([
+      { name: 'kettu', registered: true, count: 2 },
+      { name: 'website', registered: false, count: 2 },
     ])
-    expect(selectedCountForAgent('claude-code', scoped, staleSelected)).toBe(1)
-    expect(selectedSessions(['claude-code'], scoped, staleSelected)).toEqual([
-      { agentId: 'claude-code', acpSessionId: 's-avail' },
+
+    // Shift-selecting across s1..s4 skips terminal-held s2 and selects s1, s3, s4.
+    let sel = toggleRowSelection(new Set(), s1.dedupeKey)
+    sel = selectRowRange(sel, [s1, s2, s3, s4], s1.dedupeKey, s4.dedupeKey)
+    expect([...sel]).toEqual([s1.dedupeKey, s3.dedupeKey, s4.dedupeKey])
+
+    // Only /projects/website is unregistered -> 1 project will auto-add to sidebar.
+    expect(
+      countUnaddedSelectedProjects(sel, [s1, s2, s3, s4], discoveredProjects, [kettuProject], null),
+    ).toBe(1)
+  })
+
+  it('safely splits inline backtick code spans and classifies dialog states', () => {
+    expect(splitInlineCode('Updated `refreshInFlight` in `auth/client.ts`.')).toEqual([
+      { code: false, text: 'Updated ' },
+      { code: true, text: 'refreshInFlight' },
+      { code: false, text: ' in ' },
+      { code: true, text: 'auth/client.ts' },
+      { code: false, text: '.' },
     ])
 
-    const pruned = pruneSelectedForAgent(
-      staleSelected,
-      'claude-code',
-      [avail, held, imported],
-      scoped,
-      true,
-    )
-    expect(pruned.removed).toBe(2)
-    expect([...pruned.selected]).toEqual(['claude-code\ns-avail'])
+    expect(
+      resolveImportDialogViewState({
+        batchActive: true,
+        loading: false,
+        error: null,
+        scopedCount: 0,
+        visibleCount: 0,
+        hasActiveFilter: false,
+      }),
+    ).toBe('batch')
+    expect(
+      resolveImportDialogViewState({
+        batchActive: false,
+        loading: false,
+        error: null,
+        scopedCount: 0,
+        visibleCount: 0,
+        hasActiveFilter: false,
+      }),
+    ).toBe('empty')
+    expect(
+      resolveImportDialogViewState({
+        batchActive: false,
+        loading: false,
+        error: null,
+        scopedCount: 4,
+        visibleCount: 0,
+        hasActiveFilter: true,
+      }),
+    ).toBe('no_match')
   })
 })
 
-describe('useImportSessions regressions (#7183, #7184, #7185)', () => {
-  const projectA = makeProject('/projects/project-a', 'Project A')
-  const projectB = makeProject('/projects/project-b', 'Project B')
+describe('global session-import store and event bridge (#8560)', () => {
+  beforeEach(() => {
+    closeSessionImportDialog()
+    registerDefaultImportProjectReader(() => '/projects/kettu')
+  })
+
+  it('defaults global opens to All folders while project opens pre-select This project', () => {
+    openSessionImportDialog({ scope: 'all' })
+    expect(useSessionImportStore.getState()).toMatchObject({
+      open: true,
+      scope: 'all',
+      projectPath: '/projects/kettu',
+      hostId: null,
+    })
+
+    openSessionImportDialog({ scope: 'project', projectPath: '/projects/website' })
+    expect(useSessionImportStore.getState()).toMatchObject({
+      open: true,
+      scope: 'project',
+      projectPath: '/projects/website',
+      hostId: null,
+    })
+
+    closeSessionImportDialog()
+    expect(useSessionImportStore.getState().open).toBe(false)
+  })
+
+  it('responds to kettu:open-session-import window event for Settings › Import & Migration', () => {
+    const listeners = new Map<string, Set<(e: Event) => void>>()
+    vi.stubGlobal('window', {
+      addEventListener: (name: string, fn: (e: Event) => void) => {
+        const set = listeners.get(name) ?? new Set()
+        set.add(fn)
+        listeners.set(name, set)
+      },
+      removeEventListener: (name: string, fn: (e: Event) => void) => {
+        listeners.get(name)?.delete(fn)
+      },
+    })
+    const uninstall = installSessionImportEventBridge()
+    try {
+      for (const fn of listeners.get(SESSION_IMPORT_OPEN_EVENT) ?? []) {
+        fn({ detail: { scope: 'all' } } as unknown as Event)
+      }
+      expect(useSessionImportStore.getState().open).toBe(true)
+      expect(useSessionImportStore.getState().scope).toBe('all')
+    } finally {
+      uninstall()
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
+describe('useImportSessions 2.0 controller (#8560)', () => {
+  const projectKettu = makeProject('/projects/kettu', 'kettu')
 
   beforeEach(() => {
-    hostMock.mockReset()
+    hostAtMock.mockReset()
     toastMock.mockReset()
     upsertMock.mockReset()
     openSessionMock.mockReset()
+    openSettingsMock.mockReset()
+    closeSettingsMock.mockReset()
     setViewStateMock.mockReset()
-    mockAgents = [makeAgent('claude-code', 'Claude Code', true)]
-    mockProjects = [projectA, projectB]
+    refreshAgentsMock.mockClear()
+    loadProjectsMock.mockClear()
+    openProjectDialogMock.mockReset()
+    askHostPathMock.mockReset()
+    mockAgents = [makeAgent('claude-code', 'Claude Code'), makeAgent('codex', 'Codex')]
+    mockProjects = [projectKettu]
+    vi.stubGlobal('window', {
+      kettu: {
+        dialogs: {
+          openProject: (...args: unknown[]) => openProjectDialogMock(...args),
+        },
+      },
+    })
   })
 
-  it('keeps nextCursor and allows fetching page 21+ when first 20 pages return empty (#7183)', async () => {
-    mockAgents = [makeAgent('antigravity', 'Antigravity', false)]
-    const page1To20 = deferred<{ sessions: ImportableSession[]; nextCursor: string | null }>()
-    const page21To40 = deferred<{ sessions: ImportableSession[]; nextCursor: string | null }>()
-    const page41 = deferred<{ sessions: ImportableSession[]; nextCursor: string | null }>()
-
-    hostMock
-      .mockImplementationOnce(() => page1To20.promise)
-      .mockImplementationOnce(() => page21To40.promise)
-      .mockImplementationOnce(() => page41.promise)
-
-    const hook = mountHook(() =>
-      useImportSessions({ project: projectA, open: true, onOpenChange: vi.fn() }),
-    )
-
-    expect(sessionListState(hook.current.shownList, hook.current.visibleSessions.length)).toBe(
-      'loading',
-    )
-
-    // Batch 1 (pages 1..20): zero matches for this folder, non-null nextCursor for page 21.
-    page1To20.resolve({ sessions: [], nextCursor: 'cursor-page-21' })
-    await flushMicrotasks()
-
-    expect(hook.current.shown).toBe('antigravity')
-    expect(hook.current.shownList?.sessions).toEqual([])
-    expect(hook.current.shownList?.nextCursor).toBe('cursor-page-21')
-    expect(sessionListState(hook.current.shownList, hook.current.visibleSessions.length)).toBe(
-      'empty_more',
-    )
-
-    // Clicking "Show older sessions" continues with cursor-page-21 -> still empty, cursor-page-41.
-    hook.current.loadMore('antigravity', 'project', 'cursor-page-21')
-    expect(hostMock).toHaveBeenLastCalledWith('agents.listSessions', {
-      agentId: 'antigravity',
-      projectPath: projectA.path,
-      cursor: 'cursor-page-21',
-    })
-    expect(sessionListState(hook.current.shownList, hook.current.visibleSessions.length)).toBe(
-      'loading',
-    )
-
-    page21To40.resolve({ sessions: [], nextCursor: 'cursor-page-41' })
-    await flushMicrotasks()
-    expect(hook.current.shownList?.nextCursor).toBe('cursor-page-41')
-    expect(sessionListState(hook.current.shownList, hook.current.visibleSessions.length)).toBe(
-      'empty_more',
-    )
-
-    // Next continuation hits a matching session on page 41.
-    hook.current.loadMore('antigravity', 'project', 'cursor-page-41')
-    page41.resolve({
-      sessions: [makeSession('match-page-41', { cwd: projectA.path })],
+  it('discovers sessions, fetches preview strictly on demand for focused row, and clears on close', async () => {
+    const s1 = makeDiscovered('s1', { title: 'OAuth refresh' })
+    const s2 = makeDiscovered('s2', { harnessId: 'codex', agentId: 'codex', title: 'Cache fix' })
+    const discoverResult: DiscoverImportableResult = {
+      sessions: [s1, s2],
+      projects: [],
+      unregisteredConfigDirs: [],
+      warnings: [],
+      total: 2,
       nextCursor: null,
-    })
-    await flushMicrotasks()
-
-    expect(sessionListState(hook.current.shownList, hook.current.visibleSessions.length)).toBe(
-      'ready',
+    }
+    hostAtMock.mockImplementation(
+      (_hostId: unknown, method: string, params: Record<string, unknown>) => {
+        if (method === 'sessions.discoverImportable') return Promise.resolve(discoverResult)
+        if (method === 'sessions.previewImportable') {
+          const match = params.nativeSessionId === 's1' ? s1 : s2
+          return Promise.resolve(makePreview(match))
+        }
+        throw new Error(`Unexpected RPC ${method}`)
+      },
     )
-    expect(hook.current.visibleSessions.map((s) => s.acpSessionId)).toEqual(['match-page-41'])
-    expect(hook.current.keys).toEqual(['antigravity\nmatch-page-41'])
 
-    hook.unmount()
-  })
-
-  it('shows true empty state only when continuation reaches nextCursor === null (#7183)', async () => {
-    mockAgents = [makeAgent('antigravity', 'Antigravity', false)]
-    const batch1 = deferred<{ sessions: ImportableSession[]; nextCursor: string | null }>()
-    const batch2 = deferred<{ sessions: ImportableSession[]; nextCursor: string | null }>()
-
-    hostMock
-      .mockImplementationOnce(() => batch1.promise)
-      .mockImplementationOnce(() => batch2.promise)
-
+    const onOpenChange = vi.fn()
     const hook = mountHook(() =>
-      useImportSessions({ project: projectA, open: true, onOpenChange: vi.fn() }),
+      useImportSessions({
+        open: true,
+        requestId: 1,
+        initialScope: 'all',
+        initialProjectPath: projectKettu.path,
+        hostId: null,
+        onOpenChange,
+      }),
     )
-
-    batch1.resolve({ sessions: [], nextCursor: 'cursor-page-21' })
-    await flushMicrotasks()
-    expect(sessionListState(hook.current.shownList, hook.current.visibleSessions.length)).toBe(
-      'empty_more',
-    )
-
-    hook.current.loadMore('antigravity', 'project', 'cursor-page-21')
-    batch2.resolve({ sessions: [], nextCursor: null })
     await flushMicrotasks()
 
-    expect(hook.current.shownList?.nextCursor).toBeNull()
-    expect(sessionListState(hook.current.shownList, hook.current.visibleSessions.length)).toBe(
-      'empty',
-    )
+    expect(hook.current.viewState).toBe('ready')
+    expect(hook.current.focusedSession?.acpSessionId).toBe('s1')
+    expect(hook.current.preview?.nativeSessionId).toBe('s1')
+
+    // Preview called ONLY once for s1 (not eagerly for s2).
+    const previewCalls = hostAtMock.mock.calls.filter((c) => c[1] === 'sessions.previewImportable')
+    expect(previewCalls).toHaveLength(1)
+    expect(previewCalls[0]![2]).toMatchObject({ nativeSessionId: 's1' })
+
+    // Clicking s2 focuses & toggles s2 and fetches s2's preview on demand.
+    hook.current.handleRowClick(s2)
+    await flushMicrotasks()
+    expect(hook.current.selectedCount).toBe(1)
+    expect(hook.current.focusedSession?.acpSessionId).toBe('s2')
+    expect(hook.current.preview?.nativeSessionId).toBe('s2')
 
     hook.unmount()
   })
 
-  it('ignores stale Project A fork resolution after cancel and opening Project B without closing B, navigating, or clobbering B busy state (#7184)', async () => {
-    const forkA = deferred<SessionSummary>()
-    const forkB = deferred<SessionSummary>()
+  it('runs bounded-concurrency batch import (4), supports Stop remaining and Choose folder & retry', async () => {
+    const sessions = [1, 2, 3, 4, 5].map((n) =>
+      makeDiscovered(`s${n}`, {
+        title: `Session ${n}`,
+        cwd: n === 3 ? '/old/missing' : '/projects/kettu',
+      }),
+    )
+    const firstChunk = deferred<SessionImportBatchResult<SessionSummary>>()
 
-    hostMock.mockImplementation((method: string, params: Record<string, unknown>) => {
-      if (method === 'agents.listSessions') {
-        if (params.projectPath === projectA.path) {
+    hostAtMock.mockImplementation(
+      (_hostId: unknown, method: string, params: Record<string, unknown>) => {
+        if (method === 'sessions.discoverImportable') {
           return Promise.resolve({
-            sessions: [makeSession('held-a', { held: true })],
+            sessions,
+            projects: [],
+            unregisteredConfigDirs: [],
+            warnings: [],
+            total: sessions.length,
             nextCursor: null,
           })
         }
-        return Promise.resolve({
-          sessions: [makeSession('held-b', { held: true })],
-          nextCursor: null,
-        })
-      }
-      if (method === 'sessions.import' && params.fork === true) {
-        return params.projectPath === projectA.path ? forkA.promise : forkB.promise
-      }
-      throw new Error(`Unexpected host call: ${method}`)
-    })
-
-    const onOpenChange = vi.fn()
-    let currentProject = projectA
-    let isOpen = true
-
-    const hook = mountHook(() =>
-      useImportSessions({ project: currentProject, open: isOpen, onOpenChange }),
-    )
-    await flushMicrotasks()
-
-    // 1. Start Fork in Project A.
-    const forkAPromise = hook.current.forkSession('claude-code', 'held-a')
-    expect(hook.current.running).toBe(true)
-    expect(hook.current.busy).toBe('claude-code\nheld-a')
-
-    // 2. Click Cancel before Project A's fork finishes.
-    hook.current.handleOpenChange(false)
-    expect(onOpenChange).toHaveBeenCalledTimes(1)
-    expect(onOpenChange).toHaveBeenLastCalledWith(false)
-    isOpen = false
-    hook.rerender()
-
-    // 3. Immediately open import dialog in Project B.
-    onOpenChange.mockClear()
-    currentProject = projectB
-    isOpen = true
-    hook.rerender()
-    await flushMicrotasks()
-
-    expect(hook.current.targetProject.path).toBe(projectB.path)
-    expect(hook.current.running).toBe(false)
-    expect(hook.current.busy).toBeNull()
-
-    // Start Project B's own fork so we can also prove A's late callback never clears B's busy state.
-    const forkBPromise = hook.current.forkSession('claude-code', 'held-b')
-    expect(hook.current.running).toBe(true)
-    expect(hook.current.busy).toBe('claude-code\nheld-b')
-
-    // 4. Project A's stale fork resolves late.
-    const summaryA = makeSummary('session-copy-a', projectA.path)
-    forkA.resolve(summaryA)
-    await forkAPromise
-    await flushMicrotasks()
-
-    // Created session enters the global session store, but Project B's dialog stays open,
-    // navigation does NOT jump to A, and Project B's busy/running state is untouched.
-    expect(upsertMock).toHaveBeenCalledWith(summaryA)
-    expect(onOpenChange).not.toHaveBeenCalled()
-    expect(openSessionMock).not.toHaveBeenCalled()
-    expect(hook.current.running).toBe(true)
-    expect(hook.current.busy).toBe('claude-code\nheld-b')
-    expect(hook.current.failed).toEqual({})
-
-    // 5. Project B's own fork still completes normally and navigates to B's copy.
-    const summaryB = makeSummary('session-copy-b', projectB.path)
-    forkB.resolve(summaryB)
-    await forkBPromise
-    await flushMicrotasks()
-
-    expect(upsertMock).toHaveBeenCalledWith(summaryB)
-    expect(onOpenChange).toHaveBeenCalledTimes(1)
-    expect(onOpenChange).toHaveBeenCalledWith(false)
-    expect(openSessionMock).toHaveBeenCalledWith(summaryB.id, summaryB.projectPath)
-    expect(hook.current.running).toBe(false)
-    expect(hook.current.busy).toBeNull()
-
-    hook.unmount()
-  })
-
-  it('ignores stale Project A fork rejection after switching to Project B and does not leak errors or reset busy state (#7184)', async () => {
-    const forkA = deferred<SessionSummary>()
-    const importB = deferred<SessionSummary>()
-
-    hostMock.mockImplementation((method: string, params: Record<string, unknown>) => {
-      if (method === 'agents.listSessions') {
-        if (params.projectPath === projectA.path) {
+        if (method === 'sessions.previewImportable') {
+          return Promise.resolve(makePreview(sessions[0]!))
+        }
+        if (method === 'sessions.importBatch') {
+          const items = params.items as { acpSessionId: string; overrideCwd?: string }[]
+          if (items.length === 4) {
+            expect(params.concurrency).toBe(4)
+            return firstChunk.promise
+          }
+          // Single retry with overrideCwd.
+          expect(items[0]!.overrideCwd).toBe('/projects/recovered')
           return Promise.resolve({
-            sessions: [makeSession('held-a', { held: true })],
-            nextCursor: null,
+            results: [
+              {
+                index: 0,
+                clientKey: sessions[2]!.dedupeKey,
+                acpSessionId: 's3',
+                ok: true,
+                session: makeSummary('imp-3', '/projects/recovered'),
+                tier: 'native',
+              },
+            ],
+            importedCount: 1,
+            failedCount: 0,
+            addedProjects: ['/projects/recovered'],
           })
         }
-        return Promise.resolve({
-          sessions: [makeSession('avail-b')],
-          nextCursor: null,
-        })
-      }
-      if (method === 'sessions.import') {
-        return params.fork === true ? forkA.promise : importB.promise
-      }
-      throw new Error(`Unexpected host call: ${method}`)
-    })
+        throw new Error(`Unexpected RPC ${method}`)
+      },
+    )
 
-    const onOpenChange = vi.fn()
-    let currentProject = projectA
-    let isOpen = true
+    openProjectDialogMock.mockResolvedValue('/projects/recovered')
 
     const hook = mountHook(() =>
-      useImportSessions({ project: currentProject, open: isOpen, onOpenChange }),
+      useImportSessions({
+        open: true,
+        requestId: 1,
+        initialScope: 'all',
+        initialProjectPath: projectKettu.path,
+        hostId: null,
+        onOpenChange: vi.fn(),
+      }),
     )
     await flushMicrotasks()
 
-    const forkAPromise = hook.current.forkSession('claude-code', 'held-a')
-    hook.current.handleOpenChange(false)
-    isOpen = false
-    hook.rerender()
+    // Select all 5 sessions.
+    for (const s of sessions) hook.current.handleRowClick(s)
+    expect(hook.current.selectedCount).toBe(5)
 
-    onOpenChange.mockClear()
-    currentProject = projectB
-    isOpen = true
-    hook.rerender()
-    await flushMicrotasks()
+    // Start batch import -> chunk 1 (4 items) runs while item 5 stays pending.
+    const batchPromise = hook.current.startBatchImport()
+    expect(hook.current.batchActive).toBe(true)
+    expect(hook.current.batchRunning).toBe(true)
+    expect(hook.current.batchItems[4]!.status).toBe('pending')
 
-    hook.current.selectKeys(['claude-code\navail-b'], true)
-    const importBPromise = hook.current.importSelected()
-    expect(hook.current.running).toBe(true)
-    expect(hook.current.busy).toBe('claude-code\navail-b')
+    // Click Stop remaining before chunk 1 finishes -> item 5 becomes stopped and chunk 2 never runs.
+    hook.current.stopRemainingBatch()
+    expect(hook.current.batchItems[4]!.status).toBe('stopped')
 
-    // Stale fork from Project A rejects late.
-    forkA.reject(new Error('Project A copy failed'))
-    await forkAPromise
-    await flushMicrotasks()
-
-    expect(onOpenChange).not.toHaveBeenCalled()
-    expect(openSessionMock).not.toHaveBeenCalled()
-    expect(hook.current.failed).toEqual({})
-    expect(hook.current.running).toBe(true)
-    expect(hook.current.busy).toBe('claude-code\navail-b')
-
-    importB.resolve(makeSummary('imported-b', projectB.path))
-    await importBPromise
-    await flushMicrotasks()
-    expect(onOpenChange).toHaveBeenCalledWith(false)
-
-    hook.unmount()
-  })
-
-  it('does not navigate when a cancelled fork resolves while no dialog is open or after reopening the same project (#7184)', async () => {
-    const fork1 = deferred<SessionSummary>()
-    hostMock.mockImplementation((method: string) => {
-      if (method === 'agents.listSessions') {
-        return Promise.resolve({
-          sessions: [makeSession('held-a', { held: true })],
-          nextCursor: null,
-        })
-      }
-      if (method === 'sessions.import') return fork1.promise
-      throw new Error(`Unexpected host call: ${method}`)
+    firstChunk.resolve({
+      results: [
+        {
+          index: 0,
+          clientKey: sessions[0]!.dedupeKey,
+          acpSessionId: 's1',
+          ok: true,
+          session: makeSummary('imp-1', '/projects/kettu'),
+        },
+        {
+          index: 1,
+          clientKey: sessions[1]!.dedupeKey,
+          acpSessionId: 's2',
+          ok: true,
+          session: makeSummary('imp-2', '/projects/kettu'),
+        },
+        {
+          index: 2,
+          clientKey: sessions[2]!.dedupeKey,
+          acpSessionId: 's3',
+          ok: false,
+          error: {
+            code: 'cwd_missing',
+            message: 'Missing folder',
+            needsOverrideCwd: true,
+            missingCwd: '/old/missing',
+          },
+        },
+        {
+          index: 3,
+          clientKey: sessions[3]!.dedupeKey,
+          acpSessionId: 's4',
+          ok: true,
+          session: makeSummary('imp-4', '/projects/kettu'),
+        },
+      ],
+      importedCount: 3,
+      failedCount: 1,
+      addedProjects: [],
     })
-
-    const onOpenChange = vi.fn()
-    let isOpen = true
-    const hook = mountHook(() =>
-      useImportSessions({ project: projectA, open: isOpen, onOpenChange }),
-    )
-    await flushMicrotasks()
-
-    const fork1Promise = hook.current.forkSession('claude-code', 'held-a')
-    hook.current.handleOpenChange(false)
-    isOpen = false
-    hook.rerender()
-
-    // Reopen the SAME Project A dialog.
-    onOpenChange.mockClear()
-    isOpen = true
-    hook.rerender()
-    await flushMicrotasks()
-
-    const summaryA = makeSummary('late-copy-a', projectA.path)
-    fork1.resolve(summaryA)
-    await fork1Promise
-    await flushMicrotasks()
-
-    expect(upsertMock).toHaveBeenCalledWith(summaryA)
-    expect(onOpenChange).not.toHaveBeenCalled()
-    expect(openSessionMock).not.toHaveBeenCalled()
-
-    hook.unmount()
-  })
-
-  it('ignores stale fork completion after unmount and stale batch import callbacks after switching projects (#7184)', async () => {
-    const forkUnmount = deferred<SessionSummary>()
-    hostMock.mockImplementation((method: string) => {
-      if (method === 'agents.listSessions') {
-        return Promise.resolve({
-          sessions: [makeSession('held-u', { held: true })],
-          nextCursor: null,
-        })
-      }
-      if (method === 'sessions.import') return forkUnmount.promise
-      throw new Error(`Unexpected host call: ${method}`)
-    })
-
-    const onOpenChangeUnmount = vi.fn()
-    const unmountHook = mountHook(() =>
-      useImportSessions({ project: projectA, open: true, onOpenChange: onOpenChangeUnmount }),
-    )
-    await flushMicrotasks()
-
-    const forkPromise = unmountHook.current.forkSession('claude-code', 'held-u')
-    unmountHook.unmount()
-
-    const summaryU = makeSummary('copy-after-unmount', projectA.path)
-    forkUnmount.resolve(summaryU)
-    await forkPromise
-    await flushMicrotasks()
-
-    expect(upsertMock).toHaveBeenCalledWith(summaryU)
-    expect(onOpenChangeUnmount).not.toHaveBeenCalled()
-    expect(openSessionMock).not.toHaveBeenCalled()
-
-    // Batch import stale rejection from Project A must not leak into Project B either.
-    hostMock.mockReset()
-    upsertMock.mockReset()
-    const batchA = deferred<SessionSummary>()
-    hostMock.mockImplementation((method: string, params: Record<string, unknown>) => {
-      if (method === 'agents.listSessions') {
-        return Promise.resolve({
-          sessions: [makeSession(params.projectPath === projectA.path ? 'a-1' : 'b-1')],
-          nextCursor: null,
-        })
-      }
-      if (method === 'sessions.import') return batchA.promise
-      throw new Error(`Unexpected host call: ${method}`)
-    })
-
-    const onOpenChange = vi.fn()
-    let currentProject = projectA
-    let isOpen = true
-    const hook = mountHook(() =>
-      useImportSessions({ project: currentProject, open: isOpen, onOpenChange }),
-    )
-    await flushMicrotasks()
-
-    hook.current.selectKeys(['claude-code\na-1'], true)
-    const batchPromise = hook.current.importSelected()
-    hook.current.handleOpenChange(false)
-    isOpen = false
-    hook.rerender()
-
-    onOpenChange.mockClear()
-    currentProject = projectB
-    isOpen = true
-    hook.rerender()
-    await flushMicrotasks()
-
-    batchA.reject(new Error('Project A batch failed'))
     await batchPromise
     await flushMicrotasks()
 
+    expect(hook.current.batchRunning).toBe(false)
+    expect(hook.current.batchItems.map((i) => i.status)).toEqual([
+      'imported',
+      'imported',
+      'error',
+      'imported',
+      'stopped',
+    ])
+
+    // Click Choose folder & retry on failed s3.
+    await hook.current.retryBatchItem(sessions[2]!.dedupeKey)
+    await flushMicrotasks()
+    expect(openProjectDialogMock).toHaveBeenCalledTimes(1)
+    expect(hook.current.batchItems[2]!.status).toBe('imported')
+    expect(loadProjectsMock).toHaveBeenCalled()
+
+    hook.unmount()
+  })
+
+  it('guards stale Fork copy callbacks after dialog close/reopen and supports Continue with another Agent & Register config dir', async () => {
+    const held = makeDiscovered('held-1', { held: true })
+    const unreg = makeDiscovered('unreg-1', {
+      agentId: null,
+      configDir: '/Users/demo/.claude-work',
+      unregisteredConfigDir: true,
+      canRegisterConfigDir: true,
+      suggestedAgentName: 'Claude Work',
+    })
+    const forkDeferred = deferred<SessionSummary>()
+
+    hostAtMock.mockImplementation(
+      (_hostId: unknown, method: string, params: Record<string, unknown>) => {
+        if (method === 'sessions.discoverImportable') {
+          return Promise.resolve({
+            sessions: [held, unreg],
+            projects: [],
+            unregisteredConfigDirs: [],
+            warnings: [],
+            total: 2,
+            nextCursor: null,
+          })
+        }
+        if (method === 'sessions.previewImportable') {
+          return Promise.resolve(makePreview(held))
+        }
+        if (method === 'sessions.import' && params.fork === true) {
+          return forkDeferred.promise
+        }
+        if (method === 'sessions.import' && params.continueWithAgentId === 'codex') {
+          return Promise.resolve(makeSummary('replica-1', '/projects/kettu', 'codex'))
+        }
+        if (method === 'sessions.registerImportConfigDir') {
+          return Promise.resolve({
+            agentId: 'claude-code~work',
+            name: 'Claude Work',
+            configDir: '/Users/demo/.claude-work',
+            alreadyRegistered: false,
+          })
+        }
+        throw new Error(`Unexpected RPC ${method}`)
+      },
+    )
+
+    const onOpenChange = vi.fn()
+    let isOpen = true
+    let reqId = 1
+    const hook = mountHook(() =>
+      useImportSessions({
+        open: isOpen,
+        requestId: reqId,
+        initialScope: 'all',
+        initialProjectPath: projectKettu.path,
+        hostId: null,
+        onOpenChange,
+      }),
+    )
+    await flushMicrotasks()
+
+    // Start Fork copy then cancel & reopen before fork resolves.
+    const forkPromise = hook.current.forkSession(held)
+    hook.current.handleOpenChange(false)
+    isOpen = false
+    hook.rerender()
+
+    onOpenChange.mockClear()
+    isOpen = true
+    reqId = 2
+    hook.rerender()
+    await flushMicrotasks()
+
+    const staleSummary = makeSummary('stale-fork', '/projects/kettu')
+    forkDeferred.resolve(staleSummary)
+    await forkPromise
+    await flushMicrotasks()
+
+    // Stale fork still upserts into store, but NEVER closes the new dialog or navigates away.
+    expect(upsertMock).toHaveBeenCalledWith(staleSummary)
     expect(onOpenChange).not.toHaveBeenCalled()
-    expect(hook.current.failed).toEqual({})
-    expect(hook.current.running).toBe(false)
-    expect(hook.current.busy).toBeNull()
+    expect(openSessionMock).not.toHaveBeenCalled()
 
-    hook.unmount()
-  })
-
-  it('prunes terminal-busy sessions from selection on retry/reload so count is 0 and busy items are never submitted (#7185)', async () => {
-    const imported999 = Array.from({ length: 10 }, (_, idx) =>
-      makeSession(`already-${idx}`, { imported: true }),
-    )
-    let page1Call = 0
-    hostMock.mockImplementation((method: string, params: Record<string, unknown>) => {
-      if (method === 'agents.listSessions') {
-        if (params.cursor === 'page-2') {
-          return Promise.reject(new Error('network blip'))
-        }
-        page1Call += 1
-        if (page1Call === 1) {
-          return Promise.resolve({
-            sessions: [...imported999, makeSession('s-target', { imported: false, held: false })],
-            nextCursor: 'page-2',
-          })
-        }
-        // Retry refreshes page 1: `s-target` is now held by a terminal.
-        return Promise.resolve({
-          sessions: [...imported999, makeSession('s-target', { imported: false, held: true })],
-          nextCursor: 'page-2',
-        })
-      }
-      throw new Error(`Unexpected host call: ${method}`)
-    })
-
-    const hook = mountHook(() =>
-      useImportSessions({ project: projectA, open: true, onOpenChange: vi.fn() }),
-    )
+    // Register isolated config dir refreshes agents & re-discovers.
+    await hook.current.registerConfigDir(unreg)
     await flushMicrotasks()
+    expect(refreshAgentsMock).toHaveBeenCalledTimes(1)
 
-    // Select the only available session on page 1.
-    expect(hook.current.keys).toEqual(['claude-code\ns-target'])
-    hook.current.selectKeys(['claude-code\ns-target'], true)
-    expect(hook.current.toImport).toEqual([{ agentId: 'claude-code', acpSessionId: 's-target' }])
-    expect(
-      selectedCountForAgent('claude-code', hook.current.scopedLists, hook.current.selected),
-    ).toBe(1)
-
-    // Trigger page 2 failure, then click Retry (reload page 1).
-    hook.current.loadMore('claude-code', 'project', 'page-2')
+    // Continue with another Agent (Tier C replica) opens the new session & closes dialog.
+    await hook.current.continueWithAgent(held, 'codex')
     await flushMicrotasks()
-    expect(hook.current.shownList?.error).toBe('network blip')
+    expect(openSessionMock).toHaveBeenCalledWith('replica-1', '/projects/kettu')
+    expect(closeSettingsMock).toHaveBeenCalled()
 
-    hook.current.reload('claude-code', 'project')
-    await flushMicrotasks()
-
-    // Checkbox count, selected Set, per-agent count, sourceCount, and batch submission all drop to 0.
-    expect(hook.current.keys).toEqual([])
-    expect(hook.current.selected.size).toBe(0)
-    expect(
-      selectedCountForAgent('claude-code', hook.current.scopedLists, hook.current.selected),
-    ).toBe(0)
-    expect(sourceCount('claude-code', hook.current.shownList, hook.current.selected, 0)).toEqual({
-      importable: 0,
-      selected: 0,
-      more: true,
-      empty: false,
-    })
-    expect(hook.current.toImport).toEqual([])
-    expect(toastMock).toHaveBeenCalledWith('import.selectionPruned:{"count":1}', undefined, {
-      tone: 'info',
-    })
-
-    // Calling importSelected must be a complete no-op (never submits the held item).
-    const callsBefore = hostMock.mock.calls.length
-    await hook.current.importSelected()
-    expect(hostMock.mock.calls.length).toBe(callsBefore)
-
-    hook.unmount()
-  })
-
-  it('keeps still-selectable sessions and other agents intact while pruning newly busy or imported items on reload (#7185)', async () => {
-    mockAgents = [makeAgent('claude-code', 'Claude Code', true), makeAgent('codex', 'Codex', false)]
-    let claudeLoads = 0
-    const importedCalls: Array<Record<string, unknown>> = []
-
-    hostMock.mockImplementation((method: string, params: Record<string, unknown>) => {
-      if (method === 'agents.listSessions') {
-        if (params.agentId === 'codex') {
-          return Promise.resolve({
-            sessions: [makeSession('codex-1')],
-            nextCursor: null,
-          })
-        }
-        claudeLoads += 1
-        if (claudeLoads === 1) {
-          return Promise.resolve({
-            sessions: [
-              makeSession('c-keep', { imported: false, held: false }),
-              makeSession('c-busy', { imported: false, held: false }),
-              makeSession('c-imported', { imported: false, held: false }),
-            ],
-            nextCursor: null,
-          })
-        }
-        return Promise.resolve({
-          sessions: [
-            makeSession('c-keep', { imported: false, held: false }),
-            makeSession('c-busy', { imported: false, held: true }),
-            makeSession('c-imported', { imported: true, held: false }),
-          ],
-          nextCursor: null,
-        })
-      }
-      if (method === 'sessions.import') {
-        importedCalls.push(params)
-        return Promise.resolve(
-          makeSummary(
-            `ok-${String(params.acpSessionId)}`,
-            projectA.path,
-            params.agentId as AgentId,
-          ),
-        )
-      }
-      throw new Error(`Unexpected host call: ${method}`)
-    })
-
-    const hook = mountHook(() =>
-      useImportSessions({ project: projectA, open: true, onOpenChange: vi.fn() }),
-    )
-    await flushMicrotasks()
-
-    hook.current.selectKeys(
-      ['claude-code\nc-keep', 'claude-code\nc-busy', 'claude-code\nc-imported', 'codex\ncodex-1'],
-      true,
-    )
-    expect(hook.current.toImport).toHaveLength(4)
-
-    // Reload Claude Code only: c-busy becomes held, c-imported becomes imported, c-keep & codex-1 stay selectable.
-    hook.current.reload('claude-code', 'project')
-    await flushMicrotasks()
-
-    expect([...hook.current.selected].sort()).toEqual(['claude-code\nc-keep', 'codex\ncodex-1'])
-    expect(hook.current.toImport).toEqual([
-      { agentId: 'claude-code', acpSessionId: 'c-keep' },
-      { agentId: 'codex', acpSessionId: 'codex-1' },
-    ])
-    expect(toastMock).toHaveBeenCalledWith('import.selectionPruned:{"count":2}', undefined, {
-      tone: 'info',
-    })
-
-    await hook.current.importSelected()
-    expect(importedCalls.map((c) => `${String(c.agentId)}:${String(c.acpSessionId)}`)).toEqual([
-      'claude-code:c-keep',
-      'codex:codex-1',
-    ])
-
-    hook.unmount()
-  })
-
-  it('prunes orphaned page-2 selection on page-1 retry so later pagination does not resurrect it (#7185)', async () => {
-    hostMock.mockImplementation((method: string, params: Record<string, unknown>) => {
-      if (method === 'agents.listSessions') {
-        if (params.cursor === 'page-2') {
-          return Promise.resolve({
-            sessions: [makeSession('s-page-2')],
-            nextCursor: 'page-3',
-          })
-        }
-        if (params.cursor === 'page-3') {
-          return Promise.reject(new Error('timeout'))
-        }
-        return Promise.resolve({
-          sessions: [makeSession('s-page-1')],
-          nextCursor: 'page-2',
-        })
-      }
-      throw new Error(`Unexpected host call: ${method}`)
-    })
-
-    const hook = mountHook(() =>
-      useImportSessions({ project: projectA, open: true, onOpenChange: vi.fn() }),
-    )
-    await flushMicrotasks()
-
-    hook.current.loadMore('claude-code', 'project', 'page-2')
-    await flushMicrotasks()
-    hook.current.selectKeys(['claude-code\ns-page-2'], true)
-    expect(hook.current.toImport).toEqual([{ agentId: 'claude-code', acpSessionId: 's-page-2' }])
-
-    // Page 3 fails -> retry reloads page 1 (which does not include s-page-2).
-    hook.current.loadMore('claude-code', 'project', 'page-3')
-    await flushMicrotasks()
-    hook.current.reload('claude-code', 'project')
-    await flushMicrotasks()
-
-    expect(hook.current.selected.size).toBe(0)
-    expect(hook.current.toImport).toEqual([])
-
-    // Loading page 2 again must NOT silently re-check s-page-2.
-    hook.current.loadMore('claude-code', 'project', 'page-2')
-    await flushMicrotasks()
-    expect(hook.current.selected.has('claude-code\ns-page-2')).toBe(false)
-    expect(hook.current.toImport).toEqual([])
-
-    hook.unmount()
-  })
-
-  it('syncs newly terminal-busy status across project and all scopes on reload so held sessions cannot leak from all scope (#7185)', async () => {
-    let projectLoads = 0
-    hostMock.mockImplementation((method: string, params: Record<string, unknown>) => {
-      if (method === 'agents.listSessions') {
-        if (params.allFolders === true) {
-          // Host skips per-session terminal-hold checks in all-folders mode (`held` omitted).
-          return Promise.resolve({
-            sessions: [
-              makeSession('s-shared', { imported: false, cwd: projectA.path }),
-              makeSession('s-other-folder', { imported: false, cwd: '/projects/elsewhere' }),
-            ],
-            nextCursor: null,
-          })
-        }
-        projectLoads += 1
-        return Promise.resolve({
-          sessions: [
-            makeSession('s-shared', {
-              imported: false,
-              held: projectLoads > 1,
-              cwd: projectA.path,
-            }),
-          ],
-          nextCursor: null,
-        })
-      }
-      throw new Error(`Unexpected host call: ${method}`)
-    })
-
-    const hook = mountHook(() =>
-      useImportSessions({ project: projectA, open: true, onOpenChange: vi.fn() }),
-    )
-    await flushMicrotasks()
-
-    // Switch to all folders so both scopes have `s-shared`, select both items, then return to project.
-    hook.current.changeScope('claude-code', 'all')
-    await flushMicrotasks()
-    hook.current.selectKeys(['claude-code\ns-shared', 'claude-code\ns-other-folder'], true)
-    expect(hook.current.toImport).toHaveLength(2)
-
-    hook.current.changeScope('claude-code', 'project')
-    hook.current.reload('claude-code', 'project')
-    await flushMicrotasks()
-
-    // `s-shared` became held in project scope: pruned from selection AND synced to all scope,
-    // while `s-other-folder` from all scope remains selected.
-    expect([...hook.current.selected]).toEqual(['claude-code\ns-other-folder'])
-    expect(hook.current.toImport).toEqual([
-      { agentId: 'claude-code', acpSessionId: 's-other-folder' },
-    ])
-    expect(
-      hook.current.scopedLists.all['claude-code']?.sessions.find(
-        (s) => s.acpSessionId === 's-shared',
-      )?.held,
-    ).toBe(true)
+    // Empty state CTA navigates to Settings › Import & Migration ('migration').
+    hook.current.openMigrationSettings()
+    expect(openSettingsMock).toHaveBeenCalledWith('migration')
 
     hook.unmount()
   })

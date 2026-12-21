@@ -81,6 +81,10 @@ import { useThemesStore } from '@renderer/stores/themes'
 import { useBrowserExtensionUpdatesStore } from '@renderer/stores/browser-extension-updates'
 import { useUpdatesStore } from '@renderer/stores/updates'
 import { UnsavedGuardHost } from '@renderer/components/unsaved-prompt'
+import {
+  installSessionImportEventBridge,
+  useSessionImportStore,
+} from '@renderer/stores/session-import'
 import { showSearch, useViewStore } from '@renderer/stores/view'
 import { usePathRequest } from '@renderer/web/host-path-request'
 import { useKeyboardShortcuts } from './shortcuts'
@@ -146,6 +150,11 @@ const ShortcutsDialog = lazy(() =>
 )
 const SearchDialog = lazy(() =>
   import('@renderer/features/search/search-dialog').then((m) => ({ default: m.SearchDialog })),
+)
+const ImportSessionsDialog = lazy(() =>
+  import('@renderer/features/sidebar/import-sessions').then((m) => ({
+    default: m.ImportSessionsDialog,
+  })),
 )
 const ArchiveConfirmDialog = lazy(() =>
   import('@renderer/features/sidebar/archive-confirm').then((m) => ({
@@ -246,6 +255,7 @@ export function App() {
   const mediaViewerMounted = useMountedOnce(useViewerStore((s) => s.request !== null))
   const shortcutsMounted = useMountedOnce(useViewStore((s) => s.shortcutsOpen))
   const searchMounted = useMountedOnce(useViewStore((s) => s.searchOpen))
+  const sessionImportMounted = useMountedOnce(useSessionImportStore((s) => s.open))
   const archiveConfirmMounted = useMountedOnce(useArchiveQuestion((s) => s.question !== null))
   const closeTerminalsMounted = useMountedOnce(
     useCloseAllTerminalsQuestion((s) => s.question !== null),
@@ -266,6 +276,7 @@ export function App() {
     usePluginProjectAddsStore((s) => s.asks.length > 0),
   )
   useEffect(loadSiteIcons, [])
+  useEffect(installSessionImportEventBridge, [])
   // Prefetch the Settings JS chunk once startup settles so the first open does not wait on parse,
   // without mounting the modal or injecting Settings stylesheets ahead of time.
   useEffect(() => {
@@ -397,6 +408,11 @@ export function App() {
         {searchMounted && (
           <Suspense fallback={null}>
             <SearchDialog />
+          </Suspense>
+        )}
+        {sessionImportMounted && (
+          <Suspense fallback={null}>
+            <ImportSessionsDialog />
           </Suspense>
         )}
         {archiveConfirmMounted && (

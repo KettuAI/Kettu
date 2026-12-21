@@ -146,7 +146,8 @@ import { HostEmpty, HostHeading, HostStateText, NeedsYouRows } from './host-grou
 import { useNeedsYouRows } from './needs-you-hooks'
 import { useHostLabel } from './host-label'
 import { showsHostAcrossHosts } from './host-pill-model'
-import { ImportSessionsDialog } from './import-sessions'
+import { ImportSessionsButton } from './import-sessions'
+import { openSessionImportDialog } from '@renderer/stores/session-import'
 import { LocateCurrentSessionButton } from './locate-session'
 import { CreateProjectGroupDialog } from './project-group-dialog'
 import { PinnedSortMenuItems, ProjectSortMenuItems } from './project-menu'
@@ -1198,7 +1199,6 @@ export function ActivityPanel() {
   })
 
   // Shared project dialogs (same single-instance pattern as SidebarList).
-  const [importing, setImporting] = useState<{ project: Project; open: boolean } | null>(null)
   const [editing, setEditing] = useState<{ path: string; open: boolean } | null>(null)
   const [archiving, setArchiving] = useState<{
     project: Project
@@ -1212,7 +1212,12 @@ export function ActivityPanel() {
     open: boolean
   } | null>(null)
   const importSessions = useCallback(
-    (project: Project) => setImporting({ project, open: true }),
+    (project: Project) =>
+      openSessionImportDialog({
+        scope: 'project',
+        projectPath: project.path,
+        hostId: hostOfPath(project.path),
+      }),
     [],
   )
   const editProject = useCallback(
@@ -1914,7 +1919,13 @@ export function ActivityPanel() {
                         </Tooltip>
                       )}
                       {!singleHostAway && (
-                        <AddProjectButton hostId={isAllComputers ? null : singleHostId} />
+                        <>
+                          <ImportSessionsButton
+                            hostId={isAllComputers ? null : singleHostId}
+                            className="kettu-ab-tool"
+                          />
+                          <AddProjectButton hostId={isAllComputers ? null : singleHostId} />
+                        </>
                       )}
                     </>
                   )
@@ -2000,13 +2011,6 @@ export function ActivityPanel() {
         <SidebarNotices />
       </div>
 
-      {importing && (
-        <ImportSessionsDialog
-          project={importing.project}
-          open={importing.open}
-          onOpenChange={(open) => setImporting((prev) => (prev ? { ...prev, open } : prev))}
-        />
-      )}
       {editing && editingProject && (
         <EditProjectDialog
           project={editingProject}

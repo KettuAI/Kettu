@@ -5,6 +5,7 @@ import {
   ArrowUpDownIcon,
   FolderAddIcon,
   Gps01Icon,
+  InboxDownloadIcon,
   Layers01Icon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
@@ -183,7 +184,8 @@ import { HostEmpty, HostHeading, HostStateText, NeedsYouGroup } from './host-gro
 import { useHostLabel } from './host-label'
 import { RemoteHostPill } from './host-pill'
 import { resolveRemoteHostPill, showsHostAcrossHosts } from './host-pill-model'
-import { ImportSessionsDialog } from './import-sessions'
+import { ImportSessionsButton } from './import-sessions'
+import { openSessionImportDialog } from '@renderer/stores/session-import'
 import { InsecureCard } from './insecure-card'
 import { RemoteOfferCard } from './remote-offer-card'
 import { useRemoteOffer } from './use-remote-offer'
@@ -412,7 +414,6 @@ export function SidebarList() {
     hasAnyMultiHostPinnedRowMatch ||
     hasAnyMultiHostPinnedTaskMatch
   // One dialog each serves every project; they mount the first time a project asks for them.
-  const [importing, setImporting] = useState<{ project: Project; open: boolean } | null>(null)
   const [editing, setEditing] = useState<{ path: string; open: boolean } | null>(null)
   const [archiving, setArchiving] = useState<{
     project: Project
@@ -426,7 +427,12 @@ export function SidebarList() {
     open: boolean
   } | null>(null)
   const importSessions = useCallback(
-    (project: Project) => setImporting({ project, open: true }),
+    (project: Project) =>
+      openSessionImportDialog({
+        scope: 'project',
+        projectPath: project.path,
+        hostId: hostOfPath(project.path),
+      }),
     [],
   )
   const editProject = useCallback(
@@ -615,13 +621,6 @@ export function SidebarList() {
           </>
         )}
       </div>
-      {importing && (
-        <ImportSessionsDialog
-          project={importing.project}
-          open={importing.open}
-          onOpenChange={(open) => setImporting((prev) => (prev ? { ...prev, open } : prev))}
-        />
-      )}
       {editing && editingProject && (
         <EditProjectDialog
           project={editingProject}
@@ -1186,6 +1185,7 @@ const SingleHostProjects = memo(function SingleHostProjects({
             />
           )}
           <LocateCurrentSessionButton />
+          {!away && <ImportSessionsButton hostId={hostId} />}
           {!away && <AddProjectButton hostId={hostId} />}
         </span>
       )}
@@ -1489,6 +1489,10 @@ const HostSection = memo(function HostSection({
       <DropdownMenuItem onClick={() => openBotEditor(null, { hostId })}>
         <MenuGlyph icon={RoboticIcon} />
         {t('bots:sidebar.newOn')}
+      </DropdownMenuItem>
+      <DropdownMenuItem onClick={() => openSessionImportDialog({ scope: 'all', hostId })}>
+        <MenuGlyph icon={InboxDownloadIcon} />
+        {t('project.importSessions')}
       </DropdownMenuItem>
       <DropdownMenuItem onClick={openProject}>
         <MenuGlyph icon={FolderAddIcon} />
