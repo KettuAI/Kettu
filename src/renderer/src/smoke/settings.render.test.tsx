@@ -1,10 +1,17 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
+import { SETTINGS_SECTIONS } from '@shared/settings-catalog'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { SettingsContent } from '@renderer/features/settings/settings-page'
 import { useClientParts, useSettingsSections } from '@renderer/features/settings/pages'
 import { receiveSshVault } from '@renderer/stores/ssh-vault'
-import { openSettings, type SettingsPart } from '@renderer/stores/view'
+import {
+  openSettings,
+  openSettingsItem,
+  openSettingsRow,
+  useViewStore,
+  type SettingsPart,
+} from '@renderer/stores/view'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 afterEach(() => cleanup())
@@ -17,14 +24,15 @@ function SectionIds({ onIds }: { onIds: (ids: SettingsPart[]) => void }) {
 }
 
 describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (locale) => {
-  it('opens each section without a crash', async () => {
+  it('opens each of the 24 sections and legacy aliases without a crash', async () => {
     applyLanguage(locale)
     seedStores()
 
     let ids: SettingsPart[] = []
     const probe = render(<SectionIds onIds={(found) => (ids = found)} />)
     probe.unmount()
-    expect(ids.length).toBeGreaterThan(10)
+    expect(ids).toEqual([...SETTINGS_SECTIONS])
+    expect(ids).toHaveLength(24)
 
     // Opened as the section list opens one, starting from the first so no earlier run's choice
     // carries over.
@@ -37,6 +45,27 @@ describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (l
         act(() => openSettings(id))
         await settle()
         guard.expectNoCrash(`Settings › ${id}`)
+      }
+      for (const [alias, expectedSection, expectedRow] of [
+        ['bots', 'workflows', 'bots-manage'],
+        ['usage', 'storage', 'from-computer'],
+        ['migration', 'storage', 'migration-orca'],
+      ] as const) {
+        act(() => openSettings(alias))
+        await settle()
+        guard.expectNoCrash(`Settings alias › ${alias}`)
+        expect(useViewStore.getState().settings.section).toBe(expectedSection)
+        expect(document.querySelector(`[data-setting-row="${expectedRow}"]`)).not.toBeNull()
+      }
+      act(() => openSettingsRow('workflows', null, 'workflow-auto'))
+      await settle()
+      guard.expectNoCrash('Settings › workflows › workflow-auto')
+      expect(useViewStore.getState().settings.section).toBe('workflows')
+      expect(document.querySelector('[data-setting-row="workflow-auto"]')).not.toBeNull()
+      for (const sub of ['audit'] as const) {
+        act(() => openSettingsItem('ssh-servers', sub))
+        await settle()
+        guard.expectNoCrash(`Settings › ssh-servers › ${sub}`)
       }
     } finally {
       guard.restore()

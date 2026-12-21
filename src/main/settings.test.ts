@@ -2700,7 +2700,7 @@ describe('prompt cache expiry notice setting', () => {
     ).toBe(false)
 
     const entry = CATALOG['conversation.prompt-cache-expiry-notice']
-    expect(entry.section).toBe('conversation')
+    expect(entry.section).toBe('notifications')
     expect(entry.part).toBe('desktop')
     expect(entry.kind).toBe('switch')
     expect(entry.get?.(DEFAULT_SETTINGS, null)).toBe(true)

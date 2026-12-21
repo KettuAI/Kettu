@@ -26,7 +26,6 @@ import { useHostsStore } from '@renderer/stores/hosts'
 import { activeProjects, useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { closeSettings, openSession, openSettings, useViewStore } from '@renderer/stores/view'
-import type { SettingsPart } from '@shared/settings-catalog'
 import { homeStart } from '@renderer/web/host-path'
 import { askHostPath } from '@renderer/web/host-path-request'
 import {
@@ -1239,10 +1238,10 @@ export function useImportSessions({
     [handleOpenChange, hostId],
   )
 
-  /** Navigates from Empty state to Settings › Import & Migration (`#3451`). */
+  /** Navigates from Empty state to Settings › Storage › Import (`#3451`). */
   const openMigrationSettings = useCallback(() => {
     handleOpenChange(false)
-    openSettings('migration' as unknown as SettingsPart)
+    openSettings('migration')
   }, [handleOpenChange])
 
   const projectDisplayName = useCallback(

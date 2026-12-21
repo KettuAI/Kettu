@@ -34,7 +34,7 @@ function group(id: string, label: string): GroupDef {
 export function useMigrationSection(): SectionDef {
   const { t } = useTranslation('settings')
   const { hostId } = useHostScope()
-  const active = useViewStore((s) => s.settings.open && s.settings.section === 'migration')
+  const active = useViewStore((s) => s.settings.open && s.settings.section === 'storage')
   const hostKey = migrationHostKey(hostId)
   const state = useMigrationStore((s) => s.byHost[hostKey])
 

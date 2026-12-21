@@ -88,7 +88,7 @@
   "migrationStrip": {
     "conjunction": " and ",
     "title": "{{tools}} detected on this computer",
-    "description": "Bring projects, sessions and Bots read-only now or later in Settings › Import & Migration.",
+    "description": "Bring projects, sessions and Bots read-only now or later in Settings › Storage › Import.",
     "notNow": "Not now",
     "migrate": "Migrate…"
   }

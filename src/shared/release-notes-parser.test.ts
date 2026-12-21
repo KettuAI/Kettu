@@ -389,7 +389,9 @@ Group local and remote computers into saved workspaces.
 
   it('maps all seven Settings area names in English and Chinese and returns null for unknown areas', () => {
     expect(resolveReleaseAreaId('Model API')).toBe('model-api')
+    expect(resolveReleaseAreaId('Model providers')).toBe('model-api')
     expect(resolveReleaseAreaId('模型 API')).toBe('model-api')
+    expect(resolveReleaseAreaId('模型服务商')).toBe('model-api')
     expect(resolveReleaseAreaId('Agents')).toBe('agents')
     expect(resolveReleaseAreaId('智能体')).toBe('agents')
     expect(resolveReleaseAreaId('Settings')).toBe('settings')

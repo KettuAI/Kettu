@@ -309,7 +309,7 @@
     "external": {
       "kindNative": "原生订阅",
       "kindPlugin": "插件",
-      "kindProvider": "模型 API",
+      "kindProvider": "模型服务商",
       "mergedCount_other": "已合并 {{count}} 个同账号",
       "includeInRing": "计入主圆环",
       "includeInRingAria": "将 {{source}} 计入侧边栏主圆环与摘要",

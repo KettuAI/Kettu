@@ -564,7 +564,7 @@ Thank you to everyone helping shape Kettu — whether through merged pull reques
 
 - **Feedback & community**: Open an [issue](https://github.com/KettuAI/Kettu/issues/new/choose), join [Discord](https://kettu.sh/discord) / [Telegram (`@KettuAI`)](https://t.me/KettuAI), or get the WeChat group QR at [kettu.sh/community](https://www.kettu.sh/community/).
 - **Contributing**: Community pull requests targeting `dev` are welcome after maintainer review and [CLA](https://github.com/KettuAI/.github/blob/main/CLA.md) signing — see [CONTRIBUTING.md](./CONTRIBUTING.md) ([中文](./CONTRIBUTING.zh-CN.md)), [ROADMAP.md](./ROADMAP.md), and [SECURITY.md](./SECURITY.md).
-- **Support Kettu**: Voluntary tips at [kettu.sh/sponsor](https://www.kettu.sh/sponsor/); Model API & brand partnerships at [kettu.sh/partners](https://www.kettu.sh/partners/) or [hello@kettu.sh](mailto:hello@kettu.sh).
+- **Support Kettu**: Voluntary tips at [kettu.sh/sponsor](https://www.kettu.sh/sponsor/); Model providers & brand partnerships at [kettu.sh/partners](https://www.kettu.sh/partners/) or [hello@kettu.sh](mailto:hello@kettu.sh).
 
 ## Star History
 

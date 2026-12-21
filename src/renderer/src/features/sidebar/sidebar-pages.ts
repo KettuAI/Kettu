@@ -84,8 +84,8 @@ export function setSidebarStyle(style: SidebarStyle): void {
   update({ appearance: { sidebarStyle: style } })
 }
 
-/** Opens the sidebar's group in Settings at a page's row, or at the first page's. */
+/** Opens the sidebar's group in Settings › Layout at a page's row, or at the first page's. */
 export function customizeSidebar(page?: SidebarPage): void {
   const first = useSettingsStore.getState().settings.appearance.sidebarOrder[0]
-  openSettingsRow('appearance', null, pageRow(page ?? first ?? SIDEBAR_PAGES[0]))
+  openSettingsRow('layout', null, pageRow(page ?? first ?? SIDEBAR_PAGES[0]))
 }

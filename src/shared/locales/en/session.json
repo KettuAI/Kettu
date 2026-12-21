@@ -2391,7 +2391,7 @@
       "modeAll": "All allowed models",
       "modePool": "Selected models",
       "modePoolCount": "Selected ({{count}})",
-      "allHint": "Auto may pick any model from agents allowed in Settings › Agents.",
+      "allHint": "Auto may pick any model from agents allowed in Settings › Workflows.",
       "removeCandidate": "Remove {{agent}} · {{model}}",
       "emptyWarning": "No models selected. Auto steps will pause until at least one candidate is added or you switch back to all allowed models.",
       "noneUsableWarning": "None of the selected candidates are currently usable. Enable an agent or allow Auto in Settings, or adjust this pool.",

@@ -144,7 +144,7 @@ export function HostPage({ id }: { id: string }) {
       ) : (
         <>
           <ItemPageHeader
-            back={t('sections.remote')}
+            back={t('sections.hosts')}
             onBack={back}
             item={id}
             icon={null}
@@ -184,7 +184,7 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
   return (
     <>
       <ItemPageHeader
-        back={t('sections.remote')}
+        back={t('sections.hosts')}
         onBack={back}
         item={host.id}
         icon={<DeviceTile large icon={<HostIcon platform={host.platform} />} />}

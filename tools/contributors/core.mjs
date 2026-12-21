@@ -730,7 +730,7 @@ function inferReleaseArea(title) {
       scope === 'model-api' ||
       scope === 'bridge'
     ) {
-      return { en: 'Model API', zh: '模型 API' }
+      return { en: 'Model providers', zh: '模型服务商' }
     }
     if (
       scope === 'agent' ||
@@ -841,9 +841,9 @@ export function renderReleaseNotesTemplate({ entries }) {
     /** @type {Array<['new' | 'improved' | 'fixed', string, string]>} */
     const specs = zh
       ? [
-          ['new', '### 新功能', '- **模型 API** 功能名称：一句话说明 (#123)'],
+          ['new', '### 新功能', '- **模型服务商** 功能名称：一句话说明 (#123)'],
           ['improved', '### 改进', '- **智能体** 改进名称：一句话说明 (#124)'],
-          ['fixed', '### 修复', '- **模型 API** 一句话说明修好了什么 (#125)'],
+          ['fixed', '### 修复', '- **模型服务商** 一句话说明修好了什么 (#125)'],
         ]
       : [
           ['new', '### New', '- **Model API** Entry name: one sentence (#123)'],

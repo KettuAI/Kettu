@@ -73,7 +73,7 @@ export function useWorkflowRows(): RowDef[] {
   ]
   if (!settings) {
     rows.push({
-      id: 'workflow-auto-state',
+      id: 'workflow-auto',
       setting: 'agents.workflow-auto',
       group: autoGroup,
       layout: 'custom',
@@ -83,7 +83,7 @@ export function useWorkflowRows(): RowDef[] {
   }
   if (settings.agents.length === 0) {
     rows.push({
-      id: 'workflow-auto-none',
+      id: 'workflow-auto',
       setting: 'agents.workflow-auto',
       group: autoGroup,
       layout: 'custom',
@@ -97,7 +97,7 @@ export function useWorkflowRows(): RowDef[] {
     return rows
   }
   rows.push({
-    id: 'workflow-auto-pool',
+    id: 'workflow-auto',
     setting: 'agents.workflow-auto',
     item: {
       name: t('agents.workflow.auto.pool.name'),

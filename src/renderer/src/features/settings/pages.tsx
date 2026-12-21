@@ -1,9 +1,9 @@
 import { useMemo, type ReactNode } from 'react'
 import {
-  BotIcon,
   ComputerPhoneSyncIcon,
   ComputerTerminal01Icon,
   HardDriveIcon,
+  LayoutLeftIcon,
   SquareLock02Icon,
   WorkflowSquare03Icon,
 } from '@hugeicons/core-free-icons'
@@ -305,37 +305,58 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     const generalPage: SectionDef = {
       ...general,
       rows: [
+        ...take(general, ['web-lock', 'web-lock-timeout']),
         ...under(group('language', t('general.groups.language')), take(general, ['language'])),
+        ...under(
+          group('startup', t('general.groups.startup')),
+          take(general, ['open-at-login', 'restore', 'auto-resume-after-update']),
+        ),
         ...under(
           // Keeps the note that remote access holds Kettu on in the background.
           {
             ...general.rows.find((r) => r.id === 'background')?.group,
-            id: 'startup',
-            label: t('general.groups.startup'),
+            id: 'window',
+            label: t('general.groups.window'),
           },
-          take(general, [
-            'open-at-login',
-            'restore',
-            'auto-resume-after-update',
-            'background',
-            'confirm-quit',
-          ]),
+          [
+            ...take(appearance, ['always-on-top']),
+            ...take(general, ['background', 'confirm-quit']),
+          ],
         ),
       ],
     }
+
+    const isLayoutRow = (row: RowDef) => row.group?.id === 'sidebar' || row.group?.id === 'toolbar'
 
     const trayRow = take(general, ['tray-icon'])
     const trayStyle = appearance.rows.find((r) => r.id === 'tray-icon-style')
     const appearancePage: SectionDef = {
       ...appearance,
       rows: appearance.rows.flatMap((row) => {
-        if (['conversation-width', 'code-block-wrap', 'code-block-expand'].includes(row.id))
+        if (
+          isLayoutRow(row) ||
+          ['conversation-width', 'code-block-wrap', 'code-block-expand', 'always-on-top'].includes(
+            row.id,
+          )
+        ) {
           return []
+        }
         if (row.id === 'tray-icon-style' && trayStyle?.group) {
           return [...under(trayStyle.group, trayRow), row]
         }
         return [row]
       }),
+    }
+
+    const layoutPage: SectionDef = {
+      id: 'layout',
+      title: t('sections.layout'),
+      description: t('pages.layout'),
+      icon: LayoutLeftIcon,
+      rows: [
+        ...appearance.rows.filter((row) => row.group?.id === 'sidebar'),
+        ...appearance.rows.filter((row) => row.group?.id === 'toolbar'),
+      ],
     }
 
     const display = group('display', t('conversation.groups.display'))
@@ -348,11 +369,13 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
               ...take(general, ['send-key', 'running-send']),
               ...take(conversation, ['restore-prompt-on-cancel', 'restore-attachments-on-cancel']),
               ...take(general, ['new-session-list']),
+              ...take(conversation, ['indicators', 'prompt-suggestions']),
             ])
           : []),
         ...under(display, [
+          ...take(general, ['thought-expand']),
+          ...take(conversation, ['thinking-translation-model']),
           ...take(general, [
-            'thought-expand',
             'auto-expand-tools',
             'auto-expand-depth',
             'auto-collapse-after-turn',
@@ -362,14 +385,13 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
           ...take(appearance, ['conversation-width', 'code-block-wrap', 'code-block-expand']),
         ]),
         ...take(conversation, [
+          'session-titles',
+          'session-title-constraints',
+          'localize-upstream-titles',
           'board-placement',
           'auto-hide-floating-board',
           'new-session-board',
           'guided-questions',
-        ]),
-        ...under(group('prompt-cache', t('conversation.groups.promptCache')), [
-          ...take(general, ['prompt-cache-drop-notice']),
-          ...take(conversation, ['prompt-cache-expiry-notice']),
         ]),
       ],
     }
@@ -426,9 +448,8 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         ...part(remote),
         // What this client connects to: another host's page leaves it out.
         ...here(showSync ? under(group('sync-push', t('sections.sync')), relayPush) : []),
-        ...here(part(hosts)),
       ],
-      [remote, hosts],
+      [remote],
     )
 
     const limits = group('limits', t('agents.groups.limits'))
@@ -463,25 +484,17 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       [agents],
     )
 
+    const botsRows = agents.rows.filter((r) => r.id.startsWith('bots-'))
+    const botsGroup = botsRows[0]?.group ?? group('bots', t('agents.bots.group'))
     const workflowsPage: SectionDef = {
       id: 'workflows',
       title: t('sections.workflows'),
       description: t('pages.workflows', onHost),
       icon: WorkflowSquare03Icon,
-      rows: agents.rows.filter((r) => r.id.startsWith('workflow-')),
-    }
-
-    const botsPage: SectionDef = {
-      id: 'bots',
-      title: t('sections.bots'),
-      description: t('pages.bots', onHost),
-      icon: BotIcon,
       rows: [
-        ...agents.rows.filter((r) => r.id.startsWith('bots-')),
-        ...under(
-          group('work', t('bots.groups.work')),
-          take(conversation, ['auto-archive-finished-bot-work']),
-        ),
+        ...agents.rows.filter((r) => r.id.startsWith('workflow-')),
+        ...botsRows,
+        ...under(botsGroup, take(conversation, ['auto-archive-finished-bot-work'])),
       ],
     }
 
@@ -495,17 +508,13 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       },
       [
         ...under(
-          group('git', git.title, { description: git.description }),
-          take(git, ['git', 'gh', 'fetch']),
+          group('git', t('git.groups.gitAndGithub'), { description: git.description }),
+          take(git, ['git', 'gh', 'fetch', 'autofix-max-failures']),
         ),
-        ...under(
-          worktrees,
-          take(git, ['new-session-workspace', 'worktree-root', 'autofix-max-failures']),
-        ),
+        ...under(worktrees, take(git, ['new-session-workspace', 'worktree-root'])),
         ...headed(terminal.rows, 'terminal', terminal.title),
-        ...part(sshServers, headed(sshServers.rows, 'ssh-servers', sshServers.title)),
       ],
-      [git, terminal, sshServers],
+      [git, terminal],
     )
 
     const permissionsPage = joined(
@@ -568,6 +577,11 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     )
 
     const sessionsGroup = group('sessions', t('storage.groups.sessions'))
+    const importGroup = group('import', t('storage.groups.import'), {
+      description: t('storage.import.description'),
+    })
+    const usageGroup = group('usage', t('storage.groups.usage'))
+    const dangerGroup = group('danger', t('advanced.groups.danger'))
     const storagePage = joined(
       {
         id: 'storage',
@@ -579,13 +593,19 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         linkRow('archived-sessions', 'storage.archived', 'storage', archived, sessionsGroup),
         ...pageRows('storage', archived),
         ...under(sessionsGroup, take(advanced, ['scratch-root', 'scratch-session-subdirs'])),
-        // The space Kettu takes heads itself; the data folder sits under it.
+        ...under(importGroup, without(migration, ['migration-cache'])),
+        ...under(usageGroup, take(usage, ['from-computer', 'token-unit', 'sidebar'])),
+        ...usage.rows.filter((r) => r.id.startsWith('logs-')),
+        // The space Kettu takes heads itself; the data folder and migrator cache sit under it.
         ...take(advanced, ['storage']),
-        ...under(
-          group('space', t('storage.groups.space'), { unlabeled: true }),
-          take(advanced, ['data-folder']),
-        ),
-        ...take(advanced, ['remove-sessions']),
+        ...under(group('space', t('storage.groups.space'), { unlabeled: true }), [
+          ...take(advanced, ['data-folder']),
+          ...take(migration, ['migration-cache']),
+        ]),
+        ...under(dangerGroup, [
+          ...take(usage, ['clear-record']),
+          ...take(advanced, ['remove-sessions']),
+        ]),
       ],
       [archived],
       [archived],
@@ -617,26 +637,26 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       [
         generalPage,
         appearancePage,
+        layoutPage,
         conversationPage,
         notifications,
         shortcuts,
-        accountPage,
         browserPage,
+        accountPage,
+        hosts,
       ],
       [
-        remotePage,
         agentsPage,
         roles,
         harnesses,
         providers,
         memory,
         workflowsPage,
-        botsPage,
         devtoolsPage,
-        permissionsPage,
         artifactsPage,
-        usage,
-        migration,
+        remotePage,
+        sshServers,
+        permissionsPage,
         storagePage,
         advancedPage,
       ],

@@ -1042,19 +1042,19 @@ function useSectionEntries(): SearchEntry[] {
   return useMemo(() => {
     const english = i18n.getFixedT('en', ['settings', 'usage'])
     return SETTINGS_SECTIONS.filter((id) => !(isWeb && id === 'account')).map((id): SearchEntry => {
-      const usage = id === 'usage'
-      const title = usage ? t('usage:settings.title') : t(`settings:sections.${id}`)
-      const inEnglish = usage ? english('usage:settings.title') : english(`settings:sections.${id}`)
-      const description = usage
-        ? t('usage:settings.description')
-        : t(id === 'artifacts' ? 'settings:pages.artifactsSection' : `settings:pages.${id}`)
+      const title = t(`settings:sections.${id}`)
+      const inEnglish = english(`settings:sections.${id}`)
+      const description = t(
+        id === 'artifacts' ? 'settings:pages.artifactsSection' : `settings:pages.${id}`,
+      )
+      const extra = id === 'providers' ? t('settings:providers.keywords') : ''
       return {
         kind: 'section',
         key: `section:${id}`,
         title,
         meta: description,
         trailing: null,
-        haystack: haystackOf(title, inEnglish, description),
+        haystack: haystackOf(title, inEnglish, description, extra),
         at: 0,
         section: id,
       }
