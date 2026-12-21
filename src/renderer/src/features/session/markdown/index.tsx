@@ -14,8 +14,10 @@ export interface MarkdownProps {
   className?: string
   components?: import('streamdown').Components
   remarkPlugins?: import('streamdown').StreamdownProps['remarkPlugins']
-  /** 是否将单个换行符渲染为硬换行；默认 true（适配会话与终端输出），文档预览传 false。 */
+  /** Whether single newlines render as hard breaks; defaults to true for session prose. */
   hardBreaks?: boolean
+  /** Mounts long settled multi-chunk content progressively across frames (`'paused'` holds while hidden). */
+  progressive?: boolean | 'paused'
 }
 
 /** Streamdown, loaded the first time a session shows prose; until then the plain text. */
