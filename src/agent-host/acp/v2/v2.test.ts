@@ -4355,8 +4355,47 @@ describe('DualAcpConnection protocol negotiation', () => {
     const geminiResult = await runWithAgent('gemini')
     expect(geminiResult.live).toEqual([
       `Done:\n${fencedExample}\n${leaked}`,
-      `Whole message.\n${leaked}`,
+      'Whole message.\n' + leaked,
     ])
     expect(geminiResult.replay).toEqual([`Replayed text.\n${leaked}`])
+  })
+
+  it('preserves full PowerShell hook failure command, exit code, and stderr from rawOutput when ACP v2 omits content (#7029)', () => {
+    const state = makeTarget()
+    const fullCommand =
+      'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\\Users\\alice\\hooks\\check-workflow.ps1"'
+    const stderr = 'Execution policy blocked check-workflow.ps1'
+
+    const mapped = mapV2SessionUpdate(
+      {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'v2-hook-fail',
+        title: 'Hook failed: powershell.exe -NoProfile -NonInterac…',
+        kind: 'other',
+        status: 'failed',
+        content: [],
+        rawOutput: {
+          hookEvent: 'PreToolUse',
+          command: fullCommand,
+          exitCode: 1,
+          stderr,
+        },
+      } as unknown as Parameters<typeof mapV2SessionUpdate>[0],
+      state.context(),
+    )
+    state.target.apply(mapped)
+
+    const entry = state.entries()[0]
+    expect(entry).toMatchObject({
+      kind: 'tool',
+      status: 'failed',
+      rawInput: fullCommand,
+    })
+    if (entry?.kind === 'tool') {
+      const markdown = entry.content[0]?.type === 'markdown' ? entry.content[0].markdown : ''
+      expect(markdown).toContain('Hook: PreToolUse')
+      expect(markdown).toContain('Exit code: 1')
+      expect(markdown).toContain(stderr)
+    }
   })
 })

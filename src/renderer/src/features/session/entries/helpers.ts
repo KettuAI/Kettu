@@ -1,5 +1,6 @@
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import { singleLineCommandPreview } from '@shared/command-preview'
+import { parseHookFailureEntry } from '@shared/hook-failure'
 import {
   entryMessageId,
   isDiffContentItem,
@@ -91,12 +92,21 @@ export type ToolLabel = {
  * on, or the agent's own title. A finished call's verb is in the past tense ("Edited", "Ran").
  */
 export function toolLabel(
-  entry: Pick<ToolEntry, 'toolKind' | 'title' | 'locations' | 'rawInput'>,
+  entry: Pick<ToolEntry, 'toolKind' | 'title' | 'locations' | 'rawInput'> &
+    Partial<Pick<ToolEntry, 'status' | 'content'>>,
   projectPath: string,
   done = false,
 ): ToolLabel {
   const mcp = mcpLabel(entry, projectPath, CALL_NAMES) ?? agyLabel(entry, AGY_SESSION_NAME)
   if (mcp) return mcp
+  const hookFailure = parseHookFailureEntry(entry)
+  if (hookFailure) {
+    return {
+      verb: i18n.t('session:tool.hookFailed'),
+      target: hookFailure.summary || null,
+      kind: 'tool',
+    }
+  }
   const verbs = done ? 'session:tool.verbDone' : 'session:tool.verb'
   const fileKind = FILE_KINDS[entry.toolKind]
   const location = entry.locations[0]?.path

@@ -89,7 +89,8 @@
     "copyCommand": "复制命令",
     "showAll": "显示全部",
     "showFullDiff": "显示完整差异",
-    "mcp": "{{server}}：{{tool}}"
+    "mcp": "{{server}}：{{tool}}",
+    "hookFailed": "Hook 失败"
   },
   "kettuTool": {
     "read_kettu_guide": "读取 Kettu 指南",
@@ -2150,7 +2151,8 @@
       "output": "输出",
       "content": "内容",
       "result": "结果",
-      "changes": "更改"
+      "changes": "更改",
+      "details": "详情"
     },
     "exitCode": "退出码 {{code}}",
     "earlierLines_other": "前面 {{count}} 行",

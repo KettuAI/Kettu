@@ -2551,4 +2551,74 @@ describe('entry ID collision isolation across turns and trimmed windows (#5221)'
       locations: [{ path: 'src/app.ts' }],
     })
   })
+
+  it('preserves full PowerShell hook command, exit code, and stderr from rawOutput when failed ACP updates omit content (#7029)', () => {
+    const fullCommand =
+      'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\\Users\\alice\\hooks\\check-workflow.ps1"'
+    const stderr =
+      'File C:\\Users\\alice\\hooks\\check-workflow.ps1 cannot be loaded because running scripts is disabled on this system.'
+    const mapped = run([
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'hook-fail-1',
+        title: 'Hook failed: powershell.exe -NoProfile -NonInterac…',
+        kind: 'other',
+        status: 'failed',
+        locations: [],
+        content: [],
+        rawOutput: {
+          hookEvent: 'PreToolUse',
+          command: fullCommand,
+          exitCode: 1,
+          stderr,
+          stdout: 'hook init',
+        },
+      },
+    ])
+
+    const entry = mapped.thread.byId['t:hook-fail-1']
+    expect(entry).toMatchObject({
+      kind: 'tool',
+      status: 'failed',
+      rawInput: fullCommand,
+    })
+    if (entry?.kind === 'tool') {
+      const markdown = entry.content[0]?.type === 'markdown' ? entry.content[0].markdown : ''
+      expect(markdown).toContain('Hook: PreToolUse')
+      expect(markdown).toContain('Exit code: 1')
+      expect(markdown).toContain(stderr)
+      expect(markdown).toContain('hook init')
+    }
+  })
+
+  it('promotes string rawOutput on failed tool_call_update without overwriting explicit content (#7029)', () => {
+    const mapped = run([
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'fail-str',
+        title: 'Hook failed: powershell.exe -NoProfile -NonInteractive -Command "exit 1"',
+        kind: 'other',
+        status: 'failed',
+        rawOutput: 'powershell.exe exited with code 1: access denied',
+      },
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'fail-explicit',
+        title: 'Hook failed: check.ps1',
+        kind: 'other',
+        status: 'failed',
+        content: [{ type: 'content', content: { type: 'text', text: 'explicit stderr' } }],
+        rawOutput: 'ignored fallback',
+      },
+    ])
+
+    expect(mapped.thread.byId['t:fail-str']).toMatchObject({
+      status: 'failed',
+      content: [{ type: 'markdown', markdown: 'powershell.exe exited with code 1: access denied' }],
+    })
+    expect(mapped.thread.byId['t:fail-explicit']).toMatchObject({
+      status: 'failed',
+      content: [{ type: 'markdown', markdown: 'explicit stderr' }],
+    })
+  })
 })
