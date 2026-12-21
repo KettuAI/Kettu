@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -5705,6 +5705,38 @@ describe('notifications.botWork setting (#5503)', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+  })
+
+  it('turns Usage on this computer on once for a file from before it defaulted to on', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-usage-logs-'))
+    const file = join(dir, 'settings.json')
+    const base = {
+      version: 1,
+      agentRegistrationVersion: 1,
+      remoteDirectVersion: 1,
+      startedSessionsLimitsVersion: 1,
+      initialSetup: { done: true },
+      onboarding: { done: true, step: 'welcome' },
+    }
+    try {
+      await writeFile(file, JSON.stringify({ ...base, usage: { fromComputer: false } }), 'utf8')
+      const migrated = await SettingsStore.load(dir)
+      expect(migrated.get().usage.fromComputer).toBe(true)
+      expect(migrated.get().usageLogsVersion).toBe(1)
+      await migrated.flush()
+      expect(JSON.parse(await readFile(file, 'utf8')).usageLogsVersion).toBe(1)
+
+      // Once marked, an owner's own choice to turn it off again stays.
+      await writeFile(
+        file,
+        JSON.stringify({ ...base, usageLogsVersion: 1, usage: { fromComputer: false } }),
+        'utf8',
+      )
+      expect((await SettingsStore.load(dir)).get().usage.fromComputer).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+    expect(DEFAULT_SETTINGS.usage.fromComputer).toBe(true)
   })
 
   it('loads persisted settings referencing retired harn without quarantine, clears defaultAgent, and skips it on first start (#7461)', async () => {

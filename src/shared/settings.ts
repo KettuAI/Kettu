@@ -255,6 +255,8 @@ export interface SettingsFile {
   remoteDirectVersion?: 1
   /** Set once legacy default startedSessions limits (working: 3, reports: 10) were migrated to unlimited. */
   startedSessionsLimitsVersion?: 1
+  /** Set once Usage on this computer was turned on for a file from when it defaulted to off. */
+  usageLogsVersion?: 1
   initialSetup: InitialSetup
   general: {
     language: LanguageSetting
@@ -1093,6 +1095,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   agentRegistrationVersion: 1,
   remoteDirectVersion: 1,
   startedSessionsLimitsVersion: 1,
+  usageLogsVersion: 1,
   initialSetup: { done: false },
   general: {
     language: 'system',
@@ -1233,7 +1236,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   privacy: { hideAccount: false },
   diagnostics: { verboseUntil: null },
   usage: {
-    fromComputer: false,
+    fromComputer: true,
     sidebar: 'today',
     limits: 'used',
     tokenUnit: 'locale',

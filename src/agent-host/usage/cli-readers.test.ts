@@ -14,6 +14,7 @@ import { codexReader } from './readers/codex'
 import { copilotReader } from './readers/copilot'
 import { deepseekReader, scanZstdFrames } from './readers/deepseek'
 import { geminiReader, parseGeminiSessionDocument } from './readers/gemini'
+import { grokReader } from './readers/grok'
 import { kimiReader } from './readers/kimi'
 import { minimaxReader } from './readers/minimax'
 import { ompReader } from './readers/omp'
@@ -1117,5 +1118,97 @@ describe('Qoder and Qoder CN readers (#8436)', () => {
       output: 150,
       cacheRead: 400,
     })
+  })
+})
+
+describe('Grok CLI session updates', () => {
+  function turnCompleted(sessionId: string, promptId: string, input: number, cached: number) {
+    return JSON.stringify({
+      timestamp: 1789788512,
+      method: '_x.ai/session/update',
+      params: {
+        sessionId,
+        update: {
+          sessionUpdate: 'turn_completed',
+          prompt_id: promptId,
+          usage: {
+            inputTokens: input,
+            outputTokens: 66,
+            cachedReadTokens: cached,
+            reasoningTokens: 32,
+            costUsdTicks: 139270800,
+            modelUsage: {
+              'grok-4.6-build': {
+                inputTokens: input,
+                outputTokens: 66,
+                cachedReadTokens: cached,
+                reasoningTokens: 32,
+                costUsdTicks: 139270800,
+              },
+            },
+          },
+        },
+      },
+    })
+  }
+
+  it('reads turn_completed updates of TUI sessions under their encoded working folder', async () => {
+    const home = tempDir()
+    const sessionDir = path.join(
+      home,
+      '.grok',
+      'sessions',
+      encodeURIComponent('/repo/grok'),
+      '01a0b7b5-36cb-7451-ac97-1a4f26ae8ea5',
+    )
+    mkdirSync(sessionDir, { recursive: true })
+    const updates = path.join(sessionDir, 'updates.jsonl')
+    const progress = JSON.stringify({
+      method: '_x.ai/session/update',
+      params: { update: { sessionUpdate: 'agent_message_chunk', usage: { inputTokens: 9 } } },
+    })
+    writeFileSync(
+      updates,
+      [progress, turnCompleted('01a0b7b5-36cb-7451-ac97-1a4f26ae8ea5', 'p1', 20379, 128)].join(
+        '\n',
+      ) + '\n',
+    )
+    // A usage.json beside it misses the first prompt, so the updates win.
+    writeFileSync(path.join(sessionDir, 'usage.json'), JSON.stringify({ turns: [] }))
+
+    const first = createScanContext(home)
+    expect(await grokReader.scan(first.ctx)).toBe(true)
+    expect(first.rows).toHaveLength(1)
+    expect(first.rows[0]).toMatchObject({
+      key: 'grok:01a0b7b5-36cb-7451-ac97-1a4f26ae8ea5:p1:grok-4.6-build',
+      sessionId: '01a0b7b5-36cb-7451-ac97-1a4f26ae8ea5',
+      project: '/repo/grok',
+      model: 'grok-4.6-build',
+      at: 1789788512000,
+      input: 20251,
+      output: 66,
+      reasoning: null,
+      cacheRead: 128,
+      cacheWrite: 0,
+    })
+    expect(first.rows[0]!.cost).toBeCloseTo(0.01392708, 8)
+
+    // The next prompt is read from the cursor on; the first is not counted again.
+    appendFileSync(
+      updates,
+      turnCompleted('01a0b7b5-36cb-7451-ac97-1a4f26ae8ea5', 'p2', 500, 0) + '\n',
+    )
+    const second = createScanContext(home)
+    for (const [id, cursor] of first.cursors) second.cursors.set(id, cursor)
+    await grokReader.scan(second.ctx)
+    expect(second.rows.map((row) => row.key)).toEqual([
+      'grok:01a0b7b5-36cb-7451-ac97-1a4f26ae8ea5:p2:grok-4.6-build',
+    ])
+  })
+
+  it('finds nothing when the Grok home has no sessions', async () => {
+    const home = tempDir()
+    const { ctx } = createScanContext(home)
+    expect(await grokReader.scan(ctx)).toBe(false)
   })
 })

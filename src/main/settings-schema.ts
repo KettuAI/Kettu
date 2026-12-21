@@ -3227,6 +3227,9 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
   if (raw.startedSessionsLimitsVersion !== undefined && raw.startedSessionsLimitsVersion !== 1) {
     problems.push('"startedSessionsLimitsVersion" must be 1')
   }
+  if (raw.usageLogsVersion !== undefined && raw.usageLogsVersion !== 1) {
+    problems.push('"usageLogsVersion" must be 1')
+  }
   for (const section of FIELD_SECTIONS) {
     const value = raw[section]
     if (value === undefined) continue
@@ -4004,6 +4007,7 @@ const SETTINGS_MARKERS: ReadonlySet<string> = new Set([
   'agentRegistrationVersion',
   'remoteDirectVersion',
   'startedSessionsLimitsVersion',
+  'usageLogsVersion',
 ])
 
 function isSection(key: keyof SettingsFile): key is SettingsSection {
@@ -4012,7 +4016,11 @@ function isSection(key: keyof SettingsFile): key is SettingsSection {
 
 export type SettingsSection = Exclude<
   keyof SettingsFile,
-  'version' | 'agentRegistrationVersion' | 'remoteDirectVersion' | 'startedSessionsLimitsVersion'
+  | 'version'
+  | 'agentRegistrationVersion'
+  | 'remoteDirectVersion'
+  | 'startedSessionsLimitsVersion'
+  | 'usageLogsVersion'
 >
 
 /** The sections whose values differ, so each consumer is told only about what it uses. */

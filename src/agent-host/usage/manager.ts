@@ -127,6 +127,8 @@ export class UsageManager {
   private scanning: Promise<Error | null> | null = null
   /** Turning the setting off cancelled `scanning`, so a full scan follows it instead of joining. */
   private scanCancelled = false
+  /** The agents of the scan queued last while it waits to start; later asks for agents join it. */
+  private waitingAgents: Set<AgentId> | null = null
   private stopped = false
   /** The environments the locations are shown with, by agent; the readers see the same ones. */
   private envs: Partial<Record<AgentId, Record<string, string | undefined>>> = {}
@@ -601,13 +603,22 @@ export class UsageManager {
     }
     // A full scan asked for while one runs joins it; a scan of chosen agents follows it.
     if (this.scanning && !agents && !this.scanCancelled) return this.scanning
+    // Agents asked for while a scan of chosen agents still waits join that one, so a burst of
+    // log writes during a long import queues one scan instead of one per quiet moment.
+    if (agents && this.scanning && this.waitingAgents && !this.scanCancelled) {
+      for (const id of agents) this.waitingAgents.add(id)
+      return this.scanning
+    }
     this.scanCancelled = false
+    const wanted = agents ? new Set(agents) : null
+    this.waitingAgents = wanted
     const run = (this.scanning ?? Promise.resolve(null))
       .then(async () => {
+        if (this.waitingAgents === wanted) this.waitingAgents = null
         // The setting may have been turned off while this scan waited for the one before.
         if (!this.fromComputer || this.stopped) return null
-        const requested = agents
-          ? agents.filter((id) => this.readerById.has(id))
+        const requested = wanted
+          ? [...wanted].filter((id) => this.readerById.has(id))
           : this.activeReaders.map((r) => r.agentId)
         if (requested.length === 0) return null
         const diff = await this.readEnvs(requested)
@@ -846,11 +857,10 @@ export class UsageManager {
 
     const state = this.logs.get(agentId)
     if (state) {
+      // A folder that holds no usage (another layout, or a version that logs zeros) must not
+      // hide the turns Kettu recorded itself, so the logs count only once they gave a row.
       // Before this run's first scan, or after a scan failure, logs imported earlier still count.
-      if (state.found === null) {
-        return this.stats.some((s) => s.agentId === agentId && s.source === 'log')
-      }
-      return state.found
+      return state.found !== false && this.hasLogRows(agentId)
     }
     const base = harnessOf(agentId)
     if (base === agentId) return false
@@ -858,13 +868,26 @@ export class UsageManager {
     const baseReader = this.readerById.get(base)
     if (!baseReader) return false
     // Removed dynamic instances keep counting previously imported logs regardless of default logs.
-    if (baseReader.forAgent) {
-      return this.stats.some((s) => s.agentId === agentId && s.source === 'log')
-    }
+    if (baseReader.forAgent) return this.hasLogRows(agentId)
     // Shared-reader added accounts (e.g. antigravity~*) count from logs while the base reader is active.
     const baseState = this.logs.get(base)
     if (!baseState || baseState.found === false) return false
-    return this.stats.some((s) => s.agentId === agentId && s.source === 'log')
+    return this.hasLogRows(agentId)
+  }
+
+  private hasLogRows(agentId: AgentId): boolean {
+    const harness = harnessOf(agentId)
+    const reader = this.readerById.get(agentId) ?? this.readerById.get(harness)
+    // A reader shared by a harness's accounts files each row under the account it belongs to, so
+    // any account's rows show the logs are read, and a turn Kettu ran under another account
+    // already has its row there.
+    const shared = reader !== undefined && !reader.forAgent
+    return this.stats.some(
+      (s) =>
+        s.source === 'log' &&
+        s.rows > 0 &&
+        (s.agentId === agentId || (shared && harnessOf(s.agentId) === harness)),
+    )
   }
 
   async summary(
