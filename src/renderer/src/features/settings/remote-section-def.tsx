@@ -26,6 +26,7 @@ import {
 } from './remote-data-section'
 import { DirectSwitch, DirectWebSwitch, DiscoverableSwitch, MeasureRelays } from './remote-relay'
 import { DevicesCliGuide } from './remote-cli-guide'
+import { ExpandTopology, TopologyCard } from '../topology/topology-card'
 import { useWebRemoteAdmin } from './remote-web-admin'
 import { RelayCard, RelayNote } from './remote-relay-choice'
 import { relayInUse } from './relay-text'
@@ -99,6 +100,19 @@ export function useRemoteSection(): SectionDef {
       </>
     ),
   })
+  const topologyGroup = group('topology', t('remote.topology.group'), {
+    description: t('remote.topology.description'),
+    actions: <ExpandTopology />,
+    note: <GroupNote>{t('remote.topology.hint')}</GroupNote>,
+    card: () => <TopologyCard />,
+  })
+  const topologyRow: RowDef = {
+    id: 'topology',
+    setting: 'remote.topology',
+    group: topologyGroup,
+    layout: 'custom',
+    render: () => null,
+  }
   const switchRow: RowDef = {
     id: 'remote',
     setting: 'remote.remote',
@@ -169,7 +183,9 @@ export function useRemoteSection(): SectionDef {
   ]
   // Off, the devices are still listed to rename and remove; only adding one waits.
   if (!enabled) {
-    const topRows = remoteDesktopRow ? [switchRow, remoteDesktopRow] : [switchRow]
+    const topRows = remoteDesktopRow
+      ? [topologyRow, switchRow, remoteDesktopRow]
+      : [topologyRow, switchRow]
     return { ...base, rows: devices.length > 0 ? [...topRows, ...deviceRows] : topRows }
   }
   const direct = group('direct', t('remote.direct.group'))
@@ -213,6 +229,7 @@ export function useRemoteSection(): SectionDef {
       ) : undefined,
   })
   const rows: RowDef[] = [
+    topologyRow,
     switchRow,
     {
       id: 'host-name',

@@ -234,6 +234,7 @@ import {
 import { checkRelayHere, createPinnedRelayFetch } from '../remote-host/relay-net'
 import { accessKeyEnd, relayComboInit } from '@shared/remote/own-relay'
 import { relayReport } from '@shared/remote/status'
+import { withSessions } from '@shared/remote/sessions'
 import { EXIT_FLUSH_OPTIONS, flushBeforeExit, readJsonFile } from './json-file'
 import { MarketKeys, marketKeysFile } from './market-keys'
 import { SshAuditLog, sshAuditFile } from './ssh-audit'
@@ -1966,6 +1967,7 @@ async function start(): Promise<void> {
       systemName: hostname(),
       devices: remoteHost.devices,
       online: status?.online ?? [],
+      ...withSessions(status?.sessions),
       plainTextKey: status?.plainTextKey ?? false,
       direct: status?.direct ?? { state: 'off' },
       relay: relayReport({

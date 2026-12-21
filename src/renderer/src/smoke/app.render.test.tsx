@@ -3,14 +3,17 @@ import { afterEach, describe, it } from 'vitest'
 import type { DiscoveredImportSession, SessionImportPreview } from '@shared/session-import'
 import { SIDEBAR_PAGES } from '@shared/settings'
 import { SIDEBAR_STYLES } from '@shared/sidebar-style'
+import { computerNodeId, deviceNodeId, relayNodeId } from '@shared/remote/topology'
 import { newSession } from '@renderer/app/actions'
 import { Root } from '@renderer/app/root'
 import { ImportSessionsDialog } from '@renderer/features/sidebar/import-sessions'
 import { OPEN_PAGE } from '@renderer/features/sidebar/sidebar-pages'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { closeSessionImportDialog, openSessionImportDialog } from '@renderer/stores/session-import'
+import { useRemoteStore } from '@renderer/stores/remote'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { mountGuard, seedStores, settle } from './fixtures'
+import { closeTopology, openTopology, useTopologyStore } from '@renderer/stores/topology'
+import { mountGuard, seedStores, seedTopology, settle } from './fixtures'
 
 afterEach(() => {
   closeSessionImportDialog()
@@ -48,6 +51,30 @@ describe.each(RUNS)('App shell mounts every page (%s, %s sidebar)', (locale, sty
       await settle()
       guard.expectNoCrash('App › Import sessions dialog')
       act(() => closeSessionImportDialog())
+      await settle()
+      seedTopology()
+      act(() => openTopology())
+      await settle()
+      guard.expectNoCrash('App › Network topology')
+      for (const select of [
+        deviceNodeId('phone'),
+        relayNodeId('https://hz.relay.example'),
+        computerNodeId('studio'),
+        deviceNodeId('old-tablet'),
+      ]) {
+        act(() => useTopologyStore.setState({ select }))
+        await settle()
+        guard.expectNoCrash(`App › Network topology › ${select}`)
+      }
+      act(() => useTopologyStore.setState({ scope: 'fleet', select: null, showStandby: true }))
+      await settle()
+      guard.expectNoCrash('App › Network topology › All computers')
+      act(() => closeTopology())
+      useRemoteStore.setState({ status: null })
+      act(() => openTopology())
+      await settle()
+      guard.expectNoCrash('App › Network topology › empty')
+      act(() => closeTopology())
       await settle()
     } finally {
       guard.restore()

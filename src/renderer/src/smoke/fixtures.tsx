@@ -10,6 +10,7 @@ import type { AgentId, HarnessId } from '@shared/thread'
 import { useAgentsStore } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
+import { useRemoteStore } from '@renderer/stores/remote'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -243,6 +244,88 @@ export function seedStores(): void {
     },
   })
   useBotsStore.setState({ byId: { 'release-bot': bot('release-bot') }, loaded: true, error: null })
+}
+
+/** A computer with devices connected over every kind of path, for Network topology. */
+export function seedTopology(): void {
+  const device = (id: string, name: string, kind: string, platform: string) => ({
+    id,
+    publicKey: 'pk',
+    name,
+    kind,
+    platform,
+    model: '',
+    addedAt: NOW - 86_400_000,
+    lastConnectedAt: NOW - 60_000,
+    account: null,
+  })
+  useRemoteStore.setState({
+    status: {
+      state: 'on',
+      hostName: 'This Mac',
+      systemName: 'This Mac',
+      devices: [
+        device('phone', 'Phone', 'ios', 'iOS 27.2'),
+        device('browser', 'Chrome', 'web', 'macOS'),
+        device('pixel', 'Pixel', 'android', 'Android 16'),
+        device('old-tablet', 'Tablet', 'ios', 'iPadOS 27.2'),
+      ],
+      online: ['phone', 'browser', 'pixel'],
+      sessions: [
+        {
+          device: 'phone',
+          via: 'official-relay',
+          relay: 'https://hz.relay.example',
+          rtt: 18,
+          since: NOW - 7_200_000,
+          bytesIn: 410_000,
+          bytesOut: 3_200_000,
+          standby: { via: 'community-relay', relay: 'https://hk.relay.example' },
+        },
+        {
+          device: 'browser',
+          via: 'direct',
+          address: '100.84.12.7',
+          rtt: 9,
+          since: NOW - 2_400_000,
+          bytesIn: 1_100_000,
+          bytesOut: 12_600_000,
+        },
+        {
+          device: 'pixel',
+          via: 'p2p',
+          rtt: null,
+          since: NOW - 1_000_000,
+          bytesIn: 96_000,
+          bytesOut: 860_000,
+          standby: { via: 'community-relay', relay: 'https://hk.relay.example' },
+        },
+      ],
+      plainTextKey: false,
+      direct: { state: 'off' },
+      relay: {
+        state: 'on',
+        relays: [
+          {
+            id: 'hz',
+            url: 'https://hz.relay.example',
+            name: 'Hangzhou 3',
+            group: 'official',
+            connection: { state: 'connected' },
+            rtt: 18,
+          },
+          {
+            id: 'hk',
+            url: 'https://hk.relay.example',
+            name: 'Hong Kong 2',
+            group: 'community',
+            connection: { state: 'retrying', error: 'no_answer' },
+            rtt: 34,
+          },
+        ],
+      },
+    },
+  })
 }
 
 /** Lets lazy views load, effects run and the renders they cause finish. */

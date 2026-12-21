@@ -303,6 +303,7 @@ export class DirectListener {
     this.options.server.accept(
       directTransport(socket, settle),
       address && isLanRemoteAddress(address) ? 'lan-direct' : 'direct',
+      address ? { address } : {},
     )
   }
 

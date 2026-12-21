@@ -1162,5 +1162,8 @@
       "desktop": "other computer",
       "daemon": "other computer"
     }
+  },
+  "topology": {
+    "open": "Open Network topology"
   }
 }

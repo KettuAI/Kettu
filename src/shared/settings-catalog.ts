@@ -3427,6 +3427,16 @@ const ENTRIES = {
   },
 
   // ---- Remote access
+  'remote.topology': {
+    section: 'remote',
+    row: 'topology',
+    group: 'remote.topology.group',
+    name: 'remote.topology.group',
+    description: 'remote.topology.description',
+    keywords: 'remote.topology.keywords',
+    part: 'host',
+    kind: 'info',
+  },
   'remote.remote': {
     section: 'remote',
     row: 'remote',

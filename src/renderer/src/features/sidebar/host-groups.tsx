@@ -20,6 +20,7 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { computerNodeId } from '@shared/remote/topology'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { prefetchRemoteDesktopHostStatus } from '@renderer/features/remote-desktop/remote-desktop-client'
 import { HostIcon, OnlineDot } from '@renderer/features/settings/remote-parts'
@@ -30,6 +31,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { isAway, useHostsStore, useOtherHost, type OtherHost } from '@renderer/stores/hosts'
 import { hostGroup } from '@renderer/stores/sessions'
+import { openTopology } from '@renderer/stores/topology'
 import { useHostLabel } from './host-label'
 import { showsHostAcrossHosts } from './host-pill-model'
 import { useNeedsYouRows } from './needs-you-hooks'
@@ -138,7 +140,17 @@ export const HostHeading = memo(function HostHeading({
   const [addMounted, setAddMounted] = useState(false)
   if (addOpen && !addMounted) setAddMounted(true)
   const state = host ? (
-    <span className="kettu-host-label__state">
+    <span
+      className="kettu-host-label__state"
+      data-opens-topology=""
+      title={t('topology.open')}
+      onClick={(event) => {
+        // The connection's state opens Network topology at this computer, not the group.
+        event.preventDefault()
+        event.stopPropagation()
+        openTopology({ select: computerNodeId(host.id) })
+      }}
+    >
       <HostStateText host={host} />
     </span>
   ) : null

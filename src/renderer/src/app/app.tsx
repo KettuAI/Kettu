@@ -78,6 +78,7 @@ import { useMigrationStore } from '@renderer/stores/migration'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { usePluginProjectAddsStore } from '@renderer/stores/plugin-project-adds'
 import { useReportStore } from '@renderer/stores/report'
+import { useTopologyStore } from '@renderer/stores/topology'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import { useSharingStore } from '@renderer/stores/sharing'
 import { useSignInsStore } from '@renderer/stores/sign-ins'
@@ -191,6 +192,11 @@ const WorktreeSettingsDialog = lazy(() =>
     default: m.WorktreeSettingsDialog,
   })),
 )
+const TopologyOverlay = lazy(() =>
+  import('@renderer/features/topology/topology-overlay').then((m) => ({
+    default: m.TopologyOverlay,
+  })),
+)
 const ReportDialog = lazy(() =>
   import('@renderer/features/report/report-dialog').then((m) => ({ default: m.ReportDialog })),
 )
@@ -278,6 +284,7 @@ export function App() {
   const removeWorktreeMounted = useMountedOnce(useWorktreeRemoval((s) => s.question !== null))
   const worktreeSettingsMounted = useMountedOnce(useWorktreeSettings((s) => s.shown !== null))
   const reportDialogMounted = useMountedOnce(useReportStore((s) => s.dialog !== null))
+  const topologyMounted = useMountedOnce(useTopologyStore((s) => s.open))
   const signInsMounted = useMountedOnce(useSignInsStore((s) => !isWeb && s.dialog !== null))
   const gitDialogsMounted = useMountedOnce(useGitStore((s) => Object.keys(s.dialogs).length > 0))
   const migrationWizardMounted = useMountedOnce(useMigrationStore((s) => s.wizard !== null))
@@ -477,6 +484,11 @@ export function App() {
         {reportDialogMounted && (
           <Suspense fallback={null}>
             <ReportDialog />
+          </Suspense>
+        )}
+        {topologyMounted && (
+          <Suspense fallback={null}>
+            <TopologyOverlay />
           </Suspense>
         )}
         {/* Kettu's browser, which sign-ins are brought into, runs in the desktop app alone. */}

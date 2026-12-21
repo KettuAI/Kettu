@@ -365,6 +365,21 @@
      tile. Each reaches 3:1 on the page; the tint, which follows it, fills a chosen tile. */
   --control-on: #0060e2;
   --control-on-tint: color-mix(in srgb, var(--control-on) 7%, transparent);
+  /* Network topology: one color per connection path, a line's and its label's, and the canvas. */
+  --topo-direct: #12804f;
+  --topo-p2p: #087d8c;
+  --topo-ssh: #4a5160;
+  --topo-own: #6b3fe0;
+  --topo-official: #0a64e0;
+  --topo-community: #5f6e8a;
+  --topo-main: #6d727b;
+  --topo-fail: #c4372f;
+  --topo-canvas: #fafafb;
+  --topo-dots: rgb(0 0 0 / 7.5%);
+  --topo-cloud: rgb(10 100 224 / 3.5%);
+  --topo-cloud-line: rgb(10 100 224 / 14%);
+  --topo-ring: rgb(0 0 0 / 9%);
+  --topo-node-shadow: 0 1px 2px rgb(0 0 0 / 5%), 0 6px 16px -8px rgb(0 0 0 / 14%);
   /* A commented passage in the thread, at rest and while its row is pointed at, and its number:
      blue, which no other ground behind thread text uses. The number is opaque so the passage's
      tint does not deepen under it. */
@@ -1253,6 +1268,21 @@
 
     --control-on: #5b9aff;
     --control-on-tint: color-mix(in srgb, var(--control-on) 11%, transparent);
+    /* Network topology: one color per connection path, a line's and its label's, and the canvas. */
+    --topo-direct: #3fbf86;
+    --topo-p2p: #35c4d2;
+    --topo-ssh: #b3bac6;
+    --topo-own: #a68bff;
+    --topo-official: #5b9aff;
+    --topo-community: #8d9ab3;
+    --topo-main: #8c9097;
+    --topo-fail: #f0736a;
+    --topo-canvas: #19191b;
+    --topo-dots: rgb(255 255 255 / 6%);
+    --topo-cloud: rgb(91 154 255 / 5%);
+    --topo-cloud-line: rgb(91 154 255 / 18%);
+    --topo-ring: rgb(255 255 255 / 10%);
+    --topo-node-shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 8px 20px -8px rgb(0 0 0 / 60%);
     /* The commented passage and its number, a step stronger. */
     --comment-mark: color-mix(in srgb, var(--control-on) 22%, transparent);
     --comment-mark-hover: color-mix(in srgb, var(--control-on) 36%, transparent);
@@ -1901,6 +1931,21 @@
 
   --control-on: #5b9aff;
   --control-on-tint: color-mix(in srgb, var(--control-on) 11%, transparent);
+  /* Network topology: one color per connection path, a line's and its label's, and the canvas. */
+  --topo-direct: #3fbf86;
+  --topo-p2p: #35c4d2;
+  --topo-ssh: #b3bac6;
+  --topo-own: #a68bff;
+  --topo-official: #5b9aff;
+  --topo-community: #8d9ab3;
+  --topo-main: #8c9097;
+  --topo-fail: #f0736a;
+  --topo-canvas: #19191b;
+  --topo-dots: rgb(255 255 255 / 6%);
+  --topo-cloud: rgb(91 154 255 / 5%);
+  --topo-cloud-line: rgb(91 154 255 / 18%);
+  --topo-ring: rgb(255 255 255 / 10%);
+  --topo-node-shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 8px 20px -8px rgb(0 0 0 / 60%);
   /* The commented passage and its number, a step stronger. */
   --comment-mark: color-mix(in srgb, var(--control-on) 22%, transparent);
   --comment-mark-hover: color-mix(in srgb, var(--control-on) 36%, transparent);
