@@ -211,6 +211,7 @@ export function QuotaSummaryTile({
   onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void
 }) {
   const { t } = useTranslation('usage')
+  const view = useLimitView()
   const { summary, summaryCards: cards, now } = quota
 
   let num: ReactNode
@@ -333,7 +334,7 @@ export function QuotaSummaryTile({
     viz = (
       <span className="k-u-clus">
         {shown.map((item) => (
-          <MiniAccountRing key={item.key} model={item} view="used" now={now} />
+          <MiniAccountRing key={item.key} model={item} view={view} now={now} />
         ))}
         {extra > 0 && <span className="k-u-clus__more">+{extra}</span>}
       </span>
