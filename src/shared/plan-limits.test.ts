@@ -34,6 +34,7 @@ import {
   selectActiveModelLimit,
   shortLimitScope,
   shownPercent,
+  showsPlanLimitsForAccount,
   summarizeAgentPlanLimits,
   windowParts,
   type CompactWindowTextCatalog,
@@ -1721,5 +1722,30 @@ describe('resource_pack and org_resource_pack windows (#5793)', () => {
       'org_resource_pack',
     )
     expect(holdingLimit([coveredMonthly, oldDepletedPack, orgPack], undefined, NOW)).toBeNull()
+  })
+})
+
+describe('showsPlanLimitsForAccount', () => {
+  const budgetLimit = makeLimit({
+    window: 'budget',
+    label: 'Budget',
+    usedPercent: 24.08,
+    resetsAt: null,
+    amount: { used: 72.24, total: 300, unit: 'CNY' },
+  })
+
+  it('shows external quota accounts that carry limits and hides limit-less external accounts', () => {
+    expect(showsPlanLimitsForAccount({ kind: 'external' }, [budgetLimit])).toBe(true)
+    expect(showsPlanLimitsForAccount({ kind: 'external' }, [])).toBe(false)
+  })
+
+  it('preserves native account, non-subscription, and unknown account rules', () => {
+    expect(showsPlanLimitsForAccount({ kind: 'account' }, [budgetLimit])).toBe(true)
+    expect(showsPlanLimitsForAccount({ kind: 'account' }, [])).toBe(true)
+    expect(showsPlanLimitsForAccount({ kind: 'api_key' }, [budgetLimit])).toBe(false)
+    expect(showsPlanLimitsForAccount({ kind: 'gateway' }, [budgetLimit])).toBe(false)
+    expect(showsPlanLimitsForAccount({ kind: 'none' }, [budgetLimit])).toBe(false)
+    expect(showsPlanLimitsForAccount(null, [budgetLimit])).toBe(true)
+    expect(showsPlanLimitsForAccount(null, [])).toBe(false)
   })
 })
