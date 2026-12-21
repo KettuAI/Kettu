@@ -146,6 +146,7 @@ import { useRoutinesStore } from '@renderer/stores/routines'
 import { useShowsHost } from '@renderer/stores/window-host'
 import { isRunningTerminal, useTerminalsStore } from '@renderer/stores/terminals'
 import { visibleBotsForHost } from '@shared/bot-sidebar-dedupe'
+import { partitionSettledRows } from '@shared/session-settle'
 import { selectProjectRoutines, selectProjectsRoutines } from '@shared/sidebar-project-routines'
 import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@renderer/stores/bots'
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
@@ -157,8 +158,10 @@ import {
   PINNED_GROUP,
   selectHasActiveSidebarViewOptions,
   setProjectSort,
+  setSettledExpanded,
   showAllRows,
   THIS_COMPUTER,
+  toggleSettledExpanded,
   useViewStore,
 } from '@renderer/stores/view'
 import { dismissSignIn } from '@renderer/stores/sign-in-notice'
@@ -239,6 +242,7 @@ import { SortableGroup, SortableList } from './sortable-list'
 import { TaskRow } from './task-row'
 
 const EMPTY_DRAFTED_IDS: ReadonlySet<string> = new Set()
+const EMPTY_SETTLED_ROWS: readonly Extract<SidebarRow, { kind: 'session' }>[] = []
 
 export const AutoFollowActiveSession = memo(function AutoFollowActiveSession() {
   useAutoFollowActiveSession()
@@ -1867,6 +1871,7 @@ const ProjectGroup = memo(function ProjectGroup({
   })
   const open = useViewStore((s) => !s.collapsedProjects[key])
   const allShown = useViewStore((s) => !!s.allRowsShown[key])
+  const settledOpen = useViewStore((s) => !!s.expandedSettled[key])
   const activeSessionsFirst = useViewStore((s) => s.activeSessionsFirst)
   const sessionStatusFilters = useViewStore((s) => s.sessionStatusFilters)
   const hasStatusFilters = shouldBypassSidebarRowLimit(sessionStatusFilters)
@@ -1926,7 +1931,11 @@ const ProjectGroup = memo(function ProjectGroup({
       sortedSidebarRows(tree, tasks, sortMode, customOrder, 'top', undefined, key, projectRoutines),
     [tree, tasks, sortMode, customOrder, key, projectRoutines],
   )
-  const projectDraftKey = useDraftedSelector((ids) => draftedIdsKeyForRows(baseRows, ids), '')
+  const { activeRows: activeBaseRows, settledRows } = useMemo(
+    () => partitionSettledRows(baseRows),
+    [baseRows],
+  )
+  const projectDraftKey = useDraftedSelector((ids) => draftedIdsKeyForRows(activeBaseRows, ids), '')
   const draftProjectPath = useDraftedSelector(
     (ids) =>
       project
@@ -1945,8 +1954,8 @@ const ProjectGroup = memo(function ProjectGroup({
     [projectDraftKey],
   )
   const prioritizedRows = useMemo(
-    () => prioritizeDraftRows(baseRows, projectDraftedIds, { sortMode }),
-    [baseRows, projectDraftedIds, sortMode],
+    () => prioritizeDraftRows(activeBaseRows, projectDraftedIds, { sortMode }),
+    [activeBaseRows, projectDraftedIds, sortMode],
   )
   const activeOrderedRows = useStableActiveRows(
     prioritizedRows,
@@ -1962,6 +1971,7 @@ const ProjectGroup = memo(function ProjectGroup({
         : activeOrderedRows,
     [activeOrderedRows, hasStatusFilters, sessionStatusFilters, away],
   )
+  const visibleSettledRows = hasStatusFilters ? EMPTY_SETTLED_ROWS : settledRows
   const visibleRoutineRowCount = useMemo(() => {
     if (!hasStatusFilters) return routineRowCount
     let count = 0
@@ -2545,7 +2555,7 @@ const ProjectGroup = memo(function ProjectGroup({
           )}
         </span>
       </div>
-      {open && rows.length > 0 && (
+      {open && (rows.length > 0 || visibleSettledRows.length > 0) && (
         <ul ref={listRef} className="ui-as-chat-folder__chats">
           <RenameScope value={key}>
             <AnimatePresence initial={false}>
@@ -2583,6 +2593,47 @@ const ProjectGroup = memo(function ProjectGroup({
               </button>
             </li>
           )}
+          {visibleSettledRows.length > 0 && (
+            <li className="flex flex-col" data-settled-section="">
+              <button
+                type="button"
+                data-kettu-slot="sidebar-item"
+                data-sidebar-row=""
+                data-settled-toggle={key}
+                aria-expanded={settledOpen}
+                tabIndex={-1}
+                onClick={() => toggleSettledExpanded(key)}
+                onKeyDown={(event) => {
+                  if (event.key === 'ArrowRight' && !settledOpen) {
+                    event.preventDefault()
+                    setSettledExpanded(key, true)
+                  } else if (event.key === 'ArrowLeft' && settledOpen) {
+                    event.preventDefault()
+                    setSettledExpanded(key, false)
+                  }
+                }}
+                className="ui-as-side__item kettu-side-settled"
+              >
+                <span className="ui-as-side__text">
+                  {t('list.settled', { count: visibleSettledRows.length })}
+                </span>
+                <span className="kettu-side-settled__arrow" aria-hidden>
+                  <Glyph icon={ArrowRight01Icon} size={13} />
+                </span>
+              </button>
+              {settledOpen && (
+                <ul className="flex flex-col" data-settled-list="">
+                  <RenameScope value={key}>
+                    <AnimatePresence initial={false}>
+                      {visibleSettledRows.map((row) => (
+                        <GroupRow key={row.id} row={row} indent settled />
+                      ))}
+                    </AnimatePresence>
+                  </RenameScope>
+                </ul>
+              )}
+            </li>
+          )}
           <GroupRenameHints scope={key} />
         </ul>
       )}
@@ -2599,6 +2650,7 @@ const GroupRow = memo(function GroupRow({
   showProject,
   sortGroupKey,
   pastLimit,
+  settled,
 }: {
   row: SidebarRow
   indent?: boolean
@@ -2607,6 +2659,7 @@ const GroupRow = memo(function GroupRow({
   showProject?: boolean
   sortGroupKey?: string
   pastLimit?: boolean
+  settled?: boolean
 }) {
   if (row.kind === 'session') {
     return (
@@ -2618,6 +2671,7 @@ const GroupRow = memo(function GroupRow({
         showProject={showProject}
         sortGroupKey={sortGroupKey}
         pastLimit={pastLimit}
+        settled={settled}
       />
     )
   }

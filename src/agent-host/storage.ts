@@ -676,6 +676,7 @@ export interface SessionRecord {
   pinnedAt?: number // when the user pinned it, which orders pinned sessions
   pinScope?: SessionPinScope // 'project' keeps it at top of its project; omitted means global Pinned group
   archivedAt?: number // when the user archived it; off the sidebar while set
+  settledAt?: number // when the user settled it; folded under its project while set
   /** Archived alone: the sub-sessions it left in the list, which restoring it puts back under it. */
   leftSubSessions?: string[]
   startedBy?: string // the session whose agent started it through start_session, or `plugin:<id>`
@@ -2085,6 +2086,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
         ? { pinScope: 'project' as const }
         : {}),
       ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
+      ...(isTime(item.settledAt) && !isTime(item.archivedAt) ? { settledAt: item.settledAt } : {}),
       ...leftSubSessionsOf(item.leftSubSessions),
       ...(isString(item.startedBy) ? { startedBy: item.startedBy } : {}),
       ...(parseRemoteStarter(item.remoteStartedBy)

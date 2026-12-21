@@ -11283,6 +11283,10 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.pin(sessionId, pinned, scope)
       },
+      'sessions.settle': ({ sessionId, settled }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.settle(sessionId, settled)
+      },
       'sessions.archive': ({ sessionId, subSessions }) => {
         sessions.assertUserArchivable(sessionId)
         return sessions.archive(sessionId, subSessions ?? true)

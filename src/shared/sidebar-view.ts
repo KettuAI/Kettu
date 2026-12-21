@@ -35,6 +35,7 @@ export type SidebarViewSessionSummary = Pick<
   SessionSummary,
   | 'id'
   | 'archivedAt'
+  | 'settledAt'
   | 'origin'
   | 'status'
   | 'phase'
@@ -192,7 +193,9 @@ export function sessionNodeStatusFlags(
   node: SidebarViewSessionNode,
   options?: { away?: boolean },
 ): SidebarRowStatusFlags {
-  if (options?.away || node.summary.archivedAt != null) return EMPTY_FLAGS
+  if (options?.away || node.summary.archivedAt != null || node.summary.settledAt != null) {
+    return EMPTY_FLAGS
+  }
 
   let waiting = false
   let running = false

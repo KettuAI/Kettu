@@ -28501,5 +28501,190 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         ;(window as unknown as { kettu?: unknown }).kettu = prevKettu
       }
     })
+
+    it('keeps settled sessions out of Needs you, Pinned, and Activity Completed while persisting expandedSettled per project (#3439)', async () => {
+      localStorage.setItem(
+        'view:v1',
+        JSON.stringify({
+          expandedSettled: {
+            '/workspace/alpha': true,
+            '/workspace/bad': false,
+          },
+        }),
+      )
+
+      vi.resetModules()
+      const sessionsMod = await import('@renderer/stores/sessions')
+      const viewMod = await import('@renderer/stores/view')
+
+      // Restores per-project expandedSettled cleanly and updates/persists toggles per project.
+      expect(viewMod.useViewStore.getState().expandedSettled).toEqual({
+        '/workspace/alpha': true,
+      })
+      viewMod.toggleSettledExpanded('/workspace/beta')
+      expect(viewMod.useViewStore.getState().expandedSettled).toEqual({
+        '/workspace/alpha': true,
+        '/workspace/beta': true,
+      })
+      viewMod.toggleSettledExpanded('/workspace/alpha')
+      expect(viewMod.useViewStore.getState().expandedSettled).toEqual({
+        '/workspace/beta': true,
+      })
+      viewMod.flushPersistedView()
+      const persisted = JSON.parse(localStorage.getItem('view:v1') ?? '{}') as {
+        expandedSettled?: Record<string, true>
+      }
+      expect(persisted.expandedSettled).toEqual({ '/workspace/beta': true })
+
+      const activeError: SessionSummary = {
+        id: 'active-error',
+        agentId: 'claude-code',
+        projectPath: '/workspace/alpha',
+        scratch: false,
+        title: 'Active Error',
+        status: 'failed',
+        attention: 'error',
+        permissionCount: 0,
+        createdAt: 100,
+        updatedAt: 200,
+        parentId: null,
+        origin: 'user',
+        routine: null,
+        description: null,
+        missing: false,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+        pinnedAt: null,
+        archivedAt: null,
+        settledAt: null,
+        acpSessionId: null,
+      }
+      const settledError: SessionSummary = {
+        ...activeError,
+        id: 'settled-error',
+        title: 'Settled Error',
+        pinnedAt: 300,
+        settledAt: 500,
+      }
+      const settledDone: SessionSummary = {
+        ...activeError,
+        id: 'settled-done',
+        title: 'Settled Done',
+        status: 'closed',
+        attention: 'none',
+        settledAt: 600,
+      }
+
+      sessionsMod.useSessionsStore.getState().setAll([activeError, settledError, settledDone])
+      await flushMicrotasks()
+      let byId = sessionsMod.useSessionsStore.getState().byId
+      expect(sessionsMod.needsYouTree(byId).map((n) => n.summary.id)).toEqual(['active-error'])
+      expect(sessionsMod.pinnedTree(byId)).toEqual([])
+      expect(sessionsMod.isPersistentCompletedSummary(settledDone)).toBe(false)
+
+      // Settling active-error removes it from Needs you immediately; unsettling brings it back.
+      sessionsMod.useSessionsStore.getState().upsert({ ...activeError, settledAt: 900 })
+      await flushMicrotasks()
+      byId = sessionsMod.useSessionsStore.getState().byId
+      expect(sessionsMod.needsYouTree(byId)).toEqual([])
+
+      sessionsMod.useSessionsStore.getState().upsert({ ...activeError, settledAt: null })
+      await flushMicrotasks()
+      byId = sessionsMod.useSessionsStore.getState().byId
+      expect(sessionsMod.needsYouTree(byId).map((n) => n.summary.id)).toEqual(['active-error'])
+    })
+
+    it('places settle right before archive in row and More menus and hides it on older hosts (#3439)', async () => {
+      const { sessionMenuGroups, multiSessionMenuGroups } =
+        await import('@renderer/features/sidebar/session-menu-model')
+      const base = {
+        status: 'ready' as const,
+        parentId: null,
+        origin: 'user' as const,
+        attention: 'none' as const,
+        pinnedAt: null,
+        archivedAt: null,
+        settledAt: null,
+        pr: null,
+        prs: [],
+      }
+      const rowWithSettle = sessionMenuGroups(base, {
+        canFork: false,
+        place: 'row',
+        local: true,
+        terminal: false,
+        resume: false,
+        canSettle: true,
+      }).flat()
+      expect(rowWithSettle.indexOf('settle')).toBeGreaterThan(-1)
+      expect(rowWithSettle.indexOf('settle')).toBe(rowWithSettle.indexOf('archive') - 1)
+
+      const moreWithSettle = sessionMenuGroups(base, {
+        canFork: false,
+        place: 'more',
+        local: true,
+        terminal: false,
+        resume: false,
+        canSettle: true,
+      }).flat()
+      expect(moreWithSettle.indexOf('settle')).toBe(moreWithSettle.indexOf('archive') - 1)
+
+      // Older host (canSettle: false) hides settle cleanly.
+      const olderHost = sessionMenuGroups(base, {
+        canFork: false,
+        place: 'row',
+        local: true,
+        terminal: false,
+        resume: false,
+        canSettle: false,
+      }).flat()
+      expect(olderHost).not.toContain('settle')
+      expect(olderHost).toContain('archive')
+
+      // Sub-sessions do not expose settle.
+      const subSession = sessionMenuGroups(
+        { ...base, parentId: 'parent-1' },
+        {
+          canFork: false,
+          place: 'row',
+          local: true,
+          terminal: false,
+          resume: false,
+          canSettle: true,
+        },
+      ).flat()
+      expect(subSession).not.toContain('settle')
+
+      // Multi-select menu places settle / unsettle right before archive when all hosts support it.
+      const multiSettle = multiSessionMenuGroups(
+        [base, { ...base }],
+        () => false,
+        () => false,
+        () => true,
+      ).flat()
+      expect(multiSettle.indexOf('settle')).toBe(multiSettle.indexOf('archive') - 1)
+
+      const multiUnsettle = multiSessionMenuGroups(
+        [
+          { ...base, settledAt: 100 },
+          { ...base, settledAt: 200 },
+        ],
+        () => false,
+        () => false,
+        () => true,
+      ).flat()
+      expect(multiUnsettle.indexOf('unsettle')).toBe(multiUnsettle.indexOf('archive') - 1)
+
+      const multiOlderHost = multiSessionMenuGroups(
+        [base, { ...base }],
+        () => false,
+        () => false,
+        (index) => index === 0,
+      ).flat()
+      expect(multiOlderHost).not.toContain('settle')
+      expect(multiOlderHost).not.toContain('unsettle')
+    })
   })
 })
