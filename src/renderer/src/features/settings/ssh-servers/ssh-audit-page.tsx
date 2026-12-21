@@ -20,6 +20,7 @@ import { useHostSshState } from '@renderer/stores/ssh-vault'
 import { settingsBack } from '@renderer/stores/view'
 import { SetButton } from '../controls'
 import { SshSelect, type SshSelectOption } from './ssh-select'
+import { takePendingAuditQuery } from './ssh-audit-query'
 
 const ACTION_FILTERS: readonly ('all' | SshAuditAction)[] = [
   'all',
@@ -60,7 +61,7 @@ export function SshAuditPage() {
   }, [snapshot])
 
   const [action, setAction] = useState<'all' | SshAuditAction>('all')
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(takePendingAuditQuery)
   const [reloadNonce, setReloadNonce] = useState(0)
   const [records, setRecords] = useState<SshAuditRecord[]>([])
   const [settledKey, setSettledKey] = useState<string | null>(null)

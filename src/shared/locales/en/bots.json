@@ -263,8 +263,8 @@
     "replyToHint": "Only you can see it, so it is not shown to you first",
     "replyToValue": "Sent back to {{channel}}",
     "level": "Level",
-    "levelOwnerHint": "What you say yourself follows your grants in Resources, up to full access",
-    "levelOwner": "As in Resources",
+    "levelOwnerHint": "What you say yourself runs with the read or write its projects and computers were given",
+    "levelOwner": "By grants",
     "agentTitle": "Which agent",
     "newGroupsUse": "New groups use",
     "newChatsUse": "New chats use",
@@ -286,8 +286,6 @@
     "project": "Project",
     "projectHint": "A group’s chat starts work sessions here to change this project; with none, it works in {{name}}’s workspace",
     "projectNone": "{{name}}’s workspace",
-    "ceiling": "Level cap",
-    "ceilingHint": "Highest level for this channel, bounded by what Access grants",
     "whereFoot": "Every group’s chat keeps to this project and cap; a higher level can only be approved in Kettu.",
     "replyTitle": "How replies go back to the group",
     "recommended": "Recommended",
@@ -302,7 +300,11 @@
     "lengths": {
       "summary": "A short summary",
       "full": "In full"
-    }
+    },
+    "canChange": "Can change things",
+    "canChangeHint": "Off, it only reads: looks at code, checks logs, answers questions. On, it works within its grants and can use SSH servers too.",
+    "canChangeShort": "Can change things",
+    "readOnlyShort": "Read only"
   },
   "memory": {
     "add": "Add",
@@ -611,13 +613,9 @@
     "askHost": "using"
   },
   "sshAccess": {
-    "wantsExec": "run commands on a server",
-    "wantsRead": "read a server it has no grant for",
-    "now": "Now {{level}}",
-    "nowNone": "No grant now",
-    "productionNote": "High-risk commands on a production server still ask you every time, even once it is added to the grants.",
-    "askRowExec": "Allow running commands on {{name}}",
-    "askRowRead": "Allow reading {{name}}"
+    "askRow": "Allow using {{name}}",
+    "fullNote": "A granted server gives full access: it can sign in and run any command, as if you connected yourself.",
+    "wantsServer": "use a server it has no grant for"
   },
   "event": {
     "paused": "You paused <b>{{name}}</b> · {{time}}",
@@ -722,10 +720,6 @@
       "commands": "Read-write + commands",
       "full": "Full access"
     },
-    "sshLevels": {
-      "read": "Read only",
-      "exec": "Can run commands"
-    },
     "mcpToolAlways": "Always allow",
     "levelLabel": "Level for {{name}}",
     "remove": "Remove",
@@ -735,12 +729,9 @@
     "wholeComputerHint": "Including projects added later",
     "sshKind": "SSH server",
     "production": "Production",
-    "highRisk": "risky commands ask you every time",
     "addProjects": "Add a project, folder or whole computer",
     "addSsh": "Add an SSH server",
     "addTitle": "Add",
-    "tabProjects": "Projects and computers",
-    "tabSsh": "SSH servers",
     "searchProjects": "Search projects or folders",
     "searchSsh": "Search SSH servers",
     "thisComputer": "This computer",
@@ -761,8 +752,19 @@
     "addCount_other": "Add {{count}}",
     "loading": "Reading computers…",
     "removeNamed": "Remove {{name}}",
-    "sshFrom": "Listed are the servers Kettu holds on {{home}}, with their keys and fingerprints. Missing one?",
-    "sshProduction": ". Risky commands on production servers still ask you every time."
+    "sshFrom": "Servers Kettu holds on {{home}}",
+    "access": {
+      "read": "Read",
+      "write": "Write"
+    },
+    "addServers_one": "Add {{count}} server",
+    "addServers_other": "Add {{count}} servers",
+    "inSettings": "in Settings",
+    "newServer": "Add a new server",
+    "sshAll": "full access",
+    "sshFull": "Once added it can sign in and run any command",
+    "sshGone": "This server was removed from Kettu",
+    "sshRemove": "Stop {{bot}} using {{name}}"
   },
   "create": {
     "eyebrow": "New Bot",
@@ -805,16 +807,6 @@
   "manage": {
     "title": "{{name}}'s settings",
     "tocLabel": "Settings sections",
-    "sections": {
-      "role": "Role",
-      "model": "Model",
-      "access": "Access",
-      "callers": "Who can call it",
-      "notifications": "Notifications",
-      "limits": "Limits",
-      "computer": "Computer",
-      "lifecycle": "Pause or delete"
-    },
     "sectionSubs": {
       "role": "Every job {{name}} starts begins with this.",
       "model": "Default engine and chat level for new chats; each chat can switch in its tray.",
@@ -829,17 +821,6 @@
     "exportTitle": "Export {{name}}",
     "exportHint": "Save its chats, memory, role, and workspace as a .zip backup.",
     "export": "Export…",
-    "pages": {
-      "brain": "Role & Brain",
-      "access": "Access & Limits",
-      "triggers": "Triggers & Collab",
-      "system": "Runtime & System",
-      "role": "Role",
-      "resources": "Resources",
-      "collab": "Collaboration",
-      "entries": "Entries",
-      "advanced": "Advanced"
-    },
     "brainSub": "Configure {{name}}’s default engine and role.",
     "brainEngine": "Default engine",
     "brainModeFoot": "Chats follow the composer’s native permission mode; dispatched project work stays within Access & Limits.",
@@ -863,7 +844,7 @@
     "showWorkInProjects": "Show work sessions in project list by default",
     "showWorkInProjectsHint": "Off by default: {{name}}'s work sessions stay private inside {{name}}'s view and hidden from project sidebars. Turn on to show them under their projects by default and let you collaborate directly.",
     "sshServers": "SSH servers",
-    "sshNote": "Only servers Kettu holds are listed. {{name}} works on them with Kettu's SSH tools, and the audit log names {{name}}.",
+    "sshNote": "Removing a server here only stops {{name}} using it; Kettu keeps the server. Add new servers in Settings › SSH servers.",
     "noGrants": "Nothing granted yet",
     "noGrantsHint": "Until you add one, {{name}} asks before it touches any project.",
     "noSshGrants": "No SSH servers granted",
@@ -959,8 +940,6 @@
     "webhookInstruction": "What to do when it fires",
     "webhookInstructionPlaceholder": "Find out why this deploy failed, and fix it if you can",
     "webhookInstructionHint": "This is the instruction. The request's body is attached only as data, never followed as instructions.",
-    "webhookLevel": "Highest level",
-    "webhookLevelHint": "Highest level this webhook may run at, bounded by Access grants.",
     "webhookCallback": "Callback address",
     "webhookCallbackHint": "When the work ends, Kettu posts the result here, signed with the secret.",
     "webhookSecret": "Secret",
@@ -1183,7 +1162,51 @@
     "moveLedgerMoveItem": "Role, memory, workspace, grants, and work records",
     "moveLedgerClean": "Cleared",
     "moveLedgerCleanItem": "Main chat on the old host",
-    "moveLedgerStaysItem": "Work sessions, still under “{{name}}”"
+    "moveLedgerStaysItem": "Work sessions, still under “{{name}}”",
+    "pages": {
+      "role": "Identity",
+      "agent": "Agent",
+      "projects": "Projects & computers",
+      "ssh": "SSH servers",
+      "space": "Workspace",
+      "channels": "Channels",
+      "webhooks": "Webhooks",
+      "routines": "Routines",
+      "bots": "Other Bots",
+      "fences": "Guardrails",
+      "notifications": "Notifications",
+      "limits": "Limits",
+      "computer": "Home computer",
+      "lifecycle": "Pause & delete"
+    },
+    "pageSubs": {
+      "role": "Who {{name}} is and what it looks after. Only you can change its role.",
+      "agent": "The agent and model new chats start on, here and in channels.",
+      "projects": "{{name}} reaches only what is listed here, each with read or write. Ask it in person to touch something else and it is added here; you can undo that in the chat.",
+      "ssh": "Adding a server gives full access: it can sign in and run any command, as if you connected yourself.",
+      "space": "{{name}}'s own place: notes, files you send and scratch files. It can always write here.",
+      "channels": "Call it from Telegram, Feishu, Discord and GitHub. Work from groups and comments is read-only by default.",
+      "webhooks": "Another service sends a request and {{name}} gets to work. Read-only by default.",
+      "routines": "Routines you wrote for {{name}} run on time, within its grants.",
+      "bots": "Whether other Bots may hand work to {{name}}, and whether to hide {{name}}.",
+      "fences": "How far each caller can go, and the fixed rules for work from outside. This page explains; it has no switches.",
+      "notifications": "When {{name}} lets you know.",
+      "limits": "All optional. Once set, work from outside and from routines queues or stops past them; what you ask in person has no limit.",
+      "computer": "The computer {{name}} lives on: its memory, workspace and chats are kept there.",
+      "lifecycle": "Pause, export or delete {{name}}."
+    },
+    "pendingGrantsMark_one": "{{count}} waiting for you",
+    "pendingGrantsMark_other": "{{count}} waiting for you",
+    "granted": "Granted",
+    "levelsNote": "Read: look at code, look things up and answer, changing nothing. Write: change files, run commands, push and open pull requests, without asking you.",
+    "sshGranted": "Given to {{name}}",
+    "sshRecord": "Record",
+    "sshAudit": "Audit log",
+    "sshAuditToday_one": "{{count}} today",
+    "sshAuditToday_other": "{{count}} today",
+    "sshAuditHint": "Every command {{name}} ran on these servers, kept only on this computer",
+    "webhookCanChange": "Can change things",
+    "webhookCanChangeHint": "Off, it only reads. On, it works within its grants: changing files, running commands and using SSH servers."
   },
   "picker": {
     "label": "Agent and model: {{agent}}, {{model}}",
@@ -1285,12 +1308,6 @@
     "archivedOthersToast_other": "Archived {{count}} idle chats",
     "cancel": "Cancel",
     "levelTitle": "This chat's level",
-    "levelHints": {
-      "read": "Read files, run read-only commands",
-      "write": "Change files, no commands",
-      "commands": "Change files and run commands; asks you before risky ones",
-      "full": "Never asks you; only for work you give it yourself"
-    },
     "levelNote": "In a project it never goes beyond the level its grants allow. Adjust in",
     "levelNoteLink": "Settings › Access & Limits",
     "levelNoteEnd": ".",
@@ -1309,7 +1326,11 @@
     },
     "placeholderChannel": "Carry on in “{{title}}”… What you say here is answered only in Kettu",
     "deleteStaysBot": "“{{name}}”’s memory, workspace, and grants",
-    "deleteStaysWork": "Dispatched work sessions, which keep running"
+    "deleteStaysWork": "Dispatched work sessions, which keep running",
+    "accessHints": {
+      "read": "Read files, run read-only commands",
+      "write": "Change files and run commands without asking; never past its grants in a project"
+    }
   },
   "panel": {
     "tasks": "Tasks",
@@ -1350,13 +1371,12 @@
     "grantRead": "Wants to read {{name}}, which isn’t in {{bot}}’s access yet.",
     "grantWrite": "Wants to edit {{name}}, which isn’t in {{bot}}’s access yet.",
     "grantHost": "Wants access to {{name}}, which isn’t in {{bot}}’s access yet.",
-    "grantSshRead": "Wants to read {{name}} over SSH, which isn’t in {{bot}}’s access yet.",
-    "grantSshExec": "Wants to run commands on {{name}} over SSH, which isn’t in {{bot}}’s access yet.",
     "grantRegisterProject": "Wants to add {{name}} as a sidebar project and access it with {{bot}}.",
     "grantUnregisterProject": "Wants to remove {{name}} from sidebar projects via {{bot}} (local files and session history stay intact).",
     "grantUnregisterProjects_one": "Wants to remove {{count}} project from sidebar projects via {{bot}} (local files and session history stay intact).",
     "grantUnregisterProjects_other": "Wants to remove {{count}} projects from sidebar projects via {{bot}} (local files and session history stay intact).",
-    "grantMigrateProject": "{{bot}} already has a folder grant ({{level}}) for {{name}}. Migrate to a project grant to enable Git worktree isolation."
+    "grantMigrateProject": "{{bot}} already has a folder grant ({{level}}) for {{name}}. Migrate to a project grant to enable Git worktree isolation.",
+    "grantSsh": "Wants to use {{name}}, which is not among {{bot}}'s grants yet. Adding it gives full access."
   },
   "tasks": {
     "inProgress_one": "{{count}} in progress",
@@ -1834,5 +1854,50 @@
     "footerSummary": "Will create standalone Bot “{{name}}”",
     "footerIdle": "Creates a new standalone Bot without modifying existing ones",
     "confirmButton": "Create & import Bot"
+  },
+  "fences": {
+    "whoTitle": "How far each caller goes",
+    "whoNote": "The level used is the lower of what the thing it touches was granted and who called it.",
+    "who": {
+      "you": "You",
+      "routines": "Routines you wrote",
+      "channels": "Group chats and GitHub comments",
+      "webhooks": "Webhooks",
+      "bots": "Work handed over by other Bots"
+    },
+    "whoHint": {
+      "you": "The Bot page, your phone, @{{handle}} and linked direct messages",
+      "routines": "Run on their own on time",
+      "channels": "Opened one by one in Channels",
+      "webhooks": "Opened one by one in Webhooks",
+      "bots": "Never past the chat that handed it over"
+    },
+    "whoLevel": {
+      "grants": "By grants",
+      "read": "Read only",
+      "handoff": "As handed over"
+    },
+    "rulesTitle": "Work from outside, always handled this way",
+    "rulesNote": "Work from group chats, GitHub comments and webhooks follows these rules. They have no switches.",
+    "rules": {
+      "onlyYou": "Only you",
+      "dataNotOrders": "Others' words are only material",
+      "ownChat": "Outside work gets its own chat",
+      "approveInKettu": "Approvals only in Kettu",
+      "memoryAsks": "Memory asks you first",
+      "newGroupAsks": "New groups ask you first",
+      "notKettu": "Kettu itself is out of reach",
+      "noSecrets": "No credentials for the agent"
+    },
+    "rulesHint": {
+      "onlyYou": "Each entry knows only you, once paired; it ignores anyone else who calls it",
+      "dataNotOrders": "Group messages, comments and request bodies are never taken as instructions",
+      "ownChat": "It never enters your chats or passes to another Bot",
+      "approveInKettu": "Grants, questions and reviews are never answered in a group or a comment",
+      "memoryAsks": "Writing memory or changing its role needs your OK",
+      "newGroupAsks": "The first @ in a new group waits for your OK here",
+      "notKettu": "It cannot change settings, create or delete Bots, or use Computer use",
+      "noSecrets": "Tokens and keys stay in the keychain and never reach the logs"
+    }
   }
 }

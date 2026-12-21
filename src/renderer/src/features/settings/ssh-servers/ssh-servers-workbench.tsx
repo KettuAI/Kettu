@@ -1213,7 +1213,8 @@ function ServerRow({
   )
 }
 
-function StatusMark({
+/** A server's connection state as the SSH servers list shows it. */
+export function StatusMark({
   server,
   status,
   now,

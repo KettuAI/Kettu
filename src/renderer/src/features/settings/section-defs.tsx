@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  AiBrain01Icon,
   Archive01Icon,
   BubbleChatIcon,
   ComputerIcon,
@@ -17,6 +16,7 @@ import {
   Share08Icon,
   StackStarIcon,
   UserCircleIcon,
+  SparklesIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
@@ -1292,7 +1292,7 @@ export function useAgentsSection(): SectionDef {
       id: 'agents',
       title: t('sections.agents'),
       description: t('pages.agents', onHost),
-      icon: AiBrain01Icon,
+      icon: SparklesIcon,
       rows: [
         ...(agentMeta.length === 0
           ? ([

@@ -2274,6 +2274,16 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'action',
   },
+  'bots.mcp-tools': {
+    section: 'permissions',
+    row: 'bot-mcp-tools',
+    group: 'botMcpTools.group',
+    name: 'botMcpTools.name',
+    description: 'botMcpTools.description',
+    keywords: 'botMcpTools.keywords',
+    part: 'host',
+    kind: 'list',
+  },
   'browser.allowed-sites': {
     section: 'permissions',
     row: 'allowed-sites',

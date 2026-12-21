@@ -10653,7 +10653,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         ...s,
         chatShown: { ...s.chatShown, [botId]: 'main' },
       }))
-      viewMod.useViewStore.setState({ botManage: { botId, page: 'brain' } })
+      viewMod.useViewStore.setState({ botManage: { botId, page: 'role' } })
       termsMod.takeTerminalEvent({
         type: 'terminal.info',
         info: makeTerminalInfo('t-bot-main-settings', mainChatSessionId),

@@ -8508,8 +8508,8 @@ export class BotManager {
   }
 
   /**
-   * What the user allowed on a Bot's SSH ask: for this session only, or added to the Bot's grants
-   * at that level, keeping a wider one it had.
+   * What the user allowed on a Bot's SSH ask: for this session only, or added to the Bot's grants.
+   * A granted server is full access, so any level asked for is kept as exec.
    */
   async grantSsh(
     ref: BotSessionRef,
@@ -8519,16 +8519,12 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(ref.botId)
     if (!bot) throw notFound(`Bot ${ref.botId} not found`)
-    const wider = (a: BotSshGrantLevel, b: BotSshGrantLevel): BotSshGrantLevel =>
-      a === 'exec' || b === 'exec' ? 'exec' : 'read'
     if (!grant.permanent) {
       const key = this.temporaryGrantKey(bot.id, sessionId)
       const list = this.temporarySshGrants.get(key) ?? []
-      const had = list.find((item) => item.serverId === grant.serverId)
-      const level = had ? wider(had.level, grant.level) : grant.level
       this.temporarySshGrants.set(key, [
         ...list.filter((item) => item.serverId !== grant.serverId),
-        { serverId: grant.serverId, level },
+        { serverId: grant.serverId, level: 'exec' },
       ])
       return
     }
@@ -8536,22 +8532,13 @@ export class BotManager {
     await this.writeBot(bot.id, async () => {
       const current = this.bots.get(bot.id)
       if (!current) throw notFound(`Bot ${ref.botId} not found`)
-      const had = current.grants.find(
-        (item): item is Extract<BotGrant, { kind: 'ssh' }> =>
-          item.kind === 'ssh' && item.serverId === grant.serverId,
-      )
       const next: Bot = {
         ...current,
         grants: [
           ...current.grants.filter(
             (item) => item.kind !== 'ssh' || item.serverId !== grant.serverId,
           ),
-          {
-            kind: 'ssh',
-            serverId: grant.serverId,
-            name: grant.name,
-            level: had ? wider(had.level, grant.level) : grant.level,
-          },
+          { kind: 'ssh', serverId: grant.serverId, name: grant.name, level: 'exec' },
         ],
         updatedAt: this.now(),
       }
@@ -10057,6 +10044,7 @@ export class BotManager {
     level: BotGrantLevel
     promotedProject?: boolean
   }> {
+    // The grants this adds are kept as read or write; this run stays within the level asked.
     const level = params.level ?? 'read'
     const allTargets = await this.discoverAllTargets()
     const bot = this.bots.get(params.botId)

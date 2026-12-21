@@ -10039,7 +10039,8 @@ export class SessionManager {
         )
       }
     }
-    // The user may lower the level the card asked for, never raise it.
+    // The user may lower the level the card asked for, never raise it. The grant it adds is kept
+    // as read or write, while this run stays within what was asked.
     const asked = entry.level ?? 'read'
     const allowed = level ? minGrantLevel(asked, level) : asked
     this.settleBotTargetAccess(
@@ -10245,12 +10246,15 @@ export class SessionManager {
     return { entryId: entry.id, answer }
   }
 
-  /** The user's Deny, Just this once or Add to grants on a Bot's SSH ask, at its level or lower. */
+  /**
+   * The user's Deny, Just this once or Add to grants on a Bot's SSH ask. A granted server is a full
+   * grant, so the level older clients still send is ignored.
+   */
   answerBotSshAccess(
     sessionId: string,
     entryId: string,
     decision: BotSshAccessDecision,
-    level?: BotSshGrantLevel,
+    _level?: BotSshGrantLevel,
     device?: FromDevice,
   ): void {
     this.recordOf(sessionId)
@@ -10269,9 +10273,7 @@ export class SessionManager {
       this.settleBotSshAccess(sessionId, entryId, { decision: 'decline' }, device)
       return
     }
-    // The user may lower the level the card asked for, never raise it.
-    const allowed: BotSshGrantLevel = level === 'read' ? 'read' : entry.level
-    this.settleBotSshAccess(sessionId, entryId, { decision, level: allowed }, device)
+    this.settleBotSshAccess(sessionId, entryId, { decision, level: 'exec' }, device)
   }
 
   private settleBotSshAccess(

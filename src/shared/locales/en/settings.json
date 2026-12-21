@@ -6513,5 +6513,15 @@
         "instructions": "You are a technical translator specializing in software engineering documentation, UI copy, and release notes.\n\nTranslate faithfully into natural, idiomatic target-language prose while preserving Markdown structure, code blocks, identifiers, and established technical terminology. When a term has multiple conventions, prefer clarity and consistency."
       }
     }
+  },
+  "botMcpTools": {
+    "group": "Bots' MCP tools",
+    "name": "MCP tools Bots may always use",
+    "description": "MCP tools a Bot calls without asking; revoke one and it asks again next time.",
+    "keywords": "bot mcp tool always allow revoke grant",
+    "empty": "No MCP tools are always allowed",
+    "emptyHint": "When you choose Always allow on a Bot's MCP tool call, it is listed here.",
+    "line": "Always allowed for {{name}}",
+    "revoke": "Revoke"
   }
 }
