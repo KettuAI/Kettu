@@ -510,11 +510,14 @@ export function SyncBackendRow() {
   )
 }
 
-/** 在线设备中继热推开关行。 */
+/** Live relay hot-push acceleration toggle row for active sync backends. */
 export function SyncRelayPushRow() {
   const { t } = useTranslation('settings')
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
+  const actionError = useConfigSyncStore((s) =>
+    s.actionErrorFor === 'relay-push' ? s.actionError : null,
+  )
   const setRelayPushEnabled = useConfigSyncStore((s) => s.setRelayPushEnabled)
   if (!state) return null
 
@@ -525,6 +528,7 @@ export function SyncRelayPushRow() {
         <small>{t('sync.backend.relayPushDesc')}</small>
       </span>
       <span className="ui-sg-control">
+        <ControlError error={actionError} />
         <SettingSwitch
           label={t('sync.backend.relayPushName')}
           checked={state.relayPushEnabled}
@@ -702,49 +706,20 @@ export function SyncFreeHeroCard() {
                 : t('sync.free.useOwnRelay')}
             </SetButton>
           )}
-          {ownRelayBackend?.disabled && (
+          <SetButton variant="secondary" size="md" onClick={openSyncPluginsInMarketplace}>
+            {t('sync.free.browsePlugins')}
+          </SetButton>
+          {(!ownRelayBackend || ownRelayBackend.disabled) && (
             <SetButton variant="ghost" size="md" onClick={() => openSettings('remote')}>
               {t('sync.backend.manageRelay')}
             </SetButton>
           )}
-          <SetButton variant="secondary" size="md" onClick={openSyncPluginsInMarketplace}>
-            {t('sync.free.browsePlugins')}
-          </SetButton>
         </div>
         {ownRelayUnavailableReason && (
           <p className="ks-onboard__desc">{ownRelayUnavailableReason}</p>
         )}
         <ControlError error={actionError} wrap />
       </div>
-    </div>
-  )
-}
-
-/** Free / 未登录态下立即可用的免费在线中继同步行。 */
-export function SyncFreeRelayRow() {
-  const { t } = useTranslation('settings')
-  const state = useConfigSyncStore((s) => s.state)
-  const busy = useConfigSyncStore((s) => s.busy)
-  const actionError = useConfigSyncStore((s) =>
-    s.actionErrorFor === 'relay-push' ? s.actionError : null,
-  )
-  const setRelayPushEnabled = useConfigSyncStore((s) => s.setRelayPushEnabled)
-
-  return (
-    <div className="ui-sg-row">
-      <span className="ui-sg-label">
-        <b>{t('sync.free.relaySyncName')}</b>
-        <small>{t('sync.free.relaySyncDesc')}</small>
-      </span>
-      <span className="ui-sg-control">
-        <ControlError error={actionError} />
-        <SettingSwitch
-          label={t('sync.free.relaySyncName')}
-          checked={state?.relayPushEnabled ?? true}
-          disabled={busy === 'relay-push'}
-          onChange={(next) => void setRelayPushEnabled(next).catch(() => {})}
-        />
-      </span>
     </div>
   )
 }

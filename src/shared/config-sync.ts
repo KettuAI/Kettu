@@ -965,6 +965,15 @@ export function resolveSyncPageMode(state: ConfigSyncState | null): SyncPageMode
   return 'free'
 }
 
+/**
+ * Returns whether Settings should show the live relay push acceleration toggle.
+ * Relay push only accelerates change wake-ups on top of an active sync backend with an
+ * initialized master key, so signed-out and onboarding views must not show it standalone.
+ */
+export function shouldShowSyncRelayPushRow(state: ConfigSyncState | null): boolean {
+  return resolveSyncPageMode(state) === 'active'
+}
+
 /** 推导未登录态下「自选存储后端」行应展示引导还是后端选择器。 */
 export function resolveFreePluginBackendRowState(
   state: ConfigSyncState | null,
