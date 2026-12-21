@@ -1,7 +1,62 @@
-# Kettu plugin API
+# `@kettuai/plugin-api`
 
-Types for the scripts of Kettu plugins, API version 1. The package is not published; it lives here
-so the API and its types change together.
+TypeScript definitions and a zero-dependency local sandbox test harness for Kettu plugins (API
+version 1), published under the MIT license.
+
+## Installation
+
+```bash
+npm install -D @kettuai/plugin-api
+```
+
+In a plain JavaScript plugin script (`sh.kettu/main.js`), enable full editor completion and
+`tsc --noEmit` checking with `// @ts-check`:
+
+```js
+// @ts-check
+/// <reference types="@kettuai/plugin-api" />
+
+exports.digest = async () => {
+  const { sessions } = await kettu.call('sessions.list', { limit: 100 })
+  return sessions.length
+}
+```
+
+## Local sandbox testing (`@kettuai/plugin-api/testing`)
+
+`@kettuai/plugin-api/testing` runs your plugin script inside an isolated `node:vm` context with no
+Node or Web globals, enforces `plugin.json` permissions and network allowlists, clones values across
+the host boundary as JSON, and provides a deterministic fake clock:
+
+```mjs
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { loadPlugin } from '@kettuai/plugin-api/testing'
+
+test('posts working session digest', async () => {
+  const plugin = loadPlugin('.', {
+    sessions: [
+      {
+        id: 's1',
+        title: 'Build',
+        project: '/proj',
+        agent: 'claude',
+        state: 'running',
+        doing: 'working',
+        parentId: null,
+        createdAt: 1766188800000,
+        updatedAt: 1766188800000,
+        archived: false,
+      },
+    ],
+    fetch: () => ({ status: 204, body: '' }),
+  })
+  const reply = await plugin.hook('view.action', { action: 'post' })
+  assert.equal(reply.notice, 'Posted, the webhook answered 204')
+})
+```
+
+You can also spin up inline plugins without files on disk using `loadPluginFromSource({ manifest, source }, options)`.
 
 A plugin script runs in its own sandbox on the host with one global, `kettu`: `kettu.call(name,
 ...args)` resolves with a call's result and `kettu.on(name, listener)` listens to an event. Nothing
@@ -284,4 +339,6 @@ posts the count to a webhook. `pnpm typecheck` checks its script against `index.
 
 ## License
 
-This folder, the types, this README and the sample, is under the [MIT license](./LICENSE), so a plugin may copy `index.d.ts` into its own repository. The rest of Kettu is under AGPL-3.0.
+This package (`index.d.ts`, `testing.mjs`, `testing.d.ts`, this README, and the sample) is under the
+[MIT license](./LICENSE), so any plugin may install or copy it freely. The rest of Kettu is under
+AGPL-3.0.

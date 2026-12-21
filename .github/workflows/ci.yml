@@ -96,9 +96,9 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: .tsbuildinfo
-          key: tsbuildinfo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'src/shared/tsconfig.json', 'packages/plugin-api/tsconfig.json') }}-${{ github.sha }}
+          key: tsbuildinfo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'src/shared/tsconfig.json', 'packages/plugin-api/tsconfig*.json') }}-${{ github.sha }}
           restore-keys: |
-            tsbuildinfo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'src/shared/tsconfig.json', 'packages/plugin-api/tsconfig.json') }}-
+            tsbuildinfo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'src/shared/tsconfig.json', 'packages/plugin-api/tsconfig*.json') }}-
       # Run the independent TypeScript projects concurrently across the runner's CPU cores,
       # buffering logs per project so errors stay readable.
       - name: Run typechecks in parallel
@@ -195,7 +195,7 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts --prefer-offline
       - name: Run tests
         run: >-
-          pnpm exec vitest run
+          pnpm test:plugin-api && pnpm exec vitest run
           ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNNER != '' && '--maxWorkers=6' || '' }}
 
   bridge:
