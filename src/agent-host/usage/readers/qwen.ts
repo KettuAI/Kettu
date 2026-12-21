@@ -4,9 +4,7 @@
 // `ui_telemetry` system record, archived sessions in `chats/archive/`. <runtime> is
 // QWEN_RUNTIME_DIR, else QWEN_HOME, else ~/.qwen. A fork copies the source's records marked with
 // `forkedFrom`, which are left out. `input_token_count` includes the cached part; whether the
-// thoughts are inside `output_token_count` depends on the provider, settled as Qwen Code does.
-// Output accounting adapted from Qwen Code, https://github.com/QwenLM/qwen-code/blob/2ac8c10/packages/core/src/telemetry/gen-ai-usage.ts
-// Copyright 2026 Qwen Team. Apache-2.0 License.
+// thoughts are inside `output_token_count` depends on the provider, which `total_token_count` or else `auth_type` tells.
 
 import { existsSync, type Dirent } from 'node:fs'
 import { readdir, realpath, stat } from 'node:fs/promises'
@@ -213,17 +211,15 @@ function parseRecords(line: string): JsonRecord[] {
   return records
 }
 
-/** The output with the thoughts counted once: a total in the band both conventions allow decides. */
-function outputWithThoughts(
-  output: number,
-  thoughts: number,
-  input: number,
-  total: number,
-  authType: string | null,
-): number {
-  const derived = total - input
-  if (total > 0 && derived >= output && derived <= output + thoughts) return derived
-  return authType !== null && THOUGHTS_IN_OUTPUT.has(authType) ? output : output + thoughts
+/** Whether a response's thoughts come on top of its output count instead of inside it. */
+function thoughtsApart(event: JsonRecord, prompt: number): boolean {
+  const output = count(event.output_token_count)
+  const billed = count(event.total_token_count) - prompt
+  // The total settles it when it adds up one way or the other.
+  if (billed === output) return false
+  if (billed === output + count(event.thoughts_token_count)) return true
+  const provider = nonEmpty(event.auth_type)
+  return provider === null || !THOUGHTS_IN_OUTPUT.has(provider)
 }
 
 function rowOf(
@@ -247,16 +243,9 @@ function rowOf(
   const promptAll = prompt > 0 ? prompt : cached
   const cacheRead = Math.min(cached, promptAll)
   const input = promptAll - cacheRead
-  const candidates = count(event.output_token_count)
-  const billed = outputWithThoughts(
-    candidates,
-    count(event.thoughts_token_count),
-    promptAll,
-    count(event.total_token_count),
-    nonEmpty(event.auth_type),
-  )
-  const reasoning = billed > candidates ? billed - candidates : null
-  const output = reasoning === null ? billed : candidates
+  const output = count(event.output_token_count)
+  const thoughts = count(event.thoughts_token_count)
+  const reasoning = thoughts > 0 && thoughtsApart(event, promptAll) ? thoughts : null
   if (input + output + (reasoning ?? 0) + cacheRead === 0) return null
 
   const eventAt =

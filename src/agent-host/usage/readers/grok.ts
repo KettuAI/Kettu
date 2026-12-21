@@ -6,9 +6,6 @@
 //   (per turn, or a running total) beside `meta.json`; key `grok:<sessionId>:<turn>:<model>`.
 // `inputTokens` holds the cached part, so input = inputTokens - cachedReadTokens; reasoning is part of
 // output. `costUsdTicks` (1e-10 USD) is the CLI's own cost and is kept unless marked partial.
-// Layout and event shape as read by cc-switch,
-// https://github.com/farion1231/cc-switch/blob/4e9fb30/src-tauri/src/services/session_usage_grokbuild.rs
-// Copyright (c) 2025 Jason Young. MIT License.
 
 import type { Dirent } from 'node:fs'
 import { readdir, readFile, realpath, stat } from 'node:fs/promises'
