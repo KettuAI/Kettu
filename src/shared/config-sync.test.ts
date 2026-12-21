@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import enSettings from './locales/en/settings.json'
 import zhSettings from './locales/zh-CN/settings.json'
+import { CATALOG } from './settings-catalog'
 import {
   buildSyncBackendOptions,
   CONFIG_SYNC_COLLECTION_DOMAINS,
@@ -23,6 +24,7 @@ import {
   resolveSyncMasterStatusRowView,
   resolveSyncPageMode,
   shouldShowOnboardingBackendRow,
+  shouldShowSyncRelayPushRow,
   SYNC_ENCODED_ITEM_ID_PREFIX,
   SYNC_HASHED_ITEM_ID_PREFIX,
   SYNC_ITEM_ID_MAX_LENGTH,
@@ -521,6 +523,143 @@ describe('配置云同步设置页三态推导与多后端选择（Free/Pro 全�
       expect(locale.sync.dialogs.key.backToRecovery.trim().length).toBeGreaterThan(0)
       expect(locale.sync.dialogs.key.replaceSuccessToast.trim().length).toBeGreaterThan(0)
     }
+  })
+
+  it('shows the live relay push row only in active sync mode and never in signed-out or onboarding views (#8369)', () => {
+    expect(shouldShowSyncRelayPushRow(null)).toBe(false)
+
+    // Signed out without an active self-hosted relay or plugin backend (mode === 'free').
+    expect(
+      shouldShowSyncRelayPushRow(
+        makeState({
+          plan: 'signedOut',
+          enabled: false,
+          keyInitialized: false,
+          relayPushEnabled: true,
+        }),
+      ),
+    ).toBe(false)
+    expect(
+      shouldShowSyncRelayPushRow(
+        makeState({
+          plan: 'signedOut',
+          cloudOff: true,
+          enabled: false,
+          keyInitialized: false,
+          relayPushEnabled: true,
+          backendId: OWN_RELAY_SYNC_BACKEND_ID,
+          availableBackends: [
+            OFFICIAL_BACKEND,
+            { ...OWN_RELAY_BACKEND, disabled: true, unavailableReason: 'sync_unsupported' },
+          ],
+        }),
+      ),
+    ).toBe(false)
+    expect(
+      shouldShowSyncRelayPushRow(
+        makeState({
+          plan: 'signedOut',
+          enabled: false,
+          keyInitialized: true,
+          relayPushEnabled: true,
+          backendId: PLUGIN_S3.id,
+          availableBackends: [OFFICIAL_BACKEND],
+        }),
+      ),
+    ).toBe(false)
+
+    // Signed-in or local-backend onboarding before master key initialization (mode === 'onboarding').
+    for (const plan of ['free', 'pro'] as const) {
+      expect(
+        shouldShowSyncRelayPushRow(
+          makeState({ plan, enabled: false, keyInitialized: false, relayPushEnabled: true }),
+        ),
+      ).toBe(false)
+    }
+    expect(
+      shouldShowSyncRelayPushRow(
+        makeState({
+          plan: 'signedOut',
+          cloudOff: true,
+          enabled: false,
+          keyInitialized: false,
+          relayPushEnabled: true,
+          backendId: OWN_RELAY_SYNC_BACKEND_ID,
+          availableBackends: [OFFICIAL_BACKEND, OWN_RELAY_BACKEND],
+        }),
+      ),
+    ).toBe(false)
+    expect(
+      shouldShowSyncRelayPushRow(
+        makeState({
+          plan: 'signedOut',
+          enabled: false,
+          keyInitialized: false,
+          relayPushEnabled: true,
+          backendId: PLUGIN_S3.id,
+          availableBackends: [OFFICIAL_BACKEND, PLUGIN_S3],
+        }),
+      ),
+    ).toBe(false)
+
+    // Active sync management mode (enabled or paused) keeps the relay push acceleration row.
+    for (const plan of ['free', 'pro'] as const) {
+      expect(
+        shouldShowSyncRelayPushRow(makeState({ plan, enabled: true, keyInitialized: true })),
+      ).toBe(true)
+      expect(
+        shouldShowSyncRelayPushRow(
+          makeState({ plan, enabled: false, status: 'disabled', keyInitialized: true }),
+        ),
+      ).toBe(true)
+    }
+    expect(
+      shouldShowSyncRelayPushRow(
+        makeState({
+          plan: 'signedOut',
+          cloudOff: true,
+          enabled: true,
+          keyInitialized: true,
+          backendId: OWN_RELAY_SYNC_BACKEND_ID,
+          availableBackends: [OFFICIAL_BACKEND, OWN_RELAY_BACKEND],
+        }),
+      ),
+    ).toBe(true)
+    expect(
+      shouldShowSyncRelayPushRow(
+        makeState({
+          plan: 'signedOut',
+          enabled: true,
+          keyInitialized: true,
+          backendId: PLUGIN_S3.id,
+          availableBackends: [OFFICIAL_BACKEND, PLUGIN_S3],
+        }),
+      ),
+    ).toBe(true)
+  })
+
+  it('removes misleading signed-out relay sync copy and keeps active relay push copy accurate (#8369)', () => {
+    const relayPushEntry = CATALOG['sync.relay-push']
+    expect(relayPushEntry).toMatchObject({
+      section: 'remote',
+      row: 'relay-push',
+      name: 'sync.backend.relayPushName',
+      description: 'sync.backend.relayPushDesc',
+    })
+
+    for (const locale of [enSettings, zhSettings]) {
+      const freeCopy = locale.sync.free as Record<string, unknown>
+      expect('relaySyncName' in freeCopy).toBe(false)
+      expect('relaySyncDesc' in freeCopy).toBe(false)
+      expect(locale.sync.free.signedOutDesc.trim().length).toBeGreaterThan(0)
+      expect(locale.sync.backend.relayPushName.trim().length).toBeGreaterThan(0)
+      expect(locale.sync.backend.relayPushDesc.trim().length).toBeGreaterThan(0)
+    }
+
+    expect(enSettings.sync.free.signedOutDesc).toMatch(/storage backend/i)
+    expect(enSettings.sync.backend.relayPushDesc).toMatch(/active sync backend/i)
+    expect(zhSettings.sync.free.signedOutDesc).toContain('存储后端')
+    expect(zhSettings.sync.backend.relayPushDesc).toContain('存储后端')
   })
 })
 
