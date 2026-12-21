@@ -191,7 +191,7 @@ import {
   RepeatedNotices,
 } from './notifications'
 import { notificationSoundPlayer } from './notification-sound'
-import { IdleSleepBlocker } from './power-save'
+import { createPowerSaveBackend, IdleSleepBlocker } from './power-save'
 import {
   BrowserProxySync,
   CustomProxyAuthHandler,
@@ -1073,6 +1073,12 @@ async function start(): Promise<void> {
   }
   const initialRemote = settings.get().remote
   const idleSleepBlocker = new IdleSleepBlocker({
+    backend: createPowerSaveBackend({
+      electronBackend: powerSaveBlocker,
+      ozonePlatform: app.commandLine.getSwitchValue('ozone-platform') || undefined,
+      ozonePlatformHint: app.commandLine.getSwitchValue('ozone-platform-hint') || undefined,
+      log: createLogger('power-save'),
+    }),
     onBattery: readOnBattery(),
     remoteEnabled: initialRemote.enabled,
     remotePreventSleep: initialRemote.preventSleep,
