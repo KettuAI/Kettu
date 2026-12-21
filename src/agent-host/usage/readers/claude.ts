@@ -18,6 +18,7 @@ import {
   type ScanContext,
   type UsageRow,
 } from '../model'
+import { discoverExtraClaudeHomes } from './discovery'
 
 const AGENT_ID = 'claude-code'
 /** Lines without it cannot carry a message's usage, so they are never parsed. */
@@ -59,7 +60,7 @@ interface Pending {
 }
 
 /** `chosen` is an agent's own configuration folder, which wins over the environment's. */
-export function projectsFolder(
+function configFolder(
   env: ScanContext['env'],
   home: string,
   platform: Platform,
@@ -73,6 +74,17 @@ export function projectsFolder(
     chosen,
   ).find((item) => item.id === 'folder')?.candidates[0]
   if (!config) throw new Error('Claude Code has no configuration folder')
+  return config
+}
+
+/** `chosen` is an agent's own configuration folder, which wins over the environment's. */
+export function projectsFolder(
+  env: ScanContext['env'],
+  home: string,
+  platform: Platform,
+  chosen: string | null = null,
+): string {
+  const config = configFolder(env, home, platform, chosen)
   return (platform === 'win32' ? path.win32 : path.posix).join(config, 'projects')
 }
 
@@ -281,27 +293,55 @@ function resolveExtraClaudeRoot(raw: string, home: string, platform: Platform): 
   return existsSync(nested) ? nested : resolved
 }
 
+function claudeProjectRoots(
+  agentId: AgentId,
+  env: ScanContext['env'],
+  home: string,
+  platform: Platform,
+  extraPaths?: readonly string[],
+  excludePaths?: readonly string[],
+): string[] {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const primaryConfig = configFolder(env, home, platform)
+  const roots = [p.join(primaryConfig, 'projects')]
+  if (agentId === AGENT_ID) {
+    for (const extraHome of discoverExtraClaudeHomes(
+      primaryConfig,
+      env,
+      home,
+      platform,
+      excludePaths,
+    )) {
+      const candidate = p.join(extraHome, 'projects')
+      if (!roots.includes(candidate)) roots.push(candidate)
+    }
+  }
+  for (const extra of extraPaths ?? []) {
+    const resolved = resolveExtraClaudeRoot(extra, home, platform)
+    if (resolved && !roots.includes(resolved)) roots.push(resolved)
+  }
+  return roots
+}
+
 export function createClaudeReader(agentId: AgentId = AGENT_ID): LogReader {
   return {
     agentId,
 
-    locations(env, home, platform = process.platform, extraPaths) {
-      const roots = [projectsFolder(env, home, platform)]
-      for (const extra of extraPaths ?? []) {
-        const resolved = resolveExtraClaudeRoot(extra, home, platform)
-        if (resolved && !roots.includes(resolved)) roots.push(resolved)
-      }
-      return roots
+    locations(env, home, platform = process.platform, extraPaths, excludePaths) {
+      return claudeProjectRoots(agentId, env, home, platform, extraPaths, excludePaths)
     },
 
     forAgent: (id) => createClaudeReader(id),
 
     async scan(context) {
-      const roots = [projectsFolder(context.env, context.home, context.platform)]
-      for (const extra of context.extraPaths ?? []) {
-        const resolved = resolveExtraClaudeRoot(extra, context.home, context.platform)
-        if (resolved && !roots.includes(resolved)) roots.push(resolved)
-      }
+      const roots = claudeProjectRoots(
+        agentId,
+        context.env,
+        context.home,
+        context.platform,
+        context.extraPaths,
+        context.excludePaths,
+      )
       let foundAny = false
       const seenFiles = new Set<string>()
       const files: string[] = []

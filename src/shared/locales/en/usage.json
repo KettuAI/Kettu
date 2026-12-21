@@ -517,8 +517,8 @@
     "fromComputer": {
       "name": "Usage on this computer",
       "name_web": "Usage on {{host}}",
-      "description": "Also count Claude Code, Codex, opencode, Pi, Google Antigravity, Grok, and ZCode logs from outside Kettu. Token counts, models and times only, never content.",
-      "description_web": "Also count Claude Code, Codex, opencode, Pi, Google Antigravity, Grok, and ZCode logs on {{host}} from outside Kettu. Token counts, models and times only, never content.",
+      "description": "Also count local CLI logs from outside Kettu (Claude Code, Codex, opencode, Pi, Oh My Pi, Google Antigravity, Gemini CLI, GitHub Copilot, CodeBuddy, DeepSeek, Kimi Code, MiniMax, Grok, Qoder, Qoder CN, and ZCode), including auto-discovered profile folders. Token counts, models and times only, never content.",
+      "description_web": "Also count local CLI logs on {{host}} from outside Kettu (Claude Code, Codex, opencode, Pi, Oh My Pi, Google Antigravity, Gemini CLI, GitHub Copilot, CodeBuddy, DeepSeek, Kimi Code, MiniMax, Grok, Qoder, Qoder CN, and ZCode), including auto-discovered profile folders. Token counts, models and times only, never content.",
       "keywords": "logs history import tokens statistics"
     },
     "logToggle": "Scan local logs for {{agent}}",

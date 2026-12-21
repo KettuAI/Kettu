@@ -12,6 +12,7 @@ import type { AgentId } from '@shared/thread'
 import { getEnv } from '../../find-command'
 import { eachLine, openLog, resumeOffset, tailHash, unchanged } from '../lines'
 import { normalizeModel, type LogReader, type ScanContext, type UsageRow } from '../model'
+import { discoverExtraCodexHomes } from './discovery'
 
 type Json = Record<string, unknown>
 
@@ -167,38 +168,57 @@ function resolveExtraCodexRoots(
 export function createCodexReader(agentId: AgentId = 'codex'): LogReader {
   // A deferred rollout is read again only once it or the files it waits on change.
   const deferred = new Map<string, Deferred>()
+  const resolveHomes = (
+    env: ScanContext['env'],
+    home: string,
+    platform: Platform,
+    extraPaths?: readonly string[],
+    excludePaths?: readonly string[],
+  ): { homes: string[]; directDirs: string[] } => {
+    const primary = codexHome(env, home, platform)
+    const homes = [primary]
+    if (agentId === 'codex') {
+      for (const discovered of discoverExtraCodexHomes(primary, home, platform, excludePaths)) {
+        if (!homes.includes(discovered)) homes.push(discovered)
+      }
+    }
+    const extra = resolveExtraCodexRoots(extraPaths, home, platform)
+    for (const h of extra.homes) {
+      if (!homes.includes(h)) homes.push(h)
+    }
+    return { homes, directDirs: extra.directDirs }
+  }
   return {
     agentId,
-    locations: (env, home, platform = process.platform, extraPaths) => {
+    locations: (env, home, platform = process.platform, extraPaths, excludePaths) => {
       const p = platform === 'win32' ? path.win32 : path.posix
-      const root = codexHome(env, home, platform)
-      const list = [p.join(root, 'sessions'), p.join(root, 'archived_sessions')]
-      const extra = resolveExtraCodexRoots(extraPaths, home, platform)
-      for (const h of extra.homes) {
+      const { homes, directDirs } = resolveHomes(env, home, platform, extraPaths, excludePaths)
+      const list: string[] = []
+      for (const h of homes) {
         list.push(p.join(h, 'sessions'), p.join(h, 'archived_sessions'))
       }
-      for (const d of extra.directDirs) list.push(d)
+      for (const d of directDirs) list.push(d)
       return [...new Set(list)]
     },
     forAgent: (id) => createCodexReader(id),
     async scan(ctx) {
-      const root = codexHome(ctx.env, ctx.home, ctx.platform)
-      const extra = resolveExtraCodexRoots(ctx.extraPaths, ctx.home, ctx.platform)
+      const { homes, directDirs } = resolveHomes(
+        ctx.env,
+        ctx.home,
+        ctx.platform,
+        ctx.extraPaths,
+        ctx.excludePaths,
+      )
       const allFiles: Rollout[] = []
       let foundAny = false
-      const primary = await listRollouts(root, ctx)
-      if (primary) {
-        foundAny = true
-        allFiles.push(...primary)
-      }
-      for (const h of extra.homes) {
+      for (const h of homes) {
         const listed = await listRollouts(h, ctx)
         if (listed) {
           foundAny = true
           allFiles.push(...listed)
         }
       }
-      for (const dir of extra.directDirs) {
+      for (const dir of directDirs) {
         const listed = await listRolloutsInDir(dir, ctx)
         if (listed) {
           foundAny = true

@@ -23,6 +23,7 @@ import {
   type ScanContext,
   type UsageRow,
 } from '../model'
+import { ompSessionsFolder, opensWithOmpTitleSlot } from './omp'
 
 const AGENT_ID = 'pi'
 const STATE_VERSION = 1
@@ -336,6 +337,10 @@ export function createPiReader(agentId: AgentId = AGENT_ID): LogReader {
         const resolved = resolveExtraPiRoot(extra, context.home, context.platform)
         if (resolved && !roots.includes(resolved)) roots.push(resolved)
       }
+      const ompPrimary = ompSessionsFolder(context.env, context.home, context.platform)
+      const ompKey = await realpath(ompPrimary)
+        .catch(() => path.resolve(ompPrimary))
+        .then((val) => (context.platform === 'win32' ? val.toLowerCase() : val))
       let foundAny = false
       const seenFiles = new Set<string>()
       const files: string[] = []
@@ -345,7 +350,11 @@ export function createPiReader(agentId: AgentId = AGENT_ID): LogReader {
         const listed = await listLogs(root, context.log)
         if (!listed) continue
         foundAny = true
+        const rootReal = await realpath(root).catch(() => path.resolve(root))
+        const sharedWithOmp = keyOf(rootReal) === ompKey
         for (const file of listed) {
+          // When PI_CODING_AGENT_SESSION_DIR is shared with Oh My Pi, leave title-slot files to omp.
+          if (sharedWithOmp && opensWithOmpTitleSlot(file)) continue
           const real = await realpath(file).catch(() => path.resolve(file))
           const key = keyOf(real)
           if (seenFiles.has(key)) continue
