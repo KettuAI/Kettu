@@ -43,6 +43,7 @@ import {
 } from '@shared/sidebar-activity-layout'
 import { resolveActivityExplorerViewOrder, resolveSidebarBotsPlacement } from '@shared/sidebar-bots'
 import { resolveSidebarPinsPlacement } from '@shared/sidebar-pins'
+import { collectScopedProjectRoutineSignals } from '@shared/sidebar-project-routines'
 import { newSession } from '@renderer/app/actions'
 import { retryHostState } from '@renderer/app/bootstrap'
 import { Button } from '@renderer/components/ui/button'
@@ -70,7 +71,7 @@ import { newSessionDraftId, useDraftedSelector } from '@renderer/features/sessio
 import { projectNameHints } from '@renderer/features/session/project-names'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
-import { errorMessage } from '@renderer/lib/host'
+import { errorMessage, routineHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { parseShownProjectBotIds, shownProjectBotIdsKey, useBotsStore } from '@renderer/stores/bots'
@@ -89,6 +90,7 @@ import {
   projectFolders,
   useProjectsStore,
 } from '@renderer/stores/projects'
+import { useRoutinesStore } from '@renderer/stores/routines'
 import {
   hostGroup,
   hostOfSession,
@@ -712,12 +714,14 @@ const ActivityProjectHostGroup = memo(function ActivityProjectHostGroup({
 /** Summary metadata (count and folded status signals) for the top-level Pinned explorer view. */
 function useTopPinnedSummary({
   enabled,
+  folded,
   projects,
   allProjects,
   hosts,
   away,
 }: {
   enabled: boolean
+  folded: boolean
   projects: readonly Project[]
   allProjects: readonly Project[]
   hosts: readonly (string | null)[] | null
@@ -793,9 +797,28 @@ function useTopPinnedSummary({
     [folders, awaySet],
   )
 
-  const [hasWaiting, hasRunning] = useSessionsStore(
+  const signalsActive = enabled && folded
+  const routineSignals = useRoutinesStore(
     useShallow((s): [boolean, boolean] => {
-      if (!enabled) return [false, false]
+      if (!signalsActive) return [false, false]
+      const { hasWaiting, hasRunning } = collectScopedProjectRoutineSignals({
+        order: s.order,
+        byId: s.byId,
+        projects,
+        allProjects,
+        hosts: hostScope,
+        away,
+        pinScope: 'pinned',
+        hostOfRoutine: routineHost,
+        hostOfPath,
+      })
+      return [hasWaiting, hasRunning]
+    }),
+  )
+
+  const [sessionHasWaiting, sessionHasRunning] = useSessionsStore(
+    useShallow((s): [boolean, boolean] => {
+      if (!signalsActive) return [false, false]
       let waiting = false
       let running = false
       for (const node of pinnedSessions) {
@@ -814,6 +837,7 @@ function useTopPinnedSummary({
       if (!waiting || !running) {
         for (const summary of Object.values(s.byId)) {
           if (summary.archivedAt !== null) continue
+          if (summary.origin === 'bot_main' || summary.origin === 'routine') continue
           const inPinnedProject = !summary.scratch && folderPaths.has(summary.projectPath)
           const inPinnedScratch =
             summary.scratch && pinnedScratchHostSet.has(hostOfSession(summary))
@@ -834,8 +858,8 @@ function useTopPinnedSummary({
   return {
     count: folders.length + pinnedSessions.length + tasks.length,
     rowCount: pinnedSessions.length + tasks.length,
-    hasWaiting,
-    hasRunning,
+    hasWaiting: sessionHasWaiting || routineSignals[0],
+    hasRunning: sessionHasRunning || routineSignals[1],
   }
 }
 
@@ -845,12 +869,14 @@ function useProjectsFoldedSignals({
   hosts,
   away,
   projects,
+  allProjects,
   includePins,
 }: {
   active: boolean
   hosts: readonly (string | null)[]
   away: readonly string[]
   projects: readonly Project[]
+  allProjects: readonly Project[]
   includePins: boolean
 }): { hasWaiting: boolean; hasRunning: boolean } {
   const awaySet = useMemo(() => new Set(away), [away])
@@ -908,9 +934,27 @@ function useProjectsFoldedSignals({
     }),
   )
 
+  const routineSignals = useRoutinesStore(
+    useShallow((s): [boolean, boolean] => {
+      if (!active) return [false, false]
+      const { hasWaiting, hasRunning } = collectScopedProjectRoutineSignals({
+        order: s.order,
+        byId: s.byId,
+        projects,
+        allProjects,
+        hosts,
+        away,
+        pinScope: includePins ? 'all' : 'unpinned',
+        hostOfRoutine: routineHost,
+        hostOfPath,
+      })
+      return [hasWaiting, hasRunning]
+    }),
+  )
+
   return {
-    hasWaiting: taskSignals[0] || sessionSignals[0],
-    hasRunning: taskSignals[1] || sessionSignals[1],
+    hasWaiting: taskSignals[0] || sessionSignals[0] || routineSignals[0],
+    hasRunning: taskSignals[1] || sessionSignals[1] || routineSignals[1],
   }
 }
 
@@ -970,6 +1014,12 @@ export function ActivityPanel() {
     })
   }, [hostFilter])
 
+  // Fold states: share single-host Bots, global Bots and top Pinned with Classic; persist others per client.
+  const activityCollapsed = useViewStore((s) => s.activityViewCollapsed)
+  const singleBotsOpen = useViewStore((s) => isBotsGroupOpen(s.collapsedProjects, singleHostId))
+  const globalBotsOpen = useViewStore((s) => isGlobalBotsGroupOpen(s.collapsedProjects))
+  const pinnedOpen = useViewStore((s) => !s.collapsedProjects[PINNED_GROUP])
+
   // Explorer view data & summaries.
   const needsYouRows = useNeedsYouRows(hosts ?? [], away)
   const showNeedsYou = hosts !== null && needsYouRows.length > 0
@@ -977,18 +1027,13 @@ export function ActivityPanel() {
   const showBots = botsSummary.loaded
   const topPinnedSummary = useTopPinnedSummary({
     enabled: pinsPlacement === 'top',
+    folded: !pinnedOpen,
     projects: visibleProjects,
     allProjects: projects,
     hosts,
     away,
   })
   const showTopPinned = pinsPlacement === 'top' && topPinnedSummary.count > 0
-
-  // Fold states: share single-host Bots, global Bots and top Pinned with Classic; persist others per client.
-  const activityCollapsed = useViewStore((s) => s.activityViewCollapsed)
-  const singleBotsOpen = useViewStore((s) => isBotsGroupOpen(s.collapsedProjects, singleHostId))
-  const globalBotsOpen = useViewStore((s) => isGlobalBotsGroupOpen(s.collapsedProjects))
-  const pinnedOpen = useViewStore((s) => !s.collapsedProjects[PINNED_GROUP])
 
   const needsYouOpen = !activityCollapsed.needsYou
   const botsOpen =
@@ -1075,6 +1120,7 @@ export function ActivityPanel() {
     hosts: shownHostList,
     away,
     projects: visibleProjects,
+    allProjects: projects,
     includePins: pinsPlacement === 'byHost',
   })
 
