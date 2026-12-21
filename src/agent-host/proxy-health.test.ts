@@ -603,6 +603,354 @@ describe('ProxyHealthMonitor & proxy.test RPC semantics', () => {
       { scope: 'global', affectedAgents: [] },
     ])
   })
+
+  it('discards stale in-flight global probes after onSettingsChanged switches to off or a working proxy', async () => {
+    interface DeferredProbe {
+      url: string
+      resolve: (reachable: boolean, errorCode?: string | null) => void
+    }
+    const pending: DeferredProbe[] = []
+    let settings = makeHostSettings({
+      proxy: { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: '' },
+    })
+    const changes: ProxyHealthStatus[] = []
+    const recovered: Array<{ scope: 'global' | 'agent'; affectedAgents: string[] }> = []
+
+    const monitor = new ProxyHealthMonitor({
+      settings: () => settings,
+      env: () => ({}),
+      platform: 'darwin',
+      probeTcp: (url) =>
+        new Promise((resolve) => {
+          pending.push({
+            url,
+            resolve: (reachable, errorCode = reachable ? null : 'ETIMEDOUT') =>
+              resolve({
+                reachable,
+                proxyUrl: url,
+                latencyMs: 5,
+                errorCode,
+                error: reachable ? null : 'Connection timed out',
+              }),
+          })
+        }),
+      onChange: (status) => changes.push(status),
+      onRecovered: (info) => recovered.push(info),
+      timings: { recoveryPollMs: 0, cacheTtlMs: 3_000 },
+    })
+    monitors.push(monitor)
+
+    // Initial failure puts the monitor into an unreachable global state.
+    const initialRun = monitor.checkActiveProxies({ force: true })
+    await vi.waitFor(() => expect(pending).toHaveLength(1))
+    pending.shift()!.resolve(false, 'ECONNREFUSED')
+    await initialRun
+    expect(monitor.status()).toMatchObject({
+      state: 'unreachable',
+      scope: 'global',
+      proxyUrl: 'http://127.0.0.1:7890',
+    })
+
+    // Start a forced recovery poll that hangs on the old global proxy.
+    const stalePoll = monitor.checkActiveProxies({ force: true })
+    await vi.waitFor(() => expect(pending).toHaveLength(1))
+    const oldProbe = pending.shift()!
+    expect(oldProbe.url).toBe('http://127.0.0.1:7890')
+
+    // User switches global proxy to a working endpoint while the old probe is still in flight.
+    settings = makeHostSettings({
+      proxy: { mode: 'custom', url: 'http://127.0.0.1:8888', noProxy: '' },
+    })
+    const settingsChangeRun = monitor.onSettingsChanged()
+    await vi.waitFor(() => expect(pending).toHaveLength(1))
+    const newProbe = pending.shift()!
+    expect(newProbe.url).toBe('http://127.0.0.1:8888')
+    newProbe.resolve(true)
+    await settingsChangeRun
+
+    expect(monitor.status().state).toBe('ok')
+    expect(recovered).toEqual([{ scope: 'global', affectedAgents: [] }])
+    expect(changes).toHaveLength(2)
+
+    // Old hanging probe finally times out: must not restore the removed proxy outage.
+    oldProbe.resolve(false, 'ETIMEDOUT')
+    await stalePoll
+    expect(monitor.status()).toMatchObject({
+      state: 'ok',
+      proxyUrl: null,
+      scope: null,
+      affectedAgents: [],
+    })
+    expect(changes).toHaveLength(2)
+    expect(recovered).toEqual([{ scope: 'global', affectedAgents: [] }])
+
+    // Switching back to 7890 must not hit a stale cache entry written by oldProbe.
+    settings = makeHostSettings({
+      proxy: { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: '' },
+    })
+    const recheck = monitor.checkForAgent('codex')
+    await vi.waitFor(() => expect(pending).toHaveLength(1))
+    pending.shift()!.resolve(true)
+    const recheckResult = await recheck
+    expect(recheckResult.unreachable).toBe(false)
+    expect(monitor.status().state).toBe('ok')
+
+    // Now test switching to No proxy (off) while a forced poll is in flight.
+    const stalePollBeforeOff = monitor.checkActiveProxies({ force: true })
+    await vi.waitFor(() => expect(pending).toHaveLength(1))
+    const probeBeforeOff = pending.shift()!
+    settings = makeHostSettings({ proxy: { mode: 'off' } })
+    await monitor.onSettingsChanged()
+    expect(monitor.status().state).toBe('ok')
+
+    probeBeforeOff.resolve(false, 'ETIMEDOUT')
+    await stalePollBeforeOff
+    expect(monitor.status().state).toBe('ok')
+    expect(monitor.status().proxyUrl).toBeNull()
+  })
+
+  it('discards stale per-agent probes after agent switches to direct or is disabled while preserving partial recovery', async () => {
+    interface DeferredProbe {
+      url: string
+      resolve: (reachable: boolean) => void
+    }
+    const pending: DeferredProbe[] = []
+    let settings = makeHostSettings({
+      proxy: { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: '' },
+      agentProxies: {
+        codex: { mode: 'custom', url: 'http://127.0.0.1:8881', noProxy: '' },
+        grok: { mode: 'custom', url: 'http://127.0.0.1:8882', noProxy: '' },
+      },
+    })
+    const recovered: Array<{ scope: 'global' | 'agent'; affectedAgents: string[] }> = []
+
+    const monitor = new ProxyHealthMonitor({
+      settings: () => settings,
+      env: () => ({}),
+      platform: 'darwin',
+      agentIds: () => ['codex', 'grok', 'copilot'],
+      probeTcp: (url) =>
+        new Promise((resolve) => {
+          pending.push({
+            url,
+            resolve: (reachable) =>
+              resolve({
+                reachable,
+                proxyUrl: url,
+                latencyMs: 4,
+                errorCode: reachable ? null : 'ETIMEDOUT',
+                error: reachable ? null : 'Connection timed out',
+              }),
+          })
+        }),
+      onChange: () => {},
+      onRecovered: (info) => recovered.push(info),
+      timings: { recoveryPollMs: 0, cacheTtlMs: 0 },
+    })
+    monitors.push(monitor)
+
+    // Establish initial outage across global + both per-agent custom proxies.
+    const initRun = monitor.checkActiveProxies({ force: true })
+    await vi.waitFor(() => expect(pending).toHaveLength(3))
+    for (const p of pending.splice(0)) p.resolve(false)
+    await initRun
+    expect(monitor.status()).toMatchObject({
+      state: 'unreachable',
+      scope: 'global',
+      proxyUrl: 'http://127.0.0.1:7890',
+      affectedAgents: ['codex', 'grok'],
+    })
+
+    // Start a forced recovery poll whose probes all hang.
+    const stalePoll = monitor.checkActiveProxies({ force: true })
+    await vi.waitFor(() => expect(pending).toHaveLength(3))
+    const staleProbes = pending.splice(0)
+
+    // Switch codex to direct and disable grok while global 7890 remains down.
+    settings = makeHostSettings({
+      proxy: settings.proxy,
+      agentProxies: {
+        codex: { mode: 'direct' },
+        grok: { mode: 'custom', url: 'http://127.0.0.1:8882', noProxy: '' },
+      },
+      disabledAgents: ['grok'],
+    })
+    // Even before onSettingsChanged finishes probing 7890, direct/disabled agents stop being
+    // treated as known unreachable.
+    expect(monitor.isKnownUnreachableFor('codex')).toBe(false)
+    expect(monitor.isKnownUnreachableFor('grok')).toBe(false)
+
+    const changeRun = monitor.onSettingsChanged()
+    await vi.waitFor(() => expect(pending).toHaveLength(1))
+    expect(pending[0]!.url).toBe('http://127.0.0.1:7890')
+    pending.shift()!.resolve(false)
+    await changeRun
+
+    expect(monitor.status()).toMatchObject({
+      state: 'unreachable',
+      scope: 'global',
+      proxyUrl: 'http://127.0.0.1:7890',
+      affectedAgents: [],
+    })
+    expect(recovered).toEqual([{ scope: 'agent', affectedAgents: ['codex'] }])
+
+    // Now let all three stale probes fail; neither codex nor disabled grok may re-enter affectedAgents.
+    for (const p of staleProbes) p.resolve(false)
+    await stalePoll
+    expect(monitor.status()).toMatchObject({
+      state: 'unreachable',
+      scope: 'global',
+      proxyUrl: 'http://127.0.0.1:7890',
+      affectedAgents: [],
+    })
+    expect(monitor.isKnownUnreachableFor('codex')).toBe(false)
+    expect(monitor.isKnownUnreachableFor('grok')).toBe(false)
+    expect(recovered).toEqual([{ scope: 'agent', affectedAgents: ['codex'] }])
+  })
+
+  it('prevents overlapping checkForAgent, recovery poll, and testProxy from overwriting fresher health state', async () => {
+    interface DeferredProbe {
+      url: string
+      resolve: (reachable: boolean) => void
+    }
+    const pending: DeferredProbe[] = []
+    let settings = makeHostSettings({
+      proxy: { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: '' },
+      agentProxies: {
+        codex: { mode: 'custom', url: 'http://127.0.0.1:8881', noProxy: '' },
+      },
+    })
+    const recovered: Array<{ scope: 'global' | 'agent'; affectedAgents: string[] }> = []
+
+    const monitor = new ProxyHealthMonitor({
+      settings: () => settings,
+      env: () => ({}),
+      platform: 'darwin',
+      agentIds: () => ['codex', 'grok'],
+      probeTcp: (url) =>
+        new Promise((resolve) => {
+          pending.push({
+            url,
+            resolve: (reachable) =>
+              resolve({
+                reachable,
+                proxyUrl: url,
+                latencyMs: 3,
+                errorCode: reachable ? null : 'ETIMEDOUT',
+                error: reachable ? null : 'Connection timed out',
+              }),
+          })
+        }),
+      onChange: () => {},
+      onRecovered: (info) => recovered.push(info),
+      timings: { recoveryPollMs: 0, cacheTtlMs: 3_000 },
+    })
+    monitors.push(monitor)
+
+    // 1. Overlapping checkForAgent vs forced checkActiveProxies (same settings generation):
+    //    grok follows global 7890; checkForAgent hangs while a newer forced poll proves 7890 ok.
+    const olderAgentCheck = monitor.checkForAgent('grok')
+    await vi.waitFor(() => expect(pending).toHaveLength(1))
+    const olderGlobalProbe = pending.shift()!
+    expect(olderGlobalProbe.url).toBe('http://127.0.0.1:7890')
+
+    const newerPoll = monitor.checkActiveProxies({ force: true })
+    await vi.waitFor(() => expect(pending).toHaveLength(2))
+    const newerProbes = pending.splice(0)
+    for (const p of newerProbes) p.resolve(true)
+    await newerPoll
+    expect(monitor.status().state).toBe('ok')
+
+    // Older checkForAgent probe fails after newer poll succeeded: must be discarded and not poison cache.
+    olderGlobalProbe.resolve(false)
+    const olderResult = await olderAgentCheck
+    expect(olderResult.unreachable).toBe(false)
+    expect(monitor.status().state).toBe('ok')
+
+    // A cached non-forced checkForAgent('grok') still observes the fresher reachable result.
+    const cachedCheck = await monitor.checkForAgent('grok')
+    expect(cachedCheck.unreachable).toBe(false)
+    expect(pending).toHaveLength(0)
+
+    // 2. Older checkActiveProxies hanging while newer testProxy proves recovery:
+    const slowPoll = monitor.checkActiveProxies({ force: true })
+    await vi.waitFor(() => expect(pending).toHaveLength(2))
+    const slowPollProbes = pending.splice(0)
+
+    const fastTest = monitor.testProxy({ agentId: 'codex' })
+    await vi.waitFor(() => expect(pending).toHaveLength(1))
+    pending.shift()!.resolve(true)
+    expect((await fastTest).status).toBe('reachable')
+
+    for (const p of slowPollProbes) {
+      p.resolve(p.url === 'http://127.0.0.1:7890')
+    }
+    await slowPoll
+    // codex must stay healthy because testProxy's fresher probe superseded slowPoll's codex probe.
+    expect(monitor.status().state).toBe('ok')
+    expect(monitor.status().affectedAgents).toEqual([])
+
+    // 3. In-flight checkForAgent and testProxy finishing after onSettingsChanged:
+    const pendingCheckBeforeChange = monitor.checkForAgent('codex', { force: true })
+    const pendingExplicitTest = monitor.testProxy({ url: 'http://127.0.0.1:7890' })
+    const pendingActiveTest = monitor.testProxy({})
+    await vi.waitFor(() => expect(pending).toHaveLength(3))
+    const preChangeProbes = pending.splice(0)
+
+    settings = makeHostSettings({
+      proxy: { mode: 'off' },
+      agentProxies: { codex: { mode: 'direct' } },
+    })
+    await monitor.onSettingsChanged()
+    expect(monitor.status().state).toBe('ok')
+
+    for (const p of preChangeProbes) p.resolve(false)
+    const [checkRes, explicitRes, activeRes] = await Promise.all([
+      pendingCheckBeforeChange,
+      pendingExplicitTest,
+      pendingActiveTest,
+    ])
+    expect(checkRes.unreachable).toBe(false)
+    expect(explicitRes.status).toBe('unreachable')
+    expect(activeRes.status).toBe('unreachable')
+    expect(monitor.status().state).toBe('ok')
+    expect(monitor.status().affectedAgents).toEqual([])
+  })
+
+  it('deduplicates forced probes when global and per-agent custom proxies share the same URL', async () => {
+    const probeTcp = vi.fn(async (url: string) => ({
+      reachable: false,
+      proxyUrl: url,
+      latencyMs: 2,
+      errorCode: 'ECONNREFUSED',
+      error: 'connect ECONNREFUSED',
+    }))
+    const settings = makeHostSettings({
+      proxy: { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: '' },
+      agentProxies: {
+        codex: { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: '' },
+      },
+    })
+    const monitor = new ProxyHealthMonitor({
+      settings: () => settings,
+      env: () => ({}),
+      platform: 'darwin',
+      agentIds: () => ['codex'],
+      probeTcp,
+      onChange: () => {},
+      timings: { recoveryPollMs: 0, cacheTtlMs: 0 },
+    })
+    monitors.push(monitor)
+
+    const status = await monitor.checkActiveProxies({ force: true })
+    expect(probeTcp).toHaveBeenCalledTimes(1)
+    expect(status).toMatchObject({
+      state: 'unreachable',
+      scope: 'global',
+      proxyUrl: 'http://127.0.0.1:7890',
+      affectedAgents: ['codex'],
+    })
+  })
 })
 
 describe('AgentManager false sign-in suppression during proxy outage', () => {
@@ -1004,6 +1352,132 @@ describe('AgentManager false sign-in suppression during proxy outage', () => {
       expect(monitor.status().state).toBe('ok')
       expect(refreshLimitsSpy).toHaveBeenCalledTimes(3)
       expect(refreshLimitsSpy).toHaveBeenNthCalledWith(3, 'grok', { skipCooldown: true })
+    } finally {
+      monitor.stop()
+      await agents.stopAll()
+    }
+  })
+
+  it('does not suppress sign-in updates when a stale per-agent probe fails after switching to direct', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-proxy-stale-agent-'))
+    dirs.push(dir)
+    const pending: Array<{ url: string; resolve: (reachable: boolean) => void }> = []
+    let activeSettings = makeHostSettings({
+      agents: { codex: { enabled: true } },
+      proxy: { mode: 'off' },
+      agentProxies: {
+        codex: { mode: 'custom', url: 'http://127.0.0.1:8881', noProxy: '' },
+      },
+    })
+
+    const env = new EnvironmentService({
+      platform: process.platform as 'darwin' | 'linux' | 'win32',
+      nodeRuntime: { command: process.execPath, env: {} },
+      baseEnv: {},
+      resolve: async () => ({
+        env: {},
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: 'v22.0.0', npmPath: null, nodePath: process.execPath }),
+    })
+    env.setProxy(activeSettings.proxy)
+    env.setAgentProxies(activeSettings.agentProxies ?? {})
+    await env.ready()
+
+    let agentsRef: AgentManager | null = null
+    const monitor = new ProxyHealthMonitor({
+      settings: () => activeSettings,
+      env: (agentId) => env.agentEnv(agentId),
+      platform: process.platform as 'darwin' | 'linux' | 'win32',
+      agentIds: () => agentsRef?.ids() ?? [],
+      probeTcp: (url) =>
+        new Promise((resolve) => {
+          pending.push({
+            url,
+            resolve: (reachable) =>
+              resolve({
+                reachable,
+                proxyUrl: url,
+                latencyMs: 3,
+                errorCode: reachable ? null : 'ETIMEDOUT',
+                error: reachable ? null : 'Connection timed out',
+              }),
+          })
+        }),
+      onChange: () => {},
+      onRecovered: (info) => agentsRef?.onProxyRecovered(info),
+      timings: { recoveryPollMs: 0, cacheTtlMs: 0 },
+    })
+
+    const agents = new AgentManager({
+      catalog: [CODEX],
+      platform: process.platform as 'darwin' | 'linux' | 'win32',
+      nodeRuntime: { command: process.execPath, env: {} },
+      appVersion: '0.1.88',
+      env,
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('launcher not expected')
+        },
+      },
+      settings: () => activeSettings,
+      reportsDir: path.join(dir, 'reports'),
+      adaptersDir: path.join(dir, 'adapters'),
+      detect: async () => ({
+        state: 'not-installed',
+        detail: 'missing',
+        reason: { kind: 'not-installed' },
+      }),
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+      proxyHealth: monitor,
+    })
+    agentsRef = agents
+
+    try {
+      agents.signedIn('codex', { verified: true })
+
+      // Establish initial outage on codex's custom proxy, then start a hanging recovery poll.
+      const initCheck = monitor.checkActiveProxies({ force: true })
+      await vi.waitFor(() => expect(pending).toHaveLength(1))
+      pending.shift()!.resolve(false)
+      await initCheck
+      expect(monitor.status().affectedAgents).toEqual(['codex'])
+
+      const stalePoll = monitor.checkActiveProxies({ force: true })
+      await vi.waitFor(() => expect(pending).toHaveLength(1))
+      const staleProbe = pending.shift()!
+
+      // Switch codex to direct and notify the monitor while staleProbe is still in flight.
+      activeSettings = makeHostSettings({
+        agents: activeSettings.agents,
+        proxy: { mode: 'off' },
+        agentProxies: { codex: { mode: 'direct' } },
+      })
+      env.setAgentProxies(activeSettings.agentProxies ?? {})
+      await monitor.onSettingsChanged()
+      expect(monitor.status().state).toBe('ok')
+
+      // Stale probe finishes after the settings change: codex must not be re-added or suppressed.
+      staleProbe.resolve(false)
+      await stalePoll
+      expect(monitor.status().state).toBe('ok')
+      expect(monitor.status().affectedAgents).toEqual([])
+
+      agents.authRequired('codex', {
+        credentialExpired: true,
+        error: new AgentRequestError('auth_required', 'HTTP 401 Unauthorized', null, {
+          statusCode: 401,
+        }),
+      })
+      await vi.waitFor(() => {
+        expect(agents.status('codex').signIn).toBe('required')
+      })
     } finally {
       monitor.stop()
       await agents.stopAll()

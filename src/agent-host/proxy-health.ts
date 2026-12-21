@@ -282,30 +282,45 @@ export interface ActiveProxyTarget {
   source: ProxySource
 }
 
-async function resolveEnvOrSystemProxy(
+function resolveEnvProxySync(
   env: Env | undefined,
   platform: Platform,
-  resolveSystemProxy?: SystemProxyResolver,
-): Promise<ActiveProxyTarget> {
+): { target: ActiveProxyTarget | null; bypassedByNoProxy: boolean } {
   const httpsEnv = resolveProxyFromEnv(PROBE_HTTPS_URL, env, platform)
   if (httpsEnv.resolved.url) {
     return {
-      probeUrl: httpsEnv.resolved.url,
-      displayUrl: sanitizeProxyDisplayUrl(httpsEnv.resolved.url),
-      source: 'env',
+      target: {
+        probeUrl: httpsEnv.resolved.url,
+        displayUrl: sanitizeProxyDisplayUrl(httpsEnv.resolved.url),
+        source: 'env',
+      },
+      bypassedByNoProxy: false,
     }
   }
   if (!httpsEnv.bypassedByNoProxy) {
     const httpEnv = resolveProxyFromEnv(PROBE_HTTP_URL, env, platform)
     if (httpEnv.resolved.url) {
       return {
-        probeUrl: httpEnv.resolved.url,
-        displayUrl: sanitizeProxyDisplayUrl(httpEnv.resolved.url),
-        source: 'env',
+        target: {
+          probeUrl: httpEnv.resolved.url,
+          displayUrl: sanitizeProxyDisplayUrl(httpEnv.resolved.url),
+          source: 'env',
+        },
+        bypassedByNoProxy: false,
       }
     }
   }
-  if (httpsEnv.bypassedByNoProxy || !resolveSystemProxy) {
+  return { target: null, bypassedByNoProxy: httpsEnv.bypassedByNoProxy }
+}
+
+async function resolveEnvOrSystemProxy(
+  env: Env | undefined,
+  platform: Platform,
+  resolveSystemProxy?: SystemProxyResolver,
+): Promise<ActiveProxyTarget> {
+  const envResult = resolveEnvProxySync(env, platform)
+  if (envResult.target) return envResult.target
+  if (envResult.bypassedByNoProxy || !resolveSystemProxy) {
     return { probeUrl: null, displayUrl: null, source: 'direct' }
   }
   const httpsSystem = await resolveProxyForUrl(PROBE_HTTPS_URL, env, platform, resolveSystemProxy)
@@ -401,8 +416,14 @@ interface OutageRecord {
   checkedAt: number
 }
 
+interface TrackedProbeResult {
+  result: ProxyTcpProbeResult
+  seq: number
+}
+
 interface CachedProbe {
   result: ProxyTcpProbeResult
+  seq: number
   expiresAt: number
 }
 
@@ -425,7 +446,11 @@ export class ProxyHealthMonitor {
   private prevAgentOutages = new Map<AgentId, OutageRecord>()
   private prevGlobalAffectedAgents = new Set<AgentId>()
   private readonly probeCache = new Map<string, CachedProbe>()
-  private readonly inFlightProbes = new Map<string, Promise<ProxyTcpProbeResult>>()
+  private readonly inFlightProbes = new Map<string, Promise<TrackedProbeResult>>()
+  private settingsGeneration = 0
+  private probeSeq = 0
+  private globalAppliedSeq = 0
+  private readonly agentAppliedSeq = new Map<AgentId, number>()
   private recoveryTimer: ReturnType<typeof setInterval> | null = null
   private stopped = false
 
@@ -459,10 +484,174 @@ export class ProxyHealthMonitor {
     }
   }
 
+  private isAgentDisabled(
+    agentId: AgentId,
+    settings: Pick<HostSettings, 'disabledAgents'>,
+  ): boolean {
+    return settings.disabledAgents?.includes(agentId) === true
+  }
+
+  private isKnownAgent(agentId: AgentId): boolean {
+    return !this.deps.agentIds || this.deps.agentIds().includes(agentId)
+  }
+
+  private matchesCurrentGlobalTarget(
+    target: Pick<ActiveProxyTarget, 'displayUrl' | 'source'>,
+    settings: Pick<
+      HostSettings,
+      'proxy' | 'agentProxies' | 'disabledAgents'
+    > = this.deps.settings(),
+  ): boolean {
+    if (target.source === 'direct') {
+      if (settings.proxy.mode === 'off') return true
+      if (settings.proxy.mode === 'custom') {
+        return sanitizeProxyDisplayUrl(settings.proxy.url) === null
+      }
+      return resolveEnvProxySync(this.deps.env(), this.deps.platform).target === null
+    }
+    if (!target.displayUrl) return false
+    if (target.source === 'custom') {
+      return (
+        settings.proxy.mode === 'custom' &&
+        sanitizeProxyDisplayUrl(settings.proxy.url) === target.displayUrl
+      )
+    }
+    if (settings.proxy.mode !== 'environment') return false
+    const envResult = resolveEnvProxySync(this.deps.env(), this.deps.platform)
+    if (target.source === 'env') {
+      return envResult.target?.displayUrl === target.displayUrl
+    }
+    if (target.source === 'system') {
+      return (
+        envResult.target === null &&
+        !envResult.bypassedByNoProxy &&
+        this.deps.resolveSystemProxy !== undefined
+      )
+    }
+    return false
+  }
+
+  private matchesCurrentAgentTarget(
+    agentId: AgentId,
+    target: Pick<ActiveProxyTarget, 'displayUrl' | 'source'>,
+    settings: Pick<
+      HostSettings,
+      'proxy' | 'agentProxies' | 'disabledAgents'
+    > = this.deps.settings(),
+  ): boolean {
+    if (this.isAgentDisabled(agentId, settings)) return false
+    const effective = resolveEffectiveAgentProxy(settings.proxy, settings.agentProxies?.[agentId])
+    if (target.source === 'direct') {
+      if (effective.kind === 'direct') return true
+      if (effective.kind === 'custom') {
+        return sanitizeProxyDisplayUrl(effective.url) === null
+      }
+      return resolveEnvProxySync(this.deps.env(agentId), this.deps.platform).target === null
+    }
+    if (!target.displayUrl) return false
+    if (target.source === 'agent-custom') {
+      return (
+        this.isKnownAgent(agentId) &&
+        effective.kind === 'custom' &&
+        effective.source === 'agent' &&
+        sanitizeProxyDisplayUrl(effective.url) === target.displayUrl
+      )
+    }
+    if (target.source === 'custom') {
+      return (
+        effective.kind === 'custom' &&
+        effective.source === 'global' &&
+        sanitizeProxyDisplayUrl(effective.url) === target.displayUrl
+      )
+    }
+    if (effective.kind !== 'environment') return false
+    const envResult = resolveEnvProxySync(this.deps.env(agentId), this.deps.platform)
+    if (target.source === 'env') {
+      return envResult.target?.displayUrl === target.displayUrl
+    }
+    if (target.source === 'system') {
+      return (
+        envResult.target === null &&
+        !envResult.bypassedByNoProxy &&
+        this.deps.resolveSystemProxy !== undefined
+      )
+    }
+    return false
+  }
+
+  private matchesCurrentTarget(
+    agentId: AgentId | undefined,
+    target: Pick<ActiveProxyTarget, 'displayUrl' | 'source'>,
+    settings: Pick<
+      HostSettings,
+      'proxy' | 'agentProxies' | 'disabledAgents'
+    > = this.deps.settings(),
+  ): boolean {
+    return agentId !== undefined
+      ? this.matchesCurrentAgentTarget(agentId, target, settings)
+      : this.matchesCurrentGlobalTarget(target, settings)
+  }
+
+  private currentAgentCheckResult(agentId: AgentId): ProxyAgentCheckResult {
+    if (this.stopped) {
+      return { unreachable: false, proxyUrl: null, source: 'direct', errorCode: null }
+    }
+    const settings = this.deps.settings()
+    if (this.isAgentDisabled(agentId, settings)) {
+      return { unreachable: false, proxyUrl: null, source: 'direct', errorCode: null }
+    }
+    const agentOutage = this.agentOutages.get(agentId)
+    if (
+      agentOutage &&
+      this.matchesCurrentAgentTarget(
+        agentId,
+        { displayUrl: agentOutage.proxyUrl, source: agentOutage.source },
+        settings,
+      )
+    ) {
+      return {
+        unreachable: true,
+        proxyUrl: agentOutage.proxyUrl,
+        source: agentOutage.source,
+        errorCode: agentOutage.errorCode,
+      }
+    }
+    if (
+      this.globalOutage &&
+      this.matchesCurrentGlobalTarget(
+        { displayUrl: this.globalOutage.proxyUrl, source: this.globalOutage.source },
+        settings,
+      )
+    ) {
+      const effective = resolveEffectiveAgentProxy(settings.proxy, settings.agentProxies?.[agentId])
+      if (effective.kind === 'direct') {
+        return { unreachable: false, proxyUrl: null, source: 'direct', errorCode: null }
+      }
+      if (effective.kind === 'custom' && effective.source === 'agent') {
+        const agentUrl = sanitizeProxyDisplayUrl(effective.url)
+        if (agentUrl !== null && agentUrl === this.globalOutage.proxyUrl) {
+          return {
+            unreachable: true,
+            proxyUrl: this.globalOutage.proxyUrl,
+            source: 'agent-custom',
+            errorCode: this.globalOutage.errorCode,
+          }
+        }
+        return { unreachable: false, proxyUrl: null, source: 'direct', errorCode: null }
+      }
+      return {
+        unreachable: true,
+        proxyUrl: this.globalOutage.proxyUrl,
+        source: this.globalOutage.source,
+        errorCode: this.globalOutage.errorCode,
+      }
+    }
+    return { unreachable: false, proxyUrl: null, source: 'direct', errorCode: null }
+  }
+
   /** Synchronous check for whether `agentId` is already known to be behind an unreachable proxy. */
   isKnownUnreachableFor(agentId: AgentId): boolean {
-    if (this.agentOutages.has(agentId)) return true
-    return isAgentAffectedByProxyOutage(agentId, this.current, this.deps.settings())
+    return this.currentAgentCheckResult(agentId).unreachable
   }
 
   /**
@@ -473,52 +662,64 @@ export class ProxyHealthMonitor {
   mightHaveActiveProxy(agentId?: AgentId): boolean {
     const settings = this.deps.settings()
     if (agentId !== undefined) {
+      if (this.isAgentDisabled(agentId, settings)) return false
       const effective = resolveEffectiveAgentProxy(settings.proxy, settings.agentProxies?.[agentId])
       if (effective.kind === 'direct') return false
-      if (effective.kind === 'custom') return sanitizeProxyDisplayUrl(effective.url) !== null
+      if (effective.kind === 'custom') {
+        if (effective.source === 'agent' && !this.isKnownAgent(agentId)) return false
+        return sanitizeProxyDisplayUrl(effective.url) !== null
+      }
     } else {
       if (settings.proxy.mode === 'off') return false
       if (settings.proxy.mode === 'custom') {
         return sanitizeProxyDisplayUrl(settings.proxy.url) !== null
       }
     }
-    const env = this.deps.env(agentId)
-    const httpsEnv = resolveProxyFromEnv(PROBE_HTTPS_URL, env, this.deps.platform)
-    if (httpsEnv.resolved.url) return true
-    if (httpsEnv.bypassedByNoProxy) return false
-    const httpEnv = resolveProxyFromEnv(PROBE_HTTP_URL, env, this.deps.platform)
-    if (httpEnv.resolved.url) return true
+    const envResult = resolveEnvProxySync(this.deps.env(agentId), this.deps.platform)
+    if (envResult.target) return true
+    if (envResult.bypassedByNoProxy) return false
     return this.deps.resolveSystemProxy !== undefined
   }
 
   private async runProbe(
     probeUrl: string,
-    options: { timeoutMs: number; force?: boolean },
-  ): Promise<ProxyTcpProbeResult> {
+    options: { timeoutMs: number; force?: boolean; generation: number },
+  ): Promise<TrackedProbeResult> {
     const key = sanitizeProxyDisplayUrl(probeUrl) ?? probeUrl
     const now = this.now()
     if (!options.force) {
       const cached = this.probeCache.get(key)
-      if (cached && cached.expiresAt > now) return cached.result
+      if (cached && cached.expiresAt > now) {
+        return { result: cached.result, seq: cached.seq }
+      }
       const existing = this.inFlightProbes.get(key)
       if (existing) return existing
     }
+    const seq = ++this.probeSeq
     const probe = this.deps.probeTcp ?? probeProxyTcp
-    const run = probe(probeUrl, {
+    const run: Promise<TrackedProbeResult> = probe(probeUrl, {
       timeoutMs: options.timeoutMs,
       ...(this.deps.now ? { now: this.deps.now } : {}),
     })
       .then((result) => {
-        this.probeCache.set(key, {
-          result,
-          expiresAt: this.now() + this.cacheTtlMs(),
-        })
-        return result
+        if (!this.stopped && options.generation === this.settingsGeneration) {
+          const existing = this.probeCache.get(key)
+          if (!existing || seq >= existing.seq) {
+            this.probeCache.set(key, {
+              result,
+              seq,
+              expiresAt: this.now() + this.cacheTtlMs(),
+            })
+          }
+        }
+        return { result, seq }
       })
       .finally(() => {
         if (this.inFlightProbes.get(key) === run) this.inFlightProbes.delete(key)
       })
-    this.inFlightProbes.set(key, run)
+    if (!this.stopped && options.generation === this.settingsGeneration) {
+      this.inFlightProbes.set(key, run)
+    }
     return run
   }
 
@@ -533,7 +734,12 @@ export class ProxyHealthMonitor {
     if (this.stopped) {
       return { unreachable: false, proxyUrl: null, source: 'direct', errorCode: null }
     }
+    const generation = this.settingsGeneration
+    const startSeq = ++this.probeSeq
     const settings = this.deps.settings()
+    if (this.isAgentDisabled(agentId, settings)) {
+      return { unreachable: false, proxyUrl: null, source: 'direct', errorCode: null }
+    }
     const target = await resolveActiveProxyTarget({
       settings,
       env: this.deps.env(agentId),
@@ -541,28 +747,60 @@ export class ProxyHealthMonitor {
       resolveSystemProxy: this.deps.resolveSystemProxy,
       agentId,
     })
-    if (this.stopped) {
+    if (this.stopped || generation !== this.settingsGeneration) {
+      return this.currentAgentCheckResult(agentId)
+    }
+    if (target.source === 'agent-custom' && !this.isKnownAgent(agentId)) {
       return { unreachable: false, proxyUrl: null, source: 'direct', errorCode: null }
     }
     if (!target.probeUrl || !target.displayUrl || target.source === 'direct') {
-      this.agentOutages.delete(agentId)
-      const effective = resolveEffectiveAgentProxy(settings.proxy, settings.agentProxies?.[agentId])
-      if (effective.kind === 'environment' || settings.proxy.mode === 'off') {
-        this.globalOutage = null
+      const currentSettings = this.deps.settings()
+      if (!this.matchesCurrentAgentTarget(agentId, target, currentSettings)) {
+        return this.currentAgentCheckResult(agentId)
       }
-      this.reconcile({ checkedAgentId: agentId })
+      let applied = false
+      const prevAgentSeq = this.agentAppliedSeq.get(agentId) ?? 0
+      if (startSeq >= prevAgentSeq) {
+        this.agentOutages.delete(agentId)
+        this.agentAppliedSeq.set(agentId, startSeq)
+        applied = true
+      }
+      const effective = resolveEffectiveAgentProxy(
+        currentSettings.proxy,
+        currentSettings.agentProxies?.[agentId],
+      )
+      if (
+        (effective.kind === 'environment' || currentSettings.proxy.mode === 'off') &&
+        startSeq >= this.globalAppliedSeq
+      ) {
+        this.globalOutage = null
+        this.globalAppliedSeq = startSeq
+        applied = true
+      }
+      if (applied) {
+        this.reconcile({ checkedAgentId: agentId })
+      }
       return { unreachable: false, proxyUrl: null, source: 'direct', errorCode: null }
     }
 
-    const result = await this.runProbe(target.probeUrl, {
+    const { result, seq } = await this.runProbe(target.probeUrl, {
       timeoutMs: this.probeTimeoutMs(),
       force: options.force,
+      generation,
     })
-    if (this.stopped) {
-      return { unreachable: false, proxyUrl: null, source: 'direct', errorCode: null }
+    if (this.stopped || generation !== this.settingsGeneration) {
+      return this.currentAgentCheckResult(agentId)
+    }
+    const currentSettings = this.deps.settings()
+    if (!this.matchesCurrentAgentTarget(agentId, target, currentSettings)) {
+      return this.currentAgentCheckResult(agentId)
     }
     const checkedAt = this.now()
     if (target.source === 'agent-custom') {
+      const prevSeq = this.agentAppliedSeq.get(agentId) ?? 0
+      if (seq < prevSeq) {
+        return this.currentAgentCheckResult(agentId)
+      }
       if (result.reachable) {
         this.agentOutages.delete(agentId)
       } else {
@@ -573,8 +811,16 @@ export class ProxyHealthMonitor {
           checkedAt,
         })
       }
+      this.agentAppliedSeq.set(agentId, seq)
     } else {
-      this.agentOutages.delete(agentId)
+      if (seq < this.globalAppliedSeq) {
+        return this.currentAgentCheckResult(agentId)
+      }
+      const prevAgentSeq = this.agentAppliedSeq.get(agentId) ?? 0
+      if (seq >= prevAgentSeq) {
+        this.agentOutages.delete(agentId)
+        this.agentAppliedSeq.set(agentId, seq)
+      }
       if (result.reachable) {
         this.globalOutage = null
       } else {
@@ -585,6 +831,7 @@ export class ProxyHealthMonitor {
           checkedAt,
         }
       }
+      this.globalAppliedSeq = seq
     }
     this.reconcile({ checkedAgentId: agentId })
     return {
@@ -598,6 +845,8 @@ export class ProxyHealthMonitor {
   /** Probes the active global proxy and any enabled per-agent custom proxies. */
   async checkActiveProxies(options: { force?: boolean } = {}): Promise<ProxyHealthStatus> {
     if (this.stopped) return this.status()
+    const generation = this.settingsGeneration
+    const startSeq = ++this.probeSeq
     const settings = this.deps.settings()
     const disabled = new Set(settings.disabledAgents ?? [])
     const globalTarget = await resolveActiveProxyTarget({
@@ -606,32 +855,51 @@ export class ProxyHealthMonitor {
       platform: this.deps.platform,
       resolveSystemProxy: this.deps.resolveSystemProxy,
     })
-    if (this.stopped) return this.status()
+    if (this.stopped || generation !== this.settingsGeneration) return this.status()
+
+    // Deduplicate forced probes for identical host:port within one sweep so shared global and
+    // per-agent custom URLs share the same probe sequence instead of superseding each other.
+    const batchProbes = new Map<string, Promise<TrackedProbeResult>>()
+    const probeOnce = (probeUrl: string): Promise<TrackedProbeResult> => {
+      const key = sanitizeProxyDisplayUrl(probeUrl) ?? probeUrl
+      const existing = batchProbes.get(key)
+      if (existing) return existing
+      const run = this.runProbe(probeUrl, {
+        timeoutMs: this.probeTimeoutMs(),
+        force: options.force,
+        generation,
+      })
+      batchProbes.set(key, run)
+      return run
+    }
 
     const tasks: Promise<void>[] = []
-    let nextGlobalOutage: OutageRecord | null = null
+    let globalOutcome: { outage: OutageRecord | null; seq: number } = {
+      outage: null,
+      seq: startSeq,
+    }
     if (globalTarget.probeUrl && globalTarget.displayUrl && globalTarget.source !== 'direct') {
       const source = globalTarget.source
       const fallbackDisplay = globalTarget.displayUrl
       tasks.push(
-        this.runProbe(globalTarget.probeUrl, {
-          timeoutMs: this.probeTimeoutMs(),
-          force: options.force,
-        }).then((result) => {
-          if (!result.reachable) {
-            nextGlobalOutage = {
-              proxyUrl: result.proxyUrl || fallbackDisplay,
-              source,
-              errorCode: result.errorCode,
-              checkedAt: this.now(),
-            }
+        probeOnce(globalTarget.probeUrl).then(({ result, seq }) => {
+          globalOutcome = {
+            outage: result.reachable
+              ? null
+              : {
+                  proxyUrl: result.proxyUrl || fallbackDisplay,
+                  source,
+                  errorCode: result.errorCode,
+                  checkedAt: this.now(),
+                },
+            seq,
           }
         }),
       )
     }
 
-    const activeCustomAgents = new Set<AgentId>()
-    const nextAgentOutages = new Map<AgentId, OutageRecord>()
+    const activeCustomAgents = new Map<AgentId, { displayUrl: string }>()
+    const agentOutcomes = new Map<AgentId, { outage: OutageRecord | null; seq: number }>()
     const knownAgents = this.deps.agentIds ? new Set(this.deps.agentIds()) : null
     for (const [rawId, proxy] of Object.entries(settings.agentProxies ?? {})) {
       const id = rawId as AgentId
@@ -639,45 +907,99 @@ export class ProxyHealthMonitor {
       if (knownAgents && !knownAgents.has(id)) continue
       const displayUrl = sanitizeProxyDisplayUrl(proxy.url)
       if (!displayUrl) continue
-      activeCustomAgents.add(id)
+      activeCustomAgents.set(id, { displayUrl })
       tasks.push(
-        this.runProbe(proxy.url.trim(), {
-          timeoutMs: this.probeTimeoutMs(),
-          force: options.force,
-        }).then((result) => {
-          if (!result.reachable) {
-            nextAgentOutages.set(id, {
-              proxyUrl: result.proxyUrl || displayUrl,
-              source: 'agent-custom',
-              errorCode: result.errorCode,
-              checkedAt: this.now(),
-            })
-          }
+        probeOnce(proxy.url.trim()).then(({ result, seq }) => {
+          agentOutcomes.set(id, {
+            outage: result.reachable
+              ? null
+              : {
+                  proxyUrl: result.proxyUrl || displayUrl,
+                  source: 'agent-custom',
+                  errorCode: result.errorCode,
+                  checkedAt: this.now(),
+                },
+            seq,
+          })
         }),
       )
     }
 
     await Promise.all(tasks)
-    if (this.stopped) return this.status()
-    this.globalOutage = nextGlobalOutage
-    for (const id of activeCustomAgents) {
-      const outage = nextAgentOutages.get(id)
-      if (outage) {
-        this.agentOutages.set(id, outage)
-      } else {
-        this.agentOutages.delete(id)
+    if (this.stopped || generation !== this.settingsGeneration) return this.status()
+
+    const currentSettings = this.deps.settings()
+    const currentDisabled = new Set(currentSettings.disabledAgents ?? [])
+    const currentKnownAgents = this.deps.agentIds ? new Set(this.deps.agentIds()) : null
+
+    let appliedAny = false
+    if (
+      globalOutcome.seq >= this.globalAppliedSeq &&
+      this.matchesCurrentGlobalTarget(globalTarget, currentSettings)
+    ) {
+      this.globalOutage = globalOutcome.outage
+      this.globalAppliedSeq = globalOutcome.seq
+      appliedAny = true
+    }
+
+    for (const [id, { displayUrl }] of activeCustomAgents) {
+      const outcome = agentOutcomes.get(id)
+      if (!outcome) continue
+      const prevSeq = this.agentAppliedSeq.get(id) ?? 0
+      if (
+        outcome.seq >= prevSeq &&
+        this.matchesCurrentAgentTarget(id, { displayUrl, source: 'agent-custom' }, currentSettings)
+      ) {
+        if (outcome.outage) {
+          this.agentOutages.set(id, outcome.outage)
+        } else {
+          this.agentOutages.delete(id)
+        }
+        this.agentAppliedSeq.set(id, outcome.seq)
+        appliedAny = true
       }
     }
+
     for (const tracked of [...this.agentOutages.keys()]) {
-      if (!activeCustomAgents.has(tracked)) this.agentOutages.delete(tracked)
+      const proxy = currentSettings.agentProxies?.[tracked]
+      const stillActiveCustom =
+        Boolean(proxy && proxy.mode === 'custom' && sanitizeProxyDisplayUrl(proxy.url)) &&
+        !currentDisabled.has(tracked) &&
+        (!currentKnownAgents || currentKnownAgents.has(tracked))
+      if (!stillActiveCustom) {
+        const prevSeq = this.agentAppliedSeq.get(tracked) ?? 0
+        if (startSeq >= prevSeq) {
+          this.agentOutages.delete(tracked)
+          this.agentAppliedSeq.set(tracked, startSeq)
+          appliedAny = true
+        }
+      }
     }
-    this.reconcile({ checkedAllActive: true })
+
+    let checkedAllActive = true
+    for (const [rawId, proxy] of Object.entries(currentSettings.agentProxies ?? {})) {
+      const id = rawId as AgentId
+      if (!proxy || proxy.mode !== 'custom' || currentDisabled.has(id)) continue
+      if (currentKnownAgents && !currentKnownAgents.has(id)) continue
+      if (!sanitizeProxyDisplayUrl(proxy.url)) continue
+      if (!activeCustomAgents.has(id)) {
+        checkedAllActive = false
+        break
+      }
+    }
+
+    if (appliedAny) {
+      this.reconcile({ checkedAllActive })
+    }
     return this.status()
   }
 
   /** Clears cached probes and immediately re-evaluates active proxies after settings change. */
   async onSettingsChanged(): Promise<void> {
+    if (this.stopped) return
+    this.settingsGeneration++
     this.probeCache.clear()
+    this.inFlightProbes.clear()
     await this.checkActiveProxies({ force: true })
   }
 
@@ -687,7 +1009,6 @@ export class ProxyHealthMonitor {
    * global or per-agent scope, updating host health when testing the active configuration.
    */
   async testProxy(params: ProxyTestParams = {}): Promise<ProxyTestResult> {
-    const settings = this.deps.settings()
     if (params.url !== undefined) {
       const trimmed = params.url.trim()
       const issue = checkCustomProxyUrl(trimmed)
@@ -699,22 +1020,33 @@ export class ProxyHealthMonitor {
         return { status: 'invalid', issue: 'invalid', proxyUrl: null }
       }
       const source: ActiveProxySource = params.agentId ? 'agent-custom' : 'custom'
-      const result = await this.runProbe(trimmed, {
+      const generation = this.settingsGeneration
+      const { result, seq } = await this.runProbe(trimmed, {
         timeoutMs: this.testTimeoutMs(),
         force: true,
+        generation,
       })
 
-      // Update active host health only when the tested URL matches the saved active proxy so
-      // probing an unsaved draft URL never triggers or clears unrelated global warnings.
-      const active = await resolveActiveProxyTarget({
-        settings,
-        env: this.deps.env(params.agentId),
-        platform: this.deps.platform,
-        resolveSystemProxy: this.deps.resolveSystemProxy,
-        ...(params.agentId ? { agentId: params.agentId } : {}),
-      })
-      if (active.displayUrl === displayUrl) {
-        this.applyTargetProbeResult(params.agentId, active.source, displayUrl, result)
+      // Update active host health only when settings have not changed and the tested URL still
+      // matches the saved active proxy so probing an unsaved or superseded URL never triggers or
+      // clears unrelated health warnings.
+      if (!this.stopped && generation === this.settingsGeneration) {
+        const currentSettings = this.deps.settings()
+        const active = await resolveActiveProxyTarget({
+          settings: currentSettings,
+          env: this.deps.env(params.agentId),
+          platform: this.deps.platform,
+          resolveSystemProxy: this.deps.resolveSystemProxy,
+          ...(params.agentId ? { agentId: params.agentId } : {}),
+        })
+        if (
+          !this.stopped &&
+          generation === this.settingsGeneration &&
+          active.displayUrl === displayUrl &&
+          this.matchesCurrentTarget(params.agentId, active)
+        ) {
+          this.applyTargetProbeResult(params.agentId, active.source, displayUrl, result, seq)
+        }
       }
 
       if (result.reachable) {
@@ -734,6 +1066,9 @@ export class ProxyHealthMonitor {
       }
     }
 
+    const generation = this.settingsGeneration
+    const startSeq = ++this.probeSeq
+    const settings = this.deps.settings()
     const active = await resolveActiveProxyTarget({
       settings,
       env: this.deps.env(params.agentId),
@@ -742,27 +1077,56 @@ export class ProxyHealthMonitor {
       ...(params.agentId ? { agentId: params.agentId } : {}),
     })
     if (!active.probeUrl || !active.displayUrl || active.source === 'direct') {
-      if (params.agentId) {
-        this.agentOutages.delete(params.agentId)
-        const effective = resolveEffectiveAgentProxy(
-          settings.proxy,
-          settings.agentProxies?.[params.agentId],
-        )
-        if (effective.kind === 'environment' || settings.proxy.mode === 'off') {
+      if (
+        !this.stopped &&
+        generation === this.settingsGeneration &&
+        this.matchesCurrentTarget(params.agentId, active)
+      ) {
+        const currentSettings = this.deps.settings()
+        let applied = false
+        if (params.agentId) {
+          const prevAgentSeq = this.agentAppliedSeq.get(params.agentId) ?? 0
+          if (startSeq >= prevAgentSeq) {
+            this.agentOutages.delete(params.agentId)
+            this.agentAppliedSeq.set(params.agentId, startSeq)
+            applied = true
+          }
+          const effective = resolveEffectiveAgentProxy(
+            currentSettings.proxy,
+            currentSettings.agentProxies?.[params.agentId],
+          )
+          if (
+            (effective.kind === 'environment' || currentSettings.proxy.mode === 'off') &&
+            startSeq >= this.globalAppliedSeq
+          ) {
+            this.globalOutage = null
+            this.globalAppliedSeq = startSeq
+            applied = true
+          }
+        } else if (startSeq >= this.globalAppliedSeq) {
           this.globalOutage = null
+          this.globalAppliedSeq = startSeq
+          applied = true
         }
-      } else {
-        this.globalOutage = null
+        if (applied) {
+          this.reconcile(params.agentId ? { checkedAgentId: params.agentId } : undefined)
+        }
       }
-      this.reconcile(params.agentId ? { checkedAgentId: params.agentId } : undefined)
       return { status: 'direct', proxyUrl: null, source: 'direct' }
     }
 
-    const result = await this.runProbe(active.probeUrl, {
+    const { result, seq } = await this.runProbe(active.probeUrl, {
       timeoutMs: this.testTimeoutMs(),
       force: true,
+      generation,
     })
-    this.applyTargetProbeResult(params.agentId, active.source, active.displayUrl, result)
+    if (
+      !this.stopped &&
+      generation === this.settingsGeneration &&
+      this.matchesCurrentTarget(params.agentId, active)
+    ) {
+      this.applyTargetProbeResult(params.agentId, active.source, active.displayUrl, result, seq)
+    }
     if (result.reachable) {
       return {
         status: 'reachable',
@@ -785,9 +1149,12 @@ export class ProxyHealthMonitor {
     source: ProxySource,
     displayUrl: string,
     result: ProxyTcpProbeResult,
+    seq: number,
   ): void {
     const checkedAt = this.now()
     if (agentId && source === 'agent-custom') {
+      const prevSeq = this.agentAppliedSeq.get(agentId) ?? 0
+      if (seq < prevSeq) return
       if (result.reachable) {
         this.agentOutages.delete(agentId)
       } else {
@@ -798,7 +1165,16 @@ export class ProxyHealthMonitor {
           checkedAt,
         })
       }
+      this.agentAppliedSeq.set(agentId, seq)
     } else if (source !== 'direct') {
+      if (seq < this.globalAppliedSeq) return
+      if (agentId) {
+        const prevAgentSeq = this.agentAppliedSeq.get(agentId) ?? 0
+        if (seq >= prevAgentSeq) {
+          this.agentOutages.delete(agentId)
+          this.agentAppliedSeq.set(agentId, seq)
+        }
+      }
       if (result.reachable) {
         this.globalOutage = null
       } else {
@@ -809,6 +1185,9 @@ export class ProxyHealthMonitor {
           checkedAt,
         }
       }
+      this.globalAppliedSeq = seq
+    } else {
+      return
     }
     this.reconcile(agentId ? { checkedAgentId: agentId } : undefined)
   }
@@ -983,6 +1362,7 @@ export class ProxyHealthMonitor {
 
   stop(): void {
     this.stopped = true
+    this.settingsGeneration++
     this.stopRecoveryPolling()
     this.probeCache.clear()
     this.inFlightProbes.clear()
