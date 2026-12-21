@@ -351,6 +351,31 @@ describe('collectCollapsedFolderStatus', () => {
       },
     })
   })
+
+  it('deduplicates duplicate session nodes by summary id when combining pinned and project trees', () => {
+    const runningPinned = makeNode({
+      id: 'global-pin-running',
+      status: 'running',
+      phase: 'writing',
+      pinnedAt: 100,
+    })
+    const unreadOther = makeNode({
+      id: 'other-unread',
+      status: 'ready',
+      attention: 'unread',
+    })
+
+    const status = collectCollapsedFolderStatus([runningPinned, runningPinned, unreadOther])
+    expect(status).toMatchObject({
+      kind: 'running',
+      hasWaiting: false,
+      hasRunning: true,
+      counts: {
+        running: 1,
+        unread: 1,
+      },
+    })
+  })
 })
 
 describe('collectVisibleSidebarOrder (visibleOrder)', () => {

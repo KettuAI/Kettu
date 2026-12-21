@@ -3,6 +3,7 @@ import {
   applyRevealPlanToViewState,
   checkSessionRevealAvailability,
   computeSessionRevealPlan,
+  pickPreferredRevealRowIndex,
   type SidebarRevealAvailability,
   type SidebarRevealPlan,
   type SidebarRevealUnavailableReason,
@@ -79,13 +80,15 @@ function findSidebarSessionRow(sessionId: string): HTMLElement | null {
     typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
       ? CSS.escape(sessionId)
       : sessionId.replace(/["\\]/g, '\\$&')
-  const matches = list.querySelectorAll<HTMLElement>(`[data-session-id="${escaped}"]`)
+  const matches = Array.from(list.querySelectorAll<HTMLElement>(`[data-session-id="${escaped}"]`))
   if (matches.length === 0) return null
-  // Prefer the canonical row under Pinned / Projects over the duplicate Needs you shortcut.
-  for (const match of matches) {
-    if (!match.closest('[data-needs-you-group]')) return match
-  }
-  return matches[0] ?? null
+  const index = pickPreferredRevealRowIndex(
+    matches.map((match) => ({
+      inPinnedRows: Boolean(match.closest('[data-pinned-rows]')),
+      inNeedsYou: Boolean(match.closest('[data-needs-you-group]')),
+    })),
+  )
+  return index >= 0 ? (matches[index] ?? null) : null
 }
 
 function scrollRowIntoSidebar(row: HTMLElement, reducedMotion: boolean): boolean {
@@ -207,7 +210,8 @@ export function revealSession(
     if (viewPatch.allRowsShown) next.allRowsShown = viewPatch.allRowsShown
 
     // Unfold the owning Activity bar explorer view when revealing a session inside it.
-    if (s.activityViewCollapsed.projects) {
+    // Top-level Pinned opens via `collapsedProjects[PINNED_GROUP]` above.
+    if (!plan.expandCollapsedKeys.includes(PINNED_GROUP) && s.activityViewCollapsed.projects) {
       next.activityViewCollapsed = { ...s.activityViewCollapsed, projects: false }
       expanded = true
     }

@@ -1680,6 +1680,139 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(orderNext).toEqual(orderNextFresh)
     })
 
+    it('keeps globally pinned sessions in project and No-project trees alongside Pinned while deduplicating visibleOrder', async () => {
+      const sessionsMod = await import('./sessions')
+      const store = sessionsMod.useSessionsStore.getState()
+      const projA: Project = {
+        path: '/proj-a',
+        name: 'Proj A',
+        folders: ['/proj-a', '/proj-a-extra'],
+        missing: false,
+        lastOpenedAt: 1,
+        pinnedAt: null,
+        archivedAt: null,
+      }
+      const projects = [projA]
+
+      store.upsertMany([
+        makeSummary('gp-proj', {
+          projectPath: '/proj-a',
+          updatedAt: 500,
+          pinnedAt: 10,
+          pinScope: 'global',
+        }),
+        makeSummary('gp-extra', {
+          projectPath: '/proj-a-extra',
+          updatedAt: 400,
+          pinnedAt: 20,
+          pinScope: 'global',
+        }),
+        makeSummary('pp-proj', {
+          projectPath: '/proj-a',
+          updatedAt: 200,
+          pinnedAt: 30,
+          pinScope: 'project',
+        }),
+        makeSummary('plain-proj', {
+          projectPath: '/proj-a',
+          updatedAt: 300,
+        }),
+        makeSummary('gp-scratch', {
+          projectPath: '/scratch/gp',
+          scratch: true,
+          updatedAt: 600,
+          pinnedAt: 40,
+          pinScope: 'global',
+        }),
+        makeSummary('plain-scratch', {
+          projectPath: '/scratch/plain',
+          scratch: true,
+          updatedAt: 250,
+        }),
+      ])
+
+      const byId = sessionsMod.useSessionsStore.getState().byId
+      expect(sessionsMod.pinnedTree(byId).map((n) => n.summary.id)).toEqual([
+        'gp-proj',
+        'gp-extra',
+        'gp-scratch',
+      ])
+      expect(sessionsMod.sessionTree(byId, '/proj-a').map((n) => n.summary.id)).toEqual([
+        'gp-proj',
+        'plain-proj',
+        'pp-proj',
+      ])
+      expect(
+        sessionsMod.projectSessionTree(byId, projA, projects).map((n) => n.summary.id),
+      ).toEqual(['gp-proj', 'gp-extra', 'plain-proj', 'pp-proj'])
+      expect(
+        sessionsMod
+          .groupSessionTree(
+            sessionsMod.projectGroupSummaries(byId, projA, null, projects),
+            projA,
+            null,
+            projects,
+          )
+          .map((n) => n.summary.id),
+      ).toEqual(['gp-proj', 'gp-extra', 'plain-proj', 'pp-proj'])
+      expect(sessionsMod.sessionTree(byId, null, null).map((n) => n.summary.id)).toEqual([
+        'gp-scratch',
+        'plain-scratch',
+      ])
+      expect(
+        sessionsMod
+          .groupSessionTree(sessionsMod.projectGroupSummaries(byId, null, null), null, null)
+          .map((n) => n.summary.id),
+      ).toEqual(['gp-scratch', 'plain-scratch'])
+
+      // visibleOrder visits globally pinned sessions once at their canonical Pinned position.
+      const order = sessionsMod.visibleOrder(
+        {
+          main: { kind: 'session', sessionId: 'gp-proj' },
+          collapsedProjects: {},
+          expandedParents: {},
+          hosts: null,
+        },
+        byId,
+        projects,
+      )
+      expect(order).toEqual([
+        'gp-proj',
+        'gp-extra',
+        'gp-scratch',
+        'plain-scratch',
+        'pp-proj',
+        'plain-proj',
+      ])
+
+      // Tab stop follows the canonical Pinned row when Pinned is open and falls back to the
+      // collapsed Pinned header (not the project duplicate) when Pinned is collapsed.
+      expect(
+        sessionsMod.sidebarTabStop(
+          {
+            main: { kind: 'session', sessionId: 'gp-proj' },
+            collapsedProjects: {},
+            expandedParents: {},
+            hosts: null,
+          },
+          byId,
+          projects,
+        ),
+      ).toEqual({ kind: 'session', id: 'gp-proj' })
+      expect(
+        sessionsMod.sidebarTabStop(
+          {
+            main: { kind: 'session', sessionId: 'gp-proj' },
+            collapsedProjects: { pinned: true },
+            expandedParents: {},
+            hosts: null,
+          },
+          byId,
+          projects,
+        ),
+      ).toEqual({ kind: 'group', key: 'pinned' })
+    })
+
     it('keeps incremental applyIndexChanges equivalent to full indexOf rebuild under randomized sequences', async () => {
       const sessionsMod = await import('./sessions')
       const { onHost } = await import('@renderer/lib/host-paths')

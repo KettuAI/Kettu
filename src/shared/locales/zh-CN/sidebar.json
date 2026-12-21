@@ -440,6 +440,7 @@
     "pinProject": "置顶到项目顶部",
     "pinGlobal": "全局置顶",
     "pinnedInProject": "已置顶到项目顶部",
+    "pinnedGlobally": "已全局置顶",
     "unpin": "取消置顶",
     "markUnread": "标为未读",
     "markRead": "标为已读",

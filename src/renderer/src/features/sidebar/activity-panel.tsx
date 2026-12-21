@@ -917,7 +917,6 @@ function useProjectsFoldedSignals({
         if (summary.origin === 'bot_main' || summary.origin === 'routine') continue
         const h = hostOfSession(summary)
         if (!hostSet.has(h) || (h !== null && awaySet.has(h))) continue
-        if (!includePins && isGloballyPinned(summary)) continue
         const inScope = summary.scratch
           ? includePins || !noProjectPinned(noProjects, h)
           : scopedFolders.has(summary.projectPath)

@@ -7,6 +7,7 @@ import {
   computeSessionRevealPlan,
   hostGroupKey,
   noProjectGroupKey,
+  pickPreferredRevealRowIndex,
   SIDEBAR_PINNED_GROUP,
   SIDEBAR_ROWS_SHOWN,
 } from './sidebar-reveal'
@@ -817,6 +818,106 @@ describe('computeSessionRevealPlan', () => {
       draftedIds: new Set(['s5']),
     })
     expect(revealUnshiftedCustom.ok && revealUnshiftedCustom.showAllRowsKey).toBeNull()
+  })
+
+  it('counts globally pinned duplicate rows when checking truncation in projects and No project', () => {
+    const project = makeProject({ path: '/workspace/alpha' })
+    const sessionsById: Record<string, SessionSummary> = {
+      gp0: makeSession({
+        id: 'gp0',
+        updatedAt: 20_000,
+        createdAt: 20_000,
+        pinnedAt: 100,
+        pinScope: 'global',
+      }),
+      'scratch-gp0': makeSession({
+        id: 'scratch-gp0',
+        projectPath: '/scratch/dir-gp0',
+        scratch: true,
+        updatedAt: 20_000,
+        createdAt: 20_000,
+        pinnedAt: 100,
+        pinScope: 'global',
+      }),
+    }
+    // With 1 globally pinned row + 6 unpinned rows = 7 total rows, index 5 (u4) and index 6 (u5)
+    // sit behind "Show 2 more".
+    for (let i = 0; i < SIDEBAR_ROWS_SHOWN + 1; i++) {
+      sessionsById[`u${i}`] = makeSession({
+        id: `u${i}`,
+        updatedAt: 10_000 - i * 100,
+        createdAt: 10_000 - i * 100,
+      })
+      sessionsById[`scratch-u${i}`] = makeSession({
+        id: `scratch-u${i}`,
+        projectPath: `/scratch/dir-${i}`,
+        scratch: true,
+        updatedAt: 10_000 - i * 100,
+        createdAt: 10_000 - i * 100,
+      })
+    }
+
+    // Locating the globally pinned session itself still targets Pinned (not the project duplicate).
+    const pinnedPlan = computeSessionRevealPlan({
+      sessionId: 'gp0',
+      sessionsById,
+      projects: [project],
+    })
+    expect(pinnedPlan).toEqual({
+      ok: true,
+      targetSessionId: 'gp0',
+      resolvedViaParent: false,
+      hostId: null,
+      expandCollapsedKeys: [SIDEBAR_PINNED_GROUP],
+      expandParentIds: [],
+      showAllRowsKey: null,
+    })
+
+    // Locating u4 (pushed to index 5 by gp0) must expand "Show more" in the project folder.
+    const truncatedProjectSibling = computeSessionRevealPlan({
+      sessionId: 'u4',
+      sessionsById,
+      projects: [project],
+    })
+    expect(truncatedProjectSibling.ok && truncatedProjectSibling.showAllRowsKey).toBe(
+      '/workspace/alpha',
+    )
+
+    // Locating scratch-u4 (pushed to index 5 by scratch-gp0) must expand "Show more" in No project.
+    const truncatedScratchSibling = computeSessionRevealPlan({
+      sessionId: 'scratch-u4',
+      sessionsById,
+      projects: [project],
+    })
+    expect(truncatedScratchSibling.ok && truncatedScratchSibling.showAllRowsKey).toBe(
+      noProjectGroupKey(null),
+    )
+  })
+})
+
+describe('pickPreferredRevealRowIndex', () => {
+  it('prefers the row in Pinned rows over Needs you and project duplicates', () => {
+    expect(pickPreferredRevealRowIndex([])).toBe(-1)
+
+    // Even when a pinned project folder's duplicate row appears before the Pinned rows list in DOM.
+    expect(
+      pickPreferredRevealRowIndex([
+        { inPinnedRows: false, inNeedsYou: true },
+        { inPinnedRows: false, inNeedsYou: false },
+        { inPinnedRows: true, inNeedsYou: false },
+      ]),
+    ).toBe(2)
+
+    // For non-globally-pinned sessions, skips Needs you and chooses the project row.
+    expect(
+      pickPreferredRevealRowIndex([
+        { inPinnedRows: false, inNeedsYou: true },
+        { inPinnedRows: false, inNeedsYou: false },
+      ]),
+    ).toBe(1)
+
+    // Falls back to the first match when only Needs you is mounted.
+    expect(pickPreferredRevealRowIndex([{ inPinnedRows: false, inNeedsYou: true }])).toBe(0)
   })
 })
 

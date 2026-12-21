@@ -1208,9 +1208,15 @@
     pointer-events: none;
     transition: none;
   }
-  /* Under the hover tools the host pill, draft tag, pin mark and time hide at once, not half-cut by the fade. */
+  /* Under the hover tools the host pill, project chip, draft tag, pin mark and time hide at once, not half-cut by the fade. */
   .ui-as-chat-row[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu])
-    :is(.kettu-host-pill, .kettu-draft-tag, .kettu-project-pin-mark, .kettu-row-time) {
+    :is(
+      .kettu-host-pill,
+      .kettu-project-chip,
+      .kettu-draft-tag,
+      .kettu-project-pin-mark,
+      .kettu-row-time
+    ) {
     opacity: 0;
     pointer-events: none;
     transition: none;
@@ -1243,6 +1249,55 @@
 .kettu-draft-tag--interactive {
   cursor: pointer;
 }
+/* Compact project chip rendered before the remote-host pill on rows in Pinned. */
+.kettu-project-chip {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: calc(3px * var(--spacing-scale));
+  height: 17px;
+  min-width: 22px;
+  max-width: 72px;
+  overflow: hidden;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  font-size: var(--text-caption);
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  transition: opacity var(--duration-fast) ease;
+}
+.kettu-project-chip--away {
+  opacity: 0.62;
+}
+.kettu-project-chip__icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+}
+.kettu-project-chip__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* When both project chip and remote-host pill share a row (multi-host global Pinned), keep the
+   title readable and let both pills compress gracefully instead of clipping on narrow sidebars. */
+.ui-as-chat-row__link:has(.kettu-project-chip):has(.kettu-host-pill) .ui-as-side__text {
+  min-width: 44px;
+}
+.kettu-row-end:has(.kettu-project-chip):has(.kettu-host-pill) {
+  flex-shrink: 1;
+  min-width: 0;
+}
+.kettu-row-end:has(.kettu-project-chip):has(.kettu-host-pill) .kettu-host-pill {
+  flex: 0 1 auto;
+  min-width: 22px;
+  overflow: hidden;
+}
 .kettu-project-pin-mark {
   color: var(--faint);
   transition: opacity var(--duration-fast) ease;
@@ -1266,6 +1321,7 @@
   .ui-as-chat-folder-row .ui-as-chat-row__tool,
   .ui-as-chat-folder__arrow,
   .kettu-host-pill,
+  .kettu-project-chip,
   .kettu-draft-tag,
   .kettu-bot-section-running,
   .kettu-bot-size-tool,
@@ -1295,6 +1351,7 @@
     .ui-as-chat-folder-row .ui-as-chat-row__tool,
     .ui-as-chat-folder__arrow,
     .kettu-host-pill,
+    .kettu-project-chip,
     .kettu-draft-tag,
     .kettu-bot-section-running,
     .kettu-bot-size-tool,
@@ -1743,6 +1800,7 @@ li[data-row-exit='dust'] > * {
 .ui-as-app[data-collapsed] .kettu-projects-sort,
 .ui-as-app[data-collapsed] .kettu-projects-toggle-all,
 .ui-as-app[data-collapsed] .kettu-folder-show-less,
+.ui-as-app[data-collapsed] .kettu-project-chip,
 .ui-as-app[data-collapsed] .kettu-draft-tag,
 .ui-as-app[data-collapsed] .kettu-bot-size-tool,
 .ui-as-app[data-collapsed] .kettu-bot-section-running,

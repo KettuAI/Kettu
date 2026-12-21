@@ -2701,9 +2701,9 @@ export function hostOfSession(summary: Pick<SessionSummary, 'projectPath'>): str
 
 /**
  * The project's sessions as a tree, newest first, with attention summed up from descendants;
- * null for the sessions started with No project on `hostId`, across their scratch folders. Pinned
- * and archived sessions are listed elsewhere, with their sub-sessions. Routine runs keep their own
- * lists.
+ * null for the sessions started with No project on `hostId`, across their scratch folders.
+ * Globally pinned sessions stay listed here alongside Pinned; archived sessions are listed
+ * elsewhere, with their sub-sessions. Routine runs keep their own lists.
  */
 export function sessionTree(
   byId: Record<string, SessionSummary>,
@@ -2719,7 +2719,7 @@ export function sessionTree(
         byId,
         index.scratchByHost.get(hostId) ?? EMPTY_SUMMARIES,
         (s) => listedOrigin(s) && s.scratch && hostOfSession(s) === hostId,
-        (s) => !isGloballyPinned(s) && !s.archivedAt,
+        (s) => !s.archivedAt,
       ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
       index.scratchTrees.set(hostId, cached)
     }
@@ -2732,7 +2732,7 @@ export function sessionTree(
         byId,
         index.byProject.get(projectPath) ?? EMPTY_SUMMARIES,
         (s) => projectListedSession(s) && s.projectPath === projectPath,
-        (s) => !isGloballyPinned(s) && !s.archivedAt,
+        (s) => !s.archivedAt,
       ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
       index.projectTrees.set(projectPath, cached)
     }
@@ -2742,7 +2742,7 @@ export function sessionTree(
     byId,
     index.byProject.get(projectPath) ?? EMPTY_SUMMARIES,
     (s) => projectListedSession(s, shownBotIds) && s.projectPath === projectPath,
-    (s) => !isGloballyPinned(s) && !s.archivedAt,
+    (s) => !s.archivedAt,
   ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
 }
 
@@ -2774,7 +2774,7 @@ export function projectSessionTree(
           (!allProjects ||
             (findProjectForPath(allProjects, s.projectPath)?.path ?? project.path) ===
               project.path))),
-    (s) => !isGloballyPinned(s) && !s.archivedAt,
+    (s) => !s.archivedAt,
   ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
 }
 
@@ -2809,7 +2809,7 @@ export function groupSessionTree(
     path === null
       ? (s) => listedOrigin(s) && s.scratch && hostOfSession(s) === hostId
       : (s) => projectListedSession(s, shownBotIds) && s.projectPath === path,
-    (s) => !isGloballyPinned(s) && !s.archivedAt,
+    (s) => !s.archivedAt,
   ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
 }
 

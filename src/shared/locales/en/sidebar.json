@@ -474,6 +474,7 @@
     "pinProject": "Pin in project",
     "pinGlobal": "Pin globally",
     "pinnedInProject": "Pinned in project",
+    "pinnedGlobally": "Pinned globally",
     "unpin": "Unpin",
     "markUnread": "Mark as unread",
     "markRead": "Mark as read",
