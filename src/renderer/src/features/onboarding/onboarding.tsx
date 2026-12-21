@@ -121,6 +121,7 @@ export default function Onboarding() {
         <motion.div
           key={step}
           className="kob-step"
+          data-onboarding-step={step}
           {...RISE}
           exit={{ opacity: 0, transition: { duration: 0.15 } }}
         >
@@ -224,7 +225,7 @@ function Welcome({ onStart }: { onStart: () => void }) {
       <h1 className="kob-title">{t('welcome.title')}</h1>
       <p className="kob-lead">{t('welcome.lead')}</p>
       <div className="kob-cta">
-        <Button size="lg" autoFocus onClick={onStart}>
+        <Button size="lg" autoFocus onClick={onStart} data-testid="onboarding-start">
           {t('welcome.start')}
           <Icon icon={ArrowRight01Icon} size={14} />
         </Button>
@@ -329,7 +330,12 @@ function Choose({
         <footer className="kob-card__foot">
           <BackButton onClick={onBack} />
           <span className="grow" />
-          <Button size="lg" disabled={choice === null} onClick={onContinue}>
+          <Button
+            size="lg"
+            disabled={choice === null}
+            onClick={onContinue}
+            data-testid="onboarding-continue"
+          >
             {t('continue')}
           </Button>
         </footer>
@@ -360,7 +366,12 @@ function Option({
   note: [IconData, string]
 }) {
   return (
-    <Radio.Root value={value} render={<div />} className="kob-opt">
+    <Radio.Root
+      value={value}
+      render={<div />}
+      className="kob-opt"
+      data-testid={`onboarding-choice-${value}`}
+    >
       <span className="kob-opt__dot" aria-hidden />
       <span className="kob-opt__head">
         <span className="kob-opt__hero">{hero}</span>
@@ -637,11 +648,11 @@ function Agents({
           <BackButton onClick={onBack} />
           <span className="grow" />
           {canSkip && (
-            <Button variant="outline" size="lg" onClick={onFinish}>
+            <Button variant="outline" size="lg" onClick={onFinish} data-testid="onboarding-skip">
               {t('agents.skip')}
             </Button>
           )}
-          <Button size="lg" disabled={!canStart} onClick={onFinish}>
+          <Button size="lg" disabled={!canStart} onClick={onFinish} data-testid="onboarding-finish">
             {t('agents.start')}
             <Icon icon={ArrowRight01Icon} size={14} />
           </Button>
