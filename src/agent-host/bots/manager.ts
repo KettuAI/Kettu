@@ -16,7 +16,13 @@ import {
   type Project,
   type SessionSummary,
 } from '@shared/agent-host'
-import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from '@shared/agents'
+import {
+  harnessOf,
+  isAgentId,
+  isFullAccessMode,
+  START_MODE_CHARS,
+  type AgentId,
+} from '@shared/agents'
 import { BOT_HANDOFF_TEXT_LIMIT } from '@shared/bot-handoff'
 import { shouldAutoArchiveFinishedBotWork } from '@shared/session-auto-archive'
 import {
@@ -58,6 +64,7 @@ import {
   BOT_CHANNEL_REPLY_CHARS,
   BOT_CHAT_TITLE_CHARS,
   BOT_MAX_CHATS,
+  DEFAULT_BOT_CHAT_LEVEL,
   DEFAULT_BOT_GLOBAL_SETTINGS,
   botChannelChat,
   botChatCeiling,
@@ -184,7 +191,6 @@ import {
   addBotMcpToolGrant,
   authorizedHostsFromGrants,
   botWorktreeForLevel,
-  callerLevelOfRank,
   capBotRoutinePermissionMode,
   deduplicateBotGrants,
   effectiveBotRequestLevel,
@@ -203,6 +209,7 @@ import {
   normalizeBotGrants,
   removeBotMcpToolGrant,
   requestedModeGrantLevel,
+  resolveBotHandoffWorkspaceLevel,
   scopeLevelOf,
   scopeOfLevel,
   sshGrantsAt,
@@ -1096,6 +1103,8 @@ export interface BotHandoffParams {
   content?: UserContent[]
   contextSummary?: string
   title?: string
+  /** Optional permission mode to narrow the handed-off session (never widens beyond caller/target ceilings). */
+  mode?: string
   /** The user's own @handle, which goes to the main chat; an agent's hand-off is a job of its own. */
   byUser?: boolean
 }
@@ -12085,12 +12094,28 @@ export class BotManager {
         `${bot.name} is paused and takes no new work. Do it here, or tell the user.`,
       )
     }
+    let requestedMode: string | undefined
+    if (params.mode !== undefined) {
+      const trimmedMode = typeof params.mode === 'string' ? params.mode.trim() : ''
+      if (!trimmedMode || trimmedMode.length > START_MODE_CHARS) {
+        throw invalidParams(
+          `mode must be a non-empty string (at most ${START_MODE_CHARS} characters).`,
+        )
+      }
+      if (requestedModeGrantLevel(bot.agentId, trimmedMode) === null) {
+        throw invalidParams(
+          `Unrecognized permission mode "${trimmedMode}" for agent "${bot.agentId}".`,
+        )
+      }
+      requestedMode = trimmedMode
+    }
     // A Bot whose line is full takes no more work, from another Bot or session alike.
     this.assertQueueRoom(bot)
     const sourceMainBot = sourceMainBotId ? this.bots.get(sourceMainBotId) : undefined
     const activeMainHandoff = sourceMainBot
       ? this.activeHandoffOfMain(sourceMainBot.id, params.sessionId)
       : undefined
+    const starterRank = this.safeStarterRank(params.sessionId)
     const callerLevel: BotGrantLevel = sourceMainBot
       ? minGrantLevel(
           this.workspaceBaseLevel(sourceMainBot, params.sessionId),
@@ -12098,7 +12123,9 @@ export class BotManager {
         )
       : sourceWorkRequest
         ? effectiveBotRequestLevel(sourceWorkRequest)
-        : callerLevelOfRank(this.safeStarterRank(params.sessionId))
+        : starterRank !== null
+          ? grantLevelOfModeRank(starterRank)
+          : 'read'
     const sourceRequestId =
       sourceWorkRequest &&
       !BOT_TERMINAL_STATUSES.has(sourceWorkRequest.status) &&
@@ -12136,7 +12163,11 @@ export class BotManager {
     if (!params.byUser) {
       return this.handoffToWork(
         bot,
-        { ...params, text: fullText || displayPrompt },
+        {
+          ...params,
+          text: fullText || displayPrompt,
+          ...(requestedMode ? { mode: requestedMode } : {}),
+        },
         {
           title,
           callerLevel,
@@ -12226,7 +12257,7 @@ export class BotManager {
    */
   private async handoffToWork(
     bot: Bot,
-    params: { sessionId: string; text: string; contextSummary?: string },
+    params: { sessionId: string; text: string; contextSummary?: string; mode?: string },
     job: {
       title: string
       callerLevel: BotGrantLevel
@@ -12282,6 +12313,7 @@ export class BotManager {
         projectPath: '',
         title: job.title,
         prompt: this.handoffPrompt(record, params),
+        ...(params.mode ? { mode: params.mode } : {}),
         workspace: true,
         source: {
           kind: 'handoff',
@@ -12970,13 +13002,22 @@ export class BotManager {
       await this.assertUnattendedPlanQuota(bot, agentId, model, source, fromMain, parent)
     }
 
-    // Only the owner's personal conversation may narrow its session further with an explicit mode.
-    const requestedMode =
-      fromMain &&
+    // Only the owner's personal conversation or a trusted handoff chain may narrow its session
+    // further with an explicit mode (never recording a mode wider than the resolved level).
+    const rawRequestedMode =
+      typeof params.mode === 'string' && params.mode.trim() !== '' ? params.mode.trim() : null
+    const isTrustedHandoffChild =
+      entry.kind === 'handoff' &&
       !this.outsideChatOf(freshBot, source?.sessionId) &&
-      typeof params.mode === 'string' &&
-      params.mode.trim() !== ''
-        ? params.mode.trim()
+      (!parent || !this.isRequestFromOutside(parent))
+    const modeWithinLevel =
+      rawRequestedMode !== null &&
+      (modeLevel === null || grantLevelRank(modeLevel) <= grantLevelRank(level))
+    const requestedMode =
+      ((fromMain && !this.outsideChatOf(freshBot, source?.sessionId)) ||
+        (isTrustedHandoffChild && modeWithinLevel)) &&
+      rawRequestedMode !== null
+        ? rawRequestedMode
         : null
     const requestedServiceTier =
       typeof params.serviceTier === 'string' && params.serviceTier.trim() !== ''
@@ -13381,23 +13422,46 @@ export class BotManager {
     const entry = this.entryOf(bot, params.source, fromMainChat)
     const ceiling = entryCeiling(entry)
     // 外部渠道与 Webhook 按用户配置的入口上限运行（若源自外部群聊对话，则同时不高于该对话自身级别）；
-    // 主对话与交接入口按目标 Bot 主对话/配置级别运行，不再硬编码截断为 BOT_WORKSPACE_LEVEL，
-    // 最终仍通过 minGrantLevel 严格受限于发起方 ceiling 与显式 params.level。
+    // handoff_to_bot 在主人/定时任务受信任链路下不锁死在目标 Bot 旧主对话模式，按
+    // min(callerLevel, targetBase) 计算（未显式固定 bot.chatLevel 时取最高授权与配置级别较大值），
+    // 并严格向下收窄可选 mode；主对话派发仍按目标对话实时/配置级别运行。
     const targetChatSessionId = fromMain
       ? (params.source?.sessionId ?? bot.mainSessionId)
       : (botDefaultChat(bot)?.sessionId ?? bot.mainSessionId)
-    const baseLevel =
-      entry.kind === 'external'
-        ? outsideChat
-          ? minGrantLevel(ceiling, this.workspaceBaseLevel(bot, outsideChat.sessionId))
-          : ceiling
-        : this.workspaceBaseLevel(bot, targetChatSessionId)
+    const isDirectHandoff = entry.kind === 'handoff' && params.source?.kind === 'handoff'
+    const parentLevel = parent ? effectiveBotRequestLevel(parent) : null
     const modeLevel = requestedModeGrantLevel(agentId, params.mode)
-    const level = minGrantLevel(baseLevel, ceiling, params.level, modeLevel)
-    // 仅个人主对话派发允许附带显式更窄的原生 mode，保持与项目派单一致的安全收窄语义。
+    const level = isDirectHandoff
+      ? resolveBotHandoffWorkspaceLevel({
+          callerLevel: ceiling,
+          targetChatLevel: bot.chatLevel,
+          targetConfiguredLevel: this.inheritedAgentStartLevel(bot, null) ?? DEFAULT_BOT_CHAT_LEVEL,
+          targetGrants: bot.grants,
+          targetAgentId: agentId,
+          levelCap: parentLevel ? minGrantLevel(parentLevel, params.level) : params.level,
+          requestedMode: params.mode,
+        })
+      : minGrantLevel(
+          entry.kind === 'external'
+            ? outsideChat
+              ? minGrantLevel(ceiling, this.workspaceBaseLevel(bot, outsideChat.sessionId))
+              : ceiling
+            : this.workspaceBaseLevel(bot, targetChatSessionId),
+          ceiling,
+          params.level,
+          modeLevel,
+          parentLevel,
+        )
+    // 仅个人主对话与受信任交接允许附带显式更窄的原生 mode，保持与项目派单一致的安全收窄语义。
+    const rawRequestedMode =
+      typeof params.mode === 'string' && params.mode.trim() !== '' ? params.mode.trim() : null
+    const modeWithinLevel =
+      rawRequestedMode !== null &&
+      (modeLevel === null || grantLevelRank(modeLevel) <= grantLevelRank(level))
     const requestedMode =
-      fromMain && !outsideChat && typeof params.mode === 'string' && params.mode.trim() !== ''
-        ? params.mode.trim()
+      ((fromMain && !outsideChat) || (isDirectHandoff && modeWithinLevel)) &&
+      rawRequestedMode !== null
+        ? rawRequestedMode
         : null
     const requestedServiceTier =
       typeof params.serviceTier === 'string' && params.serviceTier.trim() !== ''
@@ -14301,7 +14365,10 @@ export class BotManager {
       homeHostId: null,
       botName: bot.name,
       botHandle: bot.handle,
-      sourceKind: fromOutside && request.source.kind === 'main' ? 'channel' : request.source.kind,
+      sourceKind:
+        fromOutside && (request.source.kind === 'main' || request.source.kind === 'handoff')
+          ? 'channel'
+          : request.source.kind,
       visibility: request.workspace
         ? 'bot_private'
         : (request.visibility ?? botDefaultWorkVisibility(bot)),
@@ -14317,7 +14384,9 @@ export class BotManager {
     })
     request.worktree = useWorktree
     const launchRequestedMode =
-      botRef.sourceKind === 'main' ? (request.requestedMode ?? null) : null
+      botRef.sourceKind === 'main' || botRef.sourceKind === 'handoff'
+        ? (request.requestedMode ?? null)
+        : null
     const workFrom = this.buildWorkFrom(bot, request, level)
     const writer = this.writesFiles(request)
     if (writer) this.launchingWriters.add(request.id)
@@ -14374,7 +14443,7 @@ export class BotManager {
         this.deps.sessions.refreshRelease?.(created.sessionId)
       } else {
         const remotePermissionMode =
-          botRef.sourceKind === 'main' && level !== 'read'
+          (botRef.sourceKind === 'main' || botRef.sourceKind === 'handoff') && level !== 'read'
             ? workflowPermissionOfGrantLevel(level)
             : level === 'full'
               ? ('full-access' as const)

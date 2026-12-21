@@ -19895,17 +19895,17 @@ export class SessionManager {
         : params.parentId !== undefined
           ? (this.recordOf(params.parentId).projectOwner ?? this.projectOwnerOf(projectPath))
           : this.projectOwnerOf(projectPath)
+    const isTrustedBotSource =
+      params.bot?.sourceKind === 'main' || params.bot?.sourceKind === 'handoff'
     const rawBotMode = typeof params.options?.mode === 'string' ? params.options.mode : null
     const botModeLevel =
       params.bot !== undefined ? requestedModeGrantLevel(params.agentId, rawBotMode) : null
     const explicitBotReadOnly = botModeLevel === 'read'
     const rawOwnerBotTier = explicitBotReadOnly
       ? null
-      : params.bot?.sourceKind === 'main'
+      : isTrustedBotSource
         ? (params.permissionMode ?? null)
-        : params.bot?.sourceKind === 'handoff' && params.permissionMode === 'full-access'
-          ? 'full-access'
-          : null
+        : null
     const ownerBotTier =
       rawOwnerBotTier !== null && botModeLevel !== null
         ? workflowPermissionOfGrantLevel(
@@ -20038,7 +20038,7 @@ export class SessionManager {
     live.used = true
     if (params.language !== undefined) live.titleLanguage = params.language
     const rawRequestedMode =
-      params.bot?.sourceKind === 'main' && typeof options.mode === 'string' ? options.mode : null
+      isTrustedBotSource && typeof options.mode === 'string' ? options.mode : null
     if (params.bot && ownerBotTier !== null) {
       this.configureScopedOrTieredPermission(live, {
         agentId: params.agentId,
@@ -23218,8 +23218,8 @@ export class SessionManager {
   /**
    * 按 Bot 权限级别配置会话初始模式与作用域：
    * - full：启用完全访问；
-   * - 主人个人对话发起的 bot_work（write/commands）：支持原生模式分级的 Agent 直接走对应原生模式（不再把 Claude Code / Codex / Pi 锁回 default 询问模式）；
-   * - 其他场景（bot_main、外部渠道/Webhook/交接 bot_work、read 只读）下 Claude Code / Codex / Pi 保持询问模式并由 Kettu 在对应作用域内把关；
+   * - 主人个人对话或受信任交接发起的 bot_work（write/commands）：支持原生模式分级的 Agent 直接走对应原生模式（不再把 Claude Code / Codex / Pi 锁回 default 询问模式）；
+   * - 其他场景（bot_main、外部渠道/Webhook/定时任务 bot_work、read 只读）下 Claude Code / Codex / Pi 保持询问模式并由 Kettu 在对应作用域内把关；
    * - 其他具备原生模式分级的 Agent（如 Antigravity、DeepSeek）：映射到对应原生模式（read→ask、write→accept-edits、commands→auto）；
    * - 无分级 Agent：回退至默认询问模式。
    */
@@ -23242,9 +23242,10 @@ export class SessionManager {
       return
     }
     const harness = harnessOf(agentId)
-    const isOwnerMainWork =
-      live.record.origin === 'bot_work' && live.record.bot?.sourceKind === 'main'
-    if (isOwnerMainWork && level !== 'read' && isRanked(harness)) {
+    const isTrustedNativeWork =
+      live.record.origin === 'bot_work' &&
+      (live.record.bot?.sourceKind === 'main' || live.record.bot?.sourceKind === 'handoff')
+    if (isTrustedNativeWork && level !== 'read' && isRanked(harness)) {
       this.configureScopedOrTieredPermission(live, {
         agentId,
         scope: scopeOfLevel(level),
@@ -23298,13 +23299,16 @@ export class SessionManager {
     if (permissionMode === null) {
       live.routineScope = scope
       let asking = askingModeForScope(agentId, scope.level)
-      // Allow an explicit narrower mode (e.g. read-only) requested inside a scope-gated dispatch.
+      // Allow an explicit narrower mode (e.g. read-only or plan) requested inside a scope-gated dispatch.
       if (asking !== null && requestedMode !== null && isRanked(harness)) {
         const normalized = normalizeModeAlias(harness, requestedMode)
         const askingRank = modeRank(harness, asking) ?? 1
         const wantedRank = modeRank(harness, normalized)
         if (wantedRank !== null && wantedRank <= askingRank) {
-          asking = startedMode(harness, normalized, askingRank, { allowFullAccess: false })
+          asking =
+            normalized === 'plan'
+              ? 'plan'
+              : startedMode(harness, normalized, askingRank, { allowFullAccess: false })
         }
       }
       live.routineMode = asking
@@ -23319,6 +23323,17 @@ export class SessionManager {
       allowFullAccess,
     })
     if (isRanked(harness)) {
+      if (
+        permissionMode === 'ask' &&
+        requestedMode !== null &&
+        normalizeModeAlias(harness, requestedMode) === 'plan' &&
+        modeRank(harness, 'plan') === 1
+      ) {
+        live.startedMode = null
+        live.routineScope = scopeOfLevel('read')
+        live.routineMode = 'plan'
+        return
+      }
       if (resolved.mode !== null) {
         const ceilingRank = modeRank(harness, resolved.mode.value) ?? 1
         let wanted = resolved.mode.value

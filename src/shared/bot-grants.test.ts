@@ -26,6 +26,7 @@ import {
   normalizeBotGrants,
   removeBotMcpToolGrant,
   requestedModeGrantLevel,
+  resolveBotHandoffWorkspaceLevel,
   scopeOfLevel,
   sshGrantsAt,
   widerGrantIndices,
@@ -1141,5 +1142,168 @@ describe('Bot routine permissionMode capping (#6948)', () => {
     expect(botRoutinePermissionAllowed('accept-edits', 'read')).toBe(false)
     expect(botRoutinePermissionAllowed('ask', 'read')).toBe(true)
     expect(botRoutinePermissionAllowed('ask', null)).toBe(false)
+  })
+})
+
+describe('resolveBotHandoffWorkspaceLevel (#6722)', () => {
+  const fullGrants: BotGrant[] = [{ kind: 'computer', hostId: null, level: 'full' }]
+  const commandsGrants: BotGrant[] = [
+    { kind: 'project', hostId: null, path: '/app', level: 'commands' },
+  ]
+  const writeGrants: BotGrant[] = [{ kind: 'project', hostId: null, path: '/app', level: 'write' }]
+  const readGrants: BotGrant[] = [{ kind: 'project', hostId: null, path: '/app', level: 'read' }]
+
+  it('computes min(callerLevel, max(targetHighestGrant, targetConfiguredLevel)) for unpinned Bots', () => {
+    // Full-access caller + full-granted unpinned target reaches full even when configured fallback is narrower.
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetConfiguredLevel: 'commands',
+        targetGrants: fullGrants,
+        targetAgentId: 'claude-code',
+      }),
+    ).toBe('full')
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetConfiguredLevel: 'read',
+        targetGrants: fullGrants,
+        targetAgentId: 'claude-code',
+      }),
+    ).toBe('full')
+
+    // Target configured Full access lifts workspace even with no place grants (still capped by caller).
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetConfiguredLevel: 'full',
+        targetGrants: [],
+        targetAgentId: 'claude-code',
+      }),
+    ).toBe('full')
+
+    // Narrower target grants + narrower configured levels stay strictly bounded below full.
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetConfiguredLevel: 'commands',
+        targetGrants: commandsGrants,
+        targetAgentId: 'claude-code',
+      }),
+    ).toBe('commands')
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetConfiguredLevel: 'read',
+        targetGrants: writeGrants,
+        targetAgentId: 'claude-code',
+      }),
+    ).toBe('write')
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetConfiguredLevel: 'read',
+        targetGrants: readGrants,
+        targetAgentId: 'claude-code',
+      }),
+    ).toBe('read')
+  })
+
+  it('honors explicit targetChatLevel pins and clamps caller ceilings and requestedMode fail-closed', () => {
+    // Explicit Bot-level pin caps handoff even when target holds full grants and full configured start mode.
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetChatLevel: 'write',
+        targetConfiguredLevel: 'full',
+        targetGrants: fullGrants,
+        targetAgentId: 'claude-code',
+      }),
+    ).toBe('write')
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetChatLevel: 'read',
+        targetConfiguredLevel: 'full',
+        targetGrants: fullGrants,
+        targetAgentId: 'claude-code',
+      }),
+    ).toBe('read')
+
+    // Caller below full-access never escalates, even when requestedMode asks for full-access.
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'commands',
+        targetConfiguredLevel: 'full',
+        targetGrants: fullGrants,
+        targetAgentId: 'claude-code',
+        requestedMode: 'bypassPermissions',
+      }),
+    ).toBe('commands')
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'write',
+        targetConfiguredLevel: 'full',
+        targetGrants: fullGrants,
+        targetAgentId: 'claude-code',
+        requestedMode: 'full-access',
+      }),
+    ).toBe('write')
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'read',
+        targetConfiguredLevel: 'full',
+        targetGrants: fullGrants,
+        targetAgentId: 'claude-code',
+        requestedMode: 'bypassPermissions',
+      }),
+    ).toBe('read')
+
+    // Narrower requestedMode and levelCap clamp cleanly across harnesses.
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetConfiguredLevel: 'full',
+        targetGrants: fullGrants,
+        targetAgentId: 'claude-code',
+        requestedMode: 'auto',
+      }),
+    ).toBe('commands')
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetConfiguredLevel: 'full',
+        targetGrants: fullGrants,
+        targetAgentId: 'claude-code',
+        requestedMode: 'accept-edits',
+      }),
+    ).toBe('write')
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetConfiguredLevel: 'full',
+        targetGrants: fullGrants,
+        targetAgentId: 'claude-code',
+        requestedMode: 'plan',
+      }),
+    ).toBe('read')
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetConfiguredLevel: 'full',
+        targetGrants: fullGrants,
+        targetAgentId: 'codex',
+        requestedMode: 'read-only',
+      }),
+    ).toBe('read')
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetConfiguredLevel: 'full',
+        targetGrants: fullGrants,
+        targetAgentId: 'claude-code',
+        levelCap: 'write',
+      }),
+    ).toBe('write')
   })
 })
