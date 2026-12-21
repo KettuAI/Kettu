@@ -24,7 +24,9 @@ import {
   type HostState,
 } from './island/view'
 
-const NOW = Date.UTC(2026, 11, 21, 5, 0, 0)
+// Anchor at local noon so offsets like `NOW - 30_000` and `NOW` stay on the same local calendar
+// day in every timezone (e.g. `Date.UTC(2026, 11, 21, 5, 0, 0)` is local midnight in UTC-5).
+const NOW = new Date(2026, 11, 21, 12, 0, 0).getTime()
 
 function makeSession(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
   return {
