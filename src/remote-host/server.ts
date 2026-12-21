@@ -2178,11 +2178,34 @@ class DeviceSession {
       const message = t('remote.deviceMayNotCall', { method })
       return reply({ type: 'error', id, error: { code: 'forbidden', message } })
     }
-    const answer = await run(this.device.id, method, params).catch((): AdminAnswer => ({
-      error: { code: 'internal', message: t('remote.hostCouldNotAnswer') },
-    }))
-    if ('error' in answer) reply({ type: 'error', id, error: answer.error })
-    else reply({ type: 'response', id, result: answer.result })
+    const answer = await run(this.device.id, method, params).catch(
+      (error: unknown): AdminAnswer => {
+        const detail = (error instanceof Error ? error.message : String(error))
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 240)
+        this.server.options.log(
+          'warn',
+          `Device ${this.device.id}'s ${method} failed before answering: ${detail || 'unknown error'}`,
+        )
+        return {
+          error: { code: 'internal', message: t('remote.hostCouldNotAnswer') },
+        }
+      },
+    )
+    if ('error' in answer) {
+      const detail = (answer.error.log ?? answer.error.message)
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 240)
+      this.server.options.log(
+        'warn',
+        `Device ${this.device.id}'s ${method} failed (${answer.error.code}): ${detail}`,
+      )
+      reply({ type: 'error', id, error: onWire(answer.error) })
+    } else {
+      reply({ type: 'response', id, result: answer.result })
+    }
   }
 
   /** Puts the bytes of the uploads a request names in their places, then passes it on. */

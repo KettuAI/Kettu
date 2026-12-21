@@ -272,6 +272,7 @@
     "hostSilent": "The agent host did not answer",
     "notFound": "Not found",
     "notRendered": "The page could not be rendered",
+    "pdfUnsupported": "This artifact cannot be exported as PDF",
     "exportFailed": "The export failed: {{reason}}",
     "hostExportFailed": "Export failed",
     "hostSentNoFiles": "The host sent no files",

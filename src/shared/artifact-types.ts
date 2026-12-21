@@ -67,7 +67,7 @@ export function isExportFormat(
   type: ArtifactTypeName,
   value: unknown,
 ): value is ArtifactExportFormat {
-  return (EXPORT_FORMATS[type] as readonly unknown[]).includes(value)
+  return (EXPORT_FORMATS[type] as readonly unknown[] | undefined)?.includes(value) ?? false
 }
 
 /** A file an export makes: its path in the folder it is saved to, or its name alone. */

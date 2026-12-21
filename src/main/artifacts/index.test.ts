@@ -1,0 +1,365 @@
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ArtifactTypeName } from '@shared/artifact-types'
+import type { ArtifactContentResult } from '@shared/host-control'
+import { PortRequestError } from '@shared/port-rpc'
+import { setLocale, t } from '../i18n'
+
+const ARTIFACT_ID = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
+const PDF_BYTES = Buffer.from('%PDF-1.4\n%kettu-test\n', 'utf8')
+
+const printViewerMock =
+  vi.fn<
+    (session: unknown, page: string, options?: { waitForViewer?: boolean }) => Promise<Buffer>
+  >()
+
+function createFakeSession() {
+  return {
+    protocol: { handle: vi.fn() },
+    webRequest: { onBeforeRequest: vi.fn() },
+    setPermissionRequestHandler: vi.fn(),
+    setPermissionCheckHandler: vi.fn(),
+    setDevicePermissionHandler: vi.fn(),
+    on: vi.fn(),
+    setProxy: vi.fn(async () => {}),
+  }
+}
+
+const thumbnailSession = createFakeSession()
+
+vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }))
+
+vi.mock('electron', () => ({
+  BrowserWindow: class {},
+  app: {
+    getPath: () => os.tmpdir(),
+    getVersion: () => '0.1.0',
+    isPackaged: false,
+    commandLine: { appendSwitch: vi.fn() },
+  },
+  dialog: {
+    showSaveDialog: vi.fn(async () => ({ canceled: true })),
+    showOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] })),
+  },
+  ipcMain: {
+    handle: vi.fn(),
+    on: vi.fn(),
+  },
+  session: {
+    fromPartition: vi.fn(() => thumbnailSession),
+  },
+  shell: {
+    openExternal: vi.fn(async () => {}),
+    showItemInFolder: vi.fn(),
+  },
+}))
+
+vi.mock('./print', () => ({
+  printViewer: (
+    session: unknown,
+    page: string,
+    options?: { waitForViewer?: boolean },
+  ): Promise<Buffer> => printViewerMock(session, page, options),
+  viewerResults: vi.fn(async () => null),
+}))
+
+const { Artifacts } = await import('./index')
+
+describe('Artifacts.printPdf (#8348)', () => {
+  let root: string
+  let contentDir: string
+  let thumbnailDir: string
+  let viewersDir: string
+  let outsideFile: string
+
+  beforeEach(async () => {
+    setLocale('en')
+    printViewerMock.mockReset()
+    printViewerMock.mockResolvedValue(PDF_BYTES)
+    root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-artifacts-printpdf-')))
+    contentDir = path.join(root, 'content')
+    thumbnailDir = path.join(root, 'thumbnails')
+    viewersDir = path.join(root, 'viewers')
+    outsideFile = path.join(root, 'outside.html')
+    await Promise.all([
+      mkdir(contentDir, { recursive: true }),
+      mkdir(thumbnailDir, { recursive: true }),
+      mkdir(viewersDir, { recursive: true }),
+      writeFile(outsideFile, '<h1>Outside</h1>', 'utf8'),
+    ])
+  })
+
+  afterEach(async () => {
+    setLocale('en')
+    await rm(root, { recursive: true, force: true })
+  })
+
+  async function createArtifacts(
+    content: (id: string, version: number | null) => Promise<ArtifactContentResult>,
+    installSession = true,
+  ) {
+    const artifacts = new Artifacts({
+      content,
+      contentDir,
+      thumbnailDir,
+      viewersDir,
+      importFile: async () => ({ failed: 'unavailable' }),
+      runtime: () => () => {},
+      exportVersion: async () => ({ kind: 'not_found' }),
+    })
+    if (installSession) {
+      await artifacts.install(createFakeSession() as never)
+    }
+    return artifacts
+  }
+
+  it('prints single-page HTML artifacts (type null and undefined) without waiting for a typed viewer', async () => {
+    const indexFile = path.join(contentDir, 'single-index.html')
+    const styleFile = path.join(contentDir, 'styles.css')
+    await Promise.all([
+      writeFile(indexFile, '<!doctype html><h1>Hello PDF</h1>', 'utf8'),
+      writeFile(styleFile, 'body { color: #111; }', 'utf8'),
+    ])
+
+    const results: ArtifactContentResult[] = [
+      {
+        kind: 'found',
+        version: 1,
+        title: 'Single Page',
+        key: 'a'.repeat(64),
+        strict: false,
+        type: null,
+        files: [{ path: 'index.html', file: indexFile, size: 33 }],
+      },
+      {
+        kind: 'found',
+        version: 2,
+        title: 'Multi-Asset Page',
+        key: 'b'.repeat(64),
+        strict: false,
+        files: [
+          { path: 'index.html', file: indexFile, size: 33 },
+          { path: 'styles.css', file: styleFile, size: 21 },
+        ],
+      },
+    ]
+
+    let current = results[0]!
+    const artifacts = await createArtifacts(async () => current)
+
+    const pdf1 = await artifacts.printPdf(ARTIFACT_ID, 1)
+    expect(pdf1.equals(PDF_BYTES)).toBe(true)
+    expect(printViewerMock).toHaveBeenNthCalledWith(
+      1,
+      thumbnailSession,
+      expect.stringMatching(/^kettu-artifact:\/\/.+\/_kettu\/v\/1\/index\.html$/),
+      { waitForViewer: false },
+    )
+
+    current = results[1]!
+    const pdf2 = await artifacts.printPdf(ARTIFACT_ID, 2)
+    expect(pdf2.equals(PDF_BYTES)).toBe(true)
+    expect(printViewerMock).toHaveBeenNthCalledWith(
+      2,
+      thumbnailSession,
+      expect.stringMatching(/^kettu-artifact:\/\/.+\/_kettu\/v\/2\/index\.html$/),
+      { waitForViewer: false },
+    )
+  })
+
+  it('prints typed PDF-supported artifacts (document, slides, sheet) in viewer mode', async () => {
+    const contentFile = path.join(contentDir, 'typed-content')
+    await writeFile(contentFile, '# Content', 'utf8')
+
+    for (const [index, typeName] of (['document', 'slides', 'sheet'] as const).entries()) {
+      const artifacts = await createArtifacts(async () => ({
+        kind: 'found',
+        version: index + 1,
+        title: `Typed ${typeName}`,
+        key: String(index).repeat(64),
+        strict: false,
+        type: { name: typeName, format: 1 },
+        files: [{ path: 'content', file: contentFile, size: 9 }],
+      }))
+
+      const pdf = await artifacts.printPdf(ARTIFACT_ID, index + 1)
+      expect(pdf.equals(PDF_BYTES)).toBe(true)
+      expect(printViewerMock).toHaveBeenLastCalledWith(
+        thumbnailSession,
+        expect.stringContaining(`/_kettu/v/${index + 1}/index.html`),
+        { waitForViewer: true },
+      )
+    }
+  })
+
+  it('classifies unsupported artifacts (canvas, missing index.html, unsupported type/format) as unsupported', async () => {
+    const canvasFile = path.join(contentDir, 'canvas.json')
+    const frameFile = path.join(contentDir, 'frame.html')
+    const textFile = path.join(contentDir, 'notes.txt')
+    await Promise.all([
+      writeFile(canvasFile, '{"format":1,"canvases":[],"pages":[],"notes":[]}', 'utf8'),
+      writeFile(frameFile, '<p>Frame</p>', 'utf8'),
+      writeFile(textFile, 'plain text', 'utf8'),
+    ])
+
+    const cases: { name: string; result: ArtifactContentResult }[] = [
+      {
+        name: 'canvas without index.html',
+        result: {
+          kind: 'found',
+          version: 1,
+          title: 'Canvas',
+          key: 'c'.repeat(64),
+          strict: false,
+          type: null,
+          files: [
+            { path: 'canvas.json', file: canvasFile, size: 46 },
+            { path: 'home.html', file: frameFile, size: 12 },
+          ],
+        },
+      },
+      {
+        name: 'canvas with a frame named index.html',
+        result: {
+          kind: 'found',
+          version: 1,
+          title: 'Canvas With Index Frame',
+          key: 'd'.repeat(64),
+          strict: false,
+          type: null,
+          files: [
+            { path: 'canvas.json', file: canvasFile, size: 46 },
+            { path: 'index.html', file: frameFile, size: 12 },
+          ],
+        },
+      },
+      {
+        name: 'untyped artifact without index.html',
+        result: {
+          kind: 'found',
+          version: 1,
+          title: 'No Entry',
+          key: 'e'.repeat(64),
+          strict: false,
+          type: null,
+          files: [{ path: 'notes.txt', file: textFile, size: 10 }],
+        },
+      },
+      {
+        name: 'typed artifact with unsupported type name',
+        result: {
+          kind: 'found',
+          version: 1,
+          title: 'Unknown Type',
+          key: 'f'.repeat(64),
+          strict: false,
+          type: { name: 'audio' as ArtifactTypeName, format: 1 },
+          files: [{ path: 'notes.txt', file: textFile, size: 10 }],
+        },
+      },
+      {
+        name: 'typed artifact with unsupported viewer format version',
+        result: {
+          kind: 'found',
+          version: 1,
+          title: 'Future Document Format',
+          key: '1'.repeat(64),
+          strict: false,
+          type: { name: 'document', format: 99 },
+          files: [{ path: 'document.md', file: textFile, size: 10 }],
+        },
+      },
+    ]
+
+    for (const testCase of cases) {
+      const artifacts = await createArtifacts(async () => testCase.result)
+      let caught: unknown
+      try {
+        await artifacts.printPdf(ARTIFACT_ID, 1)
+      } catch (error) {
+        caught = error
+      }
+      expect(caught, testCase.name).toBeInstanceOf(PortRequestError)
+      expect(caught, testCase.name).toMatchObject({
+        code: 'unsupported',
+        message: t('artifacts.pdfUnsupported'),
+      })
+      expect((caught as PortRequestError).log, testCase.name).toBeTruthy()
+    }
+    expect(printViewerMock).not.toHaveBeenCalled()
+  })
+
+  it('classifies content failure as unavailable instead of notFound', async () => {
+    const artifacts = await createArtifacts(async () => ({ kind: 'failed' }))
+    let caught: unknown
+    try {
+      await artifacts.printPdf(ARTIFACT_ID, 1)
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(PortRequestError)
+    expect(caught).toMatchObject({
+      code: 'unavailable',
+      message: t('artifacts.hostSilent'),
+    })
+    expect((caught as PortRequestError).message).not.toBe(t('artifacts.notFound'))
+    expect(printViewerMock).not.toHaveBeenCalled()
+  })
+
+  it('classifies missing artifact and escaped storage files as not_found', async () => {
+    const missing = await createArtifacts(async () => ({ kind: 'not_found' }))
+    await expect(missing.printPdf(ARTIFACT_ID, 1)).rejects.toMatchObject({
+      code: 'not_found',
+      message: t('artifacts.notFound'),
+    })
+
+    const escaped = await createArtifacts(async () => ({
+      kind: 'found',
+      version: 1,
+      title: 'Escaped',
+      key: '2'.repeat(64),
+      strict: false,
+      type: null,
+      files: [{ path: 'index.html', file: outsideFile, size: 16 }],
+    }))
+    await expect(escaped.printPdf(ARTIFACT_ID, 1)).rejects.toMatchObject({
+      code: 'not_found',
+      message: t('artifacts.notFound'),
+    })
+    expect(printViewerMock).not.toHaveBeenCalled()
+  })
+
+  it('classifies uninitialized print session as unavailable and invalid arguments as invalid_params', async () => {
+    const indexFile = path.join(contentDir, 'ready-index.html')
+    await writeFile(indexFile, '<h1>Ready</h1>', 'utf8')
+    const notInstalled = await createArtifacts(
+      async () => ({
+        kind: 'found',
+        version: 1,
+        title: 'Ready',
+        key: '3'.repeat(64),
+        strict: false,
+        type: null,
+        files: [{ path: 'index.html', file: indexFile, size: 14 }],
+      }),
+      false,
+    )
+
+    await expect(notInstalled.printPdf(ARTIFACT_ID, 1)).rejects.toMatchObject({
+      code: 'unavailable',
+      message: t('artifacts.printNotReady'),
+    })
+
+    await expect(notInstalled.printPdf('not-an-id', 1)).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+    await expect(notInstalled.printPdf(ARTIFACT_ID, 0)).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+    await expect(notInstalled.printPdf(ARTIFACT_ID, '1')).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+  })
+})

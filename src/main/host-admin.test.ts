@@ -5,6 +5,7 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { HostAdminEvent, HostSettingsPart } from '@shared/remote/host-admin'
+import { PortRequestError } from '@shared/port-rpc'
 import {
   HostAdmin,
   runnableProgram,
@@ -472,6 +473,7 @@ describe('host-admin-remote', () => {
         hostThemes: () => unknown
       }
       sharing?: Partial<import('./host-admin').AdminSharing> | null
+      printPdf?: ((id: unknown, version: unknown) => Promise<Buffer>) | null
     } = {},
   ) {
     const events: { event: HostAdminEvent; deviceId: string | null }[] = []
@@ -602,6 +604,7 @@ describe('host-admin-remote', () => {
       sshVault: options.sshVault ?? null,
       thumbnail: null,
       png: null,
+      printPdf: options.printPdf ?? null,
       remotePair: options.remotePair,
       allowWebRemoteAdmin: options.allowWebRemoteAdmin,
       remoteDesktopSupported: options.remoteDesktopSupported,
@@ -2035,6 +2038,79 @@ describe('host-admin-remote', () => {
         code: 'projectalpha2026',
       })
       expect(setCode).toHaveBeenCalledWith('art_1', 'projectalpha2026')
+    })
+
+    it('returns base64 PDF and preserves classified PortRequestError codes and log details for artifacts.printPdf (#8348)', async () => {
+      const settings = await SettingsStore.load(dir)
+
+      const noPrint = createAdmin(settings, {}, { printPdf: null })
+      await expect(
+        noPrint.admin.answer(OTHER_ID, 'artifacts.printPdf', {
+          id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+          version: 1,
+        }),
+      ).resolves.toEqual({
+        error: { code: 'unavailable', message: enMain.hostAdmin.noPrint },
+      })
+
+      const pdf = Buffer.from('%PDF-1.4\nhello\n', 'utf8')
+      const printPdf = vi.fn(async (id: unknown) => {
+        if (id === 'art_html') return pdf
+        if (id === 'art_canvas') {
+          throw new PortRequestError({
+            code: 'unsupported',
+            message: enMain.artifacts.pdfUnsupported,
+            log: 'Canvas artifacts do not support PDF export',
+          })
+        }
+        if (id === 'art_failed') {
+          throw new PortRequestError({
+            code: 'unavailable',
+            message: enMain.artifacts.hostSilent,
+            log: 'Agent host did not answer artifact content request',
+          })
+        }
+        throw new PortRequestError({
+          code: 'not_found',
+          message: enMain.artifacts.notFound,
+          log: 'Artifact version not found',
+        })
+      })
+      const { admin } = createAdmin(settings, {}, { printPdf })
+
+      await expect(
+        admin.answer(OTHER_ID, 'artifacts.printPdf', { id: 'art_html', version: 1 }),
+      ).resolves.toEqual({ result: pdf.toString('base64') })
+
+      await expect(
+        admin.answer(OTHER_ID, 'artifacts.printPdf', { id: 'art_canvas', version: 1 }),
+      ).resolves.toEqual({
+        error: {
+          code: 'unsupported',
+          message: enMain.artifacts.pdfUnsupported,
+          log: 'Canvas artifacts do not support PDF export',
+        },
+      })
+
+      await expect(
+        admin.answer(OTHER_ID, 'artifacts.printPdf', { id: 'art_failed', version: 1 }),
+      ).resolves.toEqual({
+        error: {
+          code: 'unavailable',
+          message: enMain.artifacts.hostSilent,
+          log: 'Agent host did not answer artifact content request',
+        },
+      })
+
+      await expect(
+        admin.answer(OTHER_ID, 'artifacts.printPdf', { id: 'art_missing', version: 1 }),
+      ).resolves.toEqual({
+        error: {
+          code: 'not_found',
+          message: enMain.artifacts.notFound,
+          log: 'Artifact version not found',
+        },
+      })
     })
   })
 })

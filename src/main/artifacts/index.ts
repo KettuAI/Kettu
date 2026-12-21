@@ -12,23 +12,20 @@ import {
 import type { PageErrorMessage, SelectMessage } from '@shared/artifact-runtime/page-messages'
 import { type ArtifactImportResult, parseArtifactRef, parseThumbnailPart } from '@shared/artifacts'
 import type { RuntimeAnswer } from '@shared/artifact-capabilities'
-import {
-  type ArtifactExportFormat,
-  type ExportedFile,
-  isExportFormat,
-} from '@shared/artifact-types'
+import { type ArtifactExportFormat, type ExportedFile } from '@shared/artifact-types'
 import { safeName } from '@shared/file-name'
 import type { ArtifactContentResult, ArtifactExportResult } from '@shared/host-control'
 import type { ArtifactOpenResult } from '@shared/ipc'
+import { PortRequestError } from '@shared/port-rpc'
 import type { CustomShortcutOverrides } from '@shared/shortcuts'
 import { sendEvent } from '../events'
 import { writeExportFileAtomic } from '../export-write'
 import { locale, t } from '../i18n'
-import { ArtifactFiles, parseVersion } from './files'
+import { ArtifactFiles, assertPdfPrintable, parseVersion } from './files'
 import { filterArtifactRequests, guardArtifactFrames } from './guards'
 import { ARTIFACT_SCHEME, ArtifactOrigins, originId } from './origins'
 import { WINDOW_PROXY } from './policy'
-import { serveArtifacts, type ArtifactSource } from './protocol'
+import { isStored, serveArtifacts, type ArtifactSource } from './protocol'
 import { parseLayout, parsePage, parseSize, THUMBNAIL_PARTITION, Thumbnails } from './thumbnails'
 import { ViewerFiles } from './viewers'
 import { SHEET_LIMITS } from '@shared/artifact-sheet'
@@ -318,6 +315,12 @@ export class Artifacts {
           { path: 'slides.pdf', bytes: await this.thumbnails.print(wanted.id, wanted.version) },
         ]
       }
+      if (!type) {
+        throw new PortRequestError({
+          code: 'unsupported',
+          message: 'Not a format this type exports to',
+        })
+      }
       return this.converted(
         wanted.id,
         wanted.version,
@@ -328,13 +331,11 @@ export class Artifacts {
     })
   }
 
-  /** A typed version's PDF, for a paired device to save. */
+  /** A version's PDF, for a paired device to save: typed PDF-capable versions and HTML pages. */
   async printPdf(id: unknown, version: unknown): Promise<Buffer> {
     const wanted = parseVersion(id, version)
     const found = await this.deps.content(wanted.id, wanted.version)
-    if (found.kind !== 'found' || !found.type) throw new Error(t('artifacts.notFound'))
-    if (!isExportFormat(found.type.name, 'pdf'))
-      throw new Error('Not a format this type exports to')
+    assertPdfPrintable(found, (file) => isStored(this.source, wanted.id, file))
     return this.thumbnails.print(wanted.id, wanted.version)
   }
 
