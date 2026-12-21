@@ -663,6 +663,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   if (!bot || !chat) {
     return (
       <div
+        data-kettu-region="bot"
         className={cn(
           'flex h-full flex-col items-center justify-center gap-3 p-6 text-center',
           SHEET,
@@ -826,6 +827,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   return (
     <div
       ref={sheetRef}
+      data-kettu-region="bot"
       className={cn(
         'kbw-chat-sheet',
         SHEET,

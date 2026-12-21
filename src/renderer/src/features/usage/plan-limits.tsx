@@ -1110,6 +1110,7 @@ function QuotaAccountCard({
       )}
       <article
         ref={sortable ? sortableRef : undefined}
+        data-kettu-slot="card"
         tabIndex={0}
         aria-label={cardLabel}
         aria-describedby={sortHintId}

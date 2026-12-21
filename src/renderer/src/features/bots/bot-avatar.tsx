@@ -236,6 +236,7 @@ export function BotAvatar({
 
   return (
     <span
+      data-kettu-slot="avatar"
       className={cn('relative inline-flex shrink-0 select-none', className)}
       style={
         {

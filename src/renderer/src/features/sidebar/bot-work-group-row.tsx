@@ -176,6 +176,7 @@ export const BotWorkGroupRow = memo(function BotWorkGroupRow({
         <RowEnd empty={!hasEndContent}>
           {!open && hasDraft && (
             <span
+              data-kettu-slot="row-badge"
               data-session-draft-tag=""
               data-surface={current ? '' : undefined}
               title={t('sidebar:row.draftTooltip')}
@@ -197,6 +198,7 @@ export const BotWorkGroupRow = memo(function BotWorkGroupRow({
   return (
     <li className="relative flex shrink-0 flex-col">
       <div
+        data-kettu-slot="session-row"
         className="ui-as-chat-row"
         data-indent=""
         data-menu={menuOpen || moreOpen || undefined}

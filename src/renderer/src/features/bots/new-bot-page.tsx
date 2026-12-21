@@ -378,7 +378,7 @@ export default function NewBotPage({
   }
 
   return (
-    <div className="kbn-page">
+    <div data-kettu-region="bot" className="kbn-page">
       <BotSettingsStyles />
       <TopBar>{null}</TopBar>
       <div className="kbn-scroll">

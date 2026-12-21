@@ -73,7 +73,7 @@ export function DiffPreview({
       ? { kind: 'too-large', reason: result?.tooLargeReason ?? 'file-too-large' }
       : tabView
   return (
-    <div className="kp-doc">
+    <div data-kettu-slot="diff-view" className="kp-doc">
       {parsed ? (
         <Changes
           key={`${result?.path ?? path}\0${ref ?? ''}`}

@@ -92,7 +92,11 @@ export function TimeOfDay({
     setTip({ hour: h, at: bar })
   }
   return (
-    <section className={`k-u-card k-u-tod ${className ?? ''}`} aria-labelledby="time-of-day-title">
+    <section
+      data-kettu-slot="usage-chart"
+      className={`k-u-card k-u-tod ${className ?? ''}`}
+      aria-labelledby="time-of-day-title"
+    >
       <header className="k-u-card__head">
         <h3 id="time-of-day-title">{t('timeOfDay.title')}</h3>
         <span className="k-u-meta" title={rangeText(page.clock.from, page.clock.to)}>

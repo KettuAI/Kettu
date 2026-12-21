@@ -122,6 +122,7 @@ export function ThemeDiscoverCard({
   return (
     <>
       <article
+        data-kettu-slot="marketplace-card"
         className={rich ? 'mx-card mx-theme-card' : 'mx-card'}
         tabIndex={0}
         role="link"

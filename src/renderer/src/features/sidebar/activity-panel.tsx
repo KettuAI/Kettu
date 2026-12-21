@@ -293,7 +293,11 @@ function ExplorerViewSection({
     open && sizing === 'fixed' && height !== undefined ? { flex: `0 1 ${height}px` } : undefined
 
   const headContent = (
-    <div className="kettu-ab-view__head" data-menu={isHot ? '' : undefined}>
+    <div
+      data-kettu-slot="sidebar-group"
+      className="kettu-ab-view__head"
+      data-menu={isHot ? '' : undefined}
+    >
       <button
         type="button"
         data-sidebar-row=""

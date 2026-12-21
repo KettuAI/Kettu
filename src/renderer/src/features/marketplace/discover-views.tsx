@@ -312,6 +312,7 @@ function EntryPresentationFrame({
   if (variant === 'featured') {
     return (
       <article
+        data-kettu-slot="marketplace-card"
         className="mk4-fc"
         style={{ '--c': cover?.color ?? 'var(--tile-slate)' } as CSSProperties}
         tabIndex={0}
@@ -355,7 +356,14 @@ function EntryPresentationFrame({
 
   if (variant === 'hit') {
     return (
-      <article className="mx-hit" tabIndex={0} role="link" onClick={onOpen} onKeyDown={onKeyDown}>
+      <article
+        data-kettu-slot="marketplace-card"
+        className="mx-hit"
+        tabIndex={0}
+        role="link"
+        onClick={onOpen}
+        onKeyDown={onKeyDown}
+      >
         {tile}
         <div className="mx-hit__head">
           <div className="mx-hit__name" title={name}>
@@ -1519,7 +1527,12 @@ export function FeaturedRow({
       ))}
       {entries.length === 0 &&
         Array.from({ length: pending }, (_, idx) => (
-          <div key={idx} className="mk4-fc mk4-fc--skeleton" aria-hidden="true">
+          <div
+            key={idx}
+            data-kettu-slot="marketplace-card"
+            className="mk4-fc mk4-fc--skeleton"
+            aria-hidden="true"
+          >
             <div className="mk4-fc__cover" />
             <span className="mk4-fc__tile">
               <Skeleton className="k-mkt-skeleton__tile" />

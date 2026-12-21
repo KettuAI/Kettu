@@ -788,6 +788,7 @@ export const SessionRow = memo(function SessionRow({
       <RowEnd empty={!hasEndContent}>
         {dirTag && (
           <span
+            data-kettu-slot="row-badge"
             data-session-dir-tag=""
             title={dirTag.fullPath}
             className={cn(
@@ -803,6 +804,7 @@ export const SessionRow = memo(function SessionRow({
             <span
               role="button"
               tabIndex={-1}
+              data-kettu-slot="row-badge"
               data-session-draft-tag=""
               data-sub-session-draft-cue=""
               data-surface={current ? '' : undefined}
@@ -823,6 +825,7 @@ export const SessionRow = memo(function SessionRow({
             </span>
           ) : (
             <span
+              data-kettu-slot="row-badge"
               data-session-draft-tag=""
               data-sub-session-draft-cue={hasSubDraft ? '' : undefined}
               data-surface={current ? '' : undefined}
@@ -1145,6 +1148,7 @@ export const SessionRow = memo(function SessionRow({
     >
       <div
         ref={row}
+        data-kettu-slot="session-row"
         className="ui-as-chat-row"
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || undefined}

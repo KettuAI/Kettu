@@ -1615,6 +1615,7 @@ function CommitFileEntry({
 
   return (
     <div
+      data-kettu-slot="git-change-row"
       data-graph-file={file.path}
       data-expanded={expanded || undefined}
       className={cn(

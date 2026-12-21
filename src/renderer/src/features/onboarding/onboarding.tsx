@@ -104,6 +104,7 @@ export default function Onboarding() {
 
   return (
     <motion.div
+      data-kettu-region="onboarding"
       className="kob app-region-drag"
       // Windows and Linux draw their window controls over the page's top band.
       data-band={hasBand ? '' : undefined}

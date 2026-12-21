@@ -521,7 +521,7 @@ function MarketplaceShell({
 
   return (
     <MarketRailContext.Provider value={railContextValue}>
-      <div className="k-mkt-shell" data-rail-mode={railMode}>
+      <div data-kettu-region="marketplace" className="k-mkt-shell" data-rail-mode={railMode}>
         <div aria-hidden className="k-mkt-drag app-region-drag" />
         <MarketRail {...railProps} />
         <MarketRailOverlay open={effectiveDrawerOpen} onClose={closeDrawer}>

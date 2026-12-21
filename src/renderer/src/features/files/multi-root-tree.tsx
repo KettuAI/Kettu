@@ -601,6 +601,7 @@ export function MultiRootFileTree({
                   title={row.root.path}
                   tabIndex={tabIndex}
                   role="treeitem"
+                  data-kettu-slot="file-tree-row"
                   aria-level={1}
                   aria-selected={selected === row.key}
                   aria-expanded={open}
@@ -665,6 +666,7 @@ export function MultiRootFileTree({
                 title={row.root.isPrimary ? row.path : `${row.root.label}/${row.path}`}
                 tabIndex={tabIndex}
                 role="treeitem"
+                data-kettu-slot="file-tree-row"
                 aria-level={row.depth + 1}
                 aria-selected={selected === row.key}
                 aria-expanded={row.folder ? open : undefined}

@@ -19,6 +19,7 @@ export function RemoteHostPill({
   const logo = systemLogoOf(host.platform)
   return (
     <span
+      data-kettu-slot="row-badge"
       data-host-pill=""
       title={title ?? host.name}
       className={cn(

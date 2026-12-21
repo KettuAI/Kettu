@@ -253,6 +253,7 @@ export default function RoutinesPage() {
   return (
     <div
       ref={scroller}
+      data-kettu-region="routines"
       className="k-scroll"
       onScroll={(event) => {
         listScrollTop = event.currentTarget.scrollTop

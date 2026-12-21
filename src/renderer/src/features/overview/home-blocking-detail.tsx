@@ -676,6 +676,7 @@ export function HomeBlockingEntryBody({
           )}
 
           <div
+            data-kettu-slot="overview-card"
             className="ks-thread k-ov-card-host"
             data-inbox-card-host=""
             data-risk={item.risk ?? undefined}
@@ -825,6 +826,7 @@ export function HomeBlockingSuggestionBody({
         <div className="k-ov-stage-inner">
           {header}
           <div
+            data-kettu-slot="overview-card"
             className="ks-thread k-ov-card-host"
             data-inbox-card-host=""
             onClickCapture={(event) => {

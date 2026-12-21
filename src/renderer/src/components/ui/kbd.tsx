@@ -8,6 +8,7 @@ function Kbd({
   return (
     <kbd
       data-slot="kbd"
+      data-kettu-slot="kbd"
       data-variant={variant}
       className={cn(
         "pointer-events-none inline-flex h-5.5 w-fit min-w-5.5 items-center justify-center gap-1 rounded-tile bg-card px-1.5 font-sans text-xs font-medium text-secondary shadow-outline select-none [&_svg:not([class*='size-'])]:size-3",

@@ -111,6 +111,7 @@ export function SettingSwitch({
       <button
         type="button"
         role="switch"
+        data-kettu-slot="switch"
         aria-checked={checked}
         aria-label={label}
         disabled={disabled}
@@ -245,7 +246,7 @@ export function Pill({
           ? undefined
           : 'warn'
   return (
-    <span className={cn('ui-ss-badge', className)} data-tone={dataTone}>
+    <span data-kettu-slot="badge" className={cn('ui-ss-badge', className)} data-tone={dataTone}>
       {children}
     </span>
   )
@@ -272,6 +273,7 @@ export function Meter({
     <span className="k-meter">
       <span
         role="progressbar"
+        data-kettu-slot="progress"
         aria-label={label}
         aria-valuenow={Math.round(value)}
         aria-valuemin={0}
@@ -302,7 +304,9 @@ export function CommandLine({ command, label }: { command: string; label?: strin
 
 /** A field in a row, in the settings' look. */
 export function SetInput({ className, ...props }: ComponentProps<'input'>) {
-  return <input className={cn('ui-sg-input k-input', className)} {...props} />
+  return (
+    <input data-kettu-slot="input" className={cn('ui-sg-input k-input', className)} {...props} />
+  )
 }
 
 function isComposingInput(event: Event): boolean {
@@ -348,6 +352,7 @@ export function FindField({
       <input
         ref={ref}
         type="text"
+        data-kettu-slot="input"
         value={shown}
         autoFocus={autoFocus}
         autoComplete="off"
@@ -476,6 +481,7 @@ export function SettingSelect<T extends string>({
         trigger={({ open, toggle }) => (
           <button
             type="button"
+            data-kettu-slot="select"
             className={cn('ui-ss-select k-select', isFull && 'k-select--full', className)}
             aria-label={label}
             aria-haspopup="menu"

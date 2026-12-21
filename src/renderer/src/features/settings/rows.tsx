@@ -53,6 +53,7 @@ export function RowGroup({
   return (
     <div
       ref={ref}
+      data-kettu-slot="card"
       data-setting-row={rowId}
       className="ui-sg-card"
       role={label ? 'group' : undefined}
@@ -254,7 +255,7 @@ export function EmptyRow({
 /** An empty row on a card of its own, for a section with nothing to list. */
 export function EmptyCard(props: { title: ReactNode; hint?: ReactNode; action?: ReactNode }) {
   return (
-    <div className="ui-sg-card k-empty-card">
+    <div data-kettu-slot="card" className="ui-sg-card k-empty-card">
       <RowShell>
         <EmptyRow {...props} />
       </RowShell>
@@ -293,7 +294,7 @@ export function PendingItemRow({
 /** A pending item row on its own card, in place of a section's content while it loads. */
 export function PendingCard(props: ComponentProps<typeof PendingItemRow>) {
   return (
-    <div className="ui-sg-card k-pending">
+    <div data-kettu-slot="card" className="ui-sg-card k-pending">
       <PendingItemRow {...props} />
     </div>
   )
@@ -501,6 +502,7 @@ export function Notice({
   return (
     <div
       role={variant === 'error' ? 'alert' : undefined}
+      data-kettu-slot="callout"
       className={cn('k-notice', className)}
       data-tone={variant}
     >

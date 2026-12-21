@@ -1113,7 +1113,7 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
   const showBulkBar = showLiveBulkBar || showTrashBulkBar
 
   return (
-    <div className="k-arts-shell">
+    <div data-kettu-region="artifacts" className="k-arts-shell">
       <div ref={scroller} onScroll={handleScroll} className="k-arts-scroll">
         <div aria-hidden className="k-arts-drag app-region-drag" />
         <div
@@ -1773,6 +1773,7 @@ function NoArtifacts() {
         {ARTIFACT_KINDS.map((kind: ArtifactKind, i) => (
           <div
             key={kind}
+            data-kettu-slot="artifact-card"
             className="k-art k-arts__cell"
             data-enter=""
             data-kind={kind}
