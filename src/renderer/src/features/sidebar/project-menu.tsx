@@ -41,11 +41,13 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { mapWslPathToWindows } from '@shared/wsl-path'
+import { useLocalWslDistroForHost } from '@renderer/features/files/wsl-local'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { openWorktreeSettings } from '@renderer/features/worktrees/worktree-settings-model'
 import { copyWithToast } from '@renderer/lib/clipboard'
-import { hostOfPath } from '@renderer/lib/host-paths'
+import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useGitStore } from '@renderer/stores/git'
@@ -121,10 +123,16 @@ export function ProjectMenuItems({
   const { t } = useTranslation('sidebar')
   const hostId = hostOfPath(project.path)
   const local = hostId === null
+  const wslDistro = useLocalWslDistroForHost(hostId)
+  const localProjectPath = local
+    ? project.path
+    : wslDistro
+      ? mapWslPathToWindows(hostPath(project.path), wslDistro)
+      : null
   const terminal = useTerminalAllowed(project.path)
   const gone = project.missing
-  // Only this computer's folders open in its file manager.
-  const revealable = !isWeb && local
+  // Only this computer's (and same-machine WSL 2 on Windows) folders open in its file manager.
+  const revealable = !isWeb && localProjectPath !== null
   // Left out once the project is known not to contain any Git repository.
   const git = useGitStore((s) => {
     if (project.repositories) {
@@ -244,7 +252,9 @@ export function ProjectMenuItems({
           <DropdownMenuItem
             key={item}
             disabled={disabled}
-            onClick={() => void window.kettu.shell.showItem(project.path)}
+            onClick={() => {
+              if (localProjectPath) void window.kettu.shell.showItem(localProjectPath)
+            }}
           >
             <MenuGlyph icon={FolderOpenIcon} />
             {t('project.menu.showIn', { name: fileManagerName() })}

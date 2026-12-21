@@ -15,10 +15,10 @@ import { useTranslation } from 'react-i18next'
 import { mediaKindOfName, type CarriedMedia } from '@shared/media'
 import { Dialog, DialogPortal, DialogTitle } from '@renderer/components/ui/dialog'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { isLocallyOpenablePath } from '@renderer/features/files/wsl-local'
 import { PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { bytes as formatBytes, fileUrlPath, relativePath } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
-import { hostOfPath } from '@renderer/lib/host-paths'
 import {
   fileManagerName,
   formatShortcut,
@@ -667,8 +667,8 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
     if (!path) return null
     const { projectPath } = request
     const inFiles = !!projectPath && relativePath(path, projectPath) !== path
-    // Neither a browser nor this computer has a file manager of another host's.
-    if (!inFiles && (isWeb || (!!projectPath && hostOfPath(projectPath) !== null))) return null
+    // Neither a browser nor this computer has a file manager of another host's (except local WSL 2 on Windows).
+    if (!inFiles && (isWeb || (!!projectPath && !isLocallyOpenablePath(projectPath)))) return null
     return {
       inFiles,
       show: () => openAttachmentPath({ type: 'file', uri }, projectPath),

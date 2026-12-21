@@ -11,9 +11,9 @@ import { mediaKindOfName, type MediaKind } from '@shared/media'
 import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { errorMessage } from '@renderer/lib/host'
-import { hostOfPath } from '@renderer/lib/host-paths'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
+import { useIsLocallyOpenablePath } from '@renderer/features/files/wsl-local'
 import type { ImageDimension } from '../markdown/local-images'
 import { VIDEO_BOX } from './boxes'
 import type { PlayedMedia } from './carried'
@@ -214,13 +214,14 @@ export function PlayElsewhere({
   onError: (message: string | null) => void
 }) {
   const { t } = useTranslation('session')
+  const projectOpenable = useIsLocallyOpenablePath(projectPath)
   const act = (action: (url: string) => Promise<unknown>) => () => {
     onError(null)
     action(url).catch((e: unknown) => onError(errorMessage(e)))
   }
-  // A browser has no app or file manager of the host's, nor has this computer of another host's;
-  // the file can only be saved.
-  if (isWeb || (projectPath !== null && hostOfPath(projectPath) !== null)) {
+  // A browser has no app or file manager of the host's, nor has this computer of another host's
+  // (except same-machine WSL 2 on Windows); remote files can only be saved.
+  if (isWeb || (projectPath !== null && !projectOpenable)) {
     return (
       <Button variant="outline" size="xs" onClick={act(window.kettu.media.saveAs)}>
         <HugeiconsIcon icon={Download01Icon} strokeWidth={1.9} aria-hidden />

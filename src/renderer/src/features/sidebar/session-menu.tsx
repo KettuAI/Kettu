@@ -73,8 +73,10 @@ import {
   DropdownMenuSubTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
+import { mapWslPathToWindows } from '@shared/wsl-path'
 import { OpenInEditorMenu } from '@renderer/features/files/open-in-editor-menu'
 import { isLocalProject } from '@renderer/features/files/operations'
+import { useLocalWslDistroForPath } from '@renderer/features/files/wsl-local'
 import { PrIcon } from '@renderer/features/git/pr-icon'
 import { modelName } from '@renderer/features/session/conversation-markdown'
 import { exportConversation } from '@renderer/features/session/export-conversation'
@@ -270,9 +272,16 @@ export function SessionMenuItems({
   const archiveDisabled =
     summary.origin === 'bot_work' &&
     !canArchiveSession(botWorkActive ? { ...summary, activeBotRequest: true } : summary)
-  // Only this computer's folders open in its file manager and its editors.
-  const local = isLocalProject(summary.projectPath)
-  const resume = resumeCommand(summary, hostPath(sessionFolder(summary)))
+  // Only this computer's (and same-machine WSL 2 on Windows) folders open in its file manager and editors.
+  const sessionDir = sessionFolder(summary)
+  const wslDistro = useLocalWslDistroForPath(sessionDir)
+  const localSessionDir = isLocalProject(sessionDir)
+    ? sessionDir
+    : wslDistro
+      ? mapWslPathToWindows(hostPath(sessionDir), wslDistro)
+      : null
+  const local = localSessionDir !== null
+  const resume = resumeCommand(summary, hostPath(sessionDir))
   const { id } = summary
   const regeneratingTitle = useSessionsStore((s) => Boolean(s.regeneratingTitles?.[id]))
   const archiveChecking = useArchiveChecking(id)
@@ -591,13 +600,15 @@ export function SessionMenuItems({
         )
       }
       case 'openInEditor':
-        return <OpenInEditorMenu key={name} path={sessionFolder(summary)} />
+        return localSessionDir ? <OpenInEditorMenu key={name} path={localSessionDir} /> : null
       case 'showInFolder':
         return (
           <DropdownMenuItem
             key={name}
             {...props}
-            onClick={() => void window.kettu.shell.showItem(sessionFolder(summary))}
+            onClick={() => {
+              if (localSessionDir) void window.kettu.shell.showItem(localSessionDir)
+            }}
           >
             <MenuGlyph icon={FolderOpenIcon} />
             {t('row.showIn', { name: fileManagerName() })}

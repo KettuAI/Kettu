@@ -144,8 +144,8 @@ import { applyLoginItemChange, loginItemStatus } from './login-item'
 import { createLogger } from './log'
 import { parseActionBatch } from './action-records'
 import { clearVerboseRecords, dismissUnexpectedExit, unexpectedExitNotice } from './app-log'
-import { grantedPath, type MediaGrants } from './media'
-import { copyImage, onHostText, revealMedia, saveMediaAs } from './media-actions'
+import type { MediaGrants } from './media'
+import { copyImage, openExternalMedia, revealMedia, saveMediaAs } from './media-actions'
 import { requestQuitByShortcut } from './menu'
 import type { IslandBridge } from './island/bridge'
 import { registerNativePluginIpc, type NativePluginIpcHost } from './native-plugins/ipc'
@@ -1396,14 +1396,33 @@ export function registerIpcHandlers({
     if (error) throw new Error(error)
   })
 
+  const wslDistroForHost = (hostId: string): string | null => {
+    if (process.platform !== 'win32') return null
+    const found = (remoteHost.hosts ?? []).find((entry) => entry.id === hostId)
+    return found?.wsl?.distro ?? null
+  }
+  const allowedWslDistros = (): ReadonlySet<string> | undefined => {
+    if (process.platform !== 'win32') return undefined
+    const distros = new Set<string>()
+    for (const entry of remoteHost.hosts ?? []) {
+      if (entry.wsl?.distro) distros.add(entry.wsl.distro.toLowerCase())
+    }
+    return distros.size > 0 ? distros : undefined
+  }
+
   // Revealing selects the item in the file manager and never runs it, unlike shell.openPath.
   handle('shell:show-item', 2, (_, target, withinRoot) => {
-    if (withinRoot !== undefined) return showLocalItem(target, { withinRoot })
+    if (withinRoot !== undefined) {
+      return showLocalItem(target, { withinRoot, allowedWslDistros: allowedWslDistros() })
+    }
     shell.showItemInFolder(absolutePath(target))
   })
   // Opens an existing local regular file in its default app after validating it is not a folder or executable.
   handle('shell:open-file', 2, (_, target, withinRoot) =>
-    openLocalFile(target, withinRoot !== undefined ? { withinRoot } : undefined),
+    openLocalFile(target, {
+      ...(withinRoot !== undefined ? { withinRoot } : {}),
+      allowedWslDistros: allowedWslDistros(),
+    }),
   )
 
   const editors = new Editors({ file: join(app.getPath('userData'), 'editors.json') })
@@ -1418,13 +1437,13 @@ export function registerIpcHandlers({
   handle('media:save-as', 1, ({ window }, source) =>
     saveMediaAs(window, source, mediaGrants, hostMedia),
   )
-  handle('media:reveal', 1, (_, url) => revealMedia(url, mediaGrants, hostMedia))
+  handle('media:reveal', 1, (_, url) =>
+    revealMedia(url, mediaGrants, hostMedia, { wslDistroForHost }),
+  )
 
-  handle('media:open-external', 1, async (_, url) => {
-    if (hostMedia.byUrl(url)) throw new Error(onHostText())
-    const error = await shell.openPath(await grantedPath(url, mediaGrants))
-    if (error) throw new Error(error)
-  })
+  handle('media:open-external', 1, (_, url) =>
+    openExternalMedia(url, mediaGrants, hostMedia, { wslDistroForHost }),
+  )
 
   handle('notifications:test', 0, () => notifyTest(settings.get()))
   handle('notifications:preview-sound', 2, (_, sound, scenario) =>

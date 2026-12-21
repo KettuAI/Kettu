@@ -3,6 +3,7 @@
 
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
+import { parseWslUncPath } from '@shared/wsl-path'
 import { getEnv, type Env } from '../agent-host/find-command'
 
 const WINDOWS_DRIVE_PATH = /^[a-z]:[\\/]/i
@@ -77,8 +78,24 @@ function pathApiFor(platform: Platform): path.PlatformPath {
   return platform === 'win32' ? path.win32 : path.posix
 }
 
-export function isLocalAbsolutePath(value: string, platform: Platform): boolean {
-  if (platform === 'win32') return WINDOWS_DRIVE_PATH.test(value)
+export interface LocalAbsolutePathOptions {
+  /** Lowercased registered local WSL 2 distribution names permitted on Windows. */
+  allowedWslDistros?: ReadonlySet<string>
+  /** Permit canonical `\\wsl$\<distro>` / `\\?\UNC\...` prefixes returned by OS `realpath()`. */
+  allowLegacyWslPrefix?: boolean
+}
+
+export function isLocalAbsolutePath(
+  value: string,
+  platform: Platform,
+  options?: LocalAbsolutePathOptions,
+): boolean {
+  if (platform === 'win32') {
+    if (WINDOWS_DRIVE_PATH.test(value)) return true
+    if (!options?.allowedWslDistros || options.allowedWslDistros.size === 0) return false
+    const parsed = parseWslUncPath(value, { allowLegacyPrefix: options.allowLegacyWslPrefix })
+    return parsed !== null && options.allowedWslDistros.has(parsed.distro.toLowerCase())
+  }
   return value.startsWith('/') && !value.startsWith('//')
 }
 

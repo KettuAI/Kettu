@@ -1,6 +1,6 @@
 // Pure click and context menu availability rules for file references in replies.
 
-import { isAbsolutePath, isLocalProject } from './file-location'
+import { resolveFileLinkLocalTarget } from '@shared/wsl-path'
 
 export interface FileLinkActionInput {
   projectPath: string
@@ -8,6 +8,8 @@ export interface FileLinkActionInput {
   hostFile: string
   /** Whether the app is running in the web client rather than the desktop app. */
   web: boolean
+  /** Local WSL 2 distribution name when running on Windows desktop and targeting a local WSL host. */
+  wslDistro?: string | null
 }
 
 export interface FileLinkActions {
@@ -22,9 +24,9 @@ export function fileLinkActions({
   projectPath,
   hostFile,
   web,
+  wslDistro,
 }: FileLinkActionInput): FileLinkActions {
-  const canOpenLocally = isLocalProject(projectPath, web) && isAbsolutePath(hostFile)
-  return { localFile: canOpenLocally ? hostFile : null }
+  return { localFile: resolveFileLinkLocalTarget({ projectPath, hostFile, web, wslDistro }) }
 }
 
 /**

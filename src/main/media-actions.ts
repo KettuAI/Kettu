@@ -22,11 +22,14 @@ import {
   type MediaType,
 } from '@shared/media'
 import { safeName } from '@shared/file-name'
+import type { Platform } from '@shared/platform'
+import { resolveHostMediaWslPath } from '@shared/wsl-path'
 import { copyExportFileAtomic, writeExportFileAtomic } from './export-write'
-import type { HostMedia } from './host-media'
+import type { HostMedia, HostMediaRecord } from './host-media'
 import { t } from './i18n'
-import { grantedFile, type MediaGrants } from './media'
+import { grantedFile, grantedPath, type MediaGrants } from './media'
 import { rasterizeImageToPng, type RasterSize } from './media-rasterize'
+import { openLocalFile, showLocalItem } from './open-file'
 
 const MIME_TYPE = /^(?:image|audio|video)\/[\w.+-]{1,100}$/
 const NATIVE_IMAGE_TYPES = new Set(['image/png', 'image/jpeg'])
@@ -207,14 +210,78 @@ export async function saveMediaAs(
   return true
 }
 
+export interface WslMediaActionOptions {
+  platform?: Platform
+  /** Returns the local WSL 2 distribution name for `hostId` on Windows, else null. */
+  wslDistroForHost?: (hostId: string) => string | null
+  openFile?: typeof openLocalFile
+  showItem?: typeof showLocalItem
+  openPath?: (file: string) => Promise<string>
+  showItemInFolder?: (file: string) => void
+}
+
+function resolveLocalWslMediaTarget(
+  record: HostMediaRecord,
+  options: WslMediaActionOptions | undefined,
+  platform: Platform,
+): { targetPath: string; withinRoot?: string; allowedWslDistros: ReadonlySet<string> } | null {
+  if (platform !== 'win32') return null
+  const distro = options?.wslDistroForHost?.(record.hostId) ?? null
+  if (!distro) return null
+  const resolved = resolveHostMediaWslPath(record, distro)
+  if (!resolved) return null
+  return { ...resolved, allowedWslDistros: new Set([distro.toLowerCase()]) }
+}
+
 /** `media:reveal`: the granted file, selected in the file manager and never run. */
 export async function revealMedia(
   url: unknown,
   grants: MediaGrants,
   hostMedia?: HostMedia,
+  options?: WslMediaActionOptions,
 ): Promise<void> {
-  if (hostMedia?.byUrl(url)) throw new Error(onHostText())
-  shell.showItemInFolder((await grantedFile(url, grants)).path)
+  const platform = options?.platform ?? (process.platform as Platform)
+  const onHost = hostMedia?.byUrl(url)
+  if (onHost) {
+    const mapped = resolveLocalWslMediaTarget(onHost, options, platform)
+    if (!mapped) throw new Error(onHostText())
+    const showItem = options?.showItem ?? showLocalItem
+    await showItem(mapped.targetPath, {
+      platform,
+      ...(mapped.withinRoot !== undefined ? { withinRoot: mapped.withinRoot } : {}),
+      allowedWslDistros: mapped.allowedWslDistros,
+      ...(options?.showItemInFolder ? { showItemInFolder: options.showItemInFolder } : {}),
+    })
+    return
+  }
+  const showFn = options?.showItemInFolder ?? ((file: string) => shell.showItemInFolder(file))
+  showFn((await grantedFile(url, grants)).path)
+}
+
+/** `media:open-external`: opens a granted local or same-machine WSL 2 media file in the OS default app. */
+export async function openExternalMedia(
+  url: unknown,
+  grants: MediaGrants,
+  hostMedia?: HostMedia,
+  options?: WslMediaActionOptions,
+): Promise<void> {
+  const platform = options?.platform ?? (process.platform as Platform)
+  const onHost = hostMedia?.byUrl(url)
+  if (onHost) {
+    const mapped = resolveLocalWslMediaTarget(onHost, options, platform)
+    if (!mapped) throw new Error(onHostText())
+    const openFile = options?.openFile ?? openLocalFile
+    await openFile(mapped.targetPath, {
+      platform,
+      ...(mapped.withinRoot !== undefined ? { withinRoot: mapped.withinRoot } : {}),
+      allowedWslDistros: mapped.allowedWslDistros,
+      ...(options?.openPath ? { openPath: options.openPath } : {}),
+    })
+    return
+  }
+  const openFn = options?.openPath ?? ((file: string) => shell.openPath(file))
+  const error = await openFn(await grantedPath(url, grants))
+  if (error) throw new Error(error)
 }
 
 /** Why a file of another host has no place in this computer's file manager or apps. */

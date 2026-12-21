@@ -129,6 +129,7 @@ import {
 } from './paths'
 import { uploadInto, useUploadDrop, type Incoming } from './upload'
 import { VirtualRows, type RowKey } from './virtual-rows'
+import { toLocalDesktopPath } from './wsl-local'
 
 // A single click in a list opens the preview tab, which the next single click replaces.
 const PREVIEW = { preview: true, fromPanel: true }
@@ -723,7 +724,10 @@ export function FileTree({
   }
   const fileDrop = useUploadDrop(folderAt, upload)
 
-  const reveal = (path: string) => showFileInManager(hostFilePath(projectPath, path))
+  const reveal = (path: string) => {
+    const target = toLocalDesktopPath(hostFilePath(projectPath, path), projectPath)
+    if (target) showFileInManager(target)
+  }
 
   const mention = (paths: string[]) => {
     if (!composerTarget) return

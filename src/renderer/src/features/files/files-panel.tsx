@@ -122,7 +122,7 @@ import {
 } from './multi-root'
 import { MultiRootFileTree } from './multi-root-tree'
 import { openInEditor } from './open-in-editor'
-import { isLocalProject } from './operations'
+import { toLocalDesktopPath, useIsLocallyOpenablePath } from './wsl-local'
 import { collectKnownFolders, folderOf, isWithin, rankPaths, type PathMatch } from './paths'
 import { TruncatedListNotice } from './truncated-notice'
 import { uploadInto, useUploadDrop, type Incoming } from './upload'
@@ -235,7 +235,7 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
     return new Set([...kept, ...keptIgnored])
   }, [rawAgentTurnPaths, projectFiles, hideIgnored, projectPath])
   const isRepo = useGitStore((s) => !!s.status[projectPath]?.repo)
-  const local = isLocalProject(projectPath)
+  const local = useIsLocallyOpenablePath(projectPath)
 
   const reviewCounts = useMemo(() => {
     const counts = new Map<string, number>()
@@ -791,11 +791,13 @@ function FilesRail({
                   )}
                   {local && (
                     <DropdownMenuItem
-                      onClick={() =>
-                        void openInEditor(projectPath).catch((failure: unknown) =>
+                      onClick={() => {
+                        const target = toLocalDesktopPath(projectPath)
+                        if (!target) return
+                        void openInEditor(target).catch((failure: unknown) =>
                           toast(errorMessage(failure)),
                         )
-                      }
+                      }}
                     >
                       <PaneIcon icon={CodeIcon} size={16} />
                       {t('panel.openInEditor')}

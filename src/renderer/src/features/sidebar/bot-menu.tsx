@@ -26,6 +26,7 @@ import {
   type BotView,
 } from '@shared/bots'
 import { SIDEBAR_BOTS_MODES, type SidebarBotsMode } from '@shared/settings'
+import { mapWslPathToWindows } from '@shared/wsl-path'
 import {
   DropdownMenuGroup,
   DropdownMenuItem,
@@ -39,6 +40,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { BotChatDeleteDialog, BotChatRenameDialog } from '@renderer/features/bots/bot-chat-dialogs'
+import { useLocalWslDistroForHost } from '@renderer/features/files/wsl-local'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { errorMessage } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
@@ -83,8 +85,9 @@ export function BotMenuItems({
   onRequestDelete: () => void
 }) {
   const { t } = useTranslation('bots')
-  // 仅桌面端且属于本机的 Bot 可在系统文件管理器中直接打开工作区目录。
-  const revealable = !isWeb && home === null
+  const wslDistro = useLocalWslDistroForHost(home)
+  // Local (and same-machine WSL 2 on Windows) Bots can reveal their workspace in the file manager.
+  const revealable = !isWeb && (home === null || wslDistro !== null)
   const groups = botMenuGroups({ hasMultipleChats, revealable, away })
 
   const handleTogglePause = () => {
@@ -95,6 +98,18 @@ export function BotMenuItems({
   }
 
   const handleRevealWorkspace = () => {
+    if (home !== null && wslDistro) {
+      void (async () => {
+        const list = await useBotsStore.getState().listSpace(bot.id)
+        const mapped = list.displayPath ? mapWslPathToWindows(list.displayPath, wslDistro) : null
+        if (!mapped) {
+          toast(t('space.revealFailed'), undefined, { tone: 'warning' })
+          return
+        }
+        await window.kettu.shell.showItem(mapped, mapped)
+      })().catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+      return
+    }
     void useBotsStore
       .getState()
       .revealWorkspace(bot.id)
