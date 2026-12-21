@@ -5,8 +5,10 @@ import {
   formatInlineModelPrice,
   formatModelPriceAmount,
   modelIdNamespace,
+  resolveFloatingTooltipPosition,
   resolveModelDisambiguators,
   resolveModelRowAction,
+  resolveVisibleHoveredModel,
 } from './provider-model-display'
 
 describe('provider-model-display', () => {
@@ -409,6 +411,122 @@ describe('provider-model-display', () => {
       ])
       expect(result.get('a')).toBe('sjb-cpa')
       expect(result.get('b')).toBe('cpa-2')
+    })
+  })
+
+  describe('resolveFloatingTooltipPosition', () => {
+    it('places the tooltip below the chip when room permits', () => {
+      expect(
+        resolveFloatingTooltipPosition(
+          { top: 200, bottom: 224, left: 160, right: 240 },
+          { width: 220, height: 80 },
+          { width: 1200, height: 800 },
+        ),
+      ).toEqual({
+        top: 230,
+        left: 160,
+        placement: 'bottom',
+      })
+    })
+
+    it('flips above the chip near the bottom of the viewport to prevent scroll overflow', () => {
+      expect(
+        resolveFloatingTooltipPosition(
+          { top: 710, bottom: 734, left: 320, right: 410 },
+          { width: 240, height: 84 },
+          { width: 1200, height: 788 },
+        ),
+      ).toEqual({
+        top: 620,
+        left: 320,
+        placement: 'top',
+      })
+    })
+
+    it('clamps horizontally inside viewport edges for wide tooltips', () => {
+      expect(
+        resolveFloatingTooltipPosition(
+          { top: 180, bottom: 204, left: 1050, right: 1140 },
+          { width: 280, height: 80 },
+          { width: 1200, height: 800 },
+        ),
+      ).toEqual({
+        top: 210,
+        left: 912,
+        placement: 'bottom',
+      })
+
+      expect(
+        resolveFloatingTooltipPosition(
+          { top: 180, bottom: 204, left: -20, right: 60 },
+          { width: 220, height: 80 },
+          { width: 1200, height: 800 },
+        ),
+      ).toEqual({
+        top: 210,
+        left: 8,
+        placement: 'bottom',
+      })
+    })
+
+    it('respects top chrome clearance and picks the roomier side in tight viewports', () => {
+      expect(
+        resolveFloatingTooltipPosition(
+          { top: 60, bottom: 84, left: 100, right: 180 },
+          { width: 220, height: 90 },
+          { width: 800, height: 150, topPadding: 40 },
+        ),
+      ).toEqual({
+        top: 52,
+        left: 100,
+        placement: 'bottom',
+      })
+
+      expect(
+        resolveFloatingTooltipPosition(
+          { top: 110, bottom: 134, left: 100, right: 180 },
+          { width: 220, height: 90 },
+          { width: 800, height: 150, topPadding: 40 },
+        ),
+      ).toEqual({
+        top: 40,
+        left: 100,
+        placement: 'top',
+      })
+    })
+
+    it('handles non-finite coordinates defensively without returning NaN', () => {
+      const pos = resolveFloatingTooltipPosition(
+        { top: Number.NaN, bottom: Number.NaN, left: Number.POSITIVE_INFINITY, right: 0 },
+        { width: Number.NaN, height: -10 },
+        { width: 800, height: 600, topPadding: 40 },
+      )
+      expect(Number.isFinite(pos.top)).toBe(true)
+      expect(Number.isFinite(pos.left)).toBe(true)
+      expect(pos.top).toBeGreaterThanOrEqual(40)
+      expect(pos.left).toBeGreaterThanOrEqual(8)
+    })
+  })
+
+  describe('resolveVisibleHoveredModel', () => {
+    it('returns null when nothing is hovered or the hovered model disappears from the Selected tab', () => {
+      const visible = [
+        { model: { id: 'deepseek-v4.1-Flash', enabled: true }, variant: 'v4.1-flash' },
+      ]
+      expect(resolveVisibleHoveredModel(null, visible)).toBeNull()
+      expect(resolveVisibleHoveredModel('removed-model', visible)).toBeNull()
+      expect(resolveVisibleHoveredModel('deepseek-v4.1-Flash', [])).toBeNull()
+    })
+
+    it('returns the live item reflecting updated enabled state when the model remains visible', () => {
+      const initial = [
+        { model: { id: 'deepseek-v4.1-Flash', enabled: true }, variant: 'v4.1-flash' },
+      ]
+      const toggled = [
+        { model: { id: 'deepseek-v4.1-Flash', enabled: false }, variant: 'v4.1-flash' },
+      ]
+      expect(resolveVisibleHoveredModel('deepseek-v4.1-Flash', initial)?.model.enabled).toBe(true)
+      expect(resolveVisibleHoveredModel('deepseek-v4.1-Flash', toggled)?.model.enabled).toBe(false)
     })
   })
 })

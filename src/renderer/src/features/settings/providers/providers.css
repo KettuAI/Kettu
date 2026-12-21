@@ -1544,8 +1544,8 @@
 }
 
 .kmp-tip {
-  position: absolute;
-  z-index: 10;
+  position: fixed;
+  z-index: var(--layer-menu);
   display: flex;
   flex-direction: column;
   gap: calc(2px * var(--spacing-scale));
@@ -1554,6 +1554,7 @@
   border-radius: calc(var(--radius) * 4 / 3);
   background: var(--tooltip-bg);
   color: var(--tooltip-fg);
+  font-family: var(--ui-face);
   font-size: calc(11.5px * var(--type-scale-caption));
   line-height: 16px;
   box-shadow:
@@ -1566,6 +1567,7 @@
   font-weight: var(--weight-medium);
 }
 .kmp-tip .k-mono {
+  font-family: var(--code-face);
   font-size: var(--text-caption);
   opacity: 0.72;
 }
