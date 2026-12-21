@@ -76,6 +76,7 @@ function agentNotice(hosts: readonly HostState[]): [IslandNotice, NoticeAction] 
   const seen = new Set<string>()
   const offering: AgentStatus[] = []
   for (const state of ordered) {
+    if (state.host?.offline) continue
     for (const status of state.agents.values()) {
       if (
         !status.isDefault ||
@@ -119,10 +120,10 @@ function agentNotice(hosts: readonly HostState[]): [IslandNotice, NoticeAction] 
 }
 
 /**
- * The highest-priority plan limit notice across every host's agents, using the unified summary
- * selector: a genuinely exhausted or near-limit primary pool ranks ahead of a secondary-pool-only
- * exhaustion warning (such as Antigravity's Claude/GPT pool while Gemini still has quota).
- * Expired windows are excluded.
+ * The highest-priority plan limit notice across every online host's agents, using the unified
+ * summary selector: a genuinely exhausted or near-limit primary pool ranks ahead of a
+ * secondary-pool-only exhaustion warning (such as Antigravity's Claude/GPT pool while Gemini still
+ * has quota). Expired windows are excluded.
  */
 function limitNotice(
   hosts: readonly HostState[],
@@ -135,6 +136,7 @@ function limitNotice(
     rank: number
   } | null = null
   for (const state of hosts) {
+    if (state.host?.offline) continue
     for (const status of state.agents.values()) {
       if (status.disabled || status.registered === false || status.officialDisabled === true) {
         continue
