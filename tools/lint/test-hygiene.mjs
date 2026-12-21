@@ -56,6 +56,8 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/agent-host/vendor-usage/kilo.test.ts',
   'src/agent-host/vendor-usage/qoder.test.ts',
   'src/agent-host/vendor-usage/stored-sign-in.test.ts',
+  // The store selector and hook-as-state rules guard against renderer crashes only React reports.
+  'tools/lint/eslint-plugin.test.mjs',
 ])
 
 // Only `src/agent-host/integration/**/*.test.ts` may use a wildcard in INTEGRATION_TESTS; other

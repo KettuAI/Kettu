@@ -1,0 +1,246 @@
+// @ts-check
+// The store selector and hook-as-state rules guard against crashes TypeScript accepts and only
+// React reports at runtime (error #185, and hooks called as initializers or updaters).
+import { RuleTester } from 'eslint'
+import tseslint from 'typescript-eslint'
+import { describe, it } from 'vitest'
+import { rules } from './eslint-plugin.mjs'
+
+RuleTester.describe = describe
+RuleTester.it = it
+RuleTester.itOnly = it.only
+
+const tester = new RuleTester({
+  languageOptions: {
+    parser: tseslint.parser,
+    parserOptions: { ecmaFeatures: { jsx: true } },
+  },
+})
+
+/**
+ * @param {string} code
+ * @param {string} noun
+ * @param {string} where
+ */
+const shallow = (code, noun, where) => ({
+  code,
+  errors: [{ messageId: 'unstableShallow', data: { noun, where } }],
+})
+
+tester.run('no-unstable-store-selector', rules['no-unstable-store-selector'], {
+  valid: [
+    // Primitive keys, as the fix of #8425 selects them.
+    `const statusMetaKey = useAgentsStore((s) =>
+      rows
+        .map((row) => \`\${row.id}\\0\${s.byId[row.id as AgentId]?.disabled === true ? '1' : '0'}\`)
+        .join('\\n'),
+    )`,
+    // A top-level object of store values.
+    'useSettingsStore(useShallow((s) => ({ proxy: s.settings.proxy, agentProxies: s.settings.agentProxies })))',
+    'useAgentsStore(useShallow((s) => (enabled ? { byId: s.byId, hosts: s.hosts } : { byId: null, hosts: null })))',
+    'useAgentsStore(useShallow((s) => ({ label: `${s.a}-${s.b}`, count: s.list.length, done: s.list.some(isDone) })))',
+    'useAgentsStore(useShallow((s) => ({ items: s.items ?? EMPTY_ITEMS, ...s.flags })))',
+    "useAgentsStore(useShallow((s) => ({ short: s.title.trim().slice(0, 20), key: s.ids.join(',').concat('!') })))",
+    // Store items, kept or filtered and sorted.
+    'useSessionsStore(useShallow((s) => ids.map((id) => s.byId[id])))',
+    'useSessionsStore(useShallow((s) => ids.map((id) => s.byId[id]).filter((x) => !!x)))',
+    'useSessionsStore(useShallow((s) => ids.map((id) => s.byId[id]?.title ?? "")))',
+    'useSessionsStore(useShallow((s) => s.order.filter((id) => s.byId[id]?.pinned)))',
+    'useSessionsStore(useShallow((s) => Object.values(s.byId).toSorted(byName)))',
+    'useSessionsStore(useShallow((s) => Object.keys(s.status)))',
+    'useSettingsStore(useShallow((s) => s.status?.published ?? []))',
+    'useSettingsStore(useShallow((s) => [...s.installing, ...s.queued]))',
+    'useAgentsStore(useShallow((s) => [...new Set(hosts.flatMap((id) => agentsOn(s, id).order))]))',
+    'useAgentsStore(useShallow((s) => (s.loaded ? GUIDE.flatMap((id) => (s.byId[id] ? [s.byId[id]] : [])) : null)))',
+    'useArtifactsStore(useShallow((s) => ids.flatMap((id) => [s.byId[id]?.title, s.byId[id]?.updatedAt])))',
+    // A block body that fills a local list or record with store values or primitives.
+    `useSessionsStore(useShallow((s) => {
+      const own = summariesOf(s.byId).filter((x) => !x.scratch)
+      return [own.length, own.filter(isRunning).length, own.map((x) => x.id).sort().join('\\n')] as const
+    }))`,
+    `useSessionsStore(useShallow((s) => {
+      const map: Record<string, SessionSummary> = {}
+      for (const id of ids) {
+        const summary = s.byId[id]
+        if (summary) map[id] = summary
+      }
+      return map
+    }))`,
+    `useAgentsStore(useShallow((s) => {
+      const listed = menuAgents(s.order, s.byId)
+      const extra: typeof listed = []
+      const own = s.byId[agentId]
+      if (own && !listed.includes(own)) extra.push(own)
+      return extra.length > 0 ? [...extra, ...listed] : listed
+    }))`,
+    // Without useShallow, the existing checks still apply and pass stable values.
+    'useSessionsStore((s) => s.byId[id] ?? NO_SUMMARY)',
+  ],
+  invalid: [
+    // #8425: useShallow does not compare the objects .map() creates.
+    shallow(
+      `const statusMeta = useAgentsStore(
+        useShallow((s) =>
+          rows.map((row) => ({
+            id: row.id as AgentId,
+            disabled: s.byId[row.id as AgentId]?.disabled === true,
+          })),
+        ),
+      )`,
+      'an object literal',
+      'from each .map() callback',
+    ),
+    shallow(
+      'useSessionsStore(useShallow((s) => ({ visible: s.items.filter((item) => item.visible) })))',
+      '.filter()',
+      'as a property value',
+    ),
+    shallow(
+      'useSessionsStore(useShallow((s) => ({ items: s.items ?? [] })))',
+      'an array literal',
+      'as a property value',
+    ),
+    shallow(
+      'useSessionsStore(useShallow((s) => ({ at: new Date(s.at), id: s.id })))',
+      'new Date()',
+      'as a property value',
+    ),
+    shallow(
+      'useSessionsStore(useShallow((s) => [s.title, { status: s.status }]))',
+      'an object literal',
+      'as an array element',
+    ),
+    shallow(
+      'useSessionsStore(useShallow((s) => Object.entries(s.byId)))',
+      'Object.entries() pairs',
+      'as array elements',
+    ),
+    shallow(
+      'useSessionsStore(useShallow((s) => Array.from(ids, (id) => ({ id, title: s.byId[id]?.title }))))',
+      'an object literal',
+      'from each Array.from() callback',
+    ),
+    shallow(
+      'useSessionsStore(useShallow((s) => ids.flatMap((id) => (s.byId[id] ? [{ id }] : []))))',
+      'an object literal',
+      'as an array element',
+    ),
+    shallow(
+      'useSessionsStore(useShallow((s) => ids.map((id) => [id, s.byId[id]]).filter(([, x]) => x)))',
+      'an array literal',
+      'from each .map() callback',
+    ),
+    shallow(
+      'useSessionsStore(useShallow((s) => ids.map((id) => s.byId[id]?.tags.slice(0, 3))))',
+      '.slice()',
+      'from each .map() callback',
+    ),
+    shallow(
+      'useSessionsStore(useShallow((s) => (open ? s.order.map((id) => ({ id })) : NO_ROWS)))',
+      'an object literal',
+      'from each .map() callback',
+    ),
+    shallow(
+      'useViewStore(useShallow((s) => ({ onOpen: () => s.open(id) })))',
+      'an inline function',
+      'as a property value',
+    ),
+    // A block body that fills a local list with new objects.
+    shallow(
+      `useSessionsStore(useShallow((s) => {
+        const out = []
+        for (const id of ids) out.push({ id, title: s.byId[id]?.title })
+        return out
+      }))`,
+      'an object literal',
+      'as an array element',
+    ),
+    shallow(
+      `useSessionsStore(useShallow((s) => {
+        const rows = ids.map((id) => s.byId[id])
+        return { rows, count: rows.length }
+      }))`,
+      'rows (.map())',
+      'as a property value',
+    ),
+    // A useShallow selector assigned first, or declared as a function in the same file.
+    shallow(
+      `const select = useShallow((s) => s.ids.map((id) => ({ id })))
+      const rows = useSessionsStore(select)`,
+      'an object literal',
+      'from each .map() callback',
+    ),
+    shallow(
+      `function selectRows(s) {
+        return s.ids.map((id) => ({ id }))
+      }
+      const rows = useSessionsStore(useShallow(selectRows))`,
+      'an object literal',
+      'from each .map() callback',
+    ),
+    // Without useShallow, a new top-level reference.
+    {
+      code: 'useSessionsStore((s) => s.items ?? [])',
+      errors: [{ messageId: 'unstable', data: { label: 'an inline array literal' } }],
+    },
+  ],
+})
+
+/**
+ * @param {string} code
+ * @param {string} name
+ * @param {string} callee
+ * @param {string} effect
+ */
+const hookAsState = (code, name, callee, effect) => ({
+  code,
+  errors: [{ messageId: 'hookAsState', data: { name, callee, effect } }],
+})
+
+tester.run('no-hook-as-state', rules['no-hook-as-state'], {
+  valid: [
+    'const [prevStore, setPrevStore] = useState(() => useSettingsStore)',
+    'setPrevStore(() => useSettingsStore)',
+    'const [value, setValue] = useState(useSettingsStore.getState().value)',
+    'const [state, dispatch] = useReducer(reducer, initial, init)',
+    'setError(useGitStore.getState().failed[path]?.log ?? "")',
+    'setUser(user)',
+    'store.setState(useSettingsStore)',
+  ],
+  invalid: [
+    // #8397: React called the hook as the lazy initializer, then as an updater.
+    hookAsState(
+      'const [prevStore, setPrevStore] = useState(useSettingsStore)',
+      'useSettingsStore',
+      'useState',
+      'which calls it as the lazy initializer',
+    ),
+    hookAsState(
+      `if (prevStore !== useSettingsStore) {
+        setPrevStore(useSettingsStore)
+        setError(null)
+      }`,
+      'useSettingsStore',
+      'setPrevStore',
+      'which calls a function it is given as an updater',
+    ),
+    hookAsState(
+      'const [store] = React.useState(useScopedStore as typeof useSettingsStore)',
+      'useScopedStore',
+      'useState',
+      'which calls it as the lazy initializer',
+    ),
+    hookAsState(
+      'const [state, dispatch] = useReducer(reducer, useSettingsStore)',
+      'useSettingsStore',
+      'useReducer',
+      'which keeps the hook itself as state',
+    ),
+    hookAsState(
+      'const [state, dispatch] = useReducer(reducer, null, useInitialState)',
+      'useInitialState',
+      'useReducer',
+      'which calls it as the initializer',
+    ),
+  ],
+})

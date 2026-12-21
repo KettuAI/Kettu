@@ -107,13 +107,15 @@ export default defineConfig([
   },
   {
     // Colors live in src/renderer/src/styles/tokens.css; tools/lint/css-colors.mjs covers the CSS.
-    // Unstable store selectors (returning fresh objects/arrays without useShallow) trigger React #185.
+    // Store selectors whose snapshot is a new reference on every call trigger React #185, and a hook
+    // passed as state is called by React as an initializer or updater.
     files: ['src/renderer/**/*.{ts,tsx}'],
     ignores: ['**/*.test.ts', '**/*.test.tsx'],
     plugins: { kettu },
     rules: {
       'kettu/no-color-literals': 'error',
       'kettu/no-unstable-store-selector': 'error',
+      'kettu/no-hook-as-state': 'error',
     },
   },
   {
