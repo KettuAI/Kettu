@@ -2,7 +2,7 @@
 // sign-in state and the AgentStatus every port sees. A harness's detection, installs and updates
 // are shared by its agents: its default agent and those added with folders of their own.
 
-import { mkdir, readFile, realpath, rm, stat } from 'node:fs/promises'
+import { lstat, mkdir, readFile, readlink, realpath, rm, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type {
@@ -275,11 +275,13 @@ import type { CodexRequest } from './codex/rpc'
 import { takesSkills } from './marketplace/skill-tools'
 import {
   brewCaskOf,
+  decodePnpmNativeShimTarget,
   installedFolder,
   installMethodOf,
   installPlans,
   isAppManagedBinaryPath,
   packageGlobalInstallOf,
+  pnpmNativeShimSidecars,
   selfUpdatePlan,
   shellShimTarget,
   uninstallPlan,
@@ -1485,20 +1487,70 @@ function isNodeScriptArg(arg: string, platform: Platform): boolean {
   return p.isAbsolute(trimmed) && /\.[cm]?js$/i.test(trimmed)
 }
 
-// npm's and pnpm's shims are under 1 KB; a larger file is not one of them.
+// npm's and pnpm's text shims are small (a few KB even in pnpm 12); a larger file is not one.
 const SHIM_LIMIT = 64 * 1024
 
 /**
- * The package file a shim at `file` starts: a shell script off Windows, a `.cmd` on it. Null for
- * any other file.
+ * The package file a shim at `file` starts: a pnpm 12 native shim / hard-link sidecar, a POSIX
+ * shell script off Windows, or a `.cmd` / `.bat` on Windows. Null for any other file.
  */
 async function shimTarget(file: string, platform: Platform): Promise<string | null> {
+  // Check pnpm 12 native shim sidecars first: the executable itself is a pnpm binary (> SHIM_LIMIT)
+  // or a hard-linked `.exe` on Windows paired with `.pnpm-exe-link-v1-<name>` and `<name>.cmd`.
+  const sidecars = pnpmNativeShimSidecars(file, platform)
+  if (sidecars) {
+    const targetInfo = await stat(sidecars.targetSidecar).catch(() => null)
+    if (targetInfo?.isFile() && targetInfo.size <= SHIM_LIMIT) {
+      const bytes = await readFile(sidecars.targetSidecar).catch(() => null)
+      if (bytes !== null) return decodePnpmNativeShimTarget(bytes, file, platform)
+    }
+    if (sidecars.exeLinkRecord && sidecars.cmdSibling) {
+      const linkInfo = await stat(sidecars.exeLinkRecord).catch(() => null)
+      if (linkInfo?.isFile()) {
+        const cmdInfo = await stat(sidecars.cmdSibling).catch(() => null)
+        if (cmdInfo?.isFile() && cmdInfo.size <= SHIM_LIMIT) {
+          const text = await readFile(sidecars.cmdSibling, 'utf8').catch(() => null)
+          if (text !== null) return cmdShimTarget(text, sidecars.cmdSibling)
+        }
+      }
+    }
+  }
   if (platform === 'win32' && !/\.(?:cmd|bat)$/i.test(file)) return null
   const info = await stat(file).catch(() => null)
   if (!info?.isFile() || info.size > SHIM_LIMIT) return null
   const text = await readFile(file, 'utf8').catch(() => null)
   if (text === null) return null
   return platform === 'win32' ? cmdShimTarget(text, file) : shellShimTarget(text, file)
+}
+
+/**
+ * Walks POSIX symlink hops from `found` looking for an intermediate pnpm/yarn/bun global store
+ * path before `realpath` dereferences into a shared virtual store (such as pnpm's `store/v11/links`).
+ */
+async function symlinkGlobalRoute<T extends { global: GlobalInstall | null }>(
+  found: string,
+  routeOf: (file: string) => T | null,
+): Promise<T | null> {
+  let current = found
+  const visited = new Set<string>()
+  for (let hop = 0; hop < 16; hop++) {
+    if (visited.has(current)) return null
+    visited.add(current)
+    const link = await readlink(current).catch(() => null)
+    if (!link) return null
+    const next = path.posix.resolve(path.posix.dirname(current), link)
+    const route = routeOf(next)
+    if (
+      route?.global &&
+      (route.global.manager === 'pnpm' ||
+        route.global.manager === 'yarn' ||
+        route.global.manager === 'bun')
+    ) {
+      return route
+    }
+    current = next
+  }
+  return null
 }
 
 /**
@@ -1961,18 +2013,32 @@ export class AgentManager {
         externallyManaged: false,
       }
     }
-    // Check package-manager shims first so a pnpm/Windows shim living under ~/.local/bin keeps its
-    // package-manager method instead of falling into a script fallback folder.
-    const target = await shimTarget(found, platform)
-    if (target) {
-      const fromShim = routeOf(target) ?? routeOf(await realpath(target).catch(() => target))
-      if (fromShim) return fromShim
-    }
     const resolveReal =
       platform === 'win32' && this.deps.windowsNvmProxy?.fs
         ? this.deps.windowsNvmProxy.fs.realpath
         : realpath
     const real = await resolveReal(found).catch(() => found)
+    const foundIsSymlink = (await lstat(found).catch(() => null))?.isSymbolicLink() ?? false
+    // Check package-manager shims first so a pnpm/Windows shim living under ~/.local/bin keeps its
+    // package-manager method instead of falling into a script fallback folder. On POSIX, pnpm
+    // resolves `$0` through symlinks before anchoring relative targets, so inspect `real` first
+    // when `found` itself is a symlink; on Windows `%~dp0` follows the invoked path first.
+    const shimCandidates =
+      !foundIsSymlink || real === found
+        ? [found]
+        : platform === 'win32'
+          ? [found, real]
+          : [real, found]
+    for (const candidate of shimCandidates) {
+      const target = await shimTarget(candidate, platform)
+      if (!target) continue
+      const fromShim = routeOf(target) ?? routeOf(await resolveReal(target).catch(() => target))
+      if (fromShim) return fromShim
+    }
+    if (platform !== 'win32' && foundIsSymlink) {
+      const fromSymlinkGlobal = await symlinkGlobalRoute(found, routeOf)
+      if (fromSymlinkGlobal) return fromSymlinkGlobal
+    }
     const direct = routeOf(real)
     if (direct) return direct
     if (platform === 'win32') {

@@ -603,11 +603,15 @@ export function globalInstallOf(
   if (above.endsWith('/install/global')) return { manager: 'bun', dir: null }
   // `~/.config/yarn/global`, or `%LOCALAPPDATA%\Yarn\Data\global` on Windows.
   if (/\/yarn(?:\/data)?\/global$/i.test(above)) return { manager: 'yarn', dir: original(at) }
+  // pnpm keeps global packages under `<global-dir>/5` until pnpm 10 and `<global-dir>/v11/<hash>`
+  // since pnpm 11 (including pnpm 12). Also recognize custom global dirs whose folder is not named
+  // `global` via pnpm's versioned 64-hex group hash layout (`<global-dir>/v11/<sha256>`).
+  const pnpm =
+    /^(.*\/global)\/(?:5|v\d+)(?:\/|$)/.exec(above) ??
+    /^(.+)\/v\d+\/[0-9a-f]{64}(?:\/|$)/.exec(above)
+  if (pnpm?.[1]) return { manager: 'pnpm', dir: original(pnpm[1].length) }
   // npm keeps global packages in `<prefix>/lib/node_modules` off Windows.
   if (!windows && above.endsWith('/lib')) return { manager: 'npm', dir: original(at - 4) }
-  // pnpm keeps them under `<global-dir>/5` until pnpm 10 and `<global-dir>/v11` since.
-  const pnpm = /^(.*\/global)\/(?:5|v\d+)(?:\/|$)/.exec(above)
-  if (pnpm?.[1]) return { manager: 'pnpm', dir: original(pnpm[1].length) }
   return { manager: 'npm', dir: windows ? npmPrefixOf(file, npmPackage, platform) : null }
 }
 
@@ -652,16 +656,137 @@ export function isAppManagedBinaryPath(file: string, platform: Platform): boolea
   return false
 }
 
+const SHELL_RUNTIME_BIN_RE = /^(?:node|bun|deno|sh|bash|dash|zsh|pwsh|cmd)(?:\.exe)?$/i
+
+const SHELL_SHIM_ANCHOR_RE =
+  /"\$(?:basedir_abs|basedir_win|basedir|\{(?:basedir_abs|basedir_win|basedir)\})(?:\/([^"$]+)"|"\/'([^']*(?:'\\''[^']*)*)')/g
+
 /**
- * The file a shell shim starts, as pnpm writes one for each global command: the last path it
- * quotes after `$basedir/`, other than Node.js itself, taken from the shim's folder. Null for any
- * other file.
+ * The file a POSIX shell shim starts, as npm and pnpm (including pnpm 12's `$basedir_abs` and
+ * `# cmd-shim-target=` shims) write one for each global command. Null for any other file.
  */
 export function shellShimTarget(text: string, shim: string): string | null {
-  if (!text.startsWith('#!/bin/sh')) return null
-  const quoted = [...text.matchAll(/"\$basedir\/([^"$]+)"/g)].map((match) => match[1] ?? '')
-  const target = quoted.filter((file) => path.posix.basename(file) !== 'node').at(-1)
+  if (!/^#!\/bin\/sh(?:\s|$)/.test(text)) return null
+  const lines = text.split(/\r?\n/)
+  let lastNonEmpty = ''
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!
+    if (line.trim().length > 0) {
+      lastNonEmpty = line
+      break
+    }
+  }
+  if (lastNonEmpty.startsWith('# cmd-shim-target=')) {
+    const raw = lastNonEmpty.slice('# cmd-shim-target='.length)
+    if (!raw || raw.startsWith('pkg:')) return null
+    // A Windows-host sh shim opened from WSL/POSIX carries a drive-letter marker (`C:/...`);
+    // fall through to `$basedir*` resolution so it resolves against the POSIX shim folder.
+    if (!/^[a-z]:[\\/]/i.test(raw)) {
+      return path.posix.resolve(path.posix.dirname(shim), raw)
+    }
+  }
+  // Legacy pnpm context-aware shims dispatch through `.pnpm-shim-v1`; without a usable
+  // `# cmd-shim-target=` marker above, there is no package target in the `exec` line.
+  if (lines.some((line) => line === '# pnpm-shim-style=context-aware')) return null
+
+  const execLines = lines.filter((line) => /^\s*exec\s+/.test(line))
+  const searchText =
+    execLines.length > 0
+      ? execLines.join('\n')
+      : lines.filter((line) => !/^\s*(?:export\s+)?NODE_PATH=/.test(line)).join('\n')
+
+  const targets: string[] = []
+  for (const match of searchText.matchAll(SHELL_SHIM_ANCHOR_RE)) {
+    const rel =
+      match[1] !== undefined
+        ? match[1]
+        : match[2] !== undefined
+          ? match[2].replaceAll("'\\''", "'")
+          : ''
+    if (!rel) continue
+    if (SHELL_RUNTIME_BIN_RE.test(path.posix.basename(rel))) continue
+    targets.push(rel)
+  }
+  const target = targets.at(-1)
   return target ? path.posix.resolve(path.posix.dirname(shim), target) : null
+}
+
+/** Sidecar paths pnpm 12 writes beside a native executable shim or hard-linked Windows `.exe`. */
+export interface PnpmNativeShimSidecars {
+  /** `.pnpm-shim-v1-<name>-target` holding the encoded target path. */
+  targetSidecar: string
+  /** Windows-only `.pnpm-exe-link-v1-<name>` marker beside a hard-linked single-file `.exe`. */
+  exeLinkRecord: string | null
+  /** Windows-only `<name>.cmd` sibling shim paired with `exeLinkRecord`. */
+  cmdSibling: string | null
+}
+
+/**
+ * Sidecar metadata paths pnpm 12 creates beside a native shim executable (on all platforms) or
+ * beside a hard-linked `.exe` bin on Windows. Null when `file` cannot carry pnpm 12 sidecars.
+ */
+export function pnpmNativeShimSidecars(
+  file: string,
+  platform: Platform,
+): PnpmNativeShimSidecars | null {
+  const p = platformPath(platform)
+  const dir = p.dirname(file)
+  const base = p.basename(file)
+  if (!base || base.startsWith('.')) return null
+  if (platform === 'win32') {
+    if (!/\.exe$/i.test(base)) return null
+    const name = base.slice(0, -4)
+    if (!name || name.startsWith('.')) return null
+    return {
+      targetSidecar: p.join(dir, `.pnpm-shim-v1-${name}-target`),
+      exeLinkRecord: p.join(dir, `.pnpm-exe-link-v1-${name}`),
+      cmdSibling: p.join(dir, `${name}.cmd`),
+    }
+  }
+  return {
+    targetSidecar: p.join(dir, `.pnpm-shim-v1-${base}-target`),
+    exeLinkRecord: null,
+    cmdSibling: null,
+  }
+}
+
+/**
+ * Decodes pnpm 12's `.pnpm-shim-v1-<name>-target` sidecar payload (UTF-8 on POSIX, UTF-16LE on
+ * Windows) and resolves the target path relative to `shim`'s directory. Returns null for empty,
+ * malformed, or virtual (`pkg:<name>`) targets.
+ */
+export function decodePnpmNativeShimTarget(
+  bytes: Uint8Array,
+  shim: string,
+  platform: Platform,
+): string | null {
+  if (bytes.byteLength === 0) return null
+  const windows = platform === 'win32'
+  if (windows && bytes.byteLength % 2 !== 0) return null
+  const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const raw = windows ? buf.toString('utf16le') : buf.toString('utf8')
+  if (!raw) return null
+
+  let target: string
+  if (raw.startsWith('rustup:')) {
+    const rest = raw.slice('rustup:'.length)
+    const nul = rest.indexOf('\0')
+    if (nul < 0) return null
+    target = rest.slice(nul + 1)
+  } else if (raw.startsWith('exe:')) {
+    target = raw.slice('exe:'.length)
+  } else if (raw.startsWith('pkg:')) {
+    return null
+  } else {
+    target = raw
+  }
+  if (!target || target.includes('\0')) return null
+
+  const normalized = windows
+    ? target.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\([a-z]:\\)/i, '$1')
+    : target
+  const p = platformPath(platform)
+  return p.resolve(p.dirname(shim), normalized)
 }
 
 /**
