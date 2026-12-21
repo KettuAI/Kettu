@@ -103,6 +103,12 @@ interface PendingWait {
   resolve: (result: FileAccessSettleInfo) => void
 }
 
+interface PreWait {
+  sessionId: string
+  controller: AbortController
+  rememberDeclined: boolean
+}
+
 const ALLOWED_KEYS = new Set(['paths', 'access', 'reason'])
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -138,8 +144,49 @@ async function defaultIsDirectory(targetPath: string): Promise<boolean> {
   }
 }
 
+function awaitWithAbort<T>(
+  promise: Promise<T>,
+  ...signals: Array<AbortSignal | undefined>
+): Promise<T | null> {
+  const active = signals.filter((s): s is AbortSignal => s !== undefined)
+  if (active.length === 0) return promise
+  if (active.some((s) => s.aborted)) {
+    void promise.catch(() => undefined)
+    return Promise.resolve(null)
+  }
+
+  return new Promise<T | null>((resolve, reject) => {
+    let settled = false
+    const cleanup = () => {
+      for (const s of active) s.removeEventListener('abort', onAbort)
+    }
+    const onAbort = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(null)
+    }
+    for (const s of active) s.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(value)
+      },
+      (error) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(error)
+      },
+    )
+  })
+}
+
 export class FileAccessTools {
   private nextRequestId = 1
+  private readonly preWaits = new Set<PreWait>()
   private readonly waits = new Map<number, PendingWait>()
   /** Per-session normalized paths declined during the current turn. */
   private readonly declinedInTurn = new Map<string, Set<string>>()
@@ -232,41 +279,83 @@ export class FileAccessTools {
       )
     }
 
-    // If Full Disk Access is already active, let the agent retry right away without showing a card.
-    const initialStatus = await this.deps.probeFullDiskAccess().catch(() => 'unknown' as const)
-    if (initialStatus === 'granted') {
-      return resultPayload(
-        'granted',
-        'Full Disk Access is already enabled for Kettu. Retry accessing the path(s).',
-      )
-    }
-
     if (signal?.aborted) {
       this.recordDeclined(sessionId, normalizedPaths)
       return resultPayload('declined', 'The file access request was cancelled before completion.')
     }
 
-    const checkDir = this.deps.isDirectory ?? defaultIsDirectory
-    const dirFlags = await Promise.all(
-      normalizedPaths.map((p, index) => {
-        const raw = dedupedPaths[index]!
-        return raw.endsWith('/') ? Promise.resolve(true) : checkDir(p).catch(() => false)
-      }),
-    )
-    const hasDirectory = dirFlags.some(Boolean)
+    const preWait: PreWait = {
+      sessionId,
+      controller: new AbortController(),
+      rememberDeclined: false,
+    }
+    this.preWaits.add(preWait)
 
-    const requestId = this.nextRequestId++
-    const entryId = this.deps.asked(sessionId, requestId, {
-      paths: normalizedPaths,
-      access,
-      reason,
-      hasDirectory,
-    })
-    if (entryId === null) {
-      return resultPayload(
-        'declined',
-        'Could not show the file access prompt because the session is no longer active.',
+    const cancelIfAborted = (): CallToolResult | null => {
+      if (preWait.controller.signal.aborted) {
+        if (preWait.rememberDeclined) this.recordDeclined(sessionId, normalizedPaths)
+        return resultPayload('declined', 'The file access request was cancelled before completion.')
+      }
+      if (signal?.aborted) {
+        this.recordDeclined(sessionId, normalizedPaths)
+        return resultPayload('declined', 'The file access request was cancelled before completion.')
+      }
+      return null
+    }
+
+    let requestId = 0
+    let entryId: string | null = null
+    try {
+      // If Full Disk Access is already active, let the agent retry right away without showing a card.
+      const initialStatus = await awaitWithAbort(
+        this.deps.probeFullDiskAccess().catch(() => 'unknown' as const),
+        signal,
+        preWait.controller.signal,
       )
+      const abortedAfterProbe = cancelIfAborted()
+      if (abortedAfterProbe) return abortedAfterProbe
+      if (initialStatus === 'granted') {
+        return resultPayload(
+          'granted',
+          'Full Disk Access is already enabled for Kettu. Retry accessing the path(s).',
+        )
+      }
+
+      const checkDir = this.deps.isDirectory ?? defaultIsDirectory
+      const dirFlags = await awaitWithAbort(
+        Promise.all(
+          normalizedPaths.map((p, index) => {
+            const raw = dedupedPaths[index]!
+            return raw.endsWith('/') ? Promise.resolve(true) : checkDir(p).catch(() => false)
+          }),
+        ),
+        signal,
+        preWait.controller.signal,
+      )
+      const abortedAfterStat = cancelIfAborted()
+      if (abortedAfterStat) return abortedAfterStat
+      const hasDirectory = (dirFlags ?? []).some(Boolean)
+
+      requestId = this.nextRequestId++
+      entryId = this.deps.asked(sessionId, requestId, {
+        paths: normalizedPaths,
+        access,
+        reason,
+        hasDirectory,
+      })
+      if (entryId === null) {
+        return resultPayload(
+          'declined',
+          'Could not show the file access prompt because the session is no longer active.',
+        )
+      }
+      const abortedAfterAsk = cancelIfAborted()
+      if (abortedAfterAsk) {
+        this.deps.settled(requestId, { outcome: 'declined' })
+        return abortedAfterAsk
+      }
+    } finally {
+      this.preWaits.delete(preWait)
     }
 
     const settled = await new Promise<FileAccessSettleInfo>((resolve) => {
@@ -360,6 +449,10 @@ export class FileAccessTools {
 
   /** Settles all waiting requests on host shutdown. */
   shutdown(): void {
+    for (const preWait of [...this.preWaits]) {
+      preWait.rememberDeclined = false
+      preWait.controller.abort()
+    }
     for (const requestId of [...this.waits.keys()]) {
       this.settle(requestId, { outcome: 'declined' }, false)
     }
@@ -368,6 +461,12 @@ export class FileAccessTools {
   }
 
   private declineSessionWaits(sessionId: string, rememberDeclined: boolean): void {
+    for (const preWait of [...this.preWaits]) {
+      if (preWait.sessionId === sessionId) {
+        preWait.rememberDeclined = rememberDeclined
+        preWait.controller.abort()
+      }
+    }
     for (const wait of [...this.waits.values()]) {
       if (wait.sessionId === sessionId) {
         this.settle(wait.requestId, { outcome: 'declined' }, rememberDeclined)
