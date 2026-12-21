@@ -467,6 +467,15 @@ export async function rememberAgentModelSelection(
   try {
     await agentConfigQueue.enqueue(hostKey(hostId), agentId, {
       initialBaseline: EMPTY_CONFIG,
+      applyOptimistic: (base) => {
+        if (
+          choice.kind === 'provider' &&
+          !base.bindings.some((binding) => binding.providerId === choice.providerId)
+        ) {
+          return base
+        }
+        return { ...base, defaultSelection: choice }
+      },
       execute: () => hostAt(hostId, 'agentProviders.setDefault', { agentId, choice }),
     })
   } catch {

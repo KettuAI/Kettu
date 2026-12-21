@@ -947,13 +947,21 @@ export function reconcileExternalQuotas(input: {
   }
 }
 
-/** Candidate card evaluated for deterministic composer route-limit matching. */
+/** Candidate card evaluated for deterministic provider-route quota matching. */
 export interface ComposerQuotaCandidate {
   key: string
   sourceTitle: string
   pooled: boolean
   limits: readonly PlanLimit[]
   routes: readonly ExternalQuotaCardRoute[]
+  /** True when the candidate carries balance wallets (used by surfaces that display balance-only cards). */
+  hasBalances?: boolean
+}
+
+export interface SelectedComposerQuotaCandidate {
+  cardKey: string
+  sourceTitle: string
+  applicable: PlanLimit[]
 }
 
 export interface ComposerExternalLimitMatch {
@@ -963,21 +971,24 @@ export interface ComposerExternalLimitMatch {
 }
 
 /**
- * Deterministic composer limit matching for a session using a Kettu Model Provider (`providerId`):
+ * Deterministically selects the external quota candidate bound to a Kettu Model Provider
+ * (`providerId`):
  * 1. Considers only cards explicitly bound to `providerId` (including merged native cards that
  *    inherited a matching external route).
- * 2. Filters each card's windows via `limitsForModel(limits, model)` and keeps those with an
- *    applicable active window.
+ * 2. Keeps cards with at least one applicable window via `limitsForModel(limits, model)`, or
+ *    balance-only cards (`limits.length === 0 && hasBalances`) when `allowBalanceOnly` is true.
  * 3. Prefers a unique non-pooled card with `route.active === true`.
- * 4. Otherwise succeeds only when there is a unique applicable card (single or pooled).
+ * 4. Otherwise succeeds only when there is a unique applicable card (single or pooled, preferring a
+ *    unique active pooled card then a unique pooled summary card when individual cards are
+ *    ambiguous).
  * 5. Returns `null` on ambiguity rather than guessing among multiple active/unmarked accounts.
  */
-export function matchComposerExternalLimit(input: {
+export function selectComposerQuotaCandidate(input: {
   providerId: string
   model: ConfigOption | undefined
   candidates: readonly ComposerQuotaCandidate[]
-  now: number
-}): ComposerExternalLimitMatch | null {
+  allowBalanceOnly?: boolean
+}): SelectedComposerQuotaCandidate | null {
   const matched: {
     candidate: ComposerQuotaCandidate
     active: boolean
@@ -988,7 +999,11 @@ export function matchComposerExternalLimit(input: {
     const providerRoutes = candidate.routes.filter((r) => r.providerId === input.providerId)
     if (providerRoutes.length === 0) continue
     const applicable = limitsForModel(candidate.limits, input.model)
-    if (applicable.length === 0) continue
+    const balanceOnly =
+      input.allowBalanceOnly === true &&
+      candidate.limits.length === 0 &&
+      candidate.hasBalances === true
+    if (applicable.length === 0 && !balanceOnly) continue
     matched.push({
       candidate,
       active: providerRoutes.some((r) => r.active === true),
@@ -999,28 +1014,98 @@ export function matchComposerExternalLimit(input: {
   if (matched.length === 0) return null
 
   const activeNonPooled = matched.filter((m) => m.active && !m.candidate.pooled)
+  const activePooled = matched.filter((m) => m.active && m.candidate.pooled)
+  const pooled = matched.filter((m) => m.candidate.pooled)
+
   let chosen: (typeof matched)[number] | null
   if (activeNonPooled.length === 1) {
     chosen = activeNonPooled[0]!
   } else if (activeNonPooled.length > 1) {
     // Multiple active individual cards -> ambiguous; fall back only if a unique pooled card exists.
-    const pooled = matched.filter((m) => m.candidate.pooled)
-    chosen = pooled.length === 1 ? pooled[0]! : null
+    chosen = activePooled.length === 1 ? activePooled[0]! : pooled.length === 1 ? pooled[0]! : null
   } else if (matched.length === 1) {
     chosen = matched[0]!
+  } else if (activePooled.length === 1) {
+    chosen = activePooled[0]!
   } else {
     // Multiple non-active cards -> prefer a unique pooled summary card, else do not guess.
-    const pooled = matched.filter((m) => m.candidate.pooled)
     chosen = pooled.length === 1 ? pooled[0]! : null
   }
 
   if (!chosen) return null
-  const holding = holdingLimit(chosen.applicable, input.model, input.now)
-  if (!holding) return null
 
   return {
     cardKey: chosen.candidate.key,
     sourceTitle: chosen.candidate.sourceTitle,
+    applicable: chosen.applicable,
+  }
+}
+
+/** Minimal sidebar ring card descriptor evaluated for provider-route matching. */
+export interface PlanRingRouteCard {
+  key: string
+  hostId: string | null
+  hostIds: readonly (string | null)[]
+  name: string
+  externalSourceTitle?: string | null
+  externalPooled?: boolean
+  externalRoutes?: readonly ExternalQuotaCardRoute[]
+  limits: readonly PlanLimit[]
+  hasBalances: boolean
+  hasDisplay: boolean
+}
+
+/**
+ * Resolves the card key in the sidebar main ring matching a custom Model Provider (`providerId`)
+ * on `hostId`, using the same strict route and ambiguity rules as composer external quota matching.
+ */
+export function selectPlanRingExternalCardKey(input: {
+  cards: readonly PlanRingRouteCard[]
+  hostId: string | null
+  providerId: string
+  model: ConfigOption | undefined
+}): string | null {
+  const candidates: ComposerQuotaCandidate[] = []
+  for (const card of input.cards) {
+    if (!card.hasDisplay) continue
+    if (!card.externalRoutes || card.externalRoutes.length === 0) continue
+    if (card.hostId !== input.hostId && !card.hostIds.includes(input.hostId)) continue
+    candidates.push({
+      key: card.key,
+      sourceTitle: card.externalSourceTitle ?? card.name,
+      pooled: card.externalPooled === true,
+      limits: card.limits,
+      routes: card.externalRoutes,
+      hasBalances: card.hasBalances,
+    })
+  }
+  const selected = selectComposerQuotaCandidate({
+    providerId: input.providerId,
+    model: input.model,
+    candidates,
+    allowBalanceOnly: true,
+  })
+  return selected?.cardKey ?? null
+}
+
+/**
+ * Deterministic composer limit matching for a session using a Kettu Model Provider (`providerId`),
+ * returning the holding (near or reached) window when one is currently throttling the session.
+ */
+export function matchComposerExternalLimit(input: {
+  providerId: string
+  model: ConfigOption | undefined
+  candidates: readonly ComposerQuotaCandidate[]
+  now: number
+}): ComposerExternalLimitMatch | null {
+  const selected = selectComposerQuotaCandidate(input)
+  if (!selected) return null
+  const holding = holdingLimit(selected.applicable, input.model, input.now)
+  if (!holding) return null
+
+  return {
+    cardKey: selected.cardKey,
+    sourceTitle: selected.sourceTitle,
     holding,
   }
 }

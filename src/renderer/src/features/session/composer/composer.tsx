@@ -740,7 +740,12 @@ const ComposerMeters = memo(function ComposerMeters({
   )
   const effectiveLimitAccount: AgentAccount | null = activeProviderId
     ? externalMatch
-      ? { kind: 'external', label: externalMatch.sourceTitle, email: null }
+      ? {
+          kind: 'external',
+          label: externalMatch.sourceTitle,
+          email: null,
+          ...(externalMatch.tier ? { tier: externalMatch.tier } : {}),
+        }
       : null
     : limitAgentAccount
   const cache = cacheExpiry({ agentId, config: [...config], usage: meters.usage }, agentAccount)
@@ -761,6 +766,7 @@ const ComposerMeters = memo(function ComposerMeters({
           sessionId={sessionId}
           agentId={agentId}
           limitAgentId={activeProviderId ? null : limitAgentId}
+          externalSourceKey={activeProviderId ? (externalMatch?.sourceKey ?? null) : null}
           agentName={agentName}
           idle={!activeRunning && !starting}
           closed={closed}
