@@ -160,17 +160,27 @@ function blocksOf(content: string | ContentBlock[] | undefined): ContentBlock[] 
   return Array.isArray(content) ? content : []
 }
 
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === 'string' && value !== '' ? value : null
+}
+
 function isToolUse(block: ContentBlock): block is ToolUseBlock {
   return (
     (block.type === 'tool_use' ||
       block.type === 'server_tool_use' ||
       block.type === 'mcp_tool_use') &&
-    typeof (block as ToolUseBlock).id === 'string'
+    typeof (block as ToolUseBlock).id === 'string' &&
+    (block as ToolUseBlock).id !== '' &&
+    typeof (block as ToolUseBlock).name === 'string'
   )
 }
 
 function isToolResult(block: ContentBlock): block is ToolResultBlock {
-  return block.type === 'tool_result' && typeof (block as ToolResultBlock).tool_use_id === 'string'
+  return (
+    block.type === 'tool_result' &&
+    typeof (block as ToolResultBlock).tool_use_id === 'string' &&
+    (block as ToolResultBlock).tool_use_id !== ''
+  )
 }
 
 /** A user message's text as the thread shows it: a command as typed, meta text as nothing. */
@@ -261,10 +271,17 @@ function sameTurnEntry(
   return true
 }
 
+/** Active streaming state for one lane; handles providers that omit `message.id`. */
+interface StreamLane {
+  messageId: string | null
+  entryIds: Partial<Record<'agent' | 'thought', string>>
+  streamed: Set<'agent' | 'thought'>
+}
+
 /** One open session's mapping state, across its turns. */
 export class ClaudeMapper {
   /** The API message each lane streams now; the main thread's lane is ''. */
-  private readonly lanes = new Map<string, string>()
+  private readonly lanes = new Map<string, StreamLane>()
   /** `<message id>:<kind>` of each text or thought that came as stream deltas, until it ends. */
   private readonly streamed = new Set<string>()
   private readonly tools = new Map<string, Tool>()
@@ -415,14 +432,18 @@ export class ClaudeMapper {
     const sessionId = this.route(message)
     switch (event.type) {
       case 'message_start': {
-        const id = event.message?.id
-        if (id) this.lanes.set(lane, id)
-        if (lane !== '' || !id) return []
+        if (!event.message) {
+          this.lanes.delete(lane)
+          return []
+        }
+        const id = nonEmptyString(event.message.id)
+        this.lanes.set(lane, { messageId: id, entryIds: {}, streamed: new Set() })
+        if (lane !== '') return []
         // The first content block arrives with message_start, so it times the first output.
         this.timing = { startedAt: Date.now(), sentAt: this.lastSentAt, tokens: 0 }
-        const usage = event.message?.usage
+        const usage = event.message.usage
         const model =
-          event.message?.model && event.message.model !== SYNTHETIC_MODEL
+          event.message.model && event.message.model !== SYNTHETIC_MODEL
             ? event.message.model
             : null
         const window = model ? this.windowOf(model, true) : null
@@ -431,8 +452,8 @@ export class ClaudeMapper {
       }
       case 'content_block_start': {
         const block = event.content_block
-        const messageId = this.lanes.get(lane)
-        if (!block || !messageId || !isToolUse(block)) return []
+        const state = this.lanes.get(lane)
+        if (!block || !state || !isToolUse(block)) return []
         const tool = block.name.startsWith(KETTU_PREFIX)
           ? block.name.slice(KETTU_PREFIX.length)
           : ''
@@ -442,18 +463,32 @@ export class ClaudeMapper {
         return [{ sessionId, map: (ctx) => this.toolUse(ctx, block, sessionId, false) }]
       }
       case 'content_block_delta': {
-        const messageId = this.lanes.get(lane)
+        const state = this.lanes.get(lane)
         const delta = event.delta
-        if (!messageId || !delta) return []
-        if (delta.type === 'text_delta' && delta.text) {
-          this.streamed.add(`${messageId}:agent`)
+        if (!state || !delta) return []
+        if (delta.type === 'text_delta' && typeof delta.text === 'string' && delta.text !== '') {
           const value = delta.text
-          return [{ sessionId, map: (ctx) => this.chunk(ctx, 'agent', messageId, value) }]
+          if (state.messageId !== null) {
+            const messageId = state.messageId
+            this.streamed.add(`${messageId}:agent`)
+            return [{ sessionId, map: (ctx) => this.chunk(ctx, 'agent', messageId, value) }]
+          }
+          state.streamed.add('agent')
+          return [{ sessionId, map: (ctx) => this.anonymousChunk(ctx, 'agent', state, value) }]
         }
-        if (delta.type === 'thinking_delta' && delta.thinking) {
-          this.streamed.add(`${messageId}:thought`)
+        if (
+          delta.type === 'thinking_delta' &&
+          typeof delta.thinking === 'string' &&
+          delta.thinking !== ''
+        ) {
           const value = delta.thinking
-          return [{ sessionId, map: (ctx) => this.chunk(ctx, 'thought', messageId, value) }]
+          if (state.messageId !== null) {
+            const messageId = state.messageId
+            this.streamed.add(`${messageId}:thought`)
+            return [{ sessionId, map: (ctx) => this.chunk(ctx, 'thought', messageId, value) }]
+          }
+          state.streamed.add('thought')
+          return [{ sessionId, map: (ctx) => this.anonymousChunk(ctx, 'thought', state, value) }]
         }
         const write = this.writes.get(`${lane}:${event.index}`)
         if (delta.type === 'input_json_delta' && delta.partial_json && write) {
@@ -463,11 +498,11 @@ export class ClaudeMapper {
         return []
       }
       case 'content_block_stop': {
-        const messageId = this.lanes.get(lane)
-        if (!messageId) return []
+        const state = this.lanes.get(lane)
+        if (!state) return []
         const key = `${lane}:${event.index}`
         const write = this.writes.get(key)
-        const ended = { sessionId, map: (ctx: MapperContext) => this.written(ctx, messageId) }
+        const ended = { sessionId, map: (ctx: MapperContext) => this.written(ctx, state) }
         if (!write) return [ended]
         this.writes.delete(key)
         this.pendingWrites.set(write.call, { tool: write.tool, json: write.json })
@@ -511,9 +546,12 @@ export class ClaudeMapper {
    * Ends the message's reply once a block of it ends: blocks stream one at a time, so its text is
    * whole even when the turn goes on with nothing that shows in the thread.
    */
-  private written(ctx: MapperContext, messageId: string): MapperOutput {
+  private written(ctx: MapperContext, state: StreamLane): MapperOutput {
     const out = output()
-    const id = findMessageEntryId(ctx, 'agent', messageId)
+    const id =
+      state.messageId !== null
+        ? findMessageEntryId(ctx, 'agent', state.messageId)
+        : (state.entryIds.agent ?? null)
     const entry = id ? ctx.thread.byId[id] : undefined
     if (id && entry?.kind === 'agent' && entry.streaming) {
       out.patches.push({ op: 'entry.update', id, changes: { streaming: false } })
@@ -589,14 +627,13 @@ export class ClaudeMapper {
     return out
   }
 
-  private chunk(
+  private appendChunk(
     ctx: MapperContext,
     kind: 'agent' | 'thought',
-    messageId: string,
+    id: string,
     value: string,
   ): MapperOutput {
     const out = output()
-    const id = messageEntryId(ctx, kind, messageId)!
     const existing = ctx.thread.byId[id]
     if (existing?.kind === kind) {
       out.patches.push({ op: 'entry.appendText', id, text: toLf(value) })
@@ -623,6 +660,26 @@ export class ClaudeMapper {
     return out
   }
 
+  private chunk(
+    ctx: MapperContext,
+    kind: 'agent' | 'thought',
+    messageId: string | null | undefined,
+    value: string,
+  ): MapperOutput {
+    const id = messageEntryId(ctx, kind, messageId) ?? ctx.nextId()
+    return this.appendChunk(ctx, kind, id, value)
+  }
+
+  private anonymousChunk(
+    ctx: MapperContext,
+    kind: 'agent' | 'thought',
+    state: StreamLane,
+    value: string,
+  ): MapperOutput {
+    const id = state.entryIds[kind] ?? (state.entryIds[kind] = ctx.nextId())
+    return this.appendChunk(ctx, kind, id, value)
+  }
+
   private assistant(message: AssistantMessage, replaying: boolean): Delivery[] {
     const sessionId = this.route(message)
     // Claude Code's own messages: a command's output shows as the reply, an error as the turn's.
@@ -632,16 +689,38 @@ export class ClaudeMapper {
     ) {
       return []
     }
-    const messageId = message.message.id
+    const lane = message.agent_id ?? message.parent_tool_use_id ?? ''
+    const rawMessageId = nonEmptyString(message.message.id)
+    const laneState = !replaying && rawMessageId === null ? this.lanes.get(lane) : undefined
+    const anonymousState = laneState?.messageId === null ? laneState : undefined
+    const messageId = rawMessageId ?? nonEmptyString(message.uuid)
     const deliveries: Delivery[] = []
     for (const block of blocksOf(message.message.content)) {
       if (block.type === 'text') {
-        const value = (block as { text: string }).text
-        if (!value || (!replaying && this.streamed.delete(`${messageId}:agent`))) continue
+        const value = (block as { text?: unknown }).text
+        if (
+          typeof value !== 'string' ||
+          value === '' ||
+          (!replaying &&
+            (rawMessageId !== null
+              ? this.streamed.delete(`${rawMessageId}:agent`)
+              : (anonymousState?.streamed.delete('agent') ?? false)))
+        ) {
+          continue
+        }
         deliveries.push({ sessionId, map: (ctx) => this.chunk(ctx, 'agent', messageId, value) })
       } else if (block.type === 'thinking') {
-        const value = (block as { thinking: string }).thinking
-        if (!value || (!replaying && this.streamed.delete(`${messageId}:thought`))) continue
+        const value = (block as { thinking?: unknown }).thinking
+        if (
+          typeof value !== 'string' ||
+          value === '' ||
+          (!replaying &&
+            (rawMessageId !== null
+              ? this.streamed.delete(`${rawMessageId}:thought`)
+              : (anonymousState?.streamed.delete('thought') ?? false)))
+        ) {
+          continue
+        }
         deliveries.push({ sessionId, map: (ctx) => this.chunk(ctx, 'thought', messageId, value) })
       } else if (isToolUse(block)) {
         deliveries.push({ sessionId, map: (ctx) => this.toolUse(ctx, block, sessionId, true) })
@@ -917,6 +996,10 @@ export class ClaudeMapper {
   }
 
   private user(message: UserMessage, replaying: boolean): Delivery[] {
+    if (!replaying) {
+      const lane = message.agent_id ?? message.parent_tool_use_id ?? ''
+      if (this.lanes.get(lane)?.messageId === null) this.lanes.delete(lane)
+    }
     const deliveries: Delivery[] = []
     const blocks = blocksOf(message.message.content)
     for (const block of blocks) {
@@ -939,8 +1022,8 @@ export class ClaudeMapper {
     // Live, the host added the user's own message when it sent it; others are Claude Code's.
     if (!replaying || message.parent_tool_use_id) return deliveries
     const content = blocks.filter((block) => !isToolResult(block))
-    if (content.length === 0 || !message.uuid) return deliveries
-    const uuid = message.uuid
+    const uuid = nonEmptyString(message.uuid)
+    if (content.length === 0 || !uuid) return deliveries
     deliveries.push({
       sessionId: this.sessionId,
       map: (ctx) => this.replayedUser(ctx, uuid, content),
@@ -1173,7 +1256,7 @@ export class ClaudeMapper {
       })
       return out
     }
-    const id = messageEntryId(ctx, 'user', uuid)!
+    const id = messageEntryId(ctx, 'user', uuid) ?? ctx.nextId()
     let content: UserContent[] = []
     for (const block of blocks) {
       if (block.type === 'text') {

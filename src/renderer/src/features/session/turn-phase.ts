@@ -64,7 +64,12 @@ export function endedOnRejection(state: ThreadState | null | undefined): boolean
     if (entry?.kind === 'user') return false
     if (entry?.kind === 'tool') {
       const result = entry.permissionResult
-      return typeof result === 'object' && result !== null && result.kind.startsWith('reject')
+      return (
+        typeof result === 'object' &&
+        result !== null &&
+        typeof result.kind === 'string' &&
+        result.kind.startsWith('reject')
+      )
     }
   }
   return false

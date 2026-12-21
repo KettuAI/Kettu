@@ -4,6 +4,7 @@
 import { diffLinesMyers as diffHunkLinesMyers, hunksOfDiff } from '@shared/diff-hunks'
 import { KETTU_SERVER, mcpCallOf, workflowToolOfCall } from '@shared/mcp-call'
 import {
+  isValidEntryId,
   stripLegacyBotContextFromContent,
   type ContentRef,
   type DiffHunk,
@@ -648,6 +649,7 @@ export function indexedMessage(
   entry: ThreadEntry,
   options: { includeStreaming?: boolean } = {},
 ): IndexedMessage | null {
+  if (!isValidEntryId(entry.id)) return null
   if (!isSearchableKind(entry.kind)) return null
   if (!options.includeStreaming && isDeferredEntry(entry)) return null
   const text = messageText(entry)

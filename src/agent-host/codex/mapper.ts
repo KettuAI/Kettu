@@ -900,7 +900,7 @@ export class ThreadMapper {
     }
     // A message starts empty, and a review's own messages never get past that.
     if (text === '') return
-    const id = messageEntryId(ctx, 'agent', itemId)!
+    const id = messageEntryId(ctx, 'agent', itemId) ?? ctx.nextId()
     const streaming = !ctx.replaying && !done
     addEntry(ctx, out, {
       kind: 'agent',
@@ -919,7 +919,7 @@ export class ThreadMapper {
     delta: string,
   ): void {
     if (!delta) return
-    const id = messageEntryId(ctx, 'agent', itemId)!
+    const id = messageEntryId(ctx, 'agent', itemId) ?? ctx.nextId()
     if (ctx.thread.byId[id]?.kind === 'agent') {
       out.patches.push({ op: 'entry.appendText', id, text: delta })
       return
@@ -1024,7 +1024,7 @@ export class ThreadMapper {
 
   /** The first part keeps the item's entry id, so a thought of one part keeps the id it always had. */
   private partId(ctx: MapperContext, itemId: string, n: number): string {
-    const base = messageEntryId(ctx, 'thought', itemId)!
+    const base = messageEntryId(ctx, 'thought', itemId) ?? ctx.nextId()
     if (n === 0) return base
     const id = `${base}#part${n}`
     ctx.scope?.claimed?.add(id)

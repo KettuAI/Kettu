@@ -29255,4 +29255,91 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(store.getState().skillTerminal).toEqual(freshRows)
     })
   })
+
+  describe('defensive renderer guards for null entry IDs (#8539)', () => {
+    it('does not throw startsWith TypeError on null entry IDs in forkEntry, showSending, or endedOnRejection', async () => {
+      vi.resetModules()
+      const { useThreadsStore, showSending } = await import('@renderer/stores/threads')
+      const { forkEntry, isCarriedForkEntry } =
+        await import('@renderer/features/session/entries/helpers')
+      const { endedOnRejection } = await import('@renderer/features/session/turn-phase')
+
+      // Historical or older-host corrupted state containing null in `order` / `agentIds`.
+      const nullId = null as unknown as string
+      const caps = { forkSession: true, forkAtMessage: true, forkAtMessageFallback: true }
+      expect(forkEntry({ latest: false, agentIds: [nullId] }, caps)).toBeNull()
+      expect(forkEntry({ latest: true, agentIds: [nullId] }, caps)).toBeNull()
+      expect(isCarriedForkEntry({ latest: false, agentIds: [nullId] }, caps)).toBe(false)
+      expect(forkEntry({ latest: false, agentIds: ['m:msg-1'] }, caps)).toBe('m:msg-1')
+
+      const session = {
+        id: 's-null-order',
+        agentId: 'claude-code' as const,
+        projectPath: '/tmp/project',
+        acpSessionId: 'claude-1',
+        status: 'ready' as const,
+        title: null,
+        config: [],
+        commands: [],
+        usage: null,
+        error: null,
+        turnStartedAt: null,
+        turnStartUsed: null,
+        createdAt: 0,
+        updatedAt: 0,
+        parentId: null,
+        origin: 'user' as const,
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
+      }
+      const toolWithNullKind = {
+        kind: 'tool' as const,
+        id: 't:1',
+        title: 'Bash',
+        toolKind: 'execute' as const,
+        status: 'failed' as const,
+        content: [],
+        locations: [],
+        permission: null,
+        permissionResult: { optionId: 'opt-1', kind: null as unknown as 'reject_once' },
+      }
+      const corruptedState = {
+        session,
+        order: ['u:1', nullId, 't:1'],
+        byId: {
+          'u:1': {
+            kind: 'user' as const,
+            id: 'u:1',
+            content: [{ type: 'text' as const, text: 'hi' }],
+          },
+          't:1': toolWithNullKind,
+        },
+      }
+      expect(endedOnRejection(corruptedState)).toBe(false)
+
+      useThreadsStore.setState({
+        replicas: {
+          [session.id]: {
+            state: corruptedState,
+            seq: 1,
+            status: 'ready',
+            error: null,
+            older: null,
+            loadingOlder: false,
+            olderFailure: null,
+            gap: null,
+            plan: null,
+            writingStalled: false,
+          },
+        },
+      })
+
+      const cancelSending = showSending(session.id, [{ type: 'text', text: 'follow-up' }])
+      const afterOrder = useThreadsStore.getState().replicas[session.id]?.state?.order ?? []
+      expect(afterOrder.at(-1)).toMatch(/^sending-/)
+      cancelSending()
+    })
+  })
 })

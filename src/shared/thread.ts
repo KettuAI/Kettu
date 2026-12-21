@@ -3328,10 +3328,21 @@ export class UnknownEntryError extends Error {
   }
 }
 
+/** Whether `value` is a non-empty string usable as a thread entry id. */
+export function isValidEntryId(value: unknown): value is string {
+  return typeof value === 'string' && value !== ''
+}
+
+/** Whether `value` is an optimistic client-side sending entry id (`sending-*`). */
+export function isOptimisticSendingId(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith('sending-')
+}
+
 export function threadFromSnapshot(snapshot: Omit<SessionSnapshot, 'older' | 'plan'>): ThreadState {
   const byId: Record<string, ThreadEntry> = {}
   const order: string[] = []
   for (const entry of snapshot.entries) {
+    if (!entry || !isValidEntryId(entry.id)) continue
     if (!(entry.id in byId)) order.push(entry.id)
     byId[entry.id] = entry
   }
@@ -3607,7 +3618,8 @@ export function failedAfterTurnEnd(
 }
 
 /** The id the agent gave a message, from its entry id (`m:<messageId>`); null when it gave none. */
-export function entryMessageId(id: string): string | null {
+export function entryMessageId(id: string | null | undefined): string | null {
+  if (!isValidEntryId(id)) return null
   return id.startsWith('m:') ? id.slice(2).replace(/#(agent|thought|user)(?:#\d+)?$/, '') : null
 }
 
@@ -3616,7 +3628,9 @@ export function prependEntries(state: ThreadState, entries: readonly ThreadEntry
   const added: ThreadEntry[] = []
   const seen = new Set<string>()
   for (const entry of entries) {
-    if (entry.id in state.byId || seen.has(entry.id)) continue
+    if (!entry || !isValidEntryId(entry.id) || entry.id in state.byId || seen.has(entry.id)) {
+      continue
+    }
     seen.add(entry.id)
     added.push(entry)
   }
@@ -3644,7 +3658,9 @@ export function insertEntriesBefore(
   const added: ThreadEntry[] = []
   const seen = new Set<string>()
   for (const entry of entries) {
-    if (entry.id in state.byId || seen.has(entry.id)) continue
+    if (!entry || !isValidEntryId(entry.id) || entry.id in state.byId || seen.has(entry.id)) {
+      continue
+    }
     seen.add(entry.id)
     added.push(entry)
   }
@@ -3681,7 +3697,7 @@ export function replacePrefixBefore(
   }
   const prefixIds: string[] = []
   for (const entry of entries) {
-    if (entry.id in byId) continue
+    if (!entry || !isValidEntryId(entry.id) || entry.id in byId) continue
     byId[entry.id] = entry
     prefixIds.push(entry.id)
   }
@@ -3726,12 +3742,14 @@ export function applyPatches(
   for (const patch of patches) {
     switch (patch.op) {
       case 'entry.add': {
+        if (!patch.entry || !isValidEntryId(patch.entry.id)) break
         const exists = patch.entry.id in byId
         writableById()[patch.entry.id] = patch.entry
         if (!exists) writableOrder().push(patch.entry.id)
         break
       }
       case 'entry.appendText': {
+        if (!isValidEntryId(patch.id)) break
         const entry = byId[patch.id]
         if (!entry) {
           if (partial) break
@@ -3741,6 +3759,7 @@ export function applyPatches(
         break
       }
       case 'entry.appendOutput': {
+        if (!isValidEntryId(patch.id)) break
         const entry = byId[patch.id]
         if (!entry) {
           if (partial) break
@@ -3751,6 +3770,7 @@ export function applyPatches(
         break
       }
       case 'entry.update': {
+        if (!isValidEntryId(patch.id)) break
         const entry = byId[patch.id]
         if (!entry) {
           if (partial) break
@@ -3806,22 +3826,26 @@ export function applyPatches(
 export function applyPatchInPlace(state: ThreadState, patch: Patch): ThreadState {
   switch (patch.op) {
     case 'entry.add':
+      if (!patch.entry || !isValidEntryId(patch.entry.id)) return state
       if (!(patch.entry.id in state.byId)) state.order.push(patch.entry.id)
       state.byId[patch.entry.id] = patch.entry
       return state
     case 'entry.appendText': {
+      if (!isValidEntryId(patch.id)) return state
       const entry = state.byId[patch.id]
       if (!entry) throw new UnknownEntryError(patch.id)
       state.byId[patch.id] = appendText(entry, patch.text)
       return state
     }
     case 'entry.appendOutput': {
+      if (!isValidEntryId(patch.id)) return state
       const entry = state.byId[patch.id]
       if (!entry) throw new UnknownEntryError(patch.id)
       state.byId[patch.id] = appendToolOutput(entry, patch.text)
       return state
     }
     case 'entry.update': {
+      if (!isValidEntryId(patch.id)) return state
       const entry = state.byId[patch.id]
       if (!entry) throw new UnknownEntryError(patch.id)
       const merged = { ...entry, ...patch.changes } as ThreadEntry
@@ -4272,7 +4296,7 @@ export function isToolAutoReview(value: unknown): value is ToolAutoReview {
  * renderer reads without checking. Entries read back from disk pass through it.
  */
 export function isThreadEntry(value: unknown): value is ThreadEntry {
-  if (!isRecord(value) || typeof value.id !== 'string') return false
+  if (!isRecord(value) || !isValidEntryId(value.id)) return false
   switch (value.kind) {
     case 'user':
       return (

@@ -51,6 +51,7 @@ import type { ModelProvider } from '@shared/providers'
 import type { PaneSelection } from '@renderer/stores/artifacts'
 import type { PendingSwitch } from '@renderer/stores/agent-switch'
 import {
+  isOptimisticSendingId,
   QUEUED_COMMENTS_TEXT,
   type AgentId,
   type ConfigOption,
@@ -1019,7 +1020,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
         role: sess.role ?? null,
         suggestion: sess.suggestion,
         rewound: sess.rewound,
-        hasOptimisticSending: lastEntryId !== undefined && lastEntryId.startsWith('sending-'),
+        hasOptimisticSending: isOptimisticSendingId(lastEntryId),
         turnStartedAt: sess.turnStartedAt,
         subagentModel: sess.subagent?.model,
         subagentCanCancel: sess.subagent?.canCancel,

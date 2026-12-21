@@ -5,6 +5,8 @@ import {
   coalescePatches,
   hasToolDigest,
   insertEntriesBefore,
+  isOptimisticSendingId,
+  isValidEntryId,
   prependEntries,
   replacePrefixBefore,
   threadFromSnapshot,
@@ -1069,7 +1071,7 @@ export async function loadForJump(
   const tailEntryId =
     replica.gap !== null
       ? replica.gap.beforeEntryId
-      : (replica.state.order.find((id) => !id.startsWith('sending-')) ?? null)
+      : (replica.state.order.find((id) => isValidEntryId(id) && !isOptimisticSendingId(id)) ?? null)
 
   const params: { before: number; from?: number; entryId?: string; alignTurn: boolean } =
     target.pos !== null && target.pos < tailBefore
@@ -1368,8 +1370,8 @@ function receivePage(sessionId: string, before: number, page: OlderPage): void {
   if (
     replica.gap === null &&
     nextState !== replica.state &&
-    prevFirstId &&
-    !prevFirstId.startsWith('sending-')
+    isValidEntryId(prevFirstId) &&
+    !isOptimisticSendingId(prevFirstId)
   ) {
     const list = pageBoundaries.get(sessionId) ?? []
     if (!list.some((item) => item.entryId === prevFirstId)) {
@@ -1874,7 +1876,9 @@ export function showSending(
 ): (options?: { restoreSuggestion?: boolean }) => void {
   const replica = useThreadsStore.getState().replicas[sessionId]
   const order = replica?.state?.order ?? []
-  const after = replica?.state ? (order.findLast((id) => !id.startsWith('sending-')) ?? null) : null
+  const after = replica?.state
+    ? (order.findLast((id) => isValidEntryId(id) && !isOptimisticSendingId(id)) ?? null)
+    : null
   const list = sending.get(sessionId) ?? []
   const item: Sending = {
     entry: { kind: 'user', id: `sending-${++sendingCount}`, content, at: Date.now() },
