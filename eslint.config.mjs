@@ -43,6 +43,7 @@ export default defineConfig([
       'src/remote-host/**/*.ts',
       'src/daemon/**/*.ts',
       'tools/**/*.{ts,mjs}',
+      'packages/plugin-api/**/*.mjs',
     ],
     languageOptions: { globals: globals.node },
   },

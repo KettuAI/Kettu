@@ -1,0 +1,908 @@
+// @ts-check
+// Standalone zero-dependency sandbox harness for testing Kettu plugin scripts locally.
+// Runs a plugin's script in an isolated `node:vm` context with no Node or Web globals,
+// enforces manifest permissions and network allowlists, clones values across the boundary
+// as JSON text, and exposes deterministic clock and fake host handlers.
+
+import { createHash, createHmac, randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import vm from 'node:vm'
+
+const CRYPTO_MAX_BYTES = 1024 * 1024
+const MAX_BASE64_CHARS = Math.ceil(CRYPTO_MAX_BYTES / 3) * 4
+const MAX_HEX_CHARS = CRYPTO_MAX_BYTES * 2
+const HEX_PATTERN = /^[0-9a-fA-F]*$/
+const BASE64_STANDARD_CHARS = /^[A-Za-z0-9+/]*={0,2}$/
+const BASE64_URL_CHARS = /^[A-Za-z0-9_-]*={0,2}$/
+const MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
+const MAX_STORAGE_BYTES = 256 * 1024
+const MAX_STORAGE_KEYS = 1000
+const MAX_STORAGE_KEY_CHARS = 128
+
+/**
+ * @param {unknown} value
+ * @param {string[]} allowed
+ * @param {string} what
+ * @returns {Record<string, any>}
+ */
+function requireOptions(value, allowed, what) {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error(`${what} must be an object`)
+  }
+  const obj = /** @type {Record<string, any>} */ (value)
+  for (const key of Object.keys(obj)) {
+    if (!allowed.includes(key)) {
+      throw new Error(`${what} has no option "${key.slice(0, 100)}"`)
+    }
+  }
+  return obj
+}
+
+/**
+ * @param {string} value
+ * @param {string} field
+ */
+function decodeBase64Strict(value, field) {
+  if (value.length > MAX_BASE64_CHARS) {
+    throw new Error(`${field} exceeds the ${CRYPTO_MAX_BYTES}-byte limit`)
+  }
+  if (value.length === 0) return Buffer.alloc(0)
+  const standard = BASE64_STANDARD_CHARS.test(value)
+  const urlSafe = !standard && BASE64_URL_CHARS.test(value)
+  if (!standard && !urlSafe) throw new Error(`${field} must be valid Base64`)
+  const padIndex = value.indexOf('=')
+  if (padIndex >= 0 && value.length % 4 !== 0) throw new Error(`${field} must be valid Base64`)
+  const unpaddedLen = padIndex >= 0 ? padIndex : value.length
+  if (unpaddedLen % 4 === 1) throw new Error(`${field} must be valid Base64`)
+  const normalized = urlSafe ? value.replace(/-/g, '+').replace(/_/g, '/') : value
+  const padded =
+    normalized.length % 4 === 0 ? normalized : normalized + '='.repeat(4 - (normalized.length % 4))
+  const buf = Buffer.from(padded, 'base64')
+  if (buf.byteLength > CRYPTO_MAX_BYTES) {
+    throw new Error(`${field} exceeds the ${CRYPTO_MAX_BYTES}-byte limit`)
+  }
+  return buf
+}
+
+/**
+ * @param {string} value
+ * @param {string} field
+ */
+function decodeHexStrict(value, field) {
+  if (value.length > MAX_HEX_CHARS) {
+    throw new Error(`${field} exceeds the ${CRYPTO_MAX_BYTES}-byte limit`)
+  }
+  if (value.length % 2 !== 0 || !HEX_PATTERN.test(value)) {
+    throw new Error(`${field} must be valid hexadecimal`)
+  }
+  return Buffer.from(value, 'hex')
+}
+
+/**
+ * @param {unknown} value
+ * @param {unknown} encoding
+ * @param {string[]} allowedEncodings
+ * @param {string} field
+ * @param {string} encodingField
+ */
+function decodeEncodedString(value, encoding, allowedEncodings, field, encodingField) {
+  if (typeof value !== 'string') throw new Error(`${field} must be a string`)
+  const resolved = encoding === undefined ? 'utf8' : encoding
+  if (typeof resolved !== 'string' || !allowedEncodings.includes(resolved)) {
+    throw new Error(`${encodingField} must be one of ${allowedEncodings.join(', ')}`)
+  }
+  if (resolved === 'utf8') {
+    if (Buffer.byteLength(value, 'utf8') > CRYPTO_MAX_BYTES) {
+      throw new Error(`${field} exceeds the ${CRYPTO_MAX_BYTES}-byte limit`)
+    }
+    return Buffer.from(value, 'utf8')
+  }
+  if (resolved === 'base64') return decodeBase64Strict(value, field)
+  return decodeHexStrict(value, field)
+}
+
+/** @param {unknown} rawInput */
+function cryptoSha256(rawInput) {
+  const input = requireOptions(rawInput, ['data', 'encoding'], 'crypto.sha256 input')
+  const bytes = decodeEncodedString(
+    input.data,
+    input.encoding,
+    ['utf8', 'base64'],
+    'data',
+    'encoding',
+  )
+  const digest = createHash('sha256').update(bytes).digest()
+  return { hex: digest.toString('hex'), base64: digest.toString('base64') }
+}
+
+/** @param {unknown} rawInput */
+function cryptoHmacSha256(rawInput) {
+  const input = requireOptions(
+    rawInput,
+    ['key', 'keyEncoding', 'data', 'dataEncoding'],
+    'crypto.hmacSha256 input',
+  )
+  const key = decodeEncodedString(
+    input.key,
+    input.keyEncoding,
+    ['utf8', 'base64', 'hex'],
+    'key',
+    'keyEncoding',
+  )
+  const data = decodeEncodedString(
+    input.data,
+    input.dataEncoding,
+    ['utf8', 'base64'],
+    'data',
+    'dataEncoding',
+  )
+  const digest = createHmac('sha256', key).update(data).digest()
+  return { hex: digest.toString('hex'), base64: digest.toString('base64') }
+}
+
+/** @param {unknown} rawInput */
+function encodingBase64Encode(rawInput) {
+  const input = requireOptions(
+    rawInput,
+    ['data', 'bytes', 'urlSafe'],
+    'encoding.base64Encode input',
+  )
+  if (input.urlSafe !== undefined && typeof input.urlSafe !== 'boolean') {
+    throw new Error('urlSafe must be a boolean')
+  }
+  const hasData = input.data !== undefined
+  const hasBytes = input.bytes !== undefined
+  if (hasData === hasBytes) {
+    throw new Error('Provide exactly one of data (string) or bytes (number[])')
+  }
+  /** @type {Buffer} */
+  let buf
+  if (hasData) {
+    if (typeof input.data !== 'string') throw new Error('data must be a string')
+    if (Buffer.byteLength(input.data, 'utf8') > CRYPTO_MAX_BYTES) {
+      throw new Error(`data exceeds the ${CRYPTO_MAX_BYTES}-byte limit`)
+    }
+    buf = Buffer.from(input.data, 'utf8')
+  } else {
+    if (!Array.isArray(input.bytes)) throw new Error('bytes must be an array of integers 0..255')
+    if (input.bytes.length > CRYPTO_MAX_BYTES) {
+      throw new Error(`bytes exceeds the ${CRYPTO_MAX_BYTES}-byte limit`)
+    }
+    for (const byte of input.bytes) {
+      if (typeof byte !== 'number' || !Number.isInteger(byte) || byte < 0 || byte > 255) {
+        throw new Error('bytes must contain integers in range 0..255')
+      }
+    }
+    buf = Buffer.from(input.bytes)
+  }
+  const base64 = input.urlSafe
+    ? buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    : buf.toString('base64')
+  return { base64, byteLength: buf.byteLength }
+}
+
+/** @param {unknown} rawInput */
+function encodingBase64Decode(rawInput) {
+  const input = requireOptions(rawInput, ['data', 'output'], 'encoding.base64Decode input')
+  if (typeof input.data !== 'string') throw new Error('data must be a string')
+  const output = input.output === undefined ? 'utf8' : input.output
+  if (output !== 'utf8' && output !== 'bytes') {
+    throw new Error('output must be "utf8" or "bytes"')
+  }
+  const buf = decodeBase64Strict(input.data, 'data')
+  if (output === 'bytes') {
+    return { bytes: [...buf], byteLength: buf.byteLength }
+  }
+  let text
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(buf)
+  } catch {
+    throw new Error('Decoded bytes are not valid UTF-8; pass output: "bytes" for binary data')
+  }
+  return { text, byteLength: buf.byteLength }
+}
+
+/**
+ * @template T
+ * @param {T} value
+ * @returns {T}
+ */
+const json = (value) => (value === undefined ? value : JSON.parse(JSON.stringify(value)))
+const macrotask = () => new Promise((resolve) => setImmediate(resolve))
+
+/**
+ * @param {string} domain
+ * @param {string} host
+ */
+function covers(domain, host) {
+  if (!domain.startsWith('*.')) return host === domain
+  return host.endsWith(domain.slice(1)) && host.length > domain.length - 1
+}
+
+/** @param {unknown} raw */
+function customOrigin(raw) {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (!['http:', 'https:', 'ws:', 'wss:'].includes(parsed.protocol)) return null
+    if (parsed.username !== '' || parsed.password !== '') return null
+    const proto =
+      parsed.protocol === 'ws:' ? 'http:' : parsed.protocol === 'wss:' ? 'https:' : parsed.protocol
+    return `${proto}//${parsed.host}`.toLowerCase()
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Loads a plugin from an in-memory manifest and script source into an isolated `node:vm` sandbox.
+ *
+ * @param {import('./testing.d.ts').InlinePluginSource} input
+ * @param {import('./testing.d.ts').PluginHarnessOptions} [options]
+ * @returns {import('./testing.d.ts').PluginTestHarness}
+ */
+export function loadPluginFromSource(input, options = {}) {
+  const manifest = /** @type {Record<string, any>} */ (json(input.manifest))
+  const entry = manifest?.extensions?.['sh.kettu']
+  if (!entry || typeof entry !== 'object') {
+    throw new Error('Manifest is missing extensions["sh.kettu"]')
+  }
+  const source = input.source
+  if (typeof source !== 'string') {
+    throw new Error('Plugin script source must be a string')
+  }
+  const filename = input.filename ?? `${manifest.name ?? 'plugin'}/${entry.script ?? 'main.js'}`
+
+  /** @type {string[]} */
+  const permissions = Array.isArray(entry.permissions) ? [...entry.permissions] : []
+  const domains = permissions.filter((p) => p.startsWith('network:')).map((p) => p.slice(8))
+  const hasCustomNetwork = permissions.includes('network.custom')
+  const declared = new Map(
+    (entry.settings ?? []).map((/** @type {any} */ setting) => [setting.key, setting]),
+  )
+  const connectionFields = (entry.botChannels ?? []).flatMap((/** @type {any} */ channel) =>
+    (channel.connection?.fields ?? []).map((/** @type {any} */ field) => ({
+      channel: channel.id,
+      field,
+    })),
+  )
+
+  /** @type {Record<string, any>} */
+  const settings = { ...options.settings }
+  /** @type {Record<string, Record<string, string>>} */
+  const credentials = { ...options.credentials }
+  /** @type {Record<string, string | null>} */
+  const secrets = { ...options.secrets }
+  /** @type {Map<string, any>} */
+  const storage = new Map(Object.entries(options.storage ?? {}).map(([k, v]) => [k, json(v)]))
+  /** @type {Map<string, Set<Function>>} */
+  const listeners = new Map()
+  /** @type {any[]} */
+  const requests = []
+  /** @type {any[]} */
+  const answers = []
+  /** @type {any[]} */
+  const inbounds = []
+  /** @type {Map<string, { url: string, bytes: Buffer }>} */
+  const downloads = new Map()
+  /** @type {Map<string, { url: string, bytes: Buffer }>} */
+  const used = new Map()
+  let nextDownload = 1
+  /** @type {any[]} */
+  const channelStatuses = []
+  /** @type {Map<string, any>} */
+  const wsSockets = new Map()
+  /** @type {any[]} */
+  const wsSent = []
+  /** @type {any[]} */
+  const remoteSent = []
+  /** @type {any[]} */
+  const projectAdditions = []
+  let nextSocketId = 1
+  let nextSessionId = 1
+  let nextTunnelId = 1
+  /** @type {Map<string, any>} */
+  const startedSessions = new Map()
+  /** @type {Map<string, any>} */
+  const forwardTunnels = new Map()
+  /** @type {Array<{ level: string, text: string }>} */
+  const logs = []
+  /** @type {Array<string | null>} */
+  const statuses = []
+  /** @type {number[]} */
+  const quotaInvalidations = []
+  let lastQuotaInvalidateAt = -Infinity
+  const clock = {
+    now: options.now ?? Date.UTC(2026, 10, 24, 12, 0, 0),
+    /** @type {Array<{ id: number, at: number, callback: () => void }>} */
+    timers: [],
+    next: 1,
+  }
+
+  /** @param {string} permission */
+  const need = (permission) => {
+    if (!permissions.includes(permission)) {
+      throw new Error(`This call needs the permission "${permission}"`)
+    }
+  }
+
+  const customOrigins = () => {
+    if (!hasCustomNetwork) return []
+    const origins = []
+    for (const [key, setting] of declared.entries()) {
+      if (setting.type !== 'url') continue
+      const val = key in settings ? settings[key] : setting.default
+      const origin = customOrigin(val)
+      if (origin) origins.push(origin)
+    }
+    for (const values of Object.values(credentials)) {
+      for (const { field } of connectionFields) {
+        if (field.type !== 'url') continue
+        const origin = customOrigin(values?.[field.key])
+        if (origin) origins.push(origin)
+      }
+    }
+    return origins
+  }
+
+  /**
+   * @param {string} target
+   * @param {boolean} allowWs
+   */
+  const assertAllowedUrl = (target, allowWs) => {
+    const url = new URL(target)
+    const proto = url.protocol
+    const isHttp = proto === 'https:' || proto === 'http:'
+    const isWs = proto === 'wss:' || proto === 'ws:'
+    if (!(allowWs ? isWs : isHttp)) {
+      throw new Error(
+        allowWs ? 'Only ws/wss addresses can be reached' : 'Only https addresses can be reached',
+      )
+    }
+    if (url.username !== '' || url.password !== '') {
+      throw new Error('Embedded credentials in URLs are not allowed')
+    }
+    const normalizedOrigin =
+      `${proto === 'ws:' ? 'http:' : proto === 'wss:' ? 'https:' : proto}//${url.host}`.toLowerCase()
+    if (hasCustomNetwork && customOrigins().includes(normalizedOrigin)) return url
+    if (allowWs ? proto !== 'wss:' : proto !== 'https:') {
+      throw new Error(
+        allowWs ? 'Only wss addresses can be reached' : 'Only https addresses can be reached',
+      )
+    }
+    if (url.port !== '') throw new Error('Only the default port can be reached')
+    if (!domains.some((domain) => covers(domain, url.hostname))) {
+      throw new Error(
+        `${url.hostname} is not among the domains this plugin may reach (${domains.join(', ')})`,
+      )
+    }
+    return url
+  }
+
+  /** @param {string} key */
+  const checkStorageLimit = (key) => {
+    if (typeof key !== 'string' || key.length === 0 || key.length > MAX_STORAGE_KEY_CHARS) {
+      throw new Error(`storage key must be 1..${MAX_STORAGE_KEY_CHARS} characters`)
+    }
+    if (!storage.has(key) && storage.size >= MAX_STORAGE_KEYS) {
+      throw new Error(`storage exceeds the ${MAX_STORAGE_KEYS}-key limit`)
+    }
+  }
+
+  const checkStorageBytes = () => {
+    const serialized = JSON.stringify(Object.fromEntries(storage.entries()))
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_STORAGE_BYTES) {
+      throw new Error(`storage exceeds the ${MAX_STORAGE_BYTES}-byte limit`)
+    }
+  }
+
+  /** @type {Record<string, (...args: any[]) => any>} */
+  const calls = {
+    'api.version': () => 1,
+    'app.locale': () => options.locale ?? 'en',
+    'app.colorMode': () => (options.colorMode === undefined ? 'light' : options.colorMode),
+    'settings.get': (key) => {
+      const setting = declared.get(key)
+      if (!setting || setting.type === 'secret') throw new Error(`No setting "${key}"`)
+      if (key in settings) return settings[key]
+      return (
+        setting.default ??
+        (setting.type === 'boolean' ? false : (setting.options?.[0]?.value ?? ''))
+      )
+    },
+    'settings.secret': (key) => {
+      if (declared.get(key)?.type !== 'secret') throw new Error(`No secret "${key}"`)
+      return secrets[key] ?? null
+    },
+    'status.set': (text) => {
+      if (text !== null && typeof text !== 'string') {
+        throw new Error('status.set takes a string or null')
+      }
+      if (typeof text === 'string') {
+        const folded = text.replace(/\s+/g, ' ').trim()
+        if (folded.length > 120) throw new Error('status.set exceeds 120 characters')
+        statuses.push(folded === '' ? null : folded)
+        return null
+      }
+      statuses.push(null)
+      return null
+    },
+    'storage.get': (key) => (storage.has(key) ? json(storage.get(key)) : null),
+    'storage.set': (key, value) => {
+      checkStorageLimit(key)
+      const prev = storage.has(key) ? storage.get(key) : undefined
+      storage.set(key, json(value ?? null))
+      try {
+        checkStorageBytes()
+      } catch (err) {
+        if (prev === undefined) storage.delete(key)
+        else storage.set(key, prev)
+        throw err
+      }
+      return null
+    },
+    'storage.delete': (key) => (storage.delete(key), null),
+    'storage.keys': () => [...storage.keys()].sort(),
+    'network.fetch': async (target, init = {}) => {
+      assertAllowedUrl(target, false)
+      const headers = Object.fromEntries(
+        Object.entries(init.headers ?? {}).map(([key, value]) => [key.toLowerCase(), value]),
+      )
+      let body = init.body
+      try {
+        body = body === undefined ? undefined : JSON.parse(body)
+      } catch {
+        // Non-JSON text or form body stays as sent.
+      }
+      const sent = {
+        url: target,
+        method: init.method ?? 'GET',
+        headers,
+        body,
+        raw: init.body,
+        timeoutMs: init.timeoutMs,
+      }
+      requests.push(sent)
+      if (!options.fetch) throw new Error(`No fetch handler for ${sent.method} ${target}`)
+      const reply = await options.fetch(sent)
+      const rawBody =
+        reply.body === undefined
+          ? ''
+          : typeof reply.body === 'string'
+            ? reply.body
+            : JSON.stringify(reply.body)
+      return {
+        status: reply.status ?? 200,
+        headers: Object.fromEntries(
+          Object.entries(reply.headers ?? {}).map(([key, value]) => [
+            key.toLowerCase(),
+            String(value),
+          ]),
+        ),
+        body: rawBody,
+      }
+    },
+    'network.download': async (target, init = {}) => {
+      assertAllowedUrl(target, false)
+      const headers = Object.fromEntries(
+        Object.entries(init.headers ?? {}).map(([key, value]) => [key.toLowerCase(), value]),
+      )
+      const sent = {
+        url: target,
+        method: 'GET',
+        headers,
+        download: true,
+        timeoutMs: init.timeoutMs,
+      }
+      requests.push(sent)
+      if (!options.fetch) throw new Error(`No fetch handler for download ${target}`)
+      const reply = await options.fetch(sent)
+      const status = reply.status ?? 200
+      const replyHeaders = Object.fromEntries(
+        Object.entries(reply.headers ?? {}).map(([key, value]) => [
+          key.toLowerCase(),
+          String(value),
+        ]),
+      )
+      if (status < 200 || status >= 300) {
+        return { status, headers: replyHeaders, file: null }
+      }
+      const bytes = Buffer.isBuffer(reply.body)
+        ? reply.body
+        : Buffer.from(
+            typeof reply.body === 'string' ? reply.body : JSON.stringify(reply.body ?? ''),
+          )
+      if (bytes.byteLength > MAX_DOWNLOAD_BYTES) {
+        throw new Error(`Download exceeds the ${MAX_DOWNLOAD_BYTES}-byte limit`)
+      }
+      const handle = `dl-${nextDownload++}`
+      downloads.set(handle, { url: target, bytes })
+      return { status, headers: replyHeaders, file: { handle, size: bytes.byteLength } }
+    },
+    'network.ws.open': async (opts = {}) => {
+      assertAllowedUrl(opts.url, true)
+      if (wsSockets.size >= 4) throw new Error('At most 4 WebSocket connections can be open')
+      const id = `ws-${nextSocketId++}`
+      const record = { id, url: opts.url, headers: opts.headers ?? {}, open: true }
+      wsSockets.set(id, record)
+      await options.wsOpen?.(record)
+      return { id }
+    },
+    'network.ws.send': (opts = {}) => {
+      const record = wsSockets.get(opts.id)
+      if (!record || !record.open) throw new Error(`WebSocket "${opts.id}" is not open`)
+      const frame = { id: opts.id, data: opts.data, encoding: opts.encoding ?? 'text' }
+      wsSent.push(frame)
+      options.wsSend?.(frame)
+      return null
+    },
+    'network.ws.close': (opts = {}) => {
+      const record = wsSockets.get(opts.id)
+      if (record) {
+        record.open = false
+        wsSockets.delete(opts.id)
+      }
+      return null
+    },
+    'sessions.list': async (opts = {}) => {
+      need('sessions.summary')
+      const sessions = options.sessionsList
+        ? await options.sessionsList(opts)
+        : (options.sessions ?? [])
+      return json({ sessions: Array.isArray(sessions) ? sessions : (sessions.sessions ?? []) })
+    },
+    'sessions.read': async (opts) => {
+      need('sessions.content')
+      if (options.sessionsRead) return json(await options.sessionsRead(opts))
+      return { total: 0, turns: [], moreBefore: null }
+    },
+    'sessions.start': async (opts) => {
+      need('sessions.start')
+      if (options.sessionsStart) return json(await options.sessionsStart(opts))
+      const id = `sess-${nextSessionId++}`
+      const info = {
+        id,
+        title: opts.title ?? 'Plugin session',
+        project: opts.project ?? '/scratch',
+        agent: opts.agent ?? 'claude',
+        state: 'running',
+        doing: 'working',
+        parentId: null,
+        createdAt: clock.now,
+        updatedAt: clock.now,
+        archived: false,
+      }
+      startedSessions.set(id, info)
+      return json(info)
+    },
+    'sessions.send': async (opts) => {
+      need('sessions.start')
+      if (options.sessionsSend) return json(await options.sessionsSend(opts))
+      if (!startedSessions.has(opts.id)) {
+        throw new Error(`This plugin did not start session "${opts.id}"`)
+      }
+      return { id: opts.id, delivered: 'sent' }
+    },
+    'bots.list': (opts = {}) => {
+      need('bots.bridge')
+      return json(
+        options.botsList?.(opts) ?? {
+          bots: [
+            {
+              id: 'bot-1',
+              handle: 'dev',
+              name: 'Dev Bot',
+              paused: false,
+              isDefault: true,
+              replyMode: null,
+              scope: [],
+            },
+          ],
+          defaultBotId: 'bot-1',
+        },
+      )
+    },
+    'bots.credentials': (opts = {}) => {
+      need('bots.bridge')
+      return json(credentials[opts.connection] ?? {})
+    },
+    'bots.inbound': async (message) => {
+      need('bots.bridge')
+      const clean = json(message)
+      for (const file of clean.files ?? []) {
+        if (file && typeof file.handle === 'string') {
+          const saved = downloads.get(file.handle)
+          if (!saved) throw new Error(`Unknown or expired download handle "${file.handle}"`)
+          downloads.delete(file.handle)
+          used.set(file.handle, saved)
+        }
+      }
+      inbounds.push(clean)
+      const out = (await options.botsInbound?.(clean)) ?? {
+        accepted: true,
+        deduplicated: false,
+        botId: 'bot-1',
+      }
+      return json(out)
+    },
+    'bots.channelStatus': (status) => {
+      need('bots.bridge')
+      channelStatuses.push(json(status))
+      return null
+    },
+    'connector.session': async () => {
+      need('kettu.connector')
+      return json(
+        (await options.connectorSession?.()) ?? {
+          signedIn: true,
+          connectorUrl: 'https://connectors.kettu.sh',
+          hostId: 'host-test-1',
+          accessToken: 'tok-connector',
+        },
+      )
+    },
+    'random.bytes': (length) => {
+      if (!Number.isInteger(length) || length < 1 || length > 256) {
+        throw new Error('random.bytes takes 1 to 256 bytes')
+      }
+      return randomBytes(length).toString('hex')
+    },
+    'crypto.sha256': (arg) => cryptoSha256(arg),
+    'crypto.hmacSha256': (arg) => cryptoHmacSha256(arg),
+    'encoding.base64Encode': (arg) => encodingBase64Encode(arg),
+    'encoding.base64Decode': (arg) => encodingBase64Decode(arg),
+    'requests.answer': async (arg) => {
+      need('requests.answer')
+      answers.push(json(arg))
+      await options.answer?.(arg)
+      return { request: arg.request, decision: arg.decision }
+    },
+    'remote.hosts.list': async () => {
+      need('remote.hosts')
+      return json(
+        (await options.remoteHosts?.()) ?? [
+          { id: 'host-mac-mini', name: 'Mac Mini', platform: 'darwin', online: true },
+        ],
+      )
+    },
+    'remote.forward.listPorts': async (hostId) => {
+      need('remote.forward')
+      return json((await options.remoteForwardListPorts?.(hostId)) ?? [])
+    },
+    'remote.forward.open': async (params) => {
+      need('remote.forward')
+      const tunnel = (await options.remoteForwardOpen?.(params)) ?? {
+        id: `tun-${nextTunnelId++}`,
+        hostId: params.hostId,
+        remotePort: params.remotePort,
+        localPort: params.localPort ?? 18080,
+      }
+      forwardTunnels.set(tunnel.id, json(tunnel))
+      return json(tunnel)
+    },
+    'remote.forward.close': async (tunnelId) => {
+      need('remote.forward')
+      forwardTunnels.delete(tunnelId)
+      await options.remoteForwardClose?.(tunnelId)
+      return null
+    },
+    'remote.forward.list': () => {
+      need('remote.forward')
+      return json([...forwardTunnels.values()])
+    },
+    'remote.inbox.status': async () => {
+      need('remote.stream')
+      return json(
+        (await options.remoteInboxStatus?.()) ?? {
+          enabled: true,
+          recent: [],
+        },
+      )
+    },
+    'remote.inbox.send': async (params) => {
+      need('remote.stream')
+      const saved = downloads.get(params.handle)
+      if (!saved) throw new Error(`Unknown or expired download handle "${params.handle}"`)
+      downloads.delete(params.handle)
+      used.set(params.handle, saved)
+      const out = (await options.remoteInboxSend?.(params, saved)) ?? {
+        id: `inbox-${nextDownload}`,
+        bytes: saved.bytes.byteLength,
+      }
+      return json(out)
+    },
+    'remote.stream.send': async (params = {}) => {
+      need('remote.stream')
+      const entryMsg = json(params)
+      remoteSent.push(entryMsg)
+      await options.remoteStreamSend?.(entryMsg)
+      return null
+    },
+    'usage.limits.list': async (opts = {}) => {
+      need('usage.read')
+      return json(
+        (await options.usageLimitsList?.(opts)) ?? {
+          accounts: options.usageLimits ?? [],
+        },
+      )
+    },
+    'providers.list': () => {
+      need('providers.read')
+      return json(options.providers ?? [])
+    },
+    'quota.invalidate': () => {
+      if (!entry.quotaSource) {
+        throw new Error('quota.invalidate requires a declared quotaSource in plugin.json')
+      }
+      if (clock.now - lastQuotaInvalidateAt < 5000) {
+        return { accepted: false }
+      }
+      lastQuotaInvalidateAt = clock.now
+      quotaInvalidations.push(clock.now)
+      return { accepted: true }
+    },
+    'projects.add': async (arg) => {
+      need('projects.add')
+      const clean = json(arg)
+      projectAdditions.push(clean)
+      return json((await options.projectsAdd?.(clean)) ?? { status: 'added', path: clean.path })
+    },
+  }
+
+  const sandbox = vm.createContext({})
+  const kettu = {
+    /**
+     * @param {string} call
+     * @param {...any} args
+     */
+    call: async (call, ...args) => {
+      if (!Object.hasOwn(calls, call)) throw new Error(`The plugin API has no call "${call}"`)
+      return json(await calls[call](...json(args)))
+    },
+    /**
+     * @param {string} event
+     * @param {Function} listener
+     */
+    on(event, listener) {
+      if (!listeners.has(event)) listeners.set(event, new Set())
+      listeners.get(event)?.add(listener)
+      return () => listeners.get(event)?.delete(listener)
+    },
+  }
+  const timers = {
+    /**
+     * @param {() => void} callback
+     * @param {number} [ms]
+     */
+    setTimeout(callback, ms = 0) {
+      const id = clock.next++
+      clock.timers.push({ id, at: clock.now + Math.max(1, Number(ms) || 0), callback })
+      return id
+    },
+    /** @param {number} id */
+    clearTimeout(id) {
+      clock.timers = clock.timers.filter((timer) => timer.id !== id)
+    },
+  }
+  /** @param {string} level */
+  const log =
+    (level) =>
+    (/** @type {any[]} */ ...args) =>
+      logs.push({ level, text: args.map(String).join(' ') })
+  const module = { exports: /** @type {Record<string, any>} */ ({}) }
+  Object.assign(sandbox, {
+    kettu,
+    module,
+    exports: module.exports,
+    console: Object.freeze({
+      log: log('info'),
+      info: log('info'),
+      warn: log('warn'),
+      error: log('error'),
+      debug: log('debug'),
+    }),
+    ...timers,
+  })
+  vm.runInContext('delete globalThis.Intl; delete globalThis.WebAssembly', sandbox)
+  vm.runInContext('(function (now) { Date.now = now })', sandbox)(() => clock.now)
+  vm.runInContext(source, sandbox, { filename })
+
+  const plugin = {
+    manifest,
+    entry,
+    call: kettu.call,
+    exports: module.exports,
+    requests,
+    answers,
+    inbounds,
+    /** What a handle passed on to `bots.inbound` or `remote.inbox.send` held: `{ url, bytes }`. */
+    handed: (/** @type {string} */ handle) => used.get(handle),
+    channelStatuses,
+    wsSockets,
+    wsSent,
+    remoteSent,
+    projectAdditions,
+    logs,
+    statuses,
+    quotaInvalidations,
+    storage,
+    clock,
+    setSetting: (/** @type {string} */ key, /** @type {any} */ value) =>
+      void (settings[key] = value),
+    setSecret: (/** @type {string} */ key, /** @type {string | null} */ value) =>
+      void (secrets[key] = value),
+    setCredentials: (
+      /** @type {string} */ connection,
+      /** @type {Record<string, string>} */ values,
+    ) => void (credentials[connection] = values),
+    /** The listeners' answers for an event, in the order they were added. */
+    async emit(/** @type {string} */ event, /** @type {any} */ payload) {
+      const out = []
+      for (const listener of [...(listeners.get(event) ?? [])]) {
+        out.push(json(await listener(json(payload))))
+      }
+      return out
+    },
+    /** The first non-nullish listener's answer, as a hook is answered. */
+    async hook(/** @type {string} */ event, /** @type {any} */ payload) {
+      const eventAnswers = await plugin.emit(event, payload)
+      return eventAnswers.find((answer) => answer !== null && answer !== undefined)
+    },
+    /** Calls an exported tool declared in `extensions["sh.kettu"].tools`. */
+    async tool(/** @type {string} */ toolName, /** @type {any} */ args) {
+      const declaredTool = entry.tools?.find((/** @type {any} */ t) => t.name === toolName)
+      if (!declaredTool) throw new Error(`The manifest declares no tool "${toolName}"`)
+      return json(await module.exports[toolName](json(args)))
+    },
+    /** Advances the fake clock, running due timers and their micro/macrotasks in order. */
+    async advance(/** @type {number} */ ms) {
+      const target = clock.now + ms
+      for (;;) {
+        await macrotask()
+        const due = clock.timers
+          .filter((timer) => timer.at <= target)
+          .sort((a, b) => a.at - b.at || a.id - b.id)[0]
+        if (!due) break
+        clock.timers = clock.timers.filter((timer) => timer !== due)
+        clock.now = Math.max(clock.now, due.at)
+        due.callback()
+      }
+      clock.now = target
+      await macrotask()
+    },
+    pendingTimers: () => clock.timers.length,
+  }
+  return plugin
+}
+
+/**
+ * Loads `<pluginDir>/plugin.json` and its declared `extensions["sh.kettu"].script` into an
+ * isolated sandbox harness.
+ *
+ * @param {string} pluginDir Absolute or relative path to the plugin folder containing `plugin.json`.
+ * @param {import('./testing.d.ts').PluginHarnessOptions} [options]
+ * @returns {import('./testing.d.ts').PluginTestHarness}
+ */
+export function loadPlugin(pluginDir, options = {}) {
+  const dir = path.resolve(pluginDir)
+  const manifest = JSON.parse(readFileSync(path.join(dir, 'plugin.json'), 'utf8'))
+  const entry = manifest?.extensions?.['sh.kettu']
+  if (!entry || typeof entry.script !== 'string') {
+    throw new Error(
+      `Manifest at ${path.join(dir, 'plugin.json')} has no extensions["sh.kettu"].script`,
+    )
+  }
+  const scriptPath = path.resolve(dir, entry.script)
+  const source = readFileSync(scriptPath, 'utf8')
+  return loadPluginFromSource(
+    {
+      manifest,
+      source,
+      filename: `${manifest.name ?? path.basename(dir)}/${entry.script}`,
+    },
+    options,
+  )
+}
