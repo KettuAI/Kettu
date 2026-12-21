@@ -504,7 +504,10 @@
     "thisSession": "此会话",
     "recent": "最近",
     "default": "默认",
-    "inWorktree": "在工作树中",
+    "inWorktree": "工作树中",
+    "back": "返回",
+    "openWorktreeSession": "打开它的会话",
+    "newSessionInWorktree": "在那里新建会话",
     "newBranch": "从此处新建分支…",
     "create": "从此处新建 {{name}}",
     "checkedOutIn": "{{branch}} 已在 {{folder}} 中检出"

@@ -51144,3 +51144,343 @@ describe('Codex compaction failure model switch recovery (#7200)', () => {
     }
   })
 })
+
+describe('creating new top-level sessions on an existing worktree (#5763)', () => {
+  const BASE_OID = 'b'.repeat(40)
+
+  function makeDualAgents(options?: { failCodex?: boolean }) {
+    let seq = 0
+    const newSession = vi.fn<
+      (
+        agentId: 'claude-code' | 'codex',
+        cwd: string,
+      ) => Promise<{ sessionId: string; config: unknown[] }>
+    >(async (agentId) => {
+      if (agentId === 'codex' && options?.failCodex) {
+        throw new Error('codex failed to start')
+      }
+      return { sessionId: `${agentId}-${++seq}`, config: [] }
+    })
+    const prompt = vi.fn(async () => ({ stopReason: 'end_turn', tokens: null, models: null }))
+    const deleteSession = vi.fn(async () => {})
+    const makeRuntime = (agentId: 'claude-code' | 'codex') => ({
+      agentId,
+      init: { capabilities: { deleteSession: true } },
+      connection: {
+        newSession: (cwd: string) => newSession(agentId, cwd),
+        prompt,
+        cancel: async () => {},
+        deleteSession,
+        register: () => {},
+        unregister: () => {},
+        isClosed: false,
+      },
+    })
+    const runtimes = {
+      'claude-code': makeRuntime('claude-code'),
+      codex: makeRuntime('codex'),
+    }
+    return {
+      newSession,
+      prompt,
+      agents: {
+        has: (id: string) => id === 'claude-code' || id === 'codex',
+        assertEnabled: () => {},
+        name: (id: string) => (id === 'codex' ? 'Codex' : 'Claude Code'),
+        signedIn: () => {},
+        authRequired: () => {},
+        status: () => ({
+          capabilities: { prompt: { image: false, audio: false, embeddedContext: false } },
+          limits: [],
+        }),
+        runtime: (id: 'claude-code' | 'codex') => runtimes[id],
+        ensureReady: async (id: 'claude-code' | 'codex') => runtimes[id],
+      },
+    }
+  }
+
+  const worktreeRecord = (
+    id: string,
+    agentId: 'claude-code' | 'codex',
+    projectPath: string,
+    worktree: NonNullable<SessionRecord['worktree']>,
+  ): SessionRecord => ({
+    id,
+    agentId,
+    acpSessionId: `acp-${id}`,
+    projectPath,
+    worktree,
+    title: `${agentId} session`,
+    createdAt: 1,
+    updatedAt: 2,
+    lastViewedAt: null,
+    parentId: null,
+    origin: 'user',
+    description: null,
+    branch: worktree.branch,
+  })
+
+  it('starts a Codex session on a live worktree owned by Claude Code without re-preparing or adopting main-repo prepared sessions', async () => {
+    const repo = path.join(dir, 'repo-share')
+    const wtPath = path.join(dir, 'wt-share')
+    await mkdir(repo, { recursive: true })
+    await mkdir(wtPath, { recursive: true })
+    const worktree = { path: wtPath, branch: 'kettu/shared-feat', base: 'main', baseOid: BASE_OID }
+
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [worktreeRecord('claude-1', 'claude-code', repo, worktree)],
+    })
+    await store.flush()
+
+    const dual = makeDualAgents()
+    const createWorktree = vi.fn()
+    const prepareWorktree = vi.fn()
+    const { sessions } = manager(
+      {},
+      {
+        agents: dual.agents as never,
+        worktrees: {
+          create: createWorktree as never,
+          prepare: prepareWorktree as never,
+          isIntact: async () => true,
+        },
+      },
+    )
+    await sessions.load()
+
+    const mainPrep = await sessions.prepare({ agentId: 'codex', projectPath: repo }, 'win-1')
+    const codex = await sessions.create(
+      {
+        agentId: 'codex',
+        projectPath: repo,
+        preparedId: mainPrep.id,
+        worktree: { path: wtPath },
+        prompt: [{ type: 'text', text: 'Review Claude Code edits in this worktree' }],
+      },
+      'win-1',
+    )
+
+    expect(codex.id).not.toBe(mainPrep.id)
+    expect(codex.agentId).toBe('codex')
+    expect(codex.parentId).toBeNull()
+    expect(codex.worktree).toMatchObject({
+      path: wtPath,
+      branch: 'kettu/shared-feat',
+      base: 'main',
+      state: 'ready',
+    })
+    expect(createWorktree).not.toHaveBeenCalled()
+    expect(prepareWorktree).not.toHaveBeenCalled()
+    expect(dual.newSession.mock.calls.at(-1)).toEqual(['codex', wtPath])
+    expect(
+      sessions
+        .worktreeUsers(wtPath)
+        .map((u) => u.id)
+        .sort(),
+    ).toEqual(['claude-1', codex.id].sort())
+    await vi.waitFor(() => expect(dual.prompt).toHaveBeenCalledTimes(1))
+    await sessions.flush()
+  })
+
+  it('rejects worktree: { path } when worktreeUsers is empty, wrong project, removed, gone, missing, or setup-failed', async () => {
+    const repoA = path.join(dir, 'repo-a')
+    const repoB = path.join(dir, 'repo-b')
+    const wtRemoved = path.join(dir, 'wt-removed')
+    const wtGone = path.join(dir, 'wt-gone')
+    const wtMissing = path.join(dir, 'wt-missing')
+    const wtFailed = path.join(dir, 'wt-failed')
+    const wtOtherProject = path.join(dir, 'wt-other-project')
+    const wtUnknown = path.join(dir, 'wt-unknown')
+    await Promise.all([
+      mkdir(repoA, { recursive: true }),
+      mkdir(repoB, { recursive: true }),
+      mkdir(wtRemoved, { recursive: true }),
+      mkdir(wtGone, { recursive: true }),
+      mkdir(wtFailed, { recursive: true }),
+      mkdir(wtOtherProject, { recursive: true }),
+      mkdir(wtUnknown, { recursive: true }),
+    ])
+
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [
+        worktreeRecord('s-removed', 'claude-code', repoA, {
+          path: wtRemoved,
+          branch: 'kettu/removed',
+          base: 'main',
+          baseOid: BASE_OID,
+          removed: 'worktree',
+        }),
+        worktreeRecord('s-gone', 'claude-code', repoA, {
+          path: wtGone,
+          branch: 'kettu/gone',
+          base: 'main',
+          baseOid: BASE_OID,
+          removed: 'branch',
+        }),
+        worktreeRecord('s-missing', 'claude-code', repoA, {
+          path: wtMissing,
+          branch: 'kettu/missing',
+          base: 'main',
+          baseOid: BASE_OID,
+        }),
+        worktreeRecord('s-failed', 'claude-code', repoA, {
+          path: wtFailed,
+          branch: 'kettu/failed',
+          base: 'main',
+          baseOid: BASE_OID,
+          pending: true,
+        }),
+        worktreeRecord('s-other', 'claude-code', repoB, {
+          path: wtOtherProject,
+          branch: 'kettu/other',
+          base: 'main',
+          baseOid: BASE_OID,
+        }),
+      ],
+    })
+    await store.flush()
+
+    const dual = makeDualAgents()
+    const { sessions } = manager(
+      {},
+      {
+        agents: dual.agents as never,
+        worktrees: { isIntact: async () => true },
+      },
+    )
+    await sessions.load()
+
+    await expect(
+      sessions.create({ agentId: 'codex', projectPath: repoA, worktree: { path: wtUnknown } }),
+    ).rejects.toMatchObject({ code: 'not_found' })
+
+    await expect(
+      sessions.create({ agentId: 'codex', projectPath: repoA, worktree: { path: wtOtherProject } }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+
+    await expect(
+      sessions.create({ agentId: 'codex', projectPath: repoA, worktree: { path: wtRemoved } }),
+    ).rejects.toMatchObject({ code: 'restricted' })
+
+    await expect(
+      sessions.create({ agentId: 'codex', projectPath: repoA, worktree: { path: wtGone } }),
+    ).rejects.toMatchObject({ code: 'restricted' })
+
+    await expect(
+      sessions.create({ agentId: 'codex', projectPath: repoA, worktree: { path: wtFailed } }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+
+    // wtMissing does not exist on disk -> rejected and existing session marked missing.
+    await expect(
+      sessions.create({ agentId: 'codex', projectPath: repoA, worktree: { path: wtMissing } }),
+    ).rejects.toMatchObject({ code: 'not_found' })
+    expect(sessions.summary('s-missing').worktree?.state).toBe('missing')
+
+    // Scratch and sub-session requests with worktree: { path } are rejected.
+    await expect(
+      sessions.create({ agentId: 'codex', projectPath: null, worktree: { path: wtOtherProject } }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(
+      sessions.create({
+        agentId: 'codex',
+        projectPath: repoB,
+        parentId: 's-other',
+        worktree: { path: wtOtherProject },
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(dual.newSession).not.toHaveBeenCalled()
+  })
+
+  it('keeps the existing worktree intact when starting the second session fails, and ref-counts deletion and removal cleanly', async () => {
+    const repo = path.join(dir, 'repo-refcount')
+    const wtPath = path.join(dir, 'wt-refcount')
+    await mkdir(repo, { recursive: true })
+    await mkdir(wtPath, { recursive: true })
+    const worktree = { path: wtPath, branch: 'kettu/refcount', base: 'main', baseOid: BASE_OID }
+
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [worktreeRecord('claude-1', 'claude-code', repo, worktree)],
+    })
+    await store.flush()
+
+    const inspection: WorktreeInspection = {
+      exists: true,
+      branchExists: true,
+      head: BASE_OID,
+      uncommitted: 0,
+      unpushed: 0,
+      merged: false,
+    }
+    const stop = vi.fn()
+    const remove = vi.fn(async () => ({ branchDeleted: false }))
+
+    // 1. Failing startNew on an existing worktree must NOT stop or discard it.
+    const failingDual = makeDualAgents({ failCodex: true })
+    const failingMgr = manager(
+      {},
+      {
+        agents: failingDual.agents as never,
+        worktrees: { inspect: async () => inspection, stop, remove, isIntact: async () => true },
+      },
+    )
+    await failingMgr.sessions.load()
+    await expect(
+      failingMgr.sessions.create({
+        agentId: 'codex',
+        projectPath: repo,
+        worktree: { path: wtPath },
+      }),
+    ).rejects.toThrow(/codex failed to start/)
+    expect(stop).not.toHaveBeenCalled()
+    expect(remove).not.toHaveBeenCalled()
+    expect(failingMgr.sessions.summary('claude-1').worktree?.state).toBe('ready')
+    failingMgr.sessions.shutdown()
+
+    // 2. Two sessions sharing one worktree: inspectWorktree reports the other session in `others`.
+    const dual = makeDualAgents()
+    const { sessions } = manager(
+      {},
+      {
+        agents: dual.agents as never,
+        worktrees: { inspect: async () => inspection, stop, remove, isIntact: async () => true },
+      },
+    )
+    await sessions.load()
+    const codex1 = await sessions.create({
+      agentId: 'codex',
+      projectPath: repo,
+      worktree: { path: wtPath },
+    })
+    expect((await sessions.inspectWorktree('claude-1')).others).toEqual([codex1.id])
+    expect((await sessions.inspectWorktree(codex1.id)).others).toEqual(['claude-1'])
+
+    // Deleting claude-1 leaves the worktree untouched for codex1, whose `others` drops to [].
+    await sessions.delete('claude-1')
+    expect(remove).not.toHaveBeenCalled()
+    expect(sessions.summary(codex1.id).worktree?.state).toBe('ready')
+    expect((await sessions.inspectWorktree(codex1.id)).others).toEqual([])
+
+    // Adding a second Codex session and removing the worktree while one session remains marks BOTH removed
+    // and rejects subsequent `sessions.create({ worktree: { path } })`.
+    const codex2 = await sessions.create({
+      agentId: 'codex',
+      projectPath: repo,
+      worktree: { path: wtPath },
+    })
+    expect((await sessions.inspectWorktree(codex1.id)).others).toEqual([codex2.id])
+    await sessions.removeWorktree(codex1.id, 'keep', inspection)
+    expect(remove).toHaveBeenCalledTimes(1)
+    expect(sessions.summary(codex1.id).worktree?.state).toBe('removed')
+    expect(sessions.summary(codex2.id).worktree?.state).toBe('removed')
+    await expect(
+      sessions.create({ agentId: 'claude-code', projectPath: repo, worktree: { path: wtPath } }),
+    ).rejects.toMatchObject({ code: 'restricted' })
+    await sessions.flush()
+  })
+})

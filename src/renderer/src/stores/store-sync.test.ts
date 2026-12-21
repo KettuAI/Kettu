@@ -26675,4 +26675,218 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
     })
   })
+
+  describe('existing worktree session menu, tray selection, and submit/retry lifecycle (#5763)', () => {
+    const makeCreatedSummary = (
+      id: string,
+      projectPath: string,
+      agentId: AgentId = 'codex',
+    ): SessionSummary => ({
+      id,
+      agentId,
+      projectPath,
+      scratch: false,
+      acpSessionId: null,
+      status: 'ready',
+      title: `Session ${id}`,
+      createdAt: 100,
+      updatedAt: 200,
+      parentId: null,
+      origin: 'user',
+      attention: 'none',
+      permissionCount: 0,
+      archivedAt: null,
+      pinnedAt: null,
+      routine: null,
+      description: null,
+      missing: false,
+      branch: null,
+      pr: null,
+      cache: null,
+      model: null,
+    })
+
+    const makeCreatedSnapshot = (
+      id: string,
+      projectPath: string,
+      agentId: AgentId = 'codex',
+    ): SessionSnapshot => {
+      const snap = makeSnapshot(id, 1)
+      return {
+        ...snap,
+        session: {
+          ...snap.session,
+          id,
+          agentId,
+          projectPath,
+        },
+      }
+    }
+
+    const settlePendingRetry = async (predicate: () => boolean): Promise<void> => {
+      for (let i = 0; i < 40; i += 1) {
+        await flushMicrotasks()
+        if (predicate()) return
+      }
+    }
+
+    it('places newInWorktree after fork in sessionMenuGroups when enabled and hides it on older hosts', async () => {
+      const { sessionMenuGroups } = await import('@renderer/features/sidebar/session-menu-model')
+      const summary = {
+        status: 'ready' as const,
+        parentId: null,
+        origin: 'user' as const,
+        pr: null,
+      }
+
+      const withForkAndWorktree = sessionMenuGroups(summary, {
+        canFork: true,
+        local: true,
+        terminal: true,
+        resume: false,
+        worktree: true,
+        newInWorktree: true,
+        removeWorktree: true,
+      })
+      const rowForkGroup = withForkAndWorktree.find((group) => group.includes('fork'))
+      expect(rowForkGroup).toBeDefined()
+      expect(rowForkGroup!.indexOf('newInWorktree')).toBeGreaterThan(rowForkGroup!.indexOf('fork'))
+      expect(rowForkGroup).toEqual(['fork', 'forkSame', 'newInWorktree', 'newSubSession'])
+
+      // Still offered for agents without forkSession capability.
+      const withoutFork = sessionMenuGroups(summary, {
+        canFork: false,
+        local: true,
+        terminal: true,
+        resume: false,
+        worktree: true,
+        newInWorktree: true,
+      })
+      expect(withoutFork.flat()).toContain('newInWorktree')
+
+      // Hidden on older hosts (newInWorktree: false).
+      const olderHost = sessionMenuGroups(summary, {
+        canFork: true,
+        local: true,
+        terminal: true,
+        resume: false,
+        worktree: true,
+        newInWorktree: false,
+      })
+      expect(olderHost.flat()).not.toContain('newInWorktree')
+
+      // Hidden on sub-sessions even if flag were passed.
+      const subSession = sessionMenuGroups(
+        { ...summary, parentId: 'parent-1' },
+        {
+          canFork: true,
+          local: true,
+          terminal: true,
+          resume: false,
+          worktree: true,
+          newInWorktree: true,
+        },
+      )
+      expect(subSession.flat()).not.toContain('newInWorktree')
+    })
+
+    it('pre-selects an existing worktree via openNewSessionInWorktree, allows switching away and back, and restores on failed create', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const pendingMod = await import('./pending-sessions')
+      const viewMod = await import('./view')
+      const layoutMod = await import('@renderer/features/split/layout')
+      const worktreeChoiceMod = await import('./worktree-choice')
+      const workflowChoiceMod =
+        await import('@renderer/features/session/new-session/workflow-choice')
+
+      const projectPath = '/repo/shared-wt'
+      const wtPath = '/repo/shared-wt-worktrees/feat-x'
+
+      // Even if workflow mode was active on this project, openNewSessionInWorktree returns to chat mode.
+      workflowChoiceMod.chooseNewSessionMode(projectPath, 'workflow')
+      actionsMod.openNewSessionInWorktree(projectPath, { path: wtPath, branch: 'kettu/feat-x' })
+
+      expect(workflowChoiceMod.useWorkflowChoice.getState().modes[projectPath]).toBe('chat')
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().existing[projectPath]).toEqual({
+        path: wtPath,
+        branch: 'kettu/feat-x',
+      })
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().manual[projectPath]).toBe('existing')
+
+      // Switching to local or new worktree keeps the pre-selected worktree listed so the user can switch back.
+      worktreeChoiceMod.chooseWhere(projectPath, 'local')
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().manual[projectPath]).toBe('local')
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().existing[projectPath]).toEqual({
+        path: wtPath,
+        branch: 'kettu/feat-x',
+      })
+      worktreeChoiceMod.chooseExistingWhere(projectPath)
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().manual[projectPath]).toBe('existing')
+
+      // Submitting with worktree: { path } preserves it on failure and retries cleanly.
+      const paneId = layoutMod.focusedPane(viewMod.useViewStore.getState().layout).id
+      const createCalls: HostParams<'sessions.create'>[] = []
+      const retryDone = deferred<SessionSummary>()
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'sessions.create') {
+          createCalls.push(params as HostParams<'sessions.create'>)
+          if (createCalls.length === 1) {
+            return Promise.reject(new Error('temporary error'))
+          }
+          return retryDone.promise
+        }
+        if (method === 'sessions.snapshot') {
+          return Promise.resolve(makeCreatedSnapshot('sess-shared-2', projectPath))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await actionsMod.createSession(
+        'codex',
+        projectPath,
+        null,
+        [{ type: 'text', text: 'Work alongside Claude Code' }],
+        null,
+        null,
+        paneId,
+        { path: wtPath },
+      )
+
+      expect(createCalls).toHaveLength(1)
+      expect(createCalls[0]).toMatchObject({
+        agentId: 'codex',
+        projectPath,
+        worktree: { path: wtPath },
+      })
+      // Failure restores both existing and manual so the draft keeps the pre-selected worktree.
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().existing[projectPath]).toEqual({
+        path: wtPath,
+        branch: 'kettu/feat-x',
+      })
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().manual[projectPath]).toBe('existing')
+
+      const failedPending = pendingMod.pendingForPane(
+        pendingMod.usePendingSession.getState(),
+        paneId,
+      )
+      expect(failedPending?.worktree).toEqual({ path: wtPath })
+
+      actionsMod.retryPendingSession(failedPending!.id)
+      await settlePendingRetry(() => createCalls.length === 2)
+      expect(createCalls[1]?.worktree).toEqual({ path: wtPath })
+
+      retryDone.resolve(makeCreatedSummary('sess-shared-2', projectPath))
+      await settlePendingRetry(() => !pendingMod.hasPendingSessions())
+
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().existing[projectPath]).toBeUndefined()
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().manual[projectPath]).toBeUndefined()
+
+      // Ordinary newSession() clears any stale pre-selected existing worktree.
+      actionsMod.openNewSessionInWorktree(projectPath, { path: wtPath, branch: 'kettu/feat-x' })
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().existing[projectPath]).toBeDefined()
+      actionsMod.newSession(projectPath)
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().existing[projectPath]).toBeUndefined()
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().manual[projectPath]).toBeUndefined()
+    })
+  })
 })

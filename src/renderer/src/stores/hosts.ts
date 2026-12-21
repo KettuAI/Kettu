@@ -16,6 +16,7 @@ import {
   type WslRoute,
 } from '@shared/remote/hosts'
 import { resolveLocalHostNameCommit } from '@shared/settings-draft-input'
+import { hostAdvertisesExistingWorktree } from '@shared/existing-worktree'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
@@ -24,6 +25,7 @@ import { useSettingsStore } from './settings'
 import { mergeStructural } from './settings-store'
 import { reattachTerminals } from './terminals'
 import { ONLINE_HOSTS, THIS_COMPUTER, useViewStore } from './view'
+import { useWebHostStore } from './web-host'
 
 /** What the window shows of another host this computer connects to. */
 export interface OtherHost {
@@ -455,6 +457,51 @@ export function useTerminalAllowed(projectPath: string | null): boolean {
   const hostId = projectPath ? hostOfPath(projectPath) : null
   // Read again on each change of the status, which the set follows.
   return useHostsStore((s) => (s.status, projectPath !== null && allowsTerminal(hostId)))
+}
+
+/**
+ * Whether `hostId` advertises `SESSION_EXISTING_WORKTREE_FEATURE` so `sessions.create` accepts
+ * `worktree: { path }`. Local desktop host always supports it; older remote/web hosts hide the UI.
+ */
+export function hostSupportsExistingWorktree(hostId: string | null): boolean {
+  const webConn = isWeb ? useWebHostStore.getState().host?.connection : undefined
+  const remoteHosts = useHostsStore.getState().status?.hosts?.map((host) => ({
+    id: host.id,
+    online: host.connection.state === 'online',
+    features: host.connection.state === 'online' ? host.connection.features : undefined,
+  }))
+  return hostAdvertisesExistingWorktree({
+    isWeb,
+    hostId,
+    webOnline: webConn?.state === 'online',
+    webFeatures: webConn?.state === 'online' ? webConn.features : undefined,
+    remoteHosts,
+  })
+}
+
+/** Reactive subscription to whether `hostId` supports starting a new session on an existing worktree. */
+export function useHostSupportsExistingWorktree(hostId: string | null): boolean {
+  const webSupports = useWebHostStore((state) => {
+    if (!isWeb || hostId !== null) return false
+    const conn = state.host?.connection
+    return hostAdvertisesExistingWorktree({
+      isWeb: true,
+      hostId: null,
+      webOnline: conn?.state === 'online',
+      webFeatures: conn?.state === 'online' ? conn.features : undefined,
+    })
+  })
+  const remoteSupports = useHostsStore((state) => {
+    if (hostId === null) return false
+    const remoteHosts = state.status?.hosts?.map((host) => ({
+      id: host.id,
+      online: host.connection.state === 'online',
+      features: host.connection.state === 'online' ? host.connection.features : undefined,
+    }))
+    return hostAdvertisesExistingWorktree({ isWeb, hostId, remoteHosts })
+  })
+  if (hostId === null) return isWeb ? webSupports : true
+  return remoteSupports
 }
 
 function mergeHostsStatus(prev: HostsStatus | null, incoming: HostsStatus): HostsStatus {

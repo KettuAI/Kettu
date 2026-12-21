@@ -971,6 +971,7 @@
     "menu": "Remove worktree…",
     "forkNew": "Fork in a new worktree",
     "forkSame": "Fork in the same worktree",
+    "newSession": "New session in this worktree",
     "removeTitle": "Delete worktree for “{{title}}”?",
     "afterArchive": "The session is archived and no other session uses it. The conversation stays.",
     "afterDelete": "No other session uses it. The session is deleted either way.",

@@ -877,6 +877,7 @@
     "menu": "删除工作树…",
     "forkNew": "复制到新工作树",
     "forkSame": "复制到当前工作树",
+    "newSession": "在此工作树新建会话",
     "removeTitle": "删除「{{title}}」的工作树？",
     "afterArchive": "会话已归档，也没有别的会话在用它；对话会一直保留。",
     "afterDelete": "没有别的会话在用它；无论删不删工作树，会话都会删除。",

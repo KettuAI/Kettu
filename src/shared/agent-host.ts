@@ -2064,6 +2064,10 @@ export interface RetrySwitchAgentParams {
 }
 
 /** Every request the agent host accepts, keyed by method name. */
+/** `sessions.create`'s worktree choice: a new worktree cut from `base`, or an existing one by `path`. */
+export type SessionCreateWorktree =
+  { base: string; branch?: string; repositories?: string[] } | { path: string }
+
 export interface HostContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
@@ -2570,7 +2574,8 @@ export interface HostContract {
       preparedId?: string
       // A new worktree, cut from `base`, to work in; `branch` is the user's name for its branch,
       // and `repositories` lists selected source repository roots for multi-repository projects.
-      worktree?: { base: string; branch?: string; repositories?: string[] }
+      // Or `{ path }` to start a new session in an existing active worktree.
+      worktree?: SessionCreateWorktree
       // A role to start as, by its `ref`: its instructions go to the agent with the session.
       role?: string
       // Optional explicit session title (used by remote Bot work dispatches).

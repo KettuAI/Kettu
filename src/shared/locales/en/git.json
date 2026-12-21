@@ -513,6 +513,9 @@
     "recent": "Recent",
     "default": "default",
     "inWorktree": "in a worktree",
+    "back": "Back",
+    "openWorktreeSession": "Open its session",
+    "newSessionInWorktree": "New session there",
     "newBranch": "New branch from here…",
     "create": "Create {{name}} from here",
     "checkedOutIn": "{{branch}} is checked out in {{folder}}"

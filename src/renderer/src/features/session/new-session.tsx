@@ -53,6 +53,13 @@ import {
 } from '@shared/workflow'
 import { fastValueFromConfig } from '@shared/workflow-fast'
 import {
+  isUsableExistingWorktree,
+  resolveWorktreeTrayState,
+  runningSessionsInWorktree,
+  sameWorktreeFolder,
+  type ExistingWorktreeSelection,
+} from '@shared/existing-worktree'
+import {
   classifyEmptyMultiRepoWorktree,
   isWorktreeEligible,
   normalizeProjectNewSessionWorkspace,
@@ -130,7 +137,13 @@ import {
   sameRepoPath,
 } from '@renderer/stores/project-repos'
 import { useHostDefaultAgent, useHostNewSessionWorkspace } from '@renderer/stores/host-scope'
-import { isAway, shownHosts, useOtherHost, useOtherHosts } from '@renderer/stores/hosts'
+import {
+  isAway,
+  shownHosts,
+  useHostSupportsExistingWorktree,
+  useOtherHost,
+  useOtherHosts,
+} from '@renderer/stores/hosts'
 import {
   activeProjects,
   findProjectForSession,
@@ -144,9 +157,12 @@ import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { useTasksStore } from '@renderer/stores/tasks'
 import {
   branchHold,
+  chooseExistingWhere,
   chooseWhere,
+  clearExistingWorktree,
   keepDefaultRepositories,
   keepWorktreeSettings,
+  selectExistingWorktree,
   useWorktreeChoice,
   worktreeRequest,
 } from '@renderer/stores/worktree-choice'
@@ -769,11 +785,57 @@ function DraftComposer({
 
   const globalWorkspacePolicy = useHostNewSessionWorkspace(hostId)
   const projectWorkspaceOverride = normalizeProjectNewSessionWorkspace(project?.worktreeDefault)
+  const hostSupportsExistingWorktree = useHostSupportsExistingWorktree(hostId)
   const manualWhere = useWorktreeChoice((s) =>
     workingPath ? (s.manual[workingPath] ?? null) : null,
   )
+  const storedExistingWorktree = useWorktreeChoice((s) =>
+    workingPath ? (s.existing[workingPath] ?? null) : null,
+  )
   const rememberedWhere = useWorktreeChoice((s) =>
     workingPath ? (s.remembered[workingPath] ?? null) : null,
+  )
+  const liveExisting = useSessionsStore(
+    useShallow((s) => {
+      if (
+        !storedExistingWorktree ||
+        !hostSupportsExistingWorktree ||
+        parent ||
+        inScratch ||
+        workflowMode
+      ) {
+        return { path: null as string | null, branch: null as string | null, running: 0 }
+      }
+      const all = Object.values(s.byId)
+      const matched = all.filter(
+        (item) =>
+          !item.prepared &&
+          item.worktree?.path &&
+          sameWorktreeFolder(item.worktree.path, storedExistingWorktree.path),
+      )
+      if (matched.length === 0) {
+        return { path: null as string | null, branch: null as string | null, running: 0 }
+      }
+      const usable =
+        matched.find(
+          (item) => item.archivedAt === null && isUsableExistingWorktree(item.worktree),
+        ) ?? matched.find((item) => isUsableExistingWorktree(item.worktree))
+      if (!usable?.worktree) {
+        return { path: null as string | null, branch: null as string | null, running: 0 }
+      }
+      return {
+        path: usable.worktree.path,
+        branch: usable.worktree.branch,
+        running: runningSessionsInWorktree(all, usable.worktree.path),
+      }
+    }),
+  )
+  const liveExistingSelection = useMemo<ExistingWorktreeSelection | null>(
+    () =>
+      liveExisting.path !== null && liveExisting.branch !== null
+        ? { path: liveExisting.path, branch: liveExisting.branch }
+        : null,
+    [liveExisting.path, liveExisting.branch],
   )
   const [taskManualWhere, setTaskManualWhere] = useState<{
     path: string
@@ -813,20 +875,39 @@ function DraftComposer({
     multiRepoWorktree,
     repoCandidateCount: repoCandidates.length,
   })
+  const standardManualWhere: WorkspaceWhere | null =
+    manualWhere === 'local' || manualWhere === 'worktree' ? manualWhere : null
   const desiredWhere = resolveDesiredNewSessionWorkspace({
-    manualSelection: manualWhere,
+    manualSelection: standardManualWhere,
     projectOverride: projectWorkspaceOverride,
     globalPolicy: globalWorkspacePolicy,
     rememberedChoice: rememberedWhere,
   })
-  const effectiveWhere = resolveNewSessionWorkspace({
+  const fallbackWhere = resolveNewSessionWorkspace({
     eligible: worktreeEligible,
-    manualSelection: manualWhere,
+    manualSelection: standardManualWhere,
     projectOverride: projectWorkspaceOverride,
     globalPolicy: globalWorkspacePolicy,
     rememberedChoice: rememberedWhere,
   })
+  const worktreeTrayState = resolveWorktreeTrayState({
+    existing: liveExistingSelection,
+    manual: manualWhere,
+    fallbackWhere,
+    hostSupportsExistingWorktree,
+  })
+  const effectiveWhere = worktreeTrayState.effectiveWhere
+  const activeExistingWorktree = worktreeTrayState.activeExisting
+  const listedExistingWorktree = worktreeTrayState.listedExisting
   const whereWorktree = effectiveWhere === 'worktree'
+  const whereExisting = effectiveWhere === 'existing' && activeExistingWorktree !== null
+  const existingRunningCount = whereExisting ? liveExisting.running : 0
+  const showWorktreeMenu =
+    !parent &&
+    !inScratch &&
+    !workflowMode &&
+    !!workingPath &&
+    (worktreeEligible || listedExistingWorktree !== null)
   const handleChangeWhere = useCallback(
     (next: WorkspaceWhere) => {
       if (!workingPath) return
@@ -838,6 +919,17 @@ function DraftComposer({
       })
     },
     [workingPath, projectWorkspaceOverride, globalWorkspacePolicy],
+  )
+  const handleSelectExistingWorktree = useCallback(() => {
+    if (!workingPath) return
+    chooseExistingWhere(workingPath)
+  }, [workingPath])
+  const handlePickExistingWorktree = useCallback(
+    (selection: ExistingWorktreeSelection) => {
+      if (!workingPath) return
+      selectExistingWorktree(workingPath, selection)
+    },
+    [workingPath],
   )
   const noWorktreeRepos =
     worktreeEligible && multiRepoWorktree && whereWorktree && selectedWorktreeRepos.length === 0
@@ -1438,8 +1530,26 @@ function DraftComposer({
       let resolvedCandidates = repoCandidates
       let resolvedSelectedRepos = selectedWorktreeRepos
       let resolvedBaseRepo = worktreeBaseRepo
-      let sendWhere: WorkspaceWhere = effectiveWhere
+      let sendWhere: WorkspaceWhere = fallbackWhere
       let fallbackReason: WorktreeFallbackReason | null = null
+
+      if (!structurallyIneligible && whereExisting && activeExistingWorktree) {
+        displacedRef.current = null
+        void startNewSession(
+          activeAgentId,
+          projectPath,
+          content,
+          options,
+          preparedId,
+          { path: activeExistingWorktree.path },
+          role?.ref ?? null,
+          hostId,
+          paneId,
+          { draft: draftKey, text: baseText },
+          providerArg,
+        )
+        return
+      }
 
       if (!structurallyIneligible && desiredWhere === 'worktree') {
         if (multiRepoWorktree) {
@@ -1738,6 +1848,7 @@ function DraftComposer({
 
   const chooseHost = (next: string | null) => {
     if (sending.current) return
+    if (workingPath) clearExistingWorktree(workingPath)
     const first = activeProjects(projects).find((p) => hostOfPath(p.path) === next && !p.missing)
     const nextPath = first?.path ?? null
     switchTarget(buildHostTargetChange(next, nextPath), () => chooseNewSessionHost(next, nextPath))
@@ -1745,6 +1856,7 @@ function DraftComposer({
 
   const chooseProject = (nextPath: string | null, nextHost?: string | null) => {
     if (sending.current) return
+    if (workingPath && nextPath !== workingPath) clearExistingWorktree(workingPath)
     switchTarget(buildProjectTargetChange(nextPath, nextHost), () =>
       chooseNewSessionProject(nextPath, nextHost),
     )
@@ -1752,6 +1864,7 @@ function DraftComposer({
 
   const chooseBot = (nextBotId: string) => {
     if (sending.current) return
+    if (workingPath) clearExistingWorktree(workingPath)
     switchTarget(buildBotTargetChange(nextBotId), () => chooseNewSessionBot(nextBotId))
   }
 
@@ -1972,8 +2085,22 @@ function DraftComposer({
         <ThemeRegionBackground region="composer" />
         <ChatComposer
           top={
-            (workflowMode && taskPath && selection) || stash.items.length > 0 ? (
+            (workflowMode && taskPath && selection) ||
+            stash.items.length > 0 ||
+            existingRunningCount > 0 ? (
               <>
+                {existingRunningCount > 0 && (
+                  <div
+                    role="status"
+                    data-slot="worktree-running-warning"
+                    className="flex items-start gap-1.75 px-3 py-2 text-meta text-warning"
+                  >
+                    <Glyph icon={Alert02Icon} size={13} className="mt-0.5 shrink-0" />
+                    <span className="min-w-0">
+                      {t('worktree.folderRunningWarning', { count: existingRunningCount })}
+                    </span>
+                  </div>
+                )}
                 {workflowMode && taskPath && selection && (
                   <WorkflowComposerCap
                     hostId={hostId}
@@ -2235,12 +2362,15 @@ function DraftComposer({
                       plainRoot={plainProjectRoot}
                       repoCandidates={repoCandidates}
                     />
-                  ) : worktreeEligible && workingPath ? (
+                  ) : showWorktreeMenu && workingPath ? (
                     <WorktreeMenu
                       projectPath={workingPath}
                       status={gitStatus}
                       where={effectiveWhere}
                       onChangeWhere={handleChangeWhere}
+                      existingWorktree={listedExistingWorktree}
+                      onSelectExistingWorktree={handleSelectExistingWorktree}
+                      onPickExistingWorktree={handlePickExistingWorktree}
                       ownerProjectPath={project?.path}
                       multiRepo={multiRepoWorktree}
                       plainRoot={plainProjectRoot}
@@ -2310,12 +2440,13 @@ function DraftComposer({
               selectedRepoCount={selectedWorktreeRepos.length}
             />
           ) : (
-            worktreeEligible &&
+            showWorktreeMenu &&
             workingPath && (
               <WorktreeNote
                 projectPath={workingPath}
                 status={gitStatus}
                 where={effectiveWhere}
+                existingWorktree={activeExistingWorktree}
                 multiRepo={multiRepoWorktree}
                 selectedRepoCount={selectedWorktreeRepos.length}
               />

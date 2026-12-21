@@ -17,6 +17,7 @@ import {
   type HostMethod,
   type HostParams,
   type PinnedSessionSortMode,
+  type SessionCreateWorktree,
   type SessionPinScope,
   type SideChatImageInput,
 } from '@shared/agent-host'
@@ -950,12 +951,15 @@ function repositoryPaths(
   return [...new Set(paths)]
 }
 
-/** `sessions.create`'s new worktree: where it is cut from, branch name, and selected repositories. */
-function worktreeRequest(
-  value: unknown,
-  platform: Platform,
-): { base: string; branch?: string; repositories?: string[] } {
+/** `sessions.create`'s worktree request: a new worktree cut from `base`, or an existing one by `path`. */
+function worktreeRequest(value: unknown, platform: Platform): SessionCreateWorktree {
   const o = fields(value)
+  if (o.path !== undefined) {
+    if (o.base !== undefined || o.branch !== undefined || o.repositories !== undefined) {
+      throw invalidParams('worktree.path cannot be combined with base, branch, or repositories')
+    }
+    return { path: absolutePath(o, 'path', platform) }
+  }
   const branch = o.branch === undefined ? undefined : checkWorktreeBranch(string(o, 'branch', 100))
   const repositories =
     o.repositories === undefined ? undefined : repositoryPaths(o, 'repositories', platform, false)

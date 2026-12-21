@@ -10,6 +10,7 @@ export function clonePendingWorktree(
   worktree: PendingSessionWorktree | null | undefined,
 ): PendingSessionWorktree | null {
   if (!worktree) return null
+  if ('path' in worktree) return { path: worktree.path }
   return {
     base: worktree.base,
     ...(worktree.branch !== undefined ? { branch: worktree.branch } : {}),

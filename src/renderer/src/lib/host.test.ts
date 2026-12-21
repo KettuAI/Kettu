@@ -671,6 +671,18 @@ describe('project update and multi-folder host path qualification', () => {
       },
     })
 
+    const existingWorktreeParams = {
+      agentId: 'codex' as const,
+      projectPath: onHost(HOST_A, '/work/ws'),
+      worktree: { path: onHost(HOST_A, '/work/ws-worktrees/ws-feat') },
+    }
+    expect(routeOf('sessions.create', existingWorktreeParams)).toBe(HOST_A)
+    expect(toHost('sessions.create', existingWorktreeParams, 0)).toEqual({
+      agentId: 'codex',
+      projectPath: '/work/ws',
+      worktree: { path: '/work/ws-worktrees/ws-feat' },
+    })
+
     const created = fromHost(HOST_A, 'sessions.create', {
       id: 's-wt-1',
       agentId: 'codex',

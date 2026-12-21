@@ -214,11 +214,20 @@ import { emitAppEvent } from './events'
 import { goneHosts, hostListed } from './host-sessions'
 import { withAutomaticNavigation } from './navigation-context'
 import {
+  clearExistingWorktree,
   clearManualWhere,
+  selectExistingWorktree,
+  setExistingWorktree,
   setManualWhere,
   useWorktreeChoice,
   writeSlug,
+  type ExistingWorktreeSelection,
 } from '@renderer/stores/worktree-choice'
+import {
+  chooseNewSessionMode,
+  useWorkflowChoice,
+} from '@renderer/features/session/new-session/workflow-choice'
+import { isExistingWorktreeRequest } from '@shared/existing-worktree'
 
 export {
   usePendingSession,
@@ -258,7 +267,30 @@ export function newSession(
   noProject = false,
   hostId?: string | null,
 ): void {
-  openNewSession(...newSessionStart(projectPath, noProject, hostId))
+  const start = newSessionStart(projectPath, noProject, hostId)
+  if (!start[2]) {
+    const targetProject =
+      start[0] ??
+      useViewStore.getState().newSessionDraft?.projectPath ??
+      useViewStore.getState().projectPath
+    if (targetProject !== null) clearExistingWorktree(targetProject)
+  }
+  openNewSession(...start)
+}
+
+/**
+ * Opens New session in `projectPath` (switching out of workflow mode if active) with an existing
+ * live worktree pre-selected so any agent and model can be chosen on that worktree.
+ */
+export function openNewSessionInWorktree(
+  projectPath: string,
+  worktree: ExistingWorktreeSelection,
+): void {
+  selectExistingWorktree(projectPath, worktree)
+  if (useWorkflowChoice.getState().modes[projectPath] === 'workflow') {
+    chooseNewSessionMode(projectPath, 'chat')
+  }
+  openNewSession(...newSessionStart(projectPath, false))
 }
 
 /**
@@ -491,13 +523,20 @@ export async function createSession(
   // 记录本次发起时的临时选项与 worktree slug 快照，防止并发新建下一个会话后被误清。
   const submittedPicks = picksOf(useAgentOptionsStore.getState(), hostId, agentId)
   const picksSnapshot = submittedPicks ? { ...submittedPicks } : null
-  const submittedSlug = requestedWorktree ? useWorktreeChoice.getState().slug : null
+  const isNewWorktreeRequest =
+    requestedWorktree !== null && !isExistingWorktreeRequest(requestedWorktree)
+  const submittedSlug = isNewWorktreeRequest ? useWorktreeChoice.getState().slug : null
   // Clear a one-off composer workspace override on submit so the next new session returns to its
   // default policy; restore it below if session creation fails.
   const submittedManualWhere =
     !parentId && projectPath ? (useWorktreeChoice.getState().manual[projectPath] ?? null) : null
+  const submittedExistingWorktree =
+    !parentId && projectPath ? (useWorktreeChoice.getState().existing[projectPath] ?? null) : null
   if (!parentId && projectPath && submittedManualWhere !== null) {
     clearManualWhere(projectPath, submittedManualWhere)
+  }
+  if (!parentId && projectPath && submittedExistingWorktree !== null) {
+    clearExistingWorktree(projectPath, submittedExistingWorktree.path)
   }
   // 若本次显式指定了服务商或切回官方，跳过默认预热句柄，由后端按实际参数新建。
   const effectivePreparedId = provider !== undefined ? null : preparedId
@@ -559,7 +598,7 @@ export async function createSession(
     sessionStarted(hostId, agentId, summary.id, effectivePreparedId)
     if (role && useRoleChoice.getState().ref === role) roleStarted()
     if (
-      requestedWorktree &&
+      isNewWorktreeRequest &&
       submittedSlug !== null &&
       useWorktreeChoice.getState().slug === submittedSlug
     ) {
@@ -625,6 +664,14 @@ export async function createSession(
       removePendingSession(pendingId)
     }
   } catch (error) {
+    if (
+      !parentId &&
+      projectPath &&
+      submittedExistingWorktree !== null &&
+      useWorktreeChoice.getState().existing[projectPath] === undefined
+    ) {
+      setExistingWorktree(projectPath, submittedExistingWorktree)
+    }
     if (
       !parentId &&
       projectPath &&
