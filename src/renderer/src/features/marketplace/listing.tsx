@@ -322,7 +322,7 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
                 loading={busy || Boolean(installing && installing.phase !== 'failed')}
                 onClick={() => installOnHost(scope.hostId)}
               >
-                {t('row.install')}
+                {t(oauthFlow(entry.spec) ? 'get.verb.connect' : 'get.verb.install')}
               </Button>
             )}
             <Dropdown

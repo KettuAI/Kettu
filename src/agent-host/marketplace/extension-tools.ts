@@ -19,6 +19,7 @@ import {
   type MarketSkill,
   type SkillSource,
 } from '@shared/marketplace'
+import { asksBeforeGetting, skillTrust } from '@shared/marketplace-get'
 import {
   missingSettings,
   permissionRisk,
@@ -141,12 +142,12 @@ export const EXTENSION_TOOLS: Tool[] = [
     description:
       'Installs one Kettu Plugin, Skill, or Theme per call. ' +
       `${PROMPT_INJECTION_GUARD} ` +
-      'Low-risk Marketplace items (themes, trusted catalog/Marketplace skills, content-only Tier 1 ' +
-      'plugins, and official normal-permission Tier 2 sandbox plugins) install directly with inline ' +
-      'Undo in interactive sessions when Strict permissions is off. Plugins containing MCP servers, ' +
-      'caution/high permissions, community scripts, Tier 3 native binaries, external GitHub/local ' +
-      'sources, or calls under Strict permissions / read-only / plan / delegated sessions always ' +
-      `wait for a confirmation card. Never passes secrets. ${WAITS}`,
+      'Low-risk Marketplace items (themes, skills from a trusted source without allowed-tools, and ' +
+      'content-only Tier 1 plugins) install directly with inline Undo in interactive sessions when ' +
+      'Strict permissions is off. Skills with allowed-tools or from the community, plugins with a ' +
+      'script or MCP servers, Tier 3 native binaries, external GitHub/local sources, or calls under ' +
+      'Strict permissions / read-only / plan / delegated sessions always wait for a confirmation ' +
+      `card. Never passes secrets. ${WAITS}`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -1359,11 +1360,13 @@ export class ExtensionTools {
     const hasElevatedPerm = permissions.some((p) => p.risk !== 'normal')
     const isExternal = pluginSource.kind !== 'kettu'
 
-    // Tiered security boundary:
-    // - External GitHub/local, Tier 3 native, any MCP server, Tier 2 w/ caution/high or community script -> ALWAYS confirm.
-    // - Marketplace Tier 1 content-only, or Official Tier 2 with ALL normal permissions -> direct + Undo when directAccess is true.
-    const alwaysAsk =
-      isExternal || isNative || hasMcp || (hasScript && (!listingOfficial || hasElevatedPerm))
+    const alwaysAsk = asksBeforeGetting({
+      kind: 'plugin',
+      source: pluginSource.kind,
+      native: isNative,
+      script: hasScript,
+      mcp: hasMcp,
+    })
     // The session's mode when the tool was called decides, even if it changes while a card waits.
     const fullAccess = this.deps.fullAccess?.(sessionId) === true
     const canDirect = fullAccess || (!alwaysAsk && this.deps.directAccess(sessionId))
@@ -1531,10 +1534,15 @@ export class ExtensionTools {
           )
         }
         skillSource = { kind: 'catalog', id }
-        alwaysAsk = false
         const entryTrust: ExtensionTrust =
           entry.trust ?? (entry.official ? 'official' : 'community')
         const entryTools = entry.allowedTools ?? []
+        alwaysAsk = asksBeforeGetting({
+          kind: 'skill',
+          source: 'catalog',
+          trust: skillTrust(entry),
+          allowedTools: entryTools.length,
+        })
         preview = {
           kind: 'skill',
           installedId: null,
@@ -1545,7 +1553,7 @@ export class ExtensionTools {
           trust: entryTrust,
           sourceKind: 'catalog',
           sourceLabel: cat.repository,
-          risk: 'low',
+          risk: alwaysAsk ? 'caution' : 'low',
           agents,
           ...(entryTools.length > 0 ? { allowedTools: entryTools } : {}),
         }
@@ -1579,7 +1587,12 @@ export class ExtensionTools {
           )
         }
         skillSource = { kind: 'kettu', id: listingId }
-        alwaysAsk = false
+        alwaysAsk = asksBeforeGetting({
+          kind: 'skill',
+          source: 'kettu',
+          trust: skillTrust(found.listing),
+          allowedTools: 0,
+        })
         preview = {
           kind: 'skill',
           installedId: null,
@@ -1595,7 +1608,7 @@ export class ExtensionTools {
                 : 'community',
           sourceKind: 'kettu',
           sourceLabel: `@${found.listing.handle}/${found.listing.slug}`,
-          risk: 'low',
+          risk: alwaysAsk ? 'caution' : 'low',
           agents,
         }
       }

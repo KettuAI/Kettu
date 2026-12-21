@@ -1480,3 +1480,17 @@
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
+
+/* What an uninstall takes with it, and how Undo works. */
+.mx-removes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mx-removes__undo {
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--thread-muted);
+}

@@ -21,12 +21,12 @@ import { useHostName } from '@renderer/stores/window-host'
 import {
   cancelConnect,
   connectServer,
-  disconnectServer,
   dismissConnect,
   openPage,
   opensBrowserOnHost,
   reopenConnect,
 } from './actions'
+import { useSignOut } from './sign-out'
 import { useConnectFlow, useConnection } from './hooks'
 import { oauthFlow } from './model'
 import { onSignInRequest, signInRequested, takeSignInRequest } from './sign-in-request'
@@ -108,6 +108,7 @@ export function McpConnectionStage({
   const connection = useConnection(server.id)
   const [reopening, setReopening] = useState(false)
   const [copiedAndOpened, setCopiedAndOpened] = useState(false)
+  const signOut = useSignOut(server, connection?.state === 'connected' ? connection.account : null)
 
   const kind = oauthFlow(server.spec)
   const host = serverHostOf(server)
@@ -347,13 +348,10 @@ export function McpConnectionStage({
           </div>
         </div>
         <div className="mx-row__end">
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => void disconnectServer(scope, server)}
-          >
+          <Button size="sm" variant="secondary" onClick={signOut.ask}>
             {t('mcp.signOut')}
           </Button>
+          {signOut.dialog}
         </div>
       </div>
     )
@@ -390,13 +388,12 @@ export function McpConnectionStage({
           </div>
           <div className="mx-conn-stage__acts">
             {isExpired && (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => void disconnectServer(scope, server)}
-              >
-                {t('mcp.signOut')}
-              </Button>
+              <>
+                <Button size="sm" variant="secondary" onClick={signOut.ask}>
+                  {t('mcp.signOut')}
+                </Button>
+                {signOut.dialog}
+              </>
             )}
             <Button
               size="sm"

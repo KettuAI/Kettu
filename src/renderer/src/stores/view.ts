@@ -490,6 +490,8 @@ interface ViewStore {
   archivedFilter: ArchivedFilterNavigation | null
   /** 当前展示的 Bot 配置中心标签页（非持久化）。 */
   botManage: { botId: string; page: BotManageTab } | null
+  /** The Bot whose settings open with its avatar picker open, until they do. Not persisted. */
+  botAvatarPick: string | null
   /** The side panel the shown Bot page uses: its main chat's once it has one. */
   botPagePanel: { botId: string; panel: string } | null
   /** The shortcuts dialog, over whatever the window shows. Not persisted. */
@@ -678,6 +680,7 @@ export const useViewStore = create<ViewStore>()(() => ({
   settings: { open: false, section: null, item: null },
   archivedFilter: null,
   botManage: null,
+  botAvatarPick: null,
   botPagePanel: null,
   shortcutsOpen: false,
   searchOpen: false,
@@ -2868,6 +2871,16 @@ export function openBotManage(botId: string, page: BotManagePage = 'brain'): voi
     },
     { leavesMain },
   )
+}
+
+/** Opens a Bot's settings with its avatar picker open, as after an avatar pack is installed. */
+export function openBotAvatarPicker(botId: string): void {
+  openBotManage(botId, 'brain')
+  useViewStore.setState({ botAvatarPick: botId })
+}
+
+export function clearBotAvatarPick(): void {
+  useViewStore.setState((s) => (s.botAvatarPick === null ? s : { botAvatarPick: null }))
 }
 
 export function closeBotManage(): void {

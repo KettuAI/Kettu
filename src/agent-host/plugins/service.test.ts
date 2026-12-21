@@ -99,7 +99,13 @@ async function host(
   const market = { version: '1.0.0', files: packageFiles() }
   const counted: string[] = []
   // What the host is told of a plugin's settings and removal, and the secrets its store holds.
-  const told = { removed: [] as string[], settings: [] as string[], secrets: [] as string[] }
+  const told = {
+    removed: [] as string[],
+    settings: [] as string[],
+    secrets: [] as string[],
+    keptSecrets: [] as string[],
+    purged: [] as string[],
+  }
   const skills = new MarketSkillsService({
     userDataPath: dir,
     file: skillsCatalogFile(dir, log),
@@ -184,9 +190,13 @@ async function host(
     }),
     count: (id, version, reason) => counted.push(`${reason} ${id} ${version}`),
     secretsSet: () => told.secrets,
-    removed: async (id) => {
+    removed: async (id, removal) => {
       told.removed.push(id)
+      if (removal?.keepSecrets) told.keptSecrets.push(id)
       await options.onRemoved?.(id)
+    },
+    purged: (id) => {
+      told.purged.push(id)
     },
     settingChanged: (id, key) => {
       told.settings.push(`${id}:${key}`)
@@ -483,6 +493,46 @@ describe('installing a plugin', () => {
     expect(await h.plugins.resources('commands')).toEqual([])
     expect(existsSync(path.join(h.plugins.root, plugin.id))).toBe(false)
     await expect(h.plugins.uninstall(plugin.id)).rejects.toMatchObject({ code: 'not_found' })
+  })
+
+  it('keeps an undoable uninstall, which Undo brings back with every item as it was', async () => {
+    const h = await host()
+    const { plugin } = await installFolder(h)
+    const skillId = plugin.kept.skills[0]!
+    h.settings.skills = h.settings.skills.map((skill) =>
+      skill.id === skillId ? { ...skill, agents: ['codex'], on: false } : skill,
+    )
+    await h.plugins.uninstall(plugin.id, { undoable: true })
+    expect(h.settings).toEqual({ skills: [], servers: [] })
+    expect(await h.plugins.list()).toEqual([])
+    expect(await h.library.list()).toEqual([])
+    // Its folder and secrets wait for Undo, listed so a restarted host still removes them.
+    expect(existsSync(path.join(h.plugins.root, plugin.id))).toBe(true)
+    expect(h.told.keptSecrets).toEqual([plugin.id])
+    expect(h.told.purged).toEqual([])
+    expect(h.saved()?.pendingRemovals).toContain(plugin.id)
+    expect(h.plugins.restorable(plugin.id)).toBe(true)
+
+    const back = await h.plugins.restore(plugin.id)
+    expect(back).toMatchObject({ id: plugin.id, kept: { skills: plugin.kept.skills } })
+    expect(h.settings.skills.find((skill) => skill.id === skillId)).toMatchObject({
+      agents: ['codex'],
+      on: false,
+    })
+    expect(h.settings.servers.map((server) => server.id)).toEqual(plugin.kept.servers)
+    expect(await h.library.list()).toHaveLength(1)
+    expect(h.saved()?.pendingRemovals ?? []).not.toContain(plugin.id)
+    expect(h.plugins.restorable(plugin.id)).toBe(false)
+    await expect(h.plugins.restore(plugin.id)).rejects.toMatchObject({ code: 'conflict' })
+  })
+
+  it('restores nothing after an uninstall that is not undoable', async () => {
+    const h = await host()
+    const { plugin } = await installFolder(h)
+    await h.plugins.uninstall(plugin.id)
+    expect(h.told.keptSecrets).toEqual([])
+    expect(h.plugins.restorable(plugin.id)).toBe(false)
+    await expect(h.plugins.restore(plugin.id)).rejects.toMatchObject({ code: 'conflict' })
   })
 
   it('leaves nothing of a first install that fails', async () => {
@@ -1093,6 +1143,35 @@ describe('updating a plugin', () => {
     // A later version without the script goes in as any update does.
     next(h, '1.2.0', packageFiles())
     expect((await h.plugins.checkUpdates())[0]).toMatchObject({ revision: '1.2.0', held: null })
+  })
+
+  it('keeps a skipped update where it can be restored, until a newer one comes', async () => {
+    const { h, id } = await installed()
+    next(h, '1.1.0', packageFiles(main, script))
+    await h.plugins.checkUpdates()
+    expect(await h.plugins.declineUpdate(id)).toMatchObject({
+      held: null,
+      skippedUpdate: { version: '1.1.0', revision: '1.1.0', held: { script: true } },
+    })
+    expect((await h.plugins.checkUpdates())[0]).toMatchObject({
+      held: null,
+      skippedUpdate: { revision: '1.1.0' },
+    })
+    // Restored, it waits again as it did before it was skipped.
+    expect(await h.plugins.restoreUpdate(id)).toMatchObject({
+      revision: '1.0.0',
+      held: { revision: '1.1.0', script: true },
+      skippedUpdate: null,
+    })
+    expect((await h.plugins.checkUpdates())[0]).toMatchObject({ held: { revision: '1.1.0' } })
+    await expect(h.plugins.restoreUpdate(id)).rejects.toMatchObject({ code: 'conflict' })
+    // Skipped again, a newer version is offered as usual and the skip is done with.
+    await h.plugins.declineUpdate(id)
+    next(h, '1.2.0', packageFiles(main, script))
+    expect((await h.plugins.checkUpdates())[0]).toMatchObject({
+      held: { revision: '1.2.0' },
+      skippedUpdate: null,
+    })
   })
 
   it('asks again when the update grew after it was shown', async () => {

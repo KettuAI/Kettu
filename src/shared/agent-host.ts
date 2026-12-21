@@ -2474,6 +2474,8 @@ export interface HostContract {
   'market.skillUsage': { params: void; result: MarketSkillUsageResult }
   // Rolls back a recently updated Skill to its previous version on disk.
   'market.rollBackSkill': { params: { id: string }; result: MarketSkill }
+  /** Takes back a skill removed in the last minutes, as it was, while its files are kept. */
+  'market.restoreSkill': { params: { id: string }; result: MarketSkill }
   // 读取 Kettu 内置 kettu-* 技能列表、启停状态及文件内容。
   'market.builtinSkills': { params: void; result: BuiltinSkillsResult }
   // 列出当前主机各 Agent 终端 CLI 目录的受管 Skills 软链同步状态。
@@ -3131,8 +3133,10 @@ export interface HostContract {
   // servers go into settings.marketplace marked with the plugin, its workflows into the library.
   'plugins.install': { params: { token: string }; result: InstalledKettuPlugin }
   'plugins.discard': { params: { token: string }; result: void }
-  // Removes the plugin with every item it brought.
-  'plugins.uninstall': { params: { pluginId: string }; result: void }
+  // Removes the plugin with every item it brought. An undoable uninstall keeps its folder, data
+  // and secrets for a while, so plugins.restore brings it back as it was.
+  'plugins.uninstall': { params: { pluginId: string; undoable?: boolean }; result: void }
+  'plugins.restore': { params: { pluginId: string }; result: InstalledKettuPlugin }
   'plugins.setEnabled': {
     params: { pluginId: string; enabled: boolean }
     result: InstalledKettuPlugin
@@ -3169,7 +3173,10 @@ export interface HostContract {
   }
   // The user's answer to an update that waits: install it, or stay on the version in place.
   'plugins.applyUpdate': { params: { pluginId: string }; result: InstalledKettuPlugin }
+  // Skips the version that waits: it is not offered again until restoreUpdate, and a newer one
+  // is offered as usual.
   'plugins.declineUpdate': { params: { pluginId: string }; result: InstalledKettuPlugin }
+  'plugins.restoreUpdate': { params: { pluginId: string }; result: InstalledKettuPlugin }
   // Goes back to the version before the last update.
   'plugins.rollBack': { params: { pluginId: string }; result: InstalledKettuPlugin }
   // A view of a plugin that is on, as its script gives it now. A script that fails, hangs or
@@ -5036,6 +5043,7 @@ export const HOST_METHODS = [
   'market.checkSkillUpdates',
   'market.skillUsage',
   'market.rollBackSkill',
+  'market.restoreSkill',
   'market.builtinSkills',
   'market.skillTerminal',
   'market.setSkillTerminal',
@@ -5305,6 +5313,7 @@ export const HOST_METHODS = [
   'plugins.install',
   'plugins.discard',
   'plugins.uninstall',
+  'plugins.restore',
   'plugins.setEnabled',
   'plugins.setSetting',
   'plugins.setSecret',
@@ -5314,6 +5323,7 @@ export const HOST_METHODS = [
   'plugins.checkUpdates',
   'plugins.applyUpdate',
   'plugins.declineUpdate',
+  'plugins.restoreUpdate',
   'plugins.rollBack',
   'plugins.viewData',
   'plugins.viewAction',

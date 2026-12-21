@@ -2024,6 +2024,7 @@
     "notDevelopment": "只有从文件夹添加的插件能重新加载。",
     "noUpdate": "这个插件没有等着的更新。",
     "noPrevious": "这个插件没有可以退回的上一个版本。",
+    "noRestore": "这个插件没有能恢复的东西。",
     "noSetting": "这个插件没有可设置的 {{key}}。",
     "channelTitle": {
       "permission": "有请求等你回复",
@@ -2185,6 +2186,7 @@
     "noDescription": "技能 {{name}} 没有描述",
     "sameName": "技能名 {{name}} 已被 {{path}} 使用",
     "notInCatalog": "{{id}} 不在技能目录里",
+    "noRestore": "这个技能留着的那一份已经没了，恢复不了。",
     "noSuchSkill": "目录里没有技能 {{name}}",
     "needsGithub": "请提供 github.com 上的仓库，或仓库里的某个文件夹",
     "noSkillFile": "{{url}} 里没有 {{file}}",

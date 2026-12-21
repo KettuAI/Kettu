@@ -392,7 +392,7 @@ export function ThemeListingPage({
         actions={
           <>
             {preview ? (
-              <Button disabled>{t('marketplace:row.install')}</Button>
+              <Button disabled>{t('marketplace:get.verb.use')}</Button>
             ) : installed ? (
               scope.hostId === null ? (
                 <>
@@ -418,7 +418,7 @@ export function ThemeListingPage({
                       loading={action.busy === 'use'}
                       onClick={() => void action.useTheme()}
                     >
-                      {t('marketplace:themes.home.useTheme')}
+                      {t('marketplace:get.verb.use')}
                     </Button>
                   )}
                 </>
@@ -434,9 +434,9 @@ export function ThemeListingPage({
                 variant="secondary"
                 disabled={action.cloudOff}
                 loading={action.busy === 'install'}
-                onClick={() => void action.install({ use: false })}
+                onClick={() => void action.install()}
               >
-                {t('marketplace:row.install')}
+                {t('marketplace:get.verb.use')}
               </Button>
             )}
             {overflowItems.length > 0 && (

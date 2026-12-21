@@ -569,6 +569,24 @@ export class MemoryService {
     })
   }
 
+  /**
+   * Puts back the routing an undone uninstall reset, only while it is still `expected`, the
+   * routing the reset left: a change made since wins.
+   */
+  restoreProviders(
+    expected: MemoryProvidersConfig,
+    before: MemoryProvidersConfig,
+  ): Promise<boolean> {
+    return this.exclusive(async () => {
+      if (!memoryProvidersEqual(this.providers, expected)) return false
+      const next = normalizeMemoryProvidersConfig(before)
+      await this.persistSettings({ providers: next })
+      this.providers = next
+      this.changed()
+      return true
+    })
+  }
+
   /** Returns the memory layers currently routed to `pluginId` (for uninstall impact previews). */
   activeLayersForPlugin(pluginId: string): MemoryLayer[] {
     const layers: MemoryLayer[] = []

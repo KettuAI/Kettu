@@ -601,7 +601,7 @@ describe('ExtensionTools: install_extension security matrix', () => {
             kind: 'skill',
             slug: 'market-skill',
             name: 'Market Skill',
-            official: false,
+            official: true,
           }),
           server: null,
           bundle: null,
@@ -627,6 +627,62 @@ describe('ExtensionTools: install_extension security matrix', () => {
 
     await h.tools.undo(h.recorded[0]!.restore)
     expect(h.getSkills().some((s) => s.id === 'anthropics/skills:pdf')).toBe(false)
+  })
+
+  it('ALWAYS asks for a skill with allowed-tools or from the community', async () => {
+    const catalogEntry = {
+      id: 'anthropics/skills:git',
+      name: 'git',
+      description: 'Git skill',
+      publisher: 'Anthropic',
+      official: true,
+      trust: 'official' as const,
+      category: 'development' as const,
+      repository: 'https://github.com/anthropics/skills',
+      path: 'skills/git',
+      version: 'abc',
+      license: 'MIT',
+      allowedTools: ['Bash(git:*)'],
+    }
+    const h = createHarness({
+      directAccess: true,
+      decision: 'decline',
+      skillCatalog: [
+        catalogEntry,
+        {
+          ...catalogEntry,
+          id: 'someone/skills:notes',
+          name: 'notes',
+          official: false,
+          trust: 'community',
+          allowedTools: [],
+        },
+      ],
+      listings: {
+        [SKILL_ID]: {
+          state: 'listed',
+          listing: makeListing({
+            id: SKILL_ID,
+            kind: 'skill',
+            slug: 'market-skill',
+            name: 'Market Skill',
+            official: false,
+          }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+    })
+
+    await h.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'skill', id: 'anthropics/skills:git' })
+    expect(h.asked).toHaveLength(1)
+    await h.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'skill', id: 'someone/skills:notes' })
+    expect(h.asked).toHaveLength(2)
+    await h.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'skill', id: SKILL_ID })
+    expect(h.asked).toHaveLength(3)
+    expect(h.recorded).toHaveLength(0)
+    expect(h.getSkills()).toHaveLength(0)
   })
 
   it('ALWAYS pops confirmation card for external GitHub URL and local folder skills', async () => {
@@ -764,9 +820,10 @@ describe('ExtensionTools: install_extension security matrix', () => {
     expect(h.discarded).toContain('tok-mcp')
   })
 
-  it('installs Official Tier 2 sandbox script plugin with only normal permissions directly + Undo', async () => {
+  it('ALWAYS asks for an official Tier 2 sandbox script plugin, even with only normal permissions', async () => {
     const h = createHarness({
       directAccess: true,
+      decision: 'decline',
       listings: {
         [PLUGIN_ID]: {
           state: 'listed',
@@ -791,9 +848,10 @@ describe('ExtensionTools: install_extension security matrix', () => {
 
     const res = await h.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'plugin', id: PLUGIN_ID })
     expect(res.isError).toBeUndefined()
-    expect(h.asked).toHaveLength(0)
-    expect(h.recorded).toHaveLength(1)
-    expect(h.getPlugins()).toHaveLength(1)
+    expect(h.asked).toHaveLength(1)
+    expect(h.recorded).toHaveLength(0)
+    expect(h.getPlugins()).toHaveLength(0)
+    expect(h.discarded).toContain('tok-t2-normal')
   })
 
   it('ALWAYS asks for Official Tier 2 plugin with caution/high permission OR community Tier 2 script', async () => {

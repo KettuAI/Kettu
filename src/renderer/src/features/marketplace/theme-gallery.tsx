@@ -256,6 +256,7 @@ function MarketplaceThemeGalleryCard({
   modes: readonly ('light' | 'dark')[]
 }) {
   const { t, i18n } = useTranslation('marketplace')
+  const scope = useHostScope()
   const name = communityName(item, i18n.language)
   const publisher = formatPublisherLabel(item.handle, item.official)
   const installsLabel = useInstallsLabel()
@@ -336,18 +337,27 @@ function MarketplaceThemeGalleryCard({
                 onClick={() => void action.install({ update: true })}
               />
             ) : action.installed ? (
-              <GetPill
-                state="done"
-                label={t('listing.installed')}
-                ariaLabel={t('mcp.openNamed', { name })}
-                onClick={open}
-              />
+              scope.hostId === null ? (
+                <GetPill
+                  state={action.busy === 'use' ? 'busy' : 'install'}
+                  label={t('get.verb.use')}
+                  ariaLabel={t('row.action', { action: t('get.verb.use'), name })}
+                  onClick={() => void action.useTheme()}
+                />
+              ) : (
+                <GetPill
+                  state="done"
+                  label={t('listing.installed')}
+                  ariaLabel={t('mcp.openNamed', { name })}
+                  onClick={open}
+                />
+              )
             ) : (
               <GetPill
                 state={action.busy === 'install' ? 'busy' : 'install'}
-                label={action.busy === 'install' ? t('row.installing') : t('row.install')}
-                ariaLabel={t('row.action', { action: t('row.install'), name })}
-                onClick={() => void action.install({ use: false })}
+                label={action.busy === 'install' ? t('row.installing') : t('get.verb.use')}
+                ariaLabel={t('row.action', { action: t('get.verb.use'), name })}
+                onClick={() => void action.install()}
               />
             )}
           </div>

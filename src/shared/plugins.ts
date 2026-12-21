@@ -668,6 +668,19 @@ export interface PluginAvailableUpdate {
   foundAt: number
 }
 
+/**
+ * A version the user chose to skip: it is not offered again until the user restores it, and a
+ * newer one is offered as usual.
+ */
+export interface PluginSkippedUpdate {
+  version: string | null
+  /** The commit or listing version that names it. */
+  revision: string
+  /** What it asked for beyond the installed version, when it waited for that; null otherwise. */
+  held: PluginHeldUpdate | null
+  skippedAt: number
+}
+
 /** A plugin installed on the host. */
 export interface InstalledKettuPlugin {
   id: string
@@ -689,6 +702,8 @@ export interface InstalledKettuPlugin {
   held: PluginHeldUpdate | null
   /** Newer version with no added script or permissions, waiting for manual update when safe auto-update is off. */
   availableUpdate?: PluginAvailableUpdate | null
+  /** The version the user skipped, which `plugins.restoreUpdate` offers again; absent from older hosts. */
+  skippedUpdate?: PluginSkippedUpdate | null
   /** Why the last check for an update failed; null when it did not. */
   updateError: string | null
   /** Its skills left out, since another skill has the name; absent from older hosts. */

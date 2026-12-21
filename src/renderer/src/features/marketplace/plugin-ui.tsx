@@ -22,17 +22,16 @@ import { toHandle, type MarketListing } from '@shared/market-publish'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
 import { Pill, SettingSwitch } from '@renderer/features/settings/controls'
 import {
   useCloudOffHere,
   useMarketplaceCatalogOffHere,
 } from '@renderer/features/settings/use-cloud-off-here'
-import { formatMemoryLayerNames } from '@renderer/features/settings/memory-providers'
 import { mediumAgo } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
+import { resolveHostLabel } from '@renderer/stores/hosts'
 import { useHostScope } from '@renderer/stores/host-scope'
 import type { MarketplaceTab } from '@renderer/stores/view'
 import { useHostAway } from '@renderer/stores/window-host'
@@ -48,6 +47,8 @@ import {
   uninstallPlugin,
 } from './plugin-actions'
 import { Line, PermissionLine, PluginUpdateDialog } from './plugin-install'
+import { RemovesList } from './uninstall-parts'
+import { usePluginRemovedRows } from './uninstall-rows'
 import { openPluginPage } from './plugin-landing'
 import { PluginStateMark } from './plugin-state'
 import {
@@ -356,29 +357,21 @@ export function PluginUninstallDialog({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const locale = currentLocale()
-  const title = pluginTitle(plugin.contents, locale)
-  const activeLayers = plugin.activeMemoryLayers ?? []
-  const layersText =
-    activeLayers.length > 0
-      ? formatMemoryLayerNames(activeLayers, (layer) => t(`plugin.memoryLayer.${layer}`), locale)
-      : ''
+  const title = pluginTitle(plugin.contents, currentLocale())
+  const rows = usePluginRemovedRows(plugin)
   return (
     <ConfirmDialog
       open={open}
       onOpenChange={onOpenChange}
-      title={t('plugin.remove.title', { name: title })}
-      body={t('plugin.remove.body')}
-      note={
-        activeLayers.length > 0 ? (
-          <DialogNote tone="info">
-            {t('plugin.remove.memoryGuard', { layers: layersText })}
-          </DialogNote>
-        ) : undefined
-      }
-      confirm={t('plugin.remove.confirm')}
+      title={t('get.uninstall.title', { name: title })}
+      body={t('get.uninstall.byline', {
+        kind: t('kind.plugin'),
+        host: resolveHostLabel(scope.hostId),
+      })}
+      note={<RemovesList rows={rows} undoNote={t('get.uninstall.undoNote')} />}
+      confirm={t('get.uninstall.confirm')}
       action={async () => {
-        await uninstallPlugin(scope, plugin)
+        await uninstallPlugin(scope, plugin, { undoable: true })
         onRemoved()
       }}
     />

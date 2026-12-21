@@ -51,7 +51,7 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { useHostAway } from '@renderer/stores/window-host'
-import { installServer, installSkill, updateCommunitySkill, updateManagedSkill } from './actions'
+import { installServer, updateCommunitySkill, updateManagedSkill } from './actions'
 import { LocalCatalogOffCard } from './catalog-off-card'
 import { pluginListingKey, useComputerThings, workflowListingKey } from './computer-things'
 import {
@@ -76,6 +76,7 @@ import {
   type SkillScenario,
 } from './discover-model'
 import { buildSearchKindChips, summarizeListDescription } from '@shared/marketplace-discover'
+import { getVerb } from '@shared/marketplace-get'
 import { useBusy, useConnectFlow, useInstalling, useKeptSkill, useMatchedServer } from './hooks'
 import { HostSentence } from './host-tile'
 import { McpInstallDialog } from './install-dialogs'
@@ -104,7 +105,8 @@ import {
 } from './tile-art'
 import { ItemTile } from './tiles'
 import { NativePluginSessionGuardDialog } from './update-dialogs'
-import { addCommunityWorkflow, useListingWorkflow, useWorkflowStanding } from './workflow-actions'
+import { useNativeInstall } from './native-install'
+import { useListingWorkflow, useWorkflowStanding } from './workflow-actions'
 import {
   communityWorkflowDescription,
   communityWorkflowName,
@@ -112,6 +114,7 @@ import {
   workflowName,
 } from './workflow-model'
 import { WorkflowUpdateButton } from './workflows'
+import { catalogSkillGet, getSkill, listingSkillGet } from './skill-get'
 
 const COMMUNITY_KIND_KEY: Record<
   PublishKind,
@@ -546,6 +549,7 @@ function McpDiscoverItem({
   }
 
   const subject = serverSubject(server)
+  const verb = getVerb({ kind: 'mcp', signIn: oauthFlow(server.spec) !== null }, 'row')
 
   return (
     <>
@@ -574,8 +578,8 @@ function McpDiscoverItem({
           ) : (
             <GetPill
               state={working ? 'busy' : 'install'}
-              label={working ? t('row.installing') : t('row.install')}
-              ariaLabel={t('row.action', { action: t('row.install'), name: server.title })}
+              label={working ? t('row.installing') : t(`get.verb.${verb}`)}
+              ariaLabel={t('row.action', { action: t(`get.verb.${verb}`), name: server.title })}
               disabled={offline}
               onClick={handleInstall}
             />
@@ -633,10 +637,7 @@ function SkillDiscoverItem({
       open()
       return
     }
-    void installSkill(scope, { kind: 'catalog', id: skill.id }, 'all', skill.id, {
-      changeAgents: (installedId) =>
-        requestQuickAgents({ kind: 'skill', id: installedId, hostId: scope.hostId }),
-    })
+    void getSkill(scope, catalogSkillGet(skill))
   }
 
   const subject = skillSubject(skill.name, inferSkillScenario(skill))
@@ -857,8 +858,8 @@ function CommunityThemeDiscoverItem({
           scope.hostId === null ? (
             <GetPill
               state={action.busy === 'use' ? 'busy' : 'use'}
-              label={t('themes.home.useTheme')}
-              ariaLabel={t('row.action', { action: t('themes.home.useTheme'), name })}
+              label={t('get.verb.use')}
+              ariaLabel={t('row.action', { action: t('get.verb.use'), name })}
               onClick={() => void action.useTheme()}
             />
           ) : (
@@ -872,9 +873,9 @@ function CommunityThemeDiscoverItem({
         ) : (
           <GetPill
             state={action.busy === 'install' ? 'busy' : 'install'}
-            label={action.busy === 'install' ? t('row.installing') : t('row.install')}
-            ariaLabel={t('row.action', { action: t('row.install'), name })}
-            onClick={() => void action.install({ use: false })}
+            label={action.busy === 'install' ? t('row.installing') : t('get.verb.use')}
+            ariaLabel={t('row.action', { action: t('get.verb.use'), name })}
+            onClick={() => void action.install()}
           />
         )
       }
@@ -1060,12 +1061,7 @@ function CommunitySkillPill({
       label={busy ? t('row.installing') : t('row.install')}
       ariaLabel={t('row.action', { action: t('row.install'), name })}
       disabled={offline}
-      onClick={() =>
-        void installSkill(scope, { kind: 'kettu', id: item.id }, 'all', id, {
-          changeAgents: (installedId) =>
-            requestQuickAgents({ kind: 'skill', id: installedId, hostId: scope.hostId }),
-        })
-      }
+      onClick={() => void getSkill(scope, listingSkillGet(item))}
     />
   )
 }
@@ -1083,7 +1079,6 @@ function CommunityWorkflowPill({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const offline = useHostAway(scope.hostId) !== null
   const added = useListingWorkflow(item.id)
   const standing = scope.useMarketplaceStore((s) => s.communityInstalled?.standings[item.id])
   const busy = useBusy(busyKey('community', item.id))
@@ -1106,10 +1101,9 @@ function CommunityWorkflowPill({
   return (
     <GetPill
       state={busy ? 'busy' : 'install'}
-      label={busy ? t('row.installing') : t('row.install')}
-      ariaLabel={t('row.action', { action: t('row.install'), name })}
-      disabled={offline}
-      onClick={() => void addCommunityWorkflow(scope, item, { tab, stay: true, approve: true })}
+      label={busy ? t('row.installing') : t('get.verb.view')}
+      ariaLabel={t('row.action', { action: t('get.verb.view'), name })}
+      onClick={onOpen}
     />
   )
 }
@@ -1277,46 +1271,26 @@ function NativePluginDiscoverItem({
 }) {
   const { t, i18n } = useTranslation('marketplace')
   const locale = i18n.language
-  const { hasMultipleComputers } = useMarketplaceScopeInfo()
   const chosen = useChosenComputerFacts()
   const [busy, setBusy] = useState(false)
   const [guardOpen, setGuardOpen] = useState(false)
+  const native = useNativeInstall(plugin, chosen.name)
+  const install = native.ask
   const text = nativePluginLocaleText(plugin.manifest, locale)
   const open = () => openMarketplace({ item: nativePluginItemKey(plugin.id), tab })
   const installed = chosen.thisComputer && plugin.installState === 'installed'
   const installing =
     chosen.thisComputer &&
-    (busy || plugin.installState === 'downloading' || plugin.installState === 'verifying')
+    (busy ||
+      native.busy ||
+      plugin.installState === 'downloading' ||
+      plugin.installState === 'verifying')
   const hasUpdate = installed && Boolean(plugin.updateAvailable)
   const runnableOnChosen = canRunOn(chosen, {
     desktopOnly: !plugin.manifest.headless,
     platforms: plugin.manifest.platforms,
     remoteInstallable: false,
   })
-
-  const install = async () => {
-    setBusy(true)
-    try {
-      await window.kettu.nativePlugins.install(plugin.id)
-      const undoAction = {
-        label: t('redesign.toast.undo'),
-        onClick: () => void window.kettu.nativePlugins.uninstall(plugin.id).catch(() => {}),
-      }
-      toast(
-        hasMultipleComputers
-          ? t('multiHost.toast.pluginInstalledOn', { name: text.title, host: chosen.name })
-          : t('nativePlugins.toast.installed', { name: text.title }),
-        undoAction,
-        { tone: 'success' },
-      )
-    } catch (err) {
-      toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
-        tone: 'warning',
-      })
-    } finally {
-      setBusy(false)
-    }
-  }
 
   const update = async () => {
     if ((plugin.activeSessionCount ?? 0) > 0) {
@@ -1412,6 +1386,7 @@ function NativePluginDiscoverItem({
           onOpenChange={setGuardOpen}
         />
       )}
+      {native.dialog}
     </>
   )
 }

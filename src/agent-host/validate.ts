@@ -3744,6 +3744,7 @@ export function createValidators(platform: Platform): Validators {
     },
     'market.skillUsage': none,
     'market.rollBackSkill': (params) => ({ id: string(fields(params), 'id', ID_CHARS) }),
+    'market.restoreSkill': (params) => ({ id: string(fields(params), 'id', ID_CHARS) }),
     'market.builtinSkills': none,
     'market.skillTerminal': none,
     'market.setSkillTerminal': (params) => {
@@ -6447,7 +6448,15 @@ export function createValidators(platform: Platform): Validators {
     'plugins.inspect': (params) => ({ source: pluginSource(fields(params).source, platform) }),
     'plugins.install': pluginToken,
     'plugins.discard': pluginToken,
-    'plugins.uninstall': installedPlugin,
+    'plugins.uninstall': (params) => {
+      const { pluginId } = installedPlugin(params)
+      const { undoable } = fields(params)
+      if (undoable !== undefined && typeof undoable !== 'boolean') {
+        throw invalidParams('undoable must be a boolean')
+      }
+      return undoable === undefined ? { pluginId } : { pluginId, undoable }
+    },
+    'plugins.restore': installedPlugin,
     'plugins.setEnabled': (params) => ({
       ...installedPlugin(params),
       enabled: flag(fields(params), 'enabled'),
@@ -6484,6 +6493,7 @@ export function createValidators(platform: Platform): Validators {
         : installedPlugin(params),
     'plugins.applyUpdate': installedPlugin,
     'plugins.declineUpdate': installedPlugin,
+    'plugins.restoreUpdate': installedPlugin,
     'plugins.rollBack': installedPlugin,
     'plugins.viewData': (params) => ({ ...pluginView(params), params: viewParams(params) }),
     'plugins.viewAction': pluginViewAction,

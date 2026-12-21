@@ -599,11 +599,18 @@ describe('createValidators', () => {
       enabled: false,
     })
     rejects(() => posix['plugins.setEnabled']({ pluginId }))
+    expect(posix['plugins.uninstall']({ pluginId, undoable: true })).toEqual({
+      pluginId,
+      undoable: true,
+    })
+    rejects(() => posix['plugins.uninstall']({ pluginId, undoable: 'yes' }))
     for (const method of [
       'plugins.uninstall',
+      'plugins.restore',
       'plugins.reload',
       'plugins.applyUpdate',
       'plugins.declineUpdate',
+      'plugins.restoreUpdate',
       'plugins.rollBack',
       'plugins.logs',
       'plugins.clearLogs',
