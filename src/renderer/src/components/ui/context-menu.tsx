@@ -8,6 +8,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useOverlayControl } from '@renderer/stores/back-layers'
 import { useOverlayRoot } from '@renderer/stores/overlays'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
+import { MenuScrollThumb, useMenuLook } from '@renderer/components/ui/menu-look'
 
 function ContextMenu({
   open,
@@ -61,6 +62,7 @@ function ContextMenuContent({
 }: ContextMenuPrimitive.Popup.Props &
   Pick<ContextMenuPrimitive.Positioner.Props, 'align' | 'alignOffset' | 'side' | 'sideOffset'>) {
   const protectedContainer = useProtectedContainer()
+  const look = useMenuLook()
   return (
     <ContextMenuPrimitive.Portal container={protectedContainer ?? undefined}>
       <HostPopoverTopLayer>
@@ -74,6 +76,7 @@ function ContextMenuContent({
           <ContextMenuPrimitive.Popup
             data-slot="context-menu-content"
             data-kettu-slot="popover"
+            data-menu-look={look === 'kettu' ? 'kettu' : undefined}
             data-overlay-layer=""
             className={cn(
               'relative z-50 max-h-(--available-height) min-w-40 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-xl bg-popover p-1.25 text-popover-foreground shadow-menu transition-[opacity,transform] duration-(--duration-fast) ease-standard outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
@@ -83,6 +86,7 @@ function ContextMenuContent({
           >
             <GlideHighlight />
             {children}
+            {look === 'kettu' && <MenuScrollThumb />}
           </ContextMenuPrimitive.Popup>
         </ContextMenuPrimitive.Positioner>
       </HostPopoverTopLayer>

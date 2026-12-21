@@ -1,13 +1,27 @@
 import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { visibleBotsForHost } from '@shared/bot-sidebar-dedupe'
-import { botChats, type BotView } from '@shared/bots'
-import { collectGlobalSidebarBots, type GlobalSidebarBotEntry } from '@shared/sidebar-bots'
-import { botsOn, useBotsStore } from '@renderer/stores/bots'
+import { botChats, type BotRequest, type BotView } from '@shared/bots'
+import {
+  collectGlobalSidebarBots,
+  resolveGlobalNewBotTarget,
+  type GlobalSidebarBotEntry,
+} from '@shared/sidebar-bots'
+import { useBotsStore } from '@renderer/stores/bots'
+import { isHostOnline, useOtherHosts } from '@renderer/stores/hosts'
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
-import { activeBotSessionsByBotId, useSessionsStore } from '@renderer/stores/sessions'
+import { activeBotSessionsByBotId, botWorkTrees, useSessionsStore } from '@renderer/stores/sessions'
 import { THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
 import { countHostRunningBots } from './bot-group-model'
+import { folderStatusCounts } from './folder-status'
+
+function inDragOrder(bots: readonly BotView[], order: readonly string[] | undefined): BotView[] {
+  const place = (id: string) => {
+    const at = order?.indexOf(id) ?? -1
+    return at < 0 ? Number.MAX_SAFE_INTEGER : at
+  }
+  return [...bots].sort((a, b) => place(a.id) - place(b.id) || a.createdAt - b.createdAt)
+}
 
 /** Returns deduplicated Bots for `hostId` (plus offline synced backups when away), ordered by local drag order. */
 export function useHostBots(hostId: string | null, away = false): BotView[] {
@@ -15,14 +29,39 @@ export function useHostBots(hostId: string | null, away = false): BotView[] {
   const homes = useBotsStore((s) => s.homes)
   const remoteBotBackups = useConfigSyncStore((s) => s.state?.remoteBotBackups)
   const order = useViewStore((s) => s.botOrder[hostId ?? THIS_COMPUTER])
-  return useMemo(() => {
-    const bots = visibleBotsForHost({ byId, homes, hostId, remoteBotBackups, away })
-    const place = (id: string) => {
-      const at = order?.indexOf(id) ?? -1
-      return at < 0 ? Number.MAX_SAFE_INTEGER : at
-    }
-    return [...bots].sort((a, b) => place(a.id) - place(b.id) || a.createdAt - b.createdAt)
-  }, [byId, homes, hostId, remoteBotBackups, away, order])
+  return useMemo(
+    () => inDragOrder(visibleBotsForHost({ byId, homes, hostId, remoteBotBackups, away }), order),
+    [byId, homes, hostId, remoteBotBackups, away, order],
+  )
+}
+
+/**
+ * The Bots a Bot section lists, in the order its rows show them: merged across `hosts` in the
+ * cross-host order, or host by host in each host's own order.
+ */
+export function useBotSectionEntries(
+  hosts: readonly (string | null)[],
+  away: readonly string[],
+  merged: boolean,
+): GlobalSidebarBotEntry[] {
+  const global = useGlobalBots(hosts, away)
+  const byId = useBotsStore((s) => s.byId)
+  const homes = useBotsStore((s) => s.homes)
+  const remoteBotBackups = useConfigSyncStore((s) => s.state?.remoteBotBackups)
+  const botOrder = useViewStore((s) => s.botOrder)
+  const perHost = useMemo(() => {
+    if (merged) return []
+    return hosts.flatMap((hostId) => {
+      const hostAway = hostId !== null && away.includes(hostId)
+      const bots = visibleBotsForHost({ byId, homes, hostId, remoteBotBackups, away: hostAway })
+      return inDragOrder(bots, botOrder[hostId ?? THIS_COMPUTER]).map((bot) => ({
+        bot,
+        hostId,
+        away: hostAway,
+      }))
+    })
+  }, [merged, hosts, away, byId, homes, remoteBotBackups, botOrder])
+  return merged ? global : perHost
 }
 
 /** Returns merged, deduplicated Bots across `hosts` in cross-host global order. */
@@ -49,85 +88,6 @@ export function useGlobalBots(
       }),
     [hosts, away, byId, homes, remoteBotBackups, globalOrder, hostBotOrders],
   )
-}
-
-/** Subscribes to the live running session count across all online shown hosts' Bots. */
-export function useGlobalBotsRunningCount(
-  hosts: readonly (string | null)[],
-  away: readonly string[],
-): number {
-  const byId = useBotsStore((s) => s.byId)
-  const homes = useBotsStore((s) => s.homes)
-  const requestsById = useBotsStore((s) => s.requestsById)
-  const pendingMain = useBotsStore((s) => s.pendingMain)
-  const pendingChat = useBotsStore((s) => s.pendingChat)
-
-  const onlineBots = useMemo(() => {
-    const awaySet = new Set(away)
-    const bots: BotView[] = []
-    for (const hostId of hosts) {
-      if (hostId !== null && awaySet.has(hostId)) continue
-      bots.push(...visibleBotsForHost({ byId, homes, hostId, away: false }))
-    }
-    return bots
-  }, [hosts, away, byId, homes])
-
-  const pendingCount = useMemo(() => {
-    let count = 0
-    for (const bot of onlineBots) {
-      if (bot.paused) continue
-      if (
-        Boolean(pendingMain?.[bot.id]) ||
-        botChats(bot).some((chat) => !chat.archived && Boolean(pendingChat?.[chat.id]))
-      ) {
-        count++
-      }
-    }
-    return count
-  }, [onlineBots, pendingMain, pendingChat])
-
-  const sessionRunning = useSessionsStore(
-    (s) =>
-      countHostRunningBots({
-        bots: onlineBots,
-        sessionsById: s.byId,
-        requestsById,
-        away: false,
-        activeBotSessionsByBot: activeBotSessionsByBotId(s.byId),
-      }).runningSessions,
-  )
-  return Math.max(sessionRunning, pendingCount)
-}
-
-/** Subscribes to the live running session count for all Bots on `hostId`. */
-export function useHostBotsRunningCount(hostId: string | null, away: boolean): number {
-  const bots = useBotsStore(useShallow((s) => botsOn(s.byId, s.homes, hostId)))
-  const requestsById = useBotsStore((s) => s.requestsById)
-  const pendingCount = useBotsStore((s) => {
-    if (away) return 0
-    let count = 0
-    for (const bot of bots) {
-      if (bot.paused) continue
-      if (
-        Boolean(s.pendingMain?.[bot.id]) ||
-        botChats(bot).some((chat) => !chat.archived && Boolean(s.pendingChat?.[chat.id]))
-      ) {
-        count++
-      }
-    }
-    return count
-  })
-  const sessionRunning = useSessionsStore(
-    (s) =>
-      countHostRunningBots({
-        bots,
-        sessionsById: s.byId,
-        requestsById,
-        away,
-        activeBotSessionsByBot: activeBotSessionsByBotId(s.byId),
-      }).runningSessions,
-  )
-  return Math.max(sessionRunning, pendingCount)
 }
 
 /**
@@ -194,4 +154,73 @@ export function useBotsSectionSummary(
     hasWaiting,
     hasRunning: hasPendingStart || hasRunningSession,
   }
+}
+
+/** The one state a folded Bot's avatar carries in its corner, by priority. */
+export type BotFoldState = 'waiting' | 'failed' | 'running' | 'unread'
+
+const EMPTY_REQUESTS: Record<string, BotRequest> = {}
+
+/**
+ * Each entry's strongest state for the folded Bot avatars: waiting > failed > running > unread;
+ * null when it has none or its computer is offline.
+ */
+export function useBotFoldStates(
+  entries: readonly { bot: BotView; away: boolean }[],
+): readonly (BotFoldState | null)[] {
+  const requestsById = useBotsStore((s) => s.requestsById)
+  const pendingMain = useBotsStore((s) => s.pendingMain)
+  const pendingChat = useBotsStore((s) => s.pendingChat)
+  const requestsByBot = useMemo(() => {
+    const map: Record<string, Record<string, BotRequest>> = {}
+    for (const request of Object.values(requestsById)) {
+      ;(map[request.botId] ??= {})[request.id] = request
+    }
+    return map
+  }, [requestsById])
+  return useSessionsStore(
+    useShallow((s) => {
+      const trees = botWorkTrees(s.byId)
+      const activeByBot = activeBotSessionsByBotId(s.byId)
+      return entries.map(({ bot, away }): BotFoldState | null => {
+        if (away) return null
+        const counts = folderStatusCounts(trees.get(bot.id) ?? [])
+        if (bot.needsYouCount > 0 || (counts?.waiting ?? 0) > 0) return 'waiting'
+        if ((counts?.failed ?? 0) > 0) return 'failed'
+        const pending =
+          Boolean(pendingMain?.[bot.id]) ||
+          botChats(bot).some((chat) => !chat.archived && Boolean(pendingChat?.[chat.id]))
+        const running =
+          !bot.paused &&
+          (pending ||
+            bot.status === 'running' ||
+            bot.activeCount > 0 ||
+            (counts?.running ?? 0) > 0 ||
+            countHostRunningBots({
+              bots: [bot],
+              sessionsById: s.byId,
+              requestsById: requestsByBot[bot.id] ?? EMPTY_REQUESTS,
+              activeBotSessionsByBot: activeByBot,
+            }).runningBots > 0)
+        if (running) return 'running'
+        return bot.unread ? 'unread' : null
+      })
+    }),
+  )
+}
+
+/**
+ * Where a Bot heading's Import Bot… puts the Bot: the only online computer among `hosts`, or the
+ * first online one; undefined when none is online.
+ */
+export function useBotImportHost(hosts: readonly (string | null)[]): string | null | undefined {
+  const others = useOtherHosts()
+  return useMemo(() => {
+    const byId = new Map(others.map((host) => [host.id, host]))
+    const target = resolveGlobalNewBotTarget(hosts, (hostId) =>
+      hostId === null ? true : isHostOnline(byId.get(hostId)?.connection ?? { state: 'offline' }),
+    )
+    if (target.kind === 'none') return undefined
+    return target.kind === 'direct' ? target.hostId : (target.hostIds[0] ?? null)
+  }, [hosts, others])
 }

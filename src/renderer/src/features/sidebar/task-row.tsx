@@ -11,14 +11,13 @@ import {
   type ReactNode,
 } from 'react'
 import {
+  Archive01Icon,
   ArrowDown01Icon,
   ArrowRight01Icon,
   BubbleChatIcon,
   Copy01Icon,
   LinkSquare02Icon,
   MoreHorizontalIcon,
-  PinIcon,
-  PinOffIcon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { AnimatePresence, motion, useReducedMotionConfig } from 'motion/react'
@@ -55,13 +54,13 @@ import { useStepTitleParts } from '@renderer/features/tasks/use-step-title'
 import { TaskCard } from '@renderer/features/tasks/task-card'
 import { badgeInUse } from './row-badges'
 import { hasSessionIndicator, joinBackground, rowStatus, type RowStatus } from './row-status'
+import { archiveTask } from '@renderer/features/tasks/actions'
 import {
   CancelTaskDialog,
   DeleteTaskDialog,
   TaskMenuItems,
   TaskTitleField,
 } from '@renderer/features/tasks/task-menu'
-import { updateTask } from '@renderer/features/tasks/actions'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { useTaskSessions, useTaskView } from '@renderer/features/tasks/use-task'
 import { errorMessage } from '@renderer/lib/host'
@@ -89,6 +88,7 @@ import { SessionRow } from './session-row'
 import { cacheGone, useGoneLabel, useSessionCache, type SessionCache } from './session-cache'
 import { RowBody, RowEnd, SessionIndicator } from './session-indicator'
 import { DeleteSessionDialog, SessionMenuItems } from './session-menu'
+import { MenuWhat } from './sidebar-menu-parts'
 import { runSessionMenuAccelerator } from './session-menu-model'
 import { sessionPullRequests } from './session-prs'
 import { INDENT_PAD, NESTED_STEP, ROW_PAD, TREE_LINE_OFFSET } from '@shared/sidebar-tree'
@@ -240,7 +240,8 @@ export const TaskRow = memo(function TaskRow({
       ? { at: task.at, total: task.steps.length }
       : null
   const tabStop = useIsSessionTabStop(task.id, !tabStopDisabled)
-  const pinned = !!task.pinnedAt
+  // Archive is the second tool where the menu offers it, never on a computer that is away.
+  const archiveTool = task.status !== 'running' && task.archivedAt == null && !away
 
   // 无项目文件夹缩进的顶层任务行（paddingLeft 仅 6px，如置顶分组与活动视图）左伸的折角箭头会被侧栏滚动盒裁切，
   // 与 SessionRow 保持一致，改为标题右侧的轻折叠标。
@@ -400,12 +401,15 @@ export const TaskRow = memo(function TaskRow({
 
   const menuItems =
     menuMounted || moreMounted ? (
-      <TaskMenuItems
-        task={task}
-        onRename={rename.menu.onRename}
-        onCancel={() => setCancelling(true)}
-        onDelete={() => setDeleting(true)}
-      />
+      <>
+        <MenuWhat name={task.title} hostId={hostId} />
+        <TaskMenuItems
+          task={task}
+          onRename={rename.menu.onRename}
+          onCancel={() => setCancelling(true)}
+          onDelete={() => setDeleting(true)}
+        />
+      </>
     ) : null
 
   const layoutActive =
@@ -445,7 +449,7 @@ export const TaskRow = memo(function TaskRow({
         className="ui-as-chat-row"
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || undefined}
-        data-has-tools={!rename.renaming ? '2' : undefined}
+        data-has-tools={!rename.renaming ? (archiveTool ? '2' : '1') : undefined}
         data-has-badges={hasBadges || inlineStepsToggle ? '' : undefined}
         data-badge-open={activeBadgeOpen ? '' : undefined}
       >
@@ -534,17 +538,21 @@ export const TaskRow = memo(function TaskRow({
                   </DropdownMenuContent>
                 )}
               </DropdownMenu>
-              <button
-                type="button"
-                tabIndex={-1}
-                aria-label={pinned ? t('sidebar:row.unpin') : t('sidebar:row.pin')}
-                aria-pressed={pinned}
-                title={pinned ? t('sidebar:row.unpin') : t('sidebar:row.pin')}
-                onClick={() => void updateTask(task.id, { pinned: !pinned }).catch(() => {})}
-                className="ui-as-chat-row__tool ui-as-chat-row__pin"
-              >
-                <Glyph icon={pinned ? PinOffIcon : PinIcon} size={14} />
-              </button>
+              {archiveTool && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label={t('sidebar:row.archive')}
+                  title={t('sidebar:row.archive')}
+                  onClick={() => {
+                    setCardOpen(false)
+                    archiveTask(task)
+                  }}
+                  className="ui-as-chat-row__tool ui-as-chat-row__archive"
+                >
+                  <Glyph icon={Archive01Icon} size={14} />
+                </button>
+              )}
             </span>
           </>
         )}
@@ -979,6 +987,7 @@ function NestedSessionRow({
       summary ? (
         <SessionMenuItems
           summary={summary}
+          what
           onNewSubSession={NOOP}
           onDelete={() => setDeleting(true)}
           subagents={subagents}

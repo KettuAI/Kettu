@@ -1,4 +1,4 @@
-import { type CSSProperties, Fragment, useEffect, useRef, useState } from 'react'
+import { type CSSProperties, Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
 import {
   Add01Icon,
   Archive01Icon,
@@ -12,6 +12,7 @@ import {
   Download04Icon,
   FolderOpenIcon,
   FolderPinIcon,
+  GitBranchIcon,
   Layout2ColumnIcon,
   LinkSquare02Icon,
   MessageAdd01Icon,
@@ -146,8 +147,11 @@ import {
   QUICK_DELETE,
   resumeCommand,
   rootSessionIds,
+  rowCopyItems,
+  rowWorktreeItems,
   runSessionMenuAccelerator,
   sessionMenuGroups,
+  sessionPinItems,
   settle,
   SPLIT_ACCELERATORS,
   ARCHIVE_ALONE,
@@ -166,6 +170,7 @@ import { RunningWorkList } from './running-work-list'
 import { dissolveRows } from './row-dust'
 import { markReturning } from './row-exit'
 import { sessionPullRequests } from './session-prs'
+import { MenuWhat } from './sidebar-menu-parts'
 import { SubagentsMenu } from './subagents-menu'
 import { listedSubagents } from './subagents'
 import { sessionFolder } from '@renderer/lib/session-folder'
@@ -225,9 +230,18 @@ export function SessionMenuItems({
   onDelete,
   subagents,
   scripts,
+  what = false,
+  onClose,
 }: {
   summary: SessionSummary
   place?: SessionMenuPlace
+  /** Starts the menu with the session's title and computer, as a sidebar row's menu does. */
+  what?: boolean
+  /**
+   * Closes the menu. Given, the pin keys run from the top level too, though their items sit in the
+   * Pin submenu.
+   */
+  onClose?: () => void
   /** The project's scripts, which the More menu runs and opens the workspace popover to manage. */
   scripts?: { model: SessionWorkspaceModel; onManage: () => void }
   /** Left out where nothing renames the session, which leaves Rename out of the menu. */
@@ -319,10 +333,23 @@ export function SessionMenuItems({
   }, [terminal, summary.projectPath])
 
   const pinScope = sessionPinScope(summary)
+  const pinItems = sessionPinItems(summary)
+  const acceleratorOf = (name: SessionMenuItem) =>
+    name === 'pinProject' && pinScope === 'global' ? PIN_SECONDARY : ACCELERATORS[name]
+  const pin = (name: SessionMenuItem) => {
+    const run =
+      name === 'pinProject'
+        ? pinSession(id, true, 'project')
+        : name === 'pinGlobal'
+          ? pinSession(id, true, 'global')
+          : name === 'unpin'
+            ? pinSession(id, false)
+            : pinSession(id, !summary.pinnedAt)
+    void run.catch((error: unknown) => toast(errorMessage(error)))
+  }
 
-  const item = (name: SessionMenuItem) => {
-    const accelerator =
-      name === 'pinProject' && pinScope === 'global' ? PIN_SECONDARY : ACCELERATORS[name]
+  const item = (name: SessionMenuItem): ReactNode => {
+    const accelerator = acceleratorOf(name)
     const shortcut = accelerator && (
       <DropdownMenuShortcut>{shortcutLabel(accelerator)}</DropdownMenuShortcut>
     )
@@ -373,15 +400,7 @@ export function SessionMenuItems({
         )
       case 'pin':
         return (
-          <DropdownMenuItem
-            key={name}
-            {...props}
-            onClick={() =>
-              void pinSession(id, !summary.pinnedAt).catch((error: unknown) =>
-                toast(errorMessage(error)),
-              )
-            }
-          >
+          <DropdownMenuItem key={name} {...props} onClick={() => pin(name)}>
             {summary.pinnedAt ? <MenuGlyph icon={PinOffIcon} /> : <MenuGlyph icon={PinIcon} />}
             {summary.pinnedAt ? t('row.unpin') : t('row.pin')}
             {shortcut}
@@ -389,15 +408,7 @@ export function SessionMenuItems({
         )
       case 'pinProject':
         return (
-          <DropdownMenuItem
-            key={name}
-            {...props}
-            onClick={() =>
-              void pinSession(id, true, 'project').catch((error: unknown) =>
-                toast(errorMessage(error)),
-              )
-            }
-          >
+          <DropdownMenuItem key={name} {...props} onClick={() => pin(name)}>
             <MenuGlyph icon={FolderPinIcon} />
             {t('row.pinProject')}
             {shortcut}
@@ -405,15 +416,7 @@ export function SessionMenuItems({
         )
       case 'pinGlobal':
         return (
-          <DropdownMenuItem
-            key={name}
-            {...props}
-            onClick={() =>
-              void pinSession(id, true, 'global').catch((error: unknown) =>
-                toast(errorMessage(error)),
-              )
-            }
-          >
+          <DropdownMenuItem key={name} {...props} onClick={() => pin(name)}>
             <MenuGlyph icon={PinIcon} />
             {t('row.pinGlobal')}
             {shortcut}
@@ -421,13 +424,7 @@ export function SessionMenuItems({
         )
       case 'unpin':
         return (
-          <DropdownMenuItem
-            key={name}
-            {...props}
-            onClick={() =>
-              void pinSession(id, false).catch((error: unknown) => toast(errorMessage(error)))
-            }
-          >
+          <DropdownMenuItem key={name} {...props} onClick={() => pin(name)}>
             <MenuGlyph icon={PinOffIcon} />
             {t('row.unpin')}
             {shortcut}
@@ -567,6 +564,82 @@ export function SessionMenuItems({
                 <MenuGlyph icon={SlidersHorizontalIcon} />
                 {t('row.moreOptions')}
               </DropdownMenuItem>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        )
+      case 'pinMenu':
+        return (
+          <Fragment key={name}>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>
+                <MenuGlyph icon={PinIcon} />
+                {t('row.pin')}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent
+                onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
+              >
+                {pinItems.map(item)}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            {/* The pin keys work from the top level as well, through these inert stand-ins. */}
+            {onClose &&
+              pinItems.map((pinItem) => (
+                <span
+                  key={pinItem}
+                  hidden
+                  data-accelerator={acceleratorOf(pinItem)}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    pin(pinItem)
+                    onClose()
+                  }}
+                />
+              ))}
+          </Fragment>
+        )
+      case 'worktreeMenu':
+        return (
+          <DropdownMenuSub key={name}>
+            <DropdownMenuSubTrigger>
+              <MenuGlyph icon={GitBranchIcon} />
+              {t('worktree.worktreeMeta')}
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>{worktreeItems.map(item)}</DropdownMenuSubContent>
+          </DropdownMenuSub>
+        )
+      case 'copyMenu':
+        return (
+          <DropdownMenuSub key={name}>
+            <DropdownMenuSubTrigger>
+              <MenuGlyph icon={Copy01Icon} />
+              {t('rowMenu.copy')}
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              {copyItems.map((copyItem) =>
+                copyItem === 'copyResume' ? (
+                  resume && (
+                    <DropdownMenuItem
+                      key={copyItem}
+                      onClick={() => copyWithToast(resume, t('row.copiedResume'))}
+                    >
+                      <MenuGlyph icon={ComputerTerminal01Icon} />
+                      {t('rowMenu.copyResume')}
+                    </DropdownMenuItem>
+                  )
+                ) : copyItem === 'copySessionId' ? (
+                  <DropdownMenuItem
+                    key={copyItem}
+                    onClick={() =>
+                      copyWithToast(summary.acpSessionId ?? summary.id, t('row.copiedSessionId'))
+                    }
+                  >
+                    <MenuGlyph icon={Copy01Icon} />
+                    {t('rowMenu.copySessionId')}
+                  </DropdownMenuItem>
+                ) : (
+                  item(copyItem)
+                ),
+              )}
             </DropdownMenuSubContent>
           </DropdownMenuSub>
         )
@@ -900,12 +973,25 @@ export function SessionMenuItems({
     canToggleBotWorkVisibility,
     scripts: place === 'more' && scripts !== undefined,
   }
-  return sessionMenuGroups(summary, context).map((group, index) => (
-    <DropdownMenuGroup key={group[0]}>
-      {index > 0 && <DropdownMenuSeparator />}
-      {group.map(item)}
-    </DropdownMenuGroup>
-  ))
+  const worktreeItems = rowWorktreeItems({
+    topLevel: summary.parentId === null && summary.origin !== 'task',
+    canFork,
+    worktree: context.worktree,
+    newInWorktree: context.newInWorktree,
+    removeWorktree: context.removeWorktree,
+  })
+  const copyItems = rowCopyItems({ resume: context.resume, rename: context.rename })
+  return (
+    <>
+      {what && <MenuWhat name={sessionTitle(summary)} hostId={hostId} />}
+      {sessionMenuGroups(summary, context).map((group, index) => (
+        <DropdownMenuGroup key={group[0]}>
+          {index > 0 && <DropdownMenuSeparator />}
+          {group.map(item)}
+        </DropdownMenuGroup>
+      ))}
+    </>
+  )
 }
 
 /**

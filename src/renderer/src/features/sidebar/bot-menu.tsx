@@ -13,7 +13,6 @@ import {
   PencilEdit02Icon,
   PlayIcon,
   Settings02Icon,
-  UnfoldMoreIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
@@ -29,13 +28,7 @@ import { mapWslPathToWindows } from '@shared/wsl-path'
 import {
   DropdownMenuGroup,
   DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { BotChatDeleteDialog, BotChatRenameDialog } from '@renderer/features/bots/bot-chat-dialogs'
@@ -45,14 +38,8 @@ import { errorMessage } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { useBotsStore } from '@renderer/stores/bots'
 import { sessionTitle } from '@renderer/stores/sessions'
+import { openBotEditor, toggleBotExpanded } from '@renderer/stores/view'
 import {
-  openBotEditor,
-  setBotDensity,
-  toggleBotExpanded,
-  type BotSidebarDensity,
-} from '@renderer/stores/view'
-import {
-  BOT_SIDEBAR_DENSITIES,
   botMenuGroups,
   botSubChatMenuGroups,
   isBotMenuItemDisabled,
@@ -61,9 +48,11 @@ import {
   type BotMenuItem,
   type BotSubChatMenuItem,
 } from './bot-menu-model'
+import { MenuWhat } from './sidebar-menu-parts'
 
 /**
- * Bot 行的统一菜单项：基于 Base UI Menu 原语，可同时挂载于右键 ContextMenu 与右侧 `...` DropdownMenu。
+ * A Bot row's menu, the same from its context menu and its More button: first a faint line naming
+ * the Bot and its computer.
  */
 export function BotMenuItems({
   bot,
@@ -71,7 +60,6 @@ export function BotMenuItems({
   away,
   hasMultipleChats,
   expanded,
-  density,
   onRequestDelete,
 }: {
   bot: BotView
@@ -79,7 +67,6 @@ export function BotMenuItems({
   away: boolean
   hasMultipleChats: boolean
   expanded: boolean
-  density: BotSidebarDensity
   onRequestDelete: () => void
 }) {
   const { t } = useTranslation('bots')
@@ -155,10 +142,6 @@ export function BotMenuItems({
             {expanded ? t('sidebar.collapseChats') : t('sidebar.expandChats')}
           </DropdownMenuItem>
         )
-      case 'rowSize':
-        return (
-          <BotSizeSubMenu key={item} value={density} disabled={disabled} onChange={setBotDensity} />
-        )
       case 'showInFileManager':
         return (
           <DropdownMenuItem key={item} disabled={disabled} onClick={handleRevealWorkspace}>
@@ -197,6 +180,7 @@ export function BotMenuItems({
 
   return (
     <>
+      <MenuWhat name={bot.name} hostId={home} />
       {groups.map((group, index) => (
         <DropdownMenuGroup key={group[0]}>
           {index > 0 && <DropdownMenuSeparator />}
@@ -204,65 +188,6 @@ export function BotMenuItems({
         </DropdownMenuGroup>
       ))}
     </>
-  )
-}
-
-/** 侧边栏 Bot 行菜单内的「行尺寸」二级单选子菜单，对齐 Project 菜单的「排序方式」子菜单。 */
-function BotSizeSubMenu({
-  value,
-  disabled,
-  onChange,
-}: {
-  value: BotSidebarDensity
-  disabled: boolean
-  onChange: (next: BotSidebarDensity) => void
-}) {
-  const { t } = useTranslation('bots')
-  return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger disabled={disabled}>
-        <MenuGlyph icon={UnfoldMoreIcon} />
-        {t('sidebar.menu.rowSize')}
-      </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent>
-        <DropdownMenuRadioGroup
-          value={value}
-          onValueChange={(next) => onChange(next as BotSidebarDensity)}
-        >
-          {BOT_SIDEBAR_DENSITIES.map((mode) => (
-            <DropdownMenuRadioItem key={mode} value={mode}>
-              {t(`sidebar.density.${mode}`)}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-      </DropdownMenuSubContent>
-    </DropdownMenuSub>
-  )
-}
-
-/** Bots 分区标题栏的单级尺寸选择菜单，对齐 Pinned 标题栏的 PinnedSortMenuItems。 */
-export function BotSizeMenuItems({
-  value,
-  onChange,
-}: {
-  value: BotSidebarDensity
-  onChange: (next: BotSidebarDensity) => void
-}) {
-  const { t } = useTranslation('bots')
-  return (
-    <DropdownMenuGroup>
-      <DropdownMenuLabel>{t('sidebar.menu.rowSize')}</DropdownMenuLabel>
-      <DropdownMenuRadioGroup
-        value={value}
-        onValueChange={(next) => onChange(next as BotSidebarDensity)}
-      >
-        {BOT_SIDEBAR_DENSITIES.map((mode) => (
-          <DropdownMenuRadioItem key={mode} value={mode}>
-            {t(`sidebar.density.${mode}`)}
-          </DropdownMenuRadioItem>
-        ))}
-      </DropdownMenuRadioGroup>
-    </DropdownMenuGroup>
   )
 }
 

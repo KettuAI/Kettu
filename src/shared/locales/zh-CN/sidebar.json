@@ -58,12 +58,6 @@
     "resizeView": "调整分区高度",
     "collapseAllProjects": "折叠全部项目",
     "expandAllProjects": "展开全部项目",
-    "densityShort": {
-      "compact": "S",
-      "comfortable": "M",
-      "detailed": "L"
-    },
-    "densityTooltip": "行尺寸：{{label}}",
     "signals": {
       "overviewWaiting_other": "{{count}} 件等你处理",
       "routinesRunning_other": "{{count}} 个在跑",
@@ -193,8 +187,7 @@
     "importSessions": "导入会话…",
     "menu": {
       "newSession": "新建会话",
-      "newRoutine": "新建定时任务",
-      "edit": "编辑项目…",
+      "newRoutine": "新建定时任务…",
       "pin": "置顶项目",
       "unpin": "取消置顶项目",
       "pinNoProject": "置顶",
@@ -205,10 +198,11 @@
       "sortBy": "排序方式",
       "openInTerminal": "在终端中打开",
       "showIn": "在{{name}}中显示",
+      "openWith": "打开方式",
       "copyPath": "复制路径",
-      "archiveFinished": "归档已完成会话（{{count}}）",
+      "archiveFinishedLabel": "归档已完成会话",
       "showArchived": "显示已归档",
-      "worktreeSettings": "工作树设置…",
+      "settings": "项目设置…",
       "archive": "归档项目",
       "remove": "移除项目…"
     },
@@ -218,7 +212,10 @@
     "archivedFinishedSkippedOnly": "已跳过 {{count}} 个仍在运行或无法确认状态的会话",
     "archivedFinishedUndo": "撤销",
     "edit": {
-      "title": "编辑项目",
+      "title": "项目设置",
+      "worktreesLabel": "工作树",
+      "worktreesHint": "新工作树的分支怎么命名、复制哪些文件、先运行什么命令。",
+      "worktreeSettings": "工作树设置…",
       "nameLabel": "显示名称",
       "nameHint": "留空则使用文件夹名称（{{name}}）。",
       "foldersLabel": "仓库与文件夹",
@@ -386,8 +383,6 @@
       "bodyNoSessions": "它会从侧边栏移除；随时可以再打开。"
     },
     "repos": {
-      "summaryAria_other": "{{count}} 个仓库",
-      "summaryAriaWithChanges": "{{repos}} 个仓库，{{changes}} 处更改",
       "headerCount_other": "{{count}} 个仓库",
       "headerWithChanges": "{{repos}} 个仓库 · {{changes}} 处更改",
       "moreClean_other": "+{{count}} 个无改动仓库",
@@ -411,9 +406,10 @@
     "empty": "暂无项目",
     "dropToUngroup": "拖到此处移出分组",
     "menu": {
-      "rename": "重命名",
+      "rename": "重命名…",
       "moveUp": "上移",
       "moveDown": "下移",
+      "openProjectInto": "打开项目到这个分组…",
       "newGroup": "新建分组…",
       "ungroup": "解散分组"
     },
@@ -934,10 +930,6 @@
     "cancel": "取消",
     "undo": "撤销"
   },
-  "list": {
-    "showMore_other": "再显示 {{count}} 个",
-    "showLess": "收起"
-  },
   "card": {
     "cache": "提示词缓存",
     "cacheNone": "无",
@@ -1080,5 +1072,28 @@
     "reposCount_other": "{{count}} 个 git 仓库",
     "reposChanged_other": "{{count}} 个 git 仓库 · {{changes}} 个文件有改动",
     "group": "分组"
+  },
+  "rowMenu": {
+    "thisComputer": "本机",
+    "onHost": "在 {{name}} 上",
+    "copy": "复制",
+    "copyResume": "继续会话的命令",
+    "copySessionId": "会话 ID",
+    "more": "更多操作",
+    "sort": "排序",
+    "sortProjects": "项目",
+    "sortSessions": "项目里的会话",
+    "runningFirst": "进行中的会话排在前面",
+    "showOnly": "只显示",
+    "collapseAllProjects": "折叠全部项目",
+    "newProjectGroup": "新建项目分组…",
+    "importSessions": "导入会话…",
+    "openProject": "打开项目…",
+    "pickHost": "在哪台电脑上打开项目",
+    "showOnlyHost": "只看这台电脑",
+    "hostSettings": "电脑设置…",
+    "clearFilter": "清除筛选",
+    "showMore": "再显示 {{count}} 个",
+    "showLess": "收起"
   }
 }

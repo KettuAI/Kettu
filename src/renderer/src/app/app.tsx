@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { MenuLook } from '@renderer/components/ui/menu-look'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -560,14 +561,22 @@ const SIDEBAR_WIDTH_ACTIVITY = `${SIDEBAR_WIDTH_STORAGE_KEY}-activity`
 // Made once, so the frame's renders for its own props pass over them; each follows its stores.
 const SIDEBAR_HEAD_ACTIONS = <SidebarHeadActions />
 const HOST_SWITCHER = <HostSwitcher />
-const SIDEBAR_LIST = <SidebarList />
+const SIDEBAR_LIST = (
+  <MenuLook value="kettu">
+    <SidebarList />
+  </MenuLook>
+)
 const SIDEBAR_NOTICES = (
   <>
     <SidebarNotices />
     <HostFootBar />
   </>
 )
-const ACTIVITY_SIDEBAR_BODY = <ActivitySidebarBody />
+const ACTIVITY_SIDEBAR_BODY = (
+  <MenuLook value="kettu">
+    <ActivitySidebarBody />
+  </MenuLook>
+)
 const EMPTY_NAV: ShellNavItem[] = []
 const CORNER = <CornerControls />
 

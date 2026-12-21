@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { MenuLook } from '@renderer/components/ui/menu-look'
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import { cn } from 'cn'
 
@@ -174,7 +175,8 @@ function DialogContent({
         )}
         {...props}
       >
-        {children}
+        {/* A dialog opened from the sidebar keeps the app's own menu look. */}
+        <MenuLook value="default">{children}</MenuLook>
         {showCloseButton && (
           <DialogPrimitive.Close
             data-slot="dialog-close"

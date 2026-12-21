@@ -9,25 +9,13 @@ import {
   type PointerEvent,
   type ReactNode,
 } from 'react'
-import {
-  Add01Icon,
-  ArrowDown01Icon,
-  Layers01Icon,
-  MinusSignSquareIcon,
-  PlusSignSquareIcon,
-  UnfoldLessIcon,
-  UnfoldMoreIcon,
-} from '@hugeicons/core-free-icons'
+import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { Project, ProjectGroup } from '@shared/agent-host'
 import { getProjectOwnershipIndex, normalizeProjectPathKey } from '@shared/project-ownership'
 import { projectGroupCollapseKey } from '@shared/project-groups'
-import {
-  collectSidebarCollapsibleScope,
-  hasAnyCollapsedSidebarGroup,
-  hasAnyOpenSidebarGroup,
-} from '@shared/sidebar-collapsed'
+import { collectSidebarCollapsibleScope, hasAnyOpenSidebarGroup } from '@shared/sidebar-collapsed'
 import {
   computeActivitySashDrag,
   resetActivityViewHeights,
@@ -45,15 +33,13 @@ import {
   ContextMenuContent,
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
-import { DropdownMenuItem, DropdownMenuSeparator } from '@renderer/components/ui/dropdown-menu'
 import { Skeleton } from '@renderer/components/ui/skeleton'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { HostSwitchBar } from '@renderer/features/account/host-switch'
 import { HostFootBar } from '@renderer/features/account/host-foot-bar'
 import { HostSwitcher } from '@renderer/features/account/host-switcher'
 import { projectNameHints } from '@renderer/features/session/project-names'
 import { TurnDots } from '@renderer/features/session/turn-dots'
-import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
+import { Glyph } from '@renderer/features/shell/glyph'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isHosted } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -91,24 +77,17 @@ import { pinnedTasks, useTasksStore } from '@renderer/stores/tasks'
 import {
   isBotsGroupOpen,
   isGlobalBotsGroupOpen,
-  openBotEditor,
-  selectHasActiveSidebarViewOptions,
   setActivityViewCollapsed,
   setActivityViewHeights,
-  setBotDensity,
-  setProjectSort,
   THIS_COMPUTER,
   toggleBotsGroup,
   toggleGlobalBotsGroup,
   useViewStore,
-  type BotSidebarDensity,
 } from '@renderer/stores/view'
 import { ActivityView } from './activity-view'
-import { AddProjectButton } from './add-project'
 import {
   AutoFollowActiveSession,
   FlatHostProjects,
-  HostPinnedSortMenuItems,
   HostSection,
   PinnedGroup,
   ProjectList,
@@ -118,17 +97,14 @@ import {
 import { useFlatCollapsibleScope } from './flat-scope'
 import { ArchiveProjectDialog } from './archive-project'
 import { archiveProjectWithCheck, type ProjectArchiveWorkState } from './archive-project-actions'
-import { BotList, GlobalBotList, NewBotHostPickerButton } from './bot-group'
+import { BotList, GlobalBotList } from './bot-group'
 import { useBotsSectionSummary } from './bot-group-hooks'
-import { BotSizeMenuItems } from './bot-menu'
+import { useBotViewHead } from './bot-view-head'
 import { EditProjectDialog } from './edit-project'
 import { HostEmpty, HostStateText } from './host-groups'
 import { HostHover } from './host-hover'
-import { ImportSessionsButton } from './import-sessions'
 import { openSessionImportDialog } from '@renderer/stores/session-import'
-import { LocateCurrentSessionButton } from './locate-session'
 import { CreateProjectGroupDialog } from './project-group-dialog'
-import { ProjectSortMenuItems } from './project-menu'
 import { OnlyHostBar } from './only-host-bar'
 import { RemoveProjectDialog } from './remove-project'
 import {
@@ -136,24 +112,13 @@ import {
   rememberSidebarScrollTop,
   useSidebarGlide,
 } from './sidebar-glide'
-import {
-  moveHost,
-  moveRowFocus,
-  setAllGroupsCollapsed,
-  toggleGroup,
-  useHasNoProjectRow,
-} from './sidebar-group-actions'
-import { SidebarFilterBar, SidebarViewButton } from './sidebar-view-controls'
+import { moveHost, moveRowFocus, toggleGroup, useHasNoProjectRow } from './sidebar-group-actions'
+import { SidebarFilterBar } from './sidebar-view-controls'
+import { FilterChip, ProjectsHeadingMenuItems, ProjectsHeadingTools } from './projects-heading'
 import { SortableList } from './sortable-list'
 import { useSidebarStatusMatches } from './use-sidebar-status-matches'
 
 const EMPTY_PROJECT_GROUPS: readonly ProjectGroup[] = []
-
-const NEXT_DENSITY: Record<BotSidebarDensity, BotSidebarDensity> = {
-  compact: 'comfortable',
-  comfortable: 'detailed',
-  detailed: 'compact',
-}
 
 /** Folded section header signal: orange waiting dot and/or TurnDots, matching folded project rows. */
 function FoldedViewSignals({
@@ -227,6 +192,7 @@ function ExplorerViewSection({
   sashDraggable,
   sashActive,
   menuOpen,
+  chip,
   headerEnd,
   tools,
   headerContextMenu,
@@ -251,6 +217,8 @@ function ExplorerViewSection({
   sashDraggable?: boolean
   sashActive?: boolean
   menuOpen?: boolean
+  /** Shown after the count, such as the Show only filter chip. */
+  chip?: ReactNode
   headerEnd?: ReactNode
   tools?: ReactNode
   headerContextMenu?: ReactNode
@@ -296,6 +264,7 @@ function ExplorerViewSection({
         <span className="kettu-ab-view__name">{name}</span>
         {count != null && <span className="kettu-ab-view__count">{count}</span>}
       </button>
+      {chip}
       {!open && foldedSummary}
       {headerEnd}
       {tools && <span className="kettu-ab-view__tools">{tools}</span>}
@@ -511,7 +480,6 @@ export function ActivityPanel() {
     shownBotIds,
   })
   const sessionStatusFilters = useViewStore((s) => s.sessionStatusFilters)
-  const hasActiveViewOptions = useViewStore(selectHasActiveSidebarViewOptions)
   const awaySet = useMemo(() => new Set(away), [away])
   const botsSummary = useBotsSectionSummary(shownHostList, away)
   const showBots = botsSummary.loaded && !byHost
@@ -521,7 +489,18 @@ export function ActivityPanel() {
   // Projects header count, collapse-all scope, and folded signals.
   const projectSort = useViewStore((s) => s.projectSort)
   const [projectsViewOpen, setProjectsViewOpen] = useState(false)
-  const [botsAddOpen, setBotsAddOpen] = useState(false)
+  const toggleBots = () => {
+    if (flat) toggleGlobalBotsGroup()
+    else toggleBotsGroup(singleHostId)
+  }
+  const botsHead = useBotViewHead({
+    hosts: shownHostList,
+    away,
+    merged: flat,
+    pickHost: flat,
+    hostAway: singleHostAway,
+    onUnfold: toggleBots,
+  })
 
   const projectGroupsMap = useProjectsStore((s) => s.projectGroups)
   const noProjects = useProjectsStore((s) => s.noProjects)
@@ -589,12 +568,8 @@ export function ActivityPanel() {
   const singleProjectOpen = useViewStore((s) =>
     hasAnyOpenSidebarGroup(s.collapsedProjects, projectsCollapseScope),
   )
-  const singleProjectCollapsed = useViewStore((s) =>
-    hasAnyCollapsedSidebarGroup(s.collapsedProjects, projectsCollapseScope),
-  )
   const projectsScope = flat ? flatScope.scope : projectsCollapseScope
   const anyProjectOpen = flat ? flatScope.anyOpen : singleProjectOpen
-  const anyProjectCollapsed = flat ? flatScope.anyCollapsed : singleProjectCollapsed
   const projectsFoldedSignals = useProjectsFoldedSignals({
     active: !projectsOpen,
     hosts: shownHostList,
@@ -651,8 +626,6 @@ export function ActivityPanel() {
     ? (projects.find((item) => item.path === editing.path) ?? null)
     : null
 
-  // Bot header controls.
-  const botDensity = useViewStore((s) => s.botDensity)
   const canSortPinned = canSortPinnedSessions(noProjects[noProjectKey(null)])
   const hasPinnedRows = useSessionsStore((s) =>
     pinnedSummaries(s.byId).some(
@@ -791,12 +764,6 @@ export function ActivityPanel() {
   )
   const showSingleHostState =
     !isAllComputers && singleRemoteHost !== null && singleRemoteHost.connection.state !== 'online'
-  const showProjectsViewControl =
-    shownProjects.length > 0 ||
-    visibleProjects.length > 0 ||
-    singleScratch ||
-    singleHostGroups.length > 0 ||
-    hasActiveViewOptions
   const hasMatchingByHostPinnedRow = useSessionsStore((s) => {
     if (!isAllComputers || sessionStatusFilters.length === 0) return false
     const nodes = pinnedTree(s.byId).filter(
@@ -846,13 +813,23 @@ export function ActivityPanel() {
         hasMatchingByHostPinnedTask
       : !singleNoProjPinned && singleScratch && statusMatches.scratchHosts.has(singleHostId))
 
-  const densityShort = t(`activityBar.densityShort.${botDensity}`)
-  const densityLabel = t('activityBar.densityTooltip', {
-    label: t(`bots:sidebar.density.${botDensity}`),
-  })
-  const toggleAllProjectsLabel = anyProjectOpen
-    ? t('activityBar.collapseAllProjects')
-    : t('activityBar.expandAllProjects')
+  const projectsOpenHosts = flatHosts
+    ? flatHosts.filter((hostId) => hostId === null || !awaySet.has(hostId))
+    : singleHostAway
+      ? []
+      : [singleHostId]
+  const projectsHeadingMenu = () => (
+    <ProjectsHeadingMenuItems
+      sort={{
+        projects: flat ? visibleProjects : singleHostProjects,
+        noProjectHosts: flat ? projectsOpenHosts : singleScratch ? [singleHostId] : [],
+        pinned: showPinnedSortControl,
+      }}
+      collapse={{ keys: projectsScope.allKeys, anyOpen: anyProjectOpen }}
+      onNewGroup={canManageSingleGroups ? () => createGroup(singleHostId) : undefined}
+      importHostId={singleHostAway ? undefined : flat ? null : singleHostId}
+    />
+  )
 
   return (
     <div
@@ -920,10 +897,6 @@ export function ActivityPanel() {
               const sashActive = activeSashIndex === viewIndex
 
               if (layout.id === 'bots') {
-                const showBotsSizeControl = botsSummary.totalCount > 0
-                const botsHeaderMenuItems = showBotsSizeControl ? (
-                  <BotSizeMenuItems value={botDensity} onChange={setBotDensity} />
-                ) : null
                 return (
                   <ExplorerViewSection
                     key="bots"
@@ -935,73 +908,14 @@ export function ActivityPanel() {
                     height={layout.height}
                     sashDraggable={sashDraggable}
                     sashActive={sashActive}
-                    menuOpen={botsAddOpen}
-                    foldedSummary={
-                      <FoldedViewSignals
-                        hasWaiting={botsSummary.hasWaiting}
-                        hasRunning={botsSummary.hasRunning}
-                      />
-                    }
-                    headerContextMenu={botsHeaderMenuItems ?? undefined}
-                    tools={
-                      <>
-                        {showBotsSizeControl && (
-                          <Tooltip>
-                            <TooltipTrigger
-                              delay={400}
-                              render={
-                                <button
-                                  type="button"
-                                  tabIndex={-1}
-                                  aria-label={densityLabel}
-                                  onClick={() => setBotDensity(NEXT_DENSITY[botDensity])}
-                                  className="kettu-ab-dens"
-                                />
-                              }
-                            >
-                              {densityShort}
-                            </TooltipTrigger>
-                            <TooltipContent side="bottom">{densityLabel}</TooltipContent>
-                          </Tooltip>
-                        )}
-                        {flatHosts ? (
-                          <NewBotHostPickerButton
-                            hosts={flatHosts}
-                            buttonClassName="kettu-ab-tool"
-                            align="end"
-                            withTooltip
-                            onOpenChange={setBotsAddOpen}
-                          />
-                        ) : (
-                          !singleHostAway && (
-                            <Tooltip>
-                              <TooltipTrigger
-                                delay={400}
-                                render={
-                                  <button
-                                    type="button"
-                                    tabIndex={-1}
-                                    aria-label={t('bots:sidebar.add')}
-                                    onClick={() => openBotEditor(null, { hostId: singleHostId })}
-                                    className="kettu-ab-tool"
-                                  />
-                                }
-                              >
-                                <Glyph icon={Add01Icon} size={14} />
-                              </TooltipTrigger>
-                              <TooltipContent side="bottom">{t('bots:sidebar.add')}</TooltipContent>
-                            </Tooltip>
-                          )
-                        )}
-                      </>
-                    }
+                    menuOpen={botsHead.menuOpen}
+                    foldedSummary={botsHead.foldedSummary}
+                    headerContextMenu={botsHead.headerContextMenu}
+                    tools={botsHead.tools}
                     sectionRef={(el) => {
                       viewElsRef.current.bots = el
                     }}
-                    onToggle={() => {
-                      if (flat) toggleGlobalBotsGroup()
-                      else toggleBotsGroup(singleHostId)
-                    }}
+                    onToggle={toggleBots}
                     onSashPointerDown={(e) => startSashDrag(viewIndex, e)}
                     onSashDoubleClick={resetSashHeights}
                     onSashKeyDown={(e) => handleSashKeyDown(viewIndex, e)}
@@ -1032,63 +946,14 @@ export function ActivityPanel() {
                   sashActive={sashActive}
                   menuOpen={projectsViewOpen}
                   syncScroll
-                  subHeader={
-                    sessionStatusFilters.length > 0 ? (
-                      <SidebarFilterBar className="kettu-filter-bar--activity" />
-                    ) : undefined
-                  }
+                  chip={<FilterChip />}
                   foldedSummary={
                     <FoldedViewSignals
                       hasWaiting={projectsFoldedSignals.hasWaiting}
                       hasRunning={projectsFoldedSignals.hasRunning}
                     />
                   }
-                  headerContextMenu={
-                    showProjectsViewControl ||
-                    showPinnedSortControl ||
-                    canManageSingleGroups ||
-                    projectsScope.allKeys.length > 0 ? (
-                      <>
-                        {showProjectsViewControl && (
-                          <ProjectSortMenuItems value={projectSort} onChange={setProjectSort} />
-                        )}
-                        {showPinnedSortControl && (
-                          <>
-                            {showProjectsViewControl && <DropdownMenuSeparator />}
-                            <HostPinnedSortMenuItems />
-                          </>
-                        )}
-                        {(showProjectsViewControl || showPinnedSortControl) &&
-                          (canManageSingleGroups || projectsScope.allKeys.length > 0) && (
-                            <DropdownMenuSeparator />
-                          )}
-                        {canManageSingleGroups && (
-                          <DropdownMenuItem onClick={() => createGroup(singleHostId)}>
-                            <MenuGlyph icon={Layers01Icon} />
-                            {t('projectGroup.menu.newGroup')}
-                          </DropdownMenuItem>
-                        )}
-                        {projectsScope.allKeys.length > 0 && (
-                          <>
-                            <DropdownMenuItem
-                              disabled={!anyProjectOpen}
-                              onClick={() => setAllGroupsCollapsed(projectsScope.allKeys, true)}
-                            >
-                              <MenuGlyph icon={UnfoldLessIcon} />
-                              {t('nav.collapseAllGroups')}
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              disabled={!anyProjectCollapsed}
-                              onClick={() => setAllGroupsCollapsed(projectsScope.allKeys, false)}
-                            >
-                              <MenuGlyph icon={UnfoldMoreIcon} />
-                              {t('nav.expandAllGroups')}
-                            </DropdownMenuItem>
-                          </>
-                        )}
-                      </>
-                    ) : undefined
-                  }
+                  headerContextMenu={byHost ? undefined : projectsHeadingMenu()}
                   headerEnd={
                     showSingleHostState && singleRemoteHost ? (
                       <span className="kettu-projects-state ml-auto">
@@ -1098,49 +963,12 @@ export function ActivityPanel() {
                   }
                   tools={
                     showSingleHostState ? undefined : (
-                      <>
-                        {showProjectsViewControl && (
-                          <SidebarViewButton
-                            onOpenChange={setProjectsViewOpen}
-                            className="kettu-ab-tool"
-                          />
-                        )}
-                        <LocateCurrentSessionButton className="kettu-ab-tool" />
-                        {projectsScope.allKeys.length > 0 && (
-                          <Tooltip>
-                            <TooltipTrigger
-                              delay={400}
-                              render={
-                                <button
-                                  type="button"
-                                  tabIndex={-1}
-                                  data-toggle-all-groups=""
-                                  aria-label={toggleAllProjectsLabel}
-                                  onClick={() =>
-                                    setAllGroupsCollapsed(projectsScope.allKeys, anyProjectOpen)
-                                  }
-                                  className="kettu-ab-tool"
-                                />
-                              }
-                            >
-                              <Glyph
-                                icon={anyProjectOpen ? MinusSignSquareIcon : PlusSignSquareIcon}
-                                size={14}
-                              />
-                            </TooltipTrigger>
-                            <TooltipContent side="bottom">{toggleAllProjectsLabel}</TooltipContent>
-                          </Tooltip>
-                        )}
-                        {!singleHostAway && (
-                          <>
-                            <ImportSessionsButton
-                              hostId={isAllComputers ? null : singleHostId}
-                              className="kettu-ab-tool"
-                            />
-                            <AddProjectButton hostId={isAllComputers ? null : singleHostId} />
-                          </>
-                        )}
-                      </>
+                      <ProjectsHeadingTools
+                        hosts={projectsOpenHosts}
+                        menu={projectsHeadingMenu}
+                        onOpenChange={setProjectsViewOpen}
+                        toolClassName="kettu-ab-tool"
+                      />
                     )
                   }
                   sectionRef={(el) => {

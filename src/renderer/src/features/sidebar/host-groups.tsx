@@ -147,7 +147,7 @@ export const HostHeading = memo(function HostHeading({
         }}
       >
         <ContextMenuTrigger render={row} />
-        {ctxMounted && <ContextMenuContent className="w-56">{menu()}</ContextMenuContent>}
+        {ctxMounted && <ContextMenuContent>{menu()}</ContextMenuContent>}
       </ContextMenu>
       <span className="ui-as-chat-row__tools">
         <DropdownMenu
@@ -170,11 +170,7 @@ export const HostHeading = memo(function HostHeading({
           >
             <Glyph icon={MoreHorizontalIcon} size={15} />
           </DropdownMenuTrigger>
-          {moreMounted && (
-            <DropdownMenuContent align="start" className="w-56">
-              {menu()}
-            </DropdownMenuContent>
-          )}
+          {moreMounted && <DropdownMenuContent align="start">{menu()}</DropdownMenuContent>}
         </DropdownMenu>
         {addMenu && (
           <DropdownMenu

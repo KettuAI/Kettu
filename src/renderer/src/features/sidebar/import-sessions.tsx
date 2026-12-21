@@ -34,15 +34,9 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { useCacheLeft } from '@renderer/features/prompt-cache/cache-phase'
 import { SettingsDialogContent } from '@renderer/features/settings/settings-dialog'
 import { SETTINGS_CORE_STYLES } from '@renderer/features/settings/settings-styles'
-import { Glyph } from '@renderer/features/shell/glyph'
 import { usePersistentStyles } from '@renderer/lib/persistent-styles'
 import { isMac, isMod } from '@renderer/lib/platform'
-import { cn } from '@renderer/lib/utils'
-import {
-  closeSessionImportDialog,
-  openSessionImportDialog,
-  useSessionImportStore,
-} from '@renderer/stores/session-import'
+import { closeSessionImportDialog, useSessionImportStore } from '@renderer/stores/session-import'
 import {
   compactSessionAgo,
   formatImportCwd,
@@ -54,38 +48,6 @@ import {
   type ImportScope,
 } from './import-sessions-model'
 import { useImportSessions } from './use-import-sessions'
-
-/** Global sidebar Projects-section icon button opening Session Import 2.0 in `All folders` scope. */
-export function ImportSessionsButton({
-  hostId = null,
-  className,
-}: {
-  hostId?: string | null
-  className?: string
-}) {
-  const { t } = useTranslation('sidebar')
-  const label = t('nav.importSessions')
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        delay={400}
-        render={
-          <button
-            type="button"
-            tabIndex={-1}
-            data-import-sessions-trigger=""
-            aria-label={label}
-            onClick={() => openSessionImportDialog({ scope: 'all', hostId })}
-            className={cn('ui-as-chat-row__tool kettu-import-sessions-btn', className)}
-          />
-        }
-      >
-        <Glyph icon={InboxDownloadIcon} size={14} />
-      </TooltipTrigger>
-      <TooltipContent side="bottom">{label}</TooltipContent>
-    </Tooltip>
-  )
-}
 
 export interface ImportSessionsDialogProps {
   /** Controlled open state; omits to follow the global `useSessionImportStore`. */
