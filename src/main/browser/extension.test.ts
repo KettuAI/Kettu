@@ -2521,6 +2521,146 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     expect(external.agentTab('s1')).toBe('ext:dia-multi:11')
     expect(tools.control('s2').kind).toBe('agent')
   })
+
+  it('lists and navigates connected Edge extension with zero shared tabs and matches short UI names (#8276)', async () => {
+    const { external, tools, server, opened } = await setup({
+      transport: 'tcp',
+      browserSettings: { defaultEngine: 'extension', isolateTabs: false },
+    })
+
+    const extEdge = new MockExtensionClient()
+    await extEdge.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => extEdge.close())
+    extEdge.hello('edge-default', 'Default', {
+      browserId: 'edge',
+      browserName: 'Microsoft Edge',
+      extensionVersion: '0.1.4',
+    })
+
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(1)
+    })
+
+    // 1. With defaultEngine='extension', isolateTabs=false, and zero shared tabs, browser_targets
+    // reports defaultEngine='extension' and exposes the connected Edge target.
+    const inspected = await tools.call(1, 's-edge-zero-tabs', 'browser_targets', {})
+    expect('result' in inspected).toBe(true)
+    if (!('result' in inspected)) return
+    expect(inspected.result.value).toMatchObject({
+      engine: 'extension',
+      defaultEngine: 'extension',
+      isolated: false,
+      currentTarget: {
+        id: 'edge-default',
+        engine: 'extension',
+        name: 'Microsoft Edge · Default',
+        profileName: 'Default',
+        browserId: 'edge',
+        browserName: 'Microsoft Edge',
+        mode: 'extension',
+        online: true,
+      },
+      targets: [
+        expect.objectContaining({
+          id: 'edge-default',
+          name: 'Microsoft Edge · Default',
+          profileName: 'Default',
+          browserId: 'edge',
+          browserName: 'Microsoft Edge',
+          mode: 'extension',
+          extensionVersion: '0.1.4',
+          online: true,
+          isDefault: true,
+          activeTabs: 0,
+          current: true,
+        }),
+      ],
+    })
+
+    // 2. browser_select_target accepts "default", short UI label "Edge · Default", and full label.
+    for (const [callId, query] of [
+      [2, 'default'],
+      [3, 'Edge · Default'],
+      [4, 'Edge Default'],
+      [5, 'Microsoft Edge · Default'],
+    ] as const) {
+      const selected = await tools.call(callId, 's-edge-zero-tabs', 'browser_select_target', {
+        target: query,
+      })
+      expect('result' in selected).toBe(true)
+      if ('result' in selected) {
+        expect(selected.result.value).toMatchObject({
+          switched: false,
+          engine: 'extension',
+          isolated: false,
+          currentTarget: { id: 'edge-default', browserId: 'edge' },
+        })
+      }
+    }
+
+    // 3. Switching away to builtin and back via short UI label "Edge · Default" works cleanly.
+    const toBuiltin = await tools.call(6, 's-edge-zero-tabs', 'browser_select_target', {
+      target: 'builtin',
+    })
+    expect('result' in toBuiltin && toBuiltin.result.value).toMatchObject({
+      switched: true,
+      engine: 'builtin',
+    })
+    const backViaShortName = await tools.call(7, 's-edge-zero-tabs', 'browser_select_target', {
+      target: 'Edge · Default',
+    })
+    expect('result' in backViaShortName && backViaShortName.result.value).toMatchObject({
+      switched: true,
+      engine: 'extension',
+      currentTarget: { id: 'edge-default', name: 'Microsoft Edge · Default' },
+    })
+
+    // 4. Short names distinguish browsers sharing profile "Default" ("Edge · Default" vs "Chrome · Default").
+    const extChromeDefault = new MockExtensionClient()
+    await extChromeDefault.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => extChromeDefault.close())
+    extChromeDefault.hello('chrome-default', 'Default', {
+      browserId: 'chrome',
+      browserName: 'Google Chrome',
+      extensionVersion: '0.1.4',
+    })
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(2)
+    })
+
+    const stillUnique = await tools.call(8, 's-edge-zero-tabs', 'browser_select_target', {
+      target: 'Edge · Default',
+    })
+    expect('result' in stillUnique && stillUnique.result.value).toMatchObject({
+      switched: false,
+      engine: 'extension',
+      currentTarget: { id: 'edge-default' },
+    })
+    const chromeNeedsAllow = await tools.call(9, 's-edge-zero-tabs', 'browser_select_target', {
+      target: 'Chrome · Default',
+    })
+    expect('error' in chromeNeedsAllow && chromeNeedsAllow.error).toMatchObject({
+      code: 'needs_allow',
+      target: { id: 'chrome-default', name: 'Google Chrome · Default' },
+    })
+
+    // 5. browser_navigate drives the connected Edge extension rather than the built-in browser.
+    const nav = await tools.call(10, 's-edge-zero-tabs', 'browser_navigate', {
+      url: 'https://edge-login.example.com/dashboard',
+    })
+    expect('result' in nav).toBe(true)
+    if ('result' in nav) {
+      expect(nav.result.value.url).toBe('https://edge-login.example.com/dashboard')
+    }
+    expect(opened).not.toHaveBeenCalled()
+    expect(external.sessionState('s-edge-zero-tabs')).toMatchObject({
+      engine: 'extension',
+      connected: true,
+      browserName: 'Microsoft Edge',
+      profileName: 'Default',
+      instanceId: 'edge-default',
+    })
+  })
 })
 
 describe('ExtensionServer multi-instance socket protection (#5593)', () => {

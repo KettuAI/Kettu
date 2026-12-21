@@ -3422,8 +3422,12 @@ async function start(): Promise<void> {
     browserViews,
     externalBrowser,
     onLocalBrowserBound: (sessionId) => {
-      if (!isDraftBrowserSession(sessionId) && browserSessionHostOf(sessionId) === null) {
+      if (isDraftBrowserSession(sessionId)) return
+      const hostId = browserSessionHostOf(sessionId)
+      if (hostId === null) {
         hostRef.current?.browserBound([sessionId])
+      } else {
+        hostSessions.request(hostId, 'browser.bind', { sessionId })
       }
     },
     browserExtensionUpdater,

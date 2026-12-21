@@ -2020,6 +2020,8 @@ interface Live {
   activity: ToolActivity
   /** Who sent the latest turn: a window's or a device's port, and the device it serves. */
   sender: TurnSender | null
+  /** Last interactive turn sender preserved across internal turns (`portId === null`) for browser routing. */
+  lastBrowserSender: TurnSender | null
   failure: Failure | null
   /** The sign-in notices it shows, settled once the agent reports it is signed in. */
   signInNotices: string[]
@@ -4296,9 +4298,10 @@ export class SessionManager {
     return sessionWithPage(record, (id) => this.live.get(id)?.record ?? this.records.get(id)).id
   }
 
-  /** Who sent the session's latest turn, which its browser calls go to; null for none in memory. */
+  /** Who sent the session's latest interactive turn, which its browser calls go to; null for none in memory. */
   browserSender(sessionId: string): TurnSender | null {
-    return this.live.get(sessionId)?.sender ?? null
+    const live = this.live.get(sessionId)
+    return live?.sender ?? live?.lastBrowserSender ?? null
   }
 
   /** The project of the session whose page a browser call drives, or null when it has none. */
@@ -15624,6 +15627,7 @@ export class SessionManager {
       waitingSince: new Map(),
       activity: new ToolActivity(),
       sender: null,
+      lastBrowserSender: null,
       failure: null,
       signInNotices: [],
       unread: this.persistedUnread(record),
@@ -33793,6 +33797,9 @@ export class SessionManager {
     this.stopSuggesting(live.id)
     live.sender =
       portId === null ? null : { portId, device: this.deps.portDevice?.(portId) ?? null }
+    if (live.sender !== null) {
+      live.lastBrowserSender = live.sender
+    }
     live.scope = newTurnScope()
     live.interruptibleWaits.clear()
     live.failure = null
