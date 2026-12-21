@@ -65,6 +65,10 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
 const ALLOWED_INTEGRATION_GLOBS = new Set(['src/agent-host/integration/**/*.test.ts'])
 
 const REACT_DOM_IMPORT_RE = /\bfrom\s+['"]react-dom(?:\/[^'"]+)?['"]/
+const TESTING_LIBRARY_IMPORT_RE = /\bfrom\s+['"]@testing-library\//
+// The render smoke tests: they mount every view to prove it opens, and assert nothing it shows.
+const RENDER_SMOKE_DIR = 'src/renderer/src/smoke/'
+const RENDER_SMOKE_FILE_RE = /\.render\.test\.tsx$/
 const RENDERER_LOCALE_IMPORT_RE = /\bfrom\s+['"]@shared\/locales\//
 const SOURCE_CSS_TSX_READ_RE = /\breadFile(?:Sync)?\([^)\n]*['"`][^'"`\n]*\.(?:tsx|css)['"`]/
 const START_TEST_HOST_RE = /\bstartTestHost\s*\(/
@@ -162,8 +166,13 @@ for (const rel of files) {
 
   const text = readFileSync(join(ROOT, rel), 'utf8')
 
-  // 4. Disallow React DOM rendering tests and renderer locale copy assertions.
-  if (REACT_DOM_IMPORT_RE.test(text)) {
+  // 4. Disallow React DOM rendering tests and renderer locale copy assertions, except the render
+  // smoke tests, which live in their own folder and only check that each view mounts.
+  const renderSmoke = rel.startsWith(RENDER_SMOKE_DIR) && RENDER_SMOKE_FILE_RE.test(rel)
+  if (RENDER_SMOKE_FILE_RE.test(rel) && !renderSmoke) {
+    errors.push(`${rel}: render smoke tests belong in ${RENDER_SMOKE_DIR}`)
+  }
+  if (REACT_DOM_IMPORT_RE.test(text) || (!renderSmoke && TESTING_LIBRARY_IMPORT_RE.test(text))) {
     errors.push(`${rel}: React DOM rendering tests are disallowed by AGENTS.md`)
   }
   if (rel.startsWith('src/renderer/') && RENDERER_LOCALE_IMPORT_RE.test(text)) {

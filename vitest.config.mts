@@ -75,6 +75,24 @@ export default defineConfig({
       {
         extends: true,
         test: {
+          // Mounts every page and Settings section in a simulated DOM, so a view that throws as it
+          // opens fails here. Isolated, since mounting leaves stores and the document behind.
+          name: 'render',
+          include: ['src/renderer/src/smoke/**/*.render.test.tsx'],
+          environment: 'happy-dom',
+          setupFiles: ['src/renderer/src/smoke/setup.ts'],
+          pool: 'threads',
+          isolate: true,
+          // Styles are left out, except the tokens the theme code reads as text.
+          css: { include: [/\/styles\/tokens\.css/] },
+          // A file's first mount transforms most of the renderer, which takes seconds on a runner
+          // busy with the rest of the suite.
+          testTimeout: 60_000,
+        },
+      },
+      {
+        extends: true,
+        test: {
           name: 'integration',
           include: INTEGRATION_TESTS,
           pool: 'forks',
