@@ -267,7 +267,7 @@ const OPTED_OUT = ['turn/moderationMetadata']
 const NOT_FOUND = /no rollout found|thread not loaded|thread not found|unknown thread/i
 // Another process on the same Codex home holds the thread's writer lock: the Codex app, a CLI or
 // an editor that has it loaded, which app-server keeps for a minute after its last client leaves.
-const HELD_ELSEWHERE = /already has an active writer/i
+const HELD_ELSEWHERE = /already has an active writer|writer lock/i
 // A thread Kettu let go of a moment ago and app-server still unloads, until `thread/closed`.
 const CLOSING = /is closing; retry/i
 const CLOSING_WAIT_MS = 10_000

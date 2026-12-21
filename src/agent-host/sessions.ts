@@ -3960,8 +3960,10 @@ export class SessionManager {
   private readonly cleanIdleReleased = new Set<string>()
   /** Transcript reads waiting to run, by session id. */
   private readonly cacheReads = new Map<string, ReturnType<typeof setTimeout>>()
-  /** Looks at the shown Claude Code sessions for a program outside Kettu that holds one. */
+  /** Looks at the shown sessions for a program outside Kettu that holds or wrote to one. */
   private readonly unfocusedPorts = new Set<string>()
+  private readonly outsideSyncing = new Map<string, Promise<Live | null>>()
+  private readonly notingTail = new Map<string, Promise<void>>()
   private followTimer: ReturnType<typeof setInterval> | null = null
   private followIntervalMs: number | null = null
   private following = false
@@ -19413,7 +19415,7 @@ export class SessionManager {
     this.refreshRelease(live)
   }
 
-  /** The Claude Code sessions a port shows in front, which a program outside Kettu may share. */
+  /** Shown sessions that a program outside Kettu may share. */
   private sharedShown(): string[] {
     const ids = new Set<string>()
     for (const shown of this.shown.values()) {
@@ -19425,26 +19427,36 @@ export class SessionManager {
     return [...ids]
   }
 
-  /** Whether any focused port currently shows a session that an outside program may share. */
-  private hasFocusedSharedShown(): boolean {
+  /** Shown sessions whose harness supports live external-holder polling (Claude Code). */
+  private heldPollableShown(): string[] {
+    return this.sharedShown().filter((id) => {
+      const record = this.records.get(id)
+      return record !== undefined && harnessOf(record.agentId) === 'claude-code'
+    })
+  }
+
+  /** Whether any focused port currently shows a session that needs periodic holder polling. */
+  private hasFocusedHeldPollableShown(): boolean {
     for (const [portId, shown] of this.shown) {
       if (this.unfocusedPorts.has(portId)) continue
       for (const id of shown) {
         const record = this.records.get(id)
-        if (record && this.sharedOutside(record)) return true
+        if (record && this.sharedOutside(record) && harnessOf(record.agentId) === 'claude-code') {
+          return true
+        }
       }
     }
     return false
   }
 
   private syncFollowTimer(): void {
-    if (this.stopped || this.sharedShown().length === 0) {
+    if (this.stopped || this.heldPollableShown().length === 0) {
       if (this.followTimer) clearInterval(this.followTimer)
       this.followTimer = null
       this.followIntervalMs = null
       return
     }
-    const intervalMs = this.hasFocusedSharedShown() ? FOLLOW_MS : FOLLOW_UNFOCUSED_MS
+    const intervalMs = this.hasFocusedHeldPollableShown() ? FOLLOW_MS : FOLLOW_UNFOCUSED_MS
     if (this.followTimer && this.followIntervalMs === intervalMs) return
     if (this.followTimer) clearInterval(this.followTimer)
     this.followIntervalMs = intervalMs
@@ -19452,8 +19464,9 @@ export class SessionManager {
   }
 
   /**
-   * Keeps an eye on the Claude Code sessions in front while any is: a pass looks for a program
-   * outside Kettu that holds one, and the sessions just shown also for what such a program wrote.
+   * Keeps an eye on the shared sessions in front while any is: a pass looks for a program
+   * outside Kettu that holds one, and the sessions just shown or refocused also for what such a
+   * program wrote.
    */
   private followShown(entered: readonly string[]): void {
     this.syncFollowTimer()
@@ -19495,7 +19508,7 @@ export class SessionManager {
   /**
    * A shown session's side of sharing with a program outside Kettu. While one holds it, the
    * session says so and lets its own agent go; once it lets go, or when the session is first
-   * shown, what it wrote comes into the thread.
+   * shown or refocused, what it wrote comes into the thread.
    */
   private async followOutside(sessionId: string, entered: boolean): Promise<void> {
     const record = this.records.get(sessionId)
@@ -19506,7 +19519,9 @@ export class SessionManager {
     if (holding && !held) {
       if (live?.connection && this.holdReason(live) === null) {
         // Its Claude Code holds a copy of the conversation the other program is about to change.
-        await this.closeAll([...this.descendants(live.id, 'subagent'), live.record], true)
+        await this.closeAll([...this.descendants(live.id, 'subagent'), live.record], true, {
+          preserveOutsideTail: true,
+        })
         await this.revive(sessionId)
       } else if (live) {
         this.update(live, { heldOutside: true })
@@ -19518,13 +19533,9 @@ export class SessionManager {
     if (holding) return
     if (live && held) this.update(live, { heldOutside: false })
     if (!entered && !held) return
+    if (live && (live.turn || live.agentTurn)) return
     if (!(await this.writtenOutside(record))) return
-    if (!live) {
-      await this.revive(sessionId)
-    } else if (this.holdReason(live) === null) {
-      await this.closeAll([...this.descendants(live.id, 'subagent'), live.record], true)
-      await this.revive(sessionId)
-    }
+    await this.syncLiveOutside(sessionId)
   }
 
   portClosed(portId: string): void {
@@ -23668,9 +23679,21 @@ export class SessionManager {
     images: ImageMode = 'refs',
     digest = false,
   ): Promise<SessionSnapshot> {
-    const existing = this.live.get(sessionId)
+    const inFlightSync = this.outsideSyncing.get(sessionId)
+    if (inFlightSync) await inFlightSync.catch(() => null)
+    let existing = this.live.get(sessionId)
     if (existing) {
       if (existing.opening) await existing.opening
+      if (
+        !inFlightSync &&
+        this.sharedOutside(existing.record) &&
+        existing.thread.session.heldOutside !== true &&
+        this.holdReason(existing) === null
+      ) {
+        const synced = await this.syncLiveOutside(sessionId)
+        if (synced) existing = synced
+        else if (!this.has(sessionId)) return this.snapshot(sessionId, undefined, images, digest)
+      }
       if (!existing.connection && existing.thread.session.status === 'closed') {
         this.syncDetachedCatalogModels(existing)
       }
@@ -24078,14 +24101,13 @@ export class SessionManager {
     // Remember whether this Kettu-created session is still empty before prepareReplay resets it.
     const canRenewEmpty =
       !live.record.imported && live.thread.order.length === 0 && (live.setAside ?? []).length === 0
-    // Preserve any already-cached thread entries before prepareReplay resets the live thread so a
-    // detached OMP model-restore fallback can render them instead of leaving an empty replay.
-    const priorEntries: ThreadEntry[] =
-      isOmp && useLoad
-        ? live.thread.order
-            .map((id) => live.thread.byId[id])
-            .filter((entry): entry is ThreadEntry => entry !== undefined)
-        : []
+    // Preserve already-cached thread entries before prepareReplay resets the live thread so a
+    // detached OMP fallback or a failed replay (e.g. Codex writer lock) keeps prior history visible.
+    const priorEntries: ThreadEntry[] = useLoad
+      ? live.thread.order
+          .map((id) => live.thread.byId[id])
+          .filter((entry): entry is ThreadEntry => entry !== undefined)
+      : []
     // Read before the replay empties the thread, which a write in flight may still be storing.
     const kept = useLoad && acpSessionId !== '' ? await this.keptOrigins(live.id) : []
     let config: ConfigOption[]
@@ -24125,6 +24147,15 @@ export class SessionManager {
             setup = await connection.loadSession(acpSessionId, projectPath, nextAttach)
           } catch (loadError) {
             this.finishReplay(live, false, kept)
+            if (live.thread.order.length === 0 && priorEntries.length > 0) {
+              for (const entry of priorEntries) {
+                live.counter = Math.max(live.counter, idNumber(entry.id))
+              }
+              this.emit(
+                live,
+                priorEntries.map((entry) => ({ op: 'entry.add' as const, entry })),
+              )
+            }
             throw loadError
           }
           if (setup.modelFallback?.detached) {
@@ -26066,6 +26097,30 @@ export class SessionManager {
         // The turn attaches the session again if it has to.
         await this.recoverMissingStartOptionsForRetry(live)
         if (live.closing || this.live.get(sessionId) !== live || live.opening) return false
+        if (this.sharedOutside(live.record) && (await this.writtenOutside(live.record))) {
+          await this.runOpening(live)
+          if (live.closing || this.live.get(sessionId) !== live) return false
+          if (live.thread.session.status !== 'ready') {
+            live.failure = failure
+            return true
+          }
+          this.clearReturnedForRetry(sessionId, failure.content)
+          if (live.thread.session.queuePaused) this.update(live, { queuePaused: false })
+          this.sendPrompt(
+            live,
+            failure.content,
+            undefined,
+            portId,
+            undefined,
+            undefined,
+            undefined,
+            failure.interSession || undefined,
+            undefined,
+            undefined,
+            options?.recoverGoneWorktree,
+          )
+          return true
+        }
         this.clearReturnedForRetry(sessionId, failure.content)
         this.update(live, {
           status: 'ready',
@@ -27501,12 +27556,17 @@ export class SessionManager {
     return live
   }
 
-  /** Whether a program outside Kettu may share the session: a user's Claude Code or Pi session. */
+  /** Whether a harness uses tail-baseline comparison (no per-line entrypoint stamp). */
+  private usesTailBaseline(harness: HarnessId): boolean {
+    return harness === 'pi' || harness === 'codex'
+  }
+
+  /** Whether a program outside Kettu may share the session: a user's Claude Code, Codex, or Pi session. */
   private sharedOutside(record: SessionRecord): boolean {
     const harness = harnessOf(record.agentId)
     return (
       this.deps.outside !== undefined &&
-      (harness === 'claude-code' || harness === 'pi') &&
+      (harness === 'claude-code' || harness === 'codex' || harness === 'pi') &&
       record.origin === 'user' &&
       record.acpSessionId !== '' &&
       this.deps.agents.has(record.agentId)
@@ -27525,13 +27585,15 @@ export class SessionManager {
   /** Whether a program outside Kettu wrote to the session since its thread last took that. */
   private async writtenOutside(record: SessionRecord): Promise<boolean> {
     if (!this.sharedOutside(record)) return false
+    const pendingNote = this.notingTail.get(record.id)
+    if (pendingNote) await pendingNote.catch(() => {})
     const tail = await this.deps
       .outside!.tail(record.agentId, workDir(record), record.acpSessionId, record.configDir ?? null)
       .catch(() => null)
     if (!tail?.outside) return false
-    if (harnessOf(record.agentId) === 'pi') {
-      // 对升级前已缓存但尚未记录基线的 Pi 会话，仅当 JSONL 文件修改时间晚于最后记录时间时重放，
-      // 否则直接补记当前尾部 id 作为基线，避免无意义的重复重放。
+    if (this.usesTailBaseline(harnessOf(record.agentId))) {
+      // For pre-existing cached Codex/Pi sessions without a recorded baseline, replay only when
+      // the transcript file mtime is newer than the session's last updatedAt; otherwise backfill.
       if (record.outsideTail === undefined) {
         if (tail.updatedAt !== undefined && tail.updatedAt > record.updatedAt) return true
         record.outsideTail = tail.uuid
@@ -27544,25 +27606,117 @@ export class SessionManager {
   }
 
   /**
-   * Where a Claude Code or Pi session stands against a program outside Kettu: `held` while one has
-   * it open, `written` once one wrote what the stored thread lacks, else `current`. A held session
-   * is not read, since its writer is not done.
+   * Where a shared session stands against a program outside Kettu: `held` while one has it open,
+   * `written` once one wrote what the stored thread lacks, else `current`. A held session is not
+   * read, since its writer is not done.
    */
   private async outsideState(record: SessionRecord): Promise<'held' | 'written' | 'current'> {
     if (await this.heldBy(record)) return 'held'
     return (await this.writtenOutside(record)) ? 'written' : 'current'
   }
 
-  /** Keeps the last message an outside program wrote that the thread now holds, after a replay. */
-  private async noteOutsideTail(record: SessionRecord): Promise<void> {
+  /** Keeps the last message an outside program wrote that the thread now holds, after a replay or turn. */
+  private noteOutsideTail(record: SessionRecord): Promise<void> {
     const harness = harnessOf(record.agentId)
-    if (!this.deps.outside || (harness !== 'claude-code' && harness !== 'pi')) return
-    const tail = await this.deps.outside
-      .tail(record.agentId, workDir(record), record.acpSessionId, record.configDir ?? null)
-      .catch(() => null)
-    if (!tail?.outside || tail.uuid === record.outsideTail) return
-    record.outsideTail = tail.uuid
-    this.saveIndex(record.id)
+    if (
+      !this.deps.outside ||
+      (harness !== 'claude-code' && !this.usesTailBaseline(harness)) ||
+      record.acpSessionId === ''
+    ) {
+      return Promise.resolve()
+    }
+    const prev = this.notingTail.get(record.id)
+    const run = (async () => {
+      if (prev) await prev.catch(() => {})
+      if (this.stopped || !this.has(record.id) || record.acpSessionId === '') return
+      const tail = await this.deps
+        .outside!.tail(
+          record.agentId,
+          workDir(record),
+          record.acpSessionId,
+          record.configDir ?? null,
+        )
+        .catch(() => null)
+      if (!tail?.outside || tail.uuid === record.outsideTail) return
+      record.outsideTail = tail.uuid
+      this.saveIndex(record.id)
+    })().finally(() => {
+      if (this.notingTail.get(record.id) === run) this.notingTail.delete(record.id)
+    })
+    this.notingTail.set(record.id, run)
+    return run
+  }
+
+  /**
+   * Deduplicated outside-write resync for a session: when idle and new external transcript lines
+   * exist, releases the live handle without advancing `outsideTail` and revives so `runOpening`
+   * replays the full updated history.
+   */
+  private syncLiveOutside(sessionId: string): Promise<Live | null> {
+    const existing = this.outsideSyncing.get(sessionId)
+    if (existing) return existing
+    const run = this.runSyncLiveOutside(sessionId).finally(() => {
+      if (this.outsideSyncing.get(sessionId) === run) this.outsideSyncing.delete(sessionId)
+    })
+    this.outsideSyncing.set(sessionId, run)
+    return run
+  }
+
+  private async runSyncLiveOutside(sessionId: string): Promise<Live | null> {
+    if (this.stopped || !this.has(sessionId)) return null
+    const record = this.records.get(sessionId)
+    if (!record || !this.sharedOutside(record)) return this.live.get(sessionId) ?? null
+    const current = this.live.get(sessionId)
+    if (!current) {
+      if (!(await this.writtenOutside(record))) return null
+      if (this.stopped || !this.has(sessionId)) return null
+      return this.revive(sessionId)
+    }
+    if (current.opening) {
+      await current.opening
+      return this.live.get(sessionId) ?? current
+    }
+    if (
+      current.thread.session.heldOutside === true ||
+      current.closing ||
+      current.removing ||
+      this.releasing.has(sessionId) ||
+      this.closing.has(sessionId) ||
+      this.holdReason(current, { ignorePromptSubmitHold: true }) !== null
+    ) {
+      return current
+    }
+    if (!(await this.writtenOutside(current.record))) {
+      return this.live.get(sessionId) ?? current
+    }
+    const latest = this.live.get(sessionId)
+    if (
+      latest !== current ||
+      current.closing ||
+      current.removing ||
+      this.releasing.has(sessionId) ||
+      this.closing.has(sessionId) ||
+      this.holdReason(current, { ignorePromptSubmitHold: true }) !== null
+    ) {
+      return latest ?? null
+    }
+    await this.closeAll([...this.descendants(current.id, 'subagent'), current.record], true, {
+      preserveOutsideTail: true,
+    })
+    if (this.stopped || !this.has(sessionId)) return null
+    return this.revive(sessionId)
+  }
+
+  /** Revives a session for sending and resyncs any external transcript writes before dispatch. */
+  private async reviveForSend(sessionId: string): Promise<Live> {
+    const inFlightSync = this.outsideSyncing.get(sessionId)
+    if (inFlightSync) await inFlightSync.catch(() => null)
+    const wasLive = this.live.has(sessionId)
+    const revived = await this.revive(sessionId)
+    if (wasLive && !inFlightSync) {
+      return (await this.syncLiveOutside(sessionId)) ?? revived
+    }
+    return revived
   }
 
   /** Puts a stored thread, settled, into a session that just went live. */
@@ -29667,6 +29821,7 @@ export class SessionManager {
       this.saveIndex(live.id)
     }
     live.record.acpSessionId = setup.sessionId
+    delete live.record.outsideTail
     delete live.record.codexStuckCompactionModel
     live.codexLastCompletedModel = null
     live.scope = newTurnScope()
@@ -30014,7 +30169,7 @@ export class SessionManager {
     this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     this.reportsSent.delete(sessionId)
     this.limitRelayChain.delete(sessionId)
-    const revived = await this.revive(sessionId)
+    const revived = await this.reviveForSend(sessionId)
     if (
       revived.record.origin === 'subagent' &&
       !this.isLiveDirectPromptableSwarmWorker(sessionId)
@@ -30070,7 +30225,10 @@ export class SessionManager {
         this.hasActiveTransition(live) ||
         this.isTeardownPending(sessionId)
       ) {
-        throw busyError(live.thread.session.status)
+        throw busyError(
+          live.thread.session.status,
+          live.thread.session.status === 'failed' ? live.thread.session.error?.message : null,
+        )
       }
       this.sendPrompt(
         live,
@@ -31068,7 +31226,7 @@ export class SessionManager {
     this.reportsSent.delete(sessionId)
     this.limitRelayChain.delete(sessionId)
     const hydrated = this.hydrate(params.content)
-    const live = await this.revive(sessionId)
+    const live = await this.reviveForSend(sessionId)
     if (live.closing || live.removing || this.live.get(sessionId) !== live) {
       throw busyError(live.thread.session.status)
     }
@@ -31326,6 +31484,7 @@ export class SessionManager {
         delete record.systemPromptSentTo
       }
       this.clearPromptPrefix(record)
+      delete record.outsideTail
       record.agentId = agentId
       if (roleTransition?.kind === 'set') {
         record.role = sessionRole(roleTransition.role)
@@ -31613,6 +31772,9 @@ export class SessionManager {
             `session/close failed for ${live.id}: ${(error as Error).message}`,
           )
         })
+      }
+      if (this.usesTailBaseline(harnessOf(live.record.agentId))) {
+        await this.noteOutsideTail(live.record)
       }
     } finally {
       this.releaseLiveBridgeLease(live)
@@ -32339,7 +32501,7 @@ export class SessionManager {
       // 收到新的用户人工输入时取消本轮结束保持已读的预约，确保后续回复正常提醒用户。
       if (active?.turn && !active.turn.ended) active.turn.markReadOnEnd = false
     }
-    const revived = await this.revive(sessionId)
+    const revived = await this.reviveForSend(sessionId)
     if (
       revived.record.origin === 'subagent' &&
       !this.isLiveDirectPromptableSwarmWorker(sessionId)
@@ -32436,7 +32598,7 @@ export class SessionManager {
         return { itemId: null }
       }
       if (!canSend(status) && status !== 'running' && status !== 'awaiting_permission') {
-        throw busyError(status)
+        throw busyError(status, status === 'failed' ? live.thread.session.error?.message : null)
       }
       const item: QueuedPrompt = {
         id: randomUUID(),
@@ -38755,7 +38917,8 @@ export class SessionManager {
     this.update(live, changes)
     this.logCancelCompleted(live, turn, stopReason)
     if (live.thread.session.usage?.cache) this.scheduleCacheRead(live)
-    if (harnessOf(live.record.agentId) === 'pi') void this.noteOutsideTail(live.record)
+    if (this.usesTailBaseline(harnessOf(live.record.agentId)))
+      void this.noteOutsideTail(live.record)
     const git = this.deps.git()
     if (git) {
       git.turnEnded(workDir(live.record), live.id)
@@ -39835,6 +39998,9 @@ export class SessionManager {
       this.applyPendingSwitchAfterTurn(live)
     }
     this.persist(live)
+    if (turn.promptDispatched && this.usesTailBaseline(harnessOf(live.record.agentId))) {
+      void this.noteOutsideTail(live.record)
+    }
     this.touch(live.id)
     if (live.record.origin !== 'subagent' && harnessOf(live.record.agentId) === 'antigravity') {
       this.syncAntigravitySubagentUsage(live)
@@ -40786,6 +40952,11 @@ export class SessionManager {
     live.contextOverflowNoticeShown = false
     live.agyAutoCompact = createAgyAutoCompactState()
     this.update(live, { rewound: null, cacheDrop: null })
+    if (record.acpSessionId === '') {
+      delete record.outsideTail
+    } else if (this.usesTailBaseline(harnessOf(record.agentId))) {
+      await this.noteOutsideTail(record)
+    }
     this.save(live)
     // A session cut to nothing gets its new one as the turn attaches, which writes it whole.
     if (record.acpSessionId) this.checkpoint(live)
@@ -45501,6 +45672,7 @@ export class SessionManager {
       connection.unregister(oldAcpSessionId, live.target)
     }
     live.record.acpSessionId = setup.sessionId
+    delete live.record.outsideTail
     delete live.record.codexStuckCompactionModel
     live.codexLastCompletedModel = null
     live.scope = newTurnScope()
@@ -48365,7 +48537,7 @@ export class SessionManager {
     }
     const content: UserContent[] = [{ type: 'text', text }]
     await this.unarchive(sessionId)
-    const live = await this.revive(sessionId)
+    const live = await this.reviveForSend(sessionId)
     if (live.record.worktree?.removed === 'branch') {
       throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
     }
@@ -51019,7 +51191,11 @@ export class SessionManager {
    * Closes sessions in order; none of them takes updates once this starts. Those `kept` store
    * their threads first; the others are on their way out of the index.
    */
-  private async closeAll(records: readonly SessionRecord[], kept: boolean): Promise<void> {
+  private async closeAll(
+    records: readonly SessionRecord[],
+    kept: boolean,
+    options?: { preserveOutsideTail?: boolean },
+  ): Promise<void> {
     this.endSide(
       records.map((record) => record.id),
       false,
@@ -51047,7 +51223,7 @@ export class SessionManager {
       for (const record of records) {
         const prior = prev.get(record.id)
         if (prior) await prior
-        await this.closeOne(record.id, kept)
+        await this.closeOne(record.id, kept, options)
       }
     } finally {
       for (const id of tracked) {
@@ -51057,7 +51233,11 @@ export class SessionManager {
     }
   }
 
-  private async closeOne(sessionId: string, kept: boolean): Promise<void> {
+  private async closeOne(
+    sessionId: string,
+    kept: boolean,
+    options?: { preserveOutsideTail?: boolean },
+  ): Promise<void> {
     const live = this.live.get(sessionId)
     if (!live) return
     live.handoffGeneration = (live.handoffGeneration ?? 0) + 1
@@ -51098,8 +51278,13 @@ export class SessionManager {
     }
     this.endCallsRunningOn(live)
     if (kept) {
-      // Pi 会话关闭释放后刷新 JSONL 尾部基线，避免将 Kettu 自身写入误判为外部追加。
-      if (harnessOf(live.record.agentId) === 'pi') {
+      // Refresh the JSONL tail baseline after closing a connected Codex/Pi session so Kettu's own
+      // writes are never mistaken for external appends, unless closing to resync outside writes.
+      if (
+        !options?.preserveOutsideTail &&
+        connection !== null &&
+        this.usesTailBaseline(harnessOf(live.record.agentId))
+      ) {
         await this.noteOutsideTail(live.record)
       }
       // 落盘前兜底结算任何残留的 bot_target_access 卡片，确保关闭后的持久化状态不含 outcome=null。
