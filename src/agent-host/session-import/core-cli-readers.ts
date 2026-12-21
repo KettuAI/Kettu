@@ -1,0 +1,1278 @@
+// Strictly read-only disk session readers for core high-volume local CLIs:
+// Claude Code, Codex, OpenCode, Pi, Oh My Pi (OMP), and Antigravity.
+
+import type { Dirent } from 'node:fs'
+import { readdir, realpath, stat } from 'node:fs/promises'
+import path from 'node:path'
+import type { SQLOutputValue } from 'node:sqlite'
+import type { HarnessId } from '@shared/agents'
+import type { Platform } from '@shared/platform'
+import type { PreviewTurn } from '@shared/session-import'
+import { AGY_APP_DATA_DIRS } from '../acp/agy-store'
+import { claudeEntrypoint } from '../claude/entrypoint'
+import { getEnv } from '../find-command'
+import { mapLimit } from '../map-limit'
+import { findHolder, readLastRequest } from '../outside-sessions'
+import { normalizeLocalPath } from '../paths'
+import { piSessionsDir } from '../pi/session-files'
+import { parsePiSessionHeader, piModelName, sessionIdFromPiFile } from '../pi/usage'
+import { ompSessionsFolder, opensWithOmpTitleSlot } from '../usage/readers/omp'
+import {
+  DEFAULT_HEAD_BYTES,
+  DEFAULT_TAIL_BYTES,
+  extractBlockText,
+  headLines,
+  isRecord,
+  MAX_TITLE_CHARS,
+  nonEmptyString,
+  parseTimestampMs,
+  PREVIEW_SLICE_BYTES,
+  readBoundedHeadTail,
+  readTextBounded,
+  sanitizePreviewText,
+  sanitizeSnippet,
+  tailLines,
+  toIsoTimestamp,
+} from './bounded-io'
+import type {
+  DiskListResult,
+  DiskPreviewData,
+  DiskReaderContext,
+  DiskReplicaTurn,
+  DiskSessionReader,
+  DiskSessionRecord,
+} from './reader-types'
+import {
+  sqliteTableColumns,
+  sqliteTables,
+  sqlNumber,
+  sqlText,
+  withReadOnlySqlite,
+} from './sqlite-readonly'
+
+const FILE_CONCURRENCY = 8
+const CLAUDE_HOT_WINDOW_MS = 65 * 60_000
+const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
+
+function pathApi(platform: Platform): path.PlatformPath {
+  return platform === 'win32' ? path.win32 : path.posix
+}
+
+function normalizeCwd(raw: string | null, platform: Platform): string | null {
+  if (!raw) return null
+  const normalized = normalizeLocalPath(raw.trim(), platform)
+  return normalized.length > 0 ? normalized : null
+}
+
+async function collectFilesRecursive(
+  root: string,
+  match: (entry: Dirent, depth: number) => boolean,
+  maxDepth: number,
+  skipDir?: (name: string) => boolean,
+): Promise<string[]> {
+  let rootEntries: Dirent[]
+  try {
+    rootEntries = await readdir(root, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  const files: string[] = []
+  const visited = new Set<string>()
+  const rootReal = await realpath(root).catch(() => path.resolve(root))
+  visited.add(rootReal)
+
+  const walk = async (dir: string, entries: Dirent[], depth: number): Promise<void> => {
+    const subdirs: string[] = []
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name)
+      if (!entry.isDirectory() && match(entry, depth)) {
+        files.push(full)
+        continue
+      }
+      if (depth >= maxDepth) continue
+      if (skipDir?.(entry.name)) continue
+      if (entry.isDirectory() || entry.isSymbolicLink()) subdirs.push(full)
+    }
+    await mapLimit(subdirs, FILE_CONCURRENCY, async (sub) => {
+      try {
+        const info = await stat(sub)
+        if (!info.isDirectory()) return
+      } catch {
+        return
+      }
+      const real = await realpath(sub).catch(() => path.resolve(sub))
+      if (visited.has(real)) return
+      visited.add(real)
+      let children: Dirent[]
+      try {
+        children = await readdir(sub, { withFileTypes: true })
+      } catch {
+        return
+      }
+      await walk(sub, children, depth + 1)
+    })
+  }
+
+  await walk(root, rootEntries, 0)
+  return files
+}
+
+function buildPreviewFromTurns(
+  turns: readonly DiskReplicaTurn[],
+  meta: Partial<DiskSessionRecord> | null,
+): DiskPreviewData {
+  const firstUser = turns.find((t) => t.role === 'user')
+  const lastAssistant = [...turns].reverse().find((t) => t.role === 'assistant')
+  const recentTurns: PreviewTurn[] = turns.slice(-6).map((t) => ({
+    role: t.role,
+    text: sanitizePreviewText(t.text) ?? '',
+    at: toIsoTimestamp(t.at),
+  }))
+  const userTurnCount = turns.filter((t) => t.role === 'user').length
+  return {
+    title: meta?.title ?? sanitizeSnippet(firstUser?.text, MAX_TITLE_CHARS),
+    firstPrompt: sanitizePreviewText(firstUser?.text ?? meta?.firstPrompt),
+    latestReply: sanitizePreviewText(lastAssistant?.text),
+    recentTurns,
+    turnCount: userTurnCount > 0 ? userTurnCount : null,
+    messageCount: turns.length > 0 ? turns.length : (meta?.messageCount ?? null),
+    model: meta?.model ?? null,
+    createdAtMs: meta?.createdAtMs ?? null,
+    updatedAtMs: meta?.updatedAtMs ?? null,
+    cwd: meta?.cwd ?? null,
+  }
+}
+
+// ============================================================================
+// 1. Claude Code (`<configDir>/projects/<encoded>/*.jsonl`)
+// ============================================================================
+
+function isClaudePromptRecord(rec: Record<string, unknown>): boolean {
+  if (rec.type !== 'user' || rec.isSidechain === true || rec.isMeta === true) return false
+  if (rec.isCompactSummary === true || rec.toolUseResult !== undefined) return false
+  const msg = isRecord(rec.message) ? rec.message : null
+  const content = msg?.content
+  if (typeof content === 'string') return content.trim().length > 0
+  if (Array.isArray(content)) {
+    return (
+      content.length > 0 &&
+      content.some((b) => isRecord(b) && b.type === 'text' && nonEmptyString(b.text) !== null) &&
+      content.every((b) => !isRecord(b) || b.type !== 'tool_result')
+    )
+  }
+  return false
+}
+
+function parseClaudeTurnLine(line: string): {
+  role?: 'user' | 'assistant'
+  text?: string
+  at?: number
+  sessionId?: string
+  cwd?: string
+  title?: string
+  model?: string
+} | null {
+  let rec: unknown
+  try {
+    rec = JSON.parse(line)
+  } catch {
+    return null
+  }
+  if (!isRecord(rec) || rec.isSidechain === true) return null
+  const sessionId = nonEmptyString(rec.sessionId) ?? undefined
+  const cwd = nonEmptyString(rec.cwd) ?? undefined
+  const at = parseTimestampMs(rec.timestamp) ?? undefined
+
+  if (rec.type === 'custom-title' || rec.type === 'summary') {
+    const title = nonEmptyString(rec.customTitle) ?? nonEmptyString(rec.summary) ?? undefined
+    return { sessionId, cwd, title, at }
+  }
+  if (isClaudePromptRecord(rec)) {
+    const msg = isRecord(rec.message) ? rec.message : null
+    const text = extractBlockText(msg?.content).trim()
+    return { role: 'user', text, at, sessionId, cwd }
+  }
+  if (rec.type === 'assistant' && isRecord(rec.message)) {
+    const text = extractBlockText(rec.message.content).trim()
+    const model = nonEmptyString(rec.message.model) ?? undefined
+    return {
+      ...(text ? { role: 'assistant' as const, text } : {}),
+      model,
+      at,
+      sessionId,
+      cwd,
+    }
+  }
+  return { sessionId, cwd, at }
+}
+
+async function listClaudeProjectFiles(configDir: string, platform: Platform): Promise<string[]> {
+  const p = pathApi(platform)
+  const projectsDir = p.join(configDir, 'projects')
+  let projectEntries: Dirent[]
+  try {
+    projectEntries = await readdir(projectsDir, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  const files: string[] = []
+  await mapLimit(
+    projectEntries.filter((e) => e.isDirectory() || e.isSymbolicLink()),
+    FILE_CONCURRENCY,
+    async (entry) => {
+      const dir = p.join(projectsDir, entry.name)
+      let children: Dirent[]
+      try {
+        children = await readdir(dir, { withFileTypes: true })
+      } catch {
+        return
+      }
+      for (const child of children) {
+        if (!child.isDirectory() && child.name.endsWith('.jsonl')) {
+          files.push(p.join(dir, child.name))
+        }
+      }
+    },
+  )
+  return files
+}
+
+export const claudeDiskReader: DiskSessionReader = {
+  harnessId: 'claude-code',
+
+  async list(ctx: DiskReaderContext): Promise<DiskListResult> {
+    const p = pathApi(ctx.platform)
+    const files = await listClaudeProjectFiles(ctx.configDir, ctx.platform)
+    const sessionsFolder = p.join(ctx.configDir, 'sessions')
+    const ownEntrypoint = claudeEntrypoint(ctx.env, ctx.platform)
+    const ownPids = ctx.ownPids?.()
+
+    const records = await mapLimit(
+      files,
+      FILE_CONCURRENCY,
+      async (file): Promise<DiskSessionRecord | null> => {
+        const slice = await readBoundedHeadTail(file, DEFAULT_HEAD_BYTES, DEFAULT_TAIL_BYTES)
+        if (!slice || slice.size === 0) return null
+        const stem = p.basename(file, '.jsonl')
+        let sessionId = stem
+        let cwd: string | null = null
+        let title: string | null = null
+        let firstPrompt: string | null = null
+        let model: string | null = null
+        let createdAtMs: number | null = null
+        let updatedAtMs: number | null = null
+        let headMessages = 0
+        let tailMessages = 0
+
+        for (const line of headLines(slice)) {
+          const parsed = parseClaudeTurnLine(line)
+          if (!parsed) continue
+          if (parsed.sessionId) sessionId = parsed.sessionId
+          if (parsed.cwd && !cwd) cwd = parsed.cwd
+          if (parsed.title) title = parsed.title
+          if (parsed.model && !model) model = parsed.model
+          if (parsed.at !== undefined && createdAtMs === null) createdAtMs = parsed.at
+          if (parsed.role === 'user') {
+            headMessages++
+            if (!firstPrompt && parsed.text) firstPrompt = sanitizeSnippet(parsed.text)
+          } else if (parsed.role === 'assistant') {
+            headMessages++
+          }
+        }
+
+        if (!slice.whole) {
+          for (const line of tailLines(slice)) {
+            const parsed = parseClaudeTurnLine(line)
+            if (!parsed) continue
+            if (parsed.cwd && !cwd) cwd = parsed.cwd
+            if (parsed.title) title = parsed.title
+            if (parsed.model) model = parsed.model
+            if (parsed.at !== undefined) updatedAtMs = Math.max(updatedAtMs ?? 0, parsed.at)
+            if (parsed.role === 'user' || parsed.role === 'assistant') tailMessages++
+          }
+        } else {
+          for (const line of headLines(slice)) {
+            const parsed = parseClaudeTurnLine(line)
+            if (!parsed) continue
+            if (parsed.title) title = parsed.title
+            if (parsed.model) model = parsed.model
+            if (parsed.at !== undefined) updatedAtMs = Math.max(updatedAtMs ?? 0, parsed.at)
+          }
+        }
+
+        const finalUpdated = updatedAtMs ?? slice.mtimeMs
+        const isRecent = ctx.now() - finalUpdated < CLAUDE_HOT_WINDOW_MS
+        let cache: DiskSessionRecord['cache'] = undefined
+        let held: boolean | undefined = undefined
+        if (isRecent) {
+          const [lastReq, holder] = await Promise.all([
+            readLastRequest(file).catch(() => null),
+            findHolder(sessionsFolder, sessionId, undefined, ownPids, ownEntrypoint).catch(
+              () => null,
+            ),
+          ])
+          if (lastReq) {
+            cache = { lastRequestAt: lastReq.at, ttl: lastReq.ttl }
+            if (lastReq.model) model = lastReq.model
+          }
+          held = holder !== null
+        }
+
+        const messageCount = slice.whole
+          ? headMessages
+          : headMessages + tailMessages > 0
+            ? headMessages + tailMessages
+            : null
+
+        return {
+          nativeSessionId: sessionId,
+          title: sanitizeSnippet(title ?? firstPrompt, MAX_TITLE_CHARS),
+          firstPrompt,
+          createdAtMs: createdAtMs ?? slice.birthtimeMs,
+          updatedAtMs: finalUpdated,
+          model,
+          messageCount,
+          cwd: normalizeCwd(cwd, ctx.platform),
+          ...(cache !== undefined ? { cache } : {}),
+          ...(held !== undefined ? { held } : {}),
+          preferredTier: 'native',
+          sourceFile: file,
+        }
+      },
+    )
+
+    return {
+      sessions: records.filter((item): item is DiskSessionRecord => item !== null),
+    }
+  },
+
+  async preview(
+    ctx: DiskReaderContext,
+    nativeSessionId: string,
+    hintFile?: string,
+  ): Promise<DiskPreviewData | null> {
+    let file = hintFile
+    if (!file) {
+      const files = await listClaudeProjectFiles(ctx.configDir, ctx.platform)
+      file = files.find(
+        (candidate) => pathApi(ctx.platform).basename(candidate, '.jsonl') === nativeSessionId,
+      )
+    }
+    if (!file) return null
+    const slice = await readBoundedHeadTail(file, PREVIEW_SLICE_BYTES, PREVIEW_SLICE_BYTES)
+    if (!slice) return null
+
+    const turns: DiskReplicaTurn[] = []
+    let title: string | null = null
+    let model: string | null = null
+    let cwd: string | null = null
+    let createdAtMs: number | null = null
+    let updatedAtMs: number | null = null
+
+    const ingest = (lines: readonly string[]): void => {
+      for (const line of lines) {
+        const parsed = parseClaudeTurnLine(line)
+        if (!parsed) continue
+        if (parsed.cwd && !cwd) cwd = normalizeCwd(parsed.cwd, ctx.platform)
+        if (parsed.title) title = sanitizeSnippet(parsed.title, MAX_TITLE_CHARS)
+        if (parsed.model) model = parsed.model
+        if (parsed.at !== undefined) {
+          if (createdAtMs === null) createdAtMs = parsed.at
+          updatedAtMs = Math.max(updatedAtMs ?? 0, parsed.at)
+        }
+        if (parsed.role && parsed.text) {
+          turns.push({
+            role: parsed.role,
+            text: parsed.text,
+            ...(parsed.at !== undefined ? { at: parsed.at } : {}),
+          })
+        }
+      }
+    }
+
+    ingest(headLines(slice))
+    if (!slice.whole) ingest(tailLines(slice))
+    return buildPreviewFromTurns(turns, {
+      title,
+      model,
+      cwd,
+      createdAtMs: createdAtMs ?? slice.birthtimeMs,
+      updatedAtMs: updatedAtMs ?? slice.mtimeMs,
+    })
+  },
+
+  async extractTurns(
+    ctx: DiskReaderContext,
+    nativeSessionId: string,
+    hintFile?: string,
+  ): Promise<DiskReplicaTurn[]> {
+    let file = hintFile
+    if (!file) {
+      const files = await listClaudeProjectFiles(ctx.configDir, ctx.platform)
+      file = files.find(
+        (candidate) => pathApi(ctx.platform).basename(candidate, '.jsonl') === nativeSessionId,
+      )
+    }
+    if (!file) return []
+    const content = await readTextBounded(file)
+    if (!content) return []
+    const turns: DiskReplicaTurn[] = []
+    for (const line of content.split(/\r?\n/)) {
+      if (!line.trim()) continue
+      const parsed = parseClaudeTurnLine(line)
+      if (parsed?.role && parsed.text) {
+        turns.push({
+          role: parsed.role,
+          text: parsed.text,
+          ...(parsed.at !== undefined ? { at: parsed.at } : {}),
+        })
+      }
+    }
+    return turns
+  },
+}
+
+// ============================================================================
+// 2. Codex CLI (`<codexHome>/sessions/**/*.jsonl` & `archived_sessions/**/*.jsonl`)
+// ============================================================================
+
+function cleanCodexPrompt(text: string): string {
+  const trimmed = text.trim()
+  if (
+    trimmed.startsWith('<environment_context>') ||
+    trimmed.startsWith('# AGENTS.md instructions') ||
+    trimmed.startsWith('<INSTRUCTIONS>')
+  ) {
+    return ''
+  }
+  return trimmed
+}
+
+function parseCodexLine(line: string): {
+  sessionId?: string
+  cwd?: string
+  model?: string
+  role?: 'user' | 'assistant'
+  text?: string
+  at?: number
+} | null {
+  let rec: unknown
+  try {
+    rec = JSON.parse(line)
+  } catch {
+    return null
+  }
+  if (!isRecord(rec)) return null
+  const at = parseTimestampMs(rec.timestamp) ?? undefined
+  const payload = isRecord(rec.payload) ? rec.payload : null
+
+  if (rec.type === 'session_meta' && payload) {
+    return {
+      sessionId: nonEmptyString(payload.id) ?? undefined,
+      cwd: nonEmptyString(payload.cwd) ?? undefined,
+      at: parseTimestampMs(payload.timestamp) ?? at,
+    }
+  }
+  if (rec.type === 'turn_context' && payload) {
+    return {
+      cwd: nonEmptyString(payload.cwd) ?? undefined,
+      model: nonEmptyString(payload.model) ?? undefined,
+      at,
+    }
+  }
+  if (rec.type === 'event_msg' && payload) {
+    const pType = nonEmptyString(payload.type)
+    if (pType === 'user_message') {
+      const text = cleanCodexPrompt(nonEmptyString(payload.message) ?? '')
+      if (text) return { role: 'user', text, at }
+    } else if (pType === 'agent_message') {
+      const text = nonEmptyString(payload.message) ?? ''
+      if (text) return { role: 'assistant', text, at }
+    }
+    return { at }
+  }
+  if (rec.type === 'response_item' && payload && payload.type === 'message') {
+    const role = nonEmptyString(payload.role)?.toLowerCase()
+    if (role === 'user' || role === 'assistant') {
+      const raw = extractBlockText(payload.content)
+      const text = role === 'user' ? cleanCodexPrompt(raw) : raw.trim()
+      if (text) return { role, text, at }
+    }
+  }
+  return { at }
+}
+
+async function listCodexFiles(configDir: string, platform: Platform): Promise<string[]> {
+  const p = pathApi(platform)
+  const roots = [p.join(configDir, 'sessions'), p.join(configDir, 'archived_sessions')]
+  const lists = await Promise.all(
+    roots.map((root) => collectFilesRecursive(root, (entry) => entry.name.endsWith('.jsonl'), 4)),
+  )
+  return lists.flat()
+}
+
+function sessionIdFromCodexFilename(file: string, platform: Platform): string {
+  const base = pathApi(platform).basename(file, '.jsonl')
+  const match = UUID_RE.exec(base)
+  return match ? match[0] : base
+}
+
+export const codexDiskReader: DiskSessionReader = {
+  harnessId: 'codex',
+
+  async list(ctx: DiskReaderContext): Promise<DiskListResult> {
+    const files = await listCodexFiles(ctx.configDir, ctx.platform)
+    const records = await mapLimit(
+      files,
+      FILE_CONCURRENCY,
+      async (file): Promise<DiskSessionRecord | null> => {
+        const slice = await readBoundedHeadTail(file, DEFAULT_HEAD_BYTES, DEFAULT_TAIL_BYTES)
+        if (!slice || slice.size === 0) return null
+        let sessionId = sessionIdFromCodexFilename(file, ctx.platform)
+        let cwd: string | null = null
+        let model: string | null = null
+        let firstPrompt: string | null = null
+        let createdAtMs: number | null = null
+        let updatedAtMs: number | null = null
+        let headMsgs = 0
+        let tailMsgs = 0
+
+        for (const line of headLines(slice)) {
+          const parsed = parseCodexLine(line)
+          if (!parsed) continue
+          if (parsed.sessionId) sessionId = parsed.sessionId
+          if (parsed.cwd && !cwd) cwd = parsed.cwd
+          if (parsed.model && !model) model = parsed.model
+          if (parsed.at !== undefined && createdAtMs === null) createdAtMs = parsed.at
+          if (parsed.role === 'user') {
+            headMsgs++
+            if (!firstPrompt && parsed.text) firstPrompt = sanitizeSnippet(parsed.text)
+          } else if (parsed.role === 'assistant') {
+            headMsgs++
+          }
+        }
+
+        for (const line of slice.whole ? headLines(slice) : tailLines(slice)) {
+          const parsed = parseCodexLine(line)
+          if (!parsed) continue
+          if (parsed.model) model = parsed.model
+          if (parsed.at !== undefined) updatedAtMs = Math.max(updatedAtMs ?? 0, parsed.at)
+          if (!slice.whole && (parsed.role === 'user' || parsed.role === 'assistant')) tailMsgs++
+        }
+
+        return {
+          nativeSessionId: sessionId,
+          title: sanitizeSnippet(firstPrompt, MAX_TITLE_CHARS),
+          firstPrompt,
+          createdAtMs: createdAtMs ?? slice.birthtimeMs,
+          updatedAtMs: updatedAtMs ?? slice.mtimeMs,
+          model,
+          messageCount: headMsgs + tailMsgs > 0 ? headMsgs + tailMsgs : null,
+          cwd: normalizeCwd(cwd, ctx.platform),
+          preferredTier: 'native',
+          sourceFile: file,
+        }
+      },
+    )
+    return { sessions: records.filter((item): item is DiskSessionRecord => item !== null) }
+  },
+
+  async preview(
+    ctx: DiskReaderContext,
+    nativeSessionId: string,
+    hintFile?: string,
+  ): Promise<DiskPreviewData | null> {
+    let file = hintFile
+    if (!file) {
+      const files = await listCodexFiles(ctx.configDir, ctx.platform)
+      file = files.find((f) => f.includes(nativeSessionId))
+    }
+    if (!file) return null
+    const slice = await readBoundedHeadTail(file, PREVIEW_SLICE_BYTES, PREVIEW_SLICE_BYTES)
+    if (!slice) return null
+    const turns: DiskReplicaTurn[] = []
+    let model: string | null = null
+    let cwd: string | null = null
+    let createdAtMs: number | null = null
+    let updatedAtMs: number | null = null
+
+    const ingest = (lines: readonly string[]): void => {
+      for (const line of lines) {
+        const parsed = parseCodexLine(line)
+        if (!parsed) continue
+        if (parsed.cwd && !cwd) cwd = normalizeCwd(parsed.cwd, ctx.platform)
+        if (parsed.model) model = parsed.model
+        if (parsed.at !== undefined) {
+          if (createdAtMs === null) createdAtMs = parsed.at
+          updatedAtMs = Math.max(updatedAtMs ?? 0, parsed.at)
+        }
+        if (parsed.role && parsed.text) {
+          // Deduplicate consecutive identical event_msg + response_item turns.
+          const prev = turns[turns.length - 1]
+          if (prev && prev.role === parsed.role && prev.text === parsed.text) continue
+          turns.push({
+            role: parsed.role,
+            text: parsed.text,
+            ...(parsed.at !== undefined ? { at: parsed.at } : {}),
+          })
+        }
+      }
+    }
+    ingest(headLines(slice))
+    if (!slice.whole) ingest(tailLines(slice))
+    return buildPreviewFromTurns(turns, {
+      model,
+      cwd,
+      createdAtMs: createdAtMs ?? slice.birthtimeMs,
+      updatedAtMs: updatedAtMs ?? slice.mtimeMs,
+    })
+  },
+
+  async extractTurns(
+    ctx: DiskReaderContext,
+    nativeSessionId: string,
+    hintFile?: string,
+  ): Promise<DiskReplicaTurn[]> {
+    let file = hintFile
+    if (!file) {
+      const files = await listCodexFiles(ctx.configDir, ctx.platform)
+      file = files.find((f) => f.includes(nativeSessionId))
+    }
+    if (!file) return []
+    const content = await readTextBounded(file)
+    if (!content) return []
+    const turns: DiskReplicaTurn[] = []
+    for (const line of content.split(/\r?\n/)) {
+      if (!line.trim()) continue
+      const parsed = parseCodexLine(line)
+      if (parsed?.role && parsed.text) {
+        const prev = turns[turns.length - 1]
+        if (prev && prev.role === parsed.role && prev.text === parsed.text) continue
+        turns.push({
+          role: parsed.role,
+          text: parsed.text,
+          ...(parsed.at !== undefined ? { at: parsed.at } : {}),
+        })
+      }
+    }
+    return turns
+  },
+}
+
+// ============================================================================
+// 3. OpenCode (`<data>/opencode/opencode.db`, 1.x & 2.x SQLite read-only)
+// ============================================================================
+
+function opencodeDbFile(ctx: DiskReaderContext): string | null {
+  const p = pathApi(ctx.platform)
+  const file = getEnv(ctx.env, 'OPENCODE_DB', ctx.platform)?.trim() ?? 'opencode.db'
+  if (file === ':memory:') return null
+  return p.resolve(ctx.configDir, file)
+}
+
+function extractOpenCodeMessageText(rawData: string): string {
+  try {
+    const parsed = JSON.parse(rawData) as unknown
+    if (!isRecord(parsed)) return ''
+    const direct = nonEmptyString(parsed.text) ?? nonEmptyString(parsed.content)
+    if (direct) return direct
+    return extractBlockText(parsed.content ?? parsed.parts)
+  } catch {
+    return ''
+  }
+}
+
+export const opencodeDiskReader: DiskSessionReader = {
+  harnessId: 'opencode',
+
+  async list(ctx: DiskReaderContext): Promise<DiskListResult> {
+    const dbFile = opencodeDbFile(ctx)
+    if (!dbFile) return { sessions: [] }
+    const res = await withReadOnlySqlite(
+      dbFile,
+      (db) => {
+        const tables = sqliteTables(db)
+        const v2 = tables.has('session_v2') && tables.has('session_message')
+        const v1 = !v2 && tables.has('session') && tables.has('message')
+        if (!v2 && !v1) return [] as DiskSessionRecord[]
+        const sTable = v2 ? 'session_v2' : 'session'
+        const mTable = v2 ? 'session_message' : 'message'
+        const sCols = sqliteTableColumns(db, sTable)
+        const hasParent = sCols.has('parent_id')
+        const hasTitle = sCols.has('title')
+        const hasDir = sCols.has('directory')
+        const hasCreated = sCols.has('time_created')
+        const hasUpdated = sCols.has('time_updated')
+
+        const rows = db
+          .prepare(
+            `SELECT s.id,
+               ${hasDir ? 's.directory' : 'NULL'} AS directory,
+               ${hasTitle ? 's.title' : 'NULL'} AS title,
+               ${hasCreated ? 's.time_created' : 'NULL'} AS created_at,
+               MAX(COALESCE(${hasUpdated ? 's.time_updated' : '0'}, 0), COALESCE(MAX(m.time_updated), 0)) AS updated_at,
+               COUNT(m.id) AS msg_count
+             FROM ${sTable} s
+             LEFT JOIN ${mTable} m ON m.session_id = s.id
+             ${hasParent ? "WHERE s.parent_id IS NULL OR s.parent_id = ''" : ''}
+             GROUP BY s.id`,
+          )
+          .all() as Record<string, SQLOutputValue>[]
+
+        const out: DiskSessionRecord[] = []
+        for (const row of rows) {
+          const id = sqlText(row.id)
+          if (!id) continue
+          const createdAtMs = parseTimestampMs(row.created_at)
+          const updatedAtMs = parseTimestampMs(row.updated_at) ?? createdAtMs
+          const msgCount = Math.max(0, Math.trunc(sqlNumber(row.msg_count) ?? 0))
+          out.push({
+            nativeSessionId: id,
+            title: sanitizeSnippet(sqlText(row.title), MAX_TITLE_CHARS),
+            firstPrompt: null,
+            createdAtMs,
+            updatedAtMs,
+            model: null,
+            messageCount: msgCount,
+            cwd: normalizeCwd(sqlText(row.directory), ctx.platform),
+            preferredTier: 'native',
+            sourceFile: dbFile,
+          })
+        }
+        return out
+      },
+      { platform: ctx.platform },
+    )
+    return {
+      sessions: res.value ?? [],
+      ...(res.locked
+        ? { warnings: ['OpenCode database is currently locked by another process.'] }
+        : {}),
+    }
+  },
+
+  async preview(ctx: DiskReaderContext, nativeSessionId: string): Promise<DiskPreviewData | null> {
+    const turns = await this.extractTurns!(ctx, nativeSessionId)
+    const listed = await this.list(ctx)
+    const meta = listed.sessions.find((s) => s.nativeSessionId === nativeSessionId)
+    if (!meta && turns.length === 0) return null
+    return buildPreviewFromTurns(turns, meta ?? null)
+  },
+
+  async extractTurns(ctx: DiskReaderContext, nativeSessionId: string): Promise<DiskReplicaTurn[]> {
+    const dbFile = opencodeDbFile(ctx)
+    if (!dbFile) return []
+    const res = await withReadOnlySqlite(
+      dbFile,
+      (db) => {
+        const tables = sqliteTables(db)
+        const v2 = tables.has('session_v2') && tables.has('session_message')
+        const v1 = !v2 && tables.has('session') && tables.has('message')
+        if (!v2 && !v1) return [] as DiskReplicaTurn[]
+        const mTable = v2 ? 'session_message' : 'message'
+        const hasPart = tables.has('part')
+        const rows = db
+          .prepare(
+            `SELECT id, ${v2 ? 'type' : 'NULL'} AS type, time_created, data
+             FROM ${mTable}
+             WHERE session_id = ? AND json_valid(data)
+             ORDER BY time_created ASC
+             LIMIT 400`,
+          )
+          .all(nativeSessionId) as Record<string, SQLOutputValue>[]
+        const partStmt = hasPart
+          ? db.prepare(
+              `SELECT data FROM part WHERE message_id = ? AND json_valid(data) ORDER BY time_created ASC`,
+            )
+          : null
+
+        const out: DiskReplicaTurn[] = []
+        for (const row of rows) {
+          const rawData = sqlText(row.data)
+          if (!rawData) continue
+          let parsed: Record<string, unknown> | null
+          try {
+            const p = JSON.parse(rawData) as unknown
+            parsed = isRecord(p) ? p : null
+          } catch {
+            continue
+          }
+          if (!parsed) continue
+          const roleRaw = (sqlText(row.type) ?? nonEmptyString(parsed.role))?.toLowerCase()
+          const role = roleRaw === 'user' ? 'user' : roleRaw === 'assistant' ? 'assistant' : null
+          if (!role) continue
+          let text = extractOpenCodeMessageText(rawData)
+          const msgId = sqlText(row.id)
+          if (!text && partStmt && msgId) {
+            const partRows = partStmt.all(msgId) as { data?: SQLOutputValue }[]
+            const parts: string[] = []
+            for (const pr of partRows) {
+              const pStr = sqlText(pr.data)
+              if (!pStr) continue
+              try {
+                const pObj = JSON.parse(pStr) as unknown
+                if (isRecord(pObj) && pObj.type === 'text' && nonEmptyString(pObj.text)) {
+                  parts.push(nonEmptyString(pObj.text)!)
+                }
+              } catch {
+                continue
+              }
+            }
+            text = parts.join('\n').trim()
+          }
+          if (!text) continue
+          const at = parseTimestampMs(row.time_created) ?? undefined
+          out.push({ role, text, ...(at !== undefined ? { at } : {}) })
+        }
+        return out
+      },
+      { platform: ctx.platform },
+    )
+    return res.value ?? []
+  },
+}
+
+// ============================================================================
+// 4 & 5. Pi & Oh My Pi (OMP) (`sessions/**/*.jsonl`)
+// ============================================================================
+
+function parsePiLikeLine(line: string): {
+  sessionId?: string
+  cwd?: string
+  title?: string
+  model?: string
+  role?: 'user' | 'assistant'
+  text?: string
+  at?: number
+  isSubagent?: boolean
+} | null {
+  let rec: unknown
+  try {
+    rec = JSON.parse(line)
+  } catch {
+    return null
+  }
+  if (!isRecord(rec)) return null
+  const at = parseTimestampMs(rec.timestamp) ?? undefined
+
+  const header = parsePiSessionHeader(rec)
+  if (header) {
+    return {
+      sessionId: header.id ?? undefined,
+      cwd: header.cwd ?? undefined,
+      at,
+      isSubagent: typeof rec.parentSession === 'string' && rec.parentSession.trim().length > 0,
+    }
+  }
+  if (rec.type === 'title') {
+    const title = nonEmptyString(rec.title) ?? nonEmptyString(rec.name) ?? undefined
+    return { title, at }
+  }
+  if (rec.type === 'session_info') {
+    const title = nonEmptyString(rec.name) ?? nonEmptyString(rec.title) ?? undefined
+    return { title, at }
+  }
+  if (rec.type === 'model_change') {
+    const model = piModelName(rec.modelId) ?? piModelName(rec.model) ?? undefined
+    return { model, at }
+  }
+  if (rec.type === 'message' && isRecord(rec.message)) {
+    const role = nonEmptyString(rec.message.role)?.toLowerCase()
+    const model = piModelName(rec.message.model) ?? undefined
+    const msgAt = parseTimestampMs(rec.message.timestamp) ?? at
+    if (role === 'user' || role === 'assistant') {
+      const text = extractBlockText(rec.message.content).trim()
+      return { ...(text ? { role, text } : {}), model, at: msgAt }
+    }
+    return { model, at: msgAt }
+  }
+  return { at }
+}
+
+function createPiLikeReader(harnessId: 'pi' | 'omp'): DiskSessionReader {
+  const resolveRoot = async (ctx: DiskReaderContext): Promise<string> => {
+    if (harnessId === 'omp') {
+      return ompSessionsFolder(ctx.env, ctx.home, ctx.platform)
+    }
+    return piSessionsDir(ctx.env, ctx.home, ctx.platform, ctx.configDir)
+  }
+
+  const listEligibleFiles = async (ctx: DiskReaderContext): Promise<string[]> => {
+    const root = await resolveRoot(ctx)
+    const rawFiles = await collectFilesRecursive(root, (entry) => entry.name.endsWith('.jsonl'), 3)
+    const piRoot = await piSessionsDir(ctx.env, ctx.home, ctx.platform, null).catch(() => null)
+    const ompRoot = ompSessionsFolder(ctx.env, ctx.home, ctx.platform)
+    const sharedDir = piRoot !== null && path.resolve(piRoot) === path.resolve(ompRoot)
+    if (!sharedDir) return rawFiles
+    return rawFiles.filter((file) =>
+      harnessId === 'omp' ? opensWithOmpTitleSlot(file) : !opensWithOmpTitleSlot(file),
+    )
+  }
+
+  return {
+    harnessId,
+
+    async list(ctx: DiskReaderContext): Promise<DiskListResult> {
+      const files = await listEligibleFiles(ctx)
+      const records = await mapLimit(
+        files,
+        FILE_CONCURRENCY,
+        async (file): Promise<DiskSessionRecord | null> => {
+          const slice = await readBoundedHeadTail(file, DEFAULT_HEAD_BYTES, DEFAULT_TAIL_BYTES)
+          if (!slice || slice.size === 0) return null
+          let sessionId =
+            sessionIdFromPiFile(file) ?? pathApi(ctx.platform).basename(file, '.jsonl')
+          let cwd: string | null = null
+          let title: string | null = null
+          let firstPrompt: string | null = null
+          let model: string | null = null
+          let createdAtMs: number | null = null
+          let updatedAtMs: number | null = null
+          let msgs = 0
+          let isSubagent = false
+
+          for (const line of headLines(slice)) {
+            const parsed = parsePiLikeLine(line)
+            if (!parsed) continue
+            if (parsed.isSubagent) isSubagent = true
+            if (parsed.sessionId) sessionId = parsed.sessionId
+            if (parsed.cwd && !cwd) cwd = parsed.cwd
+            if (parsed.title) title = parsed.title
+            if (parsed.model && !model) model = parsed.model
+            if (parsed.at !== undefined && createdAtMs === null) createdAtMs = parsed.at
+            if (parsed.role === 'user') {
+              msgs++
+              if (!firstPrompt && parsed.text) firstPrompt = sanitizeSnippet(parsed.text)
+            } else if (parsed.role === 'assistant') {
+              msgs++
+            }
+          }
+          if (isSubagent) return null
+
+          for (const line of slice.whole ? headLines(slice) : tailLines(slice)) {
+            const parsed = parsePiLikeLine(line)
+            if (!parsed) continue
+            if (parsed.title) title = parsed.title
+            if (parsed.model) model = parsed.model
+            if (parsed.at !== undefined) updatedAtMs = Math.max(updatedAtMs ?? 0, parsed.at)
+            if (!slice.whole && (parsed.role === 'user' || parsed.role === 'assistant')) msgs++
+          }
+
+          return {
+            nativeSessionId: sessionId,
+            title: sanitizeSnippet(title ?? firstPrompt, MAX_TITLE_CHARS),
+            firstPrompt,
+            createdAtMs: createdAtMs ?? slice.birthtimeMs,
+            updatedAtMs: updatedAtMs ?? slice.mtimeMs,
+            model,
+            messageCount: msgs > 0 ? msgs : null,
+            cwd: normalizeCwd(cwd, ctx.platform),
+            preferredTier: 'native',
+            sourceFile: file,
+          }
+        },
+      )
+      return { sessions: records.filter((item): item is DiskSessionRecord => item !== null) }
+    },
+
+    async preview(ctx, nativeSessionId, hintFile): Promise<DiskPreviewData | null> {
+      let file = hintFile
+      if (!file) {
+        const files = await listEligibleFiles(ctx)
+        file = files.find(
+          (f) => sessionIdFromPiFile(f) === nativeSessionId || f.includes(nativeSessionId),
+        )
+      }
+      if (!file) return null
+      const slice = await readBoundedHeadTail(file, PREVIEW_SLICE_BYTES, PREVIEW_SLICE_BYTES)
+      if (!slice) return null
+      const turns: DiskReplicaTurn[] = []
+      let title: string | null = null
+      let model: string | null = null
+      let cwd: string | null = null
+      let createdAtMs: number | null = null
+      let updatedAtMs: number | null = null
+
+      const ingest = (lines: readonly string[]): void => {
+        for (const line of lines) {
+          const parsed = parsePiLikeLine(line)
+          if (!parsed) continue
+          if (parsed.cwd && !cwd) cwd = normalizeCwd(parsed.cwd, ctx.platform)
+          if (parsed.title) title = sanitizeSnippet(parsed.title, MAX_TITLE_CHARS)
+          if (parsed.model) model = parsed.model
+          if (parsed.at !== undefined) {
+            if (createdAtMs === null) createdAtMs = parsed.at
+            updatedAtMs = Math.max(updatedAtMs ?? 0, parsed.at)
+          }
+          if (parsed.role && parsed.text) {
+            turns.push({
+              role: parsed.role,
+              text: parsed.text,
+              ...(parsed.at !== undefined ? { at: parsed.at } : {}),
+            })
+          }
+        }
+      }
+      ingest(headLines(slice))
+      if (!slice.whole) ingest(tailLines(slice))
+      return buildPreviewFromTurns(turns, {
+        title,
+        model,
+        cwd,
+        createdAtMs: createdAtMs ?? slice.birthtimeMs,
+        updatedAtMs: updatedAtMs ?? slice.mtimeMs,
+      })
+    },
+
+    async extractTurns(ctx, nativeSessionId, hintFile): Promise<DiskReplicaTurn[]> {
+      let file = hintFile
+      if (!file) {
+        const files = await listEligibleFiles(ctx)
+        file = files.find(
+          (f) => sessionIdFromPiFile(f) === nativeSessionId || f.includes(nativeSessionId),
+        )
+      }
+      if (!file) return []
+      const content = await readTextBounded(file)
+      if (!content) return []
+      const turns: DiskReplicaTurn[] = []
+      for (const line of content.split(/\r?\n/)) {
+        if (!line.trim()) continue
+        const parsed = parsePiLikeLine(line)
+        if (parsed?.role && parsed.text) {
+          turns.push({
+            role: parsed.role,
+            text: parsed.text,
+            ...(parsed.at !== undefined ? { at: parsed.at } : {}),
+          })
+        }
+      }
+      return turns
+    },
+  }
+}
+
+export const piDiskReader: DiskSessionReader = createPiLikeReader('pi')
+export const ompDiskReader: DiskSessionReader = createPiLikeReader('omp')
+
+// ============================================================================
+// 6. Antigravity (`<configDir>/.gemini/<appDataDir>/brain/<id>/.system_generated/logs/transcript.jsonl`)
+// ============================================================================
+
+function agyGeminiDir(configDir: string, platform: Platform): string {
+  const p = pathApi(platform)
+  const resolved = p.resolve(configDir)
+  return p.basename(resolved) === '.gemini' ? resolved : p.join(resolved, '.gemini')
+}
+
+async function listAgyTranscripts(
+  configDir: string,
+  platform: Platform,
+): Promise<{ sessionId: string; file: string }[]> {
+  const p = pathApi(platform)
+  const geminiDir = agyGeminiDir(configDir, platform)
+  const out: { sessionId: string; file: string }[] = []
+  for (const appDir of AGY_APP_DATA_DIRS) {
+    const brainRoot = p.join(geminiDir, appDir, 'brain')
+    let entries: Dirent[]
+    try {
+      entries = await readdir(brainRoot, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+      if (!UUID_RE.test(entry.name)) continue
+      const transcript = p.join(
+        brainRoot,
+        entry.name,
+        '.system_generated',
+        'logs',
+        'transcript.jsonl',
+      )
+      try {
+        if ((await stat(transcript)).isFile()) {
+          out.push({ sessionId: entry.name, file: transcript })
+        }
+      } catch {
+        // Missing transcript file
+      }
+    }
+  }
+  return out
+}
+
+function parseAgyLine(line: string): {
+  cwd?: string
+  title?: string
+  model?: string
+  role?: 'user' | 'assistant'
+  text?: string
+  at?: number
+} | null {
+  let rec: unknown
+  try {
+    rec = JSON.parse(line)
+  } catch {
+    return null
+  }
+  if (!isRecord(rec)) return null
+  const at = parseTimestampMs(rec.timestamp ?? rec.created_at ?? rec.ts) ?? undefined
+  const cwd =
+    nonEmptyString(rec.cwd) ??
+    nonEmptyString(rec.workspace) ??
+    nonEmptyString(rec.working_directory) ??
+    undefined
+  const title = nonEmptyString(rec.title) ?? nonEmptyString(rec.summary) ?? undefined
+  const model = nonEmptyString(rec.model) ?? nonEmptyString(rec.model_id) ?? undefined
+  const roleRaw = (nonEmptyString(rec.role) ?? nonEmptyString(rec.type))?.toLowerCase()
+  if (roleRaw === 'user' || roleRaw === 'human') {
+    const text = extractBlockText(rec.content ?? rec.text ?? rec.prompt).trim()
+    return { cwd, title, model, ...(text ? { role: 'user' as const, text } : {}), at }
+  }
+  if (roleRaw === 'assistant' || roleRaw === 'model' || roleRaw === 'response') {
+    const text = extractBlockText(rec.content ?? rec.text ?? rec.response).trim()
+    return { cwd, title, model, ...(text ? { role: 'assistant' as const, text } : {}), at }
+  }
+  return { cwd, title, model, at }
+}
+
+export const antigravityDiskReader: DiskSessionReader = {
+  harnessId: 'antigravity',
+
+  async list(ctx: DiskReaderContext): Promise<DiskListResult> {
+    const items = await listAgyTranscripts(ctx.configDir, ctx.platform)
+    const records = await mapLimit(
+      items,
+      FILE_CONCURRENCY,
+      async ({ sessionId, file }): Promise<DiskSessionRecord | null> => {
+        const slice = await readBoundedHeadTail(file, DEFAULT_HEAD_BYTES, DEFAULT_TAIL_BYTES)
+        if (!slice || slice.size === 0) return null
+        let cwd: string | null = null
+        let title: string | null = null
+        let firstPrompt: string | null = null
+        let model: string | null = null
+        let createdAtMs: number | null = null
+        let updatedAtMs: number | null = null
+        let msgs = 0
+
+        for (const line of headLines(slice)) {
+          const parsed = parseAgyLine(line)
+          if (!parsed) continue
+          if (parsed.cwd && !cwd) cwd = parsed.cwd
+          if (parsed.title && !title) title = parsed.title
+          if (parsed.model && !model) model = parsed.model
+          if (parsed.at !== undefined && createdAtMs === null) createdAtMs = parsed.at
+          if (parsed.role === 'user') {
+            msgs++
+            if (!firstPrompt && parsed.text) firstPrompt = sanitizeSnippet(parsed.text)
+          } else if (parsed.role === 'assistant') {
+            msgs++
+          }
+        }
+        for (const line of slice.whole ? headLines(slice) : tailLines(slice)) {
+          const parsed = parseAgyLine(line)
+          if (!parsed) continue
+          if (parsed.model) model = parsed.model
+          if (parsed.at !== undefined) updatedAtMs = Math.max(updatedAtMs ?? 0, parsed.at)
+        }
+        return {
+          nativeSessionId: sessionId,
+          title: sanitizeSnippet(title ?? firstPrompt, MAX_TITLE_CHARS),
+          firstPrompt,
+          createdAtMs: createdAtMs ?? slice.birthtimeMs,
+          updatedAtMs: updatedAtMs ?? slice.mtimeMs,
+          model,
+          messageCount: msgs > 0 ? msgs : null,
+          cwd: normalizeCwd(cwd, ctx.platform),
+          preferredTier: 'native',
+          sourceFile: file,
+        }
+      },
+    )
+    return { sessions: records.filter((item): item is DiskSessionRecord => item !== null) }
+  },
+
+  async preview(ctx, nativeSessionId, hintFile): Promise<DiskPreviewData | null> {
+    let file = hintFile
+    if (!file) {
+      const items = await listAgyTranscripts(ctx.configDir, ctx.platform)
+      file = items.find((i) => i.sessionId === nativeSessionId)?.file
+    }
+    if (!file) return null
+    const slice = await readBoundedHeadTail(file, PREVIEW_SLICE_BYTES, PREVIEW_SLICE_BYTES)
+    if (!slice) return null
+    const turns: DiskReplicaTurn[] = []
+    let title: string | null = null
+    let model: string | null = null
+    let cwd: string | null = null
+    let createdAtMs: number | null = null
+    let updatedAtMs: number | null = null
+    const ingest = (lines: readonly string[]): void => {
+      for (const line of lines) {
+        const parsed = parseAgyLine(line)
+        if (!parsed) continue
+        if (parsed.cwd && !cwd) cwd = normalizeCwd(parsed.cwd, ctx.platform)
+        if (parsed.title) title = sanitizeSnippet(parsed.title, MAX_TITLE_CHARS)
+        if (parsed.model) model = parsed.model
+        if (parsed.at !== undefined) {
+          if (createdAtMs === null) createdAtMs = parsed.at
+          updatedAtMs = Math.max(updatedAtMs ?? 0, parsed.at)
+        }
+        if (parsed.role && parsed.text) {
+          turns.push({
+            role: parsed.role,
+            text: parsed.text,
+            ...(parsed.at !== undefined ? { at: parsed.at } : {}),
+          })
+        }
+      }
+    }
+    ingest(headLines(slice))
+    if (!slice.whole) ingest(tailLines(slice))
+    return buildPreviewFromTurns(turns, {
+      title,
+      model,
+      cwd,
+      createdAtMs: createdAtMs ?? slice.birthtimeMs,
+      updatedAtMs: updatedAtMs ?? slice.mtimeMs,
+    })
+  },
+
+  async extractTurns(ctx, nativeSessionId, hintFile): Promise<DiskReplicaTurn[]> {
+    let file = hintFile
+    if (!file) {
+      const items = await listAgyTranscripts(ctx.configDir, ctx.platform)
+      file = items.find((i) => i.sessionId === nativeSessionId)?.file
+    }
+    if (!file) return []
+    const content = await readTextBounded(file)
+    if (!content) return []
+    const turns: DiskReplicaTurn[] = []
+    for (const line of content.split(/\r?\n/)) {
+      if (!line.trim()) continue
+      const parsed = parseAgyLine(line)
+      if (parsed?.role && parsed.text) {
+        turns.push({
+          role: parsed.role,
+          text: parsed.text,
+          ...(parsed.at !== undefined ? { at: parsed.at } : {}),
+        })
+      }
+    }
+    return turns
+  },
+}
+
+export const CORE_CLI_READERS: readonly DiskSessionReader[] = [
+  claudeDiskReader,
+  codexDiskReader,
+  opencodeDiskReader,
+  piDiskReader,
+  ompDiskReader,
+  antigravityDiskReader,
+]
+
+export function isCoreDiskHarness(harnessId: HarnessId): boolean {
+  return CORE_CLI_READERS.some((r) => r.harnessId === harnessId)
+}

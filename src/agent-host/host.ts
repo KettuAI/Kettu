@@ -509,6 +509,17 @@ import { ComputerToolsRouter } from './computer/remote-router'
 import { ComputerUse } from './computer/service'
 import { SessionFiles } from './session-files'
 import { SessionManager, type SessionTimings } from './sessions'
+import {
+  canonicalizeConfigDir,
+  primaryConfigDirFor,
+  suggestAgentNameForConfigDir,
+} from './session-import/config-dirs'
+import { SessionImportDiscoveryService } from './session-import/discovery-service'
+import { MULTI_AGENT_HARNESSES } from '@shared/agents'
+import type {
+  RegisterImportConfigDirParams,
+  RegisterImportConfigDirResult,
+} from '@shared/agent-host'
 import { EnvironmentService, type EnvironmentServiceDeps } from './shell-env'
 import { hasUsableBoundProvider, type AgentProvidersConfig } from '@shared/agent-providers'
 import { ProviderLibrary, type ProviderLibraryService } from './providers'
@@ -895,6 +906,7 @@ export class AgentHost {
   /** The agent processes and what they leave behind, until seen gone. */
   private readonly trees: AgentTrees
   readonly sessions: SessionManager
+  private readonly importDiscovery: SessionImportDiscoveryService
   /** When idle Claude Code sessions let their agent go, by the setting and the system's memory. */
   private readonly idleRelease: IdleRelease
   /** The computer's load, read only while a client watches it. */
@@ -3322,11 +3334,38 @@ export class AgentHost {
         this.agents.terminalConfigChanged(agentId, cleared).catch(() => {}),
     })
     const claudeTranscriptCache = createClaudeTranscriptPathCache()
+    this.importDiscovery = new SessionImportDiscoveryService({
+      platform,
+      home: options.homeDir ?? os.homedir(),
+      env: async () => {
+        await this.env.ready()
+        return this.env.agentEnv('claude-code')
+      },
+      settings: () => this.settings,
+      ownPids: () => new Set(this.agents.processes().map((entry) => entry.pid)),
+      listAgents: () =>
+        this.agents.statuses().map((status) => ({
+          id: status.id,
+          harnessId: harnessOf(status.id),
+          disabled: status.disabled === true,
+          configDir: this.agents.configFolder(status.id),
+          protocolListSessions: status.capabilities.listSessions,
+          protocolListAllSessions: status.capabilities.listAllSessions === true,
+          protocolLoadSession: status.capabilities.loadSession,
+          protocolResumeSession: status.capabilities.resumeSession,
+        })),
+      runningRuntime: (agentId) => this.agents.runtime(agentId) ?? null,
+      ensureRuntime: (agentId) => this.agents.ensureReady(agentId),
+      isProjectRegistered: (folderPath) => this.projects.find(folderPath) !== undefined,
+      findImported: (lookup) => this.sessions.findImportedSession(lookup),
+    })
+
     this.sessions = new SessionManager({
       platform,
       appVersion: options.appVersion,
       userDataPath: options.userDataPath,
       agents: this.agents,
+      importDiscovery: this.importDiscovery,
       computerUseEnabled: () => this.settings.computerUse.enabled,
       agentProviders: this.agentProviders,
       protocolBridge: this.protocolBridge,
@@ -6547,16 +6586,113 @@ export class AgentHost {
     call.settle(answer)
   }
 
-  /** Reads or changes the settings through main or the daemon, which keep the file. */
-  private settingsCall(call: SettingsCall): Promise<SettingsSnapshot> {
+  /** Low-level settings call returning the full `SettingsCallAnswer` (including `addedAgentId`). */
+  private settingsCallRaw(call: SettingsCall): Promise<SettingsCallAnswer> {
     const callId = this.nextSettingsCall++
     return new Promise<SettingsCallAnswer>((resolve) => {
       this.settingsCalls.set(callId, resolve)
       this.options.send({ type: 'host:settings-call', callId, call })
-    }).then((answer) => {
+    })
+  }
+
+  /** Reads or changes the settings through main or the daemon, which keep the file. */
+  private settingsCall(call: SettingsCall): Promise<SettingsSnapshot> {
+    return this.settingsCallRaw(call).then((answer) => {
       if ('error' in answer) throw new Error(answer.error)
       return answer.result
     })
+  }
+
+  /**
+   * Registers an isolated CLI config directory on disk as an independent Kettu Agent without
+   * reading, decrypting, or copying any credentials. Idempotent if the directory is already owned.
+   */
+  private async registerImportConfigDir(
+    params: RegisterImportConfigDirParams,
+  ): Promise<RegisterImportConfigDirResult> {
+    const { harnessId } = params
+    if (!MULTI_AGENT_HARNESSES.includes(harnessId)) {
+      throw invalidParams(`Harness "${harnessId}" does not support isolated config directories`)
+    }
+    const home = this.options.homeDir ?? os.homedir()
+    const platform = this.options.platform
+    const resolvedDir = await realpath(params.configDir).catch(() => null)
+    if (!resolvedDir) {
+      throw notFound(`Configuration directory does not exist: ${params.configDir}`)
+    }
+    const info = await stat(resolvedDir).catch(() => null)
+    if (!info?.isDirectory()) {
+      throw invalidParams(`Configuration path is not a directory: ${params.configDir}`)
+    }
+
+    const wantedKey = await canonicalizeConfigDir(resolvedDir, home, platform)
+    await this.env.ready()
+    const env = this.env.agentEnv(harnessId)
+    const defaultDir = primaryConfigDirFor(
+      harnessId,
+      env,
+      home,
+      platform,
+      this.settings.agents[harnessId]?.configDir ?? null,
+    )
+    const defaultKey = await canonicalizeConfigDir(defaultDir, home, platform)
+    if (wantedKey === defaultKey) {
+      return {
+        agentId: harnessId,
+        name: this.agents.name(harnessId),
+        configDir: defaultDir,
+        alreadyRegistered: true,
+      }
+    }
+    for (const added of this.settings.addedAgents) {
+      if (harnessOf(added.id) !== harnessId) continue
+      const addedKey = await canonicalizeConfigDir(added.configDir, home, platform)
+      if (addedKey === wantedKey) {
+        return {
+          agentId: added.id,
+          name: added.name,
+          configDir: added.configDir,
+          alreadyRegistered: true,
+        }
+      }
+    }
+
+    const chosenName =
+      params.name?.trim() || suggestAgentNameForConfigDir(harnessId, resolvedDir, platform)
+    const answer = await this.settingsCallRaw({
+      kind: 'addAgent',
+      harnessId,
+      name: chosenName,
+      configDir: resolvedDir,
+    })
+    if ('error' in answer) {
+      throw new HostError('restricted', answer.error)
+    }
+    const addedId =
+      answer.addedAgentId ??
+      answer.result.file.addedAgents.find(
+        (item) => harnessOf(item.id) === harnessId && item.configDir === resolvedDir,
+      )?.id
+    if (!addedId) {
+      throw new HostError('internal', 'Failed to register isolated configuration directory')
+    }
+    // Synchronize the new AddedAgent into this host's in-memory settings immediately so follow-up
+    // imports in the same flow can address the newly registered agent without waiting on IPC lag.
+    if (!this.settings.addedAgents.some((item) => item.id === addedId)) {
+      const addedRecord = answer.result.file.addedAgents.find((item) => item.id === addedId)
+      if (addedRecord) {
+        await this.updateSettings({
+          ...this.settings,
+          addedAgents: [...this.settings.addedAgents, addedRecord],
+        })
+      }
+    }
+    return {
+      agentId: addedId,
+      name: chosenName,
+      configDir: resolvedDir,
+      alreadyRegistered: false,
+    }
   }
 
   /** `settings-result`: main's or the daemon's answer to a settings call. */
@@ -10781,6 +10917,10 @@ export class AgentHost {
       'sessions.prepare': (params, { portId }) => sessions.prepare(params, portId),
       'sessions.discard': ({ sessionId }) => sessions.discard(sessionId),
       'sessions.import': (params) => sessions.importSession(params),
+      'sessions.discoverImportable': (params) => sessions.discoverImportable(params),
+      'sessions.previewImportable': (params) => sessions.previewImportable(params),
+      'sessions.importBatch': (params) => sessions.importBatch(params),
+      'sessions.registerImportConfigDir': (params) => this.registerImportConfigDir(params),
       'sessions.open': async ({ sessionId }, { device }) => {
         const wantsDigest = !device || device.toolDigests
         return digestsFor(device, await sessions.open(sessionId, imagesFor(device), wantsDigest))
@@ -10987,6 +11127,7 @@ export class AgentHost {
         this.gitCall(() => sessions.inspectWorktree(sessionId)),
       'worktrees.remove': ({ sessionId, branch, expected }) => {
         sessions.assertUserWritable(sessionId)
+        sessions.assertNotExternalWorktree(sessionId)
         return this.gitCall(() => sessions.removeWorktree(sessionId, branch, expected))
       },
       'worktrees.retrySetup': ({ sessionId }) => {
@@ -11000,6 +11141,7 @@ export class AgentHost {
       'worktrees.setupLog': ({ sessionId, from }) => sessions.worktreeSetupLog(sessionId, from),
       'worktrees.addRepository': ({ sessionId, repositoryPath, base }) => {
         sessions.assertUserWritable(sessionId)
+        sessions.assertNotExternalWorktree(sessionId)
         return this.gitCall(async () => {
           const worktree = await sessions.addWorktreeRepository(sessionId, repositoryPath, base)
           this.sendFolders()

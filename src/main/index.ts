@@ -585,6 +585,7 @@ async function start(): Promise<void> {
     })
   // Made once sharing and the updater are, before remote access starts and a device can ask.
   let hostAdmin: HostAdmin | null = null
+  let agentFoldersRef: AgentFolders | null = null
   // The overlays follow the themes as the window does; they are made after them.
   const browserViewsRef: { current: BrowserViews | null } = { current: null }
   const computerOverlayRef: { current: ComputerOverlay | null } = { current: null }
@@ -1738,6 +1739,11 @@ async function start(): Promise<void> {
           }
         },
         changed: (patch) => actionLog.info('settings.update', { patch, by: 'agent' }),
+        addAgent: async (harnessId, name, configDir) => {
+          if (!agentFoldersRef) throw new Error('Agent registry is still starting.')
+          agentFoldersRef.remember(configDir)
+          return agentFoldersRef.add(harnessId, name, configDir, { readOnlyExisting: true })
+        },
       }),
     themeCall: (call) =>
       answerThemeCall(call, {
@@ -2987,6 +2993,7 @@ async function start(): Promise<void> {
     (folder) => shell.trashItem(folder),
     (message) => log.warn(message),
   )
+  agentFoldersRef = agentFolders
   await agentFolders.moveCreatedAgents(join(userDataPath, 'agent-config'))
   const reportsFolder = join(userDataPath, 'reports')
   const reports = new Reports(
@@ -3135,6 +3142,7 @@ async function start(): Promise<void> {
         thumbnails: true,
         partThumbnails: true,
         pinnedModels: true,
+        sessionImportV2: true,
         drives: true,
         mkdir: true,
         folderAttachments: true,

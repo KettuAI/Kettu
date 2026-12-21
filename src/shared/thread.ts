@@ -140,6 +140,7 @@ import {
   type DecisionStatus,
 } from './decision'
 import type { SwarmMemberInfo, SwarmSnapshot } from './swarm'
+import type { SessionImportInfo } from './session-import'
 
 export type {
   SwarmBadgeSummary,
@@ -229,6 +230,8 @@ export interface SessionView {
   updatedAt: number
   parentId: string | null // the parent session, for sub-sessions
   origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work'
+  /** Metadata when this session was imported into Kettu (tier, source harness, external worktree). */
+  importInfo?: SessionImportInfo | null
   subagent: SubagentInfo | null // set when origin is 'subagent'
   routine: RoutineRef | null // set when origin is 'routine'
   /** Owning Bot metadata when this session is a Bot main or work session. */
@@ -1397,6 +1400,8 @@ export type ThreadEntry =
         | 'reports_paused'
         | 'update_resumed'
         | 'update_resume_blocked'
+        | 'imported_resumable'
+        | 'imported_replica'
       model?: string // out_of_credit: the session's model when the turn failed
       // The agent's entry before it, to put it back after a replay: set on the notices Kettu
       // adds itself, never on an agent's, which its replay sends again.
@@ -4366,7 +4371,9 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
           value.cause === 'protocol_conversion_failed' ||
           value.cause === 'reports_paused' ||
           value.cause === 'update_resumed' ||
-          value.cause === 'update_resume_blocked') &&
+          value.cause === 'update_resume_blocked' ||
+          value.cause === 'imported_resumable' ||
+          value.cause === 'imported_replica') &&
         (value.model === undefined || typeof value.model === 'string') &&
         (value.after === undefined || value.after === null || typeof value.after === 'string') &&
         (value.configWarning === undefined || isConfigWarningDetail(value.configWarning)) &&

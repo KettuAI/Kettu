@@ -423,10 +423,13 @@ export interface SettingsSnapshot {
 
 /** `plugins`: the change is the plugin service's own, the only one that may remove a plugin's items. */
 export type SettingsCall =
-  { kind: 'read' } | { kind: 'change'; patch: SettingsPatch; plugins?: true }
+  | { kind: 'read' }
+  | { kind: 'change'; patch: SettingsPatch; plugins?: true }
+  | { kind: 'addAgent'; harnessId: HarnessId; name: string; configDir: string }
 
 /** The snapshot after the call, or why the owner refused the change, which changed nothing. */
-export type SettingsCallAnswer = { result: SettingsSnapshot } | { error: string }
+export type SettingsCallAnswer =
+  { result: SettingsSnapshot; addedAgentId?: AgentId } | { error: string }
 
 /** Summary of an installed theme returned by main/daemon to agent-host extension tools. */
 export interface HostThemeSummary {

@@ -16,6 +16,55 @@ import type {
   McpTerminalTarget,
 } from './mcp-terminal'
 import type { SessionFailureReason } from './session-failure'
+import type {
+  DiscoverImportableParams,
+  DiscoverImportableResult,
+  DiscoveredImportProject,
+  DiscoveredImportSession,
+  DiscoveryWarning,
+  ImportReplicaPayload,
+  ImportReplicaTurn,
+  PreviewImportableParams,
+  PreviewTurn,
+  RegisterImportConfigDirParams,
+  RegisterImportConfigDirResult,
+  SessionDiscoveryChannel,
+  SessionImportBatchItem,
+  SessionImportBatchItemResult,
+  SessionImportBatchParams,
+  SessionImportBatchResult,
+  SessionImportInfo,
+  SessionImportItemErrorCode,
+  SessionImportParams,
+  SessionImportPreview,
+  SessionImportTier,
+  UnregisteredConfigDir,
+} from './session-import'
+
+export type {
+  DiscoverImportableParams,
+  DiscoverImportableResult,
+  DiscoveredImportProject,
+  DiscoveredImportSession,
+  DiscoveryWarning,
+  ImportReplicaPayload,
+  ImportReplicaTurn,
+  PreviewImportableParams,
+  PreviewTurn,
+  RegisterImportConfigDirParams,
+  RegisterImportConfigDirResult,
+  SessionDiscoveryChannel,
+  SessionImportBatchItem,
+  SessionImportBatchItemResult,
+  SessionImportBatchParams,
+  SessionImportBatchResult,
+  SessionImportInfo,
+  SessionImportItemErrorCode,
+  SessionImportParams,
+  SessionImportPreview,
+  SessionImportTier,
+  UnregisteredConfigDir,
+}
 import type { ProxyHealthStatus, ProxyTestParams, ProxyTestResult } from './proxy-health'
 import type { SkillTerminalRow } from './skill-terminal'
 // The contract between the renderer and the agent host, over the agent host port.
@@ -1071,6 +1120,10 @@ export interface AgentStatus {
     loadSession: boolean
     listSessions: boolean
     listAllSessions?: boolean // lists sessions across every folder, for moved/worktree imports
+    /** True when the host can discover this agent's local sessions directly from disk without spawning it. */
+    diskDiscovery?: boolean
+    /** True when disk discovery unlocks cross-folder (`allFolders: true`) session listing for this agent. */
+    diskListAllSessions?: boolean
     resumeSession: boolean
     closeSession: boolean
     deleteSession: boolean
@@ -1559,6 +1612,10 @@ export interface SessionSummary {
   empty?: true
   prepared?: PreparedInfo // a prepared session, outside the index until its first message
   worktree?: SessionWorktree // the worktree it works in; absent when it works in projectPath
+  /** True when imported from an external Git worktree that Kettu never auto-cleans. */
+  externalWorktree?: true
+  /** Import metadata (tier, original tool history marker, source harness); absent on non-imported sessions. */
+  importInfo?: SessionImportInfo | null
   agentWorktree?: { path: string; branch: string | null } // one its agent made for this subagent
   // Its latest plan's progress; null without one and for a closed session; absent from older hosts
   plan?: PlanProgress | null
@@ -2003,6 +2060,42 @@ export interface ImportableSession {
   cache?: PromptCache | null
   /** A Claude Code process outside Kettu, such as a terminal, still has it open. */
   held?: boolean
+  /** Harness that produced this session. */
+  harnessId?: HarnessId
+  /** Creation timestamp (ISO 8601) when available from disk metadata. */
+  createdAt?: string | null
+  /** Short first-prompt snippet read from disk metadata when available. */
+  firstPrompt?: string | null
+  /** Model identifier recorded for the session, when known. */
+  model?: string | null
+  /** Estimated message count when known from local disk metadata. */
+  messageCount?: number | null
+  /** Discovered config directory for this session, when applicable. */
+  configDir?: string | null
+  /** Canonical config directory key used for deduplication. */
+  canonicalConfigDir?: string
+  /** True when the session belongs to an unregistered isolated CLI config directory. */
+  unregisteredConfigDir?: boolean
+  /** Main repository root when `cwd` is an external linked Git worktree. */
+  attributedProjectPath?: string | null
+  /** Linked worktree root when `externalWorktree` is true. */
+  worktreePath?: string | null
+  /** Git branch name read read-only from `.git`, when known. */
+  worktreeBranch?: string | null
+  /** True when `cwd` resides in an external linked Git worktree. */
+  externalWorktree?: boolean
+  /** Recommended import tier (`native`, `resumable`, or `replica`). */
+  tier?: SessionImportTier
+  /** True when earlier transcript history stays in the original tool (Tier B). */
+  historyInOriginalTool?: boolean
+  /** Remote session ID when distinct from `acpSessionId` (for example ZCode `zcodeSid`). */
+  remoteSessionId?: string | null
+  /** Discovery channel that produced this entry (`disk`, `protocol`, or `merged`). */
+  channel?: SessionDiscoveryChannel
+  /** Canonical cross-source deduplication key `(harnessId, canonicalConfigDir, nativeSessionId)`. */
+  dedupeKey?: string
+  /** True when the recorded `cwd` no longer exists on disk. */
+  cwdMissing?: boolean
 }
 
 export interface TrafficRecord {
@@ -3283,8 +3376,28 @@ export interface HostContract {
   'sessions.discard': { params: { sessionId: string }; result: void }
   // `fork`: a copy of the session is imported instead, for one another program still has open.
   'sessions.import': {
-    params: { agentId: AgentId; projectPath: string; acpSessionId: string; fork?: boolean }
+    params: SessionImportParams
     result: SessionSummary
+  }
+  // Dual-channel (disk primary, protocol fallback) Session Import 2.0 discovery across harnesses.
+  'sessions.discoverImportable': {
+    params: DiscoverImportableParams
+    result: DiscoverImportableResult
+  }
+  // Ephemeral on-demand preview for a discovered importable session (never persisted or logged).
+  'sessions.previewImportable': {
+    params: PreviewImportableParams
+    result: SessionImportPreview
+  }
+  // Bounded concurrent batch import without re-paginating `listSessions` per item.
+  'sessions.importBatch': {
+    params: SessionImportBatchParams
+    result: SessionImportBatchResult<SessionSummary>
+  }
+  // Registers an isolated CLI config directory as an independent Kettu Agent without copying credentials.
+  'sessions.registerImportConfigDir': {
+    params: RegisterImportConfigDirParams
+    result: RegisterImportConfigDirResult
   }
   'sessions.open': {
     params: { sessionId: string }
@@ -4915,6 +5028,10 @@ export const HOST_METHODS = [
   'sessions.prepare',
   'sessions.discard',
   'sessions.import',
+  'sessions.discoverImportable',
+  'sessions.previewImportable',
+  'sessions.importBatch',
+  'sessions.registerImportConfigDir',
   'sessions.open',
   'sessions.snapshot',
   'sessions.page',

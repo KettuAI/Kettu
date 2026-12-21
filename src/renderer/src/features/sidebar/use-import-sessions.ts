@@ -49,7 +49,10 @@ export function useImportSessions({
     useShallow((s) => {
       const { order, byId } = agentsOn(s, hostId)
       return usableAgents(order, byId).filter(
-        (a) => !a.disabled && a.capabilities.listSessions && readiness(a).kind !== 'missing',
+        (a) =>
+          !a.disabled &&
+          (a.capabilities.listSessions || a.capabilities.diskDiscovery === true) &&
+          readiness(a).kind !== 'missing',
       )
     }),
   )
@@ -295,7 +298,9 @@ export function useImportSessions({
 
   const shown = shownAgent(agentIds, scopedLists.project, chosen)
   const shownStatus = shown ? agents.find((a) => a.id === shown) : undefined
-  const canListAll = shownStatus?.capabilities.listAllSessions === true
+  const canListAll =
+    shownStatus?.capabilities.listAllSessions === true ||
+    shownStatus?.capabilities.diskListAllSessions === true
   const shownScope: ImportScope = shown && canListAll ? (scopes[shown] ?? 'project') : 'project'
   const shownList = shown ? scopedLists[shownScope][shown] : undefined
   const visibleSessions = useMemo(

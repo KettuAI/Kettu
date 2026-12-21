@@ -15,7 +15,8 @@ import type { HostToMain } from '@shared/host-control'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError, type FromPort } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
-import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import { DEFAULT_SETTINGS, type AddedAgent, type HostSettings } from '@shared/settings'
+import { addedAgentId } from '@shared/agents'
 import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
 import {
   applyPatches,
@@ -362,6 +363,45 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
   }
   let started: AgentHost | null = null
   const pluginSecrets: Record<string, Record<string, string>> = {}
+  const initialSettings: HostSettings = options.settings ?? {
+    locale: 'en',
+    agents: Object.fromEntries(
+      [
+        'fake-agent',
+        ...(options.fakeAppServer ? ['codex'] : []),
+        ...(options.fakeAs ?? []),
+        ...(options.fakeThroughRouter?.agentIds ?? []),
+      ].map((id) => [id, { enabled: true }]),
+    ),
+    addedAgents: DEFAULT_SETTINGS.addedAgents,
+    disabledAgents: DEFAULT_SETTINGS.disabledAgents,
+    proxy: DEFAULT_SETTINGS.proxy,
+    git: DEFAULT_SETTINGS.git,
+    mcp: DEFAULT_SETTINGS.mcp,
+    marketplace: DEFAULT_SETTINGS.marketplace,
+    startModes: DEFAULT_SETTINGS.startModes,
+    idleSessions: DEFAULT_SETTINGS.idleSessions,
+    workflow: DEFAULT_SETTINGS.workflow,
+    startedSessions: options.startedSessions ?? DEFAULT_SETTINGS.startedSessions,
+    usage: { fromComputer: false },
+    sessionTitles: true,
+    promptSuggestions: true,
+    continueAfterLimit: true,
+    agentPasswords: false,
+    lightModel: { mode: 'small' },
+    localizeUpstreamTitles: true,
+    sessionTitleConstraints: '',
+    thinkingTranslationModel: { mode: 'follow' },
+    initialSetupDone: true,
+    defaultAgent: null,
+    computerUse: DEFAULT_SETTINGS.computerUse,
+    // Tests never reach Kettu's download service.
+    downloadService: false,
+  }
+  let testSettings = {
+    ...structuredClone(DEFAULT_SETTINGS),
+    addedAgents: structuredClone(initialSettings.addedAgents),
+  }
   // The fake agent speaks ACP under every id it runs as, unless a test overrides its protocol.
   const protocols: HostOptions['protocols'] = {
     ...Object.fromEntries(
@@ -378,41 +418,7 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
     platform: process.platform,
     nodeRuntime: electronNodeRuntime(),
     fakeAgentPath: FAKE_AGENT_MAIN,
-    settings: options.settings ?? {
-      locale: 'en',
-      agents: Object.fromEntries(
-        [
-          'fake-agent',
-          ...(options.fakeAppServer ? ['codex'] : []),
-          ...(options.fakeAs ?? []),
-          ...(options.fakeThroughRouter?.agentIds ?? []),
-        ].map((id) => [id, { enabled: true }]),
-      ),
-      addedAgents: DEFAULT_SETTINGS.addedAgents,
-      disabledAgents: DEFAULT_SETTINGS.disabledAgents,
-      proxy: DEFAULT_SETTINGS.proxy,
-      git: DEFAULT_SETTINGS.git,
-      mcp: DEFAULT_SETTINGS.mcp,
-      marketplace: DEFAULT_SETTINGS.marketplace,
-      startModes: DEFAULT_SETTINGS.startModes,
-      idleSessions: DEFAULT_SETTINGS.idleSessions,
-      workflow: DEFAULT_SETTINGS.workflow,
-      startedSessions: options.startedSessions ?? DEFAULT_SETTINGS.startedSessions,
-      usage: { fromComputer: false },
-      sessionTitles: true,
-      promptSuggestions: true,
-      continueAfterLimit: true,
-      agentPasswords: false,
-      lightModel: { mode: 'small' },
-      localizeUpstreamTitles: true,
-      sessionTitleConstraints: '',
-      thinkingTranslationModel: { mode: 'follow' },
-      initialSetupDone: true,
-      defaultAgent: null,
-      computerUse: DEFAULT_SETTINGS.computerUse,
-      // Tests never reach Kettu's download service.
-      downloadService: false,
-    },
+    settings: initialSettings,
     baseEnv: { ...process.env, ...options.agentEnv },
     ...(options.hasMainBrowser !== undefined ? { hasMainBrowser: options.hasMainBrowser } : {}),
     ...(options.resolveSystemProxy ? { resolveSystemProxy: options.resolveSystemProxy } : {}),
@@ -430,14 +436,44 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
           started?.pluginSecretResult(callId, null)
         })
       }
-      // The settings a plugin install reads are the defaults.
+      // The settings a plugin install reads are the defaults; also supports registering isolated config dirs.
       if (message.type === 'host:settings-call') {
-        const { callId } = message
-        queueMicrotask(() =>
+        const { callId, call } = message
+        queueMicrotask(() => {
+          if (call.kind === 'addAgent') {
+            const existing = testSettings.addedAgents.find((a) => a.configDir === call.configDir)
+            if (existing) {
+              started?.settingsResult(callId, {
+                result: { file: testSettings, desktop: false, facts: {} },
+                addedAgentId: existing.id,
+              })
+              return
+            }
+            const id = addedAgentId(
+              call.harnessId,
+              call.name,
+              testSettings.addedAgents.map((a) => a.id),
+            )
+            const added: AddedAgent = {
+              id,
+              name: call.name,
+              configDir: call.configDir,
+              created: false,
+            }
+            testSettings = {
+              ...testSettings,
+              addedAgents: [...testSettings.addedAgents, added],
+            }
+            started?.settingsResult(callId, {
+              result: { file: testSettings, desktop: false, facts: {} },
+              addedAgentId: id,
+            })
+            return
+          }
           started?.settingsResult(callId, {
-            result: { file: DEFAULT_SETTINGS, desktop: false, facts: {} },
-          }),
-        )
+            result: { file: testSettings, desktop: false, facts: {} },
+          })
+        })
       }
       if (message.type === 'host:theme-call') {
         const { callId, call } = message

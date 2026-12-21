@@ -2,7 +2,19 @@ import type { McpImportChoice } from '@shared/mcp-discovery'
 // Hand-written guards for every request on the agent host port. A validator returns a fresh
 // params object with only the known fields, or throws `invalid_params` before anything runs.
 
-import { START_MODE_CHARS } from '@shared/agents'
+import { isHarnessId, START_MODE_CHARS, type HarnessId } from '@shared/agents'
+import {
+  isSessionImportTier,
+  MAX_DISCOVER_LIMIT,
+  MAX_IMPORT_BATCH_CONCURRENCY,
+  MAX_IMPORT_BATCH_ITEMS,
+  MAX_IMPORT_REPLICA_TEXT_CHARS,
+  MAX_IMPORT_REPLICA_TURNS,
+  type ImportReplicaPayload,
+  type ImportReplicaTurn,
+  type SessionImportBatchItem,
+} from '@shared/session-import'
+import { AGENT_NAME_CHARS } from '@shared/settings'
 import {
   isPinnedSessionSortMode,
   isSessionPinScope,
@@ -364,6 +376,107 @@ import {
 
 const ID_CHARS = 256
 const ACP_ID_CHARS = 1_024
+
+function harnessIdField(o: Record<string, unknown>, key: string): HarnessId {
+  const value = o[key]
+  if (!isHarnessId(value)) throw invalidParams(`${key} must be a valid harness id`)
+  return value
+}
+
+function agentIdField(o: Record<string, unknown>, key: string): AgentId {
+  const value = o[key]
+  if (!isAgentId(value)) throw invalidParams(`${key} must be a valid agent id`)
+  return value
+}
+
+function validateImportReplica(value: unknown): ImportReplicaPayload {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw invalidParams('replica must be an object')
+  }
+  const o = value as Record<string, unknown>
+  if (!Array.isArray(o.turns) || o.turns.length > MAX_IMPORT_REPLICA_TURNS) {
+    throw invalidParams(
+      `replica.turns must be an array of at most ${MAX_IMPORT_REPLICA_TURNS} items`,
+    )
+  }
+  const turns: ImportReplicaTurn[] = o.turns.map((raw, index) => {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      throw invalidParams(`replica.turns[${index}] must be an object`)
+    }
+    const item = raw as Record<string, unknown>
+    if (item.role !== 'user' && item.role !== 'assistant') {
+      throw invalidParams(`replica.turns[${index}].role must be user or assistant`)
+    }
+    if (
+      typeof item.text !== 'string' ||
+      item.text.includes('\0') ||
+      item.text.length > MAX_IMPORT_REPLICA_TEXT_CHARS
+    ) {
+      throw invalidParams(
+        `replica.turns[${index}].text must be a string of at most ${MAX_IMPORT_REPLICA_TEXT_CHARS} characters`,
+      )
+    }
+    let at: number | undefined
+    if (item.at !== undefined) {
+      if (typeof item.at !== 'number' || !Number.isFinite(item.at) || item.at < 0) {
+        throw invalidParams(`replica.turns[${index}].at must be a non-negative number`)
+      }
+      at = Math.trunc(item.at)
+    }
+    return {
+      role: item.role,
+      text: item.text,
+      ...(at !== undefined ? { at } : {}),
+    }
+  })
+  let title: string | null | undefined
+  if (o.title !== undefined) {
+    if (o.title === null) title = null
+    else if (
+      typeof o.title === 'string' &&
+      !o.title.includes('\0') &&
+      o.title.length <= TEXT_CHARS
+    ) {
+      title = o.title
+    } else {
+      throw invalidParams(
+        `replica.title must be null or a string of at most ${TEXT_CHARS} characters`,
+      )
+    }
+  }
+  let model: string | null | undefined
+  if (o.model !== undefined) {
+    if (o.model === null) model = null
+    else if (typeof o.model === 'string' && !o.model.includes('\0') && o.model.length <= ID_CHARS) {
+      model = o.model
+    } else {
+      throw invalidParams(
+        `replica.model must be null or a string of at most ${ID_CHARS} characters`,
+      )
+    }
+  }
+  let createdAt: number | undefined
+  if (o.createdAt !== undefined) {
+    if (typeof o.createdAt !== 'number' || !Number.isFinite(o.createdAt) || o.createdAt < 0) {
+      throw invalidParams('replica.createdAt must be a non-negative number')
+    }
+    createdAt = Math.trunc(o.createdAt)
+  }
+  let updatedAt: number | undefined
+  if (o.updatedAt !== undefined) {
+    if (typeof o.updatedAt !== 'number' || !Number.isFinite(o.updatedAt) || o.updatedAt < 0) {
+      throw invalidParams('replica.updatedAt must be a non-negative number')
+    }
+    updatedAt = Math.trunc(o.updatedAt)
+  }
+  return {
+    turns,
+    ...(title !== undefined ? { title } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(createdAt !== undefined ? { createdAt } : {}),
+    ...(updatedAt !== undefined ? { updatedAt } : {}),
+  }
+}
 const TURN_UNDO_TOOL_LIMIT = 500
 const TURN_UNDO_DIGEST_LIMIT = 1_000
 const TURN_UNDO_PATH_CHARS = 4_096
@@ -4620,11 +4733,224 @@ export function createValidators(platform: Platform): Validators {
     'sessions.discard': (params) => ({ sessionId: sessionId(fields(params)) }),
     'sessions.import': (params) => {
       const o = fields(params)
+      const projectPath =
+        o.projectPath === undefined ? undefined : absolutePath(o, 'projectPath', platform)
+      const overrideCwd =
+        o.overrideCwd === undefined ? undefined : absolutePath(o, 'overrideCwd', platform)
+      const sourceHarnessId =
+        o.sourceHarnessId === undefined ? undefined : harnessIdField(o, 'sourceHarnessId')
+      const configDir =
+        o.configDir === undefined || o.configDir === null
+          ? o.configDir
+          : absolutePath(o, 'configDir', platform)
+      const continueWithAgentId =
+        o.continueWithAgentId === undefined ? undefined : agentIdField(o, 'continueWithAgentId')
+      const remoteSessionId = optionalString(o, 'remoteSessionId', ACP_ID_CHARS)
+      let tier: 'native' | 'resumable' | 'replica' | undefined
+      if (o.tier !== undefined) {
+        if (!isSessionImportTier(o.tier)) {
+          throw invalidParams('tier must be one of native, resumable, or replica')
+        }
+        tier = o.tier
+      }
+      const autoAddProject = optionalFlag(o, 'autoAddProject')
+      const replica = o.replica === undefined ? undefined : validateImportReplica(o.replica)
       return {
         agentId: agentId(o),
-        projectPath: absolutePath(o, 'projectPath', platform),
+        ...(projectPath !== undefined ? { projectPath } : {}),
         acpSessionId: string(o, 'acpSessionId', ACP_ID_CHARS),
         ...(o.fork === true ? { fork: true } : {}),
+        ...(tier !== undefined ? { tier } : {}),
+        ...(overrideCwd !== undefined ? { overrideCwd } : {}),
+        ...(sourceHarnessId !== undefined ? { sourceHarnessId } : {}),
+        ...(configDir !== undefined ? { configDir } : {}),
+        ...(continueWithAgentId !== undefined ? { continueWithAgentId } : {}),
+        ...(autoAddProject !== undefined ? { autoAddProject } : {}),
+        ...(remoteSessionId !== undefined ? { remoteSessionId } : {}),
+        ...(replica !== undefined ? { replica } : {}),
+      }
+    },
+    'sessions.discoverImportable': (params) => {
+      const o = params === undefined ? {} : fields(params)
+      const projectPath =
+        o.projectPath === undefined || o.projectPath === null
+          ? o.projectPath
+          : absolutePath(o, 'projectPath', platform)
+      let agentIds: AgentId[] | undefined
+      if (o.agentIds !== undefined) {
+        if (!Array.isArray(o.agentIds) || o.agentIds.length > 64) {
+          throw invalidParams('agentIds must be a list of at most 64 agent ids')
+        }
+        agentIds = o.agentIds.map((item, i) => {
+          if (!isAgentId(item)) throw invalidParams(`agentIds[${i}] is not a valid agent id`)
+          return item
+        })
+      }
+      let harnessIds: HarnessId[] | undefined
+      if (o.harnessIds !== undefined) {
+        if (!Array.isArray(o.harnessIds) || o.harnessIds.length > 64) {
+          throw invalidParams('harnessIds must be a list of at most 64 harness ids')
+        }
+        harnessIds = o.harnessIds.map((item, i) => {
+          if (!isHarnessId(item)) throw invalidParams(`harnessIds[${i}] is not a valid harness id`)
+          return item
+        })
+      }
+      const includeUnregistered = optionalFlag(o, 'includeUnregistered')
+      const includeProtocol = optionalFlag(o, 'includeProtocol')
+      const hideEmpty = optionalFlag(o, 'hideEmpty')
+      const hideImported = optionalFlag(o, 'hideImported')
+      const query = optionalString(o, 'query', TEXT_CHARS)
+      const cursor = optionalString(o, 'cursor', TEXT_CHARS)
+      let updatedAfter: number | undefined
+      if (o.updatedAfter !== undefined) {
+        if (
+          typeof o.updatedAfter !== 'number' ||
+          !Number.isFinite(o.updatedAfter) ||
+          o.updatedAfter < 0
+        ) {
+          throw invalidParams('updatedAfter must be a non-negative number')
+        }
+        updatedAfter = Math.trunc(o.updatedAfter)
+      }
+      let limit: number | undefined
+      if (o.limit !== undefined) {
+        if (
+          typeof o.limit !== 'number' ||
+          !Number.isInteger(o.limit) ||
+          o.limit < 1 ||
+          o.limit > MAX_DISCOVER_LIMIT
+        ) {
+          throw invalidParams(`limit must be an integer between 1 and ${MAX_DISCOVER_LIMIT}`)
+        }
+        limit = o.limit
+      }
+      return {
+        ...(projectPath !== undefined ? { projectPath } : {}),
+        ...(agentIds !== undefined ? { agentIds } : {}),
+        ...(harnessIds !== undefined ? { harnessIds } : {}),
+        ...(includeUnregistered !== undefined ? { includeUnregistered } : {}),
+        ...(includeProtocol !== undefined ? { includeProtocol } : {}),
+        ...(query !== undefined ? { query } : {}),
+        ...(hideEmpty !== undefined ? { hideEmpty } : {}),
+        ...(hideImported !== undefined ? { hideImported } : {}),
+        ...(updatedAfter !== undefined ? { updatedAfter } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...(cursor !== undefined ? { cursor } : {}),
+      }
+    },
+    'sessions.previewImportable': (params) => {
+      const o = fields(params)
+      const harnessId = harnessIdField(o, 'harnessId')
+      const nativeSessionId = string(o, 'nativeSessionId', ACP_ID_CHARS)
+      const agentIdValue =
+        o.agentId === undefined || o.agentId === null ? o.agentId : agentIdField(o, 'agentId')
+      const configDir =
+        o.configDir === undefined || o.configDir === null
+          ? o.configDir
+          : absolutePath(o, 'configDir', platform)
+      const cwd = o.cwd === undefined || o.cwd === null ? o.cwd : absolutePath(o, 'cwd', platform)
+      return {
+        harnessId,
+        nativeSessionId,
+        ...(agentIdValue !== undefined ? { agentId: agentIdValue } : {}),
+        ...(configDir !== undefined ? { configDir } : {}),
+        ...(cwd !== undefined ? { cwd } : {}),
+      }
+    },
+    'sessions.importBatch': (params) => {
+      const o = fields(params)
+      if (
+        !Array.isArray(o.items) ||
+        o.items.length === 0 ||
+        o.items.length > MAX_IMPORT_BATCH_ITEMS
+      ) {
+        throw invalidParams(`items must contain between 1 and ${MAX_IMPORT_BATCH_ITEMS} entries`)
+      }
+      let concurrency: number | undefined
+      if (o.concurrency !== undefined) {
+        if (
+          typeof o.concurrency !== 'number' ||
+          !Number.isInteger(o.concurrency) ||
+          o.concurrency < 1 ||
+          o.concurrency > MAX_IMPORT_BATCH_CONCURRENCY
+        ) {
+          throw invalidParams(
+            `concurrency must be an integer between 1 and ${MAX_IMPORT_BATCH_CONCURRENCY}`,
+          )
+        }
+        concurrency = o.concurrency
+      }
+      const autoAddProject = optionalFlag(o, 'autoAddProject')
+      const items: SessionImportBatchItem[] = o.items.map((raw, index) => {
+        if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+          throw invalidParams(`items[${index}] must be an object`)
+        }
+        const entry = raw as Record<string, unknown>
+        const clientKey = optionalString(entry, 'clientKey', ACP_ID_CHARS)
+        const harnessIdValue =
+          entry.harnessId === undefined ? undefined : harnessIdField(entry, 'harnessId')
+        const agentIdValue =
+          entry.agentId === undefined ? undefined : agentIdField(entry, 'agentId')
+        const continueWithAgentId =
+          entry.continueWithAgentId === undefined
+            ? undefined
+            : agentIdField(entry, 'continueWithAgentId')
+        if (!agentIdValue && !continueWithAgentId && !harnessIdValue) {
+          throw invalidParams(
+            `items[${index}] must specify agentId, continueWithAgentId, or harnessId`,
+          )
+        }
+        const projectPath =
+          entry.projectPath === undefined ? undefined : absolutePath(entry, 'projectPath', platform)
+        const overrideCwd =
+          entry.overrideCwd === undefined ? undefined : absolutePath(entry, 'overrideCwd', platform)
+        const configDir =
+          entry.configDir === undefined || entry.configDir === null
+            ? entry.configDir
+            : absolutePath(entry, 'configDir', platform)
+        const remoteSessionId = optionalString(entry, 'remoteSessionId', ACP_ID_CHARS)
+        let tier: 'native' | 'resumable' | 'replica' | undefined
+        if (entry.tier !== undefined) {
+          if (!isSessionImportTier(entry.tier)) {
+            throw invalidParams(`items[${index}].tier must be native, resumable, or replica`)
+          }
+          tier = entry.tier
+        }
+        const itemAutoAdd = optionalFlag(entry, 'autoAddProject')
+        const replica =
+          entry.replica === undefined ? undefined : validateImportReplica(entry.replica)
+        return {
+          ...(clientKey !== undefined ? { clientKey } : {}),
+          ...(harnessIdValue !== undefined ? { harnessId: harnessIdValue } : {}),
+          ...(agentIdValue !== undefined ? { agentId: agentIdValue } : {}),
+          acpSessionId: string(entry, 'acpSessionId', ACP_ID_CHARS),
+          ...(projectPath !== undefined ? { projectPath } : {}),
+          ...(overrideCwd !== undefined ? { overrideCwd } : {}),
+          ...(configDir !== undefined ? { configDir } : {}),
+          ...(entry.fork === true ? { fork: true } : {}),
+          ...(tier !== undefined ? { tier } : {}),
+          ...(continueWithAgentId !== undefined ? { continueWithAgentId } : {}),
+          ...(itemAutoAdd !== undefined ? { autoAddProject: itemAutoAdd } : {}),
+          ...(remoteSessionId !== undefined ? { remoteSessionId } : {}),
+          ...(replica !== undefined ? { replica } : {}),
+        }
+      })
+      return {
+        items,
+        ...(concurrency !== undefined ? { concurrency } : {}),
+        ...(autoAddProject !== undefined ? { autoAddProject } : {}),
+      }
+    },
+    'sessions.registerImportConfigDir': (params) => {
+      const o = fields(params)
+      const harnessId = harnessIdField(o, 'harnessId')
+      const configDir = absolutePath(o, 'configDir', platform)
+      const name = optionalString(o, 'name', AGENT_NAME_CHARS)
+      return {
+        harnessId,
+        configDir,
+        ...(name !== undefined ? { name } : {}),
       }
     },
     'sessions.open': session,
