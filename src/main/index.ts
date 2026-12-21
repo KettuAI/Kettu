@@ -155,6 +155,10 @@ import { bundledIslandHelperFile, spawnIslandHelper } from './island/helper'
 import { IslandHostPort } from './island/host-port'
 import { IslandSnapshotWriter, islandSnapshotPath } from './island/snapshot'
 import { ClientNativePluginHost, resolveRemoteDesktopDevBinary } from './native-plugins/host'
+import {
+  mirrorSourcesFromSignedList,
+  type NativePluginFetchResponse,
+} from './native-plugins/manifest'
 import { ensureProtocolBridge, registerProtocolBridge } from './native-plugins/protocol-bridge'
 import {
   RemoteDesktopHostService,
@@ -521,6 +525,10 @@ async function start(): Promise<void> {
     cache: false,
   })
   let extensionUpdatesProxy = extensionUpdatesSession.setProxy(sessionProxy(settings.get().proxy))
+  // Tier 3 native component manifests and binaries (such as the protocol converter), honoring
+  // Kettu's proxy setting and OS system proxy without cookies or HTTP cache.
+  const nativePluginsSession = session.fromPartition('kettu-native-plugins', { cache: false })
+  let nativePluginsProxy = nativePluginsSession.setProxy(sessionProxy(settings.get().proxy))
   // Dedicated session pinned to OS system proxy mode so agent-host and plugins can query
   // Chromium's native Windows/macOS/Linux proxy stack (including PAC and bypass rules).
   const systemProxySession = session.fromPartition('kettu-system-proxy', { cache: false })
@@ -1176,10 +1184,20 @@ async function start(): Promise<void> {
   const nativePlugins = new ClientNativePluginHost({
     baseDir: join(app.getPath('userData'), 'native-plugins'),
     appVersion: app.getVersion(),
-    route: () => ({
-      downloadSource: settings.get().updates.source,
-      cloudEnabled: settings.get().cloud.enabled,
-    }),
+    route: () => {
+      const mirrors = mirrorSourcesFromSignedList(appState.get().updateSources)
+      return {
+        downloadSource: settings.get().updates.source,
+        cloudEnabled: settings.get().cloud.enabled,
+        mirrorSources: mirrors.mirrorSources,
+        connectTimeoutMs: mirrors.connectTimeoutMs,
+        stallTimeoutMs: mirrors.stallTimeoutMs,
+      }
+    },
+    fetcher: async (url, init) => {
+      await nativePluginsProxy
+      return nativePluginsSession.fetch(url, init) as unknown as Promise<NativePluginFetchResponse>
+    },
     // A development run installs a bridge built by `pnpm build:bridge`; releases download it.
     bundledSource: (id) =>
       id === DYNAMIC_ISLAND_PLUGIN_ID
@@ -3367,6 +3385,7 @@ async function start(): Promise<void> {
       avatarsProxy = applySessionProxy(avatarsSession)
       releaseNotesProxy = applySessionProxy(releaseNotesSession)
       extensionUpdatesProxy = applySessionProxy(extensionUpdatesSession)
+      nativePluginsProxy = applySessionProxy(nativePluginsSession)
       accountProxy = applySessionProxy(accountSession)
       marketPublicProxy = applySessionProxy(marketPublicSession)
       // 代理切换后清空旧失败/miss 缓存并中止挂起请求，待新代理生效后立即重试账号头像、登录态刷新与中继凭证。
