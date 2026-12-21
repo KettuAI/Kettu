@@ -345,7 +345,7 @@ function parseListingRefusal(value: unknown): Pick<MineListing, 'refusal'> {
  * The listing text a service that stores it with the listing gives, field by field; an older
  * service gives none of them, and each stays absent so the publish page leaves its block out.
  */
-function parseListingText(fields: Record<string, unknown>): Partial<MineListing> {
+function parseMineListingText(fields: Record<string, unknown>): Partial<MineListing> {
   const out: Partial<MineListing> = {}
   if ('language' in fields) Object.assign(out, parseLanguage(fields.language))
   if (Array.isArray(fields.examples)) out.examples = parseExamples(fields.examples) ?? []
@@ -420,7 +420,7 @@ export function parseMineListing(value: unknown): MineListing {
     icon: parseIcon(fields.icon),
     ...parseCategory(fields.category),
     ...parseLocales(fields.locales),
-    ...parseListingText(fields),
+    ...parseMineListingText(fields),
     ...parseListingRefusal(fields.refusal),
     ...(base.kind === 'theme' ? parseThemeSummary(fields.theme) : {}),
     ...(base.kind === 'avatar-pack' ? parseAvatarPackSummary(fields.avatarPack) : {}),
