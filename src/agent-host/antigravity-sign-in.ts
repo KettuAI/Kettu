@@ -21,7 +21,7 @@ type CheckRun = AgentRun & { readonly transport: AgentTransport }
 
 export interface SignInCheck {
   /** Starts the user's `agy acp` with its folder in `folder`. */
-  launch(folder: string): CheckRun
+  launch(folder: string): CheckRun | Promise<CheckRun>
   /** A folder of Kettu's own, where the scratch folder is made and removed. */
   parent: string
   timeoutMs?: number
@@ -39,7 +39,7 @@ export async function savedGoogleSignIn(check: SignInCheck): Promise<GoogleSignI
   let rpc: RpcPeer | null = null
   let timer: ReturnType<typeof setTimeout> | null = null
   try {
-    run = check.launch(folder)
+    run = await check.launch(folder)
     const { stream, close } = messageStream(run.transport)
     const peer = new RpcPeer(
       stream,

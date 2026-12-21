@@ -6,9 +6,10 @@ import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import { ReadBuffer, serializeMessage } from '@modelcontextprotocol/sdk/shared/stdio.js'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import type { Platform } from '@shared/platform'
-import { spawnAgent, type SpawnedAgent, type StopTimings } from '../agent-process'
+import { spawnAgentWithRetry, type SpawnedAgent, type StopTimings } from '../agent-process'
 import type { AgentTrees } from '../agent-trees'
 import { findCommand, isExecutableFile, needsShell } from '../find-command'
+import { isSpawnRetryAbortedError } from '../spawn-retry'
 import type { ServerCommand } from './router'
 
 export interface CommandDeps {
@@ -40,16 +41,27 @@ export async function startCommand(
     throw Object.assign(new Error(`Command not found: ${command.command}`), { code: 'ENOENT' })
   }
   const words = { command: file, args: command.args, env: {} }
-  const spawned = spawnAgent(
-    { ...words, shell: needsShell(file, platform), display: words },
-    {
-      platform,
-      env: command.env,
-      cwd,
-      onStderr,
-      ...(deps.timings ? { timings: deps.timings } : {}),
-    },
-  )
+  let spawned: SpawnedAgent
+  try {
+    spawned = await spawnAgentWithRetry(
+      { ...words, shell: needsShell(file, platform), display: words },
+      {
+        platform,
+        env: command.env,
+        cwd,
+        onStderr,
+        ...(deps.timings ? { timings: deps.timings } : {}),
+        ...(signal ? { signal } : {}),
+      },
+    )
+  } catch (error) {
+    if (isSpawnRetryAbortedError(error)) throw new Error('The server stopped', { cause: error })
+    throw error
+  }
+  if (signal?.aborted || deps.quitting?.()) {
+    void spawned.stop()
+    throw new Error('The server stopped')
+  }
   if (spawned.pid === null) {
     const exit = await spawned.exited
     throw new Error(exit.error ?? `${command.command} did not start`)
