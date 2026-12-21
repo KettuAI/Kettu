@@ -1,0 +1,532 @@
+// The network topology Settings draws: computers, devices and relays as nodes, connections as
+// links. It is put together from what the hosts report of their device sessions and what this
+// computer knows of its own connections to other hosts, and it carries only what they know:
+// a peer's public address never gets here, and a direct connection keeps its address only when it
+// is a private one.
+
+import type { PairedDevice } from './device'
+import type { ClientRelayNodes, HostConnection } from './hosts'
+import { relayOrigin } from './relay'
+import { isRelayVia, privateAddress, type DeviceSessionReport, type SessionVia } from './sessions'
+import type { RemoteStatus } from './status'
+
+/** How a link is drawn: its color. Direct covers the LAN and the owner's VPN or own addresses. */
+export type PathKind = 'direct' | 'p2p' | 'ssh' | 'own' | 'official' | 'community' | 'main'
+
+export const PATH_KINDS: readonly PathKind[] = [
+  'direct',
+  'p2p',
+  'ssh',
+  'own',
+  'official',
+  'community',
+  'main',
+]
+
+export type RelayPool = 'own' | 'official' | 'community' | 'main'
+
+export function pathKindOf(via: SessionVia): PathKind {
+  switch (via) {
+    case 'lan-direct':
+    case 'direct':
+      return 'direct'
+    case 'p2p':
+      return 'p2p'
+    case 'ssh':
+      return 'ssh'
+    case 'own-relay':
+      return 'own'
+    case 'official-relay':
+      return 'official'
+    case 'community-relay':
+      return 'community'
+    case 'main-relay':
+      return 'main'
+  }
+}
+
+/** Whether Remote Desktop may stream over `via`: the sponsor pool and the main relay carry none. */
+export function remoteDesktopAllowed(via: SessionVia): boolean {
+  return via !== 'community-relay' && via !== 'main-relay'
+}
+
+export type RelayState = 'connected' | 'connecting' | 'standby' | 'down'
+
+export interface TopoRelay {
+  /** `relay:<origin>`. */
+  id: string
+  origin: string
+  pool: RelayPool
+  /** The region's name or the own relay's name; absent for one only its domain names. */
+  name?: string
+  names?: Record<string, string>
+  /** The round trip from the computer that reported it, in milliseconds. */
+  rtt: number | null
+  state: RelayState
+  /** The computers (node ids) signed in to it. */
+  signedIn: string[]
+}
+
+export interface TopoEnd {
+  /** `computer:<hostId|local>` or `device:<deviceId>`. */
+  id: string
+  kind: 'computer' | 'device'
+  name: string
+  /** A device's kind (`ios`, `android`, `web`, `desktop`) or a computer's platform. */
+  type: string
+  /** A device's system, as "iOS 27.2". */
+  system?: string
+  online: boolean
+  /** When it was last connected, for one offline. */
+  lastSeen?: number | null
+  /** This computer, as opposed to another one it connects to. */
+  self?: true
+  /** The host id of a computer, null for this one. */
+  hostId?: string | null
+  /** A device's id on the host it is paired with. */
+  deviceId?: string
+  /**
+   * For a computer in the all-computers view: whether its sessions are known, or why not. `old`
+   * is a version that does not report them; `offline` is not reached now.
+   */
+  report?: 'ok' | 'offline' | 'old'
+}
+
+export interface TopoStandby {
+  via: SessionVia
+  path: PathKind
+  /** The relay node's id, when it is one. */
+  relay?: string
+}
+
+export interface TopoLink {
+  id: string
+  /** The end that connected: a device, or a computer as a client. */
+  from: string
+  /** The computer it connected to. */
+  to: string
+  via: SessionVia
+  path: PathKind
+  /** The relay node's id, for a relayed link. */
+  relay?: string
+  rtt: number | null
+  /** `end`: the round trip end to end; `relay`: only to the relay, all this side knows. */
+  rttScope: 'end' | 'relay'
+  since: number | null
+  /** Bytes the host received and sent, when it reported them. */
+  bytesIn?: number
+  bytesOut?: number
+  /** A private LAN or VPN address of the device, for a direct link. */
+  address?: string
+  standby?: TopoStandby
+  /** The relay that carried a P2P link's signaling, which it keeps as its standby. */
+  signal?: string
+  /** Who told: the host of an inbound session, or this computer of its own connection. */
+  source: 'host' | 'client'
+}
+
+export interface Topology {
+  /** The computer the local view centers on; null for all computers. */
+  center: string | null
+  ends: TopoEnd[]
+  relays: TopoRelay[]
+  links: TopoLink[]
+}
+
+export const relayNodeId = (origin: string): string => `relay:${origin}`
+export const deviceNodeId = (id: string): string => `device:${id}`
+export const computerNodeId = (hostId: string | null): string => `computer:${hostId ?? 'local'}`
+
+/** One computer as the views know it. */
+export interface TopoComputer {
+  hostId: string | null
+  name: string
+  platform: string
+  online: boolean
+  self?: boolean
+  /** Its remote access status, with its device sessions, when this client could read it. */
+  status: RemoteStatus | null
+  /** This client's connection to it, for a computer other than this one. */
+  connection?: HostConnection
+  /** When this client last reached it. */
+  lastOnlineAt?: number | null
+  /** Added over SSH, which this client reaches it through. */
+  ssh?: boolean
+}
+
+export interface TopologyInput {
+  /**
+   * Every computer this client added, this one marked `self`. The local view centers on the
+   * first, which is the one Settings shows.
+   */
+  computers: TopoComputer[]
+  /** The relays this client knows, for naming the ones it connects through. */
+  relayNodes?: ClientRelayNodes | null
+  /** The main relay's origin, which this client's links through it name. */
+  mainRelayUrl?: string | null
+  /** The id this computer is paired with on other hosts as a device, when known. */
+  selfDeviceId?: string | null
+}
+
+const sameName = (a: string, b: string): boolean =>
+  a.trim().toLocaleLowerCase() === b.trim().toLocaleLowerCase()
+
+class Builder {
+  readonly ends = new Map<string, TopoEnd>()
+  readonly relays = new Map<string, TopoRelay>()
+  readonly links: TopoLink[] = []
+
+  constructor(private readonly input: TopologyInput) {}
+
+  relayFor(origin: string, pool: RelayPool): string {
+    const id = relayNodeId(origin)
+    if (this.relays.has(id)) return id
+    const clientNode =
+      pool === 'own'
+        ? this.input.relayNodes?.own.find((node) => relayOrigin(node.origin) === origin)
+        : this.input.relayNodes?.official.find((node) => relayOrigin(node.url) === origin)
+    this.relays.set(id, {
+      id,
+      origin,
+      pool,
+      ...(clientNode?.name ? { name: clientNode.name } : {}),
+      ...(clientNode && 'names' in clientNode && clientNode.names
+        ? { names: clientNode.names }
+        : {}),
+      rtt: clientNode?.rtt ?? null,
+      state: 'connected',
+      signedIn: [],
+    })
+    return id
+  }
+
+  /** The relays a computer reports it signs in to, with their state and its round trip. */
+  addRelays(computer: string, status: RemoteStatus): void {
+    const relay = status.relay
+    if (!relay) return
+    const add = (
+      url: string,
+      pool: RelayPool,
+      rtt: number | null | undefined,
+      state: RelayState,
+      name?: string,
+      names?: Record<string, string>,
+    ): void => {
+      const origin = relayOrigin(url)
+      if (!origin) return
+      const id = relayNodeId(origin)
+      const known = this.relays.get(id)
+      if (known) {
+        if (!known.signedIn.includes(computer) && state === 'connected') {
+          known.signedIn.push(computer)
+        }
+        // The worst state any computer reports is the one drawn: a relay down for one is down.
+        if (state === 'down' || (known.state !== 'down' && state === 'connected')) {
+          known.state = state
+        }
+        if (known.rtt === null && typeof rtt === 'number') known.rtt = rtt
+        if (!known.name && name) known.name = name
+        return
+      }
+      this.relays.set(id, {
+        id,
+        origin,
+        pool,
+        ...(name ? { name } : {}),
+        ...(names ? { names } : {}),
+        rtt: typeof rtt === 'number' ? rtt : null,
+        state,
+        signedIn: state === 'connected' ? [computer] : [],
+      })
+    }
+    if (relay.state === 'on') {
+      for (const entry of relay.relays) {
+        const pool: RelayPool =
+          entry.group === 'official'
+            ? 'official'
+            : entry.group === 'community'
+              ? 'community'
+              : 'main'
+        add(entry.url, pool, entry.rtt, relayState(entry.connection.state), entry.name, entry.names)
+      }
+      for (const entry of relay.available ?? []) {
+        if (entry.connection.state !== 'standby') continue
+        const pool: RelayPool = entry.group === 'community' ? 'community' : 'official'
+        add(entry.url, pool, entry.rtt, 'standby', entry.name, entry.names)
+      }
+    }
+    const own = relay.ownRelays ?? (relay.own ? [relay.own] : [])
+    for (const entry of own) {
+      if (entry.enabled === false) continue
+      const state: RelayState = entry.connection
+        ? relayState(entry.connection.state)
+        : entry.rtt !== null
+          ? 'connected'
+          : 'connecting'
+      add(entry.url, 'own', entry.rtt, state, entry.name ?? undefined)
+    }
+  }
+
+  device(device: PairedDevice, online: boolean): string {
+    const id = deviceNodeId(device.id)
+    const known = this.ends.get(id)
+    if (known) {
+      known.online ||= online
+      return id
+    }
+    this.ends.set(id, {
+      id,
+      kind: 'device',
+      name: device.name,
+      type: device.kind,
+      ...(device.platform ? { system: device.platform } : {}),
+      online,
+      lastSeen: device.lastConnectedAt,
+      deviceId: device.id,
+    })
+    return id
+  }
+
+  computer(computer: TopoComputer): string {
+    const id = computerNodeId(computer.hostId)
+    if (!this.ends.has(id)) {
+      this.ends.set(id, {
+        id,
+        kind: 'computer',
+        name: computer.name,
+        type: computer.platform,
+        online: computer.online,
+        ...(computer.lastOnlineAt !== undefined ? { lastSeen: computer.lastOnlineAt } : {}),
+        ...(computer.self ? { self: true as const } : {}),
+        hostId: computer.hostId,
+      })
+    }
+    return id
+  }
+
+  /** A desktop device that is one of the computers: the same node, connected the other way. */
+  computerOfDevice(device: PairedDevice): string | null {
+    if (this.input.selfDeviceId && device.id === this.input.selfDeviceId) {
+      const self = this.input.computers.find((computer) => computer.self)
+      if (self) return computerNodeId(self.hostId)
+    }
+    if (device.kind !== 'desktop') return null
+    const match = this.input.computers.find((computer) => sameName(computer.name, device.name))
+    return match ? computerNodeId(match.hostId) : null
+  }
+
+  /** The device sessions `computer` reports, as links into it. */
+  addSessions(computer: TopoComputer, to: string): void {
+    const status = computer.status
+    if (!status) return
+    const online = new Set(status.online)
+    const sessions = new Map((status.sessions ?? []).map((report) => [report.device, report]))
+    for (const device of status.devices) {
+      const asComputer = this.computerOfDevice(device)
+      if (asComputer === to) continue
+      const report = sessions.get(device.id)
+      if (asComputer) {
+        if (report) this.links.push(this.sessionLink(report, asComputer, to))
+        continue
+      }
+      const id = this.device(device, online.has(device.id))
+      if (report) this.links.push(this.sessionLink(report, id, to))
+    }
+  }
+
+  sessionLink(report: DeviceSessionReport, from: string, to: string): TopoLink {
+    const relay =
+      report.relay && isRelayVia(report.via)
+        ? this.relayFor(report.relay, poolOf(report.via))
+        : undefined
+    const standby = report.standby
+      ? {
+          via: report.standby.via,
+          path: pathKindOf(report.standby.via),
+          ...(report.standby.relay && isRelayVia(report.standby.via)
+            ? { relay: this.relayFor(report.standby.relay, poolOf(report.standby.via)) }
+            : {}),
+        }
+      : undefined
+    const address =
+      report.via === 'lan-direct' || report.via === 'direct' ? privateAddress(report.address) : null
+    return {
+      id: `${from}>${to}`,
+      from,
+      to,
+      via: report.via,
+      path: pathKindOf(report.via),
+      ...(relay ? { relay } : {}),
+      rtt: report.rtt,
+      rttScope: 'end',
+      since: report.since,
+      bytesIn: report.bytesIn,
+      bytesOut: report.bytesOut,
+      ...(address ? { address } : {}),
+      ...(standby ? { standby } : {}),
+      ...(report.via === 'p2p' && standby?.relay ? { signal: standby.relay } : {}),
+      source: 'host',
+    }
+  }
+
+  /** This client's own connection to `computer`, unless its host already reported it. */
+  addClientLink(computer: TopoComputer, from: string, to: string): void {
+    const connection = computer.connection
+    if (!connection || connection.state !== 'online') return
+    if (this.links.some((link) => link.from === from && link.to === to)) return
+    const via = clientVia(computer, connection, this.input)
+    const relay =
+      'relay' in connection && isRelayVia(via)
+        ? this.relayFor(relayOrigin(connection.relay) ?? connection.relay, poolOf(via))
+        : undefined
+    if (relay && 'region' in connection && connection.region) {
+      const node = this.relays.get(relay)
+      if (node && !node.name) node.name = connection.region
+      if (node && !node.names && connection.regionNames) node.names = connection.regionNames
+    }
+    const standbyOrigin = connection.standbyRelay ? relayOrigin(connection.standbyRelay) : null
+    const standbyVia = standbyOrigin ? relayViaOf(standbyOrigin, this.input) : null
+    const standby =
+      standbyOrigin && standbyVia
+        ? {
+            via: standbyVia,
+            path: pathKindOf(standbyVia),
+            relay: this.relayFor(standbyOrigin, poolOf(standbyVia)),
+          }
+        : undefined
+    const address =
+      'address' in connection && (via === 'lan-direct' || via === 'direct')
+        ? privateAddress(connection.address.host)
+        : null
+    this.links.push({
+      id: `${from}>${to}`,
+      from,
+      to,
+      via,
+      path: pathKindOf(via),
+      ...(relay ? { relay } : {}),
+      // The session's own pings time the path end to end; without one, the relay's leg is known.
+      rtt: connection.rtt ?? (relay ? (this.relays.get(relay)?.rtt ?? null) : null),
+      rttScope: connection.rtt !== undefined || !relay ? 'end' : 'relay',
+      since: computer.lastOnlineAt ?? null,
+      ...(address ? { address } : {}),
+      ...(standby ? { standby } : {}),
+      ...(via === 'p2p' && standby?.relay ? { signal: standby.relay } : {}),
+      source: 'client',
+    })
+  }
+
+  done(center: string | null): Topology {
+    return {
+      center,
+      ends: [...this.ends.values()],
+      relays: [...this.relays.values()],
+      links: this.links,
+    }
+  }
+}
+
+function relayState(state: string): RelayState {
+  if (state === 'connected') return 'connected'
+  if (state === 'connecting') return 'connecting'
+  return 'down'
+}
+
+function poolOf(via: SessionVia): RelayPool {
+  return via === 'own-relay'
+    ? 'own'
+    : via === 'official-relay'
+      ? 'official'
+      : via === 'main-relay'
+        ? 'main'
+        : 'community'
+}
+
+/** The relay path a client connection through `origin` took, by what this client knows of it. */
+function relayViaOf(origin: string, input: TopologyInput): SessionVia {
+  if (input.relayNodes?.own.some((node) => relayOrigin(node.origin) === origin)) return 'own-relay'
+  const main = input.mainRelayUrl ? relayOrigin(input.mainRelayUrl) : null
+  if (main && origin === main) return 'main-relay'
+  const node = input.relayNodes?.official.find((entry) => relayOrigin(entry.url) === origin)
+  if (node?.id === 'main') return 'main-relay'
+  return node?.group === 'official' ? 'official-relay' : 'community-relay'
+}
+
+function clientVia(
+  computer: TopoComputer,
+  connection: Extract<HostConnection, { state: 'online' }>,
+  input: TopologyInput,
+): SessionVia {
+  if (computer.ssh) return 'ssh'
+  if ('peer' in connection) return 'p2p'
+  if ('relay' in connection) {
+    if (connection.own) return 'own-relay'
+    return relayViaOf(relayOrigin(connection.relay) ?? connection.relay, input)
+  }
+  return privateAddress(connection.address.host) ? 'lan-direct' : 'direct'
+}
+
+/**
+ * One computer at the center: the devices connected to it, from its report, and, for this
+ * computer, the computers it connects to. A computer connected both ways is one node.
+ */
+export function localTopology(input: TopologyInput): Topology {
+  const builder = new Builder(input)
+  const center = input.computers[0]
+  if (!center) return builder.done(null)
+  const centerId = builder.computer(center)
+  for (const computer of input.computers) if (computer !== center) builder.computer(computer)
+  if (center.status) builder.addRelays(centerId, center.status)
+  builder.addSessions(center, centerId)
+  for (const computer of input.computers) {
+    if (computer === center) continue
+    builder.addClientLink(computer, centerId, computerNodeId(computer.hostId))
+  }
+  return builder.done(centerId)
+}
+
+/**
+ * Every computer this client added: each one's device sessions as it reports them, and this
+ * client's own connections to the ones that report none.
+ */
+export function fleetTopology(input: TopologyInput): Topology {
+  const builder = new Builder(input)
+  const self = input.computers.find((computer) => computer.self) ?? null
+  for (const computer of input.computers) {
+    const id = builder.computer(computer)
+    const end = builder.ends.get(id)!
+    end.report = computer.status?.sessions
+      ? 'ok'
+      : !computer.online && !computer.self
+        ? 'offline'
+        : computer.status
+          ? 'old'
+          : 'offline'
+  }
+  for (const computer of input.computers) {
+    if (computer.status) builder.addRelays(computerNodeId(computer.hostId), computer.status)
+  }
+  for (const computer of input.computers) {
+    builder.addSessions(computer, computerNodeId(computer.hostId))
+  }
+  if (self) {
+    const selfId = computerNodeId(self.hostId)
+    for (const computer of input.computers) {
+      if (computer === self) continue
+      builder.addClientLink(computer, selfId, computerNodeId(computer.hostId))
+    }
+  }
+  return builder.done(null)
+}
+
+/** The links a node takes part in, through a relay or straight. */
+export function linksOf(topology: Topology, id: string): TopoLink[] {
+  return topology.links.filter(
+    (link) =>
+      link.from === id ||
+      link.to === id ||
+      link.relay === id ||
+      link.standby?.relay === id ||
+      link.signal === id,
+  )
+}

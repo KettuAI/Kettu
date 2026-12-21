@@ -32,6 +32,7 @@ import type { PortError } from './port-rpc'
 import type { ProtocolBridgeFailureCode } from './protocol-bridge'
 import type { DeviceActivity, PairedVia } from './remote/activity'
 import type { NewDevice, PairedDevice, PortDevice } from './remote/device'
+import type { DeviceSessionReport } from './remote/sessions'
 import type {
   DiscoveredHosts,
   DiscoveryRequestEvent,
@@ -1469,6 +1470,8 @@ export interface RemoteHostStatus {
   devices: PairedDevice[]
   /** The ids of the devices with a session open now. */
   online: string[]
+  /** Each connected device's session: its path, relay, round trip and standby. */
+  sessions?: DeviceSessionReport[]
   /**
    * Connections refused since the remote host started: at their first message, or by the limits
    * on direct connections' handshakes.

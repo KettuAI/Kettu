@@ -616,6 +616,26 @@ describe('host-admin-remote', () => {
   }
 
   describe('HostAdmin remote trust boundary', () => {
+    it("answers the device sessions to the host's own devices alone", async () => {
+      const settings = await SettingsStore.load(dir)
+      const { admin, status } = createAdmin(settings)
+      status.sessions = [
+        {
+          device: OTHER_ID,
+          via: 'lan-direct',
+          address: '192.168.1.9',
+          rtt: 3,
+          since: 1,
+          bytesIn: 0,
+          bytesOut: 0,
+        },
+      ]
+      const owner = await admin.answer(CALLER_ID, 'remote.status', undefined)
+      expect('result' in owner && (owner.result as RemoteStatus).sessions).toEqual(status.sessions)
+      const stranger = await admin.answer('f'.repeat(32), 'remote.status', undefined)
+      expect('result' in stranger && 'sessions' in (stranger.result as RemoteStatus)).toBe(false)
+    })
+
     it('forbids paired devices from invoking host-only device-lifecycle and relay RPCs', async () => {
       const settings = await SettingsStore.load(dir)
       const { admin, remote } = createAdmin(settings)

@@ -4291,6 +4291,212 @@
     "joined": {
       "toast": "{{name}} 已加入 {{host}}",
       "remove": "移除"
+    },
+    "topology": {
+      "group": "连接拓扑",
+      "description": "谁连着这台电脑、这台电脑连着谁，每条连接走的哪条路。",
+      "keywords": "拓扑, 网络, 连接图, 路径, 中继, 延迟, 连接",
+      "hint": "点任意一台看它怎么连；往上经过中继的是绕了一圈，留在下面的是直连。",
+      "expand": "展开",
+      "live": "实时",
+      "title": "网络拓扑",
+      "thisComputer": "本机",
+      "selfName": "{{name}}（本机）",
+      "computer": "电脑",
+      "offline": "离线",
+      "oldHost": "旧版本",
+      "cloud": "云端 · 中继",
+      "noRelays": "没有登录任何中继",
+      "zoneIn": "连到本机的设备",
+      "zoneOut": "本机连出去的电脑",
+      "zoneDevices": "设备",
+      "more_other": "另有 {{count}} 台",
+      "empty": "现在没有设备连进来。",
+      "remoteOff": "远程访问关着，没有设备能连进来；只画这台电脑连出去的连接。",
+      "ms": "{{ms}} ms",
+      "relayMs": "到中继 {{ms}} ms",
+      "standby": "待命",
+      "failed": "无响应",
+      "close": "关闭",
+      "showStandby": "显示待命的路",
+      "testAll": "全部测速",
+      "zoom": "缩放",
+      "zoomIn": "放大",
+      "zoomOut": "缩小",
+      "scope": {
+        "label": "看哪些电脑",
+        "local": "本机",
+        "fleet": "全部电脑"
+      },
+      "summary": {
+        "devicesIn_other": "{{count}} 台设备连进来",
+        "computersOut_other": "连着 {{count}} 台电脑",
+        "computers_other": "{{count}} 台电脑",
+        "devices_other": "{{count}} 台设备在线",
+        "links_other": "{{count}} 条连接"
+      },
+      "meta": {
+        "devices_other": "{{count}} 台设备在线",
+        "computers_other": "{{count}} 台电脑",
+        "relays_other": "{{count}} 个中继"
+      },
+      "stats": {
+        "devices_other": "台设备在线",
+        "computers_other": "台电脑在线",
+        "links_other": "条连接"
+      },
+      "path": {
+        "lan": "局域网直连",
+        "vpn": "VPN / 自己的地址",
+        "direct": "直连",
+        "p2p": "P2P 打洞",
+        "ssh": "SSH",
+        "own": "自建中继",
+        "official": "优质中继池",
+        "community": "赞助中继池",
+        "main": "保底主中继"
+      },
+      "short": {
+        "direct": "直连",
+        "lan": "局域网",
+        "vpn": "VPN",
+        "p2p": "P2P",
+        "ssh": "SSH",
+        "own": "自建",
+        "official": "优质池",
+        "community": "赞助池",
+        "main": "主中继"
+      },
+      "pool": {
+        "own": "自建",
+        "official": "优质池",
+        "community": "赞助池",
+        "main": "保底"
+      },
+      "legend": {
+        "direct": "直连",
+        "p2p": "P2P",
+        "ssh": "SSH",
+        "own": "自建中继",
+        "official": "优质池",
+        "community": "赞助池",
+        "main": "主中继",
+        "standby": "待命"
+      },
+      "breakdown": {
+        "direct": "直连（局域网 / VPN）",
+        "p2p": "P2P 打洞",
+        "ssh": "SSH",
+        "own": "自建中继",
+        "official": "优质中继池",
+        "community": "赞助中继池",
+        "main": "保底主中继"
+      },
+      "how": {
+        "lan": "同一个网络里直接连，不经过任何中继。",
+        "vpn": "经你自己的 VPN 或添加的地址直接连，不经过中继。",
+        "p2p": "两边不在一个网络，打通 NAT 后点对点直连；中继只传了几条信令。",
+        "ssh": "用你的 SSH 配置连过去，里面照常是端到端加密通道。",
+        "own": "经你自己部署的中继转发，中继只看得到密文。",
+        "official": "经 Kettu 优质中继池转发，有品质保障，中继只看得到密文。",
+        "community": "经社区赞助节点转发，免费、不保证品质，中继只看得到密文。",
+        "main": "经保底主中继转发，别的路都连不上时兜底，它只看得到密文。"
+      },
+      "relayState": {
+        "connected": "已登录",
+        "connecting": "连接中",
+        "standby": "待命",
+        "down": "无响应"
+      },
+      "tip": {
+        "in": "连到本机",
+        "out": "本机连过去",
+        "both": "互相连着",
+        "e2e": "端到端加密",
+        "relayLinks_other": "经它的连接 {{count}} 条",
+        "relayIdle": "已登录，待命中",
+        "hostOn": "远程访问已打开",
+        "hostOff": "远程访问已关闭"
+      },
+      "since": {
+        "now": "刚刚",
+        "minutes_other": "{{count}} 分",
+        "hours": "{{hours}} 小时 {{minutes}} 分",
+        "days_other": "{{count}} 天"
+      },
+      "rule": {
+        "official": "有品质保障；远程桌面可以走。",
+        "community": "免费、不保证品质；不承载远程桌面画面。",
+        "main": "别的都连不上时兜底的保底中继；不承载远程桌面画面。",
+        "own": "你自己的服务器，用访问密钥登录，不需要 Kettu 账号；远程桌面和大流量都能走。",
+        "ciphertext": "中继只转发端到端加密后的密文。"
+      },
+      "signIn": {
+        "official": "Kettu 账号",
+        "community": "Kettu 账号",
+        "main": "Kettu 账号",
+        "own": "访问密钥"
+      },
+      "inspector": {
+        "byPath": "这些连接怎么走",
+        "noLinks": "现在没有连接。",
+        "count_other": "{{count}} 条",
+        "relays": "本机登录着的中继",
+        "relaysFleet": "中继",
+        "relaySettings": "中继设置",
+        "relayNote": "本机同时登录着这些中继热备：一个连不上，设备马上换下一个，不用等重连。",
+        "howTo": "怎么看",
+        "howToText": "往上经过「云端」的线走了中继；留在下面的线是直连、P2P 或 SSH，不经过任何中继。流动的点是正在传的数据，虚线是待命的路。点任意节点看它怎么走。",
+        "how": "这条连接怎么走",
+        "ciphertext": "只转发密文，看不到内容",
+        "natPunched": "NAT 已打通 · 点对点",
+        "signalVia": "信令经 {{relay}}，数据不经过中继",
+        "noRelay": "不经过中继",
+        "sshForward": "SSH 端口转发 → 电脑的本机端口",
+        "address": "地址 {{address}}",
+        "rtt": "延迟",
+        "rttRelay": "到中继的延迟",
+        "rttPending": "下一次测量或点「测速」后显示延迟。",
+        "connected": "已连接",
+        "transferred": "这次传了",
+        "encryption": "加密",
+        "e2e": "端到端",
+        "standby": "待命",
+        "standbyRow": "主路断了立刻接上",
+        "noStandby": "没有待命的路。",
+        "failover": "故障切换顺序",
+        "changeOrder": "改顺序",
+        "failoverNote": "同一个网络里永远先走直连；高一档恢复稳定后自动切回。",
+        "remoteDesktop": "远程桌面",
+        "rdYes": "远程桌面可以走这条路。",
+        "rdNo": "{{path}}不承载远程桌面画面，开远程桌面时会改走 P2P 或别的中继。",
+        "test": "测速",
+        "deviceDetails": "设备详情",
+        "computerDetails": "电脑详情",
+        "lastSeen": "上次连接",
+        "lastSeenAgo": "{{time}}前连过。",
+        "notConnected": "现在没有连接。",
+        "fromHere": "本机到它",
+        "through": "经它的连接",
+        "signedIn": "登录着它的电脑",
+        "signIn": "登录方式",
+        "throughIt": "经过它的",
+        "relayIdle": "现在没有连接经过它。本机登录着它热备，主路断了马上能用。",
+        "signalOf": "{{name}} 的 P2P 信令",
+        "openRelay": "在中继设置里查看",
+        "rules": "规则",
+        "report": {
+          "old": "这台电脑的版本较旧，不上报它的设备，所以只画本机到它的那条线。",
+          "offline": "这台电脑现在连不上，所以只画本机知道的部分。"
+        }
+      },
+      "toast": {
+        "switched": "{{name}} 换到了{{path}}",
+        "makeBeforeBreak": "先在新路上接上，再放下旧路；旧路留作待命，对话没有中断。",
+        "failing": "{{relay}} 无响应，正在按故障切换顺序找下一条路",
+        "failedOver": "{{name}} 已切到 {{path}}",
+        "failBack": "{{relay}} 恢复稳定约 60 秒后自动切回。"
+      }
     }
   },
   "usage": {

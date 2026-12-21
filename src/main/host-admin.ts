@@ -715,6 +715,19 @@ export class HostAdmin {
     return this.deps.remoteStatus().devices.find((entry) => entry.id === deviceId)
   }
 
+  /**
+   * Remote access as `deviceId` reads it: the device sessions, which say where each of the
+   * owner's devices connects from, go only to a device paired with this host.
+   */
+  private remoteStatusFor(deviceId: string): RemoteStatus {
+    const status = this.deps.remoteStatus()
+    if (status.sessions === undefined) return status
+    if (status.devices.some((entry) => entry.id === deviceId)) return status
+    const hidden: RemoteStatus = { ...status }
+    delete hidden.sessions
+    return hidden
+  }
+
   /** Whether headless web remote administration is both supported by this host and enabled. */
   private isWebRemoteAdminEnabled(file: SettingsFile = this.deps.settings.get()): boolean {
     return this.deps.allowWebRemoteAdmin === true && file.remote.webRemoteAdmin === true
@@ -893,7 +906,7 @@ export class HostAdmin {
         return this.deps.marketKeys.setAgentEnv(agentId, variable, value)
       }
       case 'remote.status':
-        return this.deps.remoteStatus()
+        return this.remoteStatusFor(deviceId)
       case 'remote.pair': {
         if (!this.canPairDevice(deviceId)) {
           throw new AdminError('forbidden', t('hostAdmin.pairHostOnly'))

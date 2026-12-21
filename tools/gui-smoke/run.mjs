@@ -268,8 +268,31 @@ async function walkSettings() {
       await nav.click()
       await page.locator(`[data-settings-section="${id}"][aria-current="page"]`).waitFor()
     })
+    if (id === 'remote') await walkTopology()
   }
   await step('settings: close', () => page.keyboard.press('Escape'))
+}
+
+/** Network topology over Settings: opened from its card, in both of its views. */
+async function walkTopology() {
+  const expand = page.locator('[data-topology-expand]').first()
+  if ((await expand.count()) === 0) return
+  await step('settings: remote › network topology', async () => {
+    await expand.click()
+    await page.locator('.topo-sheet').first().waitFor()
+  })
+  const fleet = page.locator('.topo-head [role="radio"]').nth(1)
+  if ((await fleet.count()) > 0) {
+    await step('settings: remote › network topology › all computers', () => fleet.click())
+  }
+  await step('settings: remote › network topology › close', async () => {
+    await page.keyboard.press('Escape')
+    await page
+      .locator('.topo-sheet')
+      .first()
+      .waitFor({ state: 'detached' })
+      .catch(() => {})
+  })
 }
 
 // ---- Steps and checks

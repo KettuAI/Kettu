@@ -4,6 +4,7 @@ import { Add01Icon, AlertCircleIcon, RefreshIcon, Tick02Icon } from '@hugeicons/
 import { useTranslation } from 'react-i18next'
 import { otherAccount, type PairedDevice } from '@shared/remote/device'
 import type { RemoteStatus } from '@shared/remote/status'
+import { pathKindOf } from '@shared/remote/topology'
 import type { RemotePreventSleep } from '@shared/settings'
 import {
   AlertDialog,
@@ -44,6 +45,7 @@ import { daysToRemoval, daysUnseen, focusDirectPort, kindLabel, lastSeen } from 
 import { EmptyRow, GroupNote, ItemLine, ItemRow } from './rows'
 import { useApply } from './use-apply'
 import { useBlurCommitDraft } from './use-blur-commit-draft'
+import { pathColor, sessionLine } from '../topology/labels'
 
 export { ThisBrowserBadge }
 
@@ -357,10 +359,12 @@ export function PreventSleepChoice({ label }: { label: string }) {
 
 /** A paired device in the list, which opens its page. */
 export function DeviceRow({ device, online }: { device: PairedDevice; online: boolean }) {
-  const { t } = useTranslation('settings')
+  const { t, i18n } = useTranslation('settings')
   const now = useNow()
   const { useRemoteStore } = useHostScope()
   const away = useRemoteStore((s) => otherAccount(device, s.status?.account ?? null))
+  const status = useRemoteStore((s) => s.status)
+  const session = online ? status?.sessions?.find((entry) => entry.device === device.id) : null
   const removal = online ? null : daysToRemoval(device, now)
   return (
     <ItemRow
@@ -386,7 +390,20 @@ export function DeviceRow({ device, online }: { device: PairedDevice; online: bo
         )
       }
     >
-      <ItemLine>{kindLabel(t, device.kind)}</ItemLine>
+      <ItemLine>
+        {kindLabel(t, device.kind)}
+        {session && (
+          <>
+            {' · '}
+            <span
+              className="topo-tag"
+              style={{ ['--c' as string]: pathColor(pathKindOf(session.via)) }}
+            >
+              {sessionLine(t, session, status, i18n.language)}
+            </span>
+          </>
+        )}
+      </ItemLine>
     </ItemRow>
   )
 }

@@ -1074,6 +1074,7 @@ export function startRemoteHost(
         plainTextKey: options.plainTextKey,
         devices: devices.list(),
         online: server.online(),
+        sessions: server.sessionReports(),
         refused: server.refused,
         direct: direct.status,
         ...(loopback ? { sshPort: loopback.port } : {}),
@@ -1232,7 +1233,7 @@ export function startRemoteHost(
           void webSocketTransport(socket, true).then(
             (transport) => {
               if (stopped) transport.close()
-              else server.accept(transport, acceptedVia)
+              else server.accept(transport, acceptedVia, { relay: normalized })
             },
             () => {},
           )
@@ -1282,7 +1283,7 @@ export function startRemoteHost(
           void webSocketTransport(socket, true).then(
             (transport) => {
               if (stopped) transport.close()
-              else server.accept(transport, acceptedVia)
+              else server.accept(transport, acceptedVia, { relay: normalized })
             },
             () => {},
           )
@@ -1339,7 +1340,7 @@ export function startRemoteHost(
             void webSocketTransport(socket, true).then(
               (transport) => {
                 if (stopped) transport.close()
-                else server.accept(transport, 'own-relay')
+                else server.accept(transport, 'own-relay', { relay: own.url })
               },
               () => {},
             )
@@ -2122,6 +2123,8 @@ export function startRemoteHost(
         const { requestId } = message
         if (!Number.isSafeInteger(requestId)) break
         const done = (): void => send({ type: 'remote-host:relay-measured', requestId })
+        // Test all times the devices' connections as well as the relays.
+        withServing(({ server: s }) => s.probeSessions())
         const started = withRunning(async () => {
           try {
             await regions?.measureNow()
