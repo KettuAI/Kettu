@@ -22,6 +22,7 @@ import {
   isActionableManualSkipReason,
   isManualDaemonSkipReason,
   type FleetNodeSnapshot,
+  type FleetSummary,
 } from '@shared/fleet-updates'
 import { resolveSelfFleetReleaseNotesTarget, shouldShowUpdatesHeroActions } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -129,7 +130,11 @@ function nodeTone(node: FleetNodeSnapshot): 'bad' | 'warn' | 'new' | null {
   return null
 }
 
-function nodeSubtext(node: FleetNodeSnapshot, t: TFunction<'updates'>): string {
+function nodeSubtext(
+  node: FleetNodeSnapshot,
+  t: TFunction<'updates'>,
+  summary: Pick<FleetSummary, 'shouldHoldSelfRestart' | 'selfRestartHoldHosts'>,
+): string {
   switch (node.phase) {
     case 'available':
       return t('fleet.nodeAvailable')
@@ -143,7 +148,15 @@ function nodeSubtext(node: FleetNodeSnapshot, t: TFunction<'updates'>): string {
     case 'ready':
       return t('fleet.nodeReady', { version: node.targetVersion ?? '' })
     case 'ready_self_hold':
-      return t('fleet.nodeReadySelfHold', { version: node.targetVersion ?? '' })
+      if (!summary.shouldHoldSelfRestart) {
+        return t('fleet.nodeReady', { version: node.targetVersion ?? '' })
+      }
+      return summary.selfRestartHoldHosts.length > 0
+        ? t('fleet.nodeReadySelfHoldHosts', {
+            version: node.targetVersion ?? '',
+            hosts: summary.selfRestartHoldHosts.join(t('fleet.hostSeparator')),
+          })
+        : t('fleet.nodeReadySelfHold', { version: node.targetVersion ?? '' })
     case 'waiting_idle':
       return t('fleet.nodeWaitingIdle')
     case 'awaiting_confirmation':
@@ -884,6 +897,15 @@ export function UpdatesOverview() {
               )
             })}
           </div>
+          {view.selfRestartHeld && (
+            <GroupNote>
+              {view.selfRestartHoldHosts.length > 0
+                ? t('updates:fleet.subSelfHoldWaitingHosts', {
+                    hosts: view.selfRestartHoldHosts.join(t('updates:fleet.hostSeparator')),
+                  })
+                : t('updates:fleet.subSelfHoldWaiting')}
+            </GroupNote>
+          )}
         </section>
       )}
 
@@ -985,7 +1007,7 @@ export function UpdatesOverview() {
                             <span className="k-num">{node.progress ?? 0}%</span>
                           </span>
                         ) : (
-                          <small>{nodeSubtext(node, tUpdates)}</small>
+                          <small>{nodeSubtext(node, tUpdates, fleet.summary)}</small>
                         )}
                       </div>
                     </div>

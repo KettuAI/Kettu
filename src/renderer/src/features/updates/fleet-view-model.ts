@@ -16,6 +16,7 @@ import {
   canAnswerUpdateConfirmation,
   compareFleetVersions,
   containerManualUpdateCommand,
+  deriveFleetRestartTaskPlan,
   FLEET_CHANNEL_MISMATCH_ERROR,
   FLEET_CONFIRM_NOT_APPLIED_ERROR,
   FLEET_CONFIRM_TIMEOUT_ERROR,
@@ -111,6 +112,10 @@ export interface FleetViewModel {
   tasks: FleetTaskItem[]
   canUpdateAll: boolean
   onlyRestartSelf: boolean
+  /** True when a batch update is actively holding local Kettu so it restarts last. */
+  selfRestartHeld: boolean
+  /** Remote host names currently holding back local Kettu restart during a batch update. */
+  selfRestartHoldHosts: string[]
 }
 
 function hostLabelOf(isSelf: boolean, name: string, t: TFunction<'updates'>): string {
@@ -543,76 +548,7 @@ function buildTasks(
     }
   }
 
-  // Triggerable work still eligible for "Update all" (excluding already-queued command confirms)
-  const triggerableClientNodes = summary.primaryNodes.filter((n) => n.canTrigger)
-  const triggerableNonReady = triggerableClientNodes.filter((n) => n.phase !== 'ready')
-  const triggerableHarnesses = harnesses.triggerableItems.filter(
-    (item) => !pendingKeySet.has(item.key),
-  )
-  const remainingAutoTriggerable = triggerableNonReady.length + triggerableHarnesses.length
-
-  // 5. Remote Kettu clients already downloaded & ready (only surface when nothing else is actively
-  // running, since remote `ready` during a batch transitions automatically once harnesses finish).
-  for (const node of summary.primaryNodes) {
-    if (node.isSelf || !node.id || node.phase !== 'ready') continue
-    if (
-      !hasActiveWork &&
-      (batchActive || badTasks.length > 0 || warnTasks.length > 0 || remainingAutoTriggerable === 0)
-    ) {
-      const host = hostLabelOf(false, node.name, t)
-      const id = `restart-remote:${node.id}`
-      newTasks.push({
-        id,
-        tone: 'new',
-        hostLabel: host,
-        hostId: node.id,
-        title: t('fleet.taskRestartRemoteTitle', { host }),
-        sub: t('fleet.taskRestartRemoteSub'),
-        cardTitle: t('fleet.cardSingleRestartRemoteTitle', { host }),
-        cardSub: t('fleet.cardSingleRestartRemoteSub', { versions: nodeVersionsText(node) }),
-        cardActionLabel: t('app.restart'),
-        directOnCard: true,
-        focusRow: fleetTaskRowId(id),
-        actionLabel: t('app.restart'),
-        primary: true,
-        pendingKey: node.id,
-        action: { kind: 'restart-remote', hostId: node.id },
-        skipAction: { kind: 'skip-client', hostId: node.id },
-      })
-    }
-  }
-
-  // 6. Local Kettu ready (always restarted last, primary action)
-  const selfNode = summary.primaryNodes.find((n) => n.isSelf) ?? null
-  const selfReadyToRestart =
-    (selfNode?.phase === 'ready_self_hold' && !summary.shouldHoldSelfRestart) ||
-    (selfNode?.phase === 'ready' &&
-      !hasActiveWork &&
-      remainingAutoTriggerable === 0 &&
-      newTasks.length === 0)
-  if (selfReadyToRestart) {
-    const id = 'restart-self'
-    newTasks.push({
-      id,
-      tone: 'new',
-      hostLabel: t('fleet.thisComputer'),
-      hostId: null,
-      title: t('fleet.taskRestartSelfTitle'),
-      sub: t('fleet.taskRestartSelfSub'),
-      cardTitle: t('fleet.cardSingleRestartSelfTitle'),
-      cardSub: selfNode
-        ? t('fleet.cardSingleRestartSelfSub', { versions: nodeVersionsText(selfNode) })
-        : t('fleet.taskRestartSelfSub'),
-      cardActionLabel: t('app.restart'),
-      directOnCard: true,
-      focusRow: fleetTaskRowId(id),
-      actionLabel: t('app.restart'),
-      primary: true,
-      action: { kind: 'restart-self' },
-    })
-  }
-
-  // 7. Manual-only updates (old daemon, link-only build, self-managed harness without update command)
+  // 5. Manual-only updates (old daemon, link-only build, self-managed harness without update command)
   // Always surface manual updates so they are never hidden behind automatic updates; top "Update all"
   // remains visible whenever `canUpdateAll` is true.
   for (const node of summary.skippedNodes) {
@@ -726,14 +662,132 @@ function buildTasks(
     })
   }
 
+  // Triggerable work still eligible for "Update all" (excluding already-queued command confirms)
+  const triggerableClientNodes = summary.primaryNodes.filter((n) => n.canTrigger)
+  const triggerableNonReady = triggerableClientNodes.filter((n) => n.phase !== 'ready')
+  const triggerableHarnesses = harnesses.triggerableItems.filter(
+    (item) => !pendingKeySet.has(item.key),
+  )
+  const remainingAutoTriggerable = triggerableNonReady.length + triggerableHarnesses.length
+
+  // 6. Ready Kettu restarts: during a batch update, local restarts last while naming waiting
+  // remote computers; outside a batch update, local and remote restarts appear side-by-side.
+  const restartPlan = deriveFleetRestartTaskPlan({
+    summary,
+    batchActive,
+    hasActiveWork,
+    hasPriorTasks: badTasks.length > 0 || warnTasks.length > 0,
+    remainingAutoTriggerable,
+    hasWaitingWork: fleet.combined.totalWaiting > 0,
+    hasRemoteHarnessUpdated: harnesses.items.some(
+      (item) => !item.isSelf && item.phase === 'updated',
+    ),
+  })
+  const selfNode = summary.primaryNodes.find((n) => n.isSelf) ?? null
+  const selfHoldActive = Boolean(
+    batchActive && selfNode?.phase === 'ready_self_hold' && summary.shouldHoldSelfRestart,
+  )
+  const holdHostsText = restartPlan.selfHoldHosts.join(sep)
+
+  if (restartPlan.showSelfRestart) {
+    const id = 'restart-self'
+    const selfActionLabel = t('fleet.restartSelfAction')
+    const selfSub = restartPlan.selfRestartBatchCompleted
+      ? t('fleet.taskRestartSelfSub')
+      : t('fleet.taskRestartSelfReadySub')
+    newTasks.push({
+      id,
+      tone: 'new',
+      hostLabel: t('fleet.thisComputer'),
+      hostId: null,
+      title: t('fleet.taskRestartSelfTitle'),
+      sub: selfSub,
+      cardTitle: t('fleet.cardSingleRestartSelfTitle'),
+      cardSub: selfNode
+        ? t('fleet.cardSingleRestartSelfSub', { versions: nodeVersionsText(selfNode) })
+        : selfSub,
+      cardActionLabel: selfActionLabel,
+      directOnCard: true,
+      focusRow: fleetTaskRowId(id),
+      actionLabel: selfActionLabel,
+      primary: true,
+      action: { kind: 'restart-self' },
+    })
+  }
+
+  const remoteNodeById = new Map<string, FleetNodeSnapshot>()
+  for (const node of summary.primaryNodes) {
+    if (!node.isSelf && node.id) remoteNodeById.set(node.id, node)
+  }
+  for (const hostId of restartPlan.remoteRestartHostIds) {
+    const node = remoteNodeById.get(hostId)
+    if (!node || !node.id) continue
+    const host = hostLabelOf(false, node.name, t)
+    const id = `restart-remote:${node.id}`
+    const remoteActionLabel = t('fleet.restartRemoteAction', { host })
+    const remoteSub =
+      selfHoldActive && holdHostsText
+        ? t('fleet.taskRestartRemoteBatchSub', { hosts: holdHostsText })
+        : t('fleet.taskRestartRemoteSub')
+    const remoteCardSub = selfHoldActive
+      ? holdHostsText
+        ? t('fleet.cardSelfHoldWaitingHosts', { hosts: holdHostsText })
+        : t('fleet.cardSelfHoldWaiting')
+      : t('fleet.cardSingleRestartRemoteSub', { versions: nodeVersionsText(node) })
+    newTasks.push({
+      id,
+      tone: 'new',
+      hostLabel: host,
+      hostId: node.id,
+      title: t('fleet.taskRestartRemoteTitle', { host }),
+      sub: remoteSub,
+      cardTitle: t('fleet.cardSingleRestartRemoteTitle', { host }),
+      cardSub: remoteCardSub,
+      cardActionLabel: remoteActionLabel,
+      directOnCard: true,
+      focusRow: fleetTaskRowId(id),
+      actionLabel: remoteActionLabel,
+      primary: true,
+      pendingKey: node.id,
+      action: { kind: 'restart-remote', hostId: node.id },
+      skipAction: { kind: 'skip-client', hostId: node.id },
+    })
+  }
+
+  const surfacedRemoteReadyCount = newTasks.filter(
+    (task) => task.action.kind === 'restart-remote',
+  ).length
+  const surfacedSelfReadyCount =
+    selfNode?.phase === 'ready' && selfNode.canTrigger && restartPlan.showSelfRestart ? 1 : 0
+
   return {
     tasks: [...badTasks, ...warnTasks, ...newTasks],
-    remainingAutoTriggerable:
+    remainingAutoTriggerable: Math.max(
+      0,
       remainingAutoTriggerable +
-      triggerableClientNodes.filter((n) => n.phase === 'ready').length -
-      newTasks.filter((task) => task.action.kind === 'restart-remote').length -
-      (selfNode?.phase === 'ready' && selfReadyToRestart ? 1 : 0),
+        triggerableClientNodes.filter((n) => n.phase === 'ready').length -
+        surfacedRemoteReadyCount -
+        surfacedSelfReadyCount,
+    ),
   }
+}
+
+function selfHoldSubtext(holdHosts: readonly string[], t: TFunction<'updates'>): string {
+  if (holdHosts.length > 0) {
+    return t('fleet.subSelfHoldWaitingHosts', {
+      hosts: holdHosts.join(t('fleet.hostSeparator')),
+    })
+  }
+  return t('fleet.subSelfHoldWaiting')
+}
+
+function selfHoldCardSubtext(holdHosts: readonly string[], t: TFunction<'updates'>): string {
+  if (holdHosts.length > 0) {
+    return t('fleet.cardSelfHoldWaitingHosts', {
+      hosts: holdHosts.join(t('fleet.hostSeparator')),
+    })
+  }
+  return t('fleet.cardSelfHoldWaiting')
 }
 
 /** Derives the unified summary, program details, and task rows shared by all fleet update surfaces. */
@@ -745,11 +799,12 @@ export function deriveFleetViewModel(
   const { summary, combined, lastCheckedAt } = fleet
   const checking = summary.overallPhase === 'checking'
   const selfNode = summary.primaryNodes.find((n) => n.isSelf) ?? null
+  const selfRestartHeld = Boolean(
+    fleet.batchActive && selfNode?.phase === 'ready_self_hold' && summary.shouldHoldSelfRestart,
+  )
+  const selfRestartHoldHosts = selfRestartHeld ? summary.selfRestartHoldHosts : []
   const hasActiveWork =
-    combined.totalActive > 0 ||
-    combined.totalWaiting > 0 ||
-    summary.overallPhase === 'running' ||
-    Boolean(selfNode?.phase === 'ready_self_hold' && summary.shouldHoldSelfRestart)
+    combined.totalActive > 0 || combined.totalWaiting > 0 || summary.overallPhase === 'running'
 
   const { tasks, remainingAutoTriggerable } = buildTasks(fleet, hasActiveWork, t)
   const canUpdateAll = remainingAutoTriggerable > 0
@@ -766,11 +821,13 @@ export function deriveFleetViewModel(
       state: 'attention',
       checking,
       title: t('fleet.cardAttentionMany', { count: tasks.length }),
-      sub: hasActiveWork
-        ? t('fleet.subAttentionRunning')
-        : canUpdateAll
-          ? t('fleet.subAttentionAvailable')
-          : summarizeTaskHosts(tasks, t),
+      sub: selfRestartHeld
+        ? selfHoldSubtext(selfRestartHoldHosts, t)
+        : hasActiveWork
+          ? t('fleet.subAttentionRunning')
+          : canUpdateAll
+            ? t('fleet.subAttentionAvailable')
+            : summarizeTaskHosts(tasks, t),
       sidebarTitle: single
         ? single.cardTitle
         : t('fleet.cardAttentionMany', { count: tasks.length }),
@@ -781,7 +838,10 @@ export function deriveFleetViewModel(
       programs,
       tasks,
       canUpdateAll,
-      onlyRestartSelf: tasks.length === 1 && tasks[0]?.action.kind === 'restart-self',
+      onlyRestartSelf:
+        tasks.length === 1 && tasks[0]?.action.kind === 'restart-self' && !canUpdateAll,
+      selfRestartHeld,
+      selfRestartHoldHosts,
     }
   }
 
@@ -800,13 +860,19 @@ export function deriveFleetViewModel(
       state: 'updating',
       checking,
       title: t('fleet.titleUpdating'),
-      sub: active
-        ? t('fleet.subUpdating', { host: active.host, name: active.name })
-        : t('fleet.subUpdatingGeneric'),
+      sub: selfRestartHeld
+        ? selfHoldSubtext(selfRestartHoldHosts, t)
+        : active
+          ? t('fleet.subUpdating', { host: active.host, name: active.name })
+          : t('fleet.subUpdatingGeneric'),
       sidebarTitle: active
         ? t('fleet.cardUpdatingHost', { host: active.host })
         : t('fleet.titleUpdating'),
-      sidebarSub: active ? active.name : t('fleet.subUpdatingGeneric'),
+      sidebarSub: selfRestartHeld
+        ? selfHoldCardSubtext(selfRestartHoldHosts, t)
+        : active
+          ? active.name
+          : t('fleet.subUpdatingGeneric'),
       sidebarDotTone: null,
       updatingAside,
       progressPercent: combined.progressPercent,
@@ -814,6 +880,8 @@ export function deriveFleetViewModel(
       tasks: [],
       canUpdateAll: false,
       onlyRestartSelf: false,
+      selfRestartHeld,
+      selfRestartHoldHosts,
     }
   }
 
@@ -845,6 +913,8 @@ export function deriveFleetViewModel(
       tasks: [],
       canUpdateAll: true,
       onlyRestartSelf: false,
+      selfRestartHeld: false,
+      selfRestartHoldHosts: [],
     }
   }
 
@@ -871,5 +941,7 @@ export function deriveFleetViewModel(
     tasks: [],
     canUpdateAll: false,
     onlyRestartSelf: false,
+    selfRestartHeld: false,
+    selfRestartHoldHosts: [],
   }
 }
