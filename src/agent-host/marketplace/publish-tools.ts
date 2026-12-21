@@ -36,6 +36,8 @@ import {
   type PublishableKind,
   type VersionFinding,
 } from '@shared/market-publish'
+import { listingTextIssues } from '@shared/listing-locale'
+import type { PublishListingFacts } from '@shared/listing-manifest'
 import type { Platform } from '@shared/platform'
 import type { PluginConverted } from '@shared/plugin-convert'
 import { WORKFLOW_FILE_BYTES } from '@shared/workflow'
@@ -51,6 +53,7 @@ import { forAgent, problemOf, problemWith } from './localized-error'
 import type { PluginConverter } from './plugin-conversions'
 import {
   checkFolder,
+  listingIssueProblems,
   publishLimitsFor,
   type CheckedFile,
   type FolderCheck,
@@ -670,6 +673,7 @@ export class MarketTools {
     return {
       ask,
       ...(plan.check.about ? { about: plan.check.about } : {}),
+      ...(plan.check.listing ? { listing: publishListingFacts(plan.check) } : {}),
       problems,
       ...(plan.check.convertible ? { convertible: plan.check.convertible } : {}),
       ...(plan.check.candidates.length > 0 ? { candidates: plan.check.candidates } : {}),
@@ -692,10 +696,23 @@ export class MarketTools {
     this.signedIn()
     const draft = this.draftFor(answer.draftId, target)
     const plan = await this.plan(target, null, draftVersion(draft), true)
-    if (plan.problems.length > 0 || !plan.check.kind || !plan.version) {
-      throw new HostError('invalid_params', t('marketPublish.notReady'), {
-        problems: plan.problems,
-      })
+    // The name and one line a first publish lists the item with, as the publisher left them.
+    const text = plan.listing ? null : (answer.listing ?? null)
+    const long =
+      plan.listing || !plan.mine
+        ? []
+        : listingIssueProblems(
+            plan.check,
+            listingTextIssues({
+              name: text?.name ?? plan.check.name,
+              description: text?.description ?? plan.check.description,
+              language: plan.check.language,
+              locales: plan.check.locales,
+            }).filter((issue) => issue.problem === 'long'),
+          )
+    const problems = [...plan.problems, ...long]
+    if (problems.length > 0 || !plan.check.kind || !plan.version) {
+      throw new HostError('invalid_params', t('marketPublish.notReady'), { problems })
     }
     if (!plan.mine) {
       throw new HostError('unavailable', plan.mineText ?? t('marketPublish.failure.unreadable'))
@@ -712,7 +729,7 @@ export class MarketTools {
       answer.visibility ?? draft?.manifest.visibility ?? null,
       plan.listing ? notes : null,
       from,
-      plan.listing ? null : (answer.listing ?? null),
+      text,
     )
     try {
       return await this.upload(plan, manifest, draft?.sessionId ?? null, answer.ephemeral === true)
@@ -871,6 +888,9 @@ export class MarketTools {
         )
       }
     }
+    // A new version keeps the listing's text, so only a first publish is held to the files'. An
+    // agent can only change the files; the publish page holds the text the publisher edits there.
+    if (!same && base !== null) problems.push(...listingIssueProblems(check))
     const taken = listing?.versions.map((v) => v.version) ?? []
     if (soft && wanted !== null && taken.includes(wanted)) wanted = null
     let version: string | null = check.version
@@ -949,6 +969,14 @@ export class MarketTools {
       if (check.kind === 'workflow') lines.push(...workflowLines(check.adds))
       if (check.plugin) lines.push(...pluginLines(check.plugin))
       if (check.icon) lines.push(iconLine(check.icon))
+      if (!listing && check.listing && check.listing.missingLanguages.length > 0) {
+        lines.push(
+          `Its name and one line are written in ${check.language ?? 'an unknown language'}` +
+            `${check.locales ? ` and ${Object.keys(check.locales).join(', ')}` : ''}. The ` +
+            `Marketplace machine-translates them into ${check.listing.missingLanguages.join(', ')} ` +
+            'after publishing; give your own under locales in .kettu/listing.json to replace them.',
+        )
+      }
       if (listing) {
         lines.push(
           `It would be a new version of ${listingName(listing)}, now at ${listing.current ?? 'no live version'}.`,
@@ -993,6 +1021,13 @@ export class MarketTools {
             }
           : {}),
         ...(check.icon ? { icon: check.icon } : {}),
+        ...(check.listing
+          ? {
+              language: check.language,
+              locales: check.locales,
+              machineTranslated: check.listing.missingLanguages,
+            }
+          : {}),
         problems: forAgent(problems),
       },
     }
@@ -1301,6 +1336,7 @@ export class MarketTools {
       ...(listing ? {} : { visibility: visibility ?? 'public' }),
       ...(check.server ? { server: check.server } : {}),
       ...(check.adds.length > 0 ? { adds: check.adds } : {}),
+      ...(listing ? {} : firstListingText(check)),
       ...from,
     }
   }
@@ -2027,5 +2063,52 @@ function failed(code: string, message: string, problems: MarketProblem[]): CallT
       ...(problems.length > 0 ? { problems: forAgent(problems) } : {}),
     },
     isError: true,
+  }
+}
+
+/** The name and one line by language, as the Marketplace takes them with a version. */
+function manifestLocales(
+  locales: NonNullable<FolderCheck['locales']>,
+): NonNullable<PublishManifest['locales']> {
+  const out: NonNullable<PublishManifest['locales']> = {}
+  for (const [language, entry] of Object.entries(locales)) {
+    const name = (entry.name ?? entry.title)?.trim()
+    const description = entry.description?.trim()
+    if (!name && !description) continue
+    out[language] = { ...(name ? { name } : {}), ...(description ? { description } : {}) }
+  }
+  return out
+}
+
+/**
+ * What a first publish lists the item with besides its name and one line, as its files give it;
+ * a new version keeps the listing's own, so it sends none of this.
+ */
+function firstListingText(check: FolderCheck): Partial<PublishManifest> {
+  const facts = check.listing
+  const homepage = facts?.homepage ?? check.plugin?.homepage ?? null
+  const license = facts?.license ?? check.plugin?.license ?? null
+  const repository = check.plugin?.repository ?? null
+  return {
+    ...(check.category ? { category: check.category } : {}),
+    ...(check.tags.length > 0 ? { tags: check.tags } : {}),
+    ...(check.language ? { language: check.language } : {}),
+    ...(check.locales ? { locales: manifestLocales(check.locales) } : {}),
+    ...(facts?.examples ? { examples: facts.examples } : {}),
+    ...(homepage ? { homepage } : {}),
+    ...(license ? { license } : {}),
+    ...(repository ? { repository } : {}),
+    ...(facts && facts.screenshots.length > 0 ? { screenshots: facts.screenshots } : {}),
+  }
+}
+
+/** A check's listing text as the publish page reads it. */
+function publishListingFacts(check: FolderCheck): PublishListingFacts {
+  return {
+    ...check.listing!,
+    language: check.language,
+    locales: check.locales ? manifestLocales(check.locales) : null,
+    category: check.category,
+    tags: check.tags,
   }
 }

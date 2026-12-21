@@ -1376,7 +1376,7 @@
           "private": "Not listed. Installs on the computers signed in to your account, and counts against your cloud storage.",
           "unlisted": "Out of the Marketplace. People who have it keep it and its updates."
         },
-        "lineInvalid": "One line of at most {{count}} characters.",
+        "lineInvalid": "One line of at most {{count}} characters wide; a Chinese, Japanese or Korean character counts as two.",
         "save": "Save",
         "lineKept": "Longer than {{count}} characters; it stays until you edit it."
       },
@@ -4155,7 +4155,7 @@
       "lineHint": "Shown in lists. It fits on one line, so nothing is cut.",
       "lineEmpty": "Write a short one-line summary.",
       "lineMulti": "Keep the summary on a single line.",
-      "lineLong": "Keep it within {{count}} characters so it fits on one line.",
+      "lineLong": "Keep it within {{count}} characters wide, a Chinese, Japanese or Korean character counting as two, so it fits on one line.",
       "about": "About",
       "optional": "optional",
       "who": "Who can see it",

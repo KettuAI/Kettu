@@ -71,6 +71,31 @@ ${STEPS}`),
     expect(parseWorkflow(workflow(STEPS)).workflow).not.toHaveProperty('when')
   })
 
+  it('reads the Marketplace category and tags, and refuses ones that do not read', () => {
+    const read = parseWorkflow(workflow(`category: dev\ntags: [release, notes, release]\n${STEPS}`))
+    expect(read.problems).toEqual([])
+    expect(read.workflow).toMatchObject({ category: 'dev', tags: ['release', 'notes'] })
+    expect(parseWorkflow(workflow(STEPS)).workflow).not.toHaveProperty('category')
+    expect(problemsOf(workflow(`category: Dev Tools\ntags: release\n${STEPS}`))).toEqual([
+      'category: must be a category id such as dev',
+      'tags: must be a list of at most 12 words of at most 32 characters',
+    ])
+  })
+
+  it('shows a locale in the listing fallback order: language, region, then English', () => {
+    const flow = parseWorkflow(
+      workflow(`description: Own.
+locales:
+  zh:
+    name: 测试
+  en-GB:
+    description: British.
+${STEPS}`),
+    ).workflow!
+    expect(workflowText(flow, 'zh-CN')).toMatchObject({ name: '测试', description: 'Own.' })
+    expect(workflowText(flow, 'fr')).toMatchObject({ name: 'Test', description: 'British.' })
+  })
+
   it('refuses non-text, multiline and overlong when fields', () => {
     expect(
       problemsOf(

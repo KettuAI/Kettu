@@ -1963,8 +1963,33 @@
       "pluginServer": "The MCP server {{name}} can’t be read, so installing would leave it out. Give it an explicit type (stdio, streamable-http or sse): for stdio one program or a file of the package, for a remote one an https address.",
       "scriptNotAllowed": "A plugin with a script can only be published by Kettu’s own publisher for now.",
       "pluginRead": "The package can’t be installed as it is: {{reason}}",
-      "pluginTitle": "The display name is longer than {{count}} characters.",
-      "closedPlugin": "{{listing}} is a Claude Code or Codex plugin the user published, which takes no new versions. Give this plugin another name to publish it as a new listing."
+      "closedPlugin": "{{listing}} is a Claude Code or Codex plugin the user published, which takes no new versions. Give this plugin another name to publish it as a new listing.",
+      "listingFile": {
+        "json": ".kettu/listing.json isn’t valid JSON in UTF-8.",
+        "object": ".kettu/listing.json must be a JSON object.",
+        "unknown": "{{field}} isn’t a field of .kettu/listing.json. Check its spelling.",
+        "language": "language must be a BCP 47 language tag, such as en or zh-CN.",
+        "line": "{{field}} must be one line of text.",
+        "category": "category must be a category id, such as dev.",
+        "tags": "tags must be at most 12 words of at most 32 characters.",
+        "path": "{{field}} must be a path inside the folder.",
+        "screenshots": "screenshots must list at most 8 paths inside the folder.",
+        "examples": "examples must map language tags to at most 6 one-line requests each, each at most 120 characters wide (a CJK character counts as two).",
+        "locales": "{{field}} must map language tags to objects with a name and a description.",
+        "localeTag": "{{field}} isn’t a BCP 47 language tag, such as en or zh-CN.",
+        "homepage": "homepage must be an https address.",
+        "license": "license must be an SPDX identifier, such as MIT."
+      },
+      "english": {
+        "name": "It has no English name. English is what every other language falls back to: write it under locales.en in .kettu/listing.json.",
+        "description": "It has no English one-line description. English is what every other language falls back to: write it under locales.en in .kettu/listing.json."
+      },
+      "long": {
+        "name": "The name ({{language}}) is {{over}} characters too long to fit on one line in a list. Shorten it: Kettu doesn’t cut it.",
+        "nameWide": "The name ({{language}}) is {{over}} CJK characters too long to fit on one line in a list. Shorten it: Kettu doesn’t cut it.",
+        "description": "The one-line description ({{language}}) is {{over}} characters too long to fit on one line in a list. Shorten it: Kettu doesn’t cut it.",
+        "descriptionWide": "The one-line description ({{language}}) is {{over}} CJK characters too long to fit on one line in a list. Shorten it: Kettu doesn’t cut it."
+      }
     }
   },
   "marketCommunity": {
@@ -2310,6 +2335,8 @@
     "outcomeNames": "must map outcome names to names",
     "localesMapping": "must be a mapping of language codes",
     "tooManyLocales": "has more than {{max}} languages",
+    "category": "must be a category id such as dev",
+    "tags": "must be a list of at most {{max}} words of at most {{chars}} characters",
     "languageCode": "must be a language code such as zh-CN",
     "localeMapping": "must be a mapping with name, description, when, steps or outcomes",
     "stepNames": "must map step ids to names",

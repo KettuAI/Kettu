@@ -15,6 +15,7 @@ import type {
   MarketInspectSummary,
   PublishCandidate,
 } from '@shared/market-inspect'
+import { isReadmeFile, LISTING_FILE } from '@shared/listing-manifest'
 import { PUBLISH_LIMITS, toHandle, type PublishableKind } from '@shared/market-publish'
 import { displayTitle } from '@shared/marketplace'
 import { validateThemePackage } from '@shared/theme-package'
@@ -223,7 +224,11 @@ function dirHasTarballLink(tarball: Tarball, folder: string): string | null {
 function filterThemePackageFiles<T extends { path: string }>(files: readonly T[]): T[] {
   return files.filter(
     (file) =>
-      file.path === 'theme.json' || file.path === 'theme.css' || file.path.startsWith('assets/'),
+      file.path === 'theme.json' ||
+      file.path === 'theme.css' ||
+      file.path.startsWith('assets/') ||
+      file.path === LISTING_FILE ||
+      isReadmeFile(file.path),
   )
 }
 
@@ -850,8 +855,8 @@ export async function extractGithubThemeFiles(
     }
   }
 
-  // Filter out unrelated repository files (e.g., README.md, LICENSE) that `validateThemePackage` rejects,
-  // while keeping theme.json, theme.css, and assets/** intact for strict validation.
+  // Filter out unrelated repository files (e.g., LICENSE) that `validateThemePackage` rejects, while
+  // keeping the theme's own files and its listing text intact for strict validation.
   const themeRelevant = filterThemePackageFiles(rawFiles)
   const checked = validateThemePackage(themeRelevant)
   if (!checked.ok) {

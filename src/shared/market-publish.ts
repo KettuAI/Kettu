@@ -3,6 +3,7 @@
 // the drafts a host keeps of what was not published.
 
 import type { MarketAvatarPackSummary } from './avatar-packs'
+import { LISTING_LINE_WIDTH, listingTextWidth } from './listing-locale'
 
 /** Listing kinds that can be published or installed in Kettu. */
 export const PUBLISHABLE_KINDS = [
@@ -32,9 +33,13 @@ export type PublishVisibility = Exclude<ListingVisibility, 'unlisted'>
 
 /** A version's limits, the same as the service's. */
 export const PUBLISH_LIMITS = { files: 400, bytes: 10 * 1024 * 1024 } as const
+/** The most characters a listing's name may have at all; it must also fit `LISTING_LINE_CHARS`. */
 export const LISTING_NAME_CHARS = 80
-/** The most characters a listing's one line may have when it is written or edited. */
-export const LISTING_LINE_CHARS = 50
+/**
+ * The widest a listing's name or one line may be when it is written or edited, as `lineLength`
+ * counts: 60 Latin letters or 30 CJK characters.
+ */
+export const LISTING_LINE_CHARS = LISTING_LINE_WIDTH
 /**
  * The longest one line the service stores, which a line written before `LISTING_LINE_CHARS`
  * existed may still reach; such a line stays as it is until its next edit.
@@ -43,9 +48,12 @@ export const LISTING_DESCRIPTION_CHARS = 120
 export const LISTING_ABOUT_CHARS = 4000
 export const LISTING_NOTES_CHARS = 4000
 
-/** A one-line text counted as a person counts it: by characters, not by UTF-16 units. */
+/**
+ * A one-line text's length as a list lays it out: by display width, a CJK character or emoji
+ * counting two and any other character one, never by UTF-16 units.
+ */
 export function lineLength(text: string): number {
-  return Array.from(text).length
+  return listingTextWidth(text)
 }
 
 /** Why a one-line text cannot be saved: nothing in it, a line break, or past the limit. */
@@ -118,6 +126,21 @@ export interface PublishManifest {
   /** For an MCP server, its `server.json`. */
   server?: Record<string, unknown>
   adds?: PublishAdds[]
+  /**
+   * What a first publish lists the item with besides its name and one line, as its files give
+   * them; a new version keeps the listing's own.
+   */
+  category?: string
+  tags?: string[]
+  /** The language `name` and `description` are written in, a BCP 47 tag. */
+  language?: string
+  locales?: Record<string, { name?: string; description?: string }>
+  examples?: Record<string, string[]>
+  homepage?: string
+  license?: string
+  repository?: string
+  /** Screenshot paths in the version's files, in the order shown. */
+  screenshots?: string[]
   /** The harness of the agent that asked to publish, and its session's title. */
   agent?: string
   session?: string
@@ -260,11 +283,21 @@ export type MarketDirectorySort = 'popular' | 'recent' | 'official'
 /** Plugin or listing runtime isolation tier (1 declarative, 2 sandbox script, 3 client native). */
 export type MarketRuntimeTier = 1 | 2 | 3
 
-/** Localized title, short description, and long about text. */
+/** A listing's text in one language other than its original. */
 export interface MarketLocaleText {
+  /** The name; older services call it `title` only. */
+  name?: string
   title?: string
   description?: string
   about?: string
+  /** The README in this language, on a listing's own page only. */
+  readme?: string
+  /** Example requests in this language. */
+  examples?: string[]
+  /** Who wrote it: the author (or the author confirmed it), or a machine translation. */
+  origin?: 'author' | 'machine'
+  /** A machine translation a person has reviewed. */
+  reviewed?: true
 }
 
 /** Single record returned by the batch standings endpoint. */
@@ -315,6 +348,10 @@ export interface MarketListing {
   tags?: string[]
   /** Localized titles and descriptions, if returned by the service. */
   locales?: Record<string, MarketLocaleText>
+  /** The BCP 47 tag of the language `name` and `description` are written in; unknown when absent. */
+  language?: string | null
+  /** Example requests in the original language. */
+  examples?: string[]
   /** Runtime isolation tier, if returned by the service. */
   runtimeTier?: MarketRuntimeTier
   visibility: ListingVisibility

@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -357,14 +357,14 @@ describe('a first publish’s listing text', () => {
     storage: { bytes: 0, limit: 10_000 },
   }
   const LONG =
-    'Writes the changelog from merged pull requests, one line each, newest first, grouped by type.'
+    'Writes the changelog from merged pull requests. One line each, newest first, grouped by type.'
 
-  async function skill(): Promise<string> {
+  async function skill(description = LONG): Promise<string> {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-mkt-text-'))
     tempDirs.push(dir)
     await writeFile(
       path.join(dir, 'SKILL.md'),
-      `---\nname: sample-skill\ndescription: ${LONG}\n---\n\nRun checks.\n`,
+      `---\nname: sample-skill\ndescription: ${description}\n---\n\nRun checks.\n`,
     )
     return dir
   }
@@ -409,6 +409,65 @@ describe('a first publish’s listing text', () => {
       description: 'Writes your changelog.',
     })
     expect(manifest).not.toHaveProperty('about')
+  })
+
+  it('holds a first publish whose one line is too long until the publisher shortens it', async () => {
+    const line = 'Writes the changelog from merged pull requests, one line each, newest first.'
+    const dir = await skill(line)
+    const harness = createHarness({ mine: MINE, publishResult: makeListing() })
+    const plan = await harness.tools.checkFolder(dir, null)
+    expect(plan.ask!.item.description).toBe(line)
+    expect(plan.listing?.issues).toEqual([
+      {
+        path: 'description',
+        field: 'description',
+        language: 'en',
+        problem: 'long',
+        over: 16,
+        wide: false,
+      },
+    ])
+    await expect(harness.tools.publishFolder(dir, answer)).rejects.toMatchObject({
+      data: { problems: [expect.objectContaining({ path: 'SKILL.md' })] },
+    })
+    expect(published(harness.calls)).toBeNull()
+    await harness.tools.publishFolder(dir, {
+      ...answer,
+      listing: { description: 'Writes your changelog.' },
+    })
+    expect(published(harness.calls)).toMatchObject({
+      description: 'Writes your changelog.',
+      language: 'en',
+    })
+  })
+
+  it('sends the listing text its files give with a first publish only', async () => {
+    const dir = await skill()
+    await mkdir(path.join(dir, '.kettu'))
+    await writeFile(
+      path.join(dir, '.kettu', 'listing.json'),
+      JSON.stringify({
+        category: 'dev',
+        examples: { en: ['Write the changelog'] },
+        locales: { 'zh-CN': { name: '更新日志', description: '整理更新日志。' } },
+      }),
+    )
+    const first = createHarness({ mine: MINE, publishResult: makeListing() })
+    const plan = await first.tools.checkFolder(dir, null)
+    expect(plan.listing).toMatchObject({ missingLanguages: [], issues: [] })
+    await first.tools.publishFolder(dir, answer)
+    expect(published(first.calls)).toMatchObject({
+      category: 'dev',
+      language: 'en',
+      examples: { en: ['Write the changelog'] },
+      locales: { 'zh-CN': { name: '更新日志', description: '整理更新日志。' } },
+    })
+    const existing = makeListing({ slug: 'sample-skill' })
+    const next = createHarness({ mine: { ...MINE, listings: [existing] }, publishResult: existing })
+    await next.tools.publishFolder(dir, answer)
+    const manifest = published(next.calls)
+    expect(manifest).not.toHaveProperty('locales')
+    expect(manifest).not.toHaveProperty('category')
   })
 
   it('keeps a listing’s own text when a new version is published', async () => {

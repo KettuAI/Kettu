@@ -522,7 +522,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
   const rows = ask ? checkRows(ask, problems, t) : []
   const failedRows = failedCount(rows)
 
-  const nameIssue = fresh && (name.trim() === '' || lineLength(name) > LISTING_NAME_CHARS)
+  const nameIssue = fresh && (name.trim() === '' || lineLength(name) > LISTING_LINE_CHARS)
   const lineIssue = fresh ? lineProblem(line) : null
   const lineHintText =
     lineIssue === 'long'

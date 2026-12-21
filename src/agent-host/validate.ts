@@ -2977,8 +2977,15 @@ function publishListingText(value: unknown): PublishListingText {
   const o = fields(value)
   const name = listingLine(o, 'name', LISTING_NAME_CHARS)
   const description = listingLine(o, 'description', LISTING_DESCRIPTION_CHARS)
+  if (name !== undefined && lineLength(name.trim()) > LISTING_LINE_CHARS) {
+    throw invalidParams(
+      `listing.name must be at most ${LISTING_LINE_CHARS} characters wide (CJK counts as 2)`,
+    )
+  }
   if (description !== undefined && lineLength(description.trim()) > LISTING_LINE_CHARS) {
-    throw invalidParams(`listing.description must be at most ${LISTING_LINE_CHARS} characters`)
+    throw invalidParams(
+      `listing.description must be at most ${LISTING_LINE_CHARS} characters wide (CJK counts as 2)`,
+    )
   }
   if (
     o.about !== undefined &&
@@ -3003,7 +3010,9 @@ function listingChange(value: unknown): ListingChange {
   const description = listingLine(o, 'description', LISTING_DESCRIPTION_CHARS)
   // A line already listed may be longer, but one that is changed has to fit.
   if (description !== undefined && lineLength(description.trim()) > LISTING_LINE_CHARS) {
-    throw invalidParams(`description must be at most ${LISTING_LINE_CHARS} characters`)
+    throw invalidParams(
+      `description must be at most ${LISTING_LINE_CHARS} characters wide (CJK counts as 2)`,
+    )
   }
   if (
     o.about !== undefined &&

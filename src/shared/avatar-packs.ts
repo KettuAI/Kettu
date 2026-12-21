@@ -9,6 +9,8 @@ import {
   validateAvatarRig,
   type AvatarRig,
 } from './avatar-rig'
+import { listingField, pickLocalized } from './listing-locale'
+import { isReadmeFile, LISTING_FILE } from './listing-manifest'
 import { formatPortErrorMessage, portErrorCode } from './port-rpc'
 
 export const AVATAR_PACK_FORMAT = 1
@@ -833,7 +835,8 @@ export function validateAvatarPackFiles(
     const lower = filePath.toLowerCase()
     if (
       filePath === AVATAR_PACK_MANIFEST ||
-      lower === 'readme.md' ||
+      filePath === LISTING_FILE ||
+      isReadmeFile(filePath) ||
       lower === 'license' ||
       lower === 'license.txt'
     ) {
@@ -842,7 +845,9 @@ export function validateAvatarPackFiles(
     if (!filePath.startsWith('assets/')) {
       problems.push({
         path: filePath,
-        message: 'Avatar pack files outside avatars.json and README.md must live under assets/.',
+        message:
+          'Avatar pack files other than avatars.json, README.md, README.<lang>.md, LICENSE and ' +
+          '.kettu/listing.json must live under assets/.',
       })
       continue
     }
@@ -1039,16 +1044,7 @@ export function resolveAvatarLocalizedName(
   locales: Record<string, string> | undefined,
   locale: string,
 ): string {
-  if (!locales) return fallback
-  const exact = locales[locale]
-  if (exact) return exact
-  const prefix = locale.split('-')[0]?.toLowerCase()
-  if (prefix) {
-    for (const [k, v] of Object.entries(locales)) {
-      if (k.split('-')[0]?.toLowerCase() === prefix) return v
-    }
-  }
-  return locales.en ?? fallback
+  return pickLocalized(locales, locale)?.value ?? fallback
 }
 
 /** Resolves a pack's localized name and description for the current UI locale. */
@@ -1056,30 +1052,8 @@ export function resolveAvatarPackLocaleText(
   pack: Pick<InstalledAvatarPack, 'name' | 'description' | 'locales'>,
   locale: string,
 ): { name: string; description: string } {
-  const locales = pack.locales
-  if (!locales) return { name: pack.name, description: pack.description }
-  const normalized = locale.trim().replace(/_/g, '-')
-  const prefix = normalized.split('-')[0]?.toLowerCase()
-  let matched = locales[normalized]
-  if (!matched) {
-    const lower = normalized.toLowerCase()
-    for (const [k, v] of Object.entries(locales)) {
-      if (k.toLowerCase() === lower) {
-        matched = v
-        break
-      }
-    }
-  }
-  if (!matched && prefix) {
-    for (const [k, v] of Object.entries(locales)) {
-      if (k.split('-')[0]?.toLowerCase() === prefix) {
-        matched = v
-        break
-      }
-    }
-  }
   return {
-    name: matched?.name || locales.en?.name || pack.name,
-    description: matched?.description || locales.en?.description || pack.description,
+    name: listingField(pack, 'name', locale)?.value ?? pack.name,
+    description: listingField(pack, 'description', locale)?.value ?? pack.description,
   }
 }

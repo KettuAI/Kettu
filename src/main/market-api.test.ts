@@ -841,6 +841,7 @@ describe('runMarketCall', () => {
     const listing = await api(fetch).listing('abcdefgh23')
     expect(listing.locales).toEqual({
       'zh-CN': {
+        name: 'Telegram Bot',
         title: 'Telegram Bot',
         description: '通过本机直连长轮询接入 Kettu Bots。',
         about: '基于本机直连长轮询的双向 Telegram Bot 渠道插件。',
@@ -854,7 +855,7 @@ describe('runMarketCall', () => {
     expect(dir.items[0]?.locales).toEqual(listing.locales)
   })
 
-  it('maps workflow locale name keys to title while preferring explicit title (#5700)', async () => {
+  it('reads a locale’s name from title or name, preferring title, and keeps both (#5700)', async () => {
     const rawWorkflowListing = {
       id: 'wf23456723',
       handle: 'community',
@@ -897,14 +898,17 @@ describe('runMarketCall', () => {
     const listing = await api(fetch).listing('wf23456723')
     expect(listing.locales).toEqual({
       'zh-CN': {
+        name: '代码审查',
         title: '代码审查',
         description: '安全审查改动。',
       },
       ja: {
+        name: 'コードレビュー',
         title: 'コードレビュー',
         description: '変更をレビューします。',
       },
       ko: {
+        name: '코드 리뷰',
         title: '코드 리뷰',
       },
     })
