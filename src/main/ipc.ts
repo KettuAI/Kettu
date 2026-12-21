@@ -1281,6 +1281,53 @@ export function registerIpcHandlers({
     return result.canceled ? null : (result.filePaths[0] ?? null)
   })
 
+  handle('dialog:choose-migration-folder', 1, async ({ window }, defaultPath) => {
+    if (defaultPath !== null && typeof defaultPath !== 'string') {
+      throw new Error('defaultPath must be a string or null')
+    }
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseMigrationFolder'),
+      ...(defaultPath ? { defaultPath } : {}),
+      properties: ['openDirectory', 'showHiddenFiles', 'dontAddToRecent'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
+  })
+
+  handle('dialog:choose-migration-package', 1, async ({ window }, mode) => {
+    if (mode !== 'auto' && mode !== 'file' && mode !== 'folder') {
+      throw new Error('mode must be auto, file, or folder')
+    }
+    const properties: NonNullable<Electron.OpenDialogOptions['properties']> =
+      mode === 'folder'
+        ? ['openDirectory', 'showHiddenFiles', 'dontAddToRecent']
+        : mode === 'file'
+          ? ['openFile', 'showHiddenFiles', 'dontAddToRecent']
+          : process.platform === 'darwin'
+            ? ['openFile', 'openDirectory', 'showHiddenFiles', 'dontAddToRecent']
+            : ['openFile', 'showHiddenFiles', 'dontAddToRecent']
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseMigrationPackage'),
+      ...(mode !== 'folder'
+        ? {
+            filters: [
+              {
+                name: 'Kettu Migration / Bot Export (.zip, .json, .md)',
+                extensions: ['zip', 'json', 'md'],
+              },
+            ],
+          }
+        : {}),
+      properties,
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
+  })
+
   handle('dialog:choose-shell', 0, async ({ window }) => {
     const path = await chooseProgram(window, t('dialogs.chooseShell'))
     if (path) settings.setShellPath(path)

@@ -20,6 +20,7 @@ import { ArtifactsBuiltinMcpControl } from './artifacts-section'
 import { useComputerUseSection } from './computer-section'
 import { useDevicesSection } from './devices-section'
 import { useMemorySection } from './memory-section'
+import { useMigrationSection } from './migration-section'
 import { entryText, type GroupDef, type RowDef, type SectionDef } from './model'
 import { useProjectConfigSection } from './project-config-section'
 import { useProvidersSection } from './providers/providers-section'
@@ -276,6 +277,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
   const harnesses = useHarnessesSection()
   const providers = useProvidersSection()
   const memory = useMemorySection()
+  const migration = useMigrationSection()
   const usage = useUsageSection()
   const git = useGitSection()
   const terminal = useTerminalSection()
@@ -634,6 +636,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         permissionsPage,
         artifactsPage,
         usage,
+        migration,
         storagePage,
         advancedPage,
       ],
@@ -662,6 +665,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     harnesses,
     providers,
     memory,
+    migration,
     usage,
     git,
     terminal,

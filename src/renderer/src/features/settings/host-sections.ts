@@ -31,6 +31,7 @@ export const HOST_SECTIONS: ReadonlySet<SettingsPart> = new Set<SettingsPart>([
   'permissions',
   'artifacts',
   'usage',
+  'migration',
   'storage',
   'advanced',
 ])

@@ -73,6 +73,8 @@
     "chooseMcpbFile": "选择本地 MCP 包（.mcpb）",
     "chooseExtensionFile": "选择扩展文件（.zip / .json / .yaml / .mcpb）",
     "choosePublishZip": "选择压缩包（.zip）",
+    "chooseMigrationFolder": "选择外部工具目录",
+    "chooseMigrationPackage": "选择标准迁移目录或 Bot 导出包（.zip）",
     "chooseEditor": "选择编辑器",
     "chooseSshKey": "选择 SSH 密钥文件",
     "chooseInboxDir": "选择文件收件箱接收目录",

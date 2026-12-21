@@ -137,7 +137,10 @@ export const ROUTINE_ID = /^r-[0-9a-f]{12}$/
 export type RoutineDraft = Omit<
   Routine,
   'id' | 'createdAt' | 'updatedAt' | 'checkedThrough' | 'enabled'
->
+> & {
+  /** Optional initial enabled state (defaults to true; external migrations pass false). */
+  enabled?: boolean
+}
 
 /** What `routines.update` changes: any field of the draft, and the switch. */
 export type RoutineChanges = Partial<RoutineDraft> & { enabled?: boolean }

@@ -323,6 +323,9 @@ export interface TestHostOptions {
   pluginHost?: boolean
   /** Optional mock OS system proxy resolver for proxy-fallback integration tests. */
   resolveSystemProxy?: HostOptions['resolveSystemProxy']
+  /** Optional mock fetch & release URL for external migration integration tests. */
+  migratorFetch?: HostOptions['migratorFetch']
+  migratorReleaseBaseUrl?: HostOptions['migratorReleaseBaseUrl']
   /** Whether the test host models a desktop app with its own local main browser. */
   hasMainBrowser?: boolean
   /** The limits on the sessions agents start, the defaults unless given. */
@@ -422,6 +425,10 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
     baseEnv: { ...process.env, ...options.agentEnv },
     ...(options.hasMainBrowser !== undefined ? { hasMainBrowser: options.hasMainBrowser } : {}),
     ...(options.resolveSystemProxy ? { resolveSystemProxy: options.resolveSystemProxy } : {}),
+    ...(options.migratorFetch ? { migratorFetch: options.migratorFetch } : {}),
+    ...(options.migratorReleaseBaseUrl
+      ? { migratorReleaseBaseUrl: options.migratorReleaseBaseUrl }
+      : {}),
     send: (message) => {
       sent.push(structuredClone(message))
       if (message.type === 'host:plugin-host') plugins?.want(message.run)

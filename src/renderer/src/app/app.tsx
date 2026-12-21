@@ -70,6 +70,7 @@ import { readJson, writeJson } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useGitStore } from '@renderer/stores/git'
+import { useMigrationStore } from '@renderer/stores/migration'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { usePluginProjectAddsStore } from '@renderer/stores/plugin-project-adds'
 import { useReportStore } from '@renderer/stores/report'
@@ -154,6 +155,11 @@ const SearchDialog = lazy(() =>
 const ImportSessionsDialog = lazy(() =>
   import('@renderer/features/sidebar/import-sessions').then((m) => ({
     default: m.ImportSessionsDialog,
+  })),
+)
+const MigrationWizardHost = lazy(() =>
+  import('@renderer/features/migration/migration-wizard').then((m) => ({
+    default: m.MigrationWizardHost,
   })),
 )
 const ArchiveConfirmDialog = lazy(() =>
@@ -265,6 +271,7 @@ export function App() {
   const reportDialogMounted = useMountedOnce(useReportStore((s) => s.dialog !== null))
   const signInsMounted = useMountedOnce(useSignInsStore((s) => !isWeb && s.dialog !== null))
   const gitDialogsMounted = useMountedOnce(useGitStore((s) => Object.keys(s.dialogs).length > 0))
+  const migrationWizardMounted = useMountedOnce(useMigrationStore((s) => s.wizard !== null))
   const boardDragMounted = useMountedOnce(
     useBoardStore((s) => s.desktopDrag !== null || s.mobileDrag !== null),
   )
@@ -456,6 +463,11 @@ export function App() {
         {gitDialogsMounted && (
           <Suspense fallback={null}>
             <GitDialogsHost />
+          </Suspense>
+        )}
+        {migrationWizardMounted && (
+          <Suspense fallback={null}>
+            <MigrationWizardHost />
           </Suspense>
         )}
         <LinkConfirmHost />

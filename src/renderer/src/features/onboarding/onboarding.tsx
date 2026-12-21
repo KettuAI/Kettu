@@ -53,6 +53,7 @@ import { hasBand } from '@renderer/lib/platform'
 import { resolveAgentSourceStatus } from '@shared/agent-availability'
 import { cancelSignIn, signIn, useAccountStore } from '@renderer/stores/account'
 import { OnboardingStar } from '@renderer/features/github-star/star-prompts'
+import { OnboardingMigrationStrip } from '@renderer/features/migration/onboarding-migration-strip'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { useAgentsStore } from '@renderer/stores/agents'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
@@ -234,6 +235,7 @@ function Welcome({ onStart }: { onStart: () => void }) {
         <Icon icon={SecurityCheckIcon} size={13} />
         {t('welcome.fine')}
       </p>
+      <OnboardingMigrationStrip />
     </Split>
   )
 }

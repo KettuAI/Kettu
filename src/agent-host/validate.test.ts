@@ -6919,5 +6919,65 @@ describe('static model provider requests', () => {
     ).toEqual({ harnessId: 'claude-code', configDir: '/Users/dev/.claude-work', name: 'Work' })
     rejects(() => reg({ harnessId: 'unknown', configDir: '/Users/dev/.x' }))
     rejects(() => reg({ harnessId: 'claude-code', configDir: '' }))
+
+    // External tool migration RPCs (#3451)
+    expect(posix['migration.detect'](undefined)).toBeUndefined()
+    expect(posix['migration.cacheStatus'](undefined)).toBeUndefined()
+    expect(posix['migration.clearCache'](undefined)).toBeUndefined()
+    expect(posix['migration.scan']({ scanId: 'mig-1', source: 'orca' })).toEqual({
+      scanId: 'mig-1',
+      source: 'orca',
+    })
+    expect(
+      posix['migration.scan']({ scanId: 'mig-2', source: 't3', sourceDir: '/Users/dev/.t3' }),
+    ).toEqual({
+      scanId: 'mig-2',
+      source: 't3',
+      sourceDir: '/Users/dev/.t3',
+    })
+    rejects(() => posix['migration.scan']({ scanId: 'mig-3', source: 'unknown' }))
+    rejects(() =>
+      posix['migration.scan']({ scanId: 'mig-4', source: 'paseo', sourceDir: 'relative/dir' }),
+    )
+    expect(posix['migration.cancelScan']({ scanId: 'mig-1' })).toEqual({ scanId: 'mig-1' })
+    expect(
+      posix['migration.inspectOffline']({ scanId: 'off-1', targetPath: '/Users/dev/bundle' }),
+    ).toEqual({ scanId: 'off-1', targetPath: '/Users/dev/bundle' })
+    rejects(() =>
+      posix['migration.inspectOffline']({ scanId: 'off-2', targetPath: 'relative/bundle' }),
+    )
+    const apply = posix['migration.apply']
+    expect(
+      apply({
+        plan: {
+          schemaVersion: 1,
+          migratorVersion: '0.1.0',
+          generatedAt: '2026-12-21T00:00:00.000Z',
+          sources: [],
+          projects: [],
+          sessions: [],
+          bots: [],
+          repoInitScripts: [],
+          skipped: [],
+          warnings: [],
+        },
+        options: {
+          importProjects: true,
+          importSessions: true,
+          importBots: false,
+          importRepoInitScripts: false,
+          clearCacheAfter: true,
+        },
+      }),
+    ).toMatchObject({
+      options: {
+        importProjects: true,
+        importSessions: true,
+        importBots: false,
+        importRepoInitScripts: false,
+        clearCacheAfter: true,
+      },
+    })
+    rejects(() => apply({ plan: { schemaVersion: 99 }, options: {} }))
   })
 })

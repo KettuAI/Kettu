@@ -552,6 +552,7 @@ export class RoutinesManager {
       allowSubsessions,
       reportPolicy,
       readRoots: draftReadRoots,
+      enabled: draftEnabled,
       ...rest
     } = draft
     const projectPath =
@@ -576,7 +577,7 @@ export class RoutinesManager {
       id: `r-${randomBytes(6).toString('hex')}`,
       name: routineName(draft.name, draft.prompt),
       projectPath,
-      enabled: true,
+      enabled: draftEnabled !== false,
       createdAt: now,
       updatedAt: now,
       checkedThrough: now,

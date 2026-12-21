@@ -3143,6 +3143,7 @@ async function start(): Promise<void> {
         partThumbnails: true,
         pinnedModels: true,
         sessionImportV2: true,
+        migration: true,
         drives: true,
         mkdir: true,
         folderAttachments: true,
