@@ -413,4 +413,79 @@ describe('ArtifactFiles remote artifact handling (#7549)', () => {
     expect(path.basename(defaultPaths[4]!)).toBe(`${HOST_A}-art_01J9Z3K4V5W6X7Y8Z9A0B1C2D6.md`)
     expect(path.basename(defaultPaths[5]!)).toBe(`${HOST_B}-art_01J9Z3K4V5W6X7Y8Z9A0B1C2D6`)
   })
+
+  it('exportAs allows PDF export for single-page HTML artifacts and classifies failed/missing/unsupported errors', async () => {
+    const htmlFile = path.join(contentDir, 'page.html')
+    const canvasFile = path.join(contentDir, 'canvas.json')
+    await Promise.all([
+      writeFile(htmlFile, '<h1>HTML PDF</h1>', 'utf8'),
+      writeFile(canvasFile, '{"format":1,"canvases":[],"pages":[],"notes":[]}', 'utf8'),
+    ])
+
+    const htmlId = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2E1'
+    const canvasId = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2E2'
+    const failedId = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2E3'
+    const missingId = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2E4'
+
+    const store = new Map<string, ArtifactContentResult>([
+      [
+        htmlId,
+        {
+          kind: 'found',
+          version: 1,
+          title: 'Printable HTML',
+          key: '6'.repeat(64),
+          strict: false,
+          type: null,
+          files: [{ path: 'index.html', file: htmlFile, size: 17 }],
+        },
+      ],
+      [
+        canvasId,
+        {
+          kind: 'found',
+          version: 1,
+          title: 'Canvas',
+          key: '7'.repeat(64),
+          strict: false,
+          type: null,
+          files: [{ path: 'canvas.json', file: canvasFile, size: 46 }],
+        },
+      ],
+      [failedId, { kind: 'failed' }],
+      [missingId, { kind: 'not_found' }],
+    ])
+
+    const outPath = path.join(mockDownloadsDir, 'Printable HTML.pdf')
+    showSaveDialogMock.mockResolvedValue({ canceled: false, filePath: outPath })
+
+    const files = new ArtifactFiles({
+      contentDir,
+      remoteDir,
+      tempDir,
+      content: async (id) => store.get(id) ?? { kind: 'not_found' },
+      importFile: async () => ({ failed: 'unavailable' }),
+    })
+
+    const written = await files.exportAs(null, htmlId, 1, 'pdf', async (_wanted, type, format) => {
+      expect(type).toBeNull()
+      expect(format).toBe('pdf')
+      return [{ path: 'artifact.pdf', bytes: Buffer.from('%PDF-1.4\n') }]
+    })
+    expect(written).toBe(outPath)
+    expect(await readFile(outPath, 'utf8')).toBe('%PDF-1.4\n')
+
+    await expect(files.exportAs(null, htmlId, 1, 'docx', async () => [])).rejects.toMatchObject({
+      code: 'unsupported',
+    })
+    await expect(files.exportAs(null, canvasId, 1, 'pdf', async () => [])).rejects.toMatchObject({
+      code: 'unsupported',
+    })
+    await expect(files.exportAs(null, failedId, 1, 'pdf', async () => [])).rejects.toMatchObject({
+      code: 'unavailable',
+    })
+    await expect(files.exportAs(null, missingId, 1, 'pdf', async () => [])).rejects.toMatchObject({
+      code: 'not_found',
+    })
+  })
 })

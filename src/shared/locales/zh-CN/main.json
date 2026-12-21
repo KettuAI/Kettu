@@ -265,6 +265,7 @@
     "hostSilent": "智能体后台进程没有响应",
     "notFound": "找不到这个产物",
     "notRendered": "这一页画不出来",
+    "pdfUnsupported": "这个产物不支持导出为 PDF",
     "exportFailed": "导出失败：{{reason}}",
     "hostExportFailed": "导出失败",
     "hostSentNoFiles": "那台电脑没有发来文件",

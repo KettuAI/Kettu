@@ -450,7 +450,7 @@ export interface HostAdminDeps {
   /** A page as a PNG; the host's own windows render it, so the daemon has none. */
   png:
     ((id: unknown, version: unknown, page: unknown, size: unknown) => Promise<Buffer | null>) | null
-  /** A typed version's PDF; null where nothing renders artifacts. */
+  /** An artifact version's PDF; null where nothing renders artifacts. */
   printPdf?: ((id: unknown, version: unknown) => Promise<Buffer>) | null
   /** A problem report's bundle for an owner's device, built with the host's own logs. */
   report?: (request: ReportRequest) => Promise<DeviceReport>
@@ -508,7 +508,14 @@ export class HostAdmin {
         return { error: { code: error.code, message: error.message } }
       }
       if (error instanceof PortRequestError) {
-        return { error: { code: error.code, message: error.message } }
+        return {
+          error: {
+            code: error.code,
+            message: error.message,
+            ...(error.log !== undefined ? { log: error.log } : {}),
+            ...(error.data !== undefined ? { data: error.data } : {}),
+          },
+        }
       }
       if (error instanceof SettingsError) {
         return { error: { code: 'invalid_params', message: error.message } }

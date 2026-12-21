@@ -1922,6 +1922,43 @@ describe("an owner's calls beyond its sessions", () => {
     const device = await t.connect()
     await device.first
     await expect(call(device)('host.info')).rejects.toMatchObject({ code: 'internal' })
+    expect(t.logs).toContain(`warn: Device ${t.phone.id}'s host.info failed before answering: gone`)
+  })
+
+  it('logs classified admin error details and strips internal log lines on the wire (#8348)', async () => {
+    const t = await setup({
+      admin: async (_deviceId, method) => {
+        if (method === 'artifacts.printPdf') {
+          return {
+            error: {
+              code: 'unsupported',
+              message: 'This artifact cannot be exported as PDF',
+              log: 'Canvas artifacts do not support PDF export',
+            },
+          }
+        }
+        return { result: null }
+      },
+    })
+    const device = await t.connect()
+    await device.first
+    let caught: unknown
+    try {
+      await call(device)('artifacts.printPdf', {
+        id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+        version: 1,
+      })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toMatchObject({
+      code: 'unsupported',
+      message: 'This artifact cannot be exported as PDF',
+    })
+    expect((caught as { log?: unknown }).log).toBeUndefined()
+    expect(t.logs).toContain(
+      `warn: Device ${t.phone.id}'s artifacts.printPdf failed (unsupported): Canvas artifacts do not support PDF export`,
+    )
   })
 })
 
