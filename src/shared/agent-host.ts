@@ -16,6 +16,7 @@ import type {
   McpTerminalTarget,
 } from './mcp-terminal'
 import type { SessionFailureReason } from './session-failure'
+import type { ProxyHealthStatus, ProxyTestParams, ProxyTestResult } from './proxy-health'
 import type { SkillTerminalRow } from './skill-terminal'
 // The contract between the renderer and the agent host, over the agent host port.
 
@@ -2075,6 +2076,8 @@ export interface HostContract {
   // Detects again, then names the harnesses whose user program is found, in the order to add them.
   'agents.detectedPrograms': { params: void; result: HarnessId[] }
   'agents.environment': { params: void; result: EnvironmentInfo }
+  'proxy.status': { params: void; result: ProxyHealthStatus }
+  'proxy.test': { params: ProxyTestParams; result: ProxyTestResult }
   // Its page, when it hands one over, comes to the asking port as `agents.signInLink`. A paired
   // device may not run an agent method that opens a browser on this computer instead.
   'agents.authenticate': { params: { agentId: AgentId; methodId: string }; result: void }
@@ -4743,6 +4746,8 @@ export const HOST_METHODS = [
   'agents.reloadEnvironment',
   'agents.detectedPrograms',
   'agents.environment',
+  'proxy.status',
+  'proxy.test',
   'agents.authenticate',
   'agents.cancelSignIn',
   'agents.startAgyLogin',
@@ -5441,6 +5446,7 @@ export type HostEvent =
     }
   | { type: 'projects.deepScanProgress'; progress: ProjectDeepScanProgress }
   | { type: 'environment.changed'; info: EnvironmentInfo }
+  | { type: 'proxy.healthChanged'; status: ProxyHealthStatus }
   | { type: 'git.changed'; status: GitStatus }
   | { type: 'git.pr'; projectPath: string; pr: PullRequest | null }
   | { type: 'git.reference'; url: string; found: ReferenceLookup } // to the ports watching `url`

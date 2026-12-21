@@ -756,6 +756,9 @@
     "estimateHours_other": "estimated {{count}}-hour cache"
   },
   "footer": {
+    "proxyUnreachableTitle": "Proxy connection failed",
+    "proxyUnreachableDetail": "Cannot reach {{url}}. Open Settings › Advanced › Proxy to check your proxy.",
+    "proxyUnreachableAgentDetail": "Cannot reach {{url}}. Open the agent’s proxy settings to check the address.",
     "signInOne": "{{name}} needs you to sign in",
     "signInProviderOne": "{{name}} needs a model provider",
     "signInMany": "{{count}} agents need you to sign in",

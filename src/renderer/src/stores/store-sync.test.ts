@@ -341,6 +341,49 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     vi.unstubAllGlobals()
   })
 
+  describe('proxy health store lifecycle & dismissal reset', () => {
+    it('tracks unreachable proxy, clears dismissal on recovery or endpoint change, and keeps outage suppression active', async () => {
+      const { dismissProxyHealthNotice, proxyNoticeKey, receiveProxyHealth, useProxyHealthStore } =
+        await import('@renderer/stores/proxy-health')
+      const { healthyProxyStatus, isAgentAffectedByProxyOutage } =
+        await import('@shared/proxy-health')
+
+      const outageA = {
+        state: 'unreachable' as const,
+        proxyUrl: 'http://127.0.0.1:7890',
+        source: 'custom' as const,
+        scope: 'global' as const,
+        affectedAgents: [],
+        errorCode: 'ECONNREFUSED',
+        checkedAt: 1000,
+      }
+      receiveProxyHealth(outageA)
+      expect(useProxyHealthStore.getState().status).toEqual(outageA)
+      expect(useProxyHealthStore.getState().dismissedKey).toBeNull()
+
+      dismissProxyHealthNotice()
+      expect(useProxyHealthStore.getState().dismissedKey).toBe(proxyNoticeKey(outageA))
+      // Even after dismissing the card, false sign-in suppression stays active while unreachable.
+      expect(
+        isAgentAffectedByProxyOutage('claude-code', useProxyHealthStore.getState().status),
+      ).toBe(true)
+
+      // Switching to a different unreachable proxy surfaces the card again.
+      const outageB = { ...outageA, proxyUrl: 'http://127.0.0.1:7891', checkedAt: 2000 }
+      receiveProxyHealth(outageB)
+      expect(useProxyHealthStore.getState().dismissedKey).toBeNull()
+
+      // Recovering clears both outage status and dismissal so a future outage notifies again.
+      dismissProxyHealthNotice()
+      receiveProxyHealth(healthyProxyStatus(3000))
+      expect(useProxyHealthStore.getState().status?.state).toBe('ok')
+      expect(useProxyHealthStore.getState().dismissedKey).toBeNull()
+      expect(
+        isAgentAffectedByProxyOutage('claude-code', useProxyHealthStore.getState().status),
+      ).toBe(false)
+    })
+  })
+
   describe('files store autosave close race (#5991)', () => {
     it('awaits an in-flight autosave and keeps the buffer + prompts on failure instead of closing', async () => {
       const filesMod = await import('./files')

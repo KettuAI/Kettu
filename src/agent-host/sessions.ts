@@ -549,6 +549,7 @@ import {
 import type { ExitInfo } from './agent-process'
 import { agentError, type AgentManager, type AgentRuntime } from './agents'
 import { isAgyExplicitAuthRejection, isAgyTransientNetworkError } from './antigravity-token'
+import { isTransientOrProxyNetworkError } from './proxy-health'
 import { isAgyProcessLostError, mergePreservedConfig, restoreOrder } from './acp/agy-access'
 import {
   agyModelOptionOf,
@@ -21121,7 +21122,13 @@ export class SessionManager {
     if (gone()) throw removedWhileStarting()
     const mapPrepareError = (error: unknown): HostError => {
       if (gone()) return removedWhileStarting()
-      const mapped = normalizeAgyTransientAuthError(agentId, error, agentError(error))
+      this.deps.agents.noteNetworkError?.(agentId, error)
+      const mapped = normalizeTransientAuthError(
+        agentId,
+        error,
+        agentError(error),
+        this.deps.agents.isProxyUnreachable?.(agentId) === true,
+      )
       if (mapped.code === 'auth_required' && !live.record.provider) {
         this.deps.agents.authRequired(
           agentId,
@@ -21650,7 +21657,13 @@ export class SessionManager {
     if (gone()) throw removedWhileStarting()
     const mapPrepareError = (error: unknown): HostError => {
       if (gone()) return removedWhileStarting()
-      const mapped = normalizeAgyTransientAuthError(agentId, error, agentError(error))
+      this.deps.agents.noteNetworkError?.(agentId, error)
+      const mapped = normalizeTransientAuthError(
+        agentId,
+        error,
+        agentError(error),
+        this.deps.agents.isProxyUnreachable?.(agentId) === true,
+      )
       // Third-party model provider auth failures are session-scoped and never lock official sign-in.
       if (mapped.code === 'auth_required' && !live.record.provider) {
         this.deps.agents.authRequired(
@@ -23697,14 +23710,20 @@ export class SessionManager {
   /** Records why a start failed; auth goes to `auth_required`, the rest to `failed`. */
   private failStart(live: Live, error: unknown, failure: Failure): HostError {
     live.agyAutoCompact.eligibleTurn = null
-    const mapped = normalizeAgyTransientAuthError(live.record.agentId, error, agentError(error))
+    this.deps.agents.noteNetworkError?.(live.record.agentId, error)
+    const mapped = normalizeTransientAuthError(
+      live.record.agentId,
+      error,
+      agentError(error),
+      this.deps.agents.isProxyUnreachable?.(live.record.agentId) === true,
+    )
     const codexProvider =
       harnessOf(live.record.agentId) === 'codex' &&
       (failure.codexProvider === true ||
         parseCodexResumeProviderError(error) !== null ||
         parseCodexResumeProviderError(mapped.message) !== null)
     live.failure = codexProvider ? { ...failure, codexProvider: true } : failure
-    // 单会话使用第三方模型服务商鉴权失败时，绝不调用 agents.authRequired 锁死整个智能体。
+    // Third-party model provider auth failures are session-scoped and never lock official sign-in.
     if (mapped.code === 'auth_required' && !live.record.provider) {
       this.deps.agents.authRequired(
         live.record.agentId,
@@ -36269,10 +36288,11 @@ export class SessionManager {
           attempt++
           continue
         }
-        const mappedForRetry = normalizeAgyTransientAuthError(
+        const mappedForRetry = normalizeTransientAuthError(
           live.record.agentId,
           error,
           agentError(error),
+          this.deps.agents.isProxyUnreachable?.(live.record.agentId) === true,
         )
         const retryClass = classifyTurnError({
           message: mappedForRetry.message,
@@ -39609,7 +39629,13 @@ export class SessionManager {
     options: { forceContextOverflow?: boolean; compactFailed?: boolean } = {},
   ): void {
     live.agyAutoCompact.eligibleTurn = null
-    const mapped = normalizeAgyTransientAuthError(live.record.agentId, error, agentError(error))
+    this.deps.agents.noteNetworkError?.(live.record.agentId, error)
+    const mapped = normalizeTransientAuthError(
+      live.record.agentId,
+      error,
+      agentError(error),
+      this.deps.agents.isProxyUnreachable?.(live.record.agentId) === true,
+    )
     const closed = mapped.code === 'agent_unavailable'
     const processExited =
       closed ||
@@ -40204,10 +40230,12 @@ export class SessionManager {
       })
       return
     }
-    const mappedConnect = normalizeAgyTransientAuthError(
+    this.deps.agents.noteNetworkError?.(live.record.agentId, error)
+    const mappedConnect = normalizeTransientAuthError(
       live.record.agentId,
       error,
       agentError(error),
+      this.deps.agents.isProxyUnreachable?.(live.record.agentId) === true,
     )
     const rawConnectError = error instanceof Error ? error.message : undefined
     const connectErrorClass = classifyTurnError({
@@ -54958,27 +54986,37 @@ function hasUnendedThreadEntries(entries: readonly ThreadEntry[]): boolean {
 }
 
 /**
- * Defense-in-depth guard ensuring an Antigravity transient OAuth network/proxy error never trips
- * `auth_required` or flips the global account sign-in state, while preserving explicit rejections.
+ * Defense-in-depth guard ensuring transient network or proxy disconnects across any agent never
+ * trip `auth_required` or flip global sign-in state, while preserving explicit auth rejections
+ * when the proxy is reachable.
  */
-function normalizeAgyTransientAuthError(
+function normalizeTransientAuthError(
   agentId: AgentId,
   raw: unknown,
   mapped: HostError,
+  proxyUnreachable = false,
 ): HostError {
-  if (harnessOf(agentId) !== 'antigravity' || mapped.code !== 'auth_required') return mapped
-  const rawMessage = raw instanceof Error ? raw.message : ''
-  if (
-    isAgyExplicitAuthRejection(mapped.message) ||
-    (rawMessage !== '' && isAgyExplicitAuthRejection(rawMessage))
-  ) {
-    return mapped
-  }
-  if (
-    isAgyTransientNetworkError(mapped.message) ||
-    (rawMessage !== '' && isAgyTransientNetworkError(rawMessage))
-  ) {
+  if (mapped.code !== 'auth_required') return mapped
+  if (proxyUnreachable) {
     return new HostError('agent_error', mapped.message, mapped.data)
+  }
+  if (isTransientOrProxyNetworkError(raw) || isTransientOrProxyNetworkError(mapped.message)) {
+    return new HostError('agent_error', mapped.message, mapped.data)
+  }
+  if (harnessOf(agentId) === 'antigravity') {
+    const rawMessage = raw instanceof Error ? raw.message : ''
+    if (
+      isAgyExplicitAuthRejection(mapped.message) ||
+      (rawMessage !== '' && isAgyExplicitAuthRejection(rawMessage))
+    ) {
+      return mapped
+    }
+    if (
+      isAgyTransientNetworkError(mapped.message) ||
+      (rawMessage !== '' && isAgyTransientNetworkError(rawMessage))
+    ) {
+      return new HostError('agent_error', mapped.message, mapped.data)
+    }
   }
   return mapped
 }

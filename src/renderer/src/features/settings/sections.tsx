@@ -48,6 +48,7 @@ import {
   type ZoomStep,
 } from '@shared/settings'
 import type { AgentOptions, AgentStatus, LightAgent } from '@shared/agent-host'
+import { ProxyTestRow } from './proxy-test-row'
 import type { LoginItemStatus } from '@shared/ipc'
 import type { AgentId } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -2101,6 +2102,11 @@ export function Proxy({ label }: { label: ReactNode }) {
               />
             </div>
           )}
+          <ProxyTestRow
+            url={url}
+            disabled={!url.trim() || invalid}
+            resetKey={`custom:${url.trim()}`}
+          />
           {/* Mounted while the fields show, so a screen reader hears each change of its text. */}
           <p id={noteId} role="status" className="k-subnote" data-invalid={invalid || undefined}>
             {note && t(note)}
@@ -2136,6 +2142,11 @@ export function Proxy({ label }: { label: ReactNode }) {
             />
           )}
         </p>
+      )}
+      {!custom && (
+        <div className="k-subrows">
+          <ProxyTestRow resetKey="environment" />
+        </div>
       )}
     </>
   )

@@ -1447,7 +1447,22 @@
       "environmentNote": "Uses environment proxy variables first, falling back to the system proxy until a URL is in.",
       "browserFollowNote": "The built-in browser follows the system proxy by default. To set or disable a proxy just for the browser, go to <link>Browser › Proxy</link>.",
       "browserOverriddenDirectNote": "The built-in browser is currently set to “No proxy” and ignores both this setting and the system proxy. Manage in <link>Browser › Proxy</link>.",
-      "browserOverriddenCustomNote": "The built-in browser currently uses its own custom proxy ({{url}}) and ignores both this setting and the system proxy. Manage in <link>Browser › Proxy</link>."
+      "browserOverriddenCustomNote": "The built-in browser currently uses its own custom proxy ({{url}}) and ignores both this setting and the system proxy. Manage in <link>Browser › Proxy</link>.",
+      "test": {
+        "button": "Test connection",
+        "testing": "Testing proxy connection…",
+        "hint": "Check whether the proxy service is accepting connections.",
+        "reachable": "Connected to {{url}} ({{ms}} ms)",
+        "direct": "No environment or system proxy configured (direct connection)",
+        "unreachable": "Cannot reach {{url}} ({{reason}})",
+        "reasons": {
+          "refused": "connection refused",
+          "timedOut": "timed out",
+          "dns": "host not found",
+          "network": "network unreachable",
+          "generic": "connection failed"
+        }
+      }
     },
     "report": {
       "name": "Report a problem",

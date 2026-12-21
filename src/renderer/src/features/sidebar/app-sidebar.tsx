@@ -179,6 +179,7 @@ import { RemoteOfferCard } from './remote-offer-card'
 import { useRemoteOffer } from './use-remote-offer'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { signInLabel, useNotices } from './notices'
+import { ProxyNoticeCard } from './proxy-notice-card'
 import { SignInAgentMark, SignInMarkStack } from './sign-in-mark'
 import {
   NoProjectMenuItems,
@@ -2735,7 +2736,7 @@ const LOCAL_HIGH_PRIORITY_FLEET_PHASES = new Set([
 ])
 
 export function SidebarNotices() {
-  const { signIn } = useNotices()
+  const { proxyUnreachable, signIn } = useNotices()
   const { card, items, batch } = useUpdates()
   const fleet = useFleetSidebarSummary()
   const insecure = useInsecureState() === 'shown'
@@ -2769,6 +2770,7 @@ export function SidebarNotices() {
   return (
     <div className="kettu-foot-cards">
       {insecure && <InsecureCard />}
+      {proxyUnreachable && <ProxyNoticeCard status={proxyUnreachable} />}
       {signIn.length > 0 && <SignInCard agents={signIn} />}
       {offer && <RemoteOfferCard offer={offer} />}
       {idleBots.length > 0 && <IdleBotsCard bots={idleBots} />}
@@ -2784,6 +2786,7 @@ export function SidebarNotices() {
       <StarCard
         blocked={
           insecure ||
+          !!proxyUnreachable ||
           signIn.length > 0 ||
           !!offer ||
           idleBots.length > 0 ||
