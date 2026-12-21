@@ -781,6 +781,29 @@ button.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hov
   clip-path: none;
 }
 
+/* ---------- Prompt cache notices: the tray's bottom row ---------- */
+/* As the row narrows, the cost falls back to a short sentence, then the switch that turns the
+   reminder off goes, before the number in it would be cut. */
+.ks-tray__section:is([data-cache-notice], [data-cache-drop-notice]) {
+  container: ks-cache-row / inline-size;
+}
+.ks-cache-row__short {
+  display: none;
+}
+@container ks-cache-row (max-width: 640px) {
+  .ks-cache-row__long {
+    display: none;
+  }
+  .ks-cache-row__short {
+    display: inline;
+  }
+}
+@container ks-cache-row (max-width: 460px) {
+  .ks-cache-row__disable {
+    display: none;
+  }
+}
+
 /* ---------- Prompt Stash: flat neutral tray row + minimal git-stash list ---------- */
 .ks-row--stash {
   cursor: pointer;

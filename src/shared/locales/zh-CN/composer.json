@@ -250,6 +250,10 @@
       "notice": "提示词缓存已过期",
       "noticeLikely": "提示词缓存可能已过期",
       "dontShowAgain": "不再提示",
+      "dontShowAgainHint": "以后都不提醒 · 可在 设置 › 对话 里打开",
+      "noticeCost": "下一条消息会按全价重新读取约 <num>{{tokens}}</num> token",
+      "noticeCostLikely": "如果已过期，下一条消息会按全价重新读取约 <num>{{tokens}}</num> token",
+      "noticeCostShort": "下一条全价重读约 <num>{{tokens}}</num>",
       "costExpired": "下一条消息会按全价重新读取约 {{tokens}} token。",
       "ifExpired": "如果已过期，下一条消息会按全价重新读取约 {{tokens}} token。",
       "button": "Prompt cache：{{time}}",
@@ -270,7 +274,7 @@
       "uncachedInput": "未缓存输入",
       "dropNotice": {
         "title": "提示词缓存命中下降",
-        "change": "{{before}}% → {{after}}%（{{total}} 输入中仅缓存命中 {{cached}}）。",
+        "change": "{{before}}% → {{after}}%（{{total}} 输入中仅缓存命中 {{cached}}）",
         "extraCost": "按 API 价约多花 {{cost}}",
         "reasons": {
           "model_changed": "切换了模型",
