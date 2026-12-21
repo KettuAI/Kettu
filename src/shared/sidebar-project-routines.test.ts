@@ -13,6 +13,8 @@ import {
   type RoutineView,
 } from './routines'
 import {
+  collectProjectRoutinesFoldedSignals,
+  collectScopedProjectRoutineSignals,
   compareProjectRoutines,
   findRoutineProject,
   isBotOwnedRoutine,
@@ -411,5 +413,323 @@ describe('project routine click target resolution (#6326)', () => {
     expect(zhRoutines.routine.runNow).toBe('立即运行')
     expect(enRoutines.menu.viewLastRun).toBe('View last run')
     expect(zhRoutines.menu.viewLastRun).toBe('查看上次运行')
+  })
+})
+
+describe('folded Activity-panel header routine signals (#8325)', () => {
+  const localUnpinned = makeProject(LOCAL_ALPHA, 'Alpha')
+  const localPinned: Project = { ...makeProject(LOCAL_BETA, 'Beta'), pinnedAt: 2000 }
+  const localArchived: Project = {
+    ...makeProject('/Users/dev/archived', 'Archived'),
+    archivedAt: 3000,
+  }
+  const remoteHostA = makeProject(HOST_A_ALPHA, 'Alpha (A)')
+  const remoteHostAPinned: Project = {
+    ...makeProject(`kettu-host:${HOST_A}:/srv/beta`, 'Beta (A)'),
+    pinnedAt: 2500,
+  }
+  const remoteHostB = makeProject(HOST_B_ALPHA, 'Alpha (B)')
+  const allProjects = [
+    localUnpinned,
+    localPinned,
+    localArchived,
+    remoteHostA,
+    remoteHostAPinned,
+    remoteHostB,
+  ]
+  const activeProjectsList = allProjects.filter((p) => p.archivedAt == null)
+
+  it('maps individual routine run statuses to folded header waiting/running signals', () => {
+    expect(collectProjectRoutinesFoldedSignals([])).toEqual({
+      hasWaiting: false,
+      hasRunning: false,
+    })
+    expect(
+      collectProjectRoutinesFoldedSignals([
+        makeRoutine({ activeRun: makeRun({ status: 'running' }) }),
+      ]),
+    ).toEqual({ hasWaiting: false, hasRunning: true })
+    expect(
+      collectProjectRoutinesFoldedSignals([
+        makeRoutine({ activeRun: makeRun({ status: 'starting' }) }),
+      ]),
+    ).toEqual({ hasWaiting: false, hasRunning: true })
+    expect(
+      collectProjectRoutinesFoldedSignals([
+        makeRoutine({ activeRun: makeRun({ status: 'waiting' }) }),
+      ]),
+    ).toEqual({ hasWaiting: true, hasRunning: false })
+    expect(
+      collectProjectRoutinesFoldedSignals([
+        makeRoutine({ id: 'r-000000000001', activeRun: makeRun({ status: 'waiting' }) }),
+        makeRoutine({ id: 'r-000000000002', activeRun: makeRun({ status: 'running' }) }),
+      ]),
+    ).toEqual({ hasWaiting: true, hasRunning: true })
+    // Idle, queued, and unseen historical failures/completions do not trigger live header signals.
+    expect(
+      collectProjectRoutinesFoldedSignals([
+        makeRoutine({
+          id: 'r-000000000001',
+          activeRun: null,
+          unseen: { failed: 2, ended: 3 },
+        }),
+        makeRoutine({
+          id: 'r-000000000002',
+          activeRun: makeRun({ status: 'queued', sessionId: null }),
+        }),
+      ]),
+    ).toEqual({ hasWaiting: false, hasRunning: false })
+  })
+
+  it('aggregates running, waiting, and idle routines in folded Projects and respects pinScope', () => {
+    const runningUnpinned = makeRoutine({
+      id: 'r-000000000001',
+      projectPath: localUnpinned.path,
+      activeRun: makeRun({ status: 'running' }),
+    })
+    const waitingPinned = makeRoutine({
+      id: 'r-000000000002',
+      projectPath: localPinned.path,
+      activeRun: makeRun({ status: 'waiting' }),
+    })
+    const idleUnpinned = makeRoutine({
+      id: 'r-000000000003',
+      projectPath: localUnpinned.path,
+      activeRun: null,
+    })
+    const byId = {
+      [runningUnpinned.id]: runningUnpinned,
+      [waitingPinned.id]: waitingPinned,
+      [idleUnpinned.id]: idleUnpinned,
+    }
+    const order = Object.keys(byId)
+
+    // Folded Projects with includePins: false (top-level Pinned active) sees only unpinned projects.
+    expect(
+      collectScopedProjectRoutineSignals({
+        order,
+        byId,
+        projects: activeProjectsList,
+        allProjects,
+        hosts: [null],
+        pinScope: 'unpinned',
+      }),
+    ).toEqual({ hasWaiting: false, hasRunning: true })
+
+    // Folded Projects with includePins: true (per-host pins) sees both pinned and unpinned projects.
+    expect(
+      collectScopedProjectRoutineSignals({
+        order,
+        byId,
+        projects: activeProjectsList,
+        allProjects,
+        hosts: [null],
+        pinScope: 'all',
+      }),
+    ).toEqual({ hasWaiting: true, hasRunning: true })
+
+    // Folded top-level Pinned view sees only pinned projects.
+    expect(
+      collectScopedProjectRoutineSignals({
+        order,
+        byId,
+        projects: activeProjectsList,
+        allProjects,
+        hosts: [null],
+        pinScope: 'pinned',
+      }),
+    ).toEqual({ hasWaiting: true, hasRunning: false })
+
+    // Idle-only routines produce no folded header signal.
+    expect(
+      collectScopedProjectRoutineSignals({
+        order: [idleUnpinned.id],
+        byId: { [idleUnpinned.id]: idleUnpinned },
+        projects: activeProjectsList,
+        allProjects,
+        hosts: [null],
+        pinScope: 'all',
+      }),
+    ).toEqual({ hasWaiting: false, hasRunning: false })
+  })
+
+  it('respects host inclusion, away suppression, and host-ownership matching', () => {
+    const rHostA = makeRoutine({
+      id: 'r-host-a',
+      projectPath: remoteHostA.path,
+      activeRun: makeRun({ status: 'running' }),
+    })
+    const rHostAPinned = makeRoutine({
+      id: 'r-host-a-pinned',
+      projectPath: remoteHostAPinned.path,
+      activeRun: makeRun({ status: 'waiting' }),
+    })
+    const rHostB = makeRoutine({
+      id: 'r-host-b',
+      projectPath: remoteHostB.path,
+      activeRun: makeRun({ status: 'waiting' }),
+    })
+    const rSpoofed = makeRoutine({
+      id: 'r-spoofed',
+      projectPath: localUnpinned.path,
+      activeRun: makeRun({ status: 'waiting' }),
+    })
+    const hostMap: Record<string, string | null> = {
+      'r-host-a': HOST_A,
+      'r-host-a-pinned': HOST_A,
+      'r-host-b': HOST_B,
+      'r-spoofed': HOST_A,
+    }
+    const hostOfRoutine = (id: string) => hostMap[id] ?? null
+
+    // Online HOST_A included in hosts surfaces its unpinned running routine in Projects.
+    expect(
+      collectScopedProjectRoutineSignals({
+        order: ['r-host-a', 'r-host-b'],
+        byId: { 'r-host-a': rHostA, 'r-host-b': rHostB },
+        projects: activeProjectsList,
+        allProjects,
+        hosts: [null, HOST_A],
+        away: [],
+        pinScope: 'unpinned',
+        hostOfRoutine,
+      }),
+    ).toEqual({ hasWaiting: false, hasRunning: true })
+
+    // Away HOST_A suppresses its cached running/waiting routines in both Projects and Pinned.
+    expect(
+      collectScopedProjectRoutineSignals({
+        order: ['r-host-a', 'r-host-a-pinned'],
+        byId: { 'r-host-a': rHostA, 'r-host-a-pinned': rHostAPinned },
+        projects: activeProjectsList,
+        allProjects,
+        hosts: [null, HOST_A],
+        away: [HOST_A],
+        pinScope: 'all',
+        hostOfRoutine,
+      }),
+    ).toEqual({ hasWaiting: false, hasRunning: false })
+    expect(
+      collectScopedProjectRoutineSignals({
+        order: ['r-host-a-pinned'],
+        byId: { 'r-host-a-pinned': rHostAPinned },
+        projects: activeProjectsList,
+        allProjects,
+        hosts: [null, HOST_A],
+        away: [HOST_A],
+        pinScope: 'pinned',
+        hostOfRoutine,
+      }),
+    ).toEqual({ hasWaiting: false, hasRunning: false })
+
+    // Online HOST_A pinned project routine surfaces in folded Pinned view.
+    expect(
+      collectScopedProjectRoutineSignals({
+        order: ['r-host-a-pinned'],
+        byId: { 'r-host-a-pinned': rHostAPinned },
+        projects: activeProjectsList,
+        allProjects,
+        hosts: [null, HOST_A],
+        away: [],
+        pinScope: 'pinned',
+        hostOfRoutine,
+      }),
+    ).toEqual({ hasWaiting: true, hasRunning: false })
+
+    // Excluded host (HOST_B not in hosts) never contributes.
+    expect(
+      collectScopedProjectRoutineSignals({
+        order: ['r-host-b'],
+        byId: { 'r-host-b': rHostB },
+        projects: activeProjectsList,
+        allProjects,
+        hosts: [null, HOST_A],
+        pinScope: 'all',
+        hostOfRoutine,
+      }),
+    ).toEqual({ hasWaiting: false, hasRunning: false })
+
+    // Mismatched hostOfRoutine targeting a local project path is rejected.
+    expect(
+      collectScopedProjectRoutineSignals({
+        order: ['r-spoofed'],
+        byId: { 'r-spoofed': rSpoofed },
+        projects: activeProjectsList,
+        allProjects,
+        hosts: [null, HOST_A],
+        pinScope: 'all',
+        hostOfRoutine,
+      }),
+    ).toEqual({ hasWaiting: false, hasRunning: false })
+  })
+
+  it('excludes Bot-owned, scratch, unregistered, and archived-project routines', () => {
+    const rBotUnpinned = makeRoutine({
+      id: 'r-bot-unpinned',
+      projectPath: localUnpinned.path,
+      botId: 'bot-1',
+      activeRun: makeRun({ status: 'waiting' }),
+    })
+    const rBotPinned = makeRoutine({
+      id: 'r-bot-pinned',
+      projectPath: localPinned.path,
+      botId: 'bot-2',
+      activeRun: makeRun({ status: 'running' }),
+    })
+    const rScratch = makeRoutine({
+      id: 'r-scratch',
+      projectPath: null,
+      activeRun: makeRun({ status: 'waiting' }),
+    })
+    const rUnregistered = makeRoutine({
+      id: 'r-unregistered',
+      projectPath: '/Users/dev/unknown',
+      activeRun: makeRun({ status: 'running' }),
+    })
+    const rArchived = makeRoutine({
+      id: 'r-archived',
+      projectPath: localArchived.path,
+      activeRun: makeRun({ status: 'waiting' }),
+    })
+    const byId = {
+      [rBotUnpinned.id]: rBotUnpinned,
+      [rBotPinned.id]: rBotPinned,
+      [rScratch.id]: rScratch,
+      [rUnregistered.id]: rUnregistered,
+      [rArchived.id]: rArchived,
+    }
+    const order = Object.keys(byId)
+
+    // Excluded even if callers pass allProjects (including archived projects) directly.
+    for (const pinScope of ['all', 'unpinned', 'pinned'] as const) {
+      expect(
+        collectScopedProjectRoutineSignals({
+          order,
+          byId,
+          projects: allProjects,
+          allProjects,
+          hosts: [null],
+          pinScope,
+        }),
+      ).toEqual({ hasWaiting: false, hasRunning: false })
+    }
+
+    // Whitespace-only botId is treated as a standalone project routine, matching project rows.
+    const rBlankBot = makeRoutine({
+      id: 'r-blank-bot',
+      projectPath: localUnpinned.path,
+      botId: '   ',
+      activeRun: makeRun({ status: 'starting' }),
+    })
+    expect(
+      collectScopedProjectRoutineSignals({
+        order: [rBlankBot.id],
+        byId: { [rBlankBot.id]: rBlankBot },
+        projects: activeProjectsList,
+        allProjects,
+        hosts: [null],
+        pinScope: 'unpinned',
+      }),
+    ).toEqual({ hasWaiting: false, hasRunning: true })
   })
 })

@@ -137,6 +137,103 @@ export function selectProjectsRoutines<
   return matched
 }
 
+/** Folded Activity-panel header signals aggregated from project-bound routines. */
+export interface FoldedProjectRoutineSignals {
+  hasWaiting: boolean
+  hasRunning: boolean
+}
+
+/** Which active projects are included when aggregating folded header routine signals. */
+export type FoldedProjectPinScope = 'all' | 'unpinned' | 'pinned'
+
+/**
+ * Aggregates waiting and running signals across standalone project routines:
+ * - `waiting` -> `hasWaiting`
+ * - `running` / `starting` -> `hasRunning`
+ * - `queued`, unseen ended/failed, and idle -> neither
+ */
+export function collectProjectRoutinesFoldedSignals(
+  routines: readonly Pick<RoutineView, 'activeRun'>[],
+): FoldedProjectRoutineSignals {
+  let hasWaiting = false
+  let hasRunning = false
+  for (const routine of routines) {
+    const status = routine.activeRun?.status
+    if (status === 'waiting') hasWaiting = true
+    else if (status === 'running' || status === 'starting') hasRunning = true
+    if (hasWaiting && hasRunning) break
+  }
+  return { hasWaiting, hasRunning }
+}
+
+export interface ScopedProjectRoutineSignalsInput<
+  TRoutine extends Pick<RoutineView, 'id' | 'name' | 'projectPath' | 'botId' | 'activeRun'>,
+  TProject extends Pick<Project, 'path' | 'pinnedAt' | 'archivedAt'>,
+> {
+  order: readonly string[]
+  byId: Readonly<Record<string, TRoutine>>
+  projects: readonly TProject[]
+  /** Full project list (including archived projects) for resolving `findRoutineProject`. Defaults to `projects`. */
+  allProjects?: readonly TProject[]
+  /** Shown host IDs (`null` for this computer). */
+  hosts: readonly (string | null)[]
+  /** Remote host IDs currently unreachable/away, whose cached routine runs are suppressed. */
+  away?: readonly string[]
+  /**
+   * Pin filter for active projects in scope:
+   * - `'all'`: pinned and unpinned active projects (folded Projects with per-host pins)
+   * - `'unpinned'`: only unpinned active projects (folded Projects with top-level Pinned)
+   * - `'pinned'`: only pinned active projects (folded top-level Pinned view)
+   */
+  pinScope: FoldedProjectPinScope
+  /** Resolves a routine's owning host (`null` for this computer). */
+  hostOfRoutine?: (routineId: string) => string | null
+  /** Resolves a project path's owning host (defaults to `defaultHostOfPath`). */
+  hostOfPath?: (path: string) => string | null
+}
+
+/**
+ * Aggregates folded header waiting/running signals across standalone project-bound routines in the
+ * given host, away, and pin scope. Uses the same ownership rules as sidebar project routine rows:
+ * excludes archived projects, away/excluded hosts, Bot-owned routines, and scratch routines.
+ */
+export function collectScopedProjectRoutineSignals<
+  TRoutine extends Pick<RoutineView, 'id' | 'name' | 'projectPath' | 'botId' | 'activeRun'>,
+  TProject extends Pick<Project, 'path' | 'pinnedAt' | 'archivedAt'>,
+>(input: ScopedProjectRoutineSignalsInput<TRoutine, TProject>): FoldedProjectRoutineSignals {
+  if (input.order.length === 0 || input.projects.length === 0 || input.hosts.length === 0) {
+    return { hasWaiting: false, hasRunning: false }
+  }
+  const hostOfPath = input.hostOfPath ?? defaultHostOfPath
+  const hostSet = new Set<string | null>(input.hosts)
+  const awaySet = input.away && input.away.length > 0 ? new Set<string>(input.away) : null
+  const isHostOnline = (hostId: string | null): boolean =>
+    hostSet.has(hostId) && !(hostId !== null && awaySet?.has(hostId))
+
+  const scopedProjects: TProject[] = []
+  for (const project of input.projects) {
+    if (project.archivedAt != null) continue
+    if (input.pinScope === 'unpinned' && project.pinnedAt != null) continue
+    if (input.pinScope === 'pinned' && project.pinnedAt == null) continue
+    if (!isHostOnline(hostOfPath(project.path))) continue
+    scopedProjects.push(project)
+  }
+  if (scopedProjects.length === 0) return { hasWaiting: false, hasRunning: false }
+
+  const routines = selectProjectsRoutines(
+    input.order,
+    input.byId,
+    scopedProjects,
+    input.allProjects ?? input.projects,
+    {
+      showsHost: isHostOnline,
+      ...(input.hostOfRoutine ? { hostOfRoutine: input.hostOfRoutine } : {}),
+      hostOfPath,
+    },
+  )
+  return collectProjectRoutinesFoldedSignals(routines)
+}
+
 /** Trailing status signal rendered in a sidebar project-routine row's end slot. */
 export type ProjectRoutineEndSignal =
   { kind: 'waiting'; count: number } | { kind: 'running'; count: number } | { kind: 'failed' }
