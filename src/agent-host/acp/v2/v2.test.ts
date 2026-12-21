@@ -5180,4 +5180,89 @@ describe('DualAcpConnection protocol negotiation', () => {
       expect(markdown).toContain(stderr)
     }
   })
+
+  it('normalizes Antigravity ACP v2 MCP tool calls with kind execute and empty {} args (#8342)', async () => {
+    const app = v2Agent({ name: 'Antigravity ACP Server' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'Antigravity ACP Server', version: '2.0.0' },
+        capabilities: { session: {}, mcp: { http: {} } },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's-v2-mcp' }))
+      .onRequest(v2Methods.agent.session.prompt, async (ctx) => {
+        setTimeout(() => {
+          void (async () => {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: {
+                sessionUpdate: 'tool_call_update',
+                toolCallId: 'v2-mcp-1',
+                name: 'mcp_my_docs_list_pages',
+                title: 'Run mcp_my_docs_list_pages',
+                kind: 'execute',
+                status: 'in_progress',
+                rawInput: {},
+              } as never,
+            })
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: {
+                sessionUpdate: 'tool_call_update',
+                toolCallId: 'v2-mcp-2',
+                name: 'call_mcp_tool',
+                title: 'Run call_mcp_tool',
+                kind: 'execute',
+                status: 'in_progress',
+                rawInput: {
+                  ServerName: 'figma',
+                  ToolName: 'get_file',
+                  Arguments: {},
+                },
+              } as never,
+            })
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: {
+                sessionUpdate: 'tool_call_update',
+                toolCallId: 'v2-mcp-2',
+                kind: 'execute',
+                status: 'completed',
+              } as never,
+            })
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+            })
+          })()
+        }, 0)
+        return { messageId: 'u-1' }
+      })
+
+    const state = makeTarget()
+    const { hooks } = makeHooks({ agentId: 'antigravity' })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    try {
+      await conn.initialize('2.0.0')
+      const { sessionId } = await conn.newSession('/repo', {
+        mcpServers: [{ type: 'http', name: 'my_docs', url: 'http://127.0.0.1:1/mcp', headers: [] }],
+      })
+      conn.register(sessionId, state.target)
+      await conn.prompt(sessionId, [{ type: 'text', text: 'go' }])
+
+      expect(
+        state
+          .entries()
+          .map((entry) =>
+            entry.kind === 'tool'
+              ? { title: entry.title, toolKind: entry.toolKind, rawInput: entry.rawInput }
+              : entry.kind,
+          ),
+      ).toEqual([
+        { title: 'mcp__my_docs__list_pages', toolKind: 'other', rawInput: '{}' },
+        { title: 'mcp__figma__get_file', toolKind: 'other', rawInput: '{}' },
+      ])
+    } finally {
+      conn.close()
+    }
+  })
 })

@@ -1345,7 +1345,7 @@ export class AcpConnection implements AgentConnection {
           if (agyDecision.action === 'allow' && allowOnceId !== null) {
             // 遵守 PLUG-7：即便命中自动放行，也必须先经过已安装插件的权限预检（插件可拒绝、不能批准）。
             if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
-              const shaped = fromAgy(asked)
+              const shaped = fromAgy(asked, this.agyKnownMcpServers(ctx.params.sessionId))
               const context = this.withPlatform(target.context())
               const toolCall = askedCall(shaped, this.naming, context)
               const { entryId, output } = mapPermissionToolCall(toolCall, context)
@@ -1442,9 +1442,10 @@ export class AcpConnection implements AgentConnection {
           }
         }
 
+        const knownMcpServers = this.agy ? this.agyKnownMcpServers(ctx.params.sessionId) : undefined
         const shaped = this.agy
           ? await inWholeFile(
-              fromAgy(asked),
+              fromAgy(asked, knownMcpServers),
               (file) => target.readProjectFile?.(file) ?? Promise.resolve(null),
             )
           : ctx.params.toolCall
@@ -1492,9 +1493,7 @@ export class AcpConnection implements AgentConnection {
           }
           if (this.agy && name.startsWith('mcp_')) {
             const rest = name.slice(4)
-            const knownServers = [
-              ...(this.autoAllowed.get(ctx.params.sessionId)?.byServer.keys() ?? []),
-            ].sort((a, b) => b.length - a.length)
+            const knownServers = [...(knownMcpServers ?? [])].sort((a, b) => b.length - a.length)
             for (const server of knownServers) {
               if (rest.startsWith(`${server}_`) && rest.length > server.length + 1) {
                 return {
@@ -2084,6 +2083,24 @@ export class AcpConnection implements AgentConnection {
     if (this.agy) this.autoAllowed.set(sessionId, agyAutoAllowed(options.mcpServers))
   }
 
+  /** Known MCP server names configured on an agy session (HTTP and stdio), for accurate flat-name splitting. */
+  private agyKnownMcpServers(sessionId: string): string[] {
+    const names = new Set<string>()
+    const rootId = this.agyRootOf(sessionId)
+    for (const server of this.agyOpened.get(rootId)?.options.mcpServers ?? []) {
+      if (server.name) names.add(server.name)
+    }
+    for (const server of this.autoAllowed.get(sessionId)?.byServer.keys() ?? []) {
+      if (server) names.add(server)
+    }
+    if (rootId !== sessionId) {
+      for (const server of this.autoAllowed.get(rootId)?.byServer.keys() ?? []) {
+        if (server) names.add(server)
+      }
+    }
+    return [...names]
+  }
+
   /** 沿子智能体父链查找 agy 会话对应的根会话 ID。 */
   private agyRootOf(sessionId: string): string {
     let root = sessionId
@@ -2260,7 +2277,7 @@ export class AcpConnection implements AgentConnection {
       if (plan !== null) return mapSessionUpdate({ sessionUpdate: 'plan', ...plan }, ctx)
     }
     const shaped = this.agy
-      ? fromAgy(unwrapAgyMcpTool(update, ctx.scope))
+      ? fromAgy(unwrapAgyMcpTool(update, ctx.scope), this.agyKnownMcpServers(sessionId))
       : this.codebuddy
         ? fromCodebuddy(update, ctx)
         : this.naming === 'code'

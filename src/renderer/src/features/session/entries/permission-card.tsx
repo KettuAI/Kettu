@@ -10,6 +10,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
+import { isMcpToolDisplay } from '@shared/mcp-call'
 import {
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
@@ -294,7 +295,9 @@ export function PermissionEntry({
   const answers = useMemo(() => answersOf(permission?.options ?? []), [permission])
   const label = toolLabel(entry, projectPath)
   const command = label.kind === 'command' ? label.target : null
-  const action = t(`permission.card.action.${ACTION_KEY[entry.toolKind]}`)
+  const displayKind =
+    entry.toolKind === 'execute' && isMcpToolDisplay(entry) ? 'other' : entry.toolKind
+  const action = t(`permission.card.action.${ACTION_KEY[displayKind]}`)
   const target = command
     ? command.split('\n')[0]!
     : label.kind === 'tool'
@@ -508,7 +511,7 @@ export function PermissionEntry({
             }}
             action={action}
             target={target ?? undefined}
-            toolIcon={<Icon icon={KIND_GLYPH[entry.toolKind]} size={12} />}
+            toolIcon={<Icon icon={KIND_GLYPH[displayKind]} size={12} />}
             risk={risk}
             reason={reasonNode}
             previewTitle={t('permission.card.touches')}
