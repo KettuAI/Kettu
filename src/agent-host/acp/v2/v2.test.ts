@@ -1715,14 +1715,21 @@ describe('ACP v2 connection end-to-end', () => {
     }
   })
 
-  it('defers fast idle completion and error state_updates arriving before session/prompt responds without running (#6477)', async () => {
+  it('defers fast running->idle completions before session/prompt responds and preserves post-accept stop reasons (#6477, #8315)', async () => {
     const unhandled: unknown[] = []
     const onUnhandled = (reason: unknown): void => {
       unhandled.push(reason)
     }
     process.on('unhandledRejection', onUnhandled)
     try {
-      let mode: 'fast-ok' | 'fast-error' | 'fast-bare' | 'stale-then-running' = 'fast-ok'
+      let mode:
+        | 'fast-ok'
+        | 'fast-error'
+        | 'fast-bare'
+        | 'fast-repeated-idle'
+        | 'post-accept-ok'
+        | 'post-accept-error'
+        | 'stale-then-running' = 'fast-ok'
       let releaseRealTurn!: () => void
       let realTurnPromptAccepted!: () => void
       const realTurnReady = new Promise<void>((resolve) => {
@@ -1743,6 +1750,10 @@ describe('ACP v2 connection end-to-end', () => {
           if (mode === 'fast-ok') {
             await ctx.client.notify(v2Methods.client.session.update, {
               sessionId: ctx.params.sessionId,
+              update: { sessionUpdate: 'state_update', state: 'running' },
+            })
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
               update: {
                 sessionUpdate: 'state_update',
                 state: 'idle',
@@ -1753,6 +1764,10 @@ describe('ACP v2 connection end-to-end', () => {
             return { messageId: 'fast-ok-1' }
           }
           if (mode === 'fast-error') {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: { sessionUpdate: 'state_update', state: 'running' },
+            })
             await ctx.client.notify(v2Methods.client.session.update, {
               sessionId: ctx.params.sessionId,
               update: {
@@ -1767,9 +1782,64 @@ describe('ACP v2 connection end-to-end', () => {
           if (mode === 'fast-bare') {
             await ctx.client.notify(v2Methods.client.session.update, {
               sessionId: ctx.params.sessionId,
+              update: { sessionUpdate: 'state_update', state: 'running' },
+            })
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
               update: { sessionUpdate: 'state_update', state: 'idle' },
             })
             return { messageId: 'fast-bare-1' }
+          }
+          if (mode === 'fast-repeated-idle') {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: { sessionUpdate: 'state_update', state: 'running', background: [] },
+            })
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: {
+                sessionUpdate: 'state_update',
+                state: 'idle',
+                stopReason: 'max_tokens',
+                usage: { totalTokens: 77, inputTokens: 50, outputTokens: 27 },
+                background: [],
+              },
+            })
+            // A subsequent repeated background-only idle snapshot before RPC settles must not
+            // overwrite the buffered completion's stopReason or usage.
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: { sessionUpdate: 'state_update', state: 'idle', background: [] },
+            })
+            return { messageId: 'fast-repeated-1' }
+          }
+          if (mode === 'post-accept-ok') {
+            setTimeout(() => {
+              void ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: ctx.params.sessionId,
+                update: {
+                  sessionUpdate: 'state_update',
+                  state: 'idle',
+                  stopReason: 'end_turn',
+                  usage: { totalTokens: 19, inputTokens: 10, outputTokens: 9 },
+                },
+              })
+            }, 0)
+            return { messageId: 'post-accept-ok-1' }
+          }
+          if (mode === 'post-accept-error') {
+            setTimeout(() => {
+              void ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: ctx.params.sessionId,
+                update: {
+                  sessionUpdate: 'state_update',
+                  state: 'idle',
+                  stopReason: 'error',
+                  error: { code: -32002, message: 'Post-accept failure' },
+                },
+              })
+            }, 0)
+            return { messageId: 'post-accept-err-1' }
           }
           // Stale idle snapshot arrives first, followed by running before prompt returns.
           await ctx.client.notify(v2Methods.client.session.update, {
@@ -1802,7 +1872,7 @@ describe('ACP v2 connection end-to-end', () => {
         const { sessionId } = await conn.newSession('/repo')
         conn.register(sessionId, state.target)
 
-        // 1. Fast idle end_turn before session/prompt response (no running update).
+        // 1. Fast running -> idle end_turn before session/prompt response.
         const sentOk: string[] = []
         const okResult = await conn.prompt(sessionId, [{ type: 'text', text: 'fast ok' }], (id) =>
           sentOk.push(id),
@@ -1811,7 +1881,7 @@ describe('ACP v2 connection end-to-end', () => {
         expect(okResult.stopReason).toBe('end_turn')
         expect(okResult.tokens).toMatchObject({ total: 42, input: 30, output: 12 })
 
-        // 2. Fast idle error before session/prompt response (no running update).
+        // 2. Fast running -> idle error before session/prompt response.
         mode = 'fast-error'
         const sentErr: string[] = []
         const errResult = await conn
@@ -1821,12 +1891,34 @@ describe('ACP v2 connection end-to-end', () => {
         expect(errResult).toBeInstanceOf(AgentRequestError)
         expect((errResult as AgentRequestError).message).toContain('Immediate fast failure')
 
-        // 3. Fast idle without stopReason before session/prompt response (no running update).
+        // 3. Fast running -> bare idle (no stopReason) before session/prompt response.
         mode = 'fast-bare'
         const bareResult = await conn.prompt(sessionId, [{ type: 'text', text: 'fast bare' }])
         expect(bareResult.stopReason).toBe('end_turn')
 
-        // 4. Stale pre-running idle is cleared once running arrives before prompt responds.
+        // 4. Repeated idle snapshot after deferred completion does not clobber stopReason/usage.
+        mode = 'fast-repeated-idle'
+        const repeatedResult = await conn.prompt(sessionId, [
+          { type: 'text', text: 'fast repeated' },
+        ])
+        expect(repeatedResult.stopReason).toBe('max_tokens')
+        expect(repeatedResult.tokens).toMatchObject({ total: 77, input: 50, output: 27 })
+
+        // 5. Post-accept idle with explicit stopReason (without running) settles cleanly.
+        mode = 'post-accept-ok'
+        const postAcceptOk = await conn.prompt(sessionId, [{ type: 'text', text: 'post ok' }])
+        expect(postAcceptOk.stopReason).toBe('end_turn')
+        expect(postAcceptOk.tokens).toMatchObject({ total: 19, input: 10, output: 9 })
+
+        // 6. Post-accept idle error (without running) rejects cleanly.
+        mode = 'post-accept-error'
+        const postAcceptErr = await conn
+          .prompt(sessionId, [{ type: 'text', text: 'post err' }])
+          .catch((err: unknown) => err)
+        expect(postAcceptErr).toBeInstanceOf(AgentRequestError)
+        expect((postAcceptErr as AgentRequestError).message).toContain('Post-accept failure')
+
+        // 7. Stale pre-running idle is cleared once running arrives before prompt responds.
         mode = 'stale-then-running'
         let settledEarly = false
         const runningTurn = conn
@@ -1848,6 +1940,361 @@ describe('ACP v2 connection end-to-end', () => {
       expect(unhandled).toEqual([])
     } finally {
       process.off('unhandledRejection', onUnhandled)
+    }
+  })
+
+  it('ignores stale idle state_update snapshots during session/prompt round-trip and completes the real turn (#8315)', async () => {
+    let clientCtx: {
+      notify: (method: string, params: unknown) => Promise<void>
+    } | null = null
+    let scenario:
+      | 'stale-background-idle'
+      | 'stale-repeated-stop-reason'
+      | 'stale-repeated-error'
+      | 'post-accept-background-idle'
+      | 'stale-unknown-to-idle'
+      | 'joined-running' = 'stale-background-idle'
+
+    let releaseRealRun!: () => void
+    let promptAccepted!: () => void
+    let realRunGate = new Promise<void>((resolve) => {
+      releaseRealRun = resolve
+    })
+    let acceptedGate = new Promise<void>((resolve) => {
+      promptAccepted = resolve
+    })
+    const resetGates = (): void => {
+      realRunGate = new Promise<void>((resolve) => {
+        releaseRealRun = resolve
+      })
+      acceptedGate = new Promise<void>((resolve) => {
+        promptAccepted = resolve
+      })
+    }
+
+    const app = v2Agent({ name: 'v2-stale-idle' })
+      .onConnect((conn) => {
+        clientCtx = conn.client
+      })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'stale-idle-agent', version: '1.0.0' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's-stale' }))
+      .onRequest(v2Methods.agent.session.prompt, async (ctx) => {
+        const sid = ctx.params.sessionId
+        if (scenario === 'stale-background-idle') {
+          // Stale background snapshot arrives while idle before session/prompt responds;
+          // real running -> content -> idle arrives only AFTER session/prompt responds.
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: { sessionUpdate: 'state_update', state: 'idle', background: [] },
+          })
+          void realRunGate.then(async () => {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: sid,
+              update: { sessionUpdate: 'state_update', state: 'running', background: [] },
+            })
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: sid,
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                messageId: 'm-1',
+                content: { type: 'text', text: 'Real reply after stale background idle.' },
+              },
+            })
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: sid,
+              update: {
+                sessionUpdate: 'state_update',
+                state: 'idle',
+                stopReason: 'end_turn',
+                usage: { totalTokens: 64, inputTokens: 40, outputTokens: 24 },
+                background: [],
+              },
+            })
+          })
+          return { messageId: 'u-stale-bg' }
+        }
+        if (scenario === 'stale-repeated-stop-reason') {
+          // Per ACP v2, repeated idle snapshots may carry the previous turn's stopReason/usage.
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'state_update',
+              state: 'idle',
+              stopReason: 'end_turn',
+              usage: { totalTokens: 999, inputTokens: 900, outputTokens: 99 },
+              background: [],
+            },
+          })
+          void realRunGate.then(async () => {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: sid,
+              update: { sessionUpdate: 'state_update', state: 'running', background: [] },
+            })
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: sid,
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                messageId: 'm-2',
+                content: { type: 'text', text: 'Reply after repeated stopReason snapshot.' },
+              },
+            })
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: sid,
+              update: {
+                sessionUpdate: 'state_update',
+                state: 'idle',
+                stopReason: 'max_tokens',
+                usage: { totalTokens: 33, inputTokens: 20, outputTokens: 13 },
+                background: [],
+              },
+            })
+          })
+          return { messageId: 'u-stale-stop' }
+        }
+        if (scenario === 'stale-repeated-error') {
+          // Repeated idle snapshot carrying a previous turn's error must not fail the new turn.
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'state_update',
+              state: 'idle',
+              stopReason: 'error',
+              error: { code: -32001, message: 'Previous turn error' },
+              background: [],
+            },
+          })
+          void realRunGate.then(async () => {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: sid,
+              update: { sessionUpdate: 'state_update', state: 'running', background: [] },
+            })
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: sid,
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                messageId: 'm-3',
+                content: { type: 'text', text: 'Recovered reply.' },
+              },
+            })
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: sid,
+              update: {
+                sessionUpdate: 'state_update',
+                state: 'idle',
+                stopReason: 'end_turn',
+                background: [],
+              },
+            })
+          })
+          return { messageId: 'u-stale-err' }
+        }
+        if (scenario === 'post-accept-background-idle') {
+          // Bare background idle snapshot arriving after session/prompt responds but before
+          // running starts must not resolve the turn empty.
+          void realRunGate.then(async () => {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: sid,
+              update: { sessionUpdate: 'state_update', state: 'idle', background: [] },
+            })
+            await new Promise((r) => setTimeout(r, 15))
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: sid,
+              update: { sessionUpdate: 'state_update', state: 'running', background: [] },
+            })
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: sid,
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                messageId: 'm-4',
+                content: { type: 'text', text: 'Reply after post-accept background idle.' },
+              },
+            })
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: sid,
+              update: {
+                sessionUpdate: 'state_update',
+                state: 'idle',
+                stopReason: 'end_turn',
+                background: [],
+              },
+            })
+          })
+          return { messageId: 'u-post-bg' }
+        }
+        if (scenario === 'stale-unknown-to-idle') {
+          // Recovering from unknown -> idle before running starts is not a prompt completion.
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: { sessionUpdate: 'state_update', state: 'idle' },
+          })
+          void realRunGate.then(async () => {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: sid,
+              update: { sessionUpdate: 'state_update', state: 'running' },
+            })
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: sid,
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                messageId: 'm-5',
+                content: { type: 'text', text: 'Reply after unknown-to-idle snapshot.' },
+              },
+            })
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: sid,
+              update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+            })
+          })
+          return { messageId: 'u-unknown-idle' }
+        }
+        // Joined already-running turn finishes before session/prompt responds.
+        await ctx.client.notify(v2Methods.client.session.update, {
+          sessionId: sid,
+          update: {
+            sessionUpdate: 'state_update',
+            state: 'idle',
+            stopReason: 'end_turn',
+            usage: { totalTokens: 25, inputTokens: 15, outputTokens: 10 },
+          },
+        })
+        return { messageId: 'u-joined' }
+      })
+
+    const { hooks } = makeHooks()
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    const state = makeTarget()
+    try {
+      await conn.initialize('1.0.0')
+      const { sessionId } = await conn.newSession('/repo')
+      conn.register(sessionId, state.target)
+
+      // 1. Stale background idle snapshot during RPC round-trip must not finish turn empty.
+      let settledEarly = false
+      const turn1 = conn
+        .prompt(sessionId, [{ type: 'text', text: 'turn 1' }], () => promptAccepted())
+        .then((res) => {
+          settledEarly = true
+          return res
+        })
+      await acceptedGate
+      await new Promise((r) => setTimeout(r, 20))
+      expect(settledEarly).toBe(false)
+      expect(state.effects.some((e) => e.kind === 'backgroundRunning')).toBe(true)
+      releaseRealRun()
+      const res1 = await turn1
+      expect(res1.stopReason).toBe('end_turn')
+      expect(res1.tokens).toMatchObject({ total: 64, input: 40, output: 24 })
+      expect(state.effects.filter((e) => e.kind === 'agentTurn')).toEqual([])
+
+      // 2. Stale repeated idle carrying prior stopReason/usage during RPC round-trip.
+      scenario = 'stale-repeated-stop-reason'
+      resetGates()
+      settledEarly = false
+      const turn2 = conn
+        .prompt(sessionId, [{ type: 'text', text: 'turn 2' }], () => promptAccepted())
+        .then((res) => {
+          settledEarly = true
+          return res
+        })
+      await acceptedGate
+      await new Promise((r) => setTimeout(r, 20))
+      expect(settledEarly).toBe(false)
+      releaseRealRun()
+      const res2 = await turn2
+      expect(res2.stopReason).toBe('max_tokens')
+      expect(res2.tokens).toMatchObject({ total: 33, input: 20, output: 13 })
+      expect(state.effects.filter((e) => e.kind === 'agentTurn')).toEqual([])
+
+      // 3. Stale repeated idle carrying prior error during RPC round-trip.
+      scenario = 'stale-repeated-error'
+      resetGates()
+      settledEarly = false
+      const turn3 = conn
+        .prompt(sessionId, [{ type: 'text', text: 'turn 3' }], () => promptAccepted())
+        .then((res) => {
+          settledEarly = true
+          return res
+        })
+      await acceptedGate
+      await new Promise((r) => setTimeout(r, 20))
+      expect(settledEarly).toBe(false)
+      releaseRealRun()
+      const res3 = await turn3
+      expect(res3.stopReason).toBe('end_turn')
+      expect(state.effects.filter((e) => e.kind === 'agentTurn')).toEqual([])
+
+      // 4. Bare background idle snapshot after prompt acceptance but before running starts.
+      scenario = 'post-accept-background-idle'
+      resetGates()
+      const turn4 = conn.prompt(sessionId, [{ type: 'text', text: 'turn 4' }], () =>
+        promptAccepted(),
+      )
+      await acceptedGate
+      releaseRealRun()
+      const res4 = await turn4
+      expect(res4.stopReason).toBe('end_turn')
+      expect(state.effects.filter((e) => e.kind === 'agentTurn')).toEqual([])
+
+      // 5. Unknown -> idle snapshot during RPC round-trip must not finish turn empty.
+      await clientCtx!.notify(v2Methods.client.session.update, {
+        sessionId,
+        update: { sessionUpdate: 'state_update', state: 'unknown' },
+      })
+      await new Promise((r) => setTimeout(r, 10))
+      scenario = 'stale-unknown-to-idle'
+      resetGates()
+      settledEarly = false
+      const turn5 = conn
+        .prompt(sessionId, [{ type: 'text', text: 'turn 5' }], () => promptAccepted())
+        .then((res) => {
+          settledEarly = true
+          return res
+        })
+      await acceptedGate
+      await new Promise((r) => setTimeout(r, 20))
+      expect(settledEarly).toBe(false)
+      releaseRealRun()
+      const res5 = await turn5
+      expect(res5.stopReason).toBe('end_turn')
+      expect(state.effects.filter((e) => e.kind === 'agentTurn')).toEqual([])
+
+      // Verify all five real agent replies were delivered in order.
+      const agentTexts = state
+        .entries()
+        .filter((e): e is Extract<typeof e, { kind: 'agent' }> => e.kind === 'agent')
+        .map((e) => e.markdown)
+      expect(agentTexts).toEqual([
+        'Real reply after stale background idle.',
+        'Reply after repeated stopReason snapshot.',
+        'Recovered reply.',
+        'Reply after post-accept background idle.',
+        'Reply after unknown-to-idle snapshot.',
+      ])
+
+      // 6. Joining an already-running turn that becomes idle before session/prompt responds.
+      await clientCtx!.notify(v2Methods.client.session.update, {
+        sessionId,
+        update: { sessionUpdate: 'state_update', state: 'running' },
+      })
+      await vi.waitFor(() => {
+        expect(state.effects.filter((e) => e.kind === 'agentTurn').map((e) => e.phase)).toEqual([
+          'started',
+        ])
+      })
+      scenario = 'joined-running'
+      const res6 = await conn.prompt(sessionId, [{ type: 'text', text: 'join turn' }])
+      expect(res6.stopReason).toBe('end_turn')
+      expect(res6.tokens).toMatchObject({ total: 25, input: 15, output: 10 })
+      expect(state.effects.filter((e) => e.kind === 'agentTurn').map((e) => e.phase)).toEqual([
+        'started',
+        'joined',
+      ])
+    } finally {
+      conn.close()
     }
   })
 
