@@ -828,16 +828,17 @@ export class RoutinesManager {
       this.finish(live, 'cancelled', {})
       return
     }
-    live.intent = 'cancelled'
+    const intent = live.intent ?? 'cancelled'
+    live.intent = intent
     live.abort?.abort()
     this.stopClock(live)
     const sessionId = live.run.sessionId
     if (!sessionId) return // The start aborts and settles cleanly once its pending step finishes.
     await this.deps.sessions.cancel(sessionId).catch((error: unknown) => {
       this.deps.log('warn', `Could not stop the run's turn: ${messageOf(error)}`)
-      this.finish(live, 'cancelled', {})
+      this.finish(live, intent, {})
     })
-    this.finishIfSessionIdle(live, sessionId, 'cancelled')
+    this.finishIfSessionIdle(live, sessionId, intent)
   }
 
   async runsOf(routineId: string, before?: number): Promise<RunPage> {
@@ -1262,18 +1263,17 @@ export class RoutinesManager {
     const live = this.liveOfSession(sessionId)
     if (!live || this.deleting.has(live.run.routineId)) return
     const status: RunStatus =
-      live.intent === 'timed_out'
-        ? 'timed_out'
-        : result.error
-          ? 'failed'
-          : result.stopReason === 'end_turn'
-            ? 'succeeded'
-            : result.stopReason === 'cancelled'
-              ? 'cancelled'
-              : 'failed'
+      live.intent ??
+      (result.error
+        ? 'failed'
+        : result.stopReason === 'end_turn'
+          ? 'succeeded'
+          : result.stopReason === 'cancelled'
+            ? 'cancelled'
+            : 'failed')
     this.finish(live, status, {
       stopReason: result.stopReason,
-      error: result.error,
+      error: status === 'cancelled' ? null : result.error,
       output: result.output,
       usage: result.usage,
       changedFiles: result.changedFiles,
