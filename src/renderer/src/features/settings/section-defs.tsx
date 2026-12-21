@@ -214,6 +214,7 @@ import {
   ShellPicker,
   SidebarActivityTime,
   SidebarAutoFollow,
+  SidebarBots,
   SidebarHover,
   SidebarPins,
   TerminalCtrlCopyPaste,
@@ -840,6 +841,12 @@ export function useAppearanceSection(): SectionDef {
         setting: 'appearance.sidebar-pins',
         group: sidebar,
         render: () => <SidebarPins label={t('appearance.sidebarPins.name')} />,
+      },
+      {
+        id: 'sidebar-bots',
+        setting: 'appearance.sidebar-bots',
+        group: sidebar,
+        render: () => <SidebarBots label={t('appearance.sidebarBots.name')} />,
       },
       // Drawn by the group's card, which puts them in the sidebar's order.
       ...visibleSidebarOrder.map((page) => ({

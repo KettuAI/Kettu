@@ -45,6 +45,7 @@ import {
   type ActivityViewHeightsMap,
   type ActivityViewId,
 } from '@shared/sidebar-activity-layout'
+import { GLOBAL_BOTS_GROUP, shouldAutoExpandGlobalBotsGroup } from '@shared/sidebar-bots'
 import { shouldAutoExpandPinnedGroup } from '@shared/sidebar-pins'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { ARRANGEMENTS, type ArtifactArrange } from '@renderer/features/artifacts/model'
@@ -497,6 +498,11 @@ interface ViewStore {
    * this device, like the hosts' order.
    */
   botOrder: Record<string, string[]>
+  /**
+   * The cross-host order the user dragged Bots into in `global` placement mode; kept on this
+   * device, separate from per-host `botOrder`.
+   */
+  globalBotOrder: string[]
   /** 侧边栏 Bot 卡片缩放密度（紧凑 / 舒适 / 详览），按本设备持久化。 */
   botDensity: BotSidebarDensity
   /** 用户在侧边栏中手动展开子对话列表的 Bot ID 集合。 */
@@ -578,6 +584,7 @@ interface Persisted {
   hostFilter?: string | null
   hostOrder?: string[]
   botOrder?: Record<string, string[]>
+  globalBotOrder?: string[]
   botDensity?: BotSidebarDensity
   expandedBots?: Record<string, boolean>
   expandedParents: Record<string, boolean>
@@ -650,6 +657,9 @@ export const useViewStore = create<ViewStore>()(() => ({
     ? saved.hostOrder.filter((id): id is string => typeof id === 'string')
     : [],
   botOrder: savedBotOrder(saved.botOrder),
+  globalBotOrder: Array.isArray(saved.globalBotOrder)
+    ? saved.globalBotOrder.filter((id): id is string => typeof id === 'string')
+    : [],
   botDensity: readBotSidebarDensity(saved.botDensity),
   expandedBots: savedBooleanMap(saved.expandedBots),
   expandedParents: saved.expandedParents ?? {},
@@ -949,6 +959,7 @@ function serializePersistedView(state: ViewStore): string {
     hostFilter: state.hostFilter,
     hostOrder: state.hostOrder,
     botOrder: state.botOrder,
+    globalBotOrder: state.globalBotOrder,
     botDensity: state.botDensity,
     expandedBots: state.expandedBots,
     // Limit persisted expanded parents so 500+ parent sessions do not bloat localStorage.
@@ -1008,6 +1019,7 @@ useViewStore.subscribe((state, previous) => {
     state.hostFilter === previous.hostFilter &&
     state.hostOrder === previous.hostOrder &&
     state.botOrder === previous.botOrder &&
+    state.globalBotOrder === previous.globalBotOrder &&
     state.botDensity === previous.botDensity &&
     state.expandedBots === previous.expandedBots &&
     state.expandedParents === previous.expandedParents &&
@@ -2563,6 +2575,14 @@ useSettingsStore.subscribe((state, previous) => {
   ) {
     expandPinnedGroup()
   }
+  if (
+    shouldAutoExpandGlobalBotsGroup(
+      previous.settings.appearance.sidebarBots,
+      state.settings.appearance.sidebarBots,
+    )
+  ) {
+    expandGlobalBotsGroup()
+  }
   if (state.settings.appearance.projectSort !== previous.settings.appearance.projectSort) {
     applyProjectSortFromSettings(state.settings.appearance.projectSort)
   }
@@ -2579,6 +2599,42 @@ export function cycleBotDensity(): void {
   useViewStore.setState((s) => {
     const next = order[(order.indexOf(s.botDensity) + 1) % order.length]!
     return { botDensity: next }
+  })
+}
+
+export { GLOBAL_BOTS_GROUP }
+
+/** Expands the global Bots group (and Activity bar Bots view) if currently collapsed. */
+export function expandGlobalBotsGroup(): void {
+  useViewStore.setState((s) => {
+    const collapsedGlobal = Boolean(s.collapsedProjects[GLOBAL_BOTS_GROUP])
+    const collapsedActivity = s.activityViewCollapsed.bots === true
+    if (!collapsedGlobal && !collapsedActivity) return s
+    const next: Partial<ViewStore> = {}
+    if (collapsedGlobal) {
+      const collapsedProjects = { ...s.collapsedProjects }
+      delete collapsedProjects[GLOBAL_BOTS_GROUP]
+      next.collapsedProjects = collapsedProjects
+    }
+    if (collapsedActivity) {
+      next.activityViewCollapsed = { ...s.activityViewCollapsed, bots: false }
+    }
+    return next
+  })
+}
+
+/** Whether the global top-of-sidebar Bots section is currently expanded (expanded by default). */
+export function isGlobalBotsGroupOpen(collapsedProjects: Readonly<Record<string, true>>): boolean {
+  return !collapsedProjects[GLOBAL_BOTS_GROUP]
+}
+
+/** Toggles the global top-of-sidebar Bots section and persists it in `collapsedProjects`. */
+export function toggleGlobalBotsGroup(): void {
+  useViewStore.setState((s) => {
+    const collapsedProjects = { ...s.collapsedProjects }
+    if (collapsedProjects[GLOBAL_BOTS_GROUP]) delete collapsedProjects[GLOBAL_BOTS_GROUP]
+    else collapsedProjects[GLOBAL_BOTS_GROUP] = true
+    return { collapsedProjects }
   })
 }
 

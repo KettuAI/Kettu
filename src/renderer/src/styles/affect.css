@@ -1477,7 +1477,8 @@ li[data-row-exit='dust'] > * {
   background: color-mix(in srgb, var(--ink) 5.5%, transparent);
   color: var(--muted);
 }
-.ui-as-chat-row__link[aria-current='page'] .kettu-host-pill--remote {
+.ui-as-chat-row__link[aria-current='page'] .kettu-host-pill--remote,
+.kettu-bot-row__item[aria-current='page'] .kettu-host-pill--remote {
   background: color-mix(in srgb, var(--ink) 8%, transparent);
 }
 .kettu-host-pill--away {

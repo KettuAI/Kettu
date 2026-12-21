@@ -4,6 +4,7 @@
 
 import { isNotificationSoundTiming, normalizeNotificationSounds } from '@shared/notification-sounds'
 import { readProjectSortMode } from '@shared/project-sort'
+import { readSidebarBotsMode } from '@shared/sidebar-bots'
 import { readSidebarPinsMode } from '@shared/sidebar-pins'
 import {
   HOST_SETTING_KEYS,
@@ -287,6 +288,7 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
       : DEFAULT_SETTINGS.appearance.conversationWidth,
     sidebarStyle: readSidebarStyle(next.appearance.sidebarStyle),
     sidebarPins: readSidebarPinsMode(next.appearance.sidebarPins),
+    sidebarBots: readSidebarBotsMode(next.appearance.sidebarBots),
     projectSort: readProjectSortMode(next.appearance.projectSort),
     sidebarOrder: readSidebarOrder(next.appearance.sidebarOrder),
     sidebarHidden: readSidebarPages(next.appearance.sidebarHidden),

@@ -683,6 +683,13 @@
       "byHost": "By computer",
       "global": "Global top"
     },
+    "sidebarBots": {
+      "name": "Bot placement",
+      "description": "When viewing all computers, keep Bots under each computer or collect them into one Bots group at the top of the sidebar.",
+      "keywords": "sidebar bots placement global host computer group top multi-host",
+      "byHost": "Per computer",
+      "global": "Top of sidebar"
+    },
     "sidebarPages": {
       "headingClassic": "Pages in sidebar",
       "headingActivity": "Pages in Activity bar",

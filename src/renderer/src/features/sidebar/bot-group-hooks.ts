@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { visibleBotsForHost } from '@shared/bot-sidebar-dedupe'
 import { botChats, type BotView } from '@shared/bots'
+import { collectGlobalSidebarBots, type GlobalSidebarBotEntry } from '@shared/sidebar-bots'
 import { botsOn, useBotsStore } from '@renderer/stores/bots'
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import { activeBotSessionsByBotId, useSessionsStore } from '@renderer/stores/sessions'
@@ -22,6 +23,80 @@ export function useHostBots(hostId: string | null, away = false): BotView[] {
     }
     return [...bots].sort((a, b) => place(a.id) - place(b.id) || a.createdAt - b.createdAt)
   }, [byId, homes, hostId, remoteBotBackups, away, order])
+}
+
+/** Returns merged, deduplicated Bots across `hosts` in cross-host global order. */
+export function useGlobalBots(
+  hosts: readonly (string | null)[],
+  away: readonly string[],
+): GlobalSidebarBotEntry[] {
+  const byId = useBotsStore((s) => s.byId)
+  const homes = useBotsStore((s) => s.homes)
+  const remoteBotBackups = useConfigSyncStore((s) => s.state?.remoteBotBackups)
+  const globalOrder = useViewStore((s) => s.globalBotOrder)
+  const hostBotOrders = useViewStore((s) => s.botOrder)
+  return useMemo(
+    () =>
+      collectGlobalSidebarBots({
+        hosts,
+        away,
+        byId,
+        homes,
+        remoteBotBackups,
+        globalOrder,
+        hostBotOrders,
+        thisComputerKey: THIS_COMPUTER,
+      }),
+    [hosts, away, byId, homes, remoteBotBackups, globalOrder, hostBotOrders],
+  )
+}
+
+/** Subscribes to the live running session count across all online shown hosts' Bots. */
+export function useGlobalBotsRunningCount(
+  hosts: readonly (string | null)[],
+  away: readonly string[],
+): number {
+  const byId = useBotsStore((s) => s.byId)
+  const homes = useBotsStore((s) => s.homes)
+  const requestsById = useBotsStore((s) => s.requestsById)
+  const pendingMain = useBotsStore((s) => s.pendingMain)
+  const pendingChat = useBotsStore((s) => s.pendingChat)
+
+  const onlineBots = useMemo(() => {
+    const awaySet = new Set(away)
+    const bots: BotView[] = []
+    for (const hostId of hosts) {
+      if (hostId !== null && awaySet.has(hostId)) continue
+      bots.push(...visibleBotsForHost({ byId, homes, hostId, away: false }))
+    }
+    return bots
+  }, [hosts, away, byId, homes])
+
+  const pendingCount = useMemo(() => {
+    let count = 0
+    for (const bot of onlineBots) {
+      if (bot.paused) continue
+      if (
+        Boolean(pendingMain?.[bot.id]) ||
+        botChats(bot).some((chat) => !chat.archived && Boolean(pendingChat?.[chat.id]))
+      ) {
+        count++
+      }
+    }
+    return count
+  }, [onlineBots, pendingMain, pendingChat])
+
+  const sessionRunning = useSessionsStore(
+    (s) =>
+      countHostRunningBots({
+        bots: onlineBots,
+        sessionsById: s.byId,
+        requestsById,
+        away: false,
+        activeBotSessionsByBot: activeBotSessionsByBotId(s.byId),
+      }).runningSessions,
+  )
+  return Math.max(sessionRunning, pendingCount)
 }
 
 /** Subscribes to the live running session count for all Bots on `hostId`. */

@@ -682,6 +682,13 @@
       "byHost": "按电脑",
       "global": "全局顶部"
     },
+    "sidebarBots": {
+      "name": "Bot 位置",
+      "description": "显示全部电脑时，将 Bot 留在各自电脑下，或汇总到侧边栏顶部。",
+      "keywords": "侧边栏 Bot 位置 全局顶部 按电脑 置顶 电脑 顶部 多电脑 sidebar bots placement global host",
+      "byHost": "按电脑",
+      "global": "全局顶部"
+    },
     "sidebarPages": {
       "headingClassic": "侧边栏里的页面",
       "headingActivity": "活动栏里的页面",
