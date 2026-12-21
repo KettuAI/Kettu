@@ -54,7 +54,7 @@ interface ValueChoice {
 
 const AUTO_KEY = 'auto'
 
-function ValuePicker({
+export function ValuePicker({
   spec,
   value,
   other,

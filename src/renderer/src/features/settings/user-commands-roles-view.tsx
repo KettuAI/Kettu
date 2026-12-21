@@ -1,17 +1,88 @@
 // UI controls for Settings > Agents > Commands & Roles (D4).
 
 import { useEffect, useState } from 'react'
-import { Folder01Icon } from '@hugeicons/core-free-icons'
+import { ComputerTerminal01Icon, Folder01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { SetButton } from './controls'
 import { PlaceAction } from './places'
+import { ItemLine, Thing } from './rows'
 import './user-commands-roles.css'
 
 function shortPath(file: string): string {
   return file.replace(/^\/Users\/[^/]+|^\/home\/[^/]+|^[A-Za-z]:\\Users\\[^\\]+/, '~')
+}
+
+/** Compact single-row Custom commands card: icon tile, title, description, count, Open folder. */
+export function CommandsFolderRow() {
+  const { t } = useTranslation('settings')
+  const scope = useHostScope()
+  const data = scope.useMarketplaceStore((s) => s.commandsAndRoles)
+  const [expanded, setExpanded] = useState(false)
+
+  useEffect(() => {
+    const store = scope.useMarketplaceStore.getState()
+    if (!store.commandsAndRoles && !store.commandsAndRolesLoading) {
+      store.visitAuxiliary({ installed: true })
+    }
+  }, [scope.useMarketplaceStore])
+
+  const userCommands = (data?.commands ?? []).filter((item) => item.origin === 'user')
+  return (
+    <div className="k-user-cr-row">
+      <div className="ui-sg-row">
+        <Thing
+          mark={
+            <span className="k-user-cr__tile" aria-hidden>
+              <Icon icon={ComputerTerminal01Icon} size={16} />
+            </span>
+          }
+          name={t('agents.commandsAndRoles.commandsName')}
+        >
+          <ItemLine wrap>{t('agents.commandsAndRoles.commandsDescription')}</ItemLine>
+        </Thing>
+        <span className="ui-sg-control">
+          <span className="k-fact">
+            {userCommands.length > 0
+              ? t('agents.commandsAndRoles.commandsCount', { count: userCommands.length })
+              : t('agents.commandsAndRoles.none')}
+          </span>
+          {userCommands.length > 0 && (
+            <SetButton variant="ghost" size="sm" onClick={() => setExpanded((prev) => !prev)}>
+              {t(expanded ? 'agents.commandsAndRoles.hide' : 'agents.commandsAndRoles.show')}
+            </SetButton>
+          )}
+          {data?.commandsDir && !isWeb && (
+            <SetButton
+              variant="secondary"
+              size="sm"
+              icon={<Icon icon={Folder01Icon} size={13} />}
+              onClick={() => void scope.api.showItem(data.commandsDir)}
+            >
+              {t('agents.commandsAndRoles.openFolder')}
+            </SetButton>
+          )}
+        </span>
+      </div>
+      {expanded && userCommands.length > 0 && (
+        <div className="k-user-cr__expand">
+          <div className="k-user-cr__list">
+            {userCommands.map((cmd) => (
+              <div key={cmd.name} className="k-user-cr__item">
+                <div className="k-user-cr__text">
+                  <code>/{cmd.name}</code>
+                  <span>{cmd.description || shortPath(cmd.file)}</span>
+                </div>
+                {!isWeb && <PlaceAction path={cmd.file} icon />}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  )
 }
 
 export function CommandsFolderControl() {

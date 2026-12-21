@@ -751,7 +751,8 @@
       "toolbar": "工具栏",
       "sidebar": "侧边栏",
       "motion": "动态效果",
-      "fonts": "字体"
+      "fonts": "字体",
+      "text": "文字"
     },
     "zoom": {
       "name": "界面缩放",
@@ -799,6 +800,15 @@
         "cjkName": "代码中文字体",
         "cjkDescription": "代码块、行内代码、差异和编辑器用的可选中文字体，排在主代码字体之后；留空时按系统中文字体回退。"
       }
+    },
+    "text": {
+      "columns": {
+        "font": "字体",
+        "cjk": "中文字体",
+        "size": "大小"
+      },
+      "terminalLabel": "终端",
+      "sameAsCode": "跟代码一样"
     }
   },
   "terminal": {
@@ -1165,7 +1175,12 @@
       "portReady": "远程调试已开启",
       "installed": "已安装",
       "notInstalled": "未检测到",
-      "chromiumNote": "仅支持 Chrome、Edge、Brave、Arc、Dia、Vivaldi 等 Chromium 系浏览器；Firefox 与 Safari 可继续使用内置浏览器或下方“带来登录”。"
+      "chromiumNote": "仅支持 Chrome、Edge、Brave、Arc、Dia、Vivaldi 等 Chromium 系浏览器；Firefox 与 Safari 可继续使用内置浏览器或下方“带来登录”。",
+      "modeDescriptions": {
+        "builtin": "Kettu 独立内置浏览器窗口，Cookie 与登录态与日常浏览器隔离。",
+        "extension": "通过 Kettu 浏览器扩展直接操作你日常使用的 Chromium 浏览器标签页。",
+        "autoconnect": "通过内置远程调试通道直接连接 Chrome 144+。"
+      }
     },
     "externalSafety": {
       "isolateTabs": {
@@ -1652,7 +1667,8 @@
       "list_web": "{{host}} 上的",
       "sessions": "默认",
       "commandsAndRoles": "自定义命令",
-      "limits": "限额"
+      "limits": "额度用完时",
+      "default": "默认"
     },
     "order": {
       "name": "智能体顺序",
@@ -2500,6 +2516,24 @@
         "piExtensionRequired": "通过 Kettu 的 Pi 扩展接入（需 Pi 1.0 及以上）",
         "sideChatHiddenCopyOnly": "通过隐藏会话携带对话摘要副本回答",
         "zcodeMcpMinVersion": "需要 ZCode CLI 0.16.9 或更高版本"
+      },
+      "summarySimple": "{{supported}} 项支持 · {{unavailable}} 项不可用"
+    },
+    "runGroup": "运行",
+    "filesAndServersGroup": "文件与服务",
+    "models": {
+      "group": "模型",
+      "description": "选择模型菜单首页显示的模型、设置自动压缩窗口，并添加你自己的模型 ID。",
+      "customOnlyDescription": "为此智能体添加自定义或中转模型 ID。",
+      "columns": {
+        "model": "模型",
+        "menuHome": "菜单首页",
+        "autoCompact": "自动压缩窗口"
+      },
+      "customIds": {
+        "name": "你自己的模型 ID",
+        "description": "添加未出现在内置列表中的自定义或中转模型 ID。",
+        "addButton": "添加模型 ID…"
       }
     }
   },
@@ -2861,7 +2895,8 @@
       "storage": "云端存储",
       "storageUsed": "已用 {{used}}，共 {{limit}}",
       "storageChecking": "正在检查…",
-      "storageFull": "已满"
+      "storageFull": "已满",
+      "viewInAccount": "前往账号查看"
     },
     "account": {
       "name": "Cloudflare 账号",
@@ -4254,6 +4289,19 @@
         "disableOneOfflineBody": "其余中继照常连着，在线设备马上同步；不在线的 {{names}} 会继续试它，直到经其他中继或局域网连上。",
         "removeLastBody_other": "会删掉它的访问密钥；它是最后一个启用的中继，之后 {{count}} 台已配对设备只能在同一网络、经 VPN 或 SSH 直连。",
         "removeOfflineBody": "会删掉它的访问密钥；不在线的 {{names}} 会继续试它，直到经其他中继或局域网连上。"
+      },
+      "outgoing": {
+        "heading": "这台电脑去连别的电脑时",
+        "headingWeb": "这个浏览器连接时"
+      },
+      "overrides": {
+        "name": "按电脑覆盖",
+        "none": "配对电脑开启多个中继后可在这里单独设置。",
+        "allFollow_other": "全部 {{count}} 台电脑都跟随各自的中继顺序。",
+        "customized": "{{total}} 台电脑中有 {{count}} 台用了单独设置。",
+        "manage_other": "{{count}} 台电脑",
+        "dialogTitle": "按电脑覆盖中继路线",
+        "dialogDescription": "当配对电脑开启了多个中继时，可以覆盖这台电脑连接它们的方式。"
       }
     },
     "discoverable": {
@@ -4662,7 +4710,9 @@
       "keepsSessions": "这些智能体的会话，仍可查看",
       "keepsConfig": "你自己的登录和配置目录",
       "keepsAll": "你自己的程序、登录和配置目录"
-    }
+    },
+    "updateAvailable": "有新版本 {{version}}",
+    "updateAvailableGeneric": "有新版本"
   },
   "memory": {
     "keywords": "记忆 记住 忘掉 笔记 偏好 全局 项目 memory remember forget notes global project",
@@ -6046,7 +6096,8 @@
       "general": "通用",
       "sessions": "会话",
       "composer": "输入框",
-      "terminal": "终端"
+      "terminal": "终端",
+      "inApp": "应用内"
     },
     "global": {
       "groupDescription": "在任意应用界面下均生效，默认关闭以避免抢占系统或其他工具热键。",
@@ -6152,7 +6203,12 @@
       "conflictBuiltin": "与内置快捷键“{{name}}”冲突，请改用其他按键。",
       "conflictStopShortcut": "与 Computer use 紧急停止快捷键冲突，请改用其他按键。",
       "conflictToggleWindow": "与全局“呼出或隐藏 Kettu”快捷键冲突，请改用其他按键。"
-    }
+    },
+    "filterPlaceholder": "筛选快捷键…",
+    "fixedHint": "固定的快捷键，不能改",
+    "noMatch": "没有匹配的快捷键。",
+    "sendKeyNote": "发送与换行跟随输入框偏好。",
+    "sendKeyLink": "对话 › 输入框"
   },
   "systemPermissions": {
     "on": "已开启",
@@ -6175,7 +6231,31 @@
   },
   "permissions": {
     "groups": {
-      "agents": "智能体"
+      "agents": "智能体",
+      "alwaysAllow": "始终允许"
+    },
+    "alwaysAllow": {
+      "none": "暂无",
+      "sites": {
+        "name": "网站",
+        "description": "智能体无需询问即可打开的网站，以及已记住的链接打开方式。"
+      },
+      "devices": {
+        "name": "模拟器与设备",
+        "description": "智能体可始终控制的手机、模拟器与仿真器。"
+      },
+      "apps": {
+        "name": "应用",
+        "description": "智能体无需每次确认即可控制的桌面应用。"
+      },
+      "artifacts": {
+        "name": "产物页面权限",
+        "description": "已获准读取项目文件或调用智能体的产物页面。"
+      },
+      "projectConfig": {
+        "name": "项目配置",
+        "description": "已授权加载本地设置、钩子、技能与 MCP 服务器的项目文件夹。"
+      }
     }
   },
   "storage": {

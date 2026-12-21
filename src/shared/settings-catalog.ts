@@ -366,7 +366,7 @@ function userFont(role: UserFontRole): CatalogEntry {
   return {
     section: 'appearance',
     row: `font-${role}`,
-    group: 'appearance.groups.fonts',
+    group: 'appearance.groups.text',
     name: `appearance.fonts.${role}.name`,
     description: `appearance.fonts.${role}.description`,
     keywords: 'appearance.fonts.keywords',
@@ -391,7 +391,7 @@ function userCjkFont(role: UserFontRole): CatalogEntry {
   return {
     section: 'appearance',
     row: `font-${role}-cjk`,
-    group: 'appearance.groups.fonts',
+    group: 'appearance.groups.text',
     name: `appearance.fonts.${role}.cjkName`,
     description: `appearance.fonts.${role}.cjkDescription`,
     keywords: 'appearance.fonts.cjkKeywords',
@@ -576,7 +576,7 @@ const ENTRIES = {
   'general.default-agent': {
     section: 'agents',
     row: 'default-agent',
-    group: 'agents.groups.sessions',
+    group: 'agents.groups.default',
     name: 'general.defaultAgent.name',
     description: 'general.defaultAgent.description',
     part: 'host',
@@ -720,7 +720,7 @@ const ENTRIES = {
   'general.light-model': {
     section: 'agents',
     row: 'light-model',
-    group: 'agents.groups.sessions',
+    group: 'agents.groups.default',
     name: 'general.lightModel.name',
     description: 'general.lightModel.description',
     keywords: 'general.lightModel.keywords',
@@ -1202,7 +1202,7 @@ const ENTRIES = {
   'appearance.zoom': {
     section: 'appearance',
     row: 'zoom',
-    group: 'appearance.groups.scale',
+    group: 'appearance.groups.text',
     name: 'appearance.zoom.name',
     description: 'appearance.zoom.description',
     params: (platform) =>
@@ -1222,7 +1222,7 @@ const ENTRIES = {
   'appearance.text-size': {
     section: 'appearance',
     row: 'text-size',
-    group: 'appearance.groups.scale',
+    group: 'appearance.groups.text',
     name: 'appearance.textSize.name',
     description: 'appearance.textSize.description',
     keywords: 'appearance.textSize.keywords',
@@ -1238,7 +1238,7 @@ const ENTRIES = {
   'appearance.code-size': {
     section: 'appearance',
     row: 'code-size',
-    group: 'appearance.groups.scale',
+    group: 'appearance.groups.text',
     name: 'appearance.codeSize.name',
     description: 'appearance.codeSize.description',
     keywords: 'appearance.codeSize.keywords',
@@ -1415,7 +1415,7 @@ const ENTRIES = {
   'appearance.reduce-motion': {
     section: 'appearance',
     row: 'reduce-motion',
-    group: 'appearance.groups.motion',
+    group: 'appearance.groups.theme',
     name: 'appearance.reduceMotion.name',
     description: {
       mac: 'appearance.reduceMotion.description',
@@ -2057,9 +2057,9 @@ const ENTRIES = {
     on: (ctx) => ctx.desktop && ctx.cloud,
   },
   'hosts.relay-nodes': {
-    section: 'hosts',
+    section: 'remote',
     row: 'relay-nodes',
-    group: 'hosts.relayNodes.group',
+    group: 'remote.relay.group',
     name: 'hosts.relayNodes.group',
     description: 'hosts.relayNodes.description',
     keywords: 'hosts.relayNodes.keywords',
@@ -2254,9 +2254,9 @@ const ENTRIES = {
     ...flag('thread', 'confirmLinks', (file) => file.thread.confirmLinks),
   },
   'browser.remembered-sites': {
-    section: 'browser',
+    section: 'permissions',
     row: 'remembered-sites',
-    group: 'browser.groups.links',
+    group: 'permissions.groups.alwaysAllow',
     name: 'browser.rememberedSites.name',
     description: 'browser.rememberedSites.description',
     keywords: 'browser.rememberedSites.keywords',
@@ -2287,7 +2287,7 @@ const ENTRIES = {
   'browser.allowed-sites': {
     section: 'permissions',
     row: 'allowed-sites',
-    group: 'browser.groups.allowedSites',
+    group: 'permissions.groups.alwaysAllow',
     name: 'browser.allowedSites.name',
     description: 'browser.allowedSites.description',
     keywords: 'browser.allowedSites.keywords',
@@ -2820,11 +2820,11 @@ const ENTRIES = {
     kind: 'info',
   },
   'agents.workflow-custom-models': {
-    section: 'workflows',
+    section: 'agents',
     row: 'workflow-custom-models',
-    group: 'agents.workflow.group',
-    name: 'agents.workflow.customModels.name',
-    description: 'agents.workflow.customModels.description',
+    group: 'agents.models.group',
+    name: 'agents.models.customIds.name',
+    description: 'agents.models.customIds.description',
     keywords: 'agents.workflow.keywords',
     part: 'host',
     kind: 'info',
@@ -3288,16 +3288,6 @@ const ENTRIES = {
   },
 
   // ---- Artifacts
-  'artifacts.builtin-mcp': {
-    section: 'artifacts',
-    row: 'builtin-mcp',
-    group: 'artifacts.builtinMcp.group',
-    name: 'artifacts.builtinMcp.name',
-    description: 'artifacts.builtinMcp.description',
-    keywords: 'artifacts.builtinMcp.keywords',
-    part: 'host',
-    kind: 'action',
-  },
   'artifacts.document-project-files': {
     section: 'artifacts',
     row: 'document-project-files',
@@ -3388,9 +3378,9 @@ const ENTRIES = {
     get: (file) => file.terminal.shellPath ?? null,
   },
   'terminal.font-family': {
-    section: 'terminal',
+    section: 'appearance',
     row: 'font-family',
-    group: 'sections.terminal',
+    group: 'appearance.groups.text',
     name: 'terminal.fontFamily.name',
     description: 'terminal.fontFamily.description',
     keywords: 'terminal.fontFamily.keywords',
@@ -3405,9 +3395,9 @@ const ENTRIES = {
     }),
   },
   'terminal.font-size': {
-    section: 'terminal',
+    section: 'appearance',
     row: 'font-size',
-    group: 'sections.terminal',
+    group: 'appearance.groups.text',
     name: 'terminal.fontSize.name',
     description: 'terminal.fontSize.description',
     part: 'desktop',
@@ -3663,7 +3653,7 @@ const ENTRIES = {
   'remote.discoverable': {
     section: 'remote',
     row: 'discoverable',
-    group: 'remote.groups.permissions',
+    group: 'remote.switch',
     name: 'remote.discoverable.name',
     description: 'remote.discoverable.description',
     keywords: 'remote.discoverable.keywords',

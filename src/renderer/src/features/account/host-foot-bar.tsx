@@ -1,10 +1,5 @@
 import { useCallback, useState, type KeyboardEvent, type ReactNode } from 'react'
-import {
-  ComputerAddIcon,
-  DashboardSquare01Icon,
-  Layers01Icon,
-  UnfoldMoreIcon,
-} from '@hugeicons/core-free-icons'
+import { DashboardSquare01Icon, Layers01Icon, UnfoldMoreIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { workspaceFilterOf } from '@shared/host-workspaces'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
@@ -25,7 +20,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { switchHost } from '@renderer/stores/host-switch'
 import { useHostsStore, useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { openSettings, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
+import { THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
 import {
   buildDesktopHostMenuPlan,
   resolveDesktopSwitcherState,
@@ -314,19 +309,6 @@ function HostMenu({
       )
     }
   }
-  rows.push(
-    <span key="sep-add" className="kettu-host-menu__sep" role="separator" />,
-    <MenuRow
-      key="add"
-      icon={<Glyph icon={ComputerAddIcon} size={15} />}
-      name={t('account.addHost')}
-      faint
-      onSelect={() => {
-        close()
-        openSettings('hosts')
-      }}
-    />,
-  )
 
   return (
     <div

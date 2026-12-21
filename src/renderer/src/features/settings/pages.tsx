@@ -2,6 +2,8 @@ import { useMemo, type ReactNode } from 'react'
 import {
   ComputerPhoneSyncIcon,
   ComputerTerminal01Icon,
+  Cursor01Icon,
+  Globe02Icon,
   HardDriveIcon,
   LayoutLeftIcon,
   SquareLock02Icon,
@@ -12,11 +14,11 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { useHostContext } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { openSettingsItem, type SettingsSection } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import type { SettingId } from '@shared/settings-catalog'
 import { useAdvancedSection } from './advanced-section'
-import { ArtifactsBuiltinMcpControl } from './artifacts-section'
 import { useComputerUseSection } from './computer-section'
 import { useDevicesSection } from './devices-section'
 import { useMemorySection } from './memory-section'
@@ -290,6 +292,9 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
   const artifacts = useArtifactsSection()
   const sharing = useSharingSection()
   const advanced = useAdvancedSection()
+  const rememberedSiteCount = useSettingsStore(
+    (s) => Object.keys(s.settings.thread.alwaysOpenIn).length,
+  )
 
   return useMemo(() => {
     const group = (
@@ -329,7 +334,10 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
 
     const isLayoutRow = (row: RowDef) => row.group?.id === 'sidebar' || row.group?.id === 'toolbar'
 
-    const trayRow = take(general, ['tray-icon'])
+    const trayRow = take(general, ['tray-icon']).map((row) => ({
+      ...row,
+      searchOnly: true,
+    }))
     const trayStyle = appearance.rows.find((r) => r.id === 'tray-icon-style')
     const appearancePage: SectionDef = {
       ...appearance,
@@ -397,9 +405,8 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       ],
     }
 
-    // Pushing sync through the relay to devices online is set with the other ways to reach them.
+    // Pushing sync through the relay is controlled inside Remote control › Relay.
     const isRelayPush = (row: RowDef) => row.id === 'relay-push' && row.group?.id === 'backend'
-    const relayPush = sync.rows.filter(isRelayPush)
     const syncPage: SectionDef = { ...sync, rows: sync.rows.filter((row) => !isRelayPush(row)) }
 
     const storageGroup = group('cloud-storage', t('account.groups.storage'))
@@ -432,9 +439,12 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       showSync ? [syncPage] : [],
     )
 
+    const isBrowserSiteRow = (row: RowDef) =>
+      row.id === 'allowed-sites' || row.id.startsWith('site-') || row.id === 'remembered-sites'
+
     const browserPage: SectionDef = {
       ...browser,
-      rows: without(browser, ['proxy', 'allowed-sites']),
+      rows: browser.rows.filter((row) => row.id !== 'proxy' && !isBrowserSiteRow(row)),
     }
 
     // ---- The host's
@@ -445,24 +455,17 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         description: remote.description,
         icon: ComputerPhoneSyncIcon,
       },
-      [
-        ...part(remote),
-        // What this client connects to: another host's page leaves it out.
-        ...here(showSync ? under(group('sync-push', t('sections.sync')), relayPush) : []),
-      ],
+      part(remote),
       [remote],
     )
 
+    const defaultGroup = group('sessions', t('agents.groups.default'))
     const limits = group('limits', t('agents.groups.limits'))
     const started = agents.rows.find((r) => r.id === 'started-working')?.group
-    const agentRows = agents.rows.filter(
-      (r) =>
-        !r.id.startsWith('workflow-') &&
-        !r.id.startsWith('bots-') &&
-        r.id !== 'strict-permissions' &&
-        r.id !== 'agent-passwords' &&
-        r.id !== 'continue-after-limit',
-    )
+    const agentListRows = agents.rows.filter((r) => r.group?.id === 'agents')
+    const startedRows = agents.rows.filter((r) => r.id.startsWith('started-'))
+    const idleRows = agents.rows.filter((r) => r.group?.id === 'idle')
+    const userCommandsRows = agents.rows.filter((r) => r.id === 'user-commands')
     const agentsPage = joined(
       {
         id: 'agents',
@@ -472,15 +475,16 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         ...(agents.footer ? { footer: agents.footer } : {}),
       },
       [
-        ...agentRows.flatMap((row) =>
-          row.id === 'started-unarchived' && started
-            ? [row, ...under(started, take(conversation, ['auto-archive-finished-sessions']))]
-            : [row],
-        ),
+        ...agentListRows,
+        ...under(defaultGroup, take(agents, ['default-agent', 'light-model'])),
+        ...startedRows,
+        ...(started ? under(started, take(conversation, ['auto-archive-finished-sessions'])) : []),
         ...under(limits, [
           ...take(agents, ['continue-after-limit']),
           ...take(conversation, ['auto-switch-account-on-limit']),
         ]),
+        ...idleRows,
+        ...userCommandsRows,
       ],
       [agents],
     )
@@ -518,6 +522,116 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       [git, terminal],
     )
 
+    const allowedAppsRows = computerUse.rows.filter((row) => row.group?.id === 'allowed-apps')
+    const allowedAppsCount = allowedAppsRows.filter((row) => row.id.startsWith('app-')).length
+    const allowedAppsPage: SectionDef = {
+      id: 'always-allow-apps' as SectionDef['id'],
+      title: t('permissions.alwaysAllow.apps.name'),
+      description: t('permissions.alwaysAllow.apps.description'),
+      icon: Cursor01Icon,
+      rows: allowedAppsRows,
+    }
+
+    const browserAllowedSiteRows = browser.rows.filter(
+      (row) => row.id === 'allowed-sites' || row.id.startsWith('site-'),
+    )
+    const browserRememberedRows = take(browser, ['remembered-sites'])
+    const allowedSitesCount =
+      (isWeb ? 0 : browserAllowedSiteRows.filter((row) => row.id.startsWith('site-')).length) +
+      rememberedSiteCount
+    const allowedSitesPage: SectionDef = {
+      id: 'always-allow-sites' as SectionDef['id'],
+      title: t('permissions.alwaysAllow.sites.name'),
+      description: t('permissions.alwaysAllow.sites.description'),
+      icon: Globe02Icon,
+      rows: [
+        ...(isWeb ? [] : browserAllowedSiteRows),
+        ...(browserRememberedRows.length > 0
+          ? browserRememberedRows
+          : isWeb
+            ? [
+                {
+                  id: 'remembered-sites',
+                  setting: 'browser.remembered-sites',
+                  group: group('remembered-sites', t('browser.rememberedSites.name')),
+                  layout: 'custom' as const,
+                  render: () => <p className="ui-ss-empty">{t('permissions.alwaysAllow.none')}</p>,
+                } satisfies RowDef,
+              ]
+            : []),
+      ],
+    }
+
+    const allowedDevicesCount = devices.rows.filter((row) => row.id.startsWith('device-')).length
+    const allowedDevicesPage: SectionDef = {
+      ...devices,
+      id: 'always-allow-devices' as SectionDef['id'],
+      title: t('permissions.alwaysAllow.devices.name'),
+      description: t('permissions.alwaysAllow.devices.description'),
+    }
+
+    const artifactConsentRows = without(artifacts, ['document-project-files'])
+    const artifactConsentsCount = artifactConsentRows.filter((row) =>
+      row.id.startsWith('consent-'),
+    ).length
+    const artifactConsentsPage: SectionDef = {
+      ...artifacts,
+      id: 'always-allow-artifacts' as SectionDef['id'],
+      title: t('permissions.alwaysAllow.artifacts.name'),
+      description: t('permissions.alwaysAllow.artifacts.description'),
+      rows: artifactConsentRows,
+    }
+
+    const projectConfigCount = projectConfig.rows.filter((row) => !row.searchOnly).length
+    const projectConfigPage: SectionDef = {
+      ...projectConfig,
+      id: 'always-allow-project-config' as SectionDef['id'],
+      title: t('permissions.alwaysAllow.projectConfig.name'),
+      description: t('permissions.alwaysAllow.projectConfig.description'),
+    }
+
+    const alwaysAllowGroup = group('always-allow', t('permissions.groups.alwaysAllow'))
+    const alwaysAllowRow = (
+      id: string,
+      setting: SettingId,
+      target: SectionDef,
+      count: number,
+      localOnly?: boolean,
+    ): RowDef => ({
+      id,
+      setting,
+      group: alwaysAllowGroup,
+      ...(localOnly ? { here: true } : {}),
+      layout: 'custom',
+      item: {
+        name: target.title,
+        description: target.description,
+      },
+      open: () => openSettingsItem('permissions', target.id),
+      render: () => (
+        <ItemRow
+          item={id}
+          label={target.title}
+          tile={<Icon icon={target.icon} size={18} />}
+          name={target.title}
+          right={
+            <span className="k-always-allow-count k-num">
+              {count > 0 ? count : t('permissions.alwaysAllow.none')}
+            </span>
+          }
+          onOpen={() => openSettingsItem('permissions', target.id)}
+        >
+          {target.description && <ItemLine wrap>{target.description}</ItemLine>}
+        </ItemRow>
+      ),
+    })
+
+    const computerUseMainRows = computerUse.rows.filter(
+      (row) =>
+        row.group?.id !== 'allowed-apps' &&
+        !(systemPermissions && (row.id === 'accessibility' || row.id === 'screen-recording')),
+    )
+
     const permissionsPage = joined(
       {
         id: 'permissions',
@@ -536,20 +650,11 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
               headed(systemPermissions.rows, 'system', systemPermissions.title),
             )
           : []),
-        ...part(
-          computerUse,
-          headed(
-            // A Mac lists its permissions once, above.
-            without(computerUse, systemPermissions ? ['accessibility', 'screen-recording'] : []),
-            'computer-use',
-            computerUse.title,
-          ),
-        ),
+        ...part(computerUse, headed(computerUseMainRows, 'computer-use', computerUse.title)),
         ...under(
           group('agents', t('permissions.groups.agents')),
           take(agents, ['agent-passwords']),
         ),
-        ...part(projectConfig),
         ...under(group('bot-mcp-tools', t('botMcpTools.group')), [
           {
             id: 'bot-mcp-tools',
@@ -558,11 +663,52 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
             render: () => <BotMcpToolGrants />,
           },
         ]),
-        ...here(take(browser, ['allowed-sites'])),
-        ...here(part(devices)),
-        ...part(artifacts, without(artifacts, ['document-project-files'])),
+        alwaysAllowRow(
+          'always-allow-sites',
+          'browser.allowed-sites',
+          allowedSitesPage,
+          allowedSitesCount,
+          true,
+        ),
+        alwaysAllowRow(
+          'always-allow-devices',
+          'devices.allowed-devices',
+          allowedDevicesPage,
+          allowedDevicesCount,
+          true,
+        ),
+        alwaysAllowRow(
+          'always-allow-apps',
+          'computer-use.allowed-apps',
+          allowedAppsPage,
+          allowedAppsCount,
+        ),
+        alwaysAllowRow(
+          'always-allow-artifacts',
+          'artifacts.page-permissions',
+          artifactConsentsPage,
+          artifactConsentsCount,
+        ),
+        alwaysAllowRow(
+          'always-allow-project-config',
+          'project-config.permissions',
+          projectConfigPage,
+          projectConfigCount,
+        ),
+        ...here(pageRows('permissions', allowedSitesPage)),
+        ...here(pageRows('permissions', allowedDevicesPage)),
+        ...pageRows('permissions', allowedAppsPage),
+        ...pageRows('permissions', artifactConsentsPage),
+        ...pageRows('permissions', projectConfigPage),
       ],
       [systemPermissions, computerUse, projectConfig, devices, artifacts],
+      [
+        allowedSitesPage,
+        allowedDevicesPage,
+        allowedAppsPage,
+        artifactConsentsPage,
+        projectConfigPage,
+      ],
     )
 
     const artifactsPage = joined(
@@ -572,16 +718,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         description: t('pages.artifactsSection'),
         icon: artifacts.icon,
       },
-      [
-        {
-          id: 'builtin-mcp',
-          setting: 'artifacts.builtin-mcp',
-          group: { id: 'builtin-mcp', label: t('artifacts.builtinMcp.group') },
-          render: () => <ArtifactsBuiltinMcpControl />,
-        },
-        ...take(artifacts, ['document-project-files']),
-        ...part(sharing),
-      ],
+      [...take(artifacts, ['document-project-files']), ...part(sharing)],
       [artifacts, sharing],
     )
 
@@ -706,5 +843,6 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     artifacts,
     sharing,
     advanced,
+    rememberedSiteCount,
   ])
 }

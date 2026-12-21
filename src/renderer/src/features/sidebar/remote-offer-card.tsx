@@ -4,7 +4,7 @@ import type { RemoteOffer } from '@shared/remote/discovery'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { CardButton } from '@renderer/features/updates/update-parts'
 import { NoticeCard } from '@renderer/features/updates/update-notice'
-import { openSettings } from '@renderer/stores/view'
+import { openSettingsRow } from '@renderer/stores/view'
 
 const ICONS = {
   ios: SmartPhone01Icon,
@@ -16,33 +16,34 @@ const ICONS = {
 } as const
 
 /**
- * Another client of the account signed in while this computer's remote access is off: asks
- * once whether to turn it on, so that client can ask to use this computer.
+ * Another client of the account signed in while this computer's remote access is off: points to
+ * Settings › Remote control instead of toggling remote access inline.
  */
 export function RemoteOfferCard({ offer }: { offer: RemoteOffer }) {
   const { t } = useTranslation('sidebar')
   const name = offer.name || t(`remoteOffer.kind.${offer.kind}`)
   const text = t('remoteOffer.text', { name })
-  const answer = (turnOn: boolean) =>
+  const dismiss = () =>
     window.kettu.remote
-      .answerOffer(offer.clientId, turnOn)
-      .then(() => {
-        if (turnOn) openSettings('remote')
-      })
-      .catch((error: unknown) => console.error('Could not answer the remote access offer', error))
+      .answerOffer(offer.clientId, false)
+      .catch((error: unknown) => console.error('Could not dismiss the remote access offer', error))
+  const openRemoteSettings = () => {
+    void dismiss()
+    openSettingsRow('remote', null, 'remote')
+  }
   return (
     <NoticeCard
       icon={<Glyph icon={ICONS[offer.kind]} size={14} className="text-(--shell-muted)" />}
       text={text}
       label={text}
       detail={t('remoteOffer.detail')}
-      onOpen={() => openSettings('remote')}
+      onOpen={openRemoteSettings}
       action={
-        <CardButton primary onClick={() => void answer(true)}>
-          {t('remoteOffer.turnOn')}
+        <CardButton primary onClick={openRemoteSettings}>
+          {t('remoteOffer.openSettings')}
         </CardButton>
       }
-      onCancel={() => void answer(false)}
+      onCancel={() => void dismiss()}
       cancelLabel={t('remoteOffer.notNow')}
     />
   )

@@ -467,6 +467,7 @@
     "description_web": "Kettu counts the tokens of every turn it runs from now on. To include what the agents used before, and in a terminal, count from their logs on {{host}}.",
     "fromComputer": "Count usage on this computer",
     "fromComputer_web": "Count usage on {{host}}",
+    "openSettings": "Open Settings",
     "waiting": "Kettu counts the tokens of every turn it runs from now on."
   },
   "error": {

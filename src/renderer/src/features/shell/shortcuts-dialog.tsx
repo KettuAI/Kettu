@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Search01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { isCustomizableShortcutId, isCustomizedShortcut } from '@shared/shortcuts'
 import { Button } from '@renderer/components/ui/button'
 import {
   Dialog,
@@ -10,7 +11,8 @@ import {
   DialogTitle,
 } from '@renderer/components/ui/dialog'
 import { Kbd } from '@renderer/components/ui/kbd'
-import { isWeb } from '@renderer/lib/platform'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { isMac, isWeb, platform } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSettings, showShortcuts, useViewStore } from '@renderer/stores/view'
 import { keyCaps, shortcutList, type Shortcut, type ShortcutGroupName } from './shortcuts'
@@ -94,32 +96,59 @@ export function ShortcutsDialog() {
 }
 
 function ShortcutGroup({ group, rows }: { group: ShortcutGroupName; rows: Shortcut[] }) {
-  const { t } = useTranslation('shell')
+  const { t } = useTranslation(['shell', 'settings'])
+  const overrides = useSettingsStore((s) => s.settings.shortcuts?.overrides)
   const mine = rows.filter((row) => row.group === group)
   if (mine.length === 0) return null
   return (
-    <section aria-label={t(`shortcuts.groups.${group}`)} className="flex flex-col">
+    <section aria-label={t(`shell:shortcuts.groups.${group}`)} className="flex flex-col">
       <h3 className="mb-1 text-small font-semibold text-tertiary">
-        {t(`shortcuts.groups.${group}`)}
+        {t(`shell:shortcuts.groups.${group}`)}
       </h3>
       <dl className="flex flex-col">
-        {mine.map((row) => (
-          <div
-            key={`${row.group}:${row.action}`}
-            className="flex h-7.5 items-center gap-4 border-b border-border-soft"
-          >
-            <dt className="min-w-0 flex-1 truncate text-control text-foreground">
-              {t(`shortcuts.${row.action}`)}
-            </dt>
-            <dd className="flex shrink-0 gap-0.75">
-              {keyCaps(row.keys).map((cap, i) => (
-                <Kbd key={i} className="h-5.5 min-w-5.5 rounded-tile px-1.5 text-small font-medium">
-                  {cap}
-                </Kbd>
-              ))}
-            </dd>
-          </div>
-        ))}
+        {mine.map((row) => {
+          const editable = isCustomizableShortcutId(row.action) || row.action === 'toggleWindow'
+          const customized =
+            isCustomizableShortcutId(row.action) &&
+            isCustomizedShortcut(row.action, overrides, platform)
+          const caps = keyCaps(row.keys)
+          return (
+            <div
+              key={`${row.group}:${row.action}`}
+              className="flex h-7.5 items-center gap-4 border-b border-border-soft"
+            >
+              <dt className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-control text-foreground">
+                {customized && (
+                  <span className="size-1.5 shrink-0 rounded-full bg-(--control-on)" aria-hidden />
+                )}
+                <span className="truncate">{t(`shell:shortcuts.${row.action}`)}</span>
+              </dt>
+              <dd className="flex shrink-0 items-center gap-0.75">
+                {editable ? (
+                  caps.map((cap, i) => (
+                    <Kbd
+                      key={i}
+                      className="h-5.5 min-w-5.5 rounded-tile px-1.5 text-small font-medium"
+                    >
+                      {cap}
+                    </Kbd>
+                  ))
+                ) : (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <span className="font-mono text-small text-tertiary">
+                          {caps.join(isMac ? '' : '+')}
+                        </span>
+                      }
+                    />
+                    <TooltipContent>{t('settings:shortcuts.fixedHint')}</TooltipContent>
+                  </Tooltip>
+                )}
+              </dd>
+            </div>
+          )
+        })}
       </dl>
     </section>
   )

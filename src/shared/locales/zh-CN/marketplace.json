@@ -4192,7 +4192,8 @@
     "body": "工作流、Bot 头像包以及发布到 Kettu 的其他项目来自 Kettu 目录。",
     "bodyDiscover": "工作流、Bot 头像包以及发布到 Kettu 的其他项目来自 Kettu 目录。来自 GitHub 的技能与 MCP Registry 的服务器仍照常显示在下方。",
     "privacy": "仅限只读。无需账号，也不发送任何能识别你或这台电脑的信息。",
-    "turnOn": "开启"
+    "turnOn": "开启",
+    "openSettings": "前往设置开启"
   },
   "yourListings": {
     "signedOutSubtitle": "以你自己的名义分享技能、插件、工作流、主题或头像包。",

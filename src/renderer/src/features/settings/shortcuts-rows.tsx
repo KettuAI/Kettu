@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { ArrowTurnBackwardIcon, Cancel01Icon, Search01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
+  CUSTOMIZABLE_SHORTCUT_MAP,
   eventToShortcut,
   findShortcutConflict,
   findToggleWindowConflict,
   formatShortcutForPlatform,
+  isCustomizableShortcutId,
   isCustomizedShortcut,
   resolveShortcut,
   shortcutKeyCapsForPlatform,
@@ -14,17 +17,24 @@ import {
   withShortcutOverride,
   type CustomizableShortcutDef,
   type CustomizableShortcutId,
+  type Shortcut,
   type ShortcutConflict,
+  type ShortcutGroupName,
   type ToggleWindowShortcutStatus,
 } from '@shared/shortcuts'
+import { Icon } from '@renderer/components/affect/app-shell'
 import { Kbd, KbdGroup } from '@renderer/components/ui/kbd'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { keyCaps, shortcutList } from '@renderer/features/shell/shortcuts'
 import { errorMessage } from '@renderer/lib/host'
 import { isMac, isWeb, platform } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { openSettingsRow } from '@renderer/stores/view'
 import { ControlError, Pill, SetButton } from './controls'
+import { FlashMark, RowGroup } from './rows'
 
-/** 将冲突对象格式化为面向用户的清晰双语提示。 */
+/** Formats a conflict object into a user-facing localized message. */
 function conflictLabel(
   conflict: ShortcutConflict,
   tSettings: ReturnType<typeof useTranslation<'settings'>>['t'],
@@ -56,6 +66,8 @@ function ShortcutRecorderButton({
   actionId,
   ariaLabel,
   recording,
+  conflict,
+  customized,
   busy,
   onToggle,
   onCancel,
@@ -65,6 +77,8 @@ function ShortcutRecorderButton({
   actionId: string
   ariaLabel: string
   recording: boolean
+  conflict?: boolean
+  customized?: boolean
   busy: boolean
   onToggle: () => void
   onCancel: () => void
@@ -85,6 +99,9 @@ function ShortcutRecorderButton({
       disabled={busy}
       data-shortcut-recorder={recording ? 'recording' : 'idle'}
       data-shortcut-action={actionId}
+      data-recording={recording || undefined}
+      data-conflict={conflict || undefined}
+      data-customized={customized || undefined}
       aria-label={ariaLabel}
       title={recording ? t('shortcuts.recordingHint') : t('shortcuts.clickToRecord')}
       onClick={onToggle}
@@ -92,22 +109,55 @@ function ShortcutRecorderButton({
       onBlur={() => {
         if (recording) onCancel()
       }}
-      className={cn(
-        'flex h-7 items-center rounded-md border border-transparent px-1.5 outline-none transition-colors focus-ring hover:bg-(--bg-hover)',
-        recording && 'border-(--control-on) bg-(--bg-selected)',
-      )}
+      className="k-sc-btn"
     >
-      {recording ? (
-        <span className="px-1 text-small text-foreground">{t('shortcuts.recording')}</span>
-      ) : (
-        children
-      )}
+      {recording ? <span className="k-sc-btn__rec">{t('shortcuts.recording')}</span> : children}
     </button>
   )
 }
 
-/** 单行快捷键录制控件：支持点击录制、合法性校验、冲突检测与单项恢复默认。 */
-export function ShortcutRecorderControl({
+/** Compact inline filter input for the In-app shortcuts group header. */
+export function ShortcutsFilterInput({
+  value,
+  onChange,
+}: {
+  value: string
+  onChange: (next: string) => void
+}) {
+  const { t } = useTranslation('settings')
+  return (
+    <label className="k-sc-filter">
+      <Icon icon={Search01Icon} size={13} />
+      <input
+        type="search"
+        value={value}
+        placeholder={t('shortcuts.filterPlaceholder')}
+        aria-label={t('shortcuts.filterPlaceholder')}
+        onChange={(event) => onChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && value) {
+            event.preventDefault()
+            event.stopPropagation()
+            onChange('')
+          }
+        }}
+      />
+      {value && (
+        <button
+          type="button"
+          className="k-sc-filter__clear"
+          aria-label={t('page.clearSearch')}
+          onClick={() => onChange('')}
+        >
+          <Icon icon={Cancel01Icon} size={10} />
+        </button>
+      )}
+    </label>
+  )
+}
+
+/** Single-line editable shortcut row inside the two-column cheat sheet. */
+function EditableShortcutRow({
   def,
   recording,
   persistedConflict,
@@ -222,50 +272,197 @@ export function ShortcutRecorderControl({
   const defaultDisplay = formatShortcutForPlatform(def.defaultKeys, platform)
   const alertText =
     message ?? (persistedConflict ? conflictLabel(persistedConflict, t, tShell) : null)
+  const name = t(`shortcuts.items.${def.id}.name`)
+  const description = t(`shortcuts.items.${def.id}.description`)
 
   return (
-    <div className="flex flex-col items-end gap-1">
-      <div className="flex items-center gap-2">
-        {persistedConflict && !recording && (
-          <Pill tone="warning">{t('shortcuts.conflictBadge')}</Pill>
-        )}
-        {customized && !recording && (
-          <SetButton
-            variant="ghost"
-            size="sm"
-            disabled={busy}
-            title={t('shortcuts.resetOneTitle', { shortcut: defaultDisplay })}
-            onClick={resetOne}
+    <div
+      data-setting-row={`shortcut-${def.id}`}
+      className="k-row k-sc-item"
+      data-conflict={alertText ? '' : undefined}
+    >
+      <FlashMark id={`shortcut-${def.id}`} />
+      <div className="k-sc-row">
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <span className="k-sc-name">
+                {customized && <span className="k-sc-dot" aria-hidden />}
+                <span className="truncate">{name}</span>
+              </span>
+            }
+          />
+          <TooltipContent>{description}</TooltipContent>
+        </Tooltip>
+        <span className="k-sc-end">
+          {customized && !recording && (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    disabled={busy}
+                    className="k-sc-reset-icon"
+                    aria-label={t('shortcuts.resetOneTitle', { shortcut: defaultDisplay })}
+                    onClick={resetOne}
+                  >
+                    <Icon icon={ArrowTurnBackwardIcon} size={13} />
+                  </button>
+                }
+              />
+              <TooltipContent>
+                {t('shortcuts.resetOneTitle', { shortcut: defaultDisplay })}
+              </TooltipContent>
+            </Tooltip>
+          )}
+          <ShortcutRecorderButton
+            actionId={def.id}
+            ariaLabel={t('shortcuts.change', { name })}
+            recording={recording}
+            conflict={Boolean(alertText)}
+            customized={customized}
+            busy={busy}
+            onToggle={() => {
+              setMessage(null)
+              onRecordingChange(recording ? null : def.id)
+            }}
+            onCancel={() => {
+              onRecordingChange(null)
+              setMessage(null)
+            }}
+            onKeyDown={onKeyDown}
           >
-            {t('shortcuts.resetOne')}
-          </SetButton>
-        )}
-        <ShortcutRecorderButton
-          actionId={def.id}
-          ariaLabel={t('shortcuts.change', {
-            name: t(`shortcuts.items.${def.id}.name`),
-          })}
-          recording={recording}
-          busy={busy}
-          onToggle={() => {
-            setMessage(null)
-            onRecordingChange(recording ? null : def.id)
-          }}
-          onCancel={() => {
-            onRecordingChange(null)
-            setMessage(null)
-          }}
-          onKeyDown={onKeyDown}
-        >
-          <KbdGroup>
-            {caps.map((cap, index) => (
-              <Kbd key={index}>{cap}</Kbd>
-            ))}
-          </KbdGroup>
-        </ShortcutRecorderButton>
+            <span className="k-sc-cap">{caps.join(isMac ? '' : '+')}</span>
+          </ShortcutRecorderButton>
+        </span>
       </div>
-      {alertText && <ControlError error={alertText} wrap />}
+      {alertText && (
+        <div className="k-sc-err" role="alert">
+          {alertText}
+        </div>
+      )}
     </div>
+  )
+}
+
+/** Single-line read-only fixed shortcut row with muted unbordered key text. */
+function FixedShortcutRow({ shortcut }: { shortcut: Shortcut }) {
+  const { t } = useTranslation('settings')
+  const { t: tShell } = useTranslation('shell')
+  const caps = keyCaps(shortcut.keys)
+  const label = tShell(`shortcuts.${shortcut.action}`)
+  const display = caps.join(isMac ? '' : '+')
+
+  return (
+    <div data-setting-row={`shortcut-${shortcut.action}`} className="k-row k-sc-item">
+      <div className="k-sc-row k-sc-row--fixed">
+        <span className="k-sc-name k-sc-name--fixed">
+          <span className="truncate">{label}</span>
+        </span>
+        <Tooltip>
+          <TooltipTrigger render={<span className="k-sc-fixed">{display}</span>} />
+          <TooltipContent>{t('shortcuts.fixedHint')}</TooltipContent>
+        </Tooltip>
+      </div>
+    </div>
+  )
+}
+
+const LEFT_GROUPS: readonly ShortcutGroupName[] = ['general', 'terminal']
+const RIGHT_GROUPS: readonly ShortcutGroupName[] = ['sessions', 'composer']
+
+/** Two-column editable cheat sheet of all in-app shortcuts (16 editable + 20 fixed). */
+export function ShortcutsCheatSheet({
+  filter,
+  recordingId,
+  persistedConflicts,
+  stopShortcut,
+  toggleWindowShortcut,
+  onRecordingChange,
+}: {
+  filter: string
+  recordingId: CustomizableShortcutId | null
+  persistedConflicts: Partial<Record<CustomizableShortcutId, ShortcutConflict>>
+  stopShortcut?: string
+  toggleWindowShortcut?: string
+  onRecordingChange: (id: CustomizableShortcutId | null) => void
+}) {
+  const { t } = useTranslation('settings')
+  const { t: tShell } = useTranslation('shell')
+  const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
+  const runningSend = useSettingsStore((s) => s.settings.general.runningSend)
+  const overrides = useSettingsStore((s) => s.settings.shortcuts?.overrides)
+
+  const rows = useMemo(() => {
+    const all = shortcutList(sendKey, runningSend, !isWeb, overrides).filter(
+      (row) => row.action !== 'toggleWindow',
+    )
+    const needle = filter.trim().toLowerCase()
+    if (!needle) return all
+    return all.filter((row) => {
+      const name = isCustomizableShortcutId(row.action)
+        ? t(`shortcuts.items.${row.action}.name`)
+        : tShell(`shortcuts.${row.action}`)
+      const desc = isCustomizableShortcutId(row.action)
+        ? t(`shortcuts.items.${row.action}.description`)
+        : ''
+      const capsText = keyCaps(row.keys).join(isMac ? '' : '+')
+      const capsSpaced = keyCaps(row.keys).join(' ')
+      const haystack = `${name} ${desc} ${capsText} ${capsSpaced} ${row.keys}`.toLowerCase()
+      return haystack.includes(needle)
+    })
+  }, [filter, overrides, runningSend, sendKey, t, tShell])
+
+  const renderGroup = (group: ShortcutGroupName) => {
+    const mine = rows.filter((row) => row.group === group)
+    if (mine.length === 0) return null
+    return (
+      <div key={group} className="k-sc-group">
+        <div className="k-sc-group__title">{t(`shortcuts.groups.${group}`)}</div>
+        <div className="k-sc-list">
+          {mine.map((shortcut) =>
+            isCustomizableShortcutId(shortcut.action) ? (
+              <EditableShortcutRow
+                key={shortcut.action}
+                def={CUSTOMIZABLE_SHORTCUT_MAP[shortcut.action]}
+                recording={recordingId === shortcut.action}
+                persistedConflict={persistedConflicts[shortcut.action]}
+                stopShortcut={stopShortcut}
+                toggleWindowShortcut={toggleWindowShortcut}
+                onRecordingChange={onRecordingChange}
+              />
+            ) : (
+              <FixedShortcutRow key={shortcut.action} shortcut={shortcut} />
+            ),
+          )}
+        </div>
+        {group === 'composer' && (
+          <p className="k-sc-note">
+            <span>{t('shortcuts.sendKeyNote')}</span>{' '}
+            <button
+              type="button"
+              className="k-sc-link"
+              onClick={() => openSettingsRow('conversation', null, 'send-key')}
+            >
+              {t('shortcuts.sendKeyLink')}
+            </button>
+          </p>
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <RowGroup>
+      {rows.length === 0 ? (
+        <p className="ui-ss-empty">{t('shortcuts.noMatch')}</p>
+      ) : (
+        <div className="k-sc-grid">
+          <div className="k-sc-col">{LEFT_GROUPS.map(renderGroup)}</div>
+          <div className="k-sc-col">{RIGHT_GROUPS.map(renderGroup)}</div>
+        </div>
+      )}
+    </RowGroup>
   )
 }
 
@@ -412,6 +609,7 @@ export function GlobalToggleShortcutControl({
             name: t('shortcuts.items.toggleWindow.name'),
           })}
           recording={recording}
+          conflict={Boolean(alertText)}
           busy={busy}
           onToggle={() => {
             setMessage(null)
@@ -430,7 +628,9 @@ export function GlobalToggleShortcutControl({
               ))}
             </KbdGroup>
           ) : (
-            <span className="px-1 text-small text-tertiary">{t('shortcuts.global.notSet')}</span>
+            <span className={cn('px-1 text-small text-tertiary')}>
+              {t('shortcuts.global.notSet')}
+            </span>
           )}
         </ShortcutRecorderButton>
       </div>

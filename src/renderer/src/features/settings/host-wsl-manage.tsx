@@ -3,6 +3,7 @@
 // optional uninstall.
 
 import { useState, type ReactNode } from 'react'
+import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
@@ -20,6 +21,7 @@ import {
   type WslRoute,
   type WslStartupMode,
 } from '@shared/remote/hosts'
+import { Icon } from '@renderer/components/affect/app-shell'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -38,15 +40,17 @@ import {
 } from '@renderer/components/ui/dialog-parts'
 import { Button } from '@renderer/components/ui/button'
 import { errorMessage } from '@renderer/lib/host'
+import { isWeb } from '@renderer/lib/platform'
 import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
 import { useFleetUpdatesStore } from '@renderer/stores/fleet-updates'
-import { dismissWslUpdate, updateWslHost, useHostsStore } from '@renderer/stores/hosts'
+import { dismissWslUpdate, useHostsStore } from '@renderer/stores/hosts'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useUpdatesStore } from '@renderer/stores/updates'
 import { Log } from './agent-parts'
 import { DangerButton, Segmented, SetButton } from './controls'
+import { openFleetUpdatesSettings } from './host-sections'
 import { WorkList } from './host-ssh-manage'
-import { readHostWork, useHostWork, type HostWork } from './host-work'
+import { useHostWork } from './host-work'
 import { Notice, RowFrame, RowText } from './rows'
 
 type WslHost = HostStatus & { wsl: WslRoute }
@@ -224,9 +228,9 @@ export function WslStartupRow({ host }: { host: WslHost }) {
   )
 }
 
-/** Kettu daemon version & update row for a local WSL 2 host. */
+/** Status-only Kettu daemon version row for a local WSL 2 host, linking to Settings › Updates. */
 export function WslKettuRow({ host, version }: { host: WslHost; version: string }) {
-  const { t } = useTranslation(['settings', 'common'])
+  const { t } = useTranslation('settings')
   const update = useHostsStore((s) => s.wslUpdates[host.id] ?? null)
   const remoteStatus = useFleetUpdatesStore((s) => s.remoteStatuses[host.id] ?? null)
   const restartSession = useFleetUpdatesStore((s) => s.restartSessions[host.id] ?? null)
@@ -234,8 +238,6 @@ export function WslKettuRow({ host, version }: { host: WslHost; version: string 
   const localStatus = useUpdatesStore((s) => s.status)
   const localBetaStatus = useUpdatesStore((s) => s.beta?.status ?? null)
   const localChannelSetting = useSettingsStore((s) => s.settings.updates.channel)
-  const [asking, setAsking] = useState(false)
-  const [confirming, setConfirming] = useState<HostWork | null>(null)
   const localChannel: UpdateChannel =
     localStatus?.channel === 'beta' || localStatus?.channel === 'stable'
       ? localStatus.channel
@@ -274,23 +276,6 @@ export function WslKettuRow({ host, version }: { host: WslHost; version: string 
     targetVersionOf(remoteStatus) ??
     version
 
-  const start = async (): Promise<void> => {
-    dismissWslUpdate(host.id)
-    if (host.connection.state === 'online') {
-      setAsking(true)
-      const work = await readHostWork(t, host.id)
-      setAsking(false)
-      if (
-        work.turns.length > 0 ||
-        work.terminals.length > 0 ||
-        work.backgroundProcesses.length > 0
-      ) {
-        return setConfirming(work)
-      }
-    }
-    void updateWslHost(host.id, version)
-  }
-
   const description = updating
     ? t('hosts.page.wsl.updating', { version: activeVersion })
     : waitingIdle
@@ -300,81 +285,44 @@ export function WslKettuRow({ host, version }: { host: WslHost; version: string 
         : host.version
 
   return (
-    <>
-      <RowFrame
-        text={
-          <RowText
-            name={t('hosts.page.kettu.name')}
-            description={<span aria-live="polite">{description}</span>}
-          />
-        }
-      >
-        {updatingRemote && !updatingWsl ? (
-          <TurnDots phase="working" />
-        ) : (
-          (older || updating || waitingIdle) && (
-            <span className="inline-flex items-center gap-2">
-              {waitingIdle && <BackgroundDots />}
-              <SetButton
-                loading={asking || updatingWsl}
-                disabled={asking || updating}
-                onClick={() => void start()}
-              >
-                {t('hosts.page.kettu.update', { version: activeVersion })}
-              </SetButton>
-            </span>
-          )
-        )}
-      </RowFrame>
-      <AlertDialog
-        protected
-        surface="update"
-        open={confirming !== null}
-        onOpenChange={(open) => !open && setConfirming(null)}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t('hosts.page.kettu.confirmTitle', { name: hostDisplayName(host), version })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('hosts.page.kettu.confirmBody', { name: hostDisplayName(host), version })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          {confirming && (
-            <>
-              <WorkList
-                items={[
-                  ...confirming.turns,
-                  ...confirming.terminals,
-                  ...confirming.backgroundProcesses,
-                ]}
-              />
-              {(confirming.backgroundProcesses.length > 0 || confirming.systemdCgroupKill) && (
-                <DialogNote tone="warn">
-                  {confirming.systemdCgroupKill
-                    ? t('hosts.page.kettu.confirmCgroupWarning')
-                    : t('hosts.page.kettu.confirmBackgroundWarning')}
-                </DialogNote>
-              )}
-            </>
-          )}
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                setConfirming(null)
-                void updateWslHost(host.id, version)
-              }}
+    <RowFrame
+      text={
+        <RowText
+          name={t('hosts.page.kettu.name')}
+          description={<span aria-live="polite">{description}</span>}
+        />
+      }
+    >
+      {updating ? (
+        <TurnDots phase="working" />
+      ) : waitingIdle ? (
+        <span className="inline-flex items-center gap-2">
+          <BackgroundDots />
+          {!isWeb && (
+            <button
+              type="button"
+              className="k-host-update-link"
+              onClick={() => openFleetUpdatesSettings({ hostId: host.id })}
             >
-              {confirming?.backgroundProcesses.length
-                ? t('hosts.page.kettu.confirmTerminate')
-                : t('hosts.page.kettu.confirm')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </>
+              <span>{t('hosts.goToUpdates')}</span>
+              <Icon icon={ArrowRight01Icon} size={12} />
+            </button>
+          )}
+        </span>
+      ) : (
+        older &&
+        !isWeb && (
+          <button
+            type="button"
+            className="k-host-update-link"
+            onClick={() => openFleetUpdatesSettings({ hostId: host.id })}
+          >
+            <span>{t('hosts.goToUpdates')}</span>
+            <Icon icon={ArrowRight01Icon} size={12} />
+          </button>
+        )
+      )}
+    </RowFrame>
   )
 }
 

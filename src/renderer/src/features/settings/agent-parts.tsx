@@ -14,6 +14,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus, AgentTask, LimitsErrorAction, PlanLimit } from '@shared/agent-host'
 import { signsInWithKeyOnly } from '@shared/agents'
+import { fleetHarnessRowId } from '@shared/fleet-harness-updates'
 import { summarizeAgentPlanLimits } from '@shared/plan-limits'
 import { resolveSignInRecovery } from '@shared/sign-in-recovery'
 import type { HarnessId } from '@shared/thread'
@@ -23,7 +24,6 @@ import { FIX_URLS, type ProblemFix } from '@renderer/features/agents/harness-pro
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { codeSpans } from '@renderer/features/session/entries/helpers'
 import { planReset } from '@renderer/features/sidebar/plan-usage'
-import { confirmCliUpdate } from '@renderer/features/updates/command-confirm-model'
 import {
   balanceLabel,
   calendarDate,
@@ -42,6 +42,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { openSignInPage, usePlanReadings } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openHarnessSettings } from '@renderer/stores/view'
+import { openFleetUpdatesSettings } from './host-sections'
 import { limitsReadable, percent, useAction } from './agent-helpers'
 import {
   CommandLine,
@@ -175,9 +176,7 @@ export function ProblemFixButton({
         <SetButton
           variant={variant}
           onClick={() =>
-            hostId === null && status.cli?.update
-              ? void confirmCliUpdate(status)
-              : openHarnessSettings(status.harnessId)
+            openFleetUpdatesSettings({ focusRow: fleetHarnessRowId(hostId, status.id) })
           }
         >
           {t('problem.fix.update')}

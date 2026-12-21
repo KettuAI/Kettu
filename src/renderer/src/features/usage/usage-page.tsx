@@ -49,6 +49,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { chosenHost } from '@renderer/features/account/model'
 import { notifyOverlayGeometryChange } from '@renderer/features/browser/overlay-cover'
 import { Notice } from '@renderer/features/routines/kit'
+import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
 import { useCornered } from '@renderer/features/shell/corner'
 import { useToolbarStore } from '@renderer/features/shell/toolbar-model'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
@@ -1079,7 +1080,7 @@ function ComputerPicker() {
 /** The logs and Kettu's record, or Kettu's record alone; always shown so users can enable logs in one click. */
 function SourcePicker() {
   const { t } = useTranslation('usage')
-  const { useUsageStore: useStatusStore, useSettingsStore } = useHostScope()
+  const { hostId, useUsageStore: useStatusStore, useSettingsStore } = useHostScope()
   const fromComputer = useStatusStore((s) => s.status?.fromComputer ?? false)
   const settingsFromComputer = useSettingsStore((s) => s.settings.usage.fromComputer)
   const logsOn = fromComputer || settingsFromComputer
@@ -1104,7 +1105,8 @@ function SourcePicker() {
       ]}
       onChange={(next) => {
         if (next === 'computer' && !logsOn) {
-          void useSettingsStore.getState().update({ usage: { fromComputer: true } })
+          openHostSettingsRow(hostId, 'storage', null, 'from-computer')
+          return
         }
         setUsageFilters({ scope: next })
       }}
@@ -1378,7 +1380,7 @@ function DrillFilterBar({ away }: { away: boolean }) {
 function ExternalLogsBanner() {
   const { t } = useTranslation('usage')
   const onHost = useHostContext()
-  const { useUsageStore: useStatusStore, useSettingsStore } = useHostScope()
+  const { hostId, useUsageStore: useStatusStore, useSettingsStore } = useHostScope()
   const host = useUsageHost()
   const hosts = useOtherHosts()
   const hostName = useHostName()
@@ -1433,12 +1435,9 @@ function ExternalLogsBanner() {
           <Button
             size="sm"
             variant="secondary"
-            onClick={() => {
-              void useSettingsStore.getState().update({ usage: { fromComputer: true } })
-              setUsageFilters({ scope: 'computer' })
-            }}
+            onClick={() => openHostSettingsRow(hostId, 'storage', null, 'from-computer')}
           >
-            {t('empty.fromComputer', onHost)}
+            {t('empty.openSettings')}
           </Button>
           <Button
             size="sm"
@@ -1581,7 +1580,7 @@ function LoadingState() {
 function FirstRun() {
   const { t } = useTranslation('usage')
   const onHost = useHostContext()
-  const { useSettingsStore } = useHostScope()
+  const { hostId, useSettingsStore } = useHostScope()
   const fromComputer = useSettingsStore((s) => s.settings.usage.fromComputer)
   return (
     <div className="ui-as-empty" data-tall>
@@ -1595,9 +1594,9 @@ function FirstRun() {
       {!fromComputer && (
         <Button
           size="md"
-          onClick={() => void useSettingsStore.getState().update({ usage: { fromComputer: true } })}
+          onClick={() => openHostSettingsRow(hostId, 'storage', null, 'from-computer')}
         >
-          {t('empty.fromComputer', onHost)}
+          {t('empty.openSettings')}
         </Button>
       )}
     </div>
