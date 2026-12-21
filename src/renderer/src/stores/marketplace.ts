@@ -77,6 +77,8 @@ export interface CommunityPages {
   error: string | null
   /** Why the last further page could not be read; the rows already shown stay. */
   moreError: string | null
+  /** True when auto-buffering hit the page safety cap or a non-advancing cursor. */
+  capped?: boolean
   /** When the first page was read. */
   at: number
 }
@@ -763,6 +765,7 @@ export function createMarketplaceStore(
         loading: true,
         error: null,
         moreError: null,
+        capped: false,
         at: known?.at ?? 0,
       })
       try {
@@ -789,6 +792,7 @@ export function createMarketplaceStore(
           loading: false,
           error: page.error,
           moreError: null,
+          capped: false,
           at: page.error ? 0 : Date.now(),
         })
         // A first page read again starts the section over at its first rows.
@@ -824,7 +828,7 @@ export function createMarketplaceStore(
             : {}
         })
       const run = (async () => {
-        update({ loading: true, moreError: null })
+        update({ loading: true, moreError: null, capped: false })
         try {
           const page = await request('market.community', {
             ...(scope.kind ? { kind: scope.kind } : {}),
@@ -848,11 +852,14 @@ export function createMarketplaceStore(
             typeof page.total === 'number' && Number.isInteger(page.total) && page.total >= 0
               ? page.total
               : (current.total ?? null)
+          // Stop cleanly if the server repeats the exact same cursor without advancing.
+          const next = page.next !== null && page.next === nextCursor ? null : page.next
           update({
             items: [...current.items, ...page.items.filter((item) => !seen.has(item.id))],
-            next: page.next,
+            next,
             total: nextTotal,
             loading: false,
+            capped: false,
           })
         } catch (e) {
           if (communityReads.get(key) === id && (!scope.q || searchKey === key)) {
@@ -869,12 +876,21 @@ export function createMarketplaceStore(
     async ensureCommunityCount(scope, minItems) {
       const key = communityScopeKey(scope)
       const startId = communityReads.get(key) ?? 0
+      const markCapped = () =>
+        set((s) => {
+          const pages = s.communityPages[key]
+          return pages && !pages.capped
+            ? { communityPages: { ...s.communityPages, [key]: { ...pages, capped: true } } }
+            : {}
+        })
       for (let step = 0; step < 20; step += 1) {
         const pending = communityMoreInFlight.get(key)
         if (pending) await pending
         if ((communityReads.get(key) ?? 0) !== startId) return
         const current = get().communityPages[key]
-        if (!current || current.loading || current.error || current.moreError) return
+        if (!current || current.loading || current.error || current.moreError || current.capped) {
+          return
+        }
         if (current.items.length >= minItems || !current.next) return
         const before = current.items.length
         const cursorBefore = current.next
@@ -884,11 +900,26 @@ export function createMarketplaceStore(
           !after ||
           (communityReads.get(key) ?? 0) !== startId ||
           after.moreError ||
-          !after.next ||
-          (after.items.length <= before && after.next === cursorBefore)
+          !after.next
         ) {
           return
         }
+        if (after.items.length <= before && after.next === cursorBefore) {
+          markCapped()
+          return
+        }
+      }
+      if ((communityReads.get(key) ?? 0) !== startId) return
+      const final = get().communityPages[key]
+      if (
+        final &&
+        !final.loading &&
+        !final.error &&
+        !final.moreError &&
+        final.next &&
+        final.items.length < minItems
+      ) {
+        markCapped()
       }
     },
     clearCommunitySearch() {

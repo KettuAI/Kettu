@@ -650,6 +650,10 @@ export interface KindPaginationMeta {
   totalCount: number
   totalIsOpen: boolean
   hasMorePages: boolean
+  /** Next server cursor when more pages remain; changes whenever a cursor page advances. */
+  nextCursor: string | null
+  /** True when client-side filtering or A-Z sorting requires buffering all cursor pages before slicing. */
+  needsFullBuffer: boolean
   loadingMore: boolean
   moreError: string | null
   localCount: number
@@ -706,7 +710,7 @@ export function buildMcpPageModel(
 
   const catalogCount = all.length
 
-  for (const item of [...(pages?.items ?? [])].sort(byPopularity)) {
+  for (const item of pages?.items ?? []) {
     const entry = communityEntry(item, locale)
     if (seen.has(entry.key)) continue
     seen.add(entry.key)
@@ -753,6 +757,8 @@ export function buildMcpPageModel(
     totalCount: opts.category === 'all' ? allTotal : filtered.length,
     totalIsOpen: opts.category === 'all' ? comm.isOpen : comm.hasMorePages,
     hasMorePages: comm.hasMorePages,
+    nextCursor: comm.nextCursor,
+    needsFullBuffer: opts.category !== 'all' || opts.sort === 'az',
     loadingMore: comm.loadingMore,
     moreError: comm.moreError,
     localCount: catalogCount,
@@ -794,9 +800,10 @@ export function buildPluginsPageModel(
     all.push({ entry: communityEntry(item, locale), installs: item.installs ?? 0, order: idx++ })
   }
 
+  // Keep server cursor order in Popular view so later cursor pages append cleanly without reshuffling viewed pages.
   const sorted = [...all].sort((a, b) => {
     if (opts.sort === 'az') return a.entry.title.localeCompare(b.entry.title)
-    return b.installs - a.installs || a.order - b.order
+    return a.order - b.order
   })
 
   return {
@@ -805,6 +812,8 @@ export function buildPluginsPageModel(
     totalCount: Math.max(all.length, nativeEntries.length + comm.count),
     totalIsOpen: comm.isOpen,
     hasMorePages: comm.hasMorePages,
+    nextCursor: comm.nextCursor,
+    needsFullBuffer: opts.sort === 'az',
     loadingMore: comm.loadingMore,
     moreError: comm.moreError,
     localCount: nativeEntries.length,
@@ -829,7 +838,6 @@ export function buildWorkflowsPageModel(
 
   interface RankedItem {
     entry: DiscoverEntry
-    installs: number
     order: number
   }
   const all: RankedItem[] = []
@@ -840,7 +848,7 @@ export function buildWorkflowsPageModel(
     if (seenListingIds.has(rawItem.id)) continue
     seenListingIds.add(rawItem.id)
     const item = withInstalledWorkflowLocales(rawItem, installedByListing.get(rawItem.id))
-    all.push({ entry: communityEntry(item, locale), installs: item.installs ?? 0, order: idx++ })
+    all.push({ entry: communityEntry(item, locale), order: idx++ })
   }
 
   let extraLocalCount = 0
@@ -848,12 +856,12 @@ export function buildWorkflowsPageModel(
     const lid = wf.origin?.kind === 'community' ? wf.origin.listingId : null
     if (lid && seenListingIds.has(lid)) continue
     extraLocalCount++
-    all.push({ entry: workflowEntry(wf, locale), installs: 0, order: idx++ })
+    all.push({ entry: workflowEntry(wf, locale), order: idx++ })
   }
 
   const sorted = [...all].sort((a, b) => {
     if (opts.sort === 'az') return a.entry.title.localeCompare(b.entry.title)
-    return b.installs - a.installs || a.order - b.order
+    return a.order - b.order
   })
 
   return {
@@ -862,6 +870,8 @@ export function buildWorkflowsPageModel(
     totalCount: Math.max(all.length, comm.count),
     totalIsOpen: comm.isOpen,
     hasMorePages: comm.hasMorePages,
+    nextCursor: comm.nextCursor,
+    needsFullBuffer: opts.sort === 'az',
     loadingMore: comm.loadingMore,
     moreError: comm.moreError,
     localCount: extraLocalCount,
@@ -965,7 +975,7 @@ export function buildThemesGalleryModel(
     if (opts.sort === 'az') {
       return a.entry.name.localeCompare(b.entry.name)
     }
-    return Number(b.builtIn) - Number(a.builtIn) || b.installs - a.installs || a.order - b.order
+    return Number(b.builtIn) - Number(a.builtIn) || a.order - b.order
   })
 
   return {
@@ -975,6 +985,8 @@ export function buildThemesGalleryModel(
     totalCount: opts.mode === 'all' ? allTotal : filtered.length,
     totalIsOpen: opts.mode === 'all' ? comm.isOpen : comm.hasMorePages,
     hasMorePages: comm.hasMorePages,
+    nextCursor: comm.nextCursor,
+    needsFullBuffer: opts.mode !== 'all' || opts.sort === 'az',
     loadingMore: comm.loadingMore,
     moreError: comm.moreError,
     localCount: builtInCount,
@@ -1027,7 +1039,7 @@ export function buildSkillsPageModel(
 
   const catalogCount = all.length
 
-  for (const item of [...(pages?.items ?? [])].sort(byPopularity)) {
+  for (const item of pages?.items ?? []) {
     const entry = communityEntry(item, locale)
     if (seen.has(entry.key)) continue
     seen.add(entry.key)
@@ -1092,6 +1104,8 @@ export function buildSkillsPageModel(
     totalCount: unfiltered ? allTotal : filtered.length,
     totalIsOpen: unfiltered ? comm.isOpen : comm.hasMorePages,
     hasMorePages: comm.hasMorePages,
+    nextCursor: comm.nextCursor,
+    needsFullBuffer: !unfiltered || opts.sort === 'az',
     loadingMore: comm.loadingMore,
     moreError: comm.moreError,
     localCount: catalogCount,

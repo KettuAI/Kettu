@@ -1684,6 +1684,8 @@ export function McpKindPage({ src }: { src: DiscoverSources }) {
     totalCount: model.totalCount,
     totalIsOpen: model.totalIsOpen,
     hasMorePages: model.hasMorePages,
+    nextCursor: model.nextCursor,
+    needsFullBuffer: model.needsFullBuffer,
     loadingMore: model.loadingMore,
     moreError: model.moreError,
     pageSize: KIND_PAGE_SIZE,
@@ -1753,7 +1755,7 @@ export function McpKindPage({ src }: { src: DiscoverSources }) {
         })}
       </div>
 
-      {!model.pending && model.entries.length === 0 ? (
+      {!model.pending && !pager.pageLoading && model.entries.length === 0 ? (
         <div className="ui-as-rise ui-as-int-empty">
           <EmptyState title={t('catalog.emptyTitle')} text={t('catalog.emptyText')} />
         </div>
@@ -1801,6 +1803,8 @@ export function PluginsKindPage({ src }: { src: DiscoverSources }) {
     totalCount: model.totalCount,
     totalIsOpen: model.totalIsOpen,
     hasMorePages: model.hasMorePages,
+    nextCursor: model.nextCursor,
+    needsFullBuffer: model.needsFullBuffer,
     loadingMore: model.loadingMore,
     moreError: model.moreError,
     pageSize: KIND_PAGE_SIZE,
@@ -1834,7 +1838,7 @@ export function PluginsKindPage({ src }: { src: DiscoverSources }) {
         }
       />
 
-      {!model.pending && model.entries.length === 0 ? (
+      {!model.pending && !pager.pageLoading && model.entries.length === 0 ? (
         catalogOff ? (
           <LocalCatalogOffCard />
         ) : (
@@ -1892,6 +1896,8 @@ export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
     totalCount: model.totalCount,
     totalIsOpen: model.totalIsOpen,
     hasMorePages: model.hasMorePages,
+    nextCursor: model.nextCursor,
+    needsFullBuffer: model.needsFullBuffer,
     loadingMore: model.loadingMore,
     moreError: model.moreError,
     pageSize: KIND_PAGE_SIZE,
@@ -1925,7 +1931,7 @@ export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
         }
       />
 
-      {!model.pending && model.entries.length === 0 ? (
+      {!model.pending && !pager.pageLoading && model.entries.length === 0 ? (
         catalogOff ? (
           <LocalCatalogOffCard />
         ) : (
@@ -1982,6 +1988,8 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
     totalCount: model.totalCount,
     totalIsOpen: model.totalIsOpen,
     hasMorePages: model.hasMorePages,
+    nextCursor: model.nextCursor,
+    needsFullBuffer: model.needsFullBuffer,
     loadingMore: model.loadingMore,
     moreError: model.moreError,
     pageSize: KIND_PAGE_SIZE,
@@ -2110,7 +2118,7 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
         })}
       </div>
 
-      {!model.pending && model.entries.length === 0 ? (
+      {!model.pending && !pager.pageLoading && model.entries.length === 0 ? (
         <div className="ui-as-rise ui-as-int-empty">
           <EmptyState title={t('empty.skillsTitle')} text={t('empty.skills')} />
         </div>
