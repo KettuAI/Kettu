@@ -276,6 +276,7 @@ function itemOf(listing: MarketListing): CommunityItem {
     ...(listing.category !== undefined ? { category: listing.category } : {}),
     ...(listing.tags ? { tags: listing.tags } : {}),
     ...(listing.locales ? { locales: listing.locales } : {}),
+    ...(listing.language ? { language: listing.language } : {}),
     ...(listing.runtimeTier !== undefined ? { runtimeTier: listing.runtimeTier } : {}),
     visibility: listing.visibility,
     official: listing.official,

@@ -10,6 +10,7 @@ import {
   type ParseError,
 } from 'jsonc-parser'
 import contrastPairs from './contrast-pairs.json'
+import { readLocales as readListingLocales, type ListingManifestProblem } from './listing-manifest'
 import { NOTIFICATION_SOUND_SCENARIOS, type NotificationSoundScenario } from './notification-sounds'
 import { lineAtOffset, normalizePackageAssetPath, type ThemeAssetKind } from './theme-paths'
 import { THEME_VALUE_TOKENS, type ThemeTokenSpec } from './theme-tokens'
@@ -648,6 +649,8 @@ export interface Theme {
   description?: string
   /** Package-relative preview image path under `assets/`. */
   preview?: string
+  /** Name and description by language: `{ "zh-CN": { "name": "…", "description": "…" } }`. */
+  locales?: Record<string, { name?: string; description?: string }>
   /** Shared by both variants; a role left out keeps the built-in theme's face. */
   fonts?: ThemeFonts
   tokens?: ThemeValueTokens
@@ -951,7 +954,16 @@ const POSITION_KEYWORDS = new Set([
 ])
 const POSITION_PERCENT = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))%\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+))%$/
 
-const TOP_KEYS_V1 = new Set(['kettuTheme', 'name', 'author', 'version', 'fonts', 'light', 'dark'])
+const TOP_KEYS_V1 = new Set([
+  'kettuTheme',
+  'name',
+  'author',
+  'version',
+  'locales',
+  'fonts',
+  'light',
+  'dark',
+])
 const TOP_KEYS_V2 = new Set([
   'kettuTheme',
   'name',
@@ -960,6 +972,7 @@ const TOP_KEYS_V2 = new Set([
   'license',
   'description',
   'preview',
+  'locales',
   'fonts',
   'tokens',
   'backgrounds',
@@ -1459,6 +1472,13 @@ export function parseThemeFile(source: string, options: ParseThemeOptions = {}):
       if (preview === null) return fail({ code: 'invalid-field', path: 'preview' }, ['preview'])
       theme.preview = preview
     }
+  }
+  if (raw['locales'] !== undefined) {
+    // A locale that does not read is ignored like an unknown key: it only names the theme.
+    const read: ListingManifestProblem[] = []
+    const locales = readListingLocales(raw['locales'], read)
+    if (read.length > 0) ignore('locales')
+    if (Object.keys(locales).length > 0) theme.locales = locales
   }
 
   const parseValueTokens = (

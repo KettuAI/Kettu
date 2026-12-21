@@ -339,6 +339,7 @@ export type {
   PublishThemeCheckSummary,
 }
 import type { ThemeInstallResult } from './themes'
+import type { PublishListingFacts } from './listing-manifest'
 import type {
   ListingChange,
   MarketAccount,
@@ -1371,6 +1372,11 @@ export interface PublishPlan {
   ask: MarketPublishAsk | null
   /** The longer text the folder gave for the listing's about, when its one line is shorter. */
   about?: string
+  /**
+   * The listing's text as the folder gives it, by language, with what keeps a first publish back
+   * (`issues`) and the interface languages it leaves to machine translation.
+   */
+  listing?: PublishListingFacts
   problems: MarketProblem[]
   /** The folder is a plugin of this harness, which converts into a Kettu plugin. */
   convertible?: ConvertFrom

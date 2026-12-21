@@ -65,6 +65,7 @@ import {
   THEME_MODES,
   type ThemeMode,
 } from '@shared/themes'
+import { languageTag } from '@shared/listing-locale'
 import { locale, t } from './i18n'
 import { readBody } from './read-body'
 
@@ -379,23 +380,45 @@ function parseLocales(value: unknown): { locales?: Record<string, MarketLocaleTe
   for (const [lang, raw] of Object.entries(fields)) {
     const entry = record(raw)
     if (!entry) continue
-    const rawTitle = text(entry.title)
-    const rawName = text(entry.name)
-    const title =
-      (rawTitle !== null && rawTitle.trim() !== '' ? rawTitle : null) ??
-      (rawName !== null && rawName.trim() !== '' ? rawName : null) ??
-      undefined
-    const description = text(entry.description) ?? undefined
-    const about = text(entry.about) ?? undefined
-    if (title !== undefined || description !== undefined || about !== undefined) {
-      locales[lang] = {
-        ...(title !== undefined ? { title } : {}),
-        ...(description !== undefined ? { description } : {}),
-        ...(about !== undefined ? { about } : {}),
-      }
+    // The service sends `name` and the same as `title` for older clients; older services `title`.
+    const name = filled(entry.title) ?? filled(entry.name)
+    const description = filled(entry.description)
+    const about = filled(entry.about)
+    const readme = filled(entry.readme)
+    const examples = parseExamples(entry.examples)
+    const origin =
+      entry.origin === 'author' || entry.origin === 'machine' ? entry.origin : undefined
+    if (name === undefined && description === undefined && about === undefined && !readme) continue
+    locales[lang] = {
+      ...(name !== undefined ? { name, title: name } : {}),
+      ...(description !== undefined ? { description } : {}),
+      ...(about !== undefined ? { about } : {}),
+      ...(readme !== undefined ? { readme } : {}),
+      ...(examples ? { examples } : {}),
+      ...(origin ? { origin } : {}),
+      ...(entry.reviewed === true ? { reviewed: true as const } : {}),
     }
   }
   return Object.keys(locales).length > 0 ? { locales } : {}
+}
+
+/** A string with something besides spaces in it; undefined for anything else. */
+function filled(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined
+}
+
+function parseExamples(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const examples = value.filter(
+    (item): item is string => typeof item === 'string' && item.trim() !== '',
+  )
+  return examples.length > 0 ? examples : undefined
+}
+
+function parseLanguage(value: unknown): { language?: string | null } {
+  if (value === null) return { language: null }
+  const tag = languageTag(typeof value === 'string' ? value : null)
+  return tag ? { language: tag } : {}
 }
 
 function parseRuntimeTier(value: unknown): { runtimeTier?: MarketRuntimeTier } {
@@ -558,6 +581,8 @@ function parseListing(value: unknown): MarketListing {
     ...parseCategory(fields.category),
     ...parseTags(fields.tags),
     ...parseLocales(fields.locales),
+    ...parseLanguage(fields.language),
+    ...(parseExamples(fields.examples) ? { examples: parseExamples(fields.examples) } : {}),
     ...parseRuntimeTier(fields.runtimeTier),
     version,
     versions: Array.isArray(fields.versions)

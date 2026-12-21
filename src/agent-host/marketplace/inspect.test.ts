@@ -272,7 +272,11 @@ describe('extractGithubThemeFiles', () => {
       'https://github.com/acme-dev/nordic-mist/tree/v2.0.0',
       fakeGithubFetch(gz),
     )
-    expect(extracted.files.map((file) => file.path)).toEqual(['theme.css', 'theme.json'])
+    expect(extracted.files.map((file) => file.path)).toEqual([
+      'README.md',
+      'theme.css',
+      'theme.json',
+    ])
     expect(extracted.github).toEqual({
       url: 'https://github.com/acme-dev/nordic-mist/tree/v2.0.0',
       repo: 'acme-dev/nordic-mist',

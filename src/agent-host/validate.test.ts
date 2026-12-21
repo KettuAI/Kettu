@@ -802,11 +802,16 @@ describe('createValidators', () => {
     rejects(() => update({ name: 'Two\nlines' }))
     rejects(() => update({ description: 'x'.repeat(121) }))
     // A changed line has to fit the one-line limit, counted in characters.
-    expect(update({ description: '\u{1F600}'.repeat(50) })).toMatchObject({
-      change: { description: '\u{1F600}'.repeat(50) },
+    // The limit is a width: 60 Latin letters, or 30 CJK characters or emoji.
+    expect(update({ description: '\u{1F600}'.repeat(30) })).toMatchObject({
+      change: { description: '\u{1F600}'.repeat(30) },
     })
-    rejects(() => update({ description: 'x'.repeat(51) }))
-    rejects(() => update({ description: '\u{1F600}'.repeat(51) }))
+    expect(update({ description: 'x'.repeat(60) })).toMatchObject({
+      change: { description: 'x'.repeat(60) },
+    })
+    rejects(() => update({ description: 'x'.repeat(61) }))
+    rejects(() => update({ description: '写'.repeat(31) }))
+    rejects(() => update({ description: '\u{1F600}'.repeat(31) }))
     rejects(() => update({ about: 'x'.repeat(4001) }))
   })
 
@@ -838,11 +843,12 @@ describe('createValidators', () => {
       listing: { about: '' },
     })
     // The one line is held to the shorter limit, counted in characters.
-    expect(publish({ listing: { description: '\u{1F600}'.repeat(50) } })).toMatchObject({
-      listing: { description: '\u{1F600}'.repeat(50) },
+    expect(publish({ listing: { description: '\u{1F600}'.repeat(30) } })).toMatchObject({
+      listing: { description: '\u{1F600}'.repeat(30) },
     })
-    rejects(() => publish({ listing: { description: 'x'.repeat(51) } }))
-    rejects(() => publish({ listing: { description: '\u{1F600}'.repeat(51) } }))
+    rejects(() => publish({ listing: { description: 'x'.repeat(61) } }))
+    rejects(() => publish({ listing: { description: '\u{1F600}'.repeat(31) } }))
+    rejects(() => publish({ listing: { name: '写'.repeat(31) } }))
     rejects(() => publish({ listing: { description: '  ' } }))
     rejects(() => publish({ listing: { name: 'Two\nlines' } }))
     rejects(() => publish({ listing: { name: 'x'.repeat(81) } }))

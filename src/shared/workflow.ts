@@ -4,6 +4,7 @@
 
 import type { ContinuePausedInfo } from './agent-host'
 import { HARNESS_IDS, harnessOf, isAgentId } from './agents'
+import { pickLocalized } from './listing-locale'
 import type { CatalogServer, SkillSource } from './marketplace'
 import {
   isWorkflowPermissionMode,
@@ -247,6 +248,10 @@ export interface Workflow {
   shortName?: string
   description: string
   when?: string
+  /** The Marketplace category it is listed under, such as `dev`. */
+  category?: string
+  /** Words it is found by in the Marketplace. */
+  tags?: string[]
   locales: Record<string, WorkflowLocale>
   sendBackLimit: number
   /** Optional global circuit breaker: max total step rounds across a task; omitted = unlimited. */
@@ -1090,6 +1095,19 @@ function ownEntry<T>(map: Record<string, T> | undefined, key: string | undefined
   return map !== undefined && key !== undefined && Object.hasOwn(map, key) ? map[key] : undefined
 }
 
+/**
+ * The workflow's locale for `locale` in the listing fallback order: that language, then another
+ * region of it, then English; none when it has no such locale, so each field falls back to the
+ * file's own.
+ */
+function localeEntry(
+  locales: Record<string, WorkflowLocale> | undefined,
+  locale: string | undefined,
+): WorkflowLocale | undefined {
+  if (!locales || !locale) return undefined
+  return pickLocalized(locales, locale)?.value
+}
+
 /** Canonical execution mode of a step, safely derived for both v2 and pre-v2 stored steps. */
 export function stepModeOf(
   step: Pick<WorkflowStep, 'by' | 'youReview' | 'interactive' | 'mode'>,
@@ -1112,7 +1130,7 @@ export function workflowText(
   workflow: Pick<Workflow, 'name' | 'shortName' | 'description' | 'when' | 'locales'>,
   locale: string,
 ): { name: string; shortName: string; description: string; when?: string } {
-  const own = ownEntry(workflow.locales, locale)
+  const own = localeEntry(workflow.locales, locale)
   const when = own?.when ?? workflow.when
   const name = own?.name ?? workflow.name
   const shortName = own?.shortName ?? workflow.shortName ?? name
@@ -1129,7 +1147,7 @@ export function workflowShortName(
   workflow: Pick<Workflow, 'name' | 'shortName' | 'locales'>,
   locale?: string,
 ): string {
-  const own = ownEntry(workflow.locales, locale)
+  const own = localeEntry(workflow.locales, locale)
   return (own?.shortName ?? workflow.shortName ?? own?.name ?? workflow.name).trim()
 }
 
@@ -1138,7 +1156,7 @@ export function stepName(
   stepId: string,
   locale?: string,
 ): string {
-  const own = ownEntry(ownEntry(workflow.locales, locale)?.steps, stepId)
+  const own = ownEntry(localeEntry(workflow.locales, locale)?.steps, stepId)
   return own ?? workflow.steps.find((step) => step.id === stepId)?.name ?? stepId
 }
 
@@ -1153,7 +1171,7 @@ export function stepPrefixOf(
 ): string {
   const idx = workflow.steps.findIndex((step) => step.id === stepId)
   const step = idx >= 0 ? workflow.steps[idx] : undefined
-  const localizedPrefix = ownEntry(ownEntry(workflow.locales, locale)?.prefixes, stepId)?.trim()
+  const localizedPrefix = ownEntry(localeEntry(workflow.locales, locale)?.prefixes, stepId)?.trim()
   if (localizedPrefix) return localizedPrefix
   if (step?.prefix?.trim()) return step.prefix.trim()
   const label = stepName(workflow, stepId, locale)
@@ -1204,7 +1222,7 @@ export function outcomeName(
   outcome: string,
   locale?: string,
 ): string {
-  const step = ownEntry(ownEntry(workflow.locales, locale)?.outcomes, stepId)
+  const step = ownEntry(localeEntry(workflow.locales, locale)?.outcomes, stepId)
   return ownEntry(step, outcome) ?? outcome
 }
 

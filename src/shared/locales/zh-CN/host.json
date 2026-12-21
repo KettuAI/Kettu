@@ -1950,8 +1950,33 @@
       "pluginServer": "MCP 服务器 {{name}} 读不出来，安装时会被略过。请写明 type（stdio、streamable-http 或 sse）：stdio 要给一个程序或包里的文件，远程的要给 https 地址。",
       "scriptNotAllowed": "带脚本的插件暂时只有 Kettu 自己的发布者能发布。",
       "pluginRead": "这个包按现在的样子装不了：{{reason}}",
-      "pluginTitle": "显示名称超过了 {{count}} 个字符。",
-      "closedPlugin": "{{listing}} 是你发布过的 Harness 插件，不再接收新版本。请给这个插件换个名字，作为新条目发布。"
+      "closedPlugin": "{{listing}} 是你发布过的 Harness 插件，不再接收新版本。请给这个插件换个名字，作为新条目发布。",
+      "listingFile": {
+        "json": ".kettu/listing.json 不是 UTF-8 的有效 JSON。",
+        "object": ".kettu/listing.json 必须是一个 JSON 对象。",
+        "unknown": "{{field}} 不是 .kettu/listing.json 的字段，检查一下拼写。",
+        "language": "language 必须是 BCP 47 语言代码，比如 en 或 zh-CN。",
+        "line": "{{field}} 必须是一行文字。",
+        "category": "category 必须是分类 id，比如 dev。",
+        "tags": "tags 最多 12 个词，每个词不超过 32 个字符。",
+        "path": "{{field}} 必须是文件夹里的路径。",
+        "screenshots": "screenshots 最多列 8 个文件夹里的路径。",
+        "examples": "examples 必须按语言代码列出请求，每种语言最多 6 句，每句一行、不超过 120 个字符宽（中日韩文字算 2 个）。",
+        "locales": "{{field}} 必须按语言代码给出带名称和简介的对象。",
+        "localeTag": "{{field}} 不是 BCP 47 语言代码，比如 en 或 zh-CN。",
+        "homepage": "homepage 必须是 https 地址。",
+        "license": "license 必须是 SPDX 标识，比如 MIT。"
+      },
+      "english": {
+        "name": "还差英文名称。其他语言都回落到英文，写在 .kettu/listing.json 的 locales.en 里。",
+        "description": "还差英文的一句话简介。其他语言都回落到英文，写在 .kettu/listing.json 的 locales.en 里。"
+      },
+      "long": {
+        "name": "名称（{{language}}）超了 {{over}} 个字符，列表里一行放不下。请改短，Kettu 不会截断。",
+        "nameWide": "名称（{{language}}）超了 {{over}} 个字，列表里一行放不下。请改短，Kettu 不会截断。",
+        "description": "一句话简介（{{language}}）超了 {{over}} 个字符，列表里一行放不下。请改短，Kettu 不会截断。",
+        "descriptionWide": "一句话简介（{{language}}）超了 {{over}} 个字，列表里一行放不下。请改短，Kettu 不会截断。"
+      }
     }
   },
   "marketCommunity": {
@@ -2296,6 +2321,8 @@
     "outcomeNames": "必须把结果名映射到名称",
     "localesMapping": "必须是语言代码的映射",
     "tooManyLocales": "语言不能超过 {{max}} 种",
+    "category": "必须是分类 id，比如 dev",
+    "tags": "必须是最多 {{max}} 个词的列表，每个词不超过 {{chars}} 个字符",
     "languageCode": "必须是语言代码，例如 zh-CN",
     "localeMapping": "必须是包含 name、description、when、steps 或 outcomes 的映射",
     "stepNames": "必须把步骤 id 映射到名称",
