@@ -39,6 +39,7 @@ import { useTranslation } from 'react-i18next'
 import { filterProjectPaths } from '@shared/file-location'
 import {
   collectVisibleExternalSymlinks,
+  filterFolderReadEntries,
   folderEntryCount,
   resolveTreeEditTarget,
 } from '@shared/files'
@@ -66,7 +67,7 @@ import {
 } from '@renderer/lib/platform'
 import {
   openFile,
-  readIgnoredFolder,
+  readProjectFolder,
   unsavedUnder,
   useFilesStore,
   type FolderRead,
@@ -86,6 +87,7 @@ import { ChangeBadge } from './change-badge'
 import { columnOf, NO_PATHS, saveColumn } from './column'
 import { DeletePrompt, type Deleting } from './delete-prompt'
 import { ExternalSymlinkNotice, ExternalSymlinkRow } from './external-symlinks'
+import { TruncatedListNotice } from './truncated-notice'
 import { finishFileComposerDrag, moveFileComposerDrag, startFileComposerDrag } from './file-drag'
 import { useAnchoredFileHover } from './file-hover-anchor'
 import { AnchoredFileHoverPopover } from './file-hover-popover'
@@ -156,29 +158,49 @@ interface TreeIndex {
   /** The rows the tree dims: what git ignores, and the folders that hold nothing else. */
   ignored: ReadonlySet<string>
   /** Folders git ignores as a whole, whose insides are read once they are opened. */
-  unread: ReadonlySet<string>
+  ignoredUnread: ReadonlySet<string>
+  /** Folders truncated during listing, whose insides are read once they are opened. */
+  partialUnread: ReadonlySet<string>
+  /** Ignored files and folders withheld from partial-folder reads while `hideIgnored` is on. */
+  hiddenIgnoredFiles: ReadonlySet<string>
+  hiddenIgnoredFolders: ReadonlySet<string>
+  hideIgnored: boolean
 }
 
 // A list's folders and files, worked out once while the list lives, with what git ignores or not.
 const treeIndexes = new WeakMap<ProjectFiles, { shown?: TreeIndex; hidden?: TreeIndex }>()
 const NO_READS: Record<string, FolderRead> = {}
 
-/** Whether a folder is in an ignored one, so that the list leaves what is in it unread. */
+/** Whether a folder lies in an ignored or partial root, so expanding it loads direct children on demand. */
 const isUnread = (index: TreeIndex, folder: string): boolean =>
-  index.unread.has(folder) || insideAny(folder, index.unread)
+  index.ignoredUnread.has(folder) ||
+  insideAny(folder, index.ignoredUnread) ||
+  index.partialUnread.has(folder) ||
+  insideAny(folder, index.partialUnread)
 
-// The index with what was read of ignored folders, worked out again only when a read changes.
+// The index with what was read of ignored or partial folders, worked out again only when a read changes.
 const openedIndexes = new WeakMap<
   TreeIndex,
   { reads: Record<string, FolderRead>; folders: Map<string, Folder> }
 >()
 
 function withOpened(index: TreeIndex, reads: Record<string, FolderRead>): Map<string, Folder> {
-  if (index.unread.size === 0) return index.folders
+  if (index.ignoredUnread.size === 0 && index.partialUnread.size === 0) return index.folders
   const cached = openedIndexes.get(index)
   if (cached?.reads === reads) return cached.folders
   const opened = Object.entries(reads).flatMap(([folder, read]) =>
-    read.status === 'read' ? [[folder, read] as const] : [],
+    read.status === 'read'
+      ? [
+          [
+            folder,
+            filterFolderReadEntries(read, {
+              hideIgnored: index.hideIgnored,
+              ignored: index.hiddenIgnoredFiles,
+              ignoredFolders: index.hiddenIgnoredFolders,
+            }),
+          ] as const,
+        ]
+      : [],
   )
   const folders =
     opened.length === 0
@@ -198,30 +220,47 @@ function treeIndex(files: ProjectFiles, hideIgnored: boolean): TreeIndex {
   const known = cached[key]
   if (known) return known
   const ignoring = !hideIgnored && files.ignored.length + files.ignoredFolders.length > 0
+  const nonIgnoredFolders =
+    files.partialFolders.length > 0 ? [...files.folders, ...files.partialFolders] : files.folders
   const folders = ignoring
     ? indexFolders(
         [...files.paths, ...files.ignored],
-        [...files.folders, ...files.ignoredFolders],
+        [...nonIgnoredFolders, ...files.ignoredFolders],
         files.externalSymlinks,
       )
-    : indexFolders(files.paths, files.folders, files.externalSymlinks)
+    : indexFolders(files.paths, nonIgnoredFolders, files.externalSymlinks)
+  const partialUnread = files.partialFolders.length > 0 ? new Set(files.partialFolders) : NO_PATHS
   const index: TreeIndex = ignoring
     ? {
         folders,
         ignored: new Set([
           ...files.ignored,
-          ...ignoredOnly(folders, files.paths, files.folders, files.externalSymlinks),
+          ...ignoredOnly(folders, files.paths, nonIgnoredFolders, files.externalSymlinks),
         ]),
-        unread: new Set(files.ignoredFolders),
+        ignoredUnread: new Set(files.ignoredFolders),
+        partialUnread,
+        hiddenIgnoredFiles: NO_PATHS,
+        hiddenIgnoredFolders: NO_PATHS,
+        hideIgnored: false,
       }
-    : { folders, ignored: NO_PATHS, unread: NO_PATHS }
+    : {
+        folders,
+        ignored: NO_PATHS,
+        ignoredUnread: NO_PATHS,
+        partialUnread,
+        hiddenIgnoredFiles:
+          hideIgnored && files.ignored.length > 0 ? new Set(files.ignored) : NO_PATHS,
+        hiddenIgnoredFolders:
+          hideIgnored && files.ignoredFolders.length > 0 ? new Set(files.ignoredFolders) : NO_PATHS,
+        hideIgnored,
+      }
   cached[key] = index
   return index
 }
 
-/** Reads an ignored folder the tree opened, telling when it could not be read whole. */
+/** Reads an ignored or partial folder the tree opened, telling when it could not be read whole. */
 async function readFolder(projectPath: string, folder: string): Promise<void> {
-  const read = await readIgnoredFolder(projectPath, folder)
+  const read = await readProjectFolder(projectPath, folder)
   const name = nameOf(folder)
   if (read.status === 'failed') {
     toast(i18n.t('files:tree.readFailed', { name, message: read.error }))
@@ -307,25 +346,34 @@ export function FileTree({
       folders: [],
       ignored: keptIgnored,
       ignoredFolders: [],
+      partialFolders: [],
       externalSymlinks: [],
       known: new Set(allKept),
       knownFolders: collectKnownFolders(allKept),
+      truncated: false,
     }
   }, [files, onlyPaths, projectPath, hideIgnored])
   const base = treeIndex(effectiveFiles, hideIgnored)
   const unread = (folder: string) => isUnread(base, folder)
   const index = withOpened(base, reads)
   const isFolder = (path: string) => index.has(path)
-  const dimmed = (path: string) => base.ignored.has(path) || insideAny(path, base.unread)
+  const dimmed = (path: string) => base.ignored.has(path) || insideAny(path, base.ignoredUnread)
   const visibleExternalSymlinks = useMemo(
     () =>
       collectVisibleExternalSymlinks({
         externalSymlinks: effectiveFiles.externalSymlinks,
         ignoredFolders: effectiveFiles.ignoredFolders,
+        partialFolders: effectiveFiles.partialFolders,
         hideIgnored,
         folderReads: reads,
       }),
-    [effectiveFiles.externalSymlinks, effectiveFiles.ignoredFolders, hideIgnored, reads],
+    [
+      effectiveFiles.externalSymlinks,
+      effectiveFiles.ignoredFolders,
+      effectiveFiles.partialFolders,
+      hideIgnored,
+      reads,
+    ],
   )
   const [externalNoticeOpen, setExternalNoticeOpen] = useState(false)
   const [expanded, setExpanded] = useState(() => columnOf(columnKey).expanded)
@@ -873,6 +921,7 @@ export function FileTree({
           onKeyDown={onKeyDown}
           {...fileDrop.handlers}
         >
+          <TruncatedListNotice truncated={effectiveFiles.truncated} />
           {rows.length === 0 ? (
             <p className="kp-tree__note">{t('browser.empty')}</p>
           ) : (

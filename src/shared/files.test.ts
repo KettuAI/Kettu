@@ -3,6 +3,7 @@ import enFiles from './locales/en/files.json'
 import zhFiles from './locales/zh-CN/files.json'
 import { createUnsavedGuardController } from './unsaved-guard'
 import {
+  FILE_LIST_LIMIT,
   FILE_MATCH_CHARS,
   FILE_SEARCH_LIMIT,
   collectVisibleExternalSymlinks,
@@ -11,6 +12,7 @@ import {
   createHostFilePreviewState,
   executeHostBrowserDelete,
   filePreviewHeaderNoteState,
+  filterFolderReadEntries,
   findDuplicateBatchMoveTarget,
   findSelfContainedBatchTarget,
   folderEntryCount,
@@ -41,6 +43,8 @@ import {
   resolveOpenFileTarget,
   resolveSettledFileSearch,
   resolveTreeEditTarget,
+  retainLazyFolderReadKeys,
+  shouldReadFolderOnDemand,
   shouldReloadHostBrowserDir,
   shouldRestoreCutClipboard,
   syncClipboardPathsForMoves,
@@ -122,6 +126,133 @@ describe('collectVisibleExternalSymlinks', () => {
         },
       }),
     ).toEqual(['a-ext', 'b-ext', 'dist/z'])
+  })
+
+  it('includes external symlinks read from expanded partialFolders even when hideIgnored is true', () => {
+    const folderReads = {
+      'data/sub': {
+        status: 'read',
+        externalSymlinks: ['data/sub/ext-dataset', 'data/sub/ignored-dir/secret'],
+      },
+      'dist/nested': {
+        status: 'read',
+        externalSymlinks: ['dist/nested/ignored-ext'],
+      },
+    }
+
+    expect(
+      collectVisibleExternalSymlinks({
+        externalSymlinks: ['root-ext'],
+        ignoredFolders: ['dist', 'data/sub/ignored-dir'],
+        partialFolders: ['data'],
+        hideIgnored: true,
+        folderReads,
+      }),
+    ).toEqual(['data/sub/ext-dataset', 'root-ext'])
+
+    expect(
+      collectVisibleExternalSymlinks({
+        externalSymlinks: ['root-ext'],
+        ignoredFolders: ['dist', 'data/sub/ignored-dir'],
+        partialFolders: ['data'],
+        hideIgnored: false,
+        folderReads,
+      }),
+    ).toEqual([
+      'data/sub/ext-dataset',
+      'data/sub/ignored-dir/secret',
+      'dist/nested/ignored-ext',
+      'root-ext',
+    ])
+  })
+})
+
+describe('partialFolders lazy expansion helpers (#6748)', () => {
+  it('reads partialFolders on demand regardless of hideIgnored while gating ignoredFolders', () => {
+    expect(
+      shouldReadFolderOnDemand({
+        folder: 'packages/app/data',
+        ignoredFolders: ['dist'],
+        partialFolders: ['packages/app'],
+        hideIgnored: true,
+      }),
+    ).toBe(true)
+    expect(
+      shouldReadFolderOnDemand({
+        folder: 'dist/assets',
+        ignoredFolders: ['dist'],
+        partialFolders: ['packages/app'],
+        hideIgnored: true,
+      }),
+    ).toBe(false)
+    expect(
+      shouldReadFolderOnDemand({
+        folder: 'dist/assets',
+        ignoredFolders: ['dist'],
+        partialFolders: ['packages/app'],
+        hideIgnored: false,
+      }),
+    ).toBe(true)
+    expect(
+      shouldReadFolderOnDemand({
+        folder: 'src/utils',
+        ignoredFolders: ['dist'],
+        partialFolders: ['packages/app'],
+        hideIgnored: false,
+      }),
+    ).toBe(false)
+    expect(
+      shouldReadFolderOnDemand({
+        folder: '',
+        ignoredFolders: ['dist'],
+        partialFolders: ['packages/app'],
+        hideIgnored: false,
+      }),
+    ).toBe(false)
+  })
+
+  it('retains cached folderReads inside either ignoredFolders or partialFolders and prunes resolved ones', () => {
+    expect(
+      retainLazyFolderReadKeys(
+        ['dist', 'dist/sub', 'data', 'data/sub', 'src', 'old-partial'],
+        ['dist'],
+        ['data'],
+      ),
+    ).toEqual(['dist', 'dist/sub', 'data', 'data/sub'])
+
+    expect(retainLazyFolderReadKeys(['data', 'data/sub'], [], [])).toEqual([])
+  })
+
+  it('filters known gitignored entries from partialFolder reads only when hideIgnored is enabled', () => {
+    const read = {
+      files: ['data/index.ts', 'data/debug.log', 'data/dist/bundle.js'],
+      folders: ['data/src', 'data/dist'],
+      externalSymlinks: ['data/ext-ok', 'data/dist/ext-ignored'],
+      truncated: false,
+    }
+    const ignored = new Set(['data/debug.log'])
+    const ignoredFolders = new Set(['data/dist'])
+
+    expect(filterFolderReadEntries(read, { hideIgnored: true, ignored, ignoredFolders })).toEqual({
+      files: ['data/index.ts'],
+      folders: ['data/src'],
+      externalSymlinks: ['data/ext-ok'],
+      truncated: false,
+    })
+
+    expect(filterFolderReadEntries(read, { hideIgnored: false, ignored, ignoredFolders })).toBe(
+      read,
+    )
+  })
+
+  it('keeps truncation notice locale strings synchronized between en and zh-CN', () => {
+    expect(FILE_LIST_LIMIT).toBe(50_000)
+    expect(enFiles.tree.truncatedTitle).toContain('{{limit, number}}')
+    expect(zhFiles.tree.truncatedTitle).toContain('{{limit, number}}')
+    expect(enFiles.tree.truncatedHint).toContain('.gitignore')
+    expect(zhFiles.tree.truncatedHint).toContain('.gitignore')
+    expect(enFiles.tree.truncatedRoots).toContain('{{roots}}')
+    expect(zhFiles.tree.truncatedRoots).toContain('{{roots}}')
   })
 })
 

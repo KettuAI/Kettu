@@ -18,6 +18,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { describe, expect, it } from 'vitest'
 import {
+  FILE_LIST_LIMIT,
   FILE_MATCH_CHARS,
   FILE_READ_LIMIT,
   HTML_PREVIEW_LIMIT,
@@ -2970,5 +2971,268 @@ describe('FilesService binary and too-large version conflict handling (#7247)', 
       (err: unknown) =>
         (err as { code?: string })?.code === 'invalid_params' && isDirectoryReadError(err),
     )
+  })
+})
+
+describe('FilesService truncated listings and partialFolders (#6748)', () => {
+  async function write(root: string, relative: string) {
+    await mkdir(path.dirname(path.join(root, relative)), { recursive: true })
+    await writeFile(path.join(root, relative), '')
+  }
+
+  it('reports partialFolders past FILE_LIST_LIMIT (50,000) in git repos without touching non-truncated siblings', async () => {
+    const stageLines: string[] = [
+      '100644 deadbeef 0\tREADME.md',
+      '100644 deadbeef 0\tsrc/index.ts',
+      '100644 deadbeef 0\tpackages/app/package.json',
+      '100644 deadbeef 0\tpackages/app/src/main.ts',
+      '100644 deadbeef 0\tpackages/app/src/components/Button.tsx',
+      '100644 deadbeef 0\tpackages/app/zeta/deep/file.ts',
+    ]
+    for (let i = 0; i < FILE_LIST_LIMIT + 5; i++) {
+      stageLines.push(
+        `100644 deadbeef 0\tpackages/app/data/item-${String(i).padStart(5, '0')}.json`,
+      )
+    }
+    const stageOutput = `${stageLines.join('\0')}\0`
+
+    const fakeGit: Exec = async (_cmd, args) => {
+      if (args.includes('--stage')) {
+        return { code: 0, stdout: stageOutput, stderr: '', failure: null, message: '' }
+      }
+      return { code: 0, stdout: '', stderr: '', failure: null, message: '' }
+    }
+
+    const { root } = await setup(fakeGit)
+    const files = new FilesService({
+      exec: fakeGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+    })
+
+    const listed = await files.list(root)
+    expect(listed.truncated).toBe(true)
+    expect(listed.paths).toHaveLength(FILE_LIST_LIMIT)
+    expect(listed.paths).toContain('README.md')
+    expect(listed.paths).toContain('src/index.ts')
+    expect(listed.paths).toContain('packages/app/package.json')
+    expect(listed.partialFolders).toEqual([
+      'packages/app/data',
+      'packages/app/src',
+      'packages/app/zeta',
+    ])
+  })
+
+  it('returns partialFolders for truncated git repos and loads omitted subtrees on demand via listFolder', async () => {
+    const exec = createExec(() => process.env).exec
+    const base = await setup(exec)
+    const files = new FilesService({
+      exec,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits: { list: 12 },
+    })
+    const { root, outside } = base
+    const git = (...args: string[]) => exec('git', args, { cwd: root, timeoutMs: 10_000 })
+    expect((await git('init', '-q')).code).toBe(0)
+
+    await writeFile(path.join(root, '.gitignore'), 'dist/\n')
+    await write(root, 'dist/bundle.js')
+    await write(root, 'src/index.ts')
+    await write(root, 'packages/app/package.json')
+    for (let i = 0; i < 20; i++) {
+      await write(root, `packages/app/data/row-${String(i).padStart(2, '0')}.json`)
+    }
+    await write(root, 'packages/app/src/main.ts')
+    await write(root, 'packages/app/src/nested/leaf.ts')
+    await write(root, 'packages/app/zeta/final.ts')
+    await symlink(outside, path.join(root, 'packages/app/zeta/escape'))
+
+    const listed = await files.list(root)
+    expect(listed.truncated).toBe(true)
+    expect(listed.paths).toHaveLength(12)
+    expect(listed.paths).toContain('.gitignore')
+    expect(listed.paths).toContain('src/index.ts')
+    expect(listed.paths).toContain('packages/app/package.json')
+    expect(listed.partialFolders).toEqual([
+      'packages/app/data',
+      'packages/app/src',
+      'packages/app/zeta',
+    ])
+
+    // On-demand expansion reveals dropped files up to the per-folder list cap while preserving symlink containment.
+    const dataChildren = await files.listFolder(root, 'packages/app/data')
+    expect(dataChildren.files).toHaveLength(12)
+    expect(dataChildren.files).toContain('packages/app/data/row-11.json')
+    expect(dataChildren.truncated).toBe(true)
+
+    const srcChildren = await files.listFolder(root, 'packages/app/src')
+    expect(srcChildren).toEqual({
+      files: ['packages/app/src/main.ts'],
+      folders: ['packages/app/src/nested'],
+      truncated: false,
+    })
+    expect(await files.listFolder(root, 'packages/app/src/nested')).toEqual({
+      files: ['packages/app/src/nested/leaf.ts'],
+      folders: [],
+      truncated: false,
+    })
+
+    const zetaChildren = await files.listFolder(root, 'packages/app/zeta')
+    expect(zetaChildren).toEqual({
+      files: ['packages/app/zeta/final.ts'],
+      folders: [],
+      externalSymlinks: ['packages/app/zeta/escape'],
+      truncated: false,
+    })
+    await rejectsWith(files.listFolder(root, 'packages/app/zeta/escape'), 'invalid_params')
+
+    // Excluding the oversized data folder in .gitignore clears truncation and partialFolders.
+    await writeFile(path.join(root, '.gitignore'), 'dist/\npackages/app/data/\n')
+    const afterIgnore = await files.list(root)
+    expect(afterIgnore.truncated).toBe(false)
+    expect(afterIgnore.partialFolders).toBeUndefined()
+    expect(afterIgnore.ignoredFolders).toEqual(['dist', 'packages/app/data'])
+    expect(afterIgnore.paths).toContain('packages/app/src/nested/leaf.ts')
+    expect(afterIgnore.paths).toContain('packages/app/zeta/final.ts')
+  })
+
+  it('returns partialFolders for truncated non-git walks, skipped siblings, and external symlinks', async () => {
+    const base = await setup()
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits: { list: 10 },
+    })
+    const { root, outside } = base
+
+    await write(root, 'src/app.ts')
+    for (let i = 0; i < 20; i++) {
+      await write(root, `data/sub1/f-${String(i).padStart(2, '0')}.json`)
+    }
+    await write(root, 'data/sub2/hidden-by-cap.json')
+    await write(root, 'data/sub3/deep/also-hidden.json')
+    await symlink(outside, path.join(root, 'data/sub2/outside-link'))
+
+    const listed = await files.list(root)
+    expect(listed.truncated).toBe(true)
+    expect(listed.paths).toContain('src/app.ts')
+    expect(listed.partialFolders).toEqual(['data/sub1', 'data/sub2', 'data/sub3'])
+
+    // Expanding skipped siblings via listFolder loads their contents and isolates external symlinks.
+    const sub2 = await files.listFolder(root, 'data/sub2')
+    expect(sub2).toEqual({
+      files: ['data/sub2/hidden-by-cap.json'],
+      folders: [],
+      externalSymlinks: ['data/sub2/outside-link'],
+      truncated: false,
+    })
+    await rejectsWith(files.listFolder(root, 'data/sub2/outside-link'), 'invalid_params')
+
+    const sub3 = await files.listFolder(root, 'data/sub3')
+    expect(sub3).toEqual({
+      files: [],
+      folders: ['data/sub3/deep'],
+      truncated: false,
+    })
+    expect(await files.listFolder(root, 'data/sub3/deep')).toEqual({
+      files: ['data/sub3/deep/also-hidden.json'],
+      folders: [],
+      truncated: false,
+    })
+  })
+
+  it('records unvisited deeper folders in partialFolders when BFS stops on activeCount > limit', async () => {
+    const base = await setup()
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits: { list: 8 },
+    })
+    const { root } = base
+
+    // Three branches each below currentCap (9), so none overflows individually, but together their
+    // depth-1 activeCount (12) exceeds limit (8) and stops BFS before visiting depth-2 folders.
+    for (const branch of ['a', 'b', 'c']) {
+      for (let i = 0; i < 4; i++) await write(root, `${branch}/f${i}.txt`)
+    }
+    await write(root, 'd/sub/deep.txt')
+
+    const listed = await files.list(root)
+    expect(listed.truncated).toBe(true)
+    expect(listed.paths).toHaveLength(8)
+    expect(listed.partialFolders).toEqual(['a', 'b', 'c', 'd'])
+
+    expect(await files.listFolder(root, 'd')).toEqual({
+      files: [],
+      folders: ['d/sub'],
+      truncated: false,
+    })
+    expect(await files.listFolder(root, 'd/sub')).toEqual({
+      files: ['d/sub/deep.txt'],
+      folders: [],
+      truncated: false,
+    })
+  })
+
+  it('propagates root-truncated nested repositories into parent partialFolders and omits empty-string root', async () => {
+    const exec = createExec(() => process.env).exec
+    const base = await setup(exec)
+    const files = new FilesService({
+      exec,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits: { list: 6 },
+    })
+    const { root } = base
+
+    // Direct root files alone exceed the limit: root '' is never put in partialFolders.
+    for (let i = 0; i < 10; i++) await write(root, `root-${String(i).padStart(2, '0')}.txt`)
+    const subRepo = path.join(root, 'child-repo')
+    await mkdir(subRepo, { recursive: true })
+    expect((await exec('git', ['init', '-q'], { cwd: subRepo, timeoutMs: 10_000 })).code).toBe(0)
+    for (let i = 0; i < 10; i++) await write(subRepo, `top-${String(i).padStart(2, '0')}.ts`)
+
+    const listed = await files.list(root)
+    expect(listed.truncated).toBe(true)
+    expect(listed.partialFolders).toEqual(['child-repo'])
+    expect(listed.partialFolders?.includes('')).toBe(false)
+  })
+
+  it('collapses deepest partialFolders into their parent to stay within limits.folders', async () => {
+    const base = await setup()
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits: { list: 5, folders: 3 },
+    })
+    const { root } = base
+
+    await write(root, 'keep/ok.ts')
+    for (let i = 0; i < 6; i++) {
+      await write(root, `bulk/d${i}/a.txt`)
+      await write(root, `bulk/d${i}/b.txt`)
+    }
+
+    const listed = await files.list(root)
+    expect(listed.truncated).toBe(true)
+    expect(listed.partialFolders).toBeDefined()
+    expect(listed.partialFolders!.length).toBeLessThanOrEqual(3)
+    expect(listed.partialFolders).toEqual(['bulk'])
   })
 })

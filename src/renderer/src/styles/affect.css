@@ -5427,6 +5427,67 @@ li[data-row-exit='dust'] > * {
   font-size: calc(11.5px * var(--type-scale-caption));
   color: var(--text-tertiary);
 }
+.kp-tree__truncated {
+  flex: none;
+  border-bottom: var(--hairline) solid var(--border-subtle);
+  background: var(--warning-tint);
+}
+.kp-tree__truncated-toggle {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  width: 100%;
+  padding: 6px 8px;
+  font-size: calc(11.5px * var(--type-scale-caption));
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--warning);
+  text-align: left;
+  outline: none;
+}
+.kp-tree__truncated-toggle:hover {
+  background: color-mix(in srgb, var(--warning) 8%, transparent);
+}
+.kp-tree__truncated-toggle:focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--focus-ring-color);
+}
+.kp-tree__truncated-chev {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 12px;
+  color: var(--warning);
+  opacity: 0.75;
+  transition: rotate var(--duration-md) ease;
+}
+.kp-tree__truncated-toggle[aria-expanded='true'] .kp-tree__truncated-chev {
+  rotate: 90deg;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kp-tree__truncated-chev {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] .kp-tree__truncated-chev {
+  transition: none;
+}
+.kp-tree__truncated-body {
+  display: flex;
+  flex-direction: column;
+  gap: calc(4px * var(--spacing-scale));
+  padding: 0 8px 8px 26px;
+  font-size: calc(11.5px * var(--type-scale-caption));
+  line-height: 16px;
+  color: var(--text-secondary);
+}
+.kp-tree__truncated-desc {
+  margin: 0;
+}
+.kp-tree__truncated-roots {
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+}
 .kp-tree__external {
   flex: none;
   border-top: var(--hairline) solid var(--border-subtle);

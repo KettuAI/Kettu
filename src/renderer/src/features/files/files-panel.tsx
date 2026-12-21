@@ -124,6 +124,7 @@ import { MultiRootFileTree } from './multi-root-tree'
 import { openInEditor } from './open-in-editor'
 import { isLocalProject } from './operations'
 import { collectKnownFolders, folderOf, isWithin, rankPaths, type PathMatch } from './paths'
+import { TruncatedListNotice } from './truncated-notice'
 import { uploadInto, useUploadDrop, type Incoming } from './upload'
 import { ReplacePrompt } from './upload-prompt'
 import { VirtualRows } from './virtual-rows'
@@ -376,7 +377,9 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
     const ignoredOnlyFolder =
       !insideIgnored &&
       files.knownFolders.has(matchingReveal.path) &&
-      !collectKnownFolders(files.paths, files.folders).has(matchingReveal.path)
+      !collectKnownFolders(files.paths, [...files.folders, ...files.partialFolders]).has(
+        matchingReveal.path,
+      )
     if (insideIgnored || ignoredOnlyFolder) setHideIgnored(false)
   }, [columnKey, matchingReveal])
 
@@ -676,12 +679,13 @@ function FilesRail({
   const primaryBare = useFilesStore((s) => {
     const files = s.byProject[projectPath]
     if (!files || files.error) return false
-    const { paths, folders, ignored, ignoredFolders, externalSymlinks } = files
+    const { paths, folders, ignored, ignoredFolders, partialFolders, externalSymlinks } = files
     return (
       paths.length +
         folders.length +
         ignored.length +
         ignoredFolders.length +
+        partialFolders.length +
         externalSymlinks.length ===
       0
     )
@@ -1010,6 +1014,7 @@ function Browser({
         projectPath={projectPath}
         sessionId={sessionId}
         paths={files!.paths}
+        truncated={files!.truncated}
         query={query}
         openPath={openPath}
         changes={changes}
@@ -1089,9 +1094,26 @@ function MultiRootFilteredList({
       ),
     [typed, roots, byProject],
   )
+  const truncatedRoots = useMemo(() => {
+    const names: string[] = []
+    for (const root of roots) {
+      if (byProject[root.path]?.truncated) names.push(root.label)
+    }
+    return names
+  }, [roots, byProject])
   const anyLoaded = roots.some((root) => byProject[root.path] !== undefined)
   if (!anyLoaded) return <LoadingRows />
-  if (total === 0) return <Message>{t('files:browser.noMatch', { query: typed.trim() })}</Message>
+  if (total === 0) {
+    return (
+      <div className="kp-tree">
+        <TruncatedListNotice
+          truncated={truncatedRoots.length > 0}
+          truncatedRoots={truncatedRoots}
+        />
+        <Message>{t('files:browser.noMatch', { query: typed.trim() })}</Message>
+      </div>
+    )
+  }
   const more = total - matches.length
 
   const onDragStart = (event: DragStartEvent) => {
@@ -1136,6 +1158,10 @@ function MultiRootFilteredList({
       onDragEnd={onDragEnd}
     >
       <div className="kp-tree">
+        <TruncatedListNotice
+          truncated={truncatedRoots.length > 0}
+          truncatedRoots={truncatedRoots}
+        />
         <VirtualRows count={matches.length} className="flex-1" roving onScrollTop={hover.clear}>
           {(i, tabIndex) => {
             const match = matches[i]!
@@ -1191,6 +1217,7 @@ function FilteredList({
   projectPath,
   sessionId,
   paths,
+  truncated,
   query,
   openPath,
   changes,
@@ -1200,6 +1227,7 @@ function FilteredList({
   projectPath: string
   sessionId: string | null
   paths: string[]
+  truncated: boolean
   query: string
   openPath: string | undefined
   changes: ReadonlyMap<string, ChangeStatus>
@@ -1211,7 +1239,14 @@ function FilteredList({
   const hover = useAnchoredFileHover()
   const { matches, total } = useMemo(() => rankPaths(typed, paths, MENTION_LIMIT), [typed, paths])
 
-  if (total === 0) return <Message>{t('files:browser.noMatch', { query: typed.trim() })}</Message>
+  if (total === 0) {
+    return (
+      <div className="kp-tree">
+        <TruncatedListNotice truncated={truncated} />
+        <Message>{t('files:browser.noMatch', { query: typed.trim() })}</Message>
+      </div>
+    )
+  }
   const more = total - matches.length
 
   const onDragStart = (event: DragStartEvent) => {
@@ -1245,6 +1280,7 @@ function FilteredList({
       onDragEnd={onDragEnd}
     >
       <div className="kp-tree">
+        <TruncatedListNotice truncated={truncated} />
         <VirtualRows count={matches.length} className="flex-1" roving onScrollTop={hover.clear}>
           {(i, tabIndex) => {
             const match = matches[i]!
