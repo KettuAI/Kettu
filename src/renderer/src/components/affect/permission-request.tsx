@@ -10,6 +10,11 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import {
+  createImeCompositionGuard,
+  isImeComposingKeyEvent,
+  resolvePermissionRequestKey,
+} from "@shared/ime-guard";
 
 /*
  * Permission Request – an agent asks for one specific right, in a single self-contained file.
@@ -364,6 +369,7 @@ export function PermissionRequest({
   };
   const [open, setOpen] = useState(false);
   const [mod, setMod] = useState("⌘");
+  const [imeGuard] = useState(createImeCompositionGuard);
   // ⌘ on Apple devices, Ctrl elsewhere
   useEffect(() => {
     const p =
@@ -401,16 +407,16 @@ export function PermissionRequest({
   const deny = () => decide({ allow: false, scope, at: nowProp ?? Date.now() });
 
   const onKey = (e: KeyboardEvent) => {
-    if (current || disabled) return;
-    const tag = (e.target as HTMLElement).tagName;
-    if (e.key === "Enter" && tag !== "BUTTON") {
-      if (risk === "destructive") {
-        // Destructive permissions require Cmd/Ctrl+Enter; plain Enter does nothing.
-        if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
-      }
+    const action = resolvePermissionRequestKey(e, {
+      disabled: Boolean(current) || disabled,
+      destructive: risk === "destructive",
+      targetTagName: (e.target as HTMLElement | null)?.tagName,
+      imeGuard,
+    });
+    if (action === "allow") {
       e.preventDefault();
       allow();
-    } else if (e.key === "Escape") {
+    } else if (action === "deny") {
       e.preventDefault();
       deny();
     }
@@ -562,6 +568,9 @@ export function PermissionRequest({
         role={current ? undefined : "dialog"}
         aria-labelledby={current ? undefined : `${uid}-title`}
         aria-describedby={current || !reason ? undefined : `${uid}-why`}
+        onCompositionStart={() => imeGuard.onCompositionStart()}
+        onCompositionEnd={() => imeGuard.onCompositionEnd()}
+        onBlur={() => imeGuard.reset()}
         onKeyDown={onKey}
       >
         {current ? (
@@ -681,6 +690,7 @@ export function PermissionRequest({
                       className="ui-prc__scope"
                       onClick={() => setScope(s)}
                       onKeyDown={(e) => {
+                        if (isImeComposingKeyEvent(e)) return;
                         const step =
                           e.key === "ArrowRight"
                             ? 1
