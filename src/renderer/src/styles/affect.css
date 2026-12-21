@@ -1850,11 +1850,12 @@ li[data-row-exit='dust'] > * {
   opacity: 1;
   pointer-events: auto;
 }
-/* Multi-host computer list: space host sections via container gap and draw inter-host hairlines
-   outside each section's border box so drag feedback and placeholders keep identical metrics. */
+/* Multi-host computer list: collapsed hosts sit at the standard inter-row gap, while expanded
+   hosts keep the 22 px rhythm with a centered hairline outside their border box so drag feedback
+   and placeholders keep identical metrics. */
 .kettu-side-list .kettu-side-hosts {
   margin-top: 0;
-  gap: 22px;
+  gap: var(--kettu-side-row-gap);
 }
 .kettu-side-list .kettu-side-hosts > .ui-as-side__group.kettu-host-section {
   position: relative;
@@ -1864,11 +1865,23 @@ li[data-row-exit='dust'] > * {
 }
 .kettu-side-list
   .kettu-side-hosts
-  > .kettu-host-section:not([data-dnd-dragging])
-  ~ .kettu-host-section:not([data-dnd-dragging], [data-dragging], [data-dnd-placeholder])::before {
+  > .ui-as-side__group.kettu-host-section:has(> .kettu-host-body):not([data-dnd-dragging]):has(
+    ~ .kettu-host-section:not([data-dnd-dragging])
+  ) {
+  margin-bottom: calc(22px - var(--kettu-side-row-gap));
+}
+.kettu-side-list
+  .kettu-side-hosts
+  > .kettu-host-section:has(> .kettu-host-body):not(
+    [data-dnd-dragging],
+    [data-dragging],
+    [data-dnd-placeholder]
+  ):has(
+    ~ .kettu-host-section:not([data-dnd-dragging], [data-dragging], [data-dnd-placeholder])
+  )::after {
   content: '';
   position: absolute;
-  top: -11px;
+  top: calc(100% + 11px);
   right: 0;
   left: 0;
   height: var(--hairline);
