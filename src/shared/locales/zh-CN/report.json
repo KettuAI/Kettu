@@ -41,7 +41,6 @@
   "sensitive": "消息、详细记录和崩溃转储里可能有提示词、代码和密钥。",
   "viewContents": "查看内容",
   "back": "返回",
-  "files_one": "{{count}} 个文件",
   "files_other": "{{count}} 个文件",
   "truncated": "只显示前 2 MB，整个文件都会带上。",
   "binary": "这个文件原样带上，这里显示不了。",

@@ -323,7 +323,6 @@
     "everyRequest": "每次请求",
     "mcp": {
       "title": "MCP 服务器",
-      "changed_one": "{{names}} 在这个会话开始以后加了或改了。",
       "changed_other": "{{names}} 在这个会话开始以后加了或改了。",
       "useNow": "现在用上",
       "afterTurn": "这一轮结束后可用",
@@ -336,7 +335,6 @@
         "signIn": "需要登录",
         "byAgent": "由智能体运行"
       },
-      "tools_one": "{{count}} 个工具",
       "tools_other": "{{count}} 个工具",
       "perTurn": "每轮约 {{tokens}} token",
       "perTurnShort": "~{{tokens}}/轮",
@@ -613,7 +611,6 @@
   },
   "githubRefs": {
     "heading": "Issue 与 PR",
-    "repoCount_one": "{{count}} 个仓库",
     "repoCount_other": "{{count}} 个仓库",
     "loading": "正在加载 Issue 和 PR…",
     "searching": "正在搜索 Issue 和 PR…",

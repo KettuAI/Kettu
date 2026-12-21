@@ -22,7 +22,6 @@
     },
     "lead": "Kettu 把你选的网站的登录复制到自己的浏览器里，智能体在那里打开它们时就是登录状态。密码、passkey、历史记录和书签都留在原处。",
     "browsers": "浏览器",
-    "sites_one": "{{count}} 个网站有登录",
     "sites_other": "{{count}} 个网站有登录",
     "unavailable": {
       "safari": "Safari 把登录放在只有拥有完全磁盘访问权限的 App 才能读的地方，暂不支持。",
@@ -56,7 +55,6 @@
       "sso": "用来登录其他网站"
     },
     "google": "{{browser}} 把 Google 的登录绑在这台电脑上。在 Kettu 的浏览器里登录一次 Google 就好。",
-    "more_one": "另外 {{count}} 个网站",
     "more_other": "另外 {{count}} 个网站",
     "used": {
       "today": "今天用过",
@@ -67,7 +65,6 @@
     },
     "picked": "已选 <b>{{picked}}</b> 个，共 {{total}} 个网站",
     "pickedKeychain": "已选 <b>{{picked}}</b> 个，共 {{total}} 个网站 · 接下来 macOS 会要你的密码",
-    "bring_one": "带来 {{count}} 个网站",
     "bring_other": "带来 {{count}} 个网站",
     "unlock": {
       "title": "macOS 会要你的 Mac 密码",
@@ -88,7 +85,6 @@
     "bringing": "正在带来登录…",
     "from": "来自 {{browser}} · {{profile}}",
     "done": {
-      "title_one": "已登录 {{count}} 个网站",
       "title_other": "已登录 {{count}} 个网站",
       "body": "智能体在 Kettu 的浏览器里打开这些网站时就是登录状态。以后某个网站把你登出了，就在那里登录，或者再带来一次。",
       "note": "随时可以在设置 › 浏览器里带来更多。",
@@ -164,7 +160,6 @@
     "close": "关闭 DevTools",
     "popOut": "弹出独立 DevTools 窗口",
     "detachedTooltip": "DevTools 已在独立窗口打开 · 点击关闭",
-    "errorsCount_one": "{{count}} 条报错",
     "errorsCount_other": "{{count}} 条报错",
     "showErrors": "展开 Console 报错",
     "hideErrors": "收起 Console 报错",
@@ -242,7 +237,6 @@
   "tabs": {
     "label": "标签页",
     "all": "所有标签页",
-    "count_one": "{{count}} 个标签页",
     "count_other": "{{count}} 个标签页",
     "blank": "新标签页",
     "released": "已释放",
@@ -295,7 +289,6 @@
     "sharedTabs": "已共享的我的标签",
     "sharedTabsHint": "收回后智能体不可见",
     "noTabsYet": "此会话尚未关联 Chrome 标签。可以让智能体直接打开网页，或从你的 Chrome 引入一个已打开的标签。",
-    "privateHidden_one": "Chrome 中其余 1 个私人标签对智能体不可见",
     "privateHidden_other": "Chrome 中其余 {{count}} 个私人标签对智能体不可见",
     "noticeShared": "已共享标签「{{title}}」给当前会话，并已切换为桌面扩展模式",
     "noticePendingShared": "已暂存标签「{{title}}」，打开或新建会话后自动生效",

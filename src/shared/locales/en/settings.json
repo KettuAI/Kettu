@@ -3399,6 +3399,7 @@
         "data": "Also delete its sessions and settings",
         "dataHint": "Deletes {{folder}} and the logs on {{name}}, with the sessions, settings and identity of Kettu there.",
         "body": "Uninstalls Kettu from {{name}} and removes it from this computer. Other devices paired with it will also lose access.",
+        "turnsSingle": "This turn runs on {{name}} and stops:",
         "turns_one": "This turn runs on {{name}} and stops:",
         "turns_other": "These turns run on {{name}} and stop:",
         "activeWork": "The following sessions, built-in terminals, or background processes run on {{name}} and will stop:",

@@ -81,7 +81,6 @@
   },
   "more": {
     "two": "{{first}}和{{second}}",
-    "many_one": "{{first}}、{{second}}等另外 {{count}} 个",
     "many_other": "{{first}}、{{second}}等另外 {{count}} 个",
     "oneOpen": "{{first}}和更多",
     "twoOpen": "{{first}}、{{second}}和更多",
@@ -207,7 +206,6 @@
     "kept": "MCP 服务器",
     "noMatch": "已安装的服务器中没有匹配“{{query}}”的。",
     "off": "已关闭",
-    "forAgents_one": "用于 {{count}} 个智能体",
     "forAgents_other": "用于 {{count}} 个智能体",
     "plugins": "插件",
     "skills": "技能",
@@ -227,7 +225,6 @@
   "kettu": {
     "note": "产物、会话和浏览器都通过 Kettu 自带的服务器提供给每个智能体。",
     "builtIn": "内置",
-    "tools_one": "{{count}} 个工具",
     "tools_other": "{{count}} 个工具",
     "running": "运行中",
     "notRunning": "未运行",
@@ -239,9 +236,7 @@
       "takesNone": "{{name}} 不支持通过 HTTP 连接的 MCP 服务器。",
       "nextStart": "将在 {{name}} 下次启动时生效。"
     },
-    "agents_one": "{{count}} 个智能体",
     "agents_other": "{{count}} 个智能体",
-    "agentsSome_one": "{{on}}/{{count}} 个智能体",
     "agentsSome_other": "{{on}}/{{count}} 个智能体",
     "agentsTitle": "在各智能体中使用 Kettu 的工具",
     "agentsLabel": "选择哪些智能体使用 Kettu 的工具"
@@ -466,7 +461,6 @@
     "themes": "市场里还没有上架主题。你仍可以在“已安装 > 主题”中从文件或文件夹安装主题。"
   },
   "plugin": {
-    "installs_one": "{{value}} 次安装",
     "installs_other": "{{value}} 次安装",
     "scopeUser": "所有项目",
     "scopeProjectIn": "在 {{project}} 中",
@@ -765,9 +759,7 @@
       "linksNote": "{{hosts}}，悬停时有卡片",
       "search": "搜索",
       "agentsPlace": "智能体",
-      "tools_one": "{{count}} 个工具",
       "tools_other": "{{count}} 个工具",
-      "agents_one": "{{count}} 个智能体",
       "agents_other": "{{count}} 个智能体",
       "noAgent": "不给任何智能体",
       "chooseAgents": "选择哪些智能体能用 {{name}} 的工具",
@@ -799,9 +791,7 @@
     "diagnostics": {
       "heading": "运行日志与诊断",
       "recentOutput": "近期输出",
-      "entryCount_one": "{{count}} 条记录",
       "entryCount_other": "{{count}} 条记录",
-      "errorCount_one": "{{count}} 条错误",
       "errorCount_other": "{{count}} 条错误",
       "hint": "内存中保留最近 {{limit}} 条日志，所有密钥均已自动脱敏。",
       "filterLabel": "按日志级别筛选",
@@ -1030,7 +1020,6 @@
       "gone": "文件已不在。"
     },
     "problems": {
-      "title_one": "{{count}} 个问题让它不能开始需求",
       "title_other": "{{count}} 个问题让它不能开始需求",
       "unreadable": "文件读不出一个工作流"
     },
@@ -1043,15 +1032,12 @@
       "stepAgents": "所有智能体",
       "added": "添加于",
       "steps": "步骤",
-      "stepsWait_one": "{{steps}} · {{count}} 步等你",
       "stepsWait_other": "{{steps}} · {{count}} 步等你",
       "sendBack": "退回",
-      "sendBackLimit_one": "每条最多 {{count}} 次",
       "sendBackLimit_other": "每条最多 {{count}} 次"
     },
     "flow": {
       "title": "流程",
-      "back_one": "{{from}} 可以退回到 {{to}}（{{outcome}}），最多 {{count}} 次。",
       "back_other": "{{from}} 可以退回到 {{to}}（{{outcome}}），最多 {{count}} 次。",
       "dropped": "{{from}} 可以结束需求：{{outcome}}。"
     },
@@ -1071,7 +1057,6 @@
       "more": "更多",
       "less": "收起",
       "outcomes": "结果",
-      "upTo_one": "最多 {{count}} 次",
       "upTo_other": "最多 {{count}} 次",
       "yourStep": "你的步骤：Kettu 会问你，等你回答",
       "first": "第一步：你开始时选的智能体",
@@ -1356,7 +1341,6 @@
       "unlist": {
         "title": "下架「{{name}}」？",
         "body_zero": "它会离开市场，不再有新的安装；还没有人装过它。",
-        "body_one": "它会离开市场，不再有新的安装；装了它的 1 个人照常能用，也照常收到更新。",
         "body_other": "它会离开市场，不再有新的安装；装了它的 {{count}} 个人照常能用，也照常收到更新。",
         "confirm": "下架"
       },
@@ -1434,7 +1418,7 @@
       },
       "secrets": {
         "title": "没有密钥",
-        "detail_one": "文件里没有密钥和令牌",
+        "detailSingle": "文件里没有密钥和令牌",
         "detail_other": "{{count}} 个文件里没有密钥和令牌"
       },
       "package": {
@@ -1619,11 +1603,8 @@
     },
     "idle": "空闲多久停",
     "start": "启动等多久",
-    "seconds_one": "{{count}} 秒",
     "seconds_other": "{{count}} 秒",
-    "minutes_one": "{{count}} 分钟",
     "minutes_other": "{{count}} 分钟",
-    "hours_one": "{{count}} 小时",
     "hours_other": "{{count}} 小时"
   },
   "mcpTerminal": {
@@ -2386,12 +2367,10 @@
     },
     "skill": {
       "textOnly": "纯文本，无代码",
-      "usesToolsCount_one": "{{count}} 个工具",
       "usesToolsCount_other": "{{count}} 个工具",
       "whenAgentsUse": "智能体何时使用它",
       "whatItTells": "它会告诉智能体什么",
       "openSkillMd": "展开 SKILL.md",
-      "openFilesMore_one": "展开 SKILL.md 和另外 {{count}} 个文件",
       "openFilesMore_other": "展开 SKILL.md 和另外 {{count}} 个文件",
       "collapseFiles": "收起"
     },
@@ -2438,9 +2417,7 @@
       "folder": "从{{computer}}的文件夹添加",
       "folderDesc": "选择技能、插件、工作流或 .mcpb 扩展包",
       "import": "导入智能体已配置的能力",
-      "importFound_one": "在 {{agents}} 中发现 {{count}} 项",
       "importFound_other": "在 {{agents}} 中发现 {{count}} 项",
-      "importFoundGeneric_one": "在你的智能体中发现 {{count}} 项",
       "importFoundGeneric_other": "在你的智能体中发现 {{count}} 项",
       "importNone": "检查各智能体的配置目录"
     },
@@ -2458,7 +2435,6 @@
       "selected": "已选 {{count}} 项",
       "advanced": "高级导入选项…",
       "confirm": "导入 {{count}} 项",
-      "done_one": "已导入 {{count}} 项到 Kettu",
       "done_other": "已导入 {{count}} 项到 Kettu"
     },
     "empty": {
@@ -2470,14 +2446,12 @@
     },
     "installed": {
       "needsAttention": "需要处理",
-      "needsAttentionCount_one": "{{count}} 项需要处理",
       "needsAttentionCount_other": "{{count}} 项需要处理",
       "signInExpired": "登录已过期",
       "needsSignIn": "需要登录",
       "signInNote": "重新登录后，智能体才能继续使用 {{name}}",
       "connError": "连接异常",
       "connErrorNote": "Kettu 暂时无法连接到该服务器",
-      "toolsChanged_one": "{{count}} 个工具发生变更",
       "toolsChanged_other": "{{count}} 个工具发生变更",
       "toolsChangedNote": "审阅确认后，智能体才能使用变更后的工具",
       "waitingReview": "等待你的审阅",
@@ -2486,10 +2460,8 @@
       "updateNeedsReview": "更新需要审阅",
       "nativeFailedNote": "重启以重新尝试运行",
       "terminalDriftNote": "配置文件在 Kettu 外部被修改",
-      "updatesCount_one": "{{count}} 项可更新",
       "updatesCount_other": "{{count}} 项可更新",
       "updateAll": "全部更新",
-      "updatedAll_one": "已更新 {{count}} 项",
       "updatedAll_other": "已更新 {{count}} 项",
       "moreInAgents": "{{agents}} 中还有 {{count}} 项",
       "moreInAgentsGeneric": "你的智能体中还有 {{count}} 项",
@@ -2498,12 +2470,10 @@
       "onlyMore": "{{first}} 等 {{count}} 个",
       "noAgents": "未启用智能体",
       "ready": "就绪",
-      "readyWithTools_one": "就绪 · {{count}} 个工具",
       "readyWithTools_other": "就绪 · {{count}} 个工具",
       "workflowMenu": "已在工作流菜单中可用",
       "builtIntoKettu": "Kettu 内置能力",
       "builtInSummary": "制品、浏览器、会话与工作流 · 内置 MCP 工具组与智能体可按需开关",
-      "builtInSummaryWithSkills_one": "制品、浏览器、会话、工作流与 {{count}} 项内置技能 · 工具组、技能与智能体可按需开关",
       "builtInSummaryWithSkills_other": "制品、浏览器、会话、工作流与 {{count}} 项内置技能 · 工具组、技能与智能体可按需开关"
     },
     "mcpPage": {
@@ -3517,20 +3487,14 @@
     "importHintPrefix": "{{agents}} 还有 ",
     "importHintGenericPrefix": "你的智能体还有 ",
     "importHintSuffix": " 尚未由 Kettu 管理。",
-    "importSkills_one": "{{count}} 个技能",
     "importSkills_other": "{{count}} 个技能",
-    "importMcp_one": "{{count}} 个 MCP 服务器",
     "importMcp_other": "{{count}} 个 MCP 服务器",
     "alsoInTerminalFor": "同时用于终端",
     "onlyOneAgent": "仅 {{name}}",
-    "agentsCount_one": "{{count}} 个智能体",
     "agentsCount_other": "{{count}} 个智能体",
-    "connectedTools_one": "已连接 · {{count}} 个工具",
     "connectedTools_other": "已连接 · {{count}} 个工具",
-    "signedInTools_one": "已登录 {{account}} · {{count}} 个工具",
     "signedInTools_other": "已登录 {{account}} · {{count}} 个工具",
     "signedInAs": "已登录 {{account}}",
-    "workflowSteps_one": "{{count}} 个步骤",
     "workflowSteps_other": "{{count}} 个步骤",
     "updating": "正在更新",
     "updatingTo": "正在更新至 {{version}}",
@@ -3569,16 +3533,13 @@
       "bothOn": "均已开启",
       "noneInstalled": "尚未安装",
       "unusedCount": "{{count}} 项未使用",
-      "updateCount_one": "{{count}} 项更新",
       "updateCount_other": "{{count}} 项更新",
       "needsReviewNamed": "{{name}} 需要确认",
       "needsSignInNamed": "{{name}} 需要登录",
       "needsSetupNamed": "{{name}} 需要配置",
       "needsAttentionNamed": "{{name}} 需要处理",
-      "needsAttentionCount_one": "{{count}} 项需要处理",
       "needsAttentionCount_other": "{{count}} 项需要处理",
       "themeInUse": "正在使用 {{name}}",
-      "avatarPacksCount_one": "{{count}} 套头像包",
       "avatarPacksCount_other": "{{count}} 套头像包"
     },
     "importCard": {
@@ -3615,15 +3576,12 @@
       "otherGroup": "其他",
       "you": "你",
       "publishedBadge": "已发布",
-      "unusedHintLead_one": "{{count}} 项技能已 30 天未使用。",
       "unusedHintLead_other": "{{count}} 项技能已 30 天未使用。",
       "unusedHintBody": "关闭它们可以减小智能体的上下文占用。",
       "showThem": "查看它们",
       "notUsedIn30Days": "30 天未使用",
       "turnAllOff": "全部关闭（{{count}}）",
-      "turnedAllOff_one": "已关闭 {{count}} 项技能",
       "turnedAllOff_other": "已关闭 {{count}} 项技能",
-      "turnedAllOn_one": "已开启 {{count}} 项技能",
       "turnedAllOn_other": "已开启 {{count}} 项技能",
       "offNote": "关闭后的技能仍保留在本地，智能体不会再读取它，直到你重新开启。",
       "today": "今天",
@@ -4224,15 +4182,11 @@
     "viewLabel": "分组方式",
     "justNow": "刚刚",
     "onlyHost": "只看 {{host}}",
-    "computersCount_one": "{{count}} 台",
     "computersCount_other": "{{count}} 台",
-    "itemsCount_one": "{{count}} 件",
     "itemsCount_other": "{{count}} 件",
     "hostsAndMore": "{{hosts}} 等",
     "showMore": "再显示 {{count}} 件",
-    "moreOnOthers_one": "别的电脑上还有 {{count}} 件 · 看全部",
     "moreOnOthers_other": "别的电脑上还有 {{count}} 件 · 看全部",
-    "moreComputers_one": "还有 {{count}} 台电脑",
     "moreComputers_other": "还有 {{count}} 台电脑",
     "emptyTitle": "都处理完了",
     "emptyHostTitle": "{{host}} 上都处理完了",
@@ -4272,9 +4226,7 @@
       "byThingOne": "处理完的会自动移走，并在“已处理”里保留 7 天。"
     },
     "hover": {
-      "blocking_one": "{{count}} 件让智能体用不了：",
       "blocking_other": "{{count}} 件让智能体用不了：",
-      "waiting_one": "{{count}} 件等你决定：",
       "waiting_other": "{{count}} 件等你决定：",
       "more": "等 {{count}} 件",
       "clickToSeeAll": "点开看全部"
@@ -4288,7 +4240,6 @@
       "nextCheck": "下次检查更新时"
     },
     "snooze": {
-      "inMinutes_one": "{{count}} 分钟后回来",
       "inMinutes_other": "{{count}} 分钟后回来",
       "untilTomorrow": "明天 {{time}} 回来",
       "untilNextCheck": "下次检查更新时回来"

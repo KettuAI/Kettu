@@ -217,7 +217,9 @@ function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
               {comments > 0 && (
                 <span className="flex items-center gap-1.5 text-hint text-(--thread-muted)">
                   <Glyph icon={Comment01Icon} size={13} />
-                  {t('review.comments', { count: comments, agent })}
+                  {comments === 1
+                    ? t('review.commentsSingle', { agent })
+                    : t('review.comments', { count: comments, agent })}
                 </span>
               )}
               <NoteField

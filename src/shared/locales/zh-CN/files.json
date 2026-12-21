@@ -269,7 +269,6 @@
     "selectHint": "点击行号即可提及这些行",
     "atCommit": "此提交中的改动",
     "noComposer": "先打开一个会话再提及",
-    "hunks_one": "{{count}} 处改动",
     "hunks_other": "{{count}} 处改动",
     "previous": "上一处改动",
     "next": "下一处改动",
@@ -307,7 +306,6 @@
   "changes": {
     "emptyTitle": "没有未提交的更改",
     "emptyDescription": "智能体或你改动的文件会显示在这里。",
-    "files_one": "{{count}} 个文件",
     "files_other": "{{count}} 个文件",
     "commit": "提交…",
     "discard": "丢弃",

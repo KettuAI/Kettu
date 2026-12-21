@@ -6,6 +6,7 @@ import {
   occurrencesBetween,
   resolveOnceAt,
   scheduleTimeZone,
+  scheduleWords,
   validateSchedule,
   withScheduleTimeZone,
 } from './schedule'
@@ -395,5 +396,23 @@ describe('cron schedules across DST transitions (#7524)', () => {
         now,
       ),
     ).toEqual({ reason: 'never', field: 'expression' })
+  })
+
+  it('uses schedule.everyHour for 60-minute intervals and schedule.everyHours for multi-hour intervals (#8318)', () => {
+    const from = new Date(2026, 11, 21, 9, 0, 0).getTime()
+    const calls: Array<{ key: string; params?: Record<string, string | number> }> = []
+    const t = (key: string, params?: Record<string, string | number>) => {
+      calls.push({ key, params })
+      return key
+    }
+
+    expect(scheduleWords({ kind: 'every', minutes: 60, from }, t, 'zh-CN')).toBe(
+      'schedule.everyHour',
+    )
+    expect(scheduleWords({ kind: 'every', minutes: 120, from }, t, 'zh-CN')).toBe(
+      'schedule.everyHours',
+    )
+    expect(calls[0]?.params?.count).toBeUndefined()
+    expect(calls[1]?.params?.count).toBe(2)
   })
 })

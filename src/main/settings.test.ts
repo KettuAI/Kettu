@@ -5554,8 +5554,11 @@ describe('Settings › Remote Access Remote Desktop shortcut catalog & locale pa
     expect(Object.keys(zhSettingsLocale.remote.remoteDesktop).sort()).toEqual(
       Object.keys(enSettingsLocale.remote.remoteDesktop).sort(),
     )
+    // zh-CN omits CLDR `_one` plural keys (Intl.PluralRules('zh-CN') only uses `'other'`).
     expect(Object.keys(zhSettingsLocale.remote.remoteDesktop.status).sort()).toEqual(
-      Object.keys(enSettingsLocale.remote.remoteDesktop.status).sort(),
+      Object.keys(enSettingsLocale.remote.remoteDesktop.status)
+        .filter((key) => !key.endsWith('_one'))
+        .sort(),
     )
     expect(enHostsLocale.remoteDesktop.mainRelayRestricted.length).toBeGreaterThan(0)
     expect(zhHostsLocale.remoteDesktop.mainRelayRestricted.length).toBeGreaterThan(0)

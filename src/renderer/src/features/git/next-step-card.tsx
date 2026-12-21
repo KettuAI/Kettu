@@ -329,11 +329,17 @@ function wordsOf(
           base: v.base,
         }),
       }
-    case 'fixChecks':
+    case 'fixChecks': {
+      const count = v.count as number
+      const name = typeof v.name === 'string' ? v.name.trim() : ''
       return {
-        title: t('next.fixChecks.title', { count: v.count as number, name: v.name }),
+        title:
+          count === 1 && name
+            ? t('next.fixChecks.titleSingle', { name })
+            : t('next.fixChecks.title', { count }),
         note: t(mr ? 'next.fixChecks.noteMr' : 'next.fixChecks.note', { number: v.number }),
       }
+    }
     case 'waiting':
       return {
         title: t(`next.waiting.${variant as WaitingVariant}.title`, {

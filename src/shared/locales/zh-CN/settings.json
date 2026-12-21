@@ -1598,7 +1598,6 @@
       "dialogTitle_other": "移除全部 {{count}} 个会话？",
       "dialogDescription": "侧边栏会变空；智能体各自的对话记录还在，之后可以在侧边栏项目菜单里重新导入。",
       "removed": "已从 Kettu 中移除所有会话",
-      "confirm_one": "移除 {{count}} 个会话",
       "confirm_other": "移除 {{count}} 个会话"
     },
     "groups": {
@@ -1660,9 +1659,7 @@
       "rolesName": "自定义角色",
       "rolesDescription": "来自本机 Kettu 角色文件夹的可复用会话角色。插件提供的角色展示在对应插件的市场详情页中。",
       "keywords": "命令 角色 斜杠 提示词 markdown 文件夹 自定义 commands roles",
-      "commandsCount_one": "{{count}} 条命令",
       "commandsCount_other": "{{count}} 条命令",
-      "rolesCount_one": "{{count}} 个角色",
       "rolesCount_other": "{{count}} 个角色",
       "none": "文件夹中还没有内容",
       "show": "展开列表",
@@ -1839,7 +1836,6 @@
       "check": "检查更新",
       "checking": "正在检查…",
       "checkedAgo": "{{ago}}检查过",
-      "checkedAgoUpdates_one": "{{ago}}检查过 · {{count}} 个可更新",
       "checkedAgoUpdates_other": "{{ago}}检查过 · {{count}} 个可更新",
       "justChecked_other": "刚刚检查 · {{count}} 个可更新",
       "allCurrent": "刚刚检查 · 都是最新",
@@ -3369,7 +3365,7 @@
         "data": "同时删掉它的会话和设置",
         "dataHint": "删掉 {{name}} 上的 {{folder}} 和日志，也就是那里 Kettu 的会话、设置和身份。",
         "body": "会从 {{name}} 卸载 Kettu，这台电脑也不再记着它；和它配对的其他设备也连不上它了。",
-        "turns_one": "这一轮正在 {{name}} 上运行，会被停掉：",
+        "turnsSingle": "这一轮正在 {{name}} 上运行，会被停掉：",
         "turns_other": "这些轮次正在 {{name}} 上运行，会被停掉：",
         "activeWork": "以下正在 {{name}} 上运行的会话、内置终端或后台进程会被停掉：",
         "confirm": "卸载并移除",
@@ -3732,7 +3728,6 @@
         "permissionsRequired": "需要授权 · 前往市场授予屏幕录制与辅助功能权限",
         "off": "已关闭 · 前往市场开启后允许已配对设备查看或控制桌面",
         "ready": "已就绪 · 已配对设备可查看并控制此桌面",
-        "connected_one": "连接中 · 当前 {{count}} 台设备正在查看",
         "connected_other": "连接中 · 当前 {{count}} 台设备正在查看"
       }
     },

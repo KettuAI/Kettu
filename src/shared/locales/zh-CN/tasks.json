@@ -54,7 +54,6 @@
   "sentBack": {
     "byYou": "你退回的",
     "byStep": "{{step}} 退回的",
-    "left_one": "还能退回 {{count}} 次",
     "left_other": "还能退回 {{count}} 次",
     "last": "这是最后一次能退回",
     "more": "展开全部",
@@ -111,7 +110,7 @@
     "title": "{{step}} 在等你审阅",
     "reported": "{{agent}} 上报了 {{outcome}}。",
     "version": "第 {{version}} 版 · 在右边打开",
-    "comments_one": "退回时，你在文档上的评论会一起交回给 {{agent}}",
+    "commentsSingle": "退回时，你在文档上的评论会一起交回给 {{agent}}",
     "comments_other": "退回时，你在文档上的 {{count}} 条评论会一起交回给 {{agent}}",
     "notePlaceholder": "退回时，写下要 {{agent}} 改什么",
     "sendBackEmpty": "退回前写一句要改什么，或者在文档上留评论。",
@@ -212,7 +211,6 @@
   },
   "merge": {
     "title": "结束时需求的分支没能合并",
-    "body_one": "{{count}} 个文件有冲突。在需求的工作树里解决后重试。",
     "body_other": "{{count}} 个文件有冲突。在需求的工作树里解决后重试。"
   },
   "retry": {
@@ -277,9 +275,7 @@
     "version": "第 {{version}} 版"
   },
   "steps": {
-    "sentBack_one": "退回 {{count}} 次",
     "sentBack_other": "退回 {{count}} 次",
-    "rounds_one": "{{count}} 轮",
     "rounds_other": "{{count}} 轮",
     "notRun": "没有运行"
   },
