@@ -603,6 +603,7 @@ describe('requestedModeGrantLevel and botWorkExecutionLevel (#7424)', () => {
     expect(requestedModeGrantLevel('codex', 'read-only')).toBe('read')
     expect(requestedModeGrantLevel('codex', 'plan')).toBe('read')
     expect(requestedModeGrantLevel('codex', 'default')).toBe('read')
+    expect(requestedModeGrantLevel('codex', 'danger-full-access-ask')).toBe('full')
     expect(requestedModeGrantLevel('codex', 'agent-full-access')).toBe('full')
     expect(requestedModeGrantLevel('codex', 'full-access')).toBe('full')
 

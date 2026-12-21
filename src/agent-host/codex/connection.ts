@@ -3686,6 +3686,13 @@ export class CodexConnection implements AgentConnection {
               approvalsReviewer: settings.approvalsReviewer ?? rec.nativePolicy.approvalsReviewer,
               sandbox: settings.sandboxPolicy ?? rec.nativePolicy.sandbox,
             }
+            if (rec.followConfigPolicy) {
+              const nextMode = modeFromPolicy(rec.nativePolicy)
+              if (nextMode !== rec.settings.mode) {
+                rec.settings = { ...rec.settings, mode: nextMode }
+                this.publishConfig(rec, this.knownModels)
+              }
+            }
           }
           this.reconcileConstrainedSandbox(rec, settings.approvalPolicy, settings.sandboxPolicy)
         }

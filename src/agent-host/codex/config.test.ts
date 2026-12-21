@@ -14,6 +14,7 @@ import {
   initialServiceTier,
   modeFromCodexConfig,
   modeFromPolicy,
+  modeOf,
   modelSpeedTiers,
   peerSpeedOptionId,
   resolveCrossSpeedOption,
@@ -586,126 +587,191 @@ describe('codex speed tiers config', () => {
   })
 })
 
-describe('Codex permission mode mapping and sandbox helpers (#7378)', () => {
-  it('maps thread policy responses including untrusted, granular, and dangerFullAccess accurately', () => {
-    expect(
-      modeFromPolicy({
-        approvalPolicy: 'never',
-        approvalsReviewer: 'user',
-        sandbox: { type: 'dangerFullAccess' },
-      }),
-    ).toBe('agent-full-access')
-    expect(
-      modeFromPolicy({
-        approvalPolicy: 'never',
-        approvalsReviewer: 'user',
-        sandbox: { type: 'externalSandbox', networkAccess: 'enabled' },
-      }),
-    ).toBe('agent-full-access')
-    // dangerFullAccess without approvalPolicy: 'never' still asks, so it must not map to full access.
-    expect(
-      modeFromPolicy({
-        approvalPolicy: 'on-request',
-        approvalsReviewer: 'user',
-        sandbox: { type: 'dangerFullAccess' },
-      }),
-    ).toBe('workspace-write')
-    expect(
-      modeFromPolicy({
-        approvalPolicy: 'untrusted',
-        approvalsReviewer: 'auto_review',
-        sandbox: { type: 'dangerFullAccess' },
-      }),
-    ).toBe('agent')
-    expect(
-      modeFromPolicy({
-        approvalPolicy: 'untrusted',
-        approvalsReviewer: 'user',
-        sandbox: { type: 'readOnly', networkAccess: false },
-      }),
-    ).toBe('read-only')
-    expect(
-      modeFromPolicy({
-        approvalPolicy: 'never',
-        approvalsReviewer: 'auto_review',
-        sandbox: { type: 'readOnly', networkAccess: false },
-      }),
-    ).toBe('read-only')
-    expect(
-      modeFromPolicy({
-        approvalPolicy: 'untrusted',
-        approvalsReviewer: 'user',
-        sandbox: {
-          type: 'workspaceWrite',
-          writableRoots: [],
-          networkAccess: true,
-          excludeTmpdirEnvVar: false,
-          excludeSlashTmp: false,
-        },
-      }),
-    ).toBe('workspace-write')
-    expect(
-      modeFromPolicy({
-        approvalPolicy: {
-          granular: {
-            sandbox_approval: true,
-            rules: true,
-            skill_approval: false,
-            request_permissions: true,
-            mcp_elicitations: true,
-          },
-        },
-        approvalsReviewer: 'user',
-        sandbox: {
-          type: 'workspaceWrite',
-          writableRoots: [],
-          networkAccess: false,
-          excludeTmpdirEnvVar: false,
-          excludeSlashTmp: false,
-        },
-      }),
-    ).toBe('workspace-write')
-    expect(
-      modeFromPolicy({
-        approvalPolicy: 'untrusted',
-        approvalsReviewer: 'guardian_subagent',
-        sandbox: {
-          type: 'workspaceWrite',
-          writableRoots: [],
-          networkAccess: false,
-          excludeTmpdirEnvVar: false,
-          excludeSlashTmp: false,
-        },
-      }),
-    ).toBe('agent')
+describe('Codex permission mode mapping and sandbox helpers (#7378, #8544)', () => {
+  it('maps every sandbox_mode x approval_policy combination in modeFromPolicy accurately', () => {
+    const readOnly = { type: 'readOnly' as const, networkAccess: false }
+    const workspaceWrite = {
+      type: 'workspaceWrite' as const,
+      writableRoots: [],
+      networkAccess: false,
+      excludeTmpdirEnvVar: false,
+      excludeSlashTmp: false,
+    }
+    const dangerFullAccess = { type: 'dangerFullAccess' as const }
+    const externalSandbox = { type: 'externalSandbox' as const, networkAccess: 'enabled' }
+    const granularApproval = {
+      granular: {
+        sandbox_approval: true,
+        rules: true,
+        skill_approval: false,
+        request_permissions: true,
+        mcp_elicitations: true,
+      },
+    }
+
+    // 1. read-only x (untrusted, on-failure, on-request, never, granular) -> read-only
+    for (const approvalPolicy of [
+      'untrusted',
+      'on-failure',
+      'on-request',
+      'never',
+      granularApproval,
+    ] as const) {
+      for (const approvalsReviewer of ['user', 'auto_review', 'guardian_subagent'] as const) {
+        expect(modeFromPolicy({ approvalPolicy, approvalsReviewer, sandbox: readOnly })).toBe(
+          'read-only',
+        )
+      }
+    }
+
+    // 2. workspace-write x (untrusted, on-failure, on-request, granular) -> workspace-write for user, agent for auto reviewers;
+    //    workspace-write x never -> agent for all reviewers.
+    for (const approvalPolicy of [
+      'untrusted',
+      'on-failure',
+      'on-request',
+      granularApproval,
+    ] as const) {
+      expect(
+        modeFromPolicy({ approvalPolicy, approvalsReviewer: 'user', sandbox: workspaceWrite }),
+      ).toBe('workspace-write')
+      expect(
+        modeFromPolicy({
+          approvalPolicy,
+          approvalsReviewer: 'auto_review',
+          sandbox: workspaceWrite,
+        }),
+      ).toBe('agent')
+      expect(
+        modeFromPolicy({
+          approvalPolicy,
+          approvalsReviewer: 'guardian_subagent',
+          sandbox: workspaceWrite,
+        }),
+      ).toBe('agent')
+    }
+    for (const approvalsReviewer of ['user', 'auto_review', 'guardian_subagent'] as const) {
+      expect(
+        modeFromPolicy({
+          approvalPolicy: 'never',
+          approvalsReviewer,
+          sandbox: workspaceWrite,
+        }),
+      ).toBe('agent')
+    }
+
+    // 3. danger-full-access / externalSandbox:
+    //    never -> agent-full-access;
+    //    untrusted / on-failure / on-request / granular -> danger-full-access-ask (NEVER workspace-write!).
+    for (const sandbox of [dangerFullAccess, externalSandbox] as const) {
+      for (const approvalsReviewer of ['user', 'auto_review', 'guardian_subagent'] as const) {
+        expect(modeFromPolicy({ approvalPolicy: 'never', approvalsReviewer, sandbox })).toBe(
+          'agent-full-access',
+        )
+        for (const approvalPolicy of [
+          'untrusted',
+          'on-failure',
+          'on-request',
+          granularApproval,
+        ] as const) {
+          expect(modeFromPolicy({ approvalPolicy, approvalsReviewer, sandbox })).toBe(
+            'danger-full-access-ask',
+          )
+        }
+      }
+    }
   })
 
-  it('maps Codex config objects and active profiles to Kettu modes', () => {
+  it('maps every sandbox_mode x approval_policy combination in modeFromCodexConfig and active profiles', () => {
     expect(modeFromCodexConfig(null)).toBe('agent')
     expect(modeFromCodexConfig({})).toBe('agent')
-    expect(
-      modeFromCodexConfig({
-        sandbox_mode: 'danger-full-access',
-        approval_policy: 'never',
-      }),
-    ).toBe('agent-full-access')
-    expect(
-      modeFromCodexConfig({
-        sandbox_mode: 'danger-full-access',
-      }),
-    ).toBe('agent')
-    expect(
-      modeFromCodexConfig({
-        sandbox_mode: 'read-only',
-        approval_policy: 'never',
-      }),
-    ).toBe('read-only')
+
+    // 1. read-only x (untrusted, on-failure, on-request, never, omitted) -> read-only
+    for (const approval_policy of ['untrusted', 'on-failure', 'on-request', 'never', undefined]) {
+      expect(
+        modeFromCodexConfig({
+          sandbox_mode: 'read-only',
+          ...(approval_policy !== undefined ? { approval_policy } : {}),
+        }),
+      ).toBe('read-only')
+    }
+
+    // 2. workspace-write x (untrusted, on-failure, on-request, omitted, object) -> workspace-write
+    //    when reviewer is user or omitted, agent when auto_review/guardian_subagent;
+    //    workspace-write x never -> agent.
+    for (const approval_policy of [
+      'untrusted',
+      'on-failure',
+      'on-request',
+      { reject: { rules: true } },
+      undefined,
+    ]) {
+      expect(
+        modeFromCodexConfig({
+          sandbox_mode: 'workspace-write',
+          ...(approval_policy !== undefined ? { approval_policy } : {}),
+        }),
+      ).toBe('workspace-write')
+      expect(
+        modeFromCodexConfig({
+          sandbox_mode: 'workspace-write',
+          approvals_reviewer: 'user',
+          ...(approval_policy !== undefined ? { approval_policy } : {}),
+        }),
+      ).toBe('workspace-write')
+      expect(
+        modeFromCodexConfig({
+          sandbox_mode: 'workspace-write',
+          approvals_reviewer: 'auto_review',
+          ...(approval_policy !== undefined ? { approval_policy } : {}),
+        }),
+      ).toBe('agent')
+      expect(
+        modeFromCodexConfig({
+          sandbox_mode: 'workspace-write',
+          approvals_reviewer: 'guardian_subagent',
+          ...(approval_policy !== undefined ? { approval_policy } : {}),
+        }),
+      ).toBe('agent')
+    }
     expect(
       modeFromCodexConfig({
         sandbox_mode: 'workspace-write',
+        approval_policy: 'never',
         approvals_reviewer: 'user',
       }),
-    ).toBe('workspace-write')
+    ).toBe('agent')
+
+    // 3. danger-full-access x (untrusted, on-failure, on-request, omitted, object) -> danger-full-access-ask;
+    //    danger-full-access x never -> agent-full-access.
+    for (const approval_policy of [
+      'untrusted',
+      'on-failure',
+      'on-request',
+      { reject: { rules: true } },
+      undefined,
+    ]) {
+      for (const approvals_reviewer of [undefined, 'user', 'auto_review', 'guardian_subagent']) {
+        expect(
+          modeFromCodexConfig({
+            sandbox_mode: 'danger-full-access',
+            ...(approval_policy !== undefined ? { approval_policy } : {}),
+            ...(approvals_reviewer !== undefined ? { approvals_reviewer } : {}),
+          }),
+        ).toBe('danger-full-access-ask')
+      }
+    }
+    for (const approvals_reviewer of [undefined, 'user', 'auto_review', 'guardian_subagent']) {
+      expect(
+        modeFromCodexConfig({
+          sandbox_mode: 'danger-full-access',
+          approval_policy: 'never',
+          ...(approvals_reviewer !== undefined ? { approvals_reviewer } : {}),
+        }),
+      ).toBe('agent-full-access')
+    }
+
+    // 4. Active profile overrides top-level sandbox_mode / approval_policy.
     expect(
       modeFromCodexConfig({
         sandbox_mode: 'read-only',
@@ -720,11 +786,60 @@ describe('Codex permission mode mapping and sandbox helpers (#7378)', () => {
     ).toBe('agent-full-access')
     expect(
       modeFromCodexConfig({
-        sandbox_mode: 'workspace-write',
-        approval_policy: { reject: { rules: true } },
-        approvals_reviewer: 'user',
+        sandbox_mode: 'read-only',
+        profile: 'full-ask',
+        profiles: {
+          'full-ask': {
+            sandbox_mode: 'danger-full-access',
+            approval_policy: 'on-request',
+          },
+        },
       }),
-    ).toBe('workspace-write')
+    ).toBe('danger-full-access-ask')
+  })
+
+  it('exposes danger-full-access-ask choice with accurate label only when active and supports modeOf/applyOption', () => {
+    expect(modeOf('danger-full-access-ask')).toEqual({
+      id: 'danger-full-access-ask',
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandbox: { type: 'dangerFullAccess' },
+    })
+
+    const standardConfig = buildConfig(baseSettings(MULTI_TIER_MODEL.id), MODELS)
+    const standardMode = standardConfig.find((o) => o.id === 'mode')
+    expect(standardMode?.choices?.map((c) => c.value)).toEqual([
+      'read-only',
+      'workspace-write',
+      'agent',
+      'agent-full-access',
+    ])
+
+    const askSettings: Settings = {
+      ...baseSettings(MULTI_TIER_MODEL.id),
+      mode: 'danger-full-access-ask',
+    }
+    const askConfig = buildConfig(askSettings, MODELS)
+    const askMode = askConfig.find((o) => o.id === 'mode')
+    expect(askMode?.value).toBe('danger-full-access-ask')
+    expect(askMode?.choices?.map((c) => c.value)).toEqual([
+      'read-only',
+      'workspace-write',
+      'agent',
+      'danger-full-access-ask',
+      'agent-full-access',
+    ])
+    const askChoice = askMode?.choices?.find((c) => c.value === 'danger-full-access-ask')
+    expect(askChoice?.name).toBe('Full access (on request)')
+    expect(askChoice?.description).toBe('Any file or network; ask when approval is needed')
+
+    const switched = applyOption(askSettings, MODELS, 'mode', 'workspace-write')
+    expect(switched.mode).toBe('workspace-write')
+    expect(
+      buildConfig(switched, MODELS)
+        .find((o) => o.id === 'mode')
+        ?.choices?.map((c) => c.value),
+    ).toEqual(['read-only', 'workspace-write', 'agent', 'agent-full-access'])
   })
 
   it('clamps Codex modes against enforced workflow permission ceilings', () => {
@@ -737,6 +852,15 @@ describe('Codex permission mode mapping and sandbox helpers (#7378)', () => {
     expect(clampCodexMode('agent-full-access', 'read-only')).toBe('read-only')
     expect(clampCodexMode('agent-full-access', 'workspace-write')).toBe('workspace-write')
     expect(clampCodexMode('agent-full-access', 'agent')).toBe('agent')
+    expect(clampCodexMode('danger-full-access-ask', 'read-only')).toBe('read-only')
+    expect(clampCodexMode('danger-full-access-ask', 'workspace-write')).toBe('workspace-write')
+    expect(clampCodexMode('danger-full-access-ask', 'agent')).toBe('agent')
+    expect(clampCodexMode('danger-full-access-ask', 'agent-full-access')).toBe(
+      'danger-full-access-ask',
+    )
+    expect(clampCodexMode('agent-full-access', 'danger-full-access-ask')).toBe(
+      'danger-full-access-ask',
+    )
     expect(clampCodexMode('read-only', 'agent')).toBe('read-only')
     expect(clampCodexMode('workspace-write', 'agent-full-access')).toBe('workspace-write')
   })

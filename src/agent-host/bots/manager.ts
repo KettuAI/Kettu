@@ -20,6 +20,7 @@ import {
   harnessOf,
   isAgentId,
   isFullAccessMode,
+  isUnrestrictedSandboxMode,
   START_MODE_CHARS,
   type AgentId,
 } from '@shared/agents'
@@ -4066,7 +4067,7 @@ export class BotManager {
     if (!raw) return null
     const harness = harnessOf(bot.agentId)
     const normalized = isRankedHarness(harness) ? normalizeModeAlias(harness, raw) : raw
-    if (isFullAccessMode(normalized)) return 'full'
+    if (isFullAccessMode(normalized) || isUnrestrictedSandboxMode(normalized)) return 'full'
     if (isRankedHarness(harness)) {
       const startRank = permissionModeRank(harness, normalized)
       return startRank !== null ? grantLevelOfModeRank(startRank) : null

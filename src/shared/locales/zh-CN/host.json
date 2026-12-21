@@ -1148,6 +1148,10 @@
         "name": "自动审查",
         "description": "仅在操作可能不安全时询问"
       },
+      "danger-full-access-ask": {
+        "name": "完全访问（按需审批）",
+        "description": "可访问所有文件和网络，操作前按需审批"
+      },
       "agent-full-access": {
         "name": "完全访问",
         "description": "访问所有文件和网络，无需授权"

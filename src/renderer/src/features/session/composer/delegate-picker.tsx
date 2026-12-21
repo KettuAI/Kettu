@@ -23,7 +23,7 @@ import type {
   DelegateTargetAgent,
   DelegateUnavailableReason,
 } from '@shared/agent-host'
-import { isFullAccessMode } from '@shared/agents'
+import { isFullAccessMode, isUnrestrictedSandboxMode } from '@shared/agents'
 import { resolveDelegatePickerEmptyState } from '@shared/delegation'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
@@ -306,7 +306,11 @@ export function DelegateAgentPickerPopover({
     if (agent.inheritedMode) {
       return {
         label: agent.inheritedMode.name,
-        tone: isFullAccessMode(agent.inheritedMode.id) ? 'text-danger' : 'text-tertiary',
+        tone:
+          isFullAccessMode(agent.inheritedMode.id) ||
+          isUnrestrictedSandboxMode(agent.inheritedMode.id)
+            ? 'text-danger'
+            : 'text-tertiary',
       }
     }
     return null

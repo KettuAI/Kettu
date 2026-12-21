@@ -1277,4 +1277,200 @@ describe('Follow Codex permission mode end-to-end (#7378)', () => {
       'read-only',
     )
   })
+
+  it('keeps danger-full-access + on-request as danger-full-access-ask across Follow Codex prepare, first turn, startMode toggle, and clamping (#8544)', async () => {
+    const server = new FakeAppServer()
+    let threadCount = 0
+    server.on('thread/start', (params) => {
+      const id = `thread-8544-${++threadCount}`
+      const sandbox: ReturnType<typeof threadResponse>['sandbox'] =
+        params.sandbox === 'read-only'
+          ? { type: 'readOnly', networkAccess: false }
+          : params.sandbox === 'workspace-write'
+            ? {
+                type: 'workspaceWrite',
+                writableRoots: [],
+                networkAccess: false,
+                excludeTmpdirEnvVar: false,
+                excludeSlashTmp: false,
+              }
+            : { type: 'dangerFullAccess' }
+      const approvalPolicy =
+        params.approvalPolicy !== undefined
+          ? (params.approvalPolicy as 'on-request' | 'never')
+          : 'on-request'
+      const approvalsReviewer =
+        typeof params.approvalsReviewer === 'string'
+          ? (params.approvalsReviewer as 'user' | 'auto_review')
+          : 'user'
+      return threadResponse(id, {
+        cwd: params.cwd as string,
+        approvalPolicy,
+        approvalsReviewer,
+        sandbox,
+        thread: {
+          ...threadResponse('x').thread,
+          id,
+          ephemeral: !!params.ephemeral,
+        },
+      })
+    })
+    server.on('config/read', () => ({
+      config: {
+        sandbox_mode: 'danger-full-access',
+      },
+      layers: [
+        {
+          name: { type: 'user', file: '/home/.codex/config.toml' },
+          config: {
+            sandbox_mode: 'danger-full-access',
+          },
+        },
+      ],
+    }))
+
+    const baseSettings: HostSettings = {
+      locale: 'en',
+      agents: { 'fake-agent': { enabled: true }, codex: { enabled: true } },
+      addedAgents: DEFAULT_SETTINGS.addedAgents,
+      disabledAgents: DEFAULT_SETTINGS.disabledAgents,
+      proxy: DEFAULT_SETTINGS.proxy,
+      git: DEFAULT_SETTINGS.git,
+      mcp: DEFAULT_SETTINGS.mcp,
+      marketplace: DEFAULT_SETTINGS.marketplace,
+      startModes: {},
+      idleSessions: DEFAULT_SETTINGS.idleSessions,
+      workflow: DEFAULT_SETTINGS.workflow,
+      startedSessions: DEFAULT_SETTINGS.startedSessions,
+      usage: { fromComputer: false },
+      sessionTitles: true,
+      promptSuggestions: true,
+      continueAfterLimit: true,
+      agentPasswords: false,
+      lightModel: { mode: 'small' },
+      localizeUpstreamTitles: true,
+      sessionTitleConstraints: '',
+      thinkingTranslationModel: { mode: 'follow' },
+      initialSetupDone: true,
+      defaultAgent: null,
+      computerUse: DEFAULT_SETTINGS.computerUse,
+      downloadService: false,
+    }
+    const host = await startTestHost({
+      fakeAppServer: server,
+      settings: baseSettings,
+      sessionTimings: { flushMs: 0 },
+    })
+    hosts.push(host)
+    const window = host.connect()
+
+    const codexOptions = async () => {
+      const list = await window.request('agents.options', undefined)
+      return list.find((entry) => entry.agentId === 'codex')
+    }
+
+    // 1. Prepared + adopted session under Follow Codex exposes danger-full-access-ask and omits overrides.
+    const prepared = await window.request('sessions.prepare', {
+      agentId: 'codex',
+      projectPath: host.project,
+    })
+    const preparedMode = prepared.prepared?.config.find((o) => o.id === 'mode')
+    expect(preparedMode?.value).toBe('danger-full-access-ask')
+    expect(preparedMode?.choices?.find((c) => c.value === 'danger-full-access-ask')?.name).toBe(
+      'Full access (on request)',
+    )
+    const followStart = server.sent('thread/start').find((req) => req.ephemeral === false)
+    expect(followStart).not.toHaveProperty('approvalPolicy')
+    expect(followStart).not.toHaveProperty('approvalsReviewer')
+    expect(followStart).not.toHaveProperty('sandbox')
+
+    const adopted = await window.request('sessions.create', {
+      agentId: 'codex',
+      projectPath: host.project,
+      preparedId: prepared.id,
+      options: { mode: 'danger-full-access-ask' },
+      prompt: [{ type: 'text', text: 'check first turn' }],
+    })
+    expect(adopted.id).toBe(prepared.id)
+    await window.open(adopted.id)
+    await vi.waitFor(() => {
+      expect(server.sent('turn/start')).toHaveLength(1)
+    })
+    const firstTurn = server.sent('turn/start')[0]
+    expect(firstTurn).not.toHaveProperty('approvalPolicy')
+    expect(firstTurn).not.toHaveProperty('approvalsReviewer')
+    expect(firstTurn).not.toHaveProperty('sandboxPolicy')
+    const turnId = (firstTurn?.threadId as string) ?? ''
+    server.notify('turn/completed', {
+      threadId: turnId,
+      turn: { id: 'turn-1', items: [], status: 'completed', error: null },
+    })
+    await window.untilStatus(adopted.id, 'ready')
+    expect(window.thread(adopted.id).session.config.find((o) => o.id === 'mode')?.value).toBe(
+      'danger-full-access-ask',
+    )
+    expect((await codexOptions())?.config.find((o) => o.id === 'mode')?.value).toBe(
+      'danger-full-access-ask',
+    )
+
+    // 2. Temporary explicit startModes.codex = 'read-only' must not clobber cached danger-full-access-ask.
+    await host.host.updateSettings({
+      ...baseSettings,
+      startModes: { codex: 'read-only' },
+    })
+    const beforeExplicit = server.sent('thread/start').length
+    const explicitSession = await window.request('sessions.create', {
+      agentId: 'codex',
+      projectPath: host.project,
+    })
+    await window.open(explicitSession.id)
+    await window.untilStatus(explicitSession.id, 'ready')
+    expect(
+      server
+        .sent('thread/start')
+        .slice(beforeExplicit)
+        .find((r) => !r.ephemeral),
+    ).toMatchObject({
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandbox: 'read-only',
+    })
+    expect((await codexOptions())?.config.find((o) => o.id === 'mode')?.value).toBe(
+      'danger-full-access-ask',
+    )
+    expect(
+      (await codexOptions())?.config
+        .find((o) => o.id === 'mode')
+        ?.choices?.some((c) => c.value === 'danger-full-access-ask'),
+    ).toBe(true)
+
+    // 3. Clearing startModes back to Follow Codex keeps danger-full-access-ask while cross-scope
+    // starts clamp to agent (workspace-write + auto_review) and never inherit danger-full-access.
+    await host.host.updateSettings({
+      ...baseSettings,
+      startModes: {},
+    })
+    const beforeCross = server.sent('thread/start').length
+    const crossScopeSub = await host.host.sessions.create({
+      agentId: 'codex',
+      projectPath: host.project,
+      startedBy: 'plugin:test',
+      startedMode: { starter: null, wanted: null },
+    })
+    await window.open(crossScopeSub.id)
+    await window.untilStatus(crossScopeSub.id, 'ready')
+    expect(
+      server
+        .sent('thread/start')
+        .slice(beforeCross)
+        .find((r) => !r.ephemeral),
+    ).toMatchObject({
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'auto_review',
+      sandbox: 'workspace-write',
+    })
+    expect(window.thread(crossScopeSub.id).session.config.find((o) => o.id === 'mode')?.value).toBe(
+      'agent',
+    )
+  })
 })
