@@ -6,10 +6,10 @@ import path from 'node:path'
 import type { PlanLimit, RoutineList, SessionSummary } from '@shared/agent-host'
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { isAgentId } from '@shared/agents'
-import type { BotSessionRef } from '@shared/bots'
+import type { BotGrantLevel, BotSessionRef } from '@shared/bots'
 import type { HostSyncRoutineItem } from '@shared/config-sync-bridge'
 import { markdownFirstLine } from '@shared/markdown-line'
-import { isWorkflowPermissionMode } from '@shared/permission-modes'
+import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { nextRuns, systemTimeZone, validateSchedule, type ScheduleProblem } from '@shared/schedule'
 import {
@@ -117,6 +117,8 @@ export interface RoutineBotBridge {
     | {
         ok: true
         scope: PermissionScope
+        permissionMode?: WorkflowPermissionMode | null
+        level?: BotGrantLevel
         prompt: string
         agentId?: AgentId
         options?: Record<string, string | boolean>
@@ -140,6 +142,7 @@ export interface RoutineBotBridge {
     sessionId: string
     projectPath: string
     scope: PermissionScope
+    level?: BotGrantLevel
     agentId: AgentId
     model?: string | null
     effort?: string | null
@@ -192,6 +195,7 @@ interface LiveRun {
     routine: Routine
     projectPath: string
     scope: PermissionScope
+    level?: BotGrantLevel
     agentId: AgentId
     model: string | null
     effort: string | null
@@ -1189,6 +1193,7 @@ export class RoutinesManager {
           sessionId,
           projectPath: pending.projectPath,
           scope: pending.scope,
+          ...(pending.level !== undefined ? { level: pending.level } : {}),
           agentId: pending.agentId,
           model: pending.model,
           effort: pending.effort,
@@ -1383,6 +1388,10 @@ export class RoutinesManager {
       if (this.settleIfStoppedBeforeStart(live, routine.id)) return
       let summary: SessionSummary
       let effectiveScope = routine.scope
+      let effectivePermissionMode: WorkflowPermissionMode | null = routine.botId
+        ? null
+        : (routine.permissionMode ?? null)
+      let effectiveLevel: BotGrantLevel | undefined
       let effectivePrompt = routine.prompt
       let effectiveAgent = routineAgent
       let effectiveOptions: Record<string, string | boolean> = Object.fromEntries(
@@ -1408,6 +1417,8 @@ export class RoutinesManager {
             return
           }
           effectiveScope = prepared.scope
+          effectivePermissionMode = prepared.permissionMode ?? null
+          effectiveLevel = prepared.level
           effectivePrompt = prepared.prompt
           botRef = prepared.bot
           botWorkspace = prepared.workspace ?? routine.projectPath === null
@@ -1436,6 +1447,7 @@ export class RoutinesManager {
             routine,
             projectPath: folder,
             scope: effectiveScope,
+            ...(effectiveLevel !== undefined ? { level: effectiveLevel } : {}),
             agentId: effectiveAgent,
             model: effectiveModel,
             effort: effectiveEffort,
@@ -1444,9 +1456,9 @@ export class RoutinesManager {
             bot: botRef,
           }
         }
-        // Bot-assigned routines stay capped by the Bot's scope sandbox and never bypass it via
-        // routine-level permission presets or extra read roots.
-        const effectivePermissionMode = routine.botId ? null : (routine.permissionMode ?? null)
+        // Bot-assigned routines honor permissionMode only up to the Bot's verified target grant
+        // ceiling (computed in prepareRun; fails closed to null without a Bot bridge) and never
+        // bypass Bot grants via routine-level readRoots.
         const effectiveReadRoots = routine.botId ? [] : (routine.readRoots ?? [])
         summary = await this.deps.sessions.createRun({
           agentId: effectiveAgent,
@@ -1532,6 +1544,7 @@ export class RoutinesManager {
               sessionId: summary.id,
               projectPath: folder,
               scope: effectiveScope,
+              ...(effectiveLevel !== undefined ? { level: effectiveLevel } : {}),
               agentId: effectiveAgent,
               model: effectiveModel,
               effort: effectiveEffort,

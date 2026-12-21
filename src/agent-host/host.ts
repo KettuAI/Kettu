@@ -1822,6 +1822,7 @@ export class AgentHost {
           model: bot.model,
           effort: bot.effort,
         })),
+      botRoutineGrantLevel: (botId, projectPath) => this.bots.routineGrantLevel(botId, projectPath),
       canSeeBot: (sessionId, botId) => this.bots.canSeeBot(sessionId, botId),
       project: async (value) => {
         const found = this.projects.find(value)

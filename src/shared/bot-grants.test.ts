@@ -3,11 +3,13 @@ import {
   addBotMcpToolGrant,
   authorizedHostsFromGrants,
   botGrantRowDisplay,
+  botRoutinePermissionAllowed,
   botTargetAccessMigrationLevel,
   botTurnLevel,
   botWorkExecutionLevel,
   botWorktreeForLevel,
   callerLevelOfRank,
+  capBotRoutinePermissionMode,
   deduplicateBotGrants,
   effectiveBotRequestLevel,
   entryCeiling,
@@ -1101,5 +1103,43 @@ describe('Authorized project subdirectory inheritance (#7777)', () => {
         'darwin',
       ),
     ).toBeNull()
+  })
+})
+
+describe('Bot routine permissionMode capping (#6948)', () => {
+  it('caps requested permissionMode to the Bot grant ceiling and fails closed without a grant', () => {
+    expect(capBotRoutinePermissionMode(null, 'full')).toBeNull()
+    expect(capBotRoutinePermissionMode(undefined, 'full')).toBeNull()
+    expect(capBotRoutinePermissionMode('full-access', null)).toBeNull()
+
+    expect(capBotRoutinePermissionMode('full-access', 'full')).toBe('full-access')
+    expect(capBotRoutinePermissionMode('auto', 'full')).toBe('auto')
+    expect(capBotRoutinePermissionMode('accept-edits', 'full')).toBe('accept-edits')
+    expect(capBotRoutinePermissionMode('ask', 'full')).toBe('ask')
+
+    expect(capBotRoutinePermissionMode('full-access', 'commands')).toBe('auto')
+    expect(capBotRoutinePermissionMode('auto', 'commands')).toBe('auto')
+    expect(capBotRoutinePermissionMode('accept-edits', 'commands')).toBe('accept-edits')
+
+    expect(capBotRoutinePermissionMode('full-access', 'write')).toBe('accept-edits')
+    expect(capBotRoutinePermissionMode('auto', 'write')).toBe('accept-edits')
+    expect(capBotRoutinePermissionMode('accept-edits', 'write')).toBe('accept-edits')
+    expect(capBotRoutinePermissionMode('ask', 'write')).toBe('ask')
+
+    expect(capBotRoutinePermissionMode('full-access', 'read')).toBe('ask')
+    expect(capBotRoutinePermissionMode('auto', 'read')).toBe('ask')
+    expect(capBotRoutinePermissionMode('accept-edits', 'read')).toBe('ask')
+    expect(capBotRoutinePermissionMode('ask', 'read')).toBe('ask')
+  })
+
+  it('checks whether a permissionMode fits within a Bot grant ceiling', () => {
+    expect(botRoutinePermissionAllowed('full-access', 'full')).toBe(true)
+    expect(botRoutinePermissionAllowed('full-access', 'commands')).toBe(false)
+    expect(botRoutinePermissionAllowed('auto', 'commands')).toBe(true)
+    expect(botRoutinePermissionAllowed('auto', 'write')).toBe(false)
+    expect(botRoutinePermissionAllowed('accept-edits', 'write')).toBe(true)
+    expect(botRoutinePermissionAllowed('accept-edits', 'read')).toBe(false)
+    expect(botRoutinePermissionAllowed('ask', 'read')).toBe(true)
+    expect(botRoutinePermissionAllowed('ask', null)).toBe(false)
   })
 })

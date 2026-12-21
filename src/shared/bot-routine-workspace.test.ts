@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Project } from '@shared/agent-host'
 import type { BotGrant } from '@shared/bots'
 import {
+  botRoutineGrantLevel,
   botRoutineRunSessionPath,
   botRoutineWorkspaceName,
   botRoutineWorkspaces,
@@ -204,5 +205,45 @@ describe('botRoutineRunSessionPath', () => {
     const onPeer = onHost(HOST_B, '/peer/app')
     expect(botRoutineRunSessionPath(HOST_A, onPeer)).toBe(onPeer)
     expect(botRoutineRunSessionPath(null, onPeer)).toBe(onPeer)
+  })
+})
+
+describe('botRoutineGrantLevel (#6948)', () => {
+  it('returns full for Bot workspace and enforces project, folder, computer, and host boundaries', () => {
+    const grants: BotGrant[] = [
+      { kind: 'project', hostId: null, path: '/srv/full-app', level: 'full' },
+      { kind: 'project', hostId: null, path: '/srv/write-app', level: 'write' },
+      { kind: 'folder', hostId: null, path: '/srv/logs', level: 'read' },
+      { kind: 'project', hostId: HOST_B, path: '/peer/full', level: 'full' },
+    ]
+    const projects: Project[] = [
+      project(HOST_A, '/srv/full-app', 'Full App'),
+      project(HOST_A, '/srv/write-app', 'Write App'),
+      project(HOST_A, '/srv/ungranted', 'Ungranted'),
+    ]
+
+    expect(botRoutineGrantLevel({ grants }, projects, HOST_A, null)).toBe('full')
+    expect(
+      botRoutineGrantLevel({ grants }, projects, HOST_A, onHost(HOST_A, '/srv/full-app')),
+    ).toBe('full')
+    expect(botRoutineGrantLevel({ grants }, projects, HOST_A, '/srv/write-app')).toBe('write')
+    expect(botRoutineGrantLevel({ grants }, projects, HOST_A, '/srv/logs/2026')).toBe('read')
+    expect(botRoutineGrantLevel({ grants }, projects, HOST_A, '/srv/ungranted')).toBeNull()
+    // Cross-host paths fail closed even when the Bot has a peer grant.
+    expect(
+      botRoutineGrantLevel({ grants }, projects, HOST_A, onHost(HOST_B, '/peer/full')),
+    ).toBeNull()
+
+    // Computer grants cover registered home-host projects and their subdirectories, not arbitrary folders.
+    const computerGrants: BotGrant[] = [{ kind: 'computer', hostId: null, level: 'commands' }]
+    expect(
+      botRoutineGrantLevel({ grants: computerGrants }, projects, HOST_A, '/srv/ungranted'),
+    ).toBe('commands')
+    expect(
+      botRoutineGrantLevel({ grants: computerGrants }, projects, HOST_A, '/srv/ungranted/sub'),
+    ).toBe('commands')
+    expect(
+      botRoutineGrantLevel({ grants: computerGrants }, projects, HOST_A, '/etc/random'),
+    ).toBeNull()
   })
 })

@@ -2217,6 +2217,8 @@ interface Live {
   routineReadRoots: readonly string[]
   routineTurnStarted: boolean
   routineTurnEnded: boolean
+  /** True once a human user takes over a routine session after turn 1 (prompt or mode switch). */
+  routineUserTakenOver: boolean
   /** Set while a Bot's message runs in this user session under `routineScope`, cleared at its end. */
   botTurn: boolean
   /** A session another session's agent or a workflow started: what its mode is held to. */
@@ -15708,6 +15710,7 @@ export class SessionManager {
       routineReadRoots: [],
       routineTurnStarted: false,
       routineTurnEnded: false,
+      routineUserTakenOver: false,
       botTurn: false,
       startedMode: null,
       taskPermission: record.permissionPolicy ? { ...record.permissionPolicy } : null,
@@ -23288,7 +23291,10 @@ export class SessionManager {
           ceiling: ceilingRank,
         }
         const effectiveRank = modeRank(harness, wanted) ?? ceilingRank
-        if (live.record.origin !== 'bot_main' && effectiveRank < ceilingRank) {
+        if (
+          live.record.origin !== 'bot_main' &&
+          effectiveRank < workflowPermissionRank(permissionMode)
+        ) {
           live.record.permissionPolicy = {
             source: 'explicit',
             level: workflowPermissionForRank(effectiveRank),
@@ -23306,10 +23312,25 @@ export class SessionManager {
       }
       return
     }
-    // Other unranked harnesses (e.g. OpenCode, Cline): lift the asking lock when explicit tier is set.
-    live.startedMode = null
+    // Unranked harnesses (e.g. OpenCode, ZCode, Cline): full-access lifts the asking lock, while
+    // narrower explicit tiers keep a matching asking/read-only mode ceiling so they cannot widen.
+    if (permissionMode === 'full-access') {
+      live.startedMode = null
+      live.routineScope = null
+      live.routineMode = null
+      return
+    }
+    const tierRank = workflowPermissionRank(permissionMode)
+    const tierScopeLevel = scopeLevelOf(
+      grantLevelOfWorkflowPermission(permissionMode) as Exclude<BotGrantLevel, 'full'>,
+    )
+    const asking = askingModeForScope(agentId, tierScopeLevel)
     live.routineScope = null
-    live.routineMode = null
+    live.routineMode = asking
+    live.startedMode =
+      permissionMode === 'ask' || asking === null
+        ? { starter: tierRank, wanted: null, scope: 'same-scope', ceiling: tierRank }
+        : null
   }
 
   /**
@@ -30431,6 +30452,9 @@ export class SessionManager {
     live.userTurn =
       kettu !== true && from === undefined && approval !== true && interSession === undefined
     live.channelTurn = channel !== undefined
+    if (live.userTurn && live.record.origin === 'routine' && live.routineTurnEnded) {
+      live.routineUserTakenOver = true
+    }
     if (live.userTurn) {
       this.deps.onUserPrompt?.(live.id)
       this.deps.options?.used(live.record.agentId, live.thread.session.config)
@@ -32801,6 +32825,9 @@ export class SessionManager {
       live.userTurn = !item.approval && !item.kettu && !item.from
       live.channelTurn = item.channel !== undefined
       if (live.userTurn) {
+        if (live.record.origin === 'routine' && live.routineTurnEnded) {
+          live.routineUserTakenOver = true
+        }
         delete live.record.cancelledLimit
         this.deps.onUserPrompt?.(live.id)
         this.resolveBotWorkAutoInboxForContinuation(live.id, {
@@ -33304,7 +33331,12 @@ export class SessionManager {
           live.turn.hadOutput = false
           live.userTurn = !item.approval && !item.kettu && !item.from
           live.channelTurn = item.channel !== undefined
-          if (live.userTurn) this.deps.onUserPrompt?.(live.id)
+          if (live.userTurn) {
+            if (live.record.origin === 'routine' && live.routineTurnEnded) {
+              live.routineUserTakenOver = true
+            }
+            this.deps.onUserPrompt?.(live.id)
+          }
           if (this.isBotWakeupTurn(live, live.turn)) {
             this.armSilentStall(live, live.turn, undefined, { resetRetries: true })
           } else {
@@ -43237,11 +43269,22 @@ export class SessionManager {
 
   // Permissions.
 
-  /** 判断当前定时任务首轮运行是否启用了 full-access（非 Bot 绑定），用于同步放行项目外只读访问。 */
+  /**
+   * Whether a routine run's unattended permission boundary still governs `live`:
+   * active throughout the initial run turn and any subsequent non-user continuation turns
+   * (such as background command wakeups, inter-session callbacks, or limit auto-continuations)
+   * until the human user explicitly takes over via a prompt or mode change.
+   */
+  private routineRunActive(live: Live): boolean {
+    if (live.record.origin !== 'routine') return false
+    if (!live.routineTurnEnded) return true
+    return !live.routineUserTakenOver
+  }
+
+  /** Whether a standalone full-access routine currently permits outside reads/searches. */
   private routineAllowsOutsideReads(live: Live): boolean {
     return (
-      live.record.origin === 'routine' &&
-      !live.routineTurnEnded &&
+      this.routineRunActive(live) &&
       !live.record.bot &&
       live.record.permissionPolicy?.level === 'full-access'
     )
@@ -43672,12 +43715,7 @@ export class SessionManager {
     if (live.channelTurn) {
       return 'Interactive question cards are unavailable for external channel messages; ask your clarifying questions directly in plain text in your reply.'
     }
-    if (
-      live.record.origin === 'routine' &&
-      live.record.bot !== undefined &&
-      !live.routineTurnEnded &&
-      !live.userTurn
-    ) {
+    if (this.routineRunActive(live) && live.record.bot !== undefined && !live.userTurn) {
       return 'Interactive question cards are unavailable during unattended Bot routine runs; proceed autonomously or include any questions in your plain-text report.'
     }
     if (live.record.origin === 'bot_main') {
@@ -43759,12 +43797,12 @@ export class SessionManager {
         return Promise.resolve({ optionId: allowOption.id })
       }
     }
-    // Scoped sessions (a Routine's first turn, a Bot's sessions, a task's) answer within their
-    // scope; anything outside it waits for the user.
+    // Scoped sessions (a Routine's unattended run and background continuations, a Bot's sessions,
+    // a task's) answer within their scope; anything outside it waits for the user.
     const scopeActive =
       !blockedByStepPaths &&
       live.routineScope !== null &&
-      (live.record.origin !== 'routine' || !live.routineTurnEnded)
+      (live.record.origin !== 'routine' || this.routineRunActive(live))
     if (scopeActive) {
       const optionId = this.routineAnswer(live, live.routineScope!, request)
       if (optionId !== null) {
@@ -43790,11 +43828,10 @@ export class SessionManager {
         return Promise.resolve({ optionId })
       }
     }
-    // 定时任务使用显式 permissionMode（routineScope 为 null）时，仍须放行已声明的额外可读文件夹
-    // 只读/搜索请求，并在 full-access 下同步覆盖项目外只读访问，避免卡在逐次授权审批。
+    // Standalone routines with an explicit permissionMode still allow declared readRoots and
+    // outside reads under full-access throughout the unattended run and background continuations.
     if (
-      live.record.origin === 'routine' &&
-      !live.routineTurnEnded &&
+      this.routineRunActive(live) &&
       !live.record.bot &&
       live.routineScope === null &&
       (this.routineAllowsOutsideReads(live) || live.routineReadRoots.length > 0)
@@ -43850,14 +43887,15 @@ export class SessionManager {
                 : 'full'
             const rank = live.record.origin === 'bot_main' ? this.starterRank(live.id) : null
             const workPolicyLevel =
-              live.record.origin === 'bot_work'
+              live.record.origin === 'bot_work' || live.record.origin === 'routine'
                 ? (live.record.permissionPolicy?.level ?? null)
                 : null
             const effectiveLevel: PermissionScope['level'] =
               ceiling === 'read' ||
               rank === 1 ||
               workPolicyLevel === 'ask' ||
-              (live.record.origin === 'bot_work' && this.isReadOnlyOrPlanMode(live.id))
+              ((live.record.origin === 'bot_work' || live.record.origin === 'routine') &&
+                this.isReadOnlyOrPlanMode(live.id))
                 ? 'read'
                 : ceiling === 'write' || rank === 2 || workPolicyLevel === 'accept-edits'
                   ? 'edit'
@@ -43924,7 +43962,10 @@ export class SessionManager {
     // (enabled via Full access or clicking "Always allow in this session"). Never auto-approves
     // plans, questions, MCP elicitations, non-blocking cards, or destructive requests.
     const isBotSession = Boolean(
-      live.record.bot && (live.record.origin === 'bot_main' || live.record.origin === 'bot_work'),
+      live.record.bot &&
+      (live.record.origin === 'bot_main' ||
+        live.record.origin === 'bot_work' ||
+        live.record.origin === 'routine'),
     )
     // Bot-level persistent MCP tool grant check (#4605): checks live Bot grants before prompting
     // across open/new sessions and agent switches. Elicitations, opaque code-exec, and destructive
@@ -43988,7 +44029,7 @@ export class SessionManager {
         live.record.origin === 'bot_work' ||
         live.record.origin === 'bot_main' ||
         (isEnforcedPiUserSubsession && !this.isReadOnlyOrPlanMode(live.id)) ||
-        (live.record.origin === 'routine' && !live.routineTurnEnded)) &&
+        this.routineRunActive(live)) &&
       request.plan === undefined &&
       !request.elicitation &&
       !request.questions &&
@@ -44064,8 +44105,8 @@ export class SessionManager {
           agentId: live.record.agentId,
           origin: live.record.origin,
           config: live.thread.session.config,
-          hasRoutineScope: live.routineScope !== null,
-          routineTurnEnded: live.routineTurnEnded,
+          hasRoutineScope: scopeActive,
+          routineTurnEnded: live.routineTurnEnded && !this.routineRunActive(live),
           isAutoFix: this.autoFixSessions.has(live.id),
           isPlainToolRequest,
           toolKind: asked?.kind === 'tool' ? asked.toolKind : undefined,
@@ -45191,6 +45232,11 @@ export class SessionManager {
         this.update(live, { config: this.withPendingModel(live, next) })
         if (live.record.origin === 'task') {
           this.syncTaskModeOverride(live, value)
+        } else if (!opts.fromBotLevel && live.record.origin === 'routine') {
+          live.routineScope = null
+          live.routineMode = null
+          live.routineUserTakenOver = true
+          this.syncTaskModeOverride(live, value)
         }
         if (live.saved) this.persist(live)
         if (
@@ -45480,6 +45526,16 @@ export class SessionManager {
           option.category === 'mode' &&
           typeof value === 'string'
         ) {
+          this.syncTaskModeOverride(live, value)
+        } else if (
+          !opts.fromBotLevel &&
+          live.record.origin === 'routine' &&
+          option.category === 'mode' &&
+          typeof value === 'string'
+        ) {
+          live.routineScope = null
+          live.routineMode = null
+          live.routineUserTakenOver = true
           this.syncTaskModeOverride(live, value)
         }
         // Bot 对话或 project 协作态 Bot 工作会话由用户主动切换原生权限模式后，解除历史 routineScope/routineMode 束缚并持久化。

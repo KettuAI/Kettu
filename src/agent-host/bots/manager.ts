@@ -185,12 +185,14 @@ import {
   authorizedHostsFromGrants,
   botWorktreeForLevel,
   callerLevelOfRank,
+  capBotRoutinePermissionMode,
   deduplicateBotGrants,
   effectiveBotRequestLevel,
   entryCeiling,
   grantLevelForTarget,
   grantLevelOfModeRank,
   grantLevelOfScope,
+  grantLevelOfWorkflowPermission,
   grantLevelRank,
   grantsFromAuthorizedHosts,
   hasBotMcpToolGrant,
@@ -225,6 +227,7 @@ import {
   normalizeModeAlias,
   permissionModeRank,
   type ModeRank,
+  type WorkflowPermissionMode,
 } from '@shared/permission-modes'
 import { decodeProviderModelChoice, providerEffortOptionId } from '@shared/agent-providers'
 import { resolveToolAgentStatus, toHostTargetProject } from '@shared/host-dispatch'
@@ -16310,6 +16313,93 @@ export class BotManager {
     return { agentId: resolved.agentId, model: resolved.model }
   }
 
+  /** Resolves the Bot's effective grant ceiling for a Routine target without side effects. */
+  private async resolveRoutineTargetGrant(
+    bot: Bot,
+    projectPath: string | null,
+  ): Promise<
+    | { ok: true; grantLevel: BotGrantLevel; isWorkspace: boolean; isExtraFolder: boolean }
+    | { ok: false; reason: string }
+  > {
+    // Bot's own workspace grants full control over the workspace and enabled MCP library.
+    if (projectPath === null) {
+      return { ok: true, grantLevel: 'full', isWorkspace: true, isExtraFolder: false }
+    }
+    const [canonical, ...rest] = await this.targetPaths(null, projectPath)
+    const candidates = [canonical!, ...rest]
+    let level: BotGrantLevel | null = null
+    let folder: BotGrantLevel | null = null
+    const localGrantRoots: string[] = []
+    for (const grant of bot.grants) {
+      if ((grant.kind === 'folder' || grant.kind === 'project') && grant.hostId === null) {
+        localGrantRoots.push(grant.path)
+      }
+    }
+    for (let idx = 0; idx < candidates.length; idx++) {
+      const candidate = candidates[idx]!
+      const projLevel = grantLevelForTarget(
+        bot.grants,
+        [],
+        { hostId: null, path: candidate, source: 'project' },
+        this.deps.platform,
+      )
+      if (projLevel && (level === null || grantLevelRank(projLevel) > grantLevelRank(level))) {
+        level = projLevel
+      }
+      const folderLevel = grantLevelForTarget(
+        bot.grants,
+        [],
+        { hostId: null, path: candidate, source: 'extra_folder' },
+        this.deps.platform,
+      )
+      if (folderLevel) {
+        const contained =
+          idx === 0 ||
+          (await this.isCanonicalPathContainedInRoots(
+            canonical!,
+            localGrantRoots,
+            this.deps.platform,
+          ))
+        const safety = checkBotExtraFolderSafety(canonical!, this.deps.platform, {
+          homeDir: this.deps.homeDir,
+          userDataPath: this.deps.userDataPath,
+        })
+        if (
+          contained &&
+          safety.ok &&
+          (folder === null || grantLevelRank(folderLevel) > grantLevelRank(folder))
+        ) {
+          folder = folderLevel
+        }
+      }
+    }
+    const best =
+      level && folder
+        ? grantLevelRank(level) >= grantLevelRank(folder)
+          ? level
+          : folder
+        : (level ?? folder)
+    if (best === null) {
+      return {
+        ok: false,
+        reason: `Bot "${bot.name}" has no grant for ${projectPath}.`,
+      }
+    }
+    return { ok: true, grantLevel: best, isWorkspace: false, isExtraFolder: level === null }
+  }
+
+  /** Resolves the Bot's effective grant ceiling for a Routine target (`'full'` for Bot workspace). */
+  async routineGrantLevel(
+    botId: string,
+    projectPath: string | null,
+  ): Promise<BotGrantLevel | null> {
+    await this.load()
+    const bot = this.bots.get(botId)
+    if (!bot) return null
+    const resolved = await this.resolveRoutineTargetGrant(bot, projectPath)
+    return resolved.ok ? resolved.grantLevel : null
+  }
+
   /** Prepares a Routine run assigned to a Bot: enforces pause, guardrails, inheritance & grants. */
   async prepareRoutineRun(
     botId: string,
@@ -16318,6 +16408,8 @@ export class BotManager {
     | {
         ok: true
         scope: PermissionScope
+        permissionMode: WorkflowPermissionMode | null
+        level: BotGrantLevel
         prompt: string
         agentId: AgentId
         options: Record<string, string | boolean>
@@ -16390,83 +16482,30 @@ export class BotManager {
     }
 
     // A run with projectPath === null uses the Bot's own workspace; a project path needs a grant.
-    let granted: BotGrantLevel = BOT_WORKSPACE_LEVEL
-    let isExtraFolder = false
-    let workspaceDir: string | undefined
-    const isWorkspace = routine.projectPath === null
-    if (routine.projectPath === null) {
-      workspaceDir = await this.storage.ensureWorkspace(bot.id)
-    } else {
-      const [canonical, ...rest] = await this.targetPaths(null, routine.projectPath)
-      const candidates = [canonical!, ...rest]
-      let level: BotGrantLevel | null = null
-      let folder: BotGrantLevel | null = null
-      const localGrantRoots: string[] = []
-      for (const grant of bot.grants) {
-        if ((grant.kind === 'folder' || grant.kind === 'project') && grant.hostId === null) {
-          localGrantRoots.push(grant.path)
-        }
+    const target = await this.resolveRoutineTargetGrant(bot, routine.projectPath)
+    if (!target.ok) {
+      return {
+        ok: false,
+        reason: target.reason,
+        skipReason: 'bot_unavailable',
       }
-      for (let idx = 0; idx < candidates.length; idx++) {
-        const candidate = candidates[idx]!
-        const projLevel = grantLevelForTarget(
-          bot.grants,
-          [],
-          { hostId: null, path: candidate, source: 'project' },
-          this.deps.platform,
-        )
-        if (projLevel && (level === null || grantLevelRank(projLevel) > grantLevelRank(level))) {
-          level = projLevel
-        }
-        const folderLevel = grantLevelForTarget(
-          bot.grants,
-          [],
-          { hostId: null, path: candidate, source: 'extra_folder' },
-          this.deps.platform,
-        )
-        if (folderLevel) {
-          const contained =
-            idx === 0 ||
-            (await this.isCanonicalPathContainedInRoots(
-              canonical!,
-              localGrantRoots,
-              this.deps.platform,
-            ))
-          const safety = checkBotExtraFolderSafety(canonical!, this.deps.platform, {
-            homeDir: this.deps.homeDir,
-            userDataPath: this.deps.userDataPath,
-          })
-          if (
-            contained &&
-            safety.ok &&
-            (folder === null || grantLevelRank(folderLevel) > grantLevelRank(folder))
-          ) {
-            folder = folderLevel
-          }
-        }
-      }
-      const best =
-        level && folder
-          ? grantLevelRank(level) >= grantLevelRank(folder)
-            ? level
-            : folder
-          : (level ?? folder)
-      if (best === null) {
-        return {
-          ok: false,
-          reason: `Bot "${bot.name}" has no grant for ${routine.projectPath}.`,
-          skipReason: 'bot_unavailable',
-        }
-      }
-      granted = best
-      isExtraFolder = level === null
     }
-    const capped = minGrantLevel(granted, grantLevelOfScope(routine.scope.level))
+    const { isWorkspace, isExtraFolder, grantLevel } = target
+    const workspaceDir = isWorkspace ? await this.storage.ensureWorkspace(bot.id) : undefined
+    const effectivePermissionMode = capBotRoutinePermissionMode(routine.permissionMode, grantLevel)
+    const cappedScopeLevel = minGrantLevel(
+      isWorkspace ? BOT_WORKSPACE_LEVEL : grantLevel,
+      grantLevelOfScope(routine.scope.level),
+    )
+    const effectiveLevel: BotGrantLevel =
+      effectivePermissionMode !== null
+        ? grantLevelOfWorkflowPermission(effectivePermissionMode)
+        : cappedScopeLevel
     const scope: PermissionScope = {
-      level: scopeLevelOf(capped === 'full' ? 'commands' : capped),
+      level: scopeLevelOf(effectiveLevel === 'full' ? 'commands' : effectiveLevel),
       web: routine.scope.web,
     }
-    const worktree = botWorktreeForLevel(capped, {
+    const worktree = botWorktreeForLevel(effectiveLevel, {
       workspace: isWorkspace,
       extraFolder: isExtraFolder,
     })
@@ -16494,6 +16533,8 @@ export class BotManager {
     return {
       ok: true,
       scope,
+      permissionMode: effectivePermissionMode,
+      level: effectiveLevel,
       prompt: `${header}\n\n${routine.prompt}`,
       agentId: resolved.agentId,
       options: resolved.options,
@@ -16526,6 +16567,7 @@ export class BotManager {
     sessionId: string
     projectPath: string
     scope: PermissionScope
+    level?: BotGrantLevel
     agentId: AgentId
     model?: string | null
     effort?: string | null
@@ -16574,7 +16616,7 @@ export class BotManager {
       model: typeof modelValue === 'string' ? modelValue : null,
       ...(params.effort ? { effort: params.effort } : {}),
       scope: params.scope,
-      level: grantLevelOfScope(params.scope.level),
+      level: params.level ?? grantLevelOfScope(params.scope.level),
       worktree: params.worktree ?? false,
       branch: params.branch ?? null,
       sessionId: params.sessionId,

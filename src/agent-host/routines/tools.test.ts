@@ -529,4 +529,169 @@ describe('RoutineTools Bot binding, filtering, and Bot-chat defaults (#6588)', (
     expect(badUpdate.isError).toBe(true)
     expect(asks).toHaveLength(asksBeforeInvalid)
   })
+
+  it('enforces Bot grant ceiling on create_routine/update_routine and reports effective permissionMode in list_routines (#6948)', async () => {
+    const grants: Record<string, 'read' | 'write' | 'commands' | 'full' | null> = {
+      '/repo/full': 'full',
+      '/repo/cmd': 'commands',
+      '/repo/write': 'write',
+      '/repo/read': 'read',
+      '/repo/ungranted': null,
+    }
+    const store = new Map<string, RoutineView>()
+    const asks: RoutineAsk[] = []
+    let seq = 1
+    const tools = new RoutineTools({
+      list: async () => ({ routines: [...store.values()], problem: null }),
+      create: async (draft) => {
+        const id = `r-69480000000${seq++}`
+        const created = makeRoutine({
+          ...draft,
+          id,
+          name: draft.name || draft.prompt.slice(0, 60),
+          botId: draft.botId ?? undefined,
+          inheritBotAgent: draft.inheritBotAgent,
+          permissionMode: draft.permissionMode ?? undefined,
+        })
+        store.set(id, created)
+        return created
+      },
+      update: async (id, changes) => {
+        const cur = store.get(id)!
+        const next: RoutineView = { ...cur, ...changes }
+        if (changes.permissionMode === null) delete next.permissionMode
+        if (changes.botId === null) delete next.botId
+        store.set(id, next)
+        return next
+      },
+      delete: async (id) => {
+        store.delete(id)
+      },
+      runNow: async () => ({ id: 'run-1', status: 'running' }) as RoutineRun,
+      agents: () => [makeAgent('claude-code'), makeAgent('codex')],
+      agentOptions: () => null,
+      optionsStale: async () => false,
+      readOptions: async () => {},
+      sessionAgent: () => 'claude-code',
+      sessionProject: () => null,
+      sessionBot: (sid) => (sid === 'bot-chat-1' ? 'bot-ops' : null),
+      listBots: () => [opsBot],
+      botRoutineGrantLevel: (_botId, projectPath) =>
+        projectPath === null ? 'full' : (grants[projectPath] ?? null),
+      project: async (p) => p,
+      directApply: () => true,
+      recordApplied: (_sid, ask) => {
+        asks.push(ask)
+        return `rcpt-${asks.length}`
+      },
+      ask: (_sid, ask) => {
+        asks.push(ask)
+        return {
+          entryId: `card-${asks.length}`,
+          answer: Promise.resolve<RoutineAnswer>({ decision: 'confirm' }),
+        }
+      },
+      settle: () => {},
+      now: () => 1_700_000_000_000,
+    })
+
+    const caller = { sessionId: 'bot-chat-1', project: '' }
+
+    // 1. Bot workspace (project: null) allows permissionMode: full-access.
+    const wsRes = await tools.call(caller, CREATE_ROUTINE, {
+      name: 'Workspace Full',
+      prompt: 'Call external MCP',
+      schedule: { kind: 'every', minutes: 60 },
+      project: null,
+      permissionMode: 'full-access',
+    })
+    expect(wsRes.isError).toBeUndefined()
+    const wsId = (wsRes.structuredContent as { routine: string }).routine
+    expect(store.get(wsId)?.permissionMode).toBe('full-access')
+
+    // 2. Full-grant project allows permissionMode: full-access.
+    const fullProjRes = await tools.call(caller, CREATE_ROUTINE, {
+      name: 'Full Project',
+      prompt: 'Run nightly build',
+      schedule: { kind: 'every', minutes: 60 },
+      project: '/repo/full',
+      permissionMode: 'full-access',
+    })
+    expect(fullProjRes.isError).toBeUndefined()
+    const fullProjId = (fullProjRes.structuredContent as { routine: string }).routine
+
+    // 3. Lower-grant and ungranted projects refuse full-access on create_routine.
+    const writeBlocked = await tools.call(caller, CREATE_ROUTINE, {
+      name: 'Write Escalate',
+      prompt: 'Try escalate',
+      schedule: { kind: 'every', minutes: 60 },
+      project: '/repo/write',
+      permissionMode: 'full-access',
+    })
+    expect(writeBlocked.isError).toBe(true)
+    expect((writeBlocked.content[0] as { text: string }).text).toContain('accept-edits')
+
+    const readBlocked = await tools.call(caller, CREATE_ROUTINE, {
+      name: 'Read Escalate',
+      prompt: 'Try escalate',
+      schedule: { kind: 'every', minutes: 60 },
+      project: '/repo/read',
+      permissionMode: 'accept-edits',
+    })
+    expect(readBlocked.isError).toBe(true)
+    expect((readBlocked.content[0] as { text: string }).text).toContain('ask')
+
+    const ungrantedBlocked = await tools.call(caller, CREATE_ROUTINE, {
+      name: 'No Grant',
+      prompt: 'Try escalate',
+      schedule: { kind: 'every', minutes: 60 },
+      project: '/repo/ungranted',
+      permissionMode: 'full-access',
+    })
+    expect(ungrantedBlocked.isError).toBe(true)
+    expect((ungrantedBlocked.content[0] as { text: string }).text).toContain('no grant')
+
+    // 4. update_routine refuses moving a full-access Bot routine onto a narrower-grant project without lowering mode.
+    const moveBlocked = await tools.call(caller, UPDATE_ROUTINE, {
+      routine: fullProjId,
+      project: '/repo/write',
+    })
+    expect(moveBlocked.isError).toBe(true)
+    expect((moveBlocked.content[0] as { text: string }).text).toContain('accept-edits')
+
+    // Moving while simultaneously lowering permissionMode to the allowed ceiling succeeds.
+    const moveAllowed = await tools.call(caller, UPDATE_ROUTINE, {
+      routine: fullProjId,
+      project: '/repo/write',
+      permissionMode: 'accept-edits',
+    })
+    expect(moveAllowed.isError).toBeUndefined()
+    expect(store.get(fullProjId)?.permissionMode).toBe('accept-edits')
+
+    // 5. If a Bot's grant is downgraded later, list_routines reflects the effective capped mode instead of claiming full-access.
+    store.set(
+      'r-694899999999',
+      makeRoutine({
+        id: 'r-694899999999',
+        name: 'Stale Full',
+        botId: 'bot-ops',
+        projectPath: '/repo/write',
+        permissionMode: 'full-access',
+      }),
+    )
+    const listed = await tools.call(caller, LIST_ROUTINES, {})
+    expect(listed.isError).toBeUndefined()
+    const listText = (listed.content[0] as { text: string }).text
+    expect(listText).toContain(
+      'mode accept-edits (configured full-access, capped by Bot write grant)',
+    )
+    const items = (listed.structuredContent as { routines: Array<Record<string, unknown>> })
+      .routines
+    expect(items.find((r) => r.id === wsId)?.permissionMode).toBe('full-access')
+    expect(items.find((r) => r.id === 'r-694899999999')).toMatchObject({
+      permissionMode: 'accept-edits',
+      configuredPermissionMode: 'full-access',
+      botGrantLevel: 'write',
+    })
+  })
 })
