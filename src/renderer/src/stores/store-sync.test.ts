@@ -26241,4 +26241,438 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(agentsMod.useAgentsStore.getState().order[1]).toBe('antigravity~work')
     })
   })
+
+  describe('New session Bot target picker, draft transfer, and Activity view parity (#6342)', () => {
+    const REMOTE_HOST = '0123456789abcdef0123456789abcdef'
+    const OFFLINE_HOST = 'fedcba9876543210fedcba9876543210'
+
+    const makeBotView = (
+      id: string,
+      overrides: Partial<import('@shared/bots').BotView> = {},
+    ): import('@shared/bots').BotView => ({
+      id,
+      name: `Bot ${id}`,
+      handle: id.replace(/[^a-z0-9_-]/gi, '').toLowerCase(),
+      description: '',
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+      grants: [],
+      limits: {
+        maxConcurrent: 3,
+        maxDaily: 20,
+        timeLimitMinutes: null,
+        maxUnattendedRounds: null,
+      },
+      paused: false,
+      mainSessionId: null,
+      chats: [
+        {
+          id: 'chat-main',
+          kind: 'main',
+          sessionId: null,
+          title: '',
+          archived: false,
+          createdAt: 1_000,
+          updatedAt: 1_000,
+        },
+      ],
+      createdAt: 1_000,
+      updatedAt: 1_000,
+      roleMarkdown: '',
+      authorizedHosts: [],
+      unassignedTargetPolicy: 'ask',
+      targetMode: 'local',
+      targets: [],
+      scope: { level: 'read', web: false },
+      status: 'idle',
+      unread: false,
+      activeCount: 0,
+      needsYouCount: 0,
+      pendingHostCount: 0,
+      todayCount: 0,
+      memoryCount: 0,
+      lastActivityAt: 1_000,
+      ...overrides,
+    })
+
+    it('groups Bots after projects and before Open project…, disables offline host Bots, and expands >5 in place', async () => {
+      const model = await import('@renderer/features/session/new-session/project-menu-model')
+      const { scopedBotIdForHost } = await import('@shared/bot-sidebar-dedupe')
+
+      const localProject: Project = {
+        path: '/repo/app',
+        name: 'App',
+        lastOpenedAt: 1_000,
+        missing: false,
+      }
+      const hosts = [
+        {
+          id: REMOTE_HOST,
+          name: 'Remote Mac',
+          platform: 'darwin' as const,
+          connection: { state: 'online' as const, peer: true as const, terminal: true as const },
+          lastOnlineAt: 1_000,
+        },
+        {
+          id: OFFLINE_HOST,
+          name: 'Offline Box',
+          platform: 'linux' as const,
+          connection: { state: 'offline' as const },
+          lastOnlineAt: 900,
+        },
+      ]
+
+      const bots = Array.from({ length: 6 }, (_, idx) => {
+        if (idx === 0) {
+          return makeBotView(scopedBotIdForHost(OFFLINE_HOST, 'bot-off'), {
+            name: 'Offline Ops',
+            handle: 'offops',
+            status: 'needs_you',
+            lastActivityAt: 9_000,
+          })
+        }
+        if (idx === 1) {
+          return makeBotView(scopedBotIdForHost(REMOTE_HOST, 'bot-rem'), {
+            name: 'Remote Builder',
+            handle: 'rembuild',
+            status: 'running',
+            lastActivityAt: 8_000,
+          })
+        }
+        return makeBotView(`bot-local-${idx}`, {
+          name: `Local ${idx}`,
+          handle: `local${idx}`,
+          status: 'idle',
+          lastActivityAt: 7_000 - idx * 100,
+        })
+      })
+      const byId = Object.fromEntries(bots.map((b) => [b.id, b]))
+      const homes = Object.fromEntries(
+        bots.map((b) => [
+          b.id,
+          b.id.includes(OFFLINE_HOST)
+            ? OFFLINE_HOST
+            : b.id.includes(REMOTE_HOST)
+              ? REMOTE_HOST
+              : null,
+        ]),
+      )
+
+      const targets = model.collectNewSessionBotTargets({ byId, homes, hosts })
+      expect(targets.map((t) => t.bot.handle)).toEqual([
+        'offops',
+        'rembuild',
+        'local2',
+        'local3',
+        'local4',
+        'local5',
+      ])
+      expect(targets[0]!.away).toBe(true)
+      expect(targets[1]!.away).toBe(false)
+      expect(targets[2]!.away).toBe(false)
+
+      const collapsed = model.projectGroups([localProject], hosts, null, {
+        bots: targets.map((t) => t.bot),
+        botsExpanded: false,
+      })
+      expect(collapsed.map((g) => g.value)).toEqual(['none', 'recent', 'bots', 'open'])
+      expect(collapsed[2]!.items).toHaveLength(6) // 5 visible Bots + MORE_BOTS
+      expect(collapsed[2]!.items[5]).toBe(model.MORE_BOTS)
+
+      const expanded = model.projectGroups([localProject], hosts, null, {
+        bots: targets.map((t) => t.bot),
+        botsExpanded: true,
+      })
+      expect(expanded[2]!.items).toHaveLength(6)
+      expect(expanded[2]!.items).not.toContain(model.MORE_BOTS)
+    })
+
+    it('starts and opens a local Bot chat with draft text + attachments, transfers draft back on project switch, and preserves Activity view', async () => {
+      const viewMod = await import('./view')
+      const botsMod = await import('./bots')
+      const projectsMod = await import('./projects')
+      const attachmentsMod = await import('./attachments')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const transferMod = await import('@renderer/features/session/new-session/draft-transfer')
+      const sendBotMod = await import('@renderer/features/session/new-session/send-bot-chat')
+      const actionsMod = await import('@renderer/app/actions')
+      const layoutMod = await import('@renderer/features/split/layout')
+
+      const projectPath = '/repo/activity-parity'
+      projectsMod.useProjectsStore.setState({
+        projects: [{ path: projectPath, name: 'Parity', lastOpenedAt: 1_000, missing: false }],
+      })
+
+      const localBot = makeBotView('bot-fox', { name: 'Fox Helper', handle: 'fox' })
+      botsMod.useBotsStore.getState().receiveBot(localBot, null)
+
+      // Enter Activity View first, then open New Session.
+      viewMod.setSidebarView('activity')
+      viewMod.openNewSession(projectPath, 'claude-code')
+      const paneId = layoutMod.focusedPane(viewMod.useViewStore.getState().layout).id
+      expect(viewMod.useViewStore.getState().sidebarView).toBe('activity')
+
+      // Draft text + attachment while targeting the project, then switch target to Bot via draft-transfer.
+      const projectDraftKey = draftsMod.newSessionDraftId({ projectPath })
+      const botDraftKey = draftsMod.newSessionDraftId({ botId: localBot.id })
+      draftsMod.writeDraft(projectDraftKey, 'Inspect release notes')
+      draftsMod.flushDraft(projectDraftKey)
+      attachmentsMod.setDraftAttachments(projectDraftKey, [
+        {
+          key: 'att-k1',
+          kind: 'file',
+          name: 'notes.md',
+          thumb: null,
+          size: 42,
+          pixels: null,
+          scaled: null,
+          status: 'ready',
+          error: null,
+          attachment: {
+            id: 'att-1',
+            type: 'file',
+            name: 'notes.md',
+            uri: 'file:///tmp/notes.md',
+            mimeType: 'text/markdown',
+            size: 42,
+            sent: null,
+            thumb: null,
+            blob: null,
+          },
+        },
+      ])
+
+      const toBotTarget = transferMod.predictNextNewSessionTarget(
+        transferMod.buildBotTargetChange(localBot.id),
+      )
+      expect(toBotTarget).toEqual({ draftKey: botDraftKey, hostId: null })
+      const movedToBot = transferMod.transferNewSessionDraft({
+        fromDraftKey: projectDraftKey,
+        fromHostId: null,
+        toDraftKey: botDraftKey,
+        toHostId: null,
+      })
+      expect(movedToBot.transferred).toBe(true)
+      viewMod.chooseNewSessionBot(localBot.id)
+
+      // Active draft key in sidebar tracks `new:bot:bot-fox` (Activity bar & Classic sidebar parity).
+      expect(actionsMod.currentNewSessionDraft()).toBe(botDraftKey)
+      expect(draftsMod.readDraft(botDraftKey)).toBe('Inspect release notes')
+      expect(attachmentsMod.draftAttachments(botDraftKey)).toHaveLength(1)
+
+      // Switching back to the project clears `botId` and restores the normal target + moves draft back.
+      const backToProject = transferMod.predictNextNewSessionTarget(
+        transferMod.buildProjectTargetChange(projectPath),
+      )
+      expect(backToProject).toEqual({ draftKey: projectDraftKey, hostId: null })
+      transferMod.transferNewSessionDraft({
+        fromDraftKey: botDraftKey,
+        fromHostId: null,
+        toDraftKey: projectDraftKey,
+        toHostId: null,
+      })
+      viewMod.chooseNewSessionProject(projectPath)
+      expect(viewMod.useViewStore.getState().main).toMatchObject({ kind: 'new' })
+      expect(
+        (viewMod.useViewStore.getState().main as { botId?: string | null }).botId,
+      ).toBeUndefined()
+      expect(draftsMod.readDraft(projectDraftKey)).toBe('Inspect release notes')
+
+      // Switch to Bot again and send: bots.newChat -> draft-transfer -> bots.sendChat -> openBotChat.
+      transferMod.transferNewSessionDraft({
+        fromDraftKey: projectDraftKey,
+        fromHostId: null,
+        toDraftKey: botDraftKey,
+        toHostId: null,
+      })
+      viewMod.chooseNewSessionBot(localBot.id)
+
+      const calls: Array<{ hostId: string | null; method: string; params: unknown }> = []
+      hostAtMock.mockImplementation((hostId: string | null, method: string, params?: unknown) => {
+        calls.push({ hostId, method, params })
+        if (method === 'bots.newChat') {
+          const updated = makeBotView(localBot.id, {
+            name: localBot.name,
+            handle: localBot.handle,
+            chats: [
+              ...localBot.chats!,
+              {
+                id: 'chat-new-1',
+                kind: 'user',
+                sessionId: null,
+                title: '',
+                archived: false,
+                createdAt: 2_000,
+                updatedAt: 2_000,
+              },
+            ],
+          })
+          return Promise.resolve({ chatId: 'chat-new-1', bot: updated })
+        }
+        if (method === 'bots.sendChat') {
+          const updated = makeBotView(localBot.id, {
+            name: localBot.name,
+            handle: localBot.handle,
+            chats: [
+              ...localBot.chats!,
+              {
+                id: 'chat-new-1',
+                kind: 'user',
+                sessionId: 'sess-bot-1',
+                title: 'Inspect release notes',
+                archived: false,
+                createdAt: 2_000,
+                updatedAt: 2_100,
+              },
+            ],
+          })
+          return Promise.resolve({ sessionId: 'sess-bot-1', bot: updated })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const result = await sendBotMod.startNewSessionBotChat({
+        botId: localBot.id,
+        draftKey: botDraftKey,
+        paneId,
+      })
+
+      expect(result).toEqual({ chatId: 'chat-new-1', sessionId: 'sess-bot-1' })
+      expect(calls.map((c) => `${c.hostId ?? 'local'}:${c.method}`)).toEqual([
+        'local:bots.newChat',
+        'local:bots.sendChat',
+      ])
+      expect(calls[1]!.params).toMatchObject({
+        botId: localBot.id,
+        chatId: 'chat-new-1',
+        text: 'Inspect release notes',
+        content: [
+          { type: 'text', text: 'Inspect release notes' },
+          {
+            type: 'ref',
+            ref: {
+              kind: 'attachment',
+              attachment: { id: 'att-1', name: 'notes.md' },
+            },
+          },
+        ],
+      })
+      // Opens the Bot chat, clears both draft keys, clears New session botId, and keeps Activity view.
+      expect(viewMod.useViewStore.getState().main).toEqual({ kind: 'bot', botId: localBot.id })
+      expect(botsMod.useBotsStore.getState().chatShown[localBot.id]).toBe('chat-new-1')
+      expect(viewMod.useViewStore.getState().sidebarView).toBe('activity')
+      expect(draftsMod.readDraft(botDraftKey)).toBe('')
+      expect(draftsMod.readDraft(`bot:${localBot.id}:chat-new-1`)).toBe('')
+      const paneAfter = layoutMod.findPane(viewMod.useViewStore.getState().layout, paneId)
+      expect(paneAfter?.view.kind === 'new' ? paneAfter.view.botId : undefined).toBeUndefined()
+    })
+
+    it('routes remote Bot chats through their home host and preserves moved draft on sendChat failure', async () => {
+      const viewMod = await import('./view')
+      const botsMod = await import('./bots')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const sendBotMod = await import('@renderer/features/session/new-session/send-bot-chat')
+      const layoutMod = await import('@renderer/features/split/layout')
+      const { scopedBotIdForHost } = await import('@shared/bot-sidebar-dedupe')
+
+      const remoteBotId = scopedBotIdForHost(REMOTE_HOST, 'bot-remote')
+      const remoteBot = makeBotView(remoteBotId, { name: 'Remote Ops', handle: 'remops' })
+      botsMod.useBotsStore.getState().receiveBot(remoteBot, REMOTE_HOST)
+
+      viewMod.openNewSession('/repo/local', 'claude-code')
+      const paneId = layoutMod.focusedPane(viewMod.useViewStore.getState().layout).id
+      viewMod.chooseNewSessionBot(remoteBotId)
+
+      const botDraftKey = draftsMod.newSessionDraftId({ botId: remoteBotId })
+      draftsMod.writeDraft(botDraftKey, 'Check remote cluster')
+      draftsMod.flushDraft(botDraftKey)
+
+      const routedHosts: Array<{ hostId: string | null; method: string }> = []
+      hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+        routedHosts.push({ hostId, method })
+        if (method === 'bots.newChat') {
+          const updated = makeBotView('bot-remote', {
+            name: 'Remote Ops',
+            handle: 'remops',
+            chats: [
+              ...remoteBot.chats!,
+              {
+                id: 'chat-rem-1',
+                kind: 'user',
+                sessionId: null,
+                title: '',
+                archived: false,
+                createdAt: 3_000,
+                updatedAt: 3_000,
+              },
+            ],
+          })
+          return Promise.resolve({ chatId: 'chat-rem-1', bot: updated })
+        }
+        if (method === 'bots.sendChat') {
+          return Promise.reject(new Error('Remote agent unavailable'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await expect(
+        sendBotMod.startNewSessionBotChat({
+          botId: remoteBotId,
+          draftKey: botDraftKey,
+          paneId,
+        }),
+      ).rejects.toThrow('Remote agent unavailable')
+
+      // Both RPCs routed through REMOTE_HOST, and the moved draft survived on the Bot chat key.
+      expect(routedHosts).toEqual([
+        { hostId: REMOTE_HOST, method: 'bots.newChat' },
+        { hostId: REMOTE_HOST, method: 'bots.sendChat' },
+      ])
+      expect(draftsMod.readDraft(botDraftKey)).toBe('')
+      expect(draftsMod.readDraft(`bot:${remoteBotId}:chat-rem-1`)).toBe('Check remote cluster')
+      expect(viewMod.useViewStore.getState().main).toEqual({ kind: 'bot', botId: remoteBotId })
+    })
+
+    it('keeps the New session draft untouched when bots.newChat fails', async () => {
+      const viewMod = await import('./view')
+      const botsMod = await import('./bots')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const sendBotMod = await import('@renderer/features/session/new-session/send-bot-chat')
+      const layoutMod = await import('@renderer/features/split/layout')
+
+      const localBot = makeBotView('bot-fail-new', { name: 'Fail New', handle: 'failnew' })
+      botsMod.useBotsStore.getState().receiveBot(localBot, null)
+
+      viewMod.openNewSession('/repo/local', 'claude-code')
+      const paneId = layoutMod.focusedPane(viewMod.useViewStore.getState().layout).id
+      viewMod.chooseNewSessionBot(localBot.id)
+
+      const botDraftKey = draftsMod.newSessionDraftId({ botId: localBot.id })
+      draftsMod.writeDraft(botDraftKey, 'Keep this draft safe')
+      draftsMod.flushDraft(botDraftKey)
+
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'bots.newChat') {
+          return Promise.reject(new Error('Bot chat limit reached'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await expect(
+        sendBotMod.startNewSessionBotChat({
+          botId: localBot.id,
+          draftKey: botDraftKey,
+          paneId,
+        }),
+      ).rejects.toThrow('Bot chat limit reached')
+
+      expect(draftsMod.readDraft(botDraftKey)).toBe('Keep this draft safe')
+      expect(viewMod.useViewStore.getState().main).toMatchObject({
+        kind: 'new',
+        botId: localBot.id,
+      })
+    })
+  })
 })

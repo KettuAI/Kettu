@@ -1332,8 +1332,15 @@
     "noProject": "No project",
     "searchProjects": "Search projects…",
     "searchProjectsLabel": "Search projects",
+    "searchProjectsOrBots": "Search projects or Bots…",
+    "searchProjectsOrBotsLabel": "Search projects or Bots",
+    "botsGroup": "Bots",
+    "moreBots": "More Bots…",
+    "botTarget": "Bot: {{name}}",
+    "botOnHost": "Bot: {{name}} on {{host}}",
     "recent": "Recent",
     "noMatchingProjects": "No matching projects",
+    "noMatchingTargets": "No matching projects or Bots",
     "greeting": {
       "hello": {
         "morning": "Good morning",

@@ -55,16 +55,18 @@ export interface NewSessionDraftTarget {
   noProject?: boolean
   hostId?: string | null
   parentId?: string | null
+  botId?: string | null
 }
 
 /**
  * Draft key for a New session composer, scoped to its target so unsent drafts in one project,
- * scratch host, or sub-session never leak into another. Falls back to `NEW_SESSION_DRAFT` when no
- * target is selected yet.
+ * scratch host, sub-session, or Bot target never leak into another. Falls back to
+ * `NEW_SESSION_DRAFT` when no target is selected yet.
  */
 export function newSessionDraftId(target?: NewSessionDraftTarget): string {
   if (!target) return NEW_SESSION_DRAFT
   if (target.parentId) return `${NEW_SESSION_DRAFT_PREFIX}sub:${target.parentId}`
+  if (target.botId) return `${NEW_SESSION_DRAFT_PREFIX}bot:${target.botId}`
   if (target.noProject) return `${NEW_SESSION_DRAFT_PREFIX}scratch:${target.hostId ?? 'local'}`
   if (target.projectPath) return `${NEW_SESSION_DRAFT_PREFIX}project:${target.projectPath}`
   return NEW_SESSION_DRAFT

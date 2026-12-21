@@ -1202,4 +1202,15 @@ describe('parseBotDraftBotId, resolvePromptBoxBotId, and resolveBotEmptyComposer
     })
     expect(remoteRecoveredHost.hostId).toBe(REMOTE_HOST)
   })
+
+  it('tracks new:bot:<botId> New session Bot drafts without conflating bot:* workbench drafts', () => {
+    expect(isTrackableNewSessionDraftId('new:bot:bot-1')).toBe(true)
+    expect(
+      isTrackableNewSessionDraftId('new:bot:kettu-host:0123456789abcdef0123456789abcdef:bot-r'),
+    ).toBe(true)
+    expect(isTrackableNewSessionDraftId('new:bot:')).toBe(false)
+    expect(isTrackableDraftId('new:bot:bot-1')).toBe(true)
+    expect(isTrackableSessionDraftId('new:bot:bot-1')).toBe(false)
+    expect(isTrackableDraftId('bot:bot-1')).toBe(false)
+  })
 })

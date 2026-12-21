@@ -133,6 +133,7 @@ type PageView =
       noProject: boolean
       hostId?: string | null
       parentId?: string
+      botId?: string | null
     }
   | { kind: 'usage' } // the usage page, opened from the sidebar
   // The Overview page, opened from the sidebar: every task and session that has something to say.
@@ -1109,6 +1110,7 @@ function mirror(s: ViewStore, layout: Layout): Pick<ViewStore, 'main' | 'project
       noProject: view.noProject,
       ...(view.hostId !== undefined ? { hostId: view.hostId } : {}),
       ...(view.parentId ? { parentId: view.parentId } : {}),
+      ...(view.botId ? { botId: view.botId } : {}),
     },
     projectPath: view.projectPath ?? s.projectPath,
   }
@@ -3294,12 +3296,15 @@ function newSessionView(
     nextHost,
     defaultAgentId: agentId,
   })
+  const keepBot =
+    projectPath === null && !noProject && requestedHostId === undefined && !!draft?.botId
   return {
     kind: 'new',
     ...resolvedAgent,
     noProject: kept,
     projectPath: nextProjectPath,
     ...(hostId !== undefined ? { hostId } : {}),
+    ...(keepBot && draft?.botId ? { botId: draft.botId } : {}),
   }
 }
 
@@ -3323,6 +3328,7 @@ function chooseNewSession(change: {
       ...(change.hostId !== prevHost ? { agentId: null } : {}),
     }
     if (change.hostId !== prevHost) delete view.agentChosen
+    delete view.botId
     const focused = pane.id === s.layout.focus
     return {
       ...withLayout(s, setPaneViewInLayout(s.layout, pane.id, view)),
@@ -3347,6 +3353,35 @@ export function chooseNewSessionProject(projectPath: string | null, hostId?: str
 /** Chooses the host New session starts on, with the project it starts in there, if it has one. */
 export function chooseNewSessionHost(hostId: string | null, projectPath: string | null): void {
   chooseNewSession({ hostId, noProject: false, projectPath })
+}
+
+/** Chooses a Bot target in New session, keeping the underlying project/host for switching back. */
+export function chooseNewSessionBot(botId: string): void {
+  useViewStore.setState((s) => {
+    const pane = newSessionPane(s.layout)
+    if (!pane || pane.view.kind !== 'new' || pane.view.parentId) return s
+    if (pane.view.botId === botId) return s
+    const view: Extract<PaneView, { kind: 'new' }> = { ...pane.view, botId }
+    return withLayout(s, setPaneViewInLayout(s.layout, pane.id, view))
+  })
+}
+
+/** Clears the selected Bot target on the New session pane/draft after a Bot chat is started. */
+export function clearNewSessionBot(paneId?: string | null): void {
+  useViewStore.setState((s) => {
+    const pane = paneId ? findPane(s.layout, paneId) : newSessionPane(s.layout)
+    const updates: Partial<ViewStore> = {}
+    if (pane && pane.view.kind === 'new' && pane.view.botId) {
+      const view: Extract<PaneView, { kind: 'new' }> = { ...pane.view }
+      delete view.botId
+      Object.assign(updates, withLayout(s, setPaneViewInLayout(s.layout, pane.id, view)))
+    } else if (s.newSessionDraft?.botId) {
+      const nextDraft = { ...s.newSessionDraft }
+      delete nextDraft.botId
+      updates.newSessionDraft = nextDraft
+    }
+    return Object.keys(updates).length > 0 ? updates : s
+  })
 }
 
 let archivedFilterSeq = 0
