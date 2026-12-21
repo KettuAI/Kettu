@@ -246,7 +246,6 @@
   padding: 2px 20px 4px;
   overflow: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
 }
 .ksi-group {
   display: flex;

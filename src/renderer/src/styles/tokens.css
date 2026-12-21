@@ -258,7 +258,7 @@
   /* A QR code's modules on the canvas, black in both themes so scanners read it; the dark blocks
      leave it to this one. */
   --canvas-ink: #000000;
-  --scrollbar-thumb: rgb(20 26 34 / 20%);
+  --scrollbar-thumb: rgb(0 0 0 / 22%);
   /* The dimmed page behind a dialog or a sheet. */
   --scrim: rgb(16 22 30 / 30%);
   /* Behind the media viewer, dark in both themes, since pictures read best on dark; the dark
@@ -717,9 +717,9 @@
   --terminal-selection: rgb(242 88 27 / 22%);
   --terminal-selection-tint: var(--terminal-selection);
   --terminal-selection-inactive: rgb(0 0 0 / 10%);
-  --terminal-scrollbar: rgb(0 0 0 / 16%);
-  --terminal-scrollbar-hover: rgb(0 0 0 / 32%);
-  --terminal-scrollbar-active: rgb(0 0 0 / 46%);
+  --terminal-scrollbar: var(--scrollbar-thumb);
+  --terminal-scrollbar-hover: var(--scrollbar-thumb-hover);
+  --terminal-scrollbar-active: var(--scrollbar-thumb-active);
   --terminal-match: #fde68a;
   --terminal-match-fg: #1c1917;
   --terminal-match-active: #f2581b;
@@ -1052,7 +1052,8 @@
   --composer-shadow:
     0 0 0 0.5px rgb(0 0 0 / 6%), 0 1px 1px -1px rgb(0 0 0 / 10%), 0 1px 2px 0 rgb(0 0 0 / 5%);
   --tab-active-bg: var(--bg-app);
-  --scrollbar-thumb-hover: rgb(20 26 34 / 34%);
+  --scrollbar-thumb-hover: rgb(0 0 0 / 34%);
+  --scrollbar-thumb-active: rgb(0 0 0 / 46%);
   --subagent-bg: #ffffff;
   --swarm-member-blue: rgb(from var(--control-on) r g b / 78%);
   --swarm-member-purple: rgb(from var(--pane-asks) r g b / 85%);
@@ -1266,7 +1267,7 @@
     --info-tint-hover: #2b3139;
     --queue-back: #141920;
     --canvas: #ffffff;
-    --scrollbar-thumb: rgb(230 236 245 / 20%);
+    --scrollbar-thumb: rgb(255 255 255 / 26%);
     --scrim: rgb(0 0 0 / 50%);
     --viewer-canvas-scrim: rgb(from var(--bg-app) r g b / 96%);
     --svg-paper: color-mix(in srgb, var(--canvas) 93%, var(--canvas-ink));
@@ -1494,9 +1495,9 @@
     --terminal-selection: rgb(242 88 27 / 22%);
     --terminal-selection-tint: var(--terminal-selection);
     --terminal-selection-inactive: rgb(255 255 255 / 12%);
-    --terminal-scrollbar: rgb(255 255 255 / 18%);
-    --terminal-scrollbar-hover: rgb(255 255 255 / 34%);
-    --terminal-scrollbar-active: rgb(255 255 255 / 48%);
+    --terminal-scrollbar: var(--scrollbar-thumb);
+    --terminal-scrollbar-hover: var(--scrollbar-thumb-hover);
+    --terminal-scrollbar-active: var(--scrollbar-thumb-active);
     --terminal-match: #5c4814;
     --terminal-match-fg: #fef3c7;
     --terminal-match-active: #ff6a2b;
@@ -1782,7 +1783,8 @@
     --composer-border: rgb(255 255 255 / 8%);
     --composer-shadow: 0 0 0 0.5px rgb(255 255 255 / 10%), 0 1px 2px 0 rgb(0 0 0 / 40%);
     --tab-active-bg: #2e2e30;
-    --scrollbar-thumb-hover: rgb(230 236 245 / 34%);
+    --scrollbar-thumb-hover: rgb(255 255 255 / 38%);
+    --scrollbar-thumb-active: rgb(255 255 255 / 50%);
     --subagent-bg: #1b1b1e;
     --swarm-member-blue: rgb(from var(--control-on) r g b / 78%);
     --swarm-member-purple: rgb(from var(--pane-asks) r g b / 85%);
@@ -1986,7 +1988,7 @@
   --info-tint-hover: #2b3139;
   --queue-back: #141920;
   --canvas: #ffffff;
-  --scrollbar-thumb: rgb(230 236 245 / 20%);
+  --scrollbar-thumb: rgb(255 255 255 / 26%);
   --scrim: rgb(0 0 0 / 50%);
   --viewer-canvas-scrim: rgb(from var(--bg-app) r g b / 96%);
   --svg-paper: color-mix(in srgb, var(--canvas) 93%, var(--canvas-ink));
@@ -2214,9 +2216,9 @@
   --terminal-selection: rgb(242 88 27 / 22%);
   --terminal-selection-tint: var(--terminal-selection);
   --terminal-selection-inactive: rgb(255 255 255 / 12%);
-  --terminal-scrollbar: rgb(255 255 255 / 18%);
-  --terminal-scrollbar-hover: rgb(255 255 255 / 34%);
-  --terminal-scrollbar-active: rgb(255 255 255 / 48%);
+  --terminal-scrollbar: var(--scrollbar-thumb);
+  --terminal-scrollbar-hover: var(--scrollbar-thumb-hover);
+  --terminal-scrollbar-active: var(--scrollbar-thumb-active);
   --terminal-match: #5c4814;
   --terminal-match-fg: #fef3c7;
   --terminal-match-active: #ff6a2b;
@@ -2497,7 +2499,8 @@
   --composer-border: rgb(255 255 255 / 8%);
   --composer-shadow: 0 0 0 0.5px rgb(255 255 255 / 10%), 0 1px 2px 0 rgb(0 0 0 / 40%);
   --tab-active-bg: #2e2e30;
-  --scrollbar-thumb-hover: rgb(230 236 245 / 34%);
+  --scrollbar-thumb-hover: rgb(255 255 255 / 38%);
+  --scrollbar-thumb-active: rgb(255 255 255 / 50%);
   --subagent-bg: #1b1b1e;
   --swarm-member-blue: rgb(from var(--control-on) r g b / 78%);
   --swarm-member-purple: rgb(from var(--pane-asks) r g b / 85%);
@@ -2866,6 +2869,8 @@
     0 0 0 var(--hairline) var(--button-outline-border), var(--elevation-control), var(--highlight);
 
   --scrollbar-track: transparent;
+  --scrollbar-track-hover: var(--bg-hover);
+  --scrollbar-track-active: var(--bg-selected);
   --subagent-border: var(--border-subtle);
   --subagent-done: var(--success);
   --subagent-done-bg: transparent;

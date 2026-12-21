@@ -1,4 +1,5 @@
 @import '../../styles/globals.css';
+@import '../../styles/scrollbars.css';
 
 /* Tailwind scans from the build's root, this folder, so the shared components are added. */
 @source '../../components/ui';

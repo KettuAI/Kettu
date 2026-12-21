@@ -556,11 +556,16 @@
   /* The corners of a layer over a sheet's whole inside (features/shell/sheet.ts). */
   --sheet-inside-radius: calc(var(--radius-card) - var(--border-width));
   --scroll-fade-size: 28px;
-  /* Scrollbar geometry and mode. */
+  /* Scrollbars (styles/scrollbars.css): the gutter a scroller keeps (narrower in menus, popovers
+     and text fields), the bar's gap to the edge, and its width while scrolling and under the
+     pointer. auto lets Kettu draw them; thin hands them to the system and none hides them. */
   --scrollbar-size: 10px;
-  --scrollbar-inset: 3px;
+  --scrollbar-size-tight: 8px;
+  --scrollbar-inset: 2px;
+  --scrollbar-thumb-size: 4px;
+  --scrollbar-thumb-size-hover: 8px;
   --scrollbar-radius: 9999px;
-  --scrollbar-width: thin;
+  --scrollbar-width: auto;
 
   /* Backdrop blur defaults (system prefers-reduced-transparency overrides these to 0). */
   --blur-surface: 0px;

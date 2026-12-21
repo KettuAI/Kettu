@@ -38,7 +38,6 @@
     font-feature-settings: var(--ui-features);
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
-    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
     scrollbar-width: var(--scrollbar-width);
     /* 窗口底层桌面色统一使用不透明 --bg-desk（即 --bg-sidebar），各面板作为实体卡片叠在其上。 */
     background-color: var(--bg-desk);
@@ -202,6 +201,20 @@
   .kettu-host-top-layer > [data-base-ui-portal] > * {
     pointer-events: auto;
   }
+}
+
+/* Kettu draws its scrollbars with ::-webkit-scrollbar (styles/scrollbars.css). scrollbar-color
+   would turn that off for the whole subtree, since it is inherited, so it is set only where the
+   pseudo-elements do not exist and the system's bar is all there is. */
+@supports not selector(::-webkit-scrollbar) {
+  html {
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+}
+
+/* A strip that scrolls sideways keeps no bar. */
+@utility no-scrollbar {
+  scrollbar-width: none;
 }
 
 @utility app-region-drag {

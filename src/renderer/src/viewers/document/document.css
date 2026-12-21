@@ -246,7 +246,6 @@ html[data-embed] {
   background: var(--popover, var(--bg-raised));
   box-shadow: var(--elevation-popover);
   font-family: var(--font-sans);
-  scrollbar-width: thin;
   animation: kd-in var(--duration-fast) ease both;
 }
 @keyframes kd-in {

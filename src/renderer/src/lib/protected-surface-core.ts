@@ -338,8 +338,6 @@ export const PROTECTED_SURFACE_BASE_CSS = `
   font-feature-settings: var(--ui-features);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
-  scrollbar-width: thin;
   user-select: none;
   -webkit-user-select: none;
   box-sizing: border-box;

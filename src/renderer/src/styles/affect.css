@@ -301,10 +301,19 @@
     transform: translateX(-14px);
   }
 }
-/* 侧栏滚动导航区隔离绘制与层叠边界，防止行内微动画与悬停态触发主内容区或整窗重绘。 */
+/* 侧栏滚动导航区隔离绘制与层叠边界，防止行内微动画与悬停态触发主内容区或整窗重绘。
+   The list's scrollbar sits in the sidebar's right padding: the gutter is always kept and the
+   list reaches into the padding by as much, so rows are as wide with or without a bar. */
 .kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__nav {
+  --scrollbar-gutter-size: var(--scrollbar-size-tight);
+  margin-right: calc(-1 * var(--scrollbar-size-tight));
+  scrollbar-gutter: stable;
+  scrollbar-width: var(--scrollbar-width);
   contain: layout paint style;
   isolation: isolate;
+}
+.kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__nav::-webkit-scrollbar {
+  display: block;
 }
 /* The sidebar's head keeps the corner controls' room however long the list grows; the list
    scrolls instead of squeezing it. */
@@ -2936,6 +2945,13 @@ li[data-row-exit='dust'] > * {
 .kettu-search .ui-cmc__list {
   max-height: min(420px, calc(100vh - 240px));
 }
+/* These lists hand their bars to the system's thin one; Kettu draws them like every other bar
+   (styles/scrollbars.css). */
+.ui-cmc__list.ui-cmc__list,
+.ui-ccc__menu-panel.ui-ccc__menu-panel,
+.ui-crsc__scroll.ui-crsc__scroll {
+  scrollbar-width: var(--scrollbar-width);
+}
 .ui-as-app .kettu-search .ui-cmc__logo,
 .kettu-search .ui-cmc__logo {
   width: 20px;
@@ -4422,7 +4438,8 @@ li[data-row-exit='dust'] > * {
   width: 100%;
   height: 100%;
 }
-/* Native-feeling slim overlay scrollbar and clean surface framing for xterm.js. */
+/* xterm.js draws its own scrollbar, which already shows only while scrolling; it takes the same
+   gutter, inset, widths and colors as the bars styles/scrollbars.css draws. */
 .kp-tscreen .xterm {
   height: 100%;
   -webkit-font-smoothing: antialiased;
@@ -4434,23 +4451,33 @@ li[data-row-exit='dust'] > * {
   display: none !important;
 }
 .kp-tscreen .xterm .xterm-scrollable-element > .scrollbar.vertical {
-  width: 8px !important;
+  width: var(--scrollbar-size) !important;
   right: 0 !important;
+  border-radius: var(--scrollbar-radius);
   background: transparent !important;
+  transition: background-color var(--duration-xs) ease;
+}
+.kp-tscreen .xterm .xterm-scrollable-element > .scrollbar.vertical:hover,
+.kp-tscreen .xterm .xterm-scrollable-element > .scrollbar.vertical:has(> .slider.active) {
+  background: var(--scrollbar-track-hover) !important;
 }
 .kp-tscreen .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
-  left: 2px !important;
-  width: 4px !important;
+  left: calc(
+    var(--scrollbar-size) - var(--scrollbar-inset) - var(--scrollbar-thumb-size)
+  ) !important;
+  width: var(--scrollbar-thumb-size) !important;
   border-radius: var(--scrollbar-radius) !important;
   transition:
-    width var(--duration-xs) ease,
-    left var(--duration-xs) ease,
+    width var(--duration-sm) var(--ease-out-quint),
+    left var(--duration-sm) var(--ease-out-quint),
     background-color var(--duration-xs) ease;
 }
 .kp-tscreen .xterm .xterm-scrollable-element > .scrollbar.vertical:hover > .slider,
 .kp-tscreen .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider.active {
-  left: 1px !important;
-  width: 6px !important;
+  left: calc(
+    var(--scrollbar-size) - var(--scrollbar-inset) - var(--scrollbar-thumb-size-hover)
+  ) !important;
+  width: var(--scrollbar-thumb-size-hover) !important;
 }
 /* Subtle OSC 133 command marker rendered in the left gutter without shifting cells. */
 .kp-tscreen .kp-term-mark {
