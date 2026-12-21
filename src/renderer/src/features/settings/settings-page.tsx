@@ -545,6 +545,7 @@ function NavRow({
     <button
       type="button"
       aria-current={selected ? 'page' : undefined}
+      data-settings-section={section.id}
       data-dim={dim || undefined}
       onClick={onChoose}
       className="ui-as-side__item"

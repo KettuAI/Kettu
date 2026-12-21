@@ -1033,6 +1033,7 @@ export function AppShell({
                 <button
                   className="ui-as-icon-btn ui-as-user-action"
                   type="button"
+                  data-kettu-slot="user-action"
                   aria-label={userAction.label}
                   aria-keyshortcuts={userAction.shortcut}
                   title={userAction.shortcut ? `${userAction.label} ${userAction.shortcut}` : userAction.label}
