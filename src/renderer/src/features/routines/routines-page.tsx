@@ -61,7 +61,12 @@ import { isAway, useOtherHosts } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { clearNewRoutineDraft, useRoutinesStore } from '@renderer/stores/routines'
 import { ONLINE_HOSTS, openRoutine, returnedTo, useViewStore } from '@renderer/stores/view'
-import { useHostAway, useHostName, useNamesHosts } from '@renderer/stores/window-host'
+import {
+  useActiveHostWorkspace,
+  useHostAway,
+  useHostName,
+  useNamesHosts,
+} from '@renderer/stores/window-host'
 import { duplicateRoutine, openActiveRun, openLastRun } from './actions'
 import { DeleteRoutineDialog } from './delete-routine-dialog'
 import { ROUTINE_EXAMPLES, routineExample, type RoutineExampleId } from './examples'
@@ -97,6 +102,7 @@ export default function RoutinesPage() {
   const { t } = useTranslation('routines')
   const { routines, read, hostId, away } = useWindowRoutines()
   const hostFilter = useViewStore((s) => s.hostFilter)
+  const activeWorkspace = useActiveHostWorkspace()
   const namesHosts = useNamesHosts()
   const hostName = useHostName()
   const resetSeq = useViewStore((s) => s.sidebarResetSeq.routines)
@@ -310,11 +316,13 @@ export default function RoutinesPage() {
               {!namesHosts
                 ? t('page.description')
                 : hostId === undefined
-                  ? t(
-                      hostFilter === ONLINE_HOSTS
-                        ? 'page.descriptionOnline'
-                        : 'page.descriptionAll',
-                    )
+                  ? activeWorkspace
+                    ? t('page.descriptionOn', { host: activeWorkspace.name })
+                    : t(
+                        hostFilter === ONLINE_HOSTS
+                          ? 'page.descriptionOnline'
+                          : 'page.descriptionAll',
+                      )
                   : hostId === null
                     ? t(isMac ? 'page.descriptionThisMac' : 'page.descriptionThisComputer')
                     : t('page.descriptionOn', { host: hostName(hostId) })}

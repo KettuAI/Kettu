@@ -242,4 +242,34 @@ describe('WebSettings webRemoteAdmin delegation (#4426)', () => {
     const fallback = new WebSettings(storage, 10)
     expect(fallback.current().appearance.sidebarStyle).toBe('classic')
   })
+
+  it('persists and sanitizes client-local hostWorkspaces in browser storage (#5003)', async () => {
+    const storage = memoryStorage()
+    const first = new WebSettings(storage, 10)
+    expect(first.current().hostWorkspaces).toEqual([])
+
+    const workspaces = [
+      { id: 'company', name: 'Company', hostIds: ['this-computer', 'corp-1'] },
+      { id: 'home', name: 'Home', hostIds: ['home-1'] },
+    ]
+    const updated = await first.update({ hostWorkspaces: workspaces })
+    expect(updated.hostWorkspaces).toEqual(workspaces)
+
+    const reloaded = new WebSettings(storage, 10)
+    expect(reloaded.current().hostWorkspaces).toEqual(workspaces)
+
+    storage.setItem(
+      'kettu.settings',
+      JSON.stringify({
+        hostWorkspaces: [
+          { id: 'bad id!', name: 'Bad', hostIds: [] },
+          { id: 'home', name: '  Home  ', hostIds: ['home-1', 'home-1'] },
+        ],
+      }),
+    )
+    const sanitized = new WebSettings(storage, 10)
+    expect(sanitized.current().hostWorkspaces).toEqual([
+      { id: 'home', name: 'Home', hostIds: ['home-1'] },
+    ])
+  })
 })

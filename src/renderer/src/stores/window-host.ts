@@ -4,6 +4,11 @@
 import { useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import {
+  findHostWorkspace,
+  resolveWorkspaceMemberHostIds,
+  type HostWorkspace,
+} from '@shared/host-workspaces'
 import { focusedPane } from '@renderer/features/split/layout'
 import { resolveActiveHostId } from '@renderer/lib/active-host'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -22,6 +27,7 @@ import {
   type OtherHost,
 } from './hosts'
 import { hostOfSession, useSessionsStore } from './sessions'
+import { useSettingsStore } from './settings'
 import { useViewStore } from './view'
 
 export { resolveActiveHostId }
@@ -32,9 +38,13 @@ export type WindowHost = { kind: 'one'; hostId: string | null } | { kind: 'all' 
 const ALL = 'all'
 
 /** As a string, so a selector can return it without a new object each time. */
-function keyOf(hosts: readonly OtherHost[], filter: string | null): string | null {
+function keyOf(
+  hosts: readonly OtherHost[],
+  filter: string | null,
+  workspaces: readonly HostWorkspace[],
+): string | null {
   if (hosts.length === 0) return null
-  const shown = shownHosts(hosts, filter)
+  const shown = shownHosts(hosts, filter, [], workspaces)
   return shown.length === 1 ? shown[0]! : ALL
 }
 
@@ -43,12 +53,17 @@ function fromKey(key: string | null): WindowHost {
 }
 
 function currentKey(): string | null {
-  return keyOf(otherHosts(useHostsStore.getState()), useViewStore.getState().hostFilter)
+  return keyOf(
+    otherHosts(useHostsStore.getState()),
+    useViewStore.getState().hostFilter,
+    useSettingsStore.getState().settings.hostWorkspaces,
+  )
 }
 
 function useKey(): string | null {
   const filter = useViewStore((s) => s.hostFilter)
-  return useHostsStore((s) => keyOf(otherHosts(s), filter))
+  const workspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
+  return useHostsStore((s) => keyOf(otherHosts(s), filter, workspaces))
 }
 
 /** The window's host now; this computer alone while no other host is added. */
@@ -60,24 +75,47 @@ export function useWindowHost(): WindowHost {
   return fromKey(useKey())
 }
 
+/** Active saved workspace when `hostFilter` selects one with at least one paired member. */
+export function useActiveHostWorkspace(): HostWorkspace | null {
+  const filter = useViewStore((s) => s.hostFilter)
+  const workspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
+  const hosts = useOtherHosts()
+  return useMemo(() => {
+    if (hosts.length === 0) return null
+    const workspace = findHostWorkspace(workspaces, filter)
+    if (!workspace) return null
+    const members = resolveWorkspaceMemberHostIds(
+      workspace,
+      hosts.map((host) => host.id),
+    )
+    return members.length > 0 ? workspace : null
+  }, [filter, workspaces, hosts])
+}
+
 /** 窗口全局页面当前覆盖的主机集合（本机 `null` 在前；无其他主机时恒为 `[null]`）。 */
 export function windowHostIds(
   hosts: readonly OtherHost[],
   filter: string | null,
+  workspaces: readonly HostWorkspace[] = useSettingsStore.getState().settings.hostWorkspaces,
 ): (string | null)[] {
   if (hosts.length === 0) return [null]
-  return shownHosts(hosts, filter)
+  return shownHosts(hosts, filter, [], workspaces)
 }
 
 /** The hosts the window's pages list, this computer (null) first. */
 export function windowHosts(): (string | null)[] {
-  return windowHostIds(otherHosts(useHostsStore.getState()), useViewStore.getState().hostFilter)
+  return windowHostIds(
+    otherHosts(useHostsStore.getState()),
+    useViewStore.getState().hostFilter,
+    useSettingsStore.getState().settings.hostWorkspaces,
+  )
 }
 
 /** 响应式订阅窗口全局页面当前覆盖的主机集合，按元素浅比较保持引用稳定。 */
 export function useWindowHosts(): (string | null)[] {
   const filter = useViewStore((s) => s.hostFilter)
-  return useHostsStore(useShallow((s) => windowHostIds(otherHosts(s), filter)))
+  const workspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
+  return useHostsStore(useShallow((s) => windowHostIds(otherHosts(s), filter, workspaces)))
 }
 
 /** Whether a page lists what is on `hostId`, null being this computer. */

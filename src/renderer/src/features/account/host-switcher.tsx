@@ -1,11 +1,16 @@
 import { useCallback, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { Add01Icon, Layers01Icon, UnfoldMoreIcon } from '@hugeicons/core-free-icons'
+import { Add01Icon, Layers01Icon, Settings02Icon, UnfoldMoreIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
+import { workspaceFilterOf } from '@shared/host-workspaces'
 import { listed } from '@shared/session-groups'
 import { Icon, MenuList, Popover, type MenuItem } from '@renderer/components/affect/app-shell'
 import { connectionText, routeName } from '@renderer/features/settings/host-text'
+import {
+  openHostWorkspacesSettings,
+  openNewHostWorkspaceSettings,
+} from '@renderer/features/settings/host-workspaces-nav'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { systemLogoOf } from '@renderer/features/settings/remote-text'
 import { formatShortcut, isHosted, isMod, isWeb, platform } from '@renderer/lib/platform'
@@ -14,6 +19,7 @@ import { switchHost } from '@renderer/stores/host-switch'
 import { useHostsStore, useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { ONLINE_HOSTS, openSettings, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import {
@@ -84,6 +90,7 @@ function Switcher({ hosts }: { hosts: OtherHost[] }) {
   const { t } = useTranslation('sidebar')
   const { t: ts } = useTranslation('settings')
   const filter = useViewStore((s) => s.hostFilter)
+  const workspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
   const selfName = useThisComputerName()
   const [open, setOpen] = useState(false)
   const close = useCallback(() => setOpen(false), [])
@@ -91,33 +98,43 @@ function Switcher({ hosts }: { hosts: OtherHost[] }) {
   const state = resolveDesktopSwitcherState({
     hosts,
     filter,
+    workspaces,
     selfName,
     localPlatform: platform,
     allHostsLabel: t('hosts.all'),
     onlineHostsLabel: (count) => t('hosts.onlineCount', { count }),
   })
-  const { selectedRemote, indicator } = state
+  const { selectedRemote, selectedWorkspace, indicator } = state
   const awayText = useClock((now) =>
     selectedRemote && indicator.away ? connectionText(ts, selectedRemote, now) : '',
   )
+  const memberSep = t('account.workspaceMemberSep')
 
-  const title = state.isAllSelected
-    ? t('account.allHostsLine', { count: hosts.length + 1 })
-    : state.isOnlineSelected
-      ? t('account.onlineHostsTooltip', {
+  const title = selectedWorkspace
+    ? state.workspaceMemberNames.length > 0
+      ? t('account.workspaceTooltip', {
           label: state.name,
-          names: state.onlineHostNames.join(' · '),
+          names: state.workspaceMemberNames.join(memberSep),
         })
-      : awayText
-        ? `${state.name} · ${awayText}`
-        : state.name
+      : state.name
+    : state.isAllSelected
+      ? t('account.allHostsLine', { count: hosts.length + 1 })
+      : state.isOnlineSelected
+        ? t('account.onlineHostsTooltip', {
+            label: state.name,
+            names: state.onlineHostNames.join(' · '),
+          })
+        : awayText
+          ? `${state.name} · ${awayText}`
+          : state.name
   const note = noteTextOf(ts, indicator.noteKind)
-  const tile =
-    state.isAllSelected || state.isOnlineSelected ? (
-      <HostTile icon={<Icon icon={Layers01Icon} size={13} />} state={indicator.dotState} />
-    ) : (
-      <HostTile platform={state.platform ?? platform} state={indicator.dotState} />
-    )
+  const tile = selectedWorkspace ? (
+    <HostTile icon={<Icon icon={Layers01Icon} size={13} />} workspace />
+  ) : state.isAllSelected || state.isOnlineSelected ? (
+    <HostTile icon={<Icon icon={Layers01Icon} size={13} />} state={indicator.dotState} />
+  ) : (
+    <HostTile platform={state.platform ?? platform} state={indicator.dotState} />
+  )
 
   const onKeyDown = (event: KeyboardEvent<HTMLSpanElement>) => {
     if (!open) {
@@ -175,13 +192,15 @@ function HostMenu({
   const { t } = useTranslation('sidebar')
   const { t: ts } = useTranslation('settings')
   const selfName = useThisComputerName()
+  const workspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
   const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
   const counts = useSessionsStore(useShallow((s) => countByHost(s.byId)))
   const now = useNow()
   useOverlayPresence(true, { dismissible: true })
 
+  const memberSep = t('account.workspaceMemberSep')
   const pick = (choice: string | null) => () => choose(choice, hosts)
-  const plan = buildDesktopHostMenuPlan({ hosts, value })
+  const plan = buildDesktopHostMenuPlan({ hosts, value, workspaces, selfName })
   const items: MenuItem[] = plan.map((entry): MenuItem => {
     switch (entry.kind) {
       case 'self':
@@ -215,6 +234,38 @@ function HostMenu({
           onSelect: pick(host.id),
         }
       }
+      case 'workspaces-heading':
+        return {
+          label: t('account.workspaces'),
+          heading: true,
+          divider: entry.divider,
+        }
+      case 'workspace':
+        return {
+          label: entry.workspace.name,
+          description:
+            entry.memberNames.length > 0
+              ? entry.memberNames.join(memberSep)
+              : t('account.workspaceEmptyMembers'),
+          logo: <HostTile icon={<Icon icon={Layers01Icon} size={13} />} workspace />,
+          checked: entry.checked,
+          disabled: entry.disabled,
+          onSelect: entry.disabled ? undefined : pick(workspaceFilterOf(entry.workspace.id)),
+        }
+      case 'manage-workspaces':
+        return {
+          label: t('account.manageWorkspaces'),
+          icon: Settings02Icon,
+          divider: entry.divider,
+          onSelect: () => openHostWorkspacesSettings(),
+        }
+      case 'new-workspace':
+        return {
+          label: t('account.newWorkspace'),
+          icon: Layers01Icon,
+          divider: entry.divider,
+          onSelect: () => openNewHostWorkspaceSettings(),
+        }
       case 'all':
         return {
           label: t('hosts.all'),
@@ -257,17 +308,20 @@ function HostTile({
   icon,
   state,
   away,
+  workspace,
 }: {
   platform?: string
   icon?: ReactNode
   state?: HostDotState
   away?: boolean
+  workspace?: boolean
 }) {
   return (
     <span
       className="ui-as-side__logo kettu-host-mark kettu-host-tile"
       data-logo={system ? (systemLogoOf(system) ?? undefined) : undefined}
       data-away={away || undefined}
+      data-workspace={workspace || undefined}
     >
       {icon ?? <HostIcon platform={system ?? ''} />}
       {state && <span aria-hidden className="kettu-host-mark__dot" data-state={state} />}

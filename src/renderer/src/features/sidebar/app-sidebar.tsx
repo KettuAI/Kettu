@@ -326,10 +326,11 @@ export function SidebarList() {
     }
   }, [])
   const hostOrder = useViewStore((s) => s.hostOrder)
+  const hostWorkspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
   // With other hosts, the list groups by host; with none, it is as it always was.
   const hosts = useMemo(
-    () => (others.length > 0 ? shownHosts(others, hostFilter, hostOrder) : null),
-    [others, hostFilter, hostOrder],
+    () => (others.length > 0 ? shownHosts(others, hostFilter, hostOrder, hostWorkspaces) : null),
+    [others, hostFilter, hostOrder, hostWorkspaces],
   )
   const away = useMemo(
     () => others.filter((host) => isAway(host.connection)).map((host) => host.id),

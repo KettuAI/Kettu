@@ -68,6 +68,7 @@ import {
   activeHostId,
   shownHostAgents,
   useActiveHostId,
+  useActiveHostWorkspace,
   useHostName,
   useShownHostAgents,
   useWindowHost,
@@ -649,6 +650,7 @@ function PlanPopover({ currentKey, close }: { currentKey: string | null; close: 
   const sortHint = useId()
   const [announcement, setAnnouncement] = useState('')
   const windowHost = useWindowHost()
+  const activeWorkspace = useActiveHostWorkspace()
   const windowHostList = useWindowHosts()
   const hostFilter = useViewStore((s) => s.hostFilter)
   const hostName = useHostName()
@@ -718,7 +720,9 @@ function PlanPopover({ currentKey, close }: { currentKey: string | null; close: 
         <span>{t('account.limits')}</span>
         <span className="kettu-plan-pop__host">
           {windowHost.kind === 'all'
-            ? t(hostFilter === ONLINE_HOSTS ? 'hosts.online' : 'hosts.all')
+            ? activeWorkspace
+              ? activeWorkspace.name
+              : t(hostFilter === ONLINE_HOSTS ? 'hosts.online' : 'hosts.all')
             : hostName(windowHost.hostId)}
         </span>
         <LimitViewSwitch />

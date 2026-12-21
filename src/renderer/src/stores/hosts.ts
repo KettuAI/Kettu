@@ -1,5 +1,12 @@
 import { useCallback } from 'react'
 import { create } from 'zustand'
+import {
+  findHostWorkspace,
+  resolveShownHostIds,
+  resolveWorkspaceNewSessionScope,
+  type HostWorkspace,
+  type WorkspaceNewSessionScope,
+} from '@shared/host-workspaces'
 import type { Platform } from '@shared/platform'
 import type { DiscoveredHost, DiscoveredHosts } from '@shared/remote/discovery'
 import {
@@ -26,7 +33,7 @@ import { syncHostPlatforms } from './host-platforms'
 import { useSettingsStore } from './settings'
 import { mergeStructural } from './settings-store'
 import { reattachTerminals } from './terminals'
-import { ONLINE_HOSTS, THIS_COMPUTER, useViewStore } from './view'
+import { THIS_COMPUTER, useViewStore } from './view'
 import { useWebHostStore } from './web-host'
 
 /** What the window shows of another host this computer connects to. */
@@ -359,17 +366,57 @@ export function shownHosts(
   hosts: readonly OtherHost[],
   filter: string | null,
   order: readonly string[] = [],
+  workspaces: readonly HostWorkspace[] = useSettingsStore.getState().settings.hostWorkspaces,
 ): (string | null)[] {
-  const all = orderedHosts([null, ...hosts.map((h) => h.id)], order)
-  if (filter === null) return all
-  if (filter === ONLINE_HOSTS) {
-    const onlineIds = new Set(
-      hosts.filter((host) => isHostOnline(host.connection)).map((host) => host.id),
-    )
-    return all.filter((id) => id === null || onlineIds.has(id))
-  }
-  const one = filter === THIS_COMPUTER ? null : filter
-  return all.includes(one) ? [one] : all
+  const orderedAll = orderedHosts([null, ...hosts.map((h) => h.id)], order)
+  const onlineRemoteIds = new Set(
+    hosts.filter((host) => isHostOnline(host.connection)).map((host) => host.id),
+  )
+  return resolveShownHostIds({
+    orderedAll,
+    onlineRemoteIds,
+    filter,
+    workspaces,
+  })
+}
+
+export type ActiveWorkspaceNewSessionScope = WorkspaceNewSessionScope<
+  OtherHost & { online: boolean; connecting: boolean }
+>
+
+function buildWorkspaceNewSessionScope(
+  hosts: readonly OtherHost[],
+  filter: string | null,
+  workspaces: readonly HostWorkspace[],
+): ActiveWorkspaceNewSessionScope | null {
+  if (hosts.length === 0) return null
+  const workspace = findHostWorkspace(workspaces, filter)
+  if (!workspace) return null
+  return resolveWorkspaceNewSessionScope(
+    workspace,
+    hosts.map((host) => ({
+      ...host,
+      online: isHostOnline(host.connection),
+      connecting: host.connection.state === 'connecting',
+    })),
+  )
+}
+
+/** Active workspace's New Session host scope, or null when no workspace is active. */
+export function activeWorkspaceNewSessionScope(): ActiveWorkspaceNewSessionScope | null {
+  return buildWorkspaceNewSessionScope(
+    otherHosts(useHostsStore.getState()),
+    useViewStore.getState().hostFilter,
+    useSettingsStore.getState().settings.hostWorkspaces,
+  )
+}
+
+/** Reactive subscription to the active workspace's New Session host scope. */
+export function useActiveWorkspaceNewSessionScope(): ActiveWorkspaceNewSessionScope | null {
+  const filter = useViewStore((s) => s.hostFilter)
+  const workspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
+  const hosts = useOtherHosts()
+  return buildWorkspaceNewSessionScope(hosts, filter, workspaces)
 }
 
 /**

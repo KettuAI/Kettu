@@ -30,8 +30,10 @@ import {
   type RelayRoutingMode,
 } from './remote/relay'
 import type { CustomShortcutOverrides } from './shortcuts'
+import type { HostWorkspace } from './host-workspaces'
 
 export { MAX_ENABLED_OWN_RELAYS, MAX_SAVED_OWN_RELAYS, type RelayRoutingMode }
+export type { HostWorkspace }
 import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from './started-sessions'
 import { BUILTIN_THEME_ID, THEME_MIX_PARTS, type ThemeMix, type ThemeMixPart } from './themes'
 import {
@@ -518,6 +520,8 @@ export interface SettingsFile {
   remoteDesktop: RemoteDesktopSettings
   // Local/client customizable shortcut overrides and desktop global toggle-window shortcut (off by default).
   shortcuts: { overrides: CustomShortcutOverrides; toggleWindow: string }
+  // Client-local saved multi-host workspaces for sidebar switching (not synced across devices).
+  hostWorkspaces: HostWorkspace[]
   // Kettu's own services: the account, relay, push, sharing to Kettu and problem reports. Off is
   // the self-hosted mode, in which no process of this computer reaches them unless
   // `marketplaceCatalog` opts in to anonymous read-only reads of the public Marketplace catalog.
@@ -1268,6 +1272,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   },
   remoteDesktop: { ...DEFAULT_REMOTE_DESKTOP_SETTINGS },
   shortcuts: { overrides: {}, toggleWindow: '' },
+  hostWorkspaces: [],
   cloud: { enabled: true, marketplaceCatalog: false },
   onboarding: { done: false, step: 'welcome' },
 }
@@ -1372,6 +1377,7 @@ export interface SettingsPatch {
   computerUse?: Partial<SettingsFile['computerUse']> // allowedApps is replaced whole
   remoteDesktop?: Partial<SettingsFile['remoteDesktop']>
   shortcuts?: Partial<SettingsFile['shortcuts']> // overrides is replaced whole
+  hostWorkspaces?: HostWorkspace[] // replaced whole; kept local to this client
   cloud?: Partial<SettingsFile['cloud']>
   onboarding?: Partial<OnboardingState>
   usage?: Partial<SettingsFile['usage']>

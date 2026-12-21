@@ -27640,4 +27640,297 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
     })
   })
+
+  describe('saved multi-host workspaces end-to-end store flows (#5003)', () => {
+    const stubMinimalDom = (): void => {
+      vi.stubGlobal('document', {
+        documentElement: {
+          dataset: {} as Record<string, string | undefined>,
+          style: {
+            setProperty() {},
+            removeProperty() {},
+          },
+          setAttribute() {},
+          removeAttribute() {},
+          lang: '',
+        },
+      })
+      vi.stubGlobal('requestAnimationFrame', (cb: () => void) => {
+        cb()
+        return 0
+      })
+    }
+
+    it('keeps out-of-workspace sessions open on workspace switch, scopes New session defaults, survives restart, and falls back when active workspace is deleted', async () => {
+      const corpOfflineId = 'a'.repeat(32)
+      const homeOfflineId = 'b'.repeat(32)
+      const homeOnlineId = 'c'.repeat(32)
+      const companyWs = {
+        id: 'company',
+        name: 'Company',
+        hostIds: ['this-computer', corpOfflineId],
+      }
+      const homeWs = {
+        id: 'home',
+        name: 'Home',
+        hostIds: [homeOfflineId, homeOnlineId],
+      }
+
+      // Persist active workspace choice before reload to verify restart recovery.
+      localStorage.setItem('view:v1', JSON.stringify({ hostFilter: 'ws:company' }))
+
+      vi.resetModules()
+      const settingsMod = await import('@renderer/stores/settings')
+      const settingsStoreMod = await import('@renderer/stores/settings-store')
+      const viewMod = await import('@renderer/stores/view')
+      const hostsMod = await import('@renderer/stores/hosts')
+      const hostSwitchMod = await import('@renderer/stores/host-switch')
+      const windowHostMod = await import('@renderer/stores/window-host')
+      const sessionsMod = await import('@renderer/stores/sessions')
+      const projectsMod = await import('@renderer/stores/projects')
+      const actionsMod = await import('@renderer/app/actions')
+      const switcherModelMod = await import('@renderer/features/account/host-switcher-model')
+      const { onHost } = await import('@renderer/lib/host-paths')
+      const { DEFAULT_SETTINGS } = await import('@shared/settings')
+
+      // Stub minimal DOM and settings API for initSettings() subscription.
+      stubMinimalDom()
+      const prevKettu = (window as unknown as { kettu?: unknown }).kettu
+      ;(window as unknown as { kettu: unknown }).kettu = {
+        settings: {
+          get: async () => ({ ...DEFAULT_SETTINGS, hostWorkspaces: [companyWs, homeWs] }),
+          onChanged: () => () => {},
+          update: async (patch: Record<string, unknown>) => ({ ...DEFAULT_SETTINGS, ...patch }),
+        },
+        hosts: {
+          wakeWsl: async () => {},
+        },
+      }
+      try {
+        // Before initSettings resolves, persisted ws:company stays intact.
+        expect(viewMod.useViewStore.getState().hostFilter).toBe('ws:company')
+        await settingsMod.initSettings()
+        expect(viewMod.useViewStore.getState().hostFilter).toBe('ws:company')
+
+        hostsMod.useHostsStore.setState({
+          status: {
+            self: {
+              name: 'My Mac',
+              systemName: 'My Mac',
+              platform: 'darwin',
+              version: '0.1.88',
+              model: 'MacBook Pro',
+            },
+            hosts: [
+              {
+                id: corpOfflineId,
+                publicKey: 'pk-corp',
+                name: 'Corp Server',
+                platform: 'linux',
+                version: '0.1.88',
+                addresses: [],
+                deviceName: 'corp',
+                addedAt: 1,
+                removed: false,
+                connection: { state: 'offline' },
+                lastOnlineAt: 1000,
+              },
+              {
+                id: homeOfflineId,
+                publicKey: 'pk-home-offline',
+                name: 'Home Lab',
+                platform: 'linux',
+                version: '0.1.88',
+                addresses: [],
+                deviceName: 'home-lab',
+                addedAt: 2,
+                removed: false,
+                connection: { state: 'offline' },
+                lastOnlineAt: 1000,
+              },
+              {
+                id: homeOnlineId,
+                publicKey: 'pk-home-online',
+                name: 'Home NAS',
+                platform: 'linux',
+                version: '0.1.88',
+                addresses: [],
+                deviceName: 'home-nas',
+                addedAt: 3,
+                removed: false,
+                connection: { state: 'online', peer: true, terminal: true },
+                lastOnlineAt: 2000,
+              },
+            ],
+            plainTextKey: false,
+            keyFailed: false,
+          },
+        })
+
+        // Offline member stays included in Company without mixing in Home hosts.
+        expect(windowHostMod.windowHosts()).toEqual([null, corpOfflineId])
+
+        // Open a session on homeOnlineId (outside Company).
+        const homeProjectPath = onHost(homeOnlineId, '/srv/home-app')
+        const remoteSession: SessionSummary = {
+          id: 'sess-home',
+          agentId: 'claude-code',
+          projectPath: homeProjectPath,
+          scratch: false,
+          title: 'Home task',
+          status: 'ready',
+          attention: 'none',
+          permissionCount: 0,
+          createdAt: 1000,
+          updatedAt: 2000,
+          parentId: null,
+          origin: 'user',
+          routine: null,
+          description: null,
+          missing: false,
+          branch: null,
+          pr: null,
+          cache: null,
+          model: null,
+          pinnedAt: null,
+          archivedAt: null,
+          acpSessionId: null,
+        }
+        sessionHosts.set(remoteSession.id, homeOnlineId)
+        projectsMod.useProjectsStore.setState({
+          projects: [
+            { path: '/local/app', name: 'local-app', missing: false, lastOpenedAt: 1 },
+            { path: homeProjectPath, name: 'home-app', missing: false, lastOpenedAt: 2 },
+          ],
+          loaded: true,
+        })
+        sessionsMod.useSessionsStore.setState({
+          byId: { [remoteSession.id]: remoteSession },
+          loaded: true,
+        })
+        viewMod.openSession(remoteSession.id, remoteSession.projectPath)
+        expect(viewMod.useViewStore.getState().main).toEqual({
+          kind: 'session',
+          sessionId: remoteSession.id,
+        })
+
+        // Switching to workspace Home and back to Company keeps the open session open.
+        hostSwitchMod.switchHost('ws:home', false)
+        expect(windowHostMod.windowHosts()).toEqual([homeOfflineId, homeOnlineId])
+        expect(viewMod.useViewStore.getState().main).toEqual({
+          kind: 'session',
+          sessionId: remoteSession.id,
+        })
+
+        hostSwitchMod.switchHost('ws:company', false)
+        expect(viewMod.useViewStore.getState().main).toEqual({
+          kind: 'session',
+          sessionId: remoteSession.id,
+        })
+
+        // Non-workspace single-host switch still leaves an off-host open session.
+        hostSwitchMod.switchHost(viewMod.THIS_COMPUTER, false)
+        expect(viewMod.useViewStore.getState().main.kind).toBe('new')
+
+        // New session default inside Home (no this-computer) picks first online member (homeOnlineId).
+        hostSwitchMod.switchHost('ws:home', false)
+        actionsMod.newSession()
+        expect(hostsMod.activeWorkspaceNewSessionScope()?.defaultHostId).toBe(homeOnlineId)
+        expect(viewMod.useViewStore.getState().projectPath).toBe(homeProjectPath)
+
+        // New session default inside Company (includes this-computer) picks this computer first.
+        hostSwitchMod.switchHost('ws:company', false)
+        actionsMod.newSession()
+        expect(hostsMod.activeWorkspaceNewSessionScope()?.defaultHostId).toBeNull()
+        expect(viewMod.useViewStore.getState().projectPath).toBe('/local/app')
+
+        // Host switcher menu order matches spec both with and without workspaces.
+        const remotes = hostsMod.otherHosts(hostsMod.useHostsStore.getState())
+        const withWsPlan = switcherModelMod.buildDesktopHostMenuPlan({
+          hosts: remotes,
+          value: 'ws:company',
+          workspaces: [companyWs, homeWs],
+          selfName: 'My Mac',
+        })
+        expect(withWsPlan.map((e) => e.kind)).toEqual([
+          'self',
+          'remote',
+          'remote',
+          'remote',
+          'workspaces-heading',
+          'workspace',
+          'workspace',
+          'manage-workspaces',
+          'all',
+          'online',
+          'add',
+        ])
+        const noWsPlan = switcherModelMod.buildDesktopHostMenuPlan({
+          hosts: remotes,
+          value: null,
+          workspaces: [],
+          selfName: 'My Mac',
+        })
+        expect(noWsPlan.map((e) => e.kind)).toEqual([
+          'self',
+          'remote',
+          'remote',
+          'remote',
+          'new-workspace',
+          'all',
+          'online',
+          'add',
+        ])
+
+        // Deleting a non-active workspace keeps the active workspace selected.
+        settingsStoreMod.applySettings({
+          ...settingsStoreMod.useSettingsStore.getState().settings,
+          hostWorkspaces: [companyWs],
+        })
+        expect(viewMod.useViewStore.getState().hostFilter).toBe('ws:company')
+
+        // Deleting the active workspace falls back to All hosts (null) without removing hosts or sessions.
+        settingsStoreMod.applySettings({
+          ...settingsStoreMod.useSettingsStore.getState().settings,
+          hostWorkspaces: [],
+        })
+        expect(viewMod.useViewStore.getState().hostFilter).toBeNull()
+        expect(hostsMod.otherHosts(hostsMod.useHostsStore.getState())).toHaveLength(3)
+        expect(sessionsMod.useSessionsStore.getState().byId[remoteSession.id]).toBeDefined()
+      } finally {
+        ;(window as unknown as { kettu?: unknown }).kettu = prevKettu
+      }
+    })
+
+    it('falls back to All hosts after settings load when persisted workspace no longer exists', async () => {
+      localStorage.setItem('view:v1', JSON.stringify({ hostFilter: 'ws:deleted-ws' }))
+
+      vi.resetModules()
+      const settingsMod = await import('@renderer/stores/settings')
+      const viewMod = await import('@renderer/stores/view')
+      const { DEFAULT_SETTINGS } = await import('@shared/settings')
+
+      stubMinimalDom()
+      const prevKettu = (window as unknown as { kettu?: unknown }).kettu
+      ;(window as unknown as { kettu: unknown }).kettu = {
+        settings: {
+          get: async () => ({
+            ...DEFAULT_SETTINGS,
+            hostWorkspaces: [{ id: 'other', name: 'Other', hostIds: ['this-computer'] }],
+          }),
+          onChanged: () => () => {},
+          update: async (patch: Record<string, unknown>) => ({ ...DEFAULT_SETTINGS, ...patch }),
+        },
+      }
+      try {
+        // Persisted workspace filter stays intact until settings finish loading.
+        expect(viewMod.useViewStore.getState().hostFilter).toBe('ws:deleted-ws')
+        await settingsMod.initSettings()
+        // Once settings load without that workspace, selection falls back to All hosts.
+        expect(viewMod.useViewStore.getState().hostFilter).toBeNull()
+      } finally {
+        ;(window as unknown as { kettu?: unknown }).kettu = prevKettu
+      }
+    })
+  })
 })

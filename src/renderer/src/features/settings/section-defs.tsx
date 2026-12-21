@@ -144,6 +144,7 @@ import {
   SelfRowFromStore,
   ThisComputerNameChoice,
 } from './hosts-section'
+import { AddWorkspaceButton, HostWorkspacesCard } from './host-workspaces'
 import { ClientRelayNodesSummary, ClientRelayNodesSummaryFromStore } from './client-relay-nodes'
 import {
   AutoPublishSwitch,
@@ -2042,6 +2043,7 @@ function useDesktopHostsSection(): SectionDef {
       ? s.settings.remote.ownRelays.some((entry) => entry.enabled)
       : s.settings.remote.ownRelayEnabled && s.settings.remote.ownRelay !== null,
   )
+  const workspaceCount = useSettingsStore((s) => s.settings.hostWorkspaces.length)
   // 仅在切到电脑设置页时读取主机列表与发现列表，避免打开设置即触发系统硬件探测。
   useEffect(() => {
     if (!active) return
@@ -2142,6 +2144,18 @@ function useDesktopHostsSection(): SectionDef {
         render: () => <HostsLoading />,
       })
     }
+    const workspacesGroup = group('workspaces', t('hosts.workspaces.group'), {
+      count: workspaceCount > 0 ? workspaceCount : undefined,
+      actions: <AddWorkspaceButton />,
+      note: <GroupNote>{t('hosts.workspaces.note')}</GroupNote>,
+    })
+    rows.push({
+      id: 'workspaces',
+      setting: 'hosts.workspaces',
+      group: workspacesGroup,
+      layout: 'custom',
+      render: () => <HostWorkspacesCard />,
+    })
     const found = discovered?.state === 'ok' ? discovered.hosts : []
     const computers = discovered?.state === 'ok' ? (discovered.computers ?? []) : []
     const accountTotal = found.length + computers.length
@@ -2227,7 +2241,7 @@ function useDesktopHostsSection(): SectionDef {
       rows,
       itemPage: (id: string) => <HostPage id={id} />,
     }
-  }, [hostsMetaKey, discovered, cloudOff, ownRelayActive, t])
+  }, [hostsMetaKey, discovered, cloudOff, ownRelayActive, workspaceCount, t])
 }
 
 export { useRemoteSection } from './remote-section-def'

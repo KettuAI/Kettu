@@ -1141,6 +1141,7 @@
     "notGranted": "Not granted",
     "cwdOnlyHint": "{{agent}} can only access the primary working directory (cwd). Additional external folders are not granted to its sandbox.",
     "acpDependsHint": "Additional folder access depends on whether {{agent}}’s ACP adapter declares support.",
+    "outsideSessionHint": "Running on {{host}} (outside {{workspace}})",
     "openIn": {
       "fileManagerAction": "Open in {{name}}",
       "appAction": "Open in {{name}}",
