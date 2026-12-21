@@ -8,7 +8,8 @@ import { agentName } from '@renderer/stores/agents'
 import { resolveHostLabel } from '@renderer/stores/hosts'
 import type { HostScope } from '@renderer/stores/host-scope'
 import { useBotsStore } from '@renderer/stores/bots'
-import { openBotManage, openNewSession, useViewStore } from '@renderer/stores/view'
+import { openBotAvatarPicker, openNewSession, useViewStore } from '@renderer/stores/view'
+import { create } from 'zustand'
 import { chooseWorkflow } from '@renderer/features/session/new-session/workflow-choice'
 import type { AgentChoice } from './actions'
 import { pluginTitle } from './plugin-model'
@@ -115,14 +116,22 @@ export function pluginReady(
 }
 
 /** An avatar pack: where it went, and Bot settings, where a Bot puts it on. */
+/** Whether the dialog that asks which Bot gets a new avatar is open. */
+export const useBotAvatarChooser = create<{ open: boolean }>(() => ({ open: false }))
+
+/** With one Bot, opens its avatar picker; with more, asks which Bot first. */
+export function chooseBotAvatar(): void {
+  const bots = Object.keys(useBotsStore.getState().byId)
+  if (bots.length === 1) openBotAvatarPicker(bots[0]!)
+  else if (bots.length > 1) useBotAvatarChooser.setState({ open: true })
+}
+
 export function avatarPackReady(scope: HostScope, name: string, undo?: () => void): void {
-  const botId = Object.keys(useBotsStore.getState().byId)[0]
+  const hasBots = Object.keys(useBotsStore.getState().byId).length > 0
   readyToast(
     t('get.ready.installed', { name }),
     t('get.ready.avatarWhere', { host: resolveHostLabel(scope.hostId) }),
-    botId
-      ? { label: t('get.ready.goToBotSettings'), onClick: () => openBotManage(botId) }
-      : undefined,
+    hasBots ? { label: t('get.ready.goToBotSettings'), onClick: chooseBotAvatar } : undefined,
     undo,
   )
 }

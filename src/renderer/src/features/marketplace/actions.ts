@@ -246,7 +246,10 @@ export async function setServerAgents(
   return (await changeServer(scope, id, (server) => ({ ...server, agents }))).ok
 }
 
-/** Removes a server Kettu keeps; main clears its keys with it. Throws when it could not. */
+/**
+ * Removes a server Kettu keeps. Main holds its keys and sign-in for a while, so Undo brings it back
+ * as it was. Throws when it could not.
+ */
 export async function uninstallServer(
   scope: HostScope,
   id: string,
@@ -256,7 +259,6 @@ export async function uninstallServer(
   if (!server) return
   await editServers(scope, { remove: [id] })
   if (options?.quiet) return
-  // The server comes back as it was; its keys and sign-in went with it, so it asks for them again.
   toast(
     t('get.uninstall.done', { name: server.title }),
     {
@@ -272,7 +274,7 @@ export async function uninstallServer(
             warn(t('get.uninstall.restoreFailed', { name: server.title, error: errorMessage(e) })),
           ),
     },
-    { tone: 'success', description: t('get.uninstall.doneNoteSimple') },
+    { tone: 'success', description: t('get.uninstall.doneNoteHeld') },
   )
 }
 
@@ -435,9 +437,8 @@ export function setSkillAgents(
   return changeSkill(scope, id, (skill) => ({ ...skill, agents }))
 }
 
-/** Removes a skill Kettu keeps. Throws when it could not. */
 /** Where a kept skill can be installed from again, or null for one only a plugin brings. */
-export function sourceOfKeptSkill(skill: MarketSkill): SkillSource | null {
+function sourceOfKeptSkill(skill: MarketSkill): SkillSource | null {
   switch (skill.source) {
     case 'catalog':
       return { kind: 'catalog', id: skill.id }
@@ -455,8 +456,8 @@ export function sourceOfKeptSkill(skill: MarketSkill): SkillSource | null {
 }
 
 /**
- * Removes a skill Kettu keeps. Its files go with it, so Undo installs it again from where it came
- * from, for the same agents and switched as it was.
+ * Removes a skill Kettu keeps. The host keeps its files for a while, so Undo takes it back as it
+ * was; past that, Undo installs it again from where it came from.
  */
 export async function removeSkill(
   scope: HostScope,
@@ -469,24 +470,26 @@ export async function removeSkill(
   scope.useMarketplaceStore.getState().clearSkillUpdate(id)
   if (options?.quiet) return
   const name = displayTitle(skill.name)
-  const source = sourceOfKeptSkill(skill)
   toast(
     t('get.uninstall.done', { name }),
-    source
-      ? {
-          label: t('get.ready.undo'),
-          onClick: () => void restoreSkill(scope, skill, source),
-        }
-      : undefined,
-    { tone: 'success', ...(source ? { description: t('get.uninstall.doneNoteSimple') } : {}) },
+    { label: t('get.ready.undo'), onClick: () => void restoreSkill(scope, skill) },
+    { tone: 'success', description: t('get.uninstall.doneNoteHeld') },
   )
 }
 
-async function restoreSkill(scope: HostScope, skill: MarketSkill, source: SkillSource) {
+async function restoreSkill(scope: HostScope, skill: MarketSkill) {
   const name = displayTitle(skill.name)
   try {
-    const added = await scope.request('market.addSkill', { source })
-    await editSkills(scope, { put: [{ ...added, agents: skill.agents, on: skill.on }] })
+    try {
+      await scope.request('market.restoreSkill', { id: skill.id })
+    } catch (e) {
+      // The kept copy is gone, as after a restart: one from a source that is still there comes
+      // back from it instead.
+      const source = sourceOfKeptSkill(skill)
+      if (!source || source.kind === 'local') throw e
+      const added = await scope.request('market.addSkill', { source })
+      await editSkills(scope, { put: [{ ...added, agents: skill.agents, on: skill.on }] })
+    }
     toast(t('get.uninstall.restored', { name }), undefined, { tone: 'success' })
   } catch (e) {
     warn(t('get.uninstall.restoreFailed', { name, error: errorMessage(e) }))

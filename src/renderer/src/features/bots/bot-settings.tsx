@@ -115,10 +115,12 @@ import { useResolvedHostLabel, useResolveHostLabel } from '@renderer/stores/host
 import { useOverlayStore } from '@renderer/stores/overlays'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import {
+  clearBotAvatarPick,
   closeBotManage,
   openMarketplace,
   openNewSession,
   openSession,
+  useViewStore,
   type BotManagePage,
 } from '@renderer/stores/view'
 import { AgentModelPicker } from './agent-model-picker'
@@ -718,6 +720,16 @@ function BotIdentity({
   const [avatarOpen, setAvatarOpen] = useState(false)
   const [upload, setUpload] = useState<PendingAvatarUpload | null>(null)
   const provenance = formatBotCreator(bot, botsById, t, i18n.language)
+  // Opened with its avatar picker open, as from the Ready toast of an avatar pack.
+  const avatarPick = useViewStore((s) => s.botAvatarPick === bot.id)
+  const [seenAvatarPick, setSeenAvatarPick] = useState(false)
+  if (avatarPick !== seenAvatarPick) {
+    setSeenAvatarPick(avatarPick)
+    if (avatarPick) setAvatarOpen(true)
+  }
+  useEffect(() => {
+    if (avatarPick) clearBotAvatarPick()
+  }, [avatarPick])
 
   if (bot.id !== seenBotId) {
     setSeenBotId(bot.id)

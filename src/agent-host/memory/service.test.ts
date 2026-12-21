@@ -2582,6 +2582,25 @@ describe('Pluggable memoryBackend routing, governance, undo, and degradation', (
     expect(changes).toBe(2)
   })
 
+  it('puts back the routing an undone uninstall reset, unless it changed since', async () => {
+    const storeA = makeBackendStore(PLUGIN_A, 'mem0')
+    const { memory } = serviceWithPlugins([storeA])
+    const before = { defaultBackend: BACKEND_A }
+    await memory.setProviders(before)
+
+    await memory.onPluginUninstalled(PLUGIN_A)
+    const after = memory.providersConfig()
+    expect(await memory.restoreProviders(after, before)).toBe(true)
+    expect(memory.providersConfig()).toEqual(before)
+
+    await memory.onPluginUninstalled(PLUGIN_A)
+    const reset = memory.providersConfig()
+    const changed = { defaultBackend: 'builtin' as const, layerOverrides: { project: BACKEND_A } }
+    await memory.setProviders(changed)
+    expect(await memory.restoreProviders(reset, before)).toBe(false)
+    expect(memory.providersConfig()).toEqual(changed)
+  })
+
   it('adapts MemoryTools for external IDs, semantic search list_memories, and read-only refusal', async () => {
     const store = makeBackendStore(PLUGIN_A, 'mem0', {
       semanticSearch: true,

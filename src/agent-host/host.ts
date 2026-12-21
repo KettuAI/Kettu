@@ -159,6 +159,7 @@ import type { PortChannel } from '@shared/port-channel'
 import type { FromPort, PortErrorCode } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
 import type { MemoryBackendId, MemorySource } from '@shared/memory'
+import type { MemoryProvidersConfig } from '@shared/plugin-memory'
 import { DEFAULT_SETTINGS, piPermissionModesEnabled, type HostSettings } from '@shared/settings'
 import {
   runOf,
@@ -1071,6 +1072,14 @@ export class AgentHost {
   private agentEnvKeys: Record<string, Record<string, string>> = {}
   /** The secrets the plugins declare, by plugin then key, as main's key store holds them. */
   private pluginSecrets: Record<string, Record<string, string>> = {}
+  /**
+   * The memory routing an undoable uninstall reset, by plugin: what it was and what the reset left,
+   * so Undo can put it back while nothing changed it since.
+   */
+  private readonly heldRouting = new Map<
+    string,
+    { before: MemoryProvidersConfig; after: MemoryProvidersConfig }
+  >()
   /** Plugin secret changes awaiting main's answer: null once the store holds it, else why not. */
   private readonly pluginSecretCalls = new Map<number, (error: string | null) => void>()
   private nextPluginSecretCall = 1
@@ -2616,7 +2625,10 @@ export class AgentHost {
         this.pluginHost.status().find((plugin) => plugin.id === pluginId)?.state ?? 'idle',
       secretsSet: (pluginId) => Object.keys(this.pluginSecrets[pluginId] ?? {}),
       removed: (pluginId, options) => this.pluginRemoved(pluginId, options?.keepSecrets === true),
-      purged: (pluginId) => this.clearPluginSecrets(pluginId),
+      purged: (pluginId) => {
+        this.heldRouting.delete(pluginId)
+        this.clearPluginSecrets(pluginId)
+      },
       activeMemoryLayers: (pluginId) => this.memory.activeLayersForPlugin(pluginId),
       settingChanged: async (pluginId, key) => {
         await this.pluginSettingEvent(pluginId, key, false)
@@ -8152,8 +8164,15 @@ export class AgentHost {
     this.pluginFiles.clear(pluginId)
     this.pluginHost.clearLogs(pluginId)
     this.options.send({ type: 'host:plugin-tunnels-close', pluginId })
+    this.heldRouting.delete(pluginId)
+    const before = this.memory.providersConfig()
     await this.memory
       .onPluginUninstalled(pluginId)
+      .then((reset) => {
+        if (reset && keepSecrets) {
+          this.heldRouting.set(pluginId, { before, after: this.memory.providersConfig() })
+        }
+      })
       .catch((error: unknown) =>
         writeLog(
           'warn',
@@ -10529,6 +10548,14 @@ export class AgentHost {
         ])
         return { ...usage, recentUpdates }
       },
+      'market.restoreSkill': async ({ id }) => {
+        const restored = await this.marketSkills.restoreRemoved(id)
+        await this.settingsCall({
+          kind: 'change',
+          patch: { marketplace: { skillsEdit: { put: [restored] } } },
+        })
+        return restored
+      },
       'market.rollBackSkill': async ({ id }) => {
         const restored = await this.marketSkills.rollBackSkill(id)
         await this.settingsCall({
@@ -11736,6 +11763,19 @@ export class AgentHost {
       'plugins.restore': async ({ pluginId }) => {
         const plugin = await this.plugins.restore(pluginId)
         await this.pluginScripts.whenReady()
+        const routing = this.heldRouting.get(pluginId)
+        this.heldRouting.delete(pluginId)
+        if (routing) {
+          await this.memory
+            .restoreProviders(routing.after, routing.before)
+            .catch((error: unknown) =>
+              writeLog(
+                'warn',
+                'memory',
+                `Could not put back memory routing for ${pluginId}: ${(error as Error).message}`,
+              ),
+            )
+        }
         return plugin
       },
       'plugins.setEnabled': async ({ pluginId, enabled }) => {

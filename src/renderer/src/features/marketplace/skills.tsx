@@ -890,7 +890,7 @@ export function KeptSkillControls({
                 note: t('get.uninstall.skillFilesNote'),
               },
             ]}
-            undoNote={t('get.uninstall.undoNoteReinstall')}
+            undoNote={t('get.uninstall.undoNote')}
           />
         }
         confirm={t('get.uninstall.confirm')}

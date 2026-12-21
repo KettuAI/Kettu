@@ -781,6 +781,54 @@ describe('skill update rollback', () => {
   })
 })
 
+describe('undo of a skill removal', () => {
+  it('keeps a removed local skill for the grace, so it comes back without its folder', async () => {
+    const kept: MarketSkill[] = []
+    let clock = Date.now() + 24 * 60 * 60 * 1000
+    const log = () => {}
+    const service = new MarketSkillsService({
+      userDataPath,
+      file: skillsCatalogFile(userDataPath, log),
+      log,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      home: root,
+      settings: () => kept,
+      agents: () => [],
+      configFolder: () => null,
+      codexSkills: () => Promise.resolve(null),
+      kettu: () => Promise.reject(new Error('not used')),
+      now: () => clock,
+    })
+    const source = await putFiles(path.join(root, 'from', 'notes'), {
+      'SKILL.md': SKILL_MD('notes'),
+    })
+    const added = await service.add({ kind: 'local', path: source })
+    const skill: MarketSkill = { ...added, agents: ['codex'], on: false }
+    kept.push(skill)
+    await service.sync()
+    await rm(source, { recursive: true, force: true })
+
+    kept.length = 0
+    await service.sync()
+    clock += 60_000
+    await service.sync()
+    expect(await service.restoreRemoved(skill.id)).toEqual(skill)
+    const text = await readFile(path.join(service.managedSkillDir(skill), 'SKILL.md'), 'utf8')
+    expect(text).toContain('# notes')
+
+    clock += 10 * 60_000
+    await service.sync()
+    await expect(service.restoreRemoved(skill.id)).rejects.toThrow()
+    await expect(readdir(path.join(userDataPath, 'marketplace', 'skills'))).resolves.toEqual([])
+  })
+
+  it('restores nothing that was never removed', async () => {
+    const service = makeService()
+    await service.sync()
+    await expect(service.restoreRemoved('local:nothing')).rejects.toThrow()
+  })
+})
+
 describe('batch local skill discovery, preview, and install (#7434)', () => {
   it('discovers and installs all selected skills from a local .agents directory in one batch', async () => {
     const agentsDir = path.join(root, '.agents')

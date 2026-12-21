@@ -378,7 +378,7 @@ export function UninstallDialog({
         kind: t('kind.mcp'),
         host: resolveHostLabel(scope.hostId),
       })}
-      note={<RemovesList rows={rows} undoNote={t('get.uninstall.undoNoteReinstall')} />}
+      note={<RemovesList rows={rows} undoNote={t('get.uninstall.undoNote')} />}
       confirm={t('get.uninstall.confirm')}
       action={async () => {
         await uninstallServer(scope, server.id)

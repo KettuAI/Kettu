@@ -3744,6 +3744,7 @@ export function createValidators(platform: Platform): Validators {
     },
     'market.skillUsage': none,
     'market.rollBackSkill': (params) => ({ id: string(fields(params), 'id', ID_CHARS) }),
+    'market.restoreSkill': (params) => ({ id: string(fields(params), 'id', ID_CHARS) }),
     'market.builtinSkills': none,
     'market.skillTerminal': none,
     'market.setSkillTerminal': (params) => {
