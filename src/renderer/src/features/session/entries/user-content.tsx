@@ -1103,6 +1103,6 @@ function sentView(
     status: failed ? 'failed' : pendingThumb ? 'adding' : 'ready',
     detail: failed ? t('attachments.cannotRead') : (lines ?? size),
     tooltip: note ? `${facts}\n${note}` : facts,
-    warn: attachment.type === 'image' && attachment.sent === 'linked',
+    warn: attachment.type === 'image' && attachment.sent === 'linked' && !attachment.animated,
   }
 }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { PROMPT_BYTES, promptShare, sentBytes } from './attachments'
 import enComposer from './locales/en/composer.json'
 import enSession from './locales/en/session.json'
 import zhComposer from './locales/zh-CN/composer.json'
@@ -538,5 +539,21 @@ describe('queuedAttachmentOverflow (#7082)', () => {
     expect(queuedAttachmentOverflow(20, 3)).toBe(3)
     expect(queuedAttachmentOverflow(4, 2, 5)).toBe(1)
     expect(queuedAttachmentOverflow(-2, 1, 1)).toBe(0)
+  })
+})
+
+describe('promptShare for animated GIF attachments (#6688)', () => {
+  it('counts linked animated GIFs as 0 inline prompt bytes while keeping static images base64-counted', () => {
+    const sixteenMb = 16 * 1024 * 1024
+    expect(sentBytes(sixteenMb)).toBeGreaterThan(PROMPT_BYTES)
+    expect(
+      promptShare({ type: 'image', mimeType: 'image/gif', size: sixteenMb, animated: true }),
+    ).toBe(0)
+    expect(promptShare({ type: 'image', mimeType: 'image/gif', size: 120_000 })).toBe(
+      sentBytes(120_000),
+    )
+    expect(promptShare({ type: 'image', mimeType: 'image/png', size: 120_000 })).toBe(
+      sentBytes(120_000),
+    )
   })
 })

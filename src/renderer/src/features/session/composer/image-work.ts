@@ -1,9 +1,11 @@
+import type { PrepareImageOptions } from '@shared/image-thumbnail'
 import { i18n } from '@renderer/lib/i18n'
 import ImageWorker from './image-worker?worker'
 
 export interface ImageJob {
   id: number
   blob: Blob
+  preserveAnimated?: boolean
 }
 
 export interface PreparedImage {
@@ -15,6 +17,8 @@ export interface PreparedImage {
   bytes: ArrayBuffer
   mimeType: string
   scaled: { width: number; height: number } | null
+  /** True when the image is a multi-frame animated GIF preserved without flattening. */
+  animated: boolean
   ms: number
 }
 
@@ -27,7 +31,10 @@ let nextId = 1
 const pending = new Map<number, (result: ImageResult) => void>()
 
 /** Reads an image in a worker: its thumbnail, its size, and the bytes to send. */
-export function prepareImage(blob: Blob): Promise<PreparedImage> {
+export function prepareImage(
+  blob: Blob,
+  options: PrepareImageOptions = {},
+): Promise<PreparedImage> {
   if (!worker) {
     worker = new ImageWorker()
     worker.onmessage = (event: MessageEvent<ImageResult>) => {
@@ -44,7 +51,13 @@ export function prepareImage(blob: Blob): Promise<PreparedImage> {
       const key = result.error === 'too-large' ? 'imageTooLarge' : 'cannotRead'
       reject(new Error(i18n.t(`composer:attachments.${key}`)))
     })
-    const job: ImageJob = { id, blob }
+    const job: ImageJob = {
+      id,
+      blob,
+      ...(options.preserveAnimated !== undefined
+        ? { preserveAnimated: options.preserveAnimated }
+        : {}),
+    }
     worker!.postMessage(job)
   })
 }

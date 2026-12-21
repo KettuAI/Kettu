@@ -432,7 +432,7 @@ export function attachSideImages(
   setSideDraft(sessionId, { images: [...current, ...added] })
   added.forEach((item, index) => {
     const file = taken[index]!
-    void prepareImage(file).then(
+    void prepareImage(file, { preserveAnimated: false }).then(
       (prepared) => {
         if (!hasSideDraftImage(sessionId, item.key)) {
           revokeObjectUrlIfBlob(prepared.thumb)
