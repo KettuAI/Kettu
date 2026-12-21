@@ -21,6 +21,7 @@ import {
   type ExtensionAsk,
   type ExtensionToolsDeps,
 } from './extension-tools'
+import type { AgentCall } from '../workflow/agent-approval'
 
 const CALLER = { sessionId: 'sess-1', project: '/repo' }
 
@@ -128,6 +129,7 @@ function createHarness(
     agents?: AgentStatus[]
   } = {},
 ) {
+  const workflowCalls: { call: AgentCall; workflowIds: readonly string[] }[] = []
   let plugins = [...(options.plugins ?? [])]
   let skills = [...(options.skills ?? [])]
   let disabledBuiltin = [...(options.disabledBuiltin ?? [])]
@@ -192,6 +194,7 @@ function createHarness(
         id: `p${String(nextPluginSeq++).padStart(12, '0')}`,
         source: plan.source,
         contents: plan.contents,
+        kept: { skills: [], servers: [], workflows: plan.contents.workflows.map((w) => w.name) },
         installedAt: 2_000,
         updatedAt: 2_000,
       })
@@ -337,6 +340,12 @@ function createHarness(
     directAccess: () => options.directAccess ?? true,
     fullAccess: () => options.fullAccess ?? false,
     isBotWork: () => options.isBotWork ?? false,
+    approvePluginWorkflows: async (call, workflowIds) => {
+      workflowCalls.push({ call, workflowIds })
+      return call.fullAccess
+        ? workflowIds.map((id) => ({ id, name: id, version: '1.0.0', hash: 'a'.repeat(64) }))
+        : []
+    },
     recorded: (_sid, ask, outcome, restore) => {
       recorded.push({ ask, outcome, restore })
       return `rec-${recorded.length}`
@@ -360,6 +369,7 @@ function createHarness(
 
   return {
     tools: new ExtensionTools(deps),
+    workflowCalls,
     recorded,
     asked,
     discarded,
@@ -670,6 +680,55 @@ describe('ExtensionTools: install_extension security matrix', () => {
 
     await h.tools.undo(h.recorded[0]!.restore)
     expect(h.getPlugins()).toHaveLength(0)
+  })
+
+  it('approves the workflows a plugin brings only when the call came from a Full access session', async () => {
+    const withWorkflow = (fullAccess: boolean) =>
+      createHarness({
+        directAccess: true,
+        fullAccess,
+        listings: {
+          [PLUGIN_ID]: {
+            state: 'listed',
+            listing: makeListing({ id: PLUGIN_ID, official: false }),
+            server: null,
+            bundle: null,
+            icon: null,
+          },
+        },
+        inspectPlan: (source) => ({
+          token: 'tok-wf',
+          source,
+          contents: makeContents({
+            workflows: [
+              { name: 'release', description: 'Release', path: 'sh.kettu/workflows/release.yaml' },
+            ],
+          }),
+          replaces: null,
+          blocked: null,
+          skipped: [],
+        }),
+      })
+
+    const full = withWorkflow(true)
+    const approved = await full.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'plugin',
+      id: PLUGIN_ID,
+    })
+    expect(full.workflowCalls).toEqual([
+      { call: { sessionId: CALLER.sessionId, fullAccess: true }, workflowIds: ['release'] },
+    ])
+    expect(JSON.stringify(approved.content)).toContain('Approved its workflows')
+
+    const gated = withWorkflow(false)
+    const waiting = await gated.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'plugin',
+      id: PLUGIN_ID,
+    })
+    expect(gated.workflowCalls).toEqual([
+      { call: { sessionId: CALLER.sessionId, fullAccess: false }, workflowIds: ['release'] },
+    ])
+    expect(JSON.stringify(waiting.content)).toContain('wait for the user to approve them')
   })
 
   it('ALWAYS asks for Tier 1 plugin containing MCP server and discards plan on decline', async () => {

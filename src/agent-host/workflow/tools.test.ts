@@ -11,10 +11,7 @@ function textOf(res: CallToolResult): string {
     .join('\n')
 }
 
-function makeTools(overrides: {
-  report?: WorkflowToolsDeps['report']
-  pick?: WorkflowToolsDeps['pick']
-}): WorkflowTools {
+function makeTools(overrides: Partial<WorkflowToolsDeps>): WorkflowTools {
   return new WorkflowTools({
     library: {
       list: async () => [],
@@ -55,6 +52,7 @@ function makeTools(overrides: {
       })),
     isStep: (sessionId) => sessionId === 'step-1',
     agentOf: () => 'claude-code',
+    ...overrides,
   })
 }
 
@@ -495,5 +493,66 @@ describe('WorkflowTools report_step and pick_step_agents response text (#7382)',
     expect(textOf(pureMultiPerson)).toBe(
       'Report accepted. Next steps approve, signoff are waiting for user input before the task can continue. Your step is done.',
     )
+  })
+})
+
+describe('create_workflow keep in Full access', () => {
+  const YAML = `format: 1
+name: Flow
+steps:
+  - id: work
+    name: Work
+    prompt: Do the work.
+    outcomes:
+      - name: Done
+        end: done
+`
+  const CALLER = { sessionId: 's1', project: '/repo' }
+
+  function keepTools(fullAccess: boolean) {
+    const saved: string[] = []
+    const cards: string[] = []
+    const unused = async () => {
+      throw new Error('unused')
+    }
+    const tools = makeTools({
+      suggestions: {
+        suggest: unused,
+        draft: unused,
+        revoke: unused,
+        revokeSession: async () => [],
+        keep: async (sessionId) => {
+          cards.push(sessionId)
+          return {
+            id: 'card-1',
+            workflow: { name: 'Flow' },
+          } as unknown as Awaited<ReturnType<WorkflowToolsDeps['suggestions']['keep']>>
+        },
+      },
+      fullAccess: () => fullAccess,
+      saveApproved: async (sessionId) => {
+        saved.push(sessionId)
+        return { id: 'flow', name: 'Flow', version: null, hash: 'a'.repeat(64), saved: true }
+      },
+    })
+    return { tools, saved, cards }
+  }
+
+  it('saves the workflow to the library, approved, without a card', async () => {
+    const { tools, saved, cards } = keepTools(true)
+    const res = await tools.call(CALLER, 'create_workflow', { yaml: YAML, keep: true })
+    expect(res.isError).toBeUndefined()
+    expect(res.structuredContent).toMatchObject({ saved: true, workflow_id: 'flow' })
+    expect(saved).toEqual(['s1'])
+    expect(cards).toEqual([])
+  })
+
+  it('still puts up the card for the user outside Full access', async () => {
+    const { tools, saved, cards } = keepTools(false)
+    const res = await tools.call(CALLER, 'create_workflow', { yaml: YAML, keep: true })
+    expect(res.isError).toBeUndefined()
+    expect(res.structuredContent).toMatchObject({ suggestion: { id: 'card-1', keep: true } })
+    expect(saved).toEqual([])
+    expect(cards).toEqual(['s1'])
   })
 })

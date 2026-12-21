@@ -141,7 +141,6 @@
     "reported": "报告已发给 Kettu 市场",
     "listingFailed": "没能读到这一项：{{error}}",
     "workflowAdded": "已添加 {{name}}。批准之后就能用它开始需求。",
-    "workflowUpdated": "{{name}} 已更新到 {{version}}。批准新版本之后才能用。",
     "workflowInstalledApproved": "已安装并批准 {{name}}，立即可用。",
     "workflowDuplicated": "已创建副本 {{name}}。",
     "duplicateFailed": "无法复制工作流：{{error}}"
@@ -962,7 +961,7 @@
     "update": {
       "check": "检查更新",
       "checking": "正在检查…",
-      "changed": "{{name}} 有改动；批准新版本后才能使用",
+      "changed": "{{name}} 有新版本等你批准，批准前照常用已批准的那一版",
       "same": "{{name}} 已是最新",
       "failed": "无法检查 {{name}} 的更新：{{error}}",
       "noListing": "这个工作流没有关联市场发布条目。",
@@ -1116,7 +1115,26 @@
     "addForReview": "仅添加待审",
     "duplicateAndEdit": "复制并编辑",
     "copySuffix": "（副本）",
-    "toggleFailed": "无法切换工作流状态：{{error}}"
+    "toggleFailed": "无法切换工作流状态：{{error}}",
+    "version": {
+      "approveNew": "批准新版本",
+      "waiting": "新版本等你批准",
+      "title": "新版本等你批准",
+      "titleNamed": "{{version}} 等你批准",
+      "text": "对比两张流程图，看过再批准。批准前，新需求照常用你批准过的那一版。",
+      "textNamed": "对比两张流程图，看过再批准。批准前，新需求照常用你批准过的 {{version}}。",
+      "inUse": "在用的版本",
+      "inUseNamed": "在用 · {{version}}",
+      "new": "新版本",
+      "newNamed": "新版本 · {{version}}",
+      "promptChanged": "提示词改了",
+      "later": "稍后",
+      "showFile": "看文件改动",
+      "hideFile": "收起文件改动",
+      "unreadable": "新版本读不出来。再检查一次更新，重新下载它。",
+      "waitingToast": "「{{name}}」{{version}} 已经可以对比，你批准后才会用。",
+      "approvedToast": "已批准「{{name}}」的新版本"
+    }
   },
   "community": {
     "skillNote": "Kettu 从 Kettu 市场下载它、逐个核对文件，存在这台电脑上，开会话时交给这些智能体。",
@@ -3163,22 +3181,7 @@
       "deferredToast": "「{{name}}」将在当前会话断开后自动更新。"
     },
     "workflowReview": {
-      "title": "审核「{{name}}」的更新",
-      "subtitle": "此次更新调整了工作流可使用的工具或人工审核关卡。在你批准前，当前已安装版本保持不变。",
-      "attentionNote": "版本 {{version}} 新增了工具权限或移除了审核步骤。",
-      "addedMcp_other": "新增 {{count}} 个 MCP 服务",
-      "addedSkills_other": "新增 {{count}} 个技能",
-      "reviewGateRemoved": "移除了人工审核步骤",
-      "reviewGateRemovedNote": "部分步骤今后将不再暂停等待你确认。",
-      "remoteHostChanged": "变更了目标运行电脑",
-      "remoteHostChangedNote": "部分步骤的目标运行主机发生了变化。",
-      "noBaseline": "缺少已批准的历史基线",
-      "noBaselineNote": "确认后将同时更新并批准启用新版本工作流。",
-      "stepsChanged": "工作流步骤有变更",
-      "stepsSummary": "新增 {{added}} 步 · 修改 {{modified}} 步 · 删除 {{removed}} 步",
-      "pinsDropped_other": "有 {{count}} 个步骤的模型固定配置因步骤变更将被重置。",
-      "keepCurrentHint": "取消不会改动你当前已安装的版本。",
-      "updateAndApprove": "更新并批准"
+      "attentionNote": "{{version}} 等你对比流程后批准。"
     }
   },
   "multiHost": {

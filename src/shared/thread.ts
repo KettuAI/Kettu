@@ -1402,7 +1402,10 @@ export type ThreadEntry =
         | 'update_resume_blocked'
         | 'imported_resumable'
         | 'imported_replica'
+        | 'workflow_approved'
       model?: string // out_of_credit: the session's model when the turn failed
+      // workflow_approved: the version an agent in a Full access session approved itself.
+      workflow?: ApprovedWorkflowNotice
       // The agent's entry before it, to put it back after a replay: set on the notices Kettu
       // adds itself, never on an agent's, which its replay sends again.
       after?: string | null
@@ -3362,6 +3365,31 @@ export function threadEntries(state: ThreadState): ThreadEntry[] {
 
 type Notice = Extract<ThreadEntry, { kind: 'notice' }>
 
+/** A workflow version a Full access session approved without the user, as its notice names it. */
+export interface ApprovedWorkflowNotice {
+  /** The workflow's id in the session host's library, for the link to its page. */
+  id: string
+  name: string
+  /** The listing's or plugin's version; null when the source has none. */
+  version: string | null
+  /** SHA-256 of the approved file, hex. */
+  hash: string
+  /** The session saved it to the library, so Undo removes it again. */
+  saved?: boolean
+}
+
+function isApprovedWorkflowNotice(value: unknown): value is ApprovedWorkflowNotice {
+  if (typeof value !== 'object' || value === null) return false
+  const v = value as Record<string, unknown>
+  return (
+    typeof v.id === 'string' &&
+    typeof v.name === 'string' &&
+    (v.version === null || typeof v.version === 'string') &&
+    typeof v.hash === 'string' &&
+    (v.saved === undefined || typeof v.saved === 'boolean')
+  )
+}
+
 /** A turn that ended on a notice, with the message it was sent for. */
 export interface EndedTurn {
   notice: Notice
@@ -4373,7 +4401,9 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
           value.cause === 'update_resumed' ||
           value.cause === 'update_resume_blocked' ||
           value.cause === 'imported_resumable' ||
-          value.cause === 'imported_replica') &&
+          value.cause === 'imported_replica' ||
+          value.cause === 'workflow_approved') &&
+        (value.workflow === undefined || isApprovedWorkflowNotice(value.workflow)) &&
         (value.model === undefined || typeof value.model === 'string') &&
         (value.after === undefined || value.after === null || typeof value.after === 'string') &&
         (value.configWarning === undefined || isConfigWarningDetail(value.configWarning)) &&

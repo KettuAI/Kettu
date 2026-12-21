@@ -47,12 +47,7 @@ import { PluginUpdateDialog } from './plugin-install'
 import { openPluginPage } from './plugin-landing'
 import { PluginSettingRow } from './plugin-settings'
 import { ThingTile } from './thing-parts'
-import { WorkflowUpdateReviewDialog } from './update-dialogs'
-import {
-  inspectCommunityWorkflowUpdate,
-  retryWorkflows,
-  type InspectedWorkflowUpdate,
-} from './workflow-actions'
+import { retryWorkflows, reviewWorkflowVersion } from './workflow-actions'
 import { awaitsApproval } from './workflow-model'
 
 type StepOutcome = 'done' | 'skipped'
@@ -262,9 +257,7 @@ function StepContent({
     null
   const failure = useInstallFailures((s) => s.failures[failureId(occ.hostId, occ.thingKey)])
   const [busy, setBusy] = useState(false)
-  const [subDialog, setSubDialog] = useState<
-    'mcp-tools' | 'plugin-update' | 'drift' | { workflow: InspectedWorkflowUpdate } | null
-  >(null)
+  const [subDialog, setSubDialog] = useState<'mcp-tools' | 'plugin-update' | 'drift' | null>(null)
 
   // Live host-scoped entities so settings edits and OAuth sign-ins update inline immediately.
   const sourcePlugin = read?.source.kind === 'plugin' ? read.source.plugin : null
@@ -602,9 +595,7 @@ function StepContent({
     const needsApproval =
       awaitsApproval(liveWorkflowEntry) && liveWorkflowEntry.problems.length === 0
     const isUpdateReview =
-      !needsApproval &&
-      liveWorkflowEntry.problems.length === 0 &&
-      scope.useMarketplaceStore.getState().workflowUpdateRisks[liveWorkflowEntry.id] === 'review'
+      !needsApproval && liveWorkflowEntry.problems.length === 0 && occ.why === 'review'
 
     const handleApprove = async () => {
       if (!liveWorkflowEntry.hash) return
@@ -623,25 +614,10 @@ function StepContent({
       }
     }
 
-    const handleInspectUpdate = async () => {
-      setBusy(true)
-      try {
-        const inspected = await inspectCommunityWorkflowUpdate(scope, liveWorkflowEntry)
-        if ('error' in inspected) {
-          toast(
-            t('marketplace:toast.updateFailed', {
-              name: occ.name,
-              error: inspected.error,
-            }),
-            undefined,
-            { tone: 'warning' },
-          )
-        } else {
-          setSubDialog({ workflow: inspected })
-        }
-      } finally {
-        setBusy(false)
-      }
+    // The new version is compared and approved on the workflow's page.
+    const handleInspectUpdate = () => {
+      onNavigateAway()
+      void reviewWorkflowVersion(scope, liveWorkflowEntry, occ.name)
     }
 
     return (
@@ -660,13 +636,8 @@ function StepContent({
             </Button>
           )}
           {isUpdateReview && (
-            <Button
-              size="sm"
-              variant="primary"
-              loading={busy}
-              onClick={() => void handleInspectUpdate()}
-            >
-              {t('marketplace:mcp.review')}
+            <Button size="sm" variant="primary" loading={busy} onClick={handleInspectUpdate}>
+              {t('marketplace:workflow.version.approveNew')}
             </Button>
           )}
           {read && (
@@ -683,16 +654,6 @@ function StepContent({
             </Button>
           )}
         </div>
-        {subDialog && typeof subDialog === 'object' && 'workflow' in subDialog && (
-          <WorkflowUpdateReviewDialog
-            inspected={subDialog.workflow}
-            open
-            onOpenChange={(open) => {
-              if (!open) setSubDialog(null)
-            }}
-            onApproved={onResolved}
-          />
-        )}
       </div>
     )
   }

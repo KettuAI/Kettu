@@ -48,12 +48,8 @@ import { pluginTitle } from './plugin-model'
 import { useInstalledThemesForHost } from './theme-hooks'
 import { kettuPluginSubject, serverSubject, skillSubject, workflowSubject } from './tile-art'
 import { ItemTile } from './tiles'
-import { NativePluginSessionGuardDialog, WorkflowUpdateReviewDialog } from './update-dialogs'
-import {
-  inspectCommunityWorkflowUpdate,
-  useWorkflows,
-  type InspectedWorkflowUpdate,
-} from './workflow-actions'
+import { NativePluginSessionGuardDialog } from './update-dialogs'
+import { reviewWorkflowVersion, useWorkflows } from './workflow-actions'
 import { listingOrigin, workflowName, workflowState } from './workflow-model'
 
 interface ReadyUpdateRow {
@@ -168,7 +164,6 @@ function SingleHostUpdatesView() {
   const skillUpdates = useMarketplaceStore((s) => s.skillUpdates)
   const recentSkillUpdates = useMarketplaceStore((s) => s.recentSkillUpdates)
   const communityInstalled = useMarketplaceStore((s) => s.communityInstalled)
-  const workflowUpdateRisks = useMarketplaceStore((s) => s.workflowUpdateRisks)
   const installedPlugins = useInstalledPlugins()
   const nativeAll = useNativePlugins()
   const allNativeInstalled = useMemo(
@@ -200,7 +195,6 @@ function SingleHostUpdatesView() {
   const [now] = useState(() => Date.now())
   const [updatePluginId, setUpdatePluginId] = useState<string | null>(null)
   const [guardNativeId, setGuardNativeId] = useState<string | null>(null)
-  const [reviewWorkflow, setReviewWorkflow] = useState<InspectedWorkflowUpdate | null>(null)
 
   const candidates = useMemo(
     () =>
@@ -215,7 +209,6 @@ function SingleHostUpdatesView() {
         skillUpdates,
         servers: allKeptServers.map((entry) => entry.server),
         workflows: allWorkflows,
-        workflowUpdateRisks,
         themes: installedThemes,
         cloudOff: catalogOff,
         themeReason,
@@ -231,7 +224,6 @@ function SingleHostUpdatesView() {
       skillUpdates,
       allKeptServers,
       allWorkflows,
-      workflowUpdateRisks,
       installedThemes,
       catalogOff,
       themeReason,
@@ -386,48 +378,20 @@ function SingleHostUpdatesView() {
       const openWorkflow = () =>
         openMarketplace({ item: itemKey({ kind: 'workflow', id: entry.id }), tab: 'updates' })
 
-      if (workflowUpdateRisks[entry.id] === 'review') {
-        list.push({
-          key: `wf-review:${entry.id}`,
-          tile,
-          name,
-          fromVersion: origin.version ?? null,
-          toVersion: nextVer,
-          kindLabel: t('marketplace:kind.workflow'),
-          asksForMore: true,
-          summary: t('marketplace:updates.workflowReview.attentionNote', { version: nextVer }),
-          actionType: 'review',
-          onReview: () => {
-            void inspectCommunityWorkflowUpdate(scope, entry).then((inspected) => {
-              if ('error' in inspected) {
-                toast(
-                  t('marketplace:toast.updateFailed', { name, error: inspected.error }),
-                  undefined,
-                  { tone: 'warning' },
-                )
-              } else {
-                setReviewWorkflow(inspected)
-              }
-            })
-          },
-          onOpen: openWorkflow,
-        })
-      } else {
-        const key = `wf:${entry.id}`
-        const candidate = candidateByKey.get(key)
-        if (!candidate) continue
-        list.push({
-          key,
-          tile,
-          name,
-          fromVersion: origin.version ?? null,
-          toVersion: nextVer,
-          kindLabel: t('marketplace:kind.workflow'),
-          actionType: 'update',
-          candidate,
-          onOpen: openWorkflow,
-        })
-      }
+      // Every new version waits for the user to compare the flows and approve it.
+      list.push({
+        key: `wf-review:${entry.id}`,
+        tile,
+        name,
+        fromVersion: origin.version ?? null,
+        toVersion: nextVer,
+        kindLabel: t('marketplace:kind.workflow'),
+        asksForMore: true,
+        summary: t('marketplace:updates.workflowReview.attentionNote', { version: nextVer }),
+        actionType: 'review',
+        onReview: () => void reviewWorkflowVersion(scope, entry, name, { tab: 'updates' }),
+        onOpen: openWorkflow,
+      })
     }
 
     // Themes with community updates
@@ -472,7 +436,6 @@ function SingleHostUpdatesView() {
     installedThemes,
     catalogOff,
     standings,
-    workflowUpdateRisks,
     candidateByKey,
     locale,
     scope,
@@ -853,15 +816,6 @@ function SingleHostUpdatesView() {
           open
           onOpenChange={(open) => {
             if (!open) setGuardNativeId(null)
-          }}
-        />
-      )}
-      {reviewWorkflow && (
-        <WorkflowUpdateReviewDialog
-          inspected={reviewWorkflow}
-          open
-          onOpenChange={(open) => {
-            if (!open) setReviewWorkflow(null)
           }}
         />
       )}

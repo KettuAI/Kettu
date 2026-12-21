@@ -104,7 +104,6 @@ function useAttentionSummaryForScope(scope: HostScope): AttentionSummary {
   const skillUpdates = scope.useMarketplaceStore((s) => s.skillUpdates)
   const plugins = scope.useMarketplaceStore((s) => s.plugins)
   const communityInstalled = scope.useMarketplaceStore((s) => s.communityInstalled)
-  const workflowUpdateRisks = scope.useMarketplaceStore((s) => s.workflowUpdateRisks)
   const { entries: workflows } = useHostWorkflows(scope.hostId)
   const { plugins: nativePlugins } = useNativePlugins()
   const themesState = useThemesStore((s) => s.state)
@@ -136,7 +135,6 @@ function useAttentionSummaryForScope(scope: HostScope): AttentionSummary {
       nativePlugins,
       includeLocalNative,
       workflows,
-      workflowUpdateRisks,
       standings: communityInstalled?.standings ?? null,
       installedThemes,
       themeFailed: Boolean(scope.hostId === null && themesState.failed),
@@ -178,7 +176,6 @@ function useAttentionSummaryForScope(scope: HostScope): AttentionSummary {
     nativePlugins,
     includeLocalNative,
     workflows,
-    workflowUpdateRisks,
     communityInstalled,
     themesState.installed,
     themesState.failed,
@@ -205,7 +202,6 @@ export function useLocalMarketplaceSummary(): MarketplaceUpdateSummary {
   const skillUpdates = useMarketplaceStore((s) => s.skillUpdates)
   const plugins = useMarketplaceStore((s) => s.plugins)
   const communityInstalled = useMarketplaceStore((s) => s.communityInstalled)
-  const workflowUpdateRisks = useMarketplaceStore((s) => s.workflowUpdateRisks)
   const { entries: workflows } = useHostWorkflows(null)
   const { plugins: nativePlugins } = useNativePlugins()
   const themesState = useThemesStore((s) => s.state)
@@ -237,7 +233,6 @@ export function useLocalMarketplaceSummary(): MarketplaceUpdateSummary {
       nativePlugins,
       includeLocalNative,
       workflows,
-      workflowUpdateRisks,
       standings: communityInstalled?.standings ?? null,
       installedThemes,
       themeFailed: Boolean(themesState.failed),
@@ -256,7 +251,6 @@ export function useLocalMarketplaceSummary(): MarketplaceUpdateSummary {
     nativePlugins,
     includeLocalNative,
     workflows,
-    workflowUpdateRisks,
     communityInstalled,
     themesState.installed,
     themesState.failed,

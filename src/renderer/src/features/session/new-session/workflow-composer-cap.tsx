@@ -3,7 +3,6 @@ import {
   Cancel01Icon,
   PencilEdit02Icon,
   SparklesIcon,
-  Store01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -45,11 +44,9 @@ export function WorkflowComposerCap({
   const label =
     selection.kind === 'ai'
       ? (aiDraft?.workflow.name ?? t('newSession.workflow.aiGenerateLabel'))
-      : selection.kind === 'market'
-        ? selection.name
-        : libraryEntry
-          ? workflowName(libraryEntry)
-          : t('newSession.workflow.label')
+      : libraryEntry
+        ? workflowName(libraryEntry)
+        : t('newSession.workflow.label')
 
   const stepCount = libraryEntry?.workflow?.steps.length ?? 0
   const meta =
@@ -57,11 +54,9 @@ export function WorkflowComposerCap({
       ? aiDraft
         ? t('newSession.workflow.aiDraftCapMeta', { count: aiDraft.workflow.steps.length })
         : t('newSession.workflow.aiCapMeta')
-      : selection.kind === 'market'
-        ? `@${selection.handle}`
-        : stepCount > 0
-          ? t('newSession.workflow.stepCountShort', { count: stepCount })
-          : ''
+      : stepCount > 0
+        ? t('newSession.workflow.stepCountShort', { count: stepCount })
+        : ''
 
   return (
     <div className="kettu-wf-cap flex h-9.5 items-center justify-between gap-2 px-2.5 text-meta text-secondary">
@@ -83,16 +78,7 @@ export function WorkflowComposerCap({
                   : 'bg-[color-mix(in_srgb,var(--control-on)_12%,transparent)] text-(--control-on)',
               )}
             >
-              <Glyph
-                icon={
-                  selection.kind === 'ai'
-                    ? SparklesIcon
-                    : selection.kind === 'market'
-                      ? Store01Icon
-                      : WORKFLOW_ICON
-                }
-                size={11}
-              />
+              <Glyph icon={selection.kind === 'ai' ? SparklesIcon : WORKFLOW_ICON} size={11} />
             </span>
             <span className="truncate">{label}</span>
             {meta && (

@@ -29,6 +29,7 @@ import {
 } from '@shared/plugins'
 import type { ThemeMarketplaceInstallResult } from '@shared/themes'
 import type {
+  ApprovedWorkflowNotice,
   ExtensionChangeEntry,
   ExtensionChangeOutcome,
   ExtensionInstallPreview,
@@ -39,6 +40,7 @@ import type {
   ExtensionTrust,
 } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
+import type { AgentCall } from '../workflow/agent-approval'
 import { githubSource } from './tarball'
 
 export const SEARCH_MARKETPLACE = 'search_marketplace'
@@ -330,6 +332,15 @@ export interface ExtensionToolsDeps {
   fullAccess?(sessionId: string): boolean
   /** True when the caller is a Bot work session (write tools are refused). */
   isBotWork?(sessionId: string): boolean
+  /**
+   * Approves the workflows a plugin just installed brought, when the call came from a Full access
+   * session, and records each in the thread; otherwise they wait for the user's approval.
+   */
+  approvePluginWorkflows?(
+    call: AgentCall,
+    workflowIds: readonly string[],
+    version: string | null,
+  ): Promise<ApprovedWorkflowNotice[]>
   /** Records a directly applied extension change in the thread with Undo snapshot. */
   recorded(
     sessionId: string,
@@ -1353,9 +1364,9 @@ export class ExtensionTools {
     // - Marketplace Tier 1 content-only, or Official Tier 2 with ALL normal permissions -> direct + Undo when directAccess is true.
     const alwaysAsk =
       isExternal || isNative || hasMcp || (hasScript && (!listingOfficial || hasElevatedPerm))
-    const canDirect =
-      this.deps.fullAccess?.(sessionId) === true ||
-      (!alwaysAsk && this.deps.directAccess(sessionId))
+    // The session's mode when the tool was called decides, even if it changes while a card waits.
+    const fullAccess = this.deps.fullAccess?.(sessionId) === true
+    const canDirect = fullAccess || (!alwaysAsk && this.deps.directAccess(sessionId))
 
     const trust: ExtensionTrust = isExternal
       ? 'external'
@@ -1429,6 +1440,21 @@ export class ExtensionTools {
       apply: async (asked) => {
         consumed = true
         const installed = await this.deps.installPlugin(plan.token)
+        const workflowIds = installed.kept.workflows
+        const approvedWorkflows =
+          workflowIds.length > 0
+            ? ((await this.deps.approvePluginWorkflows?.(
+                { sessionId, fullAccess },
+                workflowIds,
+                installed.contents.version,
+              )) ?? [])
+            : []
+        const workflowNote =
+          approvedWorkflows.length > 0
+            ? ` Approved its workflows, as this session is in Full access: ${approvedWorkflows.map((w) => `"${w.name}"`).join(', ')}.`
+            : workflowIds.length > 0
+              ? ' Its workflows wait for the user to approve them in Marketplace before they can run.'
+              : ''
         const needsSetup = missingSettings(installed).map((s) => s.key)
         const settledPreview: ExtensionInstallPreview = {
           ...preview,
@@ -1442,6 +1468,7 @@ export class ExtensionTools {
           (asked
             ? `Installed plugin "${installed.contents.title}" (id ${installed.id}).`
             : `Installed plugin "${installed.contents.title}" (id ${installed.id}); the user can undo this from the thread.`) +
+          workflowNote +
           setupNote
         return {
           text,

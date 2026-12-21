@@ -467,6 +467,7 @@ import {
   type ToolEntry,
   type TurnWaitState,
   type UserContent,
+  type ApprovedWorkflowNotice,
 } from '@shared/thread'
 import { ProtocolConversionError, type ProtocolBridgeSupervisor } from './bridge'
 import { parseCodexResumeProviderError } from './codex/connection'
@@ -9099,6 +9100,33 @@ export class SessionManager {
     }
     this.emit(live, [{ op: 'entry.add', entry }])
     return entry.id
+  }
+
+  /**
+   * A workflow version an agent's tool call brought in and a Full access session approved without
+   * the user: one line in the thread naming the version, with a link to the workflow's page.
+   */
+  workflowApproved(sessionId: string, workflow: ApprovedWorkflowNotice): string | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    const version = workflow.version ?? workflow.hash.slice(0, 8)
+    const id = this.nextId(live)
+    this.emit(live, [
+      {
+        op: 'entry.add',
+        entry: {
+          kind: 'notice',
+          id,
+          severity: 'info',
+          title: t('notice.workflowApproved.title', { name: workflow.name, version }),
+          description: t('notice.workflowApproved.description'),
+          cause: 'workflow_approved',
+          workflow: { ...workflow },
+          after: agentEntryBefore(live.thread),
+        },
+      },
+    ])
+    return id
   }
 
   /** A window's or device's answer to a pending extension card; the first one counts. */

@@ -403,6 +403,10 @@
     "continueColdCachePaused": {
       "title": "Automatic continue paused (prompt cache expired)",
       "description": "This session's prompt cache expired while waiting for the limit reset and its context is large ({{tokens}} tokens). Automatic continue was paused to avoid a costly cold-cache rewrite. You can continue manually, compact the session, or start a fresh session."
+    },
+    "workflowApproved": {
+      "title": "Approved workflow “{{name}}” {{version}}",
+      "description": "This session is in Full access, so the version this agent brought in was approved without asking."
     }
   },
   "attention": {

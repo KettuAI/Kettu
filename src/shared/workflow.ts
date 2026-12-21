@@ -337,6 +337,28 @@ export interface WorkflowEntry {
   pins: Record<string, StepPick>
   /** 是否启用（缺省为 true）；关闭后新建会话与 Agent 建议列表自动隐藏该工作流。 */
   enabled?: boolean
+  /**
+   * A newer version that arrived while this one is approved: kept beside it until the user
+   * approves it, while tasks keep using the approved file. Absent from an older host.
+   */
+  pending?: PendingWorkflowVersion | null
+}
+
+/** A new version of an approved workflow, waiting for the user's approval. */
+export interface PendingWorkflowVersion {
+  /** SHA-256 of the waiting file, hex; what approving it names. */
+  hash: string
+  /** The listing's version for one from the Kettu Marketplace; null for other sources. */
+  version: string | null
+  /** When it arrived. */
+  at: number
+}
+
+/** The waiting version as read, for the approval view to draw beside the approved one. */
+export interface PendingWorkflowRead extends PendingWorkflowVersion {
+  text: string
+  /** Null when it no longer reads. */
+  workflow: Workflow | null
 }
 
 /**
