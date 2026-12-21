@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,6 +11,9 @@ import type {
   ThreadEntry,
 } from '@shared/thread'
 import type { AgentManager } from '../agents'
+import { CLAUDE_CODE } from '../catalog'
+import { claudeSdkDriver } from '../claude/driver'
+import type { SdkMessage } from '../claude/sdk'
 import { userInputs } from '../codex/connection'
 import { isSubagentNotification } from '../codex/subagent-notification'
 import {
@@ -22,6 +25,7 @@ import {
   type SessionTarget,
 } from '../connection'
 import { Diagnostics } from '../diagnostics'
+import type { HostedContext } from '../driver'
 import { Projects } from '../projects'
 import { combineReportTexts, SessionTools, type SessionToolsDeps } from '../session-tools'
 import {
@@ -31,6 +35,7 @@ import {
 } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
 import type { ScratchFolders } from '../scratch'
+import { FakeChild, FakeClaudeSdk, type FakeQuery } from '../testing/fake-claude-sdk'
 
 interface Deferred<T> {
   promise: Promise<T>
@@ -207,7 +212,7 @@ function setup(
     reports: null,
     unarchived: null,
   },
-  extra?: { planLimits?: PlanLimit[]; now?: () => number },
+  extra?: { planLimits?: PlanLimit[]; now?: () => number; attachments?: unknown },
 ) {
   const startedSessions = { ...limits }
   const planLimits: PlanLimit[] = extra?.planLimits ?? []
@@ -282,6 +287,7 @@ function setup(
         startedSessions,
       }) as never,
     ...(extra?.now ? { now: extra.now } : {}),
+    ...(extra?.attachments ? { attachments: extra.attachments as never } : {}),
   })
   managers.push(sessions)
   return { sessions, fake, startedSessions, patchBatches, file, diagnostics }
@@ -1954,5 +1960,541 @@ describe('inter-session directive vs passive notification framing (#8045)', () =
       reloaded.fake.resumedOptions[0]?.options?.disableDefaultModeRequestUserInput,
     ).toBeUndefined()
     reloaded.fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+  })
+})
+
+describe('running sub-session follow-up and steering stall guards (#7651)', () => {
+  it('refuses direct steer while a non-question tool permission blocks the turn, lets sendNow interrupt it, and still allows steering over question cards', async () => {
+    const { sessions, fake } = setup(true)
+    await sessions.load()
+
+    const parent = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    const childId = await sessions.startFromTool(parent.id, {
+      prompt: 'Run sub-task',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    const childAcpId = fake.prompts[0]!.acpSessionId
+    const childTarget = fake.targets.get(childAcpId)!
+
+    // 1. Blocking tool approval (non-question): direct steer must keep the message queued instead
+    //    of pushing it into stdin behind a blocked approval callback.
+    let toolPermissionOutcome: unknown = null
+    const toolPerm = childTarget
+      .requestPermission(
+        {
+          toolCallId: 'bash-1',
+          toolEntryId: 'tool-bash-1',
+          output: {
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'tool',
+                  id: 'tool-bash-1',
+                  title: 'Run shell command',
+                  toolKind: 'execute',
+                  status: 'pending',
+                  content: [],
+                  locations: [],
+                  permission: null,
+                  permissionResult: null,
+                },
+              },
+            ],
+            effects: [],
+          },
+          options: [
+            { id: 'allow', name: 'Allow', kind: 'allow_once' },
+            { id: 'deny', name: 'Deny', kind: 'reject_once' },
+          ],
+        },
+        new AbortController().signal,
+      )
+      .then((ans) => {
+        toolPermissionOutcome = ans
+        return ans
+      })
+
+    const queued = await sessions.queue(childId, [{ type: 'text', text: 'Supplement task' }])
+    expect(queued.itemId).not.toBeNull()
+
+    await sessions.steer(childId, queued.itemId!)
+    expect(fake.steers).toHaveLength(0)
+    expect((await sessions.open(childId)).session.queue).toHaveLength(1)
+    expect(toolPermissionOutcome).toBeNull()
+
+    // 2. Explicit sendNow falls back to cancel(), clearing the blocked tool permission and
+    //    starting the next turn with the user's supplement immediately.
+    await sessions.sendNow(childId, queued.itemId!)
+    await toolPerm
+    expect(toolPermissionOutcome).toBe('cancelled')
+    expect(fake.cancels).toContain(childAcpId)
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    expect(fake.prompts[1]!.text).toBe('Supplement task')
+
+    // 3. Blocking question card alone still allows direct user steer (which skips the question).
+    let questionOutcome: unknown = null
+    const questionPerm = childTarget
+      .requestPermission(
+        {
+          toolCallId: 'q-steer',
+          toolEntryId: 'tool-q-steer',
+          output: {
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'tool',
+                  id: 'tool-q-steer',
+                  title: 'Clarify',
+                  toolKind: 'other',
+                  status: 'pending',
+                  content: [],
+                  locations: [],
+                  permission: null,
+                  permissionResult: null,
+                },
+              },
+            ],
+            effects: [],
+          },
+          options: [{ id: 'answer:0', name: 'Option A', kind: 'allow_once' }],
+          questions: [
+            {
+              header: 'Clarify',
+              question: 'Which approach?',
+              multiSelect: false,
+              allowsText: false,
+              secret: false,
+              options: [{ label: 'Option A', description: 'First option' }],
+            },
+          ],
+        },
+        new AbortController().signal,
+      )
+      .then((ans) => {
+        questionOutcome = ans
+        return ans
+      })
+
+    const qFollowUp = await sessions.queue(childId, [{ type: 'text', text: 'Use approach B' }])
+    await sessions.steer(childId, qFollowUp.itemId!)
+    await questionPerm
+    expect(fake.steers).toHaveLength(1)
+    expect(fake.steers[0]!.text).toBe('Use approach B')
+    expect(questionOutcome).toEqual({ answers: [] })
+    expect((await sessions.open(childId)).session.queue).toEqual([])
+
+    fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+  })
+
+  it('steers a sendFromTool message queued while the child turn is still preparing or awaiting adapter ready() as soon as prompt dispatch completes', async () => {
+    const attachGate = deferred<Buffer>()
+    const attachmentRecord = (id: string) => ({
+      id,
+      name: `${id}.txt`,
+      mimeType: 'text/plain',
+      size: 12,
+      type: 'text' as const,
+      hash: `hash-${id}`,
+      uri: null,
+      sent: null,
+      thumb: null,
+      blob: null,
+    })
+    const { sessions, fake } = setup(true, undefined, {
+      attachments: {
+        get: (id: string) => attachmentRecord(id),
+        view: (id: string) => attachmentRecord(id),
+        bytes: async () => attachGate.promise,
+        release: async () => {},
+      },
+    })
+    await sessions.load()
+
+    const parent = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    const childId = await sessions.startFromTool(parent.id, {
+      prompt: 'Initial child work',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(childId)).session.status).toBe('ready'),
+    )
+
+    const sentCallbacks: ((ref: string) => void)[] = []
+    const origPrompt = fake.connection.prompt.bind(fake.connection)
+    ;(fake.connection as { prompt: typeof fake.connection.prompt }).prompt = (
+      acpSessionId,
+      blocks,
+      sent,
+      options,
+    ) => {
+      if (sent) sentCallbacks.push(sent)
+      return origPrompt(acpSessionId, blocks, sent, options)
+    }
+
+    // 1. Turn 2 enters `running` while runTurn awaits attachment resolution (`promptDispatched === false`).
+    //    sendFromTool must buffer cleanly without attempting a premature steer.
+    await sessions.prompt(childId, [
+      { type: 'text', text: 'Turn 2 with attachment' },
+      {
+        type: 'ref',
+        ref: {
+          kind: 'attachment',
+          attachment: {
+            id: 'att-prep',
+            name: 'att-prep.txt',
+            mimeType: 'text/plain',
+            size: 12,
+            type: 'text',
+            uri: null,
+            sent: null,
+            thumb: null,
+            blob: null,
+          },
+        },
+      },
+    ])
+    expect((await sessions.open(childId)).session.status).toBe('running')
+
+    const delivery = await sessions.sendFromTool(
+      childId,
+      'Parent supplement during pre-dispatch',
+      { sessionId: parent.id, title: 'Parent', report: false },
+      false,
+    )
+    expect(delivery).toEqual({ delivered: 'queued' })
+    expect(fake.steers).toHaveLength(0)
+
+    // Release attachment resolution: once prompt dispatches and invokes `sent`, the queued parent
+    // supplement must automatically steer into Turn 2 without waiting for Turn 2 to finish.
+    attachGate.resolve(Buffer.from('attachment payload', 'utf8'))
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    sentCallbacks.at(-1)?.('prompt-ref-2')
+    await vi.waitFor(() => expect(fake.steers).toHaveLength(1))
+    expect(fake.steers[0]!.text).toBe('Parent supplement during pre-dispatch')
+    expect(sessions.pendingInterSessionOf(childId)).toEqual([])
+    fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(childId)).session.status).toBe('ready'),
+    )
+
+    // 2. On Turn 3, simulate an adapter (like ClaudeConnection) whose `prompt()` awaits `ready()`
+    //    before opening its turn: an initial steer attempt returns `promptRequired`, and once
+    //    `sent(ref)` fires after `ready()` completes, the queued follow-up steers immediately.
+    fake.setSteerOutcome('promptRequired')
+    const sentBeforeTurn3 = sentCallbacks.length
+    await sessions.prompt(childId, [{ type: 'text', text: 'Turn 3 starting' }])
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
+    const duringReady = await sessions.sendFromTool(
+      childId,
+      'Parent supplement during ready()',
+      { sessionId: parent.id, title: 'Parent', report: false },
+      false,
+    )
+    expect(duringReady).toEqual({ delivered: 'queued' })
+    expect(fake.steers).toHaveLength(2)
+
+    fake.setSteerOutcome('injected')
+    expect(sentCallbacks.length).toBeGreaterThan(sentBeforeTurn3)
+    sentCallbacks.at(-1)?.('prompt-ref-3')
+    await vi.waitFor(() => expect(fake.steers).toHaveLength(3))
+    expect(fake.steers[2]!.text).toBe('Parent supplement during ready()')
+    expect(sessions.pendingInterSessionOf(childId)).toEqual([])
+
+    fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+  })
+
+  it('resumes deferred inter-session steering when a blocking permission is withdrawn via abort (stopWaiting)', async () => {
+    const { sessions, fake } = setup(true)
+    await sessions.load()
+
+    const parent = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    const childId = await sessions.startFromTool(parent.id, {
+      prompt: 'Child turn with permission',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    const childTarget = fake.targets.get(fake.prompts[0]!.acpSessionId)!
+
+    const abortController = new AbortController()
+    const permPromise = childTarget
+      .requestPermission(
+        {
+          toolCallId: 'edit-1',
+          toolEntryId: 'tool-edit-1',
+          output: {
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'tool',
+                  id: 'tool-edit-1',
+                  title: 'Edit file',
+                  toolKind: 'edit',
+                  status: 'pending',
+                  content: [],
+                  locations: [],
+                  permission: null,
+                  permissionResult: null,
+                },
+              },
+            ],
+            effects: [],
+          },
+          options: [{ id: 'allow', name: 'Allow', kind: 'allow_once' }],
+        },
+        abortController.signal,
+      )
+      .catch(() => 'withdrawn')
+
+    // Parent sends a message while child awaits permission: must stay queued.
+    const delivery = await sessions.sendFromTool(
+      childId,
+      'Parent follow-up after withdrawal',
+      { sessionId: parent.id, title: 'Parent', report: false },
+      false,
+    )
+    expect(delivery).toEqual({ delivered: 'queued' })
+    expect(fake.steers).toHaveLength(0)
+
+    // Withdrawing the permission via signal triggers settlePermission -> stopWaiting without
+    // going through respond(); the deferred inter-session message must immediately steer in.
+    abortController.abort(new Error('withdrawn'))
+    await permPromise
+    await vi.waitFor(() => expect(fake.steers).toHaveLength(1))
+    expect(fake.steers[0]!.text).toBe('Parent follow-up after withdrawal')
+    expect(sessions.pendingInterSessionOf(childId)).toEqual([])
+
+    fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+  })
+
+  it('prevents Codex-parent -> Claude-child sub-session stalls across missing idle, mid-turn parent send_message, and direct user follow-ups', async () => {
+    const sdkEntry = path.join(dir, 'claude-sdk.mjs')
+    await writeFile(path.join(dir, 'package.json'), JSON.stringify({ version: '0.3.314' }))
+    const claudeSdk = new FakeClaudeSdk()
+    const claudeContext: HostedContext = {
+      def: CLAUDE_CODE,
+      hooks: {
+        traffic: () => {},
+        account: () => {},
+        ignored: () => {},
+        log: () => {},
+      },
+      spec: {
+        command: sdkEntry,
+        args: [],
+        env: { CLAUDE_CODE_EXECUTABLE: '/opt/claude/bin/claude' },
+        shell: false,
+        display: { command: sdkEntry, args: [], env: {} },
+      },
+      env: { PATH: '/usr/bin', HOME: dir },
+      cliVersion: '2.1.345',
+      claudeSettingsDir: path.join(dir, 'claude-settings'),
+      spawn: () => new FakeChild() as never,
+    }
+    const claudeConnection = claudeSdkDriver(async () => claudeSdk, {
+      postResultIdleMs: 40,
+      steerIdleGraceMs: 5_000,
+    }).connect(claudeContext)
+    const claudeInit = await claudeConnection.initialize('1.0.0')
+
+    const codexFake = createFakeConnection(true)
+    const codexRuntime = {
+      agentId: 'codex' as const,
+      kettu: false,
+      init: { capabilities: codexFake.capabilities },
+      connection: codexFake.connection,
+    }
+    const claudeRuntime = {
+      agentId: 'claude-code' as const,
+      kettu: false,
+      init: claudeInit,
+      connection: claudeConnection,
+    }
+    const agents = {
+      has: (id: string) => id === 'codex' || id === 'claude-code',
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      name: (id: string) => (id === 'claude-code' ? 'Claude Code' : 'Codex'),
+      runningConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown[]) => config,
+      status: (id: string) =>
+        id === 'claude-code'
+          ? { id: 'claude-code', name: 'Claude Code', capabilities: claudeInit.capabilities }
+          : { id: 'codex', name: 'Codex', capabilities: codexFake.capabilities },
+      whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+      runtime: (id: string) => (id === 'claude-code' ? claudeRuntime : codexRuntime),
+      ensureReady: async (id: string) => (id === 'claude-code' ? claudeRuntime : codexRuntime),
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => true,
+      hasContext: () => false,
+      refreshLimits: async () => {},
+    } as unknown as AgentManager
+
+    const sessions = new SessionManager({
+      platform: 'darwin',
+      agents,
+      projects: {
+        list: () => [],
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false } as unknown as ScratchFolders,
+      file: sessionsFile(dir, () => {}),
+      returned: returnedFile(dir, () => {}),
+      portOpen: () => false,
+      threads: null,
+      reportsDir: path.join(dir, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events: new Proxy({}, { get: () => () => {} }) as SessionEvents,
+      settings: () =>
+        ({
+          startModes: {},
+          startedSessions: { working: null, reports: null, unarchived: null },
+        }) as never,
+    })
+    managers.push(sessions)
+
+    try {
+      await sessions.load()
+
+      let activeQuery!: FakeQuery
+      claudeSdk.script = (q) => {
+        activeQuery = q
+        if (q.inputs.length === 1) {
+          q.running()
+        }
+      }
+
+      const parent = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+      const childId = await sessions.startFromTool(parent.id, {
+        prompt: 'Implement subtask',
+        agentId: 'claude-code',
+        options: {},
+        report: true,
+      })
+      await vi.waitFor(() => expect(activeQuery?.inputs).toHaveLength(1))
+
+      // 1. User queues a direct follow-up while Claude sub-session is mid-turn, then Claude
+      //    emits `result` WITHOUT `session_state_changed: idle`. postResultIdleMs must settle
+      //    Turn 1 so the direct user follow-up drains automatically as Turn 2.
+      const queuedUser = await sessions.queue(childId, [
+        { type: 'text', text: 'Direct user supplement' },
+      ])
+      expect(queuedUser.itemId).not.toBeNull()
+      activeQuery.emit(
+        {
+          type: 'assistant',
+          message: {
+            id: 'msg_c1',
+            model: 'claude-sonnet-5-5',
+            content: [{ type: 'text', text: 'Part 1 done' }],
+          },
+          parent_tool_use_id: null,
+          uuid: 'uuid-c1',
+          session_id: activeQuery.sessionId,
+        } as SdkMessage,
+        {
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          result: 'Part 1 done',
+          stop_reason: 'end_turn',
+          terminal_reason: 'completed',
+          total_cost_usd: 0.01,
+          usage: { input_tokens: 10, output_tokens: 5 },
+          modelUsage: {},
+          session_id: activeQuery.sessionId,
+        } as SdkMessage,
+      )
+
+      // Turn 2 should start automatically with the user's queued message.
+      await vi.waitFor(() => expect(activeQuery.inputs).toHaveLength(2))
+      expect(activeQuery.inputs[1]!.message.content).toEqual([
+        { type: 'text', text: 'Direct user supplement' },
+      ])
+      expect((await sessions.open(childId)).session.queue).toEqual([])
+      activeQuery.running()
+
+      // 2. While Turn 2 is running, parent sends a follow-up via send_message (now: false), and
+      //    Claude emits aborted_streaming + transient idle before resuming with the steered answer.
+      //    The sub-session must NOT settle as cancelled or pause queued user messages, and must
+      //    report completion back to the Codex parent once the steered reply finishes.
+      const userDraft = await sessions.queue(childId, [{ type: 'text', text: 'Next user note' }])
+      expect(userDraft.itemId).not.toBeNull()
+
+      const parentDelivery = await sessions.sendFromTool(
+        childId,
+        'Parent instruction mid-turn',
+        { sessionId: parent.id, title: 'Codex Parent' },
+        false,
+      )
+      expect(parentDelivery).toEqual({ delivered: 'steered' })
+      await vi.waitFor(() => expect(activeQuery.inputs).toHaveLength(3))
+      expect(activeQuery.inputs[2]!.priority).toBe('now')
+
+      activeQuery.emit(
+        {
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          stop_reason: null,
+          terminal_reason: 'aborted_streaming',
+          total_cost_usd: 0,
+          usage: {},
+          modelUsage: {},
+          session_id: activeQuery.sessionId,
+        } as SdkMessage,
+        {
+          type: 'system',
+          subtype: 'session_state_changed',
+          state: 'idle',
+          session_id: activeQuery.sessionId,
+        } as SdkMessage,
+      )
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect((await sessions.open(childId)).session.status).toBe('running')
+      expect((await sessions.open(childId)).session.queuePaused).toBe(false)
+
+      activeQuery.running()
+      activeQuery.emit({
+        type: 'assistant',
+        message: {
+          id: 'msg_c2',
+          model: 'claude-sonnet-5-5',
+          content: [{ type: 'text', text: 'Applied parent instruction' }],
+        },
+        parent_tool_use_id: null,
+        uuid: 'uuid-c2',
+        session_id: activeQuery.sessionId,
+      } as SdkMessage)
+      activeQuery.finish({ result: 'Applied parent instruction' })
+
+      // Turn 2 completes cleanly -> drains the queued user draft as Turn 3 AND reports to parent.
+      await vi.waitFor(() => expect(activeQuery.inputs).toHaveLength(4))
+      expect(activeQuery.inputs[3]!.message.content).toEqual([
+        { type: 'text', text: 'Next user note' },
+      ])
+      activeQuery.running()
+      activeQuery.finish({ result: 'All done' })
+
+      await vi.waitFor(async () =>
+        expect((await sessions.open(childId)).session.status).toBe('ready'),
+      )
+      await vi.waitFor(() => expect(codexFake.prompts.length).toBeGreaterThanOrEqual(1))
+      for (const p of codexFake.prompts) p.done.resolve({ stopReason: 'end_turn' })
+    } finally {
+      claudeConnection.close()
+    }
   })
 })

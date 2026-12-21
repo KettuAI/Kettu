@@ -341,6 +341,8 @@ export interface ResultMessage {
   errors?: string[]
   stop_reason: string | null
   terminal_reason?: string
+  user_message_uuid?: string
+  user_message_uuids?: string[]
   total_cost_usd: number
   usage: ApiUsage
   modelUsage: Record<string, ModelUsage>
