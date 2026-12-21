@@ -282,18 +282,14 @@ export async function dispatchRemoteBotSession(params: {
   const { call, host, callHost } = params
   const hostLabel = host ? hostDisplayName(host) : call.hostId
 
-  const modeLevel =
-    call.bot.sourceKind === 'main' || call.bot.sourceKind === 'handoff'
-      ? requestedModeGrantLevel(call.agentId, call.mode)
-      : null
+  const isTrustedBotSource = call.bot.sourceKind === 'main' || call.bot.sourceKind === 'handoff'
+  const modeLevel = isTrustedBotSource ? requestedModeGrantLevel(call.agentId, call.mode) : null
   const explicitReadOnly = modeLevel === 'read'
   const rawOwnerTier = explicitReadOnly
     ? null
-    : call.bot.sourceKind === 'main'
+    : isTrustedBotSource
       ? (call.permissionMode ?? null)
-      : call.bot.sourceKind === 'handoff' && call.permissionMode === 'full-access'
-        ? 'full-access'
-        : null
+      : null
   const ownerTier =
     rawOwnerTier !== null && modeLevel !== null
       ? workflowPermissionOfGrantLevel(
@@ -344,7 +340,7 @@ export async function dispatchRemoteBotSession(params: {
   const options: Record<string, string | boolean> = {}
   if (call.model) options.model = call.model
   if (call.effort) options.thought_level = call.effort
-  if (call.bot.sourceKind === 'main' && call.mode) options.mode = call.mode
+  if (isTrustedBotSource && call.mode) options.mode = call.mode
   if (call.serviceTier) options.service_tier = call.serviceTier
   const effectiveLevel = explicitReadOnly
     ? 'read'

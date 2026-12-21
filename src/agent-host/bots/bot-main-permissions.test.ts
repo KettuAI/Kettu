@@ -1607,6 +1607,322 @@ describe("A Bot main chat's permissions in its workspace", () => {
     expect(hExt.newSessionCalls[0]?.fullAccess).not.toBe(true)
   })
 
+  it('launches trusted handoff bot_work sessions in native full/auto/accept-edits modes, honors narrowing mode, and keeps external sources scoped (#6722)', async () => {
+    const claudeMode: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Ask' },
+        { value: 'acceptEdits', name: 'Accept edits' },
+        { value: 'plan', name: 'Plan' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'bypassPermissions', name: 'Full access' },
+      ],
+    }
+
+    // 1. Local createBotWorkSession with sourceKind: 'handoff' maps full/commands/write to native modes.
+    for (const [level, expectedMode] of [
+      ['full', 'bypassPermissions'],
+      ['commands', 'auto'],
+      ['write', 'acceptEdits'],
+    ] as const) {
+      const h = createHarness({
+        agentId: 'claude-code',
+        initialConfig: [claudeMode],
+      })
+      await h.sessions.load()
+      await h.sessions.createBotWorkSession({
+        projectPath: projectDir,
+        agentId: 'claude-code',
+        model: null,
+        prompt: `Handoff ${level}`,
+        title: `Handoff ${level}`,
+        level,
+        worktree: false,
+        bot: {
+          botId: 'bot-specialist',
+          role: 'work',
+          requestId: `req-ho-${level}`,
+          homeHostId: null,
+          botName: 'Specialist',
+          botHandle: 'specialist',
+          sourceKind: 'handoff',
+        },
+      })
+      expect(h.setConfigCalls).toContainEqual({ optionId: 'mode', value: expectedMode })
+      expect(Boolean(h.newSessionCalls[0]?.fullAccess)).toBe(level === 'full')
+      h.sessions.shutdown()
+      await h.sessions.flush()
+    }
+
+    // 2. Narrowing mode: 'plan' on handoff locks into read-only scope + plan mode (never fullAccess).
+    const hPlan = createHarness({
+      agentId: 'claude-code',
+      initialConfig: [claudeMode],
+    })
+    await hPlan.sessions.load()
+    await hPlan.sessions.createBotWorkSession({
+      projectPath: projectDir,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Handoff plan only',
+      title: 'Handoff plan',
+      level: 'full',
+      mode: 'plan',
+      worktree: false,
+      bot: {
+        botId: 'bot-specialist',
+        role: 'work',
+        requestId: 'req-ho-plan',
+        homeHostId: null,
+        botName: 'Specialist',
+        botHandle: 'specialist',
+        sourceKind: 'handoff',
+      },
+    })
+    expect(hPlan.newSessionCalls[0]?.fullAccess).not.toBe(true)
+    expect(hPlan.setConfigCalls).toContainEqual({ optionId: 'mode', value: 'plan' })
+    hPlan.sessions.shutdown()
+    await hPlan.sessions.flush()
+
+    // 3. Remote sessions.create with sourceKind: 'handoff' honors auto / accept-edits, narrows via
+    //    options.mode, refuses widening options.mode, and keeps channel/webhook scope-gated.
+    const hRemoteAuto = createHarness({
+      agentId: 'claude-code',
+      initialConfig: [claudeMode],
+    })
+    await hRemoteAuto.sessions.load()
+    const autoCreated = await hRemoteAuto.sessions.create({
+      agentId: 'claude-code',
+      projectPath: projectDir,
+      prompt: [{ type: 'text', text: 'Remote handoff auto' }],
+      title: 'Remote handoff auto',
+      scope: { level: 'commands', web: true },
+      permissionMode: 'auto',
+      options: { mode: 'bypassPermissions' },
+      bot: {
+        botId: 'bot-specialist',
+        role: 'work',
+        requestId: 'req-remote-ho-auto',
+        homeHostId: null,
+        botName: 'Specialist',
+        botHandle: 'specialist',
+        sourceKind: 'handoff',
+      },
+    })
+    expect(hRemoteAuto.newSessionCalls[0]?.fullAccess).not.toBe(true)
+    expect(hRemoteAuto.setConfigCalls).toContainEqual({ optionId: 'mode', value: 'auto' })
+    expect(hRemoteAuto.sessions.starterRank(autoCreated.id)).toBe(3)
+    hRemoteAuto.sessions.shutdown()
+    await hRemoteAuto.sessions.flush()
+
+    const hRemoteNarrow = createHarness({
+      agentId: 'claude-code',
+      initialConfig: [claudeMode],
+    })
+    await hRemoteNarrow.sessions.load()
+    const narrowCreated = await hRemoteNarrow.sessions.create({
+      agentId: 'claude-code',
+      projectPath: projectDir,
+      prompt: [{ type: 'text', text: 'Remote handoff acceptEdits' }],
+      title: 'Remote handoff acceptEdits',
+      scope: { level: 'commands', web: true },
+      permissionMode: 'auto',
+      options: { mode: 'acceptEdits' },
+      bot: {
+        botId: 'bot-specialist',
+        role: 'work',
+        requestId: 'req-remote-ho-write',
+        homeHostId: null,
+        botName: 'Specialist',
+        botHandle: 'specialist',
+        sourceKind: 'handoff',
+      },
+    })
+    expect(hRemoteNarrow.newSessionCalls[0]?.fullAccess).not.toBe(true)
+    expect(hRemoteNarrow.setConfigCalls).toContainEqual({ optionId: 'mode', value: 'acceptEdits' })
+    expect(hRemoteNarrow.sessions.starterRank(narrowCreated.id)).toBe(2)
+    hRemoteNarrow.sessions.shutdown()
+    await hRemoteNarrow.sessions.flush()
+
+    const hRemoteExternal = createHarness({
+      agentId: 'claude-code',
+      initialConfig: [claudeMode],
+    })
+    await hRemoteExternal.sessions.load()
+    await hRemoteExternal.sessions.create({
+      agentId: 'claude-code',
+      projectPath: projectDir,
+      prompt: [{ type: 'text', text: 'External webhook work' }],
+      title: 'Remote webhook',
+      scope: { level: 'commands', web: true },
+      permissionMode: 'full-access',
+      options: { mode: 'bypassPermissions' },
+      bot: {
+        botId: 'bot-specialist',
+        role: 'work',
+        requestId: 'req-remote-webhook',
+        homeHostId: null,
+        botName: 'Specialist',
+        botHandle: 'specialist',
+        sourceKind: 'webhook',
+      },
+    })
+    expect(hRemoteExternal.newSessionCalls[0]?.fullAccess).not.toBe(true)
+    expect(hRemoteExternal.setConfigCalls).not.toContainEqual({
+      optionId: 'mode',
+      value: 'bypassPermissions',
+    })
+    expect(hRemoteExternal.setConfigCalls).not.toContainEqual({ optionId: 'mode', value: 'auto' })
+    hRemoteExternal.sessions.shutdown()
+    await hRemoteExternal.sessions.flush()
+
+    // 4. End-to-end BotManager + SessionManager: Full-access coordinator Bot handing off via
+    //    handoff_to_bot to a Full-granted claude-code target Bot whose historical main chat is
+    //    stuck in `default` still launches the handoff session in `bypassPermissions`, and an
+    //    optional narrowing `mode: 'auto'` launches in native `auto` instead of `default`.
+    const hE2e = createHarness({
+      agentId: 'claude-code',
+      initialConfig: [claudeMode],
+    })
+    await hE2e.sessions.load()
+    const e2eTmp = await mkdtemp(path.join(tmpdir(), 'kettu-6722-e2e-'))
+    const e2eBots = new BotManager({
+      userDataPath: e2eTmp,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () => ({
+        locale: 'en',
+        initialSetupDone: true,
+        agents: {},
+        addedAgents: [],
+        disabledAgents: [],
+        proxy: { mode: 'environment' },
+        git: { ...DEFAULT_SETTINGS.git },
+        mcp: { kettu: { off: [] } },
+        marketplace: { mcp: [], skills: [] },
+        startModes: {},
+        idleSessions: DEFAULT_SETTINGS.idleSessions,
+        workflow: DEFAULT_SETTINGS.workflow,
+        startedSessions: DEFAULT_SETTINGS.startedSessions,
+        bots: { maxConcurrent: 8, allowAgentHandoff: true },
+        usage: { fromComputer: false },
+        sessionTitles: true,
+        promptSuggestions: true,
+        continueAfterLimit: true,
+        agentPasswords: false,
+        lightModel: { mode: 'small' },
+        defaultAgent: 'claude-code',
+        computerUse: DEFAULT_SETTINGS.computerUse,
+        downloadService: false,
+      }),
+      projects: () => [],
+      agents: () => [
+        {
+          id: 'claude-code',
+          name: 'Claude Code',
+          harnessId: 'claude-code',
+          harnessName: 'Claude Code',
+          isDefault: true,
+          hidden: false,
+          disabled: false,
+          apiKey: null,
+          state: 'ready',
+          version: '1.0.0',
+          package: null,
+          signIn: 'signed-in',
+          authMethods: [],
+          canLogout: false,
+          account: null,
+          limits: [],
+          capabilities: {
+            mcp: true,
+            mcpHttp: true,
+            resumeSession: true,
+            forkSession: false,
+            image: false,
+            audio: false,
+            embeddedContext: false,
+            loadSession: true,
+          },
+          kettuServer: { runs: true, ready: true },
+          installed: true,
+          authenticated: true,
+          message: null,
+        } as unknown as ReturnType<ConstructorParameters<typeof BotManager>[0]['agents']>[number],
+      ],
+      sessions: {
+        createMainSession: (p) => hE2e.sessions.createBotMainSession(p),
+        createWorkSession: (p) => hE2e.sessions.createBotWorkSession(p),
+        sendMessage: async () => {},
+        readLatestReply: async () => null,
+        archiveSession: async () => {},
+        deleteSession: async () => {},
+        deleteBotSessions: async () => [],
+        countBotWorkSessions: () => 0,
+        isSessionRunning: () => false,
+        starterRank: (sid) =>
+          sid === 'coord-full-main'
+            ? 4
+            : hE2e.sessions.has(sid)
+              ? hE2e.sessions.starterRank(sid)
+              : null,
+        addHandoffEntry: () => 'entry-e2e',
+        updateHandoffEntry: () => {},
+        upsertReceiptJob: () => {},
+      },
+      emit: () => {},
+      log: () => {},
+    })
+    try {
+      await e2eBots.load()
+      const targetBot = await e2eBots.create({
+        name: 'Claude Specialist',
+        handle: 'claude-spec',
+        agentId: 'claude-code',
+        grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+      })
+      // Open targetBot's main chat and switch it to `default` (rank 1 = Ask before edits) to
+      // reproduce a historical main chat stuck in default mode.
+      const targetMainId = await e2eBots.ensureMainSession(targetBot.id)
+      await hE2e.sessions.setConfigOption(targetMainId, 'mode', 'default')
+      expect(hE2e.sessions.starterRank(targetMainId)).toBe(1)
+
+      hE2e.newSessionCalls.length = 0
+      hE2e.setConfigCalls.length = 0
+      const fullHand = await e2eBots.handoff({
+        botId: targetBot.id,
+        sessionId: 'coord-full-main',
+        title: 'Run full handoff',
+        text: 'Apply fix with full access',
+      })
+      expect(hE2e.newSessionCalls.at(-1)?.fullAccess).toBe(true)
+      expect(hE2e.setConfigCalls).toContainEqual({ optionId: 'mode', value: 'bypassPermissions' })
+      expect(hE2e.sessions.starterRank(fullHand.botSessionId!)).toBe(4)
+
+      hE2e.newSessionCalls.length = 0
+      hE2e.setConfigCalls.length = 0
+      const autoHand = await e2eBots.handoff({
+        botId: targetBot.id,
+        sessionId: 'coord-full-main',
+        title: 'Run auto handoff',
+        text: 'Apply fix in auto mode',
+        mode: 'auto',
+      })
+      expect(hE2e.newSessionCalls.at(-1)?.fullAccess).not.toBe(true)
+      expect(hE2e.setConfigCalls).toContainEqual({ optionId: 'mode', value: 'auto' })
+      expect(hE2e.sessions.starterRank(autoHand.botSessionId!)).toBe(3)
+    } finally {
+      await e2eBots.dispose()
+      hE2e.sessions.shutdown()
+      await hE2e.sessions.flush()
+      await rm(e2eTmp, { recursive: true, force: true })
+    }
+  })
+
   it('auto-approves normal dev shell syntax and worktree deletes under scoped commands bot_work while escalating destructive risk', async () => {
     const claudeMode: ConfigOption = {
       id: 'mode',
