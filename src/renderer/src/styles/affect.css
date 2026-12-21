@@ -21026,7 +21026,9 @@ button.kettu-wf-node.is-selected {
   position: absolute;
   top: calc(var(--kettu-side-row-gap) / -2);
   bottom: calc(var(--kettu-side-row-gap) / -2);
-  left: -5px;
+  /* The list's scroll box starts at the rows' edge and clips anything left of it. */
+  left: 0;
+  z-index: 1;
   width: 2px;
   border-radius: 1px;
   background: var(--accent);
@@ -21181,6 +21183,12 @@ button.kettu-wf-node.is-selected {
   font-weight: var(--weight-semibold);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.kettu-host-card__title > small {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
 }
 .kettu-host-card__title > small,
 .kettu-host-card__path {

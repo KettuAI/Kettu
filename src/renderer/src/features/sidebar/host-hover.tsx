@@ -48,7 +48,7 @@ import { ProjectReposCard } from './project-repos-card'
 const REST_MS = 500
 const CLOSE_MS = 150
 const ROWS =
-  '.kettu-bot-row[data-bot-id], [data-project-row], .kettu-pg-head-row, li[data-session-id], [data-task-id]'
+  '.kettu-bot-row[data-bot-id], [data-project-row], .kettu-pg-head-row, [data-sidebar-row][data-session-id], [data-task-id]'
 
 type HoverKind = 'bot' | 'project' | 'group' | 'session' | 'task'
 
@@ -98,11 +98,18 @@ function resolveRow(row: Element): Hovered | null {
 
 // A menu, a drag or a rename in the sidebar owns the pointer; the hover layer keeps out of it.
 function blocked(): boolean {
-  return Boolean(
+  if (
     document.querySelector(
-      '[role="menu"], .kettu-side-sortable[data-dragging], [data-dnd-dragging], .ui-as-side input:focus',
-    ),
-  )
+      '.kettu-side-sortable[data-dragging], [data-dnd-dragging], .ui-as-side input:focus',
+    )
+  ) {
+    return true
+  }
+  // Some menus stay mounted while closed (the composer's), so only a shown one counts.
+  for (const menu of document.querySelectorAll('[role="menu"]')) {
+    if (menu.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return true
+  }
+  return false
 }
 
 /** Marks every row on `hostKey` with the accent line, and clears the line from every other row. */
@@ -117,11 +124,11 @@ function markRail(container: HTMLElement, hostKey: string | null): void {
   // Pinned sessions and tasks sit together whatever their computer, so each is looked up.
   const sessions = useSessionsStore.getState().byId
   const tasks = useTasksStore.getState().summaries
-  for (const el of container.querySelectorAll(
-    '[data-pinned-rows] > li[data-session-id], [data-pinned-rows] > [data-task-id]',
-  )) {
-    const sessionId = el.getAttribute('data-session-id')
-    const taskId = el.getAttribute('data-task-id')
+  for (const el of container.querySelectorAll('[data-pinned-rows] > *')) {
+    const row = el.querySelector('[data-task-id], [data-session-id]')
+    if (!row) continue
+    const taskId = row.getAttribute('data-task-id')
+    const sessionId = taskId ? null : row.getAttribute('data-session-id')
     const hostId = sessionId
       ? sessions[sessionId]
         ? hostOfSession(sessions[sessionId])
