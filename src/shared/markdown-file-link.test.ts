@@ -468,4 +468,169 @@ describe('resolveMarkdownFileLink (#4927)', () => {
     expect(resolveMarkdownFileLink('/\\host/share/secret.txt', POSIX_CTX)).toBeNull()
     expect(resolveMarkdownFileLink('\\/host/share/secret.txt', POSIX_CTX)).toBeNull()
   })
+
+  it('matches bare relative Markdown links case-insensitively in the document directory on Windows before falling back to root (#7324)', () => {
+    const winDocsCtx = {
+      projectPath: 'C:\\Users\\dev\\project',
+      currentFilePath: 'docs/readme.md',
+    }
+    const index = {
+      known: new Set(['docs/readme.md', 'docs/Guide.txt', 'guide.txt']),
+    }
+
+    // Bare relative link, explicit ./ link, and exact-case link all resolve to docs/Guide.txt.
+    const bare = resolveMarkdownFileLink('guide.txt', winDocsCtx)!
+    const explicit = resolveMarkdownFileLink('./guide.txt', winDocsCtx)!
+    const exactCase = resolveMarkdownFileLink('Guide.txt', winDocsCtx)!
+    expect(bare.candidates).toEqual(['docs/guide.txt', 'guide.txt'])
+    expect(selectMarkdownFileTarget(bare, index)).toEqual({
+      path: 'docs/Guide.txt',
+      kind: 'file',
+      line: null,
+      endLine: null,
+    })
+    expect(selectMarkdownFileTarget(explicit, index)).toEqual({
+      path: 'docs/Guide.txt',
+      kind: 'file',
+      line: null,
+      endLine: null,
+    })
+    expect(selectMarkdownFileTarget(exactCase, index)).toEqual({
+      path: 'docs/Guide.txt',
+      kind: 'file',
+      line: null,
+      endLine: null,
+    })
+
+    // Line ranges and backslash-separated bare paths also prefer the document directory on Windows.
+    const backslashLink = resolveMarkdownFileLink('sub\\guide.txt#L12-L20', {
+      projectPath: 'kettu-host:0123456789abcdef0123456789abcdef:C:\\Users\\dev\\project',
+      currentFilePath: 'docs\\readme.md',
+    })!
+    expect(
+      selectMarkdownFileTarget(backslashLink, {
+        known: new Set(['docs/Sub/Guide.txt', 'sub/guide.txt']),
+      }),
+    ).toEqual({
+      path: 'docs/Sub/Guide.txt',
+      kind: 'file',
+      line: 12,
+      endLine: 20,
+    })
+
+    // UNC Windows root and explicit platform override work identically, including ignored/open/folderReads/folders.
+    const uncBare = resolveMarkdownFileLink('guide.txt', {
+      projectPath: '\\\\server\\share\\project',
+      currentFilePath: 'docs/readme.md',
+    })!
+    expect(
+      selectMarkdownFileTarget(uncBare, {
+        ignored: ['docs/Guide.txt'],
+        known: new Set(['guide.txt']),
+      }),
+    ).toEqual({
+      path: 'docs/Guide.txt',
+      kind: 'file',
+      line: null,
+      endLine: null,
+    })
+
+    expect(
+      selectMarkdownFileTarget(
+        { ...bare },
+        {
+          known: new Set(['guide.txt']),
+          folderReads: {
+            Docs: { status: 'read', files: ['Docs/Guide.txt'], folders: [] },
+          },
+          platform: 'win32',
+        },
+      ),
+    ).toEqual({
+      path: 'Docs/Guide.txt',
+      kind: 'file',
+      line: null,
+      endLine: null,
+    })
+
+    const bareFolder = resolveMarkdownFileLink('sub', winDocsCtx)!
+    expect(
+      selectMarkdownFileTarget(bareFolder, {
+        knownFolders: new Set(['docs/Sub', 'sub']),
+      }),
+    ).toEqual({
+      path: 'docs/Sub',
+      kind: 'folder',
+      line: null,
+      endLine: null,
+    })
+
+    // Falls back to root when the document directory genuinely has no match in any case.
+    expect(
+      selectMarkdownFileTarget(bare, {
+        known: new Set(['docs/readme.md', 'Guide.txt']),
+      }),
+    ).toEqual({
+      path: 'Guide.txt',
+      kind: 'file',
+      line: null,
+      endLine: null,
+    })
+
+    // macOS also matches case-insensitively and handles NFC/NFD normalization, while preferring exact matches.
+    const posixDocsCtx = {
+      projectPath: '/Users/dev/project',
+      currentFilePath: 'docs/readme.md',
+    }
+    const macBare = resolveMarkdownFileLink('guide.txt', posixDocsCtx)!
+    expect(
+      selectMarkdownFileTarget(macBare, {
+        known: new Set(['docs/Guide.txt', 'guide.txt']),
+        platform: 'darwin',
+      }),
+    ).toEqual({
+      path: 'docs/Guide.txt',
+      kind: 'file',
+      line: null,
+      endLine: null,
+    })
+    expect(
+      selectMarkdownFileTarget(macBare, {
+        known: new Set(['docs/guide.txt', 'docs/Guide.txt']),
+        openPaths: new Set(['docs/Guide.txt']),
+        platform: 'darwin',
+      }),
+    ).toEqual({
+      path: 'docs/guide.txt',
+      kind: 'file',
+      line: null,
+      endLine: null,
+    })
+    const nfcLink = resolveMarkdownFileLink('caf\u00e9.txt', posixDocsCtx)!
+    expect(
+      selectMarkdownFileTarget(nfcLink, {
+        known: new Set(['docs/cafe\u0301.txt', 'caf\u00e9.txt']),
+        normalizedKnown: new Map([['docs/caf\u00e9.txt', 'docs/cafe\u0301.txt']]),
+        platform: 'darwin',
+      }),
+    ).toEqual({
+      path: 'docs/cafe\u0301.txt',
+      kind: 'file',
+      line: null,
+      endLine: null,
+    })
+
+    // Linux stays strictly case-sensitive and falls back to exact root match when doc-dir differs in case.
+    expect(
+      selectMarkdownFileTarget(macBare, {
+        known: new Set(['docs/Guide.txt', 'guide.txt']),
+        platform: 'linux',
+      }),
+    ).toEqual({
+      path: 'guide.txt',
+      kind: 'file',
+      line: null,
+      endLine: null,
+    })
+  })
 })

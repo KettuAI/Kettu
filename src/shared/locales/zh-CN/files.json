@@ -147,6 +147,7 @@
     "keepMine": "保留我的",
     "saveCopy": "另存副本",
     "saveCopyTooMany": "此文件夹中已存在过多副本。",
+    "saveCopyTooLong": "文件名太长，无法另存副本，请先缩短文件名。",
     "saveFailed": "无法保存：{{message}}",
     "readOnly": "只读：这个文件不是有效的 UTF-8，保存可能改变它的字节。",
     "agentFile": "只读：这是 {{agent}} 为这个会话保存的文件，不属于项目。"

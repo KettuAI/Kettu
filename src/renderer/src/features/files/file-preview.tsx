@@ -114,6 +114,7 @@ import {
   openFile,
   readAgain,
   renewOpenFile,
+  resolveFileTargetPlatform,
   revealFolder,
   saveEditsAsCopy,
   saveFile,
@@ -1346,7 +1347,13 @@ function FileReader({
         knownFolders: projectFiles?.knownFolders,
         ignored: projectFiles?.ignored,
         ignoredFolders: projectFiles?.ignoredFolders,
+        normalizedKnown: projectFiles?.normalizedKnown,
+        normalizedIgnored: projectFiles?.normalizedIgnored,
+        normalizedFolders: projectFiles?.normalizedFolders,
+        folderReads: state.folderReads[fileRoot],
         openPaths,
+        platform: resolveFileTargetPlatform(fileRoot),
+        projectPath: fileRoot,
       })
       if (target.kind === 'folder') {
         revealFolder(projectPath, target.path, { fromPanel: true, root: file.root })
