@@ -125,6 +125,20 @@ describe('Per-Bot channel connections', () => {
   let onDeliverReplyImpl: ((payload: Record<string, unknown>) => Promise<void>) | null
   let onProactiveSendImpl:
     ((pluginId: string, payload: Record<string, unknown>) => Promise<PluginHookReply>) | null
+  let onTestHookImpl:
+    | ((
+        pluginId: string,
+        payload: Record<string, unknown>,
+        runDefault: () => unknown[],
+      ) => Promise<unknown[]>)
+    | null
+  let onCredentialsSetImpl:
+    | ((
+        id: string,
+        values: Readonly<Record<string, string>> | null,
+        apply: () => void,
+      ) => Promise<void>)
+    | null
   let proactiveSends: { pluginId: string; payload: Record<string, unknown> }[]
   let manager: BotChannelManager
 
@@ -160,12 +174,18 @@ describe('Per-Bot channel connections', () => {
           }
           const p = payload as { channel: string; connection?: { id: string } }
           if (!p.connection) return [{ ok: true, label: 'shared' }]
-          // The plugin reads the credentials under test the way a real one does.
-          const values = m.handlePluginCredentials(pluginId, {
-            channel: p.channel,
-            connection: p.connection.id,
-          })
-          return [{ ok: true, identity: identityOf(values) }]
+          const runDefault = () => {
+            // The plugin reads the credentials under test the way a real one does.
+            const values = m.handlePluginCredentials(pluginId, {
+              channel: p.channel,
+              connection: p.connection!.id,
+            })
+            return [{ ok: true, identity: identityOf(values) }]
+          }
+          if (onTestHookImpl) {
+            return onTestHookImpl(pluginId, payload as Record<string, unknown>, runDefault)
+          }
+          return runDefault()
         },
         hookReply: async (pluginId, _trigger, event, payload) => {
           if (event === PLUGIN_BOT_CHANNEL_EVENTS.send) {
@@ -189,8 +209,15 @@ describe('Per-Bot channel connections', () => {
         loaded: () => keysLoaded,
         get: (id) => store.get(id) ?? null,
         set: async (id, values) => {
-          if (values) store.set(id, values)
-          else store.delete(id)
+          const apply = () => {
+            if (values) store.set(id, values)
+            else store.delete(id)
+          }
+          if (onCredentialsSetImpl) {
+            await onCredentialsSetImpl(id, values, apply)
+            return
+          }
+          apply()
         },
       },
       legacy: {
@@ -240,6 +267,8 @@ describe('Per-Bot channel connections', () => {
     logs = []
     onDeliverReplyImpl = null
     onProactiveSendImpl = null
+    onTestHookImpl = null
+    onCredentialsSetImpl = null
     proactiveSends = []
     onAuthorizedImpl = async (msg) => {
       inbound.push(msg)
@@ -1556,6 +1585,398 @@ describe('Per-Bot channel connections', () => {
         payload: { body: 'Allowlisted shared group push' },
       })
       expect(allowedGrp).toMatchObject({ ok: true, messageId: 'sh-1' })
+    })
+  })
+
+  describe('concurrent connect() state preservation and cancellation (#8410)', () => {
+    function deferred() {
+      let resolve!: () => void
+      const promise = new Promise<void>((r) => {
+        resolve = r
+      })
+      return { promise, resolve }
+    }
+
+    async function readPersistedConnections(): Promise<Record<string, unknown>> {
+      const raw = await readFile(path.join(tmpDir, 'state', 'bots-channels.json'), 'utf8')
+      const parsed = JSON.parse(raw) as { connections?: Record<string, unknown> }
+      return parsed.connections ?? {}
+    }
+
+    it('preserves concurrent /pair, unbindOwner, and group updates made during runTest() and credentials.set()', async () => {
+      const id = await manager.connect('bot-dev', FS_KEY, { appId: 'cli_dev', appSecret: 's1' })
+
+      // 1. Pause reconnect inside runTest() while pairing and group states mutate concurrently.
+      const enteredTest = deferred()
+      const releaseTest = deferred()
+      onTestHookImpl = async (_pluginId, _payload, runDefault) => {
+        enteredTest.resolve()
+        await releaseTest.promise
+        return runDefault()
+      }
+
+      const reconnect1 = manager.connect('bot-dev', FS_KEY, { appId: 'cli_dev', appSecret: 's2' })
+      await enteredTest.promise
+
+      const { code: code1 } = manager.startPairing(FS_KEY, 'bot-dev')
+      expect(
+        await manager.handlePluginInbound(FS, {
+          ...message(id, { channel: 'feishu', senderId: 'ou-owner-1', senderLabel: 'Alice' }),
+          dedupId: 'pair-during-test',
+          text: `/pair ${code1}`,
+        }),
+      ).toEqual({ accepted: true, action: 'paired', botId: 'bot-dev' })
+
+      const groupMention = (dedupId: string, chatId: string, chatTitle: string) =>
+        manager.handlePluginInbound(FS, {
+          ...message(id, {
+            channel: 'feishu',
+            senderId: 'ou-owner-1',
+            senderLabel: 'Alice',
+            isDirect: false,
+            chatId,
+            chatTitle,
+          }),
+          dedupId,
+          text: 'hello group',
+        })
+      await groupMention('g-join-1', 'grp-join', 'Join Group')
+      await manager.answerGroup('bot-dev', FS_KEY, 'grp-join', true)
+      await groupMention('g-ask-1', 'grp-ask', 'Ask Group')
+      await groupMention('g-dec-1', 'grp-dec', 'Declined Group')
+      await manager.answerGroup('bot-dev', FS_KEY, 'grp-dec', false)
+
+      releaseTest.resolve()
+      expect(await reconnect1).toBe(id)
+      onTestHookImpl = null
+
+      const afterTest = connectionOf(FS_KEY, 'bot-dev')
+      expect(store.get(id)).toEqual({ appId: 'cli_dev', appSecret: 's2' })
+      expect(afterTest?.owners.map((o) => o.id)).toEqual(['ou-owner-1'])
+      expect(
+        afterTest?.groups?.map((g) => [g.chatId, g.state]).sort(([a], [b]) => a!.localeCompare(b!)),
+      ).toEqual([
+        ['grp-ask', 'asking'],
+        ['grp-dec', 'declined'],
+        ['grp-join', 'joined'],
+      ])
+      expect(
+        manager
+          .listPairedTargets('bot-dev')
+          .map((t) => t.chatId)
+          .sort(),
+      ).toEqual(['dm-1', 'grp-join'])
+
+      // 2. Pause reconnect inside credentials.set() while pairing, unbinding, approving, and removing groups.
+      const enteredCredSet = deferred()
+      const releaseCredSet = deferred()
+      onCredentialsSetImpl = async (_connId, values, apply) => {
+        if (values?.appSecret === 's3') {
+          enteredCredSet.resolve()
+          await releaseCredSet.promise
+        }
+        apply()
+      }
+
+      const reconnect2 = manager.connect('bot-dev', FS_KEY, { appId: 'cli_dev', appSecret: 's3' })
+      await enteredCredSet.promise
+
+      const { code: code2 } = manager.startPairing(FS_KEY, 'bot-dev')
+      expect(
+        await manager.handlePluginInbound(FS, {
+          ...message(id, {
+            channel: 'feishu',
+            chatId: 'dm-2',
+            senderId: 'ou-owner-2',
+            senderLabel: 'Bob',
+          }),
+          dedupId: 'pair-during-cred-set',
+          text: `/pair ${code2}`,
+        }),
+      ).toEqual({ accepted: true, action: 'paired', botId: 'bot-dev' })
+      await manager.unbindOwner('bot-dev', FS_KEY, 'ou-owner-1')
+      await manager.answerGroup('bot-dev', FS_KEY, 'grp-ask', true)
+      await manager.removeGroup('bot-dev', FS_KEY, 'grp-dec')
+
+      releaseCredSet.resolve()
+      expect(await reconnect2).toBe(id)
+      onCredentialsSetImpl = null
+
+      const afterCredSet = connectionOf(FS_KEY, 'bot-dev')
+      expect(store.get(id)).toEqual({ appId: 'cli_dev', appSecret: 's3' })
+      expect(afterCredSet?.owners.map((o) => o.id)).toEqual(['ou-owner-2'])
+      expect(
+        afterCredSet?.groups
+          ?.map((g) => [g.chatId, g.state])
+          .sort(([a], [b]) => a!.localeCompare(b!)),
+      ).toEqual([
+        ['grp-ask', 'joined'],
+        ['grp-join', 'joined'],
+      ])
+
+      // 3. Preserved concurrent updates survive reload from disk.
+      await manager.dispose()
+      manager = makeManager()
+      await manager.load()
+      const reloaded = connectionOf(FS_KEY, 'bot-dev')
+      expect(reloaded?.owners.map((o) => o.id)).toEqual(['ou-owner-2'])
+      expect(
+        reloaded?.groups?.map((g) => [g.chatId, g.state]).sort(([a], [b]) => a!.localeCompare(b!)),
+      ).toEqual([
+        ['grp-ask', 'joined'],
+        ['grp-join', 'joined'],
+      ])
+    })
+
+    it('still clears connection-scoped owners when switching to a different app identity during concurrent pairing', async () => {
+      const id = await manager.connect('bot-dev', FS_KEY, { appId: 'cli_old', appSecret: 's1' })
+      const enteredTest = deferred()
+      const releaseTest = deferred()
+      onTestHookImpl = async (_pluginId, _payload, runDefault) => {
+        enteredTest.resolve()
+        await releaseTest.promise
+        return runDefault()
+      }
+
+      const switchApp = manager.connect('bot-dev', FS_KEY, { appId: 'cli_new', appSecret: 's2' })
+      await enteredTest.promise
+      await pairOwner('bot-dev', FS_KEY, FS, 'feishu')
+      expect(connectionOf(FS_KEY, 'bot-dev')?.owners).toHaveLength(1)
+
+      releaseTest.resolve()
+      expect(await switchApp).toBe(id)
+      onTestHookImpl = null
+
+      const updated = connectionOf(FS_KEY, 'bot-dev')
+      expect(updated?.identity).toEqual({ id: 'cli_new', label: 'App cli_new' })
+      expect(updated?.owners).toEqual([])
+      expect(manager.listPairedTargets('bot-dev')).toEqual([])
+    })
+
+    it('aborts reconnect and cleans up credentials on concurrent disconnect() during runTest() or credentials.set()', async () => {
+      // 1. Concurrent disconnect() during runTest() aborts before touching the key store.
+      const id1 = await manager.connect('bot-dev', TG_KEY, { botToken: '111:old' })
+      const enteredTest = deferred()
+      const releaseTest = deferred()
+      onTestHookImpl = async (_pluginId, _payload, runDefault) => {
+        enteredTest.resolve()
+        await releaseTest.promise
+        return runDefault()
+      }
+      const writesDuringTest: Array<{
+        id: string
+        values: Readonly<Record<string, string>> | null
+      }> = []
+      onCredentialsSetImpl = async (connId, values, apply) => {
+        writesDuringTest.push({ id: connId, values })
+        apply()
+      }
+
+      const reconnectDuringTest = manager.connect('bot-dev', TG_KEY, { botToken: '111:new' })
+      await enteredTest.promise
+      await manager.disconnect('bot-dev', TG_KEY)
+      releaseTest.resolve()
+
+      await expect(reconnectDuringTest).rejects.toMatchObject({ code: 'unavailable' })
+      onTestHookImpl = null
+      onCredentialsSetImpl = null
+
+      expect(writesDuringTest).toEqual([{ id: id1, values: null }])
+      expect(connectionOf(TG_KEY, 'bot-dev')).toBeUndefined()
+      expect(store.has(id1)).toBe(false)
+      expect(await readPersistedConnections()).toEqual({})
+
+      // 2. Concurrent disconnect() during credentials.set() aborts write-back and deletes newly saved credentials.
+      const id2 = await manager.connect('bot-dev', TG_KEY, { botToken: '111:old2' })
+      const enteredCredSet = deferred()
+      const releaseCredSet = deferred()
+      onCredentialsSetImpl = async (_connId, values, apply) => {
+        if (values?.botToken === '111:new2') {
+          enteredCredSet.resolve()
+          // Pause before applying so connect()'s write lands AFTER disconnect()'s null delete.
+          await releaseCredSet.promise
+        }
+        apply()
+      }
+
+      const reconnectDuringCredSet = manager.connect('bot-dev', TG_KEY, { botToken: '111:new2' })
+      await enteredCredSet.promise
+      await manager.disconnect('bot-dev', TG_KEY)
+      expect(connectionOf(TG_KEY, 'bot-dev')).toBeUndefined()
+      expect(store.has(id2)).toBe(false)
+
+      releaseCredSet.resolve()
+      await expect(reconnectDuringCredSet).rejects.toMatchObject({ code: 'unavailable' })
+      onCredentialsSetImpl = null
+
+      expect(connectionOf(TG_KEY, 'bot-dev')).toBeUndefined()
+      expect(store.has(id2)).toBe(false)
+      expect(store.size).toBe(0)
+      expect(await readPersistedConnections()).toEqual({})
+
+      // Reloading from disk confirms the disconnected connection was never revived.
+      await manager.dispose()
+      manager = makeManager()
+      await manager.load()
+      expect(connectionOf(TG_KEY, 'bot-dev')).toBeUndefined()
+    })
+
+    it('aborts first-time connect() and cleans up credentials on concurrent disconnect()', async () => {
+      // 1. First-time connect() cancelled by disconnect() during runTest().
+      const enteredTest = deferred()
+      const releaseTest = deferred()
+      onTestHookImpl = async (_pluginId, _payload, runDefault) => {
+        enteredTest.resolve()
+        await releaseTest.promise
+        return runDefault()
+      }
+
+      const firstDuringTest = manager.connect('bot-dev', TG_KEY, { botToken: '111:first' })
+      await enteredTest.promise
+      await manager.disconnect('bot-dev', TG_KEY)
+      releaseTest.resolve()
+
+      await expect(firstDuringTest).rejects.toMatchObject({ code: 'unavailable' })
+      onTestHookImpl = null
+      expect(connectionOf(TG_KEY, 'bot-dev')).toBeUndefined()
+      expect(store.size).toBe(0)
+
+      // 2. First-time connect() cancelled by disconnect() during credentials.set().
+      const enteredCredSet = deferred()
+      const releaseCredSet = deferred()
+      onCredentialsSetImpl = async (_connId, values, apply) => {
+        if (values?.botToken === '111:first2') {
+          enteredCredSet.resolve()
+          await releaseCredSet.promise
+        }
+        apply()
+      }
+
+      const firstDuringCredSet = manager.connect('bot-dev', TG_KEY, { botToken: '111:first2' })
+      await enteredCredSet.promise
+      await manager.disconnect('bot-dev', TG_KEY)
+      releaseCredSet.resolve()
+
+      await expect(firstDuringCredSet).rejects.toMatchObject({ code: 'unavailable' })
+      onCredentialsSetImpl = null
+      expect(connectionOf(TG_KEY, 'bot-dev')).toBeUndefined()
+      expect(store.size).toBe(0)
+      expect(await readPersistedConnections()).toEqual({})
+    })
+
+    it('handles superseded concurrent connect(), removeBot(), dispose(), and duplicate identity races cleanly', async () => {
+      // 1. Newer concurrent first-time connect() supersedes an older in-flight connect() without orphan credentials.
+      const enteredFirstCred = deferred()
+      const releaseFirstCred = deferred()
+      onCredentialsSetImpl = async (_connId, values, apply) => {
+        if (values?.botToken === '111:stale') {
+          enteredFirstCred.resolve()
+          await releaseFirstCred.promise
+        }
+        apply()
+      }
+
+      const staleConnect = manager.connect('bot-dev', TG_KEY, { botToken: '111:stale' })
+      await enteredFirstCred.promise
+      const winningId = await manager.connect('bot-dev', TG_KEY, { botToken: '111:winner' })
+      releaseFirstCred.resolve()
+
+      await expect(staleConnect).rejects.toMatchObject({ code: 'unavailable' })
+      onCredentialsSetImpl = null
+
+      const tgConns = manager.listChannels().find((c) => c.channelKey === TG_KEY)?.connections ?? []
+      expect(tgConns.map((c) => c.id)).toEqual([winningId])
+      expect([...store.entries()]).toEqual([[winningId, { botToken: '111:winner' }]])
+
+      // 2. Newer concurrent reconnect supersedes older reconnect without clobbering the winner's credentials.
+      const enteredOldReconnect = deferred()
+      const releaseOldReconnect = deferred()
+      onCredentialsSetImpl = async (_connId, values, apply) => {
+        if (values?.botToken === '111:old-reconnect') {
+          apply()
+          enteredOldReconnect.resolve()
+          await releaseOldReconnect.promise
+          return
+        }
+        apply()
+      }
+
+      const oldReconnect = manager.connect('bot-dev', TG_KEY, { botToken: '111:old-reconnect' })
+      await enteredOldReconnect.promise
+      expect(await manager.connect('bot-dev', TG_KEY, { botToken: '111:new-reconnect' })).toBe(
+        winningId,
+      )
+      releaseOldReconnect.resolve()
+
+      await expect(oldReconnect).rejects.toMatchObject({ code: 'unavailable' })
+      onCredentialsSetImpl = null
+      expect(store.get(winningId)).toEqual({ botToken: '111:new-reconnect' })
+
+      // 3. Concurrent duplicate identity race across two Bots rejects the late writer and cleans its credentials.
+      const enteredDupCred = deferred()
+      const releaseDupCred = deferred()
+      onCredentialsSetImpl = async (_connId, values, apply) => {
+        if (values?.botToken === '333:shared-race-b') {
+          enteredDupCred.resolve()
+          await releaseDupCred.promise
+        }
+        apply()
+      }
+
+      const lifeDup = manager.connect('bot-life', TG_KEY, { botToken: '333:shared-race-b' })
+      await enteredDupCred.promise
+      await manager.connect('bot-dev', TG_KEY, { botToken: '333:shared-race-a' })
+      releaseDupCred.resolve()
+
+      await expect(lifeDup).rejects.toMatchObject({ code: 'duplicate' })
+      onCredentialsSetImpl = null
+      expect(connectionOf(TG_KEY, 'bot-life')).toBeUndefined()
+      expect([...store.keys()]).toEqual([winningId])
+
+      // 4. Concurrent removeBot() during connect() aborts and cleans up newly written credentials.
+      const enteredRemoveCred = deferred()
+      const releaseRemoveCred = deferred()
+      onCredentialsSetImpl = async (_connId, values, apply) => {
+        if (values?.botToken === '444:removed') {
+          enteredRemoveCred.resolve()
+          await releaseRemoveCred.promise
+        }
+        apply()
+      }
+
+      const removedBotConnect = manager.connect('bot-life', TG_KEY, { botToken: '444:removed' })
+      await enteredRemoveCred.promise
+      await manager.removeBot('bot-life')
+      releaseRemoveCred.resolve()
+
+      await expect(removedBotConnect).rejects.toMatchObject({ code: 'unavailable' })
+      onCredentialsSetImpl = null
+      expect(connectionOf(TG_KEY, 'bot-life')).toBeUndefined()
+      expect([...store.keys()]).toEqual([winningId])
+
+      // 5. Concurrent dispose() during first-time connect() aborts and cleans up newly written credentials.
+      const enteredDisposeCred = deferred()
+      const releaseDisposeCred = deferred()
+      onCredentialsSetImpl = async (_connId, values, apply) => {
+        if (values?.appId === 'cli_disposed') {
+          enteredDisposeCred.resolve()
+          await releaseDisposeCred.promise
+        }
+        apply()
+      }
+
+      const disposedConnect = manager.connect('bot-dev', FS_KEY, {
+        appId: 'cli_disposed',
+        appSecret: 'sec',
+      })
+      await enteredDisposeCred.promise
+      await manager.dispose()
+      releaseDisposeCred.resolve()
+
+      await expect(disposedConnect).rejects.toMatchObject({ code: 'unavailable' })
+      onCredentialsSetImpl = null
+      expect(connectionOf(FS_KEY, 'bot-dev')).toBeUndefined()
+      expect([...store.keys()]).toEqual([winningId])
     })
   })
 })
