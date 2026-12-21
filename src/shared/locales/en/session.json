@@ -1931,7 +1931,8 @@
       "labelWith": "Jump to latest, {{state}}",
       "tooltipWith": "{{state}} · Jump to latest",
       "failed": "Stopped with an error"
-    }
+    },
+    "openWorkflow": "Open workflow"
   },
   "routine": {
     "link": "Open the routine {{name}}",

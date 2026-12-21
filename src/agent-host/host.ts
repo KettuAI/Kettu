@@ -488,6 +488,7 @@ import {
 import { STEP_HARNESSES } from './workflow/picks'
 import { createTaskGit } from './workflow/git'
 import { optionsOfPick, pickOfOptions, workflowAgents } from './workflow/host-agents'
+import { approveForAgent } from './workflow/agent-approval'
 import { WorkflowLibrary, workflowsFile } from './workflow/library'
 import { WorkflowSuggestions, suggestionsFile } from './workflow/suggestions'
 import { publishWorkflowPrompt } from './workflow/prompts'
@@ -2018,6 +2019,16 @@ export class AgentHost {
       directAccess: (sessionId) => this.sessions.directConfigAccess(sessionId),
       fullAccess: (sessionId) => this.sessions.isSessionFullAccess(sessionId),
       isBotWork: (sessionId) => this.sessions.isBotWork(sessionId),
+      approvePluginWorkflows: (call, workflowIds, version) =>
+        approveForAgent(
+          {
+            library: this.workflowLibrary,
+            record: (sessionId, approved) => this.sessions.workflowApproved(sessionId, approved),
+          },
+          call,
+          (entry) => workflowIds.includes(entry.id),
+          version,
+        ),
       recorded: (sessionId, ask, outcome, restore) =>
         this.sessions.extensionRecorded(sessionId, ask, outcome, restore),
       ask: (sessionId, ask) => this.sessions.extensionAsked(sessionId, ask, EXTENSION_WAIT_MS),
