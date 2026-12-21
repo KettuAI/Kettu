@@ -1510,6 +1510,12 @@
       "choose": "选择…",
       "reset": "恢复默认"
     },
+    "scratchSessionSubdirs": {
+      "name": "为每个会话创建独立 scratch-* 子目录",
+      "description": "默认按会话创建独立的 scratch-* 子目录隔离文件；关闭后新建无项目会话将直接使用所选目录（多会话共用同一目录时可能发生文件覆盖；无项目导入产物与 Bot 脱离转无项目仍保持独立子目录隔离）。",
+      "keywords": "无项目 scratch 子目录 直用 共用目录 隔离 覆盖 subfolder direct",
+      "directWarning": "关闭后，多个无项目会话将共用所选目录，并发运行时可能互相覆盖文件。无项目导入产物与 Bot 脱离转无项目仍会创建独立 scratch-* 子目录。"
+    },
     "dataFolder": {
       "name": "数据文件夹",
       "description": "设置和会话索引。",

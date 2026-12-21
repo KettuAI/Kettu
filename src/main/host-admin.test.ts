@@ -1176,6 +1176,57 @@ describe('host-admin-remote', () => {
       expect((reset as { result: HostSettingsPart }).result.general.scratchRoot).toBeNull()
     })
 
+    it('validates direct scratchSessionSubdirs against registered projects via remote settings.update (#6564)', async () => {
+      const workRoot = join(dir, 'work')
+      const projectDir = join(workRoot, 'registered-app')
+      const dedicatedDir = join(dir, 'ai-work')
+      await mkdir(projectDir, { recursive: true })
+      await mkdir(dedicatedDir, { recursive: true })
+      await mkdir(join(dir, 'state'), { recursive: true })
+      await writeFile(
+        join(dir, 'state', 'projects.json'),
+        JSON.stringify({
+          version: 1,
+          projects: [{ path: projectDir, name: 'registered-app', addedAt: 1, lastOpenedAt: 1 }],
+        }),
+        'utf8',
+      )
+
+      const settings = await SettingsStore.load(dir)
+      const { admin } = createAdmin(settings, {})
+
+      // Ancestor directory is accepted while per-session scratch-* subfolders stay enabled.
+      const setAncestor = await admin.answer(CALLER_ID, 'settings.update', {
+        patch: { general: { scratchRoot: workRoot } },
+      })
+      expect('result' in setAncestor).toBe(true)
+      expect(settings.get().general.scratchSessionSubdirs).toBe(true)
+
+      // Turning off scratchSessionSubdirs on an ancestor of a registered project is rejected.
+      const badDirect = await admin.answer(CALLER_ID, 'settings.update', {
+        patch: { general: { scratchSessionSubdirs: false } },
+      })
+      expect(badDirect).toMatchObject({ error: { code: 'invalid_params' } })
+      expect(settings.get().general.scratchSessionSubdirs).toBe(true)
+
+      // Switching to a disjoint folder and disabling scratchSessionSubdirs succeeds.
+      const okDirect = await admin.answer(CALLER_ID, 'settings.update', {
+        patch: { general: { scratchRoot: dedicatedDir, scratchSessionSubdirs: false } },
+      })
+      expect('result' in okDirect).toBe(true)
+      expect((okDirect as { result: HostSettingsPart }).result.general).toMatchObject({
+        scratchRoot: dedicatedDir,
+        scratchSessionSubdirs: false,
+      })
+
+      // While direct mode is active, changing scratchRoot to a registered project is rejected.
+      const badRootChange = await admin.answer(CALLER_ID, 'settings.update', {
+        patch: { general: { scratchRoot: projectDir } },
+      })
+      expect(badRootChange).toMatchObject({ error: { code: 'invalid_params' } })
+      expect(settings.get().general.scratchRoot).toBe(dedicatedDir)
+    })
+
     it('forbids remote devices from enabling remoteDesktop while allowing quality updates and disabling', async () => {
       const settings = await SettingsStore.load(dir)
       const { admin } = createAdmin(settings, {})

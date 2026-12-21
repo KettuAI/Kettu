@@ -19,6 +19,7 @@ import {
   RemoveAll,
   ReportProblem,
   ScratchRootLocation,
+  ScratchSessionSubdirs,
 } from './sections'
 
 function group(id: string, label: string): GroupDef {
@@ -31,6 +32,7 @@ export interface AdvancedSectionInput {
   remote: boolean
   info: HostInfo | null
   diagnostics: DiagnosticsStatus | null
+  hasCustomScratchRoot?: boolean
 }
 
 /** Builds Settings › Advanced, exposing host diagnostics to paired devices when supported. */
@@ -40,6 +42,7 @@ export function buildAdvancedSection({
   remote,
   info,
   diagnostics,
+  hasCustomScratchRoot = false,
 }: AdvancedSectionInput): SectionDef {
   const data = group('data', t('advanced.groups.data'))
   const supportsDiagnostics = !remote || info?.diagnostics === true
@@ -121,6 +124,17 @@ export function buildAdvancedSection({
         layout: 'bare',
         render: (text) => <ScratchRootLocation text={text} />,
       },
+      ...(hasCustomScratchRoot
+        ? [
+            {
+              id: 'scratch-session-subdirs',
+              setting: 'advanced.scratch-session-subdirs',
+              group: data,
+              layout: 'bare' as const,
+              render: (text: ReactNode) => <ScratchSessionSubdirs text={text} />,
+            } satisfies RowDef,
+          ]
+        : []),
       {
         id: 'data-folder',
         setting: 'advanced.data-folder',
@@ -160,5 +174,8 @@ export function useAdvancedSection(): SectionDef {
   const remote = isWeb || scope.hostId !== null
   const info = scope.useInfoStore((s) => s.info)
   const diagnostics = scope.useDiagnosticsStore((s) => s.status)
-  return buildAdvancedSection({ t, onHost, remote, info, diagnostics })
+  const hasCustomScratchRoot = scope.useSettingsStore((s) =>
+    Boolean(s.settings?.general.scratchRoot),
+  )
+  return buildAdvancedSection({ t, onHost, remote, info, diagnostics, hasCustomScratchRoot })
 }

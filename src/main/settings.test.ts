@@ -40,6 +40,7 @@ import { setLocale } from './i18n'
 import { SettingsStore } from './settings'
 import {
   assertSafeScratchRootOnDisk,
+  assertSafeScratchSettingsOnDisk,
   changedSections,
   effectiveDirect,
   hostSettings,
@@ -752,6 +753,111 @@ describe('custom scratch session root setting (#4565)', () => {
     const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
     delete olderPart.general.scratchRoot
     expect(withHostSettings(next, olderPart).general.scratchRoot).toBeNull()
+  })
+
+  it('defaults scratchSessionSubdirs to true, syncs as a host setting, and enforces registered-project exclusion in direct mode (#6564)', async () => {
+    expect(DEFAULT_SETTINGS.general.scratchSessionSubdirs).toBe(true)
+    expect((await SettingsStore.load(dir)).get().general.scratchSessionSubdirs).toBe(true)
+    const entry = CATALOG['advanced.scratch-session-subdirs']
+    expect(entry?.kind).toBe('switch')
+    expect(entry?.section).toBe('storage')
+    expect(entry?.part).toBe('host')
+    expect(entry?.access).toBe('ask')
+
+    const customDir = join(dir, 'ai-work')
+    const workRoot = join(dir, 'work')
+    const projectPrimary = join(workRoot, 'app')
+    const projectExtraRoot = join(dir, 'extra-root')
+    const projectExtra = join(projectExtraRoot, 'lib')
+    const insideProject = join(projectPrimary, 'sub')
+    await mkdir(customDir, { recursive: true })
+    await mkdir(insideProject, { recursive: true })
+    await mkdir(projectExtra, { recursive: true })
+
+    await mkdir(join(dir, 'state'), { recursive: true })
+    await writeFile(
+      join(dir, 'state', 'projects.json'),
+      JSON.stringify({
+        version: 1,
+        projects: [
+          {
+            path: projectPrimary,
+            name: 'app',
+            folders: [projectExtra],
+            addedAt: 1,
+            lastOpenedAt: 1,
+          },
+        ],
+      }),
+      'utf8',
+    )
+
+    // In isolated mode (scratchSessionSubdirs: true), setting scratchRoot to an ancestor is allowed.
+    const isoPatch = validateSettingsPatch({ general: { scratchRoot: workRoot } })
+    const isoNext = mergeSettings(DEFAULT_SETTINGS, isoPatch)
+    await expect(
+      assertSafeScratchSettingsOnDisk(isoNext, isoPatch, { userDataPath: dir }),
+    ).resolves.toBeUndefined()
+
+    // Turning off scratchSessionSubdirs on an ancestor of a registered project is rejected (en + zh-CN).
+    const disablePatch = validateSettingsPatch({ general: { scratchSessionSubdirs: false } })
+    const disableNext = mergeSettings(isoNext, disablePatch)
+    setLocale('en')
+    await expect(
+      assertSafeScratchSettingsOnDisk(disableNext, disablePatch, { userDataPath: dir }),
+    ).rejects.toThrow(/ancestor of a registered project/i)
+    setLocale('zh-CN')
+    await expect(
+      assertSafeScratchSettingsOnDisk(disableNext, disablePatch, { userDataPath: dir }),
+    ).rejects.toThrow(/祖先目录/)
+
+    // Registered project itself, subfolder inside it, and ancestor of additional project folder are rejected.
+    for (const badTarget of [projectPrimary, insideProject]) {
+      const p = validateSettingsPatch({
+        general: { scratchRoot: badTarget, scratchSessionSubdirs: false },
+      })
+      const n = mergeSettings(DEFAULT_SETTINGS, p)
+      setLocale('en')
+      await expect(assertSafeScratchSettingsOnDisk(n, p, { userDataPath: dir })).rejects.toThrow(
+        /registered project folder/i,
+      )
+      setLocale('zh-CN')
+      await expect(assertSafeScratchSettingsOnDisk(n, p, { userDataPath: dir })).rejects.toThrow(
+        /已注册项目目录/,
+      )
+    }
+
+    const extraAncestorPatch = validateSettingsPatch({
+      general: { scratchRoot: projectExtraRoot, scratchSessionSubdirs: false },
+    })
+    const extraAncestorNext = mergeSettings(DEFAULT_SETTINGS, extraAncestorPatch)
+    setLocale('en')
+    await expect(
+      assertSafeScratchSettingsOnDisk(extraAncestorNext, extraAncestorPatch, { userDataPath: dir }),
+    ).rejects.toThrow(/ancestor of a registered project/i)
+
+    // Disjoint custom directory succeeds in direct mode and propagates through host settings.
+    const directPatch = validateSettingsPatch({
+      general: { scratchRoot: customDir, scratchSessionSubdirs: false },
+    })
+    const directNext = mergeSettings(DEFAULT_SETTINGS, directPatch)
+    await expect(
+      assertSafeScratchSettingsOnDisk(directNext, directPatch, { userDataPath: dir }),
+    ).resolves.toBeUndefined()
+
+    expect(splitSettingsPatch({ general: { scratchSessionSubdirs: false } })).toEqual({
+      host: { general: { scratchSessionSubdirs: false } },
+      client: null,
+    })
+    expect(hostSettings(directNext, 'en').scratchSessionSubdirs).toBe(false)
+    const part = hostSettingsPart(directNext)
+    expect(part.general.scratchSessionSubdirs).toBe(false)
+    expect(withHostSettings(DEFAULT_SETTINGS, part).general.scratchSessionSubdirs).toBe(false)
+
+    // Older hosts omitting scratchSessionSubdirs fall back to true (isolated subdirs).
+    const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
+    delete olderPart.general.scratchSessionSubdirs
+    expect(withHostSettings(directNext, olderPart).general.scratchSessionSubdirs).toBe(true)
   })
 })
 

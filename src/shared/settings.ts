@@ -283,8 +283,10 @@ export interface SettingsFile {
     localizeUpstreamTitles: boolean // localize upstream English session titles for non-English UI
     sessionTitleConstraints: string // optional custom naming constraints appended to session title prompts
     thinkingTranslationModel: ThinkingTranslationModel // replaced whole
-    /** 无项目（Scratch）会话自定义默认根目录；null 表示使用 Kettu 数据目录下的默认 scratch 目录。 */
+    /** Custom default root directory for no-project (scratch) sessions; null uses Kettu's data folder. */
     scratchRoot: string | null
+    /** Whether new no-project sessions under a custom scratch root create isolated `scratch-*` subfolders (default true). */
+    scratchSessionSubdirs: boolean
   }
   thread: {
     outlineSummaries: boolean // a small model titles the outline's messages
@@ -1108,6 +1110,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sessionTitleConstraints: '',
     thinkingTranslationModel: { mode: 'follow' },
     scratchRoot: null,
+    scratchSessionSubdirs: true,
   },
   thread: {
     outlineSummaries: true,
@@ -1458,8 +1461,10 @@ export interface HostSettings {
   localizeUpstreamTitles?: boolean // localize upstream English session titles for non-English UI
   sessionTitleConstraints?: string // optional custom naming constraints appended to session title prompts
   thinkingTranslationModel?: ThinkingTranslationModel // optional dedicated model override for thinking translations
-  /** 无项目（Scratch）会话自定义默认根目录；缺省或 null 表示使用默认 scratch 目录。 */
+  /** Custom default root directory for no-project (scratch) sessions; omitted/null uses the default scratch root. */
   scratchRoot?: string | null
+  /** Whether new no-project sessions under a custom scratch root create isolated `scratch-*` subfolders; omitted/true means enabled. */
+  scratchSessionSubdirs?: boolean
   /** Configured side-panel terminal shell path (`terminal.shellPath`), or null for default. */
   terminalShellPath?: string | null
   defaultAgent: AgentId | null // the agent new sessions start with, which answers artifacts' questions

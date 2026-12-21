@@ -252,7 +252,7 @@ import { SettingsStore } from './settings'
 import { answerSettingsCall } from './settings-call'
 import { answerThemeCall } from './theme-call'
 import {
-  assertSafeScratchRootOnDisk,
+  assertSafeScratchSettingsOnDisk,
   effectiveDirect,
   hostSettings,
   mergeSettings,
@@ -1696,10 +1696,10 @@ async function start(): Promise<void> {
         facts: () => settingsFacts(),
         beforeChange: async (patch, options) => {
           const validated = validateSettingsPatch(patch)
-          mergeSettings(settings.get(), validated, options)
-          if (typeof validated.general?.scratchRoot === 'string') {
-            await assertSafeScratchRootOnDisk(validated.general.scratchRoot)
-          }
+          const merged = mergeSettings(settings.get(), validated, options)
+          await assertSafeScratchSettingsOnDisk(merged, validated, {
+            userDataPath: settings.dataPath,
+          })
           if (validated.general?.openAtLogin !== undefined) {
             await applyLoginItemChange(validated.general.openAtLogin, settings)
           }
@@ -3252,7 +3252,8 @@ async function start(): Promise<void> {
     island.settingsChanged()
     // The agent host reads `general.sessionTitles`, `general.lightModel`,
     // `general.localizeUpstreamTitles`, `general.sessionTitleConstraints`,
-    // `general.thinkingTranslationModel` and `general.scratchRoot`, which `reachesHost` cannot single out.
+    // `general.thinkingTranslationModel`, `general.scratchRoot`, and
+    // `general.scratchSessionSubdirs`, which `reachesHost` cannot single out.
     if (
       reachesHost(changed) ||
       localeChanged ||

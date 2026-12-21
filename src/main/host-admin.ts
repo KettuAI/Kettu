@@ -127,7 +127,12 @@ import { createLogger } from './log'
 import { MarketKeysError } from './market-keys'
 import { SshSecretsError } from './ssh-secrets'
 import type { SettingsStore } from './settings'
-import { assertSafeScratchRootOnDisk, SettingsError } from './settings-schema'
+import {
+  assertSafeScratchSettingsOnDisk,
+  mergeSettings,
+  SettingsError,
+  validateSettingsPatch,
+} from './settings-schema'
 import {
   parseAddOwnRelayInput,
   parseOwnRelayInput,
@@ -810,17 +815,11 @@ export class HostAdmin {
           throw invalid('Remote desktop is not supported on this host')
         }
         assertRemoteSettingsPatchAllowed(settings.get(), record)
-        const generalPatch = record.general
-        if (
-          typeof generalPatch === 'object' &&
-          generalPatch !== null &&
-          !Array.isArray(generalPatch) &&
-          typeof (generalPatch as Record<string, unknown>).scratchRoot === 'string'
-        ) {
-          await assertSafeScratchRootOnDisk(
-            (generalPatch as Record<string, unknown>).scratchRoot as string,
-          )
-        }
+        const validated = validateSettingsPatch(record)
+        const merged = mergeSettings(settings.get(), validated)
+        await assertSafeScratchSettingsOnDisk(merged, validated, {
+          userDataPath: settings.dataPath,
+        })
         settings.update(record)
         return this.hostPart()
       }

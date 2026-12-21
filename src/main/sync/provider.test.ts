@@ -129,6 +129,7 @@ describe('sync provider whitelist & sanitization', () => {
         openAtLogin: true,
         sessionTitleConstraints: 'Keep under 40 chars',
         scratchRoot: '/Users/alice/KettuScratch',
+        scratchSessionSubdirs: false,
         lightModel: { mode: 'pinned', agentId: 'claude-code~work', model: 'fast' },
         agentPasswords: true,
       },
@@ -228,6 +229,7 @@ describe('sync provider whitelist & sanitization', () => {
     expect(portable['appearance.trayIconStyle']).toBeUndefined()
     expect(portable['appearance.trayIconColor']).toBeUndefined()
     expect(portable['general.scratchRoot']).toBeUndefined()
+    expect(portable['general.scratchSessionSubdirs']).toBeUndefined()
     expect(portable['terminal.shellPath']).toBeUndefined()
     expect(portable['git.worktreeRoot']).toBeUndefined()
     const serialized = JSON.stringify(portable)
@@ -242,7 +244,7 @@ describe('sync provider whitelist & sanitization', () => {
 
     // Applying portable settings must not overwrite target machine paths, ports, or update channel.
     const targetMachine = {
-      general: { scratchRoot: '/home/bob/scratch' },
+      general: { scratchRoot: '/home/bob/scratch', scratchSessionSubdirs: true },
       appearance: { theme: 'light', colorTheme: 'kettu', sidebarActivityTime: true },
       thread: { promptCacheExpiryNotice: true },
       git: { worktreeRoot: '/home/bob/wt', backgroundFetch: false, newSessionWorkspace: 'local' },
@@ -259,6 +261,7 @@ describe('sync provider whitelist & sanitization', () => {
       'updates.channel': 'beta',
     })
     expect(merged.general.scratchRoot).toBe('/home/bob/scratch')
+    expect(merged.general.scratchSessionSubdirs).toBe(true)
     expect(merged.appearance.theme).toBe('dark')
     expect(merged.appearance.sidebarActivityTime).toBe(false)
     expect(merged.thread.promptCacheExpiryNotice).toBe(false)

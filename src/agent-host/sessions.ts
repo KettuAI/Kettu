@@ -11831,7 +11831,8 @@ export class SessionManager {
       await this.closeAll([record], true)
     }
     if (!this.isScratchRecord(record)) {
-      record.projectPath = await this.deps.scratch.create()
+      // Detached Bot main sessions always stay in an isolated scratch-* subfolder.
+      record.projectPath = await this.deps.scratch.create({ isolated: true })
     }
     record.scratch = true
     delete record.projectOwner
@@ -51774,10 +51775,16 @@ export class SessionManager {
       primaryKey,
       ...extraFolders.map((folder) => pathKey(folder, this.deps.platform)),
     ])
-    const belongs = (item: Pick<SessionRecord, 'projectPath' | 'projectOwner'>): boolean =>
-      keys.has(pathKey(item.projectPath, this.deps.platform)) ||
-      (item.projectOwner !== undefined &&
-        pathKey(item.projectOwner, this.deps.platform) === primaryKey)
+    const belongs = (item: {
+      projectPath: string
+      projectOwner?: string | null
+      scratch?: boolean
+    }): boolean =>
+      item.scratch !== true &&
+      (keys.has(pathKey(item.projectPath, this.deps.platform)) ||
+        (item.projectOwner !== undefined &&
+          item.projectOwner !== null &&
+          pathKey(item.projectOwner, this.deps.platform) === primaryKey))
     await Promise.all(
       [...this.live.values()]
         .filter((l) => l.prepared && belongs(l.record))
@@ -51806,10 +51813,16 @@ export class SessionManager {
       primaryKey,
       ...extraFolders.map((folder) => pathKey(folder, this.deps.platform)),
     ])
-    const belongs = (item: Pick<SessionRecord, 'projectPath' | 'projectOwner'>): boolean =>
-      keys.has(pathKey(item.projectPath, this.deps.platform)) ||
-      (item.projectOwner !== undefined &&
-        pathKey(item.projectOwner, this.deps.platform) === primaryKey)
+    const belongs = (item: {
+      projectPath: string
+      projectOwner?: string | null
+      scratch?: boolean
+    }): boolean =>
+      item.scratch !== true &&
+      (keys.has(pathKey(item.projectPath, this.deps.platform)) ||
+        (item.projectOwner !== undefined &&
+          item.projectOwner !== null &&
+          pathKey(item.projectOwner, this.deps.platform) === primaryKey))
     const resolveRoot = (record: SessionRecord): SessionRecord => {
       let current = record
       const visited = new Set<string>([current.id])

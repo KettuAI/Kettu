@@ -1693,7 +1693,8 @@ export class Hosts {
     const settings = this.settings()
     // The agent host reads `general.sessionTitles`, `general.lightModel`,
     // `general.localizeUpstreamTitles`, `general.sessionTitleConstraints`,
-    // `general.thinkingTranslationModel`, `general.scratchRoot` and the language, which `reachesHost` leaves.
+    // `general.thinkingTranslationModel`, `general.scratchRoot`, `general.scratchSessionSubdirs`,
+    // and the language, which `reachesHost` leaves.
     if (reachesHost(changed) || changed.has('general') || changed.has('remote')) {
       this.pushAgentSettings(settings)
     }

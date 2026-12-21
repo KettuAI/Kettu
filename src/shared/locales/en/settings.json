@@ -1513,6 +1513,12 @@
       "choose": "Choose…",
       "reset": "Reset"
     },
+    "scratchSessionSubdirs": {
+      "name": "Create a separate scratch-* subfolder per session",
+      "description": "Keep each new no-project session in its own dated scratch-* subfolder. Turn off to work directly in the selected folder (multiple sessions sharing one folder may overwrite files; imported artifacts and detached Bot chats stay isolated).",
+      "keywords": "scratch subfolder subdirectory direct shared folder no project isolate",
+      "directWarning": "Multiple no-project sessions share this folder directly and concurrent runs may overwrite each other's files. Imported artifacts and detached Bot sessions still use isolated scratch-* subfolders."
+    },
     "dataFolder": {
       "name": "Data folder",
       "description": "Settings and the session index.",

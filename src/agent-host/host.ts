@@ -2075,6 +2075,11 @@ export class AgentHost {
       file: projectsFile(options.userDataPath, log),
       platform,
       exec: this.execRunner.exec,
+      checkFolder: (canonical) => {
+        if (this.scratch.conflictsWithActiveDirectRoot(canonical)) {
+          throw invalidParams(t('project.conflictsWithDirectScratch', { path: canonical }))
+        }
+      },
     })
     this.scratch = new ScratchFolders(
       path.join(options.userDataPath, 'scratch'),
@@ -2082,6 +2087,8 @@ export class AgentHost {
       undefined,
       {
         customRoot: options.settings.scratchRoot ?? null,
+        sessionSubdirs: options.settings.scratchSessionSubdirs ?? true,
+        registeredProjectPaths: () => this.projects.paths(),
       },
     )
     this.remembered = agentsFile(options.userDataPath, log)
@@ -5628,8 +5635,12 @@ export class AgentHost {
     if ((previous.terminalShellPath ?? null) !== (next.terminalShellPath ?? null)) {
       void this.env.setTerminalShellPath(next.terminalShellPath ?? null)
     }
-    if ((previous.scratchRoot ?? null) !== (next.scratchRoot ?? null)) {
+    const scratchRootChanged = (previous.scratchRoot ?? null) !== (next.scratchRoot ?? null)
+    const scratchSubdirsChanged =
+      (previous.scratchSessionSubdirs ?? true) !== (next.scratchSessionSubdirs ?? true)
+    if (scratchRootChanged || scratchSubdirsChanged) {
       await this.scratch.setCustomRoot(next.scratchRoot ?? null)
+      this.scratch.setSessionSubdirs(next.scratchSessionSubdirs ?? true)
       await this.sessions.dropPreparedScratch()
     }
     if (previous.git.backgroundFetch !== next.git.backgroundFetch) {
@@ -8864,7 +8875,8 @@ export class AgentHost {
         result = read
       } else {
         // Made only now, so a file that cannot be read leaves no empty folder behind.
-        folder ??= await this.scratch.create()
+        // Imported no-project artifacts always keep an isolated scratch-* subfolder.
+        folder ??= await this.scratch.create({ isolated: true })
         const { id } = await this.artifacts.create({
           project: folder,
           sessionId: NO_SESSION,
