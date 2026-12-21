@@ -30,6 +30,7 @@ import {
 } from '@agentclientprotocol/sdk/experimental/v2/unstable'
 import { isFullAccessMode } from '@shared/agents'
 import { clampConfigThoughtLevel } from '@shared/effort'
+import { mcpCallOf } from '@shared/mcp-call'
 import { isTransientOrProxyNetworkError } from '../../proxy-health'
 import {
   harnessOf,
@@ -132,7 +133,7 @@ import {
 import { agyStore, agyStoreFile, agyStoreFileInGeminiDir } from '../agy-subagents'
 import { AgyStreamRetryWatcher, type ModelRetryEffect } from '../agy-stream-retry'
 import { AgySystemMessageStripper, stripAgySystemMessage } from '../agy-system-message'
-import { fromAgy, unwrapAgyMcpTool } from '../agy-tools'
+import { agyMcpOrigin, fromAgy, unwrapAgyMcpTool } from '../agy-tools'
 import { addModels } from '../agy-steering'
 import {
   AGY_APP_DATA_DIR_FLAG,
@@ -825,26 +826,74 @@ export class AcpV2Connection implements AgentConnection {
             ? baseContext
             : { ...baseContext, platform: this.hooks.platform }
         let permissionParams = ctx.params
-        if (
-          this.agy &&
-          ctx.params.subject &&
-          RequestPermissionSubject.isToolCall(ctx.params.subject)
-        ) {
-          const shapedTool = fromAgy(
-            unwrapAgyMcpTool(
-              ctx.params.subject.toolCall as unknown as V1ToolCallUpdate,
-              context.scope,
-            ),
-            this.agyMcpServersFor(ctx.params.sessionId),
-          )
-          permissionParams = {
-            ...ctx.params,
-            subject: {
-              ...ctx.params.subject,
-              toolCall: shapedTool as unknown as typeof ctx.params.subject.toolCall,
-            },
+        let unwrappedTool: V1ToolCallUpdate | null = null
+        if (ctx.params.subject && RequestPermissionSubject.isToolCall(ctx.params.subject)) {
+          const rawTool = ctx.params.subject.toolCall as unknown as V1ToolCallUpdate
+          if (this.agy) {
+            unwrappedTool = unwrapAgyMcpTool(rawTool, context.scope)
+            const shapedTool = fromAgy(unwrappedTool, this.agyMcpServersFor(ctx.params.sessionId))
+            permissionParams = {
+              ...ctx.params,
+              subject: {
+                ...ctx.params.subject,
+                toolCall: shapedTool as unknown as typeof ctx.params.subject.toolCall,
+              },
+            }
+          } else {
+            unwrappedTool = rawTool
           }
         }
+        const resolvedMcpTool = (():
+          { server: string; tool: string; rawInput?: unknown } | undefined => {
+          if (!unwrappedTool) return undefined
+          const origin = agyMcpOrigin(unwrappedTool)
+          if (origin) {
+            return {
+              server: origin.server,
+              tool: origin.tool,
+              ...(unwrappedTool.rawInput !== undefined ? { rawInput: unwrappedTool.rawInput } : {}),
+            }
+          }
+          const rawName = (unwrappedTool as { name?: unknown }).name
+          const name = typeof rawName === 'string' ? rawName.trim() : ''
+          const rawTitle = typeof unwrappedTool.title === 'string' ? unwrappedTool.title : ''
+          const directCall = mcpCallOf(name) ?? mcpCallOf(rawTitle)
+          if (directCall && directCall.direct) {
+            return {
+              server: directCall.server,
+              tool: directCall.tool,
+              ...(unwrappedTool.rawInput !== undefined ? { rawInput: unwrappedTool.rawInput } : {}),
+            }
+          }
+          if (this.agy && name.startsWith('mcp_')) {
+            const rest = name.slice(4)
+            const knownServers = [...(this.agyMcpServersFor(ctx.params.sessionId) ?? [])].sort(
+              (a, b) => b.length - a.length,
+            )
+            for (const server of knownServers) {
+              if (rest.startsWith(`${server}_`) && rest.length > server.length + 1) {
+                return {
+                  server,
+                  tool: rest.slice(server.length + 1),
+                  ...(unwrappedTool.rawInput !== undefined
+                    ? { rawInput: unwrappedTool.rawInput }
+                    : {}),
+                }
+              }
+            }
+            const split = rest.indexOf('_')
+            if (split > 0 && split < rest.length - 1) {
+              return {
+                server: rest.slice(0, split),
+                tool: rest.slice(split + 1),
+                ...(unwrappedTool.rawInput !== undefined
+                  ? { rawInput: unwrappedTool.rawInput }
+                  : {}),
+              }
+            }
+          }
+          return undefined
+        })()
         const mapped = mapV2PermissionRequest(permissionParams, context, {
           sessionId: ctx.params.sessionId,
           terminals: this.terminals,
@@ -885,6 +934,7 @@ export class AcpV2Connection implements AgentConnection {
               toolEntryId: mapped.entryId,
               output: mapped.output,
               options: mapped.options,
+              ...(resolvedMcpTool ? { mcpTool: resolvedMcpTool } : {}),
               ...(mapped.reason ? { reason: mapped.reason } : {}),
             },
             ctx.signal,

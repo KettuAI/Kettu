@@ -34,6 +34,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ExtraProps } from 'streamdown'
+import { removeBotMcpToolGrant } from '@shared/bot-grants'
 import {
   sanitizeBotHandleInput,
   validateBotHandle,
@@ -1336,9 +1337,21 @@ function AccessSection({
   const wslDistro = useLocalWslDistroForHost(home)
   const [bytes, setBytes] = useState<number | null>(null)
   const [workspaceDisplayPath, setWorkspaceDisplayPath] = useState<string | null>(null)
+  const [revokingMcp, setRevokingMcp] = useState<string | null>(null)
   const grants = Array.isArray(bot.grants) ? bot.grants : []
   const grantAsks = bot.grantAsks ?? []
   const setGrants = (nextGrants: BotGrant[]) => void save({ grants: nextGrants })
+  const revokeMcpTool = async (server: string, tool: string) => {
+    const key = `${server}\0${tool}`
+    if (revokingMcp !== null) return
+    setRevokingMcp(key)
+    try {
+      const latestGrants = useBotsStore.getState().byId[bot.id]?.grants ?? grants
+      await save({ grants: removeBotMcpToolGrant(latestGrants, server, tool) })
+    } finally {
+      setRevokingMcp(null)
+    }
+  }
   const indexed = grants.map((grant, index) => ({ grant, index }))
   const places = indexed.filter(({ grant }) => isBotPlaceGrant(grant))
   const ssh = indexed.filter(({ grant }) => grant.kind === 'ssh')
@@ -1450,7 +1463,8 @@ function AccessSection({
               >
                 <SetButton
                   variant="ghost"
-                  onClick={() => setGrants(grants.filter((_, j) => j !== index))}
+                  disabled={revokingMcp !== null}
+                  onClick={() => void revokeMcpTool(grant.server, grant.tool)}
                 >
                   {t('manage.revokeMcpTool')}
                 </SetButton>

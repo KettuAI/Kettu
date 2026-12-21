@@ -3064,3 +3064,84 @@ describe('null or empty entry ID guards (#8539)', () => {
     expect(replacePrefixBefore(fromSnap, 'm:ok', [nullEntry, emptyEntry])).toBe(fromSnap)
   })
 })
+
+describe('PendingPermission mcpTool validation (#8541)', () => {
+  const baseTool = {
+    kind: 'tool' as const,
+    id: 't1',
+    title: 'Run mcp_localops_query_status',
+    toolKind: 'execute' as const,
+    status: 'pending' as const,
+    locations: [],
+    content: [],
+    permissionResult: null,
+  }
+
+  it('accepts valid permission.mcpTool and rejects malformed values on tool and bot_work_request entries', () => {
+    expect(
+      isThreadEntry({
+        ...baseTool,
+        permission: {
+          requestId: 'req-1',
+          options: [{ id: 'allow', name: 'Allow', kind: 'allow_once' }],
+          mcpTool: { server: 'localops', tool: 'query_status' },
+        },
+      }),
+    ).toBe(true)
+    expect(
+      isThreadEntry({
+        ...baseTool,
+        permission: {
+          requestId: 'req-1',
+          options: [{ id: 'allow', name: 'Allow', kind: 'allow_once' }],
+          mcpTool: { server: '', tool: 'query_status' },
+        },
+      }),
+    ).toBe(false)
+    expect(
+      isThreadEntry({
+        ...baseTool,
+        permission: {
+          requestId: 'req-1',
+          options: [{ id: 'allow', name: 'Allow', kind: 'allow_once' }],
+          mcpTool: { server: 'localops', tool: 123 },
+        },
+      }),
+    ).toBe(false)
+
+    const baseWorkReq = {
+      kind: 'bot_work_request' as const,
+      id: 'bwr-1',
+      workSessionId: 'ws-1',
+      workSessionTitle: 'Task',
+      workAgentId: 'claude-code' as const,
+      workHostId: null,
+      workHostName: null,
+      toolTitle: 'Run mcp_localops_query_status',
+      toolKind: 'execute' as const,
+      locations: [],
+      permissionResult: null,
+      after: null,
+    }
+    expect(
+      isThreadEntry({
+        ...baseWorkReq,
+        permission: {
+          requestId: 'req-2',
+          options: [{ id: 'allow', name: 'Allow', kind: 'allow_once' }],
+          mcpTool: { server: 'localops', tool: 'query_status' },
+        },
+      }),
+    ).toBe(true)
+    expect(
+      isThreadEntry({
+        ...baseWorkReq,
+        permission: {
+          requestId: 'req-2',
+          options: [{ id: 'allow', name: 'Allow', kind: 'allow_once' }],
+          mcpTool: 'localops:query_status',
+        },
+      }),
+    ).toBe(false)
+  })
+})
