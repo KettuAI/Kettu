@@ -9,17 +9,21 @@ import { motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import type { PendingProviderSwitch, ProviderDownNoticeState } from '@shared/agent-providers'
 import { CACHE_NOTICE_MIN_TOKENS, type PromptCacheDrop } from '@shared/prompt-cache'
+import { Trans } from '@renderer/components/trans'
 import { Button } from '@renderer/components/ui/button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { tokens, usd } from '@renderer/lib/format'
 import { fadeExit, glide } from '@renderer/lib/motion'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { StateRow } from '../tray-state'
 
 export { CACHE_NOTICE_MIN_TOKENS }
 
 /**
- * The pop over the composer's top edge when a message is started on a prompt cache that has
- * expired: sending it reads the whole context again at full price.
+ * The tray's bottom row, nearest the input, when a message is started on a prompt cache that has
+ * expired: sending it reads the whole context again at full price. It is a state of the message
+ * being written, so it sits in the tray beside the cache countdown instead of over the thread.
  */
 export function CacheNotice({
   estimate,
@@ -32,52 +36,68 @@ export function CacheNotice({
   /** The context the message reads again. */
   used: number
   onDismiss: () => void
-  /** Permanently turns off the above-composer cache expiration reminder banner. */
+  /** Turns the reminder off for good, as its switch in Settings does. */
   onDisable?: () => void
 }) {
-  const { t } = useTranslation(['composer', 'common'])
+  const { t } = useTranslation('composer')
+  const { t: tCommon } = useTranslation('common')
   const tokenUnit = useTokenUnit()
+  const amount = tokens(used, tokenUnit)
+  const title = t(estimate ? 'usage.cache.noticeLikely' : 'usage.cache.notice')
+  const costKey = estimate ? 'usage.cache.noticeCostLikely' : 'usage.cache.noticeCost'
+  const num = { num: <b /> }
   return (
-    <motion.div
-      role="status"
-      initial={{ opacity: 0, y: 6 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={fadeExit}
-      transition={glide}
-      className="kettu-cache-notice"
-    >
-      <Glyph icon={Timer02Icon} className="mt-0.5 size-4 shrink-0 text-warning" />
-      <div className="min-w-0 flex-1">
-        <b>{t(estimate ? 'usage.cache.noticeLikely' : 'usage.cache.notice')}</b>
-        <p>
-          {t(estimate ? 'usage.cache.ifExpired' : 'usage.cache.costExpired', {
-            tokens: tokens(used, tokenUnit),
-          })}
-        </p>
-        {onDisable && (
-          <div className="kettu-cache-notice__actions">
-            <Button variant="ghost" size="xs" onClick={onDisable}>
-              {t('usage.cache.dontShowAgain')}
-            </Button>
-          </div>
-        )}
-      </div>
-      <Button
-        variant="ghost"
-        size="icon-xs"
-        aria-label={t('common:actions.dismiss')}
-        onClick={onDismiss}
-      >
-        <Glyph icon={Cancel01Icon} />
-      </Button>
-    </motion.div>
+    <StateRow
+      tone="amber"
+      live
+      data-cache-notice=""
+      mark={<Glyph icon={Timer02Icon} size={15} />}
+      title={title}
+      note={
+        <>
+          <span className="ks-cache-row__long">
+            <Trans t={t} i18nKey={costKey} values={{ tokens: amount }} components={num} />
+          </span>
+          <span className="ks-cache-row__short">
+            <Trans
+              t={t}
+              i18nKey="usage.cache.noticeCostShort"
+              values={{ tokens: amount }}
+              components={num}
+            />
+          </span>
+        </>
+      }
+      hint={`${title} · ${plain(t(costKey, { tokens: amount }))}`}
+      actions={
+        <>
+          {onDisable && (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    className="ks-tray-btn ks-tray-btn--ghost ks-cache-row__disable"
+                    onClick={onDisable}
+                  />
+                }
+              >
+                {t('usage.cache.dontShowAgain')}
+              </TooltipTrigger>
+              <TooltipContent>{t('usage.cache.dontShowAgainHint')}</TooltipContent>
+            </Tooltip>
+          )}
+          <DismissButton label={tCommon('actions.dismiss')} onClick={onDismiss} />
+        </>
+      }
+    />
   )
 }
 
 /**
- * Opt-in post-turn pop over the composer's top edge when measured prompt cache hits drop sharply
- * compared to the prior comparable turn. Reuses the existing cache-notice styling and only shows
- * verifiable reasons and extra cost when backed by observed facts or confirmed model pricing.
+ * Opt-in row in the same place after a turn whose measured prompt cache hits dropped sharply
+ * compared to the prior comparable turn. It only names a reason or an extra cost when observed
+ * facts or confirmed model pricing back it.
  */
 export function CacheDropNotice({
   drop,
@@ -86,52 +106,52 @@ export function CacheDropNotice({
   drop: PromptCacheDrop
   onDismiss: () => void
 }) {
-  const { t } = useTranslation(['composer', 'common'])
+  const { t } = useTranslation('composer')
+  const { t: tCommon } = useTranslation('common')
   const tokenUnit = useTokenUnit()
   const before = Math.round(drop.baselineShare * 100)
   const after = Math.round(drop.currentShare * 100)
-  const details: string[] = []
+  const parts = [
+    t('usage.cache.dropNotice.change', {
+      before,
+      after,
+      cached: tokens(drop.currentCacheRead, tokenUnit),
+      total: tokens(drop.currentTotalInput, tokenUnit),
+    }),
+  ]
   if (drop.reason !== null) {
-    details.push(t(`usage.cache.dropNotice.reasons.${drop.reason}`))
+    parts.push(t(`usage.cache.dropNotice.reasons.${drop.reason}`))
   }
   if (drop.extraCostUsd !== null) {
-    details.push(t('usage.cache.dropNotice.extraCost', { cost: usd(drop.extraCostUsd) }))
+    parts.push(t('usage.cache.dropNotice.extraCost', { cost: usd(drop.extraCostUsd) }))
   }
+  const title = t('usage.cache.dropNotice.title')
+  const note = parts.join(' · ')
   return (
-    <motion.div
-      role="status"
-      initial={{ opacity: 0, y: 6 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={fadeExit}
-      transition={glide}
-      className="kettu-cache-notice"
-    >
-      <Glyph
-        icon={drop.reason === 'expired' ? Timer02Icon : Database02Icon}
-        className="mt-0.5 size-4 shrink-0 text-warning"
-      />
-      <div className="min-w-0 flex-1">
-        <b>{t('usage.cache.dropNotice.title')}</b>
-        <p className="tabular">
-          {t('usage.cache.dropNotice.change', {
-            before,
-            after,
-            cached: tokens(drop.currentCacheRead, tokenUnit),
-            total: tokens(drop.currentTotalInput, tokenUnit),
-          })}
-        </p>
-        {details.length > 0 && <p className="mt-0.5 tabular">{details.join(' · ')}</p>}
-      </div>
-      <Button
-        variant="ghost"
-        size="icon-xs"
-        aria-label={t('common:actions.dismiss')}
-        onClick={onDismiss}
-      >
-        <Glyph icon={Cancel01Icon} />
-      </Button>
-    </motion.div>
+    <StateRow
+      tone="amber"
+      live
+      data-cache-drop-notice=""
+      mark={<Glyph icon={drop.reason === 'expired' ? Timer02Icon : Database02Icon} size={15} />}
+      title={title}
+      note={<span className="tabular">{note}</span>}
+      hint={`${title} · ${note}`}
+      actions={<DismissButton label={tCommon('actions.dismiss')} onClick={onDismiss} />}
+    />
   )
+}
+
+function DismissButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button type="button" className="ks-ibtn" aria-label={label} onClick={onClick}>
+      <Glyph icon={Cancel01Icon} size={13} />
+    </button>
+  )
+}
+
+/** A translated line without its markup tags, for a tooltip. */
+function plain(text: string): string {
+  return text.replace(/<\/?[a-z]+>/g, '')
 }
 
 /**

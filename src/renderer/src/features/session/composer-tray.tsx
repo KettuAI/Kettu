@@ -39,6 +39,8 @@ export interface ComposerTrayStashProps {
 type TrayProps = {
   /** The session's state row, the tray's topmost. */
   state?: ReactNode
+  /** A notice about the message being written, such as an expired prompt cache: the bottom row. */
+  notice?: ReactNode
   /** Called before opening a tray panel so an adjacent queue fan closes first. */
   onBeforeOpen?: () => void
   /** Imperative close handle so fanning the queue open closes any open tray panel. */
@@ -67,13 +69,14 @@ type TrayProps = {
 )
 
 /**
- * The rows in the composer's tray above the input, from the bottom up: stash, inter-session
- * waiting tasks, Swarm worker banner, who is operating or background work, SSH forwards, and the
- * session's state. One kind opens at a time; the tray then grows upward over the thread at the
- * height it had at rest, so the input never moves. Collapse, Esc or a click outside closes it.
+ * The rows in the composer's tray above the input, from the bottom up: a notice about the message
+ * being written, stash, inter-session waiting tasks, Swarm worker banner, who is operating or
+ * background work, SSH forwards, and the session's state. One kind opens at a time; the tray then
+ * grows upward over the thread at the height it had at rest, so the input never moves. Collapse,
+ * Esc or a click outside closes it.
  */
 export function ComposerTray(props: TrayProps) {
-  const { state, onBeforeOpen, closeRef } = props
+  const { state, notice, onBeforeOpen, closeRef } = props
   const session = props.alone ? (props.session ?? null) : props.session
   const pane = usePane()
   const focused = pane?.focused ?? true
@@ -305,6 +308,7 @@ export function ComposerTray(props: TrayProps) {
             maxListHeight={open === 'stash' ? listMax : null}
           />
         )}
+        {notice}
       </div>
     </div>
   )

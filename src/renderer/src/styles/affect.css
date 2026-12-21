@@ -11862,7 +11862,8 @@ body[data-composer-menu-open] .kettu-toasts {
     opacity var(--duration-fast) var(--ease-standard),
     visibility 0s;
 }
-/* A message started on an expired prompt cache: a pop over the composer's top edge, at the right,
+/* A notice that needs an answer before the next message (an unreachable provider, a pending
+   provider switch, an untrusted Gemini folder): a pop over the composer's top edge, at the right,
    over the end of the thread so nothing moves. */
 .kettu-cache-notice {
   position: absolute;
@@ -11889,11 +11890,6 @@ body[data-composer-menu-open] .kettu-toasts {
   font-size: var(--text-small);
   line-height: 1.5;
   color: var(--composer-muted);
-}
-.kettu-cache-notice__actions {
-  display: flex;
-  gap: calc(2px * var(--spacing-scale));
-  margin: 4px 0 -4px -8px;
 }
 /* 主输入框正文（含占位提示）与会话正文统一使用 --thread-prose-size，避免发送前后字号跳变。 */
 .kettu-prompt {

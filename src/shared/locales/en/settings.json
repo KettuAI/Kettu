@@ -346,9 +346,9 @@
       "keywords": "composer stop cancel interrupt restore attachments images files refill"
     },
     "promptCacheExpiryNotice": {
-      "name": "Prompt cache expiration reminder banner",
-      "description": "Show a reminder banner above the composer when starting a message after the prompt cache has expired. Turn off to stop the popup; the cache status indicator in the footer remains visible.",
-      "keywords": "prompt cache expired expiration reminder banner notice popup composer quiet mute"
+      "name": "Prompt cache expiration reminder",
+      "description": "Show a reminder row in the tray above the composer when starting a message after the prompt cache has expired, with what sending it reads again. Turn off to hide it; the cache status in the footer stays visible.",
+      "keywords": "prompt cache expired expiration reminder notice tray composer quiet mute"
     },
     "autoSwitchAccountOnLimit": {
       "name": "Auto-switch to a same-model backup account on limit",

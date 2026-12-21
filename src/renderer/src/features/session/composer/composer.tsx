@@ -320,6 +320,7 @@ const ComposerQueueSlot = memo(function ComposerQueueSlot({
 const ComposerTopTray = memo(function ComposerTopTray({
   sessionId,
   state,
+  notice,
   agentId,
   hostId,
   showComputer,
@@ -331,6 +332,7 @@ const ComposerTopTray = memo(function ComposerTopTray({
 }: {
   sessionId: string
   state?: ReactNode
+  notice?: ReactNode
   agentId: AgentId
   hostId: string | null
   showComputer: boolean
@@ -364,6 +366,7 @@ const ComposerTopTray = memo(function ComposerTopTray({
     <ComposerTray
       key={sessionId}
       state={state}
+      notice={notice}
       session={session}
       agentId={agentId}
       hostId={hostId}
@@ -400,10 +403,14 @@ const SwarmWorkerModelSlot = memo(function SwarmWorkerModelSlot({
   )
 })
 
-const ComposerNotices = memo(function ComposerNotices({
+/**
+ * The prompt cache notices, as the tray's bottom row: an expired cache once a message is started
+ * on it, or a sharp drop in measured cache hits after a turn. Neither shows while another notice
+ * stands over the composer.
+ */
+const ComposerCacheRow = memo(function ComposerCacheRow({
   sessionId,
   agentId,
-  folder,
   isSwarmWorker,
   activeRunning,
   starting,
@@ -413,25 +420,10 @@ const ComposerNotices = memo(function ComposerNotices({
   activeDelegate,
   config,
   agentAccount,
-  geminiTrustPrompt,
-  geminiTrustModeName,
-  trustingGeminiFolder,
-  onTrustGeminiFolder,
-  onDismissGeminiTrust,
-  activeProviderDown,
-  effectiveProviderModel,
-  retryingDown,
-  onRetryProviderDown,
-  onSwitchModelFromProviderDown,
-  onDismissProviderDown,
-  shownProviderSwitch,
-  currentProviderLabel,
-  onUndoProviderSwitch,
-  onDismissProviderSwitch,
+  blocked,
 }: {
   sessionId: string
   agentId: AgentId
-  folder: string
   isSwarmWorker: boolean
   activeRunning: boolean
   starting: boolean
@@ -441,21 +433,8 @@ const ComposerNotices = memo(function ComposerNotices({
   activeDelegate: boolean
   config: readonly ConfigOption[]
   agentAccount: AgentAccount | null
-  geminiTrustPrompt: { optionId: string; value: string | boolean } | null
-  geminiTrustModeName: string
-  trustingGeminiFolder: boolean
-  onTrustGeminiFolder: () => void
-  onDismissGeminiTrust: () => void
-  activeProviderDown: ProviderDownNoticeState | null
-  effectiveProviderModel: string | null
-  retryingDown: boolean
-  onRetryProviderDown: () => void
-  onSwitchModelFromProviderDown: (down: ProviderDownNoticeState) => void
-  onDismissProviderDown: (down: ProviderDownNoticeState) => void
-  shownProviderSwitch: PendingProviderSwitch | null
-  currentProviderLabel: string
-  onUndoProviderSwitch: () => void
-  onDismissProviderSwitch: () => void
+  /** Another notice stands over the composer, which takes precedence. */
+  blocked: boolean
 }) {
   // The cache write the notice was closed for, so it stays closed until the next one expires.
   const [noticeClosedFor, setNoticeClosedFor] = useState<number | null>(null)
@@ -468,6 +447,7 @@ const ComposerNotices = memo(function ComposerNotices({
     (s) => s.settings.thread.promptCacheDropNotice ?? DEFAULT_SETTINGS.thread.promptCacheDropNotice,
   )
   const canShowCacheNotices =
+    !blocked &&
     !isSwarmWorker &&
     !activeRunning &&
     !starting &&
@@ -519,6 +499,73 @@ const ComposerNotices = memo(function ComposerNotices({
       noticeKey: cacheDropKey,
     })
 
+  if (cacheNoticeShown && timed) {
+    return (
+      <CacheNotice
+        estimate={timed.estimate}
+        used={reread}
+        onDismiss={() => setNoticeClosedFor(timed.lastRequestAt)}
+        onDisable={() => {
+          setNoticeClosedFor(timed.lastRequestAt)
+          void useSettingsStore
+            .getState()
+            .update({ thread: { promptCacheExpiryNotice: false } })
+            .catch(() => {})
+        }}
+      />
+    )
+  }
+  if (cacheDropNoticeShown && cacheDrop && cacheDropKey) {
+    return (
+      <CacheDropNotice
+        key={cacheDropKey}
+        drop={cacheDrop}
+        onDismiss={() => setDropClosedFor(cacheDropKey)}
+      />
+    )
+  }
+  return null
+})
+
+const ComposerNotices = memo(function ComposerNotices({
+  sessionId,
+  agentId,
+  folder,
+  geminiTrustPrompt,
+  geminiTrustModeName,
+  trustingGeminiFolder,
+  onTrustGeminiFolder,
+  onDismissGeminiTrust,
+  activeProviderDown,
+  effectiveProviderModel,
+  retryingDown,
+  onRetryProviderDown,
+  onSwitchModelFromProviderDown,
+  onDismissProviderDown,
+  shownProviderSwitch,
+  currentProviderLabel,
+  onUndoProviderSwitch,
+  onDismissProviderSwitch,
+}: {
+  sessionId: string
+  agentId: AgentId
+  folder: string
+  geminiTrustPrompt: { optionId: string; value: string | boolean } | null
+  geminiTrustModeName: string
+  trustingGeminiFolder: boolean
+  onTrustGeminiFolder: () => void
+  onDismissGeminiTrust: () => void
+  activeProviderDown: ProviderDownNoticeState | null
+  effectiveProviderModel: string | null
+  retryingDown: boolean
+  onRetryProviderDown: () => void
+  onSwitchModelFromProviderDown: (down: ProviderDownNoticeState) => void
+  onDismissProviderDown: (down: ProviderDownNoticeState) => void
+  shownProviderSwitch: PendingProviderSwitch | null
+  currentProviderLabel: string
+  onUndoProviderSwitch: () => void
+  onDismissProviderSwitch: () => void
+}) {
   return (
     <AnimatePresence initial={false}>
       {geminiTrustPrompt && harnessOf(agentId) === 'gemini' ? (
@@ -547,26 +594,6 @@ const ComposerNotices = memo(function ComposerNotices({
           currentProviderName={currentProviderLabel}
           onUndo={onUndoProviderSwitch}
           onDismiss={onDismissProviderSwitch}
-        />
-      ) : cacheNoticeShown && timed ? (
-        <CacheNotice
-          key="cache-notice"
-          estimate={timed.estimate}
-          used={reread}
-          onDismiss={() => setNoticeClosedFor(timed.lastRequestAt)}
-          onDisable={() => {
-            setNoticeClosedFor(timed.lastRequestAt)
-            void useSettingsStore
-              .getState()
-              .update({ thread: { promptCacheExpiryNotice: false } })
-              .catch(() => {})
-          }}
-        />
-      ) : cacheDropNoticeShown && cacheDrop && cacheDropKey ? (
-        <CacheDropNotice
-          key={cacheDropKey}
-          drop={cacheDrop}
-          onDismiss={() => setDropClosedFor(cacheDropKey)}
         />
       ) : null}
     </AnimatePresence>
@@ -3147,6 +3174,42 @@ function ComposerInner({
   const closeTrayRef = useRef<(() => void) | null>(null)
   const closeQueueFan = useCallback(() => closeQueueRef.current?.(), [])
   const closeTray = useCallback(() => closeTrayRef.current?.(), [])
+  const otherNoticeShown =
+    (geminiTrustPrompt !== null && harnessOf(session.agentId) === 'gemini') ||
+    activeProviderDown !== null ||
+    shownProviderSwitch !== null
+  const cacheRow = useMemo(
+    () => (
+      <ComposerCacheRow
+        sessionId={sessionId}
+        agentId={session.agentId}
+        isSwarmWorker={isSwarmWorker}
+        activeRunning={activeRunning}
+        starting={starting}
+        holdsMessage={holdsMessage}
+        hasPendingSwitch={pending !== null}
+        mustSwitch={mustSwitch}
+        activeDelegate={activeDelegate !== null}
+        config={session.config}
+        agentAccount={agentInfo.account}
+        blocked={otherNoticeShown}
+      />
+    ),
+    [
+      sessionId,
+      session.agentId,
+      isSwarmWorker,
+      activeRunning,
+      starting,
+      holdsMessage,
+      pending,
+      mustSwitch,
+      activeDelegate,
+      session.config,
+      agentInfo.account,
+      otherNoticeShown,
+    ],
+  )
   const topTray = useMemo(
     () => (
       <>
@@ -3165,6 +3228,7 @@ function ComposerInner({
         <ComposerTopTray
           sessionId={sessionId}
           state={trayState}
+          notice={cacheRow}
           agentId={trayAgentId}
           hostId={trayHostId}
           showComputer={trayShowComputer}
@@ -3181,6 +3245,7 @@ function ComposerInner({
       tSession,
       sessionId,
       trayState,
+      cacheRow,
       trayAgentId,
       trayHostId,
       trayShowComputer,
@@ -3278,15 +3343,6 @@ function ComposerInner({
         sessionId={sessionId}
         agentId={session.agentId}
         folder={folder}
-        isSwarmWorker={isSwarmWorker}
-        activeRunning={activeRunning}
-        starting={starting}
-        holdsMessage={holdsMessage}
-        hasPendingSwitch={pending !== null}
-        mustSwitch={mustSwitch}
-        activeDelegate={activeDelegate !== null}
-        config={session.config}
-        agentAccount={agentInfo.account}
         geminiTrustPrompt={geminiTrustPrompt}
         geminiTrustModeName={geminiTrustModeName}
         trustingGeminiFolder={trustingGeminiFolder}

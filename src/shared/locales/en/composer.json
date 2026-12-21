@@ -251,6 +251,10 @@
       "notice": "Prompt cache expired",
       "noticeLikely": "Prompt cache probably expired",
       "dontShowAgain": "Don’t show again",
+      "dontShowAgainHint": "Never remind me · Turn it back on in Settings › Conversation",
+      "noticeCost": "The next message reads about <num>{{tokens}}</num> tokens again at full price",
+      "noticeCostLikely": "If it has expired, the next message reads about <num>{{tokens}}</num> tokens again at full price",
+      "noticeCostShort": "Next message rereads ~<num>{{tokens}}</num>",
       "costExpired": "The next message reads about {{tokens}} tokens again at full price.",
       "ifExpired": "If it has expired, the next message reads about {{tokens}} tokens again at full price.",
       "button": "Prompt cache: {{time}}",
@@ -275,7 +279,7 @@
       "uncachedInput": "Uncached input",
       "dropNotice": {
         "title": "Prompt cache hit dropped",
-        "change": "{{before}}% → {{after}}% ({{cached}} of {{total}} input tokens cached).",
+        "change": "{{before}}% → {{after}}% ({{cached}} of {{total}} input tokens cached)",
         "extraCost": "~{{cost}} extra at API prices",
         "reasons": {
           "model_changed": "Model changed",
