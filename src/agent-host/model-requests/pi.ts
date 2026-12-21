@@ -678,7 +678,7 @@ export function piModelRequests(deps: {
     const env = await deps.env(target.agentId)
     const folders = await piFolders(env, deps.platform, deps.home, target.configDir)
     const realCwd = target.cwd ? await realpath(target.cwd).catch(() => target.cwd) : null
-    const file = await findSessionFile(folders, realCwd, target.acpSessionId)
+    const file = await findSessionFile(folders, realCwd, target.acpSessionId, null, deps.platform)
     if (!file) return null
     found.delete(cacheKey)
     found.set(cacheKey, file)

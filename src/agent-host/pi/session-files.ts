@@ -10,6 +10,7 @@ import path from 'node:path'
 import { getEnv, type Env } from '../find-command'
 import type { Platform } from '@shared/platform'
 import type { ListedSession } from '../connection'
+import { normalizeLocalPath, pathKey, samePath } from '../paths'
 import { titleWithoutAhead, withoutAhead } from '../session-updates'
 import type { PiEntry } from './protocol'
 
@@ -129,14 +130,91 @@ async function placed(
   return { sessions: { dir: p.join(agentDir, 'sessions'), byFolder: true }, adapterMap }
 }
 
+function stripWindowsExtendedPrefix(value: string): string {
+  if (/^\\\\\?\\UNC\\/i.test(value)) return `\\\\${value.slice(8)}`
+  if (value.startsWith('\\\\?\\')) return value.slice(4)
+  return value
+}
+
+function trimTrailingSeparators(value: string, platform: Platform): string {
+  const p = pathModule(platform)
+  const root = p.parse(value).root
+  let end = value.length
+  while (end > root.length && (value[end - 1] === p.sep || value[end - 1] === '/')) end--
+  return value.slice(0, end)
+}
+
+function normalizeCwdForFolder(cwd: string, platform: Platform): string {
+  const local = normalizeLocalPath(cwd, platform)
+  const p = pathModule(platform)
+  if (platform === 'win32') {
+    const plain = stripWindowsExtendedPrefix(local).replace(/\//g, '\\')
+    const normalized =
+      /^[A-Za-z]:\\/.test(plain) || plain.startsWith('\\\\') ? p.normalize(plain) : p.resolve(plain)
+    return trimTrailingSeparators(normalized, platform)
+  }
+  const normalized = p.isAbsolute(local) ? p.normalize(local) : p.resolve(local)
+  return trimTrailingSeparators(normalized, platform)
+}
+
+async function existingBucketName(sessionsDir: string, target: string): Promise<string | null> {
+  const targetLower = target.toLowerCase()
+  let fallback: string | null = null
+  try {
+    const entries = await readdir(sessionsDir, { withFileTypes: true })
+    for (const entry of entries) {
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+      if (entry.name === target) return entry.name
+      if (fallback === null && entry.name.toLowerCase() === targetLower) {
+        fallback = entry.name
+      }
+    }
+  } catch {
+    return null
+  }
+  return fallback
+}
+
+async function sessionBucketDirs(
+  sessionsDir: string,
+  cwd: string,
+  platform: Platform,
+): Promise<string[]> {
+  const target = folderName(normalizeCwdForFolder(cwd, platform))
+  if (platform !== 'win32') {
+    return [path.join(sessionsDir, target)]
+  }
+  const targetLower = target.toLowerCase()
+  const matched: string[] = []
+  try {
+    const entries = await readdir(sessionsDir, { withFileTypes: true })
+    for (const entry of entries) {
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+      if (entry.name.toLowerCase() === targetLower) {
+        matched.push(path.join(sessionsDir, entry.name))
+      }
+    }
+  } catch {
+    // Missing or unreadable sessions folder falls back to the direct candidate below.
+  }
+  return matched.length > 0 ? matched : [path.join(sessionsDir, target)]
+}
+
 /**
  * The folder pi keeps `cwd`'s sessions in by the user's own environment and settings, which Kettu
  * passes as `--session-dir`: a project's `.pi/settings.json` would otherwise move them into the
  * repository, even in a folder pi does not trust.
  */
 export async function piSessionDir(env: Env, platform: Platform, cwd: string): Promise<string> {
+  const p = pathModule(platform)
   const { sessions } = await placed(env, platform)
-  return sessions.byFolder ? path.join(sessions.dir, folderName(path.resolve(cwd))) : sessions.dir
+  if (!sessions.byFolder) return sessions.dir
+  const target = folderName(normalizeCwdForFolder(cwd, platform))
+  if (platform === 'win32') {
+    const existing = await existingBucketName(sessions.dir, target)
+    if (existing) return p.join(sessions.dir, existing)
+  }
+  return p.join(sessions.dir, target)
 }
 
 async function sessionDirSetting(agentDir: string, platform: Platform): Promise<string | null> {
@@ -224,8 +302,7 @@ export async function readSessionHeader(file: string): Promise<PiSessionHeader |
 
 function canonicalForCompare(target: string, platform: Platform): string {
   const p = pathModule(platform)
-  const resolved = p.resolve(target)
-  return platform === 'win32' ? resolved.toLowerCase() : resolved
+  return pathKey(p.resolve(normalizeLocalPath(target, platform)), platform)
 }
 
 function isPathInside(candidate: string, root: string, platform: Platform): boolean {
@@ -423,15 +500,17 @@ export async function findSessionFile(
   cwd: string | null,
   sessionId: string,
   known: string | null = null,
+  platform: Platform = process.platform,
 ): Promise<string | null> {
-  const own = cwd === null ? [] : [path.join(folders.sessions, folderName(cwd))]
+  const own = cwd === null ? [] : await sessionBucketDirs(folders.sessions, cwd, platform)
   const first = [...new Set([...(known ? [known] : []), ...own, folders.sessions])]
   for (const dir of first) {
     const file = await findIn(dir, sessionId)
     if (file) return file
   }
+  const seen = new Set(first)
   for (const dir of await subfolders(folders.sessions)) {
-    if (first.includes(dir)) continue
+    if (seen.has(dir)) continue
     const file = await findIn(dir, sessionId)
     if (file) return file
   }
@@ -500,9 +579,13 @@ function lastTime(lines: readonly string[]): string | null {
   return null
 }
 
-async function describe(file: string, cwd: string): Promise<ListedSession | null> {
+async function describe(
+  file: string,
+  cwd: string,
+  platform: Platform,
+): Promise<ListedSession | null> {
   const header = parseHeader(await readHead(file))
-  if (!header || header.cwd !== cwd) return null
+  if (!header || !header.cwd || !cwd || !samePath(header.cwd, cwd, platform)) return null
   let title: string | null = null
   let updatedAt: string | null = null
   try {
@@ -530,18 +613,14 @@ export async function listSessionFiles(
   folders: PiFolders,
   cwd: string,
   known: string | null = null,
+  platform: Platform = process.platform,
 ): Promise<ListedSession[]> {
-  const dirs = [
-    ...new Set([
-      ...(known ? [known] : []),
-      path.join(folders.sessions, folderName(cwd)),
-      folders.sessions,
-    ]),
-  ]
+  const own = await sessionBucketDirs(folders.sessions, cwd, platform)
+  const dirs = [...new Set([...(known ? [known] : []), ...own, folders.sessions])]
   const files = (await Promise.all(dirs.map(jsonlFiles))).flat()
   const listed = new Map<string, ListedSession>()
   for (const file of files) {
-    const session = await describe(file, cwd)
+    const session = await describe(file, cwd, platform)
     if (session && !listed.has(session.sessionId)) listed.set(session.sessionId, session)
   }
   return [...listed.values()].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
