@@ -158,6 +158,8 @@ export function CornerControls() {
 export function CornerDragHole() {
   const [rect, setRect] = useState<DOMRect | null>(null)
   const fullScreen = useWindowFullScreen()
+  const sidebarStyle = useSettingsStore((s) => s.settings.appearance.sidebarStyle)
+  const zoom = useSettingsStore((s) => s.settings.appearance.zoom)
   useLayoutEffect(() => {
     const tools = document.querySelector('.ui-as-corner__tools')
     if (!tools) return
@@ -181,7 +183,7 @@ export function CornerDragHole() {
       observer.disconnect()
       window.removeEventListener('resize', update)
     }
-  }, [fullScreen])
+  }, [fullScreen, sidebarStyle, zoom])
   if (!rect || rect.width === 0) return null
   return (
     <div

@@ -1,5 +1,11 @@
 // Where the window controls sit, level with the renderer's chrome: its --top-bar, --sheet-gap and
 // --title-bar in globals.css, which these must match.
+import {
+  ACTIVITY_TRAFFIC_LIGHT_X,
+  CLASSIC_TRAFFIC_LIGHT_X,
+  DEFAULT_SIDEBAR_STYLE,
+  type SidebarStyle,
+} from '@shared/sidebar-style'
 
 // macOS: the top bar, inside its sheet's edge below the desk at the window's top edge.
 const TOP_BAR_HEIGHT = 52
@@ -21,16 +27,44 @@ export interface TitleBarOverlayOptions {
   height: number
 }
 
+export interface TrafficLightPosition {
+  x: number
+  y: number
+}
+
+export interface TrafficLightWindowLike {
+  setWindowButtonPosition(position: TrafficLightPosition | null): void
+}
+
 /**
  * The page zoom scales the top bar and the gap above it but not the traffic lights, so they move
- * to stay level with the bar's centre: { x: 20, y: 29 } at 100%. The renderer leaves them their
- * unzoomed width (--traffic-lights).
+ * to stay level with the bar's centre: { x: 20, y: 29 } in Classic mode and { x: 64, y: 29 } in
+ * Activity bar mode at 100%. The renderer leaves them their unzoomed width (--traffic-lights).
  */
-export function trafficLightPosition(zoom: number): { x: number; y: number } {
+export function trafficLightPosition(
+  zoom: number,
+  sidebarStyle: SidebarStyle = DEFAULT_SIDEBAR_STYLE,
+): TrafficLightPosition {
+  const baseX = sidebarStyle === 'activity' ? ACTIVITY_TRAFFIC_LIGHT_X : CLASSIC_TRAFFIC_LIGHT_X
   return {
-    x: Math.round(20 * zoom),
+    x: Math.round(baseX * zoom),
     y: Math.round((SHEET_GAP + SHEET_EDGE + TOP_BAR_HEIGHT / 2) * zoom - TRAFFIC_LIGHTS_HEIGHT / 2),
   }
+}
+
+/** Updates native macOS traffic-light positions across open main windows; no-op on other platforms. */
+export function syncTrafficLightPositions(
+  windows: Iterable<TrafficLightWindowLike>,
+  zoom: number,
+  sidebarStyle: SidebarStyle,
+  platform: NodeJS.Platform = process.platform,
+): TrafficLightPosition | null {
+  if (platform !== 'darwin') return null
+  const position = trafficLightPosition(zoom, sidebarStyle)
+  for (const window of windows) {
+    window.setWindowButtonPosition(position)
+  }
+  return position
 }
 
 /** The title bar overlay's height in window pixels: the band's, which the zoom scales. */

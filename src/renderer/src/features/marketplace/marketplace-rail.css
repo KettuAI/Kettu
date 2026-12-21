@@ -542,10 +542,23 @@
   }
 }
 
-/* macOS top-left corner controls clearance when the app sidebar is collapsed or narrow */
+/* macOS top-left corner controls clearance when the app sidebar is collapsed, peeking, or narrow */
 .ui-as-app[data-chrome='mac'][data-collapsed] .mk4-rail,
-.ui-as-app[data-chrome='mac'][data-collapsed] .mk4-rail[data-compact] {
+.ui-as-app[data-chrome='mac'][data-collapsed] .mk4-rail[data-compact],
+.ui-as-app[data-chrome='mac'][data-peek] .mk4-rail,
+.ui-as-app[data-chrome='mac'][data-peek] .mk4-rail[data-compact] {
   padding-top: 56px;
+}
+
+/* When the Marketplace rail itself is compact (52 px) while the Activity bar panel is collapsed,
+   the corner controls reach over the scroll pane, so clear the page heading below their row. */
+.ui-as-app[data-chrome='mac'][data-sidebar-style='activity']:not(.kettu-band):is(
+    [data-collapsed],
+    [data-peek]
+  )
+  .k-mkt-shell:has(> .mk4-rail[data-compact])
+  :is(.k-mkt-page, .k-mkt-page[data-width='list']) {
+  padding-top: 58px;
 }
 
 @container ui-as (max-width: 759px) {
