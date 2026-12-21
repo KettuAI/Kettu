@@ -28687,4 +28687,572 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(multiOlderHost).not.toContain('unsettle')
     })
   })
+
+  describe('marketplace store checkAllUpdates stale-response guards (#8405)', () => {
+    const makeInstalledPlugin = (
+      id: string,
+      title: string,
+      overrides: Partial<import('@shared/plugins').InstalledKettuPlugin> = {},
+    ): import('@shared/plugins').InstalledKettuPlugin => ({
+      id,
+      source: { kind: 'kettu', id: `listing-${id}` },
+      development: false,
+      enabled: true,
+      installedAt: 1_000,
+      updatedAt: 1_000,
+      revision: '1.0.0',
+      origin: `@kettu/${id}`,
+      contents: {
+        name: id,
+        title,
+        description: `${title} description`,
+        version: '1.0.0',
+        author: 'kettu',
+        homepage: null,
+        repository: null,
+        license: 'MIT',
+        titles: {},
+        descriptions: {},
+        kettu: null,
+        icon: null,
+        skills: [],
+        servers: [],
+        commands: [],
+        roles: [],
+        workflows: [],
+        themes: [],
+        templates: [],
+        script: null,
+        permissions: [],
+        events: [],
+        settings: [],
+        tools: [],
+        views: [],
+        mentions: [],
+        links: [],
+        hooks: false,
+        warnings: [],
+      },
+      kept: { skills: [], servers: [], workflows: [] },
+      previous: null,
+      held: null,
+      updateError: null,
+      ...overrides,
+    })
+
+    const makeSkillUpdate = (
+      id: string,
+      hasUpdate: boolean,
+      latest: string | null = hasUpdate ? '2.0.0' : '1.0.0',
+    ): import('@shared/marketplace').SkillUpdateInfo => ({
+      id,
+      current: '1.0.0',
+      latest,
+      hasUpdate,
+    })
+
+    const emptyCommunityInstalled = (): import('@shared/market-community').CommunityInstalled => ({
+      plugins: [],
+      standings: {},
+    })
+
+    it('writes fresh plugins and clears pluginsError when no concurrent mutation occurs during checkAllUpdates', async () => {
+      const marketMod = await import('./marketplace')
+      const pluginA = makeInstalledPlugin('plugin-a', 'Alpha')
+      const pluginAWithUpdate = makeInstalledPlugin('plugin-a', 'Alpha', {
+        availableUpdate: { version: '1.1.0', revision: '1.1.0', foundAt: 2_000 },
+      })
+
+      let listCalls = 0
+      const request = vi.fn((method: string) => {
+        if (method === 'plugins.list') {
+          listCalls++
+          return listCalls === 1
+            ? Promise.reject(new Error('transient read error'))
+            : Promise.resolve({ plugins: [pluginA] })
+        }
+        if (method === 'plugins.checkUpdates') {
+          return Promise.resolve({ plugins: [pluginAWithUpdate] })
+        }
+        if (method === 'market.communityInstalled') {
+          return Promise.resolve(emptyCommunityInstalled())
+        }
+        if (method === 'market.checkSkillUpdates') {
+          return Promise.resolve({ updates: {} })
+        }
+        if (method === 'market.skillUsage') {
+          return Promise.resolve({ trackedSince: 100, usage: {}, recentUpdates: [] })
+        }
+        return Promise.resolve(undefined)
+      })
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      await store.getState().loadPlugins()
+      expect(store.getState().pluginsError).toBe('transient read error')
+
+      await store.getState().checkAllUpdates()
+      expect(store.getState().plugins).toEqual([pluginAWithUpdate])
+      expect(store.getState().pluginsError).toBeNull()
+      expect(store.getState().checkingUpdates).toBe(false)
+    })
+
+    it('does not let stale checkAllUpdates overwrite putPlugin mutations (toggle or install) made while in flight', async () => {
+      const marketMod = await import('./marketplace')
+      const pluginA = makeInstalledPlugin('plugin-a', 'Alpha', { enabled: true })
+      const pluginADisabled = makeInstalledPlugin('plugin-a', 'Alpha', { enabled: false })
+      const pluginB = makeInstalledPlugin('plugin-b', 'Beta', { enabled: true })
+      const checkDeferred = deferred<{
+        plugins: import('@shared/plugins').InstalledKettuPlugin[]
+      }>()
+
+      const request = vi.fn((method: string) => {
+        if (method === 'plugins.checkUpdates') return checkDeferred.promise
+        if (method === 'market.communityInstalled') {
+          return Promise.resolve(emptyCommunityInstalled())
+        }
+        if (method === 'market.checkSkillUpdates') {
+          return Promise.resolve({ updates: {} })
+        }
+        if (method === 'market.skillUsage') {
+          return Promise.resolve({ trackedSince: 100, usage: {}, recentUpdates: [] })
+        }
+        return Promise.resolve(undefined)
+      })
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      store.getState().putPlugin(pluginA)
+
+      const pendingCheck = store.getState().checkAllUpdates()
+      // User disables Alpha and installs Beta while checkAllUpdates() is still waiting.
+      store.getState().putPlugin(pluginADisabled)
+      store.getState().putPlugin(pluginB)
+
+      // Stale snapshot captured before the mutations resolves afterwards.
+      checkDeferred.resolve({ plugins: [pluginA] })
+      await pendingCheck
+
+      expect(store.getState().plugins).toEqual([pluginADisabled, pluginB])
+      expect(store.getState().checkingUpdates).toBe(false)
+    })
+
+    it('does not let stale checkAllUpdates resurrect a plugin removed via removePlugin while in flight', async () => {
+      const marketMod = await import('./marketplace')
+      const pluginA = makeInstalledPlugin('plugin-a', 'Alpha')
+      const pluginB = makeInstalledPlugin('plugin-b', 'Beta')
+      const checkDeferred = deferred<{
+        plugins: import('@shared/plugins').InstalledKettuPlugin[]
+      }>()
+
+      const request = vi.fn((method: string) => {
+        if (method === 'plugins.checkUpdates') return checkDeferred.promise
+        if (method === 'market.communityInstalled') {
+          return Promise.resolve(emptyCommunityInstalled())
+        }
+        if (method === 'market.checkSkillUpdates') {
+          return Promise.resolve({ updates: {} })
+        }
+        if (method === 'market.skillUsage') {
+          return Promise.resolve({ trackedSince: 100, usage: {}, recentUpdates: [] })
+        }
+        return Promise.resolve(undefined)
+      })
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      store.getState().putPlugin(pluginA)
+      store.getState().putPlugin(pluginB)
+
+      const pendingCheck = store.getState().checkAllUpdates()
+      // User uninstalls Alpha while checkAllUpdates() is still running.
+      store.getState().removePlugin('plugin-a')
+      expect(store.getState().plugins).toEqual([pluginB])
+
+      checkDeferred.resolve({ plugins: [pluginA, pluginB] })
+      await pendingCheck
+
+      expect(store.getState().plugins).toEqual([pluginB])
+    })
+
+    it('guards checkAllUpdates against overlapping loadPlugins in every resolution order', async () => {
+      const marketMod = await import('./marketplace')
+      const stalePlugin = makeInstalledPlugin('plugin-a', 'Alpha', { revision: '1.0.0' })
+      const freshPlugin = makeInstalledPlugin('plugin-a', 'Alpha', { revision: '2.0.0' })
+      const newerPlugin = makeInstalledPlugin('plugin-a', 'Alpha', { revision: '3.0.0' })
+
+      // Case 1: loadPlugins starts mid-flight and resolves BEFORE checkAllUpdates resolves.
+      const check1 = deferred<{ plugins: import('@shared/plugins').InstalledKettuPlugin[] }>()
+      const load1 = deferred<{ plugins: import('@shared/plugins').InstalledKettuPlugin[] }>()
+      const request1 = vi.fn((method: string) => {
+        if (method === 'plugins.checkUpdates') return check1.promise
+        if (method === 'plugins.list') return load1.promise
+        if (method === 'market.communityInstalled') {
+          return Promise.resolve(emptyCommunityInstalled())
+        }
+        if (method === 'market.checkSkillUpdates') return Promise.resolve({ updates: {} })
+        if (method === 'market.skillUsage') {
+          return Promise.resolve({ trackedSince: 100, usage: {}, recentUpdates: [] })
+        }
+        return Promise.resolve(undefined)
+      })
+      const store1 = marketMod.createMarketplaceStore(
+        request1 as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      const pendingCheck1 = store1.getState().checkAllUpdates()
+      const pendingLoad1 = store1.getState().loadPlugins()
+      load1.resolve({ plugins: [freshPlugin] })
+      await pendingLoad1
+      expect(store1.getState().plugins).toEqual([freshPlugin])
+
+      check1.resolve({ plugins: [stalePlugin] })
+      await pendingCheck1
+      expect(store1.getState().plugins).toEqual([freshPlugin])
+
+      // Case 2: loadPlugins starts mid-flight and resolves AFTER checkAllUpdates resolves.
+      // checkAllUpdates must neither overwrite nor bump pluginsRead and drop the newer loadPlugins.
+      const check2 = deferred<{ plugins: import('@shared/plugins').InstalledKettuPlugin[] }>()
+      const load2 = deferred<{ plugins: import('@shared/plugins').InstalledKettuPlugin[] }>()
+      const request2 = vi.fn((method: string) => {
+        if (method === 'plugins.checkUpdates') return check2.promise
+        if (method === 'plugins.list') return load2.promise
+        if (method === 'market.communityInstalled') {
+          return Promise.resolve(emptyCommunityInstalled())
+        }
+        if (method === 'market.checkSkillUpdates') return Promise.resolve({ updates: {} })
+        if (method === 'market.skillUsage') {
+          return Promise.resolve({ trackedSince: 100, usage: {}, recentUpdates: [] })
+        }
+        return Promise.resolve(undefined)
+      })
+      const store2 = marketMod.createMarketplaceStore(
+        request2 as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+      store2.getState().putPlugin(freshPlugin)
+
+      const pendingCheck2 = store2.getState().checkAllUpdates()
+      const pendingLoad2 = store2.getState().loadPlugins()
+
+      check2.resolve({ plugins: [stalePlugin] })
+      await pendingCheck2
+      // Stale checkAllUpdates did not overwrite freshPlugin.
+      expect(store2.getState().plugins).toEqual([freshPlugin])
+
+      // Still-in-flight loadPlugins was not invalidated and writes newerPlugin when it resolves.
+      load2.resolve({ plugins: [newerPlugin] })
+      await pendingLoad2
+      expect(store2.getState().plugins).toEqual([newerPlugin])
+
+      // Case 3: an earlier loadPlugins started BEFORE checkAllUpdates must not overwrite checkAllUpdates.
+      const earlyLoad = deferred<{ plugins: import('@shared/plugins').InstalledKettuPlugin[] }>()
+      const check3 = deferred<{ plugins: import('@shared/plugins').InstalledKettuPlugin[] }>()
+      const request3 = vi.fn((method: string) => {
+        if (method === 'plugins.list') return earlyLoad.promise
+        if (method === 'plugins.checkUpdates') return check3.promise
+        if (method === 'market.communityInstalled') {
+          return Promise.resolve(emptyCommunityInstalled())
+        }
+        if (method === 'market.checkSkillUpdates') return Promise.resolve({ updates: {} })
+        if (method === 'market.skillUsage') {
+          return Promise.resolve({ trackedSince: 100, usage: {}, recentUpdates: [] })
+        }
+        return Promise.resolve(undefined)
+      })
+      const store3 = marketMod.createMarketplaceStore(
+        request3 as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      const pendingEarlyLoad = store3.getState().loadPlugins()
+      const pendingCheck3 = store3.getState().checkAllUpdates()
+
+      check3.resolve({ plugins: [newerPlugin] })
+      await pendingCheck3
+      expect(store3.getState().plugins).toEqual([newerPlugin])
+
+      earlyLoad.resolve({ plugins: [stalePlugin] })
+      await pendingEarlyLoad
+      expect(store3.getState().plugins).toEqual([newerPlugin])
+    })
+
+    it('guards checkSkillUpdates and clearSkillUpdate against stale checkAllUpdates responses and preserves loading state', async () => {
+      const marketMod = await import('./marketplace')
+      const fullCheck1 = deferred<import('@shared/marketplace').SkillUpdatesResult>()
+      const targetedCheck = deferred<import('@shared/marketplace').SkillUpdatesResult>()
+      const fullCheck2 = deferred<import('@shared/marketplace').SkillUpdatesResult>()
+      const fullCheck3 = deferred<import('@shared/marketplace').SkillUpdatesResult>()
+      let skillCalls = 0
+
+      const request = vi.fn((method: string, params?: unknown) => {
+        if (method === 'market.checkSkillUpdates') {
+          skillCalls++
+          if (skillCalls === 1) return fullCheck1.promise
+          if (skillCalls === 2) {
+            expect(params).toEqual({ ids: ['skill-a'] })
+            return targetedCheck.promise
+          }
+          if (skillCalls === 3) return fullCheck2.promise
+          return fullCheck3.promise
+        }
+        if (method === 'plugins.checkUpdates') return Promise.resolve({ plugins: [] })
+        if (method === 'market.communityInstalled') {
+          return Promise.resolve(emptyCommunityInstalled())
+        }
+        if (method === 'market.skillUsage') {
+          return Promise.resolve({ trackedSince: 100, usage: {}, recentUpdates: [] })
+        }
+        return Promise.resolve(undefined)
+      })
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      // Start full checkAllUpdates (calls checkSkillUpdates() with no ids).
+      const pendingAll = store.getState().checkAllUpdates()
+      expect(store.getState().skillUpdatesLoading).toBe(true)
+
+      // Mid-flight: user updates/clears skill-c and runs a targeted check on skill-a.
+      store.getState().clearSkillUpdate('skill-c')
+      const pendingTargeted = store.getState().checkSkillUpdates(['skill-a'])
+
+      targetedCheck.resolve({
+        updates: { 'skill-a': makeSkillUpdate('skill-a', false, '2.0.0') },
+      })
+      await pendingTargeted
+
+      // Full check is still in flight, so skillUpdatesLoading stays true.
+      expect(store.getState().skillUpdatesLoading).toBe(true)
+      expect(store.getState().skillUpdates).toEqual({
+        'skill-a': makeSkillUpdate('skill-a', false, '2.0.0'),
+      })
+
+      // Stale full check finishes with old skill-a, fresh skill-b, and stale cleared skill-c.
+      fullCheck1.resolve({
+        updates: {
+          'skill-a': makeSkillUpdate('skill-a', true, '2.0.0'),
+          'skill-b': makeSkillUpdate('skill-b', true, '1.2.0'),
+          'skill-c': makeSkillUpdate('skill-c', true, '3.0.0'),
+        },
+      })
+      await pendingAll
+
+      // Newer targeted skill-a wins, cleared skill-c stays absent, and untouched skill-b applies.
+      expect(store.getState().skillUpdatesLoading).toBe(false)
+      expect(store.getState().skillUpdates).toEqual({
+        'skill-a': makeSkillUpdate('skill-a', false, '2.0.0'),
+        'skill-b': makeSkillUpdate('skill-b', true, '1.2.0'),
+      })
+
+      // Overlapping full checks: newer fullCheck3 resolves before older fullCheck2.
+      const pendingOlderFull = store.getState().checkSkillUpdates()
+      const pendingNewerFull = store.getState().checkSkillUpdates()
+
+      fullCheck3.resolve({
+        updates: { 'skill-b': makeSkillUpdate('skill-b', false, '1.2.0') },
+      })
+      await pendingNewerFull
+      // Older full check is still running, and uninstalled skill-a was pruned by newer full check.
+      expect(store.getState().skillUpdatesLoading).toBe(true)
+      expect(store.getState().skillUpdates).toEqual({
+        'skill-b': makeSkillUpdate('skill-b', false, '1.2.0'),
+      })
+
+      // Stale fullCheck2 resolving late must be discarded completely.
+      fullCheck2.resolve({
+        updates: {
+          'skill-a': makeSkillUpdate('skill-a', true, '2.0.0'),
+          'skill-b': makeSkillUpdate('skill-b', true, '1.2.0'),
+        },
+      })
+      await pendingOlderFull
+      expect(store.getState().skillUpdatesLoading).toBe(false)
+      expect(store.getState().skillUpdates).toEqual({
+        'skill-b': makeSkillUpdate('skill-b', false, '1.2.0'),
+      })
+    })
+
+    it('guards loadSkillUsage, loadCommunityInstalled, loadCommandsAndRoles, loadBuiltinSkills, loadCommunityListing, and setSkillTerminal against stale out-of-order responses', async () => {
+      const marketMod = await import('./marketplace')
+
+      const usage1 = deferred<{
+        trackedSince: number
+        usage: Record<string, number>
+        recentUpdates: import('@shared/marketplace').SkillRecentUpdate[]
+      }>()
+      const usage2 = deferred<{
+        trackedSince: number
+        usage: Record<string, number>
+        recentUpdates: import('@shared/marketplace').SkillRecentUpdate[]
+      }>()
+      const installed1 = deferred<import('@shared/market-community').CommunityInstalled>()
+      const installed2 = deferred<import('@shared/market-community').CommunityInstalled>()
+      const cmdRoles1 = deferred<import('@shared/marketplace').CommandsAndRolesResult>()
+      const cmdRoles2 = deferred<import('@shared/marketplace').CommandsAndRolesResult>()
+      const builtin1 = deferred<{ skills: import('@shared/marketplace').BuiltinSkillInfo[] }>()
+      const builtin2 = deferred<{ skills: import('@shared/marketplace').BuiltinSkillInfo[] }>()
+      const listing1 = deferred<import('@shared/market-community').CommunityListing>()
+      const listing2 = deferred<import('@shared/market-community').CommunityListing>()
+      const skillTermRead = deferred<import('@shared/skill-terminal').SkillTerminalRow[]>()
+      const skillTermWrite = deferred<import('@shared/skill-terminal').SkillTerminalRow[]>()
+
+      let usageCalls = 0
+      let installedCalls = 0
+      let cmdRolesCalls = 0
+      let builtinCalls = 0
+      let listingCalls = 0
+
+      const request = vi.fn((method: string) => {
+        if (method === 'plugins.checkUpdates') return Promise.resolve({ plugins: [] })
+        if (method === 'market.checkSkillUpdates') return Promise.resolve({ updates: {} })
+        if (method === 'market.skillUsage') {
+          usageCalls++
+          return usageCalls === 1 ? usage1.promise : usage2.promise
+        }
+        if (method === 'market.communityInstalled') {
+          installedCalls++
+          return installedCalls === 1 ? installed1.promise : installed2.promise
+        }
+        if (method === 'market.commandsAndRoles') {
+          cmdRolesCalls++
+          return cmdRolesCalls === 1 ? cmdRoles1.promise : cmdRoles2.promise
+        }
+        if (method === 'market.builtinSkills') {
+          builtinCalls++
+          return builtinCalls === 1 ? builtin1.promise : builtin2.promise
+        }
+        if (method === 'market.communityListing') {
+          listingCalls++
+          return listingCalls === 1 ? listing1.promise : listing2.promise
+        }
+        if (method === 'market.skillTerminal') return skillTermRead.promise
+        if (method === 'market.setSkillTerminal') return skillTermWrite.promise
+        return Promise.resolve(undefined)
+      })
+
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      // checkAllUpdates kicks off usage1 and installed1; newer reads resolve first.
+      const pendingAll = store.getState().checkAllUpdates()
+      const pendingUsage2 = store.getState().loadSkillUsage()
+      const pendingInstalled2 = store.getState().loadCommunityInstalled(true)
+
+      const freshRecent: import('@shared/marketplace').SkillRecentUpdate[] = [
+        {
+          id: 'skill-a',
+          name: 'Skill A',
+          fromVersion: '1.0.0',
+          toVersion: '2.0.0',
+          updatedAt: 5_000,
+        },
+      ]
+      usage2.resolve({ trackedSince: 200, usage: { 'skill-a': 5_000 }, recentUpdates: freshRecent })
+      await pendingUsage2
+      installed2.resolve({
+        plugins: [],
+        standings: { 'listing-1': { state: 'listed', current: '2.0.0', versions: ['2.0.0'] } },
+      })
+      await pendingInstalled2
+
+      // Older checkAllUpdates responses resolve afterwards and must not overwrite newer snapshots.
+      usage1.resolve({ trackedSince: 100, usage: { 'skill-a': 1_000 }, recentUpdates: [] })
+      installed1.resolve({
+        plugins: [],
+        standings: { 'listing-1': { state: 'listed', current: '1.0.0', versions: ['1.0.0'] } },
+      })
+      await pendingAll
+
+      expect(store.getState().skillUsage).toEqual({
+        trackedSince: 200,
+        usage: { 'skill-a': 5_000 },
+      })
+      expect(store.getState().recentSkillUpdates).toEqual(freshRecent)
+      expect(store.getState().communityInstalled).toEqual({
+        plugins: [],
+        standings: { 'listing-1': { state: 'listed', current: '2.0.0', versions: ['2.0.0'] } },
+      })
+
+      // Sibling readers: loadCommandsAndRoles, loadBuiltinSkills, loadCommunityListing, setSkillTerminal.
+      const pendingCmd1 = store.getState().loadCommandsAndRoles()
+      const pendingCmd2 = store.getState().loadCommandsAndRoles()
+      cmdRoles2.resolve({
+        commands: [{ name: 'fresh', description: '', source: 'user', file: '' }],
+        roles: [],
+      } as unknown as import('@shared/marketplace').CommandsAndRolesResult)
+      await pendingCmd2
+      cmdRoles1.resolve({
+        commands: [{ name: 'stale', description: '', source: 'user', file: '' }],
+        roles: [],
+      } as unknown as import('@shared/marketplace').CommandsAndRolesResult)
+      await pendingCmd1
+      expect(store.getState().commandsAndRoles?.commands.map((c) => c.name)).toEqual(['fresh'])
+
+      const pendingBuiltin1 = store.getState().loadBuiltinSkills()
+      const pendingBuiltin2 = store.getState().loadBuiltinSkills()
+      builtin2.resolve({
+        skills: [
+          { name: 'kettu-fresh' } as unknown as import('@shared/marketplace').BuiltinSkillInfo,
+        ],
+      })
+      await pendingBuiltin2
+      builtin1.resolve({
+        skills: [
+          { name: 'kettu-stale' } as unknown as import('@shared/marketplace').BuiltinSkillInfo,
+        ],
+      })
+      await pendingBuiltin1
+      expect(store.getState().builtinSkills?.map((s) => s.name)).toEqual(['kettu-fresh'])
+
+      const pendingListing1 = store.getState().loadCommunityListing('listing-x')
+      const pendingListing2 = store.getState().loadCommunityListing('listing-x', true)
+      listing2.resolve({ state: 'gone' })
+      await pendingListing2
+      listing1.resolve({ state: 'taken-down' })
+      await pendingListing1
+      expect(store.getState().communityListings['listing-x']).toEqual({
+        listing: { state: 'gone' },
+        error: null,
+      })
+
+      const pendingTermRead = store.getState().loadSkillTerminal()
+      const freshRows: import('@shared/skill-terminal').SkillTerminalRow[] = [
+        {
+          agentId: 'claude-code',
+          dir: '/tmp/claude',
+          on: true,
+          syncedCount: 1,
+          conflicts: [],
+          error: null,
+        },
+      ]
+      const staleRows: import('@shared/skill-terminal').SkillTerminalRow[] = [
+        {
+          agentId: 'claude-code',
+          dir: '/tmp/claude',
+          on: false,
+          syncedCount: 0,
+          conflicts: [],
+          error: null,
+        },
+      ]
+      const pendingTermWrite = store.getState().setSkillTerminal('claude-code', true)
+      skillTermWrite.resolve(freshRows)
+      await pendingTermWrite
+      skillTermRead.resolve(staleRows)
+      await pendingTermRead
+      expect(store.getState().skillTerminal).toEqual(freshRows)
+    })
+  })
 })

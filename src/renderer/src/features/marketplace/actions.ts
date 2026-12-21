@@ -476,6 +476,7 @@ export async function removeSkill(scope: HostScope, id: string): Promise<void> {
   const skill = keptSkills(scope).find((s) => s.id === id)
   if (!skill) return
   await editSkills(scope, { remove: [id] })
+  scope.useMarketplaceStore.getState().clearSkillUpdate(id)
   toast(t('toast.uninstalled', { name: displayTitle(skill.name) }), undefined, { tone: 'success' })
 }
 
@@ -634,12 +635,7 @@ export async function importExternalSkillAction(
 }
 
 function clearSkillUpdate(market: HostScope['useMarketplaceStore'], skillId: string): void {
-  market.setState((s) => {
-    if (!(skillId in s.skillUpdates)) return s
-    const next = { ...s.skillUpdates }
-    delete next[skillId]
-    return { skillUpdates: next }
-  })
+  market.getState().clearSkillUpdate(skillId)
 }
 
 /** 将 catalog 或 github 来源的技能更新至上游最新版本，保留既有开关与 Agent 分配。 */
