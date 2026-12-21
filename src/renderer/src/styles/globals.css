@@ -1034,6 +1034,17 @@ span[data-slot='spinner'] {
   /* Flow-root chunks keep the previous chunk's trailing block margin inside its box, so the first
      block of each following chunk subtracts the standard 0.8em gap to match collapsed spacing. */
   &
+    > .markdown-chunk[data-chunk-continued]
+    > :is(p, [data-streamdown='unordered-list']):last-child {
+    margin-bottom: 0;
+  }
+  &
+    > .markdown-chunk[data-chunk-continued]
+    + .markdown-chunk
+    > :is(p, [data-streamdown='unordered-list']):first-child {
+    margin-top: 0;
+  }
+  &
     > .markdown-chunk
     + .markdown-chunk
     > :is(ul, ol, pre, [data-block-frame], [data-math-block]):first-child {
@@ -1778,14 +1789,14 @@ span[data-slot='spinner'] {
   }
 }
 
-/* Lift chunk containment while in-session Find, reading-position restore, a popover, a sticky
-   block, or an elevated/protected trust card is active so DOM range measurements and overlays
-   never hit a skipped chunk. */
+/* Lift chunk containment while in-session Find, reading-position restore, a popover, or an
+   elevated/protected trust card is active so DOM range measurements and overlays never hit a
+   skipped chunk. Sticky card/group headers sit outside `.markdown` and only need containment
+   lifted on the enclosing `MessageScrollerItem` (`thread.tsx`). */
 :is(
     [data-find-active],
     [data-return-item],
     [data-popover-open],
-    [data-sticky-open],
     [data-elevated-open],
     .kettu-protected-root
   )
