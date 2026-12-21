@@ -4,7 +4,7 @@
 
 import { toast } from '@renderer/components/ui/toast'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
-import { hostPath } from '@renderer/lib/host-paths'
+import { toLocalDesktopPath } from './wsl-local'
 
 /** Optional host-verified root scope enforced before opening or revealing a local reply file link. */
 export interface LocalFileAccessScope {
@@ -26,12 +26,18 @@ async function verifyLocalFileScope(scope: LocalFileAccessScope): Promise<void> 
   }
 }
 
+function resolveScopeWithinRoot(scope: LocalFileAccessScope): string {
+  const withinRoot = toLocalDesktopPath(scope.projectPath)
+  if (!withinRoot) throw new Error('Cannot resolve local root path')
+  return withinRoot
+}
+
 /** Opens an existing local file in the system's default app, toasting on failure. */
 export function openFileInDefaultApp(path: string, scope?: LocalFileAccessScope): void {
   const shell = typeof window !== 'undefined' ? window.kettu?.shell : undefined
   if (!shell?.openFile) return
   const run = scope
-    ? verifyLocalFileScope(scope).then(() => shell.openFile(path, hostPath(scope.projectPath)))
+    ? verifyLocalFileScope(scope).then(() => shell.openFile(path, resolveScopeWithinRoot(scope)))
     : shell.openFile(path)
   void run.catch((failure: unknown) => toast(errorMessage(failure), undefined, { tone: 'warning' }))
 }
@@ -41,7 +47,7 @@ export function showFileInManager(path: string, scope?: LocalFileAccessScope): v
   const shell = typeof window !== 'undefined' ? window.kettu?.shell : undefined
   if (!shell?.showItem) return
   const run = scope
-    ? verifyLocalFileScope(scope).then(() => shell.showItem(path, hostPath(scope.projectPath)))
+    ? verifyLocalFileScope(scope).then(() => shell.showItem(path, resolveScopeWithinRoot(scope)))
     : shell.showItem(path)
   void run.catch((failure: unknown) => toast(errorMessage(failure)))
 }

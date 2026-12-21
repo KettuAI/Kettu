@@ -59,6 +59,7 @@ import {
   type LocalFileAccessScope,
 } from './operations'
 import { nameOf } from './paths'
+import { useLocalWslDistroForPath } from './wsl-local'
 
 /** An HTML file's page, in a tab of the session's browser or in the default one. */
 interface PagePreview {
@@ -132,7 +133,8 @@ function FileChip({
   const range = folder ? null : normalizeLineRange(line, endLine)
   const lineLabel = formatLineRange(range)
   const target = formatFileTarget(path, range)
-  const { localFile } = fileLinkActions({ projectPath, hostFile, web: isWeb })
+  const wslDistro = useLocalWslDistroForPath(projectPath)
+  const { localFile } = fileLinkActions({ projectPath, hostFile, web: isWeb, wslDistro })
   const handleMenuOpenChange = (next: boolean) => {
     setMenuOpen(next)
     if (next) setHoverOpen(false)

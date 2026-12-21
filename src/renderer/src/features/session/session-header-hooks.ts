@@ -10,7 +10,9 @@ import type {
   SessionView,
   ThreadState,
 } from '@shared/thread'
+import { mapWslPathToWindows } from '@shared/wsl-path'
 import { isLocalProject } from '@renderer/features/files/operations'
+import { useLocalWslDistroForHost } from '@renderer/features/files/wsl-local'
 import { hostPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { sessionFolder } from '@renderer/lib/session-folder'
@@ -59,6 +61,8 @@ export interface SessionWorkspaceModel {
   sessionId: string
   /** 当前会话实际工作目录（worktree 会话为其 worktree 目录）。 */
   targetFolder: string
+  /** Local desktop path for opening in the file manager or external editors (mapped for WSL 2 on Windows), or null. */
+  localExternalTarget: string | null
   /** 供界面展示的精简工作目录路径（已去 host 前缀）。 */
   cwdLocation: string
   cwdName: string
@@ -108,6 +112,7 @@ export function useSessionWorkspaceModel(
   const botWork = useBotWorkReadOnly(summary)
   const readOnly = isReadOnlyConfig(session?.config)
   const agentLabel = agentName(summary.agentId, hostId)
+  const wslDistro = useLocalWslDistroForHost(hostId)
 
   return useMemo(() => {
     if (summary.scratch || summary.origin === 'subagent' || summary.origin === 'bot_main') {
@@ -116,7 +121,12 @@ export function useSessionWorkspaceModel(
     const archived = sessionIsArchived || projectIsArchived
     const targetFolder = sessionFolder(summary)
     const displayFolder = hostPath(targetFolder)
-    const canOpenExternal = !isWeb && isLocalProject(targetFolder)
+    const localExternalTarget = isLocalProject(targetFolder)
+      ? targetFolder
+      : !isWeb && wslDistro
+        ? mapWslPathToWindows(displayFolder, wslDistro)
+        : null
+    const canOpenExternal = !isWeb && localExternalTarget !== null
     const ownerProjectPath = ownerProject?.path ?? null
     const scripts = ownerProject?.scripts ?? EMPTY_SCRIPTS
     const canEditScripts = ownerProjectPath !== null && !archived && !botWork
@@ -177,6 +187,7 @@ export function useSessionWorkspaceModel(
     return {
       sessionId: summary.id,
       targetFolder,
+      localExternalTarget,
       cwdLocation: compactDisplayPath(displayFolder),
       cwdName: repoPathBasename(displayFolder),
       worktreeBranch: summary.worktree?.branch ?? null,
@@ -204,6 +215,7 @@ export function useSessionWorkspaceModel(
     botWork,
     readOnly,
     agentLabel,
+    wslDistro,
   ])
 }
 

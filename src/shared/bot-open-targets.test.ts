@@ -283,6 +283,134 @@ describe('bot open-target containment & browser visibility (#4660, #4751)', () =
     ).toEqual({ kind: 'unsupported-remote', hostFile: '/srv/repo/packages/core' })
   })
 
+  it('maps same-machine WSL 2 Bot files and folders on Windows desktop while keeping remote/web isolated (#8273)', () => {
+    const wslHost = 'd'.repeat(32)
+    const wslWorkspace = `kettu-host:${wslHost}:/home/dev/.kettu/bots/bot-1/workspace`
+
+    // Workspace and granted files still route to built-in Bot inline preview first.
+    expect(
+      resolveBotFileOpenTarget({
+        botId: 'bot-1',
+        workspacePath: wslWorkspace,
+        projectPath: wslWorkspace,
+        path: 'notes/demo.mp4',
+        web: false,
+        wslDistro: 'Ubuntu-26.04',
+      }),
+    ).toEqual({ kind: 'bot-space', botId: 'bot-1', path: 'notes/demo.mp4' })
+
+    expect(
+      resolveBotFileOpenTarget({
+        botId: 'bot-1',
+        workspacePath: wslWorkspace,
+        projectPath: wslWorkspace,
+        root: `kettu-host:${wslHost}:/mnt/d/media`,
+        grantedRoot: true,
+        path: 'shot.png',
+        web: false,
+        wslDistro: 'Ubuntu-26.04',
+      }),
+    ).toEqual({
+      kind: 'bot-granted',
+      botId: 'bot-1',
+      root: `kettu-host:${wslHost}:/mnt/d/media`,
+      path: 'shot.png',
+    })
+
+    // Agent files and non-workspace WSL 2 files map to Windows paths instead of failing as remote.
+    expect(
+      resolveBotFileOpenTarget({
+        botId: 'bot-1',
+        workspacePath: wslWorkspace,
+        projectPath: wslWorkspace,
+        path: '/home/dev/.gemini/brain/shot.png',
+        agent: true,
+        web: false,
+        wslDistro: 'Ubuntu-26.04',
+      }),
+    ).toEqual({
+      kind: 'default-app',
+      localPath: '\\\\wsl.localhost\\Ubuntu-26.04\\home\\dev\\.gemini\\brain\\shot.png',
+    })
+
+    expect(
+      resolveBotFileOpenTarget({
+        botId: 'bot-1',
+        workspacePath: wslWorkspace,
+        projectPath: `kettu-host:${wslHost}:/mnt/d/scripts`,
+        path: 'render.mjs',
+        web: false,
+        wslDistro: 'Ubuntu-26.04',
+      }),
+    ).toEqual({
+      kind: 'default-app',
+      localPath: 'D:\\scripts\\render.mjs',
+    })
+
+    // Non-workspace folders on local WSL 2 reveal in Windows Explorer via mapped paths.
+    expect(
+      resolveBotFolderRevealTarget({
+        botId: 'bot-1',
+        workspacePath: wslWorkspace,
+        projectPath: `kettu-host:${wslHost}:/mnt/d/projects`,
+        path: 'app/dist',
+        web: false,
+        wslDistro: 'Ubuntu-26.04',
+      }),
+    ).toEqual({
+      kind: 'file-manager',
+      localPath: 'D:\\projects\\app\\dist',
+    })
+
+    expect(
+      resolveBotFolderRevealTarget({
+        botId: 'bot-1',
+        workspacePath: wslWorkspace,
+        projectPath: `kettu-host:${wslHost}:/home/dev/projects`,
+        path: 'app/out',
+        web: false,
+        wslDistro: 'Ubuntu-26.04',
+      }),
+    ).toEqual({
+      kind: 'file-manager',
+      localPath: '\\\\wsl.localhost\\Ubuntu-26.04\\home\\dev\\projects\\app\\out',
+    })
+
+    // Web client, missing distro (non-Windows or remote SSH host), or unsafe distro never map.
+    expect(
+      resolveBotFileOpenTarget({
+        botId: 'bot-1',
+        workspacePath: wslWorkspace,
+        projectPath: `kettu-host:${wslHost}:/mnt/d/scripts`,
+        path: 'render.mjs',
+        web: true,
+        wslDistro: 'Ubuntu-26.04',
+      }),
+    ).toEqual({ kind: 'unsupported-remote', hostFile: '/mnt/d/scripts/render.mjs' })
+
+    expect(
+      resolveBotFileOpenTarget({
+        botId: 'bot-1',
+        workspacePath: wslWorkspace,
+        projectPath: `kettu-host:${wslHost}:/mnt/d/scripts`,
+        path: 'render.mjs',
+        web: false,
+        wslDistro: null,
+      }),
+    ).toEqual({ kind: 'unsupported-remote', hostFile: '/mnt/d/scripts/render.mjs' })
+
+    expect(
+      resolveBotFileOpenTarget({
+        botId: 'bot-1',
+        workspacePath: wslWorkspace,
+        projectPath: `kettu-host:${wslHost}:/home/dev/scripts`,
+        path: 'render.mjs',
+        web: false,
+        wslDistro: '../evil',
+      }),
+    ).toEqual({ kind: 'unsupported-remote', hostFile: '/home/dev/scripts/render.mjs' })
+  })
+
   it('matches active unarchived bot_work sessions for repo/worktree diff and Git routing (#4660)', () => {
     const repo = '/Users/dev/repos/app'
     const remoteHost = 'c'.repeat(32)

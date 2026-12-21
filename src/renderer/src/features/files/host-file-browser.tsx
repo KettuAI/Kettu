@@ -47,7 +47,9 @@ import {
   type HostFsEntry,
 } from '@shared/files'
 import type { Platform } from '@shared/platform'
+import { mapWslPathToWindows } from '@shared/wsl-path'
 import { onAppEvent } from '@renderer/app/events'
+import { useLocalWslDistroForHost } from '@renderer/features/files/wsl-local'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -104,6 +106,7 @@ export function HostFileBrowserDialog({
 }) {
   const { t } = useTranslation(['files', 'common'])
   const otherHost = useOtherHost(hostId)
+  const wslDistro = useLocalWslDistroForHost(hostId)
   const webHost = useWebHostStore((s) => s.host)
   const webHostId = webHost?.id ?? 'web'
   const transferHostId = hostId ?? (isWeb ? webHostId : null)
@@ -1090,11 +1093,19 @@ export function HostFileBrowserDialog({
                           <span>{t('transfer.download')}</span>
                         </button>
                       )}
-                      {!isWeb && hostId === null && (
+                      {!isWeb && (hostId === null || wslDistro !== null) && (
                         <button
                           type="button"
                           className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-muted"
-                          onClick={() => void window.kettu.shell.showItem(selected.path)}
+                          onClick={() => {
+                            const target =
+                              hostId === null
+                                ? selected.path
+                                : wslDistro
+                                  ? mapWslPathToWindows(selected.path, wslDistro)
+                                  : null
+                            if (target) void window.kettu.shell.showItem(target)
+                          }}
                         >
                           <HugeiconsIcon
                             icon={FolderOpenIcon}

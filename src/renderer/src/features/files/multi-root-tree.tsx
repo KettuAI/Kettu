@@ -65,6 +65,7 @@ import { FileTypeIcon } from './file-type-icon'
 import { mentionPaths, useComposerTarget } from './mention-lines'
 import type { WorkspaceRoot } from './multi-root'
 import { copyPaths, hostFilePath, openTerminalIn, showFileInManager } from './operations'
+import { toLocalDesktopPath } from './wsl-local'
 import {
   folderOf,
   foldersAbove,
@@ -741,11 +742,13 @@ export function MultiRootFileTree({
       <ContextMenuContent className="min-w-56">
         {local && (
           <ContextMenuItem
-            onClick={() =>
-              showFileInManager(
+            onClick={() => {
+              const target = toLocalDesktopPath(
                 hostFilePath(menuRoot.path, menuRow?.kind === 'entry' ? menuRow.path : ''),
+                menuRoot.path,
               )
-            }
+              if (target) showFileInManager(target)
+            }}
           >
             <PaneIcon icon={FolderOpenIcon} size={16} />
             {t('preview.showIn', { name: fileManagerName() })}

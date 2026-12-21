@@ -85,6 +85,8 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { DialogLedger } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
+import { useLocalWslDistroForHost } from '@renderer/features/files/wsl-local'
+import { mapWslPathToWindows } from '@shared/wsl-path'
 import { minutesLabel } from '@renderer/features/routines/model'
 import { useHostInfo } from '@renderer/features/session/composer/host-info'
 import { Markdown } from '@renderer/features/session/markdown'
@@ -1331,7 +1333,9 @@ function AccessSection({
   const servers = useSshServers(home)
   const listWorkspace = useBotsStore((s) => s.listWorkspace)
   const revealWorkspace = useBotsStore((s) => s.revealWorkspace)
+  const wslDistro = useLocalWslDistroForHost(home)
   const [bytes, setBytes] = useState<number | null>(null)
+  const [workspaceDisplayPath, setWorkspaceDisplayPath] = useState<string | null>(null)
   const grants = Array.isArray(bot.grants) ? bot.grants : []
   const grantAsks = bot.grantAsks ?? []
   const setGrants = (nextGrants: BotGrant[]) => void save({ grants: nextGrants })
@@ -1346,7 +1350,10 @@ function AccessSection({
     let live = true
     listWorkspace(bot.id)
       .then((list) => {
-        if (live) setBytes(list.totalBytes)
+        if (live) {
+          setBytes(list.totalBytes)
+          setWorkspaceDisplayPath(list.displayPath ?? null)
+        }
       })
       .catch(() => {})
     return () => {
@@ -1464,10 +1471,25 @@ function AccessSection({
             <SetButton onClick={() => openBotColumn(bot.id, 'space')}>
               {t('manage.openSpaceInSide')}
             </SetButton>
-            {home === null && !isWeb && (
+            {(home === null || wslDistro !== null) && !isWeb && (
               <SetButton
                 variant="ghost"
-                onClick={() =>
+                onClick={() => {
+                  if (home !== null && wslDistro) {
+                    void (async () => {
+                      const raw =
+                        workspaceDisplayPath ?? (await listWorkspace(bot.id)).displayPath ?? null
+                      const mapped = raw ? mapWslPathToWindows(raw, wslDistro) : null
+                      if (!mapped) {
+                        toast(t('space.revealFailed'), undefined, { tone: 'warning' })
+                        return
+                      }
+                      await window.kettu.shell.showItem(mapped, mapped)
+                    })().catch((error: unknown) =>
+                      toast(errorMessage(error), undefined, { tone: 'warning' }),
+                    )
+                    return
+                  }
                   void revealWorkspace(bot.id)
                     .then((res) => {
                       if (!res.ok) toast(t('space.revealFailed'), undefined, { tone: 'warning' })
@@ -1475,7 +1497,7 @@ function AccessSection({
                     .catch((error: unknown) =>
                       toast(errorMessage(error), undefined, { tone: 'warning' }),
                     )
-                }
+                }}
               >
                 {t('manage.showIn', { name: fileManagerName() })}
               </SetButton>

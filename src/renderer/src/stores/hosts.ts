@@ -110,9 +110,13 @@ export const useHostsStore = create<HostsStore>()(() => ({
 
 function syncKnownHostPlatforms(state: Pick<HostsStore, 'status' | 'kept'>): void {
   const platforms: Record<string, Platform> = {}
+  const wslDistros: Record<string, string> = {}
   for (const host of state.kept) platforms[host.id] = host.platform
-  for (const host of state.status?.hosts ?? []) platforms[host.id] = host.platform
-  syncHostPlatforms(platforms)
+  for (const host of state.status?.hosts ?? []) {
+    platforms[host.id] = host.platform
+    if (host.wsl?.distro) wslDistros[host.id] = host.wsl.distro
+  }
+  syncHostPlatforms(platforms, wslDistros)
 }
 
 syncKnownHostPlatforms(useHostsStore.getState())

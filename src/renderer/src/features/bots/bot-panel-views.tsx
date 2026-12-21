@@ -27,6 +27,7 @@ import {
   Globe02Icon,
   Idea01Icon,
   Image01Icon,
+  LinkSquare02Icon,
   Note01Icon,
   PlayIcon,
   PlugSocketIcon,
@@ -73,6 +74,7 @@ import {
   shouldUseRemoteBotMemorySearch,
 } from '@shared/bot-memory-list'
 import { BUILTIN_MEMORY_BACKEND_ID } from '@shared/plugin-memory'
+import { mapWslPathToWindows } from '@shared/wsl-path'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
@@ -82,7 +84,12 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import type { DocumentFailure } from '@renderer/features/files/document-failure'
 import type { Picture } from '@renderer/features/files/file-preview'
-import { hostFilePath, showFileInManager } from '@renderer/features/files/operations'
+import {
+  hostFilePath,
+  openFileInDefaultApp,
+  showFileInManager,
+} from '@renderer/features/files/operations'
+import { useLocalWslDistroForHost } from '@renderer/features/files/wsl-local'
 import { Markdown } from '@renderer/features/session/markdown'
 import { playerFailure } from '@renderer/features/session/media/failure'
 import { playOneAtATime } from '@renderer/features/session/media/playback'
@@ -1272,14 +1279,15 @@ export function BotSpacePreview({
   currentFolder: string | null
   onBack: () => void
 }) {
-  const { t } = useTranslation('bots')
+  const { t } = useTranslation(['bots', 'files'])
   const home = useBotsStore((s) => s.homes?.[bot.id] ?? null)
   const revealWorkspace = useBotsStore((s) => s.revealWorkspace)
   const readWorkspaceFile = useBotsStore((s) => s.readWorkspaceFile)
   const listSpace = useBotsStore((s) => s.listSpace)
   const spaceList = useSpaceStore((s) => s.lists[bot.id])
   const externalHost = root ? hostOfPath(root) : home
-  const canReveal = !isWeb && externalHost === null
+  const wslDistro = useLocalWslDistroForHost(externalHost)
+  const canReveal = !isWeb && (externalHost === null || wslDistro !== null)
   const canDownload = !root || isWeb || externalHost !== null
   const previewKey = root ? `${root}\0${entry.path}` : entry.path
   const now = useNow()
@@ -1397,21 +1405,80 @@ export function BotSpacePreview({
     sessionId,
   ])
 
+  const resolveLocalPaths = (
+    targetRel: string,
+    workspaceRoot?: string | null,
+  ): { file: string; withinRoot: string } | null => {
+    if (!canReveal) return null
+    if (root) {
+      const hostTarget = hostFilePath(root, targetRel)
+      const hostRoot = hostPath(root)
+      if (externalHost === null) return { file: hostTarget, withinRoot: hostRoot }
+      if (!wslDistro) return null
+      const file = mapWslPathToWindows(hostTarget, wslDistro)
+      const withinRoot = mapWslPathToWindows(hostRoot, wslDistro)
+      return file && withinRoot ? { file, withinRoot } : null
+    }
+    const baseRoot = workspaceRoot ?? spaceList?.displayPath ?? null
+    if (!baseRoot) return null
+    const hostTarget = hostFilePath(baseRoot, targetRel)
+    if (externalHost === null) return { file: hostTarget, withinRoot: baseRoot }
+    if (!wslDistro) return null
+    const file = mapWslPathToWindows(hostTarget, wslDistro)
+    const withinRoot = mapWslPathToWindows(baseRoot, wslDistro)
+    return file && withinRoot ? { file, withinRoot } : null
+  }
+
   const reveal = (path?: string) => {
     if (!canReveal) return
+    const targetRel = path ?? entry.path
     if (root) {
-      const targetRel = path ?? entry.path
-      showFileInManager(hostFilePath(root, targetRel), {
+      const resolved = resolveLocalPaths(targetRel)
+      if (!resolved) return
+      showFileInManager(resolved.file, {
         projectPath: root,
         relativePath: targetRel,
         ...(sessionId ? { sessionId } : {}),
       })
       return
     }
+    if (externalHost !== null && wslDistro) {
+      const resolved = resolveLocalPaths(
+        targetRel,
+        preview?.key === previewKey ? preview.data?.workspacePath : null,
+      )
+      if (!resolved) {
+        toast(t('space.revealFailed'), undefined, { tone: 'warning' })
+        return
+      }
+      void window.kettu.shell
+        .showItem(resolved.file, resolved.withinRoot)
+        .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+      return
+    }
     revealWorkspace(bot.id, path)
       .then((res) => {
         if (!res.ok) toast(t('space.revealFailed'), undefined, { tone: 'warning' })
       })
+      .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+  }
+
+  const openWithDefault = () => {
+    const resolved = resolveLocalPaths(
+      entry.path,
+      preview?.key === previewKey ? preview.data?.workspacePath : null,
+    )
+    if (!resolved) return
+    if (root) {
+      openFileInDefaultApp(resolved.file, {
+        projectPath: root,
+        relativePath: entry.path,
+        ...(sessionId ? { sessionId } : {}),
+      })
+      return
+    }
+    void window.kettu.shell
+      .openFile(resolved.file, resolved.withinRoot)
       .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
   }
 
@@ -1600,10 +1667,24 @@ export function BotSpacePreview({
     })
   }
 
+  const canOpenDefault = resolveLocalPaths(entry.path, data?.workspacePath ?? null) !== null
+
   const renderFallbackActions = () => (
     <div className="kbs-preview__state-acts">
+      {canOpenDefault && (
+        <Button type="button" size="sm" onClick={openWithDefault}>
+          <Glyph icon={LinkSquare02Icon} size={14} data-icon="inline-start" />
+          <span>{t('files:preview.openWithDefault')}</span>
+        </Button>
+      )}
       {canDownload && (
-        <Button type="button" size="sm" disabled={downloading} onClick={() => void downloadFile()}>
+        <Button
+          type="button"
+          size="sm"
+          variant={canOpenDefault ? 'ghost' : 'default'}
+          disabled={downloading}
+          onClick={() => void downloadFile()}
+        >
           <Glyph icon={Download01Icon} size={14} data-icon="inline-start" />
           <span>{downloading ? t('space.downloading') : downloadLabel}</span>
         </Button>
@@ -1692,6 +1773,24 @@ export function BotSpacePreview({
                     <Glyph icon={Download01Icon} size={14} />
                   </TooltipTrigger>
                   <TooltipContent>{downloadLabel}</TooltipContent>
+                </Tooltip>
+              )}
+              {canOpenDefault && (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={t('files:preview.openWithDefault')}
+                        onClick={openWithDefault}
+                      />
+                    }
+                  >
+                    <Glyph icon={LinkSquare02Icon} size={14} />
+                  </TooltipTrigger>
+                  <TooltipContent>{t('files:preview.openWithDefault')}</TooltipContent>
                 </Tooltip>
               )}
               {canReveal && (
@@ -1914,12 +2013,32 @@ export function BotSpaceFooter({
   const home = useBotsStore((s) => s.homes?.[botId] ?? null)
   const list = useSpaceStore((s) => s.lists[botId])
   const revealWorkspace = useBotsStore((s) => s.revealWorkspace)
-  const canReveal = !isWeb && home === null
+  const listSpace = useBotsStore((s) => s.listSpace)
+  const wslDistro = useLocalWslDistroForHost(home)
+  const canReveal = !isWeb && (home === null || wslDistro !== null)
   const totalCount =
     (list?.notes.length ?? 0) + (list?.inbox.length ?? 0) + (list?.temp.length ?? 0)
 
   const reveal = () => {
     if (!canReveal) return
+    if (home !== null && wslDistro) {
+      void (async () => {
+        const displayPath = list?.displayPath ?? (await listSpace(botId)).displayPath
+        if (!displayPath) {
+          toast(t('space.revealFailed'), undefined, { tone: 'warning' })
+          return
+        }
+        const rawTarget = currentFolder ? hostFilePath(displayPath, currentFolder) : displayPath
+        const mappedTarget = mapWslPathToWindows(rawTarget, wslDistro)
+        const mappedRoot = mapWslPathToWindows(displayPath, wslDistro)
+        if (!mappedTarget || !mappedRoot) {
+          toast(t('space.revealFailed'), undefined, { tone: 'warning' })
+          return
+        }
+        await window.kettu.shell.showItem(mappedTarget, mappedRoot)
+      })().catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+      return
+    }
     revealWorkspace(botId, currentFolder ?? undefined)
       .then((res) => {
         if (!res.ok) toast(t('space.revealFailed'), undefined, { tone: 'warning' })
