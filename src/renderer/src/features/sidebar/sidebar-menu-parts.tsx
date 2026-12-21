@@ -150,7 +150,9 @@ export function HeadingSortSubMenu({ scope }: { scope: SortScope }) {
 /** How pinned rows sort: one choice for every computer's pins. */
 function PinnedSortGroup() {
   const { t } = useTranslation('sidebar')
-  const value = useProjectsStore((s) => s.noProjects[noProjectKey(null)]?.pinnedSessionSort ?? 'pin')
+  const value = useProjectsStore(
+    (s) => s.noProjects[noProjectKey(null)]?.pinnedSessionSort ?? 'pin',
+  )
   return (
     <>
       <DropdownMenuSeparator />
