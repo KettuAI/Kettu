@@ -57,10 +57,7 @@ const RECENT_KEY = 'workflow-recent'
 
 export type NewSessionMode = 'chat' | 'workflow'
 
-export type WorkflowSelection =
-  | { kind: 'library'; workflowId: string }
-  | { kind: 'market'; listingId: string; name: string; handle: string; summary: string }
-  | { kind: 'ai' }
+export type WorkflowSelection = { kind: 'library'; workflowId: string } | { kind: 'ai' }
 
 export interface WorkflowAiPrefs {
   preferMarket: boolean
@@ -208,7 +205,7 @@ export function chooseWorkflow(projectPath: string, workflowId: string | null): 
   writeJson(MODE_KEY, useWorkflowChoice.getState().modes)
 }
 
-/** 在 Workflow 模式下选中任意目标（本地已编排工作流、Marketplace 模板或 AI 自动规划）。 */
+/** 在 Workflow 模式下选中任意目标（库里已批准的工作流或 AI 自动规划）。 */
 export function chooseWorkflowSelection(projectPath: string, selection: WorkflowSelection): void {
   let cancelledPending: AiPlanPendingRequest | null = null
   useWorkflowChoice.setState((s) => {
@@ -578,22 +575,22 @@ export function resolveWorkflowSelection(
   entries: readonly WireWorkflowEntry[],
 ): WorkflowSelection | null {
   if (stored === null || stored === undefined) return null
-  if (stored.kind === 'ai' || stored.kind === 'market') return stored
+  if (stored.kind === 'ai') return stored
   if (entries.some((e) => e.id === stored.workflowId)) return stored
   // 若本地库尚未加载完（空数组）但已记忆过 ID，先暂留给上层等待加载或平滑回退。
   return entries.length === 0 ? stored : null
 }
 
-/** 将本地工作流按「最近使用优先、可用优先」排序，供画廊与切换器复用。 */
+/**
+ * The library's workflows a new session can start, recently used first: only approved, enabled
+ * ones, since a new session never approves a workflow. Shared by the gallery and the switcher.
+ */
 export function sortLibraryWorkflows(
   entries: readonly WireWorkflowEntry[],
   recentIds: readonly string[],
 ): WireWorkflowEntry[] {
   const rank = new Map(recentIds.map((id, i) => [id, i]))
-  return [...entries].sort((a, b) => {
-    const ua = usableWorkflow(a) ? 0 : 1
-    const ub = usableWorkflow(b) ? 0 : 1
-    if (ua !== ub) return ua - ub
+  return entries.filter(usableWorkflow).sort((a, b) => {
     const ra = rank.get(a.id) ?? Number.MAX_SAFE_INTEGER
     const rb = rank.get(b.id) ?? Number.MAX_SAFE_INTEGER
     if (ra !== rb) return ra - rb

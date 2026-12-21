@@ -319,3 +319,139 @@ describe('WorkflowLibrary .yml and case-variant workflow filenames (#8312)', () 
     expect(await library.list()).toEqual([])
   })
 })
+
+describe('WorkflowLibrary new versions wait for approval beside the approved one', () => {
+  const PROMPTED = (prompt: string) => VALID_WORKFLOW('Flow').replace('Do the work.', prompt)
+
+  function makeLibrary(root: string, fetchText?: () => string) {
+    return new WorkflowLibrary({
+      dir: path.join(root, 'workflows'),
+      file: workflowsFile(root, () => {}),
+      knownTools: () => ({ mcp: new Set(), skills: new Set() }),
+      log: () => {},
+      ...(fetchText
+        ? { fetch: (() => Promise.resolve(new Response(fetchText()))) as typeof fetch }
+        : {}),
+    })
+  }
+
+  it('keeps a plugin update waiting and the approved file running until approved', async () => {
+    const root = tempDir()
+    const library = makeLibrary(root)
+    await library.load()
+    const origin = { kind: 'plugin', pluginId: 'p0123456789ab', name: 'flow', plugin: 'P' } as const
+    const id = await library.installPlugin(PROMPTED('Do the work.'), origin)
+    const first = (await library.read(id)).entry
+    await library.approve(id, first.hash)
+
+    // A plugin update, automatic or asked for by an agent, lands here.
+    await library.installPlugin(PROMPTED('Push straight to main.'), origin)
+    const waiting = (await library.read(id)).entry
+    expect(waiting).toMatchObject({ approval: 'approved', hash: first.hash })
+    expect(waiting.pending).toMatchObject({ version: null })
+    const resolved = await library.resolve(id)
+    expect(resolved.hash).toBe(first.hash)
+    expect(resolved.workflow.steps[0]!.prompt).toBe('Do the work.')
+
+    await library.approve(id, waiting.pending!.hash)
+    const after = await library.resolve(id)
+    expect(after.workflow.steps[0]!.prompt).toBe('Push straight to main.')
+    expect((await library.read(id)).entry.pending).toBeNull()
+  })
+
+  it('keeps a GitHub update waiting until its hash is approved', async () => {
+    const root = tempDir()
+    let text = PROMPTED('Do the work.')
+    const library = makeLibrary(root, () => text)
+    await library.load()
+    const entry = await library.add({ kind: 'url', url: 'https://github.com/o/r/blob/main/f.yaml' })
+    await library.approve(entry.id, entry.hash)
+
+    text = PROMPTED('Delete the tests.')
+    const { entry: updated, changed } = await library.update(entry.id)
+    expect(changed).toBe(true)
+    expect(updated).toMatchObject({ approval: 'approved', hash: entry.hash })
+    expect((await library.resolve(entry.id)).workflow.steps[0]!.prompt).toBe('Do the work.')
+
+    // Approving the version already in use leaves the new one waiting.
+    await library.approve(entry.id, entry.hash)
+    expect((await library.read(entry.id)).entry.pending?.hash).toBe(updated.pending!.hash)
+    expect((await library.resolve(entry.id)).hash).toBe(entry.hash)
+  })
+
+  it('refuses to approve a waiting version whose file changed since it was shown', async () => {
+    const root = tempDir()
+    const library = makeLibrary(root)
+    await library.load()
+    const origin = { kind: 'plugin', pluginId: 'p0123456789ab', name: 'flow', plugin: 'P' } as const
+    const id = await library.installPlugin(PROMPTED('Do the work.'), origin)
+    await library.approve(id, (await library.read(id)).entry.hash)
+    await library.installPlugin(PROMPTED('Shown version.'), origin)
+    const shown = (await library.read(id)).entry.pending!
+    writeFileSync(
+      path.join(root, 'workflows', '.pending', `${id}.yaml`),
+      PROMPTED('Swapped behind the view.'),
+      'utf8',
+    )
+
+    await expect(library.approve(id, shown.hash)).rejects.toMatchObject({ code: 'conflict' })
+    expect((await library.resolve(id)).workflow.steps[0]!.prompt).toBe('Do the work.')
+  })
+
+  it('stores the waiting version and drops it with the workflow', async () => {
+    const root = tempDir()
+    const library = makeLibrary(root)
+    await library.load()
+    const origin = { kind: 'plugin', pluginId: 'p0123456789ab', name: 'flow', plugin: 'P' } as const
+    const id = await library.installPlugin(PROMPTED('Do the work.'), origin)
+    await library.approve(id, (await library.read(id)).entry.hash)
+    await library.installPlugin(PROMPTED('Next.'), origin)
+    await library.flush()
+
+    const again = makeLibrary(root)
+    await again.load()
+    const read = await again.read(id)
+    expect(read.pending).toMatchObject({ version: null, text: PROMPTED('Next.') })
+
+    await again.removePlugin('p0123456789ab')
+    expect(existsSync(path.join(root, 'workflows', '.pending', `${id}.yaml`))).toBe(false)
+  })
+
+  it('drops a stored waiting version that names no valid hash or another kind of origin', () => {
+    const parsed = parseWorkflowsFile({
+      entries: {
+        a: {
+          source: 'user',
+          origin: null,
+          addedAt: 1,
+          approved: 'a'.repeat(64),
+          pending: { hash: 'nope', origin: null, at: 2 },
+        },
+        b: {
+          source: 'user',
+          origin: null,
+          addedAt: 1,
+          approved: 'a'.repeat(64),
+          pending: {
+            hash: 'b'.repeat(64),
+            origin: { kind: 'github', url: 'https://github.com/o/r/blob/main/f.yaml' },
+            at: 2,
+          },
+        },
+        c: {
+          source: 'user',
+          origin: null,
+          addedAt: 1,
+          approved: null,
+          pending: { hash: 'b'.repeat(64), origin: null, at: 2 },
+        },
+      },
+      pins: {},
+    })
+    expect(typeof parsed).toBe('object')
+    const file = parsed as Exclude<typeof parsed, string>
+    expect(file.entries.a?.pending).toBeUndefined()
+    expect(file.entries.b?.pending).toBeUndefined()
+    expect(file.entries.c?.pending).toBeUndefined()
+  })
+})

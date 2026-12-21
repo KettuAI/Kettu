@@ -143,7 +143,6 @@
     "reported": "Report sent to the Kettu Marketplace",
     "listingFailed": "Couldn’t read the listing: {{error}}",
     "workflowAdded": "Added {{name}}. Approve it to start tasks with it.",
-    "workflowUpdated": "{{name}} updated to {{version}}. Approve the new version to use it.",
     "workflowInstalledApproved": "{{name}} installed and ready to run.",
     "workflowDuplicated": "Created copy {{name}}.",
     "duplicateFailed": "Couldn’t duplicate workflow: {{error}}"
@@ -997,7 +996,7 @@
     "update": {
       "check": "Check for update",
       "checking": "Checking…",
-      "changed": "{{name}} changed; approve the new version to use it",
+      "changed": "A new version of {{name}} is waiting for your approval. The approved one keeps running until then.",
       "same": "{{name}} is up to date",
       "failed": "Couldn’t check {{name}} for an update: {{error}}",
       "noListing": "This workflow isn’t linked to a Marketplace listing.",
@@ -1157,7 +1156,26 @@
     "addForReview": "Add for review",
     "duplicateAndEdit": "Duplicate & edit",
     "copySuffix": "(Copy)",
-    "toggleFailed": "Couldn’t update workflow state: {{error}}"
+    "toggleFailed": "Couldn’t update workflow state: {{error}}",
+    "version": {
+      "approveNew": "Approve new version",
+      "waiting": "New version waiting for your approval",
+      "title": "A new version is waiting for your approval",
+      "titleNamed": "Version {{version}} is waiting for your approval",
+      "text": "Compare the two flows before you approve. Until then, tasks keep using the version you approved.",
+      "textNamed": "Compare the two flows before you approve. Until then, tasks keep using {{version}}, the version you approved.",
+      "inUse": "In use",
+      "inUseNamed": "In use · {{version}}",
+      "new": "New version",
+      "newNamed": "New version · {{version}}",
+      "promptChanged": "Prompts changed",
+      "later": "Later",
+      "showFile": "Show file changes",
+      "hideFile": "Hide file changes",
+      "unreadable": "The new version can’t be read. Check for updates again to fetch it.",
+      "waitingToast": "{{name}} {{version}} is ready to compare. It runs only after you approve it.",
+      "approvedToast": "Approved the new version of {{name}}"
+    }
   },
   "community": {
     "skillNote": "Kettu downloads it from the Kettu Marketplace, checks every file, keeps it on this computer and hands it to these agents when a session starts.",
@@ -3262,25 +3280,7 @@
       "deferredToast": "{{name}} will update automatically after the session ends."
     },
     "workflowReview": {
-      "title": "Review update for {{name}}",
-      "subtitle": "This update changes what the workflow can access or removes a review step. Your current version stays untouched until you approve.",
-      "attentionNote": "Version {{version}} asks for new tools or removes a review step.",
-      "addedMcp_one": "Adds 1 new MCP server",
-      "addedMcp_other": "Adds {{count}} new MCP servers",
-      "addedSkills_one": "Adds 1 new skill",
-      "addedSkills_other": "Adds {{count}} new skills",
-      "reviewGateRemoved": "Removes a manual review step",
-      "reviewGateRemovedNote": "One or more steps will now run without pausing for your approval.",
-      "remoteHostChanged": "Changes target computer",
-      "remoteHostChangedNote": "One or more steps now target a different computer.",
-      "noBaseline": "No previously approved version",
-      "noBaselineNote": "Confirming will approve and enable the updated workflow.",
-      "stepsChanged": "Workflow steps changed",
-      "stepsSummary": "{{added}} added · {{modified}} edited · {{removed}} removed",
-      "pinsDropped_one": "1 saved step model choice will be reset because its step changed.",
-      "pinsDropped_other": "{{count}} saved step model choices will be reset because their steps changed.",
-      "keepCurrentHint": "Canceling keeps your currently installed version active.",
-      "updateAndApprove": "Update & approve"
+      "attentionNote": "Version {{version}} is waiting for you to compare and approve it."
     }
   },
   "multiHost": {

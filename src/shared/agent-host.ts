@@ -476,6 +476,7 @@ import type { TurnPhase } from './turn-phase'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from './turn-undo'
 import type {
   ApprovedWorkflow,
+  PendingWorkflowRead,
   SessionTaskRef,
   WorkflowAddSource,
   WorkflowPlanParams,
@@ -3243,6 +3244,8 @@ export interface HostContract {
        * an older host.
        */
       approved?: ApprovedWorkflow | null
+      /** A new version waiting for approval beside the approved one. Absent from an older host. */
+      pending?: PendingWorkflowRead | null
     }
   }
   // Unapproved until `workflows.approve` names the hash the user was shown.
@@ -3258,6 +3261,7 @@ export interface HostContract {
     params: { workflowId: string }
     result: { entry: WireWorkflowEntry; changed: boolean }
   }
+  // Approves the file the user was shown; naming a waiting version's hash makes it the one used.
   'workflows.approve': { params: { workflowId: string; hash: string }; result: WireWorkflowEntry }
   'workflows.remove': { params: { workflowId: string }; result: void }
   // Who does a step for every task of the workflow; null goes back to Auto.

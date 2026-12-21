@@ -519,7 +519,8 @@ function readCachedBlockingAndWaiting(
             notInstalled: false,
             reason: null,
           })
-        } else if (market.workflowUpdateRisks[entry.id] === 'review') {
+        } else if (entry.pending) {
+          // A new version waits beside the approved one for the user to compare and approve.
           occurrences.push({
             thingKey: key,
             hostId: computer.id,

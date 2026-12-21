@@ -62,8 +62,7 @@ import { InboxStepThroughDialog, type StepThroughRequest } from './needs-inbox-s
 import { closeMarketInbox, toggleMarketInbox, useMarketInboxStore } from './needs-inbox-store'
 import { PluginUpdateDialog } from './plugin-install'
 import { ThingTile } from './thing-parts'
-import { WorkflowUpdateReviewDialog } from './update-dialogs'
-import { inspectCommunityWorkflowUpdate, type InspectedWorkflowUpdate } from './workflow-actions'
+import { reviewWorkflowVersion } from './workflow-actions'
 import { awaitsApproval } from './workflow-model'
 
 const WAITING_INITIAL_VISIBLE = 4
@@ -74,7 +73,6 @@ type ActiveModal =
   | { kind: 'step-through'; request: StepThroughRequest }
   | { kind: 'mcp-tools'; hostId: string | null; server: MarketServer }
   | { kind: 'plugin-update'; hostId: string | null; plugin: InstalledKettuPlugin }
-  | { kind: 'workflow-review'; hostId: string | null; inspected: InspectedWorkflowUpdate }
   | { kind: 'terminal-drift'; hostId: string | null; row: McpTerminalRow }
 
 const FILTER_CATEGORIES: readonly InboxCategory[] = ['sign-in', 'not-installed', 'review', 'setup']
@@ -621,27 +619,10 @@ function NeedsInboxDrawerPanel() {
       const entry = useWorkflowsStore
         .getState()
         .byHost[workflowsKey(occ.hostId)]?.entries.find((e) => e.id === workflowEntryId)
-      if (
-        entry &&
-        !awaitsApproval(entry) &&
-        entry.problems.length === 0 &&
-        scope.useMarketplaceStore.getState().workflowUpdateRisks[entry.id] === 'review'
-      ) {
-        setBusy(busyKeyId, true)
-        try {
-          const inspected = await inspectCommunityWorkflowUpdate(scope, entry)
-          if ('error' in inspected) {
-            toast(
-              t('marketplace:toast.updateFailed', { name: occ.name, error: inspected.error }),
-              undefined,
-              { tone: 'warning' },
-            )
-          } else {
-            setActiveModal({ kind: 'workflow-review', hostId: occ.hostId, inspected })
-          }
-        } finally {
-          setBusy(busyKeyId, false)
-        }
+      if (entry && !awaitsApproval(entry) && entry.problems.length === 0 && entry.pending) {
+        // A new version waiting for approval is compared and approved on the workflow's page.
+        closeMarketInbox()
+        void reviewWorkflowVersion(scope, entry, occ.name)
         return
       }
     }
@@ -1399,18 +1380,6 @@ function NeedsInboxDrawerPanel() {
         <HostScopeContext.Provider value={scopeOfHost(activeModal.hostId)}>
           <PluginUpdateDialog
             plugin={activeModal.plugin}
-            open
-            onOpenChange={(nextOpen) => {
-              if (!nextOpen) setActiveModal(null)
-            }}
-          />
-        </HostScopeContext.Provider>
-      )}
-
-      {open && activeModal?.kind === 'workflow-review' && (
-        <HostScopeContext.Provider value={scopeOfHost(activeModal.hostId)}>
-          <WorkflowUpdateReviewDialog
-            inspected={activeModal.inspected}
             open
             onOpenChange={(nextOpen) => {
               if (!nextOpen) setActiveModal(null)

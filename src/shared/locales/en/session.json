@@ -1654,14 +1654,9 @@
       "aiPrefParallel": "Allow parallel & cross-host steps",
       "libraryGroup": "My workflows",
       "libraryMeta": "My workflow · {{count}} steps",
-      "marketGroup": "Marketplace workflows",
-      "marketGroupHint": "Click to preview blueprint",
-      "marketAutoAddMeta": "Marketplace · {{handle}} · Auto-adds on start",
-      "marketSignedOut": "Sign in to your Kettu account to browse and pick Marketplace templates.",
-      "marketEmpty": "No more matching Marketplace workflow templates.",
-      "pickerSearch": "Search my workflows or Marketplace templates…",
+      "pickerSearch": "Search approved workflows",
       "pickerFooter": "Select any template to preview its execution blueprint",
-      "browseMarketplace": "Marketplace →",
+      "browseMarketplace": "Find in Marketplace",
       "editSchema": "Edit",
       "reviewBadge": "Review",
       "crossReviewBadge": "Cross-check",
@@ -1669,7 +1664,7 @@
       "autoNode": "Auto model",
       "nodeClickHint": "Click any agent step to pin a specific model or computer",
       "toolsLabel": "Tools",
-      "needsApprovalHint": "This workflow is pending approval or changed. Approve it to start.",
+      "needsApprovalHint": "This workflow isn’t approved, or a new version is waiting for approval. Review its flow on its page and approve it there.",
       "approveNow": "Approve",
       "approvedToast": "Approved \"{{name}}\"",
       "stepStrategyLabel": "Step \"{{step}}\" model:",
@@ -1683,8 +1678,6 @@
       "executionSettingsHint": "Optional overrides for this run — defaults work out of the box.",
       "autoTrayLabel": "Auto",
       "autoTrayHint": "Agents pick the best model for each step automatically. Click to adjust.",
-      "autoApproveNotice": "Approves automatically when started",
-      "autoInstallNotice": "Installs & approves automatically when started",
       "aiPlanTitle": "Plan a workflow in place",
       "aiPlanInputPlaceholder": "Describe the steps you want (e.g. brief input, collaborative design, parallel build & test, final review)…",
       "aiPlanButton": "Plan workflow",
@@ -1701,7 +1694,8 @@
         "input": "Input",
         "collab": "Collab",
         "review": "Review"
-      }
+      },
+      "approveOnPage": "Review and approve"
     }
   },
   "signIn": {

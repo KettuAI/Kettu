@@ -7,7 +7,6 @@ import type { KettuApi } from '@shared/ipc'
 import type { HostEvent } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import type { InstalledKettuPlugin } from '@shared/plugins'
-import type { WorkflowUpdateRisk } from '@shared/marketplace-updates'
 import {
   MARKET_KEPT_MS,
   type AgentOwnPlugins,
@@ -181,8 +180,6 @@ export interface MarketplaceStore {
   skillUsage: SkillUsageSnapshot | null
   /** Recent 7-day Skill updates that can be rolled back on the host. */
   recentSkillUpdates: SkillRecentUpdate[]
-  /** Pre-classified update risk for community workflows, indexed by workflow entry ID. */
-  workflowUpdateRisks: Record<string, WorkflowUpdateRisk>
   /** Timestamp (epoch ms) of the last completed Marketplace-wide update check, or null. */
   lastCheckedAt: number | null
   /** True while a manual or combined Marketplace update check is running. */
@@ -259,8 +256,6 @@ export interface MarketplaceStore {
   clearSkillUpdate(skillId: string): void
   /** Loads per-skill usage timestamps and recent 7-day rollbackable updates from the host. */
   loadSkillUsage(): Promise<void>
-  /** Records or clears pre-inspected update risk for a community workflow entry. */
-  setWorkflowUpdateRisk(workflowId: string, risk: WorkflowUpdateRisk | null): void
   /** Runs a combined update check across plugins, skills, community listings, and optional local native plugins. */
   checkAllUpdates(options?: {
     checkNative?: () => Promise<unknown>
@@ -553,7 +548,6 @@ export function createMarketplaceStore(
     skillUpdatesLoading: false,
     skillUsage: null,
     recentSkillUpdates: [],
-    workflowUpdateRisks: {},
     lastCheckedAt: null,
     checkingUpdates: false,
     commandsAndRoles: null,
@@ -1127,18 +1121,6 @@ export function createMarketplaceStore(
       } finally {
         if (read === skillUsageRead) auxInFlight.delete('skillUsage')
       }
-    },
-    setWorkflowUpdateRisk(workflowId, risk) {
-      set((s) => {
-        if (risk === null) {
-          if (!(workflowId in s.workflowUpdateRisks)) return s
-          const next = { ...s.workflowUpdateRisks }
-          delete next[workflowId]
-          return { workflowUpdateRisks: next }
-        }
-        if (s.workflowUpdateRisks[workflowId] === risk) return s
-        return { workflowUpdateRisks: { ...s.workflowUpdateRisks, [workflowId]: risk } }
-      })
     },
     async checkAllUpdates(options) {
       if (get().checkingUpdates) return

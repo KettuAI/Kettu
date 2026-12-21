@@ -917,7 +917,9 @@ export class MarketCommunityService {
   /**
    * Adds a workflow listing's current version to the workflow library, or updates the one it has:
    * every file is checked before its `workflow.yaml` is read, and the library refuses one that does
-   * not read. It waits there for the user's approval.
+   * not read. It waits there for the user's approval. `approve` approves one never approved, whose
+   * flow chart the user saw on the listing's page; it never approves a new version of one approved
+   * before, which waits beside it until the user approves it after comparing the two.
    */
   async installWorkflow(id: string, options?: { approve?: boolean }): Promise<WorkflowEntry> {
     const { listing, files } = await this.download(id, 'workflow')
@@ -927,6 +929,7 @@ export class MarketCommunityService {
     const entry = await this.addWorkflowVersion(listing, text)
     if (
       options?.approve &&
+      entry.approval === 'pending' &&
       this.deps.approveWorkflow &&
       entry.workflow &&
       entry.problems.length === 0

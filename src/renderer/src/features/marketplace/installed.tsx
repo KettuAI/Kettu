@@ -141,14 +141,12 @@ import { useThingInstaller, type ThingInstaller } from './thing-install'
 import { ThingTile } from './thing-parts'
 import { kettuPluginSubject, serverSubject, workflowSubject } from './tile-art'
 import { ItemTile } from './tiles'
-import { NativePluginSessionGuardDialog, WorkflowUpdateReviewDialog } from './update-dialogs'
+import { NativePluginSessionGuardDialog } from './update-dialogs'
 import {
-  addCommunityWorkflow,
-  inspectCommunityWorkflowUpdate,
+  reviewWorkflowVersion,
   setWorkflowEnabled,
+  useNewWorkflowVersion,
   useWorkflows,
-  useWorkflowStanding,
-  type InspectedWorkflowUpdate,
 } from './workflow-actions'
 import { listingOrigin, workflowMatches, workflowName, workflowState } from './workflow-model'
 
@@ -540,7 +538,6 @@ function HostInstalledView({
   const catalog = useMarketplaceStore((s) => s.catalog)
   const communityPages = useMarketplaceStore((s) => s.communityPages)
   const communityInstalled = useMarketplaceStore((s) => s.communityInstalled)
-  const workflowUpdateRisks = useMarketplaceStore((s) => s.workflowUpdateRisks)
   const installedPlugins = useInstalledPlugins()
   const pluginsError = useMarketplaceStore((s) => s.pluginsError)
   const pluginsLoading = installedPlugins === null && !pluginsError
@@ -563,7 +560,6 @@ function HostInstalledView({
   const [reviewServerId, setReviewServerId] = useState<string | null>(null)
   const [updatePluginId, setUpdatePluginId] = useState<string | null>(null)
   const [guardNativeId, setGuardNativeId] = useState<string | null>(null)
-  const [reviewWorkflow, setReviewWorkflow] = useState<InspectedWorkflowUpdate | null>(null)
   const [driftRow, setDriftRow] = useState<McpTerminalRow | null>(null)
   const [updatingScope, setUpdatingScope] = useState<string | null>(null)
 
@@ -599,7 +595,6 @@ function HostInstalledView({
         skillUpdates,
         servers: allKeptServers.map((entry) => entry.server),
         workflows: allWorkflows,
-        workflowUpdateRisks,
         themes: installedThemes,
         cloudOff: catalogOff,
         themeReason,
@@ -611,7 +606,6 @@ function HostInstalledView({
       skillUpdates,
       allKeptServers,
       allWorkflows,
-      workflowUpdateRisks,
       installedThemes,
       catalogOff,
       communityInstalled,
@@ -914,7 +908,9 @@ function HostInstalledView({
       const nextVer = origin
         ? updateFor(communityInstalled?.standings?.[origin.listingId], origin.version)
         : null
-      if (origin && nextVer && workflowUpdateRisks[entry.id] === 'review') {
+      // Every new version waits for the user to compare the flows and approve it.
+      if (origin && (nextVer || entry.pending)) {
+        const version = nextVer ?? entry.pending?.version ?? ''
         candidates.push({
           itemKey: `wf:${entry.id}`,
           kind: 'workflows',
@@ -924,26 +920,14 @@ function HostInstalledView({
             tile: <ItemTile subject={workflowSubject(entry)} />,
             title: name,
             marker: t('marketplace:redesign.installed.updateNeedsReview'),
-            note: t('marketplace:updates.workflowReview.attentionNote', { version: nextVer }),
+            note: t('marketplace:updates.workflowReview.attentionNote', { version }),
             action: (
               <Button
                 size="sm"
                 variant="primary"
-                onClick={() => {
-                  void inspectCommunityWorkflowUpdate(scope, entry).then((inspected) => {
-                    if ('error' in inspected) {
-                      toast(
-                        t('marketplace:toast.updateFailed', { name, error: inspected.error }),
-                        undefined,
-                        { tone: 'warning' },
-                      )
-                    } else {
-                      setReviewWorkflow(inspected)
-                    }
-                  })
-                }}
+                onClick={() => void reviewWorkflowVersion(scope, entry, name)}
               >
-                {t('marketplace:mcp.review')}
+                {t('marketplace:workflow.version.approveNew')}
               </Button>
             ),
             onOpen: openWorkflow,
@@ -1020,7 +1004,6 @@ function HostInstalledView({
     allNativeInstalled,
     allWorkflows,
     communityInstalled,
-    workflowUpdateRisks,
     terminalRows,
     failedTheme,
     onSubtabChange,
@@ -2007,7 +1990,6 @@ function HostInstalledView({
                       entry={entry}
                       attention={attentionByKey.get(`wf:${entry.id}`)}
                       offline={offline}
-                      onReviewUpdate={(inspected) => setReviewWorkflow(inspected)}
                     />
                   ))}
                 </div>
@@ -2066,15 +2048,6 @@ function HostInstalledView({
           open
           onOpenChange={(open) => {
             if (!open) setGuardNativeId(null)
-          }}
-        />
-      )}
-      {reviewWorkflow && (
-        <WorkflowUpdateReviewDialog
-          inspected={reviewWorkflow}
-          open
-          onOpenChange={(open) => {
-            if (!open) setReviewWorkflow(null)
           }}
         />
       )}
@@ -2665,12 +2638,10 @@ function InstalledWorkflowRow({
   entry,
   attention,
   offline,
-  onReviewUpdate,
 }: {
   entry: WireWorkflowEntry
   attention?: NeedsYouCandidate<AttentionMeta>
   offline: boolean
-  onReviewUpdate: (inspected: InspectedWorkflowUpdate) => void
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
@@ -2678,9 +2649,8 @@ function InstalledWorkflowRow({
   const name = workflowName(entry, locale)
   const state = workflowState(entry)
   const origin = listingOrigin(entry)
-  const { update } = useWorkflowStanding(entry)
+  const next = useNewWorkflowVersion(entry)
   const busy = useBusy(origin ? busyKey('community', origin.listingId) : '')
-  const [inspecting, setInspecting] = useState(false)
   const open = () =>
     openMarketplace({
       item: itemKey({ kind: 'workflow', id: entry.id }),
@@ -2695,31 +2665,6 @@ function InstalledWorkflowRow({
     : entry.source === 'github'
       ? 'GitHub'
       : t('skill.source.local')
-
-  const handleUpdate = async () => {
-    if (!origin || busy || inspecting) return
-    setInspecting(true)
-    try {
-      const inspected = await inspectCommunityWorkflowUpdate(scope, entry)
-      if ('error' in inspected) {
-        toast(t('toast.updateFailed', { name, error: inspected.error }), undefined, {
-          tone: 'warning',
-        })
-        return
-      }
-      if (inspected.risk === 'review') {
-        onReviewUpdate(inspected)
-        return
-      }
-      await addCommunityWorkflow(
-        scope,
-        { id: origin.listingId, name },
-        { update: true, approve: true, stay: true, tab: 'installed' },
-      )
-    } finally {
-      setInspecting(false)
-    }
-  }
 
   return (
     <div
@@ -2763,13 +2708,13 @@ function InstalledWorkflowRow({
       >
         {attention ? (
           attention.meta.action
-        ) : state === 'ready' && update ? (
+        ) : state === 'ready' && next ? (
           <GetPill
-            state={busy || inspecting ? 'busy' : 'update'}
-            label={busy || inspecting ? '' : t('workflow.update.button')}
-            ariaLabel={`${t('workflow.update.button')} ${name}`}
+            state={busy ? 'busy' : 'update'}
+            label={busy ? '' : t('workflow.version.approveNew')}
+            ariaLabel={`${t('workflow.version.approveNew')} ${name}`}
             disabled={offline}
-            onClick={() => void handleUpdate()}
+            onClick={() => void reviewWorkflowVersion(scope, entry, name)}
           />
         ) : null}
         <SettingSwitch

@@ -13,7 +13,6 @@ import {
   mapThemeMarketplaceUpdateOutcome,
   type BatchUpdateOutcome,
   type MarketplaceUpdateKind,
-  type WorkflowUpdateRisk,
 } from '@shared/marketplace-updates'
 import { nativePluginLocaleText, type NativePluginRecord } from '@shared/native-plugins'
 import type { InstalledKettuPlugin } from '@shared/plugins'
@@ -38,7 +37,7 @@ import { readScope } from './multi-host'
 import { useNativePluginsStore } from './native-plugin-hooks'
 import { applyAvailablePluginUpdate } from './plugin-actions'
 import { pluginTitle } from './plugin-model'
-import { addCommunityWorkflow, inspectCommunityWorkflowUpdate } from './workflow-actions'
+import { reviewWorkflowVersion } from './workflow-actions'
 import { listingOrigin, workflowName, workflowState } from './workflow-model'
 
 /** One update that Update all can apply. */
@@ -63,7 +62,6 @@ export interface UpdateSources {
   skillUpdates: Readonly<Record<string, SkillUpdateInfo>>
   servers: readonly MarketServer[]
   workflows: readonly WireWorkflowEntry[]
-  workflowUpdateRisks: Readonly<Record<string, WorkflowUpdateRisk>>
   /** Themes follow the account, so a list across computers leaves them out. */
   themes?: readonly InstalledTheme[]
   cloudOff?: boolean
@@ -160,13 +158,14 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
     }
   }
 
+  // A new workflow version is never applied here: it is fetched beside the approved one, which
+  // keeps running, and waits for the user to compare and approve it on the workflow's page.
   for (const entry of src.workflows) {
     if (workflowState(entry) !== 'ready') continue
     const origin = listingOrigin(entry)
     if (!origin) continue
     const nextVer = updateFor(standings?.[origin.listingId], origin.version)
     if (!nextVer) continue
-    if (src.workflowUpdateRisks[entry.id] === 'review') continue
     const key = `wf:${entry.id}`
     if (!seen.has(key)) {
       seen.add(key)
@@ -175,23 +174,7 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
         key,
         kind: 'workflows',
         name,
-        run: async () => {
-          const inspected = await inspectCommunityWorkflowUpdate(scope, entry)
-          if ('error' in inspected) {
-            toast(
-              src.t('marketplace:toast.updateFailed', { name, error: inspected.error }),
-              undefined,
-              { tone: 'warning' },
-            )
-            return 'failed'
-          }
-          if (inspected.risk === 'review') return 'needs-review'
-          return addCommunityWorkflow(
-            scope,
-            { id: origin.listingId, name },
-            { update: true, approve: true, stay: true, tab: 'installed', silentSuccess: true },
-          )
-        },
+        run: () => reviewWorkflowVersion(scope, entry, name, { stay: true }),
       })
     }
   }
@@ -325,7 +308,6 @@ export function readUpdateSources(
     skillUpdates: market.skillUpdates,
     servers: kept.mcp,
     workflows: useWorkflowsStore.getState().byHost[workflowsKey(hostId)]?.entries ?? [],
-    workflowUpdateRisks: market.workflowUpdateRisks,
   }
 }
 

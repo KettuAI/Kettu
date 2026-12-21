@@ -2593,7 +2593,7 @@
     },
     "autoUpdateSafeExtensions": {
       "name": "自动更新安全扩展",
-      "description": "在后台自动更新技能、主题与权限未变化的插件，并保留回退版本。桌面插件与新增权限的更新始终由你确认。",
+      "description": "在后台自动更新技能、主题与权限未变化的插件，并保留回退版本。桌面插件、新增权限的更新和工作流的新版本始终由你确认。",
       "keywords": "市场 插件 技能 主题 扩展 自动更新 后台 marketplace plugins extensions"
     },
     "github": {

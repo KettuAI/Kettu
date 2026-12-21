@@ -2614,7 +2614,7 @@
     },
     "autoUpdateSafeExtensions": {
       "name": "Auto-update safe extensions",
-      "description": "Automatically update skills, themes, and unchanged-permission plugins in the background. Desktop plugins and permission expansions always wait for you.",
+      "description": "Automatically update skills, themes, and unchanged-permission plugins in the background. Desktop plugins, permission expansions and new workflow versions always wait for you.",
       "keywords": "marketplace plugins skills themes extensions auto update background"
     },
     "github": {

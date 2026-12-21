@@ -1594,14 +1594,9 @@
       "aiPrefParallel": "允许并行与跨主机",
       "libraryGroup": "我的工作流",
       "libraryMeta": "我的工作流 · {{count}} 步",
-      "marketGroup": "市场工作流模板",
-      "marketGroupHint": "选中即预览蓝图",
-      "marketAutoAddMeta": "市场 · {{handle}} · 启动时自动添加",
-      "marketSignedOut": "登录 Kettu 账号即可直接浏览和选用市场模板。",
-      "marketEmpty": "暂无更多匹配的市场工作流模板。",
-      "pickerSearch": "搜索我的工作流或市场模板…",
+      "pickerSearch": "搜索已批准的工作流",
       "pickerFooter": "选中后直接在主屏预览完整执行蓝图",
-      "browseMarketplace": "全部市场 →",
+      "browseMarketplace": "去市场找",
       "editSchema": "编排",
       "reviewBadge": "审阅",
       "crossReviewBadge": "换人",
@@ -1609,7 +1604,7 @@
       "autoNode": "自动选模型",
       "nodeClickHint": "点击任意智能体节点可单独指定该步模型或跨主机目标",
       "toolsLabel": "所需工具",
-      "needsApprovalHint": "该工作流尚未批准或已改动，批准后即可直接启动。",
+      "needsApprovalHint": "这个工作流还没批准，或者有新版本等你批准。去它的页面看过流程再批准。",
       "approveNow": "批准并启用",
       "approvedToast": "已批准「{{name}}」",
       "stepStrategyLabel": "节点「{{step}}」模型：",
@@ -1623,8 +1618,6 @@
       "executionSettingsHint": "本次运行的可选高级设置，默认配置即可直接执行。",
       "autoTrayLabel": "Auto",
       "autoTrayHint": "每步自动挑选最合适的模型，点击可调整执行策略。",
-      "autoApproveNotice": "点击开始将自动批准并执行",
-      "autoInstallNotice": "点击开始将自动安装并执行",
       "aiPlanTitle": "原地规划你的工作流",
       "aiPlanInputPlaceholder": "描述你想要的流程步骤（如：先收集需求输入、再协作设计、前后端并行开发、最后人工审阅）…",
       "aiPlanButton": "生成流程图",
@@ -1641,7 +1634,8 @@
         "input": "输入",
         "collab": "协作",
         "review": "审阅"
-      }
+      },
+      "approveOnPage": "去批准"
     }
   },
   "signIn": {
