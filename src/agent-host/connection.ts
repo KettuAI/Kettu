@@ -182,6 +182,11 @@ export interface ConnectionHooks {
   limitsObserved?(limits: PlanLimit[], now: number): void
   /** Observed an administrator-managed quota summary with no numeric buckets (e.g. Workspace Team `/usage`). */
   limitsAdminManaged?(now: number): void
+  /**
+   * Called when a shared agent process is confirmed unresponsive (for example, a liveness probe
+   * timed out while a control-plane RPC stayed wedged) and should be terminated and replaced.
+   */
+  unresponsive?(reason: string): void
   log(level: 'info' | 'warn' | 'error', message: string, data?: Record<string, unknown>): void
 }
 
@@ -1154,4 +1159,9 @@ export interface AgentConnection {
    * used to reconcile a turn whose thread ended with `agent_stopped` before its reply reached Kettu.
    */
   readLatestTurnReplies?(sessionId: string): Promise<LatestTurnReply[] | null>
+  /**
+   * Actively probes whether a shared agent process still answers lightweight local control-plane
+   * requests. Returns `true` when alive (or already closed) and `false` when the probe timed out.
+   */
+  probeLiveness?(timeoutMs?: number): Promise<boolean>
 }

@@ -58,6 +58,7 @@ import { readAuggieAccount } from './vendor-usage/auggie'
 import { readCopilotStatus, sanitizeCopilotStderr } from './vendor-usage/copilot'
 import { readKiloProfile } from './vendor-usage/kilo'
 import { readQoderStatus } from './vendor-usage/qoder'
+import { codexFatalRuntimeStderr } from './codex/fatal-stderr'
 import { StdioRpcError } from './vendor-usage/stdio-rpc'
 import { storedSignInReader } from './vendor-usage/readers'
 import { readerOpen, UsageReadError, type StoredSignInReader } from './vendor-usage/stored-sign-in'
@@ -1081,6 +1082,14 @@ class Slot {
   runStderr = new TextRing(16 * 1024)
   /** Active hook invoked when stderr indicates interactive OAuth blocking during `initialize`. */
   onStartAuthPrompt: (() => void) | null = null
+  /** Monotonic counter incremented on each launch so stale callbacks never affect a new process. */
+  runGeneration = 0
+  /** Process currently being force-terminated after a fatal runtime panic or failed liveness probe. */
+  terminatingLaunched: AgentRun | null = null
+  /** Diagnostic reason attached to the next unexpected exit triggered by unresponsive recovery. */
+  unresponsiveReason: string | null = null
+  /** Single-flight liveness probe currently running for this slot's active process. */
+  livenessCheck: Promise<boolean> | null = null
   /** Snapshot of the last unexpected agent exit, cleared on the next launch. */
   lastExit: { at: number; info: ExitInfo } | null = null
   /** Snapshot of the last unexpected hosted child exit (for per-session hosted drivers). */
@@ -2714,6 +2723,9 @@ export class AgentManager {
     slot.lastExit = null
     slot.lastChildExit = null
     slot.intentionalStop = false
+    slot.terminatingLaunched = null
+    slot.unresponsiveReason = null
+    slot.livenessCheck = null
     slot.launchSpec = spec
     slot.launchConfig = this.configIn(slot, env)
     this.emit(slot)
@@ -2983,6 +2995,9 @@ export class AgentManager {
               `${busyCode} (attempt ${attempt + 1}/${maxAttempts}, retrying in ${delayMs}ms)`,
             )
             slot.intentionalStop = false
+            slot.terminatingLaunched = null
+            slot.unresponsiveReason = null
+            slot.livenessCheck = null
             slot.progress.clear()
             slot.runStderr.clear()
             const waited = await sleepWithAbort(delayMs, launchAbort.signal)
@@ -3232,9 +3247,10 @@ export class AgentManager {
   ): Promise<{ launched: AgentRun; connection: AgentConnection }> {
     const driver = this.driver(slot)
     const home = this.ownHome(slot)
+    const generation = ++slot.runGeneration
     const context = {
       def: slot.def,
-      hooks: this.connectionHooks(slot),
+      hooks: this.connectionHooks(slot, generation),
       spec,
       env,
       platform: this.deps.platform,
@@ -3244,7 +3260,7 @@ export class AgentManager {
       const folder = this.folderArgs(slot)
       const run = folder.length > 0 ? { ...spec, args: [...spec.args, ...folder] } : spec
       const output: LaunchOutput = {
-        stderr: (text) => this.onStderr(slot, text),
+        stderr: (text) => this.onStderr(slot, text, generation),
         event: (event, detail) => this.deps.diagnostics.event(slot.id, event, detail),
       }
       const launched = this.deps.launcher.launchAsync
@@ -3364,6 +3380,10 @@ export class AgentManager {
     if (slot.launched !== launched) return
     slot.launched = null
     slot.runtime = null
+    slot.terminatingLaunched = null
+    slot.livenessCheck = null
+    const unresponsiveReason = slot.unresponsiveReason
+    slot.unresponsiveReason = null
     this.clearOpenCodeRuntimeState(slot)
     this.clearCodexRuntimeState(slot)
     this.clearClaudeRuntimeState(slot)
@@ -3383,13 +3403,15 @@ export class AgentManager {
       }
       return
     }
+    const exitInfo: ExitInfo =
+      unresponsiveReason && !info.error ? { ...info, error: unresponsiveReason } : info
     // Nothing restarts it: its sessions go back to closed, and the next one used starts it.
-    slot.lastExit = { at: Date.now(), info }
-    this.hooks.agentExited(agentId, info)
+    slot.lastExit = { at: Date.now(), info: exitInfo }
+    this.hooks.agentExited(agentId, exitInfo)
     if (this.recordFailure(slot)) {
       slot.state = 'failed'
       slot.detail = t('agent.stoppedTooOften', {
-        detail: t('agent.exited', { exit: exitText(slot.name, info) }),
+        detail: t('agent.exited', { exit: exitText(slot.name, exitInfo) }),
         count: this.timings.maxFailures,
       })
     } else {
@@ -5949,6 +5971,84 @@ export class AgentManager {
     })()
   }
 
+  /**
+   * Probes whether a running shared agent connection still responds to lightweight control-plane
+   * checks; immediately terminates and detaches the process if the probe times out.
+   */
+  async probeUnresponsive(agentId: AgentId, reason: string): Promise<boolean> {
+    const slot = this.slots.get(agentId)
+    if (!slot || this.stopped || slot.intentionalStop || slot.stopping) return false
+    const runtime = slot.runtime
+    const launched = slot.launched
+    if (!runtime || !launched || runtime.connection.isClosed) return false
+    if (!runtime.connection.probeLiveness) return false
+    if (slot.livenessCheck) return slot.livenessCheck
+    const check = (async (): Promise<boolean> => {
+      const alive = await runtime.connection.probeLiveness!().catch(() => true)
+      if (alive || this.stopped || slot.launched !== launched || runtime.connection.isClosed) {
+        return false
+      }
+      await this.terminateUnresponsive(slot, launched, reason)
+      return true
+    })().finally(() => {
+      if (slot.livenessCheck === check) slot.livenessCheck = null
+    })
+    slot.livenessCheck = check
+    return check
+  }
+
+  /**
+   * Force-terminates a wedged or runtime-panicked agent process immediately without waiting for
+   * active sessions to go idle. Closes the connection first to unblock pending RPCs and leaves
+   * `intentionalStop` false so `onExit`/`letGo` notifies sessions via `agentExited`.
+   */
+  private async terminateUnresponsive(
+    slot: Slot,
+    launched: AgentRun,
+    reason: string,
+  ): Promise<void> {
+    if (
+      this.stopped ||
+      slot.intentionalStop ||
+      slot.starting ||
+      slot.stopping ||
+      slot.launched !== launched ||
+      slot.terminatingLaunched === launched
+    ) {
+      return
+    }
+    slot.terminatingLaunched = launched
+    slot.unresponsiveReason = reason
+    for (const timer of [slot.idleTimer, slot.progressTimer]) {
+      if (timer) clearTimeout(timer)
+    }
+    slot.idleTimer = slot.progressTimer = null
+    slot.proxyRestartPending = false
+    slot.unhealthyRestartPending = false
+    this.deps.diagnostics.event(slot.id, 'unhealthy terminate', reason)
+    this.deps.diagnostics.log(
+      'warn',
+      `${slot.name} became unresponsive (${reason}); terminating process`,
+    )
+    const connection = slot.runtime?.connection ?? null
+    slot.state = 'stopping'
+    this.emit(slot)
+    const stopRun = this.noteTree(launched)
+      .then(() => launched.stop(this.tools()))
+      .then((info) => {
+        if (!launched.hasExited) this.letGo(slot, launched, info)
+        return this.reapTree(slot, launched)
+      })
+    slot.stopping = stopRun
+    connection?.close()
+    try {
+      await stopRun
+    } finally {
+      if (slot.stopping === stopRun) slot.stopping = null
+      if (slot.terminatingLaunched === launched) slot.terminatingLaunched = null
+    }
+  }
+
   async stop(agentId: AgentId): Promise<void> {
     const slot = this.slot(agentId)
     // An install runs for the whole harness, so only a quit stops it.
@@ -5971,6 +6071,7 @@ export class AgentManager {
     slot.proxyRestartPending = false
     slot.unhealthyRestartPending = false
     slot.launchAbort?.abort()
+    if (slot.stopping) await slot.stopping
     if (slot.starting && !(this.stopped && slot.launched)) await slot.starting.catch(() => {})
     // The hidden session that read the options goes before the agent does. Only its removal is
     // waited for, not a `session/new` still unanswered, whose late answer is removed anyway.
@@ -6011,6 +6112,10 @@ export class AgentManager {
     slot.runtime?.connection.close()
     slot.launched = null
     slot.runtime = null
+    slot.terminatingLaunched = null
+    slot.livenessCheck = null
+    const unresponsiveReason = slot.unresponsiveReason
+    slot.unresponsiveReason = null
     this.clearOpenCodeRuntimeState(slot)
     this.clearCodexRuntimeState(slot)
     this.clearClaudeRuntimeState(slot)
@@ -6023,6 +6128,21 @@ export class AgentManager {
     void this.reapTree(slot, launched)
     // A start that failed reports itself.
     if (slot.starting) return
+    if (!slot.intentionalStop) {
+      const exitInfo: ExitInfo =
+        unresponsiveReason && !info.error ? { ...info, error: unresponsiveReason } : info
+      slot.lastExit = { at: Date.now(), info: exitInfo }
+      this.hooks.agentExited(slot.id, exitInfo)
+      if (this.recordFailure(slot)) {
+        slot.state = 'failed'
+        slot.detail = t('agent.stoppedTooOften', {
+          detail: t('agent.exited', { exit: exitText(slot.name, exitInfo) }),
+          count: this.timings.maxFailures,
+        })
+        this.emit(slot)
+        return
+      }
+    }
     slot.state = slot.h.detection?.state ?? 'available'
     slot.detail = null
     this.emit(slot)
@@ -6115,7 +6235,7 @@ export class AgentManager {
 
   // Sign-in, account and limits.
 
-  private connectionHooks(slot: Slot): ConnectionHooks {
+  private connectionHooks(slot: Slot, generation: number): ConnectionHooks {
     const { diagnostics, acpMessages } = this.deps
     const agentId = slot.id
     const protocol = protocolFor(slot.def, this.deps, slot.protocol)
@@ -6217,6 +6337,12 @@ export class AgentManager {
         }
       },
       ignored: (sessionId, what) => diagnostics.ignored(agentId, sessionId, what),
+      unresponsive: (reason) => {
+        if (slot.runGeneration !== generation || this.stopped || slot.intentionalStop) return
+        const launched = slot.launched
+        if (!launched || !slot.runtime) return
+        void this.terminateUnresponsive(slot, launched, reason)
+      },
       log: (level, message, data) => diagnostics.log(level, `${slot.name}: ${message}`, data),
       accountRefused: () => {
         if (slot.accountRefused) return
@@ -14159,9 +14285,23 @@ export class AgentManager {
     return { info: child?.info ?? null, stderr }
   }
 
-  private onStderr(slot: Slot, text: string): void {
+  private onStderr(slot: Slot, text: string, generation?: number): void {
     this.deps.diagnostics.stderr(slot.id, text)
     slot.runStderr.push(text)
+    if (
+      (generation === undefined || slot.runGeneration === generation) &&
+      protocolFor(slot.def, this.deps, slot.protocol) === 'codex-app-server' &&
+      slot.launched &&
+      slot.runtime &&
+      !slot.starting &&
+      !this.stopped &&
+      !slot.intentionalStop
+    ) {
+      const fatalReason = codexFatalRuntimeStderr(slot.runStderr.toString())
+      if (fatalReason) {
+        void this.terminateUnresponsive(slot, slot.launched, fatalReason)
+      }
+    }
     if (
       harnessOf(slot.id) === 'antigravity' &&
       slot.runtime &&

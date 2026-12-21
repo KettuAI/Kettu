@@ -33,7 +33,7 @@ const LOW_SIGNAL_LOGS =
 
 // Patterns that indicate an actual failure line in stderr.
 const ERROR_SIGNAL =
-  /\b(?:error|err|fatal|panic|exception|unhandled|oom|out of memory|heap out of memory|segmentation fault|aborted|killed|eacces|eperm|enoent|enomem|emfile|enospc|edquot|econnrefused|econnreset|etimedout|epipe|failed|traceback)\b/i
+  /\b(?:error|err|fatal|panic|panicked|exception|unhandled|oom|out of memory|heap out of memory|segmentation fault|aborted|killed|eacces|eperm|enoent|enomem|emfile|enospc|edquot|econnrefused|econnreset|etimedout|epipe|failed|traceback)\b/i
 
 // Generic transport-close messages produced internally by drivers; not informative as stderr detail.
 const GENERIC_CLOSED_MESSAGES: readonly RegExp[] = [
