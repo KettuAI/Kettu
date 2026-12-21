@@ -8,6 +8,7 @@ import {
   isHostOnline,
   resolveHostDisplayLabel,
   type HostConnection,
+  type HostRelayRoute,
   type HostsStatus,
   type HostStatus,
   type SshManageResult,
@@ -15,6 +16,7 @@ import {
   type WslManageResult,
   type WslRoute,
 } from '@shared/remote/hosts'
+import type { HostRelay } from '@shared/remote/relay'
 import { resolveLocalHostNameCommit } from '@shared/settings-draft-input'
 import { hostAdvertisesExistingWorktree } from '@shared/existing-worktree'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -44,6 +46,10 @@ export interface OtherHost {
   ssh?: SshRoute
   /** Local WSL 2 distribution on Windows. */
   wsl?: WslRoute
+  /** Relay endpoints, cloud pool groups, and routing policy advertised by the host. */
+  relay?: HostRelay
+  /** Per-host relay route preference override. */
+  relayRoute?: HostRelayRoute
 }
 
 interface HostsStore {
@@ -178,7 +184,9 @@ function toOtherHost(host: HostStatus): OtherHost {
     prev.lastOnlineAt === host.lastOnlineAt &&
     mergeStructural(prev.connection, host.connection) === prev.connection &&
     mergeStructural(prev.ssh, host.ssh) === prev.ssh &&
-    mergeStructural(prev.wsl, host.wsl) === prev.wsl
+    mergeStructural(prev.wsl, host.wsl) === prev.wsl &&
+    mergeStructural(prev.relay, host.relay) === prev.relay &&
+    prev.relayRoute === host.relayRoute
   ) {
     otherHostByStatus.set(host, prev)
     return prev
@@ -193,6 +201,8 @@ function toOtherHost(host: HostStatus): OtherHost {
     lastOnlineAt: host.lastOnlineAt,
     ...(host.ssh ? { ssh: host.ssh } : {}),
     ...(host.wsl ? { wsl: host.wsl } : {}),
+    ...(host.relay ? { relay: host.relay } : {}),
+    ...(host.relayRoute !== undefined ? { relayRoute: host.relayRoute } : {}),
   }
   otherHostByStatus.set(host, next)
   lastOtherHostById.set(host.id, next)

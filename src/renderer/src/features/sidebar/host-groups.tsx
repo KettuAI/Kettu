@@ -28,7 +28,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { hostPlatform } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
-import { isAway, useOtherHost, type OtherHost } from '@renderer/stores/hosts'
+import { isAway, useHostsStore, useOtherHost, type OtherHost } from '@renderer/stores/hosts'
 import { hostGroup } from '@renderer/stores/sessions'
 import { useHostLabel } from './host-label'
 import { showsHostAcrossHosts } from './host-pill-model'
@@ -260,13 +260,16 @@ export const HostHeading = memo(function HostHeading({
 /** 展示远端主机在线路由、连接中、离线时长或异常停止状态。 */
 export function HostStateText({ host }: { host: OtherHost }) {
   const { t } = useTranslation('settings')
+  const needsRelayNodes =
+    host.connection.state === 'online' && 'relay' in host.connection && !host.connection.own
+  const relayNodes = useHostsStore((s) => (needsRelayNodes ? (s.status?.relayNodes ?? null) : null))
   const now = useNow()
   const { connection } = host
   if (connection.state === 'online') {
     return (
       <span className="inline-flex shrink-0 items-center gap-[5px]">
         <OnlineDot />
-        <span>{routeName(t, host)}</span>
+        <span>{routeName(t, host, relayNodes)}</span>
         <span className="sr-only">{t('hosts.state.online')}</span>
       </span>
     )
