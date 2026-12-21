@@ -1735,8 +1735,11 @@ interface Turn {
   attachments: string[]
   /** The user entry the turn started with, which shows how its attachments went. */
   entryId: string | null
-  /** Steered caller prompt entry that should trigger a completion report when this turn ends. */
-  reportEntryId?: string
+  /**
+   * Ordered user entry ids (opening prompt, steered inter-session prompts, or prior segment
+   * entries before a waiting-background reset) whose senders asked for a turn-end report.
+   */
+  reportEntryIds?: string[]
   /** Set when `stop_session` cancels this turn so no redundant stop report wakes the caller. */
   suppressReport?: boolean
   /** 本轮正常结束后保持已读（不置未读与提醒）；若期间出现人工输入、审批阻塞或报错则失效。 */
@@ -32888,7 +32891,9 @@ export class SessionManager {
       if (resolved.ids.length > 0) void this.deps.attachments?.release(resolved.ids)
       live.interruptibleWaits.clear()
       if (live.turn && !live.turn.ended) {
+        this.recordTurnReportEntry(live, live.turn, live.turn.entryId)
         live.turn.entryId = entry.id
+        this.recordTurnReportEntry(live, live.turn, entry.id)
         live.turn.content = resolved.shown
         live.turn.written = resolved.written
         live.turn.segmentStartedAt = now
@@ -33429,7 +33434,9 @@ export class SessionManager {
         if (live.turn && !live.turn.ended) live.turn.markReadOnEnd = false
         if (isUserMessage) delete live.record.cancelledLimit
         if (fromWaiting && live.turn && !live.turn.ended) {
+          this.recordTurnReportEntry(live, live.turn, live.turn.entryId)
           live.turn.entryId = steered.id
+          this.recordTurnReportEntry(live, live.turn, steered.id)
           live.turn.content = resolved.shown
           live.turn.written = resolved.written
           live.turn.segmentStartedAt = now
@@ -33450,10 +33457,13 @@ export class SessionManager {
           } else {
             this.disarmSilentStall(live.turn)
           }
-        } else if (!item.approval && !item.kettu && !item.from && live.turn && !live.turn.ended) {
-          if (item.channel !== undefined) live.channelTurn = true
-          // Disarm silent-stall detection when a user steers into an active turn.
-          this.disarmSilentStall(live.turn)
+        } else if (live.turn && !live.turn.ended) {
+          this.recordTurnReportEntry(live, live.turn, steered.id)
+          if (!item.approval && !item.kettu && !item.from) {
+            if (item.channel !== undefined) live.channelTurn = true
+            // Disarm silent-stall detection when a user steers into an active turn.
+            this.disarmSilentStall(live.turn)
+          }
         }
         const rest = queue.filter((i) => i.id !== itemId)
         this.stopSuggesting(live.id)
@@ -33802,6 +33812,7 @@ export class SessionManager {
       },
     }
     live.turn = turn
+    this.recordTurnReportEntry(live, turn, entryId)
     live.agyAutoCompact.eligibleTurn = null
     if (live.proactiveCompact) this.cancelProactiveCompact(live)
     live.planProgressDirty = true
@@ -48615,6 +48626,9 @@ export class SessionManager {
     live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
     this.syncPendingInterSessionView(live)
     const now = this.now()
+    if (fromWaiting && live.turn && !live.turn.ended) {
+      this.recordTurnReportEntry(live, live.turn, live.turn.entryId)
+    }
     let lastEntryId: string | null = null
     for (const item of batch) {
       const entry: ThreadEntry = {
@@ -48629,14 +48643,8 @@ export class SessionManager {
       this.emit(live, [{ op: 'entry.add', entry }])
       this.keepOrigin(live, entry)
       lastEntryId = entry.id
-      if (
-        live.turn &&
-        !live.turn.ended &&
-        live.record.startedBy &&
-        item.from?.sessionId === live.record.startedBy &&
-        item.from.report !== false
-      ) {
-        live.turn.reportEntryId = entry.id
+      if (live.turn && !live.turn.ended) {
+        this.recordTurnReportEntry(live, live.turn, entry.id)
       }
     }
     this.commitAttachments(live, resolved)
@@ -49487,6 +49495,12 @@ export class SessionManager {
     const starterIds = new Set<string>()
     for (const item of [...childSessionRecords, record]) {
       if (item.startedBy) starterIds.add(item.startedBy)
+      const itemLive = this.live.get(item.id)
+      if (itemLive?.turn) {
+        for (const target of this.turnReportTargets(itemLive, itemLive.turn)) {
+          starterIds.add(target.starterId)
+        }
+      }
     }
     for (const starterId of starterIds) {
       this.dropPendingReports(starterId, stoppedSessionIds, null)
@@ -50113,9 +50127,86 @@ export class SessionManager {
   }
 
   /**
-   * Tells the session that started this one that a turn it asked for ended: one whose first
-   * message (or a steered follow-up prompt) came from it without `report: false`. Not while the
-   * session closes, which the user or the host chose.
+   * Resolves the local caller session that should receive a turn-end completion report for
+   * `entryId`, or null when the entry is ineligible or guarded against local reporting.
+   */
+  private reportableCallerOf(
+    live: Live,
+    entryId: string,
+  ): { starterId: string; senderKey: string } | null {
+    const entry = live.thread.byId[entryId]
+    if (entry?.kind !== 'user' || !entry.from) return null
+    // Never report back for a turn woken by a completion report, avoiding ping-pong loops.
+    if (entry.from.ended !== undefined) return null
+    // Cross-host messages are reported by the origin host's SessionDispatcher, not locally.
+    if (entry.from.hostId) return null
+    // Synthetic Kettu event entries (inbox answers, decision/file-access prompts) never report.
+    if (entry.from.event !== undefined) return null
+    const starterId = entry.from.sessionId
+    if (!starterId || starterId === live.id) return null
+    if (entry.from.report === false) return null
+    if (
+      live.record.origin === 'bot_work' &&
+      (this.deps.botWorkReportsTo?.(live.id, starterId) ||
+        (live.record.bot?.botId !== undefined && entry.from.bot?.id === live.record.bot.botId))
+    ) {
+      return null
+    }
+    return {
+      starterId,
+      senderKey: `${entry.from.hostId ?? ''}\0${starterId}`,
+    }
+  }
+
+  /**
+   * Records a reportable user entry id on the active turn in chronological order. A later
+   * `report: false` steer is ignored and never cancels an earlier `report: true` subscription
+   * from the same or another sender.
+   */
+  private recordTurnReportEntry(live: Live, turn: Turn, entryId: string | null): void {
+    if (entryId === null || turn.ended) return
+    if (!this.reportableCallerOf(live, entryId)) return
+    const list = (turn.reportEntryIds ??= [])
+    if (!list.includes(entryId)) list.push(entryId)
+  }
+
+  /**
+   * Resolves the ordered, sender-deduplicated local report targets for `turn`: keeps the latest
+   * eligible entry per `(hostId, sessionId)` sender while preserving first-seen sender order and
+   * ordering `startedBy` first when present.
+   */
+  private turnReportTargets(live: Live, turn: Turn): Array<{ starterId: string; entryId: string }> {
+    const candidates: string[] = []
+    if (turn.entryId !== null && !turn.reportEntryIds?.includes(turn.entryId)) {
+      candidates.push(turn.entryId)
+    }
+    if (turn.reportEntryIds) candidates.push(...turn.reportEntryIds)
+    if (candidates.length === 0) return []
+
+    const bySender = new Map<string, { starterId: string; entryId: string }>()
+    for (const entryId of candidates) {
+      const target = this.reportableCallerOf(live, entryId)
+      if (!target) continue
+      bySender.set(target.senderKey, { starterId: target.starterId, entryId })
+    }
+    if (bySender.size === 0) return []
+
+    const targets = [...bySender.values()]
+    const startedBy = live.record.startedBy
+    if (startedBy && targets.length > 1) {
+      const idx = targets.findIndex((target) => target.starterId === startedBy)
+      if (idx > 0) {
+        const [starter] = targets.splice(idx, 1)
+        targets.unshift(starter!)
+      }
+    }
+    return targets
+  }
+
+  /**
+   * Tells every local caller session that asked for a report on this turn (its opening prompt or
+   * any steered inter-session follow-up without `report: false`) that the turn ended. Not while
+   * the session closes, which the user or the host chose.
    */
   private reportTurn(
     live: Live,
@@ -50123,58 +50214,50 @@ export class SessionManager {
     stopReason: StopReason | null,
     failure: SessionEndedFailure | null = null,
   ): void {
-    if (turn.suppressReport) return
-    const entryId = turn.reportEntryId ?? turn.entryId
-    if (entryId === null || this.stopped || live.closing) return
-    const entry = live.thread.byId[entryId]
-    if (entry?.kind !== 'user' || !entry.from) return
-    // 回报消息本身唤醒的一轮绝不反向回报给回报者，避免会话间双向回报乒乓。
-    if (entry.from.ended !== undefined) return
-    // 跨主机来源的消息由发起方主机的 SessionDispatcher 负责回报，本机仅直接回报同机源会话。
-    if (entry.from.hostId) return
-    const starterId = entry.from.sessionId
-    if (!starterId || starterId === live.id) return
-    if (entry.from.report === false) return
-    if (
-      live.record.origin === 'bot_work' &&
-      (this.deps.botWorkReportsTo?.(live.id, starterId) ||
-        (live.record.bot?.botId !== undefined && entry.from.bot?.id === live.record.bot.botId))
-    ) {
-      return
-    }
+    if (turn.suppressReport || this.stopped || live.closing) return
+    const targets = this.turnReportTargets(live, turn)
+    if (targets.length === 0) return
+
     const agent = this.agentName(live.id)
     const completedAt = this.now()
-    const round = turnRoundOf(live.thread, entryId)
-    const pos = live.positions.get(entryId)
     const endedFailure =
       stopReason === null ? sanitizeSessionEndedFailure(failure, completedAt) : null
-    this.reportsOwed.set(starterId, (this.reportsOwed.get(starterId) ?? 0) + 1)
-    const from: FromSession = {
-      sessionId: live.id,
-      title: this.toolName(live.id),
-      ended: {
-        agent,
-        stopReason,
-        ...(round !== undefined ? { round } : {}),
-        completedAt,
-        entryId,
-        ...(pos !== undefined ? { pos } : {}),
-        ...(endedFailure
-          ? {
-              failureReason: endedFailure.reason,
-              ...(endedFailure.retryAt !== undefined ? { retryAt: endedFailure.retryAt } : {}),
-            }
-          : {}),
-      },
-    }
     const stopEpoch = this.reportStopEpoch.get(live.id) ?? 0
     const isStillValid = (): boolean => (this.reportStopEpoch.get(live.id) ?? 0) === stopEpoch
+
+    const planned = targets.map(({ starterId, entryId }) => {
+      const round = turnRoundOf(live.thread, entryId)
+      const pos = live.positions.get(entryId)
+      this.reportsOwed.set(starterId, (this.reportsOwed.get(starterId) ?? 0) + 1)
+      const from: FromSession = {
+        sessionId: live.id,
+        title: this.toolName(live.id),
+        ended: {
+          agent,
+          stopReason,
+          ...(round !== undefined ? { round } : {}),
+          completedAt,
+          entryId,
+          ...(pos !== undefined ? { pos } : {}),
+          ...(endedFailure
+            ? {
+                failureReason: endedFailure.reason,
+                ...(endedFailure.retryAt !== undefined ? { retryAt: endedFailure.retryAt } : {}),
+              }
+            : {}),
+        },
+      }
+      return { starterId, round, from }
+    })
+
     queueMicrotask(() => {
       if (!isStillValid()) {
-        const owed = (this.reportsOwed.get(starterId) ?? 1) - 1
-        if (owed > 0) this.reportsOwed.set(starterId, owed)
-        else this.reportsOwed.delete(starterId)
-        this.touch(starterId)
+        for (const { starterId } of planned) {
+          const owed = (this.reportsOwed.get(starterId) ?? 1) - 1
+          if (owed > 0) this.reportsOwed.set(starterId, owed)
+          else this.reportsOwed.delete(starterId)
+          this.touch(starterId)
+        }
         return
       }
       // Snapshot pending work after finishTurn/endTurn finish synchronously so cancelled blocking
@@ -50186,20 +50269,22 @@ export class SessionManager {
             waitingRequests: this.waitingRequestsOf(currentRecord, currentLive),
           })
         : null
-      const text = reportText(agent, live.id, stopReason, round, endedFailure, { pendingWork })
-      void this.deliverReport(starterId, text, from, isStillValid)
-        .catch((error: unknown) => {
-          this.deps.diagnostics.log(
-            'warn',
-            `Could not report to session ${starterId}: ${(error as Error).message}`,
-          )
-        })
-        .finally(() => {
-          const owed = (this.reportsOwed.get(starterId) ?? 1) - 1
-          if (owed > 0) this.reportsOwed.set(starterId, owed)
-          else this.reportsOwed.delete(starterId)
-          this.touch(starterId)
-        })
+      for (const { starterId, round, from } of planned) {
+        const text = reportText(agent, live.id, stopReason, round, endedFailure, { pendingWork })
+        void this.deliverReport(starterId, text, from, isStillValid)
+          .catch((error: unknown) => {
+            this.deps.diagnostics.log(
+              'warn',
+              `Could not report to session ${starterId}: ${(error as Error).message}`,
+            )
+          })
+          .finally(() => {
+            const owed = (this.reportsOwed.get(starterId) ?? 1) - 1
+            if (owed > 0) this.reportsOwed.set(starterId, owed)
+            else this.reportsOwed.delete(starterId)
+            this.touch(starterId)
+          })
+      }
     })
   }
 
