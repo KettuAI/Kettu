@@ -30917,15 +30917,21 @@ export class SessionManager {
     }
     let nextConfig: ConfigOption[] | undefined
     if (provider) {
+      const harnessId = harnessOf(live.record.agentId)
       const providerRecord = await this.deps.agentProviders?.getProvider(provider.providerId)
       const modelMeta = providerRecord?.models.find((m) => m.id === provider.model) ?? null
       const curConfig = live.thread.session.config
       const prevEffort = curConfig.find((o) => o.category === 'thought_level')
       const prevEffortVal = typeof prevEffort?.value === 'string' ? prevEffort.value : null
       const cachedKnownLevel =
-        modelMeta?.reasoning !== false && !modelMeta?.reasoningLevels?.length
+        harnessId !== 'deepseek' &&
+        harnessId !== 'antigravity' &&
+        modelMeta?.reasoning !== false &&
+        !modelMeta?.reasoningLevels?.length
           ? this.deps.options?.get(live.record.agentId)?.levels?.[provider.model]
           : undefined
+      const effectiveModelMeta =
+        modelMeta ?? (harnessId === 'antigravity' ? { id: provider.model } : null)
       const nextEffort =
         cachedKnownLevel && cachedKnownLevel.type === 'select' && cachedKnownLevel.choices?.length
           ? {
@@ -30935,7 +30941,7 @@ export class SessionManager {
                   ? prevEffortVal
                   : cachedKnownLevel.value) ?? cachedKnownLevel.choices[0]!.value,
             }
-          : buildProviderEffortOption(harnessOf(live.record.agentId), modelMeta, prevEffortVal)
+          : buildProviderEffortOption(harnessId, effectiveModelMeta, prevEffortVal)
       if (nextEffort) {
         const idx = curConfig.findIndex((o) => o.category === 'thought_level')
         if (idx >= 0) {
@@ -30945,7 +30951,7 @@ export class SessionManager {
           const insertAt = modelIdx >= 0 ? modelIdx + 1 : curConfig.length
           nextConfig = [...curConfig.slice(0, insertAt), nextEffort, ...curConfig.slice(insertAt)]
         }
-      } else if (modelMeta?.reasoning === false && prevEffort) {
+      } else if ((modelMeta?.reasoning === false || harnessId === 'antigravity') && prevEffort) {
         nextConfig = curConfig.filter((o) => o.category !== 'thought_level')
       }
     }

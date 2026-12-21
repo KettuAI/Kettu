@@ -1073,6 +1073,32 @@ const HERMES_EFFORT_LEVELS: readonly string[] = [
 ]
 const HERMES_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
 
+/**
+ * Built-in Antigravity (`agy`) gateway models whose `-<level>` variants `agy` groups under the
+ * bare model id, strips back to that bare id on upstream requests, and maps to real
+ * `thinkingLevel` / `reasoning_effort` parameters. Any other model or suffix is forwarded verbatim
+ * on the wire (e.g. `gpt-5.2-high` or `gemini-4-neon-max`), which upstream APIs reject.
+ */
+const ANTIGRAVITY_CATALOG_EFFORT_LEVELS: Readonly<Record<string, readonly string[]>> = {
+  'gemini-4-neon': ['low', 'medium', 'high', 'xhigh'],
+  'gemini-4-hydrogen': ['low', 'medium', 'high', 'xhigh'],
+  'gemini-4-carbon': ['low', 'medium', 'high'],
+  'gemini-4-argon': ['low', 'medium', 'high'],
+  'gemini-3.8-flash': ['low', 'medium', 'high'],
+}
+
+/**
+ * Returns the ordered effort levels that Antigravity (`agy`) natively supports as `-<level>`
+ * gateway variants for `modelId` while stripping the suffix back to the bare `modelId` on
+ * upstream requests, or an empty array when `modelId` is outside `agy`'s stripped catalog.
+ */
+export function antigravityCatalogEffortLevels(
+  modelId: string | null | undefined,
+): readonly string[] {
+  if (!modelId) return []
+  return ANTIGRAVITY_CATALOG_EFFORT_LEVELS[modelId.trim()] ?? []
+}
+
 function capitalizeEffort(level: string): string {
   return level.charAt(0).toUpperCase() + level.slice(1)
 }
@@ -1085,6 +1111,7 @@ export function providerEffortOptionId(harnessId: HarnessId): string | null {
     case 'claude-code':
       return 'effort'
     case 'pi':
+    case 'antigravity':
       return 'thought_level'
     case 'omp':
       return 'thinking'
@@ -1275,6 +1302,16 @@ export function providerModelEffortLevels(
       if (model?.reasoning === true) return [...HERMES_DEFAULT_EFFORT_LEVELS]
       return []
     }
+    case 'antigravity': {
+      const catalog = antigravityCatalogEffortLevels(model?.id)
+      if (catalog.length < 2) return []
+      if (model?.reasoningLevels && model.reasoningLevels.length > 0) {
+        const levels = normalize(model.reasoningLevels, catalog)
+        // agy only groups >= 2 `-<level>` gateway variants under the bare model id to expose thought_level.
+        return levels.length >= 2 ? levels : []
+      }
+      return [...catalog]
+    }
     default:
       return []
   }
@@ -1435,7 +1472,11 @@ export function resolveProviderEffortOption({
       ? String(fallbackOption.value)
       : undefined
   const effectivePicked = pickedValue ?? fallbackValue
-  if (harnessId !== 'deepseek' && !modelMeta?.reasoningLevels?.length) {
+  if (
+    harnessId !== 'deepseek' &&
+    harnessId !== 'antigravity' &&
+    !modelMeta?.reasoningLevels?.length
+  ) {
     const known = findKnownProviderLevels(knownLevels, harnessId, providerView.model)
     if (hasUsableEffortChoices(known)) {
       const levels = known.choices.map((c) => c.value)
@@ -1446,7 +1487,9 @@ export function resolveProviderEffortOption({
       }
     }
   }
-  const built = buildProviderEffortOption(harnessId, modelMeta, effectivePicked)
+  const effectiveModelMeta =
+    modelMeta ?? (harnessId === 'antigravity' ? { id: providerView.model } : null)
+  const built = buildProviderEffortOption(harnessId, effectiveModelMeta, effectivePicked)
   return built && built.type === 'select' && built.choices
     ? (built as SelectConfigOption)
     : undefined
