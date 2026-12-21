@@ -3,6 +3,7 @@
 // 127.0.0.1, and lists them in the log folder and Settings › Advanced.
 
 import { app, type RelaunchOptions } from 'electron'
+import { stripPageRecoveryFlags, withPageRecoveryFlag } from '@shared/page-recovery'
 import { stripKettuDeepLinksFromArgv } from '@shared/provider-links'
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -122,22 +123,25 @@ export function hostInspector(name: string, url: string | null): void {
  * The arguments to start the next run with: this run's, with debugging in or out. A development
  * run has no `--debug`, so it passes the request in the environment, which `app.relaunch` keeps.
  */
-export function prepareRelaunch(debug: boolean): RelaunchOptions {
+export function prepareRelaunch(
+  debug: boolean,
+  options?: { pageRecovery?: boolean },
+): RelaunchOptions {
   // A development run keeps its own debugging port.
   const switches = app.isPackaged
     ? /^--(debug|remote-debugging-port|remote-debugging-pipe|updated)(=|$)/
     : /^--(debug|updated)(=|$)/
-  const args = stripKettuDeepLinksFromArgv(process.argv.slice(1)).filter(
-    (arg) => !switches.test(arg),
-  )
+  const baseArgs = stripPageRecoveryFlags(
+    stripKettuDeepLinksFromArgv(process.argv.slice(1)),
+  ).filter((arg) => !switches.test(arg))
   if (app.isPackaged) {
-    if (debug) args.push('--debug')
+    if (debug) baseArgs.push('--debug')
   } else if (debug) {
     process.env[DEBUG_ENV] = '1'
   } else {
     delete process.env[DEBUG_ENV]
   }
-  return { args }
+  return { args: options?.pageRecovery ? withPageRecoveryFlag(baseArgs) : baseArgs }
 }
 
 /** Chromium writes the port it picked into the data folder once its DevTools server listens. */

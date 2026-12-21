@@ -4956,6 +4956,25 @@ export function toggleTerminal(
   else if (!nextOpen) clearTerminalOpenRequest(panel)
 }
 
+/**
+ * Drops any pre-loaded split layout during crash recovery while keeping `main` on `'launch'`, and
+ * flushes storage immediately so neither pre-launch watching nor a follow-up reload/restart can
+ * re-open the session that crashed the renderer.
+ */
+export function clearLayoutForPageRecovery(): void {
+  useViewStore.setState((s) => ({
+    layout: createLayout({
+      kind: 'new',
+      agentId: null,
+      projectPath: s.projectPath,
+      noProject: false,
+    }),
+    retainedSidePanel: null,
+    floatingBoardAutoHidden: clearAllFloatingBoardAutoHidden(s.floatingBoardAutoHidden),
+  }))
+  flushPersistedView()
+}
+
 /** New session alone, which a launch opens with the setting off or nothing to restore. */
 export function resetLayout(projectPath: string | null, agentId: AgentId | null): void {
   useViewStore.setState((s) => ({

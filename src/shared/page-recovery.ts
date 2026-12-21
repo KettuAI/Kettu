@@ -5,6 +5,13 @@
  */
 export const PAGE_RECOVERY_HASH = 'page-recovery'
 
+/**
+ * One-shot CLI flag passed when relaunching from main's repeated-crash prompt so the restarted app
+ * opens its first window with `PAGE_RECOVERY_HASH` instead of immediately restoring the crashing
+ * session again.
+ */
+export const PAGE_RECOVERY_ARG = '--page-recovery'
+
 export interface PageRecoveryLocationLike {
   readonly hash: string
   readonly pathname: string
@@ -18,6 +25,45 @@ export interface PageRecoveryHistoryLike {
 /** Whether a URL hash marks a crash-recovery reload triggered by the main process. */
 export function isPageRecoveryHash(hash: string): boolean {
   return hash === `#${PAGE_RECOVERY_HASH}` || hash === PAGE_RECOVERY_HASH
+}
+
+/** Whether process arguments request a one-shot page-crash recovery launch. */
+export function hasPageRecoveryFlag(argv: readonly string[]): boolean {
+  for (const arg of argv) {
+    if (arg === '--') break
+    if (arg === PAGE_RECOVERY_ARG) return true
+    if (arg.startsWith(`${PAGE_RECOVERY_ARG}=`)) {
+      const value = arg.slice(arg.indexOf('=') + 1).toLowerCase()
+      if (value !== '0' && value !== 'false' && value !== 'off' && value !== '') return true
+    }
+  }
+  return false
+}
+
+/** Strips any `--page-recovery` switch before `--` so relaunches stay one-shot. */
+export function stripPageRecoveryFlags(argv: readonly string[]): string[] {
+  const result: string[] = []
+  let afterSeparator = false
+  for (const arg of argv) {
+    if (!afterSeparator && arg === '--') {
+      afterSeparator = true
+      result.push(arg)
+      continue
+    }
+    if (!afterSeparator && (arg === PAGE_RECOVERY_ARG || arg.startsWith(`${PAGE_RECOVERY_ARG}=`))) {
+      continue
+    }
+    result.push(arg)
+  }
+  return result
+}
+
+/** Returns relaunch arguments carrying a single one-shot `--page-recovery` switch before `--`. */
+export function withPageRecoveryFlag(args: readonly string[]): string[] {
+  const cleaned = stripPageRecoveryFlags(args)
+  const separator = cleaned.indexOf('--')
+  if (separator === -1) return [...cleaned, PAGE_RECOVERY_ARG]
+  return [...cleaned.slice(0, separator), PAGE_RECOVERY_ARG, ...cleaned.slice(separator)]
 }
 
 /**

@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import { BaseWindow, BrowserWindow, nativeTheme, screen, shell, type WebContents } from 'electron'
 import type { AppCommand } from '@shared/ipc'
 import type { Locale } from '@shared/locale'
+import { PAGE_RECOVERY_HASH } from '@shared/page-recovery'
 import { DEFAULT_SETTINGS, type SettingsFile, type ZoomLevel } from '@shared/settings'
 import { themeVariant, type Theme } from '@shared/themes'
 import { mayOpenWindow } from './artifacts/guards'
@@ -558,6 +559,7 @@ export class WindowStateStore {
 export interface WindowOptions {
   state: WindowStateStore
   systemLocale: Locale
+  consumeInitialPageRecovery?: () => boolean
   onThemeSafeShortcut?: () => void
   onWindowThemeIncident?: (kind: 'crash' | 'hang', window: BrowserWindow) => void
   onWindowThemeLoaded?: (window: BrowserWindow) => void
@@ -740,7 +742,8 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
 
   attachContextMenu(window.webContents)
 
-  void loadRenderer(window).catch((error: unknown) =>
+  const recoveryHash = options.consumeInitialPageRecovery?.() ? PAGE_RECOVERY_HASH : undefined
+  void loadRenderer(window, 'index', recoveryHash).catch((error: unknown) =>
     log.error('Could not load the renderer', error),
   )
   return window
@@ -933,8 +936,8 @@ export function reloadMainWindow(
   if (rendererPage(url) === 'index' && !crashed) {
     window.webContents.reload()
   } else {
-    void loadRenderer(window).catch((error: unknown) =>
-      log.error('Could not reload the renderer', error),
+    void loadRenderer(window, 'index', crashed ? PAGE_RECOVERY_HASH : undefined).catch(
+      (error: unknown) => log.error('Could not reload the renderer', error),
     )
   }
   return true

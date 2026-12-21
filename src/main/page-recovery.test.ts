@@ -67,10 +67,11 @@ function makeFakeWindow(options: { visible?: boolean; crashed?: boolean } = {}):
 describe('page-recovery', () => {
   const restart = vi.fn()
   const quit = vi.fn()
+  const beforeReload = vi.fn()
 
   beforeEach(() => {
     vi.clearAllMocks()
-    configurePageRecovery({ restart, quit, quitting: () => false })
+    configurePageRecovery({ restart, quit, quitting: () => false, beforeReload })
   })
 
   it('reloads with PAGE_RECOVERY_HASH on the first renderer crash and prompts on the second', async () => {
@@ -78,6 +79,8 @@ describe('page-recovery', () => {
     watchPage(win, true)
 
     webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 5 })
+    expect(beforeReload).toHaveBeenCalledTimes(1)
+    expect(beforeReload).toHaveBeenCalledWith(win)
     expect(loadRendererMock).toHaveBeenCalledTimes(1)
     expect(loadRendererMock).toHaveBeenCalledWith(win, 'index', PAGE_RECOVERY_HASH)
     expect(showMessageBoxMock).not.toHaveBeenCalled()
@@ -98,13 +101,60 @@ describe('page-recovery', () => {
     webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 5 })
     expect(showMessageBoxMock).not.toHaveBeenCalled()
 
+    beforeReload.mockClear()
     loadRendererMock.mockClear()
     expect(revivePage(win)).toBe(true)
+    expect(beforeReload).toHaveBeenCalledTimes(1)
+    expect(beforeReload).toHaveBeenCalledWith(win)
     expect(loadRendererMock).toHaveBeenCalledTimes(1)
     expect(loadRendererMock).toHaveBeenCalledWith(win, 'index', PAGE_RECOVERY_HASH)
 
     emitter.emit('ready-to-show')
     expect(show).toHaveBeenCalledTimes(1)
     expect(focus).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores duplicate crash events while the restart dialog is already open', async () => {
+    let resolveDialog!: (value: { response: number }) => void
+    showMessageBoxMock.mockImplementationOnce(
+      () =>
+        new Promise<{ response: number }>((resolve) => {
+          resolveDialog = resolve
+        }),
+    )
+    const { win, webContents } = makeFakeWindow({ visible: true })
+    watchPage(win, true)
+
+    webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 5 })
+    webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 5 })
+    webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 5 })
+    expect(showMessageBoxMock).toHaveBeenCalledTimes(1)
+
+    resolveDialog({ response: 0 })
+    await Promise.resolve()
+    expect(restart).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips restart/quit if the app started quitting while the dialog was open', async () => {
+    let isQuitting = false
+    configurePageRecovery({ restart, quit, quitting: () => isQuitting, beforeReload })
+    let resolveDialog!: (value: { response: number }) => void
+    showMessageBoxMock.mockImplementationOnce(
+      () =>
+        new Promise<{ response: number }>((resolve) => {
+          resolveDialog = resolve
+        }),
+    )
+    const { win, webContents } = makeFakeWindow({ visible: true })
+    watchPage(win, true)
+
+    webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 5 })
+    webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 5 })
+
+    isQuitting = true
+    resolveDialog({ response: 0 })
+    await Promise.resolve()
+    expect(restart).not.toHaveBeenCalled()
+    expect(quit).not.toHaveBeenCalled()
   })
 })

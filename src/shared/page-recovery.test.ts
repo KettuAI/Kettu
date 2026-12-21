@@ -1,5 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
-import { consumePageRecoveryHash, isPageRecoveryHash, PAGE_RECOVERY_HASH } from './page-recovery'
+import {
+  consumePageRecoveryHash,
+  hasPageRecoveryFlag,
+  isPageRecoveryHash,
+  PAGE_RECOVERY_ARG,
+  PAGE_RECOVERY_HASH,
+  stripPageRecoveryFlags,
+  withPageRecoveryFlag,
+} from './page-recovery'
 
 describe('page-recovery shared helpers', () => {
   it('recognizes the recovery hash with or without a leading #', () => {
@@ -38,5 +46,31 @@ describe('page-recovery shared helpers', () => {
         { replaceState },
       ),
     ).toBe(true)
+  })
+
+  it('recognizes, strips, and injects one-shot --page-recovery CLI flags', () => {
+    expect(hasPageRecoveryFlag(['Kettu', PAGE_RECOVERY_ARG])).toBe(true)
+    expect(hasPageRecoveryFlag(['Kettu', `${PAGE_RECOVERY_ARG}=1`])).toBe(true)
+    expect(hasPageRecoveryFlag(['Kettu', `${PAGE_RECOVERY_ARG}=false`])).toBe(false)
+    expect(hasPageRecoveryFlag(['Kettu', `${PAGE_RECOVERY_ARG}=0`])).toBe(false)
+    expect(hasPageRecoveryFlag(['Kettu', '--', PAGE_RECOVERY_ARG])).toBe(false)
+
+    expect(
+      stripPageRecoveryFlags([
+        '--foo',
+        PAGE_RECOVERY_ARG,
+        `${PAGE_RECOVERY_ARG}=1`,
+        '--',
+        PAGE_RECOVERY_ARG,
+      ]),
+    ).toEqual(['--foo', '--', PAGE_RECOVERY_ARG])
+
+    expect(withPageRecoveryFlag(['--foo', PAGE_RECOVERY_ARG])).toEqual(['--foo', PAGE_RECOVERY_ARG])
+    expect(withPageRecoveryFlag(['--foo', '--', 'target'])).toEqual([
+      '--foo',
+      PAGE_RECOVERY_ARG,
+      '--',
+      'target',
+    ])
   })
 })
