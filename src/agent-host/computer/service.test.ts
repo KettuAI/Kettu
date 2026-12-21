@@ -1888,3 +1888,264 @@ describe('cua-driver crash resilience (#6121)', () => {
     expect(recovered.isError).toBeUndefined()
   })
 })
+
+describe('delivery_mode escalation & schema/allowlist parity (#8303)', () => {
+  const TEXTEDIT = [{ id: 'com.apple.textedit', name: 'TextEdit' }]
+  const ACTING_WINDOW_SAMPLES: ReadonlyArray<{
+    tool: string
+    driverTool: string
+    input: Record<string, unknown>
+  }> = [
+    { tool: 'computer_click', driverTool: 'click', input: { ...READ, x: 10, y: 20 } },
+    { tool: 'computer_type_text', driverTool: 'type_text', input: { ...READ, text: 'hello' } },
+    { tool: 'computer_press_key', driverTool: 'press_key', input: { ...READ, key: 'return' } },
+    { tool: 'computer_hotkey', driverTool: 'hotkey', input: { ...READ, keys: ['cmd', 's'] } },
+    {
+      tool: 'computer_scroll',
+      driverTool: 'scroll',
+      input: { ...READ, x: 100, y: 200, direction: 'down', by: 'page', amount: 1 },
+    },
+    {
+      tool: 'computer_drag',
+      driverTool: 'drag',
+      input: { ...READ, from_x: 10, from_y: 20, to_x: 100, to_y: 200 },
+    },
+    {
+      tool: 'computer_invoke_menu',
+      driverTool: 'invoke_menu',
+      input: { ...READ, path: ['File', 'Save'] },
+    },
+  ]
+
+  it('exposes delivery_mode schema and forwards background/foreground on all acting window tools', () => {
+    const byName = new Map(COMPUTER_TOOLS.map((tool) => [tool.name, tool]))
+    for (const sample of ACTING_WINDOW_SAMPLES) {
+      const schema = byName.get(sample.tool)?.inputSchema
+      const prop = (schema?.properties as Record<string, Record<string, unknown>> | undefined)
+        ?.delivery_mode
+      expect(prop, `${sample.tool} should declare delivery_mode`).toMatchObject({
+        type: 'string',
+        enum: ['background', 'foreground'],
+        default: 'background',
+      })
+
+      const defaulted = computerCall(sample.tool, sample.input, 'darwin')
+      expect(defaulted.driverTool).toBe(sample.driverTool)
+      expect(defaulted.args.delivery_mode).toBe('background')
+
+      const background = computerCall(
+        sample.tool,
+        { ...sample.input, delivery_mode: 'background' },
+        'darwin',
+      )
+      expect(background.args.delivery_mode).toBe('background')
+
+      const foreground = computerCall(
+        sample.tool,
+        { ...sample.input, delivery_mode: 'foreground' },
+        'darwin',
+      )
+      expect(foreground.args.delivery_mode).toBe('foreground')
+
+      expect(() =>
+        computerCall(sample.tool, { ...sample.input, delivery_mode: 'auto' }, 'darwin'),
+      ).toThrow(/delivery_mode must be one of background, foreground/)
+      expect(() =>
+        computerCall(sample.tool, { ...sample.input, delivery_mode: 123 }, 'darwin'),
+      ).toThrow(/delivery_mode must be one of background, foreground/)
+    }
+  })
+
+  it('rejects delivery_mode on read-only window tools and keeps schema properties aligned with ALLOWED', () => {
+    expect(() =>
+      computerCall('computer_list_apps', { delivery_mode: 'foreground' }, 'darwin'),
+    ).toThrow(/Unknown argument delivery_mode/)
+    expect(() =>
+      computerCall('computer_list_windows', { pid: 10, delivery_mode: 'foreground' }, 'darwin'),
+    ).toThrow(/Unknown argument delivery_mode/)
+    expect(() =>
+      computerCall('computer_get_window_state', { ...READ, delivery_mode: 'foreground' }, 'darwin'),
+    ).toThrow(/Unknown argument delivery_mode/)
+
+    // Every non-host property declared in each window tool's schema must be accepted by computerCall.
+    const fullInputs: Record<string, Record<string, unknown>> = {
+      computer_list_apps: {},
+      computer_list_windows: { pid: 10, on_screen_only: true },
+      computer_get_window_state: {
+        ...READ,
+        query: 'Save',
+        since: 'latest',
+        max_elements: 50,
+        max_depth: 10,
+        include_screenshot: true,
+        include_accessibility_tree: true,
+      },
+      computer_click: {
+        ...READ,
+        x: 10,
+        y: 20,
+        button: 'left',
+        count: 2,
+        delivery_mode: 'foreground',
+      },
+      computer_type_text: {
+        ...READ,
+        text: 'hello',
+        element_token: 's00000010:1',
+        delivery_mode: 'foreground',
+      },
+      computer_press_key: {
+        ...READ,
+        key: 'return',
+        modifiers: ['shift'],
+        delivery_mode: 'foreground',
+      },
+      computer_hotkey: {
+        ...READ,
+        keys: ['cmd', 's'],
+        delivery_mode: 'foreground',
+      },
+      computer_scroll: {
+        ...READ,
+        x: 100,
+        y: 200,
+        direction: 'down',
+        amount: 3,
+        by: 'page',
+        delivery_mode: 'foreground',
+      },
+      computer_drag: {
+        ...READ,
+        from_x: 10,
+        from_y: 20,
+        to_x: 100,
+        to_y: 200,
+        button: 'left',
+        modifier: ['shift'],
+        duration_ms: 200,
+        steps: 10,
+        delivery_mode: 'foreground',
+      },
+      computer_invoke_menu: {
+        ...READ,
+        path: ['File', 'Save'],
+        delivery_mode: 'foreground',
+      },
+    }
+
+    for (const tool of COMPUTER_TOOLS) {
+      if (!(tool.name in fullInputs)) continue
+      const schemaKeys = Object.keys(
+        (tool.inputSchema.properties ?? {}) as Record<string, unknown>,
+      ).filter((key) => key !== 'host')
+      const sample = fullInputs[tool.name]!
+      // computer_click element_token is mutually exclusive with x/y; test it separately.
+      const expectedKeys =
+        tool.name === 'computer_click'
+          ? schemaKeys.filter((key) => key !== 'element_token')
+          : schemaKeys
+      expect(Object.keys(sample).sort(), `${tool.name} test sample covers schema keys`).toEqual(
+        expectedKeys.sort(),
+      )
+      expect(() => computerCall(tool.name, sample, 'darwin')).not.toThrow()
+    }
+    expect(() =>
+      computerCall(
+        'computer_click',
+        { ...READ, element_token: 's00000010:1', delivery_mode: 'foreground' },
+        'darwin',
+      ),
+    ).not.toThrow()
+  })
+
+  it('forwards computer_scroll delivery_mode through ComputerUse.call and callRemote after background_unavailable', async () => {
+    const h = harness()
+    h.settings.allowedApps = TEXTEDIT
+    h.settings.allowRemoteAgentAutomation = true
+
+    h.driver.override = (tool, args) => {
+      if (tool !== 'scroll') return null
+      if (args.delivery_mode !== 'foreground') {
+        return Promise.resolve({
+          content: [
+            {
+              type: 'text',
+              text: 'Background scroll is unavailable. Retry with delivery_mode:"foreground".',
+            },
+          ],
+          structuredContent: {
+            code: 'background_unavailable',
+            effect: 'refused',
+            escalation: { recommended: 'foreground' },
+          },
+          isError: true,
+        })
+      }
+      return Promise.resolve({
+        content: [{ type: 'text', text: 'Sent down scroll (delivery_mode:foreground).' }],
+        structuredContent: { path: 'cgevent_fg', verified: false },
+      })
+    }
+
+    const baseScroll = { ...READ, x: 200, y: 150, direction: 'down', by: 'page', amount: 1 }
+
+    // Default call sends delivery_mode: 'background' and surfaces driver's background_unavailable refusal.
+    const refused = await h.service.call('a', 'computer_scroll', baseScroll)
+    expect(refused.isError).toBe(true)
+    expect(code(refused)).toBe('background_unavailable')
+    expect(h.driver.calls.at(-1)).toMatchObject({
+      tool: 'scroll',
+      args: {
+        target: { kind: 'window', pid: 10, window_id: 1 },
+        x: 200,
+        y: 150,
+        direction: 'down',
+        by: 'page',
+        amount: 1,
+        delivery_mode: 'background',
+      },
+    })
+
+    // Retrying with delivery_mode: 'foreground' passes validation and succeeds via foreground scroll.
+    const retried = await h.service.call('a', 'computer_scroll', {
+      ...baseScroll,
+      delivery_mode: 'foreground',
+    })
+    expect(retried.isError).toBeUndefined()
+    expect(h.driver.calls.at(-1)).toMatchObject({
+      tool: 'scroll',
+      args: {
+        target: { kind: 'window', pid: 10, window_id: 1 },
+        x: 200,
+        y: 150,
+        direction: 'down',
+        by: 'page',
+        amount: 1,
+        delivery_mode: 'foreground',
+      },
+    })
+
+    // Cross-host callRemote also forwards delivery_mode: 'foreground'.
+    h.service.turnEnded('a')
+    const remoteRes = await h.service.callRemote(
+      'dev-1',
+      {
+        sourceHostName: 'Office Mac',
+        sourceSessionId: 'remote-scroll-1',
+        agentId: 'claude-code',
+        agentName: 'Claude Code',
+        sessionTitle: 'Remote scroll',
+      },
+      'computer_scroll',
+      { ...baseScroll, delivery_mode: 'foreground' },
+    )
+    expect(remoteRes.isError).toBeUndefined()
+    expect(h.driver.calls.at(-1)).toMatchObject({
+      tool: 'scroll',
+      args: {
+        target: { kind: 'window', pid: 10, window_id: 1 },
+        delivery_mode: 'foreground',
+      },
+    })
+  })
+})
