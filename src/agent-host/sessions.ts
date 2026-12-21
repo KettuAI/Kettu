@@ -986,6 +986,8 @@ export interface SessionTimings {
   streamFlushMs: number
   /** How long the host waits for an agent to confirm `session/cancel` before ending the turn. */
   cancelFallbackMs: number
+  /** How long `letGo()` waits for `connection.closeSession()` before detaching locally. */
+  closeSessionTimeoutMs: number
   /** A changed thread is stored at most this long after its change; a turn's end stores it at once. */
   checkpointMs: number
   /** An idle session lets its agent go this long after it left the front... */
@@ -1097,6 +1099,7 @@ export const SESSION_TIMINGS: SessionTimings = {
   flushMs: 16,
   streamFlushMs: 32,
   cancelFallbackMs: 10_000,
+  closeSessionTimeoutMs: 5_000,
   checkpointMs: 5_000,
   releaseHiddenMs: 60_000,
   releaseShownMs: 30 * 60_000,
@@ -32125,18 +32128,60 @@ export class SessionManager {
     const runtime = this.deps.agents.runtime(agentId)
     try {
       if (acpSessionId && runtime?.init.capabilities.closeSession && !connection.isClosed) {
-        await connection.closeSession(acpSessionId).catch((error: unknown) => {
-          this.deps.diagnostics.log(
-            'warn',
-            `session/close failed for ${live.id}: ${(error as Error).message}`,
-          )
-        })
+        const timedOut = await this.closeSessionBounded(live, connection, acpSessionId)
+        if (timedOut) {
+          void this.deps.agents
+            .probeUnresponsive?.(agentId, `closeSession timed out for ${live.id}`)
+            ?.catch(() => {})
+        }
       }
       if (this.usesTailBaseline(harnessOf(live.record.agentId))) {
         await this.noteOutsideTail(live.record)
       }
     } finally {
       this.releaseLiveBridgeLease(live)
+    }
+  }
+
+  /**
+   * Awaits `connection.closeSession()` up to `closeSessionTimeoutMs` so an unresponsive shared
+   * process never traps `live.detaching` in `session held: detach`. Returns `true` on timeout.
+   */
+  private async closeSessionBounded(
+    live: Live,
+    connection: AgentConnection,
+    acpSessionId: string,
+  ): Promise<boolean> {
+    const closing = connection.closeSession(acpSessionId).then(
+      () => false,
+      (error: unknown) => {
+        this.deps.diagnostics.log(
+          'warn',
+          `session/close failed for ${live.id}: ${(error as Error).message}`,
+        )
+        return false
+      },
+    )
+    const timeoutMs = this.timings.closeSessionTimeoutMs
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return closing
+    let timer: ReturnType<typeof setTimeout> | null = null
+    try {
+      const timedOut = await Promise.race([
+        closing,
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(true), timeoutMs)
+          timer.unref?.()
+        }),
+      ])
+      if (timedOut) {
+        this.deps.diagnostics.log(
+          'warn',
+          `session/close timed out after ${timeoutMs}ms for ${live.id}`,
+        )
+      }
+      return timedOut
+    } finally {
+      if (timer) clearTimeout(timer)
     }
   }
 
@@ -41818,6 +41863,11 @@ export class SessionManager {
         live.attaching = null
         if (abort && !abort.signal.aborted) abort.abort(new Error('Cancelled'))
       }
+      if (!live.connection) {
+        void this.deps.agents
+          .probeUnresponsive?.(live.record.agentId, `cancel before attach for ${live.id}`)
+          ?.catch(() => {})
+      }
       this.endTurn(live, turn, 'cancelled', null)
       return
     }
@@ -41854,6 +41904,9 @@ export class SessionManager {
         // The agent may still report the stopped prompt's usage long after the turn is over.
         live.unansweredCancel = turn
       }
+      void this.deps.agents
+        .probeUnresponsive?.(live.record.agentId, `cancel timed out for ${live.id}`)
+        ?.catch(() => {})
       this.endTurn(live, turn, 'cancelled', null)
     }, this.timings.cancelFallbackMs)
     const cancelling = live.connection.cancel(live.record.acpSessionId).then(() => {
