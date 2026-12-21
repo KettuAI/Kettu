@@ -33286,6 +33286,18 @@ export class SessionManager {
     if (!live.turn || live.turn.ended || !live.connection) {
       throw new HostError('busy', t('session.noTurn'))
     }
+    if (
+      live.turn.promptDispatched === false ||
+      live.turn.autoCompact !== undefined ||
+      this.hasActiveCompaction(live) ||
+      this.hasUnsteerableBlockingWait(live)
+    ) {
+      const { queue } = live.thread.session
+      this.update(live, { queue: [item, ...queue.filter((i) => i.id !== itemId)] })
+      this.persist(live)
+      if (canSend(live.thread.session.status)) this.drainQueue(live)
+      return 'promptRequired'
+    }
 
     const attempt: Live['steeringInFlight'] extends Map<string, infer V> ? V : never = {
       item,
@@ -33324,6 +33336,21 @@ export class SessionManager {
         }
         if (!live.turn || live.turn.ended || !live.connection) {
           throw new HostError('busy', t('session.noTurn'))
+        }
+        if (
+          live.turn.promptDispatched === false ||
+          live.turn.autoCompact !== undefined ||
+          this.hasActiveCompaction(live) ||
+          this.hasUnsteerableBlockingWait(live)
+        ) {
+          if (attempts.get(itemId) === attempt) attempts.delete(itemId)
+          if (!attempt.cancelled) {
+            const { queue } = live.thread.session
+            this.update(live, { queue: [item, ...queue.filter((i) => i.id !== itemId)] })
+            this.persist(live)
+            if (canSend(live.thread.session.status)) this.drainQueue(live)
+          }
+          return 'promptRequired'
         }
         // Commit point: once sending begins, concurrent unqueue rejects with noQueued.
         attempt.phase = 'sending'
@@ -36068,8 +36095,18 @@ export class SessionManager {
         }
         const entryId = turn.entryId
         const sent = (ref: string): void => {
-          if (!entryId || live.thread.byId[entryId]?.kind !== 'user') return
-          this.emit(live, [{ op: 'entry.update', id: entryId, changes: { agentRef: ref } }])
+          if (entryId && live.thread.byId[entryId]?.kind === 'user') {
+            this.emit(live, [{ op: 'entry.update', id: entryId, changes: { agentRef: ref } }])
+          }
+          if (
+            live.turn === turn &&
+            !turn.ended &&
+            live.pendingInterSession.length > 0 &&
+            this.canSteerInterSession(live) &&
+            !this.shouldPrioritizeUserQueueOverInterSession(live)
+          ) {
+            this.scheduleInterSessionDelivery(live, true)
+          }
         }
         let triggerStall: (() => void) | null = null
         const stalledPromise =
@@ -36117,6 +36154,15 @@ export class SessionManager {
           .finally(() => {
             if (live.unansweredCancel === turn) live.unansweredCancel = null
           })
+        if (
+          live.turn === turn &&
+          !turn.ended &&
+          live.pendingInterSession.length > 0 &&
+          this.canSteerInterSession(live) &&
+          !this.shouldPrioritizeUserQueueOverInterSession(live)
+        ) {
+          this.scheduleInterSessionDelivery(live)
+        }
         this.refreshContext(live)
         if (!attachmentsCommitted) {
           attachmentsCommitted = true
@@ -36477,6 +36523,31 @@ export class SessionManager {
     return Math.max(0, this.waitingCountOf(live) - nonBlocking)
   }
 
+  /**
+   * Number of blocking waits that `steerItemWithOutcome` settles upon steering: blocking
+   * user-question cards (`skipQuestions`), decision cards (`settleWaitingDecisionsForPrompt`),
+   * and blocking GenUI cards (`settleBlockingGenUi`).
+   */
+  private steerDismissibleBlockingCount(live: Live): number {
+    let count = 0
+    for (const pending of live.permissions.values()) {
+      if (pending.questions && !pending.nonBlocking) count += 1
+    }
+    for (const [requestId, entryId] of live.origins) {
+      if (live.lateCards.has(entryId)) continue
+      if (requestId.startsWith('decision:') || requestId.startsWith('genui:')) count += 1
+    }
+    return count
+  }
+
+  /**
+   * Whether the running turn is blocked on a wait (e.g. tool approval, plan approval,
+   * elicitation, or non-decision/GenUI host card) that steering cannot dismiss and would stall behind.
+   */
+  private hasUnsteerableBlockingWait(live: Live): boolean {
+    return this.blockingWaitingCount(live) > this.steerDismissibleBlockingCount(live)
+  }
+
   /** Whether follow-up messages can be steered straight into an open prompt waiting on background work. */
   private canAutoSteer(live: Live): boolean {
     return (
@@ -36492,6 +36563,7 @@ export class SessionManager {
       live.thread.session.status === 'running' &&
       live.turn !== null &&
       !live.turn.ended &&
+      live.turn.promptDispatched === true &&
       !live.turn.autoCompact &&
       !this.hasActiveCompaction(live) &&
       live.connection !== null &&
@@ -44622,8 +44694,17 @@ export class SessionManager {
     }
     const nextStatus: SessionStatus = live.turn || live.childRunning ? 'running' : 'ready'
     this.update(live, { status: nextStatus })
-    if (nextStatus === 'running' && this.hasQueuedWake(live) && this.canWakeInterruptible(live)) {
-      void this.drainInterruptibleWait(live)
+    if (nextStatus === 'running') {
+      if (this.hasQueuedWake(live) && this.canWakeInterruptible(live)) {
+        void this.drainInterruptibleWait(live)
+      }
+      if (
+        live.pendingInterSession.length > 0 &&
+        this.canSteerInterSession(live) &&
+        !this.shouldPrioritizeUserQueueOverInterSession(live)
+      ) {
+        this.scheduleInterSessionDelivery(live, true)
+      }
     }
   }
 
@@ -48273,6 +48354,7 @@ export class SessionManager {
       live.thread.session.status === 'running' &&
       live.turn !== null &&
       !live.turn.ended &&
+      live.turn.promptDispatched === true &&
       !live.turn.autoCompact &&
       live.connection !== null &&
       this.blockingWaitingCount(live) === 0 &&
@@ -48556,14 +48638,20 @@ export class SessionManager {
       ...(fromWaiting
         ? {
             waitingBackground: false,
+            modelWait: null,
             turnStartedAt: now,
             turnStartUsed: knownUsed(live.thread.session.usage),
             updatedAt: now,
           }
         : live.thread.session.waitingBackground
-          ? { waitingBackground: false }
-          : {}),
+          ? { waitingBackground: false, modelWait: null }
+          : live.thread.session.modelWait
+            ? { modelWait: null }
+            : {}),
     })
+    if (live.turn && !live.turn.ended) {
+      this.noteModelActivity(live, live.turn, { deferTouch: true })
+    }
     this.persist(live)
     this.touch(live.id)
     return 'injected'
