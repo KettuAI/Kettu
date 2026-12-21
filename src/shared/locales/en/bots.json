@@ -63,6 +63,12 @@
     "runningCount_one": "{{count}} Bot session running",
     "runningCount_other": "{{count}} Bot sessions running",
     "newOn": "New Bot…",
+    "newOnHostTitle": "New Bot on",
+    "placementLabel": "Bot placement",
+    "placement": {
+      "byHost": "Per computer",
+      "global": "Top of sidebar"
+    },
     "newChatIn": "New chat with {{name}}",
     "assign": "Give {{name}} a job",
     "density": {

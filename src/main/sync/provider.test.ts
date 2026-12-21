@@ -146,6 +146,7 @@ describe('sync provider whitelist & sanitization', () => {
         codeBlockExpand: false,
         zoom: 1.1,
         sidebarStyle: 'activity',
+        sidebarBots: 'global',
         sidebarActivityTime: false,
         sidebarOrder: [
           'overview',
@@ -207,6 +208,7 @@ describe('sync provider whitelist & sanitization', () => {
     expect(portable['appearance.colorTheme']).toBe('nord')
     expect(portable['appearance.zoom']).toBe(1.1)
     expect(portable['appearance.sidebarStyle']).toBe('activity')
+    expect(portable['appearance.sidebarBots']).toBe('global')
     expect(portable['appearance.sidebarActivityTime']).toBe(false)
     expect(portable['thread.promptCacheExpiryNotice']).toBe(false)
     expect(portable['terminal.fontSize']).toBe(13)

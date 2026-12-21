@@ -2506,6 +2506,38 @@ describe('multi-computer sidebar pin placement', () => {
   })
 })
 
+describe('multi-computer sidebar Bot placement', () => {
+  it('defaults to byHost and keeps a stored choice on load', async () => {
+    expect((await SettingsStore.load(dir)).get().appearance.sidebarBots).toBe('byHost')
+    await save({ version: 1, appearance: { sidebarBots: 'global' } })
+    expect((await SettingsStore.load(dir)).get().appearance.sidebarBots).toBe('global')
+    for (const bad of ['top', true, null, {}]) {
+      await save({ version: 1, appearance: { sidebarBots: bad } })
+      expect((await SettingsStore.load(dir)).get().appearance.sidebarBots).toBe('byHost')
+    }
+  })
+
+  it('validates, merges, persists and keeps the setting host-local on the client', async () => {
+    const patch = validateSettingsPatch({ appearance: { sidebarBots: 'global' } })
+    expect(patch).toEqual({ appearance: { sidebarBots: 'global' } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.appearance.sidebarBots).toBe('global')
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).appearance.sidebarBots).toBe(
+      'global',
+    )
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().appearance.sidebarBots).toBe('global')
+
+    for (const bad of ['top', 1, null, []]) {
+      expect(() => validateSettingsPatch({ appearance: { sidebarBots: bad } })).toThrow()
+    }
+  })
+})
+
 describe('sidebar project sort preference', () => {
   it('defaults to manual and keeps a stored choice on load', async () => {
     expect((await SettingsStore.load(dir)).get().appearance.projectSort).toBe('manual')

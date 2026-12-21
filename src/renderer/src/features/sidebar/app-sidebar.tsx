@@ -44,6 +44,7 @@ import {
 } from '@shared/sidebar-collapsed'
 import { countDraftedRows, draftedIdsKeyForRows, prioritizeDraftRows } from '@shared/sidebar-drafts'
 import { resetSidebarScrollForHostFilter } from '@shared/sidebar-glide'
+import { resolveSidebarBotsPlacement } from '@shared/sidebar-bots'
 import { resolveSidebarPinsPlacement } from '@shared/sidebar-pins'
 import { computeManualProjectMove } from '@shared/sidebar-sortable'
 import { allTaskStepSessionIds } from '@shared/workflow-step-rows'
@@ -170,7 +171,8 @@ import { archiveFinishedSessions } from './archive-finished'
 import { ArchiveProjectDialog } from './archive-project'
 import { archiveProjectWithCheck, type ProjectArchiveWorkState } from './archive-project-actions'
 import { EditProjectDialog } from './edit-project'
-import { BotsGroup, HostBots } from './bot-group'
+import { BotsGroup, GlobalBotsGroup, HostBots } from './bot-group'
+import { SidebarBotsMenu } from './bot-menu'
 import { BotWorkGroupRow } from './bot-work-group-row'
 import { HostEmpty, HostHeading, HostStateText, NeedsYouGroup } from './host-groups'
 import { useHostLabel } from './host-label'
@@ -336,7 +338,9 @@ export function SidebarList() {
   const shownBotKey = useBotsStore((s) => shownProjectBotIdsKey(s.byId))
   const shownBotIds = useMemo(() => parseShownProjectBotIds(shownBotKey), [shownBotKey])
   const sidebarPins = useSettingsStore((s) => s.settings.appearance.sidebarPins)
+  const sidebarBots = useSettingsStore((s) => s.settings.appearance.sidebarBots)
   const pinsPlacement = resolveSidebarPinsPlacement({ hosts, sidebarPins })
+  const botsPlacement = resolveSidebarBotsPlacement({ hosts, sidebarBots })
   const globalPins = sidebarPins === 'global'
   // One dialog each serves every project; they mount the first time a project asks for them.
   const [importing, setImporting] = useState<{ project: Project; open: boolean } | null>(null)
@@ -427,6 +431,7 @@ export function SidebarList() {
           <ActivityView />
         ) : hosts ? (
           <>
+            {botsPlacement === 'global' && <GlobalBotsGroup hosts={hosts} away={away} />}
             <NeedsYouGroup hosts={hosts} away={away} />
             {/* One host shown lays out as a single host does: no heading, Bots, Pinned, Projects. */}
             {hosts.length === 1 ? (
@@ -490,6 +495,7 @@ export function SidebarList() {
                       nameHints={nameHints}
                       shownBotIds={shownBotIds}
                       includePins={pinsPlacement === 'byHost'}
+                      includeBots={botsPlacement === 'byHost'}
                       onEdit={editProject}
                       onImport={importSessions}
                       onArchive={archiveProject}
@@ -1200,6 +1206,7 @@ const HostSection = memo(function HostSection({
   nameHints,
   shownBotIds,
   includePins = true,
+  includeBots = true,
   onEdit,
   onImport,
   onArchive,
@@ -1213,6 +1220,7 @@ const HostSection = memo(function HostSection({
   nameHints: ReadonlyMap<string, string>
   shownBotIds: ReadonlySet<string> | undefined
   includePins?: boolean
+  includeBots?: boolean
   onEdit: (project: Project) => void
   onImport: (project: Project) => void
   onArchive: (project: Project) => void
@@ -1253,7 +1261,7 @@ const HostSection = memo(function HostSection({
   )
   const remoteBotBackups = useConfigSyncStore((s) => s.state?.remoteBotBackups)
   const botCount = useBotsStore((s) =>
-    s.loaded
+    includeBots && s.loaded
       ? visibleBotsForHost({ byId: s.byId, homes: s.homes, hostId, remoteBotBackups, away }).length
       : 0,
   )
@@ -1307,6 +1315,8 @@ const HostSection = memo(function HostSection({
       )}
       <DropdownMenuSeparator />
       <SidebarPinsMenu />
+      <DropdownMenuSeparator />
+      <SidebarBotsMenu />
       <DropdownMenuSeparator />
       {canCreateGroup && (
         <DropdownMenuItem onClick={() => onCreateGroup(hostId)}>
@@ -1403,7 +1413,7 @@ const HostSection = memo(function HostSection({
           />
           {open && (botCount > 0 || hasShownPins || hasProjects || !hasPins) && (
             <div className="kettu-host-body">
-              <HostBots hostId={hostId} away={away} />
+              {includeBots && <HostBots hostId={hostId} away={away} />}
               {includePins && (
                 <PinnedGroup
                   projects={own}

@@ -41,6 +41,7 @@ import {
   type ActivityViewHeightsMap,
   type ActivityViewId,
 } from '@shared/sidebar-activity-layout'
+import { resolveActivityExplorerViewOrder, resolveSidebarBotsPlacement } from '@shared/sidebar-bots'
 import { resolveSidebarPinsPlacement } from '@shared/sidebar-pins'
 import { newSession } from '@renderer/app/actions'
 import { retryHostState } from '@renderer/app/bootstrap'
@@ -101,6 +102,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { listedTasks, pinnedTasks, useTasksStore } from '@renderer/stores/tasks'
 import {
   isBotsGroupOpen,
+  isGlobalBotsGroupOpen,
   openBotEditor,
   openSettings,
   openSettingsItem,
@@ -111,6 +113,7 @@ import {
   setProjectSort,
   THIS_COMPUTER,
   toggleBotsGroup,
+  toggleGlobalBotsGroup,
   useViewStore,
   type BotSidebarDensity,
 } from '@renderer/stores/view'
@@ -130,9 +133,9 @@ import {
 } from './app-sidebar'
 import { ArchiveProjectDialog } from './archive-project'
 import { archiveProjectWithCheck, type ProjectArchiveWorkState } from './archive-project-actions'
-import { BotList, HostBots } from './bot-group'
+import { BotList, GlobalBotList, HostBots, NewBotHostPickerButton } from './bot-group'
 import { useBotsSectionSummary, useHostBots } from './bot-group-hooks'
-import { BotSizeMenuItems } from './bot-menu'
+import { BotSizeMenuItems, SidebarBotsMenu } from './bot-menu'
 import { EditProjectDialog } from './edit-project'
 import { collapsedFolderStatus } from './folder-status'
 import { HostEmpty, HostHeading, HostStateText, NeedsYouRows } from './host-groups'
@@ -379,11 +382,16 @@ const ActivityBotHostGroup = memo(function ActivityBotHostGroup({
   const menu = () => (
     <>
       {!away && (
-        <DropdownMenuItem onClick={() => openBotEditor(null, { hostId })}>
-          <MenuGlyph icon={RoboticIcon} />
-          {t('bots:sidebar.newOn')}
-        </DropdownMenuItem>
+        <>
+          <DropdownMenuItem onClick={() => openBotEditor(null, { hostId })}>
+            <MenuGlyph icon={RoboticIcon} />
+            {t('bots:sidebar.newOn')}
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+        </>
       )}
+      <SidebarBotsMenu />
+      <DropdownMenuSeparator />
       <DropdownMenuItem
         onClick={() =>
           hostId === null ? openSettings('hosts') : openSettingsItem('hosts', hostId)
@@ -558,6 +566,8 @@ const ActivityProjectHostGroup = memo(function ActivityProjectHostGroup({
       )}
       <DropdownMenuSeparator />
       <SidebarPinsMenu />
+      <DropdownMenuSeparator />
+      <SidebarBotsMenu />
       <DropdownMenuSeparator />
       {canCreateGroup && (
         <DropdownMenuItem onClick={() => onCreateGroup(hostId)}>
@@ -944,7 +954,9 @@ export function ActivityPanel() {
   const shownBotKey = useBotsStore((s) => shownProjectBotIdsKey(s.byId))
   const shownBotIds = useMemo(() => parseShownProjectBotIds(shownBotKey), [shownBotKey])
   const sidebarPins = useSettingsStore((s) => s.settings.appearance.sidebarPins)
+  const sidebarBots = useSettingsStore((s) => s.settings.appearance.sidebarBots)
   const pinsPlacement = resolveSidebarPinsPlacement({ hosts, sidebarPins })
+  const botsPlacement = resolveSidebarBotsPlacement({ hosts, sidebarBots })
   const globalPins = sidebarPins === 'global'
 
   // Reset independent view scroll containers when switching host filter.
@@ -972,13 +984,19 @@ export function ActivityPanel() {
   })
   const showTopPinned = pinsPlacement === 'top' && topPinnedSummary.count > 0
 
-  // Fold states: share single-host Bots and top Pinned with Classic; persist others per client.
+  // Fold states: share single-host Bots, global Bots and top Pinned with Classic; persist others per client.
   const activityCollapsed = useViewStore((s) => s.activityViewCollapsed)
   const singleBotsOpen = useViewStore((s) => isBotsGroupOpen(s.collapsedProjects, singleHostId))
+  const globalBotsOpen = useViewStore((s) => isGlobalBotsGroupOpen(s.collapsedProjects))
   const pinnedOpen = useViewStore((s) => !s.collapsedProjects[PINNED_GROUP])
 
   const needsYouOpen = !activityCollapsed.needsYou
-  const botsOpen = isAllComputers ? !activityCollapsed.bots : singleBotsOpen
+  const botsOpen =
+    botsPlacement === 'global'
+      ? globalBotsOpen
+      : isAllComputers
+        ? !activityCollapsed.bots
+        : singleBotsOpen
   const projectsOpen = !activityCollapsed.projects
 
   // Projects header count, collapse-all scope, and folded signals.
@@ -987,6 +1005,10 @@ export function ActivityPanel() {
   const [pinnedMenuOpen, setPinnedMenuOpen] = useState(false)
   const [pinnedMenuMounted, setPinnedMenuMounted] = useState(false)
   if (pinnedMenuOpen && !pinnedMenuMounted) setPinnedMenuMounted(true)
+  const [botsMenuOpen, setBotsMenuOpen] = useState(false)
+  const [botsMenuMounted, setBotsMenuMounted] = useState(false)
+  if (botsMenuOpen && !botsMenuMounted) setBotsMenuMounted(true)
+  const [botsAddOpen, setBotsAddOpen] = useState(false)
 
   const projectGroupsMap = useProjectsStore((s) => s.projectGroups)
   const noProjects = useProjectsStore((s) => s.noProjects)
@@ -1110,13 +1132,28 @@ export function ActivityPanel() {
 
   // Ordered visible views for flex distribution & sash dragging.
   const orderedViews = useMemo(() => {
-    const list: { id: ActivityViewId; open: boolean }[] = []
-    if (showNeedsYou) list.push({ id: 'needsYou', open: needsYouOpen })
-    if (showBots) list.push({ id: 'bots', open: botsOpen })
-    if (showTopPinned) list.push({ id: 'pinned', open: pinnedOpen })
-    list.push({ id: 'projects', open: projectsOpen })
-    return list
-  }, [showNeedsYou, needsYouOpen, showBots, botsOpen, showTopPinned, pinnedOpen, projectsOpen])
+    const openMap: Record<ActivityViewId, boolean> = {
+      needsYou: needsYouOpen,
+      bots: botsOpen,
+      pinned: pinnedOpen,
+      projects: projectsOpen,
+    }
+    return resolveActivityExplorerViewOrder({
+      showNeedsYou,
+      showBots,
+      showTopPinned,
+      botsAboveNeedsYou: botsPlacement === 'global',
+    }).map((id) => ({ id, open: openMap[id] }))
+  }, [
+    showNeedsYou,
+    needsYouOpen,
+    showBots,
+    botsOpen,
+    showTopPinned,
+    pinnedOpen,
+    projectsOpen,
+    botsPlacement,
+  ])
 
   const lastOpenViewId = useMemo(() => {
     for (let i = orderedViews.length - 1; i >= 0; i--) {
@@ -1361,6 +1398,17 @@ export function ActivityPanel() {
             }
 
             if (entry.id === 'bots') {
+              const showBotsSizeControl = botsSummary.totalCount > 0
+              const showBotsHeaderMenu = showBotsSizeControl || isAllComputers
+              const botsHeaderMenuItems = showBotsHeaderMenu ? (
+                <>
+                  {showBotsSizeControl && (
+                    <BotSizeMenuItems value={botDensity} onChange={setBotDensity} />
+                  )}
+                  {showBotsSizeControl && isAllComputers && <DropdownMenuSeparator />}
+                  {isAllComputers && <SidebarBotsMenu />}
+                </>
+              ) : null
               return (
                 <ExplorerViewSection
                   key="bots"
@@ -1373,20 +1421,17 @@ export function ActivityPanel() {
                   height={customHeight}
                   sashDraggable={sashDraggable}
                   sashActive={sashActive}
+                  menuOpen={botsMenuOpen || botsAddOpen}
                   foldedSummary={
                     <FoldedViewSignals
                       hasWaiting={botsSummary.hasWaiting}
                       hasRunning={botsSummary.hasRunning}
                     />
                   }
-                  headerContextMenu={
-                    botsSummary.totalCount > 0 ? (
-                      <BotSizeMenuItems value={botDensity} onChange={setBotDensity} />
-                    ) : undefined
-                  }
+                  headerContextMenu={botsHeaderMenuItems ?? undefined}
                   tools={
                     <>
-                      {botsSummary.totalCount > 0 && (
+                      {showBotsSizeControl && (
                         <Tooltip>
                           <TooltipTrigger
                             delay={400}
@@ -1405,28 +1450,62 @@ export function ActivityPanel() {
                           <TooltipContent side="bottom">{densityLabel}</TooltipContent>
                         </Tooltip>
                       )}
-                      {!singleHostAway && (
-                        <Tooltip>
-                          <TooltipTrigger
-                            delay={400}
+                      {isAllComputers && (
+                        <DropdownMenu
+                          open={botsMenuOpen}
+                          onOpenChange={setBotsMenuOpen}
+                          onOpenChangeComplete={(next) => {
+                            if (!next) setBotsMenuMounted(false)
+                          }}
+                        >
+                          <DropdownMenuTrigger
                             render={
                               <button
                                 type="button"
                                 tabIndex={-1}
-                                aria-label={t('bots:sidebar.add')}
-                                onClick={() =>
-                                  openBotEditor(null, {
-                                    hostId: isAllComputers ? null : singleHostId,
-                                  })
-                                }
+                                aria-label={t('bots:sidebar.placementLabel')}
+                                title={t('bots:sidebar.placementLabel')}
                                 className="kettu-ab-tool"
                               />
                             }
                           >
-                            <Glyph icon={Add01Icon} size={14} />
-                          </TooltipTrigger>
-                          <TooltipContent side="bottom">{t('bots:sidebar.add')}</TooltipContent>
-                        </Tooltip>
+                            <Glyph icon={MoreHorizontalIcon} size={13.5} />
+                          </DropdownMenuTrigger>
+                          {botsMenuMounted && (
+                            <DropdownMenuContent align="end">
+                              {botsHeaderMenuItems}
+                            </DropdownMenuContent>
+                          )}
+                        </DropdownMenu>
+                      )}
+                      {isAllComputers && hosts ? (
+                        <NewBotHostPickerButton
+                          hosts={hosts}
+                          buttonClassName="kettu-ab-tool"
+                          align="end"
+                          withTooltip
+                          onOpenChange={setBotsAddOpen}
+                        />
+                      ) : (
+                        !singleHostAway && (
+                          <Tooltip>
+                            <TooltipTrigger
+                              delay={400}
+                              render={
+                                <button
+                                  type="button"
+                                  tabIndex={-1}
+                                  aria-label={t('bots:sidebar.add')}
+                                  onClick={() => openBotEditor(null, { hostId: singleHostId })}
+                                  className="kettu-ab-tool"
+                                />
+                              }
+                            >
+                              <Glyph icon={Add01Icon} size={14} />
+                            </TooltipTrigger>
+                            <TooltipContent side="bottom">{t('bots:sidebar.add')}</TooltipContent>
+                          </Tooltip>
+                        )
                       )}
                     </>
                   }
@@ -1434,7 +1513,8 @@ export function ActivityPanel() {
                     viewElsRef.current.bots = el
                   }}
                   onToggle={() => {
-                    if (isAllComputers) setActivityViewCollapsed('bots', botsOpen)
+                    if (botsPlacement === 'global') toggleGlobalBotsGroup()
+                    else if (isAllComputers) setActivityViewCollapsed('bots', botsOpen)
                     else toggleBotsGroup(singleHostId)
                   }}
                   onSashPointerDown={(e) => startSashDrag(viewIndex, e)}
@@ -1442,7 +1522,9 @@ export function ActivityPanel() {
                   onSashKeyDown={(e) => handleSashKeyDown(viewIndex, e)}
                 >
                   <div className="ui-as-side__group">
-                    {isAllComputers && hosts ? (
+                    {botsPlacement === 'global' && hosts ? (
+                      <GlobalBotList hosts={hosts} away={away} />
+                    ) : isAllComputers && hosts ? (
                       hosts.map((h) => (
                         <ActivityBotHostGroup
                           key={h ?? THIS_COMPUTER}

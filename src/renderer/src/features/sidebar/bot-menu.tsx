@@ -25,6 +25,7 @@ import {
   type BotChat,
   type BotView,
 } from '@shared/bots'
+import { SIDEBAR_BOTS_MODES, type SidebarBotsMode } from '@shared/settings'
 import {
   DropdownMenuGroup,
   DropdownMenuItem,
@@ -43,6 +44,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { useBotsStore } from '@renderer/stores/bots'
 import { sessionTitle } from '@renderer/stores/sessions'
+import { useSettingsStore } from '@renderer/stores/settings'
 import {
   openBotEditor,
   setBotDensity,
@@ -248,6 +250,48 @@ export function BotSizeMenuItems({
         ))}
       </DropdownMenuRadioGroup>
     </DropdownMenuGroup>
+  )
+}
+
+/** Direct single-level radio menu for choosing where multi-computer Bots appear. */
+export function SidebarBotsMenuItems({
+  value,
+  onChange,
+}: {
+  value: SidebarBotsMode
+  onChange: (next: SidebarBotsMode) => void
+}) {
+  const { t } = useTranslation('bots')
+  return (
+    <DropdownMenuGroup>
+      <DropdownMenuLabel>{t('sidebar.placementLabel')}</DropdownMenuLabel>
+      <DropdownMenuRadioGroup
+        value={value}
+        onValueChange={(next) => onChange(next as SidebarBotsMode)}
+      >
+        {SIDEBAR_BOTS_MODES.map((mode) => (
+          <DropdownMenuRadioItem key={mode} value={mode} closeOnClick>
+            {t(`sidebar.placement.${mode}`)}
+          </DropdownMenuRadioItem>
+        ))}
+      </DropdownMenuRadioGroup>
+    </DropdownMenuGroup>
+  )
+}
+
+/** Where multi-computer Bots appear, from the Bot group header or host header menu. */
+export function SidebarBotsMenu() {
+  const value = useSettingsStore((s) => s.settings.appearance.sidebarBots)
+  return (
+    <SidebarBotsMenuItems
+      value={value}
+      onChange={(next) => {
+        useSettingsStore
+          .getState()
+          .update({ appearance: { sidebarBots: next } })
+          .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+      }}
+    />
   )
 }
 
