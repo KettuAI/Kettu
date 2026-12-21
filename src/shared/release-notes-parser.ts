@@ -191,8 +191,11 @@ const TRAILING_IGNORED_HEADINGS = new Set([
 const AREA_ALIASES: Readonly<Record<string, ReleaseAreaId>> = {
   'model api': 'model-api',
   'model apis': 'model-api',
+  'model provider': 'model-api',
+  'model providers': 'model-api',
   '模型 api': 'model-api',
   模型api: 'model-api',
+  模型服务商: 'model-api',
   agents: 'agents',
   agent: 'agents',
   智能体: 'agents',

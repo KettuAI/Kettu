@@ -21,7 +21,7 @@
     "marketplace": "市场",
     "browser": "浏览器",
     "harnesses": "Harness",
-    "providers": "模型 API",
+    "providers": "模型服务商",
     "memory": "记忆",
     "hosts": "电脑",
     "devices": "模拟器与真机",
@@ -34,7 +34,8 @@
     "devtools": "开发工具",
     "permissions": "权限",
     "migration": "导入与迁移",
-    "storage": "存储"
+    "storage": "存储",
+    "layout": "布局"
   },
   "page": {
     "title": "设置",
@@ -123,7 +124,7 @@
     },
     "agentPasswords": {
       "name": "允许智能体输入密码",
-      "description": "智能体可以输入你给它的或项目里写着的密码和验证码，比如测试账号的。它输入的内容会经过它的模型 API。",
+      "description": "智能体可以输入你给它的或项目里写着的密码和验证码，比如测试账号的。它输入的内容会经过它的模型服务商。",
       "keywords": "密码 登录 验证码 测试账号 password sudo ssh sign in login test account code"
     },
     "lightModel": {
@@ -289,12 +290,13 @@
       "input": "语言与输入",
       "sessions": "会话",
       "thread": "对话",
-      "startup": "启动和退出",
+      "startup": "启动",
       "menuBar": "菜单栏",
       "notificationArea": "通知区域",
       "systemTray": "系统托盘",
       "cloud": "Kettu 云服务",
-      "language": "语言"
+      "language": "语言",
+      "window": "窗口"
     }
   },
   "conversation": {
@@ -305,7 +307,8 @@
       "limits": "限额与接力",
       "archive": "会话归档",
       "display": "消息显示",
-      "promptCache": "Prompt cache 提醒"
+      "promptCache": "Prompt cache 提醒",
+      "sessionTitles": "会话标题"
     },
     "boardPlacement": {
       "name": "看板显示位置",
@@ -879,7 +882,8 @@
       "tools": "工具",
       "sync": "同步",
       "worktrees": "工作树",
-      "autofix": "AutoFix 自动修复"
+      "autofix": "AutoFix 自动修复",
+      "gitAndGithub": "Git 与 GitHub"
     }
   },
   "notifications": {
@@ -997,7 +1001,8 @@
       "preview": "预览",
       "when": "提醒我",
       "how": "提醒方式",
-      "alsoSent": "也发到"
+      "alsoSent": "也发到",
+      "inSession": "会话里的提醒"
     },
     "test": "发送测试通知",
     "testUnsupported": "这个系统不显示通知",
@@ -1645,7 +1650,7 @@
     "groups": {
       "list": "这台电脑上的",
       "list_web": "{{host}} 上的",
-      "sessions": "会话与运行",
+      "sessions": "默认",
       "commandsAndRoles": "自定义命令",
       "limits": "限额"
     },
@@ -1679,18 +1684,18 @@
       "vendor-disallows": "Google 不允许其他应用读取此用量。",
       "harness-does-not-offer": "此智能体未提供套餐用量读取方式。",
       "administrator-managed": "套餐用量由管理员管理。",
-      "model-provider-managed": "套餐用量由你的模型 API 管理。",
+      "model-provider-managed": "套餐用量由你的模型服务商 管理。",
       "not-yet-supported": "Kettu 暂时还不能读取这个智能体的套餐用量。",
       "console-managed": "用这种方式登录时，用量在 Google AI Studio 或 Google Cloud 里查看。"
     },
     "modelApiReasons": {
-      "vendor-models-only": "{{name}} 只能用 {{vendor}} 账号自带的模型，接不了模型 API。",
-      "approved-partners": "{{name}} 只接受其厂商审核过的合作方自定义模型，接不了模型 API。",
-      "vendor-cloud": "{{name}} 的每个请求都经厂商的云端和你连接的账号发出，接不了模型 API。",
-      "vendor-gateway": "{{name}} 的每个请求都发往厂商自己的网关，接不了模型 API。",
-      "vendor-account": "{{name}} 的自备密钥配在厂商账号上，由厂商的服务器运行，接不了模型 API。",
-      "stored-key-first": "{{name}} 会优先使用本机已存的 {{vendor}} 密钥，而不是自定义端点，无法保证走模型 API。",
-      "test-switch-only": "{{name}} 只有通过供测试用的开关才能连到自定义端点，接不了模型 API。"
+      "vendor-models-only": "{{name}} 只能用 {{vendor}} 账号自带的模型，接不了模型服务商。",
+      "approved-partners": "{{name}} 只接受其厂商审核过的合作方自定义模型，接不了模型服务商。",
+      "vendor-cloud": "{{name}} 的每个请求都经厂商的云端和你连接的账号发出，接不了模型服务商。",
+      "vendor-gateway": "{{name}} 的每个请求都发往厂商自己的网关，接不了模型服务商。",
+      "vendor-account": "{{name}} 的自备密钥配在厂商账号上，由厂商的服务器运行，接不了模型服务商。",
+      "stored-key-first": "{{name}} 会优先使用本机已存的 {{vendor}} 密钥，而不是自定义端点，无法保证走模型服务商。",
+      "test-switch-only": "{{name}} 只有通过供测试用的开关才能连到自定义端点，接不了模型服务商。"
     },
     "verifyAccount": {
       "antigravityTitle": "需要先验证 Google 账号",
@@ -2048,10 +2053,10 @@
         "label": "模型来源",
         "officialEnabledHint": "使用该智能体的官方订阅与原生模型",
         "nativeEnabledHint": "使用 CLI 内置的原生服务商与模型",
-        "emptyProvidersHint": "尚未配置模型 API，添加后可在智能体详情页添加。",
-        "effectProviderOnly_other": "建好即通过已选的 {{count}} 个模型 API 运行，不提示官方登录，也不展示官方模型。",
-        "effectNone": "已关闭官方来源且尚未选择模型 API，建好后可在智能体详情页添加并开启模型 API。",
-        "effectBoth_other": "将同时启用官方来源与已选的 {{count}} 个模型 API。"
+        "emptyProvidersHint": "尚未配置模型服务商，添加后可在智能体详情页添加。",
+        "effectProviderOnly_other": "建好即通过已选的 {{count}} 个模型服务商 运行，不提示官方登录，也不展示官方模型。",
+        "effectNone": "已关闭官方来源且尚未选择模型服务商，建好后可在智能体详情页添加并开启模型服务商。",
+        "effectBoth_other": "将同时启用官方来源与已选的 {{count}} 个模型服务商。"
       },
       "submit": "添加智能体",
       "retrySetup": "重试配置",
@@ -2062,7 +2067,7 @@
       "partialCreatedHint": "点击「重试配置」将复用该智能体并仅补齐未完成步骤，不会重复创建。",
       "partialFailedProxy": "设置代理失败：{{error}}",
       "partialFailedListed": "等待主机刷新智能体列表失败：{{error}}",
-      "partialFailedProviders": "绑定所选模型 API 失败：{{error}}",
+      "partialFailedProviders": "绑定所选模型服务商 失败：{{error}}",
       "partialFailedOfficialDisabled": "关闭官方来源失败：{{error}}",
       "partialFailedNativeDisabled": "关闭 CLI 原生模型失败：{{error}}",
       "partialFailedCodebuddySite": "设置 Codebuddy 站点失败：{{error}}",
@@ -2232,7 +2237,7 @@
       }
     },
     "workflow": {
-      "group": "工作流",
+      "group": "使用工作流",
       "keywords": "工作流 建议 Auto 选人 步骤 需求 流程 自定义模型",
       "enabled": {
         "name": "启用工作流功能",
@@ -2319,7 +2324,7 @@
       }
     },
     "bots": {
-      "group": "这台电脑上的 Bot",
+      "group": "Bots",
       "note": "可选防跑飞限额对这台电脑上所有 Bot 共同生效。",
       "keywords": "bot bots 协调 派发 并发 交接",
       "unlimited": "无限制",
@@ -2346,15 +2351,15 @@
       "models_other": "{{count}} 个模型",
       "unread": "{{name}} 启动过一次后显示。",
       "hint": "{{name}} 自己登录每个厂商：点添加厂商会在终端里打开 {{name}}，在里面用 /login 登录订阅或设好 API key。Kettu 看不到这些凭据。",
-      "title": "模型 API",
+      "title": "模型服务商",
       "sectionSubtitle": "打开后，它的模型就出现在 {{agent}} 的模型菜单里",
       "pickButton": "选 API",
-      "emptyTitle": "还没选模型 API",
-      "emptyCatalogLead": "还没有添加模型 API。选一个直接添加并在这里打开：",
-      "emptyHintPick": "从已添加的模型 API 里勾选，就能在这个智能体的会话里选用它们的模型。",
-      "emptyHintLibrary": "可以直接在这里新建模型 API，或前往「设置 › 模型 API」统一管理。",
-      "addNewProvider": "新建模型 API",
-      "manageLibrary": "前往模型 API 库",
+      "emptyTitle": "还没选模型服务商",
+      "emptyCatalogLead": "还没有添加模型服务商。选一个直接添加并在这里打开：",
+      "emptyHintPick": "从已添加的模型服务商 里勾选，就能在这个智能体的会话里选用它们的模型。",
+      "emptyHintLibrary": "可以直接在这里新建模型服务商，或前往「设置 › 模型服务商」统一管理。",
+      "addNewProvider": "新建模型服务商",
+      "manageLibrary": "前往模型服务商 库",
       "fastTag": "快 {{model}}",
       "terminalDirectShort": "已写进终端配置",
       "notRunning": "未在运行",
@@ -2369,7 +2374,7 @@
       "importButton": "导入",
       "pickTitle": "为 {{name}} 选 API",
       "pickDescription": "勾选已添加的 API 并指定主模型与快速模型，也可以直接在下方新建 API。",
-      "libraryEmpty": "还没有添加任何模型 API，可以直接点击下方新建。",
+      "libraryEmpty": "还没有添加任何模型服务商，可以直接点击下方新建。",
       "localTag": "本机反代",
       "modelCount": "{{count}} 个模型",
       "modelCount_other": "{{count}} 个模型",
@@ -2434,14 +2439,14 @@
         "disabledNativeSubtitle": "已停用 · 隐藏全部 CLI 原生模型",
         "notSignedInPill": "未登录",
         "officialExplain": "关闭后将隐藏全部官方原生模型，不再检查官方登录状态或拉取套餐限额；不会清除终端里的登录文件，随时可以重新打开。",
-        "nativeExplain": "关闭后将隐藏全部 CLI 原生模型，仅使用下方开启的模型 API；不会修改终端配置文件，随时可以重新打开。"
+        "nativeExplain": "关闭后将隐藏全部 CLI 原生模型，仅使用下方开启的模型服务商；不会修改终端配置文件，随时可以重新打开。"
       },
-      "onlyApiLine": "仅使用模型 API · {{names}}",
+      "onlyApiLine": "仅使用模型服务商 · {{names}}",
       "noSourcesLine": "未启用任何模型来源",
       "noSourcesPill": "无模型来源",
       "expandAccount": "展开管理",
       "collapseAccount": "收起",
-      "accountBypassedTitle": "已停用官方来源 · 仅通过下方模型 API 运行",
+      "accountBypassedTitle": "已停用官方来源 · 仅通过下方模型服务商 运行",
       "accountBypassedDesc": "不检查官方登录，也不拉取套餐限额；原有终端登录文件保持不变。",
       "officialDisabledPill": "已停用"
     },
@@ -2488,7 +2493,7 @@
         "dependsOnAcpAdapter": "取决于 ACP 适配器启动时声明的能力",
         "limitsAdministratorManaged": "套餐用量由管理员统一管理",
         "limitsHarnessDoesNotOffer": "上游未提供套餐用量读取接口",
-        "limitsModelProviderManaged": "套餐用量由各模型 API 自行管理",
+        "limitsModelProviderManaged": "套餐用量由各模型服务商 自行管理",
         "limitsNotYetSupported": "Kettu 尚未接入该智能体的套餐用量读取",
         "limitsVendorDisallows": "厂商不允许第三方应用读取套餐用量",
         "noSilentSessionDelete": "上游不支持静默删除临时侧边会话",
@@ -2633,11 +2638,11 @@
     }
   },
   "pages": {
-    "general": "界面语言，以及 Kettu 怎么启动和退出。",
-    "conversation": "输入框、消息怎么显示、看板和问答。",
+    "general": "界面语言、Kettu 怎么启动，以及窗口的行为。",
+    "conversation": "输入框、消息怎么显示、会话标题、看板和问答。",
     "appearance": "主题、颜色模式、缩放和文字大小。改动立即生效。",
     "shortcuts": "自定义高频核心操作的快捷键。录制时自动暂停全局热键，并在内置终端与输入框内严格隔离，防止劫持常规输入。",
-    "notifications": "智能体需要你或完成时，Kettu 如何通知你。",
+    "notifications": "什么时候提醒你、怎么提醒，以及会话里的提醒横幅。",
     "notifications_web": "{{host}} 上的智能体需要你或完成时，这个页面如何通知你。",
     "account": "你的 Kettu 账号、云端存储、Kettu 云服务和云同步。",
     "sync": "经官方 Kettu 云、自建中继或存储插件，以端到端加密方式同步全量工作环境；主密钥仅保存在你自己的设备上。",
@@ -2646,7 +2651,7 @@
     "roles": "可复用的角色身份配置，包含专属指令、推荐智能体/模型以及可选依赖的 Skills 与 MCP。",
     "roles_web": "{{host}} 上可复用的角色身份配置，包含专属指令、推荐智能体/模型以及可选依赖的 Skills 与 MCP。",
     "terminal": "侧边面板的终端运行哪个 shell，以及它的外观。",
-    "git": "顶栏的分支与更改、PR 和它的检查结果，都靠下面两个工具。",
+    "git": "顶栏的分支与更改、PR 和它的检查结果；检查没过时，AutoFix 会自己修。",
     "advanced": "网络代理和诊断。",
     "advanced_web": "{{host}} 的网络代理和诊断。",
     "updates": "管理本机与已配对电脑的 Kettu 及智能体 Harness 更新，以及自动更新偏好。",
@@ -2674,19 +2679,20 @@
     "system-permissions_web": "macOS 允许 Kettu 在 {{host}} 上使用的系统权限，Kettu 里的智能体和终端会继承这些权限。",
     "project-config": "各项目目录的项目级配置、技能、Hook 与 MCP 服务器授权决定，可随时切换允许或重置。",
     "project-config_web": "{{host}} 上各项目目录的项目级配置、技能、Hook 与 MCP 服务器授权决定，可随时切换允许或重置。",
-    "workflows": "智能体能不能发起工作流、步骤怎么跑，以及 Auto 能选哪些智能体。",
-    "workflows_web": "{{host}} 上的智能体能不能发起工作流、步骤怎么跑，以及 Auto 能选哪些智能体。",
+    "workflows": "让智能体按步骤把一件事做完。Bot 的几项设置也在这里。",
+    "workflows_web": "让 {{host}} 上的智能体按步骤把一件事做完。Bot 的几项设置也在这里。",
     "bots": "这台电脑上的 Bot，以及它们开的工作会话。",
     "bots_web": "{{host}} 上的 Bot，以及它们开的工作会话。",
-    "devtools": "智能体用到的 Git、工作树、终端和 SSH 服务器。",
-    "devtools_web": "{{host}} 上智能体用到的 Git、工作树、终端和 SSH 服务器。",
+    "devtools": "智能体用到的 Git、工作树和终端。",
+    "devtools_web": "{{host}} 上智能体用到的 Git、工作树和终端。",
     "permissions": "Kettu 和智能体在这台电脑上能做什么，以及哪些不用先问就能用。",
     "permissions_web": "Kettu 和智能体在 {{host}} 上能做什么，以及哪些不用先问就能用。",
     "migration": "外部迁移器按需下载（~30 KB 纯脚本，经 SHA-256 校验），仅只读扫描、绝不迁凭据，用完即可清缓存。",
     "migration_web": "{{host}} 上的外部迁移器按需下载（~30 KB 纯脚本，经 SHA-256 校验），仅只读扫描、绝不迁凭据，用完即可清缓存。",
-    "storage": "已归档会话、没有项目的会话把文件放在哪，以及 Kettu 在这台电脑上占的空间。",
-    "storage_web": "已归档会话、没有项目的会话把文件放在哪，以及 Kettu 在 {{host}} 上占的空间。",
-    "artifactsSection": "智能体写进项目的文档，以及发布成链接的页面。"
+    "storage": "Kettu 在这台电脑上记下和占用的东西：会话、导入、用量记录、磁盘空间和数据文件夹。",
+    "storage_web": "Kettu 在 {{host}} 上记下和占用的东西：会话、导入、用量记录、磁盘空间和数据文件夹。",
+    "artifactsSection": "智能体写进项目的文档，以及发布成链接的页面。",
+    "layout": "侧边栏和顶栏怎么摆：样式、页面、按钮和它们怎么动。改动立即生效。"
   },
   "archived": {
     "description": "{{project}} · {{when}}归档",
@@ -2911,7 +2917,7 @@
   "hosts": {
     "goToUpdates": "前往更新",
     "keywords": "主机 电脑 连接 配对 链接 远程 别的电脑 开发机 hosts host computer connect pair link ssh",
-    "connectedGroup": "已连接电脑",
+    "connectedGroup": "电脑",
     "connectPhone": {
       "button": "连接手机…",
       "title": "连接手机",
@@ -3068,7 +3074,7 @@
         "stopped_externally": "已在外部停止"
       }
     },
-    "note": "要从手机或其他电脑连接这台电脑，请点击上方「连接手机…」或使用本页顶部的<link>远程访问</link>。「添加电脑…」仅用于粘贴配对链接或 SSH 添加。",
+    "note": "要从手机或其他电脑连接这台电脑，请点击上方「连接手机…」或前往<link>远程控制</link>。「添加电脑…」仅用于粘贴配对链接或 SSH 添加。",
     "plainTextKey": "这台电脑连别的电脑用的密钥存在只有当前用户能读的文件里，因为系统没有钥匙串。",
     "otherAccount": {
       "title_other": "另一个账号的 {{count}} 台电脑",
@@ -3160,7 +3166,7 @@
           "via": "经 {{jump}}",
           "pick": "添加 {{alias}}",
           "added": "已添加",
-          "openHost": "在 设置 › 远程控制 里打开 {{alias}}",
+          "openHost": "在 设置 › 电脑 里打开 {{alias}}",
           "waiting": "等待中",
           "addCount": "添加 {{count}} 台"
         },
@@ -3213,7 +3219,7 @@
           "failed": "读取 WSL 发行版失败：{{detail}}",
           "pick": "添加 {{distro}}",
           "added": "已添加",
-          "openHost": "在 设置 › 远程控制 里打开 {{distro}}",
+          "openHost": "在 设置 › 电脑 里打开 {{distro}}",
           "waiting": "等待中",
           "addCount": "添加 {{count}} 个",
           "linkedExisting": "已关联至已有主机「{{name}}」，保留全部原有项目与会话。"
@@ -3504,7 +3510,7 @@
       "connectAllLabel": "连接全部 {{count}} 台电脑",
       "reverse": "也让 {{name}} 用这台电脑",
       "reverseAdded": "{{name}} 也能用这台电脑了。",
-      "reverseFailed": "没能让 {{name}} 用这台电脑。还想这样的话，在设置 › 远程控制里添加它。",
+      "reverseFailed": "没能让 {{name}} 用这台电脑。还想这样的话，在设置 › 电脑里添加它。",
       "reverseUnsupported": "{{name}} 上的 Kettu 没有窗口，用不了别的电脑。",
       "pairAll": {
         "title": "连接 {{count}} 台电脑",
@@ -3768,7 +3774,7 @@
     "devices": {
       "group": "设备",
       "emptyTitle": "还没有设备",
-      "emptyHint": "用 iPhone、iPad 或 Android 手机上的 Kettu 扫码，或者在另一台电脑的 Kettu 里打开 设置 › 远程控制 › 添加电脑…，粘贴链接。",
+      "emptyHint": "用 iPhone、iPad 或 Android 手机上的 Kettu 扫码，或者在另一台电脑的 Kettu 里打开 设置 › 电脑 › 添加电脑…，粘贴链接。",
       "add": "添加设备…",
       "addOff": "打开远程访问后才能添加设备。",
       "online": "在线",
@@ -3851,7 +3857,7 @@
       "title": "添加设备",
       "titleFor": "为 {{host}} 添加设备",
       "scan": "用 iPhone、iPad、Android 手机或鸿蒙设备上的 Kettu 扫这个码。",
-      "otherComputer": "也可以在手机 App 或另一台电脑的 设置 › 远程控制 › 添加电脑 中输入 8 位配对码或粘贴链接。",
+      "otherComputer": "也可以在手机 App 或另一台电脑的 设置 › 电脑 › 添加电脑 中输入 8 位配对码或粘贴链接。",
       "shortCodeLabel": "8 位短配对码 {{code}}",
       "copyCode": "复制短码",
       "target": "打开方式",
@@ -3999,7 +4005,7 @@
     "other": {
       "offBody": "所有设备马上断开，这台电脑也一样。要等 {{host}} 上再打开远程访问才会重新连上。",
       "resetBody": "这台电脑也是其中之一，之后要重新添加到 {{host}}。",
-      "portBody": "这台电脑也用旧端口连 {{host}}，可能会断开；没再连上的话，到 设置 › 远程控制 里 {{host}} 的页上改地址。"
+      "portBody": "这台电脑也用旧端口连 {{host}}，可能会断开；没再连上的话，到 设置 › 电脑 里 {{host}} 的页上改地址。"
     },
     "groups": {
       "permissions": "权限",
@@ -5389,7 +5395,7 @@
       "tipEditAction": "点击编辑图标或右键修改上下文与价格"
     },
     "empty": {
-      "title": "还没有模型 API",
+      "title": "还没有模型服务商",
       "description": "智能体现在用的是它们自己的登录。可以直接选下面的常用预设，或添加自定义接口与本机反代（如 Magpie、CLIProxy、Ollama）。",
       "more": "自定义或本机反代"
     },
@@ -5424,7 +5430,7 @@
       }
     },
     "detail": {
-      "back": "模型 API",
+      "back": "模型服务商",
       "sourcePreset": "预设",
       "sourceCustom": "自定义",
       "sourceLocal": "本机反代",
@@ -5580,9 +5586,9 @@
       "nextFromSettings": "添加后，在智能体设置页打开就能在模型菜单里选用。",
       "disableOfficialTitle": "同时关闭 {{agent}} 的官方账号",
       "disableNativeTitle": "同时关闭 {{agent}} 的 CLI 原生模型",
-      "disableOfficialDesc": "隐藏全部官方原生模型，仅使用模型 API 运行（不清除终端登录，可随时在详情页重新开启）。",
-      "disableOfficialSignedOutDesc": "当前官方账号未登录；勾选后将隐藏全部官方原生模型，仅使用模型 API 运行（不清除终端登录，可随时在详情页重新开启）。",
-      "disableNativeDesc": "隐藏全部 CLI 原生模型，仅使用模型 API 运行（不清除终端配置，可随时在详情页重新开启）。",
+      "disableOfficialDesc": "隐藏全部官方原生模型，仅使用模型服务商 运行（不清除终端登录，可随时在详情页重新开启）。",
+      "disableOfficialSignedOutDesc": "当前官方账号未登录；勾选后将隐藏全部官方原生模型，仅使用模型服务商 运行（不清除终端登录，可随时在详情页重新开启）。",
+      "disableNativeDesc": "隐藏全部 CLI 原生模型，仅使用模型服务商 运行（不清除终端配置，可随时在详情页重新开启）。",
       "submitNamed": "添加 {{name}}",
       "retryBind": "重试绑定",
       "bindFailed": "{{provider}} 已创建，但绑定到 {{agent}} 失败：{{error}}。点击「重试绑定」可继续绑定，不会重复创建。",
@@ -5671,7 +5677,7 @@
       "addTypedModel": "添加“{{id}}”",
       "contextUnknownWarning": "上下文长度未知，用之前要选一个；Claude Code 不知道时会按 1M 算，自动压缩就不准了",
       "pickContext": "选上下文",
-      "nextStepHint": "加好以后，在智能体的页里选用 {{name}}：设置 › 智能体 › 某个智能体 › 模型 API。",
+      "nextStepHint": "加好以后，在智能体的页里选用 {{name}}：设置 › 智能体 › 某个智能体 › 模型服务商。",
       "back": "上一步",
       "next": "下一步",
       "finish": "完成"
@@ -5801,7 +5807,7 @@
       },
       "secrets": {
         "name": "E2EE 凭据库",
-        "description": "使用独立 HKDF 子密钥端到端加密同步模型 API API Key、MCP 密钥与 OAuth、插件密钥、Agent 环境变量、Bot 密钥、SSH 凭据与自建中继密钥（绝不包含主机/设备身份私钥）。"
+        "description": "使用独立 HKDF 子密钥端到端加密同步模型服务商 API Key、MCP 密钥与 OAuth、插件密钥、Agent 环境变量、Bot 密钥、SSH 凭据与自建中继密钥（绝不包含主机/设备身份私钥）。"
       },
       "hostsNetwork": {
         "name": "主机、SSH 与中继偏好",
@@ -5843,7 +5849,7 @@
         "description": "同步别名、地址、端口与主机指纹；SSH 私钥与口令仅经「E2EE 凭据库」同步。"
       },
       "modelProviders": {
-        "name": "模型 API 定义",
+        "name": "模型服务商 定义",
         "description": "同步 API 地址、自定义模型清单与价格，与「E2EE 凭据库」中的 API Key 自动配对。"
       }
     },
@@ -6175,7 +6181,12 @@
   "storage": {
     "groups": {
       "sessions": "会话",
-      "space": "存储空间"
+      "space": "存储空间",
+      "import": "导入",
+      "usage": "用量记录"
+    },
+    "import": {
+      "description": "从别的工具把项目、会话和 Bot 搬进来。账号和凭据不迁。"
     }
   },
   "migration": {

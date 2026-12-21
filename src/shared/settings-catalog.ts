@@ -59,28 +59,28 @@ import { STARTED_LIMIT_MAX, STARTED_LIMIT_MIN, type StartedLimitKey } from './st
 import type { AgentId, HarnessId } from './thread'
 import { WORKING_STEP_LIMITS } from './workflow'
 
-/** The sections Settings lists, in its order: this client's, then a host's, then About. */
+/** The sections Settings lists, in its order: this client's, then a host's, then Updates & About. */
 export const SETTINGS_SECTIONS = [
   'general',
   'appearance',
+  'layout',
   'conversation',
   'notifications',
   'shortcuts',
-  'account',
   'browser',
-  'remote',
+  'account',
+  'hosts',
   'agents',
   'roles',
   'harnesses',
   'providers',
   'memory',
   'workflows',
-  'bots',
   'devtools',
-  'permissions',
   'artifacts',
-  'usage',
-  'migration',
+  'remote',
+  'ssh-servers',
+  'permissions',
   'storage',
   'advanced',
   'updates',
@@ -93,14 +93,15 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]
  * now. Links, catalog rows and saved places still name them, so they open that part of it.
  */
 export const SETTINGS_PARTS = {
-  hosts: 'remote',
+  bots: 'workflows',
+  usage: 'storage',
+  migration: 'storage',
   devices: 'permissions',
   sync: 'account',
   sharing: 'artifacts',
   archived: 'storage',
   git: 'devtools',
   terminal: 'devtools',
-  'ssh-servers': 'devtools',
   'computer-use': 'permissions',
   'system-permissions': 'permissions',
   'project-config': 'permissions',
@@ -110,6 +111,18 @@ export type SettingsPart = SettingsSection | keyof typeof SETTINGS_PARTS
 
 /** Parts that are a page of their own inside their section, opened from a row there. */
 const PART_PAGES: ReadonlySet<SettingsPart> = new Set(['sync', 'archived'])
+
+/** First row to focus when opening a former top-level section by its legacy alias. */
+const PART_DEFAULT_ROWS: Partial<Record<SettingsPart, string>> = {
+  bots: 'bots-manage',
+  usage: 'from-computer',
+  migration: 'migration-orca',
+}
+
+/** The default row to scroll to and flash when opening a folded section alias directly. */
+export function defaultRowOfPart(part: SettingsPart): string | null {
+  return PART_DEFAULT_ROWS[part] ?? null
+}
 
 export function isSettingsPart(value: string): value is SettingsPart {
   return (
@@ -400,7 +413,7 @@ function userCjkFont(role: UserFontRole): CatalogEntry {
 /** Whether the sidebar lists a page; its place among the others is set in the list only. */
 function sidebarPage(page: SidebarPage): CatalogEntry {
   return {
-    section: 'appearance',
+    section: 'layout',
     row: `sidebar-${page}`,
     group: 'appearance.groups.sidebar',
     name: `appearance.sidebarPages.${page}`,
@@ -438,7 +451,7 @@ function customShortcut(id: CustomizableShortcutId): CatalogEntry {
 /** Whether the title bar toolbar shows a button; order and side are changed in Settings. */
 function toolbarButton(item: ToolbarHideableItem): CatalogEntry {
   return {
-    section: 'appearance',
+    section: 'layout',
     row: `toolbar-${item}`,
     group: 'appearance.groups.toolbar',
     name: `appearance.toolbar.items.${item}`,
@@ -618,7 +631,7 @@ const ENTRIES = {
   'general.confirm-quit': {
     section: 'general',
     row: 'confirm-quit',
-    group: 'general.groups.startup',
+    group: 'general.groups.window',
     name: 'general.confirmQuit.name',
     description: 'general.confirmQuit.description',
     keywords: 'general.confirmQuit.keywords',
@@ -649,9 +662,9 @@ const ENTRIES = {
     on: () => false,
   },
   'general.session-titles': {
-    section: 'agents',
+    section: 'conversation',
     row: 'session-titles',
-    group: 'agents.groups.sessions',
+    group: 'conversation.groups.sessionTitles',
     name: 'general.sessionTitles.name',
     description: 'general.sessionTitles.description',
     keywords: 'general.sessionTitles.keywords',
@@ -671,9 +684,9 @@ const ENTRIES = {
     ...flag('general', 'continueAfterLimit', (file) => file.general.continueAfterLimit),
   },
   'general.prompt-suggestions': {
-    section: 'agents',
+    section: 'conversation',
     row: 'prompt-suggestions',
-    group: 'agents.groups.sessions',
+    group: 'conversation.groups.composer',
     name: 'general.promptSuggestions.name',
     description: 'general.promptSuggestions.description',
     keywords: 'general.promptSuggestions.keywords',
@@ -715,9 +728,9 @@ const ENTRIES = {
     kind: 'info',
   },
   'general.localize-upstream-titles': {
-    section: 'agents',
+    section: 'conversation',
     row: 'localize-upstream-titles',
-    group: 'agents.groups.sessions',
+    group: 'conversation.groups.sessionTitles',
     name: 'general.localizeUpstreamTitles.name',
     description: 'general.localizeUpstreamTitles.description',
     keywords: 'general.localizeUpstreamTitles.keywords',
@@ -726,9 +739,9 @@ const ENTRIES = {
     ...flag('general', 'localizeUpstreamTitles', (file) => file.general.localizeUpstreamTitles),
   },
   'general.session-title-constraints': {
-    section: 'agents',
+    section: 'conversation',
     row: 'session-title-constraints',
-    group: 'agents.groups.sessions',
+    group: 'conversation.groups.sessionTitles',
     name: 'general.sessionTitleConstraints.name',
     description: 'general.sessionTitleConstraints.description',
     keywords: 'general.sessionTitleConstraints.keywords',
@@ -745,9 +758,9 @@ const ENTRIES = {
     }),
   },
   'general.thinking-translation-model': {
-    section: 'agents',
+    section: 'conversation',
     row: 'thinking-translation-model',
-    group: 'agents.groups.sessions',
+    group: 'conversation.groups.display',
     name: 'general.thinkingTranslationModel.name',
     description: 'general.thinkingTranslationModel.description',
     keywords: 'general.thinkingTranslationModel.keywords',
@@ -757,7 +770,7 @@ const ENTRIES = {
   'general.background': {
     section: 'general',
     row: 'background',
-    group: 'general.groups.startup',
+    group: 'general.groups.window',
     name: 'general.background.name',
     description: {
       mac: 'general.background.descriptionMac',
@@ -781,9 +794,9 @@ const ENTRIES = {
     ...flag('thread', 'outlineSummaries', (file) => file.thread.outlineSummaries),
   },
   'general.prompt-cache-drop-notice': {
-    section: 'conversation',
+    section: 'notifications',
     row: 'prompt-cache-drop-notice',
-    group: 'conversation.groups.promptCache',
+    group: 'notifications.groups.inSession',
     name: 'general.promptCacheDropNotice.name',
     description: 'general.promptCacheDropNotice.description',
     keywords: 'general.promptCacheDropNotice.keywords',
@@ -999,9 +1012,9 @@ const ENTRIES = {
     ),
   },
   'conversation.prompt-cache-expiry-notice': {
-    section: 'conversation',
+    section: 'notifications',
     row: 'prompt-cache-expiry-notice',
-    group: 'conversation.groups.promptCache',
+    group: 'notifications.groups.inSession',
     name: 'conversation.promptCacheExpiryNotice.name',
     description: 'conversation.promptCacheExpiryNotice.description',
     keywords: 'conversation.promptCacheExpiryNotice.keywords',
@@ -1021,9 +1034,9 @@ const ENTRIES = {
     ...flag('general', 'autoSwitchAccountOnLimit', (file) => file.general.autoSwitchAccountOnLimit),
   },
   'conversation.auto-archive-finished-bot-work': {
-    section: 'bots',
+    section: 'workflows',
     row: 'auto-archive-finished-bot-work',
-    group: 'bots.groups.work',
+    group: 'agents.bots.group',
     name: 'conversation.autoArchiveFinishedBotWork.name',
     description: 'conversation.autoArchiveFinishedBotWork.description',
     keywords: 'conversation.autoArchiveFinishedBotWork.keywords',
@@ -1283,9 +1296,9 @@ const ENTRIES = {
     ...flag('appearance', 'codeBlockExpand', (file) => file.appearance.codeBlockExpand),
   },
   'appearance.always-on-top': {
-    section: 'appearance',
+    section: 'general',
     row: 'always-on-top',
-    group: 'appearance.groups.window',
+    group: 'general.groups.window',
     name: 'appearance.alwaysOnTop.name',
     description: 'appearance.alwaysOnTop.description',
     params: (platform) => ({ shortcut: platform === 'darwin' ? '⇧⌘P' : 'Ctrl+Shift+P' }),
@@ -1295,7 +1308,7 @@ const ENTRIES = {
     ...flag('appearance', 'alwaysOnTop', (file) => file.appearance.alwaysOnTop),
   },
   'appearance.toolbar-toggle': {
-    section: 'appearance',
+    section: 'layout',
     row: 'toolbar-toggle',
     group: 'appearance.groups.toolbar',
     name: 'appearance.toolbar.items.toggle',
@@ -1314,7 +1327,7 @@ const ENTRIES = {
   'appearance.toolbar-terminal': toolbarButton('terminal'),
   'appearance.toolbar-settings': toolbarButton('settings'),
   'appearance.sidebar-style': {
-    section: 'appearance',
+    section: 'layout',
     row: 'sidebar-style',
     group: 'appearance.groups.sidebar',
     name: 'appearance.sidebarStyle.name',
@@ -1330,7 +1343,7 @@ const ENTRIES = {
     ),
   },
   'appearance.sidebar-hover': {
-    section: 'appearance',
+    section: 'layout',
     row: 'sidebar-hover',
     group: 'appearance.groups.sidebar',
     name: 'appearance.sidebarHover.name',
@@ -1341,7 +1354,7 @@ const ENTRIES = {
     ...flag('appearance', 'sidebarHover', (file) => file.appearance.sidebarHover),
   },
   'appearance.sidebar-auto-follow': {
-    section: 'appearance',
+    section: 'layout',
     row: 'sidebar-auto-follow',
     group: 'appearance.groups.sidebar',
     name: 'appearance.sidebarAutoFollow.name',
@@ -1352,7 +1365,7 @@ const ENTRIES = {
     ...flag('appearance', 'sidebarAutoFollow', (file) => file.appearance.sidebarAutoFollow),
   },
   'appearance.sidebar-activity-time': {
-    section: 'appearance',
+    section: 'layout',
     row: 'sidebar-activity-time',
     group: 'appearance.groups.sidebar',
     name: 'appearance.sidebarActivityTime.name',
@@ -1363,7 +1376,7 @@ const ENTRIES = {
     ...flag('appearance', 'sidebarActivityTime', (file) => file.appearance.sidebarActivityTime),
   },
   'appearance.close-side-panel-with-last-tab': {
-    section: 'appearance',
+    section: 'layout',
     row: 'close-side-panel-with-last-tab',
     group: 'appearance.groups.sidebar',
     name: 'appearance.closeSidePanelWithLastTab.name',
@@ -1378,7 +1391,7 @@ const ENTRIES = {
     ),
   },
   'appearance.sidebar-arrangement': {
-    section: 'appearance',
+    section: 'layout',
     row: 'sidebar-arrangement',
     group: 'appearance.groups.sidebar',
     name: 'appearance.sidebarArrangement.name',
@@ -2807,7 +2820,7 @@ const ENTRIES = {
     kind: 'info',
   },
   'agents.bots-manage': {
-    section: 'bots',
+    section: 'workflows',
     row: 'bots-manage',
     group: 'agents.bots.group',
     name: 'agents.bots.manage.name',
@@ -2817,7 +2830,7 @@ const ENTRIES = {
     kind: 'list',
   },
   'agents.bots-max-concurrent': {
-    section: 'bots',
+    section: 'workflows',
     row: 'bots-max-concurrent',
     group: 'agents.bots.group',
     name: 'agents.bots.maxConcurrent.name',
@@ -2833,7 +2846,7 @@ const ENTRIES = {
     patch: (value) => ({ bots: { maxConcurrent: value === null ? null : Number(value) } }),
   },
   'agents.bots-allow-handoff': {
-    section: 'bots',
+    section: 'workflows',
     row: 'bots-allow-handoff',
     group: 'agents.bots.group',
     name: 'agents.bots.allowHandoff.name',
@@ -3027,9 +3040,9 @@ const ENTRIES = {
 
   // ---- Usage
   'usage.from-computer': {
-    section: 'usage',
+    section: 'storage',
     row: 'from-computer',
-    group: 'usage:settings.groups.sources',
+    group: 'storage.groups.usage',
     name: 'usage:settings.fromComputer.name',
     description: 'usage:settings.fromComputer.description',
     keywords: 'usage:settings.fromComputer.keywords',
@@ -3038,7 +3051,7 @@ const ENTRIES = {
     ...flag('usage', 'fromComputer', (file) => file.usage.fromComputer),
   },
   'usage.logs': {
-    section: 'usage',
+    section: 'storage',
     row: 'from-computer',
     group: 'usage:settings.groups.logs',
     name: 'usage:settings.groups.logs',
@@ -3047,9 +3060,9 @@ const ENTRIES = {
     kind: 'list',
   },
   'usage.sidebar': {
-    section: 'usage',
+    section: 'storage',
     row: 'sidebar',
-    group: 'usage:settings.groups.display',
+    group: 'storage.groups.usage',
     name: 'usage:settings.sidebar.name',
     description: 'usage:settings.sidebar.description',
     part: 'desktop',
@@ -3062,9 +3075,9 @@ const ENTRIES = {
     ),
   },
   'usage.indicators': {
-    section: 'usage',
+    section: 'conversation',
     row: 'indicators',
-    group: 'usage:settings.groups.display',
+    group: 'conversation.groups.composer',
     name: 'usage:settings.indicators.name',
     description: 'usage:settings.indicators.description',
     keywords: 'usage:settings.indicators.keywords',
@@ -3072,9 +3085,9 @@ const ENTRIES = {
     kind: 'list',
   },
   'usage.token-unit': {
-    section: 'usage',
+    section: 'storage',
     row: 'token-unit',
-    group: 'usage:settings.groups.display',
+    group: 'storage.groups.usage',
     name: 'usage:settings.tokenUnit.name',
     description: 'usage:settings.tokenUnit.description',
     keywords: 'usage:settings.tokenUnit.keywords',
@@ -3088,9 +3101,9 @@ const ENTRIES = {
     ),
   },
   'usage.clear-record': {
-    section: 'usage',
+    section: 'storage',
     row: 'clear-record',
-    group: 'usage:settings.groups.danger',
+    group: 'advanced.groups.danger',
     name: 'usage:settings.clear.name',
     description: 'usage:settings.clear.description',
     part: 'host',
@@ -3101,7 +3114,7 @@ const ENTRIES = {
   'git.git': {
     section: 'git',
     row: 'git',
-    group: 'sections.git',
+    group: 'git.groups.gitAndGithub',
     name: 'git.git.name',
     description: 'git.git.description',
     part: 'host',
@@ -3110,7 +3123,7 @@ const ENTRIES = {
   'git.gh': {
     section: 'git',
     row: 'gh',
-    group: 'sections.git',
+    group: 'git.groups.gitAndGithub',
     name: 'git.gh.name',
     description: 'git.gh.description',
     keywords: 'git.gh.keywords',
@@ -3120,7 +3133,7 @@ const ENTRIES = {
   'git.fetch': {
     section: 'git',
     row: 'fetch',
-    group: 'sections.git',
+    group: 'git.groups.gitAndGithub',
     name: 'git.fetch.name',
     description: 'git.fetch.description',
     part: 'host',
@@ -3157,7 +3170,7 @@ const ENTRIES = {
   'git.autofix-max-failures': {
     section: 'git',
     row: 'autofix-max-failures',
-    group: 'git.groups.autofix',
+    group: 'git.groups.gitAndGithub',
     name: 'git.autoFixMaxFailures.name',
     description: 'git.autoFixMaxFailures.description',
     keywords: 'git.autoFixMaxFailures.keywords',
@@ -3194,9 +3207,9 @@ const ENTRIES = {
 
   // ---- Import & Migration
   'migration.orca': {
-    section: 'migration',
+    section: 'storage',
     row: 'migration-orca',
-    group: 'migration.groups.workbenches',
+    group: 'storage.groups.import',
     name: 'migration.sources.orca.name',
     description: 'migration.sources.orca.description',
     keywords: 'migration.keywords',
@@ -3204,9 +3217,9 @@ const ENTRIES = {
     kind: 'action',
   },
   'migration.t3': {
-    section: 'migration',
+    section: 'storage',
     row: 'migration-t3',
-    group: 'migration.groups.workbenches',
+    group: 'storage.groups.import',
     name: 'migration.sources.t3.name',
     description: 'migration.sources.t3.description',
     keywords: 'migration.keywords',
@@ -3214,9 +3227,9 @@ const ENTRIES = {
     kind: 'action',
   },
   'migration.paseo': {
-    section: 'migration',
+    section: 'storage',
     row: 'migration-paseo',
-    group: 'migration.groups.workbenches',
+    group: 'storage.groups.import',
     name: 'migration.sources.paseo.name',
     description: 'migration.sources.paseo.description',
     keywords: 'migration.keywords',
@@ -3224,9 +3237,9 @@ const ENTRIES = {
     kind: 'action',
   },
   'migration.offline': {
-    section: 'migration',
+    section: 'storage',
     row: 'migration-offline',
-    group: 'migration.groups.offline',
+    group: 'storage.groups.import',
     name: 'migration.offline.name',
     description: 'migration.offline.description',
     keywords: 'migration.keywords',
@@ -3234,9 +3247,9 @@ const ENTRIES = {
     kind: 'action',
   },
   'migration.cli-sessions': {
-    section: 'migration',
+    section: 'storage',
     row: 'migration-cli-sessions',
-    group: 'migration.groups.cliAndOther',
+    group: 'storage.groups.import',
     name: 'migration.cliSessions.name',
     description: 'migration.cliSessions.description',
     keywords: 'migration.keywords',
@@ -3244,9 +3257,9 @@ const ENTRIES = {
     kind: 'action',
   },
   'migration.other-settings': {
-    section: 'migration',
+    section: 'storage',
     row: 'migration-other-settings',
-    group: 'migration.groups.cliAndOther',
+    group: 'storage.groups.import',
     name: 'migration.otherSettings.name',
     description: 'migration.otherSettings.description',
     keywords: 'migration.keywords',
@@ -3254,9 +3267,9 @@ const ENTRIES = {
     kind: 'action',
   },
   'migration.cache': {
-    section: 'migration',
+    section: 'storage',
     row: 'migration-cache',
-    group: 'migration.groups.cache',
+    group: 'storage.groups.space',
     name: 'migration.cache.catalogName',
     description: 'migration.cache.emptyDescription',
     keywords: 'migration.keywords',

@@ -114,7 +114,12 @@ import { resetArtifactsListState, useArtifactsStore } from '@renderer/stores/art
 import { detachPendingPane, reconcilePendingPanes } from '@renderer/stores/pending-sessions'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import { guardNavigation, guardSettingsNavigation } from '@renderer/stores/unsaved-guard'
-import { settingsPlace, type SettingsPart, type SettingsSection } from '@shared/settings-catalog'
+import {
+  defaultRowOfPart,
+  settingsPlace,
+  type SettingsPart,
+  type SettingsSection,
+} from '@shared/settings-catalog'
 import type { UnsavedGuardScope } from '@shared/unsaved-guard'
 
 /** Pre-filled New Bot draft opened from "Edit first" on a create_bot proposal card. */
@@ -3667,16 +3672,17 @@ export function openSettings(section: SettingsPart | null = null): void {
   // A phone shows one screen at a time, so Settings opens at its list of sections there.
   const list = isPhoneWindow()
   const place = section ? settingsPlace(section, null) : null
+  const defaultRow = section ? defaultRowOfPart(section) : null
   const current = useViewStore.getState().settings
   const next = place
-    ? { open: true, ...place }
+    ? { open: true, ...place, ...(defaultRow ? { row: defaultRow } : {}) }
     : list
       ? { open: true, section: null, item: null }
       : { ...current, open: true }
   const apply = (): void => {
     useViewStore.setState((s) => {
       const settings = place
-        ? { open: true, ...place }
+        ? { open: true, ...place, ...(defaultRow ? { row: defaultRow } : {}) }
         : list
           ? { open: true, section: null, item: null }
           : { ...s.settings, open: true }

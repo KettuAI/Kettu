@@ -23,7 +23,7 @@
     "harnesses": "Harnesses",
     "providers": "Model providers",
     "memory": "Memory",
-    "hosts": "Hosts",
+    "hosts": "Computers",
     "devices": "Simulators & devices",
     "ssh-servers": "SSH servers",
     "computer-use": "Computer use",
@@ -34,7 +34,8 @@
     "devtools": "Developer tools",
     "permissions": "Permissions",
     "migration": "Import & Migration",
-    "storage": "Storage"
+    "storage": "Storage",
+    "layout": "Layout"
   },
   "page": {
     "title": "Settings",
@@ -290,12 +291,13 @@
       "input": "Language and input",
       "sessions": "Sessions",
       "thread": "Thread",
-      "startup": "Startup and quit",
+      "startup": "Startup",
       "menuBar": "Menu bar",
       "notificationArea": "Notification area",
       "systemTray": "System tray",
       "cloud": "Kettu cloud",
-      "language": "Language"
+      "language": "Language",
+      "window": "Window"
     }
   },
   "conversation": {
@@ -306,7 +308,8 @@
       "limits": "Plan limits",
       "archive": "Session archiving",
       "display": "Messages",
-      "promptCache": "Prompt cache notices"
+      "promptCache": "Prompt cache notices",
+      "sessionTitles": "Session titles"
     },
     "boardPlacement": {
       "name": "Board placement",
@@ -880,7 +883,8 @@
       "tools": "Tools",
       "sync": "Sync",
       "worktrees": "Worktrees",
-      "autofix": "AutoFix"
+      "autofix": "AutoFix",
+      "gitAndGithub": "Git & GitHub"
     }
   },
   "notifications": {
@@ -998,7 +1002,8 @@
       "preview": "Preview",
       "when": "Notify me",
       "how": "How",
-      "alsoSent": "Also sent to"
+      "alsoSent": "Also sent to",
+      "inSession": "In-session alerts"
     },
     "test": "Send a test notification",
     "testUnsupported": "This system does not show notifications",
@@ -1651,7 +1656,7 @@
     "groups": {
       "list": "On this computer",
       "list_web": "On {{host}}",
-      "sessions": "Sessions & runtime",
+      "sessions": "Default",
       "commandsAndRoles": "Custom commands",
       "limits": "Plan limits"
     },
@@ -2248,7 +2253,7 @@
       }
     },
     "workflow": {
-      "group": "Workflows",
+      "group": "Use workflows",
       "keywords": "Workflow suggest auto pick steps tasks flow custom model",
       "enabled": {
         "name": "Enable Workflows",
@@ -2335,7 +2340,7 @@
       }
     },
     "bots": {
-      "group": "Bots on this computer",
+      "group": "Bots",
       "note": "Optional guardrails apply across every Bot on this computer.",
       "keywords": "bot bots coordinator dispatch concurrent handoff",
       "unlimited": "Unlimited",
@@ -2654,11 +2659,11 @@
     }
   },
   "pages": {
-    "general": "The interface language, and how Kettu starts and quits.",
-    "conversation": "The composer, how messages show, the board and questions.",
+    "general": "Interface language, how Kettu starts, and window behavior.",
+    "conversation": "The composer, how messages show, session titles, the board and questions.",
     "appearance": "Theme, color mode, zoom and text size. Changes apply at once.",
     "shortcuts": "Customize keyboard shortcuts for frequent actions. Recording pauses global shortcuts, and terminal or form inputs are isolated automatically.",
-    "notifications": "How Kettu reaches you when an agent needs you or finishes.",
+    "notifications": "When to notify you, how to notify you, and in-session alert banners.",
     "notifications_web": "How this page reaches you when an agent on {{host}} needs you or finishes.",
     "account": "Your Kettu account, cloud storage, Kettu cloud services and cloud sync.",
     "sync": "End-to-end encrypted workspace sync across official Kettu Cloud, your own self-hosted relay, or storage plugins; keys stay on your own devices.",
@@ -2667,7 +2672,7 @@
     "roles": "Reusable role personas with custom instructions, suggested agent/model defaults, and optional Skills or MCP tools.",
     "roles_web": "Reusable role personas on {{host}} with custom instructions, suggested agent/model defaults, and optional Skills or MCP tools.",
     "terminal": "Which shell the side panel’s terminal runs, and how it looks.",
-    "git": "The top bar’s branch and changes, pull requests and their checks all come from these two tools.",
+    "git": "The top bar’s branch and changes, pull requests and their checks; AutoFix repairs failing checks automatically.",
     "advanced": "Network proxy and diagnostics.",
     "advanced_web": "Network proxy and diagnostics on {{host}}.",
     "updates": "Manage Kettu and agent harness updates across this computer and paired computers, plus update preferences.",
@@ -2695,19 +2700,20 @@
     "system-permissions_web": "What macOS lets Kettu do on {{host}}. Agents and terminals in Kettu get the same.",
     "project-config": "Your allow or skip decisions for project-level settings, skills, hooks, and MCP servers in each folder. Switch to allow or reset any time.",
     "project-config_web": "Your allow or skip decisions for project-level settings, skills, hooks, and MCP servers on {{host}}. Switch to allow or reset any time.",
-    "workflows": "Whether agents may start workflows, how their steps run, and which agents Auto may pick.",
-    "workflows_web": "Whether agents on {{host}} may start workflows, how their steps run, and which agents Auto may pick.",
+    "workflows": "Let agents work through multi-step tasks. Bot settings live here too.",
+    "workflows_web": "Let agents on {{host}} work through multi-step tasks. Bot settings live here too.",
     "bots": "The Bots on this computer and the work sessions they start.",
     "bots_web": "The Bots on {{host}} and the work sessions they start.",
-    "devtools": "The Git, worktrees, terminal and SSH servers agents work with.",
-    "devtools_web": "The Git, worktrees, terminal and SSH servers agents work with on {{host}}.",
+    "devtools": "The Git, worktrees and terminal agents work with.",
+    "devtools_web": "The Git, worktrees and terminal agents work with on {{host}}.",
     "permissions": "What Kettu and its agents may do on this computer, and what they may use without asking.",
     "permissions_web": "What Kettu and its agents may do on {{host}}, and what they may use without asking.",
     "migration": "External migrator is downloaded on demand (~30 KB pure JS, SHA-256 verified), scans read-only, never migrates credentials, and clears cache when finished.",
     "migration_web": "External migrator on {{host}} is downloaded on demand (~30 KB pure JS, SHA-256 verified), scans read-only, never migrates credentials, and clears cache when finished.",
-    "storage": "Archived sessions, where sessions without a project keep their files, and the space Kettu takes on this computer.",
-    "storage_web": "Archived sessions, where sessions without a project keep their files, and the space Kettu takes on {{host}}.",
-    "artifactsSection": "Documents agents write into projects, and pages published to links."
+    "storage": "What Kettu keeps and stores on this computer: sessions, imports, usage records, disk space and the data folder.",
+    "storage_web": "What Kettu keeps and stores on {{host}}: sessions, imports, usage records, disk space and the data folder.",
+    "artifactsSection": "Documents agents write into projects, and pages published to links.",
+    "layout": "How the sidebar and toolbar are arranged: style, pages, buttons, and how they behave. Changes apply at once."
   },
   "archived": {
     "description": "{{project}} · archived {{when}}",
@@ -2943,7 +2949,7 @@
   "hosts": {
     "goToUpdates": "Go to Updates",
     "keywords": "hosts host computer computers connect pair pairing link remote other machine ssh",
-    "connectedGroup": "Connected computers",
+    "connectedGroup": "Computers",
     "connectPhone": {
       "button": "Connect phone…",
       "title": "Connect phone",
@@ -3102,7 +3108,7 @@
         "stopped_externally": "Stopped externally"
       }
     },
-    "note": "To reach this computer from a phone or another computer, click “Connect phone…” above or use <link>Remote access</link> at the top of this page. “Add computer…” is for pairing links and SSH.",
+    "note": "To reach this computer from a phone or another computer, click “Connect phone…” above or open <link>Remote control</link>. “Add computer…” is for pairing links and SSH.",
     "plainTextKey": "The key this computer connects to other hosts with is kept in a file only you can read, because the system has no keyring.",
     "otherAccount": {
       "title_one": "{{count}} computer of another account",
@@ -3196,7 +3202,7 @@
           "via": "via {{jump}}",
           "pick": "Add {{alias}}",
           "added": "Added",
-          "openHost": "Open {{alias}} in Settings › Remote control",
+          "openHost": "Open {{alias}} in Settings › Computers",
           "waiting": "Waiting",
           "addCount": "Add {{count}}"
         },
@@ -3249,7 +3255,7 @@
           "failed": "Could not list WSL distributions: {{detail}}",
           "pick": "Add {{distro}}",
           "added": "Added",
-          "openHost": "Open {{distro}} in Settings › Remote control",
+          "openHost": "Open {{distro}} in Settings › Computers",
           "waiting": "Waiting",
           "addCount": "Add {{count}}",
           "linkedExisting": "Linked to existing host “{{name}}” with all projects and sessions preserved."
@@ -3541,7 +3547,7 @@
       "connectAllLabel": "Connect to all {{count}} computers",
       "reverse": "Also let {{name}} use this computer",
       "reverseAdded": "{{name}} can use this computer too.",
-      "reverseFailed": "Could not let {{name}} use this computer. You can still add it in Settings › Remote control.",
+      "reverseFailed": "Could not let {{name}} use this computer. You can still add it in Settings › Computers.",
       "reverseUnsupported": "{{name}} runs Kettu without a window, so it cannot use other computers.",
       "pairAll": {
         "title": "Connect to {{count}} computers",
@@ -3810,7 +3816,7 @@
     "devices": {
       "group": "Devices",
       "emptyTitle": "No devices yet",
-      "emptyHint": "Scan the code with Kettu on an iPhone, an iPad or an Android phone, or paste the link in Settings › Remote control › Add computer… in Kettu on another computer.",
+      "emptyHint": "Scan the code with Kettu on an iPhone, an iPad or an Android phone, or paste the link in Settings › Computers › Add computer… in Kettu on another computer.",
       "add": "Add device…",
       "addOff": "Turn on remote access to add a device.",
       "online": "Online",
@@ -3899,7 +3905,7 @@
       "title": "Add device",
       "titleFor": "Add device to {{host}}",
       "scan": "Scan this code with Kettu on an iPhone, iPad, Android phone, or HarmonyOS device.",
-      "otherComputer": "Or enter the 8-character code or paste the link in the app or Settings › Remote control › Add computer.",
+      "otherComputer": "Or enter the 8-character code or paste the link in the app or Settings › Computers › Add computer.",
       "shortCodeLabel": "8-character pairing code {{code}}",
       "copyCode": "Copy code",
       "target": "Open with",
@@ -4047,7 +4053,7 @@
     "other": {
       "offBody": "Every device disconnects at once, this computer too. It connects again only once remote access is turned on again on {{host}}.",
       "resetBody": "This computer is one of them, so it has to be added to {{host}} again.",
-      "portBody": "This computer reaches {{host}} at the old port too, so it may disconnect; if it does not connect again, change the address on {{host}}’s page in Settings › Remote control."
+      "portBody": "This computer reaches {{host}} at the old port too, so it may disconnect; if it does not connect again, change the address on {{host}}’s page in Settings › Computers."
     },
     "groups": {
       "permissions": "Permissions",
@@ -6287,7 +6293,12 @@
   "storage": {
     "groups": {
       "sessions": "Sessions",
-      "space": "Storage space"
+      "space": "Storage space",
+      "import": "Import",
+      "usage": "Usage records"
+    },
+    "import": {
+      "description": "Bring projects, sessions, and Bots from other tools. Accounts and credentials are not migrated."
     }
   },
   "migration": {

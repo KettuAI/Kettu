@@ -12,9 +12,9 @@ import {
   detectMigration,
   dismissOnboardingMigrationStrip,
   migrationHostKey,
-  openMigrationWizard,
   useMigrationStore,
 } from '@renderer/stores/migration'
+import { openSettingsRow } from '@renderer/stores/view'
 
 function joinToolLabels(sources: readonly DetectedSource[], conjunction: string): string {
   const labels = sources.map((s) => MIGRATION_SOURCE_LABELS[s.source])
@@ -73,7 +73,7 @@ export function OnboardingMigrationStrip() {
           variant="secondary"
           size="sm"
           className="k-mig-strip__primary"
-          onClick={() => openMigrationWizard(null, { kind: 'source', source: primary.source })}
+          onClick={() => openSettingsRow('storage', null, `migration-${primary.source}`)}
           data-testid="onboarding-migration-start"
         >
           {t('migrationStrip.migrate')}

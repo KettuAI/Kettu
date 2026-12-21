@@ -88,7 +88,7 @@
   "migrationStrip": {
     "conjunction": " 与 ",
     "title": "检测到本机装有 {{tools}}",
-    "description": "可现在或稍后在「设置 › 导入与迁移」里只读带入项目、历史会话与 Bot。",
+    "description": "可现在或稍后在「设置 › 存储 › 导入」里只读带入项目、历史会话与 Bot。",
     "notNow": "暂不",
     "migrate": "去迁移…"
   }

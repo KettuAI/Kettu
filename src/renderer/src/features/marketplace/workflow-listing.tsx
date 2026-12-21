@@ -44,6 +44,7 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { IconAction, SettingSwitch } from '@renderer/features/settings/controls'
+import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
 import { PlaceAction } from '@renderer/features/settings/places'
 import {
   useCloudOffHere,
@@ -64,7 +65,6 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import {
   openMarketplace,
   openSession,
-  openSettings,
   openWorkflowEditor,
   type MarketplaceTab,
 } from '@renderer/stores/view'
@@ -1140,6 +1140,7 @@ function Flow({ workflow, pins }: { workflow: Workflow; pins: Record<string, Ste
 /** Each step: what it does and where its outcomes go, the words for whoever picks, who does it. */
 function Steps({ entry, workflow }: { entry: WireWorkflowEntry; workflow: Workflow }) {
   const { t } = useTranslation('marketplace')
+  const { hostId } = useHostScope()
   return (
     <section>
       <h3 className="k-workflow-h3">
@@ -1147,7 +1148,7 @@ function Steps({ entry, workflow }: { entry: WireWorkflowEntry; workflow: Workfl
         <button
           type="button"
           className="k-mkt-link k-workflow-h3__link"
-          onClick={() => openSettings('agents')}
+          onClick={() => openHostSettingsRow(hostId, 'workflows', null, 'workflow-auto')}
         >
           {t('workflow.steps.autoAgents')}
         </button>

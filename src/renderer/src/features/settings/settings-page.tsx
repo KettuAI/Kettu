@@ -265,9 +265,48 @@ function SettingsLayout({
       openSettingsRow('updates', null, FLEET_UPDATE_ROW)
       return
     }
+    // Redirect legacy `workflow-auto` jumps that previously targeted Settings › Agents.
+    if (active === 'agents' && (asked === 'workflow-auto' || asked.startsWith('workflow-auto:'))) {
+      openSettingsRow('workflows', null, asked)
+      return
+    }
     // Redirect legacy `user-roles` jumps that previously targeted Settings › Agents.
     if (asked === 'user-roles' && active === 'agents') {
       openSettingsRow('roles', null, 'roles-custom')
+      return
+    }
+    // Redirect legacy Appearance sidebar/toolbar/window rows to Layout and General.
+    if (active === 'appearance' && (asked.startsWith('sidebar-') || asked.startsWith('toolbar-'))) {
+      openSettingsRow('layout', null, asked)
+      return
+    }
+    if (active === 'appearance' && asked === 'always-on-top') {
+      openSettingsRow('general', null, asked)
+      return
+    }
+    // Redirect legacy Conversation prompt-cache rows to Notifications.
+    if (
+      active === 'conversation' &&
+      (asked === 'prompt-cache-drop-notice' || asked === 'prompt-cache-expiry-notice')
+    ) {
+      openSettingsRow('notifications', null, asked)
+      return
+    }
+    // Redirect legacy Agents session-title and conversation-helper rows to Conversation.
+    if (
+      active === 'agents' &&
+      (asked === 'session-titles' ||
+        asked === 'session-title-constraints' ||
+        asked === 'localize-upstream-titles' ||
+        asked === 'prompt-suggestions' ||
+        asked === 'thinking-translation-model')
+    ) {
+      openSettingsRow('conversation', null, asked)
+      return
+    }
+    // Redirect legacy Usage indicators row to Conversation.
+    if (active === 'storage' && asked === 'indicators') {
+      openSettingsRow('conversation', null, asked)
       return
     }
     useViewStore.setState((s) => ({ settings: { ...s.settings, row: null } }))

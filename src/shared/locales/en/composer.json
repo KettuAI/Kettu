@@ -251,7 +251,7 @@
       "notice": "Prompt cache expired",
       "noticeLikely": "Prompt cache probably expired",
       "dontShowAgain": "Don’t show again",
-      "dontShowAgainHint": "Never remind me · Turn it back on in Settings › Conversation",
+      "dontShowAgainHint": "Never remind me · Turn it back on in Settings › Notifications",
       "noticeCost": "The next message reads about <num>{{tokens}}</num> tokens again at full price",
       "noticeCostLikely": "If it has expired, the next message reads about <num>{{tokens}}</num> tokens again at full price",
       "noticeCostShort": "Next message rereads ~<num>{{tokens}}</num>",

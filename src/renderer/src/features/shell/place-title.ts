@@ -106,10 +106,7 @@ export function usePlaceTitle(place: HistoryPlace): string {
 }
 
 function sectionName(section: SettingsPlace['section']): string {
-  // Plan usage is the one section named in its own feature's catalog.
-  return section === 'usage'
-    ? i18n.t('usage:settings.title')
-    : i18n.t(`settings:sections.${section}`)
+  return i18n.t(`settings:sections.${section}`)
 }
 
 /** The name of the item a Settings page shows, where the stores know it. */
@@ -126,6 +123,8 @@ function itemName({ section, item }: SettingsPlace): string | null {
       return AGENT_NAMES[item as HarnessId] ?? null
     case 'providers':
       return providerName(item)
+    case 'hosts':
+      return otherHosts(useHostsStore.getState()).find((host) => host.id === item)?.name ?? null
     case 'remote':
       return part === 'hosts'
         ? (otherHosts(useHostsStore.getState()).find((host) => host.id === own)?.name ?? null)
