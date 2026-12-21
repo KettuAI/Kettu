@@ -1,6 +1,7 @@
-// Pure target-picker model for New session: No project, project groups, Bot group (ordered by
-// priority, capped at 5 with in-place expansion, offline-host away detection), Open project…, and
-// unified search matching across projects and Bots.
+// Pure target-picker model for New session: No project, pinned & recent project groups (or
+// per-host groups with pinned projects first), Bot group (ordered by priority, capped at 5 with
+// in-place expansion, offline-host away detection), Open project…, and unified search matching
+// across projects and Bots.
 
 import type { Project } from '@shared/agent-host'
 import {
@@ -30,7 +31,7 @@ export interface ProjectMenuHost {
 }
 
 export interface ProjectGroup {
-  value: 'none' | 'recent' | 'bots' | 'open' | `host:${string}`
+  value: 'none' | 'pinned' | 'recent' | 'bots' | 'open' | `host:${string}`
   /** With other hosts added, the host of a group of projects, null being this computer. */
   hostId?: string | null
   items: string[]
@@ -41,6 +42,11 @@ export interface ProjectGroupsOptions {
   bots?: readonly Pick<BotView, 'id'>[]
   /** When true (expanded in place or actively searching), lists every Bot without the More row. */
   botsExpanded?: boolean
+  /**
+   * Custom sidebar pinned project order (`noProjects[''].pinnedProjectOrder`), listing project
+   * paths in user-reordered order. Pinned projects not listed here follow by `pinnedAt` ascending.
+   */
+  pinnedOrder?: readonly string[] | null
 }
 
 /** Encodes a Bot ID into its combobox option value. */
@@ -142,6 +148,50 @@ export function collectNewSessionBotTargets(
   })
 }
 
+/**
+ * Sorts pinned projects in the sidebar's pinned order:
+ * 1. Entries listed in `pinnedOrder` (first occurrence wins) come first in that order.
+ * 2. Remaining pinned projects follow by `pinnedAt` ascending (earliest pin first).
+ * 3. Deterministic tie-breaker by project path (`localeCompare`), matching `pinnedFolders`.
+ */
+export function sortPinnedProjects<T extends Pick<Project, 'path' | 'pinnedAt'>>(
+  projects: readonly T[],
+  pinnedOrder?: readonly string[] | null,
+): T[] {
+  const rank = new Map<string, number>()
+  if (pinnedOrder && pinnedOrder.length > 0) {
+    for (const [index, key] of pinnedOrder.entries()) {
+      if (!rank.has(key)) rank.set(key, index)
+    }
+  }
+  return [...projects].sort((a, b) => {
+    if (rank.size > 0) {
+      const rankA = rank.get(a.path) ?? Number.POSITIVE_INFINITY
+      const rankB = rank.get(b.path) ?? Number.POSITIVE_INFINITY
+      if (rankA !== rankB) return rankA - rankB
+    }
+    const pinnedA = a.pinnedAt ?? Number.POSITIVE_INFINITY
+    const pinnedB = b.pinnedAt ?? Number.POSITIVE_INFINITY
+    return pinnedA - pinnedB || a.path.localeCompare(b.path)
+  })
+}
+
+function partitionProjects(
+  projects: readonly Project[],
+  pinnedOrder?: readonly string[] | null,
+): { pinned: Project[]; recent: Project[] } {
+  const pinnedRaw: Project[] = []
+  const recent: Project[] = []
+  for (const project of projects) {
+    if (project.pinnedAt != null) pinnedRaw.push(project)
+    else recent.push(project)
+  }
+  return {
+    pinned: pinnedRaw.length > 1 ? sortPinnedProjects(pinnedRaw, pinnedOrder) : pinnedRaw,
+    recent,
+  }
+}
+
 function buildBotsGroup(options?: ProjectGroupsOptions): ProjectGroup | null {
   const bots = options?.bots
   if (!bots || bots.length === 0) return null
@@ -154,8 +204,9 @@ function buildBotsGroup(options?: ProjectGroupsOptions): ProjectGroup | null {
 
 /**
  * Pure group builder for the New session target picker:
- * No project, project groups (scoped to one host or grouped by host), optional Bot group (capped
- * at 5 with "More Bots…" expand in place), and Open project… last.
+ * No project, pinned & recent project groups (or per-host groups with pinned projects first when
+ * unscoped across multiple hosts), optional Bot group (capped at 5 with "More Bots…" expand in
+ * place), and Open project… last.
  */
 export function buildProjectGroups(
   projects: readonly Project[],
@@ -165,14 +216,17 @@ export function buildProjectGroups(
   options?: ProjectGroupsOptions,
 ): ProjectGroup[] {
   const botsGroup = buildBotsGroup(options)
+  const pinnedOrder = options?.pinnedOrder
   if (scope !== undefined) {
     const online = hosts.some((h) => h.id === scope && h.connection.state === 'online')
+    const { pinned, recent } = partitionProjects(
+      projects.filter((p) => hostOfPath(p.path) === scope),
+      pinnedOrder,
+    )
     const scoped: ProjectGroup[] = [
-      { value: 'none' as const, items: [NO_PROJECT] },
-      {
-        value: 'recent',
-        items: projects.filter((p) => hostOfPath(p.path) === scope).map((p) => p.path),
-      },
+      { value: 'none', items: [NO_PROJECT] },
+      { value: 'pinned', items: pinned.map((p) => p.path) },
+      { value: 'recent', items: recent.map((p) => p.path) },
       ...(botsGroup ? [botsGroup] : []),
       {
         value: 'open',
@@ -182,15 +236,23 @@ export function buildProjectGroups(
     return scoped.filter((group) => group.items.length > 0)
   }
   if (hosts.length === 0) {
-    return [
+    const { pinned, recent } = partitionProjects(projects, pinnedOrder)
+    const singleHost: ProjectGroup[] = [
       { value: 'none', items: [NO_PROJECT] },
-      { value: 'recent', items: projects.map((p) => p.path) },
+      { value: 'pinned', items: pinned.map((p) => p.path) },
+      { value: 'recent', items: recent.map((p) => p.path) },
       ...(botsGroup ? [botsGroup] : []),
       { value: 'open', items: [OPEN_PROJECT] },
     ]
+    return singleHost.filter((group) => group.items.length > 0)
   }
-  const of = (hostId: string | null) =>
-    projects.filter((p) => hostOfPath(p.path) === hostId).map((p) => p.path)
+  const of = (hostId: string | null) => {
+    const { pinned, recent } = partitionProjects(
+      projects.filter((p) => hostOfPath(p.path) === hostId),
+      pinnedOrder,
+    )
+    return [...pinned, ...recent].map((p) => p.path)
+  }
   const byHost: ProjectGroup[] = [
     { value: 'host:', hostId: null, items: of(null) },
     ...hosts.map((h): ProjectGroup => ({ value: `host:${h.id}`, hostId: h.id, items: of(h.id) })),

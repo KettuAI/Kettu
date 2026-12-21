@@ -1274,6 +1274,7 @@
     "moreBots": "更多 Bot…",
     "botTarget": "Bot：{{name}}",
     "botOnHost": "Bot：{{host}} 上的 {{name}}",
+    "pinned": "已置顶",
     "recent": "最近",
     "noMatchingProjects": "没有匹配的项目",
     "noMatchingTargets": "没有匹配的项目或 Bot",

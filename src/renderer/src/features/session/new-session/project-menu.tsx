@@ -36,6 +36,7 @@ import { isProjectRepository } from '@renderer/stores/project-repos'
 import {
   activeProjects,
   noProjectKey,
+  pinnedProjectOrder,
   projectFolders,
   useProjectsStore,
 } from '@renderer/stores/projects'
@@ -62,10 +63,12 @@ const EMPTY_BOTS: Readonly<Record<string, BotView>> = {}
 const EMPTY_HOMES: Readonly<Record<string, string | null>> = {}
 
 /**
- * The route line's target: No project, then the projects by name (most recently opened first),
- * then an optional Bot group when `onChooseBot` is passed (for New session), with a search field
- * over them and Open project… last. A failure to add a project shows in the error line the screen
- * passes in. `onChoose` takes the choice instead of New session, for a routine's own project row.
+ * The route line's target: No project, then pinned projects (in sidebar pinned order) and recent
+ * projects (most recently opened first; or per host with pinned projects first across multiple
+ * hosts), then an optional Bot group when `onChooseBot` is passed (for New session), with a search
+ * field over them and Open project… last. A failure to add a project shows in the error line the
+ * screen passes in. `onChoose` takes the choice instead of New session, for a routine's own
+ * project row.
  */
 export function ProjectMenu({
   project,
@@ -96,6 +99,7 @@ export function ProjectMenu({
   const choose = onChoose ?? chooseNewSessionProject
   const showBots = Boolean(onChooseBot)
   const allProjects = useProjectsStore((s) => s.projects)
+  const pinnedOrder = useProjectsStore((s) => pinnedProjectOrder(s.noProjects))
   const projects = useMemo(() => activeProjects(allProjects), [allProjects])
   const hosts = useOtherHosts()
   const botsById = useBotsStore((s) => (showBots ? s.byId : EMPTY_BOTS))
@@ -137,18 +141,16 @@ export function ProjectMenu({
   const searching = query.trim().length > 0
   const groups = useMemo(
     () =>
-      projectGroups(
-        projects,
-        hosts,
-        host,
-        showBots && botTargets.length > 0
+      projectGroups(projects, hosts, host, {
+        pinnedOrder,
+        ...(showBots && botTargets.length > 0
           ? {
               bots: botTargets.map((entry) => entry.bot),
               botsExpanded: botsExpanded || searching,
             }
-          : undefined,
-      ),
-    [projects, hosts, host, showBots, botTargets, botsExpanded, searching],
+          : {}),
+      }),
+    [projects, hosts, host, pinnedOrder, showBots, botTargets, botsExpanded, searching],
   )
   const listed = useMemo(
     () => (host === undefined ? projects : projects.filter((p) => hostOfPath(p.path) === host)),
@@ -400,18 +402,31 @@ export function ProjectMenu({
                 </ComboboxCollection>
               </ComboboxGroup>
             ) : group.value.startsWith('host:') ? (
-              <HostProjects key={group.value} group={group} byPath={byPath} hints={hints} />
-            ) : group.value === 'recent' ? (
+              <HostProjects
+                key={group.value}
+                group={group}
+                byPath={byPath}
+                hints={hints}
+                showSeparator={index > 0}
+              />
+            ) : group.value === 'pinned' || group.value === 'recent' ? (
               <ComboboxGroup
                 key={group.value}
                 items={group.items}
                 className="flex min-h-0 flex-col"
               >
                 {index > 0 && <ComboboxSeparator className="shrink-0" />}
-                <ComboboxLabel className="shrink-0">{t('newSession.recent')}</ComboboxLabel>
+                <ComboboxLabel className="shrink-0">
+                  {t(group.value === 'pinned' ? 'newSession.pinned' : 'newSession.recent')}
+                </ComboboxLabel>
                 {/* Only the projects scroll, leaving room for the search field and Open project… */}
                 <div className="relative -mx-1.5 flex min-h-0 flex-col scroll-fade-y-overlay [--scroll-fade-bg:var(--popover)]">
-                  <div className="relative max-h-72 overflow-y-auto overscroll-contain px-1.5 [scroll-timeline:--scroll-fade-y_y]">
+                  <div
+                    className={cn(
+                      'relative overflow-y-auto overscroll-contain px-1.5 [scroll-timeline:--scroll-fade-y_y]',
+                      group.value === 'pinned' ? 'max-h-56' : 'max-h-72',
+                    )}
+                  >
                     <ComboboxCollection>
                       {(path: string) => {
                         const p = byPath.get(path)
@@ -583,10 +598,12 @@ function HostProjects({
   group,
   byPath,
   hints,
+  showSeparator,
 }: {
   group: ProjectGroup
   byPath: Map<string, Project>
   hints: Map<string, string>
+  showSeparator: boolean
 }) {
   const { t } = useTranslation('session')
   const host = useOtherHost(group.hostId ?? null)
@@ -594,7 +611,7 @@ function HostProjects({
   const name = group.hostId === null ? t('newSession.thisComputer') : (host?.name ?? '')
   return (
     <ComboboxGroup items={group.items} className="flex min-h-0 flex-col">
-      <ComboboxSeparator className="shrink-0" />
+      {showSeparator && <ComboboxSeparator className="shrink-0" />}
       <ComboboxLabel className="flex shrink-0 items-center gap-1.5">
         {group.hostId === null ? (
           <Glyph icon={ComputerIcon} size={13} />

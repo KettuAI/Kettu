@@ -26389,6 +26389,83 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(expanded[2]!.items).not.toContain(model.MORE_BOTS)
     })
 
+    it('orders pinned projects in sidebar pinned order ahead of Recent and per host in project-menu-model', async () => {
+      const model = await import('@renderer/features/session/new-session/project-menu-model')
+      const projectsMod = await import('./projects')
+
+      const localRecent: Project = {
+        path: '/repo/recent',
+        name: 'Recent',
+        lastOpenedAt: 3_000,
+        missing: false,
+      }
+      const localPinnedA: Project = {
+        path: '/repo/pin-a',
+        name: 'Pin A',
+        lastOpenedAt: 2_000,
+        pinnedAt: 100,
+        missing: false,
+      }
+      const localPinnedB: Project = {
+        path: '/repo/pin-b',
+        name: 'Pin B',
+        lastOpenedAt: 1_000,
+        pinnedAt: 200,
+        missing: false,
+      }
+      const remoteRecent: Project = {
+        path: `kettu-host:${REMOTE_HOST}:/srv/recent`,
+        name: 'Srv Recent',
+        lastOpenedAt: 3_000,
+        missing: false,
+      }
+      const remotePinned: Project = {
+        path: `kettu-host:${REMOTE_HOST}:/srv/pin`,
+        name: 'Srv Pin',
+        lastOpenedAt: 1_000,
+        pinnedAt: 150,
+        missing: false,
+      }
+      const hosts = [
+        {
+          id: REMOTE_HOST,
+          name: 'Remote Mac',
+          platform: 'darwin' as const,
+          connection: { state: 'online' as const, peer: true as const, terminal: true as const },
+          lastOnlineAt: 1_000,
+        },
+      ]
+      const noProjects = {
+        '': {
+          pinnedAt: null,
+          pinnedProjectOrder: ['/repo/pin-b', remotePinned.path, '/repo/pin-a'],
+        },
+      }
+      const allProjects = [localRecent, localPinnedA, localPinnedB, remoteRecent, remotePinned]
+      const pinnedOrder = projectsMod.pinnedProjectOrder(noProjects)
+      const sidebarLocalPinned = projectsMod
+        .pinnedFolders(allProjects, noProjects, [null])
+        .map((folder) => folder.project!.path)
+
+      const bots = [makeBotView('bot-1', { name: 'Helper', handle: 'helper' })]
+      const scopedLocal = model.projectGroups(allProjects, hosts, null, { pinnedOrder, bots })
+      expect(scopedLocal.map((g) => g.value)).toEqual(['none', 'pinned', 'recent', 'bots', 'open'])
+      expect(scopedLocal[1]!.items).toEqual(sidebarLocalPinned)
+      expect(scopedLocal[1]!.items).toEqual(['/repo/pin-b', '/repo/pin-a'])
+      expect(scopedLocal[2]!.items).toEqual(['/repo/recent'])
+
+      const multiHost = model.projectGroups(allProjects, hosts, undefined, { pinnedOrder, bots })
+      expect(multiHost.map((g) => g.value)).toEqual([
+        'none',
+        'host:',
+        `host:${REMOTE_HOST}`,
+        'bots',
+        'open',
+      ])
+      expect(multiHost[1]!.items).toEqual(['/repo/pin-b', '/repo/pin-a', '/repo/recent'])
+      expect(multiHost[2]!.items).toEqual([remotePinned.path, remoteRecent.path])
+    })
+
     it('starts and opens a local Bot chat with draft text + attachments, transfers draft back on project switch, and preserves Activity view', async () => {
       const viewMod = await import('./view')
       const botsMod = await import('./bots')

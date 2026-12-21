@@ -14,6 +14,7 @@ import {
   OPEN_PROJECT,
   parseBotItemValue,
   resolveBotHomeHost,
+  sortPinnedProjects,
   type NewSessionBotTarget,
   type ProjectGroup,
   type ProjectGroupsOptions,
@@ -35,15 +36,17 @@ export {
   OPEN_PROJECT,
   parseBotItemValue,
   resolveBotHomeHost,
+  sortPinnedProjects,
   type NewSessionBotTarget,
   type ProjectGroup,
   type ProjectGroupsOptions,
 }
 
 /**
- * The groups of the menu: No project, the projects (by host once there are others), optional Bots
- * after projects and before Open project…, and Open last. With `scope`, one host's projects alone
- * (null being this computer), including No project on that host.
+ * The groups of the menu: No project, pinned then recent projects (or grouped by host with pinned
+ * projects first once there are other hosts), optional Bots after projects and before Open
+ * project…, and Open last. With `scope`, one host's projects alone (null being this computer),
+ * including No project on that host.
  */
 export function projectGroups(
   projects: readonly Project[],
