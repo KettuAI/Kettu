@@ -2,6 +2,7 @@
 // session lifecycle, sub-sessions, and the session index.
 
 import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
+import { isExistingWorktreeRequest } from '@shared/existing-worktree'
 import {
   buildProviderEffortOption,
   classifyProviderSwitch,
@@ -19646,8 +19647,8 @@ export class SessionManager {
       title?: string
       /** Optional BCP 47 UI language tag of the client sending the first message. */
       language?: string
-      /** A new worktree to work in, cut from `base` (or the current branch when omitted); omitted on a sub-session to inherit its parent's. */
-      worktree?: { base?: string; branch?: string; repositories?: string[] }
+      /** A new worktree to work in (cut from `base`), or `{ path }` for an existing active worktree; omitted on a sub-session to inherit its parent's. */
+      worktree?: { base?: string; branch?: string; repositories?: string[] } | { path: string }
       /** 已校验存在的关联 worktree（续用已有 worktree 时显式绑定，优先于父会话继承且不重新 prepare）。 */
       existingWorktree?: WorktreeRecord
       /** A role to start as, by its reference. */
@@ -19720,6 +19721,9 @@ export class SessionManager {
     }
     if (params.projectPath === null && params.parentId !== undefined) {
       throw invalidParams(t('session.subSessionProject'))
+    }
+    if (params.projectPath === null && isExistingWorktreeRequest(params.worktree)) {
+      throw invalidParams(t('session.worktreeNeedsRepo'))
     }
     if (params.parentId !== undefined) {
       this.assertValidParentForChild(params.parentId, {
@@ -19829,8 +19833,16 @@ export class SessionManager {
       }
     }
     let existingWorktree = params.existingWorktree
+    const requestedExistingWorktree = isExistingWorktreeRequest(params.worktree)
+      ? params.worktree
+      : null
+    const requestedNewWorktree =
+      params.worktree !== undefined && !isExistingWorktreeRequest(params.worktree)
+        ? params.worktree
+        : undefined
     if (
       existingWorktree === undefined &&
+      requestedExistingWorktree === null &&
       params.parentId === undefined &&
       params.startedBy === undefined &&
       params.bot === undefined &&
@@ -19839,7 +19851,7 @@ export class SessionManager {
       (params.remoteStartedBy !== undefined || params.from !== undefined)
     ) {
       const resolved = await this.resolveExistingWorktreeTarget(projectPath, {
-        requestedNewWorktree: params.worktree !== undefined,
+        requestedNewWorktree: requestedNewWorktree !== undefined,
       })
       projectPath = resolved.projectPath
       if (resolved.kind === 'existing_worktree') existingWorktree = resolved.worktree
@@ -19856,6 +19868,23 @@ export class SessionManager {
       params.projectPath === null ||
       (params.parentId !== undefined && this.isScratchRecord(this.recordOf(params.parentId))) ||
       scratch.contains(projectPath)
+    if (existingWorktree === undefined && requestedExistingWorktree !== null) {
+      if (params.bot !== undefined) {
+        throw invalidParams(
+          'Bot work sessions cannot attach to an existing worktree via worktree.path',
+        )
+      }
+      if (params.parentId !== undefined) {
+        throw invalidParams(t('session.worktreeSubSession'))
+      }
+      if (isScratch) {
+        throw invalidParams(t('session.worktreeNeedsRepo'))
+      }
+      existingWorktree = await this.resolveRequestedExistingWorktree(
+        projectPath,
+        requestedExistingWorktree.path,
+      )
+    }
     if (!isScratch && params.registerProject !== false) {
       await projects.add(projectPath)
     }
@@ -19903,27 +19932,29 @@ export class SessionManager {
       if (botWorktreeForLevel(botLevel!, { extraFolder: params.registerProject === false })) {
         const text = params.title?.trim() || (prompt && fallbackTitle(prompt)) || ''
         const explicitBase =
-          params.worktree?.base && params.worktree.base !== 'HEAD'
-            ? params.worktree.base
+          requestedNewWorktree?.base && requestedNewWorktree.base !== 'HEAD'
+            ? requestedNewWorktree.base
             : undefined
         worktree = await this.createBotWorktree(
           projectPath,
           text,
-          params.worktree?.repositories,
+          requestedNewWorktree?.repositories,
           explicitBase,
         )
         newWorktree = worktree !== undefined
       }
-    } else if (params.worktree !== undefined) {
+    } else if (requestedNewWorktree !== undefined) {
       if (isScratch) {
         throw invalidParams(t('session.worktreeNeedsRepo'))
       }
       const request: Parameters<WorktreeManager['create']>[1] = {
-        ...(params.worktree.base === undefined ? {} : { base: params.worktree.base }),
-        ...(params.worktree.branch === undefined ? {} : { branch: params.worktree.branch }),
-        ...(params.worktree.repositories === undefined
+        ...(requestedNewWorktree.base === undefined ? {} : { base: requestedNewWorktree.base }),
+        ...(requestedNewWorktree.branch === undefined
           ? {}
-          : { repositories: params.worktree.repositories }),
+          : { branch: requestedNewWorktree.branch }),
+        ...(requestedNewWorktree.repositories === undefined
+          ? {}
+          : { repositories: requestedNewWorktree.repositories }),
         text: (prompt && fallbackTitle(prompt)) ?? '',
       }
       worktree = await this.createWorktree(projectPath, request, params, prompt ?? null)
@@ -22071,7 +22102,7 @@ export class SessionManager {
       provider?: SessionProviderView | null
       options?: Record<string, string | boolean>
       preparedId?: string
-      worktree?: { base?: string; branch?: string; repositories?: string[] }
+      worktree?: { base?: string; branch?: string; repositories?: string[] } | { path: string }
       existingWorktree?: WorktreeRecord
       startedBy?: string
       from?: FromSession
@@ -50533,6 +50564,69 @@ export class SessionManager {
       if (pathKey(record.worktree.path, this.deps.platform) === key) out.push(record)
     }
     return out
+  }
+
+  /**
+   * Validates an explicit `sessions.create({ worktree: { path } })` request against existing
+   * Kettu-managed worktree users: accepts only when `worktreeUsers(path)` is non-empty, belongs to
+   * the same project, and the worktree is neither removed, missing, nor failed.
+   */
+  private async resolveRequestedExistingWorktree(
+    projectPath: string,
+    rawPath: string,
+  ): Promise<WorktreeRecord> {
+    const { platform } = this.deps
+    let users = this.worktreeUsers(rawPath).filter((user) => !this.live.get(user.id)?.prepared)
+    if (users.length === 0) {
+      const canonical = await this.deps.projects.resolveDirectory(rawPath).catch(() => null)
+      if (canonical && canonical !== rawPath) {
+        users = this.worktreeUsers(canonical).filter((user) => !this.live.get(user.id)?.prepared)
+      }
+    }
+    if (users.length === 0) {
+      throw notFound(t('session.worktreeNotFound'))
+    }
+    const targetOwner = this.projectOwnerOf(projectPath) ?? projectPath
+    const matchingProject = users.filter((user) => {
+      if (samePath(user.projectPath, projectPath, platform)) return true
+      const userOwner =
+        user.projectOwner ?? this.projectOwnerOf(user.projectPath) ?? user.projectPath
+      return samePath(userOwner, targetOwner, platform)
+    })
+    if (matchingProject.length === 0) {
+      throw invalidParams(t('worktree.notOfProject'))
+    }
+    const chosen =
+      matchingProject.find(
+        (user) => !this.isArchived(user) && samePath(user.projectPath, projectPath, platform),
+      ) ??
+      matchingProject.find((user) => !this.isArchived(user)) ??
+      matchingProject.find((user) => samePath(user.projectPath, projectPath, platform)) ??
+      matchingProject[0]!
+    const source = chosen.worktree!
+    const summary = this.worktreeSummary(source)
+    if (summary.state === 'removed' || summary.state === 'gone') {
+      throw new HostError('restricted', t('session.worktreeRemoved'))
+    }
+    if (summary.state === 'setup-failed') {
+      throw new HostError('conflict', t('session.worktreeSetupFailed'))
+    }
+    if (summary.state === 'missing') {
+      throw notFound(t('session.worktreeMissing'))
+    }
+    const targetCwd = source.cwd ?? source.path
+    const foldersExist =
+      (await isFolder(source.path)) && (targetCwd === source.path || (await isFolder(targetCwd)))
+    const intact =
+      foldersExist &&
+      (this.deps.worktrees?.isIntact ? await this.deps.worktrees.isIntact(source) : true)
+    if (!intact) {
+      const key = pathKey(source.path, platform)
+      this.missingWorktrees.add(key)
+      for (const user of this.worktreeUsers(source.path)) this.touch(user.id)
+      throw notFound(t('session.worktreeMissing'))
+    }
+    return cloneWorktreeRecord(source)
   }
 
   /**

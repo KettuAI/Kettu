@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { SessionSummary } from '@shared/agent-host'
+import { dedupeWorktreeRemovalSessions } from '@shared/existing-worktree'
 import type { WorktreeInspection } from '@shared/git'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -92,16 +93,18 @@ export async function offerWorktreeRemoval(
   summaries: readonly SessionSummary[],
   reason: Exclude<RemovalReason, 'menu'>,
 ): Promise<void> {
-  for (const summary of summaries) {
-    // Bot 工作会话的工作树归 Bot 交付与清理流程管理，项目侧归档历史记录时不提示移除。
-    if (
-      summary.parentId !== null ||
-      summary.origin === 'subagent' ||
-      summary.origin === 'bot_work'
-    ) {
-      continue
-    }
-    if (!hasLiveWorktree(summary)) continue
+  const candidates = dedupeWorktreeRemovalSessions(
+    summaries.filter(
+      (summary) =>
+        summary.parentId === null &&
+        summary.origin !== 'subagent' &&
+        summary.origin !== 'bot_work' &&
+        hasLiveWorktree(summary),
+    ),
+  )
+  for (const summary of candidates) {
+    const latest = useSessionsStore.getState().byId[summary.id] ?? summary
+    if (!hasLiveWorktree(latest)) continue
     let inspected: Inspected
     try {
       inspected = await host('worktrees.inspect', { sessionId: summary.id })
@@ -111,7 +114,7 @@ export async function offerWorktreeRemoval(
     }
     if (inspected.others.length > 0) continue
     if (!inspected.exists && !inspected.branchExists) continue
-    await askRemoveWorktree(summary, reason, inspected)
+    await askRemoveWorktree(latest, reason, inspected)
   }
 }
 

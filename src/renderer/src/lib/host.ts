@@ -637,6 +637,18 @@ export function toHost(method: string, params: unknown, depth: number): unknown 
       Array.isArray(value)
     ) {
       copy[key] = value.map((item) => (typeof item === 'string' ? hostPath(item) : item))
+    } else if (
+      key === 'worktree' &&
+      method === 'sessions.create' &&
+      typeof value === 'object' &&
+      value !== null &&
+      !Array.isArray(value)
+    ) {
+      const wt = value as Record<string, unknown>
+      copy[key] = {
+        ...(toHost(method, wt, depth + 1) as Record<string, unknown>),
+        ...(typeof wt.path === 'string' ? { path: hostPath(wt.path) } : {}),
+      }
     } else {
       copy[key] = toHost(method, value, depth + 1)
     }

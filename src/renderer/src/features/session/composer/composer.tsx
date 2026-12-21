@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { Cancel01Icon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
@@ -41,6 +41,7 @@ import { formatBotHandoffResources, stripLeadingBotMention } from '@shared/menti
 import { botModeAllowedByCeiling } from '@shared/permission-modes'
 import { isGeminiUntrustedFolderError } from '@shared/project-config-consent'
 import { cacheExpiry, knownExpiry, shouldShowCacheDropNotice } from '@shared/prompt-cache'
+import { isUsableExistingWorktree, runningSessionsInWorktree } from '@shared/existing-worktree'
 import { visibleRewoundTurns } from '@shared/rewound-header'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { SwarmMemberInfo } from '@shared/swarm'
@@ -3083,20 +3084,41 @@ function ComposerInner({
       stash.clearAll,
     ],
   )
+  const otherWorktreeRunningCount = useSessionsStore((s) => {
+    const wt = s.byId[sessionId]?.worktree
+    if (!wt || !isUsableExistingWorktree(wt)) return 0
+    return runningSessionsInWorktree(Object.values(s.byId), wt.path, sessionId)
+  })
   const topTray = useMemo(
     () => (
-      <ComposerTopTray
-        sessionId={sessionId}
-        state={trayState}
-        agentId={trayAgentId}
-        hostId={trayHostId}
-        showComputer={trayShowComputer}
-        showBackground={trayShowBackground}
-        swarmWorker={swarmWorker}
-        stash={trayStash}
-      />
+      <>
+        {otherWorktreeRunningCount > 0 && (
+          <div
+            role="status"
+            data-slot="worktree-running-warning"
+            className="flex items-start gap-1.75 px-3 py-2 text-meta text-warning"
+          >
+            <Glyph icon={Alert02Icon} size={13} className="mt-0.5 shrink-0" />
+            <span className="min-w-0">
+              {tSession('worktree.folderRunningWarning', { count: otherWorktreeRunningCount })}
+            </span>
+          </div>
+        )}
+        <ComposerTopTray
+          sessionId={sessionId}
+          state={trayState}
+          agentId={trayAgentId}
+          hostId={trayHostId}
+          showComputer={trayShowComputer}
+          showBackground={trayShowBackground}
+          swarmWorker={swarmWorker}
+          stash={trayStash}
+        />
+      </>
     ),
     [
+      otherWorktreeRunningCount,
+      tSession,
       sessionId,
       trayState,
       trayAgentId,

@@ -1,5 +1,6 @@
 import { type CSSProperties, Fragment, useEffect, useRef, useState } from 'react'
 import {
+  Add01Icon,
   Archive01Icon,
   ArrowMoveDownRightIcon,
   Cancel01Icon,
@@ -30,6 +31,7 @@ import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import { isActiveBotRequest } from '@shared/bots'
+import { canStartNewSessionInWorktree } from '@shared/existing-worktree'
 import { sessionPinScope } from '@shared/session-pin'
 import type { SessionView } from '@shared/thread'
 import {
@@ -38,6 +40,7 @@ import {
   forkSession,
   leaveSession,
   markSessionUnread,
+  openNewSessionInWorktree,
   pinSession,
   regenerateSessionTitle,
   renameSession,
@@ -97,7 +100,7 @@ import {
 } from '@renderer/stores/agents'
 import { useBotsStore, useBotWorkVisibility } from '@renderer/stores/bots'
 import { pullRequestOf, useGitStore } from '@renderer/stores/git'
-import { useTerminalAllowed } from '@renderer/stores/hosts'
+import { useHostSupportsExistingWorktree, useTerminalAllowed } from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { clearSelection } from '@renderer/stores/session-selection'
 import {
@@ -248,6 +251,7 @@ export function SessionMenuItems({
   // A session a pane shows already, in view or folded, has no Open in split view.
   const inSplit = useViewStore((s) => !!paneWithSession(s.layout, summary.id))
   const terminal = useTerminalAllowed(summary.projectPath)
+  const hostSupportsExistingWorktree = useHostSupportsExistingWorktree(hostId)
   const unread = summary.attention === 'unread'
   const running = isRunning(summary)
   const botWorkActive = useBotsStore((s) =>
@@ -475,6 +479,23 @@ export function SessionMenuItems({
           >
             <ForkIcon />
             {t('worktree.forkSame')}
+          </DropdownMenuItem>
+        )
+      case 'newInWorktree':
+        return (
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            onClick={() => {
+              if (!summary.worktree) return
+              openNewSessionInWorktree(summary.projectPath, {
+                path: summary.worktree.path,
+                branch: summary.worktree.branch,
+              })
+            }}
+          >
+            <MenuGlyph icon={Add01Icon} />
+            {t('worktree.newSession')}
           </DropdownMenuItem>
         )
       case 'removeWorktree':
@@ -809,6 +830,7 @@ export function SessionMenuItems({
     resume: resume !== null,
     rename: onRename !== undefined,
     worktree: hasLiveWorktree(summary),
+    newInWorktree: canStartNewSessionInWorktree(summary, hostSupportsExistingWorktree),
     removeWorktree: canRemoveWorktree(summary),
     subagents: listed.length > 0,
     leave: canLeave,

@@ -3334,6 +3334,29 @@ describe('worktree requests', () => {
     rejects(() => create('main'))
   })
 
+  it('accepts worktree: { path } for an existing worktree and rejects invalid or mixed forms', () => {
+    const createPosix = (worktree: unknown) =>
+      posix['sessions.create']({ agentId: 'codex', projectPath: '/repo', worktree })
+    expect(createPosix({ path: '/repo-worktrees/wt-1' })).toMatchObject({
+      worktree: { path: '/repo-worktrees/wt-1' },
+    })
+    expect(
+      windows['sessions.create']({
+        agentId: 'codex',
+        projectPath: 'C:\\repo',
+        worktree: { path: 'C:\\repo-worktrees\\wt-1' },
+      }),
+    ).toMatchObject({
+      worktree: { path: 'C:\\repo-worktrees\\wt-1' },
+    })
+    rejects(() => createPosix({ path: 'relative/wt' }))
+    rejects(() => createPosix({ path: '' }))
+    rejects(() => createPosix({ path: '/wt\0bad' }))
+    rejects(() => createPosix({ path: '/repo-worktrees/wt-1', base: 'main' }))
+    rejects(() => createPosix({ path: '/repo-worktrees/wt-1', branch: 'kettu/a' }))
+    rejects(() => createPosix({ path: '/repo-worktrees/wt-1', repositories: ['/repo/a'] }))
+  })
+
   it('forks into a new or the same worktree only', () => {
     expect(posix['sessions.fork']({ sessionId: 's', worktree: 'same' })).toEqual({
       sessionId: 's',

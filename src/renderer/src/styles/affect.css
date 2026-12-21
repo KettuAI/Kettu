@@ -12045,6 +12045,15 @@ body[data-composer-menu-open] .kettu-toasts {
 .ui-as-tray-link[data-tone='warn'] {
   color: var(--warning);
 }
+.ui-as-tray-link[data-existing-worktree] {
+  background: var(--control-on-tint);
+  color: var(--control-on);
+  font-weight: var(--weight-medium);
+}
+.ui-as-tray-link[data-existing-worktree]:is(:hover, [data-popup-open], [aria-expanded='true']) {
+  background: var(--control-on-tint);
+  color: var(--control-on);
+}
 .ui-as-tray-link[data-pending] {
   color: var(--composer-muted);
 }
