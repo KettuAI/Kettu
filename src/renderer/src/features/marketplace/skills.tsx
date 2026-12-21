@@ -59,7 +59,6 @@ import {
   setSkillAgents,
   setSkillOn,
   updateManagedSkill,
-  type AgentChoice,
 } from './actions'
 import { ConfirmDialog, SkillAgentsDialog } from './dialogs'
 import { RemovesList } from './uninstall-parts'
