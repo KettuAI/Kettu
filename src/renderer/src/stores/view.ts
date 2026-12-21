@@ -55,6 +55,7 @@ import {
   type SidebarStatusFilter,
 } from '@shared/sidebar-view'
 import { GLOBAL_BOTS_GROUP, shouldAutoExpandGlobalBotsGroup } from '@shared/sidebar-bots'
+import { readExpandedSettled } from '@shared/session-settle'
 import { shouldAutoExpandPinnedGroup } from '@shared/sidebar-pins'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { ARRANGEMENTS, type ArtifactArrange } from '@renderer/features/artifacts/model'
@@ -526,6 +527,8 @@ interface ViewStore {
   familyFinishedExpanded: Record<string, boolean>
   /** Groups whose every row shows, past the first few; by the group's key. Not persisted. */
   allRowsShown: Record<string, true>
+  /** Groups whose trailing settled section is expanded on this device, by group key. */
+  expandedSettled: Record<string, true>
   /** Whether a session's sub-agents list and count the finished ones too, not only running ones. */
   showFinishedSubagents: boolean
   /**
@@ -589,6 +592,7 @@ interface Persisted {
   lastSessionId: string | null
   sidebarCollapsed: boolean
   collapsedProjects: Record<string, true>
+  expandedSettled?: Record<string, true>
   activityViewCollapsed?: ActivityViewCollapsedMap
   activityViewHeights?: ActivityViewHeightsMap
   projectSort?: ProjectSortMode
@@ -664,6 +668,7 @@ export const useViewStore = create<ViewStore>()(() => ({
   sidebarDrawer: false,
   sidebarPeek: null,
   collapsedProjects: saved.collapsedProjects ?? {},
+  expandedSettled: readExpandedSettled(saved.expandedSettled),
   activityViewCollapsed: readActivityViewCollapsed(saved.activityViewCollapsed),
   activityViewHeights: readActivityViewHeights(saved.activityViewHeights),
   projectSort: readProjectSortMode(saved.projectSort),
@@ -969,6 +974,7 @@ function serializePersistedView(state: ViewStore): string {
     lastSessionId: state.main.kind === 'session' ? state.main.sessionId : null,
     sidebarCollapsed: state.sidebarCollapsed,
     collapsedProjects: state.collapsedProjects,
+    expandedSettled: state.expandedSettled,
     activityViewCollapsed: state.activityViewCollapsed,
     activityViewHeights: state.activityViewHeights,
     projectSort: state.projectSort,
@@ -1032,6 +1038,7 @@ useViewStore.subscribe((state, previous) => {
     state.main === previous.main &&
     state.sidebarCollapsed === previous.sidebarCollapsed &&
     state.collapsedProjects === previous.collapsedProjects &&
+    state.expandedSettled === previous.expandedSettled &&
     state.activityViewCollapsed === previous.activityViewCollapsed &&
     state.activityViewHeights === previous.activityViewHeights &&
     state.projectSort === previous.projectSort &&
@@ -3711,6 +3718,27 @@ export function showAllRows(key: string, shown: boolean): void {
     if (shown) allRowsShown[key] = true
     else delete allRowsShown[key]
     return { allRowsShown }
+  })
+}
+
+/** Toggles whether a project or No-project group's trailing settled section is expanded. */
+export function toggleSettledExpanded(key: string): void {
+  useViewStore.setState((s) => {
+    const expandedSettled = { ...s.expandedSettled }
+    if (expandedSettled[key]) delete expandedSettled[key]
+    else expandedSettled[key] = true
+    return { expandedSettled }
+  })
+}
+
+/** Sets whether a project or No-project group's trailing settled section is expanded. */
+export function setSettledExpanded(key: string, expanded: boolean): void {
+  useViewStore.setState((s) => {
+    if (Boolean(s.expandedSettled[key]) === expanded) return s
+    const expandedSettled = { ...s.expandedSettled }
+    if (expanded) expandedSettled[key] = true
+    else delete expandedSettled[key]
+    return { expandedSettled }
   })
 }
 

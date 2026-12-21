@@ -79,20 +79,68 @@
   color: var(--tone-amber);
 }
 
+/* Pin the dialog header, action error notice and footer so long tool diffs scroll only the body. */
+.k-mcp-changes-dialog.kettu-sd {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.k-mcp-changes-dialog.kettu-sd > .kettu-sd__head,
+.k-mcp-changes-dialog.kettu-sd > .kettu-sd__foot,
+.k-mcp-changes-dialog.kettu-sd > .k-mcp-changes__error {
+  flex: none;
+}
+
+.k-mcp-changes-dialog.kettu-sd > .kettu-sd__head {
+  padding-block-end: 0.75rem;
+  border-block-end: var(--hairline) solid var(--border-subtle);
+}
+
+.k-mcp-changes-dialog.kettu-sd > .kettu-sd__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding-block: 0.875rem;
+}
+
+.k-mcp-changes-dialog.kettu-sd > .k-mcp-changes__error {
+  margin: 0;
+  max-height: 6rem;
+  overflow-y: auto;
+  padding: 0.625rem 1.5rem 0;
+  border-block-start: var(--hairline) solid var(--border-subtle);
+}
+
+.k-mcp-changes-dialog.kettu-sd > .kettu-sd__foot {
+  border-block-start: var(--hairline) solid var(--border-subtle);
+}
+
+.k-mcp-changes-dialog.kettu-sd > .k-mcp-changes__error + .kettu-sd__foot {
+  border-block-start: none;
+  padding-block-start: 0.625rem;
+}
+
 .k-mcp-changes__list,
 .k-mcp-changes__loading {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   gap: 0.75rem;
 }
 
 .k-mcp-change {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   gap: 0.5rem;
   padding: 0.75rem;
   border: var(--hairline) solid var(--border-subtle);
   border-radius: var(--radius-card);
+}
+
+.k-mcp-change section {
+  min-width: 0;
 }
 
 .k-mcp-change__head,
@@ -127,8 +175,10 @@
   font-family: var(--code-face);
   font-size: calc(11.5px * var(--type-scale-caption));
 }
+.k-mcp-changes-dialog .k-mcp-warning,
 .k-mcp-changes .k-mcp-warning {
   color: var(--warning);
+  overflow-wrap: anywhere;
 }
 .k-mcp-changes .k-mcp-muted {
   color: var(--text-secondary);

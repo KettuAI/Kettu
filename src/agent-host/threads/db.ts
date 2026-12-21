@@ -1937,7 +1937,7 @@ export class ThreadDb {
         } catch {
           continue
         }
-        if (!isThreadEntry(parsed)) continue
+        if (!isStoredThreadEntry(parsed)) continue
         const indexed = indexedMessage(Number(row.pos), parsed, { includeStreaming: true })
         if (indexed) out.push(indexed)
       }

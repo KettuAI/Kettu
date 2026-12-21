@@ -76,7 +76,7 @@ export function McpToolChangesDialog({
 }) {
   return (
     <Dialog protected surface="install" open={open} onOpenChange={onOpenChange}>
-      <SettingsDialogContent className="sm:max-w-180">
+      <SettingsDialogContent className="k-mcp-changes-dialog sm:max-w-180">
         {open && (
           <ChangesForm server={server} changes={changes} onDone={() => onOpenChange(false)} />
         )}
@@ -167,12 +167,12 @@ function ChangesForm({
             ))}
           </ul>
         )}
-        {error && (
-          <p className="k-mcp-warning" role="alert">
-            {error}
-          </p>
-        )}
       </SettingsDialogBody>
+      {error && (
+        <p className="k-mcp-warning k-mcp-changes__error" role="alert">
+          {error}
+        </p>
+      )}
       <SettingsDialogFooter>
         <SetButton size="md" variant="ghost" onClick={onDone}>
           {t('mcp.changes.keepAll')}

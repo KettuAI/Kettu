@@ -603,6 +603,249 @@ describe('request_file_access MCP tool protocol', () => {
     controller.abort()
     expect((await p3).structuredContent).toMatchObject({ status: 'declined' })
   })
+
+  it('returns declined immediately when signal aborts while isDirectory() is pending', async () => {
+    let resolveDir!: (isDir: boolean) => void
+    const isDirectory = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveDir = resolve
+        }),
+    )
+    const probe = vi.fn(async () => 'denied' as FileAccessStatus)
+    const asked = vi.fn(() => 'fa-1')
+    const settled = vi.fn()
+    const tools = new FileAccessTools({
+      platform: 'darwin',
+      isDesktopApp: true,
+      homeDir: HOME,
+      probeFullDiskAccess: probe,
+      isDirectory,
+      asked,
+      settled,
+    })
+
+    const controller = new AbortController()
+    const promise = tools.call(
+      CALLER,
+      FILE_ACCESS_TOOL,
+      {
+        paths: [`${HOME}/Library/Mail/pending.eml`],
+        access: 'read',
+        reason: 'Read mail',
+      },
+      controller.signal,
+    )
+
+    // Let initial FDA probe complete so call() is awaiting isDirectory().
+    await vi.advanceTimersByTimeAsync(0)
+    expect(probe).toHaveBeenCalledTimes(1)
+    expect(isDirectory).toHaveBeenCalledTimes(1)
+    expect(asked).not.toHaveBeenCalled()
+
+    // Abort while isDirectory() is still pending: must settle immediately without hanging.
+    controller.abort()
+    const result = await promise
+    expect(result.structuredContent).toMatchObject({ status: 'declined' })
+    expect(asked).not.toHaveBeenCalled()
+    expect(settled).not.toHaveBeenCalled()
+    expect(tools.pendingReopenItems()).toEqual([])
+    expect(tools.decline(1)).toBe(false)
+
+    // Even after isDirectory() eventually resolves and the 5-minute wait window elapses,
+    // no card is posted, no wait is registered, and no TCC polling runs.
+    resolveDir(false)
+    await vi.advanceTimersByTimeAsync(FILE_ACCESS_WAIT_MS + FILE_ACCESS_POLL_MS * 2)
+    expect(asked).not.toHaveBeenCalled()
+    expect(settled).not.toHaveBeenCalled()
+    expect(probe).toHaveBeenCalledTimes(1)
+
+    // Same when isDirectory() resolves right after signal.abort() in the same turn.
+    let resolveDir2!: (isDir: boolean) => void
+    const controller2 = new AbortController()
+    const isDirectory2 = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveDir2 = resolve
+        }),
+    )
+    const tools2 = new FileAccessTools({
+      platform: 'darwin',
+      isDesktopApp: true,
+      homeDir: HOME,
+      probeFullDiskAccess: probe,
+      isDirectory: isDirectory2,
+      asked,
+      settled,
+    })
+    const promise2 = tools2.call(
+      CALLER,
+      FILE_ACCESS_TOOL,
+      {
+        paths: [`${HOME}/Library/Mail/resolving.eml`],
+        access: 'read',
+        reason: 'Read mail',
+      },
+      controller2.signal,
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    controller2.abort()
+    resolveDir2(true)
+    const result2 = await promise2
+    expect(result2.structuredContent).toMatchObject({ status: 'declined' })
+    expect(asked).not.toHaveBeenCalled()
+    expect(settled).not.toHaveBeenCalled()
+    expect(tools2.pendingReopenItems()).toEqual([])
+    await vi.advanceTimersByTimeAsync(FILE_ACCESS_WAIT_MS)
+    expect(probe).toHaveBeenCalledTimes(2)
+  })
+
+  it('aborts cleanly before probe, during probe, during turn end, and on synchronous ask abort', async () => {
+    // 1) Already aborted before call() starts: skips probe and isDirectory entirely.
+    const probe1 = vi.fn(async () => 'denied' as FileAccessStatus)
+    const isDir1 = vi.fn(async () => false)
+    const asked1 = vi.fn(() => 'fa-1')
+    const tools1 = new FileAccessTools({
+      platform: 'darwin',
+      isDesktopApp: true,
+      homeDir: HOME,
+      probeFullDiskAccess: probe1,
+      isDirectory: isDir1,
+      asked: asked1,
+      settled: vi.fn(),
+    })
+    const alreadyAborted = new AbortController()
+    alreadyAborted.abort()
+    const r1 = await tools1.call(
+      CALLER,
+      FILE_ACCESS_TOOL,
+      {
+        paths: [`${HOME}/Documents/a.txt`],
+        access: 'read',
+        reason: 'Read file',
+      },
+      alreadyAborted.signal,
+    )
+    expect(r1.structuredContent).toMatchObject({ status: 'declined' })
+    expect(probe1).not.toHaveBeenCalled()
+    expect(isDir1).not.toHaveBeenCalled()
+    expect(asked1).not.toHaveBeenCalled()
+
+    // 2) Signal aborts while probeFullDiskAccess() is pending.
+    let resolveProbe!: (status: FileAccessStatus) => void
+    const probe2 = vi.fn(
+      () =>
+        new Promise<FileAccessStatus>((resolve) => {
+          resolveProbe = resolve
+        }),
+    )
+    const isDir2 = vi.fn(async () => false)
+    const asked2 = vi.fn(() => 'fa-2')
+    const tools2 = new FileAccessTools({
+      platform: 'darwin',
+      isDesktopApp: true,
+      homeDir: HOME,
+      probeFullDiskAccess: probe2,
+      isDirectory: isDir2,
+      asked: asked2,
+      settled: vi.fn(),
+    })
+    const probeAbort = new AbortController()
+    const p2 = tools2.call(
+      CALLER,
+      FILE_ACCESS_TOOL,
+      {
+        paths: [`${HOME}/Documents/b.txt`],
+        access: 'read',
+        reason: 'Read file',
+      },
+      probeAbort.signal,
+    )
+    expect(probe2).toHaveBeenCalledTimes(1)
+    probeAbort.abort()
+    const r2 = await p2
+    expect(r2.structuredContent).toMatchObject({ status: 'declined' })
+    resolveProbe('granted')
+    await vi.advanceTimersByTimeAsync(FILE_ACCESS_WAIT_MS)
+    expect(isDir2).not.toHaveBeenCalled()
+    expect(asked2).not.toHaveBeenCalled()
+    expect(probe2).toHaveBeenCalledTimes(1)
+
+    // 3) turnEnded() while isDirectory() is pending cancels without polluting next turn.
+    let resolveDir3!: (isDir: boolean) => void
+    const isDir3 = vi
+      .fn<() => Promise<boolean>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveDir3 = resolve
+          }),
+      )
+      .mockResolvedValue(false)
+    const asked3 = vi.fn((_sessionId, reqId: number) => `fa-${reqId}`)
+    const tools3 = new FileAccessTools({
+      platform: 'darwin',
+      isDesktopApp: true,
+      homeDir: HOME,
+      probeFullDiskAccess: vi.fn(async () => 'denied' as FileAccessStatus),
+      isDirectory: isDir3,
+      asked: asked3,
+      settled: vi.fn(),
+    })
+    const p3 = tools3.call(CALLER, FILE_ACCESS_TOOL, {
+      paths: [`${HOME}/Documents/c.txt`],
+      access: 'read',
+      reason: 'Read file',
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    tools3.turnEnded(CALLER.sessionId)
+    expect((await p3).structuredContent).toMatchObject({ status: 'declined' })
+    resolveDir3(false)
+    expect(asked3).not.toHaveBeenCalled()
+
+    // Next turn for the same path must not be suppressed as previously_declined.
+    const p3Next = tools3.call(CALLER, FILE_ACCESS_TOOL, {
+      paths: [`${HOME}/Documents/c.txt`],
+      access: 'read',
+      reason: 'Read file next turn',
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(asked3).toHaveBeenCalledTimes(1)
+    tools3.decline(1)
+    await p3Next
+
+    // 4) asked() synchronously aborting signal settles the card and starts no wait or polling.
+    const askAbort = new AbortController()
+    const probe4 = vi.fn(async () => 'denied' as FileAccessStatus)
+    const settled4 = vi.fn()
+    const tools4 = new FileAccessTools({
+      platform: 'darwin',
+      isDesktopApp: true,
+      homeDir: HOME,
+      probeFullDiskAccess: probe4,
+      isDirectory: async () => false,
+      asked: () => {
+        askAbort.abort()
+        return 'fa-sync-abort'
+      },
+      settled: settled4,
+    })
+    const r4 = await tools4.call(
+      CALLER,
+      FILE_ACCESS_TOOL,
+      {
+        paths: [`${HOME}/Documents/d.txt`],
+        access: 'read',
+        reason: 'Read file',
+      },
+      askAbort.signal,
+    )
+    expect(r4.structuredContent).toMatchObject({ status: 'declined' })
+    expect(settled4).toHaveBeenCalledWith(1, { outcome: 'declined' })
+    expect(tools4.pendingReopenItems()).toEqual([])
+    await vi.advanceTimersByTimeAsync(FILE_ACCESS_WAIT_MS)
+    expect(probe4).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('session attachment copy confinement and size limits', () => {

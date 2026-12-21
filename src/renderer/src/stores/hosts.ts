@@ -26,6 +26,7 @@ import {
 import type { HostRelay } from '@shared/remote/relay'
 import { resolveLocalHostNameCommit } from '@shared/settings-draft-input'
 import { hostAdvertisesExistingWorktree } from '@shared/existing-worktree'
+import { hostAdvertisesSessionSettle } from '@shared/session-settle'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
@@ -560,6 +561,51 @@ export function useHostSupportsExistingWorktree(hostId: string | null): boolean 
       features: host.connection.state === 'online' ? host.connection.features : undefined,
     }))
     return hostAdvertisesExistingWorktree({ isWeb, hostId, remoteHosts })
+  })
+  if (hostId === null) return isWeb ? webSupports : true
+  return remoteSupports
+}
+
+/**
+ * Whether `hostId` advertises `SESSION_SETTLE_FEATURE` (`sessions.settle` + `settledAt`).
+ * Local desktop host always supports it; older remote/web hosts hide the settle action.
+ */
+export function hostSupportsSessionSettle(hostId: string | null): boolean {
+  const webConn = isWeb ? useWebHostStore.getState().host?.connection : undefined
+  const remoteHosts = useHostsStore.getState().status?.hosts?.map((host) => ({
+    id: host.id,
+    online: host.connection.state === 'online',
+    features: host.connection.state === 'online' ? host.connection.features : undefined,
+  }))
+  return hostAdvertisesSessionSettle({
+    isWeb,
+    hostId,
+    webOnline: webConn?.state === 'online',
+    webFeatures: webConn?.state === 'online' ? webConn.features : undefined,
+    remoteHosts,
+  })
+}
+
+/** Reactive subscription to whether `hostId` supports settling sessions. */
+export function useHostSupportsSessionSettle(hostId: string | null): boolean {
+  const webSupports = useWebHostStore((state) => {
+    if (!isWeb || hostId !== null) return false
+    const conn = state.host?.connection
+    return hostAdvertisesSessionSettle({
+      isWeb: true,
+      hostId: null,
+      webOnline: conn?.state === 'online',
+      webFeatures: conn?.state === 'online' ? conn.features : undefined,
+    })
+  })
+  const remoteSupports = useHostsStore((state) => {
+    if (hostId === null) return false
+    const remoteHosts = state.status?.hosts?.map((host) => ({
+      id: host.id,
+      online: host.connection.state === 'online',
+      features: host.connection.state === 'online' ? host.connection.features : undefined,
+    }))
+    return hostAdvertisesSessionSettle({ isWeb, hostId, remoteHosts })
   })
   if (hostId === null) return isWeb ? webSupports : true
   return remoteSupports

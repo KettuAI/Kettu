@@ -6,9 +6,10 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { queryWords } from '@shared/search-fold'
 import type { ThreadEntry } from '@shared/thread'
 import { ThreadDb } from '../threads/db'
-import type { ThreadHead, ThreadWrite } from '../threads/model'
+import { INLINE_MEDIA_LIMIT, type ThreadHead, type ThreadWrite } from '../threads/model'
 import { INDEX_FILE, SearchIndex } from './index'
 import { Indexer } from './indexer'
+import { IndexReads } from './reads'
 
 const dirs: string[] = []
 const head: ThreadHead = { agentId: 'claude-code', acpSessionId: 'acp-1' }
@@ -549,6 +550,170 @@ describe('Indexer streaming deferral and crash recovery', () => {
           .map((c) => c.sessionId),
       ).toEqual(['bot-work-1'])
     } finally {
+      indexer.stop()
+      db.close()
+    }
+  })
+
+  it('indexes >32 KB audio and video blob-ref messages in Indexer.read() and finds them via IndexReads.findInThreadDb()', async () => {
+    const { threadFile, indexFile } = tempPaths()
+    const db = ThreadDb.open(threadFile, () => {})
+    const audioBytes = Buffer.alloc(INLINE_MEDIA_LIMIT + 64, 0x51)
+    const audioBase64 = audioBytes.toString('base64')
+    const videoBytes = Buffer.alloc(INLINE_MEDIA_LIMIT + 64, 0x62)
+    const videoBase64 = videoBytes.toString('base64')
+
+    const makeMediaEntries = (prefix: string) => [
+      {
+        pos: 0,
+        entry: {
+          kind: 'user' as const,
+          id: `${prefix}-u-audio`,
+          content: [
+            { type: 'text' as const, text: `${prefix}_AUDIO_TOKEN summarize voice note` },
+            {
+              type: 'ref' as const,
+              ref: {
+                kind: 'audio' as const,
+                mimeType: 'audio/wav',
+                data: audioBase64,
+                size: audioBytes.byteLength,
+                name: 'memo.wav',
+              },
+            },
+          ],
+        },
+      },
+      {
+        pos: 1,
+        entry: {
+          kind: 'agent' as const,
+          id: `${prefix}-a-video`,
+          markdown: `${prefix}_VIDEO_TOKEN walkthrough reply`,
+          attachments: [
+            {
+              kind: 'video' as const,
+              mimeType: 'video/mp4',
+              data: videoBase64,
+              size: videoBytes.byteLength,
+              name: 'walkthrough.mp4',
+            },
+          ],
+          streaming: false,
+        },
+      },
+      {
+        pos: 2,
+        entry: {
+          kind: 'tool' as const,
+          id: `${prefix}-t-media`,
+          title: 'Record media',
+          toolKind: 'execute' as const,
+          status: 'completed' as const,
+          content: [
+            { type: 'markdown' as const, markdown: `${prefix}_TOOL_MEDIA_TOKEN captured output` },
+            {
+              type: 'ref' as const,
+              ref: {
+                kind: 'audio' as const,
+                mimeType: 'audio/ogg',
+                data: audioBase64,
+                size: audioBytes.byteLength,
+                name: `${prefix}_AUDIO_NAME_TOKEN.ogg`,
+              },
+            },
+            {
+              type: 'ref' as const,
+              ref: {
+                kind: 'video' as const,
+                mimeType: 'video/webm',
+                data: videoBase64,
+                size: videoBytes.byteLength,
+                name: `${prefix}_VIDEO_NAME_TOKEN.webm`,
+              },
+            },
+          ],
+          locations: [],
+          permission: null,
+          permissionResult: null,
+        },
+      },
+    ]
+
+    // Write both sessions directly into threads.db (without live indexer.written()) so
+    // s-media-idx is indexed via Indexer.read() and s-media-excluded uses findInThreadDb().
+    db.write('s-media-idx', { head, entries: makeMediaEntries('REINDEX') })
+    db.write('s-media-excluded', { head, entries: makeMediaEntries('FALLBACK') })
+
+    let resolveIdle: (() => void) | null = null
+    const nextIdle = (): Promise<void> =>
+      new Promise((resolve) => {
+        resolveIdle = resolve
+      })
+    const index = SearchIndex.open(indexFile, () => {})
+    const indexer = new Indexer(db, index, indexFile, () => {}, {
+      startDelayMs: 0,
+      sliceRestMs: 0,
+      excludedSessionIds: ['s-media-excluded'],
+      onIdle: () => resolveIdle?.(),
+    })
+    const reads = new IndexReads(indexFile, db, () => {}, indexer)
+
+    try {
+      const initialIdle = nextIdle()
+      indexer.start()
+      await initialIdle
+
+      const assertIndexedHits = () => {
+        const current = indexer.current()
+        expect(
+          current.find(queryWords('REINDEX_AUDIO_TOKEN')).map((c) => [c.sessionId, c.pos]),
+        ).toEqual([['s-media-idx', 0]])
+        expect(
+          current.find(queryWords('REINDEX_VIDEO_TOKEN')).map((c) => [c.sessionId, c.pos]),
+        ).toEqual([['s-media-idx', 1]])
+        expect(
+          current
+            .findIn('s-media-idx', queryWords('REINDEX_TOOL_MEDIA_TOKEN'), 10)
+            .matches.map((m) => m.pos),
+        ).toEqual([2])
+        expect(
+          current
+            .findIn('s-media-idx', queryWords('REINDEX_AUDIO_NAME_TOKEN'), 10)
+            .matches.map((m) => m.pos),
+        ).toEqual([2])
+        expect(
+          current
+            .findIn('s-media-idx', queryWords('REINDEX_VIDEO_NAME_TOKEN'), 10)
+            .matches.map((m) => m.pos),
+        ).toEqual([2])
+      }
+
+      // 1) Startup reconcile via Indexer.read() indexes all stored blob-ref messages.
+      assertIndexedHits()
+
+      // 2) Full rebuild via Indexer.read() preserves all stored blob-ref messages.
+      await indexer.rebuild(['s-media-excluded'])
+      assertIndexedHits()
+
+      // 3) Excluded session is absent from search-*.db, so IndexReads.findIn() falls back to
+      // IndexReads.findInThreadDb() -> ThreadDb.messagesIn().
+      expect(indexer.current().mark('s-media-excluded')).toBeNull()
+      expect(indexer.current().find(queryWords('FALLBACK_AUDIO_TOKEN'))).toEqual([])
+      expect(
+        reads.findIn('s-media-excluded', queryWords('FALLBACK_AUDIO_TOKEN'), 10).matches,
+      ).toEqual([{ pos: 0, entryId: 'FALLBACK-u-audio', role: 'user', occurrences: 1 }])
+      expect(
+        reads.findIn('s-media-excluded', queryWords('FALLBACK_VIDEO_TOKEN'), 10).matches,
+      ).toEqual([{ pos: 1, entryId: 'FALLBACK-a-video', role: 'agent', occurrences: 1 }])
+      expect(
+        reads.findIn('s-media-excluded', queryWords('FALLBACK_TOOL_MEDIA_TOKEN'), 10).matches,
+      ).toEqual([{ pos: 2, entryId: 'FALLBACK-t-media', role: 'agent', occurrences: 1 }])
+      expect(
+        reads.findIn('s-media-excluded', queryWords('FALLBACK_VIDEO_NAME_TOKEN'), 10).matches,
+      ).toEqual([{ pos: 2, entryId: 'FALLBACK-t-media', role: 'agent', occurrences: 1 }])
+    } finally {
+      reads.close()
       indexer.stop()
       db.close()
     }

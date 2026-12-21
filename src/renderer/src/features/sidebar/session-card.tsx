@@ -219,6 +219,17 @@ function State({
     )
   }
   const failed = status.failed
+  if (!failed && summary.settledAt != null) {
+    return (
+      <span className="flex min-w-0 items-center gap-1.5">
+        <Glyph icon={CheckmarkCircle02Icon} size={13} className="shrink-0 text-tertiary" />
+        <span className="truncate tabular-nums">
+          <span className="font-medium text-secondary">{t('card.settled')}</span>{' '}
+          {longAgo(summary.settledAt, now)}
+        </span>
+      </span>
+    )
+  }
   return (
     <span className="flex min-w-0 items-center gap-1.5">
       <Glyph

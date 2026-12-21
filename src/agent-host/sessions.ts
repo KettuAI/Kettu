@@ -4695,6 +4695,7 @@ export class SessionManager {
           }
         : {}),
       archivedAt: record.archivedAt ?? null,
+      settledAt: record.settledAt ?? null,
       acpSessionId: record.acpSessionId || null,
       plan: live ? this.planProgressOf(live) : null,
       turnStartedAt:
@@ -12328,6 +12329,7 @@ export class SessionManager {
       'pinnedAt',
       'pinScope',
       'archivedAt',
+      'settledAt',
       'leftSubSessions',
       'routine',
       'task',
@@ -12447,6 +12449,7 @@ export class SessionManager {
       'pinnedAt',
       'pinScope',
       'archivedAt',
+      'settledAt',
       'leftSubSessions',
       'routine',
       'task',
@@ -30666,6 +30669,7 @@ export class SessionManager {
       live.routineUserTakenOver = true
     }
     if (live.userTurn) {
+      this.clearSettledForUserMessage(live.record)
       this.deps.onUserPrompt?.(live.id)
       if (live.record.provider === undefined) {
         this.deps.options?.used(live.record.agentId, live.thread.session.config)
@@ -32859,6 +32863,9 @@ export class SessionManager {
         this.enqueueInterSession(live, item)
         this.scheduleInterSessionDelivery(live)
         return { itemId: null }
+      }
+      if (!kettu && !from) {
+        this.clearSettledForUserMessage(live.record)
       }
       // While the agent is idle waiting on background work, steer the follow-up straight in instead
       // of flashing it in the queue bar or trapping it behind a prompt held open by background tasks.
@@ -35099,6 +35106,7 @@ export class SessionManager {
         delete record.pinnedAt
         delete record.pinScope
         delete record.archivedAt
+        delete record.settledAt
         delete record.leftSubSessions
         delete record.routine
         delete record.task
@@ -35410,6 +35418,7 @@ export class SessionManager {
       'pinnedAt',
       'pinScope',
       'archivedAt',
+      'settledAt',
       'leftSubSessions',
       'routine',
       'task',
@@ -35538,6 +35547,7 @@ export class SessionManager {
         'pinnedAt',
         'pinScope',
         'archivedAt',
+        'settledAt',
         'leftSubSessions',
         'routine',
         'task',
@@ -46621,10 +46631,67 @@ export class SessionManager {
         : record.pinScope === 'project' && this.canProjectPin(record)
           ? 'project'
           : 'global'
-    if (currentScope === nextScope) return
+    if (currentScope === nextScope && record.settledAt === undefined) return
+    delete record.settledAt
     record.pinnedAt = this.now()
     if (nextScope === 'project') record.pinScope = 'project'
     else delete record.pinScope
+    this.saveRecord(sessionId)
+  }
+
+  /** Whether `sessionId` or any non-archived descendant is currently waiting for user approval. */
+  private isWaitingForApproval(sessionId: string): boolean {
+    const record = this.records.get(sessionId)
+    if (!record || record.archivedAt !== undefined) return false
+    const now = this.now()
+    for (const item of [record, ...this.descendants(sessionId)]) {
+      if (item.archivedAt !== undefined) continue
+      const live = this.live.get(item.id)
+      if (live?.thread.session.status === 'awaiting_permission') return true
+      if (this.waitingRequestsOf(item, live, now) > 0) return true
+    }
+    return false
+  }
+
+  /** Clears `settledAt` on `record` and any settled ancestor when the user sends a message. */
+  private clearSettledForUserMessage(record: SessionRecord): boolean {
+    let cleared = false
+    const seen = new Set<string>()
+    let cur: SessionRecord | undefined = record
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id)
+      if (cur.settledAt !== undefined) {
+        delete cur.settledAt
+        cleared = true
+        this.saveRecord(cur.id)
+      }
+      cur = cur.parentId ? this.records.get(cur.parentId) : undefined
+    }
+    return cleared
+  }
+
+  /** Marks or unmarks a top-level user session as manually settled; rejects waiting sessions. */
+  settle(sessionId: string, settled: boolean): void {
+    const record = this.recordOf(sessionId)
+    if (record.archivedAt !== undefined) {
+      throw new HostError('conflict', t('session.cannotSettle'))
+    }
+    if (!settled) {
+      if (record.settledAt === undefined) return
+      delete record.settledAt
+      this.saveRecord(sessionId)
+      return
+    }
+    if (record.parentId !== null || record.origin !== 'user') {
+      throw new HostError('restricted', t('session.cannotSettle'))
+    }
+    if (this.isWaitingForApproval(sessionId)) {
+      throw new HostError('conflict', t('session.cannotSettleWaiting'))
+    }
+    if (record.settledAt !== undefined) return
+    delete record.pinnedAt
+    delete record.pinScope
+    record.settledAt = this.now()
     this.saveRecord(sessionId)
   }
 
@@ -46725,6 +46792,7 @@ export class SessionManager {
       else delete record.leftSubSessions
       delete record.pinnedAt
       delete record.pinScope
+      delete record.settledAt
       record.archivedAt = this.now()
       this.syncRecordWaitingDecision(record)
       this.syncSessionBusy(record.id)
