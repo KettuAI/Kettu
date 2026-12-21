@@ -222,12 +222,17 @@ Each component slot exposes both non-color geometry tokens (`THEME_VALUE_TOKENS`
 
 ### 9. Scrollbars
 
+Kettu draws every scrollbar itself, the same on each platform: nothing at rest, a thin bar while the user scrolls that fades a moment after, and a wider bar on a faint track when the pointer reaches it.
+
 - **Value tokens**:
-  - `scrollbar-size` (`length`, `4..18`, default `10`)
-  - `scrollbar-inset` (`length`, `0..6`, default `3`)
+  - `scrollbar-size` (`length`, `4..18`, default `10`): the gutter a scroller keeps
+  - `scrollbar-size-tight` (`length`, `4..18`, default `8`): the gutter in menus, popovers, text fields and the sidebar's list
+  - `scrollbar-inset` (`length`, `0..6`, default `2`): the bar's gap to the edge
+  - `scrollbar-thumb-size` (`length`, `2..14`, default `4`): the bar while scrolling
+  - `scrollbar-thumb-size-hover` (`length`, `2..14`, default `8`): the bar under the pointer and while dragged
   - `scrollbar-radius` (`length`, `0..9999`, default `9999`)
-  - `scrollbar-width` (`enum`: `thin` | `auto` | `none`, default `thin`)
-- **Color tokens**: `scrollbar-thumb`, `scrollbar-thumb-hover` (`text-tertiary`), `scrollbar-track` (`transparent`).
+  - `scrollbar-width` (`enum`: `auto` | `thin` | `none`, default `auto`): where a scroller follows it, `auto` lets Kettu draw the bar, `thin` shows the system's thin bar and `none` hides it
+- **Color tokens**: `scrollbar-thumb` (while scrolling), `scrollbar-thumb-hover` (under the pointer, falls back to `scrollbar-thumb`), `scrollbar-thumb-active` (dragged, falls back to `scrollbar-thumb-hover`), `scrollbar-track` (`transparent`), `scrollbar-track-hover` (`bg-hover`), `scrollbar-track-active` (`bg-selected`). The terminal's bar takes the same colors.
 - **Selectors**: `[data-kettu-slot="scrollbar"]`, `[data-kettu-slot="scrollbar-thumb"]` (for custom ScrollArea bars; native scrollbars read `--scrollbar-*` directly).
 
 ### 10. Subagent Results

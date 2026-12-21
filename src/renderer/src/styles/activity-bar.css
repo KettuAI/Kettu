@@ -524,21 +524,23 @@
   background: var(--hover);
   color: var(--ink);
 }
+/* The list's bar sits in the sidebar's right padding: the gutter is always kept and the list
+   reaches into the padding by as much, so rows are as wide with or without a bar. */
 .kettu-ab-view__body {
   position: relative;
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
+  margin-right: calc(-1 * var(--scrollbar-size-tight));
   padding-bottom: 8px;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: none;
+  scrollbar-gutter: stable;
+  scrollbar-width: var(--scrollbar-width);
+  --scrollbar-gutter-size: var(--scrollbar-size-tight);
   contain: layout paint style;
   isolation: isolate;
-}
-.kettu-ab-view__body::-webkit-scrollbar {
-  display: none;
 }
 .kettu-ab-view[data-scrolled] > .kettu-ab-view__head {
   box-shadow: 0 1px 0 var(--line);

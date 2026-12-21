@@ -4636,12 +4636,9 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
-  padding: 6px;
-}
-/* Windows renders a non-overlay 10px scrollbar inside the stable gutter; trim right padding so
-   rows stay aligned with the header rollup while guaranteeing 0px shift on expand/collapse. */
-:root[data-platform='win32'] .ks-family__list {
-  padding-right: 2px;
+  /* The kept gutter stands in for most of the right padding, so rows line up with the header
+     rollup and never shift on expand or collapse. */
+  padding: 6px 2px 6px 6px;
 }
 .ks-family__group {
   display: flex;

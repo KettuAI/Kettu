@@ -2622,10 +2622,6 @@
   pointer-events: none;
 }
 
-.kb-floating-scroll::-webkit-scrollbar {
-  display: none;
-}
-
 /* 窄窗叠层模式：取消 50% 高度腰斩，自然展开至底部输入框上方（零外层背景、零透明擦穿）；
    仅在内容超长顶到输入框上方时，由水填充限高保住长卡片完整底圆角并在卡片内部局部滚动。 */
 .ks-session-stage[data-board-overlay='true'] > .kb-floating-rail {
@@ -2682,29 +2678,12 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: var(--scrollbar-width);
-  scrollbar-color: color-mix(in srgb, var(--text-tertiary) 30%, transparent) transparent;
-}
-
-.ks-session-stage[data-board-overlay='true']
-  > .kb-floating-rail
-  .kb-sec[data-open='true'][data-body-scroll='true']
-  .kb-sec-body::-webkit-scrollbar {
-  width: 4px;
-}
-
-.ks-session-stage[data-board-overlay='true']
-  > .kb-floating-rail
-  .kb-sec[data-open='true'][data-body-scroll='true']
-  .kb-sec-body::-webkit-scrollbar-thumb {
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--text-tertiary) 28%, transparent);
 }
 
 .ks-session-stage[data-board-overlay='true']
   > .kb-floating-rail[data-overflow-scroll='true']
   > .kb-floating-scroll {
   scrollbar-width: var(--scrollbar-width);
-  scrollbar-color: color-mix(in srgb, var(--text-tertiary) 30%, transparent) transparent;
 }
 
 /* 卡片内部底部同色微渐隐（仅在卡内下方仍有未读内容时显现，绝不擦穿卡片底板与底层叠字）。 */

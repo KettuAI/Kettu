@@ -16,7 +16,7 @@ function ensureProbe(): void {
   }
   const el = document.createElement('div')
   el.className =
-    'pointer-events-none invisible fixed top-0 left-0 size-24 overflow-y-auto scrollbar-thin scrollbar-gutter-stable'
+    'pointer-events-none invisible fixed top-0 left-0 size-24 overflow-y-auto scrollbar-gutter-stable'
   el.setAttribute('aria-hidden', 'true')
   document.body.append(el)
   probe = el
