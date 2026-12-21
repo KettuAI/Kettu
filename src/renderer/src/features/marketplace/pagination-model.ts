@@ -1,8 +1,15 @@
 // Pagination token builder and cursor-buffering hook for Marketplace Discover kind pages.
 
 import { useEffect, useRef, useState, type RefObject } from 'react'
+import {
+  computeMarketPagination,
+  type MarketPaginationCalcInput,
+  type MarketPaginationCalcResult,
+} from '@shared/marketplace-discover'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { communityScopeKey, type CommunityScope } from '@renderer/stores/marketplace'
+
+export { computeMarketPagination, type MarketPaginationCalcInput, type MarketPaginationCalcResult }
 
 export type PaginationToken = number | 'ellipsis-left' | 'ellipsis-right'
 
@@ -59,7 +66,8 @@ export interface MarketPaginationState<T> {
 
 /**
  * Paginates a Discover kind list and automatically fetches further cursor pages whenever
- * the selected page extends past the buffered server slice.
+ * the selected page extends past the buffered server slice (or when client-side filtering/A-Z
+ * sorting needs the full scope buffered before slicing).
  */
 export function useMarketPagination<T>({
   scopeKey,
@@ -67,6 +75,8 @@ export function useMarketPagination<T>({
   totalCount,
   totalIsOpen,
   hasMorePages,
+  nextCursor = null,
+  needsFullBuffer = false,
   loadingMore,
   moreError,
   pageSize,
@@ -80,6 +90,8 @@ export function useMarketPagination<T>({
   totalCount: number
   totalIsOpen: boolean
   hasMorePages: boolean
+  nextCursor?: string | null
+  needsFullBuffer?: boolean
   loadingMore: boolean
   moreError: string | null
   pageSize: number
@@ -99,35 +111,37 @@ export function useMarketPagination<T>({
     scopeRef.current = communityScope
   }, [communityKey, communityScope])
 
-  const knownTotal = Math.max(totalCount, entries.length)
-  const totalPages = Math.max(1, Math.ceil(knownTotal / pageSize))
-  const maxNavigablePage = totalIsOpen && hasMorePages ? totalPages + 1 : totalPages
   const rawPage = state.key === scopeKey ? state.page : 1
-  const page = Math.min(Math.max(1, rawPage), maxNavigablePage)
-
-  const start = (page - 1) * pageSize
-  const end = start + pageSize
-  const shown = entries.slice(start, end)
-  const needsMore = entries.length < end && hasMorePages
-  const pageLoading = loadingMore || (needsMore && !moreError)
+  const calc = computeMarketPagination({
+    rawPage,
+    entries,
+    totalCount,
+    totalIsOpen,
+    hasMorePages,
+    needsFullBuffer,
+    loadingMore,
+    moreError,
+    pageSize,
+    localCount,
+    loadedCommunityCount,
+  })
 
   useEffect(() => {
-    if (!needsMore || moreError) return
-    const neededCommunity = Math.max(loadedCommunityCount + 1, end - localCount)
-    void useMarketplaceStore.getState().ensureCommunityCount(scopeRef.current, neededCommunity)
+    if (!calc.needsMore || moreError) return
+    void useMarketplaceStore.getState().ensureCommunityCount(scopeRef.current, calc.neededCommunity)
   }, [
-    needsMore,
+    calc.needsMore,
+    calc.neededCommunity,
     moreError,
     loadedCommunityCount,
-    end,
-    localCount,
+    nextCursor,
     communityKey,
     useMarketplaceStore,
   ])
 
   const goToPage = (nextPage: number) => {
-    const target = Math.min(Math.max(1, Math.floor(nextPage)), maxNavigablePage)
-    if (target === page) return
+    const target = Math.min(Math.max(1, Math.floor(nextPage)), calc.maxNavigablePage)
+    if (target === calc.page) return
     setState({ key: scopeKey, page: target })
     const el = sectionRef.current
     if (el) {
@@ -142,26 +156,18 @@ export function useMarketPagination<T>({
     void useMarketplaceStore.getState().loadMoreCommunity(scopeRef.current)
   }
 
-  const expectedOnPage = totalIsOpen
-    ? pageSize
-    : Math.min(pageSize, Math.max(0, knownTotal - start))
-  const pendingSlots = pageLoading ? Math.max(0, expectedOnPage - shown.length) : 0
-  const rangeStart = shown.length > 0 ? start + 1 : 0
-  const rangeEnd = shown.length > 0 ? start + shown.length : 0
-  const isLastPage = !hasMorePages && page >= totalPages
-
   return {
-    page,
-    totalPages,
-    totalCount: knownTotal,
+    page: calc.page,
+    totalPages: calc.totalPages,
+    totalCount: calc.totalCount,
     totalIsOpen,
     hasMorePages,
-    shown,
-    rangeStart,
-    rangeEnd,
-    isLastPage,
-    pageLoading,
-    pendingSlots,
+    shown: calc.shown,
+    rangeStart: calc.rangeStart,
+    rangeEnd: calc.rangeEnd,
+    isLastPage: calc.isLastPage,
+    pageLoading: calc.pageLoading,
+    pendingSlots: calc.pendingSlots,
     moreError,
     goToPage,
     retryLoad,

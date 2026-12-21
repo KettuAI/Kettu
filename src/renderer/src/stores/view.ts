@@ -2959,10 +2959,11 @@ export function openMarketplace(options?: {
 export function setMarketplaceTab(tab: MarketplaceTab, subtab?: MarketplaceInstalledTab): void {
   useViewStore.setState((s) => {
     if (s.main.kind !== 'marketplace') return s
+    // Navigating between Marketplace sections releases any temporary deep-link host pin.
     const next = marketplaceView(
       undefined,
       tab,
-      s.main.hostId,
+      undefined,
       tab === 'installed' ? (subtab ?? s.main.subtab) : undefined,
     )
     return { main: next, lastMarketplaceView: next }

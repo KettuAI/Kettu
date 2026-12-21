@@ -429,6 +429,8 @@ export function ThemesGalleryView({
     totalCount: model.totalCount,
     totalIsOpen: model.totalIsOpen,
     hasMorePages: model.hasMorePages,
+    nextCursor: model.nextCursor,
+    needsFullBuffer: model.needsFullBuffer,
     loadingMore: model.loadingMore,
     moreError: model.moreError,
     pageSize: THEMES_PAGE_SIZE,
