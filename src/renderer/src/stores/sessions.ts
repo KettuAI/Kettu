@@ -422,7 +422,7 @@ function isLiveActiveNode(summary: SessionSummary): boolean {
  * (`bot_main`, `bot_work`, `subagent`, `task`, `routine`) never clutter Completed permanently.
  */
 export function isPersistentCompletedSummary(summary: SessionSummary): boolean {
-  if (summary.archivedAt != null || summary.settledAt != null) return false
+  if (summary.archivedAt != null) return false
   if (summary.origin !== 'user') return false
   if (summary.prepared || summary.empty === true) return false
   if (
@@ -463,7 +463,6 @@ function activityBucketAffected(prev: SessionSummary, next: SessionSummary): boo
     Boolean(prev.interrupted) !== Boolean(next.interrupted) ||
     Boolean(prev.empty) !== Boolean(next.empty) ||
     Boolean(prev.lastTurn) !== Boolean(next.lastTurn) ||
-    Boolean(prev.settledAt) !== Boolean(next.settledAt) ||
     prev.task?.taskId !== next.task?.taskId
   )
 }
@@ -733,7 +732,7 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
     }
 
     const root = resolveRoot(s)
-    if (isGloballyPinned(root) && !root.archivedAt && !root.settledAt) {
+    if (isGloballyPinned(root) && !root.archivedAt) {
       pinnedRelated.push(s)
       pinnedIds.add(s.id)
     }
@@ -743,7 +742,7 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
       botWorkRelatedIds.add(s.id)
     }
 
-    if ((s.permissionCount > 0 || s.attention === 'error') && !root.settledAt) {
+    if (s.permissionCount > 0 || s.attention === 'error') {
       let at: SessionSummary | undefined = s
       while (at && !needsYouSet.has(at)) {
         needsYouSet.add(at)
@@ -1012,7 +1011,7 @@ function isRunningStatus(status: SessionSummary['status']): boolean {
 }
 
 function needsAttention(summary: SessionSummary): boolean {
-  return summary.settledAt == null && (summary.permissionCount > 0 || summary.attention === 'error')
+  return summary.permissionCount > 0 || summary.attention === 'error'
 }
 
 interface IndexChanges {
@@ -1211,7 +1210,6 @@ function applyIndexChanges(
       projectListedSession(prev) !== projectListedSession(next) ||
       prev.pinnedAt !== next.pinnedAt ||
       prev.pinScope !== next.pinScope ||
-      prev.settledAt !== next.settledAt ||
       Boolean(prev.prepared) !== Boolean(next.prepared) ||
       prev.bot?.botId !== next.bot?.botId ||
       prev.agentId !== next.agentId
@@ -2857,7 +2855,7 @@ export function pinnedTree(byId: Record<string, SessionSummary>): SessionNode[] 
     byId,
     index.pinnedRelated,
     (s) => listedOrigin(s),
-    (s) => isGloballyPinned(s) && !s.archivedAt && !s.settledAt,
+    (s) => isGloballyPinned(s) && !s.archivedAt,
   ).sort((a, b) => (a.summary.pinnedAt ?? 0) - (b.summary.pinnedAt ?? 0))
   return index.pinnedTree
 }
@@ -2872,7 +2870,7 @@ export function needsYouTree(byId: Record<string, SessionSummary>): SessionNode[
     byId,
     index.needsYouRelated,
     (s) => listedOrigin(s) || s.origin === 'bot_work' || s.origin === 'bot_main',
-    (s) => !s.archivedAt && !s.settledAt,
+    (s) => !s.archivedAt,
   )
     .filter((node) => {
       // Bot work session permissions are handled by the Bot or escalated into its main chat, so

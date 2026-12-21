@@ -69,8 +69,6 @@
     "otherConfigFolder": "这个会话是在配置目录 {{path}} 下开始的，它的智能体已不再使用这个目录，所以无法在这里继续。",
     "topLevelOnly": "只有顶层会话可以置顶",
     "cannotArchive": "这个会话不能单独归档",
-    "cannotSettle": "这个会话不能收尾",
-    "cannotSettleWaiting": "请先处理待审批请求，再收尾这个会话",
     "archived": "这个会话已归档",
     "projectArchived": "这个会话所属的项目已归档",
     "worktreeGone": "这个会话的工作树和分支都已删除，不能再继续对话。",

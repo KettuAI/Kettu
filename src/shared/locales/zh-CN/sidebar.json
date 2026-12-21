@@ -126,7 +126,6 @@
     "searchedScope": "只搜了{{scope}}，按 Tab 搜更多。",
     "includeArchived": "包含已归档",
     "archivedTag": "已归档",
-    "settledTag": "已收尾",
     "tryIncludeArchived": "搜索已归档会话",
     "archivedMatches_other": "已归档会话中有 {{count}} 条匹配",
     "none": {
@@ -451,12 +450,6 @@
     "showIn": "在{{name}}中显示",
     "showInProject": "移到项目列表",
     "moveToBotPrivate": "收回到仅 Bot 可见",
-    "settle": "收尾",
-    "unsettle": "取消收尾",
-    "settleWaitingTooltip": "请先处理待审批请求，再收尾",
-    "settled": "已收尾「{{title}}」",
-    "settledCount_other": "已收尾 {{count}} 个会话",
-    "settledSome": "{{total}} 个会话中已收尾 {{done}} 个。{{error}}",
     "archive": "归档",
     "archiveBotWorkRunningHint": "需先停止",
     "archiveBotWorkRunningTooltip": "请先停止这段正在运行的 Bot 工作会话，再进行归档。",
@@ -857,8 +850,7 @@
   },
   "list": {
     "showMore_other": "再显示 {{count}} 个",
-    "showLess": "收起",
-    "settled": "已收尾 {{count}}"
+    "showLess": "收起"
   },
   "card": {
     "cache": "提示词缓存",
@@ -870,7 +862,6 @@
     "timeLeft": "还剩 {{time}}",
     "timeLeftAbout": "大约还剩 {{time}}",
     "done": "已完成",
-    "settled": "已收尾",
     "took": "用时 {{time}}",
     "moreReferences_other": "还有 {{count}} 个 issue 和 PR",
     "moreReferencesInBoard_other": "还有 {{count}} 个，在看板查看全部",

@@ -6078,20 +6078,6 @@ describe('static model provider requests', () => {
     rejects(() => posix['sessions.pin']({ sessionId: 's1', pinned: true, scope: 1 }))
   })
 
-  it('validates sessions.settle parameters (#3439)', () => {
-    expect(posix['sessions.settle']({ sessionId: 's1', settled: true })).toEqual({
-      sessionId: 's1',
-      settled: true,
-    })
-    expect(posix['sessions.settle']({ sessionId: 's1', settled: false, extra: 1 })).toEqual({
-      sessionId: 's1',
-      settled: false,
-    })
-    rejects(() => posix['sessions.settle']({ sessionId: 's1' }))
-    rejects(() => posix['sessions.settle']({ sessionId: 's1', settled: 'yes' }))
-    rejects(() => posix['sessions.settle']({ sessionId: '', settled: true }))
-  })
-
   it('validates bots.deleteRequests requestIds array (#4936)', () => {
     expect(posix['bots.deleteRequests']({ requestIds: [' req-1 ', 'req-2'] })).toEqual({
       requestIds: ['req-1', 'req-2'],

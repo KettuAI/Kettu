@@ -22,7 +22,6 @@ export type CollapsedSessionSummary = Pick<
   SessionSummary,
   | 'id'
   | 'archivedAt'
-  | 'settledAt'
   | 'origin'
   | 'status'
   | 'phase'
@@ -153,7 +152,7 @@ export function classifyCollapsedFolderSession(
   node: CollapsedSessionNode,
 ): CollapsedFolderIndicatorKind | null {
   const { summary } = node
-  if (summary.archivedAt != null || summary.settledAt != null) return null
+  if (summary.archivedAt != null) return null
   const ownPermissionCount = node.own?.permissionCount ?? summary.permissionCount
   const ownRunning = node.own?.running ?? isActivelyRunning(summary)
   // Bot work sessions are read-only for users; their own permission prompts are handled by the Bot
@@ -251,7 +250,7 @@ export function collectCollapsedFolderStatus(
   const walk = (list: readonly CollapsedSessionNode[]) => {
     for (const node of list) {
       const { summary } = node
-      if (summary.archivedAt != null || summary.settledAt != null || seen.has(summary.id)) continue
+      if (summary.archivedAt != null || seen.has(summary.id)) continue
       seen.add(summary.id)
       const kind = classifyCollapsedFolderSession(node)
       if (kind) counts[kind]++

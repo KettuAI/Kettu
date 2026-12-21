@@ -122,12 +122,6 @@ export const SESSION_AUTHORIZED_ROOT_FEATURE = 'session-authorized-root'
 export const SESSION_EXISTING_WORKTREE_FEATURE = 'session-existing-worktree'
 
 /**
- * The welcome's feature of a host whose sessions support manual settling (`settledAt` on
- * `SessionSummary` and the `sessions.settle` RPC). Older hosts omit it and clients hide the action.
- */
-export const SESSION_SETTLE_FEATURE = 'session-settle'
-
-/**
  * 大响应流式分块传输能力：客户端在 hello 中声明后，超过 64 KiB 的纯 JSON RPC 回答
  * 改以 `response.stream` 控制头配合 `bytes` 字节流与 `stream.end` 分块发送，避免阻塞高优控制帧与实时补丁；
  * 未声明的旧客户端仍接收常规单条 `response`。
