@@ -2,7 +2,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { AgentDefinition } from '../catalog'
 import { getEnv } from '../find-command'
-import type { AdapterCli } from '../installed-cli'
+import { isNodeScriptFile, resolveNodeScriptCli, type AdapterCli } from '../installed-cli'
 
 // Pi runs as found, a `.cmd` shim on Windows included: npm installs it as a script, which Kettu
 // starts through the shell as it does any other. Its official managed installer links `~/.local/bin/pi`
@@ -29,7 +29,12 @@ const PI_CLI: AdapterCli = {
         ]
       : []
   },
-  resolve: async (found) => ({ path: found, env: {} }),
+  resolve: async (found, platform, files, node) => {
+    if (isNodeScriptFile(found)) {
+      return resolveNodeScriptCli(found, platform, files, node)
+    }
+    return { path: found, env: {} }
+  },
 }
 
 // Only the user's own `pi` runs, in its RPC mode, with a process for each open session; Kettu

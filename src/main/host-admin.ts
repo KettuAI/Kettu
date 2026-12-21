@@ -121,7 +121,7 @@ import { isDesktopAppBinary } from '../agent-host/desktop-app-binary'
 import { isAbsolutePath } from '../agent-host/paths'
 import type { AgentFolders } from './agent-folders'
 import type { Avatars } from './avatars'
-import { isExecutableFile } from './executable'
+import { isExecutableFile, type ExecutableFileOptions } from './executable'
 import { t } from './i18n'
 import { createLogger } from './log'
 import { MarketKeysError } from './market-keys'
@@ -198,8 +198,12 @@ export function pairingCode(value: unknown): number {
 }
 
 /** A program the host may run, as a dialog picked it or a device typed it; refused otherwise. */
-export async function runnableProgram(file: string, platform: Platform): Promise<string> {
-  if (!(await isExecutableFile(file, platform))) {
+export async function runnableProgram(
+  file: string,
+  platform: Platform,
+  options?: ExecutableFileOptions,
+): Promise<string> {
+  if (!(await isExecutableFile(file, platform, options))) {
     throw invalid(t('hostAdmin.notProgram', { path: file }))
   }
   if (await isDesktopAppBinary(file, platform)) {
@@ -857,7 +861,9 @@ export class HostAdmin {
         const { harnessId, path: file } = fields(params)
         if (!isHarnessId(harnessId) || isRetiredHarness(harnessId))
           throw invalid(`Unknown harness "${String(harnessId)}"`)
-        const program = await runnableProgram(typedPath(file, 'path', platform), platform)
+        const program = await runnableProgram(typedPath(file, 'path', platform), platform, {
+          allowNodeScripts: true,
+        })
         settings.setAgentBinary(harnessId, program)
         return this.hostPart()
       }

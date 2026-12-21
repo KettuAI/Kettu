@@ -1893,7 +1893,20 @@ export class AgentManager {
     }
     this.emit(this.home(h))
     if (program && !alreadyProbedVersion) {
-      h.binaryVersionAsked = this.askBinaryVersion(h, program, env)
+      const spec = effective.state === 'available' ? effective.spec : null
+      const launchArgs = h.def.launch.kind === 'binary' ? h.def.launch.args : []
+      const displayArgs = spec?.display.args ?? []
+      const trimAt = displayArgs.length - launchArgs.length
+      const runnerWords =
+        spec &&
+        spec.display.command !== program &&
+        trimAt > 0 &&
+        launchArgs.every((word, index) => displayArgs[trimAt + index] === word)
+          ? displayArgs.slice(0, trimAt)
+          : undefined
+      const probeCommand = runnerWords && spec ? spec.display.command : program
+      const probeEnv = runnerWords && spec ? { ...env, ...spec.display.env } : env
+      h.binaryVersionAsked = this.askBinaryVersion(h, program, probeCommand, probeEnv, runnerWords)
     }
   }
 
@@ -2010,10 +2023,16 @@ export class AgentManager {
    * A binary agent's version from `--version`, asked in the background as detection finds the
    * program: Settings shows it before the agent starts, and `initialize` reports its own after.
    */
-  private async askBinaryVersion(h: Harness, program: string, env: Env): Promise<void> {
+  private async askBinaryVersion(
+    h: Harness,
+    program: string,
+    probeCommand: string,
+    env: Env,
+    words?: readonly string[],
+  ): Promise<void> {
     let answer: CliVersion
     try {
-      answer = await this.askVersion(program, env)
+      answer = await this.askVersion(probeCommand, env, words)
     } catch (error) {
       answer = { error: (error as Error).message }
     }

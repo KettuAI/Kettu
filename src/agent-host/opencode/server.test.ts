@@ -1,7 +1,13 @@
 // How Kettu reads OpenCode's server: its address, its errors and its event stream.
 
+import { EventEmitter } from 'node:events'
+import http from 'node:http'
+import { PassThrough } from 'node:stream'
+import type { ChildProcess } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
-import { ServerError, SseParser, httpApi, listeningUrl, locationQuery } from './server'
+import { OPENCODE } from '../agents/opencode'
+import type { HostedSpawnOptions } from '../driver'
+import { ServerError, SseParser, httpApi, listeningUrl, locationQuery, startServer } from './server'
 import type { ServerEvent } from './protocol'
 
 describe('the event stream', () => {
@@ -115,5 +121,100 @@ describe('requests', () => {
       type: 'session.text.delta',
       data: { delta: '你好世界' },
     })
+  })
+})
+
+describe('startServer', () => {
+  it('preserves a Node script runner prefix before serve when spec wraps a .cjs/.mjs entry (#7495)', async () => {
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ version: '2.5.0' }))
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    if (!address || typeof address === 'string') {
+      server.close()
+      throw new Error('Expected TCP loopback address')
+    }
+    const url = `http://127.0.0.1:${address.port}`
+    try {
+      const calls: HostedSpawnOptions[] = []
+      const makeSpawn = () => (options: HostedSpawnOptions) => {
+        calls.push(options)
+        const child = new EventEmitter() as ChildProcess
+        const stdin = new PassThrough()
+        const stdout = new PassThrough()
+        const stderr = new PassThrough()
+        Object.assign(child, { stdin, stdout, stderr, pid: 1234 })
+        queueMicrotask(() => {
+          stdout.write(`${JSON.stringify({ url })}\n`)
+        })
+        return child
+      }
+
+      const wrapped = await startServer({
+        def: OPENCODE,
+        hooks: {
+          traffic: () => {},
+          account: () => {},
+          authState: () => {},
+          ignored: () => {},
+          log: () => {},
+        },
+        spec: {
+          command: 'C:\\Program Files\\nodejs\\node.exe',
+          args: ['D:\\Tools\\opencode\\opencode.cjs', 'acp'],
+          env: {},
+          shell: false,
+          display: {
+            command: 'C:\\Program Files\\nodejs\\node.exe',
+            args: ['D:\\Tools\\opencode\\opencode.cjs', 'acp'],
+            env: {},
+          },
+        },
+        env: {},
+        platform: 'win32',
+        spawn: makeSpawn(),
+      })
+      wrapped.stop()
+      expect(wrapped.version).toBe('2.5.0')
+      expect(calls[0]?.command).toBe('C:\\Program Files\\nodejs\\node.exe')
+      expect(calls[0]?.args).toEqual([
+        'D:\\Tools\\opencode\\opencode.cjs',
+        'serve',
+        '--stdio',
+        '--hostname',
+        '127.0.0.1',
+        '--port',
+        '0',
+      ])
+
+      const direct = await startServer({
+        def: OPENCODE,
+        hooks: {
+          traffic: () => {},
+          account: () => {},
+          authState: () => {},
+          ignored: () => {},
+          log: () => {},
+        },
+        spec: {
+          command: 'C:\\Tools\\opencode.exe',
+          args: ['acp'],
+          env: {},
+          shell: false,
+          display: { command: 'C:\\Tools\\opencode.exe', args: ['acp'], env: {} },
+        },
+        env: {},
+        platform: 'win32',
+        spawn: makeSpawn(),
+      })
+      direct.stop()
+      expect(direct.version).toBe('2.5.0')
+      expect(calls[1]?.command).toBe('C:\\Tools\\opencode.exe')
+      expect(calls[1]?.args).toEqual(['serve', '--stdio', '--hostname', '127.0.0.1', '--port', '0'])
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
   })
 })

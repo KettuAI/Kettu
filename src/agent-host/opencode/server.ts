@@ -192,9 +192,15 @@ export const startServer: StartServer = async (context, signal) => {
   const { spec, env } = context
   const password = randomBytes(32).toString('base64url')
   addLogSecret(password)
+  const launchArgs = context.def.launch.kind === 'binary' ? context.def.launch.args : []
+  const at = spec.args.length - launchArgs.length
+  const prefix =
+    at > 0 && launchArgs.every((word, index) => spec.args[at + index] === word)
+      ? spec.args.slice(0, at)
+      : []
   const child = context.spawn({
     command: spec.command,
-    args: ['serve', '--stdio', '--hostname', '127.0.0.1', '--port', '0'],
+    args: [...prefix, 'serve', '--stdio', '--hostname', '127.0.0.1', '--port', '0'],
     env: { ...env, ...spec.env, OPENCODE_PASSWORD: password },
     ...(signal ? { signal } : {}),
   })

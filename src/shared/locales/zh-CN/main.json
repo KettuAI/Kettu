@@ -57,6 +57,7 @@
     "saveReport": "保存问题报告",
     "saveReportWarning": "报告请自己留着：贴进公开的 GitHub issue 的文件谁都能下载。",
     "programs": "程序",
+    "allFiles": "所有文件",
     "addFiles": "添加文件或照片",
     "addFolder": "添加文件夹",
     "installTheme": "安装主题",

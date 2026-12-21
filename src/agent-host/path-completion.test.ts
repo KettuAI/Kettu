@@ -200,6 +200,24 @@ describe('completePath', () => {
     ])
   })
 
+  it('marks .cjs/.js/.mjs scripts as selectable programs while keeping non-script files non-executable (#7495)', async () => {
+    const folder = await mkdtemp(path.join(os.tmpdir(), 'kettu-complete-scripts-'))
+    dirs.push(folder)
+    await writeFile(path.join(folder, 'zcode.cjs'), 'module.exports = {}\n', { mode: 0o644 })
+    await writeFile(path.join(folder, 'cli.mjs'), 'export {}\n', { mode: 0o644 })
+    await writeFile(path.join(folder, 'readme.txt'), 'hi\n', { mode: 0o644 })
+
+    const result = await completePath(`${folder}${path.sep}`, process.platform, folder)
+    expect(result.entries).toEqual([
+      { name: 'cli.mjs', kind: 'file', executable: true },
+      { name: 'readme.txt', kind: 'file', executable: false },
+      { name: 'zcode.cjs', kind: 'file', executable: true },
+    ])
+
+    const exact = await completePath(path.join(folder, 'zcode.cjs'), process.platform, folder)
+    expect(exact.exact).toEqual({ kind: 'file', executable: true })
+  })
+
   it('classifies permission-denied, missing, and unreadable directory errors', async () => {
     for (const [code, expected] of [
       ['EACCES', 'denied'],
