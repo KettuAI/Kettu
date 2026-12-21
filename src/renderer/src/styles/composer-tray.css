@@ -58,7 +58,8 @@
   gap: var(--space-2);
   width: 100%;
   min-width: 0;
-  height: 34px;
+  /* With the stack's 4px padding, one row at rest is as tall as the composer's bottom row (36px). */
+  height: 28px;
   padding: 0 5px 0 8px;
   border-radius: calc(var(--radius) * 11 / 6);
   font-size: var(--ui-size);
@@ -77,9 +78,6 @@ button.ks-row:hover,
 button.ks-row:focus-visible {
   outline: var(--border-width-focus) solid var(--focus-ring-color);
   outline-offset: -1.5px;
-}
-.ks-row--head {
-  height: 32px;
 }
 .ks-row__mark {
   display: grid;
@@ -126,6 +124,14 @@ button.ks-row:focus-visible {
   flex: none;
   align-items: center;
   gap: var(--space-1);
+}
+/* Controls in a row keep a 3px inset from a tinted row's edge. */
+.ks-row :is(.ks-tray-btn, .ks-more) {
+  height: 22px;
+}
+.ks-row .ks-ibtn {
+  width: 22px;
+  height: 22px;
 }
 
 /* Operator tones (same palette as side panel tabs), state notices, and whole-computer control. */
