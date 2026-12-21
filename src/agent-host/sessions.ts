@@ -23061,15 +23061,31 @@ export class SessionManager {
       const targetId = option?.id ?? id
       const value = resolved ? resolved.value : asked
       const mapped = resolved?.mapped ?? false
+      // When the session is already running on its Kettu-managed custom provider model (such as
+      // `kettu_<id>/<model>` on OpenCode or Pi), keep it active instead of mapping the bare model
+      // id onto a colliding native model choice.
+      const alreadyOnProviderModel =
+        option?.category === 'model' &&
+        typeof asked === 'string' &&
+        live.record.provider !== undefined &&
+        this.providerModelFromConfig(live.record, config) === asked
       const offerMissing =
         restore &&
         option?.category === 'model' &&
         Object.keys(options).some((wanted) => !config.some((o) => o.id === wanted))
       if (
         value === undefined ||
-        (option?.value === value && !offerMissing && !resend?.has(targetId))
+        ((option?.value === value || alreadyOnProviderModel) &&
+          !offerMissing &&
+          !resend?.has(targetId))
       ) {
-        if (!restore && option?.category === 'model' && value !== undefined && value === asked) {
+        if (
+          !restore &&
+          !alreadyOnProviderModel &&
+          option?.category === 'model' &&
+          value !== undefined &&
+          value === asked
+        ) {
           const syncedProvider = this.syncProviderModelFromConfig(live, config)
           if (syncedProvider) {
             this.update(live, { provider: syncedProvider })
@@ -23086,6 +23102,7 @@ export class SessionManager {
           option &&
           canRemember(id) &&
           !mapped &&
+          !alreadyOnProviderModel &&
           value === asked &&
           this.deps.options?.rememberedOf(agentId)[option.id] !== value
         ) {

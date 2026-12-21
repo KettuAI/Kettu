@@ -6,6 +6,7 @@ import type { PlanLimit, SessionSummary } from '@shared/agent-host'
 import { encodeProviderModelChoice } from '@shared/agent-providers'
 import type { LimitView } from '@shared/plan-limits'
 import type { Platform } from '@shared/platform'
+import type { ConfigOption } from '@shared/thread'
 import {
   FAILED_RUN_STATUSES,
   WORKING_RUNS,
@@ -168,6 +169,7 @@ function setup(overrides?: {
   timings?: { minuteMs: number }
   limits?: () => readonly PlanLimit[]
   limitView?: () => LimitView
+  modelOption?: (agentId: string) => ConfigOption | undefined
   isOfficialDisabled?: (agentId: string) => boolean
   readLimits?: (agentId: string) => Promise<void>
   onCancel?: (sessionId: string, manager: RoutinesManager) => Promise<void> | void
@@ -245,7 +247,7 @@ function setup(overrides?: {
     sessions,
     agents: {
       limits: () => overrides?.limits?.() ?? [],
-      modelOption: () => undefined,
+      modelOption: (agentId) => overrides?.modelOption?.(agentId),
       readLimits: async (agentId) => {
         await overrides?.readLimits?.(agentId)
       },
@@ -1005,6 +1007,51 @@ describe('RoutinesManager', () => {
     await settle()
     expect(readLimitsDisabled).not.toHaveBeenCalled()
     expect(hDisabled.createdRuns).toHaveLength(1)
+
+    // 3) Routine with empty options whose agent modelOption defaults to a kettu-provider:* choice
+    //    (from merged toolAgentOptions) also bypasses official plan-limit pauses, and routines
+    //    stored with encoded kettu-provider:* + effort pass both options through to createRun.
+    const readLimitsDefaultProvider = vi.fn(async () => {})
+    const encodedGateway = encodeProviderModelChoice('magpie', 'workbuddy/deepseek-v4.1-flash')
+    const hDefaultProvider = setup({
+      initialRoutines: [
+        ROUTINE,
+        {
+          ...ROUTINE,
+          id: 'r-836300000001',
+          agentId: 'opencode',
+          options: [
+            { id: 'model', value: encodedGateway },
+            { id: 'effort', value: 'high' },
+          ],
+        },
+      ],
+      limits: () => [reachedLimit],
+      modelOption: (agentId) =>
+        agentId === 'claude-code'
+          ? {
+              id: 'model',
+              name: 'Model',
+              category: 'model',
+              type: 'select',
+              value: encodedGateway,
+              choices: [{ value: encodedGateway, name: 'Magpie · DeepSeek V4.1 Flash' }],
+            }
+          : undefined,
+      readLimits: readLimitsDefaultProvider,
+    })
+    await hDefaultProvider.manager.load()
+    hDefaultProvider.manager.start()
+    hDefaultProvider.manager.limitsChanged('claude-code')
+    expect(hDefaultProvider.paused).toHaveLength(0)
+
+    await hDefaultProvider.manager.runNow('r-836300000001')
+    await settle()
+    expect(hDefaultProvider.createdRuns).toHaveLength(1)
+    expect(hDefaultProvider.createdRuns[0]).toMatchObject({
+      agentId: 'opencode',
+      options: { model: encodedGateway, effort: 'high' },
+    })
   })
 
   it('keeps a newly rescheduled future one-off enabled when an older scheduled run finishes (#5977)', async () => {
