@@ -17,7 +17,6 @@ import {
   MEMORY_BODY_CHARS,
   MEMORY_DESCRIPTION_CHARS,
   MEMORY_ENTRIES_PER_LAYER,
-  MEMORY_ID,
   MEMORY_TITLE_CHARS,
   type MemoryBackendId,
   type MemoryBackendStatusResponse,
@@ -81,7 +80,13 @@ import type {
   MemoryListOptions,
   MemoryListPage,
 } from './driver'
-import { formatEntry, normalizeBody, oneLine, parseEntry } from './entry-file'
+import {
+  formatEntry,
+  isValidBuiltinMemoryId,
+  normalizeBody,
+  oneLine,
+  parseEntry,
+} from './entry-file'
 import { MemoryError } from './errors'
 import {
   botIndexText,
@@ -1225,7 +1230,7 @@ export class MemoryService {
       updatedAt: number
     },
   ): Promise<void> {
-    if (!MEMORY_ID.test(input.id)) return
+    if (!isValidBuiltinMemoryId(input.id)) return
     const driverScope = await this.toDriverScope(scope, false)
     const layer = this.builtin.layerFor(driverScope)
     const clean = this.clean({
@@ -1264,7 +1269,7 @@ export class MemoryService {
 
   /** Removes a synced memory entry from builtin Markdown storage (idempotent on missing files). */
   async syncDelete(scope: MemoryScope, id: string): Promise<void> {
-    if (!MEMORY_ID.test(id)) return
+    if (!isValidBuiltinMemoryId(id)) return
     const driverScope = await this.toDriverScope(scope, false)
     await this.exclusive(async () => {
       const deleted = await this.builtin.delete(driverScope, id)
@@ -1509,7 +1514,7 @@ export class MemoryService {
       if (raw.version !== UNDO_BUILTIN_VERSION && raw.version !== undefined) return null
       const validV1 =
         typeof raw.memoryId === 'string' &&
-        MEMORY_ID.test(raw.memoryId) &&
+        isValidBuiltinMemoryId(raw.memoryId) &&
         (raw.before === null || typeof raw.before === 'string') &&
         (raw.after === null || typeof raw.after === 'string')
       return validV1 ? (raw as unknown as BuiltinUndoRecord) : null

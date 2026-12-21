@@ -3,8 +3,34 @@
 
 import { randomBytes } from 'node:crypto'
 import { isAgentId } from '@shared/agents'
-import type { MemoryEntry } from '@shared/memory'
+import { MEMORY_ID, type MemoryEntry } from '@shared/memory'
 import { frontmatter } from '../marketplace/frontmatter'
+
+/** Generated per-layer index filename stored beside entry files. */
+export const MEMORY_INDEX_FILE = 'MEMORY.md'
+
+/**
+ * Lowercase entry stems reserved on every platform so an entry file can never collide with
+ * generated layer metadata such as `MEMORY.md` on case-insensitive filesystems.
+ */
+export const RESERVED_MEMORY_IDS: ReadonlySet<string> = new Set([
+  MEMORY_INDEX_FILE.slice(0, -3).toLowerCase(),
+])
+
+/** Whether `id` (case-insensitively) collides with a reserved builtin memory filename. */
+export function isReservedMemoryId(id: string): boolean {
+  return RESERVED_MEMORY_IDS.has(id.toLowerCase())
+}
+
+/** Whether `name` (case-insensitively) names the generated `MEMORY.md` index file. */
+export function isMemoryIndexFile(name: string): boolean {
+  return name.toLowerCase() === MEMORY_INDEX_FILE.toLowerCase()
+}
+
+/** Whether `id` is a valid, non-reserved builtin Markdown memory entry ID. */
+export function isValidBuiltinMemoryId(id: string): boolean {
+  return MEMORY_ID.test(id) && !isReservedMemoryId(id)
+}
 
 /** The frontmatter's top-level scalars and the text after it; the whole text when it has none. */
 export function splitFrontmatter(text: string): { fields: Record<string, string>; body: string } {
@@ -62,19 +88,24 @@ export function slugOf(title: string): string {
   return (dash > SLUG_CHARS / 2 ? short.slice(0, dash) : short).replace(/-+$/, '')
 }
 
-/** An id for a new entry: the title's slug, else `m-<8 hex>`, unique among `taken`. */
+/**
+ * An id for a new entry: the title's slug, else `m-<8 hex>`, unique among `taken`
+ * (case-insensitively) and never colliding with reserved filenames such as `MEMORY.md`.
+ */
 export function newId(title: string, taken: ReadonlySet<string>): string {
+  const occupied = new Set<string>(RESERVED_MEMORY_IDS)
+  for (const id of taken) occupied.add(id.toLowerCase())
   const base = slugOf(title)
   if (base === '') {
     for (;;) {
       const id = `m-${randomBytes(4).toString('hex')}`
-      if (!taken.has(id)) return id
+      if (!occupied.has(id)) return id
     }
   }
-  if (!taken.has(base)) return base
+  if (!occupied.has(base)) return base
   for (let n = 2; ; n++) {
     const id = `${base}-${n}`
-    if (!taken.has(id)) return id
+    if (!occupied.has(id)) return id
   }
 }
 

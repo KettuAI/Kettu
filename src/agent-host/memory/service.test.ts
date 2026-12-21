@@ -37,6 +37,7 @@ import type { InstalledMemoryBackend } from '../plugins/service'
 import { writeFileAtomicExclusive } from '../storage'
 import { BuiltinMarkdownDriver, sha256 } from './builtin-driver'
 import { ClaudeMemoryCache, claudeMemoryDir, readClaudeMemory } from './claude-import'
+import { isMemoryIndexFile, isReservedMemoryId, isValidBuiltinMemoryId, newId } from './entry-file'
 import { INDEX_BYTES } from './index-text'
 import { MemoryError, MemoryService, projectDirName, type MemoryServiceDeps } from './service'
 import {
@@ -655,6 +656,261 @@ describe('MemoryService store', () => {
       expect(await readFile(collidingImportTarget, 'utf8')).toBe('existing unreadable\n')
     } else {
       expect((await lstat(collidingImportTarget)).isDirectory()).toBe(true)
+    }
+  })
+
+  it('reserves the MEMORY.md index slug across global, project, and bot memory (#7142)', async () => {
+    // 1. Direct helper and slug allocation guards are case-insensitive.
+    expect(isReservedMemoryId('memory')).toBe(true)
+    expect(isReservedMemoryId('MEMORY')).toBe(true)
+    expect(isReservedMemoryId('Memory')).toBe(true)
+    expect(isReservedMemoryId('memory-2')).toBe(false)
+    expect(isReservedMemoryId('memory-notes')).toBe(false)
+    expect(isValidBuiltinMemoryId('memory')).toBe(false)
+    expect(isValidBuiltinMemoryId('memory-2')).toBe(true)
+    expect(isMemoryIndexFile('MEMORY.md')).toBe(true)
+    expect(isMemoryIndexFile('memory.md')).toBe(true)
+    expect(isMemoryIndexFile('Memory.md')).toBe(true)
+    expect(isMemoryIndexFile('MEMORY.MD')).toBe(true)
+    expect(isMemoryIndexFile('memory-2.md')).toBe(false)
+
+    expect(newId('Memory', new Set())).toBe('memory-2')
+    expect(newId('项目 Memory', new Set())).toBe('memory-2')
+    expect(newId('MEMORY', new Set())).toBe('memory-2')
+    expect(newId('Mémory', new Set())).toBe('memory-2')
+    expect(newId('Memory', new Set(['MEMORY-2']))).toBe('memory-3')
+    expect(newId('Foo', new Set(['Foo']))).toBe('foo-2')
+    expect(newId('Foo', new Set(['FOO', 'Foo-2']))).toBe('foo-3')
+    expect(newId('Memory notes', new Set())).toBe('memory-notes')
+
+    // 2. Empty global layer: saving "Memory", "项目 Memory", and control title "Memory notes".
+    const memory = service()
+    const globalDir = path.join(root, 'global')
+    const firstGlobal = await memory.save(GLOBAL, null, draft('Memory', 'UNIQUE_BODY'), USER)
+    expect(firstGlobal.entry.id).toBe('memory-2')
+    expect(firstGlobal.entry.body).toBe('UNIQUE_BODY')
+
+    const filesAfterFirst = (await readdir(globalDir)).sort()
+    expect(filesAfterFirst).toEqual(['MEMORY.md', 'memory-2.md'])
+
+    const zhGlobal = await memory.save(GLOBAL, null, draft('项目 Memory', 'ZH_MEMORY_BODY'), USER)
+    expect(zhGlobal.entry.id).toBe('memory-3')
+    expect(zhGlobal.entry.body).toBe('ZH_MEMORY_BODY')
+
+    const controlGlobal = await memory.save(
+      GLOBAL,
+      null,
+      draft('Memory notes', 'CONTROL_BODY'),
+      USER,
+    )
+    expect(controlGlobal.entry.id).toBe('memory-notes')
+
+    // Reload via a fresh MemoryService and verify list, get, session context, and MEMORY.md.
+    const reloadedGlobal = service()
+    const globalEntries = await reloadedGlobal.list(GLOBAL)
+    expect(globalEntries.map((entry) => entry.id)).toEqual(['memory-2', 'memory-3', 'memory-notes'])
+    expect((await reloadedGlobal.get(GLOBAL, 'memory-2'))?.body).toBe('UNIQUE_BODY')
+    expect((await reloadedGlobal.get(GLOBAL, 'memory-3'))?.body).toBe('ZH_MEMORY_BODY')
+    expect((await reloadedGlobal.get(GLOBAL, 'memory-notes'))?.body).toBe('CONTROL_BODY')
+    // Reading the reserved "memory" id must never return MEMORY.md on case-insensitive filesystems.
+    expect(await reloadedGlobal.get(GLOBAL, 'memory')).toBeNull()
+    const globalIndexCtx = await reloadedGlobal.index(null, true)
+    expect(globalIndexCtx).toContain('[memory-2] Memory')
+    expect(globalIndexCtx).toContain('[memory-3] 项目 Memory')
+    expect(globalIndexCtx).toContain('[memory-notes] Memory notes')
+    const globalIndexFile = await readFile(path.join(globalDir, 'MEMORY.md'), 'utf8')
+    expect(globalIndexFile).toContain('(memory-2.md)')
+    expect(globalIndexFile).toContain('(memory-3.md)')
+    expect(globalIndexFile).toContain('(memory-notes.md)')
+
+    // Renaming an existing entry directly to "Memory" keeps its existing id and never writes memory.md.
+    const renameBotScope: MemoryScope = { layer: 'bot', botId: 'bot-rename-7142' }
+    const renameBotDir = path.join(root, 'bots', 'bot-rename-7142')
+    const renamedSource = await reloadedGlobal.save(
+      renameBotScope,
+      null,
+      draft('Draft note', 'RENAMED_KEEP'),
+      USER,
+    )
+    expect(renamedSource.entry.id).toBe('draft-note')
+    const renamed = await reloadedGlobal.save(
+      renameBotScope,
+      'draft-note',
+      draft('Memory', 'RENAMED_KEEP'),
+      USER,
+    )
+    expect(renamed.entry.id).toBe('draft-note')
+    expect((await readdir(renameBotDir)).sort()).toEqual(['MEMORY.md', 'draft-note.md'])
+    const reloadedRename = service()
+    expect((await reloadedRename.get(renameBotScope, 'draft-note'))?.title).toBe('Memory')
+    expect((await reloadedRename.get(renameBotScope, 'draft-note'))?.body).toBe('RENAMED_KEEP')
+    expect(await reloadedRename.get(renameBotScope, 'memory')).toBeNull()
+    expect(await readFile(path.join(renameBotDir, 'MEMORY.md'), 'utf8')).toContain(
+      '- [Memory: The Memory line.](draft-note.md)',
+    )
+
+    // 3. Project layer: "MEMORY" and "项目 Memory" both avoid MEMORY.md and survive reload.
+    const projectScope = scopeOf()
+    const projectDir = path.join(root, 'projects', projectDirName(project))
+    const firstProj = await reloadedGlobal.save(
+      projectScope,
+      null,
+      draft('MEMORY', 'PROJECT_MEMORY_BODY'),
+      BY,
+    )
+    const zhProj = await reloadedGlobal.save(
+      projectScope,
+      null,
+      draft('项目 Memory', 'PROJECT_ZH_BODY'),
+      BY,
+    )
+    expect(firstProj.entry.id).toBe('memory-2')
+    expect(zhProj.entry.id).toBe('memory-3')
+    const reloadedProj = service()
+    expect((await reloadedProj.list(projectScope)).map((entry) => entry.id)).toEqual([
+      'memory-2',
+      'memory-3',
+    ])
+    expect((await reloadedProj.get(projectScope, 'memory-2'))?.body).toBe('PROJECT_MEMORY_BODY')
+    expect((await reloadedProj.get(projectScope, 'memory-3'))?.body).toBe('PROJECT_ZH_BODY')
+    expect(await reloadedProj.get(projectScope, 'memory')).toBeNull()
+    const projIndexCtx = await reloadedProj.index(project, true)
+    expect(projIndexCtx).toContain('[memory-2] MEMORY')
+    expect(projIndexCtx).toContain('[memory-3] 项目 Memory')
+    const projIndexFile = await readFile(path.join(projectDir, 'MEMORY.md'), 'utf8')
+    expect(projIndexFile).toContain('(memory-2.md)')
+    expect(projIndexFile).toContain('(memory-3.md)')
+
+    // 4. Bot layer: "Memory" and "项目 Memory" avoid MEMORY.md and appear in botIndex after reload.
+    const botId = 'bot-mem-7142'
+    const botScope: MemoryScope = { layer: 'bot', botId }
+    const botDir = path.join(root, 'bots', botId)
+    const firstBot = await reloadedProj.save(botScope, null, draft('Memory', 'BOT_BODY'), USER)
+    const zhBot = await reloadedProj.save(botScope, null, draft('项目 Memory', 'BOT_ZH_BODY'), USER)
+    expect(firstBot.entry.id).toBe('memory-2')
+    expect(zhBot.entry.id).toBe('memory-3')
+    const reloadedBot = service()
+    expect((await reloadedBot.list(botScope)).map((entry) => entry.id)).toEqual([
+      'memory-2',
+      'memory-3',
+    ])
+    expect((await reloadedBot.get(botScope, 'memory-2'))?.body).toBe('BOT_BODY')
+    expect((await reloadedBot.get(botScope, 'memory-3'))?.body).toBe('BOT_ZH_BODY')
+    expect(await reloadedBot.get(botScope, 'memory')).toBeNull()
+    const botCtx = await reloadedBot.botIndex(botId)
+    expect(botCtx).toContain('[memory-2] Memory')
+    expect(botCtx).toContain('[memory-3] 项目 Memory')
+    const botIndexFile = await readFile(path.join(botDir, 'MEMORY.md'), 'utf8')
+    expect(botIndexFile).toContain('(memory-2.md)')
+    expect(botIndexFile).toContain('(memory-3.md)')
+  })
+
+  it('blocks reading, modifying, deleting, syncing, or undoing MEMORY.md via reserved id and avoids case-insensitive slug collisions (#7142)', async () => {
+    const warnings: string[] = []
+    const driver = new BuiltinMarkdownDriver({
+      root,
+      log: (_level, message) => warnings.push(message),
+      projects: () => projects,
+      now: () => now,
+    })
+    const memory = service()
+    const globalDir = path.join(root, 'global')
+    const projectDir = path.join(root, 'projects', projectDirName(project))
+
+    await memory.save(GLOBAL, null, draft('Alpha', 'alpha body'), USER)
+    await memory.save(scopeOf(), null, draft('Beta', 'beta body'), BY)
+    const indexBefore = await readFile(path.join(globalDir, 'MEMORY.md'), 'utf8')
+    const projIndexBefore = await readFile(path.join(projectDir, 'MEMORY.md'), 'utf8')
+
+    // Direct operations with id "memory" never read, overwrite, move, or delete MEMORY.md.
+    expect(await memory.get(GLOBAL, 'memory')).toBeNull()
+    expect(await driver.readEntry(driver.globalLayer(), 'memory')).toBeNull()
+    expect(await code(memory.save(GLOBAL, 'memory', draft('Overwrite', 'bad'), USER))).toBe(
+      'not_found',
+    )
+    expect(await code(memory.remove(GLOBAL, 'memory', USER))).toBe('not_found')
+    expect(await code(memory.moveToGlobal(project, 'memory'))).toBe('not_found')
+    expect(await code(driver.removeEntry(driver.globalLayer(), 'memory'))).toBe('not_found')
+    expect(await driver.delete({ layer: 'global' }, 'memory')).toBe(false)
+
+    // syncUpsert / syncDelete ignore reserved "memory" id without touching MEMORY.md.
+    await memory.syncUpsert(GLOBAL, {
+      id: 'memory',
+      title: 'Memory',
+      description: 'synced reserved',
+      body: 'should not touch index',
+      source: USER,
+      updatedAt: now + 1000,
+    })
+    await memory.syncDelete(GLOBAL, 'memory')
+    expect(await readFile(path.join(globalDir, 'MEMORY.md'), 'utf8')).toBe(indexBefore)
+    expect(await readFile(path.join(projectDir, 'MEMORY.md'), 'utf8')).toBe(projIndexBefore)
+    expect((await memory.list(GLOBAL)).map((entry) => entry.id)).toEqual(['alpha'])
+
+    // Stale v1 undo record targeting "memory" is rejected as gone and leaves MEMORY.md intact.
+    const undoDir = path.join(root, 'undo')
+    await mkdir(undoDir, { recursive: true })
+    const staleUndoId = `${now.toString(36).padStart(9, '0')}-deadbeef`
+    await writeFile(
+      path.join(undoDir, `${staleUndoId}.json`),
+      JSON.stringify({
+        version: 1,
+        layer: 'global',
+        project: null,
+        memoryId: 'memory',
+        before: null,
+        after: sha256(indexBefore),
+      }),
+    )
+    expect(await memory.undo(staleUndoId)).toBe('gone')
+    expect(await readFile(path.join(globalDir, 'MEMORY.md'), 'utf8')).toBe(indexBefore)
+
+    // createPreservingId with preferredId "memory" allocates memory-2 instead of memory.md.
+    const movedFromPlugin = await driver.createPreservingId(
+      driver.globalLayer(),
+      draft('Memory', 'from external backend'),
+      USER,
+      'memory',
+    )
+    expect(movedFromPlugin.id).toBe('memory-2')
+    expect((await memory.get(GLOBAL, 'memory-2'))?.body).toBe('from external backend')
+
+    // Case-insensitive slug collisions across existing entries and mixed-case files on disk.
+    const foo = await memory.save(GLOBAL, null, draft('Foo', 'original foo'), USER)
+    expect(foo.entry.id).toBe('foo')
+    await writeFile(path.join(globalDir, 'Foo-2.md'), 'hand-written mixed case\n')
+    const zhFoo = await memory.save(GLOBAL, null, draft('项目 Foo', 'second foo'), USER)
+    expect(zhFoo.entry.id).toBe('foo-3')
+    expect((await memory.get(GLOBAL, 'foo'))?.body).toBe('original foo')
+    expect((await memory.get(GLOBAL, 'foo-3'))?.body).toBe('second foo')
+    expect(await readFile(path.join(globalDir, 'Foo-2.md'), 'utf8')).toBe(
+      'hand-written mixed case\n',
+    )
+
+    // createEntryFile also folds caller-provided taken sets case-insensitively.
+    const directCase = await driver.createEntryFile(
+      driver.globalLayer(),
+      draft('Bar', 'bar body'),
+      USER,
+      new Set(['Bar']),
+      { preferredId: 'bar' },
+    )
+    expect(directCase.entry.id).toBe('bar-2')
+
+    // Case-variant index filenames (Memory.md and lowercase memory.md) are ignored without warnings.
+    for (const [slug, indexName] of [
+      ['mixed', 'Memory.md'],
+      ['lower', 'memory.md'],
+    ] as const) {
+      const variantLayer = {
+        dir: path.join(root, `variant-${slug}`),
+        heading: 'Variant',
+        project: null,
+      }
+      await mkdir(variantLayer.dir, { recursive: true })
+      await writeFile(path.join(variantLayer.dir, indexName), '# Index\n')
+      expect(await driver.ids(variantLayer)).toEqual([])
+      expect(warnings.filter((msg) => msg.includes(indexName))).toEqual([])
     }
   })
 
