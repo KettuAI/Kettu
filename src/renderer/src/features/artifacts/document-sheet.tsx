@@ -58,6 +58,13 @@ import {
 } from '@shared/artifact-runtime/document-sheet'
 import { MIN_TOC_HEADINGS, findActiveHeadingId } from '@shared/markdown-toc'
 import { RUNTIME_VERSION, snippet } from '@shared/artifact-runtime/page-messages'
+import {
+  clampArtifactScrollPosition,
+  isArtifactScrollRestoreSettled,
+  shouldRestoreArtifactScroll,
+  type ArtifactScrollPosition,
+  type ArtifactScrollTarget,
+} from '@shared/artifact-scroll'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { MarkdownTocTrigger } from '@renderer/components/markdown-toc'
 import { openPicture } from '@renderer/features/session/markdown/open-picture'
@@ -76,7 +83,11 @@ import {
   keepUnsaved,
   useArtifactUnsavedStore,
 } from '@renderer/stores/artifact-unsaved'
-import type { ViewerMode } from '@renderer/stores/artifact-viewer'
+import {
+  saveArtifactScroll,
+  savedArtifactScroll,
+  type ViewerMode,
+} from '@renderer/stores/artifact-viewer'
 import { matchingOpenThread, threadNumbers } from './comment-threads'
 import { FrameLink } from './frame-link'
 import { OutlineCard } from './outline-card'
@@ -163,6 +174,7 @@ function bytesToBase64(bytes: Uint8Array): string {
  */
 export function DocumentSheet({
   id,
+  panel,
   url,
   shown,
   title,
@@ -187,8 +199,11 @@ export function DocumentSheet({
   onComments,
   onTyped,
   onHere,
+  skipInitialRestore = false,
 }: {
   id: string
+  /** Session or panel identifier used to isolate saved scroll positions. */
+  panel: string
   url: string
   shown: ShownVersion
   title: string
@@ -225,6 +240,8 @@ export function DocumentSheet({
   onTyped: () => void
   /** The section and paragraph on screen, for this device to come back to; null at the top. */
   onHere?: (place: ArtifactPlace | null) => void
+  /** True when an explicit open or anchor request takes precedence over saved scroll restoration. */
+  skipInitialRestore?: boolean
 }) {
   const { t } = useTranslation('artifacts')
   const { tier, where, leftCard } = useShell()
@@ -470,13 +487,41 @@ export function DocumentSheet({
     bylineKey,
   ])
 
-  // The caret kept in sight while typing moves it past the window's edges.
+  // The caret kept in sight while typing moves it past the window's edges. Ignore the initial
+  // mount selection report from the editor so opening a document never yanks a restored scroll.
   const caretSeen = useRef('')
+  const scrollTarget = useMemo<ArtifactScrollTarget>(
+    () => ({ panel, artifactId: id, version, page: DOCUMENT_ENTRY }),
+    [panel, id, version],
+  )
+  const latestTargetRef = useRef<ArtifactScrollTarget>(scrollTarget)
+  const skipInitialRestoreRef = useRef(skipInitialRestore)
+  const initializedPanelRef = useRef<string | null>(null)
+  const prevVersionRef = useRef(version)
+  const readyToSaveRef = useRef(false)
+  const restoreRef = useRef<{
+    target: ArtifactScrollPosition
+    appliedTop: number | null
+    settleTimer: ReturnType<typeof setTimeout> | null
+  } | null>(null)
+  const lastProgrammaticTopRef = useRef<number | null>(null)
+  const clearPendingRestore = useCallback((markReady = true) => {
+    const pending = restoreRef.current
+    if (pending?.settleTimer) clearTimeout(pending.settleTimer)
+    restoreRef.current = null
+    if (markReady) readyToSaveRef.current = true
+  }, [])
+  useLayoutEffect(() => {
+    latestTargetRef.current = scrollTarget
+    skipInitialRestoreRef.current = skipInitialRestore
+  })
   const followCaret = useCallback((box: DocBox) => {
     const sc = scroller.current
     const key = `${box.x}:${box.y}`
     if (!sc || key === caretSeen.current) return
+    const initial = caretSeen.current === ''
     caretSeen.current = key
+    if (initial || restoreRef.current !== null) return
     if (box.y < sc.scrollTop + CARET_TOP) sc.scrollTop = Math.max(0, box.y - CARET_TOP)
     else if (box.y + box.height > sc.scrollTop + sc.clientHeight - CARET_BOTTOM) {
       sc.scrollTop = box.y + box.height - sc.clientHeight + CARET_BOTTOM
@@ -702,8 +747,7 @@ export function DocumentSheet({
   const scrollFrame = useRef(0)
   const followScroll = useFollowScroll(follow)
   const movedByUser = followScroll.moved
-  const onScroll = useCallback(() => {
-    movedByUser()
+  const syncView = useCallback(() => {
     cancelAnimationFrame(scrollFrame.current)
     scrollFrame.current = requestAnimationFrame(() => {
       const sc = scroller.current
@@ -714,18 +758,166 @@ export function DocumentSheet({
         scrollHeight: sc.scrollHeight,
       })
     })
-  }, [movedByUser])
+  }, [])
+  const onScroll = useCallback(() => {
+    const sc = scroller.current
+    if (!sc) return
+    const pending = restoreRef.current
+    if (pending) {
+      if (pending.appliedTop === null) {
+        syncView()
+        return
+      }
+      if (Math.abs(sc.scrollTop - pending.appliedTop) <= 2) {
+        syncView()
+        return
+      }
+      clearPendingRestore(true)
+    }
+    const programmaticTop = lastProgrammaticTopRef.current
+    if (programmaticTop !== null) {
+      lastProgrammaticTopRef.current = null
+      if (Math.abs(sc.scrollTop - programmaticTop) <= 2) {
+        if (readyToSaveRef.current) {
+          saveArtifactScroll(latestTargetRef.current, { x: sc.scrollLeft, y: sc.scrollTop })
+        }
+        syncView()
+        return
+      }
+    }
+    movedByUser()
+    if (readyToSaveRef.current) {
+      saveArtifactScroll(latestTargetRef.current, { x: sc.scrollLeft, y: sc.scrollTop })
+    }
+    syncView()
+  }, [clearPendingRestore, movedByUser, syncView])
   useEffect(() => {
     const sc = scroller.current
     if (!sc) return
-    const observer = new ResizeObserver(onScroll)
+    const observer = new ResizeObserver(syncView)
     observer.observe(sc)
     if (sc.firstElementChild) observer.observe(sc.firstElementChild)
     return () => {
       observer.disconnect()
       cancelAnimationFrame(scrollFrame.current)
     }
-  }, [onScroll, room])
+  }, [syncView, room])
+
+  // Queue scroll restoration on initial mount and on panel switches while mounted; in-place
+  // version changes keep the current viewport without replaying another version's saved offset.
+  useLayoutEffect(() => {
+    if (initializedPanelRef.current === null) {
+      initializedPanelRef.current = panel
+      prevVersionRef.current = version
+      const saved = savedArtifactScroll({ panel, artifactId: id, version, page: DOCUMENT_ENTRY })
+      if (
+        shouldRestoreArtifactScroll({
+          saved,
+          hasExplicitNavigation: skipInitialRestoreRef.current,
+        }) &&
+        saved
+      ) {
+        restoreRef.current = { target: saved, appliedTop: null, settleTimer: null }
+      } else {
+        clearPendingRestore(false)
+      }
+      readyToSaveRef.current = false
+      return
+    }
+    if (initializedPanelRef.current !== panel) {
+      const sc = scroller.current
+      if (readyToSaveRef.current && !restoreRef.current && sc) {
+        saveArtifactScroll(
+          {
+            panel: initializedPanelRef.current,
+            artifactId: id,
+            version: prevVersionRef.current,
+            page: DOCUMENT_ENTRY,
+          },
+          { x: sc.scrollLeft, y: sc.scrollTop },
+        )
+      }
+      clearPendingRestore(false)
+      initializedPanelRef.current = panel
+      prevVersionRef.current = version
+      if (!skipInitialRestoreRef.current) {
+        const saved = savedArtifactScroll({ panel, artifactId: id, version, page: DOCUMENT_ENTRY })
+        restoreRef.current = {
+          target: saved ?? { x: 0, y: 0 },
+          appliedTop: null,
+          settleTimer: null,
+        }
+        readyToSaveRef.current = false
+      } else {
+        readyToSaveRef.current = true
+      }
+      return
+    }
+    if (prevVersionRef.current !== version) {
+      const sc = scroller.current
+      if (readyToSaveRef.current && !restoreRef.current && sc) {
+        saveArtifactScroll(
+          {
+            panel,
+            artifactId: id,
+            version: prevVersionRef.current,
+            page: DOCUMENT_ENTRY,
+          },
+          { x: sc.scrollLeft, y: sc.scrollTop },
+        )
+      }
+      prevVersionRef.current = version
+      clearPendingRestore(false)
+      readyToSaveRef.current = false
+    }
+  }, [panel, id, version, clearPendingRestore])
+
+  // Apply a pending scroll restore once the target version's embedded layout height is mounted.
+  useLayoutEffect(() => {
+    const sc = scroller.current
+    if (!sc || room <= 0 || !embedded || !layout || layout.version !== version) return
+    const pending = restoreRef.current
+    if (!pending) {
+      readyToSaveRef.current = true
+      return
+    }
+    if (pending.appliedTop !== null && Math.abs(sc.scrollTop - pending.appliedTop) > 2) {
+      clearPendingRestore(true)
+      return
+    }
+    const maxY = Math.max(0, Math.max(sc.scrollHeight, layout.height) - sc.clientHeight)
+    const clamped = clampArtifactScrollPosition(pending.target, { maxX: 0, maxY })
+    sc.scrollTop = clamped.y
+    const actualTop = sc.scrollTop
+    pending.appliedTop = actualTop
+    lastProgrammaticTopRef.current = actualTop
+    syncView()
+    if (isArtifactScrollRestoreSettled({ x: 0, y: pending.target.y }, { x: 0, y: actualTop })) {
+      clearPendingRestore(true)
+    } else if (!pending.settleTimer) {
+      pending.settleTimer = setTimeout(() => {
+        if (restoreRef.current === pending) clearPendingRestore(true)
+      }, 1_500)
+    }
+  }, [room, embedded, layout, version, panel, id, clearPendingRestore, syncView])
+
+  const hasScroller = room > 0
+  useEffect(() => {
+    if (!hasScroller) return
+    const sc = scroller.current
+    return () => {
+      if (readyToSaveRef.current && !restoreRef.current && sc) {
+        saveArtifactScroll(latestTargetRef.current, { x: sc.scrollLeft, y: sc.scrollTop })
+      }
+    }
+  }, [hasScroller])
+
+  useEffect(() => {
+    return () => {
+      clearPendingRestore(false)
+      initializedPanelRef.current = null
+    }
+  }, [clearPendingRestore])
 
   useEffect(() => {
     if (!embedded || view.height === 0) return
@@ -764,12 +956,14 @@ export function DocumentSheet({
     return { left, top, right: left + box.width, bottom: top + box.height }
   }
   const scrollTo = useCallback(
-    (y: number) =>
+    (y: number) => {
+      clearPendingRestore(true)
       scroller.current?.scrollTo({
         top: Math.max(0, y - LAND),
         behavior: reduce ? 'auto' : 'smooth',
-      }),
-    [reduce],
+      })
+    },
+    [clearPendingRestore, reduce],
   )
   // The agent's cursor: whether it is in sight, and in sight again whenever Follow asks.
   const agentAt = layout?.agent ?? null
@@ -795,12 +989,13 @@ export function DocumentSheet({
   useEffect(() => {
     const sc = scroller.current
     if (!revealSeq || agentY === null || !sc) return
+    clearPendingRestore(true)
     markRevealed()
     sc.scrollTo({
       top: Math.max(0, agentY - sc.clientHeight / 3),
       behavior: reduce ? 'auto' : 'smooth',
     })
-  }, [revealSeq, agentY, reduce, markRevealed])
+  }, [revealSeq, agentY, reduce, markRevealed, clearPendingRestore])
 
   const goTo = (heading: DocHeading) => {
     const sc = scroller.current
@@ -861,8 +1056,9 @@ export function DocumentSheet({
     if (!askedSeen || askScrolled.current === askedSeen.seq) return
     askScrolled.current = askedSeen.seq
     if (askedSeen.y !== null) scrollTo(askedSeen.y)
+    else clearPendingRestore(true)
     onAsked(askedSeen.seq)
-  }, [askedSeen, scrollTo, onAsked])
+  }, [askedSeen, scrollTo, clearPendingRestore, onAsked])
 
   // Esc lets go of one layer at a time: the selected words, the comment being written, the thread
   // open, then Changes.
@@ -959,7 +1155,14 @@ export function DocumentSheet({
           className="ads-sheet"
           data-embedded={embedded || undefined}
           onScroll={onScroll}
+          onWheel={() => {
+            if (restoreRef.current) clearPendingRestore(true)
+          }}
+          onTouchStart={() => {
+            if (restoreRef.current) clearPendingRestore(true)
+          }}
           onPointerDown={() => {
+            if (restoreRef.current) clearPendingRestore(true)
             if (compact && leftCard?.shown) leftCard.setShown(false)
           }}
         >

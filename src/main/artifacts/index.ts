@@ -171,7 +171,8 @@ export class Artifacts {
 
   /** A page's pick, for the windows that opened its origin; the page's data is checked already. */
   private selected(host: string, message: SelectMessage): void {
-    const limiter = message.anchor !== undefined ? this.anchors : this.picks
+    const limiter =
+      message.anchor !== undefined || message.scroll !== undefined ? this.anchors : this.picks
     if (!limiter.allow(host)) return
     const origin = `${ARTIFACT_SCHEME}://${host}`
     for (const contents of this.windows) {

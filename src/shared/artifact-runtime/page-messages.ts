@@ -4,6 +4,7 @@
 
 import { RUNTIME_PATH, RUNTIME_VERSION, type RuntimeAnswer } from '../artifact-capabilities'
 import { artifactPathProblem, isHtmlPath } from '../artifact-files'
+import { MAX_ARTIFACT_SCROLL_PX } from '../artifact-scroll'
 import { parseDeckReport, type DeckDrive, type DeckReport } from './deck-sheet'
 import { parseDocReport, type DocDrive, type DocReport } from './document-sheet'
 import { parseBookReport, type BookDrive, type BookReport } from './workbook-sheet'
@@ -99,6 +100,14 @@ export interface AnchorRectReport {
   viewport: { width: number; height: number }
 }
 
+/** Current document scroll offset reported by an artifact page in CSS pixels. */
+export interface PageScrollReport {
+  /** Served HTML file path the scroll offset belongs to. */
+  path: string
+  x: number
+  y: number
+}
+
 /** The page's report of a pick, or of the pick cleared. */
 export interface SelectMessage {
   v: typeof RUNTIME_VERSION
@@ -127,6 +136,8 @@ export interface SelectMessage {
   typed?: { text: string; done: boolean }
   /** Live viewport-relative bounds of the tracked anchor element while a popover is open. */
   anchor?: AnchorRectReport
+  /** Current document scroll offset reported while scroll tracking is active. */
+  scroll?: PageScrollReport
 }
 
 /**
@@ -216,6 +227,17 @@ export type DriveMessage =
   | { v: typeof RUNTIME_VERSION; kind: 'select-scroll-anchor'; target?: number | 'picked' }
   // Scrolls the page while a pick layer over it takes the wheel.
   | { v: typeof RUNTIME_VERSION; kind: 'select-scroll'; dx: number; dy: number }
+  // Reports the page's document scroll offset as select messages with `scroll`, or stops.
+  | { v: typeof RUNTIME_VERSION; kind: 'select-scroll-track'; on: boolean; channel: string }
+  // Restores the page's document scroll offset for `path` (instant, yielding to anchors/input).
+  | {
+      v: typeof RUNTIME_VERSION
+      kind: 'select-scroll-restore'
+      path: string
+      x: number
+      y: number
+      seq: number
+    }
   // Picks the element around the picked one, reported as a pick.
   | { v: typeof RUNTIME_VERSION; kind: 'select-up'; levels: number }
   // Lets the user type the picked element's text in place, reported as `typed`, or stops.
@@ -511,6 +533,25 @@ export function parseSelectMessage(value: unknown): SelectMessage | null {
     }
     message.anchor = anchor
   }
+  if (value.scroll !== undefined) {
+    const scroll = scrollOf(value.scroll)
+    if (
+      !scroll ||
+      picked !== null ||
+      message.selections ||
+      message.located ||
+      message.key ||
+      message.doc ||
+      message.deck ||
+      message.book ||
+      message.pin !== undefined ||
+      message.typed ||
+      message.anchor
+    ) {
+      return null
+    }
+    message.scroll = scroll
+  }
   return message
 }
 
@@ -561,6 +602,25 @@ function locatedOf(value: unknown): { src: number; box: PageBox | null } | null 
   const parsed = parseBox(box)
   if (!parsed) return null
   return { src: src as number, box: parsed }
+}
+
+function scrollCoord(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null
+  if (value < 0 || value > MAX_ARTIFACT_SCROLL_PX) return null
+  const rounded = Math.round(value * 100) / 100
+  return rounded === 0 ? 0 : rounded
+}
+
+function scrollOf(value: unknown): PageScrollReport | null {
+  if (!isRecord(value)) return null
+  const { path, x, y } = value
+  if (typeof path !== 'string' || artifactPathProblem(path) !== null || !isHtmlPath(path)) {
+    return null
+  }
+  const rx = scrollCoord(x)
+  const ry = scrollCoord(y)
+  if (rx === null || ry === null) return null
+  return { path, x: rx, y: ry }
 }
 
 /** The most uncaught errors a page reports in one load; the runtime sends no more. */

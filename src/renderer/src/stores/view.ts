@@ -60,6 +60,10 @@ import { shouldAutoExpandPinnedGroup } from '@shared/sidebar-pins'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { ARRANGEMENTS, type ArtifactArrange } from '@renderer/features/artifacts/model'
 import {
+  clearArtifactScrollForPanelArtifact,
+  migrateArtifactScrollPanel,
+} from '@renderer/stores/artifact-viewer'
+import {
   allPanes,
   closePane as closePaneInLayout,
   createLayout,
@@ -2083,6 +2087,7 @@ export function showCreatedSession(
       }
     }),
   )
+  if (from) migrateArtifactScrollPanel(from, sessionId)
   return true
 }
 
@@ -4410,10 +4415,12 @@ export function closeFileTabInView(panel: string, key: string): FileDocTab | nul
  * tab after it in the row, else the one before, else the side panel's list.
  */
 export function closeDoc(panel: string, key: string): void {
+  let closedArtifactId: string | null = null
   useViewStore.setState((s) => {
     const docs = s.sideDocs[panel]
     const tab = docs?.find((other) => docKey(other) === key)
     if (!docs || !tab) return s
+    if (tab.kind === 'artifact') closedArtifactId = tab.id
     const left = docs.filter((other) => other !== tab)
     const sideDocs = withDocs(s.sideDocs, panel, left)
     if (s.sideDoc[panel] !== key) return { sideDocs }
@@ -4442,6 +4449,7 @@ export function closeDoc(panel: string, key: string): void {
     if (isDocKind(pane)) sideDoc[panel] = next
     return { sideDocs, sideDoc, sidePane: withPane(s.sidePane, panel, pane) }
   })
+  if (closedArtifactId) clearArtifactScrollForPanelArtifact(panel, closedArtifactId)
 }
 
 /** A plugin pane's id in the tab row: one tab per plugin and view. */

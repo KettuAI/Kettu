@@ -18,9 +18,16 @@ import {
   draftArtifactAttachments,
   setDraftArtifactAttachments,
 } from '@renderer/features/session/composer/artifact-attachments'
-import { clearArtifactViewerState, setViewerState, useArtifactViewerStore } from './artifact-viewer'
+import {
+  clearArtifactViewerState,
+  hasSavedArtifactScroll,
+  saveArtifactScroll,
+  savedArtifactScroll,
+  setViewerState,
+  useArtifactViewerStore,
+} from './artifact-viewer'
 import { artifactStanding, useArtifactsStore } from './artifacts'
-import { closeHiddenArtifacts, openArtifact, openArtifactTab, useViewStore } from './view'
+import { closeDoc, closeHiddenArtifacts, openArtifact, openArtifactTab, useViewStore } from './view'
 
 const ART_A = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D1'
 const ART_LOCAL = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D2'
@@ -76,6 +83,18 @@ describe('renderer artifact account isolation state', () => {
     openArtifactTab('s1', ART_LOCAL)
     setViewerState(ART_A, { mode: 'edit' })
     setViewerState(ART_LOCAL, { mode: 'comment' })
+    saveArtifactScroll(
+      { panel: 's1', artifactId: ART_A, version: 1, page: 'document.md' },
+      { x: 0, y: 1200 },
+    )
+    saveArtifactScroll(
+      { panel: 's1', artifactId: ART_LOCAL, version: 1, page: 'index.html' },
+      { x: 0, y: 640 },
+    )
+    saveArtifactScroll(
+      { panel: 's2', artifactId: ART_LOCAL, version: 1, page: 'index.html' },
+      { x: 0, y: 210 },
+    )
     attachArtifactToDraft('s1', { id: ART_A, title: 'A Secret', kind: 'web' })
     attachArtifactToDraft('s1', { id: ART_LOCAL, title: 'Local Doc', kind: 'web' })
 
@@ -103,6 +122,21 @@ describe('renderer artifact account isolation state', () => {
     expect(useViewStore.getState().sideDocs['s1']?.map((t) => t.id)).toEqual([ART_LOCAL])
     expect(useArtifactViewerStore.getState().byId[ART_A]).toBeUndefined()
     expect(useArtifactViewerStore.getState().byId[ART_LOCAL]?.mode).toBe('comment')
+    expect(
+      hasSavedArtifactScroll({ panel: 's1', artifactId: ART_A, version: 1, page: 'document.md' }),
+    ).toBe(false)
+    expect(
+      savedArtifactScroll({ panel: 's1', artifactId: ART_LOCAL, version: 1, page: 'index.html' }),
+    ).toEqual({ x: 0, y: 640 })
+
+    // Closing the local artifact tab in s1 clears s1's saved scroll without affecting s2.
+    closeDoc('s1', `artifact:${ART_LOCAL}`)
+    expect(
+      savedArtifactScroll({ panel: 's1', artifactId: ART_LOCAL, version: 1, page: 'index.html' }),
+    ).toBeNull()
+    expect(
+      savedArtifactScroll({ panel: 's2', artifactId: ART_LOCAL, version: 1, page: 'index.html' }),
+    ).toEqual({ x: 0, y: 210 })
 
     // History cannot reopen the hidden artifact; draft hides A without erasing underlying draft data.
     expect(canShow({ kind: 'artifact', id: ART_A, back: { kind: 'artifacts' } })).toBe(false)
