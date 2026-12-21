@@ -1319,6 +1319,17 @@ describe('imageGeneration', () => {
     })
   })
 
+  it('rejects stray padding and characters outside the Base64 alphabet', () => {
+    const png = Buffer.concat([PNG_HEAD, Buffer.alloc(16)]).toString('base64')
+    for (const bad of ['=', '==', `${png}===`, `${png.slice(0, 8)}=${png.slice(8)}`, `${png}-`]) {
+      expect(parseImageGenerationResult(bad)).toEqual({ ok: false, reason: 'invalid' })
+    }
+    expect(parseImageGenerationResult(`${png.slice(0, 30)}==`)).toMatchObject({
+      ok: true,
+      mimeType: 'image/png',
+    })
+  })
+
   it('surfaces non-silent notices for malformed, non-image, oversized, or missing results', () => {
     const oversized = Buffer.concat([
       PNG_HEAD,
