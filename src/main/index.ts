@@ -1201,6 +1201,7 @@ async function start(): Promise<void> {
         : settings.get().notifications[ATTENTION_SETTING[kind]],
     windowFocused: appFocused,
     colorMode,
+    reduceMotion: () => settings.get().appearance.reduceMotion,
     style: () => settings.get().notifications.islandStyle,
     version: app.getVersion(),
     locale: () => currentLocale(),

@@ -232,6 +232,8 @@ export function isSessionTitleConstraints(value: unknown): value is string {
 export const ISLAND_STYLES = ['auto', 'notch', 'pill'] as const
 export type IslandStyle = (typeof ISLAND_STYLES)[number]
 
+export type ReduceMotion = 'system' | 'always'
+
 /** How the model picker presents adjustable thinking effort levels. */
 export const EFFORT_STYLES = ['morph', 'vernier', 'spectrum', 'harmonic', 'classic'] as const
 export type EffortStyle = (typeof EFFORT_STYLES)[number]
@@ -326,7 +328,7 @@ export interface SettingsFile {
     conversationWidth: ConversationWidth // default column width preset for the thread and composer
     codeBlockWrap: boolean // wrap long lines in markdown code blocks by default
     codeBlockExpand: boolean // show long markdown code blocks expanded instead of auto-collapsing
-    reduceMotion: 'system' | 'always'
+    reduceMotion: ReduceMotion
     zoom: ZoomLevel // Chromium's page zoom of the whole window
     alwaysOnTop: boolean // 主窗口是否始终置顶于其他应用窗口之上
     sidebarStyle: SidebarStyle // classic list or Activity bar icon column + explorer panel

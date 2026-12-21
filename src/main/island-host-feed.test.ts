@@ -913,4 +913,29 @@ describe('HostFeed load() live event buffering and replay', () => {
 
     bridge.quit()
   })
+
+  it('ignores session.removed and agent.removed for untracked ids without triggering changed', () => {
+    const changed = vi.fn()
+    const feed = new HostFeed({
+      request: async () => [] as never,
+      changed,
+      warn: () => {},
+    })
+
+    feed.event({ type: 'session.removed', sessionId: 'unknown-session' })
+    feed.event({ type: 'agent.removed', agentId: 'claude-code' })
+    expect(changed).not.toHaveBeenCalled()
+
+    feed.event({
+      type: 'session.summary',
+      summary: makeSession({ id: 's1', agentId: 'claude-code' }),
+    })
+    expect(changed).toHaveBeenCalledTimes(1)
+
+    feed.event({ type: 'session.removed', sessionId: 's1' })
+    expect(changed).toHaveBeenCalledTimes(2)
+
+    feed.event({ type: 'session.removed', sessionId: 's1' })
+    expect(changed).toHaveBeenCalledTimes(2)
+  })
 })
