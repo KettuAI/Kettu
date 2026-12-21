@@ -168,9 +168,8 @@ export function BrowserEngineSwitcher({
                     key={inst.instanceId}
                     title={`${inst.browserName} · ${inst.profileName}`}
                     onClick={() => {
-                      if (isActive) return
                       if (onSelectProfile) onSelectProfile(inst.instanceId)
-                      else if (engine !== 'extension') onSwitch('extension')
+                      else if (!isActive && engine !== 'extension') onSwitch('extension')
                     }}
                   >
                     <BrowserMark

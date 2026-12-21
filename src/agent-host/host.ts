@@ -9092,7 +9092,7 @@ export class AgentHost {
         else this.browserAsksInFlight.set(page, leftAsks)
       }
     }
-    if (routeForCall && shouldBindBrowserRoute(answer)) {
+    if (routeForCall && shouldBindBrowserRoute(answer, request.tool)) {
       this.browserRoutes.bind(page, routeForCall)
     }
     if ('result' in answer) {
@@ -12258,6 +12258,16 @@ export class AgentHost {
       'browser.reportTabs': ({ sessionId, tabs }, ctx) => {
         browserApp(ctx)
         this.reportBrowserTabs(ctx.portId, sessionId, tabs)
+      },
+      'browser.bind': ({ sessionId }, ctx) => {
+        browserApp(ctx)
+        const page = sessions.browserSession(sessionId)
+        if (!page || !ctx.device?.browser) return
+        this.browserRoutes.bind(page, {
+          kind: 'device',
+          deviceId: ctx.device.id,
+          portId: ctx.portId,
+        })
       },
       // 允许在普通会话与 Bot 工作会话中回应控制步骤交接，避免 bot_work 触发浏览器人工登录时被误拦。
       'control.answerAsk': ({ sessionId, entryId, outcome }, { device }) => {

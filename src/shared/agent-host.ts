@@ -4295,6 +4295,8 @@ export interface HostContract {
   'browser.tabs': { params: { sessionId: string }; result: { tabs: SessionBrowserTab[] } }
   // A paired desktop app reports its current browser tabs for one session; empty clears them.
   'browser.reportTabs': { params: { sessionId: string; tabs: SessionBrowserTab[] }; result: void }
+  // A paired desktop app explicitly binds this session's browser route to its own browser.
+  'browser.bind': { params: { sessionId: string }; result: void }
   // Any window's or device's Done or Skip on the card of a step an agent asked the user to do,
   // which goes to the page; the first counts.
   'control.answerAsk': {
@@ -5303,6 +5305,7 @@ export const HOST_METHODS = [
   'browser.askSettled',
   'browser.tabs',
   'browser.reportTabs',
+  'browser.bind',
   'control.answerAsk',
   'genui.saveState',
   'genui.submit',

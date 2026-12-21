@@ -2621,6 +2621,7 @@ describe('surface control requests', () => {
       },
     )
     expect(posix['browser.tabs']({ sessionId: 's' })).toEqual({ sessionId: 's' })
+    expect(posix['browser.bind']({ sessionId: 's' })).toEqual({ sessionId: 's' })
     expect(
       posix['browser.reportTabs']({
         sessionId: 's',
@@ -2662,6 +2663,8 @@ describe('surface control requests', () => {
       posix['genui.promote']({ sessionId: 's', entryId: 'e:1', state: { nested: { bad: 1 } } }),
     )
     rejects(() => posix['browser.tabs']({}))
+    rejects(() => posix['browser.bind']({}))
+    rejects(() => posix['browser.bind']({ sessionId: '' }))
     rejects(() => posix['browser.reportTabs']({ sessionId: 's', tabs: 'nope' }))
     rejects(() =>
       posix['browser.reportTabs']({

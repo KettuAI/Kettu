@@ -188,8 +188,17 @@ describe('shouldBindBrowserRoute and SessionBrowserRoutes', () => {
   const macA = { id: 'dev-mac-a', name: 'Mac A', browser: true as const }
   const linuxB = { id: 'dev-linux-b', name: 'Linux B', browser: true as const }
 
-  it('binds on successful results, approval waits, and user takeover, but not on unavailable or generic errors', () => {
+  it('binds on successful results, approval waits, and user takeover, but not on unavailable, generic errors, or read-only browser_targets', () => {
     expect(shouldBindBrowserRoute({ result: { text: 'ok', value: {} } })).toBe(true)
+    expect(shouldBindBrowserRoute({ result: { text: 'ok', value: {} } }, 'browser_targets')).toBe(
+      false,
+    )
+    expect(
+      shouldBindBrowserRoute({ result: { text: 'ok', value: {} } }, 'browser_select_target'),
+    ).toBe(true)
+    expect(shouldBindBrowserRoute({ result: { text: 'ok', value: {} } }, 'browser_navigate')).toBe(
+      true,
+    )
     expect(
       shouldBindBrowserRoute({
         error: {

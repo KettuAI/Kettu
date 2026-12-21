@@ -70,6 +70,8 @@ describe('HostSessions remote harness update proxy', () => {
     expect(HOST_REQUEST_LIMITS['agents.checkUpdates']).toBeGreaterThan(0)
     expect(HOST_REQUEST_LIMITS['agents.update']).toBeNull()
     expect(HOST_REQUEST_LIMITS['agents.updateCli']).toBeNull()
+    expect(isOtherHostMethod('browser.bind')).toBe(false)
+    expect(forbiddenToDevices('browser.bind', { sessionId: 's1' })).toBe(false)
   })
 
   it('forwards remote harness update checks, triggers, and agent.status events and degrades cleanly on offline or dropped hosts', async () => {
