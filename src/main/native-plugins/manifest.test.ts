@@ -20,6 +20,7 @@ import {
   fetchSignedChannelManifest,
   fetchSignedReleaseManifest,
   installNativePluginBinary,
+  mirrorSourcesFromSignedList,
   NativePluginError,
   pluginBinaryPath,
   pluginRootDir,
@@ -891,5 +892,182 @@ describe('downloadToTempFile stream error handling and backpressure cleanup', ()
     await expect(p2).rejects.toMatchObject({ name: 'AbortError' })
     await expect(stat(pluginRootDir(baseDir, entry.id))).rejects.toThrow()
     expect(await readdir(join(baseDir, '.tmp')).catch(() => [])).toEqual([])
+  })
+
+  it('expands regional mirrors for release-bundled binaries without rewriting independent plugin channels', () => {
+    const mirrorSources = [
+      { id: 'kettu', url: 'https://download.kettu.sh' },
+      { id: 'cnb', url: 'https://cnb.cool/KettuAI/kettu/-/releases' },
+    ]
+    const route = {
+      downloadSource: 'auto' as const,
+      cloudEnabled: true,
+      mirrorSources,
+    }
+
+    const bridgeEntry = makeEntry(Buffer.from('bridge'), {
+      id: 'sh.kettu.protocol-bridge',
+      urls: {
+        mirror:
+          'https://download.kettu.sh/download/v0.1.88/kettu-protocol-bridge-0.1.1-darwin-arm64',
+        github:
+          'https://github.com/KettuAI/Kettu/releases/download/v0.1.88/kettu-protocol-bridge-0.1.1-darwin-arm64',
+      },
+    })
+    expect(resolveBinaryUrls(bridgeEntry, route)).toEqual([
+      {
+        source: 'mirror',
+        url: 'https://download.kettu.sh/download/v0.1.88/kettu-protocol-bridge-0.1.1-darwin-arm64',
+      },
+      {
+        source: 'mirror',
+        url: 'https://cnb.cool/KettuAI/kettu/-/releases/download/v0.1.88/kettu-protocol-bridge-0.1.1-darwin-arm64',
+      },
+      {
+        source: 'github',
+        url: 'https://github.com/KettuAI/Kettu/releases/download/v0.1.88/kettu-protocol-bridge-0.1.1-darwin-arm64',
+      },
+    ])
+
+    // Independent plugin channels are mirrored on download.kettu.sh only, never on CNB app releases.
+    const channelEntry = makeEntry(Buffer.from('rd'), {
+      id: 'sh.kettu.remote-desktop',
+      urls: {
+        mirror:
+          'https://download.kettu.sh/native-plugins/sh.kettu.remote-desktop/v1.1.1/kettu-remote-desktop',
+        github:
+          'https://github.com/KettuAI/plugins/releases/download/remote-desktop-v1.1.1/kettu-remote-desktop',
+      },
+    })
+    expect(resolveBinaryUrls(channelEntry, route)).toEqual([
+      {
+        source: 'mirror',
+        url: 'https://download.kettu.sh/native-plugins/sh.kettu.remote-desktop/v1.1.1/kettu-remote-desktop',
+      },
+      {
+        source: 'github',
+        url: 'https://github.com/KettuAI/plugins/releases/download/remote-desktop-v1.1.1/kettu-remote-desktop',
+      },
+    ])
+    expect(resolveChannelManifestUrls('sh.kettu.remote-desktop', route)).toEqual([
+      {
+        source: 'mirror',
+        url: 'https://download.kettu.sh/native-plugins/sh.kettu.remote-desktop/latest/manifest.json',
+      },
+      {
+        source: 'github',
+        url: 'https://github.com/KettuAI/plugins/releases/download/remote-desktop-latest/manifest.json',
+      },
+    ])
+
+    // Unsigned or missing cached source lists fall back safely to built-in mirrors and clamped timeouts.
+    expect(mirrorSourcesFromSignedList(null)).toEqual({
+      mirrorSources: [{ id: 'kettu', url: 'https://download.kettu.sh' }],
+      connectTimeoutMs: 10_000,
+      stallTimeoutMs: 15_000,
+    })
+    expect(
+      mirrorSourcesFromSignedList({
+        payload: Buffer.from('{"serial":999,"sources":[]}').toString('base64url'),
+        signature: 'invalid',
+      }).mirrorSources,
+    ).toEqual([{ id: 'kettu', url: 'https://download.kettu.sh' }])
+  })
+
+  it('fails over to the next candidate when manifest fetch or binary download times out or stalls', async () => {
+    const baseDir = await makeTempDir()
+    const keys = makeEd25519Keys()
+    const bytes = Buffer.from('#!/bin/sh\necho recovered-after-timeout\n', 'utf8')
+    const entry = makeEntry(bytes, {
+      id: 'sh.kettu.protocol-bridge',
+      binaryName: 'kettu-protocol-bridge',
+      urls: {
+        mirror:
+          'https://download.kettu.sh/download/v0.1.88/kettu-protocol-bridge-0.1.1-darwin-arm64',
+        github:
+          'https://github.com/KettuAI/Kettu/releases/download/v0.1.88/kettu-protocol-bridge-0.1.1-darwin-arm64',
+      },
+    })
+    const manifest = signReleaseManifest(
+      {
+        kettuVersion: '0.1.88',
+        releasedAt: '2026-12-20T22:10:00Z',
+        plugins: [entry],
+      },
+      keys.privateKey,
+    )
+
+    // 1. Manifest fetch hangs on primary mirror -> times out and succeeds on GitHub fallback.
+    const manifestUrlsTried: string[] = []
+    const manifestResult = await fetchSignedReleaseManifest({
+      kettuVersion: '0.1.88',
+      route: {
+        downloadSource: 'auto',
+        cloudEnabled: true,
+        connectTimeoutMs: 25,
+      },
+      keys: [keys.rawPublicKey],
+      fetcher: (url, init) => {
+        manifestUrlsTried.push(url)
+        if (url.startsWith('https://download.kettu.sh/')) {
+          return new Promise<NativePluginFetchResponse>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
+              once: true,
+            })
+          })
+        }
+        return Promise.resolve(makeJsonResponse(manifest, 200))
+      },
+    })
+    expect(manifestResult.source).toBe('github')
+    expect(manifestUrlsTried).toHaveLength(2)
+
+    // 2. Binary download stalls mid-stream on primary mirror -> times out and succeeds on CNB fallback.
+    const binaryUrlsTried: string[] = []
+    let stalledStreamCancelled = false
+    const installed = await installNativePluginBinary(entry, {
+      baseDir,
+      route: {
+        downloadSource: 'auto',
+        cloudEnabled: true,
+        mirrorSources: [
+          { id: 'kettu', url: 'https://download.kettu.sh' },
+          { id: 'cnb', url: 'https://cnb.cool/KettuAI/kettu/-/releases' },
+        ],
+        connectTimeoutMs: 50,
+        stallTimeoutMs: 25,
+      },
+      appVersion: '0.1.88',
+      platform: 'darwin',
+      fetcher: async (url) => {
+        binaryUrlsTried.push(url)
+        if (url.startsWith('https://download.kettu.sh/')) {
+          return {
+            ok: true,
+            status: 200,
+            arrayBuffer: async () => new ArrayBuffer(0),
+            text: async () => '',
+            body: new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(bytes.subarray(0, 4))
+                // Intentionally never enqueue remaining chunks or close to simulate mid-stream stall.
+              },
+              cancel() {
+                stalledStreamCancelled = true
+              },
+            }),
+          }
+        }
+        return makeBinaryResponse(bytes, 200)
+      },
+    })
+
+    expect(stalledStreamCancelled).toBe(true)
+    expect(binaryUrlsTried).toEqual([
+      'https://download.kettu.sh/download/v0.1.88/kettu-protocol-bridge-0.1.1-darwin-arm64',
+      'https://cnb.cool/KettuAI/kettu/-/releases/download/v0.1.88/kettu-protocol-bridge-0.1.1-darwin-arm64',
+    ])
+    expect(installed.source).toBe('mirror')
+    expect(await readFile(installed.binaryPath)).toEqual(bytes)
   })
 })

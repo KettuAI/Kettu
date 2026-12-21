@@ -157,7 +157,10 @@ export function selectReleasesToPrune(
  * @param {string} name
  */
 function isManifestOrSig(name) {
-  return /^(latest.*\.yml|install\.sh|.*sha256sums\.txt)(\.sig)?$/.test(name)
+  return (
+    /^(latest.*\.yml|install\.sh|.*sha256sums\.txt)(\.sig)?$/.test(name) ||
+    name === 'native-plugins-manifest.json'
+  )
 }
 
 /**
