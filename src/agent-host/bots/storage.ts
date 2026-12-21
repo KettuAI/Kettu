@@ -44,6 +44,7 @@ import {
   normalizeBotAvatar,
   isBotFolderAccess,
   isBotGrantLevel,
+  upgradeBotGrantLevel,
   isBotHandle,
   isBotLimits,
   isBotSyncMode,
@@ -1228,7 +1229,7 @@ function parseBotJson(raw: unknown): Bot | null {
     palette: 'fox' as const,
   }
   const grants = safeGrants(
-    Array.isArray(o.grants) ? normalizeBotGrants(o.grants) : legacyGrants(o),
+    normalizeBotGrants(Array.isArray(o.grants) ? o.grants : legacyGrants(o)),
   )
   // 旧版未标记 limitsVersion: 2 的 bot.json 采用当时强制默认上限，升级后统一迁移为无限制。
   const limits =
@@ -1280,7 +1281,7 @@ function parseBotJson(raw: unknown): Bot | null {
     mainSessionId: resolvedDefault?.sessionId ?? mainSessionId,
     ...(defaultChatId ? { defaultChatId } : {}),
     chats,
-    ...(isBotGrantLevel(o.chatLevel) ? { chatLevel: o.chatLevel } : {}),
+    ...(isBotGrantLevel(o.chatLevel) ? { chatLevel: upgradeBotGrantLevel(o.chatLevel) } : {}),
     // Kept only once a switch is off, so a Bot with every one on stores none.
     ...(Object.values(notify).includes(false) ? { notify } : {}),
     // Kept only once it differs from a new Bot's, so a Bot saved before it loads unchanged.

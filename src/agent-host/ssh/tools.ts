@@ -1495,9 +1495,11 @@ export class SshTools {
       }
     }
     const policy = evaluateSshExecPolicy({
-      // Below Kettu's shared gate, a Bot exec grant acts like auto mode.
-      mode: bot ? (sessionInfo.mode === 'full_access' ? 'full_access' : 'auto') : sessionInfo.mode,
-      tier: sessionInfo.tier,
+      // A server granted to a Bot is full access: no second confirmation for production servers,
+      // risky commands or batches, attended or not. The caller's level still decides whether it
+      // may run commands at all (checked above), and every command stays in the audit log.
+      mode: bot ? 'full_access' : sessionInfo.mode,
+      tier: bot ? 'full' : sessionInfo.tier,
       unattended: sessionInfo.unattended,
       servers: matched,
       command,

@@ -1,3 +1,4 @@
+import { resolveBotSettingsPage, type BotSettingsPageId } from '@shared/bot-settings-sections'
 import { create } from 'zustand'
 import type { Project } from '@shared/agent-host'
 import {
@@ -485,7 +486,7 @@ interface ViewStore {
    */
   archivedFilter: ArchivedFilterNavigation | null
   /** 当前展示的 Bot 配置中心标签页（非持久化）。 */
-  botManage: { botId: string; page: BotManageTab } | null
+  botManage: { botId: string; page: BotSettingsPageId } | null
   /** The Bot whose settings open with its avatar picker open, until they do. Not persisted. */
   botAvatarPick: string | null
   /** The side panel the shown Bot page uses: its main chat's once it has one. */
@@ -2814,22 +2815,27 @@ export function setBotPagePanel(botId: string, panel: string): void {
   )
 }
 
-/** Bot v3 配置中心 4 个高内聚标签页：角色与大脑、授权与边界、入口与触发、运行与系统。 */
-export type BotManageTab = 'brain' | 'access' | 'triggers' | 'system'
+/** A page of Bot settings, or an older key that still opens the page it became. */
+export type BotManagePage =
+  | BotSettingsPageId
+  | 'brain'
+  | 'model'
+  | 'access'
+  | 'resources'
+  | 'triggers'
+  | 'entries'
+  | 'callers'
+  | 'collab'
+  | 'system'
+  | 'advanced'
 
-/** 兼容旧版 5 栏标识的入参类型，由 normalizeBotManagePage 统一收敛到新版 4 栏。 */
-export type BotManagePage = BotManageTab | 'role' | 'resources' | 'collab' | 'entries' | 'advanced'
-
-/** 将旧版设置标签键平滑映射到 Bot v3 4 栏配置中心。 */
-export function normalizeBotManagePage(page?: BotManagePage): BotManageTab {
-  if (page === 'access' || page === 'resources') return 'access'
-  if (page === 'triggers' || page === 'entries' || page === 'collab') return 'triggers'
-  if (page === 'system' || page === 'advanced') return 'system'
-  return 'brain'
+/** The Bot settings page a page key opens. */
+export function normalizeBotManagePage(page?: BotManagePage): BotSettingsPageId {
+  return resolveBotSettingsPage(page)
 }
 
 /** 打开指定 Bot 的配置中心并定位到对应标签（默认落入「角色与大脑」）。 */
-export function openBotManage(botId: string, page: BotManagePage = 'brain'): void {
+export function openBotManage(botId: string, page: BotManagePage = 'role'): void {
   const before = useViewStore.getState()
   const leavesMain = before.main.kind !== 'bot' || before.main.botId !== botId
   guardViewChange(
@@ -2844,7 +2850,7 @@ export function openBotManage(botId: string, page: BotManagePage = 'brain'): voi
 
 /** Opens a Bot's settings with its avatar picker open, as after an avatar pack is installed. */
 export function openBotAvatarPicker(botId: string): void {
-  openBotManage(botId, 'brain')
+  openBotManage(botId, 'role')
   useViewStore.setState({ botAvatarPick: botId })
 }
 

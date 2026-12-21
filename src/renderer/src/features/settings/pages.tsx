@@ -50,6 +50,7 @@ import {
 import { useShortcutsSection } from './shortcuts-section'
 import { useSshServersSection } from './ssh-servers/ssh-servers-section'
 import { useSyncSection } from './sync-section-def'
+import { BotMcpToolGrants } from './bot-mcp-tools'
 import { useSystemPermissionsSection } from './system-permissions-section'
 
 /** The rows with these ids, in this order. */
@@ -549,6 +550,14 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
           take(agents, ['agent-passwords']),
         ),
         ...part(projectConfig),
+        ...under(group('bot-mcp-tools', t('botMcpTools.group')), [
+          {
+            id: 'bot-mcp-tools',
+            setting: 'bots.mcp-tools',
+            layout: 'custom',
+            render: () => <BotMcpToolGrants />,
+          },
+        ]),
         ...here(take(browser, ['allowed-sites'])),
         ...here(part(devices)),
         ...part(artifacts, without(artifacts, ['document-project-files'])),

@@ -400,6 +400,11 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
       { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' },
       { kind: 'ssh', serverId: 'prod-1', level: 'read' },
     ]
+    // Saved as read or write (full), and a granted server as full access.
+    const saved = [
+      { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'full' },
+      { kind: 'ssh', serverId: 'prod-1', level: 'exec' },
+    ]
     // Valid flat update_bot (including an unchanged name alongside real grant/limit changes).
     const updatePromise = h.tools.call(h.caller, UPDATE_BOT, {
       bot: '@dev',
@@ -412,7 +417,7 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
     await new Promise((r) => setTimeout(r, 0))
     expect(h.asks).toHaveLength(1)
     expect(h.asks[0]?.action).toBe('update')
-    expect(h.asks[0]?.bot.grants).toEqual(grants)
+    expect(h.asks[0]?.bot.grants).toEqual(saved)
     expect(h.asks[0]?.bot.limits).toEqual({
       maxConcurrent: 5,
       maxDaily: 120,
@@ -427,7 +432,7 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
     expect(h.updateSpy).toHaveBeenCalledTimes(1)
     // Unchanged name was stripped from the change payload.
     expect(h.updateSpy.mock.calls[0]?.[1]).toEqual({
-      grants,
+      grants: saved,
       limits: {
         maxConcurrent: 5,
         maxDaily: 120,
@@ -435,7 +440,7 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
         maxUnattendedRounds: DEFAULT_BOT_LIMITS.maxUnattendedRounds,
       },
     })
-    expect(h.getBot().grants).toEqual(grants)
+    expect(h.getBot().grants).toEqual(saved)
     expect(h.getBot().limits.timeLimitMinutes).toBe(120)
 
     // Updating only roleMarkdown (even with an unchanged name) produces a role_edit card.
@@ -476,7 +481,7 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
       name: 'CI Watcher',
       handle: 'ci',
       agentId: 'codex',
-      grants: [{ kind: 'computer', hostId: null, level: 'write' }],
+      grants: [{ kind: 'computer', hostId: null, level: 'full' }],
       limits: { maxConcurrent: 2, maxDaily: 40, timeLimitMinutes: 30 },
       avatar: { kind: 'preset', preset: 'penguin', palette: 'amber' },
     })

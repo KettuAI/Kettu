@@ -24,6 +24,7 @@ import {
   type BotRequestSourceKind,
   type BotSshGrantLevel,
   type BotTemporaryGrant,
+  upgradeBotGrantLevel,
 } from './bots'
 import {
   effectiveModeOf,
@@ -343,7 +344,8 @@ export function normalizeBotGrants(grants: readonly unknown[]): BotGrant[] {
         kind: 'ssh',
         serverId: raw.serverId.trim(),
         ...(raw.name?.trim() ? { name: raw.name.trim() } : {}),
-        level: raw.level,
+        // A granted server is full access; read-only SSH grants from before become exec.
+        level: 'exec',
       }
     } else if (raw.kind === 'mcp_tool') {
       grant = {
@@ -355,8 +357,9 @@ export function normalizeBotGrants(grants: readonly unknown[]): BotGrant[] {
     } else {
       const hostId = raw.hostId === null ? null : raw.hostId.trim()
       const hostName = raw.hostName?.trim() ? { hostName: raw.hostName.trim() } : {}
+      const level = upgradeBotGrantLevel(raw.level)
       if (raw.kind === 'computer') {
-        grant = { kind: 'computer', hostId, ...hostName, level: raw.level }
+        grant = { kind: 'computer', hostId, ...hostName, level }
       } else {
         grant = {
           kind: raw.kind,
@@ -364,7 +367,7 @@ export function normalizeBotGrants(grants: readonly unknown[]): BotGrant[] {
           ...hostName,
           path: raw.path.trim(),
           ...(raw.name?.trim() ? { name: raw.name.trim() } : {}),
-          level: raw.level,
+          level,
         }
       }
     }

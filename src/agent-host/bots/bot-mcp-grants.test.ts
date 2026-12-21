@@ -873,7 +873,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       expect.objectContaining({
         kind: 'project',
         hostId: null,
-        level: 'write',
+        level: 'full',
       }),
     ])
 
@@ -1178,7 +1178,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         hostName: 'My Mac',
         path: demoRepoDir,
         name: 'demo-repo',
-        level: 'commands',
+        level: 'full',
       },
     ])
     // Symlink matched demoRepoDir via realpath and upgraded at exact level; parent folder untouched!
@@ -1190,7 +1190,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         hostName: 'My Mac',
         path: demoRepoDir,
         name: 'demo-repo',
-        level: 'write',
+        level: 'full',
       },
     ])
     // Covered by higher computer grant -> stale folder grant dropped without adding duplicate project.
@@ -1206,7 +1206,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         hostName: 'My Mac',
         path: demoRepoDir,
         name: 'demo-repo',
-        level: 'commands',
+        level: 'full',
       },
     ])
     expect(events.filter((e) => e.type === 'bot.changed')).toHaveLength(4)
@@ -1235,7 +1235,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         hostName: 'My Mac',
         path: demoRepoDir,
         name: 'demo-repo',
-        level: 'commands',
+        level: 'full',
       },
       expect.objectContaining({
         kind: 'project',
@@ -1277,7 +1277,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         hostName: 'Build Box',
         path: '/srv/demo-repo',
         name: 'demo-repo',
-        level: 'commands',
+        level: 'full',
       },
     ])
 
@@ -1302,7 +1302,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         hostName: 'My Mac',
         path: thirdDir,
         name: 'third-repo',
-        level: 'write',
+        level: 'full',
       },
     ])
 
@@ -1321,7 +1321,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       { path: fourthDir, name: 'fourth-repo', missing: true, lastOpenedAt: Date.now() },
     ])
     expect((await manager.get(botMissing.id)).grants).toEqual([
-      { kind: 'folder', hostId: null, hostName: 'My Mac', path: fourthDir, level: 'write' },
+      { kind: 'folder', hostId: null, hostName: 'My Mac', path: fourthDir, level: 'full' },
     ])
   })
 
@@ -1490,7 +1490,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     expect(inspectedExact.kind).toBe('ask')
     if (inspectedExact.kind === 'ask') {
       expect(inspectedExact.card.requestedProjectPath).toBe('/srv/demo-repo')
-      expect(inspectedExact.card.existingFolderGrantLevel).toBe('commands')
+      expect(inspectedExact.card.existingFolderGrantLevel).toBe('full')
 
       // pendingBotTargetAsks preserves existingFolderGrantLevel for Bot settings / task rows.
       const { sessions } = await createSessionHarness({ botManager: manager })
@@ -1520,7 +1520,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       sessions.botTargetAccessAsked(sid, inspectedExact.card, 60_000)
       const pending = sessions.pendingBotTargetAsks(remoteExactBot.id)
       expect(pending).toHaveLength(1)
-      expect(pending[0]?.existingFolderGrantLevel).toBe('commands')
+      expect(pending[0]?.existingFolderGrantLevel).toBe('full')
     }
 
     const inspectedParent = await manager.inspectTargetAccess({
@@ -1546,7 +1546,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       projectPaths: ['/srv/demo-repo'],
       level: 'read',
     })
-    expect(migrated.level).toBe('commands')
+    expect(migrated.level).toBe('full')
     expect((await manager.get(remoteExactBot.id)).grants).toEqual([
       {
         kind: 'project',
@@ -1554,7 +1554,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         hostName: 'Build Box',
         path: '/srv/demo-repo',
         name: 'demo-repo',
-        level: 'commands',
+        level: 'full',
       },
     ])
 
@@ -1608,7 +1608,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         hostName: 'Win Box',
         path: 'c:/work/winrepo',
         name: 'WinRepo',
-        level: 'commands',
+        level: 'full',
       },
     ])
   })
@@ -1907,7 +1907,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     const botAAfterSingle = await manager.get(botA.id)
     expect(botAAfterSingle.grants).toEqual([
       { kind: 'computer', hostId: null, level: 'full' },
-      { kind: 'project', hostId: null, path: repoB, name: 'repo-b', level: 'write' },
+      { kind: 'project', hostId: null, path: repoB, name: 'repo-b', level: 'full' },
       { kind: 'project', hostId: null, path: repoC, name: 'repo-c', level: 'read' },
       { kind: 'folder', hostId: null, path: path.join(fakeHome, 'workspace'), level: 'read' },
       {
@@ -1916,12 +1916,12 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         hostName: 'Build Box',
         path: repoA,
         name: 'repo-a',
-        level: 'commands',
+        level: 'full',
       },
     ])
     // Peer Bot's grant is untouched!
     expect((await manager.get(peerBot.id)).grants).toEqual([
-      { kind: 'project', hostId: null, path: repoA, name: 'repo-a', level: 'write' },
+      { kind: 'project', hostId: null, path: repoA, name: 'repo-a', level: 'full' },
     ])
 
     // 5c. Batch unregister with partial check + cleanupGrants: false + missing-on-disk project + unregistered path.
@@ -2113,7 +2113,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     // Only botA's standalone local repoA grant was removed; all other grants & peer Bot stay intact.
     expect((await manager.get(botA.id)).grants).toEqual([
       { kind: 'computer', hostId: null, level: 'full' },
-      { kind: 'project', hostId: null, path: repoB, name: 'retry-repo-b', level: 'write' },
+      { kind: 'project', hostId: null, path: repoB, name: 'retry-repo-b', level: 'full' },
       { kind: 'project', hostId: null, path: repoC, name: 'retry-repo-c', level: 'read' },
       { kind: 'folder', hostId: null, path: path.join(fakeHome, 'workspace'), level: 'read' },
       {
@@ -2122,11 +2122,11 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         hostName: 'Build Box',
         path: repoA,
         name: 'retry-repo-a',
-        level: 'commands',
+        level: 'full',
       },
     ])
     expect((await manager.get(peerBot.id)).grants).toEqual([
-      { kind: 'project', hostId: null, path: repoA, name: 'retry-repo-a', level: 'write' },
+      { kind: 'project', hostId: null, path: repoA, name: 'retry-repo-a', level: 'full' },
     ])
     const savedBotA = JSON.parse(
       await readFile(path.join(tmpDir, 'user-data', 'bots', botA.id, 'bot.json'), 'utf8'),
