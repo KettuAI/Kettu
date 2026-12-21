@@ -1342,6 +1342,7 @@ export class FilesService {
         return
       }
       if (depth >= this.limits.depth || entries.some((entry) => entry.name === '.git')) return
+      entries.sort((a, b) => byCodeUnit(a.name, b.name))
       for (const entry of entries) {
         if (full()) return
         if (entry.isDirectory() && !SKIPPED_DIRECTORIES.has(entry.name)) {
@@ -1349,10 +1350,14 @@ export class FilesService {
         }
       }
     }
-    for (const candidate of candidates) {
+    const orderedCandidates = sortedUnique(
+      candidates.flatMap((candidate) =>
+        candidate.endsWith('/') && candidate.length > 1 ? [candidate.slice(0, -1)] : [],
+      ),
+    )
+    for (const folder of orderedCandidates) {
       if (full()) break
-      const folder = candidate.endsWith('/') ? candidate.slice(0, -1) : ''
-      if (folder !== '') await scan(folder, folder.split('/').length)
+      await scan(folder, folder.split('/').length)
     }
     const ignored = new Set<string>()
     for (let from = 0; from < found.length; from += IGNORE_BATCH) {

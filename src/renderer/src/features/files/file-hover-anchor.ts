@@ -48,13 +48,18 @@ export function useAnchoredFileHover({
   const dragging = useFileDragStore((s) => s.dragging !== null)
   const blocked = noHover || suppressed || dragging
   const [target, setTarget] = useState<AnchoredFileHoverTarget | null>(null)
+  const [wasBlocked, setWasBlocked] = useState(blocked)
+  if (blocked !== wasBlocked) {
+    setWasBlocked(blocked)
+    if (blocked && target !== null) setTarget(null)
+  }
   const targetRef = useRef<AnchoredFileHoverTarget | null>(null)
   const openTimer = useRef<number | undefined>(undefined)
   const closeTimer = useRef<number | undefined>(undefined)
 
   useEffect(() => {
-    targetRef.current = target
-  }, [target])
+    targetRef.current = blocked ? null : target
+  }, [blocked, target])
 
   const cancelTimers = useCallback(() => {
     window.clearTimeout(openTimer.current)
@@ -63,12 +68,14 @@ export function useAnchoredFileHover({
 
   const clear = useCallback(() => {
     cancelTimers()
-    setTarget(null)
+    targetRef.current = null
+    setTarget((prev) => (prev === null ? prev : null))
   }, [cancelTimers])
 
   useEffect(() => {
     if (!blocked) return
     cancelTimers()
+    targetRef.current = null
   }, [blocked, cancelTimers])
 
   useEffect(() => () => cancelTimers(), [cancelTimers])
@@ -82,6 +89,7 @@ export function useAnchoredFileHover({
       const delay = targetRef.current ? SWITCH_DELAY_MS : FILE_HOVER_OPEN_DELAY_MS
       openTimer.current = window.setTimeout(() => {
         if (!next.element.isConnected) return
+        targetRef.current = next
         setTarget(next)
       }, delay)
     },
@@ -92,7 +100,10 @@ export function useAnchoredFileHover({
     window.clearTimeout(openTimer.current)
     if (!targetRef.current) return
     window.clearTimeout(closeTimer.current)
-    closeTimer.current = window.setTimeout(() => setTarget(null), FILE_HOVER_CLOSE_DELAY_MS)
+    closeTimer.current = window.setTimeout(() => {
+      targetRef.current = null
+      setTarget((prev) => (prev === null ? prev : null))
+    }, FILE_HOVER_CLOSE_DELAY_MS)
   }, [])
 
   const popupHandlers = useMemo(
@@ -102,7 +113,10 @@ export function useAnchoredFileHover({
       },
       onPointerLeave: () => {
         window.clearTimeout(closeTimer.current)
-        closeTimer.current = window.setTimeout(() => setTarget(null), FILE_HOVER_CLOSE_DELAY_MS)
+        closeTimer.current = window.setTimeout(() => {
+          targetRef.current = null
+          setTarget((prev) => (prev === null ? prev : null))
+        }, FILE_HOVER_CLOSE_DELAY_MS)
       },
     }),
     [],

@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -170,6 +171,7 @@ interface TreeIndex {
 // A list's folders and files, worked out once while the list lives, with what git ignores or not.
 const treeIndexes = new WeakMap<ProjectFiles, { shown?: TreeIndex; hidden?: TreeIndex }>()
 const NO_READS: Record<string, FolderRead> = {}
+const EMPTY_PATHS: readonly string[] = []
 
 /** Whether a folder lies in an ignored or partial root, so expanding it loads direct children on demand. */
 const isUnread = (index: TreeIndex, folder: string): boolean =>
@@ -354,7 +356,6 @@ export function FileTree({
     }
   }, [files, onlyPaths, projectPath, hideIgnored])
   const base = treeIndex(effectiveFiles, hideIgnored)
-  const unread = (folder: string) => isUnread(base, folder)
   const index = withOpened(base, reads)
   const isFolder = (path: string) => index.has(path)
   const dimmed = (path: string) => base.ignored.has(path) || insideAny(path, base.ignoredUnread)
@@ -382,18 +383,28 @@ export function FileTree({
   // A file opened from the conversation shows in the tree, its folders opened, and chosen.
   const [revealed, setRevealed] = useState(() => columnOf(columnKey).revealed)
   const [scrollFolder, setScrollFolder] = useState<string | null>(null)
+  const [revealTarget, setRevealTarget] = useState<{
+    kind: 'open' | 'folder' | 'focus' | null
+    seq: number
+  }>({ kind: null, seq: 0 })
   const openRelativePath = useMemo(
     () => resolveSingleRootOpenFile(projectPath, openPath),
     [projectPath, openPath],
   )
+  let nextExpanded = expanded
+  let nextReveal = revealTarget
   if (openPath !== revealed) {
     setRevealed(openPath)
     setScrollFolder(null)
     // An agent's own file or a file from another workspace root is in no folder of this tree.
     if (openRelativePath) {
-      setExpanded(new Set([...expanded, ...foldersAbove(openRelativePath)]))
+      nextExpanded = new Set([...nextExpanded, ...foldersAbove(openRelativePath)])
+      setExpanded(nextExpanded)
       setSelected(new Set([openRelativePath]))
       setAnchor(openRelativePath)
+      nextReveal = { kind: 'open', seq: nextReveal.seq + 1 }
+    } else if (nextReveal.kind === 'open' || nextReveal.kind === 'folder') {
+      nextReveal = { kind: null, seq: nextReveal.seq }
     }
   }
   // 响应文件夹定位请求：展开祖先目录与目标目录本身，高亮选中并滚动到该行。
@@ -401,39 +412,56 @@ export function FileTree({
   const [treeRevealSeq, setTreeRevealSeq] = useState(() => columnOf(columnKey).treeRevealSeq)
   if (revealRequest && revealRequest.root === projectPath && revealRequest.seq > treeRevealSeq) {
     setTreeRevealSeq(revealRequest.seq)
-    setExpanded(new Set([...expanded, ...foldersAbove(revealRequest.path), revealRequest.path]))
+    nextExpanded = new Set([
+      ...nextExpanded,
+      ...foldersAbove(revealRequest.path),
+      revealRequest.path,
+    ])
+    setExpanded(nextExpanded)
     setSelected(new Set([revealRequest.path]))
     setAnchor(revealRequest.path)
     setScrollFolder(revealRequest.path)
+    nextReveal = { kind: 'folder', seq: nextReveal.seq + 1 }
   }
   const [collapseSeen, setCollapseSeen] = useState(collapsed)
   if (collapsed !== collapseSeen) {
     setCollapseSeen(collapsed)
+    nextExpanded = NO_PATHS
     setExpanded(NO_PATHS)
     setScrollFolder(null)
+    if (nextReveal.kind === 'folder') nextReveal = { kind: null, seq: nextReveal.seq }
   }
   // A new name is typed inside its folder, which opens for it.
   const [editSeen, setEditSeen] = useState(edit)
   if (edit !== editSeen) {
     setEditSeen(edit)
     if (edit?.kind === 'new' && edit.folder !== '') {
-      setExpanded(new Set([...expanded, ...foldersAbove(`${edit.folder}/`)]))
+      nextExpanded = new Set([...nextExpanded, ...foldersAbove(`${edit.folder}/`)])
+      setExpanded(nextExpanded)
     }
   }
+  if (nextReveal !== revealTarget) setRevealTarget(nextReveal)
   const [initialScroll] = useState(() => columnOf(columnKey).scroll)
   useEffect(
     () => saveColumn(columnKey, { expanded, revealed, treeRevealSeq, selected, anchor }),
     [columnKey, expanded, revealed, treeRevealSeq, selected, anchor],
   )
-  // An ignored folder is read when it shows open, its folders above it open too.
-  const toRead = [...expanded].filter(
-    (folder) =>
-      reads[folder] === undefined &&
-      index.has(folder) &&
-      unread(folder) &&
-      foldersAbove(folder).every((above) => expanded.has(above)),
-  )
-  const toReadKey = toRead.join('\0')
+  // An ignored or partial folder is read when it shows open, its folders above it open too.
+  const toReadKey = useMemo(() => {
+    const toRead: string[] = []
+    for (const folder of expanded) {
+      if (
+        reads[folder] === undefined &&
+        index.has(folder) &&
+        isUnread(base, folder) &&
+        foldersAbove(folder).every((above) => expanded.has(above))
+      ) {
+        toRead.push(folder)
+      }
+    }
+    toRead.sort()
+    return toRead.join('\0')
+  }, [expanded, reads, index, base])
   useEffect(() => {
     if (toReadKey === '') return
     for (const folder of toReadKey.split('\0')) void readFolder(projectPath, folder)
@@ -443,14 +471,17 @@ export function FileTree({
   const clipboard = useFilesStore((s) =>
     clipboardMatchesProject(s.clipboard, projectPath, targetHostId) ? s.clipboard : null,
   )
-  const cut = useMemo(() => new Set(clipboard?.cut ? clipboard.paths : []), [clipboard])
+  const cutPaths = useMemo(() => (clipboard?.cut ? clipboard.paths : EMPTY_PATHS), [clipboard])
   const terminal = useTerminalAllowed(projectPath)
   const sessionId = panelSession(panel)
   const composerTarget = useComposerTarget(panel)
   const previews = useHtmlPreview(sessionId, projectPath)
 
   const adding = edit?.kind === 'new' ? edit : null
-  const rows = withDraft(treeRows(index, expanded), adding)
+  const rows = useMemo(
+    () => withDraft(treeRows(index, expanded), adding),
+    [index, expanded, adding],
+  )
   const openIndex = openRelativePath ? rows.findIndex((r) => r.path === openRelativePath) : -1
   const scrollFolderIndex =
     scrollFolder === null ? -1 : rows.findIndex((r) => r.path === scrollFolder)
@@ -458,6 +489,10 @@ export function FileTree({
   // The row to focus once the list shows it, after a name was typed or files moved.
   const box = useRef<HTMLDivElement>(null)
   const [focusPath, setFocusPath] = useState<string | null>(null)
+  const requestFocusPath = (path: string) => {
+    setFocusPath(path)
+    setRevealTarget((prev) => ({ kind: 'focus', seq: prev.seq + 1 }))
+  }
   useEffect(() => {
     if (focusPath === null) return
     const row = box.current?.querySelector<HTMLElement>(`[data-path="${CSS.escape(focusPath)}"]`)
@@ -466,6 +501,25 @@ export function FileTree({
     setFocusPath(null)
   }, [focusPath, rows])
   const focusIndex = focusPath === null ? -1 : rows.findIndex((r) => r.path === focusPath)
+  const activeRevealKind =
+    nextReveal.kind === 'focus' && focusPath === null ? null : nextReveal.kind
+  const scrollKey = activeRevealKind === null ? null : `${activeRevealKind}:${nextReveal.seq}`
+  const scrollTo =
+    activeRevealKind === 'focus'
+      ? focusIndex >= 0
+        ? focusIndex
+        : null
+      : activeRevealKind === 'folder'
+        ? scrollFolderIndex >= 0
+          ? scrollFolderIndex
+          : null
+        : activeRevealKind === 'open'
+          ? openIndex >= 0
+            ? openIndex
+            : null
+          : openIndex < 0
+            ? null
+            : openIndex
 
   const toggle = (folder: string, open = !expanded.has(folder)) => {
     if (open === expanded.has(folder)) return
@@ -504,6 +558,7 @@ export function FileTree({
 
   const onRowClick = (row: Line, event: MouseEvent) => {
     setScrollFolder(null)
+    setRevealTarget((prev) => (prev.kind === 'folder' ? { kind: null, seq: prev.seq } : prev))
     if (isMod(event)) {
       const next = new Set(selected)
       if (next.has(row.path)) next.delete(row.path)
@@ -610,7 +665,7 @@ export function FileTree({
     })
     setExpanded(new Set([...open, ...paths.flatMap((path) => foldersAbove(path))]))
     choose(paths)
-    setFocusPath(paths[0]!)
+    requestFocusPath(paths[0]!)
   }
 
   /** What went where when `paths` moved into `folder` and arrived as `arrived`. */
@@ -635,7 +690,7 @@ export function FileTree({
       // A long upload leaves the focus where the user went meanwhile.
       const active = document.activeElement
       if (!active || active === document.body || box.current?.contains(active)) {
-        setFocusPath(arrived[0]!)
+        requestFocusPath(arrived[0]!)
       }
     })
 
@@ -700,12 +755,12 @@ export function FileTree({
       return
     }
     if (target.kind !== 'path') {
-      setFocusPath(current.path)
+      requestFocusPath(current.path)
       return
     }
     if (await renameEntry(projectPath, current.path, target.path, targetHostId)) {
       showPaths([target.path], [{ from: current.path, to: target.path }])
-    } else setFocusPath(current.path)
+    } else requestFocusPath(current.path)
   }
 
   /** Why a typed name cannot be used, as the field says while it is typed. */
@@ -927,15 +982,8 @@ export function FileTree({
           ) : (
             <VirtualRows
               count={rows.length}
-              scrollTo={
-                focusIndex >= 0
-                  ? focusIndex
-                  : scrollFolderIndex >= 0
-                    ? scrollFolderIndex
-                    : openIndex < 0
-                      ? null
-                      : openIndex
-              }
+              scrollTo={scrollTo}
+              scrollKey={scrollKey}
               className="kp-tree__rows"
               initialScroll={initialScroll}
               onScrollTop={(scroll) => {
@@ -994,7 +1042,7 @@ export function FileTree({
                     loading={row.folder && reads[row.path]?.status === 'loading'}
                     current={row.path === openRelativePath}
                     chosen={selected.has(row.path)}
-                    cut={[...cut].some((path) => isWithin(row.path, path))}
+                    cut={cutPaths.some((path) => isWithin(row.path, path))}
                     drop={dropping !== null && dropping !== '' && isWithin(row.path, dropping)}
                     change={row.folder ? undefined : changes.get(row.path)}
                     reviewCount={row.folder ? 0 : (reviewCounts?.get(row.path) ?? 0)}
@@ -1228,17 +1276,21 @@ function TreeItem({
   onPointerDown?: () => void
   onFocus: () => void
 }) {
-  const drag = useDraggable({ id: `file:${row.path}`, data: { path: row.path } })
-  const target = useDroppable({
-    id: `into:${row.path}`,
-    data: { folder: row.folder ? row.path : folderOf(row.path) },
-  })
+  const dragData = useMemo(() => ({ path: row.path }), [row.path])
+  const dropFolder = row.folder ? row.path : folderOf(row.path)
+  const dropData = useMemo(() => ({ folder: dropFolder }), [dropFolder])
+  const { ref: dragRef } = useDraggable({ id: `file:${row.path}`, data: dragData })
+  const { ref: targetRef } = useDroppable({ id: `into:${row.path}`, data: dropData })
+  const setRefs = useCallback(
+    (element: HTMLButtonElement | null) => {
+      dragRef(element)
+      targetRef(element)
+    },
+    [dragRef, targetRef],
+  )
   return (
     <button
-      ref={(element) => {
-        drag.ref(element)
-        target.ref(element)
-      }}
+      ref={setRefs}
       type="button"
       title={row.path}
       tabIndex={tabIndex}

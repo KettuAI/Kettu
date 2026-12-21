@@ -7741,6 +7741,284 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(Object.keys(afterComplete.folderReads[largeProject] ?? {})).toEqual(['dist'])
     })
 
+    it('preserves stable tree ordering, deduplicates colliding entries, and guards folderReads races (#7011)', async () => {
+      const pathsMod = await import('@renderer/features/files/paths')
+      const filesMod = await import('./files')
+      const gitMod = await import('./git')
+
+      // 1. Deterministic ordering for case-colliding Linux filenames regardless of input permutation.
+      const orderA = pathsMod
+        .treeRows(
+          pathsMod.indexFolders(
+            ['docs/readme.md', 'docs/README.md', 'docs/Readme.md', 'docs/readme.md'],
+            ['docs/Sub', 'docs/sub', 'docs/Sub'],
+          ),
+          new Set(['docs']),
+        )
+        .map((row) => row.path)
+      const orderB = pathsMod
+        .treeRows(
+          pathsMod.indexFolders(
+            ['docs/Readme.md', 'docs/readme.md', 'docs/README.md'],
+            ['docs/sub', 'docs/Sub'],
+          ),
+          new Set(['docs']),
+        )
+        .map((row) => row.path)
+      expect(orderA).toEqual(orderB)
+      expect(orderA).toEqual([
+        'docs',
+        'docs/Sub',
+        'docs/sub',
+        'docs/README.md',
+        'docs/Readme.md',
+        'docs/readme.md',
+      ])
+
+      // 2. Duplicate/overlapping folder vs file vs externalSymlink entries never yield duplicate keys.
+      const dedupedIndex = pathsMod.indexFolders(
+        ['pkg/a.ts', 'pkg/a.ts', 'pkg/sub'],
+        ['pkg/sub'],
+        ['pkg/a.ts', 'pkg/sub', 'pkg/ext', 'pkg/ext'],
+      )
+      const dedupedRows = pathsMod.treeRows(dedupedIndex, new Set(['pkg']))
+      expect(dedupedRows.map((row) => row.path)).toEqual(['pkg', 'pkg/sub', 'pkg/ext', 'pkg/a.ts'])
+
+      const mergedReads = pathsMod.withReads(
+        pathsMod.indexFolders([], ['data/b', 'data/a']),
+        [
+          [
+            'data/b',
+            {
+              folders: ['data/b/sub', 'data/b/sub'],
+              files: ['data/b/sub', 'data/b/z.md', 'data/b/Z.md', 'data/b/z.md'],
+              externalSymlinks: ['data/b/z.md', 'data/b/link', 'data/b/link'],
+            },
+          ],
+          ['data/a', { folders: [], files: ['data/a/file.md'] }],
+        ],
+        () => true,
+      )
+      const mergedRows = pathsMod.treeRows(mergedReads, new Set(['data', 'data/a', 'data/b']))
+      expect(mergedRows.map((row) => row.path)).toEqual([
+        'data',
+        'data/a',
+        'data/a/file.md',
+        'data/b',
+        'data/b/sub',
+        'data/b/link',
+        'data/b/Z.md',
+        'data/b/z.md',
+      ])
+
+      // 3. Unchanged refresh preserves both byProject and folderReads reference identity, and
+      // concurrent readProjectFolder opens / newer reads survive in-flight readFoldersAgain.
+      const project = `kettu-host:${REMOTE_HOST}:/srv/large-workspace`
+      const slowRefreshData = deferred<{
+        files: string[]
+        folders: string[]
+        truncated: boolean
+      }>()
+      let dataReadCalls = 0
+
+      hostMock.mockImplementation(
+        (method: string, params?: { projectPath?: string; path?: string }) => {
+          if (method === 'files.list' && params?.projectPath === project) {
+            return Promise.resolve({
+              paths: ['README.md'],
+              folders: [],
+              ignored: [],
+              ignoredFolders: [],
+              partialFolders: ['data', 'archive'],
+              truncated: true,
+            })
+          }
+          if (method === 'files.listFolder' && params?.projectPath === project) {
+            if (params.path === 'data') {
+              dataReadCalls++
+              if (dataReadCalls === 1) {
+                return Promise.resolve({
+                  files: ['data/a.md'],
+                  folders: [],
+                  truncated: false,
+                })
+              }
+              if (dataReadCalls === 2) {
+                // Slow readFoldersAgain response returning stale v1 list.
+                return slowRefreshData.promise
+              }
+              // Explicit user re-read returning newer v2 list while readFoldersAgain is in flight.
+              return Promise.resolve({
+                files: ['data/a.md', 'data/b.md'],
+                folders: [],
+                truncated: false,
+              })
+            }
+            if (params.path === 'archive') {
+              return Promise.resolve({
+                files: ['archive/issue-1.md'],
+                folders: [],
+                truncated: false,
+              })
+            }
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      await filesMod.loadFiles(project)
+      await filesMod.readProjectFolder(project, 'data')
+      const filesSnap1 = filesMod.useFilesStore.getState().byProject[project]
+      const readsSnap1 = filesMod.useFilesStore.getState().folderReads[project]
+
+      // Start background loadFiles -> readFoldersAgain('data') which stalls over LAN.
+      const slowLoad = filesMod.loadFiles(project)
+      await flushMicrotasks()
+
+      // While readFoldersAgain('data') is in flight, the user opens 'archive' AND re-reads 'data'.
+      await filesMod.readProjectFolder(project, 'archive')
+      await filesMod.readProjectFolder(project, 'data')
+      expect(filesMod.useFilesStore.getState().folderReads[project]?.archive).toMatchObject({
+        status: 'read',
+        files: ['archive/issue-1.md'],
+      })
+      expect(filesMod.useFilesStore.getState().folderReads[project]?.data).toMatchObject({
+        status: 'read',
+        files: ['data/a.md', 'data/b.md'],
+      })
+
+      // Now the stale readFoldersAgain('data') resolves: it must NOT delete 'archive' or overwrite 'data'.
+      slowRefreshData.resolve({ files: ['data/a.md'], folders: [], truncated: false })
+      await slowLoad
+      expect(filesMod.useFilesStore.getState().byProject[project]).toBe(filesSnap1)
+      expect(filesMod.useFilesStore.getState().folderReads[project]?.archive).toMatchObject({
+        status: 'read',
+        files: ['archive/issue-1.md'],
+      })
+      expect(filesMod.useFilesStore.getState().folderReads[project]?.data).toMatchObject({
+        status: 'read',
+        files: ['data/a.md', 'data/b.md'],
+      })
+
+      // Another unchanged refresh preserves exact folderReads identity (no re-render churn).
+      const readsAfterRace = filesMod.useFilesStore.getState().folderReads[project]
+      expect(readsAfterRace).not.toBe(readsSnap1)
+      await filesMod.loadFiles(project)
+      expect(filesMod.useFilesStore.getState().folderReads[project]).toBe(readsAfterRace)
+
+      // 4. filesChanged bursts coalesce into a single scan, and metadata-only git status updates
+      // never trigger redundant files.list refreshes while real working-tree changes do.
+      vi.useFakeTimers()
+      try {
+        let listCalls = 0
+        hostMock.mockImplementation((method: string, params?: { projectPath?: string }) => {
+          if (method === 'files.list' && params?.projectPath === project) {
+            listCalls++
+            return Promise.resolve({
+              paths: ['README.md'],
+              folders: [],
+              ignored: [],
+              ignoredFolders: [],
+              partialFolders: ['data', 'archive'],
+              truncated: true,
+            })
+          }
+          if (method === 'files.listFolder') {
+            return Promise.resolve({ files: [], folders: [], truncated: false })
+          }
+          return Promise.resolve(undefined)
+        })
+
+        const stopWatch = filesMod.watchFiles(project)
+        await flushMicrotasks()
+        listCalls = 0
+
+        // Burst of 5 filesChanged events coalesces into 1 files.list call.
+        for (let i = 0; i < 5; i++) filesMod.filesChanged(project)
+        await vi.advanceTimersByTimeAsync(100)
+        expect(listCalls).toBe(1)
+
+        // Baseline git status + metadata-only updates (updatedAt/lastFetchedAt/upstream/stale)
+        // trigger 0 files.list calls.
+        const makeGitStatus = (
+          overrides: Partial<import('@shared/git').GitStatus> = {},
+        ): import('@shared/git').GitStatus => ({
+          projectPath: project,
+          repo: { root: project, gitDir: `${project}/.git` },
+          head: { branch: 'main', oid: '111111', detached: false },
+          upstream: { name: 'origin/main', ahead: 0, behind: 0 },
+          base: null,
+          changes: {
+            staged: 0,
+            unstaged: 0,
+            untracked: 0,
+            untrackedExact: true,
+            conflicted: 0,
+            insertions: 0,
+            deletions: 0,
+          },
+          operation: null,
+          commits: [],
+          remote: null,
+          defaultBranch: 'main',
+          push: null,
+          lastFetchedAt: 1000,
+          updatedAt: 1000,
+          stale: false,
+          ...overrides,
+        })
+
+        listCalls = 0
+        gitMod.receiveGitStatus(makeGitStatus({ updatedAt: 1000 }))
+        gitMod.receiveGitStatus(
+          makeGitStatus({
+            updatedAt: 2000,
+            lastFetchedAt: 2000,
+            upstream: { name: 'origin/main', ahead: 0, behind: 3 },
+          }),
+        )
+        gitMod.receiveGitStatus(
+          makeGitStatus({
+            updatedAt: 3000,
+            stale: true,
+            changes: {
+              staged: 0,
+              unstaged: 2,
+              untracked: 0,
+              untrackedExact: true,
+              conflicted: 0,
+              insertions: 4,
+              deletions: 1,
+            },
+          }),
+        )
+        await vi.advanceTimersByTimeAsync(500)
+        expect(listCalls).toBe(0)
+
+        // An actual working-tree change schedules a coalesced refresh.
+        gitMod.receiveGitStatus(
+          makeGitStatus({
+            updatedAt: 4000,
+            changes: {
+              staged: 0,
+              unstaged: 1,
+              untracked: 0,
+              untrackedExact: true,
+              conflicted: 0,
+              insertions: 1,
+              deletions: 0,
+            },
+          }),
+        )
+        await vi.advanceTimersByTimeAsync(400)
+        expect(listCalls).toBe(1)
+
+        stopWatch()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('sessionWorkspaceRoots includes session folders and multi-repo worktree roots without leaking main checkout', async () => {
       const { sessionWorkspaceRoots } = await import('@renderer/features/files/multi-root')
       const remotePrimary = `kettu-host:${REMOTE_HOST}:/Users/dev/a`

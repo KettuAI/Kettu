@@ -1781,3 +1781,77 @@ export function resolveHostBrowserCloseAttempt(
   }
   return attempt.dirty ? 'guard-unsaved' : 'close'
 }
+
+export interface GitStatusWorkingTreeSnapshot {
+  readonly repo: { readonly root: string; readonly gitDir: string } | null
+  readonly head: {
+    readonly branch: string | null
+    readonly oid: string | null
+    readonly detached: boolean
+  }
+  readonly changes: {
+    readonly staged: number
+    readonly unstaged: number
+    readonly untracked: number
+    readonly untrackedExact?: boolean
+    readonly conflicted: number
+    readonly insertions: number
+    readonly deletions: number
+  }
+  readonly operation: {
+    readonly kind: string
+    readonly step?: readonly [number, number]
+  } | null
+  readonly stale: boolean
+}
+
+/**
+ * Whether a `GitStatus` update reflects a working-tree change that warrants refreshing cached
+ * project file listings and open file/diff views. Ignores initial baseline snapshots, stale
+ * error-fallback snapshots, and metadata-only refreshes (such as `updatedAt`, `lastFetchedAt`,
+ * `upstream` ahead/behind counts, or remote metadata) so idle or polling git updates do not
+ * trigger redundant remote file-list scans.
+ */
+export function shouldRefreshFilesForGitStatus(
+  previous: GitStatusWorkingTreeSnapshot | undefined,
+  next: GitStatusWorkingTreeSnapshot,
+): boolean {
+  if (!previous || previous === next || next.stale) return false
+  if ((previous.repo === null) !== (next.repo === null)) return true
+  if (
+    previous.repo &&
+    next.repo &&
+    (previous.repo.root !== next.repo.root || previous.repo.gitDir !== next.repo.gitDir)
+  ) {
+    return true
+  }
+  if (
+    previous.head.branch !== next.head.branch ||
+    previous.head.oid !== next.head.oid ||
+    previous.head.detached !== next.head.detached
+  ) {
+    return true
+  }
+  if (
+    previous.changes.staged !== next.changes.staged ||
+    previous.changes.unstaged !== next.changes.unstaged ||
+    previous.changes.untracked !== next.changes.untracked ||
+    previous.changes.untrackedExact !== next.changes.untrackedExact ||
+    previous.changes.conflicted !== next.changes.conflicted ||
+    previous.changes.insertions !== next.changes.insertions ||
+    previous.changes.deletions !== next.changes.deletions
+  ) {
+    return true
+  }
+  if ((previous.operation === null) !== (next.operation === null)) return true
+  if (
+    previous.operation &&
+    next.operation &&
+    (previous.operation.kind !== next.operation.kind ||
+      previous.operation.step?.[0] !== next.operation.step?.[0] ||
+      previous.operation.step?.[1] !== next.operation.step?.[1])
+  ) {
+    return true
+  }
+  return false
+}

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   ArrowRight01Icon,
   AtIcon,
@@ -147,8 +148,15 @@ function buildRootIndex(files: ProjectFiles, hideIgnored: boolean): RootTreeInde
   return index
 }
 
+const openedIndexes = new WeakMap<
+  RootTreeIndex,
+  { reads: Record<string, FolderRead>; folders: Map<string, Folder> }
+>()
+
 function applyReads(index: RootTreeIndex, reads: Record<string, FolderRead>): Map<string, Folder> {
   if (index.ignoredUnread.size === 0 && index.partialUnread.size === 0) return index.folders
+  const cached = openedIndexes.get(index)
+  if (cached?.reads === reads) return cached.folders
   const opened = Object.entries(reads).flatMap(([folder, read]) =>
     read.status === 'read'
       ? [
@@ -163,9 +171,12 @@ function applyReads(index: RootTreeIndex, reads: Record<string, FolderRead>): Ma
         ]
       : [],
   )
-  return opened.length === 0
-    ? index.folders
-    : withReads(index.folders, opened, (folder) => isUnread(index, folder))
+  const folders =
+    opened.length === 0
+      ? index.folders
+      : withReads(index.folders, opened, (folder) => isUnread(index, folder))
+  openedIndexes.set(index, { reads, folders })
+  return folders
 }
 
 async function readLazyFolder(rootPath: string, folder: string): Promise<void> {
@@ -231,8 +242,20 @@ export function MultiRootFileTree({
 }) {
   const { t } = useTranslation(['files', 'common', 'composer'])
   const hideIgnored = useFilesStore((s) => s.hideIgnored)
-  const byProject = useFilesStore((s) => s.byProject)
-  const folderReads = useFilesStore((s) => s.folderReads)
+  const byProject = useFilesStore(
+    useShallow((s) => {
+      const scoped: Record<string, ProjectFiles | undefined> = {}
+      for (const root of roots) scoped[root.path] = s.byProject[root.path]
+      return scoped
+    }),
+  )
+  const folderReads = useFilesStore(
+    useShallow((s) => {
+      const scoped: Record<string, Record<string, FolderRead> | undefined> = {}
+      for (const root of roots) scoped[root.path] = s.folderReads[root.path]
+      return scoped
+    }),
+  )
   const terminal = useTerminalAllowed(projectPath)
   const composerTarget = useComposerTarget(panel)
 
@@ -244,6 +267,10 @@ export function MultiRootFileTree({
   )
   const [revealed, setRevealed] = useState(() => columnOf(columnKey).revealed)
   const [scrollFolderKey, setScrollFolderKey] = useState<string | null>(null)
+  const [revealTarget, setRevealTarget] = useState<{
+    kind: 'open' | 'folder' | null
+    seq: number
+  }>({ kind: null, seq: 0 })
   const openTarget = useMemo(
     () => resolveMultiRootOpenFile(projectPath, openPath, roots),
     [projectPath, openPath, roots],
@@ -254,12 +281,16 @@ export function MultiRootFileTree({
     openTarget,
   )
   let nextExpanded = expanded
+  let nextReveal = revealTarget
   if (openReveal.changed) {
     nextExpanded = openReveal.expanded
     setRevealed(openReveal.revealed)
     setScrollFolderKey(openReveal.scrollFolderKey)
     if (openReveal.expanded !== expanded) setExpanded(openReveal.expanded)
     if (openReveal.selected !== selected) setSelected(openReveal.selected)
+    nextReveal = openTarget
+      ? { kind: 'open', seq: nextReveal.seq + 1 }
+      : { kind: null, seq: nextReveal.seq }
   }
   // Reveal requested folder inside the matching workspace root, expanding root and ancestors.
   const revealRequest = useFilesStore((s) => s.revealedFolder[panel])
@@ -270,18 +301,16 @@ export function MultiRootFileTree({
   if (revealRequest && revealTargetRoot && revealRequest.seq > treeRevealSeq) {
     const targetKey = entryKey(revealTargetRoot.path, revealRequest.path)
     setTreeRevealSeq(revealRequest.seq)
-    setExpanded(
-      new Set([
-        ...nextExpanded,
-        rootKey(revealTargetRoot.path),
-        ...foldersAbove(revealRequest.path).map((folder) =>
-          entryKey(revealTargetRoot.path, folder),
-        ),
-        targetKey,
-      ]),
-    )
+    nextExpanded = new Set([
+      ...nextExpanded,
+      rootKey(revealTargetRoot.path),
+      ...foldersAbove(revealRequest.path).map((folder) => entryKey(revealTargetRoot.path, folder)),
+      targetKey,
+    ])
+    setExpanded(nextExpanded)
     setSelected(targetKey)
     setScrollFolderKey(targetKey)
+    nextReveal = { kind: 'folder', seq: nextReveal.seq + 1 }
   }
   useEffect(() => {
     if (openTarget && expanded.has(openTarget.rootKey) && !byProject[openTarget.rootPath]) {
@@ -296,7 +325,9 @@ export function MultiRootFileTree({
     setCollapseSeen(collapsed)
     setExpanded(NO_PATHS)
     setScrollFolderKey(null)
+    if (nextReveal.kind === 'folder') nextReveal = { kind: null, seq: nextReveal.seq }
   }
+  if (nextReveal !== revealTarget) setRevealTarget(nextReveal)
 
   const [initialScroll] = useState(() => columnOf(columnKey).scroll)
   useEffect(() => {
@@ -336,13 +367,24 @@ export function MultiRootFileTree({
     return list
   }, [roots, expanded, byProject, hideIgnored, folderReads])
 
-  const pendingKey = pendingReads.map((item) => `${item.rootPath}\0${item.folder}`).join('\n')
+  const pendingKey = useMemo(
+    () =>
+      pendingReads.length === 0
+        ? ''
+        : JSON.stringify(
+            pendingReads
+              .map((item) => [item.rootPath, item.folder] as const)
+              .sort(([ra, fa], [rb, fb]) =>
+                ra !== rb ? (ra < rb ? -1 : 1) : fa < fb ? -1 : fa > fb ? 1 : 0,
+              ),
+          ),
+    [pendingReads],
+  )
   useEffect(() => {
     if (!pendingKey) return
-    for (const item of pendingReads) {
-      void readLazyFolder(item.rootPath, item.folder)
+    for (const [rootPath, folder] of JSON.parse(pendingKey) as [string, string][]) {
+      void readLazyFolder(rootPath, folder)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingKey])
 
   const rows = useMemo<MultiRow[]>(() => {
@@ -410,10 +452,22 @@ export function MultiRootFileTree({
   const [externalNoticeOpen, setExternalNoticeOpen] = useState(false)
 
   const openKey = openTarget?.entryKey ?? null
-  const { scrollTo } = resolveMultiRootScrollTarget(rows, openKey, scrollFolderKey)
+  const scrollTarget = resolveMultiRootScrollTarget(rows, openKey, scrollFolderKey)
+  const scrollKey = nextReveal.kind === null ? null : `${nextReveal.kind}:${nextReveal.seq}`
+  const scrollTo =
+    nextReveal.kind === 'folder'
+      ? scrollTarget.scrollFolderIndex >= 0
+        ? scrollTarget.scrollFolderIndex
+        : null
+      : nextReveal.kind === 'open'
+        ? scrollTarget.openIndex >= 0
+          ? scrollTarget.openIndex
+          : null
+        : scrollTarget.scrollTo
 
   const toggleRoot = (root: WorkspaceRoot, open = !expanded.has(rootKey(root.path))) => {
     setScrollFolderKey(null)
+    setRevealTarget((prev) => (prev.kind === 'folder' ? { kind: null, seq: prev.seq } : prev))
     const key = rootKey(root.path)
     if (open && !byProject[root.path]) void loadFiles(root.path)
     setExpanded((current) => {
@@ -430,6 +484,7 @@ export function MultiRootFileTree({
     open = !expanded.has(entryKey(root.path, folder)),
   ) => {
     setScrollFolderKey(null)
+    setRevealTarget((prev) => (prev.kind === 'folder' ? { kind: null, seq: prev.seq } : prev))
     const key = entryKey(root.path, folder)
     const reads = folderReads[root.path] ?? NO_READS
     if (open && reads[folder]?.status === 'failed') void readLazyFolder(root.path, folder)
@@ -522,6 +577,7 @@ export function MultiRootFileTree({
         <VirtualRows
           count={rows.length}
           scrollTo={scrollTo}
+          scrollKey={scrollKey}
           className="kp-tree__rows"
           initialScroll={initialScroll}
           onScrollTop={(scroll) => {
