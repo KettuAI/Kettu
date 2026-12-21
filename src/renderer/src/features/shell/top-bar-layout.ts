@@ -53,10 +53,12 @@ let cornerInsetThemeVersion = 0
 let cornerInsetThemeSubscribed = false
 const cornerInsetCache = new Map<string, number>()
 
-function cornerInsetEnvKey(): string {
+function cornerInsetEnvKey(bar: Element): string {
   if (typeof document === 'undefined') return ''
   const root = document.documentElement
   const phone = typeof window !== 'undefined' && window.innerWidth <= 719 ? '1' : '0'
+  const narrow = typeof window !== 'undefined' && window.innerWidth <= 759 ? '1' : '0'
+  const sidebarStyle = bar.closest('.ui-as-app')?.getAttribute('data-sidebar-style') ?? ''
   return [
     root.style.getPropertyValue('--zoom'),
     root.hasAttribute('data-installed-theme') ? '1' : '0',
@@ -65,6 +67,8 @@ function cornerInsetEnvKey(): string {
     root.getAttribute('data-client') ?? '',
     root.hasAttribute('data-fullscreen') ? '1' : '0',
     phone,
+    narrow,
+    sidebarStyle,
     String(cornerInsetThemeVersion),
   ].join('|')
 }
@@ -79,7 +83,7 @@ function defaultReadPaddingLeft(bar: TopBarElementLike): number {
         cornerInsetCache.clear()
       })
     }
-    const key = cornerInsetEnvKey()
+    const key = cornerInsetEnvKey(bar)
     const cached = cornerInsetCache.get(key)
     if (cached !== undefined) return cached
     const measured = Number.parseFloat(getComputedStyle(bar).paddingLeft) || 0

@@ -315,6 +315,7 @@ import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import {
   appFocused,
   applyAlwaysOnTop,
+  applySidebarStyle,
   applyTheme,
   applyWindowTheme,
   applyZoom,
@@ -478,6 +479,7 @@ async function start(): Promise<void> {
   })
   applyTheme(settings.get().appearance.theme)
   applyZoom(settings.get().appearance.zoom)
+  applySidebarStyle(settings.get().appearance.sidebarStyle)
   applyAlwaysOnTop(settings.get().appearance.alwaysOnTop)
   let browserSessionForProxyAuth: Electron.Session | null = null
   const proxyAuth = new CustomProxyAuthHandler({
@@ -3369,6 +3371,7 @@ async function start(): Promise<void> {
       tray.setAppearance(next.appearance)
       applyTheme(next.appearance.theme)
       applyZoom(next.appearance.zoom)
+      applySidebarStyle(next.appearance.sidebarStyle)
       applyAlwaysOnTop(next.appearance.alwaysOnTop)
       syncAlwaysOnTopMenu(next.appearance.alwaysOnTop)
       themes.choose(next.appearance.colorTheme)

@@ -46,6 +46,14 @@
   "activityBar": {
     "navLabel": "Pages",
     "resumeDraft": "Resume draft",
+    "sessions": {
+      "label": "Sessions",
+      "backTo": "Back to {{title}}",
+      "showList": "Show session list",
+      "hideList": "Hide session list",
+      "showListWaiting_one": "Show session list · {{count}} needs you",
+      "showListWaiting_other": "Show session list · {{count}} need you"
+    },
     "hideFromBar": "Hide from Activity bar",
     "pagesInBar": "Pages in Activity bar",
     "switchToClassic": "Switch to Classic sidebar",

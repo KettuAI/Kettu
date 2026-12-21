@@ -46,6 +46,7 @@ import {
   type ActivityViewHeightsMap,
   type ActivityViewId,
 } from '@shared/sidebar-activity-layout'
+import type { LastViewedSessionTarget } from '@shared/sidebar-activity-signals'
 import {
   hasActiveSidebarViewOptions,
   readActiveSessionsFirst,
@@ -101,6 +102,7 @@ import {
 } from '@renderer/features/session/composer/drafts'
 import { draftAttachments } from '@renderer/stores/attachments'
 import { isFolderMissing, useProjectsStore } from '@renderer/stores/projects'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { getReenterableRemoteDesktopSession } from '@renderer/stores/remote-desktop-sessions'
 import type { RoutineExampleId } from '@renderer/features/routines/examples'
 import type { RoutineDuplicateDraft } from '@renderer/features/routines/model'
@@ -463,6 +465,8 @@ interface ViewStore {
   }
   projectPath: string | null
   main: MainView
+  /** Most recently viewed regular session or Bot conversation for Activity bar Sessions return (not persisted). */
+  lastViewedSession: LastViewedSessionTarget | null
   /** Columns of panes, and the pane in focus; the pane's view mirrors `main`. */
   layout: Layout
   /** The panes the split has room to show, as it measures its box. */
@@ -668,6 +672,7 @@ export const useViewStore = create<ViewStore>()(() => ({
   sidebarResetSeq: { overview: 0, usage: 0, routines: 0, artifacts: 0 },
   projectPath: saved.projectPath ?? null,
   main: { kind: 'launch' },
+  lastViewedSession: null,
   layout: readLayout(saved.layout) ?? createLayout(),
   visiblePanes: [],
   settings: { open: false, section: null, item: null },
@@ -1096,6 +1101,45 @@ useViewStore.subscribe((state, previous) => {
 
 useViewStore.subscribe((state, previous) => {
   if (!state.sidebarDrawer && previous.sidebarDrawer) armStopGuard()
+})
+
+useViewStore.subscribe((state, previous) => {
+  if (state.main === previous.main) return
+  let next: LastViewedSessionTarget | null = null
+  if (state.main.kind === 'bot') {
+    next = { kind: 'bot', botId: state.main.botId }
+  } else if (state.main.kind === 'bot-edit' && state.main.botId !== null) {
+    next = { kind: 'bot', botId: state.main.botId }
+  } else if (state.main.kind === 'session') {
+    const summary = useSessionsStore.getState().byId[state.main.sessionId]
+    if (summary?.origin === 'routine') return
+    if (summary?.origin === 'bot_main' && summary.archivedAt === null && summary.bot?.botId) {
+      next = { kind: 'bot', botId: summary.bot.botId }
+    } else {
+      const focused = focusedPane(state.layout).view
+      const projectPath =
+        summary?.projectPath ??
+        (focused.kind === 'session' && focused.sessionId === state.main.sessionId
+          ? focused.projectPath
+          : (state.projectPath ?? ''))
+      next = { kind: 'session', sessionId: state.main.sessionId, projectPath }
+    }
+  }
+  if (!next) return
+  const current = state.lastViewedSession
+  if (
+    current &&
+    current.kind === next.kind &&
+    (current.kind === 'bot'
+      ? current.botId === (next as Extract<LastViewedSessionTarget, { kind: 'bot' }>).botId
+      : current.sessionId ===
+          (next as Extract<LastViewedSessionTarget, { kind: 'session' }>).sessionId &&
+        current.projectPath ===
+          (next as Extract<LastViewedSessionTarget, { kind: 'session' }>).projectPath)
+  ) {
+    return
+  }
+  useViewStore.setState({ lastViewedSession: next })
 })
 
 useViewStore.subscribe((state, previous) => {
@@ -3758,6 +3802,18 @@ export function toggleSidebar(): void {
   if (window.matchMedia(NARROW_WINDOW).matches)
     useViewStore.setState((s) => ({ sidebarDrawer: !s.sidebarDrawer }))
   else useViewStore.setState((s) => ({ sidebarCollapsed: !s.sidebarCollapsed }))
+}
+
+/** Explicitly opens or collapses the sidebar panel (or narrow drawer) to a target state. */
+export function setSidebarPanelOpen(open: boolean): void {
+  if (window.matchMedia(NARROW_WINDOW).matches) {
+    useViewStore.setState((s) => (s.sidebarDrawer === open ? s : { sidebarDrawer: open }))
+    return
+  }
+  const collapsed = !open
+  useViewStore.setState((s) =>
+    s.sidebarCollapsed === collapsed ? s : { sidebarCollapsed: collapsed },
+  )
 }
 
 /** Shows the shortcuts dialog, or closes it. */
