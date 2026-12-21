@@ -3146,6 +3146,12 @@
 .ks-answered__end {
   height: 10px;
 }
+.ks-answered__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 10px 0 42px;
+}
 
 /* Approval Card (plan, elicitation, workflow suggestion, setup, Bot channel reply): drop the outer
    gray tray so only a single clean neutral surface card remains. */
@@ -6559,6 +6565,45 @@
   font-size: var(--ui-size);
   line-height: 1.55;
   color: var(--thread-ink);
+}
+/* An agent's publish, filled in: the card only opens the publish page. */
+.ks-pub-ready {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: 12px 14px;
+  border-radius: var(--radius-code);
+  background: var(--bg-code-block);
+  box-shadow: var(--code-block-ring);
+  font-size: var(--ui-size);
+  line-height: 20px;
+}
+.ks-pub-ready__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--thread-ink);
+}
+.ks-pub-ready__title {
+  font-weight: 500;
+}
+.ks-pub-ready__by {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--thread-muted);
+}
+.ks-pub-ready__text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--thread-muted);
+}
+.ks-pub-ready__acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 .ks-pub-line {
   display: flex;

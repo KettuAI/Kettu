@@ -2533,6 +2533,20 @@
     }
   },
   "marketPublish": {
+    "auto": {
+      "note": "完全访问，没有等你确认",
+      "handle": "作者名定为 @{{handle}}（以后不能改）",
+      "item": "打开条目",
+      "page": "打开发布页",
+      "published": "打开「发布」"
+    },
+    "ready": {
+      "title": "填好了，去看一下",
+      "version": "{{name}} {{version}} 填好了，去看一下",
+      "text": "智能体把条目填好了。打开发布页，看看别人会看到什么，想改的就地改，在那里发布。",
+      "old": "这张卡片来自旧版 Kettu，请到「市场 › 发布」里找它。",
+      "look": "去看一下"
+    },
     "kind": {
       "skill": "Skill",
       "plugin": "插件",
@@ -2543,6 +2557,7 @@
       "avatar-pack": "Bot 头像包"
     },
     "visibility": {
+      "link": "有链接的人",
       "public": "所有人",
       "private": "只有我",
       "unlisted": "已下架"

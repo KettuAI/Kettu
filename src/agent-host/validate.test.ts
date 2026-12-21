@@ -803,6 +803,88 @@ describe('createValidators', () => {
       id,
       change: { name: 'Changelog writer', description: 'One line.', about: '' },
     })
+    // The listing's own fields beyond its text: two categories at most, an SPDX license and an
+    // https homepage, examples and screenshots by hash.
+    expect(
+      update({
+        categories: ['development', 'documents'],
+        license: 'MIT',
+        homepage: 'https://example.com/pr',
+        examples: ['Write the PR description'],
+        screenshots: ['b'.repeat(64)],
+      }).change,
+    ).toEqual({
+      categories: ['development', 'documents'],
+      license: 'MIT',
+      homepage: 'https://example.com/pr',
+      examples: ['Write the PR description'],
+      screenshots: ['b'.repeat(64)],
+    })
+    rejects(() => update({ categories: ['a', 'b', 'c'] }))
+    rejects(() => update({ homepage: 'http://example.com' }))
+    rejects(() => update({ license: 'not a license!' }))
+    rejects(() => update({ screenshots: ['nope'] }))
+    // One language's text, written at once: only the parts given, each within its limit.
+    const text = (given: unknown, locale = 'zh-CN') =>
+      posix['market.writeListingText']({ id, locale, text: given })
+    expect(text({ description: '按改动写 PR 描述。', other: 1 })).toEqual({
+      id,
+      locale: 'zh-CN',
+      text: { description: '按改动写 PR 描述。' },
+    })
+    expect(text({ confirm: true }).text).toEqual({ confirm: true })
+    expect(text({ readme: null, examples: ['Write the PR'] }).text).toEqual({
+      readme: null,
+      examples: ['Write the PR'],
+    })
+    rejects(() => text({}))
+    rejects(() => text({ confirm: false }))
+    rejects(() => text({ examples: Array.from({ length: 7 }, () => 'x') }))
+    rejects(() => text({ name: 'x' }, 'zh CN'))
+
+    // A screenshot goes up as base64 of one of the image types, and comes back only from a
+    // listing's own screenshot address.
+    const upload = (given: Record<string, unknown>) =>
+      posix['market.uploadScreenshot']({ id, type: 'image/png', data: 'iVBORw0KGgo=', ...given })
+    expect(upload({})).toEqual({ id, type: 'image/png', data: 'iVBORw0KGgo=' })
+    rejects(() => upload({ type: 'image/svg+xml' }))
+    rejects(() => upload({ data: 'not base64!' }))
+    rejects(() => upload({ data: 'A'.repeat(3_000_000) }))
+    const sha = 'a'.repeat(64)
+    const shot = (url: string) =>
+      posix['market.screenshot']({ shot: { url, sha256: sha, type: 'image/webp' } })
+    expect(shot(`/api/v1/marketplace/listings/${id}/screenshots/${sha}`).shot.sha256).toBe(sha)
+    rejects(() => shot(`https://example.com/${sha}`))
+    rejects(() => shot(`/api/v1/marketplace/listings/${id}/screenshots/../icon`))
+
+    // The publish page's edits, kept with the folder's draft.
+    const edits = {
+      language: 'en',
+      name: 'PR description',
+      description: 'Writes PR descriptions.',
+      locales: {},
+      about: null,
+      categories: ['development'],
+      notes: null,
+      visibility: 'link',
+      updatedAt: 1,
+    }
+    const save = (given: Record<string, unknown>) =>
+      posix['market.saveDraftEdits']({
+        path: '/home/me/skill',
+        listingId: null,
+        manifest: { slug: 'pr', name: 'pr', kind: 'skill', description: 'PR.', version: '1.0.0' },
+        edits,
+        ...given,
+      })
+    expect(save({})).toMatchObject({ path: '/home/me/skill', listingId: null, edits })
+    rejects(() => save({ path: 'relative' }))
+    rejects(() => save({ edits: { name: 'no language' } }))
+    rejects(() => save({ manifest: { slug: 'pr', name: 'pr', kind: 'nope', version: '1.0.0' } }))
+    rejects(() => save({ listingId: '../x' }))
+
+    // Anyone with the link is its own value; unlisted stays a listing its publisher took out.
+    expect(update({ visibility: 'link' })).toEqual({ id, change: { visibility: 'link' } })
     rejects(() => update({}))
     rejects(() => update({ visibility: 'everyone' }))
     rejects(() => update({ name: '' }))
@@ -820,6 +902,12 @@ describe('createValidators', () => {
     rejects(() => update({ description: '写'.repeat(31) }))
     rejects(() => update({ description: '\u{1F600}'.repeat(31) }))
     rejects(() => update({ about: 'x'.repeat(4001) }))
+    expect(update({ category: null, locales: { 'zh-CN': { name: '日志', x: 1 } } })).toEqual({
+      id,
+      change: { category: null, locales: { 'zh-CN': { name: '日志' } } },
+    })
+    rejects(() => update({ category: 'Not a slug' }))
+    rejects(() => update({ locales: { '../en': { name: 'x' } } }))
   })
 
   it('takes only an absolute folder and a publish card’s own answers to publish from a folder', () => {
@@ -861,10 +949,101 @@ describe('createValidators', () => {
     rejects(() => publish({ listing: { name: 'x'.repeat(81) } }))
     rejects(() => publish({ listing: { about: 'x'.repeat(4001) } }))
     rejects(() => publish({ listing: 'name' }))
+    // Other languages and the category, as the service takes them.
+    expect(
+      publish({
+        listing: {
+          category: 'development',
+          locales: { 'zh-CN': { name: '日志', description: '写日志。' }, ja: {} },
+        },
+      }),
+    ).toEqual({
+      path: '/home/me/skill',
+      listing: {
+        category: 'development',
+        locales: { 'zh-CN': { name: '日志', description: '写日志。' } },
+      },
+    })
+    rejects(() => publish({ listing: { category: '-dev' } }))
+    rejects(() => publish({ listing: { locales: { 'en us': { name: 'x' } } } }))
+    rejects(() => publish({ listing: { locales: { en: { description: 'x'.repeat(61) } } } }))
+    rejects(() => publish({ listing: { locales: { en: { name: 'a\nb' } } } }))
+    rejects(() =>
+      publish({
+        listing: {
+          locales: Object.fromEntries(
+            Array.from({ length: 13 }, (_, i) => [`x${'abcdefghijklm'[i]}`, { name: 'x' }]),
+          ),
+        },
+      }),
+    )
+    expect(publish({ visibility: 'link' })).toMatchObject({ visibility: 'link' })
     rejects(() => publish({ visibility: 'unlisted' }))
     rejects(() => publish({ notes: 'x'.repeat(4001) }))
     rejects(() => publish({ handle: 'Not A Handle' }))
     rejects(() => posix['market.publishFolder']({ path: 'relative' }))
+
+    // The publish page answers an agent's card with the listing's text.
+    expect(
+      posix['market.answerPublish']({
+        sessionId: 's1',
+        entryId: 'e1',
+        decision: 'confirm',
+        listing: { name: 'Changelog', locales: { en: { description: 'Writes it.' } } },
+      }),
+    ).toEqual({
+      sessionId: 's1',
+      entryId: 'e1',
+      decision: 'confirm',
+      listing: { name: 'Changelog', locales: { en: { description: 'Writes it.' } } },
+    })
+    rejects(() =>
+      posix['market.answerPublish']({
+        sessionId: 's1',
+        entryId: 'e1',
+        decision: 'confirm',
+        listing: { description: 'x'.repeat(61) },
+      }),
+    )
+
+    // A lightweight model writes the listing's text from an absolute folder only.
+    const write = (params: Record<string, unknown>) =>
+      posix['market.writeListing']({
+        path: '/home/me/skill',
+        name: 'pr',
+        description: 'PR.',
+        ...params,
+      })
+    expect(write({ task: 'category', categories: ['development'] })).toEqual({
+      task: 'category',
+      path: '/home/me/skill',
+      name: 'pr',
+      description: 'PR.',
+      categories: ['development'],
+    })
+    expect(write({ task: 'readme', language: 'zh-CN' })).toEqual({
+      task: 'readme',
+      path: '/home/me/skill',
+      name: 'pr',
+      description: 'PR.',
+      language: 'zh-CN',
+    })
+    rejects(() => write({ task: 'readme', language: 'zh CN' }))
+    rejects(() => write({ task: 'category', categories: 'development' }))
+    rejects(() => write({ task: 'category', categories: [] }))
+    rejects(() => write({ task: 'category', categories: ['A B'] }))
+    // Translating is the Marketplace's; a request to translate is no task here.
+    rejects(() => write({ task: 'prepare', original: 'en', languages: ['zh-CN'], categories: [] }))
+    rejects(() => write({ task: 'shell', language: 'en' }))
+    rejects(() =>
+      posix['market.writeListing']({
+        task: 'readme',
+        path: 'rel',
+        name: 'n',
+        description: 'd',
+        language: 'en',
+      }),
+    )
 
     // Smart inspect, GitHub theme install, and staging publish validators.
     expect(posix['market.inspectGithub']({ url: 'acme/repo' })).toEqual({ url: 'acme/repo' })

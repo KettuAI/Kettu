@@ -28,8 +28,14 @@ export function isPublishableKind(value: unknown): value is PublishableKind {
 }
 export type PublishHarness = 'claude-code' | 'codex'
 /** `unlisted`: taken out by its publisher; people who have it keep it and its updates. */
-export type ListingVisibility = 'public' | 'private' | 'unlisted'
+/**
+ * Who sees a listing: everyone (`public`), anyone with its link but no list or search (`link`),
+ * only its publisher (`private`), or nobody new once its publisher took it out (`unlisted`).
+ */
+export type ListingVisibility = 'public' | 'link' | 'private' | 'unlisted'
+/** What a publish may choose; taking a listing out is not one. */
 export type PublishVisibility = Exclude<ListingVisibility, 'unlisted'>
+export const PUBLISH_VISIBILITIES: readonly PublishVisibility[] = ['public', 'link', 'private']
 
 /** A version's limits, the same as the service's. */
 export const PUBLISH_LIMITS = { files: 400, bytes: 10 * 1024 * 1024 } as const
@@ -82,7 +88,61 @@ export interface PublishListingText {
   name?: string
   description?: string
   about?: string
+  /** The listing's category, a slug of Kettu's category list. */
+  category?: string
+  /** At most `LISTING_CATEGORIES_MAX` category slugs, the first being `category`. */
+  categories?: string[]
+  /** Name and one line in other languages, by BCP 47 code. */
+  locales?: ListingLocales
+  /** The language the name and one line are written in, a BCP 47 code. */
+  language?: string
+  /** Example requests in the original language, one per line. */
+  examples?: string[]
+  /** An https address. */
+  homepage?: string
+  /** An SPDX identifier, such as MIT. */
+  license?: string
 }
+
+/** How many screenshots a listing may have, and how large each may be. */
+export const LISTING_SCREENSHOTS = { max: 8, bytes: 2 * 1024 * 1024 } as const
+/** How many example requests a listing may give in one language. */
+export const LISTING_EXAMPLES_MAX = 6
+/** An SPDX license identifier or expression, as the publish page takes one. */
+export const LICENSE_ID =
+  /^[A-Za-z0-9][A-Za-z0-9.+:-]{0,63}(?: (?:AND|OR|WITH) [A-Za-z0-9][A-Za-z0-9.+:-]{0,63}){0,3}$/
+
+/** A screenshot the service keeps with a listing, fetched as its icon is. */
+export type ListingScreenshot = MarketIcon
+
+/** Where a listing's source is; a private repository gives only `private`. */
+export interface ListingSource {
+  url?: string
+  repository?: string
+  folder?: string
+  private?: true
+}
+
+/** A listing's name and one line in one language, as the service takes them. */
+export interface ListingLocaleText {
+  name?: string
+  description?: string
+}
+
+/** Name and one line by BCP 47 language code. */
+export type ListingLocales = Record<string, ListingLocaleText>
+
+/** The most languages a listing carries, the same as the service's. */
+export const LISTING_LOCALES_MAX = 12
+/** A language code the listing's locales take, such as `en`, `zh-CN` or `pt-BR`. */
+export const LOCALE_CODE = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/
+/** A category slug, the same as the service's. */
+export const CATEGORY_SLUG = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/
+/** How many categories a listing may have. */
+export const LISTING_CATEGORIES_MAX = 2
+
+/** Who a first publish shows a listing to unless the publisher picks otherwise; the service's too. */
+export const DEFAULT_PUBLISH_VISIBILITY: PublishVisibility = 'public'
 /** How long a publish or unlisting card waits before what it asked is put off. */
 export const MARKET_WAIT_MS = 10 * 60_000
 
@@ -131,6 +191,8 @@ export interface PublishManifest {
    * them; a new version keeps the listing's own.
    */
   category?: string
+  /** At most `LISTING_CATEGORIES_MAX`; `category` is the first, for an older service. */
+  categories?: string[]
   tags?: string[]
   /** The language `name` and `description` are written in, a BCP 47 tag. */
   language?: string
@@ -194,7 +256,7 @@ export interface MineVersion {
   /** Scan or review-gate findings shown to the publisher (matched rule and file). */
   findings?: VersionFinding[]
   /** Why a `refused` version was not approved, and when. */
-  refusal?: { reason: string; at: string }
+  refusal?: { reason: string; at: string; field?: string }
   publishedAt: string
 }
 
@@ -232,6 +294,22 @@ export interface MineListing {
   installable?: false
   description: string
   about?: string
+  /** The listing's category and its text in other languages, when the service has them. */
+  category?: string | null
+  locales?: Record<string, MarketLocaleText>
+  /**
+   * The rest of the listing's text, from a service that stores it with the listing; absent from
+   * an older one, which the publish page then leaves those blocks out for.
+   */
+  language?: string | null
+  examples?: string[]
+  categories?: string[]
+  homepage?: string | null
+  license?: string | null
+  source?: ListingSource | null
+  screenshots?: ListingScreenshot[]
+  /** Why the newest version was refused, and the block (a field path) it is about, if any. */
+  refusal?: { version: string; reason: string; at: string; field?: string }
   visibility: ListingVisibility
   /** Published by Kettu's own publisher. */
   official: boolean
@@ -395,6 +473,17 @@ export interface ListingChange {
   description?: string
   about?: string
   visibility?: ListingVisibility
+  /** Null clears it. */
+  category?: string | null
+  locales?: ListingLocales | null
+  /** At most `LISTING_CATEGORIES_MAX`; wins over `category`. */
+  categories?: string[]
+  language?: string
+  examples?: string[]
+  homepage?: string | null
+  license?: string | null
+  /** Screenshots already uploaded, by SHA-256, in the order shown; one left out is removed. */
+  screenshots?: string[]
 }
 
 /** The part of a version's check a problem belongs to, which the review page lists it under. */
@@ -456,6 +545,8 @@ export type MarketCall =
   | { kind: 'icon'; url: string; preview?: boolean; avatar?: boolean }
   | { kind: 'install'; id: string; version: string; reason: 'install' | 'update' }
   | { kind: 'report'; id: string; message: string }
+  | { kind: 'text'; id: string; locale: string; text: ListingTextWrite }
+  | { kind: 'screenshot'; id: string; type: MarketIconType; data: string }
 
 /** What each call answers; a file's bytes in base64. */
 export interface MarketResults {
@@ -474,6 +565,21 @@ export interface MarketResults {
   icon: { data: string; sha256: string | null }
   install: null
   report: null
+  text: MineListing
+  screenshot: MineListing
+}
+
+/**
+ * One language's text of a listing as its publisher writes it, which takes effect at once with
+ * no new version: only the parts given change. In another language than the original it becomes
+ * the author's own; `confirm` alone keeps a machine translation's text and makes it theirs.
+ */
+export interface ListingTextWrite {
+  name?: string
+  description?: string
+  readme?: string | null
+  examples?: string[] | null
+  confirm?: true
 }
 
 export type MarketCallAnswer = { result: unknown } | { error: MarketFailure }
@@ -564,6 +670,32 @@ export function isPublishedReadyForAccount(
   return Boolean(account && published?.account && sameMarketAccount(published.account, account))
 }
 
+/**
+ * What the publisher changed on the publish page and has not published yet, kept with the
+ * folder's draft so closing the page or the app loses none of it. Machine translations are the
+ * Marketplace's and never kept here.
+ */
+export interface PublishDraftEdits {
+  /** The language the name and one line are written in, a BCP 47 code. */
+  language: string
+  name: string
+  description: string
+  /** The publisher's own name and one line in other languages. */
+  locales: Record<string, { name: string; description: string }>
+  /** The README in the original language; null when untouched. */
+  about: string | null
+  /** At most `LISTING_CATEGORIES_MAX`; null when none was picked. */
+  categories: string[] | null
+  /** This version's notes; null when untouched. */
+  notes: string | null
+  visibility: PublishVisibility | null
+  /** Example requests in the original language, the homepage and the license; null untouched. */
+  examples?: string[] | null
+  homepage?: string | null
+  license?: string | null
+  updatedAt: number
+}
+
 /** A version the user put off, or the service refused, kept on the host to publish later. */
 export interface PublishDraft {
   id: string
@@ -579,6 +711,72 @@ export interface PublishDraft {
   /** Why the service refused it, after Publish; null for one put off. */
   error: string | null
   problems: MarketProblem[]
+  /** What the publisher changed on the publish page, when they changed anything. */
+  edits?: PublishDraftEdits
+}
+
+/** The most a draft keeps of a line still being written, which may run past the listing's limit. */
+const DRAFT_LINE_CHARS = 1000
+/** The most a draft keeps of a README, as long as the service takes one. */
+export const DRAFT_ABOUT_CHARS = 20_000
+
+/**
+ * A publish page's edits as stored or sent, which are untrusted: null when they are not edits at
+ * all, and otherwise only what fits, so one bad field never loses the rest.
+ */
+export function parseDraftEdits(value: unknown): PublishDraftEdits | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const o = value as Record<string, unknown>
+  const line = (item: unknown): string | null =>
+    typeof item === 'string' && item.length <= DRAFT_LINE_CHARS ? item : null
+  const language =
+    typeof o.language === 'string' && LOCALE_CODE.test(o.language) ? o.language : null
+  const name = line(o.name)
+  const description = line(o.description)
+  if (language === null || name === null || description === null) return null
+  const locales: PublishDraftEdits['locales'] = {}
+  if (typeof o.locales === 'object' && o.locales !== null && !Array.isArray(o.locales)) {
+    for (const [code, text] of Object.entries(o.locales).slice(0, LISTING_LOCALES_MAX)) {
+      const t = text as Record<string, unknown> | null
+      const n = line(t?.name)
+      const d = line(t?.description)
+      if (LOCALE_CODE.test(code) && n !== null && d !== null)
+        locales[code] = { name: n, description: d }
+    }
+  }
+  const long = (item: unknown, max: number): string | null =>
+    typeof item === 'string' && item.length <= max ? item : null
+  const categories = Array.isArray(o.categories)
+    ? o.categories
+        .filter((item): item is string => typeof item === 'string' && CATEGORY_SLUG.test(item))
+        .slice(0, LISTING_CATEGORIES_MAX)
+    : null
+  const visibility = PUBLISH_VISIBILITIES.includes(o.visibility as PublishVisibility)
+    ? (o.visibility as PublishVisibility)
+    : null
+  return {
+    language,
+    name,
+    description,
+    locales,
+    about: long(o.about, DRAFT_ABOUT_CHARS),
+    categories,
+    notes: long(o.notes, LISTING_NOTES_CHARS),
+    visibility,
+    examples: Array.isArray(o.examples)
+      ? o.examples
+          .filter((item): item is string => typeof item === 'string' && item.length <= 240)
+          .slice(0, LISTING_EXAMPLES_MAX)
+      : null,
+    homepage:
+      typeof o.homepage === 'string' &&
+      /^https:\/\/\S+$/.test(o.homepage) &&
+      o.homepage.length <= 2048
+        ? o.homepage
+        : null,
+    license: typeof o.license === 'string' && LICENSE_ID.test(o.license) ? o.license : null,
+    updatedAt: typeof o.updatedAt === 'number' && Number.isFinite(o.updatedAt) ? o.updatedAt : 0,
+  }
 }
 
 /** A handle or slug from a name: lowercase letters, digits and hyphens; empty when none is left. */

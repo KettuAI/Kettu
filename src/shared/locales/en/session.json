@@ -2634,6 +2634,20 @@
     }
   },
   "marketPublish": {
+    "auto": {
+      "note": "Full access, done without asking",
+      "handle": "Publisher name set to @{{handle}}, which cannot be changed later",
+      "item": "Open the listing",
+      "page": "Open the publish page",
+      "published": "Open Publish"
+    },
+    "ready": {
+      "title": "Ready — take a look",
+      "version": "{{name}} {{version}} is ready — take a look",
+      "text": "The agent filled in the listing. Open its publish page to see it as everyone will, change what you like, and publish it from there.",
+      "old": "This card is from an older version of Kettu. Find it in Marketplace › Publish.",
+      "look": "Take a look"
+    },
     "kind": {
       "skill": "Skill",
       "plugin": "Plugin",
@@ -2644,6 +2658,7 @@
       "avatar-pack": "Bot avatar pack"
     },
     "visibility": {
+      "link": "Anyone with the link",
       "public": "Everyone",
       "private": "Only me",
       "unlisted": "Unlisted"

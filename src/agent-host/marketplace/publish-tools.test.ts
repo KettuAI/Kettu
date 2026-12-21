@@ -65,9 +65,12 @@ function createHarness(options: {
   mine: MarketMine
   publishResult?: MarketResults['publish']
   answer?: MarketAnswer
+  /** Whether the calling session is in full access when the tool is called. */
+  fullAccess?: boolean
 }) {
   const calls: MarketCall[] = []
   const asks: MarketAsk[] = []
+  const records: MarketAsk[] = []
   const settled: MarketPublishOutcome[] = []
   const forgotten: string[] = []
   let changedCount = 0
@@ -84,6 +87,12 @@ function createHarness(options: {
       }
       if (call.kind === 'delete') return null as MarketResults[K]
       if (call.kind === 'update') return options.mine.listings[0]! as MarketResults[K]
+      if (call.kind === 'set-publisher') {
+        return {
+          handle: (call as { handle: string }).handle,
+          since: '2026-12-21',
+        } as MarketResults[K]
+      }
       throw new Error(`Unexpected call ${call.kind}`)
     },
     ask: (_sessionId, ask) => {
@@ -94,6 +103,11 @@ function createHarness(options: {
           options.answer ?? { decision: 'confirm', visibility: null, notes: null },
         ),
       }
+    },
+    isFullAccess: () => options.fullAccess === true,
+    record: (_sessionId, ask) => {
+      records.push(ask)
+      return 'record-1'
     },
     settle: (_sessionId, _entryId, outcome) => {
       settled.push(outcome)
@@ -127,6 +141,7 @@ function createHarness(options: {
     tools: new MarketTools(deps),
     calls,
     asks,
+    records,
     settled,
     forgotten,
     get changedCount() {
@@ -489,5 +504,108 @@ describe('a first publish’s listing text', () => {
     expect(manifest).toMatchObject({ version: '1.0.1', name: 'Sample skill' })
     expect(manifest?.description).not.toBe('New line.')
     expect(manifest?.about).toBe(LONG)
+  })
+})
+
+describe('publishing from a session in full access', () => {
+  const MINE: MarketMine = {
+    publisher: { handle: 'ada', since: '2026-11-01' },
+    listings: [],
+    storage: { bytes: 0, limit: 10_000 },
+  }
+
+  async function skill(): Promise<string> {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-mkt-auto-'))
+    tempDirs.push(dir)
+    await writeFile(
+      path.join(dir, 'SKILL.md'),
+      '---\nname: sample-skill\ndescription: Writes the changelog.\n---\n\nRun checks.\n',
+    )
+    return dir
+  }
+
+  it('publishes at once with no card, and leaves a record of what it published', async () => {
+    const dir = await skill()
+    // The card's answer would be Not now: full access must never wait for it.
+    const harness = createHarness({
+      mine: MINE,
+      publishResult: makeListing(),
+      fullAccess: true,
+      answer: { decision: 'later' },
+    })
+    const result = await harness.tools.call(CALLER, MARKET_PUBLISH, { path: dir })
+    expect(result.isError).toBeUndefined()
+    expect(harness.asks).toHaveLength(0)
+    expect(harness.records).toHaveLength(1)
+    expect(harness.records[0]).toMatchObject({
+      action: 'publish',
+      version: '1.0.0',
+      visibility: 'public',
+      path: dir,
+    })
+    expect(harness.calls.some((call) => call.kind === 'publish')).toBe(true)
+    expect(harness.settled[0]).toMatchObject({ kind: 'published' })
+  })
+
+  it('uploads nothing outside full access until the user answers the card', async () => {
+    const dir = await skill()
+    const harness = createHarness({ mine: MINE, fullAccess: false, answer: { decision: 'later' } })
+    // Not now keeps it as a draft, which this harness refuses to store; either way nothing uploads.
+    await harness.tools.call(CALLER, MARKET_PUBLISH, { path: dir }).catch(() => null)
+    expect(harness.records).toHaveLength(0)
+    expect(harness.asks).toHaveLength(1)
+    expect(harness.calls.some((call) => call.kind === 'publish')).toBe(false)
+  })
+
+  it('sets the suggested publisher name on a first publish, and says it is for good', async () => {
+    const dir = await skill()
+    const harness = createHarness({
+      mine: { ...MINE, publisher: null },
+      publishResult: makeListing(),
+      fullAccess: true,
+      answer: { decision: 'later' },
+    })
+    const result = await harness.tools.call(CALLER, MARKET_PUBLISH, { path: dir })
+    expect(result.isError).toBeUndefined()
+    expect(harness.asks).toHaveLength(0)
+    const named = harness.calls.find((call) => call.kind === 'set-publisher')
+    expect(named).toBeDefined()
+    expect(harness.records[0]?.publisher).toEqual({
+      suggested: named?.kind === 'set-publisher' ? named.handle : '',
+      set: true,
+    })
+    const order = harness.calls.map((call) => call.kind)
+    expect(order.indexOf('set-publisher')).toBeLessThan(order.indexOf('publish'))
+  })
+
+  it('leaves a first publish’s publisher name to the user outside full access', async () => {
+    const dir = await skill()
+    const harness = createHarness({
+      mine: { ...MINE, publisher: null },
+      fullAccess: false,
+      answer: { decision: 'later' },
+    })
+    await harness.tools.call(CALLER, MARKET_PUBLISH, { path: dir }).catch(() => null)
+    expect(harness.records).toHaveLength(0)
+    expect(harness.asks).toHaveLength(1)
+    expect(harness.asks[0]?.publisher?.set).toBeUndefined()
+    expect(harness.calls.some((call) => call.kind === 'set-publisher')).toBe(false)
+    expect(harness.calls.some((call) => call.kind === 'publish')).toBe(false)
+  })
+
+  it('unlists at once in full access, and only after the card otherwise', async () => {
+    const listing = makeListing({ id: 'publ234567', slug: 'public-one', visibility: 'public' })
+    const mine: MarketMine = { ...MINE, listings: [listing] }
+    const auto = createHarness({ mine, fullAccess: true, answer: { decision: 'later' } })
+    await auto.tools.call(CALLER, MARKET_UNLIST, { listing: '@ada/public-one' })
+    expect(auto.asks).toHaveLength(0)
+    expect(auto.records).toHaveLength(1)
+    expect(auto.calls.some((call) => call.kind === 'update')).toBe(true)
+
+    const asked = createHarness({ mine, fullAccess: false, answer: { decision: 'later' } })
+    await asked.tools.call(CALLER, MARKET_UNLIST, { listing: '@ada/public-one' })
+    expect(asked.records).toHaveLength(0)
+    expect(asked.asks).toHaveLength(1)
+    expect(asked.calls.some((call) => call.kind === 'update')).toBe(false)
   })
 })

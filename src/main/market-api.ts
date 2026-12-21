@@ -18,13 +18,19 @@ import { BOT_AVATAR_PALETTES, type BotAvatarPalette } from '@shared/bots'
 import {
   DIRECTORY_CURSOR,
   HANDLE,
+  CATEGORY_SLUG,
+  LICENSE_ID,
+  LISTING_CATEGORIES_MAX,
   LISTING_ID,
+  LISTING_SCREENSHOTS,
+  LOCALE_CODE,
   MARKET_ICON_LIMITS,
   MARKET_ICON_TYPES,
   MARKET_PREVIEW_LIMITS,
   MARKET_THEME_PARTS,
   VERSION,
   type ListingChange,
+  type ListingTextWrite,
   type ListingVisibility,
   type MarketCall,
   type MarketCallAnswer,
@@ -131,7 +137,7 @@ const KINDS: readonly PublishKind[] = [
 const THEME_PARTS: ReadonlySet<string> = new Set(MARKET_THEME_PARTS)
 const MAX_PREVIEW_COLOR = 100
 const MAX_PREVIEW_GRADIENT = 512
-const VISIBILITIES: readonly ListingVisibility[] = ['public', 'private', 'unlisted']
+const VISIBILITIES: readonly ListingVisibility[] = ['public', 'link', 'private', 'unlisted']
 
 function kindOf(value: unknown): PublishKind | null {
   return KINDS.includes(value as PublishKind) ? (value as PublishKind) : null
@@ -305,13 +311,76 @@ function parseFindings(value: unknown): { findings?: VersionFinding[] } {
   return findings.length > 0 ? { findings } : {}
 }
 
-function parseRefusal(value: unknown): { refusal?: { reason: string; at: string } } {
+/** A field path a refusal or a check names, such as `locales.zh-CN.description`. */
+const FIELD_PATH = /^[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+){0,2}$/
+
+function parseRefusal(value: unknown): {
+  refusal?: { reason: string; at: string; field?: string }
+} {
   const fields = record(value)
   const reason = text(fields?.reason)
   const at = text(fields?.at)
+  const field = text(fields?.field)
   return reason === null || at === null
     ? {}
-    : { refusal: { reason: reason.slice(0, MAX_MESSAGE), at } }
+    : {
+        refusal: {
+          reason: reason.slice(0, MAX_MESSAGE),
+          at,
+          ...(field !== null && FIELD_PATH.test(field) ? { field } : {}),
+        },
+      }
+}
+
+/** A listing's refusal of its newest version, as its publisher sees it. */
+function parseListingRefusal(value: unknown): Pick<MineListing, 'refusal'> {
+  const version = text(record(value)?.version)
+  const { refusal } = parseRefusal(value)
+  return refusal && version !== null && VERSION.test(version)
+    ? { refusal: { version, ...refusal } }
+    : {}
+}
+
+/**
+ * The listing text a service that stores it with the listing gives, field by field; an older
+ * service gives none of them, and each stays absent so the publish page leaves its block out.
+ */
+function parseListingText(fields: Record<string, unknown>): Partial<MineListing> {
+  const out: Partial<MineListing> = {}
+  if ('language' in fields) Object.assign(out, parseLanguage(fields.language))
+  if (Array.isArray(fields.examples)) out.examples = parseExamples(fields.examples) ?? []
+  if (Array.isArray(fields.categories)) {
+    out.categories = fields.categories
+      .filter((item): item is string => typeof item === 'string' && CATEGORY_SLUG.test(item))
+      .slice(0, LISTING_CATEGORIES_MAX)
+  }
+  const https = (value: unknown) => {
+    const url = text(value)
+    return url !== null && /^https:\/\/[^\s]+$/.test(url) && url.length <= 2048 ? url : null
+  }
+  if ('homepage' in fields) out.homepage = https(fields.homepage)
+  if ('license' in fields) {
+    const license = text(fields.license)
+    out.license = license !== null && LICENSE_ID.test(license) ? license : null
+  }
+  if ('source' in fields) {
+    const source = record(fields.source)
+    out.source = source
+      ? {
+          ...(https(source.url) ? { url: https(source.url)! } : {}),
+          ...(typeof source.repository === 'string' ? { repository: source.repository } : {}),
+          ...(typeof source.folder === 'string' ? { folder: source.folder } : {}),
+          ...(source.private === true ? { private: true as const } : {}),
+        }
+      : null
+  }
+  if (Array.isArray(fields.screenshots)) {
+    out.screenshots = fields.screenshots
+      .map(parseIcon)
+      .filter((shot): shot is MarketIcon => shot !== null)
+      .slice(0, LISTING_SCREENSHOTS.max)
+  }
+  return out
 }
 
 function parseVersion(value: unknown): MineVersion {
@@ -349,6 +418,10 @@ export function parseMineListing(value: unknown): MineListing {
     ...base,
     current: text(fields.current),
     icon: parseIcon(fields.icon),
+    ...parseCategory(fields.category),
+    ...parseLocales(fields.locales),
+    ...parseListingText(fields),
+    ...parseListingRefusal(fields.refusal),
     ...(base.kind === 'theme' ? parseThemeSummary(fields.theme) : {}),
     ...(base.kind === 'avatar-pack' ? parseAvatarPackSummary(fields.avatarPack) : {}),
     versions: Array.isArray(fields.versions) ? fields.versions.map(parseVersion) : [],
@@ -815,6 +888,34 @@ export class MarketApi {
     return parseMineListing(body?.listing)
   }
 
+  /** Adds a screenshot to a listing, after the ones it has. */
+  async uploadScreenshot(id: string, type: string, bytes: Uint8Array): Promise<MineListing> {
+    const data = new FormData()
+    const name = `screenshot.${type === 'image/jpeg' ? 'jpg' : type.slice('image/'.length)}`
+    data.append('file', new Blob([bytes as Uint8Array<ArrayBuffer>], { type }), name)
+    // Encoded up front with a fixed length, as a version's files are.
+    const encoded = new Response(data)
+    const contentType = encoded.headers.get('content-type')
+    const { body } = await this.answer(`/listings/${listing(id)}/screenshots`, {
+      method: 'POST',
+      headers: contentType ? { 'content-type': contentType } : undefined,
+      body: new Uint8Array(await encoded.arrayBuffer()),
+    })
+    return parseMineListing(body?.listing)
+  }
+
+  /** Writes one language's text of a listing, which takes effect at once with no new version. */
+  async writeText(id: string, locale: string, text: ListingTextWrite): Promise<MineListing> {
+    if (!LOCALE_CODE.test(locale)) {
+      throw new MarketApiError({ code: 'invalid', status: null, message: 'Not a language code.' })
+    }
+    const body = await this.json(`/listings/${listing(id)}/text/${encodeURIComponent(locale)}`, {
+      method: 'PUT',
+      json: text,
+    })
+    return parseMineListing(body?.listing)
+  }
+
   async withdraw(id: string, at: string): Promise<MineListing> {
     const body = await this.json(`/listings/${listing(id)}/versions/${version(at)}/withdraw`, {
       method: 'POST',
@@ -1093,6 +1194,15 @@ export function marketCallOf(value: unknown): MarketCall | null {
         : null
     case 'update':
       return id() && record(call.change) ? (call as MarketCall) : null
+    case 'text':
+      return id() && isText(call.locale, 35) && record(call.text) ? (call as MarketCall) : null
+    case 'screenshot':
+      return id() &&
+        MARKET_ICON_TYPES.includes(call.type as MarketIconType) &&
+        typeof call.data === 'string' &&
+        call.data.length <= Math.ceil((LISTING_SCREENSHOTS.bytes * 4) / 3) + 4
+        ? (call as MarketCall)
+        : null
     case 'withdraw':
     case 'version':
       return id() && at() ? (call as MarketCall) : null
@@ -1214,6 +1324,10 @@ async function perform(api: MarketApi, call: MarketCall): Promise<unknown> {
       )
     case 'update':
       return api.update(call.id, call.change)
+    case 'text':
+      return api.writeText(call.id, call.locale, call.text)
+    case 'screenshot':
+      return api.uploadScreenshot(call.id, call.type, bytesOf(call.data))
     case 'withdraw':
       return api.withdraw(call.id, call.version)
     case 'delete':

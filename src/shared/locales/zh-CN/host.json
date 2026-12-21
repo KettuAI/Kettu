@@ -1870,6 +1870,13 @@
     "noCommit": "用作起点的分支还没有任何提交"
   },
   "marketPublish": {
+    "writeNoAgent": "没有可用来写条目文字的智能体。请先开启可用智能体，或在「设置 › 通用 › 轻量任务的模型」中检查配置。",
+    "writeSingleNoHidden": "{{agent}} 当前不支持临时会话无痕清理，无法在后台写条目文字。请开启其他支持临时会话清理的智能体、更新 {{agent}}，或在「设置 › 通用 › 轻量任务的模型」中更换，也可以自己写。",
+    "writeNoHiddenAgent": "当前已启用的智能体均不支持临时会话无痕清理，无法在后台写条目文字。请开启支持临时会话清理的智能体，或在「设置 › 通用 › 轻量任务的模型」中检查配置，也可以自己写。",
+    "writePinnedNoHidden": "「设置 › 通用 › 轻量任务的模型」固定为 {{agent}}，但它当前不支持临时会话无痕清理，且没有可回退的智能体。请在「设置 › 通用 › 轻量任务的模型」中更换模型，或更新 {{agent}}。",
+    "writePinnedUnavailable": "「设置 › 通用 › 轻量任务的模型」固定为 {{agent}}，但它当前未开启或不可用，且没有可回退的智能体。请开启该智能体，或在「设置 › 通用 › 轻量任务的模型」中更换模型。",
+    "writePinnedUnavailableReason": "「设置 › 通用 › 轻量任务的模型」固定为 {{agent}}，但它当前不可用，且没有可回退的智能体。请在「设置 › 通用 › 轻量任务的模型」中切换或修复该智能体：{{reason}}",
+    "writeFailed": "{{agent}} 没能写出条目文字：{{reason}}",
     "handleInvalid": "发布者名是 1 到 32 个小写字母、数字和连字符，开头和结尾是字母或数字。",
     "handleTaken": "@{{handle}} 已经有人用了，换一个发布者名。",
     "publisherFailed": "没能设置发布者名：{{reason}}",
@@ -2267,6 +2274,7 @@
     "timedOut": "生成未在 {{seconds}} 秒总时限内完成",
     "cancelled": "生成已取消",
     "noCommitMessage": "它的回复里没有提交信息",
+    "noListingText": "它的回复里没有条目文字",
     "noPullRequestDraft": "它的回复里没有 PR 标题",
     "noTranslation": "它的回复里没有译文",
     "noTitle": "它的回复里没有标题"

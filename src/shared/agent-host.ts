@@ -342,8 +342,11 @@ import type { ThemeInstallResult } from './themes'
 import type { PublishListingFacts } from './listing-manifest'
 import type {
   ListingChange,
+  ListingTextWrite,
   MarketAccount,
   MarketDirectorySort,
+  MarketIcon,
+  MarketIconType,
   MarketProblem,
   MarketPublished,
   MarketPublisher,
@@ -351,7 +354,9 @@ import type {
   MarketVersionFiles,
   MineListing,
   PublishDraft,
+  PublishDraftEdits,
   PublishListingText,
+  PublishManifest,
   PublishResult,
   PublishVisibility,
   PublishableKind,
@@ -1362,6 +1367,32 @@ export interface McpToolSummary {
   readOnly?: boolean
   /** 协议基础设施工具（如 read_kettu_guide、list_skills、suggest_next_message），随上层开关自动显隐不可单独关闭。 */
   locked?: boolean
+}
+
+/** What the publish page asks a lightweight model to write for a listing; nothing is saved. */
+export type ListingWriteRequest =
+  | {
+      task: 'category'
+      /** The folder on the host, whose files the model reads for context. */
+      path: string
+      name: string
+      description: string
+      /** Category slugs to pick one from. */
+      categories: string[]
+    }
+  | {
+      task: 'readme'
+      path: string
+      name: string
+      description: string
+      /** The language to write it in. */
+      language: string
+    }
+
+/** What a lightweight model wrote for a listing: only the parts its task asked for are set. */
+export interface ListingWritten {
+  category: string | null
+  readme: string | null
 }
 
 /**
@@ -2489,7 +2520,8 @@ export interface HostContract {
   'market.commandsAndRoles': { params: void; result: CommandsAndRolesResult }
   // Any window's or device's answer to a Marketplace card: Publish (or Unlist) or Not now; the
   // first counts. On a first publish, Publish carries the publisher name, which is set before
-  // anything else and refused with the reason when the service does not take it.
+  // anything else and refused with the reason when the service does not take it, and the listing's
+  // text as the publish page left it.
   'market.answerPublish': {
     params: {
       sessionId: string
@@ -2498,6 +2530,7 @@ export interface HostContract {
       visibility?: PublishVisibility
       notes?: string
       handle?: string
+      listing?: PublishListingText
     }
     result: void
   }
@@ -2513,6 +2546,16 @@ export interface HostContract {
   // What was put off or refused, newest first, kept on the host to publish later.
   'market.publishDrafts': { params: void; result: { drafts: PublishDraft[] } }
   'market.discardPublishDraft': { params: { id: string }; result: void }
+  /** Keeps the publish page's edits with the folder's draft, making one when it has none. */
+  'market.saveDraftEdits': {
+    params: {
+      path: string
+      listingId: string | null
+      manifest: Pick<PublishManifest, 'slug' | 'name' | 'kind' | 'description' | 'version'>
+      edits: PublishDraftEdits
+    }
+    result: PublishDraft
+  }
   // The Kettu Marketplace's public listings and the account's own Only me ones, matching `q` and
   // of `kind` when given, read again after a few minutes or on `refresh`. Reads no file of any.
   'market.community': {
@@ -2558,6 +2601,17 @@ export interface HostContract {
   'market.published': { params: void; result: MarketPublished }
   'market.setPublisher': { params: { handle: string }; result: MarketPublisher }
   'market.updateListing': { params: { id: string; change: ListingChange }; result: MineListing }
+  'market.writeListingText': {
+    params: { id: string; locale: string; text: ListingTextWrite }
+    result: MineListing
+  }
+  /** Adds a screenshot, the image's bytes in base64, after the listing's others. */
+  'market.uploadScreenshot': {
+    params: { id: string; type: MarketIconType; data: string }
+    result: MineListing
+  }
+  /** A listing's screenshot as a checked data URL; null when it did not come or did not pass. */
+  'market.screenshot': { params: { shot: MarketIcon }; result: string | null }
   'market.withdrawVersion': { params: { id: string; version: string }; result: MineListing }
   'market.deleteListing': { params: { id: string }; result: void }
   'market.versionFiles': { params: { id: string; version: string }; result: MarketVersionFiles }
@@ -2596,6 +2650,13 @@ export interface HostContract {
   // written as a Kettu plugin into a new folder; the original is not changed.
   'market.convertFolder': { params: { path: string }; result: PluginConverted }
   'market.convertListing': { params: { id: string }; result: PluginConverted }
+  // A lightweight model writes a listing's text in place on the publish page, saving nothing:
+  // `prepare` translates the name and one line into `languages` and picks one of `categories`;
+  // `readme` writes the README in `language` from the folder's own files.
+  'market.writeListing': {
+    params: ListingWriteRequest
+    result: ListingWritten
+  }
   'market.publishFolder': {
     params: {
       path: string
@@ -5049,10 +5110,12 @@ export const HOST_METHODS = [
   'market.setSkillTerminal',
   'market.commandsAndRoles',
   'market.answerPublish',
+  'market.writeListing',
   'settings.answerChange',
   'settings.undoChange',
   'market.publishDrafts',
   'market.discardPublishDraft',
+  'market.saveDraftEdits',
   'market.community',
   'market.communityListing',
   'market.communityWorkflow',
@@ -5067,6 +5130,9 @@ export const HOST_METHODS = [
   'market.published',
   'market.setPublisher',
   'market.updateListing',
+  'market.writeListingText',
+  'market.uploadScreenshot',
+  'market.screenshot',
   'market.withdrawVersion',
   'market.deleteListing',
   'market.versionFiles',
