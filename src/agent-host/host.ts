@@ -7486,6 +7486,7 @@ export class AgentHost {
     this.sshVault = vault
     if (prev.enabled && !vault.enabled) {
       this.sshTools.disconnectAll()
+      this.sessions.endSshAsks()
       return
     }
     // Tear down active connections and tunnels when a server is removed or its endpoint, sign-in,

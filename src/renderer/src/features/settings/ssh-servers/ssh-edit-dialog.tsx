@@ -81,7 +81,7 @@ export function SshEditDialog({
   credentials: SshCredentialMeta[]
   usage: Map<string, ManagedSshServer[]>
   allGroups: string[]
-  onSaved: (server: ManagedSshServer) => void
+  onSaved: (serverIds: string[]) => void
   onDelete: (server: ManagedSshServer) => void
   onDeleteSavedLogin: (id: string) => void
 }) {
@@ -140,7 +140,7 @@ function SshEditDialogBody({
   credentials: SshCredentialMeta[]
   usage: Map<string, ManagedSshServer[]>
   allGroups: string[]
-  onSaved: (server: ManagedSshServer) => void
+  onSaved: (serverIds: string[]) => void
   onDelete: (server: ManagedSshServer) => void
   onDeleteSavedLogin: (id: string) => void
 }) {
@@ -281,7 +281,8 @@ function SshEditDialogBody({
       }
       const saved = await api.upsertServer(input)
       onClose()
-      onSaved(saved)
+      const sharing = change.kind === 'update' ? (usage.get(change.credentialId) ?? []) : []
+      onSaved([saved.id, ...sharing.map((s) => s.id)])
     } catch (err) {
       await rollbackCreatedSshLogin(api, created)
       setError(formatSshDialogError(err))

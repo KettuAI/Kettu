@@ -105,6 +105,29 @@ function toDraftResult(result: SshTestResult, keepTrustSource: boolean): SshDraf
 }
 
 /**
+ * The key saved servers trust for this address when none of them trusts the offered one. The same
+ * address behind another jump host is another machine, and a key of another type says nothing.
+ */
+function pinnedHostKey(
+  params: SshDraftProbeParams,
+  servers: readonly ManagedSshServer[],
+  offered: { algorithm: string; fingerprint: string },
+): SshHostKey | undefined {
+  const host = params.host.toLowerCase()
+  const keys = servers.flatMap((s) =>
+    !s.deletedAt &&
+    s.hostKey?.algorithm === offered.algorithm &&
+    s.host.toLowerCase() === host &&
+    s.port === params.port &&
+    s.jumpServerId === params.jumpServerId &&
+    !s.proxyJump
+      ? [s.hostKey]
+      : [],
+  )
+  return keys.some((key) => key.fingerprint === offered.fingerprint) ? undefined : keys[0]
+}
+
+/**
  * Checks an unsaved server. Without `trustedKey` it first reads the host key with no login
  * offered, then signs in only when known_hosts already trusts that key; otherwise it answers
  * `new_fingerprint` for the user to confirm, and the dialog probes again with `trustedKey`.
@@ -221,6 +244,17 @@ export async function probeSshDraft(
         ...offered,
         errorCode: 'host_key_untrusted',
         error: 'known_hosts marks the host key this server offered as revoked.',
+      }
+    }
+    const pinned = pinnedHostKey(params, options.servers, offered)
+    if (pinned) {
+      return {
+        status: 'mismatch',
+        ...offered,
+        expectedAlgorithm: pinned.algorithm,
+        expectedFingerprint: pinned.fingerprint,
+        errorCode: 'host_key_changed',
+        ...(first.latencyMs !== undefined ? { latencyMs: first.latencyMs } : {}),
       }
     }
     return {
