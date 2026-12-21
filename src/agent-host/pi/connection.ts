@@ -50,6 +50,7 @@ import {
 } from '../connection'
 import type { HostedContext } from '../driver'
 import { t } from '../i18n'
+import { pathKey, samePath } from '../paths'
 import {
   addTokenTotals,
   toolEntryId,
@@ -1297,7 +1298,7 @@ export class PiConnection implements AgentConnection {
     this.selectedLeaves.delete(copy.id)
     this.named(session, state)
     this.sessions.set(session.id, session)
-    if (copy.file && copy.file !== session.file) {
+    if (copy.file && (!session.file || !samePath(copy.file, session.file, this.platform))) {
       await removeSessionFile(copy.file).catch(() => {})
     }
   }
@@ -1436,7 +1437,12 @@ export class PiConnection implements AgentConnection {
   ): Promise<{ sessions: ListedSession[]; nextCursor: string | null }> {
     if (cwd === null) return { sessions: [], nextCursor: null }
     const real = await realpath(cwd).catch(() => cwd)
-    const all = await listSessionFiles(await this.piFolders(), real, this.dirOf(cwd, real))
+    const all = await listSessionFiles(
+      await this.piFolders(),
+      real,
+      this.dirOf(cwd, real),
+      this.platform,
+    )
     const offset = cursor ? Number.parseInt(cursor, 10) : 0
     const start = Number.isFinite(offset) && offset > 0 ? offset : 0
     return {
@@ -1456,14 +1462,18 @@ export class PiConnection implements AgentConnection {
     if (known && (await isFile(known))) return known
     const real = cwd === null ? null : await realpath(cwd).catch(() => cwd)
     const dir = cwd === null || real === null ? null : this.dirOf(cwd, real)
-    const file = await findSessionFile(await this.piFolders(), real, sessionId, dir)
+    const file = await findSessionFile(await this.piFolders(), real, sessionId, dir, this.platform)
     if (file) this.files.set(sessionId, file)
     return file
   }
 
   /** The folder pi named for the sessions of a working directory, under either of its paths. */
   private dirOf(cwd: string, real: string): string | null {
-    return this.sessionDirs.get(real) ?? this.sessionDirs.get(cwd) ?? null
+    return (
+      this.sessionDirs.get(pathKey(real, this.platform)) ??
+      this.sessionDirs.get(pathKey(cwd, this.platform)) ??
+      null
+    )
   }
 
   register(sessionId: string, target: SessionTarget): void {
@@ -1979,7 +1989,11 @@ export class PiConnection implements AgentConnection {
   private async handshake(session: Session, proc: Proc, start: Start): Promise<void> {
     const state = await proc.rpc.request<PiState>({ type: 'get_state' }, START_TIMEOUT_MS)
     if (proc.stopping) {
-      if (start.kind === 'fork' && state.sessionFile && state.sessionFile !== start.file) {
+      if (
+        start.kind === 'fork' &&
+        state.sessionFile &&
+        !samePath(state.sessionFile, start.file, this.platform)
+      ) {
         void removeSessionFile(state.sessionFile).catch(() => {})
       }
       throw new PiClosed()
@@ -1993,7 +2007,7 @@ export class PiConnection implements AgentConnection {
       )
     }
     if (start.kind === 'fork' && this.sessions.has(state.sessionId)) {
-      if (state.sessionFile && state.sessionFile !== start.file) {
+      if (state.sessionFile && !samePath(state.sessionFile, start.file, this.platform)) {
         void removeSessionFile(state.sessionFile).catch(() => {})
       }
       throw new AgentRequestError('agent_error', 'Pi fork reused an active session id')
@@ -2108,7 +2122,7 @@ export class PiConnection implements AgentConnection {
     session.file = state.sessionFile ?? null
     if (session.file && !session.hidden) {
       this.files.set(session.id, session.file)
-      this.sessionDirs.set(session.cwd, path.dirname(session.file))
+      this.sessionDirs.set(pathKey(session.cwd, this.platform), path.dirname(session.file))
     }
   }
 
