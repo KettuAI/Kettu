@@ -1813,6 +1813,190 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ).toEqual({ kind: 'group', key: 'pinned' })
     })
 
+    it('applies activeSessionsFirst and multi-select status filters across Pinned, projects, No project, and multi-host visibleOrder/sidebarTabStop (#3380)', async () => {
+      const sessionsMod = await import('./sessions')
+      const { onHost } = await import('@renderer/lib/host-paths')
+
+      const remoteHost = '0123456789abcdef0123456789abcdef'
+      const localProjA: Project = {
+        path: '/repo/alpha',
+        name: 'alpha',
+        missing: false,
+        lastOpenedAt: 100,
+        pinnedAt: null,
+        archivedAt: null,
+      }
+      const localProjB: Project = {
+        path: '/repo/beta',
+        name: 'beta',
+        missing: false,
+        lastOpenedAt: 100,
+        pinnedAt: null,
+        archivedAt: null,
+      }
+      const remoteProj: Project = {
+        path: onHost(remoteHost, '/repo/remote'),
+        name: 'remote',
+        missing: false,
+        lastOpenedAt: 100,
+        pinnedAt: null,
+        archivedAt: null,
+      }
+      const projects = [localProjA, localProjB, remoteProj]
+
+      const make = (
+        id: string,
+        projectPath: string,
+        extra: Partial<SessionSummary> = {},
+      ): SessionSummary => ({
+        id,
+        agentId: 'codex',
+        projectPath,
+        scratch: false,
+        title: id,
+        status: 'ready',
+        attention: 'none',
+        permissionCount: 0,
+        createdAt: 100,
+        updatedAt: 100,
+        parentId: null,
+        origin: 'user',
+        routine: null,
+        description: null,
+        missing: false,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+        pinnedAt: null,
+        archivedAt: null,
+        acpSessionId: null,
+        ...extra,
+      })
+
+      const byId: Record<string, SessionSummary> = {
+        'pin-idle': make('pin-idle', '/repo/alpha', {
+          updatedAt: 500,
+          pinnedAt: 10,
+          pinScope: 'global',
+        }),
+        'pin-unread': make('pin-unread', '/repo/alpha', {
+          updatedAt: 400,
+          pinnedAt: 20,
+          pinScope: 'global',
+          attention: 'unread',
+        }),
+        'a-idle': make('a-idle', '/repo/alpha', { updatedAt: 900 }),
+        'a-start': make('a-start', '/repo/alpha', { updatedAt: 200, status: 'starting' }),
+        'a-run': make('a-run', '/repo/alpha', {
+          updatedAt: 300,
+          status: 'running',
+          phase: 'working',
+        }),
+        'a-wait': make('a-wait', '/repo/alpha', {
+          updatedAt: 100,
+          status: 'awaiting_permission',
+          permissionCount: 1,
+          attention: 'permission',
+        }),
+        'b-idle': make('b-idle', '/repo/beta', { updatedAt: 800 }),
+        'np-idle': make('np-idle', '/scratch/np-1', { scratch: true, updatedAt: 600 }),
+        'np-run': make('np-run', '/scratch/np-2', {
+          scratch: true,
+          updatedAt: 100,
+          status: 'running',
+          phase: 'working',
+        }),
+        'r-run': make('r-run', onHost(remoteHost, '/repo/remote'), {
+          updatedAt: 700,
+          status: 'running',
+          phase: 'working',
+        }),
+      }
+
+      // Active-first inside every project and No project: waiting -> running -> starting -> rest.
+      // Pinned group keeps its pin order.
+      const activeOrder = sessionsMod.visibleOrder(
+        {
+          main: { kind: 'session', sessionId: 'a-idle' },
+          collapsedProjects: {},
+          expandedParents: {},
+          hosts: null,
+          activeSessionsFirst: true,
+          sessionStatusFilters: [],
+        },
+        byId,
+        projects,
+      )
+      expect(activeOrder).toEqual([
+        'pin-idle',
+        'pin-unread',
+        'np-run',
+        'np-idle',
+        'a-wait',
+        'a-run',
+        'a-start',
+        'a-idle',
+        'b-idle',
+      ])
+
+      // Multi-select OR status filter (running | unread): hides idle pinned sessions and idle project B.
+      const filteredOrder = sessionsMod.visibleOrder(
+        {
+          main: { kind: 'session', sessionId: 'a-idle' },
+          collapsedProjects: {},
+          expandedParents: {},
+          hosts: [null, remoteHost],
+          away: [],
+          globalPins: true,
+          activeSessionsFirst: true,
+          sessionStatusFilters: ['running', 'unread'],
+        },
+        byId,
+        projects,
+      )
+      expect(filteredOrder).toEqual([
+        'a-wait', // surfaced in multi-host NeedsYouGroup
+        'pin-unread',
+        'np-run',
+        'a-run',
+        'a-start',
+        'r-run',
+      ])
+
+      // When remoteHost is away, its running session does not match live status filters.
+      const filteredAwayOrder = sessionsMod.visibleOrder(
+        {
+          main: { kind: 'session', sessionId: 'a-idle' },
+          collapsedProjects: {},
+          expandedParents: {},
+          hosts: [null, remoteHost],
+          away: [remoteHost],
+          globalPins: true,
+          activeSessionsFirst: true,
+          sessionStatusFilters: ['running'],
+        },
+        byId,
+        projects,
+      )
+      expect(filteredAwayOrder).toEqual(['a-wait', 'np-run', 'a-run', 'a-start'])
+
+      // Tab stop skips filtered-out active session and lands on the first visible group header.
+      expect(
+        sessionsMod.sidebarTabStop(
+          {
+            main: { kind: 'session', sessionId: 'b-idle' },
+            collapsedProjects: {},
+            expandedParents: {},
+            hosts: null,
+            sessionStatusFilters: ['running'],
+          },
+          byId,
+          projects,
+        ),
+      ).toEqual({ kind: 'group', key: 'no-project' })
+    })
+
     it('enforces primary-path precedence across sidebar grouping, tasks, activity sort, Activity view, and multi-host isolation (#8361)', async () => {
       const sessionsMod = await import('./sessions')
       const projectsMod = await import('./projects')

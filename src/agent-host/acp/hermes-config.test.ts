@@ -735,4 +735,135 @@ describe('Hermes ACP SessionModelState parsing, merging & in-session switching',
       conn.close()
     }
   })
+
+  it('ignores temporary mirrored providers.kettu entries in parseHermesConfigYaml, mergeHermesModelConfig, and openedHermes (#8383)', async () => {
+    const mirroredYaml = [
+      'model:',
+      '  default: gemini-4-hydrogen',
+      '  provider: custom:kettu',
+      'providers:',
+      '  kettu:',
+      '    base_url: https://generativelanguage.googleapis.com/v1beta/openai',
+      '    key_env: KETTU_KEY_ABCDEF123456',
+      '    transport: chat_completions',
+      '    default_model: gemini-4-hydrogen',
+      '    discover_models: false',
+      '    models:',
+      '      gemini-4-hydrogen:',
+      '        reasoning_efforts: [low, medium, high]',
+      '      gemini-helium:',
+      '        reasoning_efforts: [low, medium, high]',
+    ].join('\n')
+
+    expect(parseHermesConfigYaml(mirroredYaml)).toEqual({ defaultModel: null, models: [] })
+    expect(hermesModelsConfigOption(parseHermesConfigYaml(mirroredYaml))).toBeNull()
+
+    // Even if a pre-parsed option contains group: "kettu" or custom:<group>:<id> duplicates,
+    // mergeHermesModelConfig strips synthetic kettu entries and avoids duplicate bare IDs.
+    const liveOption: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'custom:kettu:gemini-4-hydrogen',
+      choices: [
+        { value: 'custom:kettu:gemini-4-hydrogen', name: 'kettu · gemini-4-hydrogen' },
+        { value: 'custom:kettu:gemini-helium', name: 'kettu · gemini-helium' },
+        { value: 'custom:my-gateway:claude-opus-4-6', name: 'custom:my-gateway:claude-opus-4-6' },
+      ],
+    }
+    const configOption: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'gemini-4-hydrogen',
+      choices: [
+        { value: 'gemini-4-hydrogen', name: 'gemini-4-hydrogen', group: 'kettu' },
+        { value: 'gemini-helium', name: 'gemini-helium', group: 'kettu' },
+        {
+          value: 'claude-opus-4-6',
+          name: 'Claude Opus 4.6',
+          group: 'my-gateway',
+          description: 'Flagship',
+        },
+        { value: 'native-extra', name: 'Native Extra', group: 'my-gateway' },
+      ],
+    }
+
+    const merged = mergeHermesModelConfig([liveOption], configOption)
+    expect(merged[0]?.choices).toEqual([
+      { value: 'custom:kettu:gemini-4-hydrogen', name: 'kettu · gemini-4-hydrogen' },
+      { value: 'custom:kettu:gemini-helium', name: 'kettu · gemini-helium' },
+      {
+        value: 'custom:my-gateway:claude-opus-4-6',
+        name: 'Claude Opus 4.6',
+        group: 'my-gateway',
+        description: 'Flagship',
+      },
+      { value: 'native-extra', name: 'Native Extra', group: 'my-gateway' },
+    ])
+
+    // Provider-run sessions skip reading HERMES_HOME/config.yaml entirely in openedHermes().
+    const root = await createTempDir()
+    const mirroredHome = path.join(root, 'provider-runs', 'run-1', 'home')
+    await mkdir(mirroredHome, { recursive: true })
+    await writeFile(
+      path.join(mirroredHome, 'config.yaml'),
+      [
+        mirroredYaml,
+        'custom_providers:',
+        '  - name: leaked-if-read',
+        '    models:',
+        '      - should-not-merge-on-provider-launch',
+      ].join('\n'),
+      'utf8',
+    )
+
+    const transport = rawJsonRpcTransport((method) => {
+      if (method === 'initialize') {
+        return { protocolVersion: 1, agentInfo: { name: 'hermes-acp', version: '1.0.8' } }
+      }
+      if (method === 'session/new') {
+        return {
+          sessionId: 'hermes-provider-s-1',
+          configOptions: [
+            {
+              id: 'model',
+              name: 'Model',
+              category: 'model',
+              type: 'select',
+              currentValue: 'custom:kettu:gemini-4-hydrogen',
+              options: [
+                { value: 'custom:kettu:gemini-4-hydrogen', name: 'kettu · gemini-4-hydrogen' },
+                { value: 'custom:kettu:gemini-helium', name: 'kettu · gemini-helium' },
+              ],
+            },
+          ],
+        }
+      }
+      throw RequestError.methodNotFound(method)
+    })
+
+    const conn = AcpConnection.connect(
+      transport,
+      makeHooks({
+        home: root,
+        env: { HOME: root, HERMES_HOME: mirroredHome },
+        platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      }),
+    )
+    try {
+      await conn.initialize('0.1.0')
+      const opened = await conn.newSession('/repo', {
+        providerLaunch: { env: { HERMES_HOME: mirroredHome } },
+      })
+      expect(opened.config[0]?.choices).toEqual([
+        { value: 'custom:kettu:gemini-4-hydrogen', name: 'kettu · gemini-4-hydrogen' },
+        { value: 'custom:kettu:gemini-helium', name: 'kettu · gemini-helium' },
+      ])
+    } finally {
+      conn.close()
+    }
+  })
 })

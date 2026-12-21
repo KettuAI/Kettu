@@ -300,6 +300,7 @@ export const GroupedProjectList = memo(function GroupedProjectList({
   groups,
   shownBotIds,
   away,
+  filtered = false,
   onToggleCollapse,
   onCreateGroup,
   renderProject,
@@ -309,6 +310,8 @@ export const GroupedProjectList = memo(function GroupedProjectList({
   groups: readonly ProjectGroup[]
   shownBotIds: ReadonlySet<string> | undefined
   away: boolean
+  /** True while sidebar status filters are active: hides empty groups and disables drag reorder. */
+  filtered?: boolean
   onToggleCollapse: (key: string) => void
   onCreateGroup: (hostId: string | null) => void
   renderProject: (project: Project, handleRef: (element: Element | null) => void) => ReactNode
@@ -316,13 +319,21 @@ export const GroupedProjectList = memo(function GroupedProjectList({
   const { t } = useTranslation('sidebar')
   const allProjects = useProjectsStore((s) => s.projects)
   const shown = useMemo(() => projects.filter((project) => project.pinnedAt == null), [projects])
-  const partitioned = useMemo(() => partitionProjectsByGroup(shown, groups), [shown, groups])
+  const partitioned = useMemo(() => {
+    const base = partitionProjectsByGroup(shown, groups)
+    if (!filtered) return base
+    return {
+      grouped: base.grouped.filter((entry) => entry.projects.length > 0),
+      ungrouped: base.ungrouped,
+    }
+  }, [shown, groups, filtered])
   const orderedGroupIds = useMemo(
     () => partitioned.grouped.map((entry) => entry.group.id),
     [partitioned.grouped],
   )
-  const canDragProjects = !away && shown.every((project) => project.order !== undefined)
-  const canDragGroups = !away && orderedGroupIds.length > 1
+  const canDragProjects =
+    !away && !filtered && shown.every((project) => project.order !== undefined)
+  const canDragGroups = !away && !filtered && orderedGroupIds.length > 1
 
   const containerRef = useRef<HTMLDivElement>(null)
   const [registry] = useState(() => new DragRegistry())

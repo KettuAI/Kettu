@@ -1327,8 +1327,12 @@
   .kettu-bot-size-tool,
   .kettu-bot-row__top-end,
   .kettu-folder-show-less,
-  .kettu-projects-sort,
+  .kettu-projects-view,
   .kettu-projects-toggle-all,
+  .kettu-view-popover__radio,
+  .kettu-view-popover__switch-row,
+  .kettu-view-chip,
+  .kettu-filter-bar__clear,
   .kettu-host-label__state,
   .kettu-project-pin-mark,
   .kettu-row-time,
@@ -1357,8 +1361,12 @@
     .kettu-bot-size-tool,
     .kettu-bot-row__top-end,
     .kettu-folder-show-less,
-    .kettu-projects-sort,
+    .kettu-projects-view,
     .kettu-projects-toggle-all,
+    .kettu-view-popover__radio,
+    .kettu-view-popover__switch-row,
+    .kettu-view-chip,
+    .kettu-filter-bar__clear,
     .kettu-host-label__state,
     .kettu-project-pin-mark,
     .kettu-row-time,
@@ -1607,7 +1615,7 @@ li[data-row-exit='dust'] > * {
   align-items: center;
   gap: calc(2px * var(--spacing-scale));
 }
-.kettu-projects-sort {
+.kettu-projects-view {
   flex: none;
   margin: -4px 0;
   opacity: 0;
@@ -1616,17 +1624,186 @@ li[data-row-exit='dust'] > * {
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
 }
-.kettu-projects-label:is(:hover, :has(:focus-visible), [data-menu]) .kettu-projects-sort,
-.kettu-projects-sort[data-active] {
+.kettu-projects-label:is(:hover, :has(:focus-visible), [data-menu]) .kettu-projects-view,
+.kettu-projects-view[data-active] {
   opacity: 1;
 }
-.kettu-projects-sort[data-active] {
-  color: var(--shell-accent);
+.kettu-projects-view[data-active] {
+  background: var(--control-on-tint);
+  color: var(--control-on);
 }
-.kettu-projects-sort[data-active]:hover,
-.kettu-projects-sort[data-active][aria-expanded='true'] {
-  background: var(--shell-accent-soft);
-  color: var(--shell-accent);
+.kettu-projects-view[data-active]:hover,
+.kettu-projects-view[data-active][aria-expanded='true'] {
+  background: color-mix(in srgb, var(--control-on) 14%, transparent);
+  color: var(--control-on);
+}
+/* Sidebar View panel popover (~236px, standard menu surface) with sort, active-first switch, and status chips. */
+.kettu-view-popover {
+  width: 236px;
+  gap: 0;
+  padding: 5px;
+}
+.kettu-view-popover__section {
+  display: flex;
+  flex-direction: column;
+}
+.kettu-view-popover__label {
+  display: flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 8px;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+  user-select: none;
+}
+.kettu-view-popover__radio {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--row-height);
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: var(--text-menu);
+  line-height: 18px;
+  color: var(--text-primary);
+  cursor: default;
+  outline: none;
+  user-select: none;
+  transition: background-color var(--duration-fast) ease;
+}
+.kettu-view-popover__radio:hover,
+.kettu-view-popover__radio:focus-visible {
+  background: var(--bg-hover);
+}
+.kettu-view-popover__check {
+  display: grid;
+  flex: none;
+  place-items: center;
+  color: var(--text-primary);
+}
+.kettu-view-popover__sep {
+  margin: 5px 3px;
+  height: var(--hairline);
+  background: var(--border-soft);
+}
+.kettu-view-popover__switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: var(--row-height);
+  padding: 5px 8px;
+  border-radius: 8px;
+  cursor: default;
+  transition: background-color var(--duration-fast) ease;
+}
+.kettu-view-popover__switch-row:hover {
+  background: var(--bg-hover);
+}
+.kettu-view-popover__switch-label {
+  min-width: 0;
+  flex: 1;
+  font-size: var(--text-menu);
+  line-height: 1.3;
+  color: var(--text-primary);
+  user-select: none;
+}
+.kettu-view-popover__chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px 6px;
+}
+.kettu-view-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 7px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: default;
+  outline: none;
+  user-select: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kettu-view-chip:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kettu-view-chip:focus-visible {
+  box-shadow: 0 0 0 1.5px var(--control-on);
+}
+.kettu-view-chip[data-active] {
+  background: var(--control-on-tint);
+  color: var(--control-on);
+}
+.kettu-view-chip[data-active]:hover {
+  background: color-mix(in srgb, var(--control-on) 14%, transparent);
+  color: var(--control-on);
+}
+/* 26px active status filter bar rendered under the Projects header while any status filter is on. */
+.kettu-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 26px;
+  margin: 2px 0 4px;
+  padding: 0 8px;
+  border-radius: 7px;
+  background: var(--control-on-tint);
+  color: var(--control-on);
+  font-size: var(--text-small);
+  line-height: 1;
+}
+.kettu-filter-bar--multi {
+  margin: 4px 0 6px;
+}
+.kettu-filter-bar--activity {
+  flex: 0 0 auto;
+  margin: 2px 2px 4px;
+}
+.kettu-filter-bar__icon {
+  flex: none;
+  color: var(--control-on);
+}
+.kettu-filter-bar__text {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: var(--weight-medium);
+}
+.kettu-filter-bar__clear {
+  flex: none;
+  margin-right: -4px;
+  padding: 3px 5px;
+  border-radius: 5px;
+  color: var(--control-on);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: default;
+  outline: none;
+  transition: background-color var(--duration-fast) ease;
+}
+.kettu-filter-bar__clear:hover {
+  background: color-mix(in srgb, var(--control-on) 14%, transparent);
+}
+.kettu-filter-bar__clear:focus-visible {
+  box-shadow: 0 0 0 1.5px var(--control-on);
 }
 .kettu-projects-toggle-all {
   flex: none;
@@ -1708,7 +1885,7 @@ li[data-row-exit='dust'] > * {
   flex-direction: column;
 }
 @media (hover: none), (pointer: coarse), (max-width: 719px) {
-  .kettu-projects-sort,
+  .kettu-projects-view,
   .kettu-projects-toggle-all {
     opacity: 1;
     pointer-events: auto;
@@ -1797,7 +1974,8 @@ li[data-row-exit='dust'] > * {
 /* 折叠侧边栏窄轨下隐藏标题行附加操作与展开子列表。 */
 .ui-as-app[data-collapsed] .kettu-add-project,
 .ui-as-app[data-collapsed] .kettu-locate-session,
-.ui-as-app[data-collapsed] .kettu-projects-sort,
+.ui-as-app[data-collapsed] .kettu-projects-view,
+.ui-as-app[data-collapsed] .kettu-filter-bar,
 .ui-as-app[data-collapsed] .kettu-projects-toggle-all,
 .ui-as-app[data-collapsed] .kettu-folder-show-less,
 .ui-as-app[data-collapsed] .kettu-project-chip,

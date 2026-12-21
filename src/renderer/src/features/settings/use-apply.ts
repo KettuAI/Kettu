@@ -15,7 +15,8 @@ export function useApply(): [
 ] {
   const { useSettingsStore } = useHostScope()
   const [error, setError] = useState<string | null>(null)
-  const [prevStore, setPrevStore] = useState(useSettingsStore)
+  // Wrap the Zustand hook in an object so React never invokes it as a lazy initializer or updater.
+  const [prevStore, setPrevStore] = useState(() => ({ store: useSettingsStore }))
   const [controller] = useState(() =>
     createSettingsApplyController({
       formatError: errorMessage,
@@ -23,8 +24,8 @@ export function useApply(): [
     }),
   )
 
-  if (prevStore !== useSettingsStore) {
-    setPrevStore(useSettingsStore)
+  if (prevStore.store !== useSettingsStore) {
+    setPrevStore({ store: useSettingsStore })
     setError(null)
   }
 

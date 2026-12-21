@@ -893,6 +893,37 @@ describe('computeSessionRevealPlan', () => {
       noProjectGroupKey(null),
     )
   })
+
+  it('reports status-filtered when hidden by active status filters and bypasses the 5-row limit when matched', () => {
+    const project = makeProject({ path: '/workspace/alpha' })
+    const sessionsById: Record<string, SessionSummary> = {}
+    for (let i = 0; i < SIDEBAR_ROWS_SHOWN + 3; i++) {
+      sessionsById[`s${i}`] = makeSession({
+        id: `s${i}`,
+        updatedAt: 10_000 - i * 100,
+        createdAt: 10_000 - i * 100,
+        attention: i === SIDEBAR_ROWS_SHOWN + 2 ? 'unread' : 'none',
+      })
+    }
+
+    expect(
+      checkSessionRevealAvailability({
+        sessionId: 's0',
+        sessionsById,
+        projects: [project],
+        sessionStatusFilters: ['unread'],
+      }),
+    ).toBe('status-filtered')
+
+    const matchingDeep = computeSessionRevealPlan({
+      sessionId: `s${SIDEBAR_ROWS_SHOWN + 2}`,
+      sessionsById,
+      projects: [project],
+      sessionStatusFilters: ['unread'],
+    })
+    expect(matchingDeep.ok).toBe(true)
+    expect(matchingDeep.ok && matchingDeep.showAllRowsKey).toBeNull()
+  })
 })
 
 describe('pickPreferredRevealRowIndex', () => {

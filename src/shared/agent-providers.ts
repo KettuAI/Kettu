@@ -942,6 +942,36 @@ export function decodeProviderModelChoice(
   }
 }
 
+const HERMES_KETTU_MODEL_PREFIX = 'custom:kettu:'
+
+/**
+ * Whether a raw model identifier comes from a Kettu-managed synthetic provider injection
+ * (e.g. `kettu_*` for Pi/OpenCode/Codex/DeepSeek, `custom:kettu:*` for Hermes, `custom:kettu`
+ * for Junie/ZCode, `custom:kettu-*` for Droid) rather than an agent's own native catalog.
+ */
+export function isKettuManagedModelValue(value: string): boolean {
+  const lower = value.trim().toLowerCase()
+  return (
+    lower.startsWith('kettu_') ||
+    lower === 'custom:kettu' ||
+    lower.startsWith(HERMES_KETTU_MODEL_PREFIX) ||
+    lower.startsWith('custom:kettu-')
+  )
+}
+
+/**
+ * Whether a model choice comes from a Kettu-managed synthetic provider injection, matching both
+ * synthetic value prefixes (`kettu_*`, `custom:kettu:*`, etc.) and Hermes's temporary mirrored
+ * provider group (`group: "kettu"`).
+ */
+export function isKettuManagedModelChoice(choice: {
+  value: string
+  group?: string | null
+}): boolean {
+  if (isKettuManagedModelValue(choice.value)) return true
+  return choice.group?.trim().toLowerCase() === 'kettu'
+}
+
 export interface AgentProviderImportResult {
   provider: ModelProvider
   config: AgentProvidersConfig
@@ -1032,6 +1062,16 @@ const KIMCHI_EFFORT_LEVELS: readonly string[] = ['off', 'minimal', 'low', 'mediu
 const KIMCHI_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
 const VIBE_EFFORT_LEVELS: readonly string[] = ['off', 'low', 'medium', 'high', 'max']
 const VIBE_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'max']
+const HERMES_EFFORT_LEVELS: readonly string[] = [
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]
+const HERMES_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
 
 function capitalizeEffort(level: string): string {
   return level.charAt(0).toUpperCase() + level.slice(1)
@@ -1071,6 +1111,7 @@ export function providerEffortOptionId(harnessId: HarnessId): string | null {
     case 'kimi':
       return 'thinking'
     case 'droid':
+    case 'hermes':
       return 'reasoning_effort'
     case 'dimcode':
       return 'thought_level'
@@ -1226,6 +1267,14 @@ export function providerModelEffortLevels(
       if (model?.reasoning === true) return [...VIBE_DEFAULT_EFFORT_LEVELS]
       return []
     }
+    case 'hermes': {
+      if (model?.reasoningLevels && model.reasoningLevels.length > 0) {
+        const levels = normalize(model.reasoningLevels, HERMES_EFFORT_LEVELS)
+        if (levels.length > 0) return levels
+      }
+      if (model?.reasoning === true) return [...HERMES_DEFAULT_EFFORT_LEVELS]
+      return []
+    }
     default:
       return []
   }
@@ -1336,6 +1385,37 @@ export interface ResolveProviderEffortParams {
  *   (ignoring empty or single-choice `none`/`off`/`default` placeholders), falling back to
  *   `buildProviderEffortOption`.
  */
+function stripHermesKettuPrefix(modelId: string): string {
+  return modelId.toLowerCase().startsWith(HERMES_KETTU_MODEL_PREFIX)
+    ? modelId.slice(HERMES_KETTU_MODEL_PREFIX.length)
+    : modelId
+}
+
+function findKnownProviderLevels(
+  knownLevels: Readonly<Record<string, ConfigOption>> | undefined,
+  harnessId: HarnessId,
+  modelId: string,
+): ConfigOption | undefined {
+  if (!knownLevels) return undefined
+  const direct = knownLevels[modelId]
+  if (direct) return direct
+  if (harnessId === 'hermes') {
+    const bare = stripHermesKettuPrefix(modelId)
+    if (bare !== modelId && knownLevels[bare]) return knownLevels[bare]
+    const prefixed = `${HERMES_KETTU_MODEL_PREFIX}${bare}`
+    if (knownLevels[prefixed]) return knownLevels[prefixed]
+    for (const [key, option] of Object.entries(knownLevels)) {
+      if (
+        key.toLowerCase().startsWith(HERMES_KETTU_MODEL_PREFIX) &&
+        key.slice(HERMES_KETTU_MODEL_PREFIX.length) === bare
+      ) {
+        return option
+      }
+    }
+  }
+  return undefined
+}
+
 export function resolveProviderEffortOption({
   harnessId,
   providerView,
@@ -1345,7 +1425,10 @@ export function resolveProviderEffortOption({
   pickedValue,
 }: ResolveProviderEffortParams): SelectConfigOption | undefined {
   if (!harnessId || !providerView) return fallbackOption
-  const modelMeta = providerRecord?.models.find((m) => m.id === providerView.model) ?? null
+  const lookupModel =
+    harnessId === 'hermes' ? stripHermesKettuPrefix(providerView.model) : providerView.model
+  const modelMeta =
+    providerRecord?.models.find((m) => m.id === providerView.model || m.id === lookupModel) ?? null
   if (modelMeta?.reasoning === false) return undefined
   const fallbackValue =
     hasUsableEffortChoices(fallbackOption) && fallbackOption.value !== undefined
@@ -1353,7 +1436,7 @@ export function resolveProviderEffortOption({
       : undefined
   const effectivePicked = pickedValue ?? fallbackValue
   if (harnessId !== 'deepseek' && !modelMeta?.reasoningLevels?.length) {
-    const known = knownLevels?.[providerView.model]
+    const known = findKnownProviderLevels(knownLevels, harnessId, providerView.model)
     if (hasUsableEffortChoices(known)) {
       const levels = known.choices.map((c) => c.value)
       const carried = effectivePicked ? carriedEffort(levels, effectivePicked) : null
@@ -1783,7 +1866,7 @@ export function resolveBotActiveProvider({
   if (!providerConfig || providerConfig.bindings.length === 0) return null
   const officialDisabled = providerConfig.officialDisabled === true
   const officialSet = new Set(
-    (officialModelValues ?? []).filter((value) => !value.startsWith('kettu_')),
+    (officialModelValues ?? []).filter((value) => !isKettuManagedModelValue(value)),
   )
   const isKnownOfficial = officialSet.has(trimmed)
   if (!officialDisabled && (isKnownOfficial || (officialSet.size === 0 && !missingNativeSignIn))) {

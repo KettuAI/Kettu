@@ -217,7 +217,7 @@ describe('ClaudeConnection 单会话服务商隔离（不变量 #1 / #4）', () 
 
 describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）', () => {
   async function createHarness(params?: {
-    agentId?: 'claude-code' | 'deepseek'
+    agentId?: 'claude-code' | 'deepseek' | 'hermes'
     agentProvidersConfig?: Partial<Record<AgentId, AgentProvidersConfig>>
     newSessionError?: Error
     rememberedModel?: string
@@ -225,6 +225,8 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
     claudeSettings?: Record<string, unknown>
     account?: AgentAccount | null
     seedSessions?: (repoDir: string) => SessionRecord[]
+    newSessionConfig?: ConfigOption[]
+    seedNativeOptions?: ConfigOption[]
   }) {
     const agentId = params?.agentId ?? 'claude-code'
     const dir = await makeTempDir('kettu-session-iso-')
@@ -252,7 +254,12 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
     const agentProviders = new AgentProviderManager({
       agents: {
         harnessOf: (id) => (id === agentId ? agentId : null),
-        nameOf: () => (agentId === 'deepseek' ? 'DeepSeek Harness' : 'Claude Code'),
+        nameOf: () =>
+          agentId === 'deepseek'
+            ? 'DeepSeek Harness'
+            : agentId === 'hermes'
+              ? 'Hermes Agent'
+              : 'Claude Code',
         envOf: () => ({}),
         configDirOf: () => null,
         listAgentIds: () => [agentId],
@@ -303,20 +310,21 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
       ],
     }
 
+    const sessionConfig = params?.newSessionConfig ?? [modelOption]
     const fakeConnection: Partial<AgentConnection> = {
       isClosed: false,
       newSession: async (_cwd, opts) => {
         receivedOptions.push(opts ?? {})
         if (params?.newSessionError) throw params.newSessionError
-        return { sessionId: `acp-${receivedOptions.length}`, config: [modelOption] }
+        return { sessionId: `acp-${receivedOptions.length}`, config: sessionConfig }
       },
       resumeSession: async (sessionId, _cwd, opts) => {
         resumedOptions.push(opts ?? {})
-        return { sessionId, config: [modelOption] }
+        return { sessionId, config: sessionConfig }
       },
       loadSession: async (_sessionId, _cwd, opts) => {
         resumedOptions.push(opts ?? {})
-        return { config: [modelOption], commands: [] }
+        return { config: sessionConfig, commands: [] }
       },
       setConfigOption: async (_sid, optionId, value) => {
         setConfigCalls.push({ optionId, value })
@@ -336,6 +344,9 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
       changed: () => {},
     })
     await optionsStore.load()
+    if (params?.seedNativeOptions) {
+      optionsStore.started(agentId, params.seedNativeOptions, repoDir)
+    }
     if (params?.rememberedModel) {
       optionsStore.started(agentId, [modelOption], repoDir)
       optionsStore.chose(agentId, modelOption, params.rememberedModel, [modelOption])
@@ -357,7 +368,12 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
       platform: 'darwin',
       agents: {
         has: () => true,
-        name: () => (agentId === 'deepseek' ? 'DeepSeek Harness' : 'Claude Code'),
+        name: () =>
+          agentId === 'deepseek'
+            ? 'DeepSeek Harness'
+            : agentId === 'hermes'
+              ? 'Hermes Agent'
+              : 'Claude Code',
         isDisabled: () => false,
         assertEnabled: () => {},
         runningConfig: () => null,
@@ -402,6 +418,7 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
     return {
       sessions,
       agentProviders,
+      optionsStore,
       store,
       dir,
       repoDir,
@@ -1005,5 +1022,108 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
     await vi.waitFor(() => {
       expect(sessions.has(prepared.id)).toBe(false)
     })
+  })
+
+  it('keeps Hermes native agent-options cache isolated from provider-run prepare/create and drops prepared sessions on unbind (#8383)', async () => {
+    const nativeHermesOptions: ConfigOption[] = [
+      {
+        id: 'edit_approval_policy',
+        name: 'Edits',
+        category: 'mode',
+        type: 'select',
+        value: 'ask',
+        choices: [
+          { value: 'ask', name: 'Ask' },
+          { value: 'auto', name: 'Auto' },
+        ],
+      },
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'native-openrouter-model',
+        choices: [
+          { value: 'native-openrouter-model', name: 'Native OpenRouter', group: 'OpenRouter' },
+        ],
+      },
+    ]
+    const providerRunConfig: ConfigOption[] = [
+      nativeHermesOptions[0]!,
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'custom:kettu:deepseek-chat',
+        choices: [
+          { value: 'custom:kettu:deepseek-chat', name: 'kettu · deepseek-chat' },
+          { value: 'custom:kettu:models/leaked', name: 'kettu · models/leaked' },
+        ],
+      },
+      {
+        id: 'reasoning_effort',
+        name: 'Reasoning effort',
+        category: 'thought_level',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'default' },
+          { value: 'low', name: 'low' },
+          { value: 'high', name: 'high' },
+        ],
+      },
+    ]
+
+    const { sessions, agentProviders, optionsStore, repoDir } = await createHarness({
+      agentId: 'hermes',
+      seedNativeOptions: nativeHermesOptions,
+      newSessionConfig: providerRunConfig,
+      providerOverrides: {
+        endpoints: { chat: 'https://api.deepseek.com/v1' },
+      },
+      agentProvidersConfig: {
+        hermes: {
+          bindings: [{ providerId: 'deepseek', mainModel: 'deepseek-chat' }],
+          defaultSelection: { kind: 'provider', providerId: 'deepseek', model: 'deepseek-chat' },
+        },
+      },
+    })
+
+    // 1. Preparing a Hermes provider-run session must not overwrite cached native models or levels.
+    const prepared = await sessions.prepare(
+      {
+        agentId: 'hermes',
+        projectPath: repoDir,
+        provider: { providerId: 'deepseek', model: 'deepseek-chat' },
+      },
+      'win-1',
+    )
+    expect(sessions.has(prepared.id)).toBe(true)
+    expect(optionsStore.get('hermes')?.config.find((o) => o.id === 'model')?.choices).toEqual([
+      { value: 'native-openrouter-model', name: 'Native OpenRouter', group: 'OpenRouter' },
+    ])
+    expect(Object.keys(optionsStore.get('hermes')?.levels ?? {})).toEqual([])
+
+    // 2. Unbinding the provider immediately drops the stale prepared Hermes provider session.
+    await agentProviders.disconnectProvider('hermes', 'deepseek')
+    await vi.waitFor(() => {
+      expect(sessions.has(prepared.id)).toBe(false)
+    })
+
+    // 3. Re-binding and creating a non-prepared provider session also leaves native options untouched.
+    await agentProviders.setSelectedProviders('hermes', [
+      { providerId: 'deepseek', mainModel: 'deepseek-chat' },
+    ])
+    const created = await sessions.create({
+      agentId: 'hermes',
+      projectPath: repoDir,
+      provider: { providerId: 'deepseek', model: 'deepseek-chat' },
+    })
+    expect(created.provider?.providerId).toBe('deepseek')
+    expect(optionsStore.get('hermes')?.config.find((o) => o.id === 'model')?.choices).toEqual([
+      { value: 'native-openrouter-model', name: 'Native OpenRouter', group: 'OpenRouter' },
+    ])
+    expect(Object.keys(optionsStore.get('hermes')?.levels ?? {})).toEqual([])
   })
 })

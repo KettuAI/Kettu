@@ -7,6 +7,8 @@ import {
   hasUsableBoundProvider,
   hasUsableEffortChoices,
   hasUsableEffortLevels,
+  isKettuManagedModelChoice,
+  isKettuManagedModelValue,
   isProviderConversionEnabled,
   isProviderKeyQuota,
   providerEffortOptionId,
@@ -2376,5 +2378,190 @@ describe('Claude Code provider default effort and resolveSideChatEffort (#7481)'
     })
     expect(unloaded.option).toBeNull()
     expect(unloaded.effectiveOverride).toBe('low')
+  })
+
+  it('resolves Hermes effort option id, model effort levels, custom:kettu: knownLevels lookup, and synthetic filters (#8383)', () => {
+    expect(providerEffortOptionId('hermes')).toBe('reasoning_effort')
+
+    expect(
+      providerModelEffortLevels('hermes', {
+        id: 'gemini-4-hydrogen',
+        reasoning: true,
+      }),
+    ).toEqual(['low', 'medium', 'high'])
+
+    expect(
+      providerModelEffortLevels('hermes', {
+        id: 'gpt-5.2',
+        reasoning: true,
+        reasoningLevels: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+      }),
+    ).toEqual(['none', 'low', 'medium', 'high', 'xhigh', 'max'])
+
+    expect(
+      providerModelEffortLevels('hermes', {
+        id: 'plain-model',
+        reasoning: false,
+        reasoningLevels: ['low', 'high'],
+      }),
+    ).toEqual([])
+
+    expect(providerModelEffortLevels('hermes', { id: 'unspecified-model' })).toEqual([])
+
+    const built = buildProviderEffortOption(
+      'hermes',
+      { id: 'gemini-4-hydrogen', reasoning: true },
+      'high',
+    )
+    expect(built).toEqual({
+      id: 'reasoning_effort',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'high',
+      choices: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+      ],
+    })
+
+    const cachedPrefixed: Record<string, ConfigOption> = {
+      'custom:kettu:gemini-helium': {
+        id: 'reasoning_effort',
+        name: 'Reasoning effort',
+        category: 'thought_level',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'default' },
+          { value: 'none', name: 'none' },
+          { value: 'low', name: 'low' },
+          { value: 'medium', name: 'medium' },
+          { value: 'high', name: 'high' },
+        ],
+      },
+    }
+    const cachedBare: Record<string, ConfigOption> = {
+      'gemini-helium': cachedPrefixed['custom:kettu:gemini-helium']!,
+    }
+    const geminiProvider = {
+      models: [
+        {
+          id: 'gemini-helium',
+          name: 'Gemini Helium',
+          contextWindow: 1_000_000,
+          reasoning: true,
+          price: null,
+          enabled: true,
+          source: 'preset' as const,
+        },
+        {
+          id: 'gemini-explicit',
+          name: 'Gemini Explicit',
+          contextWindow: 1_000_000,
+          reasoning: true,
+          reasoningLevels: ['low', 'high'] as const,
+          price: null,
+          enabled: true,
+          source: 'preset' as const,
+        },
+        {
+          id: 'plain-model',
+          name: 'Plain',
+          contextWindow: 128_000,
+          reasoning: false,
+          price: null,
+          enabled: true,
+          source: 'custom' as const,
+        },
+      ],
+    }
+
+    // Matches cached `custom:kettu:<model>` key when providerView.model is bare.
+    const fromPrefixedCache = resolveProviderEffortOption({
+      harnessId: 'hermes',
+      providerView: { providerId: 'gemini', protocol: 'chat', model: 'gemini-helium' },
+      providerRecord: geminiProvider,
+      knownLevels: cachedPrefixed,
+      fallbackOption: undefined,
+      pickedValue: 'high',
+    })
+    expect(fromPrefixedCache?.id).toBe('reasoning_effort')
+    expect(fromPrefixedCache?.value).toBe('high')
+    expect(fromPrefixedCache?.choices.map((c) => c.value)).toEqual([
+      'default',
+      'none',
+      'low',
+      'medium',
+      'high',
+    ])
+
+    // Matches bare cached key even if providerView.model carries `custom:kettu:`.
+    const fromBareCache = resolveProviderEffortOption({
+      harnessId: 'hermes',
+      providerView: {
+        providerId: 'gemini',
+        protocol: 'chat',
+        model: 'custom:kettu:gemini-helium',
+      },
+      providerRecord: geminiProvider,
+      knownLevels: cachedBare,
+      fallbackOption: undefined,
+      pickedValue: 'medium',
+    })
+    expect(fromBareCache?.id).toBe('reasoning_effort')
+    expect(fromBareCache?.value).toBe('medium')
+
+    // Falls back to synthesized Hermes levels when knownLevels has no entry.
+    const synthesized = resolveProviderEffortOption({
+      harnessId: 'hermes',
+      providerView: { providerId: 'gemini', protocol: 'chat', model: 'gemini-helium' },
+      providerRecord: geminiProvider,
+      knownLevels: undefined,
+      fallbackOption: undefined,
+      pickedValue: undefined,
+    })
+    expect(synthesized?.id).toBe('reasoning_effort')
+    expect(synthesized?.value).toBe('medium')
+    expect(synthesized?.choices.map((c) => c.value)).toEqual(['low', 'medium', 'high'])
+
+    // Explicit reasoningLevels always win over cached knownLevels.
+    const explicit = resolveProviderEffortOption({
+      harnessId: 'hermes',
+      providerView: { providerId: 'gemini', protocol: 'chat', model: 'gemini-explicit' },
+      providerRecord: geminiProvider,
+      knownLevels: {
+        'custom:kettu:gemini-explicit': cachedPrefixed['custom:kettu:gemini-helium']!,
+      },
+      fallbackOption: undefined,
+      pickedValue: 'high',
+    })
+    expect(explicit?.choices.map((c) => c.value)).toEqual(['low', 'high'])
+
+    // reasoning: false hides effort option.
+    expect(
+      resolveProviderEffortOption({
+        harnessId: 'hermes',
+        providerView: { providerId: 'gemini', protocol: 'chat', model: 'plain-model' },
+        providerRecord: geminiProvider,
+        knownLevels: {
+          'custom:kettu:plain-model': cachedPrefixed['custom:kettu:gemini-helium']!,
+        },
+        fallbackOption: undefined,
+        pickedValue: 'high',
+      }),
+    ).toBeUndefined()
+
+    // Synthetic Kettu model value & choice classifiers.
+    expect(isKettuManagedModelValue('kettu_gemini/gemini-4-hydrogen')).toBe(true)
+    expect(isKettuManagedModelValue('custom:kettu:gemini-4-hydrogen')).toBe(true)
+    expect(isKettuManagedModelValue('custom:kettu')).toBe(true)
+    expect(isKettuManagedModelValue('custom:kettu-a1b2c3d4')).toBe(true)
+    expect(isKettuManagedModelValue('custom:my-gateway:claude-opus-4-6')).toBe(false)
+    expect(isKettuManagedModelChoice({ value: 'gemini-4-hydrogen', group: 'kettu' })).toBe(true)
+    expect(isKettuManagedModelChoice({ value: 'gemini-4-hydrogen', group: 'OpenRouter' })).toBe(
+      false,
+    )
   })
 })

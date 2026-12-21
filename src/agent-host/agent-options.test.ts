@@ -7,7 +7,9 @@ import {
   agentOptionsFile,
   AgentOptionsStore,
   mergeStartValues,
+  parseAgentOptionsFile,
   preValidateStartValues,
+  sanitizeAgentOptionsEntry,
   wantedStartOptions,
 } from './agent-options'
 import { lostValues } from './config-notice'
@@ -680,5 +682,157 @@ describe('start option normalization, wanted deduplication, and pre-start valida
     await reloaded.load()
     const loadedModels = reloaded.get('pi')?.config.find((o) => o.id === 'model')
     expect(loadedModels?.choices).toEqual(piModels.choices)
+  })
+
+  it('sanitizes legacy custom:kettu:* and group: "kettu" entries on load and blocks synthetic writes (#8383)', async () => {
+    const pollutedEffort: ConfigOption = {
+      id: 'reasoning_effort',
+      name: 'Reasoning effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'default' },
+        { value: 'none', name: 'none' },
+        { value: 'low', name: 'low' },
+        { value: 'medium', name: 'medium' },
+        { value: 'high', name: 'high' },
+      ],
+    }
+    const hermesMode: ConfigOption = {
+      id: 'edit_approval_policy',
+      name: 'Edits',
+      category: 'mode',
+      type: 'select',
+      value: 'ask',
+      choices: [
+        { value: 'ask', name: 'Ask' },
+        { value: 'auto', name: 'Auto' },
+      ],
+    }
+    const pollutedHermesModels: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'custom:kettu:gemini-4-hydrogen',
+      choices: [
+        { value: 'custom:kettu:gemini-4-hydrogen', name: 'kettu · gemini-4-hydrogen' },
+        { value: 'custom:kettu:models/gemma-3-27b-it', name: 'kettu · models/gemma-3-27b-it' },
+        { value: 'gemini-4-hydrogen', name: 'gemini-4-hydrogen', group: 'kettu' },
+      ],
+    }
+
+    // 1. Pre-existing polluted agent-options.json from older versions is sanitized on parse.
+    const parsed = parseAgentOptionsFile({
+      version: 1,
+      agents: {
+        hermes: {
+          agentId: 'hermes',
+          config: [hermesMode, pollutedHermesModels, pollutedEffort],
+          levels: {
+            'custom:kettu:gemini-4-hydrogen': pollutedEffort,
+            'gemini-4-hydrogen': pollutedEffort,
+          },
+          noLevels: ['custom:kettu:models/gemma-3-27b-it'],
+          remembered: {
+            edit_approval_policy: 'auto',
+            model: 'custom:kettu:gemini-4-hydrogen',
+          },
+          defaults: {
+            '/repo': {
+              model: 'custom:kettu:gemini-4-hydrogen',
+              reasoning_effort: 'high',
+            },
+          },
+          pinned: ['custom:kettu:gemini-4-hydrogen'],
+          recent: ['custom:kettu:gemini-4-hydrogen', 'gemini-4-hydrogen'],
+          observedAt: 100,
+        },
+      },
+    })
+    expect(typeof parsed).toBe('object')
+    if (typeof parsed !== 'string') {
+      expect(parsed.agents.hermes).toEqual({
+        agentId: 'hermes',
+        config: [hermesMode],
+        levels: {},
+        remembered: { edit_approval_policy: 'auto' },
+        defaults: { '/repo': { reasoning_effort: 'high' } },
+        observedAt: 100,
+        provisional: true,
+      })
+    }
+
+    // 2. Mixed native + synthetic cache retains native models and removes only synthetic entries.
+    const mixed = sanitizeAgentOptionsEntry({
+      agentId: 'hermes',
+      config: [
+        hermesMode,
+        {
+          ...pollutedHermesModels,
+          choices: [
+            { value: 'native-model', name: 'Native Model', group: 'OpenRouter' },
+            ...pollutedHermesModels.choices!,
+          ],
+        },
+      ],
+      levels: {
+        'native-model': pollutedEffort,
+        'custom:kettu:gemini-4-hydrogen': pollutedEffort,
+      },
+      remembered: { model: 'custom:kettu:gemini-4-hydrogen' },
+      observedAt: 100,
+    })
+    expect(mixed.changed).toBe(true)
+    expect(mixed.entry?.provisional).toBeUndefined()
+    expect(mixed.entry?.config.find((o) => o.id === 'model')).toEqual({
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'native-model',
+      choices: [{ value: 'native-model', name: 'Native Model', group: 'OpenRouter' }],
+    })
+    expect(Object.keys(mixed.entry?.levels ?? {})).toEqual(['native-model'])
+    expect(mixed.entry?.remembered).toEqual({})
+
+    // 3. AgentOptionsStore refuses synthetic-only started/opened/chose/seen/used writes.
+    const root = await tempFolder('kettu-hermes-options-guard-')
+    const store = new AgentOptionsStore({
+      file: agentOptionsFile(root, () => {}),
+      changed: () => {},
+    })
+    const nativeConfig: ConfigOption[] = [
+      hermesMode,
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'native-model',
+        choices: [{ value: 'native-model', name: 'Native Model', group: 'OpenRouter' }],
+      },
+    ]
+    store.started('hermes', nativeConfig, '/repo')
+    expect(
+      store.started('hermes', [hermesMode, pollutedHermesModels, pollutedEffort], '/repo'),
+    ).toEqual([])
+    store.opened('hermes', [hermesMode, pollutedHermesModels, pollutedEffort])
+    store.chose('hermes', pollutedHermesModels, 'custom:kettu:gemini-4-hydrogen', [
+      hermesMode,
+      pollutedHermesModels,
+      pollutedEffort,
+    ])
+    store.seen('hermes', [hermesMode, pollutedHermesModels, pollutedEffort])
+    store.used('hermes', [hermesMode, pollutedHermesModels, pollutedEffort])
+
+    const kept = store.get('hermes')
+    expect(kept?.config.find((o) => o.id === 'model')?.choices).toEqual([
+      { value: 'native-model', name: 'Native Model', group: 'OpenRouter' },
+    ])
+    expect(Object.keys(kept?.levels ?? {})).toEqual([])
+    expect(kept?.recent).toBeUndefined()
+    expect(kept?.remembered).toEqual({})
   })
 })

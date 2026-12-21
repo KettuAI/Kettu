@@ -50,6 +50,8 @@ export interface AcpProviderLaunchInput {
   authKind?: ProviderAuthKind
   /** The effort levels the model takes on this harness; none when absent. */
   efforts?: readonly string[]
+  /** Per-model effort levels for harnesses that declare multiple models; falls back to `efforts` for `model`. */
+  modelEfforts?: Readonly<Record<string, readonly string[]>>
   user?: ProviderUserContext
 }
 
