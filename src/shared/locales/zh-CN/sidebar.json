@@ -183,6 +183,7 @@
     "importSessions": "导入会话…",
     "menu": {
       "newSession": "新建会话",
+      "newRoutine": "新建定时任务",
       "edit": "编辑项目…",
       "pin": "置顶项目",
       "unpin": "取消置顶项目",
@@ -539,6 +540,10 @@
     "archiveUnknownTitleNamed": "归档「{{title}}」？",
     "archiveUnknownTitleCount_other": "归档 {{count}} 个会话？",
     "archivedWithSubs_other": "已归档「{{title}}」和 {{count}} 个子会话"
+  },
+  "routine": {
+    "off": "已关闭",
+    "open": "打开定时任务"
   },
   "botWork": {
     "groupTitle_other": "{{bot}} 在这个项目里开的 {{count}} 段会话",

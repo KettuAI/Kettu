@@ -16,6 +16,7 @@ import {
   type HostSidebarEntry,
   type ProjectSortMode,
 } from '@shared/project-sort'
+import type { RoutineView } from '@shared/routines'
 import { harnessOf, type HarnessId } from '@shared/thread'
 import { userWaitingCount } from '@shared/session-groups'
 import {
@@ -27,6 +28,7 @@ import {
 import { collectVisibleSidebarOrder } from '@shared/sidebar-collapsed'
 import { prioritizeDraftRows } from '@shared/sidebar-drafts'
 import { hasMultiHostHeadings, pinsUnderHostHeadings } from '@shared/sidebar-pins'
+import { compareProjectRoutines } from '@shared/sidebar-project-routines'
 import type { TaskSummary } from '@shared/workflow'
 import { buildWorkflowStepRows } from '@shared/workflow-step-rows'
 import { draftedIds as getDraftedIds } from '@renderer/features/session/composer/drafts'
@@ -3170,6 +3172,7 @@ export type SidebarRow =
   | { kind: 'session'; id: string; node: SessionNode }
   | { kind: 'task'; id: string; task: TaskSummary; origin?: SessionNode }
   | { kind: 'bot-work'; id: string; botId: string; nodes: SessionNode[] }
+  | { kind: 'routine'; id: string; routine: RoutineView }
 
 /** A row that stands for one session or one task. */
 export type ListedRow = Extract<SidebarRow, { kind: 'session' | 'task' }>
@@ -3227,23 +3230,26 @@ const newestOf = (nodes: readonly SessionNode[], at: (node: SessionNode) => numb
 function rowUpdatedAt(row: SidebarRow): number {
   if (row.kind === 'session') return row.node.summary.updatedAt
   if (row.kind === 'bot-work') return newestOf(row.nodes, (node) => node.summary.updatedAt)
+  if (row.kind === 'routine') return row.routine.updatedAt
   return Math.max(row.task.updatedAt, row.origin?.summary.updatedAt ?? 0)
 }
 
 function rowCreatedAt(row: SidebarRow): number {
   if (row.kind === 'session') return row.node.summary.createdAt
   if (row.kind === 'bot-work') return newestOf(row.nodes, (node) => node.summary.createdAt)
+  if (row.kind === 'routine') return row.routine.createdAt
   return row.task.createdAt
 }
 
 function rowPinnedAt(row: SidebarRow): number {
-  if (row.kind === 'bot-work') return 0
+  if (row.kind === 'bot-work' || row.kind === 'routine') return 0
   return (row.kind === 'session' ? row.node.summary.pinnedAt : row.task.pinnedAt) ?? 0
 }
 
 function rowTitle(row: SidebarRow): string {
   if (row.kind === 'session') return sessionTitle(row.node.summary)
   if (row.kind === 'bot-work') return row.nodes[0]?.summary.bot?.botName?.trim() || row.botId
+  if (row.kind === 'routine') return row.routine.name.trim() || row.routine.id
   return row.task.title?.trim() || row.task.id
 }
 
@@ -3302,12 +3308,8 @@ export function compareSidebarRows(
   unlistedPlacement: 'top' | 'bottom' = 'top',
   locale?: string,
 ): (a: SidebarRow, b: SidebarRow) => number {
-  const compare = compareSortableSidebarRows(
-    mode,
-    customOrder,
-    unlistedPlacement,
-    locale ?? (i18n.language || undefined),
-  )
+  const effectiveLocale = locale ?? (i18n.language || undefined)
+  const compare = compareSortableSidebarRows(mode, customOrder, unlistedPlacement, effectiveLocale)
   const needTitle = mode === 'name'
   const cache = new WeakMap<SidebarRow, SortableSidebarRow>()
   const keyOf = (row: SidebarRow): SortableSidebarRow => {
@@ -3318,13 +3320,22 @@ export function compareSidebarRows(
     }
     return key
   }
-  return (a, b) => compare(keyOf(a), keyOf(b))
+  return (a, b) => {
+    if (a.kind === 'routine' || b.kind === 'routine') {
+      if (a.kind === 'routine' && b.kind === 'routine') {
+        return compareProjectRoutines(a.routine, b.routine, effectiveLocale)
+      }
+      return a.kind === 'routine' ? -1 : 1
+    }
+    return compare(keyOf(a), keyOf(b))
+  }
 }
 
 /**
- * Builds a sidebar group's combined session and task rows sorted by `mode` and optional
- * `customOrder`. With a project's key, as that project's group lists them, the Bot work sessions
- * of each Bot with two or more fold into one row.
+ * Builds a sidebar group's combined routine, session, and task rows sorted by `mode` and optional
+ * `customOrder`. Project routines always sit first in routine-name order above all sessions and
+ * tasks. With a project's key, the Bot work sessions of each Bot with two or more fold into one
+ * row.
  */
 export function sortedSidebarRows(
   nodes: readonly SessionNode[],
@@ -3334,20 +3345,24 @@ export function sortedSidebarRows(
   unlistedPlacement: 'top' | 'bottom' = 'top',
   locale?: string,
   projectKey?: string,
+  routines?: readonly RoutineView[],
 ): SidebarRow[] {
+  const effectiveLocale = locale ?? (i18n.language || undefined)
+  const routineRows: SidebarRow[] =
+    routines && routines.length > 0
+      ? [...routines]
+          .sort((a, b) => compareProjectRoutines(a, b, effectiveLocale))
+          .map((routine): SidebarRow => ({ kind: 'routine', id: routine.id, routine }))
+      : []
   const built = buildSidebarRows(nodes, tasks)
-  const rows: SidebarRow[] = projectKey === undefined ? built : foldBotWork(built, projectKey)
-  if (rows.length <= 1) return rows
-  const compare = compareSortableSidebarRows(
-    mode,
-    customOrder,
-    unlistedPlacement,
-    locale ?? (i18n.language || undefined),
-  )
+  const nonRoutineRows: SidebarRow[] =
+    projectKey === undefined ? built : foldBotWork(built, projectKey)
+  if (nonRoutineRows.length <= 1) return [...routineRows, ...nonRoutineRows]
+  const compare = compareSortableSidebarRows(mode, customOrder, unlistedPlacement, effectiveLocale)
   const needTitle = mode === 'name'
-  const decorated = rows.map((row) => ({ row, key: toSortableRow(row, needTitle) }))
+  const decorated = nonRoutineRows.map((row) => ({ row, key: toSortableRow(row, needTitle) }))
   decorated.sort((a, b) => compare(a.key, b.key))
-  return decorated.map((entry) => entry.row)
+  return [...routineRows, ...decorated.map((entry) => entry.row)]
 }
 
 /**

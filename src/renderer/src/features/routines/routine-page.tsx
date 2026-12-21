@@ -166,6 +166,7 @@ export default function RoutinePage({
   example,
   duplicate = null,
   botId = null,
+  projectPath = null,
 }: {
   routineId: string | null
   /** New routine's example to start from, when it opened from one. */
@@ -174,9 +175,16 @@ export default function RoutinePage({
   duplicate?: RoutineDuplicateDraft | null
   /** The Bot New routine starts named, when it opened from that Bot's settings. */
   botId?: string | null
+  /** The project New routine pre-fills, when it opened from a project folder menu. */
+  projectPath?: string | null
 }) {
   return routineId === null ? (
-    <NewRoutine example={example} duplicate={duplicate} bot={botId} />
+    <NewRoutine
+      example={example}
+      duplicate={duplicate}
+      bot={botId}
+      initialProjectPath={projectPath}
+    />
   ) : (
     <ExistingRoutine routineId={routineId} />
   )
@@ -635,10 +643,12 @@ function NewRoutine({
   example,
   duplicate,
   bot,
+  initialProjectPath,
 }: {
   example: RoutineExampleId | null
   duplicate: RoutineDuplicateDraft | null
   bot: string | null
+  initialProjectPath: string | null
 }) {
   const currentWindowHost = useWindowHost()
   // The host the window is narrowed to, whose projects and agents the routine takes; with every
@@ -649,6 +659,7 @@ function NewRoutine({
     example,
     duplicateSourceId: duplicate?.sourceId ?? null,
     botId: bot,
+    projectPath: initialProjectPath,
   })
   return (
     <NewRoutineForm
@@ -658,6 +669,7 @@ function NewRoutine({
       example={example}
       duplicate={duplicate}
       bot={bot}
+      initialProjectPath={initialProjectPath}
     />
   )
 }
@@ -668,12 +680,14 @@ function NewRoutineForm({
   example,
   duplicate,
   bot,
+  initialProjectPath,
 }: {
   fixedHost: string | null | undefined
   draftKey: string
   example: RoutineExampleId | null
   duplicate: RoutineDuplicateDraft | null
   bot: string | null
+  initialProjectPath: string | null
 }) {
   const { t } = useTranslation('routines')
   const away = useWindowHostAway() !== null
@@ -696,6 +710,7 @@ function NewRoutineForm({
       seed,
       copy: duplicate,
       bot,
+      projectPath: initialProjectPath,
       preferredProjectPaths: [shown && !shown.scratch ? shown.projectPath : null, view.projectPath],
       knownProjectPaths,
       resolveDefaultAgent: (targetHost) => readHostDefaultAgent(targetHost, agentsState),
@@ -932,6 +947,7 @@ function NewRoutineForm({
         ...(example ? { example } : {}),
         ...(duplicate ? { duplicate } : {}),
         ...(bot ? { botId: bot } : {}),
+        ...(initialProjectPath ? { projectPath: initialProjectPath } : {}),
       }}
       bar={
         <>

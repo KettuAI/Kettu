@@ -63,7 +63,7 @@ function mainResetKey(main: MainView): string {
     case 'bot-edit':
       return `bot-edit:${main.botId ?? 'new'}:${main.hostId ?? ''}:${main.example ?? ''}`
     case 'routine':
-      return `routine:${main.routineId ?? 'new'}`
+      return `routine:${main.routineId ?? 'new'}:${main.projectPath ?? ''}`
     case 'artifact':
       return `artifact:${main.id}:${main.history ? '1' : '0'}`
     case 'artifacts':
@@ -284,12 +284,13 @@ function MainAreaContent() {
           <RoutinePage
             key={
               main.routineId ??
-              `new:${main.example ?? ''}:${main.duplicate?.sourceId ?? ''}:${main.botId ?? ''}`
+              `new:${main.example ?? ''}:${main.duplicate?.sourceId ?? ''}:${main.botId ?? ''}:${main.projectPath ?? ''}`
             }
             routineId={main.routineId}
             example={main.example ?? null}
             duplicate={main.duplicate ?? null}
             botId={main.botId ?? null}
+            projectPath={main.projectPath ?? null}
           />
         </Suspense>
       </PageSheet>

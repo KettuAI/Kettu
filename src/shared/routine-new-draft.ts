@@ -32,6 +32,7 @@ export interface NewRoutineDraftKeyInput {
   example?: string | null
   duplicateSourceId?: string | null
   botId?: string | null
+  projectPath?: string | null
 }
 
 /** Editable form state of New routine together with its resolved target host id. */
@@ -88,6 +89,8 @@ export interface NewRoutineResolveContext {
   copy?: NewRoutineDuplicateSource | null
   /** Optional pre-bound Bot id from route params. */
   bot?: string | null
+  /** Optional explicit project path from a project-level "New routine" entry. */
+  projectPath?: string | null
   /** Preferred project paths (e.g. active session, selected sidebar project) when initializing fresh. */
   preferredProjectPaths?: readonly (string | null | undefined)[]
   /** Known project paths in the window, used to validate `preferredProjectPaths`. */
@@ -241,6 +244,7 @@ export function newRoutineDraftKey({
   example = null,
   duplicateSourceId = null,
   botId = null,
+  projectPath = null,
 }: NewRoutineDraftKeyInput): string {
   const scopeSegment =
     fixedHost === undefined
@@ -248,13 +252,14 @@ export function newRoutineDraftKey({
       : fixedHost === null
         ? 'local'
         : `host:${encodeURIComponent(fixedHost)}`
-  return [
+  const base = [
     'new',
     scopeSegment,
     encodeURIComponent(example ?? ''),
     encodeURIComponent(duplicateSourceId ?? ''),
     encodeURIComponent(botId ?? ''),
   ].join(':')
+  return projectPath ? `${base}:${encodeURIComponent(projectPath)}` : base
 }
 
 /**
@@ -379,6 +384,7 @@ export function resolveInitialNewRoutineForm(
     seed = null,
     copy = null,
     bot = null,
+    projectPath: initialProjectPath = null,
     preferredProjectPaths = [],
     knownProjectPaths,
     resolveDefaultAgent,
@@ -513,6 +519,12 @@ export function resolveInitialNewRoutineForm(
       projectPath = null
       projectChosen = false
     }
+  } else if (
+    initialProjectPath &&
+    isProjectPathAllowedInScope(initialProjectPath, fixedHost, hostOfPath, isHostKnown)
+  ) {
+    projectPath = initialProjectPath
+    projectChosen = true
   } else {
     for (const candidate of preferredProjectPaths) {
       if (!candidate) continue
@@ -668,6 +680,7 @@ export function transitionNewRoutineHostScope(
     example = null,
     copy = null,
     bot = null,
+    projectPath = null,
     currentForm,
     dirty,
     drafts,
@@ -681,6 +694,7 @@ export function transitionNewRoutineHostScope(
     example,
     duplicateSourceId: copy?.sourceId ?? null,
     botId: bot,
+    projectPath,
   })
 
   const { projectHostMismatch: prevMismatch } = resolveNewRoutineTargetHost({
@@ -709,6 +723,7 @@ export function transitionNewRoutineHostScope(
     example,
     duplicateSourceId: copy?.sourceId ?? null,
     botId: bot,
+    projectPath,
   })
 
   const savedTarget = getScopedNewRoutineDraft(nextDrafts, nextKey, nextHostScope)
@@ -718,6 +733,7 @@ export function transitionNewRoutineHostScope(
     savedDraft: savedTarget,
     copy,
     bot,
+    projectPath,
     hostOfPath,
   })
 

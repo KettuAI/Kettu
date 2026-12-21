@@ -17,6 +17,7 @@ export function hostSupportsWorktreeSettings(version: string | null | undefined)
 
 export type ProjectMenuItem =
   | 'newSession'
+  | 'newRoutine'
   | 'edit'
   | 'pin'
   | 'group'
@@ -64,6 +65,7 @@ export function projectMenuGroups(ctx: ProjectMenuContext): ProjectMenuItem[][] 
   const groups: ProjectMenuItem[][] = [
     [
       'newSession',
+      'newRoutine',
       'edit',
       ...(ctx.canPin ? (['pin'] as const) : []),
       ...(ctx.canGroup ? (['group'] as const) : []),
@@ -95,6 +97,7 @@ export function isProjectMenuItemDisabled(
     case 'copyPath':
       return false
     case 'newSession':
+    case 'newRoutine':
     case 'importSessions':
     case 'openInTerminal':
     case 'showInFileManager':

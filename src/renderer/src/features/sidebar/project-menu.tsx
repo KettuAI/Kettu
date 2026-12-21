@@ -13,6 +13,7 @@ import {
   PencilEdit02Icon,
   PinIcon,
   PinOffIcon,
+  TimeScheduleIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
@@ -25,6 +26,7 @@ import {
 } from '@shared/agent-host'
 import { ARCHIVED_NO_PROJECT_KEY } from '@shared/archived-filter'
 import { PROJECT_SORT_MODES, type ProjectSortMode } from '@shared/project-sort'
+import { newRoutineDraftKey } from '@shared/routine-new-draft'
 import { SIDEBAR_PINS_MODES, type SidebarPinsMode } from '@shared/settings'
 import { newSession } from '@renderer/app/actions'
 import {
@@ -57,6 +59,9 @@ import {
   useProjectsStore,
 } from '@renderer/stores/projects'
 import { useWebHostStore } from '@renderer/stores/web-host'
+import { clearNewRoutineDraft } from '@renderer/stores/routines'
+import { openRoutine } from '@renderer/stores/view'
+import { windowHost } from '@renderer/stores/window-host'
 import {
   hostSupportsWorktreeSettings,
   isNoProjectMenuItemDisabled,
@@ -160,6 +165,26 @@ export function ProjectMenuItems({
             <MenuGlyph icon={PencilEdit02Icon} />
             {t('project.menu.newSession')}
             <DropdownMenuShortcut>{newSessionShortcut}</DropdownMenuShortcut>
+          </DropdownMenuItem>
+        )
+      case 'newRoutine':
+        return (
+          <DropdownMenuItem
+            key={item}
+            disabled={disabled}
+            onClick={() => {
+              const current = windowHost()
+              clearNewRoutineDraft(
+                newRoutineDraftKey({
+                  fixedHost: current.kind === 'one' ? current.hostId : undefined,
+                  projectPath: project.path,
+                }),
+              )
+              openRoutine(null, { projectPath: project.path })
+            }}
+          >
+            <MenuGlyph icon={TimeScheduleIcon} />
+            {t('project.menu.newRoutine')}
           </DropdownMenuItem>
         )
       case 'edit':

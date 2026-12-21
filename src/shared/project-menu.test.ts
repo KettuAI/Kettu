@@ -70,6 +70,7 @@ describe('project menu copyPath item (#6125)', () => {
     // Folder-dependent actions still disable when missing or away; metadata actions disable when away.
     const folderItems: ProjectMenuItem[] = [
       'newSession',
+      'newRoutine',
       'importSessions',
       'openInTerminal',
       'showInFileManager',
@@ -81,6 +82,14 @@ describe('project menu copyPath item (#6125)', () => {
     }
     expect(isProjectMenuItemDisabled('edit', { gone: true, away: false })).toBe(false)
     expect(isProjectMenuItemDisabled('edit', { gone: false, away: true })).toBe(true)
+  })
+
+  it('places newRoutine directly after newSession in the first group (#6326)', () => {
+    const groups = projectMenuGroups(makeContext())
+    expect(groups[0]).toEqual(['newSession', 'newRoutine', 'edit', 'pin', 'group'])
+    expect(isProjectMenuItemDisabled('newRoutine', { gone: false, away: false })).toBe(false)
+    expect(enSidebar.project.menu.newRoutine).toBe('New routine')
+    expect(zhSidebar.project.menu.newRoutine).toBe('新建定时任务')
   })
 })
 

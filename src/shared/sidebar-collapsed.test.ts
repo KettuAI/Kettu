@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Project, SessionSummary } from './agent-host'
 import { projectGroupCollapseKey } from './project-groups'
 import {
+  classifyCollapsedFolderRoutine,
   classifyCollapsedFolderSession,
   classifyCollapsedFolderTask,
   collectCollapsedFolderStatus,
@@ -12,6 +13,7 @@ import {
   resolveParentRowExpansion,
   setSidebarGroupsCollapsed,
   toggleSidebarGroupCollapse,
+  type CollapsedRoutineSummary,
   type CollapsedSessionNode,
   type CollapsedSidebarRow,
   type VisibleOrderHostEntry,
@@ -844,5 +846,133 @@ describe('sidebar collapse/expand all groups helpers', () => {
         false,
       ),
     ).toBeNull()
+  })
+})
+
+describe('collapsed folder status with project routines (#6326)', () => {
+  function makeRoutineSummary(
+    overrides: Partial<CollapsedRoutineSummary> = {},
+  ): CollapsedRoutineSummary {
+    return {
+      activeRun: null,
+      unseen: { failed: 0, ended: 0 },
+      ...overrides,
+    }
+  }
+
+  function makeActiveRun(status: NonNullable<CollapsedRoutineSummary['activeRun']>['status']) {
+    return {
+      id: `run-${status}`,
+      routineId: 'r-1',
+      trigger: 'schedule' as const,
+      scheduledFor: 1000,
+      count: 1,
+      status,
+      reason: null,
+      sessionId: 'sess-r-1',
+      startedAt: 1000,
+      endedAt: null,
+      workingMs: 0,
+      stopReason: null,
+      error: null,
+      output: null,
+      usage: null,
+      changedFiles: [],
+      seen: false,
+    }
+  }
+
+  it('classifies individual project routines into collapsed folder priority buckets', () => {
+    expect(
+      classifyCollapsedFolderRoutine(
+        makeRoutineSummary({
+          activeRun: makeActiveRun('waiting'),
+          unseen: { failed: 1, ended: 1 },
+        }),
+      ),
+    ).toBe('waiting')
+    expect(
+      classifyCollapsedFolderRoutine(
+        makeRoutineSummary({
+          activeRun: makeActiveRun('running'),
+          unseen: { failed: 1, ended: 1 },
+        }),
+      ),
+    ).toBe('running')
+    expect(
+      classifyCollapsedFolderRoutine(makeRoutineSummary({ activeRun: makeActiveRun('starting') })),
+    ).toBe('starting')
+    expect(
+      classifyCollapsedFolderRoutine(makeRoutineSummary({ unseen: { failed: 1, ended: 1 } })),
+    ).toBe('failed')
+    expect(
+      classifyCollapsedFolderRoutine(makeRoutineSummary({ unseen: { failed: 0, ended: 2 } })),
+    ).toBe('unread')
+    expect(
+      classifyCollapsedFolderRoutine(makeRoutineSummary({ activeRun: makeActiveRun('queued') })),
+    ).toBeNull()
+    expect(classifyCollapsedFolderRoutine(makeRoutineSummary())).toBeNull()
+  })
+
+  it('surfaces routine signals in routine-only collapsed folders and combines them with sessions', () => {
+    // Routine-only folder with a running routine.
+    const runningOnly = collectCollapsedFolderStatus([], {
+      routines: [makeRoutineSummary({ activeRun: makeActiveRun('running') })],
+    })
+    expect(runningOnly?.kind).toBe('running')
+    expect(runningOnly?.hasRunning).toBe(true)
+    expect(runningOnly?.hasWaiting).toBe(false)
+    expect(runningOnly?.counts.running).toBe(1)
+
+    // Routine-only folder with a waiting routine and a failed routine.
+    const waitingAndFailed = collectCollapsedFolderStatus([], {
+      routines: [
+        makeRoutineSummary({ activeRun: makeActiveRun('waiting') }),
+        makeRoutineSummary({ unseen: { failed: 1, ended: 1 } }),
+      ],
+    })
+    expect(waitingAndFailed?.kind).toBe('waiting')
+    expect(waitingAndFailed?.hasWaiting).toBe(true)
+    expect(waitingAndFailed?.counts.waiting).toBe(1)
+    expect(waitingAndFailed?.counts.failed).toBe(1)
+
+    // Waiting routine + running session surfaces both waiting and running simultaneously.
+    const combined = collectCollapsedFolderStatus([makeNode({ id: 's-run', status: 'running' })], {
+      routines: [makeRoutineSummary({ activeRun: makeActiveRun('waiting') })],
+    })
+    expect(combined?.kind).toBe('waiting')
+    expect(combined?.hasWaiting).toBe(true)
+    expect(combined?.hasRunning).toBe(true)
+    expect(combined?.counts.waiting).toBe(1)
+    expect(combined?.counts.running).toBe(1)
+
+    // Offline host suppresses routine signals just like sessions and tasks.
+    expect(
+      collectCollapsedFolderStatus([], {
+        away: true,
+        routines: [makeRoutineSummary({ activeRun: makeActiveRun('waiting') })],
+      }),
+    ).toBeNull()
+  })
+
+  it('skips routine rows in collectVisibleSidebarOrder so session navigation and range select stay intact', () => {
+    const project = makeProject({ path: '/work/routines' })
+    const rows: CollapsedSidebarRow[] = [
+      { kind: 'routine', id: 'r-000000000001', routine: makeRoutineSummary() },
+      sessionRow(makeNode({ id: 's-1' })),
+    ]
+    const order = collectVisibleSidebarOrder<Project, CollapsedSessionNode, CollapsedSidebarRow>(
+      { main: { kind: 'launch' }, collapsedProjects: {}, expandedParents: {} },
+      {
+        needsYouRows: () => [],
+        pinnedFolders: () => [],
+        pinnedRows: () => [],
+        hostEntries: () => [{ kind: 'project', key: project.path, project }],
+        projectRows: () => rows,
+        noProjectRows: () => [],
+        isTaskExpanded: () => false,
+      },
+    )
+    expect(order).toEqual(['s-1'])
   })
 })

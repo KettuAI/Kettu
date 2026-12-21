@@ -148,6 +148,8 @@ type PageView =
       duplicate?: RoutineDuplicateDraft
       /** The Bot New routine starts named, when it opened from that Bot's settings. */
       botId?: string
+      /** The project New routine pre-fills, when it opened from a project folder menu. */
+      projectPath?: string
     }
   // Bot workbench and create/edit configuration screens.
   | { kind: 'bot'; botId: string }
@@ -2426,8 +2428,9 @@ export function openRoutines(options?: { toList?: boolean; restoreScroll?: boole
 }
 
 /**
- * A routine's page, or New routine with a null id, filled in from `example` or `duplicate` when
- * given; with `replace`, in place of the page shown, as New routine is by the routine it saved.
+ * A routine's page, or New routine with a null id, filled in from `example`, `duplicate`, `botId`,
+ * or `projectPath` when given; with `replace`, in place of the page shown, as New routine is by
+ * the routine it saved.
  */
 export function openRoutine(
   routineId: string | null,
@@ -2436,11 +2439,13 @@ export function openRoutine(
     example,
     duplicate,
     botId,
+    projectPath,
   }: {
     replace?: boolean
     example?: RoutineExampleId
     duplicate?: RoutineDuplicateDraft
     botId?: string
+    projectPath?: string
   } = {},
 ): void {
   guardViewChange(() => {
@@ -2452,6 +2457,7 @@ export function openRoutine(
           ...(example ? { example } : {}),
           ...(duplicate ? { duplicate } : {}),
           ...(botId ? { botId } : {}),
+          ...(projectPath ? { projectPath } : {}),
         }
         return {
           main: next,
@@ -4999,7 +5005,7 @@ export function viewKey(view: HistoryView): string {
     case 'new':
       return `new:${view.parentId ?? ''}`
     case 'routine':
-      return `routine:${view.routineId ?? view.example ?? (view.duplicate ? `copy:${view.duplicate.sourceId}` : '')}`
+      return `routine:${view.routineId ?? view.example ?? (view.duplicate ? `copy:${view.duplicate.sourceId}` : view.projectPath ? `project:${view.projectPath}` : '')}`
     case 'bot':
       return `bot:${view.botId}`
     case 'bot-edit':
