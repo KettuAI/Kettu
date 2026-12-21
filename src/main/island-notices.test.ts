@@ -1,12 +1,13 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentOptions, AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
 import type { LimitView } from '@shared/plan-limits'
 import type { HostAttention } from '@shared/remote/host-admin'
+import type { UpdateStatus } from '@shared/updates'
 import { LimitNotices, limitNoticeText } from '../agent-host/limit-notices'
 import { setLocale } from './i18n'
-import { IslandBridge, type HelperProcess } from './island/bridge'
+import { COALESCE_MS, IslandBridge, type HelperProcess } from './island/bridge'
 import { buildNotices } from './island/notices'
-import { ISLAND_PROTOCOL, type MainToIsland } from './island/protocol'
+import { ISLAND_PROTOCOL, type IslandToMain, type MainToIsland } from './island/protocol'
 import { buildView, type HostState } from './island/view'
 
 const NOW = Date.UTC(2026, 11, 9, 12, 0, 0)
@@ -90,7 +91,21 @@ function makeHost(
   }
 }
 
+function makeRemoteHost(id: string, agents: AgentStatus[], offline: boolean, name = id): HostState {
+  return {
+    key: id,
+    host: { id, name, offline },
+    sessions: new Map(),
+    agents: new Map(agents.map((a) => [a.id, a])),
+    options: new Map(),
+    requests: new Map(),
+    tasks: new Map(),
+    botNames: new Map(),
+  }
+}
+
 afterEach(() => {
+  vi.useRealTimers()
   setLocale('en')
 })
 
@@ -491,13 +506,11 @@ class FakeHelper implements HelperProcess {
   kill(): void {
     this.exit?.(null, 'SIGKILL')
   }
+  emit(message: IslandToMain): void {
+    this.out?.(Buffer.from(`${JSON.stringify(message)}\n`, 'utf8'))
+  }
   sayReady(): void {
-    this.out?.(
-      Buffer.from(
-        `${JSON.stringify({ type: 'ready', protocol: ISLAND_PROTOCOL, version: '0.1.60' })}\n`,
-        'utf8',
-      ),
-    )
+    this.emit({ type: 'ready', protocol: ISLAND_PROTOCOL, version: '0.1.60' })
   }
 }
 
@@ -706,6 +719,282 @@ describe('Dynamic Island quota alerts in remaining mode', () => {
     expect(logs.info.some((line) => line.includes('helper: view '))).toBe(false)
     expect(logs.warn).toContain('helper: Warning: could not read notch bounds')
     expect(logs.error).toContain('helper: Fatal error: unexpected nil in IslandWindow')
+
+    await bridge.stopAndWait()
+  })
+})
+
+describe('Dynamic Island offline remote host notice exclusion (#8413)', () => {
+  function makeUpdatableAgent(
+    overrides: Partial<AgentStatus> & Pick<AgentStatus, 'id' | 'harnessId' | 'name'>,
+  ): AgentStatus {
+    return makeAgent({
+      package: { name: `@test/${overrides.harnessId}`, version: '1.0.0', installed: true },
+      update: { adapterVersion: '1.1.0', cliVersion: '1.1.0' },
+      ...overrides,
+    })
+  }
+
+  const staleRemoteUpdate = makeUpdatableAgent({
+    id: 'codex',
+    harnessId: 'codex',
+    name: 'Codex',
+    color: 'rose',
+  })
+
+  const staleRemoteLimit = makeAgent({
+    id: 'claude-code',
+    harnessId: 'claude-code',
+    name: 'Claude Code',
+    account: { kind: 'account', label: 'Offline Claude Max', email: 'remote@example.com' },
+    limits: [
+      makeLimit({
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt: NOW + HOUR,
+        state: 'reached',
+      }),
+    ],
+  })
+
+  const staleRemoteSecondaryLimit = makeAgent({
+    id: 'antigravity',
+    harnessId: 'antigravity',
+    name: 'Google Antigravity',
+    account: { kind: 'account', label: 'Offline Google AI Pro', email: 'remote@example.com' },
+    limits: [
+      makeLimit({
+        window: 'five_hour_gemini_models',
+        label: '5-hour · Gemini Models',
+        usedPercent: 15,
+        resetsAt: NOW + 3 * HOUR,
+        state: 'ok',
+      }),
+      makeLimit({
+        window: 'seven_day_claude_and_gpt_models',
+        label: 'Weekly · Claude and GPT models',
+        usedPercent: 100,
+        resetsAt: NOW + 4 * DAY,
+        state: 'reached',
+      }),
+    ],
+  })
+
+  it('excludes offline remote hosts with stale agent updates and plan limits', () => {
+    const offlineHost = makeRemoteHost(
+      'remote-offline',
+      [staleRemoteUpdate, staleRemoteLimit, staleRemoteSecondaryLimit],
+      true,
+      'Offline Mac Studio',
+    )
+
+    const built = buildNotices(null, [makeHost([]), offlineHost], NOW, 'used')
+    expect(built.notices).toEqual([])
+    expect([...built.actions.entries()]).toEqual([])
+  })
+
+  it('keeps local app update notice even when all remote hosts are offline', () => {
+    const offlineHost = makeRemoteHost(
+      'remote-offline',
+      [staleRemoteUpdate, staleRemoteLimit],
+      true,
+    )
+    const appUpdateStatus: UpdateStatus = {
+      state: { kind: 'available', version: '0.2.0', mode: 'install' },
+      mode: 'install',
+      readOnly: false,
+      current: '0.1.90',
+      updatedFrom: null,
+      dismissed: null,
+      restartWhenIdle: null,
+    }
+
+    const built = buildNotices(appUpdateStatus, [makeHost([]), offlineHost], NOW, 'used')
+    expect(built.notices.map((n) => n.key)).toEqual(['app-update'])
+    expect(built.actions.get('app-update')).toBe('updates')
+  })
+
+  it('prevents an offline host stale reached limit from shadowing an online or local warning limit', () => {
+    const localWarning = makeAgent({
+      id: 'codex',
+      harnessId: 'codex',
+      name: 'Codex',
+      account: { kind: 'account', label: 'Local ChatGPT Plus', email: 'local@example.com' },
+      limits: [
+        makeLimit({
+          window: 'five_hour',
+          label: '5-hour',
+          usedPercent: 92,
+          resetsAt: NOW + HOUR,
+          state: 'warning',
+        }),
+      ],
+    })
+    const onlineRemoteSecondary = makeAgent({
+      id: 'antigravity',
+      harnessId: 'antigravity',
+      name: 'Google Antigravity',
+      account: { kind: 'account', label: 'Online Google AI Pro', email: 'online@example.com' },
+      limits: [
+        makeLimit({
+          window: 'five_hour_gemini_models',
+          label: '5-hour · Gemini Models',
+          usedPercent: 20,
+          resetsAt: NOW + 3 * HOUR,
+          state: 'ok',
+        }),
+        makeLimit({
+          window: 'seven_day_claude_and_gpt_models',
+          label: 'Weekly · Claude and GPT models',
+          usedPercent: 100,
+          resetsAt: NOW + 4 * DAY,
+          state: 'reached',
+        }),
+      ],
+    })
+
+    // Offline host placed first with rank 2000 (reached) must not mask local host warning (rank 1092).
+    const withLocal = buildNotices(
+      null,
+      [makeRemoteHost('remote-offline', [staleRemoteLimit], true), makeHost([localWarning])],
+      NOW,
+      'used',
+    )
+    expect(withLocal.notices).toHaveLength(1)
+    expect(withLocal.notices[0]?.kind).toBe('limit')
+    expect(withLocal.notices[0]?.title).toBe('Local ChatGPT Plus')
+    expect(withLocal.notices[0]?.meter?.percent).toBe(92)
+    expect(withLocal.notices[0]?.meter?.reached).toBe(false)
+
+    // Offline host placed first with rank 2000 must not mask an online remote host's lower-rank notice.
+    const withOnlineRemote = buildNotices(
+      null,
+      [
+        makeRemoteHost('remote-offline', [staleRemoteLimit], true),
+        makeRemoteHost('remote-online', [onlineRemoteSecondary], false),
+      ],
+      NOW,
+      'used',
+    )
+    expect(withOnlineRemote.notices).toHaveLength(1)
+    expect(withOnlineRemote.notices[0]?.kind).toBe('limit')
+    expect(withOnlineRemote.notices[0]?.title).toBe('Online Google AI Pro')
+    expect(withOnlineRemote.notices[0]?.trailingTone).toBe('warn')
+  })
+
+  it('excludes offline host agent updates while preserving local and online remote updates and deduplication', () => {
+    const localUpdate = makeUpdatableAgent({
+      id: 'claude-code',
+      harnessId: 'claude-code',
+      name: 'Claude Code',
+      color: 'teal',
+    })
+    const onlineSameHarnessUpdate = makeUpdatableAgent({
+      id: 'codex',
+      harnessId: 'codex',
+      name: 'Codex',
+      color: 'green',
+    })
+    const offlineOnlyUpdate = makeUpdatableAgent({
+      id: 'opencode',
+      harnessId: 'opencode',
+      name: 'OpenCode',
+      color: 'amber',
+    })
+
+    // Offline host precedes online host with stale metadata for `codex` and an exclusive `opencode`
+    // update: `opencode` must be excluded and `codex` must take the online host's color (`green`),
+    // with local host's `claude-code` still ordered first.
+    const built = buildNotices(
+      null,
+      [
+        makeRemoteHost('remote-offline', [staleRemoteUpdate, offlineOnlyUpdate], true),
+        makeRemoteHost('remote-online', [onlineSameHarnessUpdate], false),
+        makeHost([localUpdate]),
+      ],
+      NOW,
+      'used',
+    )
+    expect(built.notices).toHaveLength(1)
+    const notice = built.notices[0]!
+    expect(notice.key).toBe('agent-updates')
+    expect(notice.kind).toBe('agent_update')
+    expect(notice.title).toBe('Claude Code and Codex have updates')
+    expect(notice.marks).toEqual([
+      { harness: 'claude-code', color: 'teal' },
+      { harness: 'codex', color: 'green' },
+    ])
+    expect(built.actions.get('agent-updates')).toBe('updates')
+  })
+
+  it('drops stale remote agent-update and limit notices when IslandBridge receives remoteClosed', async () => {
+    vi.useFakeTimers()
+    const helper = new FakeHelper()
+
+    const bridge = new IslandBridge({
+      enabled: () => true,
+      allowed: () => true,
+      windowFocused: () => false,
+      colorMode: () => 'dark',
+      version: '0.1.90',
+      locale: () => 'en',
+      limitView: () => 'used',
+      strings: () => ({}),
+      spawn: async () => helper,
+      connectLocal: () => ({
+        request: async () => [] as never,
+        close: () => {},
+      }),
+      callRemote: async (_hostId, method) => {
+        if (method === 'agents.list') return [staleRemoteUpdate, staleRemoteLimit]
+        if (method === 'bots.list') return { bots: [] }
+        return []
+      },
+      openRemotes: () => ['remote-1'],
+      open: () => {},
+      updateStatus: () => null,
+      noticeAction: () => {},
+      status: () => {},
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+      now: () => NOW,
+    })
+
+    const latestNoticeKeys = (): string[] | undefined => {
+      for (let i = helper.sent.length - 1; i >= 0; i--) {
+        const msg = helper.sent[i]!
+        if (msg.type === 'change' && msg.notices !== undefined) {
+          return msg.notices.map((n) => n.key)
+        }
+        if (msg.type === 'view') {
+          return msg.notices.map((n) => n.key)
+        }
+      }
+      return undefined
+    }
+
+    bridge.remoteHosts([{ id: 'remote-1', name: 'Linux Box', platform: 'linux' }])
+    bridge.firstWindowShown()
+    await vi.advanceTimersByTimeAsync(0)
+    helper.sayReady()
+    helper.emit({ type: 'expanded' })
+    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+
+    expect(latestNoticeKeys()).toEqual(['agent-updates', 'limit'])
+
+    // Disconnecting the remote host keeps its cached agents map intact on the HostFeed, but marks
+    // host.offline = true; both stale notices must clear immediately on the next view flush.
+    bridge.remoteClosed('remote-1')
+    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+
+    expect(latestNoticeKeys()).toEqual([])
+
+    // Reconnecting reloads the online host and restores its notices.
+    bridge.remoteOpened('remote-1')
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+
+    expect(latestNoticeKeys()).toEqual(['agent-updates', 'limit'])
 
     await bridge.stopAndWait()
   })
