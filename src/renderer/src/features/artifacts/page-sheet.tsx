@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowDown01Icon,
   ArrowReloadHorizontalIcon,
@@ -10,6 +10,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { ARTIFACT_ENTRY, isWebPageFile } from '@shared/artifact-files'
 import type { PageErrors } from '@shared/artifact-runtime/page-errors'
+import type { ArtifactScrollTarget } from '@shared/artifact-scroll'
 import { Dropdown, Icon, Popover, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
@@ -64,6 +65,7 @@ export interface SheetAgent {
  */
 export function PageSheet({
   id,
+  panel,
   url,
   shown,
   title,
@@ -82,8 +84,11 @@ export function PageSheet({
   onFile,
   onScale,
   follow = null,
+  skipInitialRestore = false,
 }: {
   id: string
+  /** Session or panel identifier used to isolate saved scroll positions. */
+  panel: string
   url: string
   shown: ShownVersion
   title: string
@@ -107,6 +112,8 @@ export function PageSheet({
   onScale?: (scale: number) => void
   /** The agent writing it, for Follow. */
   follow?: AgentFollow | null
+  /** True when an explicit open or anchor request should override saved scroll restoration. */
+  skipInitialRestore?: boolean
 }) {
   const { t } = useTranslation('artifacts')
   const root = useRef<HTMLDivElement>(null)
@@ -153,6 +160,10 @@ export function PageSheet({
   const resolved = resolveWebPageFile(load.file, shown.paths)
   const loads = resolved === ARTIFACT_ENTRY ? null : resolved
   const src = framePageUrl(url, shown, loads ? { group: 0, index: 0, file: loads } : undefined)
+  const scrollTarget = useMemo<ArtifactScrollTarget>(
+    () => ({ panel, artifactId: id, version: shown.version, page: resolved }),
+    [panel, id, shown.version, resolved],
+  )
   const navigated = (path: string): void => {
     if (!isWebPageFile(path) || !shown.paths.has(path)) return
     const next = normalizeWebPageFile(path)
@@ -248,6 +259,8 @@ export function PageSheet({
                   cover={false}
                   onReady={setReady}
                   onNavigated={navigated}
+                  scrollTarget={scrollTarget}
+                  skipInitialRestore={skipInitialRestore}
                 />
               </div>
             )}

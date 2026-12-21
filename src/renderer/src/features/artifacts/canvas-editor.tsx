@@ -30,6 +30,7 @@ import type { TFunction } from 'i18next'
 import type { AgentId } from '@shared/agents'
 import type { ArtifactDoing, ArtifactFocus } from '@shared/artifacts'
 import type { PageKey } from '@shared/artifact-runtime/page-messages'
+import { clampArtifactScrollPosition, type ArtifactScrollTarget } from '@shared/artifact-scroll'
 import { artifactLink } from '@shared/artifact-links'
 import { strokePath } from '@shared/canvas-stroke'
 import {
@@ -54,7 +55,9 @@ import { ArtifactIframe } from './artifact-iframe'
 import {
   cameraBeforeOpen,
   keepCameraBeforeOpen,
+  saveArtifactScroll,
   saveCamera,
+  savedArtifactScroll,
   savedCamera,
   setViewerState,
   useViewerState,
@@ -316,6 +319,7 @@ type Phase = 'out' | 'in' | null
  */
 export const CanvasEditor = memo(function CanvasEditor({
   artifactId,
+  panel,
   url,
   version,
   loadFrom,
@@ -344,6 +348,8 @@ export const CanvasEditor = memo(function CanvasEditor({
   follow = null,
 }: {
   artifactId: string
+  /** Session or panel identifier used to isolate saved scroll positions. */
+  panel: string
   url: string
   version: number
   /** The version each page file's frame loads, as the shown version keeps it. */
@@ -496,6 +502,20 @@ export const CanvasEditor = memo(function CanvasEditor({
     openedRef.current = opened
   })
   const scroller = useRef<HTMLDivElement | null>(null)
+  const restorableOpenedRef = useRef<{ panel: string; frameId: string | null } | null>(null)
+  useLayoutEffect(() => {
+    if (restorableOpenedRef.current === null) {
+      restorableOpenedRef.current = { panel, frameId: show ? null : focused }
+      return
+    }
+    if (restorableOpenedRef.current.panel !== panel) {
+      restorableOpenedRef.current = { panel, frameId: show ? null : focused }
+      return
+    }
+    if (show || restorableOpenedRef.current.frameId !== focused) {
+      restorableOpenedRef.current = { panel, frameId: null }
+    }
+  }, [panel, focused, show])
   // Bumped when the view's size changes while a frame is open, which sizes it again.
   const [resized, setResized] = useState(0)
   // A pinch out of an opened frame leaves it where the camera is instead of going back.
@@ -1616,6 +1636,13 @@ export const CanvasEditor = memo(function CanvasEditor({
             mode={mode}
             reloads={reloads}
             scroller={scroller}
+            scrollTarget={{ panel, artifactId, version, page: `frame:${openedPage.id}` }}
+            shouldRestore={() => restorableOpenedRef.current?.frameId === openedPage.id}
+            onRestored={() => {
+              if (restorableOpenedRef.current?.frameId === openedPage.id) {
+                restorableOpenedRef.current = { panel, frameId: null }
+              }
+            }}
             onScroll={(scrolled) => {
               place({ ...opened.camera, y: opened.camera.y - scrolled })
               editor?.recomputeAnchor()
@@ -1762,6 +1789,9 @@ function OpenedFrame({
   mode,
   reloads,
   scroller,
+  scrollTarget,
+  shouldRestore,
+  onRestored,
   onScroll,
   onKey,
   onPicked,
@@ -1776,6 +1806,9 @@ function OpenedFrame({
   mode: 'select' | 'comment' | null
   reloads: number
   scroller: React.RefObject<HTMLDivElement | null>
+  scrollTarget: ArtifactScrollTarget
+  shouldRestore: () => boolean
+  onRestored: () => void
   onScroll: (scrolled: number) => void
   onKey: (key: PageKey) => void
   onPicked: () => void
@@ -1787,12 +1820,98 @@ function OpenedFrame({
   const [loaded, setLoaded] = useState(false)
   const width = page.width * opened.z
   const height = page.height * opened.z
+  const scrollTargetRef = useRef(scrollTarget)
+  const onScrollRef = useRef(onScroll)
+  const shouldRestoreRef = useRef(shouldRestore)
+  const onRestoredRef = useRef(onRestored)
+  const initializedPanelRef = useRef<string | null>(null)
+  const prevVersionRef = useRef(scrollTarget.version)
+  useLayoutEffect(() => {
+    scrollTargetRef.current = scrollTarget
+    onScrollRef.current = onScroll
+    shouldRestoreRef.current = shouldRestore
+    onRestoredRef.current = onRestored
+  })
+  const maxScroll = Math.max(0, opened.y + height + opened.bottom - opened.viewHeight)
+  useLayoutEffect(() => {
+    const el = scroller.current
+    if (!el) return
+    const target: ArtifactScrollTarget = {
+      panel: scrollTarget.panel,
+      artifactId: scrollTarget.artifactId,
+      version: scrollTarget.version,
+      page: scrollTarget.page,
+    }
+    if (initializedPanelRef.current === null) {
+      initializedPanelRef.current = target.panel
+      prevVersionRef.current = target.version
+      if (!shouldRestoreRef.current()) return
+      const saved = savedArtifactScroll(target)
+      onRestoredRef.current()
+      if (!saved) return
+      const clamped = clampArtifactScrollPosition(saved, { maxX: 0, maxY: maxScroll })
+      el.scrollTo({ top: clamped.y, behavior: 'instant' })
+      onScrollRef.current(el.scrollTop)
+      return
+    }
+    if (initializedPanelRef.current !== target.panel) {
+      saveArtifactScroll(
+        {
+          panel: initializedPanelRef.current,
+          artifactId: target.artifactId,
+          version: prevVersionRef.current,
+          page: target.page,
+        },
+        { x: 0, y: el.scrollTop },
+      )
+      initializedPanelRef.current = target.panel
+      prevVersionRef.current = target.version
+      const saved = savedArtifactScroll(target)
+      onRestoredRef.current()
+      const clamped = clampArtifactScrollPosition(saved ?? { x: 0, y: 0 }, {
+        maxX: 0,
+        maxY: maxScroll,
+      })
+      el.scrollTo({ top: clamped.y, behavior: 'instant' })
+      onScrollRef.current(el.scrollTop)
+      return
+    }
+    if (prevVersionRef.current !== target.version) {
+      saveArtifactScroll(
+        {
+          panel: target.panel,
+          artifactId: target.artifactId,
+          version: prevVersionRef.current,
+          page: target.page,
+        },
+        { x: 0, y: el.scrollTop },
+      )
+      prevVersionRef.current = target.version
+    }
+  }, [
+    scroller,
+    scrollTarget.panel,
+    scrollTarget.artifactId,
+    scrollTarget.version,
+    scrollTarget.page,
+    maxScroll,
+  ])
+  useEffect(() => {
+    const el = scroller.current
+    return () => {
+      if (el) saveArtifactScroll(scrollTargetRef.current, { x: 0, y: el.scrollTop })
+    }
+  }, [scroller])
   return (
     <div
       ref={scroller}
       className="k-ce-open"
       style={{ left: opened.x, width }}
-      onScroll={(event) => onScroll(event.currentTarget.scrollTop)}
+      onScroll={(event) => {
+        const top = event.currentTarget.scrollTop
+        saveArtifactScroll(scrollTargetRef.current, { x: 0, y: top })
+        onScroll(top)
+      }}
     >
       <div style={{ height: Math.max(opened.viewHeight, opened.y + height + opened.bottom) }}>
         <div className="k-ce-open__frame" style={{ top: opened.y, width, height }}>
@@ -1850,8 +1969,12 @@ function OpenedPosition({
     const el = scroller.current
     if (!el) return
     const onScroll = () => setScrolled(el.scrollTop)
+    const frame = requestAnimationFrame(onScroll)
     el.addEventListener('scroll', onScroll, { passive: true })
-    return () => el.removeEventListener('scroll', onScroll)
+    return () => {
+      cancelAnimationFrame(frame)
+      el.removeEventListener('scroll', onScroll)
+    }
   }, [scroller, opened])
   const height = page.height * opened.z
   const viewHeight = opened.viewHeight

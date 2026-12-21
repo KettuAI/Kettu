@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { ArtifactChanges } from '@shared/artifact-changes'
+import { shouldSuppressKeptLanding } from '@shared/artifact-scroll'
 import type { ArtifactSummary, VersionSummary } from '@shared/artifacts'
 import { changesOf, useChanges } from '@renderer/features/session/entries/artifact-changes'
 import {
@@ -65,6 +66,7 @@ export function useChangeWalk({
   ready,
   positioned,
   latest,
+  hasSavedScroll = false,
 }: {
   id: string
   /** The panel the viewer shows in, as landings name it. */
@@ -77,6 +79,8 @@ export function useChangeWalk({
   positioned: boolean
   /** Whether the newest version is shown, not an earlier one or a deleted artifact. */
   latest: boolean
+  /** Whether an exact in-memory scroll offset is ready to restore for this passive return. */
+  hasSavedScroll?: boolean
 }): {
   /** The last open request the viewer took. */
   request: OpenRequest | null
@@ -185,7 +189,13 @@ export function useChangeWalk({
   const [landedFor, setLandedFor] = useState<string | null>(null)
   const landKey = `${id}:${askedNow?.seq ?? 'open'}`
   const source = askedNow?.source ?? null
-  const fromList = source === null || source === 'list'
+  const suppressKept = shouldSuppressKeptLanding({
+    hasSavedScroll,
+    source,
+    hasRequestedPlace: askedNow?.place != null,
+    hasWalkChanges: range !== null && (changes === undefined || places.length > 0),
+  })
+  const fromList = !suppressKept && (source === null || source === 'list')
   const kept = useKeptPosition(id, fromList)
   const waitsForKept = fromList && kept === undefined
   if (
@@ -205,7 +215,7 @@ export function useChangeWalk({
             places,
             range,
             arrived: arrivedNow !== null,
-            kept: kept?.place ?? null,
+            kept: suppressKept ? null : (kept?.place ?? null),
           })
     setRinged(null)
     if (target?.kind === 'start') {

@@ -39,6 +39,7 @@ import {
   toggleCompareMode,
 } from '@shared/artifact-compare'
 import type { ArtifactPosition } from '@shared/artifact-positions'
+import type { ArtifactScrollTarget } from '@shared/artifact-scroll'
 import { NO_SESSION } from '@shared/artifacts'
 import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
 import { emitAppEvent } from '@renderer/app/events'
@@ -71,6 +72,7 @@ import { basename, longAgo } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import {
+  hasSavedArtifactScroll,
   savedCamera,
   setViewerState,
   useViewerState,
@@ -331,19 +333,59 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const { threads, error: commentsError } = useComments(id)
   // A version just written counts as the latest while it loads, so editing goes on across it.
   const latest = !!shown && earlier === null && !states.inTrash && !states.gone
+  const viewerPanel = panel?.panel ?? MAIN_ARTIFACT_PANEL
   const pageAsked = useViewStore((s) => {
-    const asked = s.sideArtifactPage[panel?.panel ?? MAIN_ARTIFACT_PANEL]
+    const asked = s.sideArtifactPage[viewerPanel]
     return asked?.artifactId === id ? asked : null
   })
+  const activeScrollTarget = useMemo<ArtifactScrollTarget | null>(() => {
+    if (!shown) return null
+    if (isDocument) {
+      return { panel: viewerPanel, artifactId: id, version: shown.version, page: DOCUMENT_ENTRY }
+    }
+    if (webPage) {
+      return {
+        panel: viewerPanel,
+        artifactId: id,
+        version: shown.version,
+        page: resolveWebPageFile(state.file, shown.paths),
+      }
+    }
+    if (shown.doc && state.opened) {
+      return {
+        panel: viewerPanel,
+        artifactId: id,
+        version: shown.version,
+        page: `frame:${state.opened}`,
+      }
+    }
+    if (!shown.canvas && summary?.type && !isDeck && !isBook) {
+      return { panel: viewerPanel, artifactId: id, version: shown.version, page: ARTIFACT_ENTRY }
+    }
+    return null
+  }, [
+    shown,
+    isDocument,
+    webPage,
+    state.file,
+    state.opened,
+    summary?.type,
+    isDeck,
+    isBook,
+    viewerPanel,
+    id,
+  ])
+  const hasSavedScroll = activeScrollTarget !== null && hasSavedArtifactScroll(activeScrollTarget)
   // What changed, walked by the one pill every kind shares, and where the viewer lands.
   const changeWalk = useChangeWalk({
     id,
-    panel: panel?.panel ?? MAIN_ARTIFACT_PANEL,
+    panel: viewerPanel,
     summary: summary ?? null,
     versions,
     ready: !!shown && (latest || comparing) && !states.error,
     positioned: pageAsked !== null,
     latest: !states.inTrash && (earlier === null || comparing),
+    hasSavedScroll,
   })
   const walk = changeWalk.walk
   const doneAsk = changeWalk.done
@@ -1336,6 +1378,18 @@ export default function ArtifactViewer(place: ViewerPlace) {
     }
   }, [hasDoc, writer, latest, waitingFor, target, summary, targetName, askWhole, repair])
 
+  // Explicit open requests, change landings, or thread focus take precedence over restoring an
+  // older saved scroll offset on mount.
+  const skipInitialScrollRestore = Boolean(
+    walkAsk !== null ||
+    docFocus !== null ||
+    pageAsked !== null ||
+    (changeWalk.request !== null &&
+      (changeWalk.request.place !== null ||
+        changeWalk.request.source === 'created' ||
+        changeWalk.request.source === 'updated')),
+  )
+
   let body: React.ReactNode
   let layout: 'float' | 'beside' = 'beside'
   let ground: 'dots' | 'plain' = 'plain'
@@ -1439,6 +1493,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
         {docShown ? (
           <CanvasEditor
             artifactId={id}
+            panel={viewerPanel}
             url={url}
             version={shown.version}
             loadFrom={shown.loadFrom}
@@ -1564,6 +1619,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
         ) : isDocument ? (
           <DocumentSheet
             id={id}
+            panel={viewerPanel}
             url={url}
             shown={shown}
             title={title}
@@ -1600,6 +1656,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
               if (besidePanel) keepDoc(besidePanel, `artifact:${id}`)
             }}
             onHere={onDocHere}
+            skipInitialRestore={skipInitialScrollRestore}
           />
         ) : typed ? (
           <div className="avs-paper avs-paper--typed">
@@ -1612,11 +1669,19 @@ export default function ArtifactViewer(place: ViewerPlace) {
               controls={controls}
               top={0}
               editor={latest ? (editor ?? undefined) : undefined}
+              scrollTarget={{
+                panel: viewerPanel,
+                artifactId: id,
+                version: shown.version,
+                page: ARTIFACT_ENTRY,
+              }}
+              skipInitialRestore={skipInitialScrollRestore}
             />
           </div>
         ) : (
           <PageSheet
             id={id}
+            panel={viewerPanel}
             url={url}
             shown={shown}
             title={title}
@@ -1652,6 +1717,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             onFile={onPageFile}
             onScale={panel ? setWebScale : undefined}
             follow={agentFollow}
+            skipInitialRestore={skipInitialScrollRestore}
           />
         )}
         {legacyCanvas && pageName && <LegacyCanvasDock controls={controls} />}

@@ -1,14 +1,21 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import { parseServed } from '@shared/artifact-page'
 import { RUNTIME_VERSION, type DriveMessage } from '@shared/artifact-runtime/page-messages'
+import {
+  normalizeArtifactScrollPage,
+  shouldRestoreArtifactScroll,
+  type ArtifactScrollTarget,
+} from '@shared/artifact-scroll'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { cn } from '@renderer/lib/utils'
+import { saveArtifactScroll, savedArtifactScroll } from '@renderer/stores/artifact-viewer'
 import { ArtifactIframe } from './artifact-iframe'
 import { PickLayer } from './canvas-view'
 import { useEditorFrame, useEditorState, type ArtifactEditor } from './editor'
+import { FrameLink } from './frame-link'
 import { OpeningCover } from './viewer-states'
 
 /** The page shows once it has loaded, or after this long when a CDN never answers. */
@@ -31,6 +38,8 @@ export function PageFrame({
   cover,
   onReady,
   onNavigated,
+  scrollTarget = null,
+  skipInitialRestore = false,
 }: {
   /** The artifact's origin, as `artifact:open` gave it. */
   url: string
@@ -50,6 +59,10 @@ export function PageFrame({
   onReady?: (ready: boolean) => void
   /** The file of its version the frame loaded, as a link in the page led too. */
   onNavigated?: (path: string) => void
+  /** Key used to preserve and restore the page's document scroll across session switches. */
+  scrollTarget?: ArtifactScrollTarget | null
+  /** True when an explicit open/anchor jump takes precedence over saved scroll restoration. */
+  skipInitialRestore?: boolean
 }) {
   const { t } = useTranslation('artifacts')
   const frame = useRef<HTMLIFrameElement>(null)
@@ -60,12 +73,127 @@ export function PageFrame({
   const [forcedReload, setForcedReload] = useState(0)
   const shownSrc = useRef(src)
   const origin = url.slice(0, -1)
+  const trackScroll = scrollTarget !== null
+  // Earlier versions render without an ArtifactEditor; keep a lightweight FrameLink so scroll
+  // tracking and port transport still work there too.
+  const standaloneLink = useMemo(
+    () => (trackScroll && !editor ? new FrameLink(origin, () => {}) : null),
+    [trackScroll, editor, origin],
+  )
+  const activeLink = driven.frame?.link ?? standaloneLink
+  const portReadyRef = useRef(false)
+  const scrollTargetRef = useRef<ArtifactScrollTarget | null>(scrollTarget)
+  const skipInitialRestoreRef = useRef(skipInitialRestore)
+  const initializedPanelRef = useRef<string | null>(null)
+  const initialReloadsRef = useRef(reloads)
+  const restoreSeqRef = useRef(0)
+  const pendingRestoreRef = useRef<{ path: string; x: number; y: number; seq: number } | null>(null)
+
+  useLayoutEffect(() => {
+    scrollTargetRef.current = scrollTarget
+    skipInitialRestoreRef.current = skipInitialRestore
+  })
+
+  useEffect(() => {
+    if (!standaloneLink) return
+    standaloneLink.attach(frame.current)
+    standaloneLink.open()
+    if (portReadyRef.current) standaloneLink.loaded()
+    return () => standaloneLink.dispose()
+  }, [standaloneLink])
+
+  const flushPendingRestore = useCallback(() => {
+    const pending = pendingRestoreRef.current
+    const targetWindow = frame.current?.contentWindow
+    if (!pending || !portReadyRef.current || !targetWindow) return
+    pendingRestoreRef.current = null
+    const message: DriveMessage = {
+      v: RUNTIME_VERSION,
+      kind: 'select-scroll-restore',
+      path: pending.path,
+      x: pending.x,
+      y: pending.y,
+      seq: pending.seq,
+    }
+    targetWindow.postMessage(message, '*')
+  }, [])
+
+  useEffect(() => {
+    if (!activeLink || !trackScroll) return
+    activeLink.scrolls((report) => {
+      const target = scrollTargetRef.current
+      if (!target || report.path !== normalizeArtifactScrollPage(target.page)) return
+      saveArtifactScroll(target, { x: report.x, y: report.y })
+    })
+    return () => activeLink.scrolls(null)
+  }, [activeLink, trackScroll])
+
+  // Queue scroll restoration on initial mount and on panel switches while mounted; in-place
+  // version or page changes keep their existing navigation and `keep-scroll` behavior.
+  const scrollPanel = scrollTarget?.panel ?? null
+  const scrollArtifactId = scrollTarget?.artifactId ?? null
+  const scrollVersion = scrollTarget?.version ?? null
+  const scrollPage = scrollTarget ? normalizeArtifactScrollPage(scrollTarget.page) : ''
+  useLayoutEffect(() => {
+    if (!scrollPanel || !scrollArtifactId || scrollVersion === null) return
+    const target: ArtifactScrollTarget = {
+      panel: scrollPanel,
+      artifactId: scrollArtifactId,
+      version: scrollVersion,
+      page: scrollPage,
+    }
+    if (initializedPanelRef.current === null) {
+      initializedPanelRef.current = scrollPanel
+      const saved = savedArtifactScroll(target)
+      if (
+        shouldRestoreArtifactScroll({
+          saved,
+          hasExplicitNavigation: skipInitialRestoreRef.current,
+        }) &&
+        saved
+      ) {
+        pendingRestoreRef.current = {
+          path: scrollPage,
+          x: saved.x,
+          y: saved.y,
+          seq: ++restoreSeqRef.current,
+        }
+        flushPendingRestore()
+      }
+      return
+    }
+    if (initializedPanelRef.current !== scrollPanel) {
+      initializedPanelRef.current = scrollPanel
+      if (skipInitialRestoreRef.current) {
+        pendingRestoreRef.current = null
+        return
+      }
+      const saved = savedArtifactScroll(target)
+      pendingRestoreRef.current = {
+        path: scrollPage,
+        x: saved?.x ?? 0,
+        y: saved?.y ?? 0,
+        seq: ++restoreSeqRef.current,
+      }
+      flushPendingRestore()
+    }
+  }, [scrollPanel, scrollArtifactId, scrollVersion, scrollPage, flushPendingRestore])
+
+  // A manual reload or file reload starts a fresh navigation; do not replay an old initial restore.
+  useEffect(() => {
+    if (reloads === initialReloadsRef.current) return
+    initialReloadsRef.current = reloads
+    portReadyRef.current = false
+    pendingRestoreRef.current = null
+  }, [reloads])
 
   // A new version loads in the same frame, the page told first so it keeps its scroll.
   useEffect(() => {
     const element = frame.current
     if (src === shownSrc.current || !element) return
     shownSrc.current = src
+    portReadyRef.current = false
+    pendingRestoreRef.current = null
     const keep: DriveMessage = { v: RUNTIME_VERSION, kind: 'keep-scroll' }
     element.contentWindow?.postMessage(keep, '*')
   }, [src])
@@ -110,11 +238,17 @@ export function PageFrame({
         iframeRef={(el) => {
           frame.current = el
           driven.ref(el)
+          standaloneLink?.attach(el)
         }}
         src={src}
         reloadSeq={reloads + forcedReload}
         title={title}
-        onPortReady={() => driven.onLoad()}
+        onPortReady={() => {
+          portReadyRef.current = true
+          driven.onLoad()
+          standaloneLink?.loaded()
+          flushPendingRestore()
+        }}
         onLoad={() => setLoaded(true)}
         onNavigate={onNavigated}
         className={cn(
