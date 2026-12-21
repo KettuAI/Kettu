@@ -26,15 +26,23 @@ import { BotAvatar, type BotAvatarSize } from '@renderer/features/bots/bot-avata
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { openImportBotDialog } from '@renderer/stores/import-bot'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { hostGroup, useSessionsStore } from '@renderer/stores/sessions'
 import { openBot, useViewStore } from '@renderer/stores/view'
-import { useBotFoldStates, useHostBots, type BotFoldState } from './bot-group-hooks'
+import {
+  BOT_FOLD_ORDER,
+  foldStateRank,
+  useBotFoldStates,
+  useHostBots,
+  type BotFoldState,
+} from './bot-group-hooks'
 import type { RowStatus } from './row-status'
 import { SessionIndicator } from './session-indicator'
 
 interface FoldEntry {
   bot: BotView
   away: boolean
+  /** The computer the Bot lives on, which the sidebar's hover layer names. */
+  hostId?: string | null
 }
 
 /** Room between two folded avatars; each avatar's hover box overhangs it by 2 px a side. */
@@ -231,7 +239,7 @@ export function BotFoldAvatars({
       aria-hidden={interactive ? undefined : true}
       style={{ '--bot-fold-size': `${size}px` } as CSSProperties}
     >
-      {entries.slice(0, shownCount).map(({ bot, away }, index) => {
+      {entries.slice(0, shownCount).map(({ bot, away, hostId }, index) => {
         const state = states[index] ?? null
         const label = [bot.name, stateLabel(state)].filter(Boolean).join(' · ')
         return (
@@ -240,7 +248,8 @@ export function BotFoldAvatars({
             role={interactive ? 'button' : undefined}
             tabIndex={interactive ? -1 : undefined}
             aria-label={interactive ? label : undefined}
-            title={interactive ? label : undefined}
+            data-bot-id={interactive ? bot.id : undefined}
+            data-fold-host={interactive && hostId !== undefined ? hostGroup(hostId) : undefined}
             data-current={current === bot.id ? '' : undefined}
             data-off={away || undefined}
             onPointerDown={interactive ? (event) => event.stopPropagation() : undefined}
@@ -289,42 +298,48 @@ const QUIET_STATUS: RowStatus = {
 }
 
 /** The strongest of `states` drawn the way a row's end draws it. */
-function BotStrongestState({ states }: { states: readonly (BotFoldState | null)[] }) {
-  const strongest = (['waiting', 'failed', 'running', 'unread'] as const).find((state) =>
-    states.includes(state),
-  )
-  if (!strongest) return null
+function BotStrongestState({ state }: { state: BotFoldState }) {
   const status: RowStatus = {
     ...QUIET_STATUS,
-    waiting: strongest === 'waiting' ? 1 : 0,
-    failed: strongest === 'failed',
-    running: strongest === 'running',
-    unread: strongest === 'unread',
+    waiting: state === 'waiting' ? 1 : 0,
+    failed: state === 'failed',
+    running: state === 'running',
+    unread: state === 'unread',
   }
   return <SessionIndicator status={status} expiring={null} />
 }
 
 /**
- * What a folded computer heading shows of its Bots: 16 px avatars and, unless the heading already
- * shows a stronger state of its own, the strongest of theirs.
+ * What a folded computer heading shows of its Bots: 16 px avatars that open their Bot, then one
+ * state for the whole computer, its sessions' `indicator` or its Bots' strongest, whichever is
+ * stronger.
  */
 export function HostFoldBots({
   hostId,
   away,
-  withState,
+  indicator = null,
+  indicatorRank = BOT_FOLD_ORDER.length,
 }: {
   hostId: string | null
   away: boolean
-  withState: boolean
+  /** The sessions' own state, drawn when it is at least as strong as the Bots'. */
+  indicator?: ReactNode
+  /** Where `indicator` stands by `foldStateRank`. */
+  indicatorRank?: number
 }) {
   const bots = useHostBots(hostId, away)
-  const entries = useMemo(() => bots.map((bot) => ({ bot, away })), [bots, away])
+  const entries = useMemo(() => bots.map((bot) => ({ bot, away, hostId })), [bots, away, hostId])
   const states = useBotFoldStates(entries)
-  if (entries.length === 0) return null
+  const strongest = BOT_FOLD_ORDER.find((state) => states.includes(state)) ?? null
+  if (entries.length === 0) return <>{indicator}</>
   return (
     <>
-      <BotFoldAvatars entries={entries} size={16} max={HOST_FOLD_MAX} />
-      {withState && <BotStrongestState states={states} />}
+      <BotFoldAvatars entries={entries} size={16} max={HOST_FOLD_MAX} interactive />
+      {strongest && foldStateRank(strongest) < indicatorRank ? (
+        <BotStrongestState state={strongest} />
+      ) : (
+        indicator
+      )}
     </>
   )
 }

@@ -97,6 +97,7 @@ import { PullRequestsBadge } from './pr-badge'
 import { useIsSessionTabStop } from './tab-stop-store'
 import { useHoverOutputsPrefetch } from './use-hover-prefetch'
 import { useRenaming } from './use-renaming'
+import { RowHostName } from './row-host-name'
 
 const NOOP = () => {}
 const openNestedSession = (session: SessionSummary) => openSession(session.id, session.projectPath)
@@ -276,6 +277,7 @@ export const TaskRow = memo(function TaskRow({
       <span className="ui-as-side__text" dir="auto">
         {task.title}
       </span>
+      <RowHostName hostId={hostId} />
       {hasBadges && (
         <PullRequestsBadge
           prs={prs}

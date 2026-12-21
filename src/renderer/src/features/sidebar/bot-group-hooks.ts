@@ -159,6 +159,14 @@ export function useBotsSectionSummary(
 /** The one state a folded Bot's avatar carries in its corner, by priority. */
 export type BotFoldState = 'waiting' | 'failed' | 'running' | 'unread'
 
+/** The row end's order of states, the strongest first. */
+export const BOT_FOLD_ORDER: readonly BotFoldState[] = ['waiting', 'failed', 'running', 'unread']
+
+/** Where a state stands in the row end's order, waiting first; no state comes last. */
+export function foldStateRank(state: BotFoldState | null): number {
+  return state ? BOT_FOLD_ORDER.indexOf(state) : BOT_FOLD_ORDER.length
+}
+
 const EMPTY_REQUESTS: Record<string, BotRequest> = {}
 
 /**

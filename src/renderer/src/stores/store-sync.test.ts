@@ -27676,14 +27676,17 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     }
 
     it('places newInWorktree after fork in sessionMenuGroups when enabled and hides it on older hosts', async () => {
-      const { sessionMenuGroups } = await import('@renderer/features/sidebar/session-menu-model')
+      const { rowWorktreeItems, sessionMenuGroups } =
+        await import('@renderer/features/sidebar/session-menu-model')
       const summary = {
         status: 'ready' as const,
         parentId: null,
         origin: 'user' as const,
         pr: null,
       }
+      const forkGroup = (groups: string[][]) => groups.find((group) => group.includes('fork'))
 
+      // The row menu keeps the worktree choices in its Worktree submenu, after the fork.
       const withForkAndWorktree = sessionMenuGroups(summary, {
         canFork: true,
         local: true,
@@ -27693,46 +27696,112 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         newInWorktree: true,
         removeWorktree: true,
       })
-      const rowForkGroup = withForkAndWorktree.find((group) => group.includes('fork'))
+      const rowForkGroup = forkGroup(withForkAndWorktree)
       expect(rowForkGroup).toBeDefined()
-      expect(rowForkGroup!.indexOf('newInWorktree')).toBeGreaterThan(rowForkGroup!.indexOf('fork'))
-      expect(rowForkGroup).toEqual(['fork', 'forkSame', 'newInWorktree', 'newSubSession'])
+      expect(rowForkGroup!.indexOf('worktreeMenu')).toBeGreaterThan(rowForkGroup!.indexOf('fork'))
+      expect(
+        rowWorktreeItems({
+          topLevel: true,
+          canFork: true,
+          worktree: true,
+          newInWorktree: true,
+          removeWorktree: true,
+        }),
+      ).toEqual(['forkSame', 'newInWorktree', 'removeWorktree'])
+
+      // The top bar More menu lists it right after the forks.
+      const moreForkGroup = forkGroup(
+        sessionMenuGroups(summary, {
+          canFork: true,
+          local: true,
+          terminal: true,
+          resume: false,
+          place: 'more',
+          worktree: true,
+          newInWorktree: true,
+        }),
+      )
+      expect(moreForkGroup).toBeDefined()
+      expect(moreForkGroup!.indexOf('newInWorktree')).toBe(moreForkGroup!.indexOf('forkSame') + 1)
 
       // Still offered for agents without forkSession capability.
-      const withoutFork = sessionMenuGroups(summary, {
-        canFork: false,
-        local: true,
-        terminal: true,
-        resume: false,
-        worktree: true,
-        newInWorktree: true,
-      })
-      expect(withoutFork.flat()).toContain('newInWorktree')
-
-      // Hidden on older hosts (newInWorktree: false).
-      const olderHost = sessionMenuGroups(summary, {
-        canFork: true,
-        local: true,
-        terminal: true,
-        resume: false,
-        worktree: true,
-        newInWorktree: false,
-      })
-      expect(olderHost.flat()).not.toContain('newInWorktree')
-
-      // Hidden on sub-sessions even if flag were passed.
-      const subSession = sessionMenuGroups(
-        { ...summary, parentId: 'parent-1' },
-        {
-          canFork: true,
+      expect(
+        sessionMenuGroups(summary, {
+          canFork: false,
           local: true,
           terminal: true,
           resume: false,
           worktree: true,
           newInWorktree: true,
-        },
-      )
-      expect(subSession.flat()).not.toContain('newInWorktree')
+        }).flat(),
+      ).toContain('worktreeMenu')
+      expect(
+        rowWorktreeItems({
+          topLevel: true,
+          canFork: false,
+          worktree: true,
+          newInWorktree: true,
+          removeWorktree: false,
+        }),
+      ).toEqual(['newInWorktree'])
+      expect(
+        sessionMenuGroups(summary, {
+          canFork: false,
+          local: true,
+          terminal: true,
+          resume: false,
+          place: 'more',
+          worktree: true,
+          newInWorktree: true,
+        }).flat(),
+      ).toContain('newInWorktree')
+
+      // Hidden on older hosts (newInWorktree: false).
+      expect(
+        rowWorktreeItems({
+          topLevel: true,
+          canFork: true,
+          worktree: true,
+          newInWorktree: false,
+          removeWorktree: false,
+        }),
+      ).not.toContain('newInWorktree')
+      expect(
+        sessionMenuGroups(summary, {
+          canFork: true,
+          local: true,
+          terminal: true,
+          resume: false,
+          place: 'more',
+          worktree: true,
+          newInWorktree: false,
+        }).flat(),
+      ).not.toContain('newInWorktree')
+
+      // Hidden on sub-sessions even if flag were passed.
+      expect(
+        rowWorktreeItems({
+          topLevel: false,
+          canFork: true,
+          worktree: true,
+          newInWorktree: true,
+          removeWorktree: false,
+        }),
+      ).not.toContain('newInWorktree')
+      expect(
+        sessionMenuGroups(
+          { ...summary, parentId: 'parent-1' },
+          {
+            canFork: true,
+            local: true,
+            terminal: true,
+            resume: false,
+            place: 'more',
+            worktree: true,
+            newInWorktree: true,
+          },
+        ).flat(),
+      ).not.toContain('newInWorktree')
     })
 
     it('places referenceInConversation first in the Open in split view group for row menus only, enforces dedupe & 12-session limit, and strips block in outlineText', async () => {

@@ -112,6 +112,7 @@ import { useIsSessionTabStop } from './tab-stop-store'
 import { TreeLine } from './tree-line'
 import { useHoverOutputsPrefetch } from './use-hover-prefetch'
 import { useRenaming } from './use-renaming'
+import { RowHostName } from './row-host-name'
 
 export { INDENT_PAD, NESTED_STEP, ROW_PAD, TreeLine }
 
@@ -722,6 +723,7 @@ export const SessionRow = memo(function SessionRow({
           {title}
         </span>
       )}
+      <RowHostName hostId={hostId} />
       {summary.worktree && (
         <WorktreeRowMark
           worktree={summary.worktree}

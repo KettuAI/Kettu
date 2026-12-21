@@ -84,6 +84,7 @@ import { SessionIndicator } from './session-indicator'
 import { MenuWhat } from './sidebar-menu-parts'
 import { useIsGroupTabStop } from './tab-stop-store'
 import { useRenaming } from './use-renaming'
+import { RowHostName } from './row-host-name'
 
 const pointerDefaults = PointerSensor.defaults.activationConstraints
 const projectGroupSensors = [
@@ -1023,6 +1024,7 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
         <Glyph icon={ArrowRight01Icon} size={12} />
       </span>
       <span className="kettu-pg-head__name">{group.name}</span>
+      <RowHostName hostId={hostId} />
       <span className="kettu-pg-head__count tabular-nums">{projects.length}</span>
       {!open && !away && projects.length > 0 && (
         <span className="kettu-pg-head__status">

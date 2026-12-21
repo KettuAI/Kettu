@@ -185,6 +185,7 @@ import { archiveProjectWithCheck, type ProjectArchiveWorkState } from './archive
 import { EditProjectDialog } from './edit-project'
 import { BotsGroup, GlobalBotsGroup, HostBots } from './bot-group'
 import { HostFoldBots } from './bot-head'
+import { foldStateRank } from './bot-group-hooks'
 import { BotWorkGroupRow } from './bot-work-group-row'
 import { HostEmpty, HostHeading, HostStateText } from './host-groups'
 import { HostHover } from './host-hover'
@@ -244,6 +245,7 @@ import {
 import { useSidebarStatusMatches, type SidebarStatusMatches } from './use-sidebar-status-matches'
 import { SortableGroup, SortableList } from './sortable-list'
 import { TaskRow } from './task-row'
+import { RowHostName } from './row-host-name'
 
 const EMPTY_DRAFTED_IDS: ReadonlySet<string> = new Set()
 const EMPTY_PROJECT_GROUPS: readonly ProjectGroup[] = []
@@ -1810,12 +1812,33 @@ export const FoldedHostStatus = memo(function FoldedHostStatus({
   ) : null
   if (!includeBots) return indicator
   return (
-    <>
-      <HostFoldBots hostId={hostId} away={away} withState={!indicator} />
-      {indicator}
-    </>
+    <HostFoldBots
+      hostId={hostId}
+      away={away}
+      indicator={indicator}
+      indicatorRank={folderKindRank(status?.kind ?? null)}
+    />
   )
 })
+
+/** Where a folded folder's state stands in the row end's order, as `foldStateRank` ranks Bots'. */
+function folderKindRank(kind: FolderStatus['kind'] | null): number {
+  switch (kind) {
+    case 'waiting':
+      return foldStateRank('waiting')
+    case 'failed':
+    case 'interrupted':
+      return foldStateRank('failed')
+    case 'running':
+    case 'starting':
+    case 'background':
+      return foldStateRank('running')
+    case 'unread':
+      return foldStateRank('unread')
+    default:
+      return foldStateRank(null)
+  }
+}
 
 /**
  * A project's folder and its sessions and tasks, the latest first, or with a null project the
@@ -2226,6 +2249,10 @@ const ProjectGroup = memo(function ProjectGroup({
       )}
       <span className="ui-as-side__text">
         {name}
+        <RowHostName
+          hostId={project ? hostOfPath(project.path) : hostId}
+          shown={Boolean(dupHost)}
+        />
         {dupHost ? (
           <span className="kettu-dup-host">{dupHost}</span>
         ) : (

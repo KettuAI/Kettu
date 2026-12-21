@@ -133,6 +133,7 @@ import { hasSessionIndicator } from './row-status'
 import { RowEnd, SessionIndicator } from './session-indicator'
 import { SortableGroup, SortableList } from './sortable-list'
 import { TreeLine } from './tree-line'
+import { RowHostName } from './row-host-name'
 
 /** The most chats an open Bot lists, the main chat among them; a last row links to the rest. */
 const MAX_EXPANDED_CHATS = 6
@@ -819,6 +820,7 @@ const BotRow = memo(function BotRow({
       <span className="kettu-bot-row__text">
         <span className="kettu-bot-row__head">
           <span className="ui-as-side__text kettu-bot-row__name">{bot.name}</span>
+          <RowHostName hostId={home} />
           <span className="kettu-bot-row__agent" title={modelShort}>
             <AgentMark agent={bot.agentId} hostId={home} size={12} className="shrink-0" />
           </span>

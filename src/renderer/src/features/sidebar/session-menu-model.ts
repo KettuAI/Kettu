@@ -298,6 +298,9 @@ export function sessionMenuGroups(
       running ? ['stop'] : recovery,
       [...(pinItems.length > 1 ? (['pinMenu'] as const) : pinItems), 'unread', 'rename'],
       [
+        ...(topLevel && summary.origin === 'user' && !current
+          ? (['referenceInConversation'] as const)
+          : []),
         ...(shown ? [] : (['openInSplit'] as const)),
         ...((summary.prs?.length ?? (summary.pr ? 1 : 0)) > 0 ? (['pullRequest'] as const) : []),
         'showInFolder',
