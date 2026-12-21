@@ -26,6 +26,7 @@
       "archived": "Current session is archived",
       "archivedProject": "Current session belongs to an archived project",
       "hostFiltered": "Current session is on a host hidden by the host filter",
+      "statusFiltered": "Current session is hidden by the active status filter",
       "unlisted": "Current session is not listed in the sidebar",
       "notFound": "Current session could not be found in the sidebar"
     },
@@ -803,6 +804,21 @@
     "activeLabel": "Sort projects: Active & recent",
     "manual": "Manual order",
     "activity": "Active & recent"
+  },
+  "view": {
+    "label": "View",
+    "activeLabel": "View (active)",
+    "activeSessionsFirst": "Show active sessions first",
+    "onlyShow": "Only show",
+    "filters": {
+      "running": "Running",
+      "waiting": "Needs you",
+      "unread": "Unread"
+    },
+    "filterBar": "Filter: {{filters}}",
+    "filterSeparator": ", ",
+    "clear": "Clear",
+    "noMatches": "No matching sessions."
   },
   "needsYou": {
     "label": "Needs you"

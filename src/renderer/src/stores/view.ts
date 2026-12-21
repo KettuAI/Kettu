@@ -46,6 +46,14 @@ import {
   type ActivityViewHeightsMap,
   type ActivityViewId,
 } from '@shared/sidebar-activity-layout'
+import {
+  hasActiveSidebarViewOptions,
+  readActiveSessionsFirst,
+  readSidebarStatusFilters,
+  sameSidebarStatusFilters,
+  toggleSidebarStatusFilter,
+  type SidebarStatusFilter,
+} from '@shared/sidebar-view'
 import { GLOBAL_BOTS_GROUP, shouldAutoExpandGlobalBotsGroup } from '@shared/sidebar-bots'
 import { shouldAutoExpandPinnedGroup } from '@shared/sidebar-pins'
 import type { AgentId, HarnessId } from '@shared/thread'
@@ -487,6 +495,10 @@ interface ViewStore {
   activityViewHeights: ActivityViewHeightsMap
   /** How the sidebar orders each host's non-pinned projects and No project group. */
   projectSort: ProjectSortMode
+  /** Float waiting, running, and starting sessions above idle ones inside each project and No project. */
+  activeSessionsFirst: boolean
+  /** Multi-select OR status filter chips active in the sidebar (empty = show all). */
+  sessionStatusFilters: SidebarStatusFilter[]
   /** 侧边栏主机筛选：远端 hostId、`THIS_COMPUTER`（本机）、`ONLINE_HOSTS`（仅在线电脑）或 `null`（全部电脑）。 */
   hostFilter: string | null
   /**
@@ -582,6 +594,8 @@ interface Persisted {
   projectSort?: ProjectSortMode
   /** Whether `projectSort` has been reconciled with `settings.json` (`appearance.projectSort`). */
   projectSortSynced?: boolean
+  activeSessionsFirst?: boolean
+  sessionStatusFilters?: SidebarStatusFilter[]
   hostFilter?: string | null
   hostOrder?: string[]
   botOrder?: Record<string, string[]>
@@ -653,6 +667,8 @@ export const useViewStore = create<ViewStore>()(() => ({
   activityViewCollapsed: readActivityViewCollapsed(saved.activityViewCollapsed),
   activityViewHeights: readActivityViewHeights(saved.activityViewHeights),
   projectSort: readProjectSortMode(saved.projectSort),
+  activeSessionsFirst: readActiveSessionsFirst(saved.activeSessionsFirst),
+  sessionStatusFilters: readSidebarStatusFilters(saved.sessionStatusFilters),
   hostFilter: readHostFilter(saved.hostFilter),
   hostOrder: Array.isArray(saved.hostOrder)
     ? saved.hostOrder.filter((id): id is string => typeof id === 'string')
@@ -957,6 +973,8 @@ function serializePersistedView(state: ViewStore): string {
     activityViewHeights: state.activityViewHeights,
     projectSort: state.projectSort,
     ...(projectSortSynced ? { projectSortSynced: true } : {}),
+    activeSessionsFirst: state.activeSessionsFirst,
+    sessionStatusFilters: state.sessionStatusFilters,
     hostFilter: state.hostFilter,
     hostOrder: state.hostOrder,
     botOrder: state.botOrder,
@@ -1017,6 +1035,8 @@ useViewStore.subscribe((state, previous) => {
     state.activityViewCollapsed === previous.activityViewCollapsed &&
     state.activityViewHeights === previous.activityViewHeights &&
     state.projectSort === previous.projectSort &&
+    state.activeSessionsFirst === previous.activeSessionsFirst &&
+    state.sessionStatusFilters === previous.sessionStatusFilters &&
     state.hostFilter === previous.hostFilter &&
     state.hostOrder === previous.hostOrder &&
     state.botOrder === previous.botOrder &&
@@ -2518,6 +2538,38 @@ export function setProjectSort(projectSort: ProjectSortMode): void {
       void settingsState.update({ appearance: { projectSort: next } }).catch(() => {})
     }
   }
+}
+
+/** Toggles whether active sessions float above idle ones inside every project and No project. */
+export function setActiveSessionsFirst(enabled: boolean): void {
+  const next = readActiveSessionsFirst(enabled)
+  if (useViewStore.getState().activeSessionsFirst === next) return
+  useViewStore.setState({ activeSessionsFirst: next })
+  flushPersistedView()
+}
+
+/** Toggles one sidebar status filter chip (multi-select OR) in the per-device view store. */
+export function toggleSessionStatusFilter(filter: SidebarStatusFilter): void {
+  useViewStore.setState((s) => {
+    const next = toggleSidebarStatusFilter(s.sessionStatusFilters, filter)
+    if (sameSidebarStatusFilters(s.sessionStatusFilters, next)) return s
+    return { sessionStatusFilters: next }
+  })
+  flushPersistedView()
+}
+
+/** Clears all active sidebar status filters. */
+export function clearSessionStatusFilters(): void {
+  if (useViewStore.getState().sessionStatusFilters.length === 0) return
+  useViewStore.setState({ sessionStatusFilters: [] })
+  flushPersistedView()
+}
+
+/** Selector helper returning true when any non-default View panel option is enabled. */
+export function selectHasActiveSidebarViewOptions(
+  s: Pick<ViewStore, 'projectSort' | 'activeSessionsFirst' | 'sessionStatusFilters'>,
+): boolean {
+  return hasActiveSidebarViewOptions(s)
 }
 
 /**
