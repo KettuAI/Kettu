@@ -1314,6 +1314,7 @@ export class AgentHost {
       usage: {
         hostId: () => os.hostname(),
         cachedLimits: (agentId) => this.agents.cachedUsageLimits(agentId),
+        agentOrder: () => this.settings.agentOrder,
       },
       providers: {
         list: () => this.providerLibrary.list(),
@@ -3080,6 +3081,7 @@ export class AgentHost {
       fromComputer: options.settings.usage.fromComputer,
       disabledLogAgents: options.settings.usage.disabledLogAgents ?? [],
       customLogPaths: options.settings.usage.customLogPaths ?? {},
+      agentOrder: () => this.settings.agentOrder,
       platform,
       home: options.homeDir ?? os.homedir(),
       env: async (agentId) => {

@@ -2459,6 +2459,9 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
     } else if (section === 'disabledAgents') {
       const problem = checkAgentIds(value, 'disabledAgents')
       if (problem) problems.push(problem)
+    } else if (section === 'agentOrder') {
+      const problem = checkAgentIds(value, 'agentOrder')
+      if (problem) problems.push(problem)
     } else if (section === 'startModes') {
       const problem = checkStartModes(value, 'startModes')
       if (problem) problems.push(problem)
@@ -2748,6 +2751,10 @@ export function mergeSettings(
   if (patch.disabledAgents) {
     next.disabledAgents = [...patch.disabledAgents]
     cloned.add('disabledAgents')
+  }
+  if (patch.agentOrder) {
+    next.agentOrder = [...patch.agentOrder]
+    cloned.add('agentOrder')
   }
   if (patch.startModes) {
     const startModes = edit('startModes')
@@ -3078,6 +3085,7 @@ export function withMovedAgent(
     if (item.agents !== 'all') item.agents = item.agents.filter((id) => id !== agentId)
   }
   next.disabledAgents = next.disabledAgents.filter((id) => id !== agentId)
+  next.agentOrder = next.agentOrder.filter((id) => id !== agentId)
   delete next.agentProxies[agentId]
   delete next.startModes[agentId]
   if (next.general.defaultAgent === agentId) next.general.defaultAgent = null
@@ -3311,6 +3319,10 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
   if (raw.disabledAgents !== undefined) {
     if (!Array.isArray(raw.disabledAgents)) problems.push('"disabledAgents" must be an array')
     else settings.disabledAgents = readAgentIds(raw.disabledAgents)
+  }
+  if (raw.agentOrder !== undefined) {
+    if (!Array.isArray(raw.agentOrder)) problems.push('"agentOrder" must be an array')
+    else settings.agentOrder = readAgentIds(raw.agentOrder)
   }
   if (raw.startModes !== undefined) settings.startModes = readStartModes(raw.startModes, problems)
   if (raw.remote !== undefined) {
@@ -3814,6 +3826,7 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     agents: structuredClone(settings.agents),
     addedAgents: structuredClone(settings.addedAgents),
     disabledAgents: [...settings.disabledAgents],
+    agentOrder: [...settings.agentOrder],
     proxy: structuredClone(settings.proxy),
     ownRelayUrl: enabledOwnUrls[0] ?? null,
     ownRelayUrls: enabledOwnUrls,
@@ -3876,6 +3889,7 @@ const HOST_SECTIONS: ReadonlySet<SettingsSection> = new Set([
   'agents',
   'addedAgents',
   'disabledAgents',
+  'agentOrder',
   'proxy',
   'agentProxies',
   'git',

@@ -387,6 +387,7 @@ export interface SettingsFile {
   >
   addedAgents: AddedAgent[] // in the order they were added
   disabledAgents: AgentId[] // turned off: never started, kept with everything they have
+  agentOrder: AgentId[] // user-defined display order; absent agents follow in default catalog order
   proxy: ProxySettings
   // Per-agent proxy overrides; absent or 'follow' inherits the global proxy setting.
   agentProxies: Partial<Record<AgentId, AgentProxySettings>>
@@ -1186,6 +1187,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   agents: {},
   addedAgents: [],
   disabledAgents: [],
+  agentOrder: [],
   proxy: { mode: 'environment' },
   agentProxies: {},
   terminal: { fontSize: 13, ctrlCopyPaste: false },
@@ -1349,6 +1351,7 @@ export interface SettingsPatch {
     disabledBuiltinSkills?: string[]
   }
   disabledAgents?: AgentId[] // replaced whole
+  agentOrder?: AgentId[] // replaced whole
   startModes?: Partial<Record<AgentId, string | null>> // merged by agent; null clears one
   idleSessions?: Partial<SettingsFile['idleSessions']>
   workflow?: Partial<SettingsFile['workflow']>
@@ -1415,6 +1418,7 @@ export interface HostSettings {
   agents: SettingsFile['agents']
   addedAgents: AddedAgent[]
   disabledAgents: AgentId[]
+  agentOrder?: AgentId[]
   proxy: ProxySettings
   /** Active primary self-hosted relay URL when enabled, kept for compatibility. */
   ownRelayUrl?: string | null

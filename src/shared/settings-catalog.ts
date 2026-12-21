@@ -2428,6 +2428,17 @@ const ENTRIES = {
     part: 'host',
     kind: 'list',
   },
+  'agents.order': {
+    section: 'agents',
+    row: 'agent-order',
+    group: 'agents.groups.list',
+    name: 'agents.order.name',
+    description: 'agents.order.caption',
+    keywords: 'agents.order.keywords',
+    part: 'host',
+    kind: 'list',
+    get: (file) => file.agentOrder.length,
+  },
   'agents.add-agent': {
     section: 'agents',
     row: 'add-agent',

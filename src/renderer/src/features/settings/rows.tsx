@@ -1,4 +1,10 @@
-import { useContext, type ComponentProps, type ReactNode } from 'react'
+import {
+  useContext,
+  type ComponentProps,
+  type KeyboardEventHandler,
+  type ReactNode,
+  type Ref,
+} from 'react'
 import {
   Alert02Icon,
   AlertCircleIcon,
@@ -33,9 +39,25 @@ export function PageHeader({
 }
 
 /** One group's rows on a card, a hairline between rows. */
-export function RowGroup({ children, label }: { children: ReactNode; label?: string }) {
+export function RowGroup({
+  children,
+  label,
+  rowId,
+  ref,
+}: {
+  children: ReactNode
+  label?: string
+  rowId?: string
+  ref?: Ref<HTMLDivElement>
+}) {
   return (
-    <div className="ui-sg-card" role={label ? 'group' : undefined} aria-label={label}>
+    <div
+      ref={ref}
+      data-setting-row={rowId}
+      className="ui-sg-card"
+      role={label ? 'group' : undefined}
+      aria-label={label}
+    >
       {children}
     </div>
   )
@@ -303,10 +325,13 @@ export function FlashMark({ id }: { id: string }) {
 
 /** A thing's mark and its lines: an agent, a host, a device, a server. The mark is 24 px, unframed. */
 export function Thing({
+  lead,
   mark,
   name,
   children,
 }: {
+  /** Optional leading control before the mark (such as a drag handle). */
+  lead?: ReactNode
   mark: ReactNode
   /** The first line, with what follows the name, such as a badge. */
   name: ReactNode
@@ -315,6 +340,7 @@ export function Thing({
 }) {
   return (
     <span className="k-thing">
+      {lead}
       <span className="k-mark" aria-hidden>
         {mark}
       </span>
@@ -333,14 +359,19 @@ export function Thing({
 export function ItemRow({
   item,
   label,
+  lead,
   tile,
   name,
   right,
   children,
+  className,
   onOpen,
+  onKeyDown,
 }: {
   item: string
   label: string
+  /** Optional leading control before the mark (such as a drag handle). */
+  lead?: ReactNode
   tile: ReactNode
   /** The name line's content, before the row's end. */
   name: ReactNode
@@ -348,10 +379,12 @@ export function ItemRow({
   right?: ReactNode
   /** The lines under the name. */
   children?: ReactNode
+  className?: string
   onOpen: () => void
+  onKeyDown?: KeyboardEventHandler<HTMLDivElement>
 }) {
   return (
-    <div className="ui-sg-row k-item">
+    <div className={cn('ui-sg-row k-item', className)} onKeyDown={onKeyDown}>
       {/* Buttons cannot nest, so the row opens through a button laid under its content. */}
       <button
         type="button"
@@ -360,7 +393,7 @@ export function ItemRow({
         onClick={onOpen}
         className="k-hit"
       />
-      <Thing mark={tile} name={name}>
+      <Thing lead={lead} mark={tile} name={name}>
         {children}
       </Thing>
       <span className="k-end">

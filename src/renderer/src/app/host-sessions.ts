@@ -6,6 +6,7 @@
 // and its terminals' events go to the terminals, which attach again on each new connection.
 
 import type { HostEvent, Project, ProjectGroup, SessionSummary } from '@shared/agent-host'
+import type { HostSettingsPart } from '@shared/remote/host-admin'
 import type { HostStatus } from '@shared/remote/hosts'
 import type { TerminalEvent } from '@shared/terminal-host'
 import {
@@ -20,7 +21,12 @@ import {
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { readJson, removeKey, writeRaw } from '@renderer/lib/storage'
 import { forgetHostAgentOptions, readHostAgentOptions } from '@renderer/stores/agent-options'
-import { forgetHostAgents, readHostAgents, useAgentsStore } from '@renderer/stores/agents'
+import {
+  forgetHostAgents,
+  readHostAgents,
+  setHostAgentOrder,
+  useAgentsStore,
+} from '@renderer/stores/agents'
 import { forgetHostBotPrepared } from '@renderer/features/bots/bot-prepared'
 import { forgetHostBotCommands } from '@renderer/stores/bot-commands'
 import { clearHostFileClipboard } from '@renderer/stores/files'
@@ -206,7 +212,7 @@ async function readLists(hostId: string, epoch: number): Promise<boolean> {
   }
 }
 
-/** The host's agents and their options, for the menus of its projects. */
+/** The host's agents, cached options, and persisted agent order, for the menus of its projects. */
 function readAgents(hostId: string, epoch: number): void {
   const shouldApply = (): boolean => isCurrentOpenEpoch(hostId, epoch)
   readHostAgents(hostId, { shouldApply }).catch((error: unknown) =>
@@ -215,6 +221,22 @@ function readAgents(hostId: string, epoch: number): void {
   readHostAgentOptions(hostId, { shouldApply }).catch((error: unknown) =>
     console.warn(`Could not read the agent options of host ${hostId}`, error),
   )
+  readHostAgentOrder(hostId, { shouldApply }).catch((error: unknown) =>
+    console.warn(`Could not read the settings of host ${hostId}`, error),
+  )
+}
+
+async function readHostAgentOrder(
+  hostId: string,
+  options?: { shouldApply?: () => boolean },
+): Promise<void> {
+  if (!window.kettu.hosts?.request) return
+  const part = (await window.kettu.hosts.request(hostId, 'settings.get', undefined)) as
+    HostSettingsPart | undefined
+  if (options?.shouldApply && !options.shouldApply()) return
+  if (part && Array.isArray(part.agentOrder)) {
+    setHostAgentOrder(hostId, part.agentOrder)
+  }
 }
 
 /**

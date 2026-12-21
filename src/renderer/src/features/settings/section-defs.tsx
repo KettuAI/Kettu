@@ -105,6 +105,7 @@ import {
   AgentPage,
   AgentsFooter,
   AgentsGroupActions,
+  AgentsSortableCard,
   NoAgents,
 } from './agents-section'
 import {
@@ -1267,7 +1268,9 @@ export function useAgentsSection(): SectionDef {
             id: 'agents',
             label: t('agents.groups.list', onHost),
             count: agentMeta.length,
+            description: t('agents.order.caption'),
             actions: <AgentsGroupActions />,
+            card: (rows) => <AgentsSortableCard rows={rows} />,
             note: <AgentsFooter />,
           }
     const row = (item: (typeof agentMeta)[number]): RowDef => ({
@@ -1306,6 +1309,14 @@ export function useAgentsSection(): SectionDef {
                 // Search still finds it; the list's head carries the one Add agent.
                 id: 'add-agent',
                 setting: 'agents.add-agent',
+                group: list,
+                searchOnly: true,
+                layout: 'custom' as const,
+                render: () => null,
+              },
+              {
+                id: 'agent-order',
+                setting: 'agents.order',
                 group: list,
                 searchOnly: true,
                 layout: 'custom' as const,

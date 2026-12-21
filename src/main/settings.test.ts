@@ -5902,3 +5902,114 @@ describe('appearance.sidebarStyle default, validation, persistence, and portabil
     expect(fallback.get().appearance.sidebarStyle).toBe('classic')
   })
 })
+
+describe('user-defined agentOrder persistence, validation, remote host isolation, and catalog (#6455)', () => {
+  it('defaults to empty, persists custom per-host order including antigravity~ profiles, and prunes removed agents', async () => {
+    const fresh = await SettingsStore.load(dir)
+    expect(fresh.get().agentOrder).toEqual([])
+
+    const order = [
+      'antigravity~work',
+      'codex',
+      'antigravity',
+      'antigravity~personal',
+      'claude-code',
+    ] as const
+    const updated = fresh.update({ agentOrder: [...order] })
+    expect(updated.agentOrder).toEqual(order)
+    expect(changedSections(DEFAULT_SETTINGS, updated).has('agentOrder')).toBe(true)
+    expect(reachesHost(changedSections(DEFAULT_SETTINGS, updated))).toBe(true)
+    expect(hostSettings(updated, 'en').agentOrder).toEqual(order)
+    await fresh.flush()
+
+    const reloaded = await SettingsStore.load(dir)
+    expect(reloaded.get().agentOrder).toEqual(order)
+
+    // Removing an added profile strips it from agentOrder while preserving the rest.
+    const withAdded = withAddedAgent(reloaded.get(), {
+      id: 'antigravity~work',
+      name: 'Work',
+      configDir: join(dir, 'agy-work'),
+      created: true,
+    })
+    const afterRemove = withoutAgent(withAdded, 'antigravity~work')
+    expect(afterRemove.agentOrder).toEqual([
+      'codex',
+      'antigravity',
+      'antigravity~personal',
+      'claude-code',
+    ])
+
+    // agentOrder stays per-host and is not exported into cross-device portable sync settings.
+    const portable = extractPortableSettings(reloaded.get() as unknown as Record<string, unknown>)
+    expect('agentOrder' in portable).toBe(false)
+  })
+
+  it('validates agentOrder patches strictly and loads disk values leniently', async () => {
+    expect(
+      validateSettingsPatch({ agentOrder: ['antigravity~work', 'codex', 'claude-code'] }),
+    ).toEqual({ agentOrder: ['antigravity~work', 'codex', 'claude-code'] })
+    expect(validateSettingsPatch({ agentOrder: [] })).toEqual({ agentOrder: [] })
+
+    for (const bad of [['codex', 'codex'], ['unknown-harness'], ['pi~extra'], 'codex', null, 42]) {
+      expect(() => validateSettingsPatch({ agentOrder: bad })).toThrow()
+    }
+
+    await save({
+      version: 1,
+      agentOrder: ['antigravity~work', 'not-real', 'codex', 'codex', 123, 'claude-code'],
+    })
+    const lenient = await SettingsStore.load(dir)
+    expect(lenient.get().agentOrder).toEqual(['antigravity~work', 'codex', 'claude-code'])
+
+    await save({ version: 1, agentOrder: 'invalid' })
+    const fallback = await SettingsStore.load(dir)
+    expect(fallback.get().agentOrder).toEqual([])
+  })
+
+  it('routes agentOrder through hostSettingsPart, withHostSettings, and splitSettingsPatch per host', () => {
+    const localSettings = mergeSettings(DEFAULT_SETTINGS, {
+      agentOrder: ['claude-code', 'codex'],
+    })
+    const remoteSettings = mergeSettings(DEFAULT_SETTINGS, {
+      agentOrder: ['antigravity~remote', 'pi', 'codex'],
+    })
+    const remotePart = hostSettingsPart(remoteSettings)
+    expect(remotePart.agentOrder).toEqual(['antigravity~remote', 'pi', 'codex'])
+
+    const mergedRemote = withHostSettings(localSettings, remotePart)
+    expect(mergedRemote.agentOrder).toEqual(['antigravity~remote', 'pi', 'codex'])
+    expect(localSettings.agentOrder).toEqual(['claude-code', 'codex'])
+
+    // Older hosts omitting agentOrder fall back to empty default without leaking local order.
+    const legacyPart = { ...remotePart }
+    delete legacyPart.agentOrder
+    expect(withHostSettings(localSettings, legacyPart).agentOrder).toEqual([])
+
+    // Patching agentOrder targets the host, never client-only storage, and is writable remotely.
+    expect(readOnlyHostKeys({ agentOrder: ['pi', 'codex'] })).toEqual([])
+    expect(splitSettingsPatch({ agentOrder: ['pi', 'codex'] })).toEqual({
+      host: { agentOrder: ['pi', 'codex'] },
+      client: null,
+    })
+  })
+
+  it('registers agents.order in settings-catalog with matching en and zh-CN copy', () => {
+    const entry = CATALOG['agents.order']
+    expect(entry).toBeDefined()
+    expect(entry.section).toBe('agents')
+    expect(entry.part).toBe('host')
+    expect(entry.kind).toBe('list')
+    expect(entry.get?.(DEFAULT_SETTINGS, null)).toBe(0)
+    expect(
+      entry.get?.(mergeSettings(DEFAULT_SETTINGS, { agentOrder: ['codex', 'claude-code'] }), null),
+    ).toBe(2)
+
+    expect(zhSettingsLocale.agents.order.caption).toBe('拖动调整顺序，菜单中按此顺序显示')
+    expect(enSettingsLocale.agents.order.caption.length).toBeGreaterThan(0)
+    expect(enSettingsLocale.agents.order.name.length).toBeGreaterThan(0)
+    expect(zhSettingsLocale.agents.order.name.length).toBeGreaterThan(0)
+    expect(enSettingsLocale.agents.order.move).toContain('{{name}}')
+    expect(zhSettingsLocale.agents.order.move).toContain('{{name}}')
+  })
+})
