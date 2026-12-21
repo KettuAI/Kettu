@@ -376,6 +376,43 @@ describe('FilesService empty folders', () => {
       truncated: false,
     })
   })
+
+  it('scans empty untracked folders in deterministic code-unit order when hitting folderScan budget (#7011)', async () => {
+    const exec = createExec(() => process.env).exec
+    const base = await setup(exec)
+    const { root } = base
+    const git = (...args: string[]) => exec('git', args, { cwd: root, timeoutMs: 10_000 })
+    expect((await git('init', '-q')).code).toBe(0)
+    await writeFile(path.join(root, 'kept.md'), '')
+    // Create nested directories under multiple roots in reverse order so raw readdir order would differ.
+    for (const name of ['z-root', 'm-root', 'a-root']) {
+      for (const child of ['d-z', 'd-m', 'd-a']) {
+        await mkdir(path.join(root, name, child), { recursive: true })
+      }
+    }
+    const files = new FilesService({
+      exec,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      // Budget 7 lets a-root (3 entries) and m-root (3 entries) descend into their empty children
+      // while leaving z-root unscanned after reaching the cap.
+      limits: { folderScan: 7 },
+    })
+
+    const first = await files.list(root)
+    const second = await files.list(root)
+    expect(first.folders).toEqual([
+      'a-root/d-a',
+      'a-root/d-m',
+      'a-root/d-z',
+      'm-root/d-a',
+      'm-root/d-m',
+      'm-root/d-z',
+    ])
+    expect(second.folders).toEqual(first.folders)
+  })
 })
 
 describe('FilesService ignored entries', () => {

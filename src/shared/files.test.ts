@@ -47,11 +47,13 @@ import {
   resolveTreeEditTarget,
   retainLazyFolderReadKeys,
   shouldReadFolderOnDemand,
+  shouldRefreshFilesForGitStatus,
   shouldReloadHostBrowserDir,
   shouldRestoreCutClipboard,
   syncClipboardPathsForMoves,
   type CodeEditorLineLookupView,
   type FileContent,
+  type GitStatusWorkingTreeSnapshot,
   type HostBrowserDeleteTarget,
   type HostFsEntry,
   type RootFileSearchState,
@@ -2493,5 +2495,82 @@ describe('host file browser inline Escape handling (#7107)', () => {
         }),
       ).toBe('guard-unsaved')
     }
+  })
+})
+
+describe('shouldRefreshFilesForGitStatus (#7011)', () => {
+  const baseStatus = (
+    overrides: Partial<GitStatusWorkingTreeSnapshot> = {},
+  ): GitStatusWorkingTreeSnapshot => ({
+    repo: { root: '/repo', gitDir: '/repo/.git' },
+    head: { branch: 'main', oid: 'abc123', detached: false },
+    changes: {
+      staged: 0,
+      unstaged: 0,
+      untracked: 0,
+      untrackedExact: true,
+      conflicted: 0,
+      insertions: 0,
+      deletions: 0,
+    },
+    operation: null,
+    stale: false,
+    ...overrides,
+  })
+
+  it('ignores initial baseline, stale fallbacks, and metadata-only refreshes', () => {
+    const initial = baseStatus()
+    expect(shouldRefreshFilesForGitStatus(undefined, initial)).toBe(false)
+    expect(shouldRefreshFilesForGitStatus(initial, initial)).toBe(false)
+    // Distinct object with identical working-tree state (e.g. bumped updatedAt/lastFetchedAt/upstream).
+    expect(shouldRefreshFilesForGitStatus(initial, baseStatus())).toBe(false)
+    // Stale error-fallback snapshot must never trigger a file tree rescan.
+    expect(
+      shouldRefreshFilesForGitStatus(
+        initial,
+        baseStatus({ stale: true, changes: { ...initial.changes, unstaged: 2 } }),
+      ),
+    ).toBe(false)
+  })
+
+  it('triggers refresh when repo, head, working-tree counts, or git operation actually change', () => {
+    const initial = baseStatus()
+    expect(shouldRefreshFilesForGitStatus(initial, baseStatus({ repo: null }))).toBe(true)
+    expect(
+      shouldRefreshFilesForGitStatus(
+        initial,
+        baseStatus({ head: { branch: 'dev', oid: 'abc123', detached: false } }),
+      ),
+    ).toBe(true)
+    expect(
+      shouldRefreshFilesForGitStatus(
+        initial,
+        baseStatus({ head: { branch: 'main', oid: 'def456', detached: false } }),
+      ),
+    ).toBe(true)
+    expect(
+      shouldRefreshFilesForGitStatus(
+        initial,
+        baseStatus({ changes: { ...initial.changes, untracked: 1 } }),
+      ),
+    ).toBe(true)
+    expect(
+      shouldRefreshFilesForGitStatus(
+        initial,
+        baseStatus({ changes: { ...initial.changes, insertions: 5 } }),
+      ),
+    ).toBe(true)
+    expect(
+      shouldRefreshFilesForGitStatus(
+        initial,
+        baseStatus({ operation: { kind: 'rebase', step: [1, 3] } }),
+      ),
+    ).toBe(true)
+    expect(
+      shouldRefreshFilesForGitStatus(
+        baseStatus({ operation: { kind: 'rebase', step: [1, 3] } }),
+        baseStatus({ operation: { kind: 'rebase', step: [2, 3] } }),
+      ),
+    ).toBe(true)
   })
 })

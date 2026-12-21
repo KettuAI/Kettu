@@ -10,6 +10,7 @@ import {
   pruneClipboardPathsForRemoval,
   remapMovedRelativePath,
   retainLazyFolderReadKeys,
+  shouldRefreshFilesForGitStatus,
   syncClipboardPathsForMoves,
   type FileContent,
   type FolderList,
@@ -500,6 +501,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
             }
             delete byProject[oldest]
             staleLists.delete(oldest)
+            clearFolderReadTracking(oldest)
             clearPendingLinkCheck(oldest)
             lastLinkCheckAt.delete(oldest)
             clearLinkProbeTracking(oldest)
@@ -535,12 +537,54 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
 }
 
 const readingFolders = new Map<string, Promise<FolderRead>>()
+let nextFolderReadSeq = 0
+const folderReadSeqs = new Map<string, number>()
+
+function bumpFolderReadSeq(projectPath: string, folder: string): number {
+  const seq = ++nextFolderReadSeq
+  folderReadSeqs.set(`${projectPath}\0${folder}`, seq)
+  return seq
+}
+
+function clearFolderReadTracking(projectPath: string): void {
+  const prefix = `${projectPath}\0`
+  for (const key of folderReadSeqs.keys()) {
+    if (key.startsWith(prefix)) folderReadSeqs.delete(key)
+  }
+  const timer = timers.get(projectPath)
+  if (timer !== undefined) {
+    clearTimeout(timer)
+    timers.delete(projectPath)
+  }
+}
+
+const sameRead = (read: FolderRead | undefined, list: FolderList): boolean =>
+  read?.status === 'read' &&
+  read.truncated === list.truncated &&
+  samePaths(read.files, list.files) &&
+  samePaths(read.folders, list.folders) &&
+  samePaths(read.externalSymlinks ?? [], list.externalSymlinks ?? [])
+
+const sameFolderRead = (a: FolderRead | undefined, b: FolderRead): boolean => {
+  if (a === b) return true
+  if (!a || a.status !== b.status) return false
+  if (a.status === 'loading') return true
+  if (a.status === 'failed' && b.status === 'failed') return a.error === b.error
+  if (a.status === 'read' && b.status === 'read') return sameRead(a, b)
+  return false
+}
 
 function setFolderRead(projectPath: string, folder: string, read: FolderRead | null): void {
   useFilesStore.setState((s) => {
-    const reads = { ...s.folderReads[projectPath] }
-    if (read) reads[folder] = read
-    else delete reads[folder]
+    const current = s.folderReads[projectPath]
+    if (read === null) {
+      if (!current || !(folder in current)) return s
+      const reads = { ...current }
+      delete reads[folder]
+      return { folderReads: { ...s.folderReads, [projectPath]: reads } }
+    }
+    if (sameFolderRead(current?.[folder], read)) return s
+    const reads = { ...current, [folder]: read }
     return { folderReads: { ...s.folderReads, [projectPath]: reads } }
   })
 }
@@ -553,6 +597,7 @@ export function readProjectFolder(projectPath: string, folder: string): Promise<
   const key = `${projectPath}\0${folder}`
   const running = readingFolders.get(key)
   if (running) return running
+  const seq = bumpFolderReadSeq(projectPath, folder)
   setFolderRead(projectPath, folder, { status: 'loading' })
   const request = host('files.listFolder', { projectPath, path: folder })
     .then(
@@ -560,7 +605,7 @@ export function readProjectFolder(projectPath: string, folder: string): Promise<
       (error: unknown): FolderRead => ({ status: 'failed', error: errorMessage(error) }),
     )
     .then((read) => {
-      setFolderRead(projectPath, folder, read)
+      if (folderReadSeqs.get(key) === seq) setFolderRead(projectPath, folder, read)
       return read
     })
     .finally(() => readingFolders.delete(key))
@@ -569,13 +614,6 @@ export function readProjectFolder(projectPath: string, folder: string): Promise<
 }
 
 export const readIgnoredFolder = readProjectFolder
-
-const sameRead = (read: FolderRead | undefined, list: FolderList): boolean =>
-  read?.status === 'read' &&
-  read.truncated === list.truncated &&
-  samePaths(read.files, list.files) &&
-  samePaths(read.folders, list.folders) &&
-  samePaths(read.externalSymlinks ?? [], list.externalSymlinks ?? [])
 
 /**
  * Reads again the folders read before that are still in an ignored or partial folder of the new
@@ -589,10 +627,15 @@ async function readFoldersAgain(
 ): Promise<void> {
   const reads = useFilesStore.getState().folderReads[projectPath]
   if (!reads) return
-  const retained = new Set(
-    retainLazyFolderReadKeys(Object.keys(reads), ignoredFolders, partialFolders),
+  const initialRetained = retainLazyFolderReadKeys(
+    Object.keys(reads),
+    ignoredFolders,
+    partialFolders,
   )
-  const again = [...retained].filter((folder) => reads[folder]?.status === 'read')
+  const again = initialRetained.filter((folder) => reads[folder]?.status === 'read')
+  const startedSeq = new Map(
+    again.map((folder) => [folder, folderReadSeqs.get(`${projectPath}\0${folder}`) ?? 0]),
+  )
   const results = await Promise.all(
     again.map((folder) =>
       host('files.listFolder', { projectPath, path: folder }).then(
@@ -601,13 +644,33 @@ async function readFoldersAgain(
       ),
     ),
   )
-  // All at once, so a folder and the folders gone from it change together.
+  // All at once, so a folder and the folders gone from it change together. Re-evaluate retained
+  // keys against the latest store state so folders opened concurrently during this refresh are
+  // never dropped or overwritten with stale results.
   useFilesStore.setState((s) => {
-    const before = s.folderReads[projectPath] ?? {}
-    const next = Object.fromEntries(
-      Object.entries(before).filter(([folder]) => retained.has(folder)),
+    const before = s.folderReads[projectPath]
+    if (!before) return s
+    const latestProject = s.byProject[projectPath]
+    const activeIgnored =
+      latestProject && !latestProject.error ? latestProject.ignoredFolders : ignoredFolders
+    const activePartial =
+      latestProject && !latestProject.error ? latestProject.partialFolders : partialFolders
+    const retained = new Set(
+      retainLazyFolderReadKeys(Object.keys(before), activeIgnored, activePartial),
     )
+    const next: Record<string, FolderRead> = {}
+    for (const [folder, read] of Object.entries(before)) {
+      if (retained.has(folder)) next[folder] = read
+    }
     for (const { folder, list, gone } of results) {
+      if (!retained.has(folder)) continue
+      const key = `${projectPath}\0${folder}`
+      if (
+        readingFolders.has(key) ||
+        (folderReadSeqs.get(key) ?? 0) !== (startedSeq.get(folder) ?? 0)
+      ) {
+        continue
+      }
       if (list && !sameRead(next[folder], list)) next[folder] = { status: 'read', ...list }
       else if (gone) delete next[folder]
     }
@@ -2737,7 +2800,10 @@ function refreshSoon(projectPath: string, delay: number): void {
   clearTimeout(timers.get(projectPath))
   timers.set(
     projectPath,
-    setTimeout(() => refreshFiles(projectPath), delay),
+    setTimeout(() => {
+      timers.delete(projectPath)
+      refreshFiles(projectPath)
+    }, delay),
   )
 }
 
@@ -2770,11 +2836,14 @@ function notifyGitPathChanged(repoPath: string): void {
   }
 }
 
-// A new git status means the working tree changed, after an agent's edit as after one of yours,
-// or the window came back into focus.
+// A working-tree git status change means files on disk may have changed after an agent's or
+// user's edit; metadata-only refreshes (timestamps, upstream fetch counts, stale errors) are
+// ignored so idle repositories do not re-scan large remote file trees.
 useGitStore.subscribe((state, previous) => {
   for (const [projectPath, status] of Object.entries(state.status)) {
-    if (status !== previous.status[projectPath]) notifyGitPathChanged(projectPath)
+    if (shouldRefreshFilesForGitStatus(previous.status[projectPath], status)) {
+      notifyGitPathChanged(projectPath)
+    }
   }
 })
 
