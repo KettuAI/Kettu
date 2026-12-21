@@ -56,6 +56,7 @@ import { formatPublisherLabel } from './discover-model'
 import { GetPill } from './discover-views'
 import { PublisherField } from './market-card'
 import { matchesText } from './model'
+import { avatarPackReady } from './ready'
 import './avatar-packs.css'
 
 const TINTED_STYLE: Record<BotAvatarPalette, CSSProperties> = {
@@ -902,6 +903,7 @@ export function AppearanceDiscoverView({
   const installedPacks = useAvatarPacksStore((s) => s.packsByHost[hKey] ?? EMPTY_AVATAR_PACKS)
   const refresh = useAvatarPacksStore((s) => s.refresh)
   const installMarketplace = useAvatarPacksStore((s) => s.installMarketplace)
+  const removePack = useAvatarPacksStore((s) => s.remove)
   const [localSub, setLocalSub] = useState<AppearanceFilter>('all')
   const sub = filter ?? localSub
   const setSub = (next: AppearanceFilter) => {
@@ -935,7 +937,11 @@ export function AppearanceDiscoverView({
     setBusyId(item.id)
     try {
       const pack = await installMarketplace(item.id, scope.hostId)
-      toast(t('appearance.installedToast', { name: pack.name }))
+      avatarPackReady(
+        scope,
+        pack.name,
+        () => void removePack(pack.id, scope.hostId).catch(() => {}),
+      )
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
     } finally {

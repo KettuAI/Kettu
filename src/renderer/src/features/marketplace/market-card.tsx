@@ -27,7 +27,7 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { useHostAway } from '@renderer/stores/window-host'
-import { installServer, installSkill, updateCommunitySkill, updateManagedSkill } from './actions'
+import { installServer, updateCommunitySkill, updateManagedSkill } from './actions'
 import {
   entryDescription,
   formatCatalogPublisher,
@@ -55,8 +55,10 @@ import { communitySubject, serverSubject, skillSubject, workflowSubject } from '
 import { ThemeDiscoverCard, type ThemeCardVariant } from './theme-cards'
 import { ItemTile } from './tiles'
 import { NativePluginSessionGuardDialog } from './update-dialogs'
-import { addCommunityWorkflow, useListingWorkflow, useWorkflowStanding } from './workflow-actions'
+import { useNativeInstall } from './native-install'
+import { useListingWorkflow, useWorkflowStanding } from './workflow-actions'
 import { WorkflowUpdateButton } from './workflows'
+import { catalogSkillGet, getSkill, listingSkillGet } from './skill-get'
 import {
   communityWorkflowDescription,
   communityWorkflowName,
@@ -294,10 +296,13 @@ export function McpDiscoverCard({
               variant="secondary"
               disabled={offline}
               loading={busy || Boolean(flow && flow.phase !== 'failed')}
-              aria-label={t('row.action', { action: t('row.install'), name: server.title })}
+              aria-label={t('row.action', {
+                action: t(oauthFlow(server.spec) ? 'get.verb.connect' : 'get.verb.install'),
+                name: server.title,
+              })}
               onClick={installHere}
             >
-              {t('row.install')}
+              {t(oauthFlow(server.spec) ? 'get.verb.connect' : 'get.verb.install')}
             </Button>
           )
         }
@@ -342,10 +347,7 @@ export function SkillDiscoverCard({
       open()
       return
     }
-    void installSkill(scope, { kind: 'catalog', id: skill.id }, 'all', skill.id, {
-      changeAgents: (installedId) =>
-        requestQuickAgents({ kind: 'skill', id: installedId, hostId: scope.hostId }),
-    })
+    void getSkill(scope, catalogSkillGet(skill))
   }
 
   return (
@@ -569,12 +571,7 @@ function CommunitySkillAction({ item, name }: { item: CommunityItem; name: strin
       disabled={offline}
       loading={busy}
       aria-label={t('row.action', { action: t('row.install'), name })}
-      onClick={() =>
-        void installSkill(scope, { kind: 'kettu', id: item.id }, 'all', id, {
-          changeAgents: (installedId) =>
-            requestQuickAgents({ kind: 'skill', id: installedId, hostId: scope.hostId }),
-        })
-      }
+      onClick={() => void getSkill(scope, listingSkillGet(item))}
     >
       {t('row.install')}
     </Button>
@@ -611,10 +608,10 @@ function CommunityWorkflowAction({
       variant="secondary"
       disabled={offline}
       loading={busy}
-      aria-label={t('row.action', { action: t('row.install'), name })}
-      onClick={() => void addCommunityWorkflow(scope, item, { tab, stay: true, approve: true })}
+      aria-label={t('row.action', { action: t('get.verb.view'), name })}
+      onClick={() => openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab })}
     >
-      {t('row.install')}
+      {t('get.verb.view')}
     </Button>
   )
 }
@@ -764,46 +761,26 @@ function NativePluginDiscoverCard({
 }) {
   const { t, i18n } = useTranslation('marketplace')
   const locale = i18n.language
-  const { hasMultipleComputers } = useMarketplaceScopeInfo()
   const chosen = useChosenComputerFacts()
   const [busy, setBusy] = useState(false)
   const [guardOpen, setGuardOpen] = useState(false)
+  const native = useNativeInstall(plugin, chosen.name)
+  const install = native.ask
   const text = nativePluginLocaleText(plugin.manifest, locale)
   const open = () => openMarketplace({ item: nativePluginItemKey(plugin.id), tab })
   const installed = chosen.thisComputer && plugin.installState === 'installed'
   const installing =
     chosen.thisComputer &&
-    (busy || plugin.installState === 'downloading' || plugin.installState === 'verifying')
+    (busy ||
+      native.busy ||
+      plugin.installState === 'downloading' ||
+      plugin.installState === 'verifying')
   const hasUpdate = installed && Boolean(plugin.updateAvailable)
   const runnableOnChosen = canRunOn(chosen, {
     desktopOnly: !plugin.manifest.headless,
     platforms: plugin.manifest.platforms,
     remoteInstallable: false,
   })
-
-  const install = async () => {
-    setBusy(true)
-    try {
-      await window.kettu.nativePlugins.install(plugin.id)
-      const undoAction = {
-        label: t('redesign.toast.undo'),
-        onClick: () => void window.kettu.nativePlugins.uninstall(plugin.id).catch(() => {}),
-      }
-      toast(
-        hasMultipleComputers
-          ? t('multiHost.toast.pluginInstalledOn', { name: text.title, host: chosen.name })
-          : t('nativePlugins.toast.installed', { name: text.title }),
-        undoAction,
-        { tone: 'success' },
-      )
-    } catch (err) {
-      toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
-        tone: 'warning',
-      })
-    } finally {
-      setBusy(false)
-    }
-  }
 
   const update = async () => {
     if ((plugin.activeSessionCount ?? 0) > 0) {
@@ -893,6 +870,7 @@ function NativePluginDiscoverCard({
           onOpenChange={setGuardOpen}
         />
       )}
+      {native.dialog}
     </>
   )
 }

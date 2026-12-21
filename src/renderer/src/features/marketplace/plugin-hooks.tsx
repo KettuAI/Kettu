@@ -10,6 +10,7 @@ import {
 } from '@shared/marketplace-computers'
 import type { InstalledKettuPlugin, PluginPlan, PluginSource } from '@shared/plugins'
 import { pluginItem } from '@shared/plugins'
+import { emptyGetQueue, enqueueGets, settleGet, type GetQueue } from '@shared/marketplace-get'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
@@ -57,8 +58,17 @@ interface ActivePlanState {
  */
 export function usePluginInstall(): PluginInstall {
   const defaultScope = useHostScope()
-  const [waiting, setWaiting] = useState<Waiting | null>(null)
-  const activePlanRef = useRef<ActivePlanState | null>(null)
+  // Every package read while a card is open waits behind it, so adding several at once asks for
+  // each in turn and none is dropped.
+  const [queue, setQueue] = useState<GetQueue<Waiting>>(emptyGetQueue)
+  // How many cards of the batch on screen were answered, for "Item 2 of 3".
+  const [answered, setAnswered] = useState(0)
+  const queueRef = useRef(queue)
+  const updateQueue = (next: GetQueue<Waiting>) => {
+    queueRef.current = next
+    setQueue(next)
+  }
+  const activePlans = useRef(new Map<string, ActivePlanState>())
   const mountedRef = useRef(true)
   const pendingUnmountDiscard = useRef<ReturnType<typeof setTimeout> | null>(null)
   // The sources being read, since a second tap must not start a second read.
@@ -70,21 +80,40 @@ export function usePluginInstall(): PluginInstall {
       clearTimeout(pendingUnmountDiscard.current)
       pendingUnmountDiscard.current = null
     }
+    const plans = activePlans.current
     return () => {
       mountedRef.current = false
-      const active = activePlanRef.current
-      if (!active || active.settled || active.inFlight) return
       // Defer discard by one tick so React StrictMode's synchronous cleanup/remount cycle cancels
-      // it, while a real unmount releases any staged plan token that was not installed.
+      // it, while a real unmount releases every staged plan token that was not installed.
       pendingUnmountDiscard.current = setTimeout(() => {
         pendingUnmountDiscard.current = null
-        if (!mountedRef.current && !active.settled && !active.inFlight) {
+        if (mountedRef.current) return
+        for (const active of plans.values()) {
+          if (active.settled || active.inFlight) continue
           active.settled = true
           discardPlan(active.scope, active.token)
         }
+        plans.clear()
       }, 0)
     }
   }, [])
+
+  const planKey = (waiting: Waiting) => `${waiting.scope.hostId ?? 'local'}:${waiting.plan.token}`
+
+  const close = (waiting: Waiting) => {
+    const key = planKey(waiting)
+    const active = activePlans.current.get(key)
+    if (active && !active.settled && !active.inFlight) {
+      active.settled = true
+      discardPlan(active.scope, active.token)
+    }
+    activePlans.current.delete(key)
+    const next = settleGet(queueRef.current, waiting)
+    if (next === queueRef.current) return
+    updateQueue(next)
+    setAnswered((count) => (next.entries.length === 0 ? 0 : count + 1))
+    waiting.onClose?.()
+  }
 
   const start = async (
     source: PluginSource,
@@ -115,25 +144,21 @@ export function usePluginInstall(): PluginInstall {
       inspect: () => inspectPlugin(targetScope, source),
       adopt: (plan) => {
         if (!mountedRef.current) return false
-        const previous = activePlanRef.current
-        activePlanRef.current = {
-          token: plan.token,
-          scope: targetScope,
-          settled: false,
-          inFlight: false,
-        }
-        setWaiting({
+        const waiting: Waiting = {
           plan,
           meta: options.meta ?? {},
           scope: targetScope,
           stay: options.stay,
           onInstalled: options.onInstalled,
           onClose: options.onClose,
-        })
-        if (previous && !previous.settled && !previous.inFlight && previous.token !== plan.token) {
-          previous.settled = true
-          discardPlan(previous.scope, previous.token)
         }
+        activePlans.current.set(planKey(waiting), {
+          token: plan.token,
+          scope: targetScope,
+          settled: false,
+          inFlight: false,
+        })
+        updateQueue(enqueueGets(queueRef.current, [waiting], planKey))
         return true
       },
       discard: (token) => discardPlan(targetScope, token),
@@ -144,33 +169,33 @@ export function usePluginInstall(): PluginInstall {
       },
     })
   }
+  const head = queue.entries[0]
+  const total = answered + queue.entries.length
   return {
     start,
-    dialogs: waiting && (
-      <HostScopeContext.Provider value={waiting.scope}>
+    dialogs: head && (
+      <HostScopeContext.Provider value={head.scope}>
         <PluginConsent
-          key={`${waiting.scope.hostId ?? 'local'}:${waiting.plan.token}`}
-          plan={waiting.plan}
-          meta={waiting.meta}
-          stay={waiting.stay}
-          onInstalled={waiting.onInstalled}
+          key={planKey(head)}
+          plan={head.plan}
+          meta={head.meta}
+          stay={head.stay}
+          onInstalled={head.onInstalled}
+          queued={total > 1 ? { index: answered + 1, total } : undefined}
+          onCancelRest={
+            queue.entries.length > 1
+              ? () => queue.entries.slice(1).forEach((waiting) => close(waiting))
+              : undefined
+          }
           onSettled={() => {
-            if (activePlanRef.current?.token === waiting.plan.token) {
-              activePlanRef.current.settled = true
-            }
+            const active = activePlans.current.get(planKey(head))
+            if (active) active.settled = true
           }}
           onInFlightChange={(inFlight) => {
-            if (activePlanRef.current?.token === waiting.plan.token) {
-              activePlanRef.current.inFlight = inFlight
-            }
+            const active = activePlans.current.get(planKey(head))
+            if (active) active.inFlight = inFlight
           }}
-          onClose={() => {
-            if (activePlanRef.current?.token === waiting.plan.token) {
-              activePlanRef.current = null
-            }
-            setWaiting((current) => (current?.plan.token === waiting.plan.token ? null : current))
-            waiting.onClose?.()
-          }}
+          onClose={() => close(head)}
         />
       </HostScopeContext.Provider>
     ),

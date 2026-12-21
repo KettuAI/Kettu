@@ -2037,6 +2037,7 @@
     "notDevelopment": "Only a plugin added from a folder can be reloaded.",
     "noUpdate": "No update is waiting for this plugin.",
     "noPrevious": "There’s no earlier version of this plugin to go back to.",
+    "noRestore": "Nothing waits to be restored for this plugin.",
     "noSetting": "This plugin has no setting {{key}} to set.",
     "channelTitle": {
       "permission": "A request needs your answer",

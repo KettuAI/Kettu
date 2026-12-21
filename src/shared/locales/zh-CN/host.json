@@ -2024,6 +2024,7 @@
     "notDevelopment": "只有从文件夹添加的插件能重新加载。",
     "noUpdate": "这个插件没有等着的更新。",
     "noPrevious": "这个插件没有可以退回的上一个版本。",
+    "noRestore": "这个插件没有能恢复的东西。",
     "noSetting": "这个插件没有可设置的 {{key}}。",
     "channelTitle": {
       "permission": "有请求等你回复",

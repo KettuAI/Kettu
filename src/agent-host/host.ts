@@ -2615,7 +2615,8 @@ export class AgentHost {
       scriptState: (pluginId) =>
         this.pluginHost.status().find((plugin) => plugin.id === pluginId)?.state ?? 'idle',
       secretsSet: (pluginId) => Object.keys(this.pluginSecrets[pluginId] ?? {}),
-      removed: (pluginId) => this.pluginRemoved(pluginId),
+      removed: (pluginId, options) => this.pluginRemoved(pluginId, options?.keepSecrets === true),
+      purged: (pluginId) => this.clearPluginSecrets(pluginId),
       activeMemoryLayers: (pluginId) => this.memory.activeLayersForPlugin(pluginId),
       settingChanged: async (pluginId, key) => {
         await this.pluginSettingEvent(pluginId, key, false)
@@ -8141,7 +8142,7 @@ export class AgentHost {
   }
 
   /** A removed plugin takes what it kept: its secrets, storage, and active memory routing. */
-  private async pluginRemoved(pluginId: string): Promise<void> {
+  private async pluginRemoved(pluginId: string, keepSecrets = false): Promise<void> {
     // Wait for the script unload queued by `syncPluginsChanged()` so the runtime is stopped before
     // `PluginsService` deletes the plugin's folder on disk.
     await this.pluginScripts.whenReady()
@@ -8160,6 +8161,11 @@ export class AgentHost {
           `Could not reset memory routing after removing ${pluginId}: ${(error as Error).message}`,
         ),
       )
+    if (!keepSecrets) this.clearPluginSecrets(pluginId)
+  }
+
+  /** Clears an uninstalled plugin's secrets from the key store. */
+  private clearPluginSecrets(pluginId: string): void {
     if (this.pluginSecrets[pluginId] === undefined) return
     this.askPluginSecret(pluginId, null, null).catch((error: unknown) =>
       writeLog(
@@ -11723,9 +11729,14 @@ export class AgentHost {
         return plugin
       },
       'plugins.discard': ({ token }) => this.plugins.discard(token),
-      'plugins.uninstall': async ({ pluginId }) => {
-        await this.plugins.uninstall(pluginId)
+      'plugins.uninstall': async ({ pluginId, undoable }) => {
+        await this.plugins.uninstall(pluginId, { undoable: undoable === true })
         await this.pluginScripts.whenReady()
+      },
+      'plugins.restore': async ({ pluginId }) => {
+        const plugin = await this.plugins.restore(pluginId)
+        await this.pluginScripts.whenReady()
+        return plugin
       },
       'plugins.setEnabled': async ({ pluginId, enabled }) => {
         const plugin = await this.plugins.setEnabled(pluginId, enabled)
@@ -11760,6 +11771,7 @@ export class AgentHost {
         return plugin
       },
       'plugins.declineUpdate': ({ pluginId }) => this.plugins.declineUpdate(pluginId),
+      'plugins.restoreUpdate': ({ pluginId }) => this.plugins.restoreUpdate(pluginId),
       'plugins.rollBack': async ({ pluginId }) => {
         const plugin = await this.plugins.rollBack(pluginId)
         await this.pluginScripts.whenReady()

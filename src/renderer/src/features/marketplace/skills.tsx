@@ -1,13 +1,14 @@
 // Skills Kettu keeps on the host and hands to the agents it is given to: their rows, the install
 // form and their listing.
 
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Alert02Icon,
   ArrowReloadHorizontalIcon,
   Delete02Icon,
   File01Icon,
   File02Icon,
+  Folder01Icon,
   MoreHorizontalIcon,
   RefreshIcon,
   Shield01Icon,
@@ -44,12 +45,12 @@ import {
 import { bytes } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
+import { resolveHostLabel } from '@renderer/stores/hosts'
 import { scopeOfHost, useHostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { useHostAway } from '@renderer/stores/window-host'
 import {
-  installSkill,
   openBuiltinMcpGroup,
   reloadKeptSkill,
   removeSkill,
@@ -60,11 +61,11 @@ import {
   type AgentChoice,
 } from './actions'
 import { ConfirmDialog, SkillAgentsDialog } from './dialogs'
+import { RemovesList } from './uninstall-parts'
 import { checkInstalledSkillUpdate } from './detail-update-check'
 import { ComputerRail } from './computer-rail'
 import { DiscoverEntryItem } from './discover-views'
 import { useAgentName, useBusy, useChoosableAgents, useKeptSkill } from './hooks'
-import { AgentPicker } from './install'
 import { backLabelForTab, skillExamplePrompts, type NeedItem } from './item-page-model'
 import {
   BeforeYouInstallBox,
@@ -77,7 +78,6 @@ import {
   WorksWithValue,
 } from './item-page-parts'
 import { useMarketplaceScopeInfo, useMultiHostSkillStatus } from './multi-host'
-import { requestQuickAgents } from './quick-agents'
 import { BUILTIN_SKILL_PREFIX, catalogSkill, itemKey, keptItemKey } from './model'
 import { ListingFrame, ListingSkeleton, Missing } from './parts'
 import { openPublishFolder } from './publish-flow'
@@ -88,6 +88,7 @@ import { ItemTile } from './tiles'
 import { usePluginItemOff } from './plugin-hooks'
 import { isPluginItem } from './plugin-model'
 import { FromPlugin } from './plugin-ui'
+import { catalogSkillGet, getSkill } from './skill-get'
 
 export function SkillRow({
   skill,
@@ -99,9 +100,11 @@ export function SkillRow({
   fresh?: boolean
 }) {
   const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
   const open = () => openMarketplace({ item: itemKey({ kind: 'skill', id: skill.id }), tab })
   const kept = useKeptSkill(skill.id)
   const busy = useBusy(busyKey('skill', skill.id))
+  const taken = useSameName(skill)
   const verified = skill.official || skill.trust === 'official' || skill.trust === 'verified'
   return (
     <ItemRow
@@ -120,10 +123,10 @@ export function SkillRow({
       end={
         <AddControl
           name={displayTitle(skill.name)}
-          label={t('row.add')}
+          label={t('get.verb.install')}
           state={busy ? 'busy' : kept ? 'on' : 'off'}
           onOpen={open}
-          form={(close) => <SkillInstallForm skill={skill} onDone={close} />}
+          onAdd={() => (taken ? open() : void getSkill(scope, catalogSkillGet(skill)))}
         />
       }
     />
@@ -141,55 +144,6 @@ function useSameName(skill: CatalogSkill): { name: string; from: string } | null
   )
   if (!other) return null
   return { name: other.name, from: catalogSkill(scope, other.id)?.publisher ?? other.origin }
-}
-
-/**
- * Install: all agents or some; the host copies the skill's files, then Kettu keeps it. The tools it
- * lets the agent use without asking are named first.
- */
-function SkillInstallForm({ skill, onDone }: { skill: CatalogSkill; onDone: () => void }) {
-  const { t } = useTranslation('marketplace')
-  const scope = useHostScope()
-  const [agents, setAgents] = useState<AgentChoice>('all')
-  const taken = useSameName(skill)
-  const tools = skill.allowedTools ?? []
-  const submit = (event: FormEvent) => {
-    event.preventDefault()
-    if (taken) return
-    onDone()
-    void installSkill(scope, { kind: 'catalog', id: skill.id }, agents, skill.id)
-  }
-  return (
-    <form className="k-mkt-install" onSubmit={submit}>
-      <b>{t('install.title', { name: displayTitle(skill.name) })}</b>
-      <span>{t('skill.installNote')}</span>
-      {tools.length > 0 && (
-        <div className="k-mkt-install__runs">
-          <Icon icon={Shield01Icon} size={13} />
-          <span>
-            <small>{t('skill.toolsShort')}</small>
-            <code className="k-mkt-mono" data-selectable="">
-              {tools.join(', ')}
-            </code>
-          </span>
-        </div>
-      )}
-      {taken ? (
-        <em className="k-mkt-warn">
-          <Icon icon={Alert02Icon} size={13} />
-          {t('skill.nameTaken', taken)}
-        </em>
-      ) : (
-        <div className="k-mkt-install__field">
-          <small>{t('install.useIn')}</small>
-          <AgentPicker value={agents} onChange={setAgents} label={t('install.useIn')} forSkills />
-        </div>
-      )}
-      <Button size="sm" type="submit" disabled={!!taken}>
-        {t('install.submit')}
-      </Button>
-    </form>
-  )
 }
 
 /** Who a skill goes to, as a list of names, or every agent. */
@@ -644,16 +598,7 @@ function ManagedSkillListing({
 
   const installSkillOnHost = (targetHostId: string | null) => {
     if (!entry) return
-    void installSkill(
-      scopeOfHost(targetHostId),
-      { kind: 'catalog', id: entry.id },
-      'all',
-      entry.id,
-      {
-        changeAgents: (installedId) =>
-          requestQuickAgents({ kind: 'skill', id: installedId, hostId: targetHostId }),
-      },
-    )
+    void getSkill(scopeOfHost(targetHostId), catalogSkillGet(entry))
   }
 
   return (
@@ -700,7 +645,7 @@ function ManagedSkillListing({
                   disabled={Boolean(sameName) || offline}
                   onClick={() => installSkillOnHost(scope.hostId)}
                 >
-                  {busy ? t('install.installing') : t('row.install')}
+                  {busy ? t('install.installing') : t('get.verb.install')}
                 </Button>
               )
             )}
@@ -930,9 +875,25 @@ export function KeptSkillControls({
       <ConfirmDialog
         open={dialog === 'remove'}
         onOpenChange={(open) => !open && setDialog(null)}
-        title={t('dialogs.removeSkill.title', { name: skill.name })}
-        body={t('dialogs.removeSkill.body')}
-        confirm={t('dialogs.removeSkill.confirm')}
+        title={t('get.uninstall.title', { name: displayTitle(skill.name) })}
+        body={t('get.uninstall.byline', {
+          kind: t('kind.skill'),
+          host: resolveHostLabel(scope.hostId),
+        })}
+        note={
+          <RemovesList
+            rows={[
+              {
+                key: 'files',
+                icon: Folder01Icon,
+                title: t('get.uninstall.skillFiles'),
+                note: t('get.uninstall.skillFilesNote'),
+              },
+            ]}
+            undoNote={t('get.uninstall.undoNoteReinstall')}
+          />
+        }
+        confirm={t('get.uninstall.confirm')}
         action={async () => {
           await removeSkill(scope, skill.id)
           onRemoved?.()

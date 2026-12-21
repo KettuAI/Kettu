@@ -16,6 +16,7 @@ import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { itemKey, updateFor } from './model'
 import { communityWorkflowName, listingOrigin, WORKFLOW_FILE_KB } from './workflow-model'
+import { workflowReady } from './ready'
 
 // Bound to the namespace only: each call reads the language shown at the time.
 const tm = i18n.getFixedT(null, 'marketplace')
@@ -189,19 +190,23 @@ export async function addCommunityWorkflow(
             },
           }
         : undefined
-      toast(
-        how.update
-          ? tm('workflow.version.waitingToast', { name: displayName, version })
-          : how.approve && entry.approval === 'approved'
-            ? targetHost
-              ? tm('multiHost.toast.workflowInstalledOn', { name: displayName, host: targetHost })
-              : tm('toast.workflowInstalledApproved', { name: displayName })
-            : targetHost
-              ? tm('multiHost.toast.workflowAddedOn', { name: displayName, host: targetHost })
-              : tm('toast.workflowAdded', { name: displayName }),
-        undoAction,
-        { tone: 'success' },
-      )
+      if (!how.update && how.approve && entry.approval === 'approved' && undoAction) {
+        workflowReady(displayName, entry.id, undoAction.onClick)
+      } else {
+        toast(
+          how.update
+            ? tm('workflow.version.waitingToast', { name: displayName, version })
+            : how.approve && entry.approval === 'approved'
+              ? targetHost
+                ? tm('multiHost.toast.workflowInstalledOn', { name: displayName, host: targetHost })
+                : tm('toast.workflowInstalledApproved', { name: displayName })
+              : targetHost
+                ? tm('multiHost.toast.workflowAddedOn', { name: displayName, host: targetHost })
+                : tm('toast.workflowAdded', { name: displayName }),
+          undoAction,
+          { tone: 'success' },
+        )
+      }
     }
     if (!how.update && !how.stay) {
       openMarketplace({

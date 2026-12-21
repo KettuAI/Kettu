@@ -43,6 +43,7 @@ import { useHostAway } from '@renderer/stores/window-host'
 import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
 import { Directory } from './directory'
 import { useAttentionSummary } from './hooks'
+import { SkillSheetHost } from './skill-sheet'
 import { QuickAgentsHost } from './install-dialogs'
 import { useMarketAddController } from './market-add-host'
 import { MarketRail, MarketRailOverlay } from './market-rail'
@@ -596,6 +597,7 @@ function MarketplaceShell({
           <PublishSheetHost />
           <NeedsInboxDrawer />
           <PluginInstallHost />
+          <SkillSheetHost />
           <AddHostDialog open={addingHost} onOpenChange={setAddingHost} />
           {addController.dialogs}
         </div>

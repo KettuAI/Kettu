@@ -63,7 +63,7 @@ import { openMarketplace, openSettings, type MarketplaceTab } from '@renderer/st
 import { useHostAway } from '@renderer/stores/window-host'
 import { LocalCatalogOffCard } from './catalog-off-card'
 import { RunSettings } from './run-settings'
-import { installServer, installSkill, updateCommunityServer, updateCommunitySkill } from './actions'
+import { installServer, updateCommunityServer, updateCommunitySkill } from './actions'
 import { ConnectionControls } from './connect'
 import { DiscoverEntryItem } from './discover-views'
 import { formatPublisherLabel } from './discover-model'
@@ -121,6 +121,7 @@ import { ItemTile } from './tiles'
 import { addCommunityWorkflow } from './workflow-actions'
 import { FlowSkeleton } from './workflow-flow'
 import { communityWorkflowDescription, communityWorkflowName, waitsForYou } from './workflow-model'
+import { getSkill, listingSkillGet } from './skill-get'
 
 // Bound to the namespace only: each call reads the language shown at the time.
 
@@ -369,9 +370,11 @@ function PreviewInstall({ listing }: { listing: MarketListing }) {
     <Tooltip>
       <TooltipTrigger render={<span tabIndex={0} />}>
         <Button disabled>
-          {listing.kind === 'skill' || listing.kind === 'workflow'
-            ? t('row.add')
-            : t('row.install')}
+          {listing.kind === 'workflow'
+            ? t('get.verb.installAndApprove')
+            : listing.kind === 'theme'
+              ? t('get.verb.use')
+              : t('get.verb.install')}
         </Button>
       </TooltipTrigger>
       <TooltipContent>{t('community.preview.installOff')}</TooltipContent>
@@ -929,16 +932,7 @@ function ListedOther({
           multiSkill.isHostInstalled(hostId) ? thingKey('skills', id) : null,
         isHostBusy: multiSkill.isHostBusy,
         onInstallHost: (targetHostId: string | null) =>
-          void installSkill(
-            scopeOfHost(targetHostId),
-            { kind: 'kettu', id: listing.id },
-            'all',
-            id,
-            {
-              changeAgents: (installedId) =>
-                requestQuickAgents({ kind: 'skill', id: installedId, hostId: targetHostId }),
-            },
-          ),
+          void getSkill(scopeOfHost(targetHostId), listingSkillGet(listing)),
         onManageHost: (targetHostId: string | null) => {
           selectHost(targetHostId)
           openMarketplace({ item: keptItemKey('skill', id), tab })
@@ -1474,15 +1468,9 @@ function Actions({
         variant="primary"
         disabled={offline}
         loading={skillBusy}
-        onClick={() =>
-          !skillBusy &&
-          void installSkill(scope, { kind: 'kettu', id: listing.id }, 'all', id, {
-            changeAgents: (installedId) =>
-              requestQuickAgents({ kind: 'skill', id: installedId, hostId: scope.hostId }),
-          })
-        }
+        onClick={() => !skillBusy && void getSkill(scope, listingSkillGet(listing))}
       >
-        {skillBusy ? t('install.installing') : t('row.install')}
+        {skillBusy ? t('install.installing') : t('get.verb.install')}
       </Button>
     )
   }
@@ -1498,7 +1486,7 @@ function Actions({
           !busy && void addCommunityWorkflow(scope, listing, { tab, stay: true, approve: true })
         }
       >
-        {busy ? t('install.installing') : t('row.install')}
+        {busy ? t('install.installing') : t('get.verb.installAndApprove')}
       </Button>
     )
   }
