@@ -428,6 +428,43 @@ async function startable(
   return null
 }
 
+const SCRIPT_EXT_RE = /\.(?:cjs|mjs|js)$/i
+
+/** Whether `file` is a Node.js JavaScript entry point (`.cjs`, `.mjs`, or `.js`). */
+export function isNodeScriptFile(file: string): boolean {
+  return SCRIPT_EXT_RE.test(file)
+}
+
+/**
+ * Resolves a Node.js script entry point (`.cjs`, `.mjs`, `.js`) to a runnable `ResolvedCli`.
+ * On Windows, prefers `node.exe` beside the shim or script and falls back to the user's Node.js,
+ * returning `null` when no Node runner is available so Windows never spawns `.cjs`/`.js`/`.mjs`
+ * directly (`ENOEXEC`/`EINVAL`). On POSIX, runs through `node` when available so 0644 or
+ * shebang-less scripts still launch cleanly.
+ */
+export async function resolveNodeScriptCli(
+  file: string,
+  platform: Platform,
+  files: Pick<CliFiles, 'isFile'>,
+  node: string | null,
+  shimDir?: string,
+): Promise<ResolvedCli | null> {
+  if (!SCRIPT_EXT_RE.test(file)) return null
+  if (platform === 'win32') {
+    const scriptDir = path.win32.dirname(file)
+    const dirs =
+      shimDir && shimDir.toLowerCase() !== scriptDir.toLowerCase()
+        ? [shimDir, scriptDir]
+        : [scriptDir]
+    for (const dir of dirs) {
+      const beside = path.win32.join(dir, 'node.exe')
+      if (await files.isFile(beside)) return { path: file, env: {}, runner: beside }
+    }
+    return node ? { path: file, env: {}, runner: node } : null
+  }
+  return node ? { path: file, env: {}, runner: node } : { path: file, env: {} }
+}
+
 function isWindowsProgram(file: string): boolean {
   return /\.(?:exe|com)$/i.test(file)
 }
@@ -548,7 +585,12 @@ export const OPENCODE_CLI: AdapterCli = {
   command: 'opencode',
   pinsVersion: false,
   oldest: '2.0.32',
-  resolve: async (found) => ({ path: found, env: {} }),
+  resolve: async (found, platform, files, node) => {
+    if (SCRIPT_EXT_RE.test(found)) {
+      return resolveNodeScriptCli(found, platform, files, node)
+    }
+    return { path: found, env: {} }
+  },
   // 官方安装脚本默认将 opencode 安装到用户主目录下的 .opencode/bin，Windows 同样补充兜底探测。
   installedAt: (env, platform) => {
     if (platform === 'win32') {
@@ -588,17 +630,18 @@ export const ZCODE_CLI: AdapterCli = {
   bundledFromDesktop: zcodeBundledCliFromDesktopBinary,
   resolve: async (found, platform, files, node, env) => {
     // 直接传入的 JS/CJS/MJS 入口脚本（包括 Windows 上的 zcode.mjs / zcode.cjs）无需经 `.cmd` shim 展开。
-    const file = /\.(?:mjs|cjs|js)$/i.test(found) ? found : await startable(found, platform, files)
+    const file = SCRIPT_EXT_RE.test(found) ? found : await startable(found, platform, files)
     if (!file) return null
-    if (/\.(?:mjs|cjs|js)$/i.test(file)) {
+    if (SCRIPT_EXT_RE.test(file)) {
       const desktopCli = await resolveZCodeDesktopCli(file, platform, files, node, env)
       if (desktopCli) return desktopCli
-      if (platform === 'win32') {
-        const beside = path.win32.join(path.win32.dirname(found), 'node.exe')
-        const runner = (await files.isFile(beside)) ? beside : node
-        return runner ? { path: file, env: {}, runner } : null
-      }
-      return node ? { path: file, env: {}, runner: node } : { path: file, env: {} }
+      return resolveNodeScriptCli(
+        file,
+        platform,
+        files,
+        node,
+        platform === 'win32' ? path.win32.dirname(found) : undefined,
+      )
     }
     return platform !== 'win32' || isWindowsProgram(file) ? { path: file, env: {} } : null
   },
@@ -626,9 +669,19 @@ export function packageCli(command: string, installedAt: readonly string[] = [])
           if (scriptExists) return electron
         }
       }
-      const file = await startable(found, platform, files)
-      if (!file || platform !== 'win32' || isWindowsProgram(file)) {
-        return file ? { path: file, env: {} } : null
+      const file = SCRIPT_EXT_RE.test(found) ? found : await startable(found, platform, files)
+      if (!file) return null
+      if (SCRIPT_EXT_RE.test(file)) {
+        return resolveNodeScriptCli(
+          file,
+          platform,
+          files,
+          node,
+          platform === 'win32' ? path.win32.dirname(found) : undefined,
+        )
+      }
+      if (platform !== 'win32' || isWindowsProgram(file)) {
+        return { path: file, env: {} }
       }
       const beside = path.win32.join(path.win32.dirname(found), 'node.exe')
       const runner = (await files.isFile(beside)) ? beside : node
@@ -973,8 +1026,6 @@ function probeForCli(
   return words ? ctx.probe(program, env, words) : ctx.probe(program, env)
 }
 
-const SCRIPT_EXT_RE = /\.(?:cjs|mjs|js)$/i
-
 /** 查找固定路径候选；对通过 runner 运行的 JS 脚本（如 0644 权限的 `zcode.cjs`）允许普通文件命中。 */
 async function findCandidateFile(file: string, ctx: FindCliContext): Promise<string | null> {
   const found = await findCommand(file, ctx)
@@ -1039,6 +1090,17 @@ export async function findInstalledCli(
           ...(resolved.runner ? { runner: resolved.runner } : {}),
           ...(runnerArgs ? { runnerArgs } : {}),
           ...(isCustomLauncher(answer) ? { customLauncher: true as const } : {}),
+        }
+      }
+      if (ctx.platform === 'win32') {
+        return {
+          installed: {
+            path: named,
+            version: null,
+            variable: cli.variable,
+            problem: { kind: 'unsupported' },
+          },
+          env: {},
         }
       }
     }

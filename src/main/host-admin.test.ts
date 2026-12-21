@@ -5,7 +5,13 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { HostAdminEvent, HostSettingsPart } from '@shared/remote/host-admin'
-import { HostAdmin, type AdminRemote, type AdminStorage, type AdminUpdates } from './host-admin'
+import {
+  HostAdmin,
+  runnableProgram,
+  type AdminRemote,
+  type AdminStorage,
+  type AdminUpdates,
+} from './host-admin'
 import { SettingsStore } from './settings'
 import type { ComputerUseStatus } from '@shared/computer-use'
 import enMain from '@shared/locales/en/main.json'
@@ -1937,6 +1943,50 @@ describe('host-admin-remote', () => {
       })
       expect(rejected).toMatchObject({ error: { code: 'invalid_params' } })
       expect(settings.get().agents.harn).toBeUndefined()
+    })
+
+    it('accepts .cjs/.js/.mjs agent scripts (including 0644 on POSIX and win32) while keeping shell selection strict (#7495)', async () => {
+      const settings = await SettingsStore.load(dir)
+      const { admin } = createAdmin(settings)
+
+      const cjs = join(dir, 'zcode.cjs')
+      const mjs = join(dir, 'zcode.mjs')
+      const js = join(dir, 'cli.js')
+      const txt = join(dir, 'notes.txt')
+      for (const file of [cjs, mjs, js, txt]) {
+        await writeFile(file, 'console.log("ok")\n', { mode: 0o644 })
+        if (process.platform !== 'win32') await chmod(file, 0o644)
+      }
+
+      // Direct runnableProgram helper validates both Windows and POSIX rules.
+      for (const script of [cjs, mjs, js]) {
+        expect(await runnableProgram(script, 'win32', { allowNodeScripts: true })).toBe(script)
+        expect(await runnableProgram(script, 'darwin', { allowNodeScripts: true })).toBe(script)
+        expect(await runnableProgram(script, 'linux', { allowNodeScripts: true })).toBe(script)
+        await expect(runnableProgram(script, 'win32')).rejects.toThrow()
+        if (process.platform !== 'win32') {
+          await expect(runnableProgram(script, process.platform)).rejects.toThrow()
+        }
+      }
+      await expect(runnableProgram(txt, 'win32', { allowNodeScripts: true })).rejects.toThrow()
+      if (process.platform !== 'win32') {
+        await expect(
+          runnableProgram(txt, process.platform, { allowNodeScripts: true }),
+        ).rejects.toThrow()
+      }
+
+      // settings.setAgentBinary accepts .cjs, whereas settings.setShellPath rejects it.
+      const accepted = await admin.answer(CALLER_ID, 'settings.setAgentBinary', {
+        harnessId: 'zcode',
+        path: cjs,
+      })
+      expect('result' in accepted).toBe(true)
+      expect(settings.get().agents.zcode?.binaryPath).toBe(cjs)
+
+      const rejectedShell = await admin.answer(CALLER_ID, 'settings.setShellPath', {
+        path: cjs,
+      })
+      expect(rejectedShell).toMatchObject({ error: { code: 'invalid_params' } })
     })
 
     it('forwards themes.get passive vs force refresh and rescan on refreshThemes (#7278)', async () => {

@@ -107,7 +107,11 @@ async function createManager(options: {
   catalog: readonly AgentDefinition[]
   settings: () => HostSettings
   detect: (def: AgentDefinition, ctx: DetectContext) => Promise<Detection>
-  probeCli?: (program: string) => Promise<CliVersion>
+  probeCli?: (
+    program: string,
+    env: Record<string, string | undefined>,
+    words?: readonly string[],
+  ) => Promise<CliVersion>
   isOfficialDisabled?: (agentId: AgentId) => boolean
   hasUsableBoundProvider?: (agentId: AgentId) => boolean
 }) {
@@ -147,7 +151,9 @@ async function createManager(options: {
     reportsDir: path.join(root, 'reports'),
     adaptersDir: root,
     detect: async (def, ctx) => options.detect(def, ctx),
-    probeCli: options.probeCli ? async (prog) => options.probeCli!(prog) : undefined,
+    probeCli: options.probeCli
+      ? async (prog, env, words) => options.probeCli!(prog, env, words)
+      : undefined,
     remember: (file) => rememberedSnapshots.push(file),
     status: (status) => emitted.push(status),
     processes: () => {},
@@ -7249,6 +7255,59 @@ describe('ZCode MCP capability resolution (#8132)', () => {
       expect(afterDepleted.limits.find((l) => l.window === 'monthly')?.extraUsage).toBeUndefined()
       expect(afterDepleted.limits.find((l) => l.window === 'resource_pack')?.state).toBe('reached')
       expect(afterDepleted.balances).toBeUndefined()
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('probes background binaryVersion through the runner and script args for runner-wrapped .cjs binary harnesses (#7495)', async () => {
+    const zcodeExe = 'D:\\Apps\\ZCode\\ZCode.exe'
+    const zcodeCjs = 'D:\\Apps\\ZCode\\resources\\glm\\zcode.cjs'
+    const hookArg = '--import=data:text/javascript;base64,Cg=='
+    const currentSettings = makeSettings({
+      agents: { zcode: { enabled: true, binaryPath: zcodeCjs } },
+    })
+    const probed: Array<{
+      program: string
+      env: Record<string, string | undefined>
+      words?: readonly string[]
+    }> = []
+
+    const { agents } = await createManager({
+      catalog: [ZCODE],
+      settings: () => currentSettings,
+      detect: async () => ({
+        state: 'available',
+        spec: {
+          command: zcodeExe,
+          args: [hookArg, zcodeCjs],
+          env: { ELECTRON_RUN_AS_NODE: '1' },
+          shell: false,
+          display: {
+            command: zcodeExe,
+            args: [hookArg, zcodeCjs],
+            env: { ELECTRON_RUN_AS_NODE: '1' },
+          },
+        },
+        adapter: null,
+        cli: { path: zcodeCjs, version: null, variable: null, problem: null },
+      }),
+      probeCli: async (program, env, words) => {
+        probed.push({ program, env, words })
+        return { version: '0.18.4' }
+      },
+    })
+
+    try {
+      await agents.detectAll()
+      await agents.check('zcode')
+      expect(probed.length).toBeGreaterThan(0)
+      expect(probed.at(-1)).toMatchObject({
+        program: zcodeExe,
+        words: [hookArg, zcodeCjs],
+        env: { ELECTRON_RUN_AS_NODE: '1' },
+      })
+      expect(agents.status('zcode').version).toBe('0.18.4')
     } finally {
       await agents.stopAll()
     }

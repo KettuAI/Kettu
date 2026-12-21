@@ -836,20 +836,57 @@ export function unsavedGuardNames(value: unknown): string[] | null {
   return names
 }
 
-async function chooseProgram(window: BrowserWindow | null, title: string): Promise<string | null> {
-  const options: Electron.OpenDialogOptions = {
+export interface ChooseProgramOptions {
+  /** Allow Node.js CLI entry scripts (`.cjs`, `.js`, `.mjs`) and an "All Files" fallback filter on Windows. */
+  allowNodeScripts?: boolean
+}
+
+const WINDOWS_PROGRAM_EXTENSIONS = ['exe', 'cmd', 'bat', 'com'] as const
+const WINDOWS_AGENT_PROGRAM_EXTENSIONS = [
+  ...WINDOWS_PROGRAM_EXTENSIONS,
+  'cjs',
+  'js',
+  'mjs',
+] as const
+
+/** Builds open-dialog options for picking a runnable program or Node-based agent CLI script. */
+export function chooseProgramDialogOptions(
+  title: string,
+  platform: Platform = process.platform,
+  options: ChooseProgramOptions = {},
+): Electron.OpenDialogOptions {
+  if (platform !== 'win32') {
+    return {
+      title,
+      properties: ['openFile', 'dontAddToRecent'],
+    }
+  }
+  const extensions = options.allowNodeScripts
+    ? [...WINDOWS_AGENT_PROGRAM_EXTENSIONS]
+    : [...WINDOWS_PROGRAM_EXTENSIONS]
+  const filters: Electron.FileFilter[] = [{ name: t('dialogs.programs'), extensions }]
+  if (options.allowNodeScripts) {
+    filters.push({ name: t('dialogs.allFiles'), extensions: ['*'] })
+  }
+  return {
     title,
     properties: ['openFile', 'dontAddToRecent'],
-    ...(process.platform === 'win32'
-      ? { filters: [{ name: t('dialogs.programs'), extensions: ['exe', 'cmd', 'bat', 'com'] }] }
-      : {}),
+    filters,
   }
+}
+
+async function chooseProgram(
+  window: BrowserWindow | null,
+  title: string,
+  options: ChooseProgramOptions = {},
+): Promise<string | null> {
+  const dialogOptions = chooseProgramDialogOptions(title, process.platform, options)
   const result = window
-    ? await dialog.showOpenDialog(window, options)
-    : await dialog.showOpenDialog(options)
+    ? await dialog.showOpenDialog(window, dialogOptions)
+    : await dialog.showOpenDialog(dialogOptions)
   const [path] = result.filePaths
   if (result.canceled || !path) return null
-  return runnableProgram(path, process.platform)
+  return runnableProgram(path, process.platform, options)
 }
 
 /** `app:get-info`, which a device's `host.info` carries too. */
@@ -1183,7 +1220,9 @@ export function registerIpcHandlers({
 
   handle('dialog:choose-agent-binary', 1, async ({ window }, id) => {
     const harness = harnessId(id)
-    const path = await chooseProgram(window, t('dialogs.chooseAgentProgram'))
+    const path = await chooseProgram(window, t('dialogs.chooseAgentProgram'), {
+      allowNodeScripts: true,
+    })
     if (path) settings.setAgentBinary(harness, path)
     return path
   })

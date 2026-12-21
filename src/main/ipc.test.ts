@@ -50,6 +50,7 @@ const {
   browserFindText,
   browserTabId,
   canReloadWindow,
+  chooseProgramDialogOptions,
   isTrusted,
   isValidBrowserSessionId,
   mayUse,
@@ -935,6 +936,42 @@ describe('browser dialog IPC validation (#7241)', () => {
     expect(browserCertErrorId(99)).toBe(99)
     for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '1', null, undefined]) {
       expect(() => browserCertErrorId(bad)).toThrow(/positive integer/i)
+    }
+  })
+})
+
+describe('chooseProgramDialogOptions (#7495)', () => {
+  it('allows .cjs/.js/.mjs and an All Files fallback on Windows for agent programs', () => {
+    const agentOpts = chooseProgramDialogOptions('Choose Agent Program', 'win32', {
+      allowNodeScripts: true,
+    })
+    expect(agentOpts.properties).toEqual(['openFile', 'dontAddToRecent'])
+    expect(agentOpts.filters).toHaveLength(2)
+    expect(agentOpts.filters?.[0]?.extensions).toEqual([
+      'exe',
+      'cmd',
+      'bat',
+      'com',
+      'cjs',
+      'js',
+      'mjs',
+    ])
+    expect(agentOpts.filters?.[1]?.extensions).toEqual(['*'])
+  })
+
+  it('keeps shell picker filters restricted to native Windows program extensions', () => {
+    const shellOpts = chooseProgramDialogOptions('Choose Shell', 'win32')
+    expect(shellOpts.filters).toHaveLength(1)
+    expect(shellOpts.filters?.[0]?.extensions).toEqual(['exe', 'cmd', 'bat', 'com'])
+  })
+
+  it('omits extension filters on macOS and Linux', () => {
+    for (const platform of ['darwin', 'linux'] as const) {
+      const opts = chooseProgramDialogOptions('Choose Agent Program', platform, {
+        allowNodeScripts: true,
+      })
+      expect(opts.filters).toBeUndefined()
+      expect(opts.properties).toEqual(['openFile', 'dontAddToRecent'])
     }
   })
 })

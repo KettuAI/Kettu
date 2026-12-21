@@ -119,7 +119,7 @@ export async function completePath(
     )
     .slice(0, MAX_COMPLETIONS)
   const runnable = (name: string): Promise<boolean> =>
-    isExecutableFile(p.join(folder, name), platform)
+    isExecutableFile(p.join(folder, name), platform, { allowNodeScripts: true })
   // A repository's `.git` is a folder, or a file in a worktree or a submodule.
   const repo = async (name: string): Promise<boolean> =>
     (await kindOf(p.join(folder, name, '.git'), statFn)) !== null
@@ -135,7 +135,9 @@ export async function completePath(
   const exact = exactKind
     ? {
         kind: exactKind,
-        executable: exactKind === 'file' && (await isExecutableFile(p.resolve(written), platform)),
+        executable:
+          exactKind === 'file' &&
+          (await isExecutableFile(p.resolve(written), platform, { allowNodeScripts: true })),
       }
     : null
   return { folder, entries, exact, ...(readError ? { error: readError } : {}) }
