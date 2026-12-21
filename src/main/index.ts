@@ -1099,6 +1099,8 @@ async function start(): Promise<void> {
   const deviceHost = new DeviceHost({
     allowDevices: () => true,
     onHandedBack: (sessionId, ms) => hostRef.current?.deviceHandedBack(sessionId, ms),
+    reconcileLeases: (sessionIds) =>
+      hostRef.current?.reconcileDeviceLeases(sessionIds) ?? Promise.resolve(null),
   })
   const pluginHost = new PluginHost({
     handPort: (port) => hostRef.current?.pluginPort(port) ?? false,
@@ -1641,6 +1643,7 @@ async function start(): Promise<void> {
     onReady: () => {
       reconcileSharing?.()
       island.localHostReady()
+      deviceHost.flushDeferredReconcile()
     },
     onDown: () => {
       island.localHostDown()

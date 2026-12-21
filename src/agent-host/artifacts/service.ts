@@ -955,6 +955,11 @@ export class ArtifactService {
     this.deviceTools?.revoke(sessionId, deviceId)
   }
 
+  /** Whether an external MCP client connection is currently open in this host process. */
+  hasExternalSession(connId: string): boolean {
+    return this.externalContexts.has(connId)
+  }
+
   /** `host:browser-waiting`: the call waits on a new origin, so its own limit grows to that wait. */
   browserWaiting(callId: number, waiting: boolean): void {
     this.browserTools.browserWaiting(callId, waiting)

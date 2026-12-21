@@ -1712,7 +1712,12 @@ function DeviceItems({
         <DropdownMenuGroup key={group.title}>
           <DropdownMenuLabel>{group.title}</DropdownMenuLabel>
           {group.devices.map((device) => (
-            <DropdownMenuItem key={device.id} disabled={full} onClick={() => pick(device)}>
+            <DropdownMenuItem
+              key={device.id}
+              disabled={full}
+              className={cn(device.sessionId !== null && 'h-auto items-start py-1.5')}
+              onClick={() => pick(device)}
+            >
               <DeviceRow device={device} />
             </DropdownMenuItem>
           ))}

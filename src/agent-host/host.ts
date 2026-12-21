@@ -10,7 +10,12 @@ import type {
 // the utility process or under Node.js; tests run it in-process with fakes for the launcher,
 // shell and git.
 
-import { DEVICE_ACCESS_WAIT_MS, type DeviceCall, type DeviceCallAnswer } from '@shared/device-agent'
+import {
+  DEVICE_ACCESS_WAIT_MS,
+  type DeviceCall,
+  type DeviceCallAnswer,
+  type DeviceLeaseHolder,
+} from '@shared/device-agent'
 import { projectScriptCommandProblem } from '@shared/project-scripts'
 import type { ProtocolBridgeStatus } from '@shared/protocol-bridge'
 import {
@@ -30,17 +35,18 @@ import path from 'node:path'
 import type tls from 'node:tls'
 import { cp, mkdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
 import WebSocket from 'ws'
-import type {
-  AgentOptions,
-  AgentStatus,
-  DiagnosticsBundle,
-  HostEvent,
-  HostParams,
-  HostResult,
-  LocalThemePublishCandidate,
-  McpStatus,
-  PublishCandidate,
-  PublishPlan,
+import {
+  hasActiveBackgroundWork,
+  type AgentOptions,
+  type AgentStatus,
+  type DiagnosticsBundle,
+  type HostEvent,
+  type HostParams,
+  type HostResult,
+  type LocalThemePublishCandidate,
+  type McpStatus,
+  type PublishCandidate,
+  type PublishPlan,
 } from '@shared/agent-host'
 import { OWNER } from '@shared/artifact-comments'
 import { flushLog, logFolder, redactLogText, writeLog } from '@shared/log/process-log'
@@ -85,6 +91,7 @@ import type { AttachmentGrant } from '@shared/attachments'
 import {
   BOT_EXPORT_MAX_BYTES,
   BOT_MOVE_MAX_BYTES,
+  isWorkingSessionStatus,
   lastTurnError,
   parseBotAccountContext,
   shouldExcludeArchivedBotWorkFromSearch,
@@ -957,6 +964,7 @@ export class AgentHost {
   /** Browser calls awaiting main's answer, by the id the call was given. */
   private readonly browserCalls = new Map<number, (answer: BrowserCallAnswer) => void>()
   private readonly deviceCalls = new Map<number, (answer: DeviceCallAnswer) => void>()
+  private sessionsLoaded = false
   private readonly terminalCalls = new Map<number, (answer: TerminalCallAnswer) => void>()
   private readonly botRemoteCalls = new Map<number, (answer: BotRemoteAnswer) => void>()
   /** Timed-out `dispatch_session` calls retained briefly so late remote replies can still adopt their session. */
@@ -2818,6 +2826,7 @@ export class AgentHost {
         shared: (sessionId, deviceId) => sharedWith(this.sharedDevices, deviceId, sessionId),
         allowAlways: (deviceId) => this.deviceAccess.add(deviceId),
         found: () => this.devicesFound !== false,
+        inspectHolder: (sessionId) => this.inspectDeviceLeaseHolder(sessionId),
       },
       terminals: {
         call: (call) => this.terminalCall(call),
@@ -5019,6 +5028,7 @@ export class AgentHost {
       host.agentProvidersStore.load(),
       host.agentInbox.load(),
     ])
+    host.sessionsLoaded = true
     host.agentProvidersData = loadedAgentProviders
     // Push initial archived bot_work exclusions before the deferred search indexer starts.
     void host.sessions.syncSearchIndexExclusions().catch((error: unknown) => {
@@ -9291,6 +9301,69 @@ export class AgentHost {
   /** `host:device-handed-back`: the user handed a device back; the thread says for how long. */
   deviceHandedBack(sessionId: string, durationMs: number): void {
     this.sessions.controlHandedBack(sessionId, 'device', durationMs)
+  }
+
+  /** Inspects a session holding a device lease for diagnostics, takeover gating, and reconciliation. */
+  inspectDeviceLeaseHolder(sessionId: string): DeviceLeaseHolder {
+    if (isExternalStarter(sessionId)) {
+      const connected = this.artifactService.hasExternalSession(sessionId)
+      return {
+        sessionId,
+        title: 'External MCP',
+        status: connected ? 'external' : 'missing',
+        running: connected,
+        showing: false,
+        ended: !connected,
+      }
+    }
+    if (!this.sessions.has(sessionId)) {
+      return {
+        sessionId,
+        title: null,
+        status: 'missing',
+        running: false,
+        showing: false,
+        ended: true,
+      }
+    }
+    const summary = this.sessions.summary(sessionId)
+    if (this.sessions.isSessionArchived(sessionId)) {
+      return {
+        sessionId,
+        title: summary.title,
+        status: 'archived',
+        running: false,
+        showing: false,
+        ended: true,
+      }
+    }
+    const running =
+      this.sessions.hasOpenSessionWork(sessionId) ||
+      isWorkingSessionStatus(summary.status) ||
+      hasActiveBackgroundWork(summary) ||
+      summary.workPending === true
+    const showing = this.sessions.showing(sessionId).length > 0
+    return {
+      sessionId,
+      title: summary.title,
+      status: summary.status,
+      running,
+      showing,
+      ended: false,
+    }
+  }
+
+  /** Answers `host:reconcile-device-leases` with the subset of session IDs that are ended/orphaned. */
+  reconcileDeviceLeases(requestId: number, sessionIds: readonly string[]): void {
+    const endedSessionIds: string[] = []
+    if (this.sessionsLoaded) {
+      for (const sessionId of sessionIds) {
+        if (this.inspectDeviceLeaseHolder(sessionId).ended) {
+          endedSessionIds.push(sessionId)
+        }
+      }
+    }
+    this.options.send({ type: 'host:device-leases-reconciled', requestId, endedSessionIds })
   }
 
   /**

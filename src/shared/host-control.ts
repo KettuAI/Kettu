@@ -277,6 +277,8 @@ export type MainToHost =
   | { type: 'browser-result'; callId: number; result?: unknown; error?: unknown }
   // The answer to a host:device-call, from the device host.
   | { type: 'device-result'; callId: number; answer: DeviceCallAnswer }
+  // Asks the agent host which persisted device lease holders are archived, deleted, or ended.
+  | { type: 'host:reconcile-device-leases'; requestId: number; sessionIds: string[] }
   // The answer to a host:terminal-call, from the terminal host.
   | { type: 'terminal-result'; callId: number; answer: TerminalCallAnswer }
   // The host's Kettu account while it is signed in with Kettu's services on, which lists the
@@ -745,6 +747,8 @@ export type HostToMain =
   | { type: 'host:browser-ask-answer'; sessionId: string; outcome: ControlOutcome }
   // An agent's device tool call for the device host; answered by device-result.
   | { type: 'host:device-call'; callId: number; call: DeviceCall }
+  // Answers host:reconcile-device-leases with ended/orphaned session IDs.
+  | { type: 'host:device-leases-reconciled'; requestId: number; endedSessionIds: string[] }
   // Cross-computer Bot bridge calls routed through main's HostSessions; answered via bot-remote-result.
   | { type: 'host:bot-remote-call'; callId: number; call: BotRemoteCall }
   // Whether local Bots currently need remote host/session events forwarded from main.
@@ -951,6 +955,10 @@ export type MainToDeviceHost =
       windowsVisible?: boolean
       // Under Node.js, the local socket the host takes its ports on; the desktop app hands them over.
       socketPath?: string
+      /** Sessions that ended while the device host was offline before this startup. */
+      endedSessionIds?: string[]
+      /** When true, the host asks main/daemon to reconcile persisted lease holders on startup. */
+      reconcileLeases?: boolean
     }
   // The port travels in the transfer list; `device` names the paired device it serves, if any.
   | { type: 'device-host:connect'; windowId: number; device?: PortDevice }
@@ -959,6 +967,8 @@ export type MainToDeviceHost =
   | { type: 'device-host:windows-visible'; visible: boolean }
   | { type: 'device-host:locale'; locale: Locale }
   | { type: 'device-host:sessions-ended'; sessionIds: string[] }
+  /** Answers device-host:reconcile-leases with the subset of ended/orphaned session IDs. */
+  | { type: 'device-host:reconcile-leases-result'; requestId: number; endedSessionIds: string[] }
   /** An agent's device tool call, which the agent host sent its parent. */
   | { type: 'device-host:call'; callId: number; call: DeviceCall }
   /** The turn of a session whose agent used devices ended; null: every turn, as the host stopped. */
@@ -968,6 +978,8 @@ export type MainToDeviceHost =
 export type DeviceHostToMain =
   | { type: 'device-host:ready' }
   | { type: 'device-host:answer'; callId: number; answer: DeviceCallAnswer }
+  /** Asks main/daemon which persisted lease holders are archived, deleted, or disconnected. */
+  | { type: 'device-host:reconcile-leases'; requestId: number; sessionIds: string[] }
   /** The user handed a device back to the turn of `sessionId` after holding it for `durationMs`. */
   | { type: 'device-host:handed-back'; sessionId: string; durationMs: number }
   | { type: 'device-host:stopped' }

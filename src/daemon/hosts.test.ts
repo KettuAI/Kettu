@@ -1590,4 +1590,64 @@ describe('Daemon Hosts terminal-host and device-host exit cleanup and call timeo
     agentView.handleExit(agentChild, 'code 1')
     await expect(exitingSessionQuery).resolves.toEqual({ sessions: [], covered: false })
   })
+
+  it('buffers sessions-ended while device-host is offline and reconciles persisted leases via agent-host (#6621)', async () => {
+    const hosts = makeDaemonHosts()
+    cleanups.push(() => hosts.stop())
+    const internal = hosts as unknown as HostsTestView
+    const deviceView = internal.deviceHost as unknown as {
+      config: { initMessage: (socketPath: string | null) => MainToDeviceHost }
+      receive(child: unknown, message: DeviceHostToMain): void
+    }
+
+    // device-host is still idle; host:sessions-ended must buffer for next startup initMessage.
+    internal.receive({ type: 'host:sessions-ended', sessionIds: ['s-offline-1'] })
+    const init = deviceView.config.initMessage(null)
+    expect(init).toMatchObject({
+      type: 'device-host:init',
+      endedSessionIds: ['s-offline-1'],
+      reconcileLeases: true,
+    })
+
+    // Attach ready device-host while agent is still starting: reconcile defers until agent is ready.
+    const { child: devChild, view: devHostView } = attachFakeReadyChild(internal.deviceHost, 4501)
+    devHostView.receive(devChild, {
+      type: 'device-host:reconcile-leases',
+      requestId: 3,
+      sessionIds: ['s-orphan', 's-live'],
+    })
+    await Promise.resolve()
+    expect(
+      devChild.sent.filter(
+        (m) => (m as { type?: string }).type === 'device-host:reconcile-leases-result',
+      ),
+    ).toEqual([])
+
+    // Agent becomes ready: deferred reconcile flushes to agent-host and relays result to device-host.
+    const { child: agentChild, view: agentHostView } = attachFakeReadyChild(internal.agent, 4502)
+    ;(internal.agent as unknown as { config: { onReady?: () => void } }).config.onReady?.()
+    await vi.waitFor(() =>
+      expect(agentChild.sent).toContainEqual(
+        expect.objectContaining({
+          type: 'host:reconcile-device-leases',
+          sessionIds: ['s-orphan', 's-live'],
+        }),
+      ),
+    )
+    const agentReq = agentChild.sent.find(
+      (m) => (m as { type?: string }).type === 'host:reconcile-device-leases',
+    ) as { requestId: number }
+    agentHostView.receive(agentChild, {
+      type: 'host:device-leases-reconciled',
+      requestId: agentReq.requestId,
+      endedSessionIds: ['s-orphan'],
+    })
+    await vi.waitFor(() =>
+      expect(devChild.sent).toContainEqual({
+        type: 'device-host:reconcile-leases-result',
+        requestId: 3,
+        endedSessionIds: ['s-orphan'],
+      }),
+    )
+  })
 })
