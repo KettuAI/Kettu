@@ -620,8 +620,10 @@ async function addFromHost(
           }),
       )
       // The worker hands back the original unless it had to scale or re-encode it.
+      // Animated GIFs keep their original bytes and file path without flattening.
       const changed =
-        image.bytes.byteLength !== attachment.size || image.mimeType !== attachment.mimeType
+        !image.animated &&
+        (image.bytes.byteLength !== attachment.size || image.mimeType !== attachment.mimeType)
       attachment = await requestHost('attachments.update', {
         id,
         thumb: image.thumb,

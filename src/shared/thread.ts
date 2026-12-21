@@ -3137,6 +3137,8 @@ export interface Attachment {
   sent: 'image' | 'embedded' | 'linked' | 'inline' | null // how it went; null until sent
   thumb: string | null // an image's thumbnail, a 224 px WebP data URL
   blob: string | null // SHA-256 of the bytes kept in the thread store: an image or a pasted text
+  /** True for multi-frame animated images (such as animated GIFs) kept unflattened and sent as links. */
+  animated?: true
 }
 
 export interface PlanItem {
@@ -4034,7 +4036,8 @@ export function isAttachment(value: unknown): value is Attachment {
     (value.size === null || typeof value.size === 'number') &&
     (value.sent === null || (typeof value.sent === 'string' && SENT_AS.has(value.sent))) &&
     isStringOrNull(value.thumb) &&
-    isStringOrNull(value.blob)
+    isStringOrNull(value.blob) &&
+    (value.animated === undefined || value.animated === true)
   )
 }
 

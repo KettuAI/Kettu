@@ -32,6 +32,7 @@ import {
   textThumb,
   type AttachmentGrant,
 } from '@shared/attachments'
+import { isAnimatedGif } from '@shared/image-info'
 import type { Platform } from '@shared/platform'
 import type { Attachment } from '@shared/thread'
 import type { StepInputAttachment } from '@shared/workflow'
@@ -74,6 +75,8 @@ export interface AttachmentRecord {
   heldAt?: number
   /** A text's saved extension, from its type; a text saved before texts took one is `.txt`. */
   extension?: string
+  /** True for multi-frame animated images (such as animated GIFs) kept unflattened. */
+  animated?: true
 }
 
 export interface AttachmentsFile {
@@ -328,7 +331,8 @@ function attachmentRecord(value: unknown): AttachmentRecord | null {
     (value.extension !== undefined &&
       (value.type !== 'text' ||
         typeof value.extension !== 'string' ||
-        !PLAIN_EXTENSION.test(value.extension)))
+        !PLAIN_EXTENSION.test(value.extension))) ||
+    (value.animated !== undefined && (value.type !== 'image' || value.animated !== true))
   ) {
     return null
   }
@@ -361,6 +365,7 @@ function attachmentRecord(value: unknown): AttachmentRecord | null {
     addedAt: value.addedAt,
     ...(value.heldAt !== undefined ? { heldAt: value.heldAt as number } : {}),
     ...(value.extension !== undefined ? { extension: value.extension as string } : {}),
+    ...(value.animated === true ? { animated: true as const } : {}),
   }
 }
 
@@ -448,6 +453,7 @@ export class Attachments {
       if (text !== null) return this.addTextBytes({ name: source.name, mimeType }, data, text)
     }
     const image = MODEL_IMAGE_TYPES.includes(mimeType)
+    const animated = image && mimeType === 'image/gif' && isAnimatedGif(data)
     const named: Omit<Named, 'hash'> = {
       type: image ? 'image' : 'file',
       name: source.name,
@@ -461,6 +467,7 @@ export class Attachments {
       path: null,
       thumb: image ? thumb : null,
       addedAt: this.now(),
+      ...(animated ? { animated: true as const } : {}),
     }))
     return attachmentOf(record)
   }
@@ -551,6 +558,7 @@ export class Attachments {
     const named = OTHER_TYPES[extension] ?? null
     const image = read && named && MODEL_IMAGE_TYPES.includes(named) ? modelImageType(read) : null
     if (read && image) {
+      const animated = image === 'image/gif' && isAnimatedGif(read)
       return this.addSavedRecord(read, { type: 'image', name, mimeType: image }, (hash) => ({
         ...base,
         type: 'image',
@@ -558,6 +566,7 @@ export class Attachments {
         size: read.byteLength,
         hash,
         thumb,
+        ...(animated ? { animated: true as const } : {}),
       }))
     }
     // Found to be text or not when it was small enough to read; otherwise named by its extension.
@@ -731,7 +740,8 @@ export class Attachments {
     const record = this.get(id)
     if (record.type !== 'image') throw invalidParams(`${record.name} is not an image`)
     let next: AttachmentRecord = { ...record, thumb }
-    if (!scaled) {
+    // Never overwrite preserved animated GIF bytes with a flattened scaled copy.
+    if (!scaled || record.animated) {
       this.records.set(id, next)
       this.save()
       return attachmentOf(next)
@@ -1027,7 +1037,7 @@ export function grantedUri(record: Pick<AttachmentRecord, 'type' | 'path'>): str
 /** How an attachment goes to an agent, what its ref says once sent, and the bytes kept for it. */
 export interface SentAttachment {
   block: PromptBlock
-  changes: Pick<Attachment, 'uri' | 'sent' | 'size' | 'blob'>
+  changes: Pick<Attachment, 'uri' | 'sent' | 'size' | 'blob' | 'animated'>
   blob: StoredBlob | null
 }
 
@@ -1082,7 +1092,9 @@ export async function sendAttachment(
     const data = await store.bytes(record)
     const blob = { hash: record.hash!, mime: record.mimeType!, data: new Uint8Array(data) }
     const original = grantedUri(record)
-    if (prompt?.image) {
+    const animated =
+      record.animated === true || (record.mimeType === 'image/gif' && isAnimatedGif(data))
+    if (prompt?.image && !animated) {
       const block: PromptBlock = {
         type: 'image',
         mimeType: record.mimeType!,
@@ -1095,11 +1107,35 @@ export async function sendAttachment(
         blob,
       }
     }
-    // A pasted image has no file of its own, so the link goes to a copy.
-    const uri = original ?? (await store.sentLink(record, data))
+    // Animated GIFs and non-image agents receive a file link: prefer the original disk file when
+    // still present (copying protected macOS paths when needed), else write a durable sent copy.
+    let uri: string | null = null
+    if (original && record.path) {
+      const exists = await stat(record.path).then(
+        (info) => info.isFile(),
+        () => false,
+      )
+      if (exists) {
+        if (options?.copyProtectedPath) {
+          const copiedPath = await options
+            .copyProtectedPath(record.path, store.sentFolder)
+            .catch(() => null)
+          uri = copiedPath ? pathToFileURL(copiedPath).href : original
+        } else {
+          uri = original
+        }
+      }
+    }
+    uri ??= await store.sentLink(record, data)
     return {
       block: linkBlock(uri, record.name, record.mimeType, record.size),
-      changes: { uri, sent: 'linked', size: record.size, blob: blob.hash },
+      changes: {
+        uri,
+        sent: 'linked',
+        size: record.size,
+        blob: blob.hash,
+        ...(animated ? { animated: true as const } : {}),
+      },
       blob,
     }
   }
@@ -1246,6 +1282,7 @@ function attachmentOf(record: AttachmentRecord): Attachment {
     sent: null,
     thumb: record.thumb,
     blob: null,
+    ...(record.animated ? { animated: true as const } : {}),
   }
 }
 
