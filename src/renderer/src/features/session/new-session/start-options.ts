@@ -578,7 +578,9 @@ export function resolveProviderChoiceEffortLabel(
   const decoded = decodeProviderModelChoice(modelValue)
   if (!decoded) return null
   const provider = providers.find((p) => p.id === decoded.providerId)
-  const modelMeta = provider?.models.find((m) => m.id === decoded.modelId) ?? null
+  const modelMeta = provider?.models.find((m) => m.id === decoded.modelId) ?? {
+    id: decoded.modelId,
+  }
   const opt = buildProviderEffortOption(harnessOf(agentId), modelMeta, effortValue)
   return opt?.choices?.find((c) => c.value === effortValue)?.name ?? effortValue
 }
