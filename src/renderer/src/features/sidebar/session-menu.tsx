@@ -14,6 +14,7 @@ import {
   FolderPinIcon,
   Layout2ColumnIcon,
   LinkSquare02Icon,
+  MessageAdd01Icon,
   PencilEdit02Icon,
   PinIcon,
   PinOffIcon,
@@ -47,6 +48,7 @@ import {
   retrySession,
   treeIds,
 } from '@renderer/app/actions'
+import { emitAppEvent } from '@renderer/app/events'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ForkIcon } from '@renderer/components/fork-icon'
 import {
@@ -79,6 +81,10 @@ import { isLocalProject } from '@renderer/features/files/operations'
 import { useLocalWslDistroForPath } from '@renderer/features/files/wsl-local'
 import { PrIcon } from '@renderer/features/git/pr-icon'
 import { modelName } from '@renderer/features/session/conversation-markdown'
+import {
+  evaluateSessionsForComposer,
+  findFrontComposer,
+} from '@renderer/features/session/composer/composer-targets'
 import { exportConversation } from '@renderer/features/session/export-conversation'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { ProjectScriptsMenu } from '@renderer/features/session/project-scripts-menu'
@@ -232,7 +238,7 @@ export function SessionMenuItems({
   /** The row's sub-agents, which the menu lists as its badge does; left out where it has none. */
   subagents?: readonly SessionSummary[]
 }) {
-  const { t } = useTranslation(['sidebar', 'common', 'shell', 'bots'])
+  const { t } = useTranslation(['sidebar', 'common', 'shell', 'bots', 'composer'])
   const pane = usePane()
   const canLeave = place === 'more' && !!pane && !pane.split && pane.view.kind === 'session'
   // The agents of the session's host that can run one now; More options opens New session with
@@ -250,6 +256,15 @@ export function SessionMenuItems({
     (s) => !!agentsOn(s, hostId).byId[summary.agentId]?.capabilities?.forkSession,
   )
   const inFront = useInFront(summary.id)
+  const frontComposer = place === 'row' ? findFrontComposer() : null
+  const isCurrentForReference =
+    frontComposer?.sessionId === summary.id || (frontComposer === null && inFront)
+  const referenceEval =
+    place === 'row' && !isCurrentForReference
+      ? evaluateSessionsForComposer([summary], frontComposer, (key, options) =>
+          String(t(key as never, options as never)),
+        )
+      : null
   // A session a pane shows already, in view or folded, has no Open in split view.
   const inSplit = useViewStore((s) => !!paneWithSession(s.layout, summary.id))
   const terminal = useTerminalAllowed(summary.projectPath)
@@ -559,6 +574,40 @@ export function SessionMenuItems({
         return (
           <SubagentsMenu key={name} parent={summary} listed={listed} showFinished={showFinished} />
         )
+      case 'referenceInConversation': {
+        const disabled = !referenceEval || !referenceEval.ok
+        const reason = referenceEval && !referenceEval.ok ? referenceEval.message : null
+        return (
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            disabled={disabled}
+            title={reason ?? undefined}
+            className={cn(reason && 'h-auto items-start py-1.5')}
+            onClick={() => {
+              if (!frontComposer || !referenceEval?.ok) return
+              emitAppEvent({
+                kind: 'session-into-composer',
+                draft: frontComposer.draft,
+                paneId: frontComposer.paneId,
+                sessions: referenceEval.refs,
+              })
+            }}
+          >
+            <Glyph
+              icon={MessageAdd01Icon}
+              size={15}
+              className={cn('shrink-0 text-icon', reason && 'mt-0.5')}
+            />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate">{t('shell:surfaces.reference')}</span>
+              {reason && (
+                <span className="mt-0.5 text-caption leading-snug text-tertiary">{reason}</span>
+              )}
+            </span>
+          </DropdownMenuItem>
+        )
+      }
       case 'openInSplit':
         return <OpenInSplit summary={summary} key={name} />
       case 'pullRequest': {
@@ -834,6 +883,7 @@ export function SessionMenuItems({
   const context = {
     canFork,
     shown: inSplit,
+    current: isCurrentForReference,
     place,
     local,
     terminal,
@@ -913,9 +963,13 @@ export function MultiSessionMenuItems({
   ids: readonly string[]
   onDelete: () => void
 }) {
-  const { t } = useTranslation('sidebar')
+  const { t } = useTranslation(['sidebar', 'composer'])
   const summaries = useSessionsStore(
     useShallow((s) => ids.map((id) => s.byId[id]).filter((x): x is SessionSummary => !!x)),
+  )
+  const frontComposer = findFrontComposer()
+  const referenceEval = evaluateSessionsForComposer(summaries, frontComposer, (key, options) =>
+    String(t(key as never, options as never)),
   )
   const front = useViewStore(
     useShallow((s) =>
@@ -977,6 +1031,43 @@ export function MultiSessionMenuItems({
             const accelerator = MULTI_ACCELERATORS[name]
             const props = { 'data-accelerator': accelerator }
             switch (name) {
+              case 'referenceInConversation': {
+                const disabled = !referenceEval.ok
+                const reason = !referenceEval.ok ? referenceEval.message : null
+                return (
+                  <DropdownMenuItem
+                    key={name}
+                    {...props}
+                    disabled={disabled}
+                    title={reason ?? undefined}
+                    className={cn(reason && 'h-auto items-start py-1.5')}
+                    onClick={() => {
+                      if (!frontComposer || !referenceEval.ok) return
+                      clearSelection()
+                      emitAppEvent({
+                        kind: 'session-into-composer',
+                        draft: frontComposer.draft,
+                        paneId: frontComposer.paneId,
+                        sessions: referenceEval.refs,
+                      })
+                    }}
+                  >
+                    <Glyph
+                      icon={MessageAdd01Icon}
+                      size={15}
+                      className={cn('shrink-0 text-icon', reason && 'mt-0.5')}
+                    />
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate">{t('row.referenceCount', { count })}</span>
+                      {reason && (
+                        <span className="mt-0.5 text-caption leading-snug text-tertiary">
+                          {reason}
+                        </span>
+                      )}
+                    </span>
+                  </DropdownMenuItem>
+                )
+              }
               case 'stop':
                 return (
                   <DropdownMenuItem

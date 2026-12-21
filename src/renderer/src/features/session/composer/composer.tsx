@@ -156,6 +156,7 @@ import {
 } from './cross-host-delegation'
 import { canOfferDelegation, isDelegatableAgentStatus, setDraftDelegateTarget } from './delegation'
 import { draftQuotes, serializeComposerQuotes } from './draft-quotes'
+import { deletedSessionMentionIds } from './session-mentions'
 import { mentionSurfacesOf } from './mention-surfaces'
 import { OptionMenu } from './control-row'
 import { useModeControl } from './mode-control'
@@ -1937,7 +1938,9 @@ function ComposerInner({
     const withModels = serializeModelMentionsPrompt(expandedPrompt, taken.modelMentions, {
       includeMode: !isBotMain,
     })
-    const withSessions = serializeSessionMentionsPrompt(withModels, taken.sessionMentions)
+    const withSessions = serializeSessionMentionsPrompt(withModels, taken.sessionMentions, {
+      omitSessionIds: deletedSessionMentionIds(taken.sessionMentions),
+    })
     const comments = commentsOf(sessionId)
     keepComments(sessionId)
     const withBrowser = formatBrowserAnnotationsPrompt(withSessions, taken.browserAnnotations)

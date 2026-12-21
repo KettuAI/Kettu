@@ -10,7 +10,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import { resolveComposerPasteAction } from '@shared/composer-attachments'
-import type { SessionMentionRef } from '@shared/bot-session-mentions'
+import { SESSION_MENTION_LIMIT, type SessionMentionRef } from '@shared/bot-session-mentions'
 import type { BrowserElementAnnotation } from '@shared/browser'
 import type { ModelMentionRef } from '@shared/model-mentions'
 import type { PluginMentionRef } from '@shared/plugin-refs'
@@ -94,10 +94,13 @@ import {
   setDraftMentions,
 } from './plugin-mentions'
 import {
+  addDraftSessionMention,
   draftSessionMentions,
+  findExistingSessionMentionEnd,
   hydrateDraftSessionMentions,
   restoreDraftSessionMentions,
   setDraftSessionMentions,
+  type AddSessionMentionInput,
 } from './session-mentions'
 import { useInputHistory } from './use-input-history'
 import { useStableCallback } from './use-stable-callback'
@@ -510,6 +513,55 @@ export function usePromptBox({
     [draft, insertAtCaret, source],
   )
 
+  /**
+   * Inserts one or more session reference chips at the active caret (or end if never focused).
+   * Already referenced sessions are not duplicated; when all requested sessions are already
+   * present, moves the caret right after the last matching chip.
+   */
+  const insertSessionMentions = useCallback(
+    (inputs: readonly AddSessionMentionInput[]) => {
+      if (inputs.length === 0) return
+      let live = editor.current?.text() ?? source.text
+      const tokens: string[] = []
+      let existingCaret: number | null = null
+      let hitLimit = false
+
+      for (const item of inputs) {
+        const existingEnd = findExistingSessionMentionEnd(draft, live, item.sessionId)
+        if (existingEnd !== null) {
+          existingCaret = live[existingEnd] === ' ' ? existingEnd + 1 : existingEnd
+          continue
+        }
+        const token = addDraftSessionMention(draft, live, item)
+        if (token === null) {
+          hitLimit = true
+          break
+        }
+        tokens.push(token)
+        // Update virtual text so subsequent items in a multi-select batch count against the limit.
+        live = `${live} ${token}`
+      }
+
+      if (tokens.length > 0) {
+        insertAtCaret(tokens.join(' '))
+        if (hitLimit) {
+          setError(t('mentions.sessionLimit', { count: SESSION_MENTION_LIMIT }))
+        }
+        return
+      }
+      if (hitLimit) {
+        setError(t('mentions.sessionLimit', { count: SESSION_MENTION_LIMIT }))
+        return
+      }
+      if (existingCaret !== null) {
+        source.set(source.text, existingCaret)
+        editor.current?.setSelection(existingCaret)
+        requestAnimationFrame(() => editor.current?.focus())
+      }
+    },
+    [draft, insertAtCaret, setError, source, t],
+  )
+
   /** Puts a mention after what the box holds, in the same line, with a space after it. */
   const addMention = useCallback(
     (mention: string) => {
@@ -604,6 +656,14 @@ export function usePromptBox({
           closeHistory()
           addMention(event.mention)
         }
+        if (
+          event.kind === 'session-into-composer' &&
+          event.draft === draft &&
+          (event.paneId == null || event.paneId === paneId)
+        ) {
+          closeHistory()
+          insertSessionMentions(event.sessions)
+        }
       }),
     [
       draft,
@@ -614,6 +674,7 @@ export function usePromptBox({
       addText,
       insertAtCaret,
       insertQuote,
+      insertSessionMentions,
       addCommand,
       addMention,
     ],

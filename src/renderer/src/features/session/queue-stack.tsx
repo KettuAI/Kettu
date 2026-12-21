@@ -15,6 +15,7 @@ import {
   PencilEdit02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { splitSessionMentionsPrompt } from '@shared/bot-session-mentions'
 import {
   sessionReportFrom,
   type FromKettuEvent,
@@ -41,10 +42,11 @@ import { canSendQueuedPromptNow, firstSendableQueuedPrompt, runQueuedSendNow } f
 import { queuedAttachments, removeQueuedWithUndo } from './queue-undo'
 
 function promptText(item: QueuedPrompt): string {
-  return item.content
+  const raw = item.content
     .map((c) => (c.type === 'text' ? c.text : c.ref.kind === 'link' ? c.ref.uri : ''))
     .join(' ')
     .trim()
+  return splitSessionMentionsPrompt(raw)?.text ?? raw
 }
 
 type Translate = ReturnType<typeof useTranslation<'session'>>['t']

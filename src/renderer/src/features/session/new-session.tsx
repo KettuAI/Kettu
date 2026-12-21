@@ -210,6 +210,7 @@ import { StartStyles, TrayStyles } from './composer/affect-styles'
 import { COMPOSER_EDITOR_SIZE } from './composer/box-height'
 import { PromptBox, type SlashNote } from './composer/prompt-box'
 import { draftModelMentions } from './composer/model-mentions'
+import { draftSessionMentions } from './composer/session-mentions'
 import { PromptStashTray } from './composer/prompt-stash-tray'
 import { PromptStashTrigger } from './composer/prompt-stash-trigger'
 import { usePromptStash } from './composer/use-prompt-stash'
@@ -1531,6 +1532,7 @@ function DraftComposer({
       const { baseText, content } = buildNewSessionFirstPrompt({
         rawText,
         quotes: draftQuotes(draftKey),
+        sessionMentions: draftSessionMentions(draftKey),
         modelMentions: draftModelMentions(draftKey),
         browserAnnotations,
         artifacts,
