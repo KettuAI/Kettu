@@ -895,6 +895,7 @@ const BotRow = memo(function BotRow({
     <button
       ref={handleRef}
       type="button"
+      data-kettu-slot="sidebar-item"
       data-sidebar-row=""
       tabIndex={-1}
       title={bot.name}

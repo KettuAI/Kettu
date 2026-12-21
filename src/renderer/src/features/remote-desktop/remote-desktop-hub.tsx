@@ -225,7 +225,7 @@ export function RemoteDesktopHub() {
           : { label: t('hub.local.ready'), tone: 'success' as const }
 
   return (
-    <div className="k-rd-hub">
+    <div data-kettu-region="remote-desktop" className="k-rd-hub">
       <div className="k-rd-hub__scroll" data-cornered={cornered || undefined}>
         <div className="k-rd-hub__col">
           <header className="k-rd-hub__header">

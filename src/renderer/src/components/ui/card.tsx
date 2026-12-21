@@ -10,6 +10,7 @@ function Card({
   return (
     <div
       data-slot="card"
+      data-kettu-slot="card"
       data-size={size}
       data-variant={variant}
       className={cn(

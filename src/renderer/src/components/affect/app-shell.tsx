@@ -1940,6 +1940,7 @@ export function MenuList({
                 <button
                   type="button"
                   role="menuitem"
+                  data-kettu-slot="menu-item"
                   aria-haspopup="menu"
                   tabIndex={-1}
                   className="ui-as-menu__item"
@@ -1961,6 +1962,7 @@ export function MenuList({
               <button
                 type="button"
                 role={item.checked === undefined ? "menuitem" : "menuitemradio"}
+                data-kettu-slot="menu-item"
                 aria-checked={item.checked}
                 tabIndex={-1}
                 className="ui-as-menu__item"

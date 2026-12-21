@@ -534,14 +534,21 @@ export function PanoramaView({
         <div className="k-ov-pano-inner" aria-busy="true">
           <div className="k-ov-pulse-grid">
             {Array.from({ length: 4 }).map((_, idx) => (
-              <div key={idx} className="k-ov-surface-card p-3.5 flex flex-col gap-2">
+              <div
+                key={idx}
+                data-kettu-slot="overview-card"
+                className="k-ov-surface-card p-3.5 flex flex-col gap-2"
+              >
                 <Skeleton className="h-3 w-20" />
                 <Skeleton className="h-6 w-24" />
                 <Skeleton className="h-3 w-36" />
               </div>
             ))}
           </div>
-          <div className="k-ov-surface-card p-3.5 flex flex-col gap-3">
+          <div
+            data-kettu-slot="overview-card"
+            className="k-ov-surface-card p-3.5 flex flex-col gap-3"
+          >
             {Array.from({ length: 3 }).map((_, idx) => (
               <Skeleton key={idx} className="h-10 w-full" />
             ))}
@@ -563,7 +570,12 @@ export function PanoramaView({
         {/* 1. Top 4-Tile Pulse Strip */}
         <div className="k-ov-pulse-grid">
           {/* Card 1: Needs review */}
-          <button type="button" className="k-ov-pulse-card" onClick={onGoToReview}>
+          <button
+            type="button"
+            data-kettu-slot="overview-card"
+            className="k-ov-pulse-card"
+            onClick={onGoToReview}
+          >
             <div className="k-ov-pulse-card__top">
               <span>{t('workbench.panorama.pulse.review')}</span>
               <span
@@ -592,6 +604,7 @@ export function PanoramaView({
           {/* Card 2: Running in parallel */}
           <button
             type="button"
+            data-kettu-slot="overview-card"
             className="k-ov-pulse-card"
             onClick={() => liveSectionRef.current?.scrollIntoView({ behavior: 'smooth' })}
           >
@@ -611,7 +624,7 @@ export function PanoramaView({
           </button>
 
           {/* Card 3: Computers / Local Load (live via watchLoad) */}
-          <div className="k-ov-pulse-card k-ov-pulse-card--static">
+          <div data-kettu-slot="overview-card" className="k-ov-pulse-card k-ov-pulse-card--static">
             <div className="k-ov-pulse-card__top">
               <span>
                 {hostMetrics.multiHost
@@ -670,7 +683,12 @@ export function PanoramaView({
           </div>
 
           {/* Card 4: Plan Quota */}
-          <button type="button" className="k-ov-pulse-card" onClick={openUsage}>
+          <button
+            type="button"
+            data-kettu-slot="overview-card"
+            className="k-ov-pulse-card"
+            onClick={openUsage}
+          >
             <div className="k-ov-pulse-card__top">
               <span>{t('workbench.panorama.pulse.quota')}</span>
               {quota && (
@@ -750,7 +768,7 @@ export function PanoramaView({
             )}
           </div>
 
-          <div className="k-ov-surface-card">
+          <div data-kettu-slot="overview-card" className="k-ov-surface-card">
             {filteredLiveJobs.length === 0 ? (
               <div className="k-ov-empty-inline">
                 <span>
@@ -893,7 +911,7 @@ export function PanoramaView({
           </div>
 
           {!hasAnyDelivery ? (
-            <div className="k-ov-surface-card">
+            <div data-kettu-slot="overview-card" className="k-ov-surface-card">
               <div className="k-ov-empty-inline">
                 <span>{t('workbench.panorama.delivery.empty')}</span>
               </div>
@@ -901,7 +919,7 @@ export function PanoramaView({
           ) : (
             <div className="k-ov-delivery-grid">
               {/* Left column: PRs + Completed Tasks/Bot Deliveries */}
-              <div className="k-ov-surface-card">
+              <div data-kettu-slot="overview-card" className="k-ov-surface-card">
                 {recentDeliveries.length === 0 ? (
                   <div className="k-ov-empty-inline">
                     <span>{t('workbench.panorama.delivery.emptyPr')}</span>
@@ -1013,7 +1031,7 @@ export function PanoramaView({
               </div>
 
               {/* Right column: Recent Artifacts paper thumbnails */}
-              <div className="k-ov-surface-card">
+              <div data-kettu-slot="overview-card" className="k-ov-surface-card">
                 {recentArtifacts.length === 0 ? (
                   <div className="k-ov-empty-inline">
                     <span>{t('workbench.panorama.delivery.emptyArtifacts')}</span>
@@ -1075,7 +1093,7 @@ export function PanoramaView({
                     </span>
                   </div>
                 </div>
-                <div className="k-ov-surface-card">
+                <div data-kettu-slot="overview-card" className="k-ov-surface-card">
                   {enabledBots.map((bot) => {
                     const isBusy = bot.status === 'running' || bot.activeCount > 0
                     const isNeedsYou = bot.status === 'needs_you' || bot.needsYouCount > 0
@@ -1138,7 +1156,7 @@ export function PanoramaView({
                     <Icon icon={ArrowRight01Icon} size={13} />
                   </Button>
                 </div>
-                <div className="k-ov-surface-card">
+                <div data-kettu-slot="overview-card" className="k-ov-surface-card">
                   {upcomingRoutines.map((rt) => {
                     const nextAt = rt.nextRunAt!
                     const countdownText = planResetShort(nextAt, now)

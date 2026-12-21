@@ -210,6 +210,7 @@ function ActivityPageButton({
     <button
       ref={handleRef}
       type="button"
+      data-kettu-slot="sidebar-item"
       data-ab-item={page}
       data-page={page}
       tabIndex={tabIndex}
@@ -280,6 +281,7 @@ function ActivityNewSessionButton({ nav, tabIndex }: { nav: SidebarNavModel; tab
   const button = (
     <button
       type="button"
+      data-kettu-slot="sidebar-item"
       data-ab-item="newSession"
       data-page="new"
       tabIndex={tabIndex}
@@ -541,6 +543,7 @@ function ActivityMoreButton({
   const button = (
     <button
       type="button"
+      data-kettu-slot="sidebar-item"
       data-ab-item="more"
       tabIndex={tabIndex}
       aria-label={t('nav.moreAria')}
@@ -685,6 +688,7 @@ function ActivitySettingsButton({ tabIndex }: { tabIndex: number }) {
         render={
           <button
             type="button"
+            data-kettu-slot="user-action"
             data-ab-item="settings"
             tabIndex={tabIndex}
             aria-label={ariaLabel}
@@ -804,6 +808,7 @@ export function ActivityBar() {
   return (
     <nav
       ref={barRef}
+      data-kettu-region="activity-bar"
       className="kettu-ab-bar"
       aria-label={t('activityBar.navLabel')}
       onKeyDown={handleKeyDown}

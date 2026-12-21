@@ -498,6 +498,7 @@ export const ArtifactCard = memo(function ArtifactCard({
   return (
     <div
       ref={card}
+      data-kettu-slot="artifact-card"
       className="k-art"
       data-kind={kind ?? undefined}
       data-form={form}

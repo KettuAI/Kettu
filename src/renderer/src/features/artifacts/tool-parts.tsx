@@ -139,7 +139,7 @@ export function Notice({
   actions?: ReactNode
 }) {
   return (
-    <div className="k-vt-notice">
+    <div data-kettu-slot="callout" className="k-vt-notice">
       {head && <span className="k-vt-notice__head">{head}</span>}
       <p>{children}</p>
       {actions && <span className="k-vt-notice__acts">{actions}</span>}

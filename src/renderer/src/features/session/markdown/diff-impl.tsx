@@ -113,7 +113,7 @@ function DiffImpl({
   const { pool, generation } = useDiffsPool()
   return (
     <WorkerPoolContext.Provider value={pool}>
-      <div ref={setBox}>
+      <div ref={setBox} data-kettu-slot="diff-view">
         {structuredFileDiff ? (
           <FileDiff
             key={generation}

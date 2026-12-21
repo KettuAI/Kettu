@@ -153,7 +153,7 @@ export function PaneEmpty({
   children?: ReactNode
 }) {
   return (
-    <div className={cn('kp-empty', className)}>
+    <div data-kettu-slot="empty" className={cn('kp-empty', className)}>
       {icon && <span className="kp-empty__icon">{icon}</span>}
       <b>{title}</b>
       {text && <p>{text}</p>}

@@ -122,6 +122,7 @@ export function SearchDialog() {
       <DialogPortal>
         <DialogPrimitive.Backdrop className="kettu-search-scrim app-region-no-drag" />
         <DialogPrimitive.Popup
+          data-kettu-region="search"
           data-overlay-layer=""
           aria-label={t('nav.search')}
           className="kettu-search-popup"

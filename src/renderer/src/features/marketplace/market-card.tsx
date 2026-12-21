@@ -135,7 +135,14 @@ export function MarketCardFrame({
   }
 
   return (
-    <article className="mx-card" tabIndex={0} role="link" onClick={onOpen} onKeyDown={onKeyDown}>
+    <article
+      data-kettu-slot="marketplace-card"
+      className="mx-card"
+      tabIndex={0}
+      role="link"
+      onClick={onOpen}
+      onKeyDown={onKeyDown}
+    >
       <div className="mx-card__top">
         {tile}
         <div className="mx-id">
@@ -163,7 +170,11 @@ export function MarketCardFrame({
 export function MarketCardSkeleton({ variant = 'compact' }: { variant?: ThemeCardVariant }) {
   if (variant === 'rich') {
     return (
-      <div className="mx-card mx-theme-card mx-card--skeleton" aria-hidden="true">
+      <div
+        data-kettu-slot="marketplace-card"
+        className="mx-card mx-theme-card mx-card--skeleton"
+        aria-hidden="true"
+      >
         <Skeleton className="mx-theme-card__stage" />
         <div className="mx-card__top">
           <div className="mx-id mx-card--skeleton__lines">
@@ -182,7 +193,11 @@ export function MarketCardSkeleton({ variant = 'compact' }: { variant?: ThemeCar
     )
   }
   return (
-    <div className="mx-card mx-card--skeleton" aria-hidden="true">
+    <div
+      data-kettu-slot="marketplace-card"
+      className="mx-card mx-card--skeleton"
+      aria-hidden="true"
+    >
       <div className="mx-card__top">
         <Skeleton className="k-mkt-skeleton__tile" />
         <div className="mx-id mx-card--skeleton__lines">

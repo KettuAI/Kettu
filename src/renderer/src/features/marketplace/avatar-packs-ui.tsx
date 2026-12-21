@@ -309,7 +309,7 @@ export function InstalledAvatarPackCard({
       : t('appearance.unusedPack', { avatars: pack.avatars.length, states: pack.states.length })
 
   return (
-    <article className="mx-ap-card">
+    <article data-kettu-slot="marketplace-card" className="mx-ap-card">
       <div className="mx-ap-card__stage">
         <div className="mx-ap-card__strip">
           {sample.map((av) => (
@@ -391,7 +391,7 @@ export function CommunityAvatarPackCard({
   const showStateDots = Boolean(installedPack) || stateCount > 1
 
   return (
-    <article className="mx-ap-card">
+    <article data-kettu-slot="marketplace-card" className="mx-ap-card">
       <div className="mx-ap-card__stage">
         <div className="mx-ap-card__strip">
           {installedPack

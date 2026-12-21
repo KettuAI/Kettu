@@ -25,6 +25,7 @@ function Progress({
     <ProgressPrimitive.Root
       value={value}
       data-slot="progress"
+      data-kettu-slot="progress"
       data-tone={tone}
       className={cn('flex flex-wrap gap-3', className)}
       {...props}

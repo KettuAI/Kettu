@@ -428,6 +428,7 @@ function Page() {
   return (
     <div
       ref={scroller}
+      data-kettu-region="usage"
       className="k-u"
       onScroll={(event) => {
         const top = event.currentTarget.scrollTop

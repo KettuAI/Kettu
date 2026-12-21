@@ -307,6 +307,8 @@ export function BotBrowserDrawer({
       <section
         ref={drawerRef}
         aria-label={t('bots:browser.title')}
+        data-kettu-region="side-panel"
+        data-kettu-pane="browser"
         data-bot-browser-drawer=""
         data-side-panel={sessionId}
         data-pane="browser"

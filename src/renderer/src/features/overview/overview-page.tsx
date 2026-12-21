@@ -2048,7 +2048,12 @@ export default function OverviewPage() {
   }
 
   return (
-    <div ref={rootRef} className="k-ov" data-narrow={narrow || undefined}>
+    <div
+      ref={rootRef}
+      data-kettu-region="overview"
+      className="k-ov"
+      data-narrow={narrow || undefined}
+    >
       {/* ---------- 1. Unified 44px 3-Column Native TopBar ---------- */}
       <header
         data-kettu-region="topbar"

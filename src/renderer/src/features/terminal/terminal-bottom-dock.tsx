@@ -327,6 +327,7 @@ export function TerminalBottomDock({
       <div
         ref={dockRef}
         data-kettu-region="bottom-dock"
+        data-kettu-pane="terminal"
         data-bottom-terminal={panel}
         className={cn('kp-pane kp-bottom-dock', SHEET)}
         style={{ height }}

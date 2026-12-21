@@ -2267,7 +2267,9 @@ export default function ArtifactViewer(place: ViewerPlace) {
           {shell}
         </PaneBody>
       ) : (
-        <div className="avs-main">{shell}</div>
+        <div data-kettu-region="artifact" className="avs-main">
+          {shell}
+        </div>
       )}
       {presenting !== null && url && isDeck && deck && (
         <DeckPresent

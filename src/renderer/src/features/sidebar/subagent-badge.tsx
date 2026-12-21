@@ -81,6 +81,7 @@ export function SubagentBadge({
           // As an image, its label goes into the name of the row's button around it.
           <span
             role="img"
+            data-kettu-slot="row-badge"
             data-subagent-badge=""
             className="inline-flex h-[18px] shrink-0 items-center gap-1 rounded-full bg-subtle pr-[5px] pl-1 text-[11px] font-medium text-secondary tabular-nums shadow-[inset_0_0_0_var(--hairline)_var(--border-subtle)] hover:bg-selected data-popup-open:bg-selected"
           />

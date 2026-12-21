@@ -319,6 +319,7 @@ export const TaskRow = memo(function TaskRow({
       <RowEnd empty={!hasEndContent}>
         {hasDraft && (
           <span
+            data-kettu-slot="row-badge"
             data-session-draft-tag=""
             data-surface={current ? '' : undefined}
             title={t('sidebar:row.draftTooltip')}
@@ -342,6 +343,7 @@ export const TaskRow = memo(function TaskRow({
         context && 'kettu-activity-row__link',
         away && 'text-(--faint)!',
       )}
+      data-kettu-slot="sidebar-item"
       data-sidebar-row=""
       data-task-id={task.id}
       tabIndex={tabStop ? 0 : -1}
@@ -439,6 +441,7 @@ export const TaskRow = memo(function TaskRow({
     >
       <div
         ref={row}
+        data-kettu-slot="session-row"
         className="ui-as-chat-row"
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || undefined}

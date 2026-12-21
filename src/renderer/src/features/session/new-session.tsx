@@ -510,7 +510,11 @@ export function NewSessionView({
   }, [])
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col" {...drop.handlers}>
+    <div
+      data-kettu-region="new"
+      className="relative flex h-full min-h-0 flex-col"
+      {...drop.handlers}
+    >
       {/* The screen's own bar names nothing and draws no line: the heading below says where you
           are. A sub-session still leads with its parent. The start section pins from a fixed top
           offset inside the scroller so menus stay clear of the bar and typing does not create

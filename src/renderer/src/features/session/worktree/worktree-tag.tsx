@@ -74,6 +74,7 @@ export function WorktreeRowMark({
           <span
             role="img"
             aria-label={t('worktree.inWorktree', { branch: worktree.branch })}
+            data-kettu-slot="row-badge"
             data-worktree-mark=""
             className="inline-flex h-5 shrink-0 items-center px-[3px] text-tertiary"
           />
