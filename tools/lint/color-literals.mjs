@@ -42,10 +42,12 @@ const HEX = new RegExp(`(?<![^\\s[(,:_=])${HEX_BODY}`, 'gi')
 const HEX_IN_MARKUP = new RegExp(`(?<![^\\s[(,:_="'])${HEX_BODY}`, 'gi')
 
 // Underscores stand for spaces in Tailwind arbitrary values, so `_rgb(` counts as a call. Bare
-// `color(` is common prose and only counts when a color space follows.
+// `color(` is common prose and only counts when a color space follows. Relative colors derived
+// from a CSS custom property (`rgb(from var(--...) ...)`, `oklch(from var(--...) ...)`) are
+// token derivations, not literals.
 const FUNCTION = new RegExp(
-  '(?<![a-z\\d-])(?:(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\\(|color\\((?=[\\s_]*' +
-    '(?:from|srgb|srgb-linear|display-p3|a98-rgb|prophoto-rgb|rec2020|xyz|xyz-d50|xyz-d65)\\b))',
+  '(?<![a-z\\d-])(?:(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\\((?![\\s_]*from[\\s_]+var\\()|' +
+    'color\\((?=[\\s_]*(?:from(?![\\s_]+var\\()|srgb|srgb-linear|display-p3|a98-rgb|prophoto-rgb|rec2020|xyz|xyz-d50|xyz-d65)\\b))',
   'gi',
 )
 
@@ -69,8 +71,9 @@ const colorProperty = (valueChars) =>
 const COLOR_PROPERTY = colorProperty('[^;{}]')
 // In markup a value also ends at the attribute's closing quote or the next tag.
 const COLOR_PROPERTY_IN_MARKUP = colorProperty('[^;{}"\'<>]')
-// A custom property that is nothing but a color name.
-const CUSTOM_PROPERTY_NAME = /(?<![\w-])--[\w-]+\s*:\s*([a-z]+)\s*(?:!important)?\s*(?=[;}]|$)/gi
+// A custom property's value, for detecting CSS named colors inside expressions such as
+// `color-mix(in srgb, var(--send) 80%, black)` as well as bare `--foo: white`.
+const CUSTOM_PROPERTY_VALUE = /(?<![\w-])--[\w-]+\s*:\s*([^;{}]+)/gi
 // SVG presentation attributes.
 const COLOR_ATTRIBUTE =
   /(?<![\w-])(?:fill|stroke|stop-color|flood-color|lighting-color|color)\s*=\s*(["'])(.*?)\1/gis
@@ -84,9 +87,9 @@ function stripComments(text, markup) {
   return markup ? css.replace(/<!--[\s\S]*?-->/g, blank) : css
 }
 
-/** Hides what a color name can appear in without being a color: url() and quoted strings. */
+/** Hides what a color name can appear in without being a color: url(), quoted strings, and var names. */
 function maskValue(/** @type {string} */ value) {
-  return value.replace(/url\([^)]*\)|"[^"]*"|'[^']*'/gi, blank)
+  return value.replace(/url\([^)]*\)|"[^"]*"|'[^']*'|(?<![\w-])--[\w-]+/gi, blank)
 }
 
 /**
@@ -138,8 +141,8 @@ export function findColorLiterals(text, options = {}) {
     for (const m of source.matchAll(markup ? COLOR_PROPERTY_IN_MARKUP : COLOR_PROPERTY)) {
       values.push({ start: m.index + m[0].length - m[1].length, value: m[1] })
     }
-    for (const m of source.matchAll(CUSTOM_PROPERTY_NAME)) {
-      values.push({ start: m.index + m[0].indexOf(m[1], m[0].indexOf(':')), value: m[1] })
+    for (const m of source.matchAll(CUSTOM_PROPERTY_VALUE)) {
+      values.push({ start: m.index + m[0].length - m[1].length, value: m[1] })
     }
     if (markup) {
       for (const m of source.matchAll(COLOR_ATTRIBUTE)) {
