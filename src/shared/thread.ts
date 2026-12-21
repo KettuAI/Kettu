@@ -3016,6 +3016,8 @@ export interface PendingPermission {
   reason?: string
   /** Upstream auto-review escalation metadata attached to this permission request. */
   autoReview?: ToolAutoReview
+  /** Resolved concrete MCP tool identity `(server, tool)` when Bot-level MCP authorization applies. */
+  mcpTool?: { server: string; tool: string }
 }
 
 export interface PermissionOption {
@@ -4291,6 +4293,16 @@ export function isToolAutoReview(value: unknown): value is ToolAutoReview {
   return true
 }
 
+function isPendingPermissionMcpTool(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.server === 'string' &&
+    value.server.trim().length > 0 &&
+    typeof value.tool === 'string' &&
+    value.tool.trim().length > 0
+  )
+}
+
 /**
  * Whether a value has the shape of a thread entry: a known kind, an id, and the fields the
  * renderer reads without checking. Entries read back from disk pass through it.
@@ -4329,7 +4341,9 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
           (isRecord(value.permission) &&
             isListOf(value.permission.options, isRecord) &&
             (value.permission.autoReview === undefined ||
-              isToolAutoReview(value.permission.autoReview))))
+              isToolAutoReview(value.permission.autoReview)) &&
+            (value.permission.mcpTool === undefined ||
+              isPendingPermissionMcpTool(value.permission.mcpTool))))
       )
     case 'subagent':
       return typeof value.sessionId === 'string'
@@ -4651,7 +4665,9 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
           (isRecord(value.permission) &&
             isListOf(value.permission.options, isRecord) &&
             (value.permission.autoReview === undefined ||
-              isToolAutoReview(value.permission.autoReview)))) &&
+              isToolAutoReview(value.permission.autoReview)) &&
+            (value.permission.mcpTool === undefined ||
+              isPendingPermissionMcpTool(value.permission.mcpTool)))) &&
         (value.permissionResult === null ||
           value.permissionResult === 'cancelled' ||
           value.permissionResult === 'withdrawn' ||

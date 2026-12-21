@@ -6025,89 +6025,102 @@ export class BotManager {
   /** Updates Bot settings or ROLE.md instructions. */
   async update(botId: string, changes: BotChanges): Promise<BotView> {
     await this.load()
-    const current = this.bots.get(botId)
-    if (!current) throw botChangeError('not_found', notFound(`Bot ${botId} not found`))
-    const { grants: nextGrants } = this.validChanges(current, changes)
+    const initial = this.bots.get(botId)
+    if (!initial) throw botChangeError('not_found', notFound(`Bot ${botId} not found`))
+    this.validChanges(initial, changes)
 
-    const next: Bot = { ...current }
-    if (changes.name !== undefined) next.name = changes.name.trim()
-    if (changes.handle !== undefined) next.handle = changes.handle.trim().toLowerCase()
-    if (changes.description !== undefined) {
-      next.description = changes.description.trim().slice(0, BOT_DESCRIPTION_CHARS)
-    }
-    if (changes.avatar !== undefined) next.avatar = normalizeBotAvatar(changes.avatar)!
-    // The agent, model, effort and level are what new chats start on; open chats keep their own.
-    if (changes.agentId !== undefined && changes.agentId !== current.agentId) {
-      next.agentId = changes.agentId
-      const resolved = this.resolveAgentSwitch(current, changes)
-      next.model = resolved.model
-      next.effort = resolved.effort
-    } else {
-      if (changes.model !== undefined) next.model = changes.model
-      if (changes.effort !== undefined) next.effort = changes.effort
-    }
-    if (changes.chatLevel === null) delete next.chatLevel
-    else if (changes.chatLevel !== undefined) next.chatLevel = changes.chatLevel
-    if (nextGrants !== null) next.grants = nextGrants
-    if (changes.limits !== undefined) {
-      next.limits = normalizeBotLimits({ ...current.limits, ...changes.limits })
-    }
-    if (changes.channels !== undefined) {
-      const normalized = normalizeBotChannels(changes.channels)
-      next.channels = Object.keys(normalized).length > 0 ? normalized : undefined
-    }
-    if (changes.paused !== undefined) {
-      next.paused = changes.paused
-    }
-    if (changes.notify !== undefined) {
-      const notify = normalizeBotNotify({
-        ...normalizeBotNotify(current.notify),
-        ...changes.notify,
-      })
-      if (Object.values(notify).includes(false)) next.notify = notify
-      else delete next.notify
-    }
-    if (changes.collab !== undefined) {
-      const collab = normalizeBotCollab({
-        ...normalizeBotCollab(current.collab),
-        ...changes.collab,
-      })
-      // A Bot is never its own exception, and one that is gone drops out.
-      collab.exceptions = collab.exceptions.filter((id) => id !== botId && this.bots.has(id))
-      if (isDefaultBotCollab(collab)) delete next.collab
-      else next.collab = collab
-    }
-    if (changes.showWorkInProjects !== undefined) {
-      if (changes.showWorkInProjects === true) next.showWorkInProjects = true
-      else delete next.showWorkInProjects
-    }
-    if (changes.syncMode !== undefined) {
-      if (changes.syncMode === 'replica') {
-        next.syncMode = 'replica'
-        if (current.relocatedTo) {
-          delete next.relocatedTo
-          if (changes.paused === undefined) next.paused = false
-        }
-      } else {
-        delete next.syncMode
-      }
-    }
     const requestedRole =
       changes.roleMarkdown !== undefined ? changes.roleMarkdown.slice(0, BOT_ROLE_CHARS) : undefined
-    next.updatedAt = this.now()
     const writeOutcome: {
+      before: Bot
+      saved: Bot
+      grantsChanged: boolean
       roleWritten: boolean
       roleExternalChanged: boolean
       conflict?: BotRoleConflictError
     } = {
+      before: initial,
+      saved: initial,
+      grantsChanged: false,
       roleWritten: false,
       roleExternalChanged: false,
     }
     await this.writeBot(botId, async () => {
+      const current = this.bots.get(botId)
+      if (!current) throw botChangeError('not_found', notFound(`Bot ${botId} not found`))
+      const { grants: nextGrants } = this.validChanges(current, changes)
+      const next: Bot = { ...current }
+      if (changes.name !== undefined) next.name = changes.name.trim()
+      if (changes.handle !== undefined) next.handle = changes.handle.trim().toLowerCase()
+      if (changes.description !== undefined) {
+        next.description = changes.description.trim().slice(0, BOT_DESCRIPTION_CHARS)
+      }
+      if (changes.avatar !== undefined) next.avatar = normalizeBotAvatar(changes.avatar)!
+      // The agent, model, effort and level are what new chats start on; open chats keep their own.
+      if (changes.agentId !== undefined && changes.agentId !== current.agentId) {
+        next.agentId = changes.agentId
+        const resolved = this.resolveAgentSwitch(current, changes)
+        next.model = resolved.model
+        next.effort = resolved.effort
+      } else {
+        if (changes.model !== undefined) next.model = changes.model
+        if (changes.effort !== undefined) next.effort = changes.effort
+      }
+      if (changes.chatLevel === null) delete next.chatLevel
+      else if (changes.chatLevel !== undefined) next.chatLevel = changes.chatLevel
+      if (nextGrants !== null) next.grants = nextGrants
+      if (changes.limits !== undefined) {
+        next.limits = normalizeBotLimits({ ...current.limits, ...changes.limits })
+      }
+      if (changes.channels !== undefined) {
+        const normalized = normalizeBotChannels(changes.channels)
+        next.channels = Object.keys(normalized).length > 0 ? normalized : undefined
+      }
+      if (changes.paused !== undefined) {
+        next.paused = changes.paused
+      }
+      if (changes.notify !== undefined) {
+        const notify = normalizeBotNotify({
+          ...normalizeBotNotify(current.notify),
+          ...changes.notify,
+        })
+        if (Object.values(notify).includes(false)) next.notify = notify
+        else delete next.notify
+      }
+      if (changes.collab !== undefined) {
+        const collab = normalizeBotCollab({
+          ...normalizeBotCollab(current.collab),
+          ...changes.collab,
+        })
+        // A Bot is never its own exception, and one that is gone drops out.
+        collab.exceptions = collab.exceptions.filter((id) => id !== botId && this.bots.has(id))
+        if (isDefaultBotCollab(collab)) delete next.collab
+        else next.collab = collab
+      }
+      if (changes.showWorkInProjects !== undefined) {
+        if (changes.showWorkInProjects === true) next.showWorkInProjects = true
+        else delete next.showWorkInProjects
+      }
+      if (changes.syncMode !== undefined) {
+        if (changes.syncMode === 'replica') {
+          next.syncMode = 'replica'
+          if (current.relocatedTo) {
+            delete next.relocatedTo
+            if (changes.paused === undefined) next.paused = false
+          }
+        } else {
+          delete next.syncMode
+        }
+      }
+      next.updatedAt = this.now()
+      writeOutcome.before = current
+      writeOutcome.grantsChanged = nextGrants !== null
+
       if (requestedRole === undefined) {
-        // 非角色变更仅更新 bot.json，绝不触碰或覆写 ROLE.md。
+        // Non-role updates only write bot.json and never rewrite or touch ROLE.md.
         await this.storage.saveBotConfig(next)
         this.bots.set(botId, next)
+        writeOutcome.saved = next
         return
       }
       const cached = this.roles.get(botId)
@@ -6116,7 +6129,7 @@ export class BotManager {
       const sameAsDisk =
         requestedRole === disk.markdown && hashRoleMarkdown(requestedRole) === disk.hash
       if (sameAsDisk) {
-        // 目标角色文本与磁盘现状一致，保留 ROLE.md 原 mtime 不做无意义重写。
+        // Keep ROLE.md mtime intact when the target text already matches disk.
         if (this.applyExternalRoleSnapshot(botId, disk)) {
           writeOutcome.roleExternalChanged = true
           const refreshed = this.bots.get(botId)
@@ -6124,6 +6137,7 @@ export class BotManager {
         }
         await this.storage.saveBotConfig(next)
         this.bots.set(botId, next)
+        writeOutcome.saved = next
         return
       }
       try {
@@ -6137,6 +6151,7 @@ export class BotManager {
         this.bots.set(botId, next)
         this.roles.set(botId, savedSnapshot)
         writeOutcome.roleWritten = true
+        writeOutcome.saved = next
       } catch (error) {
         if (error instanceof BotRoleConflictError) {
           writeOutcome.conflict = error
@@ -6149,10 +6164,11 @@ export class BotManager {
       }
     })
     if (writeOutcome.conflict) {
-      const latestBot = this.bots.get(botId) ?? current
+      const latestBot = this.bots.get(botId) ?? writeOutcome.before
       await this.emitBotChanged(latestBot)
       throw roleConflictError(writeOutcome.conflict.message)
     }
+    const { before: current, saved: next, grantsChanged } = writeOutcome
     if (next.name !== current.name || next.handle !== current.handle) {
       this.deps.sessions.syncBotIdentity?.(botId, {
         botName: next.name,
@@ -6173,7 +6189,7 @@ export class BotManager {
         }),
       ).catch(() => {})
     }
-    if (writeOutcome.roleWritten || writeOutcome.roleExternalChanged || nextGrants !== null) {
+    if (writeOutcome.roleWritten || writeOutcome.roleExternalChanged || grantsChanged) {
       for (const sessionId of this.openChatSessions(next)) {
         this.deps.sessions.markBotContextDirty?.(sessionId)
       }
@@ -6182,7 +6198,7 @@ export class BotManager {
       next.paused ||
       writeOutcome.roleWritten ||
       writeOutcome.roleExternalChanged ||
-      nextGrants !== null ||
+      grantsChanged ||
       next.name !== current.name ||
       next.handle !== current.handle ||
       next.description !== current.description ||
@@ -6192,8 +6208,8 @@ export class BotManager {
       await this.deps.sessions.dropPreparedForBot?.(botId).catch(() => {})
     }
     await this.channels.syncAll()
-    // 若本次未改 ROLE.md，返回视图前顺带校验磁盘新鲜度，及时暴露外部手工编辑后的最新角色内容。
-    const view = await this.emitBotChanged(next, {
+    // Refresh role freshness on non-role saves so external ROLE.md edits surface promptly.
+    const view = await this.emitBotChanged(this.bots.get(botId) ?? next, {
       refreshRole: requestedRole === undefined,
     })
     // 当用户放宽或解除并发上限时，立即尝试放行排队中的待恢复与普通任务。
@@ -6315,152 +6331,173 @@ export class BotManager {
 
     if (incomingRelocation) {
       if (!current) return { status: 'skipped' }
-      const next: Bot = {
-        ...current,
-        paused: true,
-        unread: false,
-        relocatedTo: incomingRelocation,
-        updatedAt: now,
-      }
+      let savedRelocated: Bot | null = null
       await this.writeBot(current.id, async () => {
+        const latest = this.bots.get(current.id)
+        if (!latest) return
+        const next: Bot = {
+          ...latest,
+          paused: true,
+          unread: false,
+          relocatedTo: incomingRelocation,
+          updatedAt: now,
+        }
         await this.storage.saveBotConfig(next)
         this.bots.set(current.id, next)
+        savedRelocated = next
       })
+      if (!savedRelocated) return { status: 'skipped' }
       await this.channels.syncAll()
-      await this.emitBotChanged(this.bots.get(current.id) ?? next)
+      await this.emitBotChanged(this.bots.get(current.id) ?? savedRelocated)
       return { status: 'updated' }
     }
 
     if (current) {
-      // Security boundary: preserve local channels, webhooks, grants (hostId), chats and sessions.
-      const next: Bot = {
-        ...current,
-        name,
-        handle: resolvedHandle,
-        description,
-        // Preserve local custom image avatars when incoming payload carries only a fallback preset.
-        avatar:
-          rawAvatar && rawAvatar.kind !== 'image' && normalizedAvatar ? safeAvatar : current.avatar,
-        agentId: item.agentId,
-        model: typeof item.model === 'string' && item.model.length > 0 ? item.model : null,
-        effort: typeof item.effort === 'string' && item.effort.length > 0 ? item.effort : null,
-        limits,
-        updatedAt: now,
-      }
-      const wasRelocated = Boolean(current.relocatedTo)
-      if (isBotSyncMode(item.syncMode)) {
-        if (item.syncMode === 'replica') {
-          next.syncMode = 'replica'
-          // Replica mode reactivates former single-host copies on this host so edits resume syncing.
-          delete next.relocatedTo
-          if (wasRelocated) {
-            next.paused = false
-          }
-        } else {
-          delete next.syncMode
-        }
-      }
-      if (
-        typeof item.homeClaimedAt === 'number' &&
-        Number.isFinite(item.homeClaimedAt) &&
-        item.homeClaimedAt > (current.homeClaimedAt ?? 0)
-      ) {
-        next.homeClaimedAt = item.homeClaimedAt
-      }
-      if (item.forceInstantiate) {
-        delete next.relocatedTo
-        next.paused = false
-        next.homeClaimedAt = Math.max(
-          now,
-          typeof item.homeClaimedAt === 'number' && Number.isFinite(item.homeClaimedAt)
-            ? item.homeClaimedAt
-            : 0,
-          (current.homeClaimedAt ?? 0) + 1,
-        )
-      }
-      if (item.chatLevel !== undefined && isBotGrantLevel(item.chatLevel)) {
-        next.chatLevel = item.chatLevel
-      } else if (item.chatLevel === undefined) {
-        delete next.chatLevel
-      }
-      if (item.notify !== undefined) {
-        const notify = normalizeBotNotify(item.notify)
-        if (Object.values(notify).includes(false)) next.notify = notify
-        else delete next.notify
-      } else {
-        delete next.notify
-      }
-      if (item.collab !== undefined) {
-        const collab = normalizeBotCollab(item.collab)
-        collab.exceptions = collab.exceptions.filter((id) => id !== current.id)
-        if (isDefaultBotCollab(collab)) delete next.collab
-        else next.collab = collab
-      } else {
-        delete next.collab
-      }
-      if (item.showWorkInProjects === true) {
-        next.showWorkInProjects = true
-      } else {
-        delete next.showWorkInProjects
-      }
-      const syncOutcome: { roleChanged: boolean; warning?: string } = { roleChanged: false }
+      const syncOutcome: {
+        before: Bot
+        saved: Bot | null
+        roleChanged: boolean
+        warning?: string
+      } = { before: current, saved: null, roleChanged: false }
       await this.writeBot(current.id, async () => {
-        const cached = this.roles.get(current.id)
-        const disk = await this.storage.readRole(current.id)
+        const latest = this.bots.get(current.id)
+        if (!latest) return
+        syncOutcome.before = latest
+        // Security boundary: preserve local channels, webhooks, grants (hostId), chats and sessions.
+        const next: Bot = {
+          ...latest,
+          name,
+          handle: resolvedHandle,
+          description,
+          // Preserve local custom image avatars when incoming payload carries only a fallback preset.
+          avatar:
+            rawAvatar && rawAvatar.kind !== 'image' && normalizedAvatar
+              ? safeAvatar
+              : latest.avatar,
+          agentId: item.agentId,
+          model: typeof item.model === 'string' && item.model.length > 0 ? item.model : null,
+          effort: typeof item.effort === 'string' && item.effort.length > 0 ? item.effort : null,
+          limits,
+          updatedAt: now,
+        }
+        const wasRelocated = Boolean(latest.relocatedTo)
+        if (isBotSyncMode(item.syncMode)) {
+          if (item.syncMode === 'replica') {
+            next.syncMode = 'replica'
+            // Replica mode reactivates former single-host copies on this host so edits resume syncing.
+            delete next.relocatedTo
+            if (wasRelocated) {
+              next.paused = false
+            }
+          } else {
+            delete next.syncMode
+          }
+        }
+        if (
+          typeof item.homeClaimedAt === 'number' &&
+          Number.isFinite(item.homeClaimedAt) &&
+          item.homeClaimedAt > (latest.homeClaimedAt ?? 0)
+        ) {
+          next.homeClaimedAt = item.homeClaimedAt
+        }
+        if (item.forceInstantiate) {
+          delete next.relocatedTo
+          next.paused = false
+          next.homeClaimedAt = Math.max(
+            now,
+            typeof item.homeClaimedAt === 'number' && Number.isFinite(item.homeClaimedAt)
+              ? item.homeClaimedAt
+              : 0,
+            (latest.homeClaimedAt ?? 0) + 1,
+          )
+        }
+        if (item.chatLevel !== undefined && isBotGrantLevel(item.chatLevel)) {
+          next.chatLevel = item.chatLevel
+        } else if (item.chatLevel === undefined) {
+          delete next.chatLevel
+        }
+        if (item.notify !== undefined) {
+          const notify = normalizeBotNotify(item.notify)
+          if (Object.values(notify).includes(false)) next.notify = notify
+          else delete next.notify
+        } else {
+          delete next.notify
+        }
+        if (item.collab !== undefined) {
+          const collab = normalizeBotCollab(item.collab)
+          collab.exceptions = collab.exceptions.filter((id) => id !== latest.id)
+          if (isDefaultBotCollab(collab)) delete next.collab
+          else next.collab = collab
+        } else {
+          delete next.collab
+        }
+        if (item.showWorkInProjects === true) {
+          next.showWorkInProjects = true
+        } else {
+          delete next.showWorkInProjects
+        }
+        const cached = this.roles.get(latest.id)
+        const disk = await this.storage.readRole(latest.id)
         const sameAsDisk =
           roleMarkdown === disk.markdown && hashRoleMarkdown(roleMarkdown) === disk.hash
         if (sameAsDisk) {
-          if (this.applyExternalRoleSnapshot(current.id, disk)) {
+          if (this.applyExternalRoleSnapshot(latest.id, disk)) {
             syncOutcome.roleChanged = true
-            const refreshed = this.bots.get(current.id)
+            const refreshed = this.bots.get(latest.id)
             if (refreshed?.roleChangedAt !== undefined) next.roleChangedAt = refreshed.roleChangedAt
           }
           await this.storage.saveBotConfig(next)
-          this.bots.set(current.id, next)
+          this.bots.set(latest.id, next)
+          syncOutcome.saved = next
           return
         }
         if (cached && disk.hash !== cached.hash) {
-          // 检测到本机 ROLE.md 存在未同步的外部编辑：保留磁盘内容不静默覆盖，仅更新其他元数据。
+          // Preserve locally edited ROLE.md on disk without silently overwriting it.
           this.deps.log(
             'warn',
-            `Skipped overwriting externally modified ROLE.md during persona sync for Bot ${current.id}`,
+            `Skipped overwriting externally modified ROLE.md during persona sync for Bot ${latest.id}`,
           )
-          if (this.applyExternalRoleSnapshot(current.id, disk)) {
+          if (this.applyExternalRoleSnapshot(latest.id, disk)) {
             syncOutcome.roleChanged = true
           }
-          const refreshed = this.bots.get(current.id)
+          const refreshed = this.bots.get(latest.id)
           if (refreshed?.roleChangedAt !== undefined) next.roleChangedAt = refreshed.roleChangedAt
           await this.storage.saveBotConfig(next)
-          this.bots.set(current.id, next)
-          syncOutcome.warning = `Preserved locally modified ROLE.md for Bot "${current.name}" (${current.id}) during config sync.`
+          this.bots.set(latest.id, next)
+          syncOutcome.saved = next
+          syncOutcome.warning = `Preserved locally modified ROLE.md for Bot "${latest.name}" (${latest.id}) during config sync.`
           return
         }
         try {
-          const savedSnapshot = await this.storage.saveRole(current.id, roleMarkdown, {
+          const savedSnapshot = await this.storage.saveRole(latest.id, roleMarkdown, {
             expectedHash: disk.hash,
           })
           next.roleChangedAt = now
           await this.storage.saveBotConfig(next)
-          this.bots.set(current.id, next)
-          this.roles.set(current.id, savedSnapshot)
+          this.bots.set(latest.id, next)
+          this.roles.set(latest.id, savedSnapshot)
           syncOutcome.roleChanged = true
+          syncOutcome.saved = next
         } catch (error) {
           if (error instanceof BotRoleConflictError) {
-            if (this.applyExternalRoleSnapshot(current.id, error.disk)) {
+            if (this.applyExternalRoleSnapshot(latest.id, error.disk)) {
               syncOutcome.roleChanged = true
             }
-            const refreshed = this.bots.get(current.id)
+            const refreshed = this.bots.get(latest.id)
             if (refreshed?.roleChangedAt !== undefined) next.roleChangedAt = refreshed.roleChangedAt
             await this.storage.saveBotConfig(next)
-            this.bots.set(current.id, next)
-            syncOutcome.warning = `Preserved locally modified ROLE.md for Bot "${current.name}" (${current.id}) during config sync.`
+            this.bots.set(latest.id, next)
+            syncOutcome.saved = next
+            syncOutcome.warning = `Preserved locally modified ROLE.md for Bot "${latest.name}" (${latest.id}) during config sync.`
             return
           }
           throw error
         }
       })
-      if (next.name !== current.name || next.handle !== current.handle) {
-        this.deps.sessions.syncBotIdentity?.(current.id, {
+      if (!syncOutcome.saved) return { status: 'skipped' }
+      const { before: prevBot, saved: next } = syncOutcome
+      if (next.name !== prevBot.name || next.handle !== prevBot.handle) {
+        this.deps.sessions.syncBotIdentity?.(prevBot.id, {
           botName: next.name,
           botHandle: next.handle,
         })
@@ -6470,13 +6507,13 @@ export class BotManager {
           this.deps.sessions.markBotContextDirty?.(sessionId)
         }
       }
-      if (current.paused !== next.paused) {
+      if (prevBot.paused !== next.paused) {
         await this.channels.syncAll()
         if (!next.paused) {
-          this.scheduleDrainForBots([current.id])
+          this.scheduleDrainForBots([prevBot.id])
         }
       }
-      await this.emitBotChanged(this.bots.get(current.id) ?? next)
+      await this.emitBotChanged(this.bots.get(prevBot.id) ?? next)
       return {
         status: 'updated',
         ...(syncOutcome.warning ? { warning: syncOutcome.warning } : {}),
@@ -7195,6 +7232,7 @@ export class BotManager {
     const mcpTarget =
       isPlainToolPermission && snapshot.permission.risk !== 'destructive'
         ? (snapshot.mcpTool ??
+          snapshot.permission.mcpTool ??
           resolveBotMcpToolTarget({
             title: snapshot.toolTitle,
             toolKind: snapshot.toolKind,
@@ -7446,16 +7484,31 @@ export class BotManager {
         if (!opt) {
           throw invalidParams(`${answer.optionId} is not an option of request ${requestId}`)
         }
+        let heldAnswer: BotWorkPermissionAnswer = answer
+        let settledOpt = opt
         if (answer.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID) {
-          await this.persistBotMcpGrantFromWorkSnapshot(tracked)
+          const persisted = await this.persistBotMcpGrantFromWorkSnapshot(tracked)
+          if (!persisted) {
+            const allowOnce = tracked.snapshot.permission.options.find(
+              (o) => o.kind === 'allow_once',
+            )
+            if (allowOnce) {
+              heldAnswer = { optionId: allowOnce.id }
+              settledOpt = allowOnce
+            }
+          }
         }
         const result: NonNullable<ToolEntry['permissionResult']> = {
-          optionId: answer.optionId,
-          kind: opt.kind,
-          ...(answer.note ? { note: answer.note } : {}),
+          optionId: settledOpt.id,
+          kind: settledOpt.kind,
+          ...(answer.note && settledOpt.note ? { note: answer.note } : {}),
           ...(device ? { device } : {}),
         }
-        this.heldAnswers.set(req.id, { requestId, answer, ...(device ? { device } : {}) })
+        this.heldAnswers.set(req.id, {
+          requestId,
+          answer: heldAnswer,
+          ...(device ? { device } : {}),
+        })
         if (tracked.state === 'escalated' && tracked.escalatedSessionId) {
           this.deps.sessions.settleBotWorkRequestEntry?.(
             tracked.escalatedSessionId,
@@ -7473,14 +7526,17 @@ export class BotManager {
       await this.persistRequests()
       this.emitRequest(req)
     }
-    if (
-      'optionId' in answer &&
-      answer.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID &&
-      tracked.targetHostId !== null
-    ) {
-      await this.persistBotMcpGrantFromWorkSnapshot(tracked)
+    let effectiveAnswer: BotWorkPermissionAnswer = answer
+    if ('optionId' in answer && answer.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID) {
+      // Persist the Bot-level MCP grant on the Home Host BEFORE forwarding so both local and
+      // remote work settlements always observe the saved grant in `this.bots` and `bot.json`.
+      const persisted = await this.persistBotMcpGrantFromWorkSnapshot(tracked)
+      if (!persisted) {
+        const allowOnce = tracked.snapshot.permission.options.find((o) => o.kind === 'allow_once')
+        if (allowOnce) effectiveAnswer = { optionId: allowOnce.id }
+      }
     }
-    return this.forwardAndSettleWorkPermissionAnswer(tracked, answer, device)
+    return this.forwardAndSettleWorkPermissionAnswer(tracked, effectiveAnswer, device)
   }
 
   /** Forwards a user's answer from an escalated `bot_work_request` card in main chat back to its work session. */
@@ -7601,10 +7657,11 @@ export class BotManager {
       if (changed) {
         req.updatedAt = this.now()
         await this.persistRequests()
-        if (bot) {
-          this.syncMainDispatchCard(bot, req)
+        const latestBot = this.bots.get(tracked.botId) ?? bot
+        if (latestBot) {
+          this.syncMainDispatchCard(latestBot, req)
           this.emitRequest(req)
-          await this.emitBotChanged(bot)
+          await this.emitBotChanged(latestBot)
         } else {
           this.emitRequest(req)
         }
@@ -8199,31 +8256,36 @@ export class BotManager {
     channelKey: string,
     patch: BotChannelBindingPatch,
   ): Promise<Bot> {
-    const bot = this.bots.get(botId)
-    if (!bot) throw notFound(`Bot ${botId} not found`)
-    const currentChannels = normalizeBotChannels(bot.channels)
-    const prev = currentChannels[channelKey] ?? { enabled: false }
-    const merged: BotChannelBinding = {
-      ...prev,
-      ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
-      ...(patch.replyMode !== undefined ? { replyMode: patch.replyMode } : {}),
-      ...(patch.replyLength !== undefined ? { replyLength: patch.replyLength } : {}),
-      ...(patch.scope !== undefined ? { scope: patch.scope } : {}),
-      ...(patch.maxLevel !== undefined ? { maxLevel: patch.maxLevel } : {}),
-      ...(patch.start ? { start: patch.start } : {}),
-      ...(patch.project ? { project: patch.project } : {}),
-    }
-    if (patch.start === null) delete merged.start
-    if (patch.project === null) delete merged.project
-    currentChannels[channelKey] = merged
-    const next: Bot = {
-      ...bot,
-      channels: normalizeBotChannels(currentChannels),
-      updatedAt: this.now(),
-    }
-    await this.writeBot(bot.id, () => this.storage.saveBotConfig(next))
-    this.bots.set(bot.id, next)
-    return next
+    if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
+    let saved: Bot | null = null
+    await this.writeBot(botId, async () => {
+      const bot = this.bots.get(botId)
+      if (!bot) throw notFound(`Bot ${botId} not found`)
+      const currentChannels = normalizeBotChannels(bot.channels)
+      const prev = currentChannels[channelKey] ?? { enabled: false }
+      const merged: BotChannelBinding = {
+        ...prev,
+        ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+        ...(patch.replyMode !== undefined ? { replyMode: patch.replyMode } : {}),
+        ...(patch.replyLength !== undefined ? { replyLength: patch.replyLength } : {}),
+        ...(patch.scope !== undefined ? { scope: patch.scope } : {}),
+        ...(patch.maxLevel !== undefined ? { maxLevel: patch.maxLevel } : {}),
+        ...(patch.start ? { start: patch.start } : {}),
+        ...(patch.project ? { project: patch.project } : {}),
+      }
+      if (patch.start === null) delete merged.start
+      if (patch.project === null) delete merged.project
+      currentChannels[channelKey] = merged
+      const next: Bot = {
+        ...bot,
+        channels: normalizeBotChannels(currentChannels),
+        updatedAt: this.now(),
+      }
+      await this.storage.saveBotConfig(next)
+      this.bots.set(bot.id, next)
+      saved = next
+    })
+    return saved!
   }
 
   /**
@@ -8460,29 +8522,40 @@ export class BotManager {
       ])
       return
     }
-    const had = bot.grants.find(
-      (item): item is Extract<BotGrant, { kind: 'ssh' }> =>
-        item.kind === 'ssh' && item.serverId === grant.serverId,
-    )
-    const next: Bot = {
-      ...bot,
-      grants: [
-        ...bot.grants.filter((item) => item.kind !== 'ssh' || item.serverId !== grant.serverId),
-        {
-          kind: 'ssh',
-          serverId: grant.serverId,
-          name: grant.name,
-          level: had ? wider(had.level, grant.level) : grant.level,
-        },
-      ],
-      updatedAt: this.now(),
+    let savedBot: Bot | null = null
+    await this.writeBot(bot.id, async () => {
+      const current = this.bots.get(bot.id)
+      if (!current) throw notFound(`Bot ${ref.botId} not found`)
+      const had = current.grants.find(
+        (item): item is Extract<BotGrant, { kind: 'ssh' }> =>
+          item.kind === 'ssh' && item.serverId === grant.serverId,
+      )
+      const next: Bot = {
+        ...current,
+        grants: [
+          ...current.grants.filter(
+            (item) => item.kind !== 'ssh' || item.serverId !== grant.serverId,
+          ),
+          {
+            kind: 'ssh',
+            serverId: grant.serverId,
+            name: grant.name,
+            level: had ? wider(had.level, grant.level) : grant.level,
+          },
+        ],
+        updatedAt: this.now(),
+      }
+      await this.storage.saveBotConfig(next)
+      this.bots.set(current.id, next)
+      savedBot = next
+    })
+    if (savedBot) {
+      const changed: Bot = savedBot
+      for (const chatSession of this.openChatSessions(changed)) {
+        this.deps.sessions.markBotContextDirty?.(chatSession)
+      }
+      await this.emitBotChanged(this.bots.get(bot.id) ?? changed)
     }
-    this.bots.set(bot.id, next)
-    await this.persistBot(bot.id)
-    for (const chatSession of this.openChatSessions(next)) {
-      this.deps.sessions.markBotContextDirty?.(chatSession)
-    }
-    await this.emitBotChanged(next)
   }
 
   /** Checks synchronously whether this Bot currently holds a persistent MCP tool grant. */
@@ -8495,72 +8568,112 @@ export class BotManager {
   /** Persists a concrete Bot-scoped MCP tool grant after explicit user approval. */
   async grantMcpTool(botId: string, server: string, tool: string): Promise<boolean> {
     await this.load()
-    const bot = this.bots.get(botId)
-    if (!bot) return false
     const cleanServer = server.trim()
     const cleanTool = tool.trim()
     if (!cleanServer || !cleanTool) {
       throw invalidParams('MCP server and tool name are required.')
     }
-    if (hasBotMcpToolGrant(bot.grants, cleanServer, cleanTool)) return true
-    const nextGrants = addBotMcpToolGrant(bot.grants, {
-      server: cleanServer,
-      tool: cleanTool,
-      grantedAt: this.now(),
+    let found = false
+    let changedBot: Bot | null = null
+    await this.writeBot(botId, async () => {
+      const current = this.bots.get(botId)
+      if (!current) return
+      found = true
+      if (hasBotMcpToolGrant(current.grants, cleanServer, cleanTool)) return
+      const nextGrants = addBotMcpToolGrant(current.grants, {
+        server: cleanServer,
+        tool: cleanTool,
+        grantedAt: this.now(),
+      })
+      if (nextGrants.length > BOT_MAX_GRANTS) {
+        throw invalidParams(`A Bot can hold at most ${BOT_MAX_GRANTS} grants.`)
+      }
+      const next: Bot = {
+        ...current,
+        grants: nextGrants,
+        updatedAt: this.now(),
+      }
+      await this.storage.saveBotConfig(next)
+      this.bots.set(current.id, next)
+      changedBot = next
     })
-    if (nextGrants.length > BOT_MAX_GRANTS) {
-      throw invalidParams(`A Bot can hold at most ${BOT_MAX_GRANTS} grants.`)
+    if (!found) return false
+    if (changedBot) {
+      const updated: Bot = changedBot
+      for (const chatSession of this.openChatSessions(updated)) {
+        this.deps.sessions.markBotContextDirty?.(chatSession)
+      }
+      void this.deps.sessions.dropPreparedForBot?.(botId).catch(() => {})
+      await this.emitBotChanged(this.bots.get(botId) ?? updated)
     }
-    const next: Bot = {
-      ...bot,
-      grants: nextGrants,
-      updatedAt: this.now(),
-    }
-    await this.writeBot(bot.id, () => this.storage.saveBotConfig(next))
-    this.bots.set(bot.id, next)
-    for (const chatSession of this.openChatSessions(next)) {
-      this.deps.sessions.markBotContextDirty?.(chatSession)
-    }
-    await this.emitBotChanged(next)
     return true
   }
 
   /** Revokes a persisted Bot-scoped MCP tool grant immediately across open and future sessions. */
   async revokeMcpToolGrant(botId: string, server: string, tool: string): Promise<boolean> {
     await this.load()
-    const bot = this.bots.get(botId)
-    if (!bot) throw notFound(`Bot ${botId} not found`)
-    if (!hasBotMcpToolGrant(bot.grants, server, tool)) return false
-    const next: Bot = {
-      ...bot,
-      grants: removeBotMcpToolGrant(bot.grants, server, tool),
-      updatedAt: this.now(),
-    }
-    await this.writeBot(bot.id, () => this.storage.saveBotConfig(next))
-    this.bots.set(bot.id, next)
-    for (const chatSession of this.openChatSessions(next)) {
+    let found = false
+    let changedBot: Bot | null = null
+    await this.writeBot(botId, async () => {
+      const current = this.bots.get(botId)
+      if (!current) return
+      found = true
+      if (!hasBotMcpToolGrant(current.grants, server, tool)) return
+      const next: Bot = {
+        ...current,
+        grants: removeBotMcpToolGrant(current.grants, server, tool),
+        updatedAt: this.now(),
+      }
+      await this.storage.saveBotConfig(next)
+      this.bots.set(current.id, next)
+      changedBot = next
+    })
+    if (!found) throw notFound(`Bot ${botId} not found`)
+    if (!changedBot) return false
+    const updated: Bot = changedBot
+    for (const chatSession of this.openChatSessions(updated)) {
       this.deps.sessions.markBotContextDirty?.(chatSession)
     }
-    await this.emitBotChanged(next)
+    void this.deps.sessions.dropPreparedForBot?.(botId).catch(() => {})
+    await this.emitBotChanged(this.bots.get(botId) ?? updated)
     return true
   }
 
   /** Persists a Bot MCP tool grant identified on an escalated work permission snapshot. */
-  private async persistBotMcpGrantFromWorkSnapshot(tracked: TrackedWorkPermission): Promise<void> {
+  private async persistBotMcpGrantFromWorkSnapshot(
+    tracked: TrackedWorkPermission,
+  ): Promise<boolean> {
     const target =
       tracked.snapshot.mcpTool ??
+      tracked.snapshot.permission.mcpTool ??
       resolveBotMcpToolTarget({
         title: tracked.snapshot.toolTitle,
         toolKind: tracked.snapshot.toolKind,
         rawInput: tracked.snapshot.rawInput,
       })
-    if (!target) return
-    await this.grantMcpTool(tracked.botId, target.server, target.tool).catch((error: unknown) => {
+    if (!target) {
+      this.deps.log(
+        'warn',
+        `Could not resolve concrete MCP tool target for Bot ${tracked.botId} work permission ${tracked.snapshot.requestId} (${tracked.snapshot.toolTitle})`,
+      )
+      return false
+    }
+    try {
+      const granted = await this.grantMcpTool(tracked.botId, target.server, target.tool)
+      if (!granted) {
+        this.deps.log(
+          'warn',
+          `Could not persist Bot MCP tool grant ${target.server} · ${target.tool} for Bot ${tracked.botId}: Bot was not found`,
+        )
+      }
+      return granted
+    } catch (error: unknown) {
       this.deps.log(
         'warn',
         `Could not persist Bot MCP tool grant ${target.server} · ${target.tool} for Bot ${tracked.botId}: ${String(error)}`,
       )
-    })
+      return false
+    }
   }
 
   private applyRemoteTargets(
@@ -10428,35 +10541,43 @@ export class BotManager {
           .map((p) => normalizeBotProjectPath(p, host.platform))
           .filter((k) => k.length > 0),
       )
-      let had: BotGrant | undefined
-      for (const g of bot.grants) {
-        if (g.kind !== 'folder' || g.hostId !== host.hostId) continue
-        const candidates = await this.targetPaths(host.hostId, g.path)
-        if (candidates.some((c) => folderKeys.has(normalizeBotProjectPath(c, host.platform)))) {
-          had = g
-          break
+      let savedBot: Bot | null = null
+      await this.writeBot(bot.id, async () => {
+        const current = this.bots.get(bot.id) ?? bot
+        let had: BotGrant | undefined
+        for (const g of current.grants) {
+          if (g.kind !== 'folder' || g.hostId !== host.hostId) continue
+          const candidates = await this.targetPaths(host.hostId, g.path)
+          if (candidates.some((c) => folderKeys.has(normalizeBotProjectPath(c, host.platform)))) {
+            had = g
+            break
+          }
         }
+        const grant: BotGrant = {
+          kind: 'folder',
+          hostId: host.hostId,
+          hostName: host.name,
+          path: folder.path,
+          name: folder.name,
+          level:
+            had && isBotPlaceGrant(had) && grantLevelRank(had.level) > grantLevelRank(level)
+              ? had.level
+              : level,
+        }
+        const grants = normalizeBotGrants([...current.grants.filter((g) => g !== had), grant])
+        this.assertSafeAuthorizedHostFolders(authorizedHostsFromGrants(grants))
+        const next: Bot = { ...current, grants, updatedAt: this.now() }
+        await this.storage.saveBotConfig(next)
+        this.bots.set(current.id, next)
+        savedBot = next
+      })
+      if (savedBot) {
+        const changed: Bot = savedBot
+        for (const sessionId of this.openChatSessions(changed)) {
+          this.deps.sessions.markBotContextDirty?.(sessionId)
+        }
+        await this.emitBotChanged(this.bots.get(bot.id) ?? changed)
       }
-      const grant: BotGrant = {
-        kind: 'folder',
-        hostId: host.hostId,
-        hostName: host.name,
-        path: folder.path,
-        name: folder.name,
-        level:
-          had && isBotPlaceGrant(had) && grantLevelRank(had.level) > grantLevelRank(level)
-            ? had.level
-            : level,
-      }
-      const grants = normalizeBotGrants([...bot.grants.filter((g) => g !== had), grant])
-      this.assertSafeAuthorizedHostFolders(authorizedHostsFromGrants(grants))
-      const next: Bot = { ...bot, grants, updatedAt: this.now() }
-      await this.writeBot(bot.id, () => this.storage.saveBotConfig(next))
-      this.bots.set(bot.id, next)
-      for (const sessionId of this.openChatSessions(next)) {
-        this.deps.sessions.markBotContextDirty?.(sessionId)
-      }
-      await this.emitBotChanged(next)
       return
     }
     if (params.oneDispatch) return
@@ -16837,16 +16958,21 @@ export class BotManager {
     botId: string,
     change: (hooks: BotWebhook[]) => BotWebhook[],
   ): Promise<BotView> {
-    const current = this.bots.get(botId)
-    if (!current) throw notFound(`Bot ${botId} not found`)
-    const webhooks = change(current.webhooks ?? [])
-    const next: Bot = { ...current, updatedAt: this.now() }
-    if (webhooks.length > 0) next.webhooks = webhooks
-    else delete next.webhooks
-    await this.writeBot(botId, () => this.storage.saveBotConfig(next))
-    this.bots.set(botId, next)
+    if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
+    let saved: Bot | null = null
+    await this.writeBot(botId, async () => {
+      const current = this.bots.get(botId)
+      if (!current) throw notFound(`Bot ${botId} not found`)
+      const webhooks = change(current.webhooks ?? [])
+      const next: Bot = { ...current, updatedAt: this.now() }
+      if (webhooks.length > 0) next.webhooks = webhooks
+      else delete next.webhooks
+      await this.storage.saveBotConfig(next)
+      this.bots.set(botId, next)
+      saved = next
+    })
     this.deps.webhooks?.changed()
-    return this.emitBotChanged(next)
+    return this.emitBotChanged(this.bots.get(botId) ?? saved!)
   }
 
   private forgetWebhookSecret(entryId: string): void {
@@ -23701,6 +23827,7 @@ function remoteToolEntryToSnapshot(
     permission,
     reason,
     requiresUser,
+    ...(permission.mcpTool ? { mcpTool: permission.mcpTool } : {}),
   }
 }
 

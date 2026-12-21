@@ -12655,7 +12655,10 @@ export class SessionManager {
   ): Promise<NonNullable<ToolEntry['permissionResult']>> {
     const live = this.live.get(sessionId)
     const toolEntryId = live?.permissions.get(requestId)?.toolEntryId ?? null
-    await this.respond(sessionId, requestId, answer, device)
+    const remoteBotMcpPersisted = live?.record.bot?.homeHostId != null
+    await this.respond(sessionId, requestId, answer, device, undefined, {
+      remoteBotMcpPersisted,
+    })
     const entry = toolEntryId ? this.live.get(sessionId)?.thread.byId[toolEntryId] : undefined
     if (entry?.kind === 'tool' && entry.permissionResult) return entry.permissionResult
     if ('optionId' in answer) {
@@ -44418,6 +44421,10 @@ export class SessionManager {
         live.record.origin === 'bot_work' ||
         live.record.origin === 'routine'),
     )
+    // Only the Bot's Home Host owns persistent MCP tool grants in `bot.json`. A worker host running
+    // a remote-dispatched `bot_work` session (`homeHostId != null`) must never read or write a
+    // local/replica Bot with the same ID.
+    const isLocalBotOwner = Boolean(live.record.bot && live.record.bot.homeHostId == null)
     // Bot-level persistent MCP tool grant check (#4605): checks live Bot grants before prompting
     // across open/new sessions and agent switches. Elicitations, opaque code-exec, and destructive
     // requests are never auto-approved.
@@ -44443,7 +44450,12 @@ export class SessionManager {
       live.record.bot &&
       request.risk !== 'destructive' &&
       (ownerDirectRelaxedBotMcp ||
-        this.deps.botHasMcpToolGrant?.(live.record.bot.botId, botMcpTool.server, botMcpTool.tool))
+        (isLocalBotOwner &&
+          this.deps.botHasMcpToolGrant?.(
+            live.record.bot.botId,
+            botMcpTool.server,
+            botMcpTool.tool,
+          )))
     ) {
       const allowOnce = request.options.find((option) => option.kind === 'allow_once')
       if (allowOnce) {
@@ -44598,6 +44610,7 @@ export class SessionManager {
       botMcpTool && live.record.bot && computedRisk !== 'destructive'
         ? (request.options.find((option) => option.kind === 'allow_once') ?? null)
         : null
+    const offerBotMcpAllow = Boolean(botMcpTool && live.record.bot && allowOnceForBotMcp)
     if (botMcpTool && live.record.bot && allowOnceForBotMcp) {
       const botMcpOption: PermissionOption = {
         id: KETTU_ALLOW_BOT_MCP_OPTION_ID,
@@ -44608,7 +44621,13 @@ export class SessionManager {
           tool: botMcpTool.tool,
         }),
       }
-      const nextOptions = [...options]
+      // Drop persistent harness-side `allow_always` options on Bot MCP requests so persistent
+      // authorization always routes through Kettu's revocable Bot grants instead of writing
+      // unrevocable rules to external agent config files.
+      const harness = harnessOf(live.record.agentId)
+      const nextOptions = options.filter(
+        (option) => !isPersistentHarnessAlwaysOption(harness, option),
+      )
       const allowIdx = nextOptions.findIndex((option) => option.kind === 'allow_once')
       if (allowIdx >= 0) nextOptions.splice(allowIdx + 1, 0, botMcpOption)
       else nextOptions.unshift(botMcpOption)
@@ -44676,6 +44695,9 @@ export class SessionManager {
               ...(request.risk ? { risk: request.risk } : {}),
               ...(request.reason ? { reason: request.reason } : {}),
               ...(request.autoReview ? { autoReview: request.autoReview } : {}),
+              ...(offerBotMcpAllow && botMcpTool
+                ? { mcpTool: { server: botMcpTool.server, tool: botMcpTool.tool } }
+                : {}),
             },
             permissionResult: null,
             ...(request.autoReview ? { autoReview: request.autoReview } : {}),
@@ -45020,6 +45042,7 @@ export class SessionManager {
       { optionId: string; note?: string } | { answers: QuestionAnswer[] } | { values: FormValues },
     device?: FromDevice,
     relayed?: PermissionRelay,
+    options?: { remoteBotMcpPersisted?: boolean },
   ): void | Promise<void> {
     this.recordOf(sessionId)
     const live = this.live.get(sessionId)
@@ -45157,43 +45180,71 @@ export class SessionManager {
           this.touch(live.id)
         })
     }
-    if (botMcpAllow && this.deps.grantBotMcpTool) {
+    if (botMcpAllow) {
       const { botId, server, tool, allowOnceId } = botMcpAllow
-      return this.deps
-        .grantBotMcpTool(botId, server, tool)
-        .then(
-          () => undefined,
-          (error: unknown) => {
-            this.deps.diagnostics.log(
-              'warn',
-              `Session ${live.id} could not persist Bot MCP tool grant ${server} · ${tool} for ${botId}: ${agentError(error).message}`,
-            )
-            // Reflect truthfully on the folded card that only this single request was allowed.
-            if (this.live.get(live.id) === live) {
-              this.emit(live, [
-                {
-                  op: 'entry.update',
-                  id: pending.toolEntryId,
-                  changes: {
-                    permissionResult: {
-                      ...result,
-                      optionId: allowOnceId,
-                      kind: 'allow_once',
-                    },
-                  },
+      const rollbackToAllowOnce = (): void => {
+        // Reflect truthfully on the folded card that only this single request was allowed.
+        if (this.live.get(live.id) === live) {
+          this.emit(live, [
+            {
+              op: 'entry.update',
+              id: pending.toolEntryId,
+              changes: {
+                permissionResult: {
+                  ...result,
+                  optionId: allowOnceId,
+                  kind: 'allow_once',
                 },
-              ])
-            }
-          },
+              },
+            },
+          ])
+        }
+      }
+      if (live.record.bot?.homeHostId != null) {
+        // A remote worker host never writes Bot grants into a local/replica Bot; Home Host owns
+        // `bot.json` and persists before calling `sessions.toolRespondPermission` (`respondFromBot`).
+        if (!options?.remoteBotMcpPersisted) {
+          this.deps.diagnostics.log(
+            'warn',
+            `Session ${live.id} could not persist Bot MCP tool grant ${server} · ${tool} for remote Bot ${botId}: answer did not originate from the Bot's Home Host`,
+          )
+          rollbackToAllowOnce()
+        }
+      } else if (!this.deps.grantBotMcpTool) {
+        this.deps.diagnostics.log(
+          'warn',
+          `Session ${live.id} could not persist Bot MCP tool grant ${server} · ${tool} for ${botId}: Bot grant store is unavailable`,
         )
-        .finally(() => {
-          pending.answer(given)
-          if (pending.outsideTurn) this.afterAnswer(live)
-          if (live.pendingInterSession.length > 0 && this.blockingWaitingCount(live) === 0) {
-            this.scheduleInterSessionDelivery(live, true)
-          }
-          this.touch(live.id)
-        })
+        rollbackToAllowOnce()
+      } else {
+        return Promise.resolve(this.deps.grantBotMcpTool(botId, server, tool))
+          .then(
+            (granted) => {
+              if (granted === false) {
+                this.deps.diagnostics.log(
+                  'warn',
+                  `Session ${live.id} could not persist Bot MCP tool grant ${server} · ${tool} for ${botId}: Bot was not found`,
+                )
+                rollbackToAllowOnce()
+              }
+            },
+            (error: unknown) => {
+              this.deps.diagnostics.log(
+                'warn',
+                `Session ${live.id} could not persist Bot MCP tool grant ${server} · ${tool} for ${botId}: ${agentError(error).message}`,
+              )
+              rollbackToAllowOnce()
+            },
+          )
+          .finally(() => {
+            pending.answer(given)
+            if (pending.outsideTurn) this.afterAnswer(live)
+            if (live.pendingInterSession.length > 0 && this.blockingWaitingCount(live) === 0) {
+              this.scheduleInterSessionDelivery(live, true)
+            }
+            this.touch(live.id)
+          })
+      }
     }
     pending.answer(given)
     if (pending.outsideTurn) this.afterAnswer(live)
@@ -55631,6 +55682,22 @@ export function sameSummaryValue(a: unknown, b: unknown): boolean {
     countB++
   }
   return countA === countB
+}
+
+/**
+ * Harness-managed persistent `allow_always` options that write outside Kettu's revocable Bot
+ * grants (e.g. Claude Code `.claude/settings.local.json`, Codex persistent approval store,
+ * OpenCode persistent permission rules, Cline auto-approve rules). Stripped on Bot MCP prompts
+ * where Kettu offers its own revocable Bot-scoped `KETTU_ALLOW_BOT_MCP_OPTION_ID`.
+ */
+function isPersistentHarnessAlwaysOption(harness: HarnessId, option: PermissionOption): boolean {
+  if (option.kind !== 'allow_always') return false
+  return (
+    (harness === 'claude-code' && option.id === 'allow-with-updates') ||
+    (harness === 'codex' && option.id === 'allow_always') ||
+    (harness === 'opencode' && option.id === 'allow-always') ||
+    (harness === 'cline' && option.id === 'allow-always')
+  )
 }
 
 /**

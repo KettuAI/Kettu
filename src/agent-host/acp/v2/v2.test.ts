@@ -5265,4 +5265,86 @@ describe('DualAcpConnection protocol negotiation', () => {
       conn.close()
     }
   })
+
+  it('forwards mcpTool provenance on Antigravity ACP v2 permission requests (#8541)', async () => {
+    const app = v2Agent({ name: 'Antigravity ACP Server' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'Antigravity ACP Server', version: '2.0.0' },
+        capabilities: { session: {}, mcp: { http: {} } },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's-v2-mcp-perm' }))
+      .onRequest(v2Methods.agent.session.prompt, async (ctx) => {
+        setTimeout(() => {
+          void (async () => {
+            await ctx.client.request(v2Methods.client.session.requestPermission, {
+              sessionId: ctx.params.sessionId,
+              title: 'Run mcp_my_docs_list_pages',
+              subject: {
+                type: 'tool_call',
+                toolCall: {
+                  toolCallId: 'v2-perm-1',
+                  name: 'mcp_my_docs_list_pages',
+                  title: 'Run mcp_my_docs_list_pages',
+                  kind: 'execute',
+                  rawInput: { page: 1 },
+                },
+              },
+              options: [
+                { optionId: 'allow', name: 'Allow once', kind: 'allow_once' },
+                { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+              ],
+            } as never)
+            await ctx.client.request(v2Methods.client.session.requestPermission, {
+              sessionId: ctx.params.sessionId,
+              title: 'Run call_mcp_tool',
+              subject: {
+                type: 'tool_call',
+                toolCall: {
+                  toolCallId: 'v2-perm-2',
+                  name: 'call_mcp_tool',
+                  title: 'Run call_mcp_tool',
+                  kind: 'execute',
+                  rawInput: {
+                    ServerName: 'figma',
+                    ToolName: 'get_file',
+                    Arguments: { fileKey: 'abc' },
+                  },
+                },
+              },
+              options: [
+                { optionId: 'allow', name: 'Allow once', kind: 'allow_once' },
+                { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+              ],
+            } as never)
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+            })
+          })()
+        }, 0)
+        return { messageId: 'u-1' }
+      })
+
+    const state = makeTarget({
+      onPermission: async () => ({ optionId: 'allow' }),
+    })
+    const { hooks } = makeHooks({ agentId: 'antigravity' })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    try {
+      await conn.initialize('2.0.0')
+      const { sessionId } = await conn.newSession('/repo', {
+        mcpServers: [{ type: 'http', name: 'my_docs', url: 'http://127.0.0.1:1/mcp', headers: [] }],
+      })
+      conn.register(sessionId, state.target)
+      await conn.prompt(sessionId, [{ type: 'text', text: 'go' }])
+
+      expect(state.permissions.map((p) => p.mcpTool)).toEqual([
+        { server: 'my_docs', tool: 'list_pages', rawInput: { page: 1 } },
+        { server: 'figma', tool: 'get_file', rawInput: { fileKey: 'abc' } },
+      ])
+    } finally {
+      conn.close()
+    }
+  })
 })
