@@ -361,4 +361,45 @@ describe('resolvePreviewColors and resolveThemeColors (#8070)', () => {
       expect(fromUndefined[token]).toBe(LIGHT_BUILTIN[token])
     }
   })
+
+  it('derives promoted renderer and area tokens from base palette tokens when omitted (#8591)', () => {
+    const paletteOnly: ThemeColors = {
+      'bg-app': '#eceff4',
+      'bg-surface': '#eceff4',
+      'bg-subtle': '#d8dee9',
+      'bg-code-block': '#e5e9f0',
+      'text-primary': '#2e3440',
+      'text-tertiary': '#4c566a',
+      attention: '#9a5641',
+      'attention-dot': '#d08770',
+      info: '#42638c',
+      warning: '#816424',
+      danger: '#9e444e',
+      success: '#576f41',
+      merged: '#6f4d69',
+      'ansi-blue': '#42638c',
+      'ansi-cyan': '#456f6f',
+      'ansi-magenta': '#6f4d69',
+    }
+    const resolved = resolveThemeColors(paletteOnly, LIGHT_BUILTIN)
+    expect(resolved['limit-ok']).toBe('#42638c')
+    expect(resolved['limit-warn']).toBe('#816424')
+    expect(resolved['limit-bad']).toBe('#9e444e')
+    expect(resolved['diff-bg']).toBe('#e5e9f0')
+    expect(resolved['diff-modified']).toBe('#9a5641')
+    expect(resolved['diff-gutter-fg']).toBe('#4c566a')
+    expect(resolved['diff-separator-bg']).toBe('#d8dee9')
+    expect(resolved['terminal-match-fg']).toBe('#2e3440')
+    expect(resolved['terminal-match-active']).toBe('#9a5641')
+    expect(resolved['terminal-match-active-fg']).toBe('#eceff4')
+    expect(resolved['diagram-node-bg']).toBe('#eceff4')
+    expect(resolved['diagram-cluster-bg']).toBe('#d8dee9')
+    expect(resolved['tray-ink']).toBe('#2e3440')
+    expect(resolved['tray-accent']).toBe('#9a5641')
+    expect(resolved['kind-web']).toBe('#456f6f')
+    expect(resolved['kind-document']).toBe('#42638c')
+    expect(resolved['bot-avatar-fox-paper']).toBe('#d08770')
+    expect(resolved['pane-asks']).toBe('#6f4d69')
+    expect(resolved['composer-ultra-text']).toBe('#6f4d69')
+  })
 })

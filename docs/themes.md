@@ -11,8 +11,10 @@ This reference documents the tokens and stable DOM selectors exposed by the Kett
 - **User font sizes stay user-owned**: Base prose size (`--prose-size`, `--thread-prose-size`) and base code size (`--text-code`, `--code-size`, `--code-size-offset`) are controlled exclusively by Settings > Appearance. Themes only adjust type-scale ratios, line heights, letter spacing, and font weights; switching themes never changes the user's chosen text size or code font size.
 - **Reduce motion wins over themes**: When the operating system enables `prefers-reduced-motion: reduce` or the user sets Settings > Appearance > Reduce motion to `always`, Kettu forces `--motion-scale: 0` and `--motion-none: on` with `!important` and disables JavaScript-driven transitions and animations.
 - **Reduce transparency wins over themes**: When the operating system enables `prefers-reduced-transparency: reduce`, Kettu forces every `--blur-*` token to `0px`, disables `backdrop-filter`, and flattens translucent sidebar, popover, and dialog backgrounds to opaque colors.
-- **Brand marks stay outside themes**: Kettu's app mark (`--app-mark`, `--app-mark-tile`) and each agent's brand colors (`--brand-*`) are intentionally excluded from `THEME_TOKENS` and `THEME_VALUE_TOKENS`.
-- **Component slots fall back to the theme palette**: Every component-slot color token defaults to the semantic palette token it derives from, so themes that only define base palette tokens stay cohesive automatically.
+- **Brand marks stay outside themes**: Kettu's app mark (`--app-mark`, `--app-mark-tile`, `--kettu-tile`) and each agent's brand colors (`--brand-*`) are intentionally excluded from `THEME_TOKENS` and `THEME_VALUE_TOKENS`.
+- **All other interface colors derive from theme tokens**: Every other custom property in `tokens.css` is either a documented token in `THEME_TOKENS` / `THEME_VALUE_TOKENS` or derived from one via `color-mix()` or relative colors (`rgb(from ...)` / `oklch(from ...)`), enforced by `pnpm lint`. Palette-only themes therefore theme the whole interface cohesively without specifying every area token.
+- **Component slots fall back to the theme palette**: Every component-slot and area color token defaults to the semantic palette token it derives from, so themes that only define base palette tokens stay cohesive automatically.
+- **Mobile client compatibility**: Mobile clients ignore desktop/web-specific color tokens they do not consume (such as menu bar tray panel, embedded renderer, onboarding, or desktop pane tokens) and fall back to each platform's built-in colors.
 
 ## Non-Color Value Tokens
 
@@ -247,6 +249,132 @@ Each component slot exposes both non-color geometry tokens (`THEME_VALUE_TOKENS`
   - `status-dot-halo` (`length`, `0..8`, default `3`)
 - **Color tokens**: `status-dot-running` (`control-on`), `status-dot-active` (`send`), `status-dot-waiting` (`attention-dot`), `status-dot-done` (`success`), `status-dot-error` (`danger`), `status-dot-warning` (`warning`), `status-dot-idle` (`border-strong`), `status-dot-live` (`success`), `status-dot-unread` (`control-on`).
 - **Selectors**: `[data-kettu-slot="status-dot"]` with `[data-status]` where applicable (`running`, `active`, `waiting`, `done`, `error`, `warning`, `idle`, `live`, `unread`).
+
+## Extended Color Tokens (Embedded Renderers and Interface Areas)
+
+All color tokens live in `THEME_TOKENS` (`src/shared/themes.ts`) with light and dark defaults in `src/renderer/src/styles/tokens.css`. Every token below has a palette fallback or `color-mix()` derivation when omitted by a palette-only theme, so themes do not need to define these unless they want finer control. Mobile clients ignore newly added tokens they do not map and fall back to each platform's built-in values.
+
+### Embedded Renderers
+
+#### Terminal Search and Scrollbar
+
+Mapped in `src/renderer/src/features/terminal/xterm-registry.ts` and `terminal-search.ts` alongside `terminal-background`, `terminal-foreground`, `terminal-cursor`, `terminal-selection`, and `ansi-*`.
+
+| Token                         | Light Default      | Dark Default             | Palette Fallback when Omitted                                            |
+| ----------------------------- | ------------------ | ------------------------ | ------------------------------------------------------------------------ |
+| `terminal-selection-inactive` | `rgb(0 0 0 / 10%)` | `rgb(255 255 255 / 12%)` | `color-mix(in srgb, var(--terminal-selection) 45%, transparent)`         |
+| `terminal-scrollbar`          | `rgb(0 0 0 / 16%)` | `rgb(255 255 255 / 18%)` | `color-mix(in srgb, var(--terminal-foreground) 18%, transparent)`        |
+| `terminal-scrollbar-hover`    | `rgb(0 0 0 / 32%)` | `rgb(255 255 255 / 34%)` | `color-mix(in srgb, var(--terminal-foreground) 34%, transparent)`        |
+| `terminal-scrollbar-active`   | `rgb(0 0 0 / 46%)` | `rgb(255 255 255 / 48%)` | `color-mix(in srgb, var(--terminal-foreground) 48%, transparent)`        |
+| `terminal-match`              | `#fde68a`          | `#5c4814`                | `color-mix(in srgb, var(--ansi-yellow) 28%, var(--terminal-background))` |
+| `terminal-match-fg`           | `#1c1917`          | `#fef3c7`                | `text-primary`                                                           |
+| `terminal-match-active`       | `#f2581b`          | `#ff6a2b`                | `control-on`                                                             |
+| `terminal-match-active-fg`    | `#ffffff`          | `#111113`                | `terminal-background`                                                    |
+
+#### Mermaid Diagrams
+
+Mapped in `src/renderer/src/features/session/markdown/mermaid-render.ts`.
+
+| Token                    | Light Default | Dark Default | Palette Fallback when Omitted                                  |
+| ------------------------ | ------------- | ------------ | -------------------------------------------------------------- |
+| `diagram-node-bg`        | `#ffffff`     | `#202026`    | `bg-surface`                                                   |
+| `diagram-node-border`    | `#d5dae3`     | `#34363f`    | `border-default`                                               |
+| `diagram-primary-bg`     | `#eef4fe`     | `#1b2538`    | `color-mix(in srgb, var(--control-on) 12%, var(--bg-surface))` |
+| `diagram-primary-border` | `#adc9f7`     | `#324d78`    | `color-mix(in srgb, var(--control-on) 38%, var(--bg-surface))` |
+| `diagram-primary-ink`    | `#164999`     | `#9bc0fb`    | `text-primary`                                                 |
+| `diagram-cluster-bg`     | `#f7f8fa`     | `#1a1b20`    | `bg-subtle`                                                    |
+| `diagram-edge`           | `#9ca5b4`     | `#626977`    | `border-strong`                                                |
+| `diagram-label-bg`       | `#ffffff`     | `#141416`    | `bg-app`                                                       |
+
+#### Diff Viewer Overrides
+
+Mapped to `@pierre/diffs` (`--diffs-*`) in `src/renderer/src/styles/globals.css` alongside `code-success`, `code-danger`, `diff-add`, `diff-add-word`, `diff-del`, and `diff-del-word` (the four `--diff-add*` / `--diff-del*` line and word tints now also re-derive from `code-success` and `code-danger` when omitted by an installed theme).
+
+| Token               | Light Default           | Dark Default            | Palette Fallback when Omitted      |
+| ------------------- | ----------------------- | ----------------------- | ---------------------------------- |
+| `diff-bg`           | `var(--bg-code-block)`  | `var(--bg-code-block)`  | `bg-code-block`                    |
+| `diff-modified`     | `#009fff`               | `#69b1ff`               | `control-on`                       |
+| `diff-gutter-fg`    | `var(--syntax-comment)` | `var(--syntax-comment)` | `syntax-comment` (`text-tertiary`) |
+| `diff-separator-bg` | `var(--bg-subtle)`      | `var(--bg-subtle)`      | `bg-subtle`                        |
+| `diff-selection-bg` | `var(--selection)`      | `var(--selection)`      | `selection`                        |
+
+#### Document and Word Preview
+
+Mapped in `src/renderer/src/features/files/word-document.css`, PDF/sheet previews, and the artifact canvas.
+
+| Token          | Light Default         | Dark Default            | Palette Fallback when Omitted                                                                                                |
+| -------------- | --------------------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `canvas`       | `#ffffff`             | `#ffffff`               | Built-in paper (`#ffffff` unless explicitly overridden)                                                                      |
+| `canvas-ink`   | `#000000`             | `#000000`               | Built-in ink (`#000000` unless explicitly overridden)                                                                        |
+| `comment-mark` | `rgb(0 96 226 / 14%)` | `rgb(91 154 255 / 22%)` | `light-dark(color-mix(in srgb, var(--control-on) 14%, transparent), color-mix(in srgb, var(--control-on) 22%, transparent))` |
+
+### Interface Areas
+
+#### Menu Bar Tray Panel
+
+Derived tray surfaces (`--tray-sheet`, hover/press states, hairlines, skeleton steps, and tooltips) follow these tokens automatically.
+
+| Token           | Light Default | Dark Default | Palette Fallback when Omitted                                                                |
+| --------------- | ------------- | ------------ | -------------------------------------------------------------------------------------------- |
+| `tray-tile-bg`  | `#f3f6fa`     | `#212124`    | `light-dark(color-mix(in srgb, var(--bg-subtle) 65%, var(--bg-surface)), var(--bg-surface))` |
+| `tray-ink`      | `#141a33`     | `#f4f4f5`    | `text-primary`                                                                               |
+| `tray-accent`   | `#2f6fe4`     | `#6b9bff`    | `control-on`                                                                                 |
+| `tray-fox`      | `#f2581b`     | `#ff6b2c`    | `send`                                                                                       |
+| `tray-pos`      | `#1f9d63`     | `#3fbf86`    | `success`                                                                                    |
+| `tray-danger`   | `#d8423b`     | `#f06e67`    | `danger`                                                                                     |
+| `tray-warn-ink` | `#b4690e`     | `#fbbf24`    | `warning`                                                                                    |
+
+#### Artifact Kinds
+
+Each kind's `-tint` and `-glow` variables derive automatically from its primary kind token.
+
+| Token           | Light Default | Dark Default | Palette Fallback when Omitted |
+| --------------- | ------------- | ------------ | ----------------------------- |
+| `kind-web`      | `#2d6e7e`     | `#6cc0d2`    | `ansi-cyan`                   |
+| `kind-canvas`   | `#7653c9`     | `#a88beb`    | `ansi-magenta`                |
+| `kind-document` | `#2f6bd1`     | `#7fa9f2`    | `ansi-blue`                   |
+| `kind-slides`   | `#c65a14`     | `#f2a066`    | `attention`                   |
+| `kind-sheet`    | `#1f7a4d`     | `#74cf9c`    | `success`                     |
+
+#### Bot Avatar Palettes
+
+Each palette's `-bg` and `-fg` backing/monogram tokens derive automatically from its `-paper` token.
+
+| Token                     | Default   | Palette Fallback when Omitted |
+| ------------------------- | --------- | ----------------------------- |
+| `bot-avatar-fox-paper`    | `#fa5615` | `attention-dot`               |
+| `bot-avatar-slate-paper`  | `#5d6e84` | `text-tertiary`               |
+| `bot-avatar-sage-paper`   | `#2e9e64` | `ansi-green`                  |
+| `bot-avatar-indigo-paper` | `#4f5be6` | `ansi-blue`                   |
+| `bot-avatar-amber-paper`  | `#f2a516` | `ansi-yellow`                 |
+| `bot-avatar-rose-paper`   | `#e8457a` | `ansi-red`                    |
+| `bot-avatar-cyan-paper`   | `#169cb8` | `ansi-cyan`                   |
+| `bot-avatar-plum-paper`   | `#9455d0` | `ansi-magenta`                |
+
+#### Agent Accent Dots and Project Icons
+
+| Group               | Tokens                                                                                                                                                                        | Palette Fallbacks when Omitted                                                                                                |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Agent accent dots   | `agent-teal`, `agent-violet`, `agent-amber`, `agent-rose`, `agent-green`, `agent-slate`                                                                                       | `ansi-cyan`, `ansi-magenta`, `warning`, `danger`, `success`, `text-tertiary`                                                  |
+| Project icon colors | `project-icon-red`, `project-icon-orange`, `project-icon-yellow`, `project-icon-green`, `project-icon-blue`, `project-icon-purple`, `project-icon-pink`, `project-icon-slate` | `ansi-red`, `attention-dot`, `ansi-yellow`, `ansi-green`, `ansi-blue`, `ansi-magenta`, `ansi-bright-magenta`, `text-tertiary` |
+| Default folder icon | `project-folder-tab` (`#1a8cf0`), `project-folder-body` (`#45b6ff`)                                                                                                           | `ansi-blue`, `color-mix(in srgb, var(--project-folder-tab) 74%, var(--canvas))`                                               |
+
+#### Panes, Onboarding, Composer Effort, and Semantic Fills
+
+| Token                    | Light Default | Dark Default | Palette Fallback when Omitted                                                                                                   |
+| ------------------------ | ------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| `pane-agent`             | `#f2581b`     | `#ff6a2b`    | `send`                                                                                                                          |
+| `pane-asks`              | `#a855f7`     | `#c084fc`    | `merged`                                                                                                                        |
+| `pane-you`               | `#0ea5e9`     | `#38bdf8`    | `info`                                                                                                                          |
+| `onboarding-sky-top`     | `#e3ecf8`     | `#0b1122`    | `light-dark(color-mix(in srgb, var(--info) 16%, var(--bg-app)), color-mix(in srgb, var(--info) 12%, var(--bg-sidebar)))`        |
+| `onboarding-sky-low`     | `#e6ebf2`     | `#13151b`    | `light-dark(color-mix(in srgb, var(--bg-subtle) 65%, var(--bg-app)), color-mix(in srgb, var(--bg-sidebar) 60%, var(--bg-app)))` |
+| `composer-ultra-text`    | `#7c3aed`     | `#a78bfa`    | `ansi-magenta`                                                                                                                  |
+| `destructive-foreground` | `#ffffff`     | `#121213`    | `bg-surface`                                                                                                                    |
+| `on-fill`                | `#ffffff`     | `#ffffff`    | Built-in `#ffffff` unless explicitly overridden                                                                                 |
+
+#### Plan Limits and Usage Meters (Palette Fallbacks)
+
+Existing tokens `limit-ok`, `limit-warn`, `limit-bad`, `usage-green`, `usage-blue`, `usage-orange`, and `usage-red` now inherit from `info`, `warning`, `danger`, `success`, `info`, `attention-dot`, and `danger` respectively when omitted by a palette-only theme, and all `--plan-wave-*` liquid meters derive from them.
 
 ## Stable DOM Selectors
 

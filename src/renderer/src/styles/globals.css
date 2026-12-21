@@ -2639,8 +2639,20 @@ body > div[id^='dkettu-mermaid-'] {
 
 /* Diffs keep the code surface while the library styles the changes. */
 .diff {
-  --diffs-light-bg: var(--bg-code-block);
-  --diffs-dark-bg: var(--bg-code-block);
+  --diffs-light-bg: var(--diff-bg);
+  --diffs-dark-bg: var(--diff-bg);
+}
+:root[data-installed-theme] .diff,
+[data-installed-theme] [data-theme] .diff {
+  --diffs-addition-color-override: var(--code-success);
+  --diffs-deletion-color-override: var(--code-danger);
+  --diffs-modified-color-override: var(--diff-modified);
+  --diffs-fg-number-override: var(--diff-gutter-fg);
+  --diffs-fg-number-addition-override: var(--diff-gutter-fg);
+  --diffs-fg-number-deletion-override: var(--diff-gutter-fg);
+  --diffs-bg-selection-override: var(--diff-selection-bg);
+  --diffs-bg-selection-number-override: var(--diff-selection-bg);
+  --diffs-bg-separator-override: var(--diff-separator-bg);
 }
 
 /* Compact line height for inline working-tree previews inside the Git changes list. */
@@ -2651,22 +2663,23 @@ body > div[id^='dkettu-mermaid-'] {
 
 /* The Files pane keeps theme tints; lines picked to mention take the selection's fox tint. */
 .files-diff {
-  --diffs-light-bg: var(--bg-code-block);
-  --diffs-dark-bg: var(--bg-code-block);
+  --diffs-light-bg: var(--diff-bg);
+  --diffs-dark-bg: var(--diff-bg);
   --diffs-addition-color-override: var(--code-success);
   --diffs-deletion-color-override: var(--code-danger);
+  --diffs-modified-color-override: var(--diff-modified);
   --diffs-bg-addition-override: var(--diff-add);
   --diffs-bg-addition-number-override: var(--diff-add);
   --diffs-bg-addition-emphasis-override: var(--diff-add-word);
   --diffs-bg-deletion-override: var(--diff-del);
   --diffs-bg-deletion-number-override: var(--diff-del);
   --diffs-bg-deletion-emphasis-override: var(--diff-del-word);
-  --diffs-fg-number-override: var(--syntax-comment);
-  --diffs-fg-number-addition-override: var(--syntax-comment);
-  --diffs-fg-number-deletion-override: var(--syntax-comment);
-  --diffs-bg-selection-override: var(--selection);
-  --diffs-bg-selection-number-override: var(--selection);
-  --diffs-bg-separator-override: var(--bg-subtle);
+  --diffs-fg-number-override: var(--diff-gutter-fg);
+  --diffs-fg-number-addition-override: var(--diff-gutter-fg);
+  --diffs-fg-number-deletion-override: var(--diff-gutter-fg);
+  --diffs-bg-selection-override: var(--diff-selection-bg);
+  --diffs-bg-selection-number-override: var(--diff-selection-bg);
+  --diffs-bg-separator-override: var(--diff-separator-bg);
   --diffs-header-font-family: var(--font-mono);
   --diffs-line-height: calc(21px + var(--code-line-height-offset));
   /* A changed line's tint runs from the numbers into the code without a seam. */

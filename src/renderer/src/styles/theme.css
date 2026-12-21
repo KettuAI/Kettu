@@ -74,6 +74,95 @@
   initial-value: 0px;
 }
 
+/* Registered color properties read via getComputedStyle().getPropertyValue() by Canvas 2D
+   renderers (effort wave & canvas note handoff) so derived var()/color-mix() values compute to
+   concrete sRGB strings automatically. */
+@property --effort-wave-line {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --effort-wave-node {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --effort-wave-node-on {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --effort-wave-blue {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --effort-wave-violet {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --effort-wave-halo-blue {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --effort-wave-halo-violet {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --effort-wave-halo-clear {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --note-ink {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --note-red {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --note-orange {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --note-yellow {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --note-green {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --note-blue {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --note-violet {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --sticky-paper {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@property --sticky-ink {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+
 @theme inline {
   /* The faces the theme gives each kind of text, below. Page titles, a reply's first heading and
      dialog titles take the display face; other headings the prose face. */
