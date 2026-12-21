@@ -1,11 +1,19 @@
 // Universal Import Contract (schemaVersion: 1) and host RPC types for external tool migration.
-// Shared across agent-host, desktop main/daemon, renderer, and future Unified Import Bot (#6809).
+// Shared across agent-host, desktop main/daemon, renderer, and Unified Import Bot (#6809).
 // Uses only ES2025 standard APIs (zero Node.js or DOM globals).
+
+import { normalizeBotAvatar, slugifyBotHandle, type BotAvatar, type BotGrant } from './bots'
 
 export const MIGRATION_SCHEMA_VERSION = 1 as const
 
 export const MIGRATION_SOURCE_IDS = ['orca', 't3', 'paseo'] as const
 export type MigrationSourceId = (typeof MIGRATION_SOURCE_IDS)[number]
+
+export const MIGRATION_BOT_ORIGINS = ['orca', 't3', 'paseo', 'kettu-zip', 'folder'] as const
+export type MigrationBotOrigin = (typeof MIGRATION_BOT_ORIGINS)[number]
+
+export const MIGRATION_BOT_ROLE_SOURCES = ['ROLE.md', 'SOUL.md', 'none'] as const
+export type MigrationBotRoleSource = (typeof MIGRATION_BOT_ROLE_SOURCES)[number]
 
 export const MIGRATION_SOURCE_LABELS: Readonly<Record<MigrationSourceId, string>> = {
   orca: 'Orca',
@@ -132,6 +140,22 @@ export interface MigratedBot {
   skillRefs: string[]
   routines: MigratedBotRoutine[]
   sourcePath: string
+  /** Fine-grained Bot origin for display (`orca`, `kettu-zip`, `folder`, etc.). */
+  origin?: MigrationBotOrigin
+  /** Source file that populated `roleMarkdown`. */
+  roleSource?: MigrationBotRoleSource
+  /** Validated preset or monogram avatar carried from a Kettu `.zip` export or `bot.json`. */
+  avatar?: BotAvatar
+  /** Count of safe, non-credential files under `space/` eligible for import. */
+  workspaceFileCount?: number
+  /** Count of safe Markdown files under `space/`. */
+  workspaceMarkdownCount?: number
+  /** Byte size of the inspected `.zip` archive when imported from a package. */
+  archiveSizeBytes?: number
+  /** True when `.zip` path-traversal and symlink checks ran on this archive. */
+  zipChecked?: boolean
+  /** Number of entries rejected for path traversal or symlink escape inside an archive/folder. */
+  zipTraversalRejectedCount?: number
 }
 
 export interface MigratedRepoInitScript {
@@ -256,6 +280,16 @@ export interface MigrationPlanPreview {
   summary: MigrationPreviewSummary
 }
 
+/** Per-Bot user choices supplied by the Unified Import Bot dialog (#6809). */
+export interface MigrationBotImportOverride {
+  botId: string
+  name?: string
+  handle?: string
+  avatar?: BotAvatar
+  /** Explicit project grants approved by the user; defaults to none (`[]`). */
+  grants?: BotGrant[]
+}
+
 export interface MigrationApplyOptions {
   importProjects: boolean
   importSessions: boolean
@@ -264,6 +298,8 @@ export interface MigrationApplyOptions {
   importRepoInitScripts: boolean
   /** Automatically clear the local on-demand migrator cache after finishing (default: true). */
   clearCacheAfter?: boolean
+  /** Optional per-Bot identity and explicit project-access selections from Import Bot (#6809). */
+  botOverrides?: MigrationBotImportOverride[]
 }
 
 export interface MigrationApplyParams {
@@ -287,6 +323,75 @@ export interface MigrationApplyResult {
   warnings: MigrationWarning[]
   cacheCleared: boolean
   errors: string[]
+  /** IDs of standalone Bots created during this apply run. */
+  createdBotIds?: string[]
+}
+
+// ---- Bot identity & plan classification helpers
+
+export function isMigrationBotOrigin(value: unknown): value is MigrationBotOrigin {
+  return typeof value === 'string' && (MIGRATION_BOT_ORIGINS as readonly string[]).includes(value)
+}
+
+export function isMigrationBotRoleSource(value: unknown): value is MigrationBotRoleSource {
+  return (
+    typeof value === 'string' && (MIGRATION_BOT_ROLE_SOURCES as readonly string[]).includes(value)
+  )
+}
+
+/** True when a migration plan represents a standalone Bot package/folder rather than a full workbench dump. */
+export function isBotOnlyMigrationPlan(plan: MigrationPlanV1): boolean {
+  if (plan.migratorVersion === 'offline-zip' || plan.migratorVersion === 'offline-folder') {
+    return true
+  }
+  return (
+    plan.bots.length > 0 &&
+    plan.projects.length === 0 &&
+    plan.sessions.length === 0 &&
+    plan.repoInitScripts.length === 0
+  )
+}
+
+/**
+ * Proposes a non-colliding standalone Bot name and handle when importing alongside existing Bots.
+ * Never overwrites an existing Bot: name collisions propose `<Name> 2`, `<Name> 3`, etc.
+ */
+export function proposeStandaloneBotIdentity(
+  rawName: string,
+  rawHandle: string,
+  existingBots: readonly { name: string; handle: string }[],
+): { name: string; handle: string; collided: boolean; existingName: string | null } {
+  const baseName = rawName.trim().slice(0, 60) || 'Imported Bot'
+  const usedNames = new Map(existingBots.map((b) => [b.name.trim().toLowerCase(), b.name]))
+  const usedHandles = new Set(existingBots.map((b) => b.handle.trim().toLowerCase()))
+
+  const existingName = usedNames.get(baseName.toLowerCase()) ?? null
+  let name = baseName
+  let collided = false
+  if (existingName !== null) {
+    collided = true
+    let n = 2
+    while (n < 10_000) {
+      const suffix = ` ${n}`
+      const candidate = `${baseName.slice(0, Math.max(1, 60 - suffix.length))}${suffix}`
+      if (!usedNames.has(candidate.toLowerCase())) {
+        name = candidate
+        break
+      }
+      n += 1
+    }
+  }
+
+  const baseHandle = slugifyBotHandle(rawHandle || baseName)
+  let handle = baseHandle
+  let hSuffix = 2
+  while (usedHandles.has(handle)) {
+    const suffix = `-${hSuffix}`
+    handle = `${baseHandle.slice(0, Math.max(1, 32 - suffix.length))}${suffix}`
+    hSuffix += 1
+  }
+
+  return { name, handle, collided, existingName }
 }
 
 // ---- Runtime guards & validators
@@ -663,6 +768,44 @@ export function validateMigrationPlanV1(raw: unknown): PlanValidationResult {
       entry.description === undefined
         ? undefined
         : (readString(entry.description, 500) ?? undefined)
+    const origin = isMigrationBotOrigin(entry.origin) ? entry.origin : undefined
+    const roleSource = isMigrationBotRoleSource(entry.roleSource) ? entry.roleSource : undefined
+    const normalizedAvatar = entry.avatar !== undefined ? normalizeBotAvatar(entry.avatar) : null
+    // Only carry self-contained preset/monogram avatars through JSON plans (never arbitrary image filenames).
+    const avatar =
+      normalizedAvatar &&
+      (normalizedAvatar.kind === 'preset' || normalizedAvatar.kind === 'monogram')
+        ? normalizedAvatar
+        : undefined
+    const workspaceFileCount =
+      typeof entry.workspaceFileCount === 'number' &&
+      Number.isInteger(entry.workspaceFileCount) &&
+      entry.workspaceFileCount >= 0 &&
+      entry.workspaceFileCount <= 10_000
+        ? entry.workspaceFileCount
+        : undefined
+    const workspaceMarkdownCount =
+      typeof entry.workspaceMarkdownCount === 'number' &&
+      Number.isInteger(entry.workspaceMarkdownCount) &&
+      entry.workspaceMarkdownCount >= 0 &&
+      entry.workspaceMarkdownCount <= 10_000
+        ? entry.workspaceMarkdownCount
+        : undefined
+    const archiveSizeBytes =
+      typeof entry.archiveSizeBytes === 'number' &&
+      Number.isInteger(entry.archiveSizeBytes) &&
+      entry.archiveSizeBytes >= 0 &&
+      entry.archiveSizeBytes <= 100 * 1024 * 1024
+        ? entry.archiveSizeBytes
+        : undefined
+    const zipChecked = typeof entry.zipChecked === 'boolean' ? entry.zipChecked : undefined
+    const zipTraversalRejectedCount =
+      typeof entry.zipTraversalRejectedCount === 'number' &&
+      Number.isInteger(entry.zipTraversalRejectedCount) &&
+      entry.zipTraversalRejectedCount >= 0 &&
+      entry.zipTraversalRejectedCount <= MIGRATION_MAX_SKIPPED
+        ? entry.zipTraversalRejectedCount
+        : undefined
     bots.push({
       id,
       source: entry.source,
@@ -674,6 +817,14 @@ export function validateMigrationPlanV1(raw: unknown): PlanValidationResult {
       skillRefs,
       routines,
       sourcePath,
+      ...(origin !== undefined ? { origin } : {}),
+      ...(roleSource !== undefined ? { roleSource } : {}),
+      ...(avatar !== undefined ? { avatar } : {}),
+      ...(workspaceFileCount !== undefined ? { workspaceFileCount } : {}),
+      ...(workspaceMarkdownCount !== undefined ? { workspaceMarkdownCount } : {}),
+      ...(archiveSizeBytes !== undefined ? { archiveSizeBytes } : {}),
+      ...(zipChecked !== undefined ? { zipChecked } : {}),
+      ...(zipTraversalRejectedCount !== undefined ? { zipTraversalRejectedCount } : {}),
     })
   }
 

@@ -16,6 +16,7 @@ import {
   Archive01Icon,
   ArrowRight01Icon,
   Home01Icon,
+  InboxDownloadIcon,
   MoreHorizontalIcon,
   SquareLock01Icon,
   UnfoldMoreIcon,
@@ -90,6 +91,7 @@ import {
   type SessionNode,
 } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
+import { openImportBotDialog } from '@renderer/stores/import-bot'
 import {
   botsGroupKey,
   closeBotManage,
@@ -308,6 +310,7 @@ function BotsSectionHeader({
   density,
   groupKey,
   onToggle,
+  importControl,
   addControl,
   menuActive = false,
 }: {
@@ -319,6 +322,7 @@ function BotsSectionHeader({
   density: BotSidebarDensity
   groupKey: string
   onToggle: () => void
+  importControl?: ReactNode
   addControl?: ReactNode
   menuActive?: boolean
 }) {
@@ -421,6 +425,7 @@ function BotsSectionHeader({
           )}
         </DropdownMenu>
       )}
+      {importControl}
       {addControl}
     </div>
   )
@@ -455,6 +460,20 @@ export const BotsGroup = memo(function BotsGroup({
         density={density}
         groupKey={botsGroupKey(hostId)}
         onToggle={() => toggleBotsGroup(hostId)}
+        importControl={
+          !away ? (
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label={t('sidebar.importBot')}
+              title={t('sidebar.importBot')}
+              onClick={() => openImportBotDialog(hostId)}
+              className="ui-as-chat-row__tool kettu-import-bot"
+            >
+              <Glyph icon={InboxDownloadIcon} size={14} />
+            </button>
+          ) : undefined
+        }
         addControl={
           !away ? (
             <button
@@ -493,6 +512,13 @@ export const GlobalBotsGroup = memo(function GlobalBotsGroup({
   const runningCount = useGlobalBotsRunningCount(hosts, away)
   const density = useViewStore((s) => s.botDensity)
   const open = useViewStore((s) => isGlobalBotsGroupOpen(s.collapsedProjects))
+  const others = useOtherHosts()
+  const importTargetHost = useMemo(() => {
+    const byId = new Map(others.map((host) => [host.id, host]))
+    return resolveGlobalNewBotTarget(hosts, (hostId) =>
+      hostId === null ? true : isHostOnline(byId.get(hostId)?.connection ?? { state: 'offline' }),
+    )
+  }, [hosts, others])
   const [addOpen, setAddOpen] = useState(false)
   if (!loaded) return null
   const label = t('sidebar.section')
@@ -509,6 +535,26 @@ export const GlobalBotsGroup = memo(function GlobalBotsGroup({
         groupKey={GLOBAL_BOTS_GROUP}
         onToggle={toggleGlobalBotsGroup}
         menuActive={addOpen}
+        importControl={
+          importTargetHost.kind !== 'none' ? (
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label={t('sidebar.importBot')}
+              title={t('sidebar.importBot')}
+              onClick={() =>
+                openImportBotDialog(
+                  importTargetHost.kind === 'direct'
+                    ? importTargetHost.hostId
+                    : (importTargetHost.hostIds[0] ?? null),
+                )
+              }
+              className="ui-as-chat-row__tool kettu-import-bot"
+            >
+              <Glyph icon={InboxDownloadIcon} size={14} />
+            </button>
+          ) : undefined
+        }
         addControl={
           <NewBotHostPickerButton
             hosts={hosts}

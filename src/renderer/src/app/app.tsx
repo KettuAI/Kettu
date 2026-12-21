@@ -70,6 +70,10 @@ import { readJson, writeJson } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useGitStore } from '@renderer/stores/git'
+import { isBotOnlyMigrationPlan } from '@shared/migration-contract'
+import { registerOfflineBotPackageHandler } from '@renderer/features/migration/offline-hook'
+import { hostAt } from '@renderer/lib/host'
+import { openImportBotDialog, useImportBotStore } from '@renderer/stores/import-bot'
 import { useMigrationStore } from '@renderer/stores/migration'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { usePluginProjectAddsStore } from '@renderer/stores/plugin-project-adds'
@@ -160,6 +164,11 @@ const ImportSessionsDialog = lazy(() =>
 const MigrationWizardHost = lazy(() =>
   import('@renderer/features/migration/migration-wizard').then((m) => ({
     default: m.MigrationWizardHost,
+  })),
+)
+const ImportBotDialogHost = lazy(() =>
+  import('@renderer/features/migration/import-bot-dialog').then((m) => ({
+    default: m.ImportBotDialogHost,
   })),
 )
 const ArchiveConfirmDialog = lazy(() =>
@@ -272,6 +281,29 @@ export function App() {
   const signInsMounted = useMountedOnce(useSignInsStore((s) => !isWeb && s.dialog !== null))
   const gitDialogsMounted = useMountedOnce(useGitStore((s) => Object.keys(s.dialogs).length > 0))
   const migrationWizardMounted = useMountedOnce(useMigrationStore((s) => s.wizard !== null))
+  const importBotMounted = useMountedOnce(useImportBotStore((s) => s.open))
+
+  useEffect(() => {
+    return registerOfflineBotPackageHandler(async ({ hostId: targetHostId, targetPath }) => {
+      const lower = targetPath.toLowerCase()
+      if (lower.endsWith('/kettu-migration.json') || lower.endsWith('\\kettu-migration.json')) {
+        return false
+      }
+      try {
+        const preview = await hostAt(targetHostId, 'migration.inspectOffline', {
+          scanId: `bot-hook-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+          targetPath,
+        })
+        if (!isBotOnlyMigrationPlan(preview.plan)) {
+          return false
+        }
+        openImportBotDialog(targetHostId, { targetPath, preview })
+        return true
+      } catch {
+        return false
+      }
+    })
+  }, [])
   const boardDragMounted = useMountedOnce(
     useBoardStore((s) => s.desktopDrag !== null || s.mobileDrag !== null),
   )
@@ -468,6 +500,11 @@ export function App() {
         {migrationWizardMounted && (
           <Suspense fallback={null}>
             <MigrationWizardHost />
+          </Suspense>
+        )}
+        {importBotMounted && (
+          <Suspense fallback={null}>
+            <ImportBotDialogHost />
           </Suspense>
         )}
         <LinkConfirmHost />

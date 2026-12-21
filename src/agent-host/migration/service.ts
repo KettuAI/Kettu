@@ -7,7 +7,14 @@
 import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { isHarnessId, type AgentId, type HarnessId } from '@shared/agents'
-import { slugifyBotHandle, type BotDraft, type BotView } from '@shared/bots'
+import {
+  normalizeBotAvatar,
+  slugifyBotHandle,
+  type BotDraft,
+  type BotGrant,
+  type BotMoveFile,
+  type BotView,
+} from '@shared/bots'
 import type { MemoryDraft, MemoryScope, MemorySource } from '@shared/memory'
 import {
   MIGRATION_SOURCE_LABELS,
@@ -43,7 +50,7 @@ import type { Project, SessionSummary } from '@shared/agent-host'
 import { pathKey } from '../paths'
 import { detectExternalWorkbenches } from './detect'
 import { MigratorRunner } from './migrator-runner'
-import { inspectOfflineMigrationTarget } from './offline-import'
+import { extractBotWorkspaceFilesFromTarget, inspectOfflineMigrationTarget } from './offline-import'
 import { sanitizeMigrationPlanSecrets, scanMigrationTextForSecrets } from './secret-scan'
 
 export interface MigrationServiceAgentInfo {
@@ -73,6 +80,7 @@ export interface MigrationServiceDeps {
   importSession: (params: SessionImportParams) => Promise<SessionSummary>
   listBots: () => Promise<BotView[]>
   createBot: (draft: BotDraft) => Promise<BotView>
+  writeBotWorkspaceFiles?: (botId: string, files: readonly BotMoveFile[]) => Promise<void>
   saveBotMemory: (
     scope: MemoryScope,
     id: string | null,
@@ -390,6 +398,7 @@ export class MigrationService {
     let botMemoriesImported = 0
     let botRoutinesCreatedPaused = 0
     let repoInitScriptsSaved = 0
+    const createdBotIds: string[] = []
     const skippedItems: SkippedItem[] = [...plan.skipped]
     const warnings = [...plan.warnings]
     const errors: string[] = []
@@ -562,31 +571,89 @@ export class MigrationService {
       } else {
         const existingBots = await this.deps.listBots()
         const usedHandles = new Set(existingBots.map((b) => b.handle.toLowerCase()))
+        const overridesByBotId = new Map(
+          (options.botOverrides ?? []).map((entry) => [entry.botId, entry]),
+        )
+        const onlyOverrideIds =
+          options.botOverrides && options.botOverrides.length > 0
+            ? new Set(options.botOverrides.map((entry) => entry.botId))
+            : null
 
         for (const bot of plan.bots) {
-          const baseHandle = slugifyBotHandle(bot.handle || bot.name)
+          if (onlyOverrideIds && !onlyOverrideIds.has(bot.id)) continue
+          const override = overridesByBotId.get(bot.id)
+          const requestedHandle = override?.handle?.trim() || bot.handle || bot.name
+          const baseHandle = slugifyBotHandle(requestedHandle)
           let handle = baseHandle
           let suffix = 2
           while (usedHandles.has(handle)) {
-            const candidate = `${baseHandle.slice(0, 28)}-${suffix}`
+            const candidate = `${baseHandle.slice(0, Math.max(1, 32 - String(suffix).length - 1))}-${suffix}`
             handle = candidate
             suffix += 1
           }
           usedHandles.add(handle)
 
+          const rawName = (override?.name ?? bot.name).trim()
+          const chosenName = rawName.slice(0, 60) || handle
+          const candidateAvatar = override?.avatar ?? bot.avatar
+          const normalizedAvatar = candidateAvatar ? normalizeBotAvatar(candidateAvatar) : null
+          const safeAvatar =
+            normalizedAvatar &&
+            (normalizedAvatar.kind === 'preset' || normalizedAvatar.kind === 'monogram')
+              ? normalizedAvatar
+              : undefined
+
+          // Security invariant: NEVER silently inherit project access on migrated Bots.
+          // Only explicit user-approved project grants from Import Bot overrides are applied.
+          const explicitGrants: BotGrant[] = (override?.grants ?? []).filter(
+            (g): g is Extract<BotGrant, { kind: 'project' }> => g.kind === 'project',
+          )
+
+          const originLabel =
+            bot.origin === 'kettu-zip'
+              ? 'Kettu export'
+              : bot.origin === 'folder'
+                ? 'local folder'
+                : MIGRATION_SOURCE_LABELS[bot.source]
           const roleMarkdown = buildRoleWithSkills(bot)
           try {
             const created = await this.deps.createBot({
-              name: bot.name.trim().slice(0, 60) || handle,
+              name: chosenName,
               handle,
-              description:
-                bot.description?.trim() || `Migrated from ${MIGRATION_SOURCE_LABELS[bot.source]}`,
+              description: bot.description?.trim() || `Migrated from ${originLabel}`,
+              ...(safeAvatar ? { avatar: safeAvatar } : {}),
               agentId: botAgentId,
-              // Security invariant: NEVER silently inherit project access on migrated Bots.
-              grants: [],
+              grants: explicitGrants,
               roleMarkdown,
             })
             botsCreated += 1
+            createdBotIds.push(created.id)
+
+            // Restore safe non-credential `space/` files for offline Bot `.zip` or folder imports.
+            if (
+              this.deps.writeBotWorkspaceFiles &&
+              (bot.origin === 'kettu-zip' || bot.origin === 'folder') &&
+              (bot.workspaceFileCount ?? 0) > 0
+            ) {
+              try {
+                const extracted = await extractBotWorkspaceFilesFromTarget(
+                  bot.sourcePath,
+                  chosenName,
+                )
+                for (const s of extracted.skipped) skippedItems.push(s)
+                if (extracted.files.length > 0) {
+                  await this.deps.writeBotWorkspaceFiles(created.id, extracted.files)
+                }
+              } catch (spaceError) {
+                warnings.push({
+                  source: bot.source,
+                  code: 'bot_workspace_partial',
+                  message: `Could not restore workspace files for ${chosenName}: ${
+                    spaceError instanceof Error ? spaceError.message : String(spaceError)
+                  }`,
+                })
+              }
+            }
 
             // Import clean Bot memories (defense-in-depth secret scan per entry).
             for (const mem of bot.memories) {
@@ -764,6 +831,7 @@ export class MigrationService {
       warnings,
       cacheCleared,
       errors,
+      ...(createdBotIds.length > 0 ? { createdBotIds } : {}),
     }
   }
 }

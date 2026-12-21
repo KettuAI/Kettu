@@ -6,18 +6,28 @@
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import JSZip from 'jszip'
-import { slugifyBotHandle } from '@shared/bots'
+import {
+  normalizeBotAvatar,
+  slugifyBotHandle,
+  type BotAvatar,
+  type BotMoveFile,
+} from '@shared/bots'
 import {
   MIGRATION_MAX_TEXT_CHARS,
   MIGRATION_SCHEMA_VERSION,
   validateMigrationPlanV1,
   type MigratedBot,
   type MigratedBotMemory,
+  type MigrationBotRoleSource,
   type MigratedBotRoutine,
   type MigrationPlanV1,
   type SkippedItem,
 } from '@shared/migration-contract'
-import { isMigrationCredentialPath, sanitizeMigrationPlanSecrets } from './secret-scan'
+import {
+  isMigrationCredentialPath,
+  sanitizeMigrationPlanSecrets,
+  scanMigrationTextForSecrets,
+} from './secret-scan'
 
 const MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 const MAX_BOT_FILE_BYTES = 512 * 1024
@@ -25,6 +35,11 @@ const MAX_ZIP_FILE_BYTES = 32 * 1024 * 1024
 const MAX_ZIP_ENTRIES = 500
 const MAX_ZIP_UNCOMPRESSED_BYTES = 16 * 1024 * 1024
 const MAX_ZIP_ENTRY_BYTES = 2 * 1024 * 1024
+const MAX_SPACE_FILES = 200
+const MAX_SPACE_TOTAL_BYTES = 8 * 1024 * 1024
+const TEXT_EXT_RE = /\.(?:md|markdown|txt|json|yaml|yml|toml|csv|tsv|ini|cfg|conf|xml|html|svg)$/i
+const UNIX_FILE_TYPE_MASK = 0o170000
+const UNIX_SYMLINK_MODE = 0o120000
 
 export interface OfflineImportInspectResult {
   plan: MigrationPlanV1
@@ -60,6 +75,7 @@ function parseBotMetaJson(raw: string | null): {
   name?: string
   handle?: string
   description?: string
+  avatar?: BotAvatar
   skillRefs: string[]
   routines: MigratedBotRoutine[]
 } {
@@ -76,6 +92,12 @@ function parseBotMetaJson(raw: string | null): {
     const description =
       typeof parsed.description === 'string' && parsed.description.trim()
         ? parsed.description.trim()
+        : undefined
+    const normalizedAvatar = parsed.avatar !== undefined ? normalizeBotAvatar(parsed.avatar) : null
+    const avatar =
+      normalizedAvatar &&
+      (normalizedAvatar.kind === 'preset' || normalizedAvatar.kind === 'monogram')
+        ? normalizedAvatar
         : undefined
     const skillRefs = Array.isArray(parsed.skillRefs)
       ? parsed.skillRefs.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
@@ -96,10 +118,101 @@ function parseBotMetaJson(raw: string | null): {
           ]
         })
       : []
-    return { name, handle, description, skillRefs, routines }
+    return { name, handle, description, avatar, skillRefs, routines }
   } catch {
     return { skillRefs: [], routines: [] }
   }
+}
+
+function isZipSymlink(entry: JSZip.JSZipObject): boolean {
+  const perms = (entry as { unixPermissions?: number | null }).unixPermissions
+  if (typeof perms !== 'number' || !Number.isFinite(perms)) return false
+  return (perms & UNIX_FILE_TYPE_MASK) === UNIX_SYMLINK_MODE
+}
+
+function extractSpaceRelPath(entryName: string): string | null {
+  const normalized = entryName.replace(/\\/g, '/').replace(/^\.\//, '')
+  if (!isSafeZipEntryName(normalized)) return null
+  const lower = normalized.toLowerCase()
+  if (lower.startsWith('space/')) {
+    const rel = normalized.slice('space/'.length)
+    return rel && isSafeZipEntryName(rel) ? rel : null
+  }
+  const idx = lower.indexOf('/space/')
+  if (idx >= 0) {
+    const rel = normalized.slice(idx + '/space/'.length)
+    return rel && isSafeZipEntryName(rel) ? rel : null
+  }
+  return null
+}
+
+async function listFolderSkillRefs(folderPath: string): Promise<string[]> {
+  const skillsDir = path.join(folderPath, '.agents', 'skills')
+  if (!(await isSafeContainedPath(folderPath, skillsDir))) return []
+  const entries = await readdir(skillsDir, { withFileTypes: true }).catch(() => [])
+  const out: string[] = []
+  for (const entry of entries) {
+    if (entry.name.startsWith('.')) continue
+    const full = path.join(skillsDir, entry.name)
+    if (!(await isSafeContainedPath(folderPath, full))) continue
+    out.push(`.agents/skills/${entry.name}`)
+    if (out.length >= 200) break
+  }
+  return out
+}
+
+async function countFolderSpaceFiles(
+  folderPath: string,
+  skipped: SkippedItem[],
+  botName: string,
+): Promise<{ total: number; markdown: number; rejected: number }> {
+  const spaceDir = path.join(folderPath, 'space')
+  if (!(await isSafeContainedPath(folderPath, spaceDir))) {
+    return { total: 0, markdown: 0, rejected: 0 }
+  }
+  let total = 0
+  let markdown = 0
+  let rejected = 0
+  const walk = async (dir: string, prefix: string): Promise<void> => {
+    if (total >= MAX_SPACE_FILES) return
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+    for (const entry of entries) {
+      if (total >= MAX_SPACE_FILES) break
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+      const full = path.join(dir, entry.name)
+      if (isMigrationCredentialPath(rel)) {
+        skipped.push({
+          source: 'orca',
+          category: 'credential',
+          label: `${botName}/space/${rel}`,
+          reason: 'Credential file excluded from workspace import',
+          path: full,
+        })
+        continue
+      }
+      if (!(await isSafeContainedPath(folderPath, full))) {
+        rejected += 1
+        skipped.push({
+          source: 'orca',
+          category: 'symlink-escape',
+          label: `${botName}/space/${rel}`,
+          reason: 'Symlink escapes bot folder',
+          path: full,
+        })
+        continue
+      }
+      const info = await stat(full).catch(() => null)
+      if (!info) continue
+      if (info.isDirectory()) {
+        await walk(full, rel)
+      } else if (info.isFile() && info.size <= MAX_ZIP_ENTRY_BYTES) {
+        total += 1
+        if (entry.name.toLowerCase().endsWith('.md')) markdown += 1
+      }
+    }
+  }
+  await walk(spaceDir, '')
+  return { total, markdown, rejected }
 }
 
 async function inspectStandardMigrationManifest(
@@ -131,9 +244,15 @@ async function inspectStandardMigrationManifest(
 
 async function inspectBotFolder(folderPath: string): Promise<OfflineImportInspectResult> {
   const skipped: SkippedItem[] = []
-  const roleText =
-    (await readSafeTextFile(folderPath, path.join(folderPath, 'ROLE.md'))) ??
-    (await readSafeTextFile(folderPath, path.join(folderPath, 'SOUL.md')))
+  let rejected = 0
+  const roleFileText = await readSafeTextFile(folderPath, path.join(folderPath, 'ROLE.md'))
+  const soulFileText =
+    roleFileText === null
+      ? await readSafeTextFile(folderPath, path.join(folderPath, 'SOUL.md'))
+      : null
+  const roleText = roleFileText ?? soulFileText
+  const roleSource: MigrationBotRoleSource =
+    roleFileText !== null ? 'ROLE.md' : soulFileText !== null ? 'SOUL.md' : 'none'
   const botJsonText = await readSafeTextFile(folderPath, path.join(folderPath, 'bot.json'))
 
   if (roleText === null && botJsonText === null) {
@@ -167,6 +286,7 @@ async function inspectBotFolder(folderPath: string): Promise<OfflineImportInspec
         continue
       }
       if (!(await isSafeContainedPath(folderPath, fullPath))) {
+        rejected += 1
         skipped.push({
           source: 'orca',
           category: 'symlink-escape',
@@ -187,17 +307,28 @@ async function inspectBotFolder(folderPath: string): Promise<OfflineImportInspec
     }
   }
 
+  const discoveredSkills = await listFolderSkillRefs(folderPath)
+  const mergedSkills = Array.from(new Set([...meta.skillRefs, ...discoveredSkills]))
+  const spaceStats = await countFolderSpaceFiles(folderPath, skipped, name)
+  rejected += spaceStats.rejected
+
   const bot: MigratedBot = {
     id: `offline-bot-${handle}`,
     source: 'orca',
+    origin: 'folder',
+    roleSource,
     name,
     handle,
     ...(meta.description ? { description: meta.description } : {}),
+    ...(meta.avatar ? { avatar: meta.avatar } : {}),
     roleMarkdown: (roleText ?? '').slice(0, MIGRATION_MAX_TEXT_CHARS),
     memories,
-    skillRefs: meta.skillRefs,
+    skillRefs: mergedSkills,
     routines: meta.routines,
     sourcePath: folderPath,
+    workspaceFileCount: spaceStats.total,
+    workspaceMarkdownCount: spaceStats.markdown,
+    ...(rejected > 0 ? { zipTraversalRejectedCount: rejected } : {}),
   }
 
   const plan: MigrationPlanV1 = sanitizeMigrationPlanSecrets({
@@ -217,6 +348,7 @@ async function inspectBotFolder(folderPath: string): Promise<OfflineImportInspec
 }
 
 function isSafeZipEntryName(entryName: string): boolean {
+  if (!entryName || entryName.includes('\0')) return false
   const normalized = entryName.replace(/\\/g, '/')
   if (!normalized || normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) return false
   const segments = normalized.split('/')
@@ -236,6 +368,9 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
   }
 
   let totalBytes = 0
+  let rejected = 0
+  let workspaceFileCount = 0
+  let workspaceMarkdownCount = 0
   const textEntries = new Map<string, string>()
   const skipped: SkippedItem[] = []
 
@@ -244,7 +379,18 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
       (entry as { unsafeOriginalName?: string }).unsafeOriginalName ?? entry.name
     const cleanOriginal = rawOriginalName.replace(/\\/g, '/').replace(/^\.\//, '')
     const cleanName = entry.name.replace(/\\/g, '/').replace(/^\.\//, '')
+    if (isZipSymlink(entry)) {
+      rejected += 1
+      skipped.push({
+        source: 'orca',
+        category: 'symlink-escape',
+        label: rawOriginalName,
+        reason: 'Archive entry is a symbolic link and was rejected',
+      })
+      continue
+    }
     if (!isSafeZipEntryName(cleanOriginal) || !isSafeZipEntryName(cleanName)) {
+      rejected += 1
       skipped.push({
         source: 'orca',
         category: 'symlink-escape',
@@ -260,6 +406,21 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
         label: cleanName,
         reason: 'Credential file excluded from archive import',
       })
+      continue
+    }
+    const spaceRel = extractSpaceRelPath(cleanName)
+    if (spaceRel !== null) {
+      if (isMigrationCredentialPath(spaceRel)) {
+        skipped.push({
+          source: 'orca',
+          category: 'credential',
+          label: cleanName,
+          reason: 'Credential file excluded from workspace import',
+        })
+      } else if (workspaceFileCount < MAX_SPACE_FILES) {
+        workspaceFileCount += 1
+        if (spaceRel.toLowerCase().endsWith('.md')) workspaceMarkdownCount += 1
+      }
       continue
     }
     const lower = cleanName.toLowerCase()
@@ -309,7 +470,7 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
     }
   }
 
-  // Case 2: Kettu Bot export `.zip` (`bot.json`, `ROLE.md`/`SOUL.md`, `memory/*.md`).
+  // Case 2: Kettu Bot export `.zip` (`bot.json`, `ROLE.md`/`SOUL.md`, `memory/*.md`, `space/*`).
   const findFirst = (suffix: string): string | null => {
     const lowerSuffix = suffix.toLowerCase()
     for (const [name, content] of textEntries) {
@@ -320,7 +481,11 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
   }
 
   const botJsonText = findFirst('bot.json')
-  const roleText = findFirst('ROLE.md') ?? findFirst('SOUL.md')
+  const roleFileText = findFirst('ROLE.md')
+  const soulFileText = roleFileText === null ? findFirst('SOUL.md') : null
+  const roleText = roleFileText ?? soulFileText
+  const roleSource: MigrationBotRoleSource =
+    roleFileText !== null ? 'ROLE.md' : soulFileText !== null ? 'SOUL.md' : 'none'
   if (botJsonText === null && roleText === null) {
     throw new Error('Archive does not contain kettu-migration.json, bot.json, ROLE.md, or SOUL.md')
   }
@@ -350,14 +515,22 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
   const bot: MigratedBot = {
     id: `offline-zip-${handle}`,
     source: 'orca',
+    origin: 'kettu-zip',
+    roleSource,
     name,
     handle,
     ...(meta.description ? { description: meta.description } : {}),
+    ...(meta.avatar ? { avatar: meta.avatar } : {}),
     roleMarkdown: (roleText ?? '').slice(0, MIGRATION_MAX_TEXT_CHARS),
     memories,
     skillRefs: meta.skillRefs,
     routines: meta.routines,
     sourcePath: zipPath,
+    workspaceFileCount,
+    workspaceMarkdownCount,
+    archiveSizeBytes: fileStat.size,
+    zipChecked: true,
+    ...(rejected > 0 ? { zipTraversalRejectedCount: rejected } : {}),
   }
 
   const plan = sanitizeMigrationPlanSecrets({
@@ -374,6 +547,146 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
   })
 
   return { plan, sourceLabel: path.basename(zipPath) }
+}
+
+/**
+ * Safely extracts non-credential, secret-scanned `space/` files from an offline Bot `.zip`
+ * archive or folder so they can be restored into a newly created standalone Bot's workspace.
+ */
+export async function extractBotWorkspaceFilesFromTarget(
+  targetPath: string,
+  botName: string,
+): Promise<{ files: BotMoveFile[]; skipped: SkippedItem[] }> {
+  const resolved = path.resolve(targetPath)
+  const info = await stat(resolved).catch(() => null)
+  if (!info) return { files: [], skipped: [] }
+
+  const files: BotMoveFile[] = []
+  const skipped: SkippedItem[] = []
+  let totalBytes = 0
+
+  if (info.isFile() && resolved.toLowerCase().endsWith('.zip')) {
+    if (info.size > MAX_ZIP_FILE_BYTES) return { files: [], skipped: [] }
+    const bytes = await readFile(resolved)
+    const zip = await JSZip.loadAsync(bytes)
+    const entries = Object.values(zip.files).filter((entry) => !entry.dir)
+    for (const entry of entries) {
+      if (files.length >= MAX_SPACE_FILES) break
+      const rawOriginalName =
+        (entry as { unsafeOriginalName?: string }).unsafeOriginalName ?? entry.name
+      if (isZipSymlink(entry)) {
+        skipped.push({
+          source: 'orca',
+          category: 'symlink-escape',
+          label: rawOriginalName,
+          reason: 'Symlink entry skipped while extracting workspace files',
+        })
+        continue
+      }
+      const cleanOriginal = rawOriginalName.replace(/\\/g, '/').replace(/^\.\//, '')
+      const cleanName = entry.name.replace(/\\/g, '/').replace(/^\.\//, '')
+      if (!isSafeZipEntryName(cleanOriginal) || !isSafeZipEntryName(cleanName)) {
+        skipped.push({
+          source: 'orca',
+          category: 'symlink-escape',
+          label: rawOriginalName,
+          reason: 'Traversal entry skipped while extracting workspace files',
+        })
+        continue
+      }
+      const rel = extractSpaceRelPath(cleanName)
+      if (!rel) continue
+      if (isMigrationCredentialPath(rel)) {
+        skipped.push({
+          source: 'orca',
+          category: 'credential',
+          label: `${botName}/space/${rel}`,
+          reason: 'Credential file excluded from workspace import',
+        })
+        continue
+      }
+      const data = await entry.async('uint8array')
+      if (data.byteLength > MAX_ZIP_ENTRY_BYTES) continue
+      if (totalBytes + data.byteLength > MAX_SPACE_TOTAL_BYTES) break
+      if (TEXT_EXT_RE.test(rel)) {
+        const text = Buffer.from(data).toString('utf8')
+        const secret = scanMigrationTextForSecrets(text)
+        if (secret) {
+          skipped.push({
+            source: 'orca',
+            category: 'secret-memory',
+            label: `${botName}/space/${rel}`,
+            reason: `Workspace file skipped because it contains suspected secret (${secret})`,
+            path: rel,
+          })
+          continue
+        }
+      }
+      totalBytes += data.byteLength
+      files.push({ path: rel, data: Buffer.from(data).toString('base64') })
+    }
+    return { files, skipped }
+  }
+
+  if (info.isDirectory()) {
+    const spaceDir = path.join(resolved, 'space')
+    if (!(await isSafeContainedPath(resolved, spaceDir))) return { files: [], skipped: [] }
+    const walk = async (dir: string, prefix: string): Promise<void> => {
+      if (files.length >= MAX_SPACE_FILES) return
+      const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+      for (const entry of entries) {
+        if (files.length >= MAX_SPACE_FILES) break
+        const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+        const full = path.join(dir, entry.name)
+        if (!isSafeZipEntryName(rel) || isMigrationCredentialPath(rel)) {
+          skipped.push({
+            source: 'orca',
+            category: isMigrationCredentialPath(rel) ? 'credential' : 'symlink-escape',
+            label: `${botName}/space/${rel}`,
+            reason: 'Unsafe or credential file excluded from workspace import',
+            path: full,
+          })
+          continue
+        }
+        if (!(await isSafeContainedPath(resolved, full))) {
+          skipped.push({
+            source: 'orca',
+            category: 'symlink-escape',
+            label: `${botName}/space/${rel}`,
+            reason: 'Symlink escapes bot folder',
+            path: full,
+          })
+          continue
+        }
+        const entryStat = await stat(full).catch(() => null)
+        if (!entryStat) continue
+        if (entryStat.isDirectory()) {
+          await walk(full, rel)
+        } else if (entryStat.isFile() && entryStat.size <= MAX_ZIP_ENTRY_BYTES) {
+          if (totalBytes + entryStat.size > MAX_SPACE_TOTAL_BYTES) break
+          const data = await readFile(full)
+          if (TEXT_EXT_RE.test(rel)) {
+            const secret = scanMigrationTextForSecrets(data.toString('utf8'))
+            if (secret) {
+              skipped.push({
+                source: 'orca',
+                category: 'secret-memory',
+                label: `${botName}/space/${rel}`,
+                reason: `Workspace file skipped because it contains suspected secret (${secret})`,
+                path: rel,
+              })
+              continue
+            }
+          }
+          totalBytes += data.byteLength
+          files.push({ path: rel, data: data.toString('base64') })
+        }
+      }
+    }
+    await walk(spaceDir, '')
+  }
+
+  return { files, skipped }
 }
 
 /**

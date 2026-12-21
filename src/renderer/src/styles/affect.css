@@ -1956,8 +1956,13 @@ li[data-row-exit='dust'] > * {
 .kettu-host-head > .kettu-add-project {
   margin-right: 4px;
 }
+.kettu-host-head > .kettu-import-bot {
+  flex: none;
+  margin-right: 2px;
+}
 /* 折叠侧边栏窄轨下隐藏标题行附加操作与展开子列表。 */
 .ui-as-app[data-collapsed] .kettu-add-project,
+.ui-as-app[data-collapsed] .kettu-import-bot,
 .ui-as-app[data-collapsed] .kettu-locate-session,
 .ui-as-app[data-collapsed] .kettu-projects-view,
 .ui-as-app[data-collapsed] .kettu-filter-bar,
@@ -2024,6 +2029,14 @@ li[data-row-exit='dust'] > * {
   }
   .kettu-host-head.kettu-bots-head:has(> .kettu-add-project) > .kettu-bot-size-tool {
     right: 30px;
+  }
+  .kettu-host-head.kettu-bots-head:has(> .kettu-import-bot):has(> .kettu-add-project)
+    > .kettu-bot-size-tool {
+    right: 54px;
+  }
+  .kettu-host-head.kettu-bots-head:has(> .kettu-import-bot):not(:has(> .kettu-add-project))
+    > .kettu-bot-size-tool {
+    right: 28px;
   }
   .kettu-host-head.kettu-bots-head:is(:hover, :has(:focus-visible), [data-menu])
     > .kettu-bot-size-tool {
