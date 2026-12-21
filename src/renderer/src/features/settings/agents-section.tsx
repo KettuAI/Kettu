@@ -2,13 +2,25 @@
 // folder and a name, with its account, sign-in, API key, usage and configuration. Installs and
 // updates are Settings > Harnesses'.
 
-import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react'
 import {
   Add01Icon,
   Alert02Icon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
   ComputerTerminal01Icon,
+  DragDropVerticalIcon,
   Edit02Icon,
   Exchange01Icon,
   FolderOpenIcon,
@@ -39,13 +51,16 @@ import {
   CODEBUDDY_SITES,
   isFullAccessMode,
   KEY_ONLY_ADDED_HARNESSES,
+  reorderAgentOrder,
   signsInWithKeyOnly,
+  sortAgentIds,
   takesClaudeSettings,
   takesCodebuddySettings,
   takesOptionalPermissionModes,
   takesStartMode,
   type CodebuddySite,
 } from '@shared/agents'
+import { sortAgentsForSettingsList } from '@shared/agent-availability'
 import { takesAutoCompact } from '@shared/auto-compact'
 import { summarizeAgentPlanLimits } from '@shared/plan-limits'
 import {
@@ -95,6 +110,7 @@ import { newestLimits } from '@renderer/lib/plan-readings'
 import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { SortableGroup, SortableList } from '@renderer/features/sidebar/sortable-list'
 import { clearFirstRead, readFirstOptions } from '@renderer/features/session/new-session/prepared'
 import {
   optionsLoaded,
@@ -198,7 +214,7 @@ import {
   RowShell,
   RowText,
 } from './rows'
-import { entryText } from './model'
+import { entryText, type RowDef } from './model'
 import { useApply } from './use-apply'
 
 /** How long the dialog waits for the host to list an agent it just added, before giving up. */
@@ -264,14 +280,41 @@ function accountIdentity(
 }
 
 /** Subscribes to a single agent's status only while the Agents list row is mounted. */
-export function AgentListItemById({ agentId }: { agentId: AgentStatus['id'] }) {
+export function AgentListItemById({
+  agentId,
+  dragHandleRef,
+  canReorder,
+  onKeyDown,
+}: {
+  agentId: AgentStatus['id']
+  dragHandleRef?: (element: Element | null) => void
+  canReorder?: boolean
+  onKeyDown?: (event: KeyboardEvent<HTMLDivElement>) => void
+}) {
   const { useAgentsStore } = useHostScope()
   const status = useAgentsStore((s) => s.byId[agentId])
-  return status ? <AgentListItem status={status} /> : null
+  return status ? (
+    <AgentListItem
+      status={status}
+      dragHandleRef={dragHandleRef}
+      canReorder={canReorder}
+      onKeyDown={onKeyDown}
+    />
+  ) : null
 }
 
 /** One agent in the list: its name, then its account and plan, and its plan usage at the end. */
-export function AgentListItem({ status }: { status: AgentStatus }) {
+export function AgentListItem({
+  status,
+  dragHandleRef,
+  canReorder = false,
+  onKeyDown,
+}: {
+  status: AgentStatus
+  dragHandleRef?: (element: Element | null) => void
+  canReorder?: boolean
+  onKeyDown?: (event: KeyboardEvent<HTMLDivElement>) => void
+}) {
   const { t } = useTranslation('settings')
   const { hostId } = useHostScope()
   const { providers: hostProviders, config: providerConfig } = useAgentProviderConfig(
@@ -327,11 +370,34 @@ export function AgentListItem({ status }: { status: AgentStatus }) {
   ) : status.capabilities.reports ? (
     <ListMeter limits={[]} harnessId={status.harnessId} now={now} reading={reading} />
   ) : null
+  const moveLabel = t('agents.order.move', { name: status.name })
+  const lead =
+    dragHandleRef !== undefined ? (
+      <span className="k-agent-sort-lead">
+        {canReorder ? (
+          <button
+            ref={dragHandleRef}
+            type="button"
+            className="k-agent-sort-handle"
+            data-agent-sort-handle={status.id}
+            aria-label={moveLabel}
+            aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+            title={moveLabel}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <Icon icon={DragDropVerticalIcon} size={12} />
+          </button>
+        ) : null}
+      </span>
+    ) : undefined
   return (
     <ItemRow
       item={status.id}
       label={status.name}
+      lead={lead}
+      className={dragHandleRef !== undefined ? 'k-item--sortable' : undefined}
       onOpen={() => openAgentSettings(status.id)}
+      onKeyDown={onKeyDown}
       tile={
         <span className={cn('k-agent-mark', off && 'k-off')}>
           <AgentTile agent={status.id} size={32} dot={dot} />
@@ -357,6 +423,167 @@ export function AgentListItem({ status }: { status: AgentStatus }) {
         </small>
       )}
     </ItemRow>
+  )
+}
+
+/**
+ * Settings > Agents list card: drag handles (visible on hover/focus) and Alt+Up/Down keyboard
+ * reordering persisted per host in `agentOrder`.
+ */
+export function AgentsSortableCard({ rows }: { rows: RowDef[] }) {
+  const { hostId, useAgentsStore, useSettingsStore } = useHostScope()
+  const storedOrder = useSettingsStore((s) => s.settings.agentOrder)
+  const [apply, error] = useApply()
+  const cardRef = useRef<HTMLDivElement>(null)
+  const pendingFocusRef = useRef<{ agentId: AgentId; control: 'handle' | 'row' } | null>(null)
+  const [sent, setSent] = useState<{
+    hostId: string | null
+    over: readonly AgentId[]
+    next: AgentId[]
+  } | null>(null)
+  const activeOrder =
+    sent && sent.hostId === hostId && sent.over === storedOrder ? sent.next : storedOrder
+
+  const statusMeta = useAgentsStore(
+    useShallow((s) =>
+      rows.map((row) => ({
+        id: row.id as AgentId,
+        disabled: s.byId[row.id as AgentId]?.disabled === true,
+      })),
+    ),
+  )
+
+  const orderedItems = useMemo(() => {
+    const disabledById = new Map(statusMeta.map((item) => [item.id, item.disabled]))
+    const sortedIds = sortAgentIds(
+      statusMeta.map((item) => item.id),
+      activeOrder,
+    )
+    return sortAgentsForSettingsList(
+      sortedIds.map((id) => ({ id, disabled: disabledById.get(id) === true })),
+    )
+  }, [statusMeta, activeOrder])
+
+  const enabledCount = orderedItems.reduce((count, item) => count + (item.disabled ? 0 : 1), 0)
+  const disabledCount = orderedItems.length - enabledCount
+  const showLeadingGutter = enabledCount > 1 || disabledCount > 1
+
+  const orderedRef = useRef(orderedItems)
+  const activeOrderRef = useRef(activeOrder)
+  const storedOrderRef = useRef(storedOrder)
+  useLayoutEffect(() => {
+    orderedRef.current = orderedItems
+    activeOrderRef.current = activeOrder
+    storedOrderRef.current = storedOrder
+  }, [orderedItems, activeOrder, storedOrder])
+
+  useLayoutEffect(() => {
+    const target = pendingFocusRef.current
+    if (!target) return
+    pendingFocusRef.current = null
+    const container = cardRef.current
+    if (!container) return
+    const selector =
+      target.control === 'handle'
+        ? `[data-agent-sort-handle="${CSS.escape(target.agentId)}"]`
+        : `[data-item-row="${CSS.escape(target.agentId)}"]`
+    container.querySelector<HTMLElement>(selector)?.focus()
+  }, [orderedItems])
+
+  const commitMove = useCallback(
+    (
+      from: number,
+      to: number,
+      focusTarget?: { agentId: AgentId; control: 'handle' | 'row' },
+    ): boolean => {
+      const nextOrder = reorderAgentOrder({
+        visible: orderedRef.current,
+        from,
+        to,
+        currentOrder: activeOrderRef.current,
+      })
+      if (!nextOrder) return false
+      const over = storedOrderRef.current
+      if (focusTarget) pendingFocusRef.current = focusTarget
+      setSent({ hostId, over, next: nextOrder })
+      void apply({ agentOrder: nextOrder }).then((ok) => {
+        if (!ok) {
+          setSent((prev) => (prev?.next === nextOrder ? null : prev))
+        }
+      })
+      return true
+    },
+    [apply, hostId],
+  )
+
+  const handleDragMove = useCallback(
+    (from: number, to: number) => {
+      commitMove(from, to)
+    },
+    [commitMove],
+  )
+
+  const handleRowKeyDown = useCallback(
+    (index: number, agentId: AgentId, event: KeyboardEvent<HTMLDivElement>) => {
+      if (
+        !event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        event.nativeEvent.isComposing ||
+        (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')
+      ) {
+        return
+      }
+      const to = index + (event.key === 'ArrowUp' ? -1 : 1)
+      const targetEl = event.target as HTMLElement | null
+      const control = targetEl?.closest('[data-agent-sort-handle]') ? 'handle' : 'row'
+      if (commitMove(index, to, { agentId, control })) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+    },
+    [commitMove],
+  )
+
+  return (
+    <>
+      <RowGroup ref={cardRef} rowId="agent-order">
+        <SortableList className="k-sort-rows" onMove={handleDragMove}>
+          {orderedItems.map((item, index) => {
+            const partitionSize = item.disabled ? disabledCount : enabledCount
+            const canReorder = partitionSize > 1
+            return (
+              <SortableGroup
+                key={item.id}
+                id={item.id}
+                index={index}
+                disabled={!canReorder}
+                className="k-sort-row k-agent-sort-row"
+              >
+                {(handleRef) => (
+                  <RowShell id={item.id}>
+                    <AgentListItemById
+                      agentId={item.id}
+                      dragHandleRef={showLeadingGutter ? handleRef : undefined}
+                      canReorder={canReorder}
+                      onKeyDown={
+                        canReorder ? (event) => handleRowKeyDown(index, item.id, event) : undefined
+                      }
+                    />
+                  </RowShell>
+                )}
+              </SortableGroup>
+            )
+          })}
+        </SortableList>
+      </RowGroup>
+      {error && (
+        <p role="alert" className="ui-sg-hint k-error" data-wrap="">
+          {error}
+        </p>
+      )}
+    </>
   )
 }
 

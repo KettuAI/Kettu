@@ -1631,6 +1631,12 @@
       "commandsAndRoles": "Custom commands",
       "limits": "Plan limits"
     },
+    "order": {
+      "name": "Agent order",
+      "caption": "Drag to reorder; menus follow this order",
+      "keywords": "order sort reorder drag move sequence menu",
+      "move": "Move {{name}} (drag or Alt+↑/↓)"
+    },
     "commandsAndRoles": {
       "commandsName": "Your commands",
       "commandsDescription": "Markdown slash commands from your Kettu commands folder. Commands provided by plugins appear on each plugin's Marketplace page.",

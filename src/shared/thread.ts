@@ -169,6 +169,7 @@ export {
   isDefaultAgent,
   isHarnessId,
   isMultiVendorAgent,
+  reorderAgentOrder,
   sortAgentIds,
   type AgentId,
   type HarnessId,

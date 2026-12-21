@@ -7181,6 +7181,65 @@ li[data-row-exit='dust'] > * {
   min-height: 48px;
 }
 
+/* Settings › Agents: hover/focus-revealed grip handle and spec-aligned lifted drag card. */
+:is(.kettu-settings, .kettu-sd)
+  .k-sort-row.k-agent-sort-row:is([data-dragging], [data-dnd-dragging]) {
+  border-radius: var(--radius-code);
+  background: var(--bg-surface);
+  box-shadow: var(--elevation-float);
+}
+:is(.kettu-settings, .kettu-sd)
+  .k-sort-row.k-agent-sort-row:is([data-dragging], [data-dnd-dragging])
+  > .k-row {
+  box-shadow: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-agent-sort-row .k-item--sortable {
+  padding-left: var(--space-2);
+}
+:is(.kettu-settings, .kettu-sd) .k-agent-sort-lead {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--space-5);
+  height: var(--space-6);
+  margin-right: calc(var(--space-1) - var(--space-3));
+}
+:is(.kettu-settings, .kettu-sd) .k-agent-sort-handle {
+  display: grid;
+  place-items: center;
+  width: var(--space-5);
+  height: var(--space-6);
+  border-radius: var(--radius-md);
+  color: var(--text-tertiary);
+  opacity: 0;
+  cursor: grab;
+  touch-action: none;
+  transition:
+    opacity var(--duration-fast) ease,
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+:is(.kettu-settings, .kettu-sd)
+  .k-agent-sort-row:is(:hover, :focus-within, [data-dragging], [data-dnd-dragging])
+  .k-agent-sort-handle,
+:is(.kettu-settings, .kettu-sd) .k-agent-sort-handle:focus-visible {
+  opacity: 1;
+}
+@media (hover: none), (pointer: coarse) {
+  :is(.kettu-settings, .kettu-sd) .k-agent-sort-handle {
+    opacity: 1;
+  }
+}
+:is(.kettu-settings, .kettu-sd) .k-agent-sort-handle:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd)
+  .k-agent-sort-row:is([data-dragging], [data-dnd-dragging])
+  .k-agent-sort-handle {
+  cursor: grabbing;
+}
+
 /* Settings > Appearance > Toolbar: live preview, Left/Right zone dividers, fixed rows. */
 :is(.kettu-settings, .kettu-sd) .k-tb-preview-row {
   justify-content: flex-start;

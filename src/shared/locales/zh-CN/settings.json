@@ -1626,6 +1626,12 @@
       "commandsAndRoles": "自定义命令",
       "limits": "限额"
     },
+    "order": {
+      "name": "智能体顺序",
+      "caption": "拖动调整顺序，菜单中按此顺序显示",
+      "keywords": "顺序 排序 拖动 拖拽 移动 菜单 order sort reorder drag",
+      "move": "移动{{name}}（拖动或 Alt+↑/↓）"
+    },
     "commandsAndRoles": {
       "commandsName": "自定义命令",
       "commandsDescription": "来自本机 Kettu 命令文件夹的 Markdown 斜杠命令。插件提供的命令展示在对应插件的市场详情页中。",

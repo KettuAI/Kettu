@@ -26038,4 +26038,207 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
   })
+
+  describe('per-host agentOrder synchronization across local and remote stores and pickers (#6455)', () => {
+    it('applies custom agentOrder to local agents, preserves installed-first menuAgents order, appends new agents at the end, and isolates remote host order', async () => {
+      vi.resetModules()
+      const { DEFAULT_SETTINGS } = await import('@shared/settings')
+      const { hostSettingsPart } = await import('@shared/remote/host-admin')
+      const { applySettings, useSettingsStore } = await import('./settings-store')
+      const agentsMod = await import('./agents')
+      const { menuAgents: startMenuAgents } =
+        await import('@renderer/features/session/new-session/start-options')
+      const hostScopeMod = await import('./host-scope')
+
+      const REMOTE_HOST = 'remote-order-6455'
+      const remotePart = hostSettingsPart({
+        ...structuredClone(DEFAULT_SETTINGS),
+        agentOrder: ['pi', 'antigravity~remote', 'claude-code'],
+      })
+
+      const makeStatus = (
+        id: import('@shared/agents').AgentId,
+        options?: { installed?: boolean; disabled?: boolean },
+      ) => {
+        const harnessId = id.split('~')[0] as import('@shared/agents').HarnessId
+        const installed = options?.installed !== false
+        return {
+          id,
+          harnessId,
+          harnessName: harnessId,
+          name: id,
+          isDefault: !id.includes('~'),
+          registered: true,
+          disabled: options?.disabled ?? false,
+          hidden: false,
+          uninstalled: false,
+          state: 'ready',
+          version: '1.0.0',
+          signIn: 'optional',
+          account: { kind: 'none' },
+          package: installed ? null : { name: `${harnessId}-acp`, installed: false },
+          release: null,
+          cli: installed
+            ? null
+            : { command: harnessId, installed: { version: '1.0.0', path: `/bin/${harnessId}` } },
+          update: null,
+          updateCheckedAt: 1_700_000_000_000,
+          updateSkipped: false,
+          task: null,
+        } as unknown as import('@shared/agent-host').AgentStatus
+      }
+
+      const remoteStatuses = [
+        makeStatus('claude-code'),
+        makeStatus('codex'),
+        makeStatus('pi'),
+        makeStatus('antigravity~remote'),
+      ]
+
+      hostAtMock.mockImplementation((_hostId: string, method: string) => {
+        if (method === 'agents.list') return Promise.resolve(remoteStatuses)
+        if (method === 'agents.environment') {
+          return Promise.resolve({ source: 'inherited', path: '', resolvedAt: 1 })
+        }
+        if (method === 'usage.status') return Promise.resolve(null)
+        if (method === 'git.tools') {
+          return Promise.resolve({
+            git: { installed: true, version: '2.0.0' },
+            gh: { state: 'missing' },
+            glab: { state: 'missing' },
+          })
+        }
+        if (method === 'market.plugins') return Promise.resolve({ plugins: [] })
+        if (method === 'market.setKeys') return Promise.resolve([])
+        return Promise.resolve(undefined)
+      })
+
+      const kettu = (window as unknown as { kettu: Record<string, unknown> }).kettu
+      kettu.hosts = {
+        request: vi.fn(async (_hostId: string, method: string) => {
+          if (method === 'settings.get') return structuredClone(remotePart)
+          if (method === 'host.info') {
+            return {
+              name: 'Remote Box',
+              version: '0.1.88',
+              system: 'Linux',
+              userDataPath: '/tmp/kettu',
+              isPackaged: true,
+              sharing: false,
+              updates: false,
+              remoteSwitch: false,
+              remoteReset: false,
+              thumbnails: false,
+            }
+          }
+          if (method === 'remote.status') return {}
+          return undefined
+        }),
+      }
+
+      // 1. Local host starts in default catalog order.
+      applySettings(structuredClone(DEFAULT_SETTINGS), { loaded: true })
+      agentsMod.useAgentsStore
+        .getState()
+        .setAll([
+          makeStatus('claude-code'),
+          makeStatus('codex', { installed: false }),
+          makeStatus('antigravity'),
+          makeStatus('antigravity~work'),
+          makeStatus('antigravity~personal'),
+        ])
+      expect(agentsMod.useAgentsStore.getState().order).toEqual([
+        'claude-code',
+        'codex',
+        'antigravity',
+        'antigravity~personal',
+        'antigravity~work',
+      ])
+
+      // 2. Updating local agentOrder immediately re-sorts local order & pickers while keeping installed-first.
+      applySettings({
+        ...structuredClone(DEFAULT_SETTINGS),
+        agentOrder: [
+          'codex',
+          'antigravity~work',
+          'antigravity~personal',
+          'claude-code',
+          'antigravity',
+        ],
+      })
+      const localState = agentsMod.useAgentsStore.getState()
+      expect(localState.order).toEqual([
+        'codex',
+        'antigravity~work',
+        'antigravity~personal',
+        'claude-code',
+        'antigravity',
+      ])
+      // menuAgents puts installed agents first in custom order, then uninstalled in custom order.
+      expect(
+        startMenuAgents(agentsMod.usableAgents(localState.order, localState.byId), true).map(
+          (a) => a.id,
+        ),
+      ).toEqual(['antigravity~work', 'antigravity~personal', 'claude-code', 'antigravity', 'codex'])
+
+      // 3. Newly discovered agent lands at the end after custom order entries.
+      agentsMod.useAgentsStore.getState().setOne(makeStatus('pi'))
+      expect(agentsMod.useAgentsStore.getState().order).toEqual([
+        'codex',
+        'antigravity~work',
+        'antigravity~personal',
+        'claude-code',
+        'antigravity',
+        'pi',
+      ])
+
+      // 4. Remote host maintains its own independent agentOrder via hostScope and live settings.changed.
+      agentsMod.setHostAgents(REMOTE_HOST, [
+        makeStatus('claude-code'),
+        makeStatus('codex'),
+        makeStatus('pi'),
+        makeStatus('antigravity~remote'),
+      ])
+      const remoteScope = hostScopeMod.hostScope(REMOTE_HOST)
+      await flushMicrotasks()
+      await flushMicrotasks()
+
+      expect(remoteScope.useSettingsStore.getState().settings.agentOrder).toEqual([
+        'pi',
+        'antigravity~remote',
+        'claude-code',
+      ])
+      expect(agentsMod.agentsOn(agentsMod.useAgentsStore.getState(), REMOTE_HOST).order).toEqual([
+        'pi',
+        'antigravity~remote',
+        'claude-code',
+        'codex',
+      ])
+      // Local order stayed completely unaffected by remote host's order.
+      expect(useSettingsStore.getState().settings.agentOrder).toEqual([
+        'codex',
+        'antigravity~work',
+        'antigravity~personal',
+        'claude-code',
+        'antigravity',
+      ])
+
+      // Live settings.changed event from remote host updates remote order without touching local.
+      hostScopeMod.hostScopeEvent(REMOTE_HOST, {
+        type: 'settings.changed',
+        settings: hostSettingsPart({
+          ...structuredClone(DEFAULT_SETTINGS),
+          agentOrder: ['codex', 'pi', 'claude-code', 'antigravity~remote'],
+        }),
+      })
+      expect(agentsMod.agentsOn(agentsMod.useAgentsStore.getState(), REMOTE_HOST).order).toEqual([
+        'codex',
+        'pi',
+        'claude-code',
+        'antigravity~remote',
+      ])
+      expect(agentsMod.useAgentsStore.getState().order[0]).toBe('codex')
+      expect(agentsMod.useAgentsStore.getState().order[1]).toBe('antigravity~work')
+    })
+  })
 })
