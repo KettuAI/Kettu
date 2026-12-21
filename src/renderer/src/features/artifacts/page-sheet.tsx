@@ -8,7 +8,7 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { ARTIFACT_ENTRY, isHtmlPath } from '@shared/artifact-files'
+import { ARTIFACT_ENTRY, isWebPageFile } from '@shared/artifact-files'
 import type { PageErrors } from '@shared/artifact-runtime/page-errors'
 import { Dropdown, Icon, Popover, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -16,6 +16,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { errorMessage } from '@renderer/lib/host'
 import { usePageWidth, type PageWidth } from '@renderer/stores/artifact-page-width'
+import { normalizeWebPageFile, resolveWebPageFile } from './change-walk'
 import { CompareDock, type CompareSwitch } from './compare-dock'
 import type { ArtifactEditor } from './editor'
 import { errorCount, errorPlace } from './page-error-handoff'
@@ -137,24 +138,26 @@ export function PageSheet({
   // The file the frame loads: one asked for at once, and on a new version or a reload the one a
   // link in the page led to, which the frame already shows until then. Each ask loads, even the
   // file the frame was given last, since a link may have led it elsewhere since.
+  const safeFile = normalizeWebPageFile(file)
   const [reached, setReached] = useState<string | null | undefined>(undefined)
-  const [load, setLoad] = useState({ file, seq: 0 })
-  const [was, setWas] = useState({ file, version: shown.version, reloads })
-  if (was.file !== file || was.version !== shown.version || was.reloads !== reloads) {
-    setWas({ file, version: shown.version, reloads })
-    if (was.file !== file && file !== reached) {
-      setLoad((l) => ({ file, seq: l.seq + 1 }))
+  const [load, setLoad] = useState({ file: safeFile, seq: 0 })
+  const [was, setWas] = useState({ file: safeFile, version: shown.version, reloads })
+  if (was.file !== safeFile || was.version !== shown.version || was.reloads !== reloads) {
+    setWas({ file: safeFile, version: shown.version, reloads })
+    if (was.file !== safeFile && safeFile !== reached) {
+      setLoad((l) => ({ file: safeFile, seq: l.seq + 1 }))
     } else if (was.version !== shown.version || was.reloads !== reloads) {
-      setLoad((l) => ({ file, seq: l.seq }))
+      setLoad((l) => ({ file: safeFile, seq: l.seq }))
     }
   }
-  const loads = load.file !== null && shown.paths.has(load.file) ? load.file : null
+  const resolved = resolveWebPageFile(load.file, shown.paths)
+  const loads = resolved === ARTIFACT_ENTRY ? null : resolved
   const src = framePageUrl(url, shown, loads ? { group: 0, index: 0, file: loads } : undefined)
   const navigated = (path: string): void => {
-    if (!isHtmlPath(path) || !shown.paths.has(path)) return
-    const next = path === ARTIFACT_ENTRY ? null : path
+    if (!isWebPageFile(path) || !shown.paths.has(path)) return
+    const next = normalizeWebPageFile(path)
     setReached(next)
-    if (next !== file) onFile(next)
+    if (next !== safeFile) onFile(next)
   }
   // What the page reported belongs to the load it came from: another load starts with none.
   useEffect(() => clearPageErrors(origin), [origin, src, reloads, load.seq, stopped])
@@ -162,8 +165,9 @@ export function PageSheet({
   // Follow: the file the agent writes, when it is not the one on screen, shows the chip, and a
   // reveal opens it.
   const agentPlace = follow?.writing.place
-  const agentFile = agentPlace?.kind === 'file' ? agentPlace.path : null
-  const onScreen = file ?? ARTIFACT_ENTRY
+  const agentFile =
+    agentPlace?.kind === 'file' && isWebPageFile(agentPlace.path) ? agentPlace.path : null
+  const onScreen = resolveWebPageFile(safeFile, shown.paths)
   const onSight = follow?.onSight
   useEffect(() => {
     if (!onSight) return
@@ -178,9 +182,9 @@ export function PageSheet({
   })
   useEffect(() => {
     const at = agentAt.current
-    if (!revealSeq || at === null) return
+    if (!revealSeq || at === null || !isWebPageFile(at)) return
     markRevealed()
-    onFile(at === ARTIFACT_ENTRY ? null : at)
+    onFile(normalizeWebPageFile(at))
   }, [revealSeq, markRevealed, onFile])
   const movedByUser = followScroll.moved
   const lastFile = useRef(onScreen)

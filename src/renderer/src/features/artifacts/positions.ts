@@ -2,7 +2,7 @@
 // and kept a moment after the place on screen settles.
 
 import { useEffect, useState } from 'react'
-import type { ArtifactPosition } from '@shared/artifact-positions'
+import { sanitizeArtifactPosition, type ArtifactPosition } from '@shared/artifact-positions'
 import { host } from '@renderer/lib/host'
 
 /** How long the place on screen stays put before it is kept. */
@@ -20,7 +20,7 @@ export function useKeptPosition(id: string, enabled: boolean): ArtifactPosition 
     host('artifacts.position', { id })
       .catch(() => null)
       .then((position) => {
-        if (live) setRead({ id, position })
+        if (live) setRead({ id, position: position ? sanitizeArtifactPosition(position) : null })
       })
     return () => {
       live = false
@@ -34,7 +34,8 @@ const kept = new Map<string, string>()
 
 /** Keeps where this device is in the artifact once it stays there; the same place is kept once. */
 export function keepPosition(id: string, position: ArtifactPosition): void {
-  const key = JSON.stringify(position)
+  const safe = sanitizeArtifactPosition(position)
+  const key = JSON.stringify(safe)
   const waiting = keeping.get(id)
   if (waiting?.key === key) return
   if (waiting) clearTimeout(waiting.timer)
@@ -45,7 +46,7 @@ export function keepPosition(id: string, position: ArtifactPosition): void {
   const timer = setTimeout(() => {
     keeping.delete(id)
     kept.set(id, key)
-    void host('artifacts.keepPosition', { id, position }).catch(() => kept.delete(id))
+    void host('artifacts.keepPosition', { id, position: safe }).catch(() => kept.delete(id))
   }, KEEP_AFTER_MS)
   keeping.set(id, { timer, key })
 }

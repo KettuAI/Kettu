@@ -1,14 +1,11 @@
 import { create } from 'zustand'
+import type { OpenSource } from '@shared/artifact-change-walk'
 import type { ArtifactPlace } from '@shared/artifact-links'
 
 // The one open request every way into an artifact sends its viewer, and the change the viewer's
 // pill is at, which the thread's card that opened it rings. Not persisted.
 
-/**
- * Where an open request comes from, which says where it lands: a card of the write that created
- * it, a card of an update, a link in a reply, or a list such as the Artifacts page.
- */
-export type OpenSource = 'created' | 'updated' | 'link' | 'list'
+export type { OpenSource }
 
 /**
  * What a card, a link or a list asked the viewer of a panel for, once, until the viewer takes it;

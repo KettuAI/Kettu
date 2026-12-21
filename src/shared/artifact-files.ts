@@ -124,3 +124,8 @@ export function isTextType(type: string): boolean {
 export function isHtmlPath(path: string): boolean {
   return artifactFileType(path).startsWith('text/html')
 }
+
+/** Whether `path` is a valid artifact path for an HTML page that the viewer may load as an entry. */
+export function isWebPageFile(path: string): boolean {
+  return artifactPathProblem(path) === null && isHtmlPath(path)
+}

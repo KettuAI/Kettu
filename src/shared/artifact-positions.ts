@@ -1,6 +1,7 @@
 // Where a device last left an artifact, which the host keeps for each of the owner's devices so a
 // viewer opened from a list comes back there, after a restart too.
 
+import { ARTIFACT_ENTRY, isWebPageFile } from './artifact-files'
 import { parseArtifactLink, artifactLink, type ArtifactPlace } from './artifact-links'
 
 /** A canvas page's camera: where its origin lies on screen, in pixels at zoom `z`. */
@@ -61,4 +62,15 @@ export function parseArtifactPosition(value: unknown): ArtifactPosition | null {
   if (!place || camera === undefined) return null
   // Only a canvas page has a camera of its own.
   return { place, camera: place.kind === 'page' ? camera : null }
+}
+
+/**
+ * Recovers a web page position whose file is not a valid HTML page back to `index.html`, leaving
+ * valid HTML files and all other artifact places untouched.
+ */
+export function sanitizeArtifactPosition(position: ArtifactPosition): ArtifactPosition {
+  if (position.place.kind === 'file' && !isWebPageFile(position.place.path)) {
+    return { place: { kind: 'file', path: ARTIFACT_ENTRY }, camera: null }
+  }
+  return position
 }

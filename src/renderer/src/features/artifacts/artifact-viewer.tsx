@@ -27,7 +27,7 @@ import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
 import type { DocWriting } from '@shared/artifact-runtime/document-sheet'
-import { ARTIFACT_ENTRY, isHtmlPath } from '@shared/artifact-files'
+import { ARTIFACT_ENTRY, isWebPageFile } from '@shared/artifact-files'
 import { headingSlug } from '@shared/artifact-links'
 import { MIN_TOC_HEADINGS } from '@shared/markdown-toc'
 import { shouldShowViewerBackButton } from '@shared/artifact-switcher'
@@ -113,7 +113,12 @@ import { anchorOf, anchorsOfGroup } from './anchors'
 import { useArtifactHostConnected, useArtifactHostName, useArtifactShares } from './artifact-host'
 import { useArtifactWalk } from '@renderer/stores/artifact-walk'
 import { useChangeWalk } from './use-change-walk'
-import { landingPlace, type PlaceAsk } from './change-walk'
+import {
+  landingPlace,
+  normalizeWebPageFile,
+  resolveWebPageFile,
+  type PlaceAsk,
+} from './change-walk'
 import { keepPosition } from './positions'
 import { ChangePill } from './change-pill'
 import { atMaxZoom, atMinZoom } from './camera'
@@ -365,8 +370,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
     if (docShownNow && (walkAsk.page !== undefined || walkAsk.start)) {
       setViewerState(id, { page: walkAsk.page ?? null, opened: null, selection: [] })
     } else if (webPage && (walkAsk.file !== undefined || walkAsk.start)) {
-      const file = walkAsk.file === ARTIFACT_ENTRY ? undefined : walkAsk.file
-      setViewerState(id, { file: file ?? null })
+      const file = walkAsk.start ? null : normalizeWebPageFile(walkAsk.file)
+      setViewerState(id, { file })
     } else return
     doneAsk(walkAsk.seq)
   }, [walkAsk, docShownNow, webPage, id, doneAsk])
@@ -449,6 +454,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     (place: ArtifactPosition['place'] | null) => setDocHere({ id, place }),
     [id],
   )
+  const webFile = webPage && shown ? resolveWebPageFile(state.file, shown.paths) : null
   const here = useMemo((): ArtifactPosition['place'] | null => {
     if (!latest || !landed) return null
     if (canvasPage !== null) {
@@ -461,7 +467,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
         slug: (slideTitle && headingSlug(slideTitle)) || null,
       }
     }
-    if (webPage) return { kind: 'file', path: state.file ?? ARTIFACT_ENTRY }
+    if (webFile !== null) return { kind: 'file', path: webFile }
     if (isDocument && docHereKey) return JSON.parse(docHereKey) as ArtifactPosition['place']
     return null
   }, [
@@ -475,8 +481,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     deckRead,
     deckSlide,
     slideTitle,
-    webPage,
-    state.file,
+    webFile,
   ])
   // The camera moves without a render: what it is when the place changes, zooms or the viewer
   // closes is kept.
@@ -1165,7 +1170,10 @@ export default function ArtifactViewer(place: ViewerPlace) {
     [writerAgentId, writerHost],
   )
   const writerSession = writer?.sessionId ?? null
-  const onPageFile = useCallback((file: string | null) => setViewerState(id, { file }), [id])
+  const onPageFile = useCallback(
+    (file: string | null) => setViewerState(id, { file: normalizeWebPageFile(file) }),
+    [id],
+  )
   const agentFollow = useMemo((): AgentFollow | null => {
     if (!writer || !writing || !latest || !writerMark) return null
     return {
@@ -1640,7 +1648,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             }
             agent={sheetAgent}
             writer={writer && latest && writerMark ? { name: writer.name, mark: writerMark } : null}
-            file={state.file}
+            file={normalizeWebPageFile(state.file)}
             onFile={onPageFile}
             onScale={panel ? setWebScale : undefined}
             follow={agentFollow}
@@ -1861,13 +1869,12 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const htmlFiles =
     showing && kind === 'web' && shown
       ? [...shown.paths]
-          .filter(isHtmlPath)
+          .filter(isWebPageFile)
           .sort((a, b) =>
             a === ARTIFACT_ENTRY ? -1 : b === ARTIFACT_ENTRY ? 1 : a.localeCompare(b),
           )
       : []
-  const currentFile =
-    state.file !== null && shown?.paths.has(state.file) ? state.file : ARTIFACT_ENTRY
+  const currentFile = shown ? resolveWebPageFile(state.file, shown.paths) : ARTIFACT_ENTRY
   const files: BarFiles | null =
     htmlFiles.length > 1
       ? {
@@ -1880,7 +1887,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
                 ? t('viewer.writing.row')
                 : undefined,
             checked: file === currentFile,
-            onSelect: () => setViewerState(id, { file: file === ARTIFACT_ENTRY ? null : file }),
+            onSelect: () => setViewerState(id, { file: normalizeWebPageFile(file) }),
           })),
         }
       : null

@@ -2542,6 +2542,18 @@ describe('comment and direct edit requests', () => {
         position: { place: { kind: 'file', path: '../../etc/x.html' }, camera: null },
       }),
     )
+    rejects(() =>
+      posix['artifacts.keepPosition']({
+        id,
+        position: { place: { kind: 'file', path: 'imgs/a.png' }, camera: null },
+      }),
+    )
+    rejects(() =>
+      posix['artifacts.keepPosition']({
+        id,
+        position: { place: { kind: 'file', path: 'css/app.css' }, camera: null },
+      }),
+    )
     rejects(() => posix['artifacts.keepPosition']({ id, position: { place: null, camera: null } }))
   })
 
