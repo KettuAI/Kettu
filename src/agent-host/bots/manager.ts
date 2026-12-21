@@ -1002,7 +1002,7 @@ export interface BotManagerDeps {
   /** Notifies the host process when local Bots start or stop needing remote host/session events. */
   onRemoteEventsNeeded?(needed: boolean): void
   memoryCount?(botId: string): Promise<number>
-  memoryIndex?(botId: string): Promise<string>
+  memoryIndex?(botId: string, sessionId?: string): Promise<string>
   /** Whether global/project memory is enabled (omitted defaults to true). */
   globalMemoryEnabled?(): boolean
   /** Fetches a project's remote, so a change merged there is seen as merged here. */
@@ -11841,7 +11841,7 @@ export class BotManager {
       allowCached: true,
       remoteTimeoutMs: this.deps.preambleRemoteTimeoutMs ?? PREAMBLE_REMOTE_TARGETS_TIMEOUT_MS,
     })
-    const memory = this.deps.memoryIndex ? await this.deps.memoryIndex(bot.id) : ''
+    const memory = this.deps.memoryIndex ? await this.deps.memoryIndex(bot.id, chatSessionId) : ''
     const activeWork = [...this.requests.values()]
       .filter(
         (r) => r.botId === bot.id && r.archivedAt === null && !BOT_TERMINAL_STATUSES.has(r.status),

@@ -1309,7 +1309,7 @@ export interface SessionMemoryDeps {
     botMemory?: boolean,
   ): Promise<string>
   /** The Bot's own memory index, which its work sessions get ahead of the project's and global. */
-  botIndex?(botId: string): Promise<string>
+  botIndex?(botId: string, tools?: boolean | MemoryToolAccess): Promise<string>
   /** Tool guidance block for Bot sessions when global/project memory is off and Bot memory is on. */
   botOnlyIndex?(tools: boolean | MemoryToolAccess): string
   save(
@@ -16698,7 +16698,7 @@ export class SessionManager {
       // The main chat gets its Bot's memory in its own context block.
       const bot = botOn && record.origin !== 'bot_main' ? record.bot : null
       if (!bot || !memory.botIndex) return { text }
-      const own = await memory.botIndex(bot.botId)
+      const own = await memory.botIndex(bot.botId, memoryTools)
       const name = bot.botName ?? bot.botId
       const heading = globalProjectOn
         ? "Bot memory (layer: bot, this Bot's own; on conflict the project's memory wins, then this, then global):"

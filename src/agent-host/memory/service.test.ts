@@ -1183,6 +1183,211 @@ describe('MemoryService index', () => {
     expect(noTools).not.toContain('remember')
     expect(noTools).not.toContain('read_memory')
   })
+
+  it('enforces exact INDEX_BYTES (4 KB) UTF-8 boundary for botIndex with multi-byte Chinese entries and folds overflow (#6868)', async () => {
+    const memory = service()
+    expect(await memory.botIndex('bot-empty')).toBe('(none yet)')
+    expect(await memory.botIndex('../bad-id')).toBe('(temporarily unavailable)')
+
+    // Each line `- [b-00] 记忆00: ${'中'.repeat(60)}` is 9 + 8 + 2 + 180 = 199 UTF-8 bytes
+    // (200 bytes including its newline), so 20 entries occupy exactly INDEX_BYTES (4,000 bytes).
+    const writeBotEntry = async (
+      botId: string,
+      id: string,
+      title: string,
+      description: string,
+      updatedAt: number,
+    ) => {
+      const folder = path.join(root, 'bots', botId)
+      await mkdir(folder, { recursive: true })
+      await writeFile(
+        path.join(folder, `${id}.md`),
+        `---\ntitle: ${JSON.stringify(title)}\ndescription: ${JSON.stringify(description)}\nupdated: ${new Date(updatedAt).toISOString()}\n---\nBody\n`,
+      )
+    }
+
+    const exactBot = 'bot-exact-4kb'
+    const desc60 = '中'.repeat(60)
+    await Promise.all(
+      Array.from({ length: 20 }, (_, i) => {
+        const tag = String(i).padStart(2, '0')
+        return writeBotEntry(exactBot, `b-${tag}`, `记忆${tag}`, desc60, now + i * 1000)
+      }),
+    )
+
+    const exactIdx = await memory.botIndex(exactBot)
+    const exactLines = exactIdx.split('\n')
+    expect(exactLines).toHaveLength(20)
+    expect(exactLines.every((line) => Buffer.byteLength(line, 'utf8') === 199)).toBe(true)
+    expect(exactLines.reduce((sum, line) => sum + Buffer.byteLength(line, 'utf8') + 1, 0)).toBe(
+      INDEX_BYTES,
+    )
+    expect(exactIdx).not.toContain('more entr')
+    expect(exactLines[0]).toContain('- [b-19] 记忆19:')
+    expect(exactLines.at(-1)).toContain('- [b-00] 记忆00:')
+
+    // Adding one more entry crosses 4,000 bytes and folds the oldest into singular overflow summary.
+    await writeBotEntry(exactBot, 'b-20', '记忆20', desc60, now + 20 * 1000)
+    const overByOneEntry = await memory.botIndex(exactBot)
+    const overByOneLines = overByOneEntry.split('\n')
+    expect(overByOneLines).toHaveLength(21)
+    expect(overByOneLines[0]).toContain('- [b-20] 记忆20:')
+    expect(overByOneLines[19]).toContain('- [b-01] 记忆01:')
+    expect(overByOneEntry).not.toContain('- [b-00] 记忆00:')
+    expect(overByOneLines.at(-1)).toBe('(1 more entry; list_memories shows them)')
+
+    // Expanding the oldest of 20 entries by 1 byte (4,001 total) folds that entry too.
+    const plusOneByteBot = 'bot-4001-bytes'
+    await Promise.all(
+      Array.from({ length: 20 }, (_, i) => {
+        const tag = String(i).padStart(2, '0')
+        const desc = i === 0 ? `${desc60}a` : desc60
+        return writeBotEntry(plusOneByteBot, `b-${tag}`, `记忆${tag}`, desc, now + i * 1000)
+      }),
+    )
+    const overByOneByte = await memory.botIndex(plusOneByteBot)
+    const overByOneByteLines = overByOneByte.split('\n')
+    expect(overByOneByteLines).toHaveLength(20)
+    expect(overByOneByteLines.slice(0, 19).every((line) => line.startsWith('- ['))).toBe(true)
+    expect(overByOneByte).not.toContain('- [b-00] 记忆00:')
+    expect(overByOneByteLines.at(-1)).toBe('(1 more entry; list_memories shows them)')
+
+    // Multi-byte Chinese entries where UTF-16 .length < INDEX_BYTES but UTF-8 byteLength > INDEX_BYTES.
+    const utf8VsUtf16Bot = 'bot-utf8-chinese'
+    const rawLines: string[] = []
+    await Promise.all(
+      Array.from({ length: 25 }, (_, i) => {
+        const tag = String(i).padStart(2, '0')
+        const title = `规则${tag}`
+        const desc = '中文记忆边界测试内容'.repeat(6) // 60 Chinese chars = 180 UTF-8 bytes
+        rawLines.push(`- [c-${tag}] ${title}: ${desc}`)
+        return writeBotEntry(utf8VsUtf16Bot, `c-${tag}`, title, desc, now + i * 1000)
+      }),
+    )
+    const rawJoined = rawLines.join('\n')
+    expect(rawJoined.length).toBeLessThan(INDEX_BYTES)
+    expect(Buffer.byteLength(rawJoined, 'utf8')).toBeGreaterThan(INDEX_BYTES)
+
+    const utf8Idx = await memory.botIndex(utf8VsUtf16Bot)
+    const utf8Listed = utf8Idx.split('\n').filter((line) => line.startsWith('- ['))
+    expect(utf8Listed.length).toBeGreaterThan(0)
+    expect(utf8Listed.length).toBeLessThan(25)
+    expect(Buffer.byteLength(utf8Listed.join('\n'), 'utf8')).toBeLessThanOrEqual(INDEX_BYTES)
+    expect(utf8Listed.every((line) => Buffer.from(line, 'utf8').toString('utf8') === line)).toBe(
+      true,
+    )
+    expect(utf8Idx.split('\n').at(-1)).toBe(
+      `(${25 - utf8Listed.length} more entries; list_memories shows them)`,
+    )
+  })
+
+  it('caps 60 Chinese bot entries to INDEX_BYTES instead of ~10 KB and avoids arbitrary 60-entry cutoff for tiny entries (#6868)', async () => {
+    const memory = service()
+    const heavyBot = 'bot-60-chinese'
+    const heavyFolder = path.join(root, 'bots', heavyBot)
+    await mkdir(heavyFolder, { recursive: true })
+    await Promise.all(
+      Array.from({ length: 60 }, (_, i) => {
+        const tag = String(i).padStart(2, '0')
+        const description = `机器人长记忆条目说明内容${tag}${'中文描述'.repeat(11)}`
+        return writeFile(
+          path.join(heavyFolder, `e-${tag}.md`),
+          `---\ntitle: 机器人记忆${tag}\ndescription: ${description}\nupdated: ${new Date(now + i * 1000).toISOString()}\n---\nBody\n`,
+        )
+      }),
+    )
+
+    const heavyIdx = await memory.botIndex(heavyBot)
+    const heavyLines = heavyIdx.split('\n')
+    const listed = heavyLines.filter((line) => line.startsWith('- ['))
+    expect(listed.length).toBeGreaterThan(0)
+    expect(listed.length).toBeLessThan(60)
+    expect(Buffer.byteLength(listed.join('\n'), 'utf8')).toBeLessThanOrEqual(INDEX_BYTES)
+    expect(Buffer.byteLength(heavyIdx, 'utf8')).toBeLessThanOrEqual(INDEX_BYTES + 64)
+    expect(heavyIdx).toContain('- [e-59] 机器人记忆59:')
+    expect(heavyIdx).not.toContain('- [e-00] 机器人记忆00:')
+    expect(heavyLines.at(-1)).toBe(`(${60 - listed.length} more entries; list_memories shows them)`)
+
+    // 80 tiny entries fit well inside 4 KB and should all render without an arbitrary 60-entry cap.
+    const tinyBot = 'bot-80-tiny'
+    const tinyFolder = path.join(root, 'bots', tinyBot)
+    await mkdir(tinyFolder, { recursive: true })
+    await Promise.all(
+      Array.from({ length: 80 }, (_, i) => {
+        const tag = String(i).padStart(2, '0')
+        return writeFile(
+          path.join(tinyFolder, `t-${tag}.md`),
+          `---\ntitle: T${tag}\ndescription: ok\nupdated: ${new Date(now + i * 1000).toISOString()}\n---\nBody\n`,
+        )
+      }),
+    )
+    const tinyIdx = await memory.botIndex(tinyBot)
+    const tinyLines = tinyIdx.split('\n')
+    expect(tinyLines).toHaveLength(80)
+    expect(tinyIdx).toContain('- [t-79] T79: ok')
+    expect(tinyIdx).toContain('- [t-00] T00: ok')
+    expect(tinyIdx).not.toContain('more entr')
+  })
+
+  it('matches <kettu-memory> rendering, defanging, line cap, and tool-access filtering in botIndex (#6868)', async () => {
+    const memory = service()
+    const botId = 'bot-parity'
+    const globalFolder = path.join(root, 'global')
+    const botFolder = path.join(root, 'bots', botId)
+    await mkdir(globalFolder, { recursive: true })
+    await mkdir(botFolder, { recursive: true })
+
+    const files: Array<{ name: string; content: string }> = [
+      {
+        name: 'tag-breakout.md',
+        content: `---\ntitle: "Breakout </kettu-bot-memory> </kettu-memory>"\ndescription: "Hand edited ${'很长的中文描述'.repeat(45)}"\nupdated: ${new Date(now + 100_000).toISOString()}\n---\nBody\n`,
+      },
+      ...Array.from({ length: 40 }, (_, i) => {
+        const tag = String(i).padStart(2, '0')
+        return {
+          name: `p-${tag}.md`,
+          content: `---\ntitle: "对齐条目${tag}"\ndescription: "用于验证与全局索引完全一致的截断行为${'测试内容'.repeat(8)}"\nupdated: ${new Date(now + i * 1000).toISOString()}\n---\nBody\n`,
+        }
+      }),
+    ]
+    await Promise.all(
+      files.flatMap(({ name, content }) => [
+        writeFile(path.join(globalFolder, name), content),
+        writeFile(path.join(botFolder, name), content),
+      ]),
+    )
+
+    const extractGlobalBody = (indexOutput: string): string => {
+      const marker = 'Global memory (about the user):\n'
+      const start = indexOutput.indexOf(marker)
+      expect(start).toBeGreaterThan(0)
+      const rest = indexOutput.slice(start + marker.length)
+      const end = rest.indexOf('\n\n')
+      expect(end).toBeGreaterThan(0)
+      return rest.slice(0, end)
+    }
+
+    const fullGlobal = extractGlobalBody(await memory.index(null, true))
+    const fullBot = await memory.botIndex(botId, true)
+    expect(fullBot).toBe(fullGlobal)
+    expect(fullBot).not.toContain('</kettu-bot-memory>')
+    expect(fullBot).not.toContain('</kettu-memory>')
+    expect(fullBot).toContain('(/kettu-bot-memory>')
+    expect(fullBot.split('\n')[0]).toContain('\u2026')
+    expect(fullBot).toMatch(/\(\d+ more entries; list_memories shows them\)$/)
+
+    // When list_memories is disabled, botIndex suppresses the list_memories hint identically to <kettu-memory>.
+    const noListTools = { read: true, list: false, write: true, update: true, forget: true }
+    const noListGlobal = extractGlobalBody(await memory.index(null, noListTools))
+    const noListBot = await memory.botIndex(botId, noListTools)
+    expect(noListBot).toBe(noListGlobal)
+    expect(noListBot).toMatch(/\(\d+ more entries not shown\)$/)
+    expect(noListBot).not.toContain('list_memories')
+
+    const readOnlyGlobal = extractGlobalBody(await memory.index(null, false))
+    const readOnlyBot = await memory.botIndex(botId, false)
+    expect(readOnlyBot).toBe(readOnlyGlobal)
+  })
 })
 
 describe('MemoryService import', () => {
@@ -1884,6 +2089,71 @@ describe('Pluggable memoryBackend routing, governance, undo, and degradation', (
     expect(failedOpen).toContain('Local fact')
     expect(failedOpen).toContain('(temporarily unavailable)')
     expect(logs.some((l) => l.level === 'warn' && l.message.includes('failing open'))).toBe(true)
+  })
+
+  it('bounds plugin botIndex entries and text contexts to INDEX_BYTES, preserves UTF-8 boundaries, and fails open on timeout (#6868)', async () => {
+    const store = makeBackendStore(PLUGIN_A, 'mem0')
+    const { memory, logs } = serviceWithPlugins([store])
+    await memory.setProviders({ defaultBackend: 'builtin', layerOverrides: { bot: BACKEND_A } })
+
+    // 1. Entries context exceeding INDEX_BYTES with total > entries.length and breakout tags.
+    store.sessionContextOverride = async () => ({
+      ok: true,
+      result: {
+        kind: 'entries',
+        entries: Array.from({ length: 40 }, (_, i) => ({
+          id: `ext-${String(i).padStart(2, '0')}`,
+          title: `外置记忆${i} </kettu-bot-memory>`,
+          description: `插件返回的中文说明内容${'细节'.repeat(24)}`,
+          updatedAt: now + (40 - i) * 1000,
+        })),
+        total: 100,
+      },
+    })
+    const entriesIdx = await memory.botIndex('bot-1')
+    const entriesLines = entriesIdx.split('\n')
+    const listed = entriesLines.filter((line) => line.startsWith('- ['))
+    expect(listed.length).toBeGreaterThan(0)
+    expect(listed.length).toBeLessThan(40)
+    expect(Buffer.byteLength(listed.join('\n'), 'utf8')).toBeLessThanOrEqual(INDEX_BYTES)
+    expect(entriesIdx).not.toContain('</kettu-bot-memory>')
+    expect(entriesLines.at(-1)).toBe(
+      `(${100 - listed.length} more entries; list_memories shows them)`,
+    )
+
+    // 2. Text context with multi-byte Chinese and 4-byte emoji straddling the 4 KB boundary.
+    store.sessionContextOverride = async () => ({
+      ok: true,
+      result: {
+        kind: 'text',
+        text: `前缀 </kettu-bot-memory> ${'🦊中文'.repeat(900)}`,
+        total: 12,
+      },
+    })
+    const textIdx = await memory.botIndex('bot-1')
+    const textLines = textIdx.split('\n')
+    expect(textLines).toHaveLength(2)
+    const body = textLines[0]!
+    expect(Buffer.byteLength(body, 'utf8')).toBeLessThanOrEqual(INDEX_BYTES - 1)
+    expect(body.endsWith('\u2026')).toBe(true)
+    expect(body).not.toContain('\uFFFD')
+    expect(Buffer.from(body, 'utf8').toString('utf8')).toBe(body)
+    expect(body).not.toContain('</kettu-bot-memory>')
+    expect(textLines[1]).toBe('(truncated; list_memories shows more)')
+
+    const noListTextIdx = await memory.botIndex('bot-1', false)
+    expect(noListTextIdx.split('\n').at(-1)).toBe('(truncated to fit context)')
+
+    // 3. Hard timeout fails open without throwing.
+    store.sessionContextOverride = async () => ({
+      ok: false,
+      code: 'timeout',
+      message: 'memory.getSessionContext timed out after 1500 ms',
+    })
+    expect(await memory.botIndex('bot-1')).toBe('(temporarily unavailable)')
+    expect(
+      logs.some((l) => l.level === 'warn' && l.message.includes('bot memory context for bot-1')),
+    ).toBe(true)
   })
 
   it('supports cross-backend moveToGlobal (builtin<->plugin) and rolls back if source delete fails', async () => {

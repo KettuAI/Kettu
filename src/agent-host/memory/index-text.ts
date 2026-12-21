@@ -110,8 +110,10 @@ export interface LayerContextInput {
 }
 
 function entryLine(entry: MemoryIndexEntry): string {
-  const text = entry.description === '' ? entry.title : `${entry.title}: ${entry.description}`
-  return defangMemoryText(`- [${entry.id}] ${cut(oneLine(text), LINE_CHARS)}`)
+  const title = oneLine(entry.title)
+  const description = oneLine(entry.description)
+  const text = description === '' ? title : `${title}: ${description}`
+  return defangMemoryText(`- [${entry.id}] ${cut(text, LINE_CHARS)}`)
 }
 
 function lineBytes(lines: string[]): number {
@@ -224,19 +226,14 @@ function isAnyToolEnabled(access: MemoryToolAccess): boolean {
   return access.read || access.list || access.write || access.update || access.forget
 }
 
-function renderLayerSection(
-  heading: string,
-  layer: NormalizedLayer,
-  budget: number,
-  canList: boolean,
-): string[] {
+function renderLayerLines(layer: NormalizedLayer, budget: number, canList: boolean): string[] {
   if (layer.kind === 'unavailable') {
-    return [heading, '(temporarily unavailable)']
+    return ['(temporarily unavailable)']
   }
   if (layer.kind === 'text') {
-    if (layer.rawText === '') return [heading, '(none yet)']
+    if (layer.rawText === '') return ['(none yet)']
     const { value, truncated } = truncateUtf8Bytes(layer.rawText, Math.max(0, budget - 1))
-    const out = [heading, value]
+    const out = [value]
     if (truncated) {
       out.push(
         canList ? `(truncated; ${LIST_MEMORIES_TOOL} shows more)` : '(truncated to fit context)',
@@ -244,15 +241,24 @@ function renderLayerSection(
     }
     return out
   }
-  if (layer.lines.length === 0) return [heading, '(none yet)']
+  if (layer.lines.length === 0) return ['(none yet)']
   const shown = fitLines(layer.lines, budget)
-  const out = [heading, ...shown]
+  const out = [...shown]
   const more = Math.max(layer.lines.length, layer.total) - shown.length
   if (more > 0) {
     const entries = more === 1 ? '1 more entry' : `${more} more entries`
     out.push(canList ? `(${entries}; ${LIST_MEMORIES_TOOL} shows them)` : `(${entries} not shown)`)
   }
   return out
+}
+
+function renderLayerSection(
+  heading: string,
+  layer: NormalizedLayer,
+  budget: number,
+  canList: boolean,
+): string[] {
+  return [heading, ...renderLayerLines(layer, budget, canList)]
 }
 
 function hasNonDefaultCapabilities(
@@ -524,4 +530,20 @@ export function botOnlyIndexText({
   const access = normalizeToolAccess(tools)
   const how = buildBotOnlyInstructions(access, capabilities)
   return ['<kettu-memory>', BOT_ONLY_PREAMBLE, '', how, '</kettu-memory>'].join('\n')
+}
+
+export interface BotIndexInput {
+  /** Bot entries or structured layer context, newest updated first. */
+  bot: MemoryIndexEntry[] | LayerContextInput
+  /** Whether the session has the memory tools (or per-tool access when partially filtered). */
+  tools?: boolean | MemoryToolAccess
+}
+
+/**
+ * Renders the Layer 3 Bot memory index within the shared `INDEX_BYTES` UTF-8 budget, matching
+ * `<kettu-memory>` line formatting, tag defanging, and overflow summary behavior.
+ */
+export function botIndexText({ bot, tools = true }: BotIndexInput): string {
+  const access = normalizeToolAccess(tools)
+  return renderLayerLines(normalizeLayer(bot), INDEX_BYTES, access.list).join('\n')
 }
