@@ -49037,6 +49037,157 @@ describe('SessionManager.removeProject lifecycle cleanup (#6476)', () => {
     expect(removedThreadIds).not.toContain(histRoutine.id)
     expect(removedThreadIds).not.toContain(histTask.id)
   })
+
+  it('keeps Project B sessions intact when archiving or removing Project A that lists Project B primary path in extra folders (#8361)', async () => {
+    const projectAPath = path.join(dir, 'hdsp-metadata')
+    const extraAgentPath = path.join(dir, 'hdsp-agent')
+    const projectBPath = path.join(dir, 'hdsp-ops')
+    await mkdir(projectAPath, { recursive: true })
+    await mkdir(extraAgentPath, { recursive: true })
+    await mkdir(projectBPath, { recursive: true })
+
+    type MockProjectRecord = {
+      path: string
+      name: string
+      folders?: string[]
+      addedAt: number
+      lastOpenedAt: number
+    }
+    const recordA: MockProjectRecord = {
+      path: projectAPath,
+      name: 'hdsp-metadata',
+      folders: [extraAgentPath, projectBPath],
+      addedAt: 1,
+      lastOpenedAt: 1,
+    }
+    const recordB: MockProjectRecord = {
+      path: projectBPath,
+      name: 'hdsp-ops',
+      addedAt: 2,
+      lastOpenedAt: 2,
+    }
+    const records: MockProjectRecord[] = [recordA, recordB]
+    const projectsMock = {
+      list: () =>
+        records.map((r) => ({
+          path: r.path,
+          name: r.name,
+          ...(r.folders ? { folders: [r.path, ...r.folders] } : {}),
+          missing: false,
+          lastOpenedAt: r.lastOpenedAt,
+          pinnedAt: null,
+          archivedAt: null,
+          order: null,
+          sessionSort: 'activity' as const,
+        })),
+      findPrimary: (value: string) => records.find((r) => r.path === value),
+      find: (value: string) =>
+        records.find((r) => r.path === value) ?? records.find((r) => r.folders?.includes(value)),
+      foldersOf: (r: typeof recordA) => (r.folders ? [r.path, ...r.folders] : [r.path]),
+      add: async () => undefined,
+      touch: () => {},
+    }
+
+    const removedThreadIds: string[] = []
+    const sessionA: SessionRecord = {
+      id: 'sess-a-primary',
+      agentId: 'claude-code',
+      acpSessionId: 'acp-a-primary',
+      projectPath: projectAPath,
+      title: 'A primary',
+      createdAt: 10,
+      updatedAt: 100,
+      lastViewedAt: null,
+      parentId: null,
+      origin: 'user',
+      description: null,
+      branch: null,
+    }
+    const sessionAExtra: SessionRecord = {
+      id: 'sess-a-extra',
+      agentId: 'claude-code',
+      acpSessionId: 'acp-a-extra',
+      projectPath: extraAgentPath,
+      projectOwner: projectAPath,
+      title: 'A extra folder',
+      createdAt: 11,
+      updatedAt: 200,
+      lastViewedAt: null,
+      parentId: null,
+      origin: 'user',
+      description: null,
+      branch: null,
+    }
+    const sessionB: SessionRecord = {
+      id: 'sess-b-primary',
+      agentId: 'claude-code',
+      acpSessionId: 'acp-b-primary',
+      projectPath: projectBPath,
+      title: 'B primary',
+      createdAt: 12,
+      updatedAt: 900,
+      lastViewedAt: null,
+      parentId: null,
+      origin: 'user',
+      description: null,
+      branch: null,
+    }
+    const sessionBArchived: SessionRecord = {
+      id: 'sess-b-archived',
+      agentId: 'claude-code',
+      acpSessionId: 'acp-b-archived',
+      projectPath: projectBPath,
+      projectOwner: projectAPath,
+      title: 'B archived with stale owner',
+      createdAt: 13,
+      updatedAt: 950,
+      archivedAt: 960,
+      lastViewedAt: null,
+      parentId: null,
+      origin: 'user',
+      description: null,
+      branch: null,
+    }
+
+    const store = sessionsFile(dir, log)
+    store.save({ version: 1, sessions: [sessionA, sessionAExtra, sessionB, sessionBArchived] })
+    await store.flush()
+
+    const endedBatches: string[][] = []
+    const { sessions } = manager(projectsMock as unknown as Partial<Projects>, {
+      events: {
+        ended: (ids: string[]) => endedBatches.push(ids),
+      },
+      threads: {
+        write: async () => undefined,
+        putOrigin: async () => undefined,
+        remove: async (ids: string[]) => {
+          removedThreadIds.push(...ids)
+        },
+      },
+    })
+    await sessions.load()
+
+    // Activity snapshot and archivedStats attribute Project B sessions exclusively to Project B.
+    const snapshot = sessions.projectActivitySnapshot()
+    expect(snapshot.byProject.get(projectAPath)).toBe(200)
+    expect(snapshot.byProject.get(projectBPath)).toBe(950)
+    const stats = sessions.archivedStats()
+    expect(stats.byProject[projectBPath]).toBe(1)
+    expect(stats.byProject[projectAPath]).toBeUndefined()
+
+    // Archiving Project A only ends Project A's sessions and never touches Project B's.
+    await sessions.archiveProject(projectAPath, recordA.folders)
+    expect(endedBatches.flat().sort()).toEqual(['sess-a-extra', 'sess-a-primary'])
+
+    // Removing Project A removes ONLY Project A's sessions and preserves Project B's sessions.
+    await sessions.removeProject(projectAPath, recordA.folders)
+    expect(sessions.has('sess-a-primary')).toBe(false)
+    expect(sessions.has('sess-a-extra')).toBe(false)
+    expect(sessions.has('sess-b-primary')).toBe(true)
+    expect(sessions.has('sess-b-archived')).toBe(true)
+    expect(removedThreadIds.sort()).toEqual(['sess-a-extra', 'sess-a-primary'])
+  })
 })
 
 describe('内置 MCP 关闭 memory 能力组与单工具裁剪对会话注入的联动 (#6109)', () => {

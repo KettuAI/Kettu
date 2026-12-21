@@ -965,3 +965,69 @@ describe('applyRevealPlanToViewState', () => {
     expect(noop).toEqual({ changed: false })
   })
 })
+
+describe('computeSessionRevealPlan primary-path precedence (#8361)', () => {
+  it('reveals sessions under Project B primary path and excludes them from Project A row truncation', () => {
+    const projectA = makeProject({
+      path: '/data/hdsp-metadata',
+      name: 'hdsp-metadata',
+      folders: ['/data/hdsp-metadata', '/data/hdsp-agent', '/data/hdsp-ops'],
+    })
+    const projectB = makeProject({
+      path: '/data/hdsp-ops',
+      name: 'hdsp-ops',
+    })
+    const projects = [projectA, projectB]
+
+    // Project A has 4 own sessions (under the 5-row fold threshold); Project B has 4 newer sessions
+    // whose path is also listed in Project A's extra folders.
+    const sessionsById: Record<string, SessionSummary> = {
+      'a-1': makeSession({ id: 'a-1', projectPath: '/data/hdsp-metadata', updatedAt: 400 }),
+      'a-2': makeSession({ id: 'a-2', projectPath: '/data/hdsp-agent', updatedAt: 300 }),
+      'a-3': makeSession({ id: 'a-3', projectPath: '/data/hdsp-metadata', updatedAt: 200 }),
+      'a-4': makeSession({ id: 'a-4', projectPath: '/data/hdsp-metadata', updatedAt: 100 }),
+      'b-1': makeSession({ id: 'b-1', projectPath: '/data/hdsp-ops', updatedAt: 900 }),
+      'b-2': makeSession({ id: 'b-2', projectPath: '/data/hdsp-ops', updatedAt: 800 }),
+      'b-3': makeSession({ id: 'b-3', projectPath: '/data/hdsp-ops', updatedAt: 700 }),
+      'b-4': makeSession({ id: 'b-4', projectPath: '/data/hdsp-ops', updatedAt: 600 }),
+    }
+    const tasks: Record<string, TaskSummary> = {
+      'tb-1': makeTask({ id: 'tb-1', projectPath: '/data/hdsp-ops', updatedAt: 950 }),
+    }
+
+    // Revealing a session in Project B expands ONLY Project B, not Project A.
+    const revealB = computeSessionRevealPlan({
+      sessionId: 'b-1',
+      sessionsById,
+      projects,
+      tasks,
+    })
+    expect(revealB).toEqual({
+      ok: true,
+      targetSessionId: 'b-1',
+      resolvedViaParent: false,
+      hostId: null,
+      expandCollapsedKeys: ['/data/hdsp-ops'],
+      expandParentIds: [],
+      showAllRowsKey: null,
+    })
+
+    // Revealing the oldest session in Project A does NOT trigger showAllRowsKey because Project B's
+    // sessions and tasks are not counted inside Project A's rows.
+    const revealA = computeSessionRevealPlan({
+      sessionId: 'a-4',
+      sessionsById,
+      projects,
+      tasks,
+    })
+    expect(revealA).toEqual({
+      ok: true,
+      targetSessionId: 'a-4',
+      resolvedViaParent: false,
+      hostId: null,
+      expandCollapsedKeys: ['/data/hdsp-metadata'],
+      expandParentIds: [],
+      showAllRowsKey: null,
+    })
+  })
+})

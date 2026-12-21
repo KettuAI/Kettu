@@ -105,6 +105,7 @@ import {
   isSessionInArchivedProject,
   noProjectKey,
   noProjectPinned,
+  ownedProjectFolders,
   pinnedFolderKey,
   pinnedFolders,
   pinnedProjectOrder,
@@ -1567,7 +1568,10 @@ export const FoldedHostStatus = memo(function FoldedHostStatus({
     () => (includePins ? projects : projects.filter((project) => project.pinnedAt == null)),
     [includePins, projects],
   )
-  const folders = useMemo(() => scopedProjects.flatMap(projectFolders), [scopedProjects])
+  const folders = useMemo(
+    () => scopedProjects.flatMap((project) => ownedProjectFolders(project, allProjects)),
+    [scopedProjects, allProjects],
+  )
   const showsHost = useShowsHost()
   const scopedRoutines = useRoutinesStore(
     useShallow((s) =>
@@ -1761,6 +1765,10 @@ const ProjectGroup = memo(function ProjectGroup({
     !away && (project ? canSortProjectSessions(project) : canSortNoProjectSessions(noProject))
   const projectPath = project?.path ?? null
   const folders = useMemo(() => (project ? projectFolders(project) : []), [project])
+  const ownedFolders = useMemo(
+    () => (project ? ownedProjectFolders(project, allProjects) : []),
+    [project, allProjects],
+  )
   const summaries = useSessionsStore(
     useSameList((s) => projectGroupSummaries(s.byId, project, hostId, allProjects)),
   )
@@ -1770,7 +1778,9 @@ const ProjectGroup = memo(function ProjectGroup({
       [summaries, project, allProjects, hostId, shownBotIds],
     ),
   )
-  const tasks = useTasksStore(useShallow((s) => (project ? listedTasks(s.summaries, folders) : [])))
+  const tasks = useTasksStore(
+    useShallow((s) => (project ? listedTasks(s.summaries, ownedFolders) : [])),
+  )
   const showsHost = useShowsHost()
   const projectRoutines = useRoutinesStore(
     useShallow((s) =>
@@ -1793,7 +1803,8 @@ const ProjectGroup = memo(function ProjectGroup({
   const draftProjectPath = useDraftedSelector(
     (ids) =>
       project
-        ? (folders.find((folder) => ids.has(newSessionDraftId({ projectPath: folder }))) ?? null)
+        ? (ownedFolders.find((folder) => ids.has(newSessionDraftId({ projectPath: folder }))) ??
+          null)
         : null,
     null,
   )

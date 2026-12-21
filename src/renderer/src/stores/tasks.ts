@@ -2,7 +2,8 @@
 // full view of each task a page or card has read. The host sends the full view on every change.
 
 import { create } from 'zustand'
-import type { HostParams, SessionSummary } from '@shared/agent-host'
+import type { HostParams, Project, SessionSummary } from '@shared/agent-host'
+import { normalizeProjectPathKey, pathBelongsToProject } from '@shared/project-ownership'
 import {
   appendTaskStepDraftAttachments,
   clearTaskDrafts,
@@ -330,12 +331,35 @@ export function listedTasks(
   summaries: Record<string, TaskSummary>,
   projectPath: string | readonly string[],
 ): TaskSummary[] {
-  const matches =
-    typeof projectPath === 'string'
-      ? (task: TaskSummary) => task.projectPath === projectPath
-      : (task: TaskSummary) => projectPath.includes(task.projectPath)
+  let matches: (task: TaskSummary) => boolean
+  if (typeof projectPath === 'string') {
+    const targetKey = normalizeProjectPathKey(projectPath)
+    matches = (task) => normalizeProjectPathKey(task.projectPath) === targetKey
+  } else {
+    const targetKeys = new Set(projectPath.map(normalizeProjectPathKey))
+    matches = (task) => targetKeys.has(normalizeProjectPathKey(task.projectPath))
+  }
   return Object.values(summaries)
     .filter((task) => matches(task) && !task.pinnedAt && !task.archivedAt)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
+/**
+ * The tasks belonging to `project` under primary-path precedence: neither pinned nor archived,
+ * excluding tasks whose `projectPath` belongs to another project's primary path.
+ */
+export function listedProjectTasks(
+  summaries: Record<string, TaskSummary>,
+  project: Pick<Project, 'path' | 'folders'>,
+  allProjects?: readonly Pick<Project, 'path' | 'folders'>[],
+): TaskSummary[] {
+  return Object.values(summaries)
+    .filter(
+      (task) =>
+        !task.pinnedAt &&
+        !task.archivedAt &&
+        pathBelongsToProject(task.projectPath, project, allProjects),
+    )
     .sort((a, b) => b.updatedAt - a.updatedAt)
 }
 

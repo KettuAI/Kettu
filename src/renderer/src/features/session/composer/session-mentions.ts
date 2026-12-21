@@ -24,7 +24,7 @@ import { hostProviderStateOf, useAgentProvidersStore } from '@renderer/stores/ag
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
-import { useProjectsStore } from '@renderer/stores/projects'
+import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { filterDelegateAgents, isDelegatableAgentStatus } from './delegation'
 import { readDraftSessionMentions, writeDraftSessionMentions } from './drafts'
@@ -215,23 +215,12 @@ export function useBotGrantedSessions(
       if (platform) hostPlatforms.set(entry.id, platform)
     }
 
-    const projectNames = new Map<string, string>()
-    for (const proj of projects ?? []) {
-      projectNames.set(proj.path, proj.name)
-      for (const extra of proj.folders ?? []) {
-        if (!projectNames.has(extra)) projectNames.set(extra, proj.name)
-      }
-    }
-
     const candidates: BotSessionMentionCandidate[] = []
     for (const summary of Object.values(sessionsById)) {
       const clientHostId = hostOfPath(summary.projectPath)
       const rawPath = hostPath(summary.projectPath)
       const rawOwner = summary.projectOwner ? hostPath(summary.projectOwner) : null
-      const projectName =
-        projectNames.get(summary.projectPath) ??
-        (summary.projectOwner ? projectNames.get(summary.projectOwner) : undefined) ??
-        null
+      const projectName = findProjectForSession(projects ?? [], summary)?.name ?? null
       const hostName = clientHostId !== null ? (hostNames.get(clientHostId) ?? null) : null
 
       candidates.push({

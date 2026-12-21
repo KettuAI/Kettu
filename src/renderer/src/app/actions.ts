@@ -140,6 +140,7 @@ import {
 } from '@renderer/stores/attachments'
 import {
   activeProjects,
+  findProjectForPath,
   findProjectForSession,
   isFolderMissing,
   projectFolders,
@@ -1532,7 +1533,12 @@ export async function archiveProject(path: string): Promise<void> {
   const fallbackProject =
     remaining.find((p) => hostOfPath(p.path) === hostId)?.path ?? remaining[0]?.path ?? null
   const ownsPath = (candidate: string | null | undefined): boolean =>
-    !!candidate && (candidate === path || (!!target && projectOwnsPath(target, candidate)))
+    !!candidate &&
+    (candidate === path ||
+      findProjectForPath(before, candidate)?.path === path ||
+      (target !== undefined &&
+        findProjectForPath(before, candidate) === undefined &&
+        projectOwnsPath(target, candidate)))
   useViewStore.setState((s) => {
     const selectedOwns = ownsPath(s.projectPath)
     const draftOwns = s.newSessionDraft !== null && ownsPath(s.newSessionDraft.projectPath)

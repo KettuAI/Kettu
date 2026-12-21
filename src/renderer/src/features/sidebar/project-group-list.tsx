@@ -69,7 +69,7 @@ import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { errorMessage, routineHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isProjectRepository } from '@renderer/stores/project-repos'
-import { projectFolders, useProjectsStore } from '@renderer/stores/projects'
+import { ownedProjectFolders, useProjectsStore } from '@renderer/stores/projects'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import {
   groupSessionTree,
@@ -1138,7 +1138,7 @@ function CollapsedGroupStatus({
       const perProject: (ProjectGroupStatusCounts | null)[] = projects.map((project) => {
         const summaries = projectGroupSummaries(s.byId, project, hostId, allProjects)
         const tree = groupSessionTree(summaries, project, hostId, allProjects, shownBotIds)
-        const tasks = listedTasks(tasksById, projectFolders(project))
+        const tasks = listedTasks(tasksById, ownedProjectFolders(project, allProjects))
         const routines = groupRoutines.filter(
           (routine) => findRoutineProject(routine, allProjects)?.path === project.path,
         )
