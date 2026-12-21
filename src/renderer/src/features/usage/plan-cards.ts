@@ -1,4 +1,4 @@
-import type { AgentStatus, PlanLimit, ProviderBalance } from '@shared/agent-host'
+import type { AgentStatus, LimitsErrorAction, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import type { MergedQuotaProvenance, ReconciledExternalCard } from '@shared/external-quotas'
 import type { AgentId, HarnessId } from '@shared/thread'
 import {
@@ -139,6 +139,10 @@ export interface UsageCard {
     activeRoute: boolean
     error: string | null
   }
+  /** Last failed plan-limits error string for this card; cleared once a read succeeds. */
+  limitsError?: string | null
+  /** Structured recovery details paired with `limitsError` (e.g. account verification). */
+  limitsErrorAction?: LimitsErrorAction | null
   /** Contributing sources recorded by global N-to-1 deduplication. */
   provenance?: readonly MergedQuotaProvenance[]
   /** Number of external cards absorbed into this card by global deduplication. */
@@ -179,6 +183,7 @@ export function externalUsageCard(entry: ReconciledExternalCard, now: number): U
       activeRoute: card.route?.active === true,
       error: card.error,
     },
+    ...(state === 'failed' && card.error ? { limitsError: card.error } : {}),
     ...(provenance.length > 1 ? { provenance, mergedExternalCount } : {}),
   }
 }
@@ -239,6 +244,7 @@ export function usageCards(
   used: Readonly<Record<string, readonly AgentId[]>>,
   reads: Readonly<Partial<Record<string, LimitRead>>>,
   now: number,
+  readErrors: Readonly<Partial<Record<string, string>>> = {},
 ): { cards: UsageCard[]; unreported: AgentStatus[]; limitsOff: AgentStatus[] } {
   const cards: UsageCard[] = []
   const unreportedCandidates: AgentStatus[] = []
@@ -295,6 +301,9 @@ export function usageCards(
             places: [place],
             resets: null,
             showHostLabel: false,
+            ...(provider.usage!.state === 'error' && provider.usage!.error
+              ? { limitsError: provider.usage!.error }
+              : {}),
           }
           cards.push(card)
           unidentifiedGroups.push({ card, group: `${agent.harnessId}:${provider.id}` })
@@ -333,6 +342,24 @@ export function usageCards(
       const rings = cardRings(limits, now)
       const unmeasured = limits.filter((l) => l.usedPercent === null && l.amount !== undefined)
       const read = reads[key]
+      const localError = read === 'failed' ? (readErrors[key] ?? null) : null
+      const state: CardState =
+        read === 'reading'
+          ? rings.length > 0 || unmeasured.length > 0 || balances.length > 0
+            ? 'ready'
+            : 'reading'
+          : read === 'failed' || Boolean(agent.limitsError)
+            ? 'failed'
+            : rings.length > 0 || unmeasured.length > 0 || balances.length > 0
+              ? 'ready'
+              : 'notYet'
+      const limitsError = state === 'failed' ? (localError ?? agent.limitsError ?? null) : null
+      const limitsErrorAction =
+        state === 'failed' &&
+        agent.limitsErrorAction &&
+        (!localError || agent.limitsError === localError)
+          ? agent.limitsErrorAction
+          : null
       const signedIn = agent.account?.kind === 'account' ? agent.account : null
       const card: UsageCard = {
         key,
@@ -346,20 +373,13 @@ export function usageCards(
         rings,
         ...(unmeasured.length > 0 ? { unmeasured } : {}),
         balances,
-        state:
-          read === 'reading'
-            ? rings.length > 0 || unmeasured.length > 0 || balances.length > 0
-              ? 'ready'
-              : 'reading'
-            : read === 'failed' || Boolean(agent.limitsError)
-              ? 'failed'
-              : rings.length > 0 || unmeasured.length > 0 || balances.length > 0
-                ? 'ready'
-                : 'notYet',
+        state,
         readAt: readAtOf(limits),
         places: [place],
         resets: resetsOf(agent, hostId),
         showHostLabel: false,
+        ...(limitsError ? { limitsError } : {}),
+        ...(limitsErrorAction ? { limitsErrorAction } : {}),
       }
       cards.push(card)
       if (account === null) unidentifiedGroups.push({ card, group: agent.harnessId })
@@ -375,6 +395,20 @@ export function usageCards(
         card.resets = newerResets(card.resets, resetsOf(sibling.agent, sibling.hostId))
         if ((card.balances?.length ?? 0) === 0 && (sibling.agent.balances?.length ?? 0) > 0) {
           card.balances = sibling.agent.balances
+        }
+        if (card.state === 'failed') {
+          if (!card.limitsError && sibling.agent.limitsError) {
+            card.limitsError = sibling.agent.limitsError
+            if (sibling.agent.limitsErrorAction) {
+              card.limitsErrorAction = sibling.agent.limitsErrorAction
+            }
+          } else if (
+            !card.limitsErrorAction &&
+            sibling.agent.limitsErrorAction &&
+            (!card.limitsError || sibling.agent.limitsError === card.limitsError)
+          ) {
+            card.limitsErrorAction = sibling.agent.limitsErrorAction
+          }
         }
       }
     }

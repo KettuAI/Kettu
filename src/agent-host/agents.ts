@@ -113,6 +113,7 @@ import {
 import {
   antigravityAuthFailureKind,
   antigravityLimitsErrorAction,
+  DEFAULT_AGY_USAGE_RETRY_DELAYS_MS,
   readAntigravityUsage,
   type AntigravityUsageResult,
 } from './antigravity-usage'
@@ -549,6 +550,8 @@ export interface AgentTimings {
   quitStopMs: number
   /** Bounded backoff delays (ms) when retrying transient `spawn EBUSY`/`ETXTBSY` startup errors. */
   spawnRetryDelaysMs: readonly number[]
+  /** Bounded backoff delays (ms) when retrying transient Antigravity usage probe network errors. */
+  antigravityUsageRetryDelaysMs: readonly number[]
 }
 
 export const AGENT_TIMINGS: AgentTimings = {
@@ -571,6 +574,7 @@ export const AGENT_TIMINGS: AgentTimings = {
   registryIntervalMs: 6 * 60 * 60_000,
   quitStopMs: 3_500,
   spawnRetryDelaysMs: DEFAULT_SPAWN_BUSY_RETRY_DELAYS_MS,
+  antigravityUsageRetryDelaysMs: DEFAULT_AGY_USAGE_RETRY_DELAYS_MS,
 }
 
 export interface AgentRuntime {
@@ -8113,6 +8117,7 @@ export class AgentManager {
           timeoutMs: 30_000,
           version,
           isolatedTokenHome,
+          retryDelaysMs: this.timings.antigravityUsageRetryDelaysMs,
           ...(this.deps.runProgram ? { run: this.deps.runProgram } : {}),
         },
         now,

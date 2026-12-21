@@ -216,4 +216,25 @@ describe('locale catalogs and zh-CN CLDR plural rules (#8318)', () => {
       '停止 Mini 上 Codex 正在运行的 2 个会话？',
     )
   })
+
+  it('resolves split projected-at-reset and categorized quota failure keys in en and zh-CN (#8381, #8382)', () => {
+    const tEn = createTranslator('en', ['usage'])
+    const tZh = createTranslator('zh-CN', ['usage'])
+
+    expect(tEn('usage:quota.tip.projectedUsedAtReset', { percent: 90 })).toBe('~90% used at reset')
+    expect(tEn('usage:quota.tip.projectedLeftAtReset', { percent: 10 })).toBe('~10% left at reset')
+    expect(tZh('usage:quota.tip.projectedUsedAtReset', { percent: 90 })).toBe('重置时约用掉 90%')
+    expect(tZh('usage:quota.tip.projectedLeftAtReset', { percent: 10 })).toBe('重置时约剩 10%')
+
+    expect(
+      tEn('usage:quota.failure.networkHost', { host: 'daily-cloudcode-pa.googleapis.com' }),
+    ).toBe('Network or proxy error reaching daily-cloudcode-pa.googleapis.com')
+    expect(
+      tZh('usage:quota.failure.networkHost', { host: 'daily-cloudcode-pa.googleapis.com' }),
+    ).toBe('网络或代理异常，无法连接 daily-cloudcode-pa.googleapis.com')
+    expect(tEn('usage:quota.failure.verifyAccount')).toBe('Account verification required')
+    expect(tZh('usage:quota.failure.verifyAccount')).toBe('需要验证账号')
+    expect(tEn('usage:quota.failure.auth')).toBe('Sign-in expired; sign in again')
+    expect(tZh('usage:quota.failure.auth')).toBe('登录已失效，请重新登录')
+  })
 })

@@ -65,6 +65,7 @@ import {
 
 const EMPTY_LIMIT_WAYS: ReadonlyMap<string, readonly PlanLimitReadWay[]> = new Map()
 const EMPTY_READS: Partial<Record<string, LimitRead>> = {}
+const EMPTY_READ_ERRORS: Partial<Record<string, string>> = {}
 
 function cardUsesResourcePackCoverage(card: UsageCard): boolean {
   return card.rings.some(
@@ -202,11 +203,13 @@ export function usePlanQuota(
     hostKey: string
     requested: RequestedPlanLimitReads
     reads: Partial<Record<string, LimitRead>>
+    readErrors: Partial<Record<string, string>>
     refreshing: boolean
   }>({
     hostKey,
     requested: EMPTY_REQUESTED_PLAN_LIMITS,
     reads: EMPTY_READS,
+    readErrors: EMPTY_READ_ERRORS,
     refreshing: false,
   })
 
@@ -216,6 +219,7 @@ export function usePlanQuota(
       hostKey,
       requested: EMPTY_REQUESTED_PLAN_LIMITS,
       reads: EMPTY_READS,
+      readErrors: EMPTY_READ_ERRORS,
       refreshing: false,
     })
   }
@@ -223,6 +227,7 @@ export function usePlanQuota(
   const requested =
     scopeState.hostKey === hostKey ? scopeState.requested : EMPTY_REQUESTED_PLAN_LIMITS
   const reads = scopeState.hostKey === hostKey ? scopeState.reads : EMPTY_READS
+  const readErrors = scopeState.hostKey === hostKey ? scopeState.readErrors : EMPTY_READ_ERRORS
 
   const onlineWays = useCallback(() => {
     const online = new Set(onlineHosts ? onlineHosts.split('\0') : [])
@@ -276,18 +281,27 @@ export function usePlanQuota(
         () => {
           if (!mountedRef.current) return
           setScopeState((prev) => {
-            if (prev.hostKey !== hostKey || !(key in prev.reads)) return prev
+            if (prev.hostKey !== hostKey || (!(key in prev.reads) && !(key in prev.readErrors))) {
+              return prev
+            }
             const next = { ...prev.reads }
             delete next[key]
-            return { ...prev, reads: next }
+            const nextErrors = { ...prev.readErrors }
+            delete nextErrors[key]
+            return { ...prev, reads: next, readErrors: nextErrors }
           })
         },
         (error: unknown) => {
-          console.warn(`Could not read the plan limits: ${errorMessage(error)}`)
+          const message = errorMessage(error)
+          console.warn(`Could not read the plan limits: ${message}`)
           if (!mountedRef.current) return
           setScopeState((prev) =>
             prev.hostKey === hostKey
-              ? { ...prev, reads: { ...prev.reads, [key]: 'failed' } }
+              ? {
+                  ...prev,
+                  reads: { ...prev.reads, [key]: 'failed' },
+                  readErrors: { ...prev.readErrors, [key]: message },
+                }
               : prev,
           )
         },
@@ -326,8 +340,8 @@ export function usePlanQuota(
     unreported,
     limitsOff,
   } = useMemo(
-    () => usageCards(shownHosts, readings, used, reads, now),
-    [shownHosts, readings, used, reads, now],
+    () => usageCards(shownHosts, readings, used, reads, now, readErrors),
+    [shownHosts, readings, used, reads, now, readErrors],
   )
 
   // Re-read expired windows immediately while staying on the page.
@@ -384,11 +398,16 @@ export function usePlanQuota(
       )
       if (!matched || matched[1].length === 0) return
       const [, ways] = matched
-      setScopeState((prev) =>
-        prev.hostKey === hostKey
-          ? { ...prev, reads: { ...prev.reads, [cardKey]: 'reading' } }
-          : prev,
-      )
+      setScopeState((prev) => {
+        if (prev.hostKey !== hostKey) return prev
+        const nextErrors = { ...prev.readErrors }
+        delete nextErrors[cardKey]
+        return {
+          ...prev,
+          reads: { ...prev.reads, [cardKey]: 'reading' },
+          readErrors: nextErrors,
+        }
+      })
       readLimitsThrough(ways, { force: true }).then(
         () => {
           if (!mountedRef.current) return
@@ -396,15 +415,22 @@ export function usePlanQuota(
             if (prev.hostKey !== hostKey) return prev
             const next = { ...prev.reads }
             delete next[cardKey]
-            return { ...prev, reads: next }
+            const nextErrors = { ...prev.readErrors }
+            delete nextErrors[cardKey]
+            return { ...prev, reads: next, readErrors: nextErrors }
           })
         },
         (error: unknown) => {
-          console.warn(`Could not read the plan limits: ${errorMessage(error)}`)
+          const message = errorMessage(error)
+          console.warn(`Could not read the plan limits: ${message}`)
           if (!mountedRef.current) return
           setScopeState((prev) =>
             prev.hostKey === hostKey
-              ? { ...prev, reads: { ...prev.reads, [cardKey]: 'failed' } }
+              ? {
+                  ...prev,
+                  reads: { ...prev.reads, [cardKey]: 'failed' },
+                  readErrors: { ...prev.readErrors, [cardKey]: message },
+                }
               : prev,
           )
         },
@@ -445,14 +471,21 @@ export function usePlanQuota(
             if (prev.hostKey !== hostKey) return prev
             const next = { ...prev.reads }
             delete next[wayKey]
-            return { ...prev, reads: next }
+            const nextErrors = { ...prev.readErrors }
+            delete nextErrors[wayKey]
+            return { ...prev, reads: next, readErrors: nextErrors }
           })
         } catch (error) {
-          console.warn(`Could not read the plan limits: ${errorMessage(error)}`)
+          const message = errorMessage(error)
+          console.warn(`Could not read the plan limits: ${message}`)
           if (!mountedRef.current) return
           setScopeState((prev) =>
             prev.hostKey === hostKey
-              ? { ...prev, reads: { ...prev.reads, [wayKey]: 'failed' } }
+              ? {
+                  ...prev,
+                  reads: { ...prev.reads, [wayKey]: 'failed' },
+                  readErrors: { ...prev.readErrors, [wayKey]: message },
+                }
               : prev,
           )
         }

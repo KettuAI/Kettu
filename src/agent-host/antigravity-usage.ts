@@ -48,6 +48,9 @@ const UNSUPPORTED_USAGE_SUBCOMMAND =
 const USAGE_SUBCOMMAND_ARGS = ['usage', '--json'] as const
 const PRINT_USAGE_ARGS = ['-p', '/usage', '--output-format', 'json'] as const
 
+/** Default backoff delays (ms) for bounded retries when `agy usage` hits a transient network error. */
+export const DEFAULT_AGY_USAGE_RETRY_DELAYS_MS: readonly number[] = [500, 1_500]
+
 /**
  * agy spawns a detached `--bg-updater` every 15 minutes, which flashes a terminal window on
  * Windows when it checks `--version`. agy checks this variable for the exact value `'true'`
@@ -105,6 +108,14 @@ export interface AntigravityUsageDeps {
   run?: (options: ProgramOptions) => Promise<ProgramRun>
   /** Checks whether a candidate executable exists on disk; tests pass their own stub. */
   isExecutable?: (file: string) => Promise<boolean>
+  /** Backoff delays (ms) for bounded retries on transient network errors; tests may override. */
+  retryDelaysMs?: readonly number[]
+  /** Sleep implementation for retry backoff; tests may override for instant deterministic runs. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
+  /** Random source in [0, 1] for retry jitter; defaults to `Math.random`. */
+  random?: () => number
+  /** Optional abort signal cancelling in-flight probes and retry backoff waits. */
+  signal?: AbortSignal
 }
 
 /**
@@ -273,13 +284,51 @@ function refreshFailureDetail(output: string): string {
   return cliError ? cliError.slice(0, 180) : 'invalid_grant'
 }
 
+/** Internal marker for transient network errors eligible for bounded retry. */
+class TransientAntigravityUsageError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'TransientAntigravityUsageError'
+  }
+}
+
+function abortErrorFromSignal(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) return signal.reason
+  const error = new Error('Aborted')
+  error.name = 'AbortError'
+  return error
+}
+
+function computeRetryDelayMs(baseMs: number, random: () => number): number {
+  if (baseMs <= 0) return 0
+  // +/-20% jitter avoids synchronized retry bursts across multiple Antigravity accounts.
+  const factor = 0.8 + Math.min(1, Math.max(0, random())) * 0.4
+  return Math.round(baseMs * factor)
+}
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortErrorFromSignal(signal))
+  if (ms <= 0) return Promise.resolve()
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(abortErrorFromSignal(signal!))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 function transientErrorDetail(output: string): string {
   for (const raw of output.split(/\r?\n/)) {
     const trimmed = raw.trim()
-    if (trimmed && isAgyTransientNetworkError(trimmed)) return trimmed.slice(0, 180)
+    if (trimmed && isAgyTransientNetworkError(trimmed)) return trimmed.slice(0, 240)
   }
   const cliError = cliErrorLine(output)
-  return cliError ? cliError.slice(0, 180) : 'network error'
+  return cliError ? cliError.slice(0, 240) : 'network error'
 }
 
 async function readTailText(file: string, size: number): Promise<string> {
@@ -404,25 +453,36 @@ async function runUsageInvocation(
   invocationArgs: readonly string[],
   allowSubcommandFallback: boolean,
 ): Promise<UsageAttempt> {
+  if (deps.signal?.aborted) throw abortErrorFromSignal(deps.signal)
   const startedAt = Date.now()
   const effectiveHome =
     getEnv(env, deps.platform === 'win32' ? 'USERPROFILE' : 'HOME', deps.platform) ?? null
   const abort = new AbortController()
+  const onExternalAbort = (): void => {
+    abort.abort(deps.signal?.reason)
+  }
+  deps.signal?.addEventListener('abort', onExternalAbort, { once: true })
   let signIn = false
-  const run = await (deps.run ?? runProgram)({
-    program,
-    args: [...deps.args, ...invocationArgs],
-    cwd: deps.cwd,
-    env,
-    platform: deps.platform,
-    timeoutMs: deps.timeoutMs,
-    signal: abort.signal,
-    onOutput: (text) => {
-      if (signIn || !SIGN_IN_PROMPT.test(text)) return
-      signIn = true
-      abort.abort()
-    },
-  })
+  let run: ProgramRun
+  try {
+    run = await (deps.run ?? runProgram)({
+      program,
+      args: [...deps.args, ...invocationArgs],
+      cwd: deps.cwd,
+      env,
+      platform: deps.platform,
+      timeoutMs: deps.timeoutMs,
+      signal: abort.signal,
+      onOutput: (text) => {
+        if (signIn || !SIGN_IN_PROMPT.test(text)) return
+        signIn = true
+        abort.abort()
+      },
+    })
+  } finally {
+    deps.signal?.removeEventListener('abort', onExternalAbort)
+  }
+  if (deps.signal?.aborted) throw abortErrorFromSignal(deps.signal)
   const outputText = run.output.toString()
   if (isAgyTokenRefreshFailure(outputText)) {
     throw new AgentRequestError(
@@ -444,7 +504,7 @@ async function runUsageInvocation(
     )
   }
   if (isAgyTransientNetworkError(outputText)) {
-    throw new Error(
+    throw new TransientAntigravityUsageError(
       t('agent.antigravityLimitsFailed', {
         agent: deps.name,
         error: transientErrorDetail(outputText),
@@ -458,7 +518,9 @@ async function runUsageInvocation(
       startedAt,
     )
     if (logTransient !== null) {
-      throw new Error(t('agent.antigravityLimitsFailed', { agent: deps.name, error: logTransient }))
+      throw new TransientAntigravityUsageError(
+        t('agent.antigravityLimitsFailed', { agent: deps.name, error: logTransient }),
+      )
     }
     throw new AgentRequestError(
       'auth_required',
@@ -668,26 +730,6 @@ interface UsageReplyResult {
   outputText: string
 }
 
-/**
- * Runs `agy usage --json` (falling back to `agy -p "/usage" --output-format json` on older CLI
- * versions without the `usage` subcommand) and returns the parsed JSON payload.
- */
-async function askUsage(deps: AntigravityUsageDeps): Promise<UsageReplyResult> {
-  const program = await resolveProgram(deps)
-  const baseEnv = pollEnv(deps.env, deps.platform)
-  return withIsolatedProbeHome(deps, baseEnv, async (env) => {
-    if (shouldPreferUsageSubcommand(deps.version)) {
-      const attempt = await runUsageInvocation(deps, program, env, USAGE_SUBCOMMAND_ARGS, true)
-      if (attempt.ok) return attempt
-    }
-    const fallback = await runUsageInvocation(deps, program, env, PRINT_USAGE_ARGS, false)
-    if (!fallback.ok) {
-      throw new Error(t('agent.antigravity.noJson', { command: 'usage', code: 'null' }))
-    }
-    return fallback
-  })
-}
-
 export interface AntigravityUsageResult extends VendorUsage {
   /** True when `agy usage --json` reported only an administrator-managed summary with no buckets. */
   adminManaged?: boolean
@@ -695,52 +737,111 @@ export interface AntigravityUsageResult extends VendorUsage {
 
 /**
  * Reads the account's quota groups via `agy usage --json` (or `agy -p "/usage" --output-format
- * json` on older `agy` versions). Only intended for Google or Gemini Enterprise sign-ins.
+ * json` on older `agy` versions), retrying bounded times with backoff on transient network errors.
+ * Only intended for Google or Gemini Enterprise sign-ins.
  */
 export async function readAntigravityUsage(
   deps: AntigravityUsageDeps,
   now: number,
 ): Promise<AntigravityUsageResult> {
-  const { payload: reply, effectiveHome, startedAt, outputText } = await askUsage(deps)
-  const failed = replyError(reply)
-  if (failed !== null) {
-    if (isAgyTokenRefreshFailure(failed)) {
-      throw new AgentRequestError(
-        'auth_required',
-        t('agent.antigravityTokenRefreshFailed', {
-          agent: deps.name,
-          detail: failed.slice(0, 180),
-        }),
-        null,
-        { antigravityAuth: 'confirmed' },
-      )
+  if (deps.signal?.aborted) throw abortErrorFromSignal(deps.signal)
+  const program = await resolveProgram(deps)
+  if (deps.signal?.aborted) throw abortErrorFromSignal(deps.signal)
+  const baseEnv = pollEnv(deps.env, deps.platform)
+  const retryDelays = deps.retryDelaysMs ?? DEFAULT_AGY_USAGE_RETRY_DELAYS_MS
+  const sleep = deps.sleep ?? sleepWithSignal
+  const random = deps.random ?? Math.random
+
+  return withIsolatedProbeHome(deps, baseEnv, async (env) => {
+    let preferSubcommand = shouldPreferUsageSubcommand(deps.version)
+    for (let attempt = 0; ; attempt++) {
+      if (deps.signal?.aborted) throw abortErrorFromSignal(deps.signal)
+      try {
+        let replyResult: UsageReplyResult
+        if (preferSubcommand) {
+          const first = await runUsageInvocation(deps, program, env, USAGE_SUBCOMMAND_ARGS, true)
+          if (first.ok) {
+            replyResult = first
+          } else {
+            preferSubcommand = false
+            const fallback = await runUsageInvocation(deps, program, env, PRINT_USAGE_ARGS, false)
+            if (!fallback.ok) {
+              throw new Error(t('agent.antigravity.noJson', { command: 'usage', code: 'null' }))
+            }
+            replyResult = fallback
+          }
+        } else {
+          const fallback = await runUsageInvocation(deps, program, env, PRINT_USAGE_ARGS, false)
+          if (!fallback.ok) {
+            throw new Error(t('agent.antigravity.noJson', { command: 'usage', code: 'null' }))
+          }
+          replyResult = fallback
+        }
+
+        const { payload: reply, effectiveHome, startedAt, outputText } = replyResult
+        const failed = replyError(reply)
+        if (failed !== null) {
+          if (isAgyTokenRefreshFailure(failed)) {
+            throw new AgentRequestError(
+              'auth_required',
+              t('agent.antigravityTokenRefreshFailed', {
+                agent: deps.name,
+                detail: failed.slice(0, 180),
+              }),
+              null,
+              { antigravityAuth: 'confirmed' },
+            )
+          }
+          const action = await resolveAgyLimitsErrorAction(
+            failed,
+            outputText,
+            effectiveHome,
+            deps.platform,
+            startedAt,
+          )
+          if (action) {
+            throw new AntigravityLimitsError(
+              t('agent.antigravityLimitsFailed', { agent: deps.name, error: failed }),
+              action,
+            )
+          }
+          if (isAgyExplicitAuthRejection(failed)) {
+            throw new AgentRequestError(
+              'auth_required',
+              t('agent.antigravitySignedOut', { agent: deps.name }),
+              null,
+              { antigravityAuth: 'confirmed' },
+            )
+          }
+          if (isAgyTransientNetworkError(failed)) {
+            throw new TransientAntigravityUsageError(
+              t('agent.antigravityLimitsFailed', {
+                agent: deps.name,
+                error: transientErrorDetail(failed),
+              }),
+            )
+          }
+          throw new Error(t('agent.antigravityLimitsFailed', { agent: deps.name, error: failed }))
+        }
+        const usage = parseAntigravityUsage(reply, now)
+        if (!usage) {
+          throw new Error(t('agent.unreadableLimits', { agent: deps.name, command: '/usage' }))
+        }
+        return isAntigravityAdminManagedUsage(reply) ? { ...usage, adminManaged: true } : usage
+      } catch (error) {
+        if (
+          !(error instanceof TransientAntigravityUsageError) ||
+          attempt >= retryDelays.length ||
+          deps.signal?.aborted
+        ) {
+          if (error instanceof TransientAntigravityUsageError) {
+            throw new Error(error.message, { cause: error })
+          }
+          throw error
+        }
+        const delayMs = computeRetryDelayMs(retryDelays[attempt]!, random)
+        await sleep(delayMs, deps.signal)
+      }
     }
-    const action = await resolveAgyLimitsErrorAction(
-      failed,
-      outputText,
-      effectiveHome,
-      deps.platform,
-      startedAt,
-    )
-    if (action) {
-      throw new AntigravityLimitsError(
-        t('agent.antigravityLimitsFailed', { agent: deps.name, error: failed }),
-        action,
-      )
-    }
-    if (isAgyExplicitAuthRejection(failed)) {
-      throw new AgentRequestError(
-        'auth_required',
-        t('agent.antigravitySignedOut', { agent: deps.name }),
-        null,
-        { antigravityAuth: 'confirmed' },
-      )
-    }
-    throw new Error(t('agent.antigravityLimitsFailed', { agent: deps.name, error: failed }))
-  }
-  const usage = parseAntigravityUsage(reply, now)
-  if (!usage) {
-    throw new Error(t('agent.unreadableLimits', { agent: deps.name, command: '/usage' }))
-  }
-  return isAntigravityAdminManagedUsage(reply) ? { ...usage, adminManaged: true } : usage
+  })
 }

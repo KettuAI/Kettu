@@ -278,9 +278,21 @@
       "windowLeft": "窗口还剩",
       "atPace": "照现在的速度",
       "runsOutAt": "约 {{time}} 用完",
-      "projectedAtReset": "重置时约 {{percent}}%",
+      "projectedUsedAtReset": "重置时约用掉 {{percent}}%",
+      "projectedLeftAtReset": "重置时约剩 {{percent}}%",
       "status": "状态",
       "resets": "重置"
+    },
+    "failure": {
+      "networkHost": "网络或代理异常，无法连接 {{host}}",
+      "network": "网络或代理连接异常",
+      "proxyHint": "可在<link>设置 › 智能体</link>为该账号单独配置代理",
+      "verifyAccount": "需要验证账号",
+      "verifyAction": "前往验证",
+      "learnMore": "了解详情",
+      "auth": "登录已失效，请重新登录",
+      "openAgentSettings": "打开设置 › 智能体",
+      "detail": "读不到套餐用量：{{detail}}"
     },
     "empty": {
       "title": "还没有用订阅登录的 Agent",
