@@ -9,6 +9,8 @@ import type { Platform } from '@shared/platform'
 import type { ConfigOption } from '@shared/thread'
 import {
   FAILED_RUN_STATUSES,
+  RECENT_RUNS,
+  runDigest,
   WORKING_RUNS,
   type Routine,
   type RoutineRun,
@@ -131,6 +133,7 @@ class FakeRuns {
           unseenEnded: runs.filter((run) => !run.seen && !ACTIVE.has(run.status)).length,
           last: runs.at(-1) ?? null,
           active: runs.find((run) => ACTIVE.has(run.status)) ?? null,
+          recent: runs.slice(-RECENT_RUNS).reverse().map(runDigest),
         }
         return stats
       }

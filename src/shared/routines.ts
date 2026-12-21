@@ -200,6 +200,42 @@ export interface RoutineRun {
 /** How many runs of one routine the history reads at a time. */
 export const RUNS_PAGE = 50
 
+/** How many of a routine's latest runs its view carries, for the Routines list's run strip. */
+export const RECENT_RUNS = 24
+
+/** How much of a run's answer the strip's digest keeps: enough for its first lines. */
+export const RUN_DIGEST_OUTPUT_CHARS = 400
+
+/**
+ * A run as the Routines list's strip shows it: its record without its usage or changed files,
+ * the answer cut to its first `RUN_DIGEST_OUTPUT_CHARS` characters and the error to its message.
+ */
+export type RunDigest = Omit<RoutineRun, 'usage' | 'changedFiles' | 'error' | 'output'> & {
+  error: { message: string } | null
+  output: string | null
+}
+
+/** The digest of a run, as the thread database reads one. */
+export function runDigest(run: RoutineRun): RunDigest {
+  return {
+    id: run.id,
+    routineId: run.routineId,
+    trigger: run.trigger,
+    scheduledFor: run.scheduledFor,
+    count: run.count,
+    status: run.status,
+    reason: run.reason,
+    sessionId: run.sessionId,
+    startedAt: run.startedAt,
+    endedAt: run.endedAt,
+    workingMs: run.workingMs,
+    stopReason: run.stopReason,
+    error: run.error ? { message: run.error.message } : null,
+    output: run.output === null ? null : run.output.slice(0, RUN_DIGEST_OUTPUT_CHARS),
+    seen: run.seen,
+  }
+}
+
 /** How many runs work at once across all routines. */
 export const WORKING_RUNS = 2
 
@@ -221,6 +257,8 @@ export interface RoutineView extends Routine {
   unseen: { failed: number; ended: number } // runs not seen since they ended
   runs: number // every run on record, for the runs' count
   sessions: number // runs that still have a session, for the delete confirmation
+  /** The latest `RECENT_RUNS` runs, newest first; hosts before it send none. */
+  recent?: RunDigest[]
 }
 
 export interface RunView extends RoutineRun {

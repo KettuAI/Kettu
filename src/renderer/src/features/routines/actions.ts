@@ -10,7 +10,11 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { openRoutine, openSession } from '@renderer/stores/view'
 import { duplicateRoutineDraft, routineUnseenKind } from './model'
 
-async function openRoutineRun(routine: RoutineView, run: RoutineRun): Promise<void> {
+/** Opens the session of one of the routine's runs, from the session list or the routine's runs. */
+export async function openRoutineRun(
+  routine: RoutineView,
+  run: Pick<RoutineRun, 'id' | 'sessionId'>,
+): Promise<void> {
   if (!run.sessionId) return
   const fromRuns = () =>
     useRoutinesStore.getState().runs[routine.id]?.items.find((item) => item.id === run.id)

@@ -22,7 +22,14 @@ import type { SessionOutputs } from '@shared/agent-host'
 import type { ArtifactBrief } from '@shared/host-control'
 import { githubReferenceFromLink, schemelessGitHubLinks } from '@shared/git'
 import { OUTLINE_TEXT } from '@shared/outline'
-import { isRoutineRun, type RoutineRun } from '@shared/routines'
+import {
+  isRoutineRun,
+  RECENT_RUNS,
+  RUN_DIGEST_OUTPUT_CHARS,
+  runDigest,
+  type RoutineRun,
+  type RunDigest,
+} from '@shared/routines'
 import {
   isThreadEntry,
   isValidEntryId,
@@ -1213,6 +1220,11 @@ function prepareAll(db: DatabaseSync) {
       'SELECT seq, json FROM routine_runs WHERE routine_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?',
     ),
     lastRun: sql('SELECT json FROM routine_runs WHERE routine_id = ? ORDER BY seq DESC LIMIT 1'),
+    // The strip's runs: SQLite drops the bulky fields, so a page of 64 KB answers is never parsed.
+    recentRuns: sql(`
+      SELECT json_remove(json, '$.output', '$.usage', '$.changedFiles', '$.error.detail') AS json,
+        substr(json_extract(json, '$.output'), 1, ?) AS output
+      FROM routine_runs WHERE routine_id = ? ORDER BY seq DESC LIMIT ?`),
     activeRun: sql(
       "SELECT json FROM routine_runs WHERE routine_id = ? AND status IN ('queued', 'starting', 'running', 'waiting') ORDER BY seq DESC LIMIT 1",
     ),
@@ -3520,8 +3532,30 @@ export class ThreadDb {
         unseenEnded: count(sql.unseenEnded.get(routineId)),
         last: last ? this.runOf(last.json) : null,
         active: active ? this.runOf(active.json) : null,
+        recent: this.recentRuns(sql, routineId),
       }
     })
+  }
+
+  /** The latest runs, newest first, without what the strip never shows; unreadable ones left out. */
+  private recentRuns(sql: Statements, routineId: string): RunDigest[] {
+    const rows = sql.recentRuns.all(RUN_DIGEST_OUTPUT_CHARS, routineId, RECENT_RUNS) as {
+      json: string
+      output: string | null
+    }[]
+    const out: RunDigest[] = []
+    for (const row of rows) {
+      let value: unknown
+      try {
+        value = JSON.parse(row.json)
+      } catch {
+        continue
+      }
+      if (typeof value !== 'object' || value === null) continue
+      const run = { ...value, output: row.output ?? null, usage: null, changedFiles: [] }
+      if (isRoutineRun(run)) out.push(runDigest(run))
+    }
+    return out
   }
 
   /** The runs with a session beyond the newest `keep`, oldest first. */

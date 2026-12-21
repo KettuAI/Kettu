@@ -16,6 +16,7 @@ import { isPending } from '@shared/artifact-comments'
 import type { ContextBreakdown } from '@shared/context'
 import type { LastRequest } from '@shared/model-requests'
 import type { OutputSpeed } from '@shared/output-speed'
+import { RECENT_RUNS, RUN_DIGEST_OUTPUT_CHARS, type RoutineRun } from '@shared/routines'
 import type { ContentRef, SessionView, ThreadEntry } from '@shared/thread'
 import { WORKFLOW_SOURCES } from '@shared/workflow'
 import { contentHash, contentPath } from '../artifacts/content'
@@ -3249,6 +3250,68 @@ describe("the thread database's token counts", () => {
     expect(runUsage('none')).toBeNull()
     expect(check.prepare('PRAGMA user_version').get()!.user_version).toBe(SCHEMA_VERSION)
     check.close()
+  })
+
+  it("gives a routine's latest runs for its strip, newest first, without their bulk", () => {
+    const db = open()
+    const run = (i: number, changes: Partial<RoutineRun> = {}): RoutineRun => ({
+      id: `run-${i}`,
+      routineId: 'r-1',
+      trigger: 'schedule',
+      scheduledFor: i * 1000,
+      count: 1,
+      status: 'succeeded',
+      reason: null,
+      sessionId: `s-${i}`,
+      startedAt: i * 1000,
+      endedAt: i * 1000 + 500,
+      workingMs: 500,
+      stopReason: null,
+      error: null,
+      output: `answer ${i}`,
+      usage: null,
+      changedFiles: [],
+      seen: true,
+      ...changes,
+    })
+    const total = RECENT_RUNS + 3
+    for (let i = 1; i < total; i++) db.routinePut({ routineId: 'r-1', run: run(i) })
+    db.routinePut({
+      routineId: 'r-1',
+      run: run(total, {
+        status: 'failed',
+        error: { message: 'boom', detail: 'a long stack' },
+        output: 'x'.repeat(RUN_DIGEST_OUTPUT_CHARS * 3),
+        changedFiles: ['src/a.ts'],
+        seen: false,
+      }),
+    })
+    db.routinePut({ routineId: 'r-2', run: run(99, { id: 'other', routineId: 'r-2' }) })
+
+    const { recent } = db.routineStats({ routineId: 'r-1' })
+    expect(recent.map((r) => r.id)).toEqual(
+      Array.from({ length: RECENT_RUNS }, (_, i) => `run-${total - i}`),
+    )
+    expect(recent[0]).toEqual({
+      id: `run-${total}`,
+      routineId: 'r-1',
+      trigger: 'schedule',
+      scheduledFor: total * 1000,
+      count: 1,
+      status: 'failed',
+      reason: null,
+      sessionId: `s-${total}`,
+      startedAt: total * 1000,
+      endedAt: total * 1000 + 500,
+      workingMs: 500,
+      stopReason: null,
+      error: { message: 'boom' },
+      output: 'x'.repeat(RUN_DIGEST_OUTPUT_CHARS),
+      seen: false,
+    })
+    expect(recent[1]!.output).toBe(`answer ${total - 1}`)
+    expect(db.routineStats({ routineId: 'r-3' }).recent).toEqual([])
+    db.close()
   })
 
   it('reads stored usages in batch, returning null for missing or usage-less threads', () => {
