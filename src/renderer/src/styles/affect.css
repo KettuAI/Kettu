@@ -11893,9 +11893,10 @@ li[data-row-exit='dust'] > * {
 :root[data-reduce-motion='always'] .kettu-composer[data-attention] > .ui-ccc .ui-ccc__write {
   animation: none;
 }
-/* The model and permission menus open inside the main area, which sits under the toast layer, so
-   the toasts step aside while one is open. Maintained via a reference-counted attribute on body
-   rather than a body-level :has() selector to avoid full-document style invalidation. */
+/* The model and permission menus open upward from the composer, under the toast layer, so toasts
+   that fell back to the bottom step aside while one is open; toasts at the top stay. Maintained
+   via a reference-counted attribute on body rather than a body-level :has() selector to avoid
+   full-document style invalidation. */
 body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
   opacity: 0;
   visibility: hidden;

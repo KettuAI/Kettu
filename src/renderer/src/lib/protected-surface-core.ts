@@ -886,7 +886,8 @@ export function createToastFloorStore<Slot extends string, T>(
 }
 
 // Resolves the highest (smallest Y) bottom floor boundary across all active floor elements
-// (composer, open tray, visible scroll-to-bottom button) within the active content area.
+// (composer, open tray, visible scroll-to-bottom button) within the active content area, which
+// bottom toasts sit above when they fall back to the bottom.
 export function resolveToastFloorTop(
   areaBottom: number,
   candidates: readonly ToastFloorCandidate[],
@@ -911,9 +912,18 @@ export interface ToastAnchorInput {
   area: RectBox
   floorTop: number
   elevatedRects: readonly RectBox[]
-  /** Offset from `area.top` to the top-center anchor strip when avoiding bottom approval cards. */
+  /**
+   * Boxes hanging below the top bar that top toasts step under when they would overlap side by
+   * side, such as the find bar.
+   */
+  ceilingRects?: readonly RectBox[]
+  /** Offset from `area.top` to the top-center anchor strip: the top bar and a gap, less the inset. */
   topAnchorOffset?: number
-  /** Approximate vertical band reserved for the bottom toast stack and close-button safety margin. */
+  /** The toaster's own inset from its anchor strip, the inline `--ui-ts-offset`. */
+  toastInset?: number
+  /** Gap kept between a ceiling box and the toast under it. */
+  ceilingGap?: number
+  /** Approximate vertical band reserved for the toast stack and close-button safety margin. */
   bottomReserve?: number
   /** Approximate horizontal footprint of the toast stack plus safety padding. */
   toastWidth?: number
@@ -948,13 +958,18 @@ function expandBox(box: RectBox, padX: number, padY: number): RectBox {
   }
 }
 
-// Places toasts in the bottom-center by default, shifting to a top-center safe zone whenever an
-// elevated inline trust card overlaps the bottom toast zone inside the active content area.
+// Places toasts top-center under the top bar by default, so the composer, its tray and the
+// jump-to-latest button own the bottom of the area and never move them. A toast steps under a
+// ceiling such as the find bar it would overlap, and falls back to bottom-center above the floor
+// only while an elevated inline trust card occupies the top toast zone and the bottom one is clear.
 export function resolveToastAnchorLayout({
   area,
   floorTop,
   elevatedRects,
-  topAnchorOffset = 36,
+  ceilingRects = [],
+  topAnchorOffset = 40,
+  toastInset = 20,
+  ceilingGap = 8,
   bottomReserve = 128,
   toastWidth = 356,
   safetyGap = 24,
@@ -963,13 +978,20 @@ export function resolveToastAnchorLayout({
   const minHeight = Math.min(area.height, 160)
   const boxHeight = Math.max(minHeight, area.height - clearance)
   const bottomAnchorTop = area.top + boxHeight
-  const clampedTopOffset = Math.min(topAnchorOffset, Math.max(0, area.height - 64))
-  const topAnchorTop = area.top + clampedTopOffset
 
   const effectiveWidth = Math.max(0, Math.min(toastWidth, area.width - 24))
   const centerX = area.left + area.width / 2
   const toastLeft = centerX - effectiveWidth / 2
   const toastRight = centerX + effectiveWidth / 2
+
+  const lowestTop = area.top + Math.max(0, area.height - 64)
+  let topAnchorTop = area.top + Math.min(topAnchorOffset, Math.max(0, area.height - 64))
+  for (const ceiling of ceilingRects) {
+    if (!(ceiling.width > 0 && ceiling.height > 0) || !Number.isFinite(ceiling.bottom)) continue
+    if (ceiling.right <= toastLeft - ceilingGap || ceiling.left >= toastRight + ceilingGap) continue
+    topAnchorTop = Math.max(topAnchorTop, ceiling.bottom + ceilingGap - toastInset)
+  }
+  topAnchorTop = Math.min(topAnchorTop, lowestTop)
 
   const bottomZone: RectBox = {
     left: toastLeft,
@@ -999,18 +1021,18 @@ export function resolveToastAnchorLayout({
     if (boxesOverlap(rect, guardedTop)) topBlocked = true
   }
 
-  if (bottomBlocked && (!topBlocked || area.height >= bottomReserve * 1.5)) {
+  if (topBlocked && !bottomBlocked) {
     return {
-      placement: 'top',
-      anchorTop: topAnchorTop,
+      placement: 'bottom',
+      anchorTop: bottomAnchorTop,
       left: area.left,
       width: area.width,
     }
   }
 
   return {
-    placement: 'bottom',
-    anchorTop: bottomAnchorTop,
+    placement: 'top',
+    anchorTop: topAnchorTop,
     left: area.left,
     width: area.width,
   }
