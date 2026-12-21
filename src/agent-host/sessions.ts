@@ -39493,12 +39493,13 @@ export class SessionManager {
       // assistant reply context is available without racing or spawning redundant hidden sessions.
       this.maybeWriteTitle(live, { afterTurn: true })
     }
+    const suggestionDone = this.suggestNext(live, turn, stopReason, { localOnly: true })
     this.checkpoint(live)
     if (harnessOf(live.record.agentId) === 'antigravity') {
       startedProactiveCompact = this.maybeStartProactiveAgyAutoCompact(live)
     }
     if (!startedProactiveCompact) {
-      this.suggestNext(live, turn, stopReason)
+      if (!suggestionDone) this.suggestNext(live, turn, stopReason)
       this.refreshContext(live, 0, true)
     }
   }
@@ -42005,22 +42006,24 @@ export class SessionManager {
   /**
    * Gives the next-message suggestion once a turn ended normally, for an agent without prompt
    * suggestions of its own: the one its tool or hidden marker kept, or one asked of a fork.
+   * When `localOnly` is set, only publishes already-captured local suggestions (`tool` / `marker`)
+   * without issuing any extra agent request, returning `true` when no request route remains.
    */
-  private suggestNext(live: Live, turn: Turn, stopReason: StopReason): void {
+  private suggestNext(
+    live: Live,
+    turn: Turn,
+    stopReason: StopReason,
+    options: { localOnly?: boolean } = {},
+  ): boolean {
     // A queued message that went on is the next one already.
-    if (
-      this.stopped ||
-      stopReason !== 'end_turn' ||
-      live.turn ||
-      live.proactiveCompact ||
-      live.closing
-    )
-      return
-    if (!this.wantsPromptSuggestions(live.record) || planModeOn(live.thread.session.config)) return
+    if (this.stopped || stopReason !== 'end_turn' || live.turn || live.closing) return true
+    if (!this.wantsPromptSuggestions(live.record) || planModeOn(live.thread.session.config)) {
+      return true
+    }
     const route = this.suggestionRouteOf(live.record, this.deps.agents.runtime(live.record.agentId))
     if (route === 'tool') {
       if (turn.suggestion !== null) this.update(live, { suggestion: turn.suggestion })
-      return
+      return true
     }
     if (route === 'marker') {
       const outcome = turn.markerSuggestion
@@ -42028,23 +42031,28 @@ export class SessionManager {
         this.recordMarkerSuggestMetric(live, outcome.status)
         if (outcome.text !== null) this.update(live, { suggestion: outcome.text })
       }
-      return
+      return true
     }
+    if (route === null || route === 'claude') return true
+    if (options.localOnly) return false
+    // Routes below issue an extra request on the session connection, so skip them while an
+    // idle-boundary proactive `/compact` is in flight.
+    if (live.proactiveCompact) return true
     const backgroundBotWakeup =
       live.record.origin === 'bot_main' &&
       (turn.byAgent || this.isBotWakeupTurn(live, turn)) &&
       !this.inFront(live.id)
     const hidden = (this.shown.size > 0 && !this.inFront(live.id)) || backgroundBotWakeup
     if (route === 'codex') {
-      if (!live.connection?.sampleNextMessage || this.nearPlanLimit(live)) return
+      if (!live.connection?.sampleNextMessage || this.nearPlanLimit(live)) return true
       if (hidden) {
         // Defer native Codex `thread/sample` until a reader shows this session while idle.
         live.unreadSuggestTurnId = turn.providerTurnId ?? ''
-        return
+        return true
       }
       live.unreadSuggestTurnId = null
       void this.suggestBySample(live, turn.providerTurnId)
-      return
+      return true
     }
     // A fork is a request of its own, which a plan near its limit, a background session, or a
     // long-context session (>= 80k tokens) should skip to avoid disproportionate token spend.
@@ -42063,6 +42071,7 @@ export class SessionManager {
         this.update(live, { suggestion: null, suggestionSkippedReason: 'context_limit' })
       }
     }
+    return true
   }
 
   /** Whether a window that holds back the session's model is 90% used or more. */
@@ -42086,6 +42095,7 @@ export class SessionManager {
       this.stopped ||
       live.closing ||
       live.turn ||
+      live.proactiveCompact ||
       !live.connection?.sampleNextMessage ||
       this.live.get(live.id) !== live
     ) {
