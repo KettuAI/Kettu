@@ -12,9 +12,11 @@ import {
   type RoutineOption,
   type RoutineRun,
   type RoutineView,
+  type RunDigest,
   type RunStatus,
   type RunView,
   type Schedule,
+  runDigest,
 } from '@shared/routines'
 import type { AgentId } from '@shared/thread'
 import { startConfig, startValues } from '@renderer/features/session/new-session/start-options'
@@ -176,7 +178,7 @@ export function runningFor(since: number, now = Date.now()): string {
 }
 
 /** A run's time: when it was due, or when it started for Run now. */
-export function runTime(run: RoutineRun, now = Date.now()): string | null {
+export function runTime(run: RunDigest, now = Date.now()): string | null {
   if (run.trigger === 'manual') return run.startedAt === null ? null : runDay(run.startedAt, now)
   const at = run.scheduledFor ?? run.startedAt
   return at === null ? null : runDay(at, now)
@@ -239,7 +241,7 @@ export function runTrigger(run: RoutineRun): string {
 }
 
 /** What became of a run, or what it is doing. */
-export function runStatus(run: RoutineRun): string {
+export function runStatus(run: RunDigest): string {
   switch (run.status) {
     case 'starting':
       return i18n.t('routines:run.starting')
@@ -270,7 +272,7 @@ export function runStatus(run: RoutineRun): string {
 }
 
 /** Why a run failed, else the first line of its output, else what became of it. */
-export function runSummary(run: RoutineRun): string {
+export function runSummary(run: RunDigest): string {
   // A failed run's partial answer says less than its error.
   if (run.status === 'failed' || run.status === 'timed_out') return runStatus(run)
   const output = run.output ? firstLine(run.output) : ''
@@ -282,7 +284,7 @@ export function firstLine(text: string): string {
 }
 
 /** How long a run worked, or has waited, as the history's mono column gives it: "4m 12s". */
-export function runDuration(run: RoutineRun, now = Date.now()): string | null {
+export function runDuration(run: RunDigest, now = Date.now()): string | null {
   if (run.startedAt === null) return null
   if (run.endedAt !== null) return shortDuration(run.workingMs)
   if (run.status === 'waiting') {
@@ -690,4 +692,139 @@ export function runTone(status: RunStatus): RunTone {
     default:
       return 'busy'
   }
+}
+
+// ---------- The list's cards ----------
+
+/** When a run happened: when it was due, or when it started for Run now; null before either. */
+export function runAt(run: RunDigest): number | null {
+  if (run.trigger === 'manual') return run.startedAt ?? run.endedAt
+  return run.scheduledFor ?? run.startedAt ?? run.endedAt
+}
+
+/**
+ * A card's run strip, oldest first: the runs its host sent, else its last run alone. A queued run
+ * is left out, since the strip's last slot shows it.
+ */
+export function stripRuns(routine: RoutineView): RunDigest[] {
+  const runs = routine.recent
+    ? [...routine.recent].reverse()
+    : routine.lastRun
+      ? [runDigest(routine.lastRun)]
+      : []
+  return runs.filter((run) => run.status !== 'queued')
+}
+
+/** The newest run that has ended, for the card's "what it said last". */
+export function lastEnded(routine: RoutineView, runs: readonly RunDigest[]): RunDigest | null {
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const run = runs[i]!
+    if (run.status !== 'starting' && run.status !== 'running' && run.status !== 'waiting')
+      return run
+  }
+  const last = routine.lastRun
+  return last && last.endedAt !== null ? runDigest(last) : null
+}
+
+/** A day as the card names it beside a time: "Today", "Tomorrow", "Fri", "Oct 30". */
+export function dayWord(at: number, now = Date.now()): string {
+  const days = dayDelta(at, now)
+  if (days === 0) return i18n.t('routines:card.today')
+  if (days === 1) return i18n.t('routines:card.tomorrow')
+  if (days === -1) return i18n.t('routines:card.yesterday')
+  if (days > 1 && days <= 6) return format().weekday.format(at)
+  return format().monthDay.format(at)
+}
+
+/** What the strip covers: "Last 24 runs · past 3 days", or the runs before it was turned off. */
+export function stripSpan(runs: readonly RunDigest[], on: boolean, now = Date.now()): string {
+  // The card's last block already says it has not run.
+  if (runs.length === 0) return ''
+  if (!on) return i18n.t('routines:card.beforeOff', { count: runs.length })
+  const first = runAt(runs[0]!) ?? now
+  const hours = Math.max(1, Math.ceil((now - first) / HOUR))
+  const span =
+    hours < 24
+      ? i18n.t('routines:card.spanHours', { count: hours })
+      : hours < 24 * 60
+        ? i18n.t('routines:card.spanDays', { count: Math.ceil(hours / 24) })
+        : i18n.t('routines:card.spanMonths', { count: Math.round(hours / 24 / 30) })
+  return i18n.t('routines:card.recent', { count: runs.length, span })
+}
+
+/** The strip's verdict in a phrase: a streak of failures, else the counts that matter. */
+export interface StripVerdict {
+  streak: { count: number; timedOut: boolean } | null
+  succeeded: number
+  failed: number
+  skipped: number
+  total: number
+}
+
+export function stripVerdict(runs: readonly RunDigest[]): StripVerdict {
+  const ended = runs.filter((run) => run.endedAt !== null || run.status === 'skipped')
+  let streak = 0
+  let timedOut = true
+  for (let i = ended.length - 1; i >= 0; i--) {
+    const run = ended[i]!
+    if (!FAILED_RUN_STATUSES.includes(run.status)) break
+    streak++
+    if (run.status !== 'timed_out') timedOut = false
+  }
+  return {
+    streak: streak >= 2 ? { count: streak, timedOut } : null,
+    succeeded: ended.filter((run) => run.status === 'succeeded').length,
+    failed: ended.filter((run) => FAILED_RUN_STATUSES.includes(run.status)).length,
+    skipped: ended.filter((run) => run.status === 'skipped').length,
+    total: ended.length,
+  }
+}
+
+/** How far along the wait for the next run is, 0 to 1, from the newest run (or the last change). */
+export function nextProgress(
+  routine: RoutineView,
+  runs: readonly RunDigest[],
+  next: number,
+  now = Date.now(),
+): number {
+  const newest = runs.length > 0 ? runAt(runs[runs.length - 1]!) : null
+  const from = newest !== null && newest < now ? newest : routine.updatedAt
+  if (next <= from) return 1
+  return Math.min(1, Math.max(0.02, (now - from) / (next - from)))
+}
+
+/** A run's status in a word, for the strip's popover and the card's last result. */
+export function runWord(run: RunDigest): string {
+  switch (run.status) {
+    case 'succeeded':
+      return i18n.t('routines:card.status.succeeded')
+    case 'failed':
+      return i18n.t('routines:card.status.failed')
+    case 'timed_out':
+      return i18n.t('routines:card.status.timedOut')
+    case 'skipped':
+      return i18n.t('routines:card.status.skipped')
+    case 'cancelled':
+      return i18n.t('routines:card.status.cancelled')
+    case 'interrupted':
+      return i18n.t('routines:card.status.interrupted')
+    case 'waiting':
+      return i18n.t('routines:card.status.waiting')
+    case 'queued':
+      return i18n.t('routines:card.status.queued')
+    case 'starting':
+    case 'running':
+      return i18n.t('routines:card.status.running')
+  }
+}
+
+/** What a run said, for the popover and the card: why it failed or skipped, else its answer's first line. */
+export function runLine(run: RunDigest): string {
+  if (run.status === 'succeeded') {
+    const line = run.output ? firstLine(run.output) : ''
+    return line || i18n.t('routines:run.noOutput')
+  }
+  if (run.status === 'skipped' || FAILED_RUN_STATUSES.includes(run.status)) return runStatus(run)
+  if (run.output) return firstLine(run.output)
+  return ''
 }

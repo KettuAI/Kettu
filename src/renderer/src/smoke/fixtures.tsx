@@ -6,11 +6,13 @@ import { vi } from 'vitest'
 import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
 import type { BotView } from '@shared/bots'
 import type { HostStatus } from '@shared/remote/hosts'
+import { runDigest, type RoutineRun, type RoutineView, type RunStatus } from '@shared/routines'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { useAgentsStore } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
+import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 
@@ -179,10 +181,107 @@ function bot(id: string, overrides: Partial<BotView> = {}): BotView {
   }
 }
 
+function routineRun(
+  routineId: string,
+  index: number,
+  status: RunStatus,
+  overrides: Partial<RoutineRun> = {},
+): RoutineRun {
+  const at = NOW - (24 - index) * 3_600_000
+  const ended = status !== 'running' && status !== 'waiting'
+  return {
+    id: `${routineId}-run-${index}`,
+    routineId,
+    trigger: 'schedule',
+    scheduledFor: at,
+    count: 1,
+    status,
+    reason: status === 'skipped' ? 'overlap' : null,
+    sessionId: status === 'skipped' ? null : `${routineId}-session-${index}`,
+    startedAt: status === 'skipped' ? null : at,
+    endedAt: ended ? at + 90_000 : null,
+    workingMs: 90_000,
+    stopReason: null,
+    error: status === 'failed' ? { message: 'Tests failed' } : null,
+    output: ended && status !== 'skipped' ? 'Checked the build: all green.' : null,
+    usage: null,
+    changedFiles: [],
+    seen: index < 22,
+    ...overrides,
+  }
+}
+
+function routine(id: string, overrides: Partial<RoutineView> = {}): RoutineView {
+  return {
+    id,
+    name: 'Check the nightly build',
+    prompt: 'Check the nightly build and say what broke.',
+    agentId: 'codex' as AgentId,
+    projectPath: APP,
+    options: [],
+    trigger: {
+      kind: 'schedule',
+      schedule: { kind: 'weekly', days: [1, 2, 3, 4, 5], time: '09:00' },
+    },
+    scope: { level: 'read', web: false },
+    timeLimitMinutes: 60,
+    keptRunSessions: 100,
+    enabled: true,
+    createdAt: NOW - 30 * 86_400_000,
+    updatedAt: NOW - 86_400_000,
+    checkedThrough: NOW,
+    state: 'on',
+    nextRunAt: NOW + 3_600_000,
+    pause: null,
+    activeRun: null,
+    lastRun: null,
+    unseen: { failed: 0, ended: 0 },
+    runs: 0,
+    sessions: 0,
+    ...overrides,
+  }
+}
+
+/** Routines in each state the list shows: runs behind them, one running, one off and new. */
+function routines(): RoutineView[] {
+  const statuses: RunStatus[] = ['succeeded', 'failed', 'skipped', 'timed_out', 'cancelled']
+  const history = Array.from({ length: 30 }, (_, i) =>
+    routineRun('r-000000000001', i, statuses[i % 7] ?? 'succeeded'),
+  )
+  const running = routineRun('r-000000000002', 23, 'running')
+  return [
+    routine('r-000000000001', {
+      lastRun: history.at(-1) ?? null,
+      recent: history.slice(-24).reverse().map(runDigest),
+      unseen: { failed: 1, ended: 1 },
+      runs: history.length,
+      sessions: 24,
+    }),
+    routine('r-000000000002', {
+      name: 'Draft the weekly release notes from merged pull requests and post them for review',
+      botId: 'release-bot',
+      projectPath: null,
+      trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: NOW } },
+      activeRun: running,
+      lastRun: running,
+      recent: [runDigest(running), runDigest(routineRun('r-000000000002', 22, 'succeeded'))],
+      runs: 2,
+      sessions: 2,
+    }),
+    routine('r-000000000003', {
+      name: 'Tidy stale branches',
+      enabled: false,
+      state: 'off',
+      nextRunAt: null,
+    }),
+  ]
+}
+
 /**
  * A computer in use: several agents (one turned off, one added, in an order of the user's own), two
  * projects, sessions running, waiting, finished and archived with a subagent under one, a Bot with
- * its session, and two other computers, one online and one offline.
+ * its session, routines with runs behind them, running and off, and two other computers, one
+ * online and one offline.
  */
 export function seedStores(): void {
   const agents = [
@@ -243,6 +342,14 @@ export function seedStores(): void {
     },
   })
   useBotsStore.setState({ byId: { 'release-bot': bot('release-bot') }, loaded: true, error: null })
+  const list = routines()
+  useRoutinesStore.setState({
+    byId: Object.fromEntries(list.map((item) => [item.id, item])),
+    order: list.map((item) => item.id),
+    loaded: true,
+    problem: null,
+    error: null,
+  })
 }
 
 /** Lets lazy views load, effects run and the renders they cause finish. */

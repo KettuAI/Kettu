@@ -1,6 +1,6 @@
 // The run records the thread worker keeps, and the calls the host makes on them.
 
-import type { RoutineRun } from '@shared/routines'
+import type { RoutineRun, RunDigest } from '@shared/routines'
 
 /** What a routine's runs add up to, for its page and its sidebar row. */
 export interface RoutineRunStats {
@@ -16,6 +16,8 @@ export interface RoutineRunStats {
   last: RoutineRun | null
   /** The run working now or waiting to start, or null. */
   active: RoutineRun | null
+  /** The latest runs, newest first, as the Routines list's strip shows them. */
+  recent: RunDigest[]
 }
 
 export interface RoutineCalls {
