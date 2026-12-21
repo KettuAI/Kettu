@@ -69,6 +69,8 @@
     "otherConfigFolder": "This session was started with the configuration folder {{path}}, which its agent no longer uses, so it cannot continue here.",
     "topLevelOnly": "Only a top-level session can be pinned",
     "cannotArchive": "This session cannot be archived on its own",
+    "cannotSettle": "This session cannot be settled",
+    "cannotSettleWaiting": "Answer the pending approval before settling this session",
     "archived": "This session is archived",
     "projectArchived": "This session's project is archived",
     "worktreeGone": "This session's worktree and its branch were removed, so it can't continue.",

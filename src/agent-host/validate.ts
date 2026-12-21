@@ -5370,6 +5370,10 @@ export function createValidators(platform: Platform): Validators {
         ...(scope === undefined ? {} : { scope }),
       }
     },
+    'sessions.settle': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), settled: flag(o, 'settled') }
+    },
     'sessions.archive': (params) => {
       const o = fields(params)
       const subSessions = optionalFlag(o, 'subSessions')
