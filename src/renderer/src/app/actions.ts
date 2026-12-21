@@ -160,7 +160,11 @@ import {
   sessionTitle,
   useSessionsStore,
 } from '@renderer/stores/sessions'
-import { allowsTerminal, useHostsStore } from '@renderer/stores/hosts'
+import {
+  activeWorkspaceNewSessionScope,
+  allowsTerminal,
+  useHostsStore,
+} from '@renderer/stores/hosts'
 import {
   assignTerminals,
   busyTerminalsOf,
@@ -299,21 +303,25 @@ export function openNewSessionInWorktree(
  */
 function currentNewSessionHost(): string | null {
   const { projectPath: selected, newSessionDraft, main } = useViewStore.getState()
+  let resolved: string | null = null
   if (main.kind === 'new') {
-    if (main.botId) return hostOfScopedBotId(main.botId)
-    if (main.noProject) return main.hostId ?? null
-    return selected !== null ? hostOfPath(selected) : (main.hostId ?? null)
+    if (main.botId) resolved = hostOfScopedBotId(main.botId)
+    else if (main.noProject) resolved = main.hostId ?? null
+    else resolved = selected !== null ? hostOfPath(selected) : (main.hostId ?? null)
+  } else if (selected !== null) {
+    resolved = hostOfPath(selected)
+  } else if (newSessionDraft) {
+    if (newSessionDraft.botId) resolved = hostOfScopedBotId(newSessionDraft.botId)
+    else if (newSessionDraft.noProject) resolved = newSessionDraft.hostId ?? null
+    else if (newSessionDraft.projectPath !== null) {
+      resolved = hostOfPath(newSessionDraft.projectPath)
+    } else {
+      resolved = newSessionDraft.hostId ?? null
+    }
   }
-  if (selected !== null) return hostOfPath(selected)
-  if (newSessionDraft) {
-    if (newSessionDraft.botId) return hostOfScopedBotId(newSessionDraft.botId)
-    return newSessionDraft.noProject
-      ? (newSessionDraft.hostId ?? null)
-      : newSessionDraft.projectPath !== null
-        ? hostOfPath(newSessionDraft.projectPath)
-        : (newSessionDraft.hostId ?? null)
-  }
-  return null
+  const wsScope = activeWorkspaceNewSessionScope()
+  if (wsScope && !wsScope.memberHostIds.includes(resolved)) return wsScope.defaultHostId
+  return resolved
 }
 
 /**
@@ -363,6 +371,35 @@ function newSessionStart(
     : effectiveProject !== null
       ? hostOfPath(effectiveProject)
       : (resolvedHost ?? draft?.hostId ?? null)
+  if (projectPath === null && hostId === undefined) {
+    const wsScope = activeWorkspaceNewSessionScope()
+    if (wsScope) {
+      const targetOffline =
+        targetHost !== null &&
+        wsScope.remoteHosts.some((host) => host.id === targetHost && !host.online)
+      if (!wsScope.memberHostIds.includes(targetHost) || (draft === null && targetOffline)) {
+        const defaultHost = wsScope.defaultHostId
+        if (nextNoProject) {
+          return [
+            null,
+            readHostDefaultAgent(defaultHost, useAgentsStore.getState()),
+            true,
+            defaultHost,
+          ]
+        }
+        const firstProject =
+          activeProjects(useProjectsStore.getState().projects).find(
+            (project) => hostOfPath(project.path) === defaultHost && !project.missing,
+          )?.path ?? null
+        return [
+          firstProject,
+          readHostDefaultAgent(defaultHost, useAgentsStore.getState()),
+          false,
+          firstProject === null ? defaultHost : undefined,
+        ]
+      }
+    }
+  }
   return [
     projectPath,
     readHostDefaultAgent(targetHost, useAgentsStore.getState()),
@@ -1701,7 +1738,12 @@ export function leaveSession(summary: SessionSummary | undefined): void {
  *
  * 参数兼容传入单台目标主机（`string | null`）或可见主机集合（`readonly (string | null)[]`）。
  */
-export function leaveSessionOffHost(allowed: string | null | readonly (string | null)[]): void {
+export function leaveSessionOffHost(
+  allowed: string | null | readonly (string | null)[],
+  options?: { keepOpen?: boolean },
+): void {
+  // Workspace switches keep the currently open session in view and mark it with RemoteHostPill.
+  if (options?.keepOpen) return
   const { main, layout } = useViewStore.getState()
   if (main.kind !== 'session') return
   const summary = useSessionsStore.getState().byId[main.sessionId]

@@ -9,6 +9,7 @@ import {
 } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { activityBucketVersion, useSessionsStore } from '@renderer/stores/sessions'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { shownLayoutSessions, useViewStore } from '@renderer/stores/view'
 import {
@@ -63,6 +64,7 @@ function useActivityOptions(): ActivityOptions {
   const others = useOtherHosts()
   const hostFilter = useViewStore((s) => s.hostFilter)
   const hostOrder = useViewStore((s) => s.hostOrder)
+  const hostWorkspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
   const activeKey = useViewStore(activeSessionIdsKey)
   const activeTaskKey = useViewStore(activeTaskIdKey)
   const activeBotId = useViewStore(activeBotIdKey)
@@ -71,8 +73,8 @@ function useActivityOptions(): ActivityOptions {
   )
 
   const hosts = useMemo(
-    () => (others.length > 0 ? shownHosts(others, hostFilter, hostOrder) : null),
-    [others, hostFilter, hostOrder],
+    () => (others.length > 0 ? shownHosts(others, hostFilter, hostOrder, hostWorkspaces) : null),
+    [others, hostFilter, hostOrder, hostWorkspaces],
   )
   const away = useMemo(
     () => others.filter((host) => isAway(host.connection)).map((host) => host.id),
@@ -143,6 +145,7 @@ interface SharedCountsCache {
   others: ReturnType<typeof otherHosts>
   hostFilter: ReturnType<typeof useViewStore.getState>['hostFilter']
   hostOrder: ReturnType<typeof useViewStore.getState>['hostOrder']
+  hostWorkspaces: ReturnType<typeof useSettingsStore.getState>['settings']['hostWorkspaces']
   activeKey: string
   activeTaskKey: string
   activeBotSessionId: string
@@ -167,6 +170,7 @@ function getSharedActivityCounts(): ActivityCounts {
   const viewState = useViewStore.getState()
   const hostFilter = viewState.hostFilter
   const hostOrder = viewState.hostOrder
+  const hostWorkspaces = useSettingsStore.getState().settings.hostWorkspaces
   const activeKey = activeSessionIdsKey(viewState)
   const activeTaskKey = activeTaskIdKey(viewState)
   const activeBotId = activeBotIdKey(viewState)
@@ -186,6 +190,7 @@ function getSharedActivityCounts(): ActivityCounts {
     prev.others === others &&
     prev.hostFilter === hostFilter &&
     prev.hostOrder === hostOrder &&
+    prev.hostWorkspaces === hostWorkspaces &&
     prev.activeKey === activeKey &&
     prev.activeTaskKey === activeTaskKey &&
     prev.activeBotSessionId === activeBotSessionId
@@ -194,10 +199,14 @@ function getSharedActivityCounts(): ActivityCounts {
   }
 
   const hosts =
-    prev && prev.others === others && prev.hostFilter === hostFilter && prev.hostOrder === hostOrder
+    prev &&
+    prev.others === others &&
+    prev.hostFilter === hostFilter &&
+    prev.hostOrder === hostOrder &&
+    prev.hostWorkspaces === hostWorkspaces
       ? prev.hosts
       : others.length > 0
-        ? shownHosts(others, hostFilter, hostOrder)
+        ? shownHosts(others, hostFilter, hostOrder, hostWorkspaces)
         : null
   const away =
     prev && prev.others === others
@@ -229,6 +238,7 @@ function getSharedActivityCounts(): ActivityCounts {
     others,
     hostFilter,
     hostOrder,
+    hostWorkspaces,
     activeKey,
     activeTaskKey,
     activeBotSessionId,
@@ -262,6 +272,7 @@ function subscribeActivityCounts(listener: () => void): () => void {
       useProjectsStore.subscribe(notifyActivityCountListeners),
       useBotsStore.subscribe(notifyActivityCountListeners),
       useHostsStore.subscribe(notifyActivityCountListeners),
+      useSettingsStore.subscribe(notifyActivityCountListeners),
       useViewStore.subscribe(notifyActivityCountListeners),
     ]
     unsubActivityCounts = () => {

@@ -284,9 +284,10 @@ export function useActiveSessionLocateState(): ActiveSessionLocateState {
   const others = useOtherHosts()
   const hostFilter = useViewStore((s) => s.hostFilter)
   const hostOrder = useViewStore((s) => s.hostOrder)
+  const hostWorkspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
   const hosts = useMemo(
-    () => (others.length > 0 ? shownHosts(others, hostFilter, hostOrder) : null),
-    [others, hostFilter, hostOrder],
+    () => (others.length > 0 ? shownHosts(others, hostFilter, hostOrder, hostWorkspaces) : null),
+    [others, hostFilter, hostOrder, hostWorkspaces],
   )
   const shownBotKey = useBotsStore((s) => shownProjectBotIdsKey(s.byId))
   const shownBotIds = useMemo(() => parseShownProjectBotIds(shownBotKey), [shownBotKey])

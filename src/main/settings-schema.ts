@@ -124,6 +124,7 @@ import {
 } from '@shared/settings'
 import { isComputerApp, isStopShortcut } from '@shared/computer-use'
 import { REMOTE_DESKTOP_QUALITIES } from '@shared/remote-desktop'
+import { sanitizeHostWorkspaces, validateHostWorkspaces } from '@shared/host-workspaces'
 import {
   CUSTOMIZABLE_SHORTCUT_MAP,
   isCustomizableShortcutId,
@@ -2523,6 +2524,9 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
     } else if (section === 'agentOrder') {
       const problem = checkAgentIds(value, 'agentOrder')
       if (problem) problems.push(problem)
+    } else if (section === 'hostWorkspaces') {
+      const problem = validateHostWorkspaces(value, 'hostWorkspaces')
+      if (problem) problems.push(problem)
     } else if (section === 'startModes') {
       const problem = checkStartModes(value, 'startModes')
       if (problem) problems.push(problem)
@@ -2816,6 +2820,10 @@ export function mergeSettings(
   if (patch.agentOrder) {
     next.agentOrder = [...patch.agentOrder]
     cloned.add('agentOrder')
+  }
+  if (patch.hostWorkspaces !== undefined) {
+    next.hostWorkspaces = sanitizeHostWorkspaces(patch.hostWorkspaces)
+    cloned.add('hostWorkspaces')
   }
   if (patch.startModes) {
     const startModes = edit('startModes')
@@ -3384,6 +3392,10 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
   if (raw.agentOrder !== undefined) {
     if (!Array.isArray(raw.agentOrder)) problems.push('"agentOrder" must be an array')
     else settings.agentOrder = readAgentIds(raw.agentOrder)
+  }
+  if (raw.hostWorkspaces !== undefined) {
+    if (!Array.isArray(raw.hostWorkspaces)) problems.push('"hostWorkspaces" must be an array')
+    else settings.hostWorkspaces = sanitizeHostWorkspaces(raw.hostWorkspaces)
   }
   if (raw.startModes !== undefined) settings.startModes = readStartModes(raw.startModes, problems)
   if (raw.remote !== undefined) {

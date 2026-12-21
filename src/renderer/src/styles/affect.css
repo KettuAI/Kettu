@@ -2408,6 +2408,13 @@ li[data-row-exit='dust'] > * {
   height: 13px;
   color: var(--shell-ink);
 }
+.ui-as-side__logo.kettu-host-tile[data-workspace] {
+  background: var(--control-on-tint);
+  color: var(--control-on);
+}
+.ui-as .kettu-host-tile[data-workspace] > svg {
+  color: var(--control-on);
+}
 .ui-as .kettu-host-tile[data-logo='apple'] > svg {
   transform: translateY(-0.5px);
 }
@@ -2454,7 +2461,7 @@ li[data-row-exit='dust'] > * {
 .kettu-host-menu .ui-as-menu__item:has(.kettu-host-tile[data-away]) .ui-as-menu__text {
   opacity: 0.5;
 }
-.kettu-host-menu .ui-as-menu__item:last-child {
+.kettu-host-menu .ui-as-menu__item[role='menuitem'] {
   color: var(--muted);
 }
 /* The account row is the person alone on one line, the avatar on the nav icons' column and the
@@ -16051,6 +16058,82 @@ body[data-sidebar-sorting]
 /* This computer opens nothing, so its columns keep the room of the other rows' arrow. */
 :is(.kettu-settings, .kettu-sd) .k-load-self {
   padding-right: 22px;
+}
+
+/* Saved multi-host workspaces card in Settings > Computers. */
+:is(.kettu-settings, .kettu-sd) .k-ws-list {
+  display: flex;
+  flex-direction: column;
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-item + .k-ws-item {
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-tile {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius);
+  background: var(--control-on-tint);
+  color: var(--control-on);
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-members-toggle svg {
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-members-toggle[data-open] svg {
+  transform: rotate(180deg);
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-members {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  padding: 2px 16px 12px 48px;
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-check-row {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: var(--radius);
+  font-size: var(--text-control);
+  color: var(--ink);
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--duration-fast) ease;
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-check-row:hover {
+  background: var(--hover);
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-check-row[data-away] .k-ws-check-row__icon,
+:is(.kettu-settings, .kettu-sd) .k-ws-check-row[data-away] .k-ws-check-row__name {
+  opacity: 0.6;
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-check-row__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-check-row__name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* A computer's page: the Load group's four tiles, and its battery beside Live. */

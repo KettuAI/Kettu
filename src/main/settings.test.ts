@@ -6154,3 +6154,106 @@ describe('user-defined agentOrder persistence, validation, remote host isolation
     expect(zhSettingsLocale.agents.order.move).toContain('{{name}}')
   })
 })
+
+describe('saved multi-host workspaces (#5003)', () => {
+  it('persists hostWorkspaces in settings.json locally without reaching host or portable sync', async () => {
+    const fresh = await SettingsStore.load(dir)
+    expect(fresh.get().hostWorkspaces).toEqual([])
+
+    const workspaces = [
+      { id: 'company', name: 'Company', hostIds: ['this-computer', 'corp-srv'] },
+      { id: 'home', name: 'Home', hostIds: ['this-computer', 'home-nas'] },
+    ]
+    const merged = mergeSettings(DEFAULT_SETTINGS, { hostWorkspaces: workspaces })
+    expect(changedSections(DEFAULT_SETTINGS, merged)).toEqual(new Set(['hostWorkspaces']))
+    expect(reachesHost(changedSections(DEFAULT_SETTINGS, merged))).toBe(false)
+
+    const updated = fresh.update({ hostWorkspaces: workspaces })
+    expect(updated.hostWorkspaces).toEqual(workspaces)
+    await fresh.flush()
+
+    const reloaded = await SettingsStore.load(dir)
+    expect(reloaded.get().hostWorkspaces).toEqual(workspaces)
+
+    // Saved workspaces stay local to this client and are not exported for cross-device sync yet.
+    const portable = extractPortableSettings(reloaded.get() as unknown as Record<string, unknown>)
+    expect('hostWorkspaces' in portable).toBe(false)
+  })
+
+  it('validates hostWorkspaces patches strictly and loads disk values leniently', async () => {
+    expect(
+      validateSettingsPatch({
+        hostWorkspaces: [{ id: 'company', name: 'Company', hostIds: ['this-computer', 'corp-1'] }],
+      }),
+    ).toEqual({
+      hostWorkspaces: [{ id: 'company', name: 'Company', hostIds: ['this-computer', 'corp-1'] }],
+    })
+    expect(validateSettingsPatch({ hostWorkspaces: [] })).toEqual({ hostWorkspaces: [] })
+
+    for (const bad of [
+      'invalid',
+      [{ id: 'bad id!', name: 'Company', hostIds: [] }],
+      [
+        { id: 'dup', name: 'A', hostIds: [] },
+        { id: 'dup', name: 'B', hostIds: [] },
+      ],
+      [{ id: 'ok', name: '   ', hostIds: [] }],
+      [{ id: 'ok', name: 'Ok', hostIds: ['h1', 'h1'] }],
+      [{ id: 'ok', name: 'Ok', hostIds: [], extra: true }],
+    ]) {
+      expect(() => validateSettingsPatch({ hostWorkspaces: bad })).toThrow()
+    }
+
+    await save({
+      version: 1,
+      hostWorkspaces: [
+        { id: 'company', name: '  Company  ', hostIds: ['this-computer', 'corp-1', 'corp-1'] },
+        { id: 'company', name: 'Duplicate', hostIds: ['other'] },
+        { id: 'bad id!', name: 'Bad', hostIds: ['x'] },
+        { id: 'home', name: 'Home', hostIds: ['home-1'] },
+      ],
+    })
+    const lenient = await SettingsStore.load(dir)
+    expect(lenient.get().hostWorkspaces).toEqual([
+      { id: 'company', name: 'Company', hostIds: ['this-computer', 'corp-1'] },
+      { id: 'home', name: 'Home', hostIds: ['home-1'] },
+    ])
+
+    await save({ version: 1, hostWorkspaces: 'invalid' })
+    const fallback = await SettingsStore.load(dir)
+    expect(fallback.get().hostWorkspaces).toEqual([])
+  })
+
+  it('keeps hostWorkspaces strictly on the client across hostSettingsPart, withHostSettings, and splitSettingsPatch', () => {
+    const localWorkspaces = [
+      { id: 'company', name: 'Company', hostIds: ['this-computer', 'corp-1'] },
+    ]
+    const localSettings = mergeSettings(DEFAULT_SETTINGS, { hostWorkspaces: localWorkspaces })
+    const remoteSettings = mergeSettings(DEFAULT_SETTINGS, {
+      hostWorkspaces: [{ id: 'remote-ws', name: 'Remote', hostIds: ['r1'] }],
+    })
+    const remotePart = hostSettingsPart(remoteSettings)
+    expect('hostWorkspaces' in (remotePart as unknown as Record<string, unknown>)).toBe(false)
+
+    // Receiving a remote host's settings never overwrites this client's saved workspaces.
+    expect(withHostSettings(localSettings, remotePart).hostWorkspaces).toEqual(localWorkspaces)
+
+    expect(readOnlyHostKeys({ hostWorkspaces: localWorkspaces })).toEqual([])
+    expect(splitSettingsPatch({ hostWorkspaces: localWorkspaces })).toEqual({
+      host: null,
+      client: { hostWorkspaces: localWorkspaces },
+    })
+  })
+
+  it('registers hosts.workspaces in settings-catalog with matching en and zh-CN copy', () => {
+    const entry = CATALOG['hosts.workspaces']
+    expect(entry).toBeDefined()
+    expect(entry.section).toBe('hosts')
+    expect(entry.row).toBe('workspaces')
+    expect(entry.part).toBe('desktop')
+    expect(entry.kind).toBe('list')
+
+    expect(enSettingsLocale.hosts.workspaces.group).toBe('Workspaces')
+    expect(zhSettingsLocale.hosts.workspaces.group).toBe('工作区')
+  })
+})

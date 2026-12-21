@@ -41,6 +41,7 @@ import {
   useProjectsStore,
 } from '@renderer/stores/projects'
 import { chooseNewSessionProject } from '@renderer/stores/view'
+import { useActiveHostWorkspace, useWindowHosts } from '@renderer/stores/window-host'
 import { projectNameHints } from '../project-names'
 import { HostFolderDialog } from './host-folder-dialog'
 import {
@@ -102,23 +103,25 @@ export function ProjectMenu({
   const pinnedOrder = useProjectsStore((s) => pinnedProjectOrder(s.noProjects))
   const projects = useMemo(() => activeProjects(allProjects), [allProjects])
   const hosts = useOtherHosts()
+  const activeWorkspace = useActiveHostWorkspace()
+  const windowHostIds = useWindowHosts()
   const botsById = useBotsStore((s) => (showBots ? s.byId : EMPTY_BOTS))
   const botHomes = useBotsStore((s) => (showBots ? s.homes : EMPTY_HOMES))
   const remoteBotBackups = useConfigSyncStore((s) =>
     showBots ? s.state?.remoteBotBackups : undefined,
   )
-  const botTargets = useMemo<NewSessionBotTarget[]>(
-    () =>
-      showBots
-        ? collectNewSessionBotTargets({
-            byId: botsById,
-            homes: botHomes,
-            hosts,
-            remoteBotBackups,
-          })
-        : [],
-    [showBots, botsById, botHomes, hosts, remoteBotBackups],
-  )
+  const botTargets = useMemo<NewSessionBotTarget[]>(() => {
+    if (!showBots) return []
+    const targets = collectNewSessionBotTargets({
+      byId: botsById,
+      homes: botHomes,
+      hosts,
+      remoteBotBackups,
+    })
+    return activeWorkspace
+      ? targets.filter((entry) => windowHostIds.includes(entry.homeHostId))
+      : targets
+  }, [showBots, botsById, botHomes, hosts, remoteBotBackups, activeWorkspace, windowHostIds])
   const botTargetById = useMemo(
     () => new Map(botTargets.map((entry) => [entry.bot.id, entry])),
     [botTargets],

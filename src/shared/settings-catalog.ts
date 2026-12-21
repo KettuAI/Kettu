@@ -2011,6 +2011,16 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'info',
   },
+  'hosts.workspaces': {
+    section: 'hosts',
+    row: 'workspaces',
+    group: 'hosts.workspaces.group',
+    name: 'hosts.workspaces.group',
+    description: 'hosts.workspaces.description',
+    keywords: 'hosts.workspaces.keywords',
+    part: 'desktop',
+    kind: 'list',
+  },
   'hosts.this-computer-name': {
     section: 'hosts',
     row: 'this-computer-name',

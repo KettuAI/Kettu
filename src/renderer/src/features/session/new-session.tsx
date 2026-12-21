@@ -140,6 +140,7 @@ import { useHostDefaultAgent, useHostNewSessionWorkspace } from '@renderer/store
 import {
   isAway,
   shownHosts,
+  useActiveWorkspaceNewSessionScope,
   useHostSupportsExistingWorktree,
   useOtherHost,
   useOtherHosts,
@@ -178,6 +179,7 @@ import {
   openHarnessSettings,
   openSession,
   paneAgent,
+  reconcileNewSessionHostForWorkspace,
   useViewStore,
 } from '@renderer/stores/view'
 import { DropOverlay } from './attachments/drop-overlay'
@@ -452,6 +454,21 @@ export function NewSessionView({
     : startPath === null
       ? chosenHost
       : hostOfPath(startPath)
+  const workspaceScope = useActiveWorkspaceNewSessionScope()
+  const allProjects = useProjectsStore((s) => s.projects)
+  useEffect(() => {
+    if (parent || inBotMode || !workspaceScope) return
+    if (workspaceScope.memberHostIds.includes(hostId)) return
+    const firstProject =
+      activeProjects(allProjects).find(
+        (p) => hostOfPath(p.path) === workspaceScope.defaultHostId && !p.missing,
+      )?.path ?? null
+    reconcileNewSessionHostForWorkspace(
+      workspaceScope.memberHostIds,
+      workspaceScope.defaultHostId,
+      firstProject,
+    )
+  }, [parent, inBotMode, workspaceScope, hostId, allProjects])
   const panel = toolsPath ? newSessionPanel(toolsPath) : newSessionNoProjectPanel(hostId)
   const installed = useAgentsStore((s) => {
     // This computer's agents are read after launch; until then the chosen agent stands.
@@ -2709,6 +2726,7 @@ function PickUp({ hidden }: { hidden: boolean }) {
   const byId = useSessionsStore((s) => (hidden ? null : s.byId))
   const others = useOtherHosts()
   const hostFilter = useViewStore((s) => s.hostFilter)
+  const hostWorkspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
   const projects = useProjectsStore((s) => s.projects)
   const liveSessions = useMemo(
     () =>
@@ -2716,11 +2734,11 @@ function PickUp({ hidden }: { hidden: boolean }) {
         ? null
         : pickupSessions(
             byId,
-            others.length > 0 ? shownHosts(others, hostFilter) : null,
+            others.length > 0 ? shownHosts(others, hostFilter, undefined, hostWorkspaces) : null,
             undefined,
             projects,
           ),
-    [byId, others, hostFilter, projects],
+    [byId, others, hostFilter, hostWorkspaces, projects],
   )
   const [cachedSessions, setCachedSessions] = useState<SessionSummary[]>([])
   if (liveSessions !== null && liveSessions !== cachedSessions) {

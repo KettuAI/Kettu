@@ -1091,6 +1091,7 @@
     "notGranted": "未授权",
     "cwdOnlyHint": "{{agent}} 仅支持访问主工作目录（cwd），外部额外目录不会授予其沙箱。",
     "acpDependsHint": "外部额外目录授权取决于 {{agent}} 的 ACP 适配器是否声明支持。",
+    "outsideSessionHint": "当前会话位于 {{host}}（不在工作区「{{workspace}}」内）",
     "openIn": {
       "fileManagerAction": "在{{name}}中打开",
       "appAction": "在 {{name}} 中打开",

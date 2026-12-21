@@ -2,6 +2,7 @@
 // connected, followed through its events and written there. The rest is this browser's own and
 // stays in its localStorage, as a window's would stay with that window.
 
+import { sanitizeHostWorkspaces } from '@shared/host-workspaces'
 import { isNotificationSoundTiming, normalizeNotificationSounds } from '@shared/notification-sounds'
 import { readProjectSortMode } from '@shared/project-sort'
 import { readSidebarBotsMode } from '@shared/sidebar-bots'
@@ -60,7 +61,8 @@ const CLIENT_KEYS: Partial<Record<Section, readonly string[]>> = Object.fromEntr
       section === 'version' ||
       section === 'agentRegistrationVersion' ||
       section === 'remoteDirectVersion' ||
-      section === 'startedSessionsLimitsVersion'
+      section === 'startedSessionsLimitsVersion' ||
+      section === 'hostWorkspaces'
     ) {
       return []
     }
@@ -205,16 +207,19 @@ function read(storage: Pick<Storage, 'getItem'> | null): SettingsPatch {
 }
 
 /** What this browser stores: its own keys of each section. */
-function clientPart(settings: SettingsFile): Record<string, Record<string, unknown>> {
-  return Object.fromEntries(
-    Object.entries(CLIENT_KEYS).map(([section, keys]) => {
-      const values = settings[section as Section] as Record<string, unknown>
-      return [
-        section,
-        Object.fromEntries(keys.filter((k) => k in values).map((k) => [k, values[k]])),
-      ]
-    }),
-  )
+function clientPart(settings: SettingsFile): Record<string, unknown> {
+  return {
+    ...Object.fromEntries(
+      Object.entries(CLIENT_KEYS).map(([section, keys]) => {
+        const values = settings[section as Section] as Record<string, unknown>
+        return [
+          section,
+          Object.fromEntries(keys.filter((k) => k in values).map((k) => [k, values[k]])),
+        ]
+      }),
+    ),
+    hostWorkspaces: settings.hostWorkspaces,
+  }
 }
 
 /**
@@ -333,5 +338,8 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     overrides: sanitizeShortcutOverrides(givenOverrides),
     toggleWindow: sanitizeToggleWindowShortcut(givenToggleWindow),
   }
+  next.hostWorkspaces = sanitizeHostWorkspaces(
+    patch.hostWorkspaces !== undefined ? patch.hostWorkspaces : settings.hostWorkspaces,
+  )
   return next
 }

@@ -23,6 +23,7 @@ import {
   reconcileFloatingBoardSidePanelMapTransition,
   reconcileFloatingBoardSidePanelTransition,
 } from '@shared/floating-board-auto-hide'
+import { reconcileActiveWorkspaceFilter, type HostWorkspace } from '@shared/host-workspaces'
 import {
   matchesSubmittedNewSessionDraft,
   resetNewSessionDraftOnDefaultAgentChange,
@@ -1083,6 +1084,21 @@ useViewStore.subscribe((state, previous) => {
   }
 })
 
+function reconcileActiveHostWorkspaceFilter(
+  workspaces: readonly HostWorkspace[],
+  loaded: boolean,
+): void {
+  const currentFilter = useViewStore.getState().hostFilter
+  const nextFilter = reconcileActiveWorkspaceFilter(currentFilter, workspaces, loaded)
+  if (nextFilter !== currentFilter) {
+    useViewStore.setState({ hostFilter: nextFilter })
+  }
+}
+
+if (useSettingsStore.getState().loaded) {
+  reconcileActiveHostWorkspaceFilter(useSettingsStore.getState().settings.hostWorkspaces, true)
+}
+
 useSettingsStore.subscribe((state, previous) => {
   const prevEnabled =
     previous.settings.thread.autoHideFloatingBoard ?? DEFAULT_SETTINGS.thread.autoHideFloatingBoard
@@ -1102,6 +1118,13 @@ useSettingsStore.subscribe((state, previous) => {
           previous.settings.disabledAgents.includes(state.settings.general.defaultAgent)))
   ) {
     resetNewSessionDefaultAgent(null)
+  }
+  if (
+    state.loaded &&
+    (state.loaded !== previous.loaded ||
+      state.settings.hostWorkspaces !== previous.settings.hostWorkspaces)
+  ) {
+    reconcileActiveHostWorkspaceFilter(state.settings.hostWorkspaces, state.loaded)
   }
 })
 
@@ -3339,7 +3362,15 @@ function newSessionView(
       : requestedHostId !== undefined
         ? requestedHostId
         : draft?.hostId
-  const nextProjectPath = projectPath ?? draft?.projectPath ?? s.projectPath
+  const candidateProject = projectPath ?? draft?.projectPath ?? s.projectPath
+  const nextProjectPath =
+    projectPath === null &&
+    !kept &&
+    requestedHostId !== undefined &&
+    candidateProject !== null &&
+    hostOfPath(candidateProject) !== requestedHostId
+      ? null
+      : candidateProject
   const draftHost = draft
     ? draft.noProject
       ? (draft.hostId ?? null)
@@ -3415,6 +3446,34 @@ export function chooseNewSessionProject(projectPath: string | null, hostId?: str
 /** Chooses the host New session starts on, with the project it starts in there, if it has one. */
 export function chooseNewSessionHost(hostId: string | null, projectPath: string | null): void {
   chooseNewSession({ hostId, noProject: false, projectPath })
+}
+
+/**
+ * Reconciles an open New session pane when switching into a workspace or removing its current
+ * host from the active workspace, moving it to the workspace's default member host.
+ */
+export function reconcileNewSessionHostForWorkspace(
+  allowedHostIds: readonly (string | null)[],
+  defaultHostId: string | null,
+  firstProjectOnDefault: string | null,
+): void {
+  const pane = newSessionPane(useViewStore.getState().layout)
+  if (!pane || pane.view.kind !== 'new' || pane.view.parentId || pane.view.botId) return
+  const currentHost = pane.view.noProject
+    ? (pane.view.hostId ?? null)
+    : pane.view.projectPath !== null
+      ? hostOfPath(pane.view.projectPath)
+      : (pane.view.hostId ?? null)
+  if (allowedHostIds.includes(currentHost)) return
+  if (pane.view.noProject) {
+    chooseNewSession({
+      hostId: defaultHostId,
+      noProject: true,
+      projectPath: firstProjectOnDefault,
+    })
+  } else {
+    chooseNewSessionHost(defaultHostId, firstProjectOnDefault)
+  }
 }
 
 /** Chooses a Bot target in New session, keeping the underlying project/host for switching back. */
