@@ -752,7 +752,8 @@
       "toolbar": "Toolbar",
       "sidebar": "Sidebar",
       "motion": "Motion",
-      "fonts": "Fonts"
+      "fonts": "Fonts",
+      "text": "Text"
     },
     "zoom": {
       "name": "Zoom",
@@ -800,6 +801,15 @@
         "cjkName": "Code Chinese font",
         "cjkDescription": "Optional Chinese font for code blocks, inline code, diffs and the editor. Follows the primary code font; leave blank for the system Chinese font."
       }
+    },
+    "text": {
+      "columns": {
+        "font": "Font",
+        "cjk": "CJK font",
+        "size": "Size"
+      },
+      "terminalLabel": "Terminal",
+      "sameAsCode": "Same as code"
     }
   },
   "terminal": {
@@ -1167,7 +1177,12 @@
       "portReady": "Remote debugging on",
       "installed": "Installed",
       "notInstalled": "Not detected",
-      "chromiumNote": "Supports Chrome, Edge, Brave, Arc, Dia and Vivaldi (Chromium). For Firefox and Safari, continue using Kettu built-in or Bring sign-ins below."
+      "chromiumNote": "Supports Chrome, Edge, Brave, Arc, Dia and Vivaldi (Chromium). For Firefox and Safari, continue using Kettu built-in or Bring sign-ins below.",
+      "modeDescriptions": {
+        "builtin": "Isolated Kettu browser window. Cookies and logins stay separate from your everyday browser.",
+        "extension": "Control tabs in your everyday Chromium browser through the Kettu browser extension.",
+        "autoconnect": "Connect directly to Chrome 144+ over its built-in remote debugging channel."
+      }
     },
     "externalSafety": {
       "isolateTabs": {
@@ -1658,7 +1673,8 @@
       "list_web": "On {{host}}",
       "sessions": "Default",
       "commandsAndRoles": "Custom commands",
-      "limits": "Plan limits"
+      "limits": "When usage runs out",
+      "default": "Default"
     },
     "order": {
       "name": "Agent order",
@@ -2518,6 +2534,24 @@
         "piExtensionRequired": "Wired through Kettu's Pi extension (requires Pi 1.0+)",
         "sideChatHiddenCopyOnly": "Answers in a hidden session with a copied conversation summary",
         "zcodeMcpMinVersion": "Requires ZCode CLI 0.16.9 or newer"
+      },
+      "summarySimple": "{{supported}} supported · {{unavailable}} unavailable"
+    },
+    "runGroup": "Run",
+    "filesAndServersGroup": "Files & servers",
+    "models": {
+      "group": "Models",
+      "description": "Choose which models appear on the model menu home, set auto-compact windows, and add custom model IDs.",
+      "customOnlyDescription": "Add custom or relay model IDs for this agent.",
+      "columns": {
+        "model": "Model",
+        "menuHome": "Menu home",
+        "autoCompact": "Auto-compact window"
+      },
+      "customIds": {
+        "name": "Your own model IDs",
+        "description": "Add custom or relay model IDs that do not appear in the built-in list.",
+        "addButton": "Add model ID…"
       }
     }
   },
@@ -2893,7 +2927,8 @@
       "storage": "Cloud storage",
       "storageUsed": "{{used}} of {{limit}} used",
       "storageChecking": "Checking…",
-      "storageFull": "Full"
+      "storageFull": "Full",
+      "viewInAccount": "View in Account"
     },
     "account": {
       "name": "Cloudflare account",
@@ -4317,6 +4352,21 @@
         "removeLastBody_one": "Deletes its access key. This is the last enabled relay, so your paired device will only connect on the same network, over VPN, or over SSH.",
         "removeLastBody_other": "Deletes its access key. This is the last enabled relay, so your {{count}} paired devices will only connect on the same network, over VPN, or over SSH.",
         "removeOfflineBody": "Deletes its access key. Offline {{names}} will keep trying it until they connect over another relay or your local network."
+      },
+      "outgoing": {
+        "heading": "When this computer connects to other computers",
+        "headingWeb": "When this browser connects"
+      },
+      "overrides": {
+        "name": "Per-computer overrides",
+        "none": "Available when a paired computer enables multiple relays.",
+        "allFollow_one": "1 computer follows its own relay order.",
+        "allFollow_other": "All {{count}} computers follow their own relay order.",
+        "customized": "{{count}} of {{total}} computers use custom routing.",
+        "manage_one": "1 computer",
+        "manage_other": "{{count}} computers",
+        "dialogTitle": "Per-computer relay overrides",
+        "dialogDescription": "Override how this computer picks a relay when reaching paired computers that have multiple relays enabled."
       }
     },
     "discoverable": {
@@ -4742,7 +4792,9 @@
       "keepsSessions": "Sessions from those agents, still readable",
       "keepsConfig": "Your own sign-ins and config folders",
       "keepsAll": "Your own program, sign-ins, and config folders"
-    }
+    },
+    "updateAvailable": "Update available {{version}}",
+    "updateAvailableGeneric": "Update available"
   },
   "memory": {
     "keywords": "memory remember forget notes facts preferences global project",
@@ -6158,7 +6210,8 @@
       "general": "General",
       "sessions": "Sessions",
       "composer": "Composer",
-      "terminal": "Terminal"
+      "terminal": "Terminal",
+      "inApp": "In app"
     },
     "global": {
       "groupDescription": "Works from any app even while Kettu is in the background. Off by default.",
@@ -6264,7 +6317,12 @@
       "conflictBuiltin": "Conflicts with built-in shortcut “{{name}}”. Pick another shortcut.",
       "conflictStopShortcut": "Conflicts with the Computer use emergency stop shortcut.",
       "conflictToggleWindow": "Conflicts with the global “Show or hide Kettu” shortcut."
-    }
+    },
+    "filterPlaceholder": "Filter shortcuts…",
+    "fixedHint": "Fixed shortcut, cannot be changed",
+    "noMatch": "No shortcuts match your filter.",
+    "sendKeyNote": "Send and New line follow your composer preference.",
+    "sendKeyLink": "Conversation › Composer"
   },
   "systemPermissions": {
     "on": "On",
@@ -6287,7 +6345,31 @@
   },
   "permissions": {
     "groups": {
-      "agents": "Agents"
+      "agents": "Agents",
+      "alwaysAllow": "Always allow"
+    },
+    "alwaysAllow": {
+      "none": "None",
+      "sites": {
+        "name": "Sites",
+        "description": "Websites agents can open without asking and remembered link destinations."
+      },
+      "devices": {
+        "name": "Simulators & devices",
+        "description": "Phones, simulators, and emulators agents can always control."
+      },
+      "apps": {
+        "name": "Apps",
+        "description": "Desktop apps agents can control without asking each time."
+      },
+      "artifacts": {
+        "name": "Artifact page permissions",
+        "description": "Artifact pages allowed to read project files or call agents."
+      },
+      "projectConfig": {
+        "name": "Project configuration",
+        "description": "Project folders authorized to load local settings, hooks, skills, and MCP servers."
+      }
     }
   },
   "storage": {

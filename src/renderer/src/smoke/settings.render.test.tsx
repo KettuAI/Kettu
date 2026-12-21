@@ -62,6 +62,29 @@ describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (l
       guard.expectNoCrash('Settings › workflows › workflow-auto')
       expect(useViewStore.getState().settings.section).toBe('workflows')
       expect(document.querySelector('[data-setting-row="workflow-auto"]')).not.toBeNull()
+      for (const sub of [
+        'always-allow-sites',
+        'always-allow-devices',
+        'always-allow-apps',
+        'always-allow-artifacts',
+        'always-allow-project-config',
+      ] as const) {
+        act(() => openSettingsItem('permissions', sub))
+        await settle()
+        guard.expectNoCrash(`Settings › permissions › ${sub}`)
+      }
+      act(() => openSettingsRow('devtools', null, 'font-family'))
+      await settle()
+      expect(useViewStore.getState().settings.section).toBe('appearance')
+      expect(document.querySelector('[data-setting-row="font-family"]')).not.toBeNull()
+      expect(document.querySelectorAll('[data-font-preview-role]')).toHaveLength(4)
+      act(() => openSettingsRow('hosts', null, 'relay-nodes'))
+      await settle()
+      expect(useViewStore.getState().settings.section).toBe('remote')
+      act(() => openSettingsRow('browser', null, 'remembered-sites'))
+      await settle()
+      expect(useViewStore.getState().settings.section).toBe('permissions')
+      expect(useViewStore.getState().settings.item).toBe('always-allow-sites')
       for (const sub of ['audit'] as const) {
         act(() => openSettingsItem('ssh-servers', sub))
         await settle()

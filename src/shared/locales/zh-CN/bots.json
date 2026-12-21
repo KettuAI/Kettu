@@ -1116,6 +1116,8 @@
     "webhookNewNote": "调用经 Kettu 的服务器转到 {{home}}，所以要登录 Kettu 账号。",
     "webhookRelayName": "Webhook 接入中继",
     "webhookRelayHint": "指定由哪个自建中继接收外部 Webhook 调用；切换后会变更对外 Webhook 地址，请同步更新外部平台配置。",
+    "webhookRelayConnectedVia": "通过 {{relay}} 连接",
+    "webhookRelayChangeInSettings": "在远程控制中更改",
     "webhookRelayAuto": "自动（首个支持 Webhook 的自建中继）",
     "webhookRelayAutoHint": "自动选用优先级最高且支持 Webhook 能力的已启用自建中继",
     "webhookRelaySupported": "支持 Webhook",

@@ -9,7 +9,6 @@ import {
   isCustomizedShortcut,
   resetAllShortcuts,
   type CustomizableShortcutId,
-  type ShortcutGroupName,
   type ToggleWindowShortcutStatus,
 } from '@shared/shortcuts'
 import { errorMessage } from '@renderer/lib/host'
@@ -19,13 +18,18 @@ import { useViewStore } from '@renderer/stores/view'
 import { ControlError, SetButton } from './controls'
 import type { GroupDef, RowDef, SectionDef } from './model'
 import { GroupNote } from './rows'
-import { GlobalToggleShortcutControl, ShortcutRecorderControl } from './shortcuts-rows'
-
-const GROUPS: readonly ShortcutGroupName[] = ['general', 'sessions', 'composer', 'terminal']
+import {
+  GlobalToggleShortcutControl,
+  ShortcutsCheatSheet,
+  ShortcutsFilterInput,
+} from './shortcuts-rows'
 
 type RecordingTarget = CustomizableShortcutId | 'toggleWindow' | null
 
-/** 「设置 › 快捷键」页面：展示全局唤起快捷键与核心可自定义操作，支持点击录制、冲突检测与恢复默认。 */
+/**
+ * Settings › Shortcuts: Global toggle-window shortcut on top, followed by a single two-column
+ * searchable cheat sheet of all in-app shortcuts (editable first, fixed muted after).
+ */
 export function useShortcutsSection(): SectionDef {
   const { t } = useTranslation('settings')
   const overrides = useSettingsStore((s) => s.settings.shortcuts?.overrides)
@@ -33,6 +37,7 @@ export function useShortcutsSection(): SectionDef {
   const rawStopShortcut = useSettingsStore((s) => s.settings.computerUse.stopShortcut)
   const shown = useViewStore((s) => s.settings.open && s.settings.section === 'shortcuts')
   const [recordingId, setRecordingId] = useState<RecordingTarget>(null)
+  const [filter, setFilter] = useState('')
   const [resetError, setResetError] = useState<string | null>(null)
   const [resetting, setResetting] = useState(false)
   const [globalStatus, setGlobalStatus] = useState<ToggleWindowShortcutStatus | null>(null)
@@ -115,32 +120,32 @@ export function useShortcutsSection(): SectionDef {
       ) : undefined,
   }
 
-  const groupMap = new Map<ShortcutGroupName, GroupDef>()
-  for (const name of GROUPS) {
-    groupMap.set(name, {
-      id: name,
-      label: t(`shortcuts.groups.${name}`),
-      ...(name === 'general'
-        ? {
-            description:
-              customizedCount > 0
-                ? t('shortcuts.customizedCount', { count: customizedCount })
-                : t('shortcuts.recordGuide'),
-            actions: (
-              <div className="flex items-center gap-2">
-                <ControlError error={resetError} />
-                <SetButton
-                  size="sm"
-                  disabled={customizedCount === 0 || resetting}
-                  onClick={resetAll}
-                >
-                  {t('shortcuts.resetAll')}
-                </SetButton>
-              </div>
-            ),
-          }
-        : {}),
-    })
+  const inAppGroup: GroupDef = {
+    id: 'in-app',
+    label: t('shortcuts.groups.inApp'),
+    description:
+      customizedCount > 0
+        ? t('shortcuts.customizedCount', { count: customizedCount })
+        : t('shortcuts.recordGuide'),
+    actions: (
+      <div className="k-sc-head-actions">
+        <ControlError error={resetError} />
+        <ShortcutsFilterInput value={filter} onChange={setFilter} />
+        <SetButton size="sm" disabled={customizedCount === 0 || resetting} onClick={resetAll}>
+          {t('shortcuts.resetAll')}
+        </SetButton>
+      </div>
+    ),
+    card: () => (
+      <ShortcutsCheatSheet
+        filter={filter}
+        recordingId={recordingId === 'toggleWindow' ? null : recordingId}
+        persistedConflicts={persistedConflicts}
+        stopShortcut={stopShortcut}
+        toggleWindowShortcut={activeToggleWindow}
+        onRecordingChange={(next) => setRecordingId(next)}
+      />
+    ),
   }
 
   const rows: RowDef[] = [
@@ -163,20 +168,19 @@ export function useShortcutsSection(): SectionDef {
           },
         ] satisfies RowDef[])
       : []),
+    {
+      id: 'shortcuts-sheet',
+      setting: 'shortcuts.newSession',
+      unsearched: true,
+      group: inAppGroup,
+      render: () => null,
+    },
     ...visibleDefs.map((def): RowDef => ({
       id: `shortcut-${def.id}`,
       setting: `shortcuts.${def.id}`,
-      group: groupMap.get(def.group),
-      render: () => (
-        <ShortcutRecorderControl
-          def={def}
-          recording={recordingId === def.id}
-          persistedConflict={persistedConflicts[def.id]}
-          stopShortcut={stopShortcut}
-          toggleWindowShortcut={activeToggleWindow}
-          onRecordingChange={setRecordingId}
-        />
-      ),
+      group: inAppGroup,
+      searchOnly: true,
+      render: () => null,
     })),
   ]
 

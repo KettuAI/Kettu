@@ -433,6 +433,7 @@
     "description_web": "从现在起，Kettu 会记下它运行的每一轮对话的 token。要算上安装前和在终端里的使用，可以从 {{host}} 上的智能体日志统计。",
     "fromComputer": "统计本机用量",
     "fromComputer_web": "统计 {{host}} 上的用量",
+    "openSettings": "前往设置开启",
     "waiting": "从现在起，Kettu 会记下它运行的每一轮对话的 token。"
   },
   "error": {

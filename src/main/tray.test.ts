@@ -113,7 +113,6 @@ function makeDeps(platform: NodeJS.Platform) {
     newSession: vi.fn(),
     checkForUpdates: vi.fn(),
     openDebugMode: vi.fn(),
-    setRemoteEnabled: vi.fn(),
   }
 }
 

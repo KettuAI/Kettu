@@ -823,7 +823,6 @@ async function start(): Promise<void> {
       checkForUpdates()
     },
     openDebugMode: () => sendCommand({ kind: 'open-settings', section: 'advanced' }),
-    setRemoteEnabled: (enabled) => void settings.update({ remote: { enabled } }),
     ...(trayPanel
       ? {
           togglePanel: (bounds: Electron.Rectangle) => {

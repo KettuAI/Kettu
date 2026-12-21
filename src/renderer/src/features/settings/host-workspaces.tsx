@@ -268,19 +268,7 @@ export function HostWorkspacesCard() {
 
   if (workspaces.length === 0) {
     return (
-      <EmptyRow
-        title={t('hosts.workspaces.emptyTitle')}
-        hint={t('hosts.workspaces.emptyHint')}
-        action={
-          <SetButton
-            variant="secondary"
-            icon={<Icon icon={Add01Icon} size={14} />}
-            onClick={() => setCreateWorkspaceOpen(true)}
-          >
-            {t('hosts.workspaces.newButton')}
-          </SetButton>
-        }
-      />
+      <EmptyRow title={t('hosts.workspaces.emptyTitle')} hint={t('hosts.workspaces.emptyHint')} />
     )
   }
 

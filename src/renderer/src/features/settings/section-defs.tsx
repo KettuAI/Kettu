@@ -109,7 +109,6 @@ import {
 } from './agents-section'
 import {
   HarnessesFooter,
-  HarnessGroupActions,
   HarnessListItemById,
   HarnessMissingSearch,
   HarnessPage,
@@ -118,7 +117,7 @@ import { ArchivedSection } from './archived-section'
 import { CloudSwitchRow, MarketplaceCatalogRow, OtherConnections } from './cloud-section'
 import { useCloudOffHere } from './use-cloud-off-here'
 import { useGitHubOnly } from './use-github-only'
-import { FontFamily, FontsCard } from './font-family'
+import { TextCard } from './font-family'
 import { ConsentRow, ConsentsState } from './artifacts-section'
 import { GroupNote } from './rows'
 import { BROUGHT_SHOWN, useBroughtSites } from './brought-sites'
@@ -135,7 +134,6 @@ import { useDiscoveredHosts } from './use-discovered'
 import {
   AddHostButton,
   AutoUpdateSshDaemonsSwitch,
-  ConnectPhoneButton,
   HostRowById,
   HostsLoading,
   HostsNote,
@@ -144,7 +142,6 @@ import {
   ThisComputerNameChoice,
 } from './hosts-section'
 import { AddWorkspaceButton, HostWorkspacesCard } from './host-workspaces'
-import { ClientRelayNodesSummary, ClientRelayNodesSummaryFromStore } from './client-relay-nodes'
 import {
   AutoPublishSwitch,
   KettuSharingAccount,
@@ -182,12 +179,10 @@ import {
   CloseSidePanelWithLastTab,
   CodeBlockExpand,
   CodeBlockWrap,
-  CodeSize,
   ColorMode,
   ConfirmLinks,
   ConversationWidth,
   DefaultAgent,
-  FontSize,
   GeneralSwitch,
   GuidedQuestions,
   LightModelChoice,
@@ -218,11 +213,9 @@ import {
   TerminalCtrlCopyPaste,
   WebLinkPreviews,
   WebNotificationsNote,
-  TextSize,
   ThoughtExpandChoice,
   NewSessionWorkspaceChoice,
   WorktreeLocation,
-  Zoom,
 } from './sections'
 import { useAllowedSites } from './allowed-sites'
 import { useRemoteDesktopAvailability } from '@renderer/features/remote-desktop/remote-desktop-availability'
@@ -402,14 +395,16 @@ export function useGeneralSection(): SectionDef {
         group: thread,
         render: () => <AutoExpandToolsChoice label={t('general.autoExpandTools.name')} />,
       },
-      {
-        id: 'auto-expand-depth',
-        setting: 'general.auto-expand-depth',
-        description:
-          autoExpandTools === 'none' ? t('general.autoExpandDepth.descriptionDisabled') : undefined,
-        group: thread,
-        render: () => <AutoExpandDepthChoice label={t('general.autoExpandDepth.name')} />,
-      },
+      ...(autoExpandTools !== 'none'
+        ? [
+            {
+              id: 'auto-expand-depth',
+              setting: 'general.auto-expand-depth',
+              group: thread,
+              render: () => <AutoExpandDepthChoice label={t('general.autoExpandDepth.name')} />,
+            } satisfies RowDef,
+          ]
+        : []),
       {
         id: 'auto-collapse-after-turn',
         setting: 'general.auto-collapse-after-turn',
@@ -498,21 +493,18 @@ export function useConversationSection(): SectionDef {
         group: board,
         render: () => <BoardPlacement />,
       },
-      {
-        id: 'auto-hide-floating-board',
-        setting: 'conversation.auto-hide-floating-board',
-        description:
-          boardPlacement === 'floating'
-            ? undefined
-            : t('conversation.autoHideFloatingBoard.descriptionDisabled'),
-        group: board,
-        render: () => (
-          <AutoHideFloatingBoard
-            label={t('conversation.autoHideFloatingBoard.name')}
-            disabled={boardPlacement !== 'floating'}
-          />
-        ),
-      },
+      ...(boardPlacement === 'floating'
+        ? [
+            {
+              id: 'auto-hide-floating-board',
+              setting: 'conversation.auto-hide-floating-board',
+              group: board,
+              render: () => (
+                <AutoHideFloatingBoard label={t('conversation.autoHideFloatingBoard.name')} />
+              ),
+            } satisfies RowDef,
+          ]
+        : []),
       {
         id: 'new-session-board',
         setting: 'conversation.new-session-board',
@@ -533,20 +525,20 @@ export function useConversationSection(): SectionDef {
           <RestorePromptOnCancel label={t('conversation.restorePromptOnCancel.name')} />
         ),
       },
-      {
-        id: 'restore-attachments-on-cancel',
-        setting: 'conversation.restore-attachments-on-cancel',
-        description: restorePromptOnCancel
-          ? undefined
-          : t('conversation.restoreAttachmentsOnCancel.descriptionDisabled'),
-        group: composer,
-        render: () => (
-          <RestoreAttachmentsOnCancel
-            label={t('conversation.restoreAttachmentsOnCancel.name')}
-            disabled={!restorePromptOnCancel}
-          />
-        ),
-      },
+      ...(restorePromptOnCancel
+        ? [
+            {
+              id: 'restore-attachments-on-cancel',
+              setting: 'conversation.restore-attachments-on-cancel',
+              group: composer,
+              render: () => (
+                <RestoreAttachmentsOnCancel
+                  label={t('conversation.restoreAttachmentsOnCancel.name')}
+                />
+              ),
+            } satisfies RowDef,
+          ]
+        : []),
       {
         id: 'indicators',
         setting: 'usage.indicators',
@@ -644,9 +636,8 @@ export function useConversationSection(): SectionDef {
 export function useAppearanceSection(): SectionDef {
   const { t } = useTranslation('settings')
   const themeGroup = group('theme', t('appearance.groups.theme'))
-  const scale = group('scale', t('appearance.groups.scale'))
-  const fonts = group('fonts', t('appearance.groups.fonts'), {
-    card: () => <FontsCard />,
+  const textGroup = group('text', t('appearance.groups.text'), {
+    card: () => <TextCard />,
   })
   const conversation = group('conversation', t('appearance.groups.conversation'))
   const windowGroup = group('window', t('appearance.groups.window'))
@@ -719,6 +710,57 @@ export function useAppearanceSection(): SectionDef {
         render: () => <ColorMode />,
       },
       {
+        id: 'reduce-motion',
+        setting: 'appearance.reduce-motion',
+        group: themeGroup,
+        render: () => <ReduceMotion />,
+      },
+      {
+        id: 'zoom',
+        setting: 'appearance.zoom',
+        description: zoomDescription,
+        group: textGroup,
+        render: () => null,
+      },
+      {
+        id: 'text-size',
+        setting: 'appearance.text-size',
+        group: textGroup,
+        render: () => null,
+      },
+      {
+        id: 'code-size',
+        setting: 'appearance.code-size',
+        group: textGroup,
+        render: () => null,
+      },
+      ...USER_FONT_ROLES.flatMap<RowDef>((role) => [
+        {
+          id: `font-${role}`,
+          setting: `appearance.font-${role}` as const,
+          group: textGroup,
+          render: () => null,
+        },
+        {
+          id: `font-${role}-cjk`,
+          setting: `appearance.font-${role}-cjk` as const,
+          group: textGroup,
+          render: () => null,
+        },
+      ]),
+      {
+        id: 'font-family',
+        setting: 'terminal.font-family',
+        group: textGroup,
+        render: () => null,
+      },
+      {
+        id: 'font-size',
+        setting: 'terminal.font-size',
+        group: textGroup,
+        render: () => null,
+      },
+      {
         id: 'effort-style',
         setting: 'appearance.effort-style',
         group: group('model-picker', t('appearance.groups.modelPicker'), {
@@ -766,41 +808,6 @@ export function useAppearanceSection(): SectionDef {
         searchOnly: true,
         render: () => null,
       },
-      {
-        id: 'zoom',
-        setting: 'appearance.zoom',
-        description: zoomDescription,
-        group: scale,
-        render: () => <Zoom />,
-      },
-      {
-        id: 'text-size',
-        setting: 'appearance.text-size',
-        group: scale,
-        layout: 'bare',
-        render: (text) => <TextSize label={text} />,
-      },
-      {
-        id: 'code-size',
-        setting: 'appearance.code-size',
-        group: scale,
-        layout: 'bare',
-        render: (text) => <CodeSize label={text} />,
-      },
-      ...USER_FONT_ROLES.flatMap<RowDef>((role) => [
-        {
-          id: `font-${role}`,
-          setting: `appearance.font-${role}` as const,
-          group: fonts,
-          render: () => null,
-        },
-        {
-          id: `font-${role}-cjk`,
-          setting: `appearance.font-${role}-cjk` as const,
-          group: fonts,
-          render: () => null,
-        },
-      ]),
       {
         id: 'conversation-width',
         setting: 'appearance.conversation-width',
@@ -896,12 +903,6 @@ export function useAppearanceSection(): SectionDef {
         group: sidebar,
         render: () => null,
       })),
-      {
-        id: 'reduce-motion',
-        setting: 'appearance.reduce-motion',
-        group: group('motion', t('appearance.groups.motion')),
-        render: () => <ReduceMotion />,
-      },
     ],
   }
 }
@@ -1110,7 +1111,7 @@ export function useAccountSection(): SectionDef {
     description: t('pages.account'),
     icon: UserCircleIcon,
     rows,
-    footer: <AccountNote />,
+    ...(signedIn ? {} : { footer: <AccountNote /> }),
   }
 }
 
@@ -1394,7 +1395,6 @@ export function useHarnessesSection(): SectionDef {
         id: 'installed',
         label: t('harnesses.groups.installed'),
         count: installed.length,
-        actions: <HarnessGroupActions />,
       },
       missing: {
         id: 'missing',
@@ -1428,7 +1428,6 @@ export function useHarnessesSection(): SectionDef {
         render: () => <p className="ui-ss-empty">{t('harnesses.noMatches')}</p>,
       })
     }
-    const updates = items.filter((h) => h.hasUpdate)
     return {
       id: 'harnesses',
       title: t('sections.harnesses'),
@@ -1447,10 +1446,6 @@ export function useHarnessesSection(): SectionDef {
       ],
       footer: <HarnessesFooter />,
       itemPage: (harnessId) => <HarnessPage harnessId={harnessId as HarnessId} />,
-      mark:
-        updates.length > 0
-          ? t('agents.update.mark', { names: updates.map((h) => h.harnessName).join(', ') })
-          : undefined,
     }
   }, [harnessMetaKey, environment, locale, missingQuery, t])
 }
@@ -1467,20 +1462,6 @@ export function useTerminalSection(): SectionDef {
         : t('terminal.shell.description'),
       group: group('shell', t('terminal.groups.shell')),
       render: () => <ShellPicker />,
-    },
-    {
-      id: 'font-family',
-      setting: 'terminal.font-family',
-      group: group('display', t('terminal.groups.display')),
-      render: () => <FontFamily label={t('terminal.fontFamily.name')} />,
-    },
-    {
-      id: 'font-size',
-      setting: 'terminal.font-size',
-      group: group('display', t('terminal.groups.display')),
-      // The preview closes the group, with no line under it.
-      layout: 'bare',
-      render: (text) => <FontSize label={text} />,
     },
   ]
   if (!isMac) {
@@ -1553,6 +1534,10 @@ export function useGitSection(): SectionDef {
 export function useBrowserSection(): SectionDef {
   const { t } = useTranslation('settings')
   const { sites, error, remove, reload } = useAllowedSites()
+  const defaultEngine = useSettingsStore(
+    (s) => (s.settings.browser ?? DEFAULT_SETTINGS.browser).defaultEngine,
+  )
+  const openLinksIn = useSettingsStore((s) => s.settings.thread.openLinksIn)
   const remembered = useSettingsStore((s) => Object.keys(s.settings.thread.alwaysOpenIn).length)
   const allowed = group('allowed-sites', t('browser.groups.allowedSites'), {
     count: sites?.length,
@@ -1562,6 +1547,9 @@ export function useBrowserSection(): SectionDef {
         <GroupNote>{t('browser.allowedSites.note')}</GroupNote>
       </>
     ),
+  })
+  const rememberedGroup = group('remembered-sites', t('browser.rememberedSites.name'), {
+    count: remembered > 0 ? remembered : undefined,
   })
   const links = group('links-from-agents', t('browser.groups.links'))
   const engineGroup = group('engine', t('browser.groups.engine'))
@@ -1573,28 +1561,37 @@ export function useBrowserSection(): SectionDef {
         {
           id: 'default-engine',
           setting: 'browser.default-engine',
+          description: t(`browser.engine.modeDescriptions.${defaultEngine}`),
           group: engineGroup,
           render: () => <BrowserDefaultEngine label={t('browser.engine.defaultName')} />,
         },
-        {
-          id: 'external-connection',
-          setting: 'browser.external-connection',
-          group: engineGroup,
-          layout: 'custom',
-          render: () => <BrowserExternalConnectionRow />,
-        },
-        {
-          id: 'isolate-tabs',
-          setting: 'browser.isolate-tabs',
-          group: externalSafetyGroup,
-          render: () => <BrowserIsolateTabs label={t('browser.externalSafety.isolateTabs.name')} />,
-        },
-        {
-          id: 'idle-detach',
-          setting: 'browser.idle-detach',
-          group: externalSafetyGroup,
-          render: () => <BrowserIdleDetach label={t('browser.externalSafety.idleDetach.name')} />,
-        },
+        ...(defaultEngine !== 'builtin'
+          ? ([
+              {
+                id: 'external-connection',
+                setting: 'browser.external-connection',
+                group: engineGroup,
+                layout: 'custom',
+                render: () => <BrowserExternalConnectionRow />,
+              },
+              {
+                id: 'isolate-tabs',
+                setting: 'browser.isolate-tabs',
+                group: externalSafetyGroup,
+                render: () => (
+                  <BrowserIsolateTabs label={t('browser.externalSafety.isolateTabs.name')} />
+                ),
+              },
+              {
+                id: 'idle-detach',
+                setting: 'browser.idle-detach',
+                group: externalSafetyGroup,
+                render: () => (
+                  <BrowserIdleDetach label={t('browser.externalSafety.idleDetach.name')} />
+                ),
+              },
+            ] satisfies RowDef[])
+          : []),
         {
           id: 'proxy',
           setting: 'browser.proxy',
@@ -1656,19 +1653,22 @@ export function useBrowserSection(): SectionDef {
       group: links,
       render: () => <OpenLinksIn label={t('browser.openLinksIn.name')} />,
     },
-    {
-      id: 'confirm-links',
-      setting: 'browser.confirm-links',
-      group: links,
-      render: () => <ConfirmLinks label={t('browser.confirmLinks.name')} />,
-    },
-    // Shown once the "Open link?" dialog has remembered a site: there is nothing to manage before.
+    ...(openLinksIn !== 'ask'
+      ? [
+          {
+            id: 'confirm-links',
+            setting: 'browser.confirm-links',
+            group: links,
+            render: () => <ConfirmLinks label={t('browser.confirmLinks.name')} />,
+          } satisfies RowDef,
+        ]
+      : []),
     ...(remembered > 0
       ? [
           {
             id: 'remembered-sites',
             setting: 'browser.remembered-sites',
-            group: links,
+            group: rememberedGroup,
             layout: 'block',
             render: (text) => <RememberedSitesList label={text} />,
           } satisfies RowDef,
@@ -1890,17 +1890,8 @@ export function useArchivedSection(): SectionDef {
 function useWebHostsSection(): SectionDef {
   const { t } = useTranslation('settings')
   const host = useWebHostStore((s) => s.host)
-  const relayNodes = useWebHostStore((s) => s.relayNodes)
-  const setRelayPreference = useWebHostStore((s) => s.setRelayPreference)
-  const measureRelays = useWebHostStore((s) => s.measureRelays)
   const name = host?.name ?? ''
   const online = host?.connection.state === 'online'
-  const showRelayNodes = isHosted && relayNodes !== null && relayNodes.official.length > 0
-  const relayNodesGroup = showRelayNodes
-    ? group('relay-nodes', t('hosts.relayNodes.groupWeb'), {
-        note: <GroupNote>{t('hosts.relayNodes.note')}</GroupNote>,
-      })
-    : null
   return {
     id: 'hosts',
     title: t('sections.hosts'),
@@ -1925,25 +1916,6 @@ function useWebHostsSection(): SectionDef {
         layout: 'custom',
         render: () => (host ? <WebHostRow host={host} /> : <HostsLoading />),
       },
-      ...(showRelayNodes && relayNodesGroup
-        ? ([
-            {
-              id: 'relay-nodes',
-              setting: 'hosts.relay-nodes',
-              group: relayNodesGroup,
-              layout: 'custom' as const,
-              render: () => (
-                <ClientRelayNodesSummary
-                  nodes={relayNodes}
-                  onSelect={(next) => {
-                    setRelayPreference?.(next)
-                  }}
-                  onMeasure={measureRelays ?? undefined}
-                />
-              ),
-            },
-          ] satisfies RowDef[])
-        : []),
       {
         id: 'device-name',
         setting: 'hosts.device-name',
@@ -2007,7 +1979,6 @@ function useDesktopHostsSection(): SectionDef {
       st.self.systemName ?? '',
       st.self.version ?? '',
       String(st.otherAccount ?? 0),
-      st.relayNodes && st.relayNodes.official.length > 0 ? '1' : '0',
       hostsPart,
     ].join('\0')
   })
@@ -2032,8 +2003,7 @@ function useDesktopHostsSection(): SectionDef {
     const selfSystemName = hasStatus && parts[1] ? parts[1] : undefined
     const selfVersion = hasStatus && parts[2] ? parts[2] : undefined
     const folded = hasStatus ? Number(parts[3] ?? '0') : 0
-    const hasOfficialRelayNodes = hasStatus && parts[4] === '1'
-    const hostsRaw = hasStatus ? (parts[5] ?? '') : ''
+    const hostsRaw = hasStatus ? (parts[4] ?? '') : ''
     const hostsNull = hasStatus && hostsRaw === 'NULL'
     const hostItems =
       hasStatus && !hostsNull && hostsRaw !== ''
@@ -2050,12 +2020,7 @@ function useDesktopHostsSection(): SectionDef {
     const hasSshHosts = hostItems.some((host) => host.hasSsh)
     const list = group('hosts', t('hosts.connectedGroup'), {
       count: hasStatus ? 1 + hostItems.length : undefined,
-      actions: (
-        <>
-          <ConnectPhoneButton />
-          <AddHostButton />
-        </>
-      ),
+      actions: <AddHostButton />,
       note: <HostsNote />,
     })
     const rows: RowDef[] = [
@@ -2183,16 +2148,6 @@ function useDesktopHostsSection(): SectionDef {
       layout: 'custom',
       render: () => <HostWorkspacesCard />,
     })
-    if (!cloudOff && hasOfficialRelayNodes) {
-      const relayNodesGroup = group('relay-nodes', t('hosts.relayNodes.group'))
-      rows.push({
-        id: 'relay-nodes',
-        setting: 'hosts.relay-nodes',
-        group: relayNodesGroup,
-        layout: 'custom',
-        render: () => <ClientRelayNodesSummaryFromStore />,
-      })
-    }
     // Only render the SSH daemon auto-update switch when at least one SSH host exists.
     if (hasSshHosts) {
       const sshUpdates = group('ssh-updates', t('hosts.sshUpdates.group'))
@@ -2345,9 +2300,9 @@ export function useSharingSection(): SectionDef {
       render: () => <p className="ui-ss-empty">{t('sharing.published.empty')}</p>,
     })
   }
-  // The pages sit between the Kettu account and Cloudflare; self-hosted, they follow Cloudflare.
+  // Cloudflare account only shows in local mode (when Kettu cloud is off).
   if (cloudOff) rows.push(cloudflare, ...published)
-  else rows.push(...published, cloudflare)
+  else rows.push(...published)
   return { ...base, rows }
 }
 

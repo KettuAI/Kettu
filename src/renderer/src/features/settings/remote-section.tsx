@@ -427,7 +427,7 @@ export function AddDeviceButton({ disabled = false }: { disabled?: boolean }) {
   )
 }
 
-/** The list before any device is added: what to do, and Add device when pairing is supported. */
+/** The list before any device is added: Add device stays once in the Devices group header. */
 export function NoDevices() {
   const { hostId } = useHostScope()
   const { t } = useTranslation('settings')
@@ -437,7 +437,6 @@ export function NoDevices() {
   const canPair = (!isWeb && (hostId === null || remotePair)) || (webRemoteAdmin && remotePair)
   const onHost = useHostContext()
   const hostName = onHost.host ?? ''
-  const [open, setOpen] = useState(false)
   if (!canPair) {
     const hintKey = isDaemon
       ? hostName
@@ -453,24 +452,7 @@ export function NoDevices() {
       </>
     )
   }
-  return (
-    <>
-      <EmptyRow
-        title={t('remote.devices.emptyTitle')}
-        hint={t('remote.devices.emptyHint')}
-        action={
-          <SetButton
-            variant="primary"
-            icon={<Icon icon={Add01Icon} size={14} />}
-            onClick={() => setOpen(true)}
-          >
-            {t('remote.devices.add')}
-          </SetButton>
-        }
-      />
-      <PairDialog open={open} onOpenChange={setOpen} />
-    </>
-  )
+  return <EmptyRow title={t('remote.devices.emptyTitle')} hint={t('remote.devices.emptyHint')} />
 }
 
 /** Under the status, when the key is in a file, and why. */

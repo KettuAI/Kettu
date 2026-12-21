@@ -1,24 +1,18 @@
 import {
-  Add01Icon,
   Book02Icon,
-  ComputerIcon,
   HelpCircleIcon,
   KeyboardIcon,
   Login01Icon,
   Logout01Icon,
-  Moon02Icon,
   News01Icon,
-  PaintBoardIcon,
   Settings01Icon,
   SquareLock02Icon,
-  Sun03Icon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { RELEASES_URL, resolveUpdateStatusReleaseNotesTarget } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProfileMenu, type ProfileMenuItem } from '@renderer/components/affect/profile-menu'
-import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { formatShortcut, isHosted, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
@@ -92,19 +86,6 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
             },
           ]
 
-  // The web client controls the one host that serves it.
-  const addHost: ProfileMenuItem[] = isWeb
-    ? []
-    : [
-        {
-          id: 'add-host',
-          label: t('account.addHost'),
-          icon: <MenuIcon icon={Add01Icon} />,
-          tone: 'quiet',
-          onSelect: then(() => openSettings('hosts')),
-        },
-      ]
-
   const lockItems: ProfileMenuItem[] =
     isWeb && webLockEnabled
       ? [
@@ -121,19 +102,11 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
 
   const settingsShortcut = useFormattedShortcut('settings')
   const items: ProfileMenuItem[] = [
-    ...addHost,
-    {
-      id: 'mode',
-      label: t('account.theme'),
-      control: <ColorMode />,
-      divider: addHost.length > 0,
-    },
     {
       id: 'settings',
       label: t('account.settings'),
       icon: <MenuIcon icon={Settings01Icon} />,
       shortcut: settingsShortcut,
-      divider: true,
       onSelect: then(() => openSettings()),
     },
     {
@@ -254,40 +227,4 @@ function useHelpItems(close: () => void): ProfileMenuItem[] {
         ]
       : []),
   ]
-}
-
-const THEMES = ['system', 'light', 'dark'] as const
-type Theme = (typeof THEMES)[number]
-
-const THEME_ICONS = { system: ComputerIcon, light: Sun03Icon, dark: Moon02Icon } as const
-
-/** System, Light or Dark: a menu row with the choices as icons at its end. */
-function ColorMode() {
-  const { t } = useTranslation('sidebar')
-  const theme = useSettingsStore((s) => s.settings.appearance.theme)
-  const choose = (next: Theme) =>
-    void useSettingsStore
-      .getState()
-      .update({ appearance: { theme: next } })
-      .catch((error: unknown) => console.warn('Could not change the theme', error))
-  return (
-    <div className="kettu-theme-row">
-      <span className="ui-pmc__icon">
-        <MenuIcon icon={PaintBoardIcon} />
-      </span>
-      <span className="kettu-theme-row__label">{t('account.theme')}</span>
-      <SegmentedControl<Theme>
-        aria-label={t('account.theme')}
-        variant="tray"
-        size="sm"
-        value={theme}
-        onChange={choose}
-        options={THEMES.map((value) => ({
-          value,
-          icon: <Icon icon={THEME_ICONS[value]} size={14} />,
-          ariaLabel: t(`account.themes.${value}`),
-        }))}
-      />
-    </div>
-  )
 }

@@ -1136,6 +1136,7 @@
     "text": "Your {{name}} is signed in to this account too. Let it use this computer?",
     "detail": "Turns remote access on, so devices of this account can ask to use this computer",
     "turnOn": "Turn on",
+    "openSettings": "Open Remote control",
     "notNow": "Not now",
     "kind": {
       "ios": "iPhone",
