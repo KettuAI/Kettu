@@ -48,6 +48,7 @@ export const MAIN_ONLY_REMOTE_METHODS: ReadonlySet<string> = new Set([
   'sessions.create',
   'sessions.fork',
   'sessions.import',
+  'sessions.importBatch',
   'sessions.prepare',
 ])
 

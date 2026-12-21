@@ -6796,4 +6796,128 @@ describe('static model provider requests', () => {
     rejects(() => test({ url: 'http://127.0.0.1:7890\0' }))
     rejects(() => test({ url: `http://example.com/${'a'.repeat(2049)}` }))
   })
+
+  it('validates Session Import 2.0 RPCs and upgraded sessions.import options', () => {
+    const discover = posix['sessions.discoverImportable']
+    expect(discover(undefined)).toEqual({})
+    expect(
+      discover({
+        agentIds: ['claude-code'],
+        harnessIds: ['zcode', 'cline', 'cursor'],
+        projectPath: '/repo',
+        query: 'zcode --resume sid-1',
+        includeUnregistered: true,
+        includeProtocol: false,
+        hideEmpty: true,
+        hideImported: false,
+        updatedAfter: 1_750_000_000_000,
+        limit: 50,
+        cursor: '10',
+        extra: 'drop',
+      }),
+    ).toEqual({
+      agentIds: ['claude-code'],
+      harnessIds: ['zcode', 'cline', 'cursor'],
+      projectPath: '/repo',
+      query: 'zcode --resume sid-1',
+      includeUnregistered: true,
+      includeProtocol: false,
+      hideEmpty: true,
+      hideImported: false,
+      updatedAfter: 1_750_000_000_000,
+      limit: 50,
+      cursor: '10',
+    })
+    rejects(() => discover({ harnessIds: ['unknown-harness'] }))
+    rejects(() => discover({ limit: 0 }))
+    rejects(() => discover({ limit: 5000 }))
+    rejects(() => discover({ updatedAfter: -5 }))
+
+    const preview = posix['sessions.previewImportable']
+    expect(
+      preview({
+        harnessId: 'zcode',
+        agentId: 'zcode',
+        configDir: '/Users/dev/.zcode',
+        nativeSessionId: 'sid-1',
+        cwd: '/repo',
+        extra: 1,
+      }),
+    ).toEqual({
+      harnessId: 'zcode',
+      agentId: 'zcode',
+      configDir: '/Users/dev/.zcode',
+      nativeSessionId: 'sid-1',
+      cwd: '/repo',
+    })
+    rejects(() => preview({ harnessId: 'zcode', nativeSessionId: '' }))
+    rejects(() => preview({ harnessId: 'nope', nativeSessionId: 'sid-1' }))
+
+    const imp = posix['sessions.import']
+    expect(
+      imp({
+        agentId: 'zcode',
+        acpSessionId: 'sid-1',
+        overrideCwd: '/repo/wt',
+        sourceHarnessId: 'zcode',
+        configDir: '/Users/dev/.zcode',
+        tier: 'resumable',
+        continueWithAgentId: 'claude-code',
+        remoteSessionId: 'zcode-sid-1',
+        autoAddProject: false,
+        replica: {
+          title: 'Bundle',
+          turns: [{ role: 'user', text: 'hi' }],
+        },
+      }),
+    ).toEqual({
+      agentId: 'zcode',
+      acpSessionId: 'sid-1',
+      overrideCwd: '/repo/wt',
+      sourceHarnessId: 'zcode',
+      configDir: '/Users/dev/.zcode',
+      tier: 'resumable',
+      continueWithAgentId: 'claude-code',
+      remoteSessionId: 'zcode-sid-1',
+      autoAddProject: false,
+      replica: {
+        title: 'Bundle',
+        turns: [{ role: 'user', text: 'hi' }],
+      },
+    })
+    rejects(() => imp({ agentId: 'zcode', acpSessionId: 'sid-1', tier: 'invalid' }))
+    rejects(() => imp({ agentId: 'zcode', acpSessionId: 'sid-1', autoAddProject: 'yes' }))
+    rejects(() =>
+      imp({
+        agentId: 'zcode',
+        acpSessionId: 'sid-1',
+        replica: { turns: [{ role: 'system', text: 'nope' }] },
+      }),
+    )
+
+    const batch = posix['sessions.importBatch']
+    expect(
+      batch({
+        items: [{ harnessId: 'zcode', acpSessionId: 'sid-1', clientKey: 'k1' }],
+        concurrency: 4,
+        autoAddProject: true,
+      }),
+    ).toEqual({
+      items: [{ harnessId: 'zcode', acpSessionId: 'sid-1', clientKey: 'k1' }],
+      concurrency: 4,
+      autoAddProject: true,
+    })
+    rejects(() => batch({ items: [] }))
+    rejects(() => batch({ items: [{ acpSessionId: 'sid-1' }] }))
+    rejects(() =>
+      batch({ items: [{ harnessId: 'zcode', acpSessionId: 'sid-1' }], concurrency: 99 }),
+    )
+
+    const reg = posix['sessions.registerImportConfigDir']
+    expect(
+      reg({ harnessId: 'claude-code', configDir: '/Users/dev/.claude-work', name: 'Work' }),
+    ).toEqual({ harnessId: 'claude-code', configDir: '/Users/dev/.claude-work', name: 'Work' })
+    rejects(() => reg({ harnessId: 'unknown', configDir: '/Users/dev/.x' }))
+    rejects(() => reg({ harnessId: 'claude-code', configDir: '' }))
+  })
 })

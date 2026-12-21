@@ -73,6 +73,13 @@
     "projectArchived": "This session's project is archived",
     "worktreeGone": "This session's worktree and its branch were removed, so it can't continue.",
     "worktreeInterrupted": "The worktree's preparation was interrupted. Run it again or go on without it.",
+    "externalWorktreeProtected": "This session uses an external Git worktree that Kettu did not create, so it cannot be removed or modified automatically.",
+    "importCwdMissing": "The original folder {{path}} no longer exists on disk. Choose a replacement folder or import as a transcript replica.",
+    "unregisteredConfigDir": "This session belongs to an isolated {{agent}} configuration folder ({{path}}) that is not registered in Kettu. Register that folder as an independent agent or continue with another agent.",
+    "importedResumableTitle": "Resumable session from {{agent}}",
+    "importedResumableDescription": "Earlier messages are stored inside {{agent}}. Send a message to resume this conversation in place.",
+    "importedReplicaTitle": "Imported transcript from {{agent}}",
+    "importedReplicaDescription": "Earlier messages were imported as a read-only transcript replica. Send a message to continue with the selected agent.",
     "untitled": "Untitled session",
     "title": {
       "noContent": "This session has no conversation content to title yet",

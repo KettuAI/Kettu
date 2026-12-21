@@ -49,6 +49,29 @@ import {
   type AutoArchiveSettings,
 } from '@shared/session-auto-archive'
 import { deriveSwarmBadgeSummary } from '@shared/swarm'
+import {
+  DEFAULT_IMPORT_BATCH_CONCURRENCY,
+  MAX_IMPORT_BATCH_CONCURRENCY,
+  canonicalConfigDirKey,
+  type DiscoverImportableParams,
+  type DiscoverImportableResult,
+  type PreviewImportableParams,
+  type SessionImportBatchItemResult,
+  type SessionImportBatchParams,
+  type SessionImportBatchResult,
+  type SessionImportInfo,
+  type SessionImportItemErrorCode,
+  type SessionImportParams,
+  type SessionImportPreview,
+  type SessionImportTier,
+} from '@shared/session-import'
+import { supportsDiskDiscovery } from './session-import/config-dirs'
+import type {
+  ImportedLookupMatch,
+  SessionImportDiscoveryService,
+} from './session-import/discovery-service'
+import type { DiskReplicaTurn } from './session-import/reader-types'
+import { attributeDirectory } from './session-import/worktree-attribution'
 import { createHash, randomUUID } from 'node:crypto'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { mkdir, realpath, stat } from 'node:fs/promises'
@@ -1428,6 +1451,8 @@ export interface SessionManagerDeps {
   hasLocalPort?(): boolean
   /** Where threads are stored; without it every session opens through its agent. */
   threads: ThreadStore | null
+  /** Dual-channel read-only Session Import 2.0 discovery & preview service. */
+  importDiscovery?: SessionImportDiscoveryService
   /** Active Kettu account id for filtering account-owned artifacts out of session outputs. */
   artifactAccount?(): string | null
   /** 当会话存储历史被删除、截断或重写时通知外部缓存（例如媒体路径授权正缓存）失效。 */
@@ -2820,6 +2845,16 @@ function cloneWorktreeRecord(worktree: WorktreeRecord): WorktreeRecord {
 
 function hasActiveWorktree(worktree: WorktreeRecord | undefined): boolean {
   return Boolean(worktree && worktree.path !== '' && worktree.removed === undefined)
+}
+
+function isExternalWorktreeRecord(
+  record: Pick<SessionRecord, 'externalWorktree' | 'worktree'>,
+): boolean {
+  return record.externalWorktree === true || record.worktree?.externalWorktree === true
+}
+
+function hasReadableStoredThread(record: SessionRecord): boolean {
+  return Boolean(record.acpSessionId) || record.importInfo?.tier === 'replica'
 }
 
 /**
@@ -4734,6 +4769,8 @@ export class SessionManager {
         ? { empty: true as const }
         : {}),
       ...(record.worktree ? { worktree: this.worktreeSummary(record.worktree) } : {}),
+      ...(record.externalWorktree ? { externalWorktree: true as const } : {}),
+      ...(record.importInfo ? { importInfo: { ...record.importInfo } } : {}),
       ...(record.agentWorktree ? { agentWorktree: { ...record.agentWorktree } } : {}),
       ...(live?.prepared
         ? {
@@ -11561,6 +11598,7 @@ export class SessionManager {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     const worktree = record?.worktree
     if (!worktree || worktree.path === '' || !this.deps.worktrees) return 'gone'
+    if (record.externalWorktree === true || worktree.externalWorktree === true) return 'kept'
     if (worktree.removed !== undefined) return 'gone'
     let state: WorktreeInspection & { others: string[] }
     try {
@@ -14440,7 +14478,7 @@ export class SessionManager {
     read: (store: ThreadStore) => Promise<T | null>,
   ): Promise<T | null> {
     const store = this.deps.threads
-    if (!store || !record.acpSessionId) return null
+    if (!store || !hasReadableStoredThread(record)) return null
     let page: T | null
     try {
       page = await read(store)
@@ -14472,7 +14510,7 @@ export class SessionManager {
     record: SessionRecord,
   ): Promise<(ThreadHead & { session: StoredSession }) | null> {
     const store = this.deps.threads
-    if (!store || !record.acpSessionId) return null
+    if (!store || !hasReadableStoredThread(record)) return null
     if (typeof store.head !== 'function') {
       const full = await this.readThread(record)
       return full ? { ...full.head, session: full.session } : null
@@ -14495,7 +14533,7 @@ export class SessionManager {
     kind: ThreadEntry['kind'],
   ): Promise<{ head: ThreadHead; entries: PositionedEntry[] } | null> {
     const store = this.deps.threads
-    if (!store || !record.acpSessionId) return null
+    if (!store || !hasReadableStoredThread(record)) return null
     if (typeof store.byKind !== 'function') {
       const full = await this.readThread(record)
       return full
@@ -14517,7 +14555,7 @@ export class SessionManager {
   /** 仅按唯一索引读取单条条目（走 reader），用于精确校验某条目是否存在而无需加载整条会话。 */
   private async readEntry(record: SessionRecord, entryId: string): Promise<StoredEntry | null> {
     const store = this.deps.threads
-    if (!store || !record.acpSessionId) return null
+    if (!store || !hasReadableStoredThread(record)) return null
     if (typeof store.entry !== 'function') {
       const full = await this.readThread(record)
       const hit = full?.entries.find((item) => item.entry.id === entryId)
@@ -14541,7 +14579,7 @@ export class SessionManager {
    */
   private async readThread(record: SessionRecord, window = false): Promise<StoredThread | null> {
     const store = this.deps.threads
-    if (!store || !record.acpSessionId) return null
+    if (!store || !hasReadableStoredThread(record)) return null
     let thread: StoredThread | null
     try {
       thread =
@@ -15227,7 +15265,7 @@ export class SessionManager {
     images: ImageMode,
   ): Promise<ThreadEntry | undefined> {
     const store = this.deps.threads
-    if (!store || !record.acpSessionId) return undefined
+    if (!store || !hasReadableStoredThread(record)) return undefined
     let stored: StoredEntry | null = null
     try {
       stored = await store.entry(record.id, entryId, images)
@@ -15527,7 +15565,7 @@ export class SessionManager {
       turnMs: null,
       turnStartedAt: live?.thread.session.turnStartedAt ?? null,
     }
-    if (!store || !record.acpSessionId) return none
+    if (!store || !hasReadableStoredThread(record)) return none
     const accountId = this.deps.artifactAccount?.() ?? null
     const flightKey = `${record.id}\0${accountId ?? ''}\0${record.acpSessionId}`
     // 当本次未触发新落盘且同一会话已有相同查询在途时，直接复用并发请求结果。
@@ -15566,7 +15604,7 @@ export class SessionManager {
 
   private async readOutline(record: SessionRecord): Promise<StoredOutline | null> {
     const store = this.deps.threads
-    if (!store || !record.acpSessionId) return null
+    if (!store || !hasReadableStoredThread(record)) return null
     try {
       const outline = await store.outline(record.id)
       if (!outline || !this.isCurrent(record, outline.head)) return null
@@ -15666,6 +15704,7 @@ export class SessionManager {
       updatedAt: record.updatedAt,
       parentId: record.parentId,
       origin: record.origin,
+      ...(record.importInfo ? { importInfo: { ...record.importInfo } } : {}),
       routine: record.routine ?? null,
       bot: record.bot ?? null,
       subagent:
@@ -16188,6 +16227,9 @@ export class SessionManager {
       ...(enforcedPermissionMode ? { enforcedPermissionMode } : {}),
       ...(enforcedSessionGrants ? { enforcedSessionGrants: true } : {}),
       ...(stepAllowedPaths ? { stepAllowedPaths } : {}),
+      ...(record.importInfo?.tier === 'resumable' && record.acpSessionId !== ''
+        ? { importedRemoteSessionId: record.acpSessionId }
+        : {}),
     }
   }
 
@@ -32357,7 +32399,7 @@ export class SessionManager {
     limit: number,
   ): Promise<HistoryPage | null> {
     const store = this.deps.threads
-    if (!store || !record.acpSessionId) return null
+    if (!store || !hasReadableStoredThread(record)) return null
     let stored: StoredHistory | null
     try {
       stored = await store.history(
@@ -47579,7 +47621,7 @@ export class SessionManager {
     }
     const record = this.recordOf(sessionId)
     const store = this.deps.threads
-    if (!store || !record.acpSessionId) return null
+    if (!store || !hasReadableStoredThread(record)) return null
     if (typeof store.latestTurnReply !== 'function') {
       const stored = await this.readThread(record)
       return stored ? latestTurnReply(stored.entries.map((item) => item.entry)) : null
@@ -50889,6 +50931,7 @@ export class SessionManager {
       ...(kept && kept.length > 0 ? { kept: kept.map((entry) => ({ ...entry })) } : {}),
       state,
       ...(failure ? { failure } : {}),
+      ...(worktree.externalWorktree ? { externalWorktree: true as const } : {}),
     }
   }
 
@@ -50950,6 +50993,13 @@ export class SessionManager {
       this.missingWorktrees.delete(key)
       return targetCwd
     }
+    if (worktree.externalWorktree === true || live.record.externalWorktree === true) {
+      this.missingWorktrees.add(key)
+      throw new HostError('restricted', t('session.importCwdMissing', { path: targetCwd }), {
+        worktreeGone: true,
+        externalWorktree: true,
+      })
+    }
     const manager = this.deps.worktrees
     if (!manager) throw new HostError('restricted', t('session.worktreeGone'))
     try {
@@ -50981,7 +51031,7 @@ export class SessionManager {
   private async recoverGoneWorktree(live: Live, hintText?: string): Promise<WorktreeRecord> {
     const { record } = live
     const previous = record.worktree
-    if (!previous || isWorktreeUnreadable(previous)) {
+    if (!previous || isWorktreeUnreadable(previous) || isExternalWorktreeRecord(record)) {
       throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
     }
     const manager = this.deps.worktrees
@@ -51101,6 +51151,7 @@ export class SessionManager {
 
   /** Removes a worktree made for a session that never came to be, when nothing is in it yet. */
   private async discardWorktree(projectPath: string, worktree: WorktreeRecord): Promise<void> {
+    if (worktree.externalWorktree === true) return
     const manager = this.deps.worktrees
     if (!manager) return
     try {
@@ -51509,6 +51560,14 @@ export class SessionManager {
     return { ...state, others }
   }
 
+  /** Throws `restricted` if `sessionId` is an imported external worktree (never eligible for cleanup). */
+  assertNotExternalWorktree(sessionId: string): void {
+    const record = this.recordOf(sessionId)
+    if (isExternalWorktreeRecord(record)) {
+      throw new HostError('restricted', t('session.externalWorktreeProtected'))
+    }
+  }
+
   /**
    * Removes the session's worktree, and its branch when asked and safe, once its sessions' agents
    * have stopped. `expected` is what the user was shown: anything changed since stops it.
@@ -51520,6 +51579,9 @@ export class SessionManager {
     reason = 'manual',
   ): Promise<SessionSummary> {
     const record = this.recordOf(sessionId)
+    if (isExternalWorktreeRecord(record)) {
+      throw new HostError('restricted', t('session.externalWorktreeProtected'))
+    }
     const { worktree } = record
     const manager = this.deps.worktrees
     if (!worktree || worktree.path === '' || worktree.removed !== undefined || !manager) {
@@ -51618,6 +51680,9 @@ export class SessionManager {
     if (!worktree || worktree.path === '' || worktree.removed !== undefined || !manager) {
       throw notFound(t('session.noWorktree'))
     }
+    if (isExternalWorktreeRecord(record)) {
+      throw new HostError('restricted', t('session.externalWorktreeProtected'))
+    }
     if (!worktree.repositories || worktree.repositories.length === 0) {
       throw invalidParams(t('worktree.notTaskFolder'))
     }
@@ -51675,6 +51740,9 @@ export class SessionManager {
     const record = this.recordOf(sessionId)
     const { worktree } = record
     if (!worktree || worktree.removed !== undefined) throw notFound(t('session.noWorktree'))
+    if (isExternalWorktreeRecord(record)) {
+      throw new HostError('restricted', t('session.externalWorktreeProtected'))
+    }
     if (this.deps.worktrees?.isPreparing(worktree.path)) return
     this.prepareWorktree(record.projectPath, worktree)
   }
@@ -51684,6 +51752,9 @@ export class SessionManager {
     const record = this.recordOf(sessionId)
     const { worktree } = record
     if (!worktree || worktree.removed !== undefined) throw notFound(t('session.noWorktree'))
+    if (isExternalWorktreeRecord(record)) {
+      throw new HostError('restricted', t('session.externalWorktreeProtected'))
+    }
     this.deps.worktrees?.stop(worktree.path)
     this.afterBranchName(record.projectPath, worktree.path, () => {
       this.preparing.delete(pathKey(worktree.path, this.deps.platform))
@@ -51715,7 +51786,9 @@ export class SessionManager {
       seen.add(key)
       if (await isFolder(worktree.path)) continue
       this.missingWorktrees.add(key)
-      await this.deps.worktrees?.prune(record.projectPath, worktree).catch(() => {})
+      if (!isExternalWorktreeRecord(record)) {
+        await this.deps.worktrees?.prune(record.projectPath, worktree).catch(() => {})
+      }
       for (const user of this.worktreeUsers(worktree.path)) this.touch(user.id)
     }
   }
@@ -52952,6 +53025,97 @@ export class SessionManager {
     )
   }
 
+  /**
+   * Looks up whether an external session has already been imported into Kettu (Tier A native,
+   * Tier B resumable, or Tier C replica) using canonical `(harnessId, canonicalConfigDir, nativeSessionId)`.
+   */
+  findImportedSession(lookup: {
+    harnessId: HarnessId
+    agentId: AgentId | null
+    canonicalConfigDir: string
+    nativeSessionId: string
+    remoteSessionId?: string | null
+    requireTargetAgent?: boolean
+  }): ImportedLookupMatch | null {
+    const matchIds = new Set<string>([lookup.nativeSessionId])
+    if (lookup.remoteSessionId) matchIds.add(lookup.remoteSessionId)
+    const lookupDirKey = canonicalConfigDirKey(lookup.canonicalConfigDir, this.deps.platform)
+
+    for (const record of this.allRecords()) {
+      // 1. Direct match by agentId + acpSessionId (Tier A & Tier B).
+      if (
+        lookup.agentId &&
+        record.agentId === lookup.agentId &&
+        record.acpSessionId !== '' &&
+        matchIds.has(record.acpSessionId)
+      ) {
+        return { sessionId: record.id, projectPath: record.projectPath }
+      }
+      // 2. Match via earlier agents list.
+      if (
+        lookup.agentId &&
+        record.earlier?.some(
+          (item) =>
+            item.agentId === lookup.agentId &&
+            item.acpSessionId !== '' &&
+            matchIds.has(item.acpSessionId),
+        )
+      ) {
+        return { sessionId: record.id, projectPath: record.projectPath }
+      }
+      // 3. Match via persisted Session Import 2.0 provenance (Tier B & Tier C replica/switch-agent).
+      if (
+        record.importInfo?.sourceHarness === lookup.harnessId &&
+        record.importInfo.sourceSessionId &&
+        matchIds.has(record.importInfo.sourceSessionId)
+      ) {
+        if (lookup.requireTargetAgent && lookup.agentId && record.agentId !== lookup.agentId) {
+          continue
+        }
+        const storedDirKey = record.importInfo.sourceConfigDir
+          ? canonicalConfigDirKey(record.importInfo.sourceConfigDir, this.deps.platform)
+          : ''
+        if (!storedDirKey || !lookupDirKey || storedDirKey === lookupDirKey) {
+          return { sessionId: record.id, projectPath: record.projectPath }
+        }
+      }
+    }
+    return null
+  }
+
+  /** Unified Session Import 2.0 dual-channel discovery across harnesses and config directories. */
+  async discoverImportable(
+    params: DiscoverImportableParams = {},
+  ): Promise<DiscoverImportableResult> {
+    if (!this.deps.importDiscovery) {
+      return {
+        sessions: [],
+        projects: [],
+        unregisteredConfigDirs: [],
+        warnings: [],
+        total: 0,
+        nextCursor: null,
+      }
+    }
+    return this.deps.importDiscovery.discover(params)
+  }
+
+  /** Ephemeral on-demand preview for a candidate session (never persisted or logged). */
+  async previewImportable(params: PreviewImportableParams): Promise<SessionImportPreview> {
+    if (!this.deps.importDiscovery) {
+      throw notFound(t('session.notInAgent', { agent: params.harnessId }))
+    }
+    const preview = await this.deps.importDiscovery.preview(params)
+    if (!preview) {
+      const label =
+        params.agentId && this.deps.agents.has(params.agentId)
+          ? this.deps.agents.name(params.agentId)
+          : params.harnessId
+      throw notFound(t('session.notInAgent', { agent: label }))
+    }
+    return preview
+  }
+
   async listImportable(
     agentId: AgentId,
     projectPath: string,
@@ -52959,6 +53123,70 @@ export class SessionManager {
     allFolders = false,
   ): Promise<{ sessions: ImportableSession[]; nextCursor: string | null }> {
     const canonical = await this.deps.projects.resolveDirectory(projectPath)
+    const harness = harnessOf(agentId)
+
+    // Primary channel: read-only disk discovery (no agent process spawn, unlocks allFolders & ZCode).
+    if (this.deps.importDiscovery && supportsDiskDiscovery(harness)) {
+      const diskPage = await this.deps.importDiscovery.listForAgent({
+        agentId,
+        projectPath: canonical,
+        allFolders,
+        cursor,
+      })
+      const runtime = this.deps.agents.runtime(agentId)
+      const protocolOnlyFallbackNeeded =
+        diskPage.sessions.length === 0 &&
+        cursor === null &&
+        harness !== 'zcode' &&
+        harness !== 'cline' &&
+        harness !== 'cursor' &&
+        (!runtime || runtime.init.capabilities.listSessions)
+
+      if (!protocolOnlyFallbackNeeded) {
+        for (const item of diskPage.sessions) {
+          this.remember(agentId, {
+            sessionId: item.acpSessionId,
+            title: item.title,
+            updatedAt: item.updatedAt,
+            cwd: item.cwd ?? canonical,
+          })
+        }
+        return {
+          sessions: diskPage.sessions.map((item): ImportableSession => ({
+            acpSessionId: item.acpSessionId,
+            title: isIgnoredCodexTitle(agentId, item.title) ? null : sanitizedTitle(item.title),
+            updatedAt: item.updatedAt,
+            imported: item.imported,
+            ...(item.cwd ? { cwd: item.cwd } : {}),
+            ...(item.importedProjectPath ? { importedProjectPath: item.importedProjectPath } : {}),
+            ...(item.cache !== undefined ? { cache: item.cache } : {}),
+            ...(item.held !== undefined ? { held: item.held } : {}),
+            harnessId: item.harnessId,
+            ...(item.createdAt !== null ? { createdAt: item.createdAt } : {}),
+            ...(item.firstPrompt !== null ? { firstPrompt: item.firstPrompt } : {}),
+            ...(item.model !== null ? { model: item.model } : {}),
+            ...(item.messageCount !== null ? { messageCount: item.messageCount } : {}),
+            ...(item.configDir !== null ? { configDir: item.configDir } : {}),
+            canonicalConfigDir: item.canonicalConfigDir,
+            ...(item.unregisteredConfigDir ? { unregisteredConfigDir: true } : {}),
+            ...(item.attributedProjectPath
+              ? { attributedProjectPath: item.attributedProjectPath }
+              : {}),
+            ...(item.worktreePath ? { worktreePath: item.worktreePath } : {}),
+            ...(item.worktreeBranch ? { worktreeBranch: item.worktreeBranch } : {}),
+            ...(item.externalWorktree ? { externalWorktree: true } : {}),
+            tier: item.tier,
+            ...(item.historyInOriginalTool ? { historyInOriginalTool: true } : {}),
+            ...(item.remoteSessionId ? { remoteSessionId: item.remoteSessionId } : {}),
+            channel: item.channel,
+            dedupeKey: item.dedupeKey,
+            ...(!item.cwdExists && item.cwd ? { cwdMissing: true } : {}),
+          })),
+          nextCursor: diskPage.nextCursor,
+        }
+      }
+    }
+
     const runtime = await this.deps.agents.ensureReady(agentId)
     if (!runtime.init.capabilities.listSessions) {
       throw new HostError(
@@ -53102,17 +53330,260 @@ export class SessionManager {
     }
   }
 
-  async importSession(params: {
-    agentId: AgentId
-    projectPath: string
-    acpSessionId: string
-    fork?: boolean
-  }): Promise<SessionSummary> {
-    if (!this.deps.agents.has(params.agentId))
+  /**
+   * Seeds persisted thread entries for Tier B resumable placeholders and Tier C transcript
+   * replicas so opening displays immediately without spawning an agent process.
+   */
+  private async seedImportedThread(
+    record: SessionRecord,
+    turns: readonly DiskReplicaTurn[],
+    options: {
+      tier: 'resumable' | 'replica'
+      sourceLabel: string
+      takeoverEntryId?: string
+    },
+  ): Promise<void> {
+    const store = this.deps.threads
+    if (!store) return
+    const entries: PositionedEntry[] = []
+    let seq = 1
+    const push = (entry: ThreadEntry): void => {
+      entries.push({ pos: seq++, entry })
+    }
+
+    if (options.tier === 'resumable') {
+      push({
+        kind: 'notice',
+        id: `imp-n-${seq}`,
+        severity: 'info',
+        title: t('session.importedResumableTitle', { agent: options.sourceLabel }),
+        description: t('session.importedResumableDescription', { agent: options.sourceLabel }),
+        cause: 'imported_resumable',
+      })
+    } else {
+      push({
+        kind: 'notice',
+        id: `imp-n-${seq}`,
+        severity: 'info',
+        title: t('session.importedReplicaTitle', { agent: options.sourceLabel }),
+        description: t('session.importedReplicaDescription', { agent: options.sourceLabel }),
+        cause: 'imported_replica',
+      })
+    }
+
+    for (const turn of turns) {
+      const text = turn.text.trim()
+      if (!text) continue
+      if (turn.role === 'user') {
+        push({
+          kind: 'user',
+          id: `imp-u-${seq}`,
+          content: [{ type: 'text', text }],
+          ...(turn.at !== undefined ? { at: turn.at } : {}),
+        })
+      } else {
+        push({
+          kind: 'agent',
+          id: `imp-a-${seq}`,
+          markdown: text,
+          attachments: [],
+          streaming: false,
+          ...(turn.at !== undefined ? { at: turn.at } : {}),
+        })
+      }
+    }
+
+    if (options.tier === 'replica' && options.takeoverEntryId) {
+      const lastEntryId = entries[entries.length - 1]?.entry.id ?? null
+      const turnCount = turns.filter((turn) => turn.role === 'user').length
+      push({
+        kind: 'takeover',
+        id: options.takeoverEntryId,
+        agentId: record.agentId,
+        turns: turnCount,
+        omitted: 0,
+        carried: '',
+        after: lastEntryId,
+      })
+    }
+
+    const view = this.closedView(record)
+    await store.write(record.id, {
+      head: { agentId: record.agentId, acpSessionId: record.acpSessionId },
+      entries,
+      session: storedSession(view, null),
+      replace: true,
+      checkpoint: true,
+    })
+  }
+
+  async importSession(params: SessionImportParams): Promise<SessionSummary> {
+    const targetAgentId: AgentId = params.continueWithAgentId ?? params.agentId
+    if (!this.deps.agents.has(targetAgentId)) {
+      throw invalidParams(t('agent.unknown', { agent: targetAgentId }))
+    }
+    this.deps.agents.assertEnabled(targetAgentId)
+    if (!this.deps.agents.has(params.agentId) && params.continueWithAgentId === undefined) {
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
-    this.deps.agents.assertEnabled(params.agentId)
-    const projectPath = await this.deps.projects.resolveDirectory(params.projectPath)
-    const existing = this.findByAcp(params.agentId, params.acpSessionId)
+    }
+
+    const sourceHarnessId: HarnessId = params.sourceHarnessId ?? harnessOf(params.agentId)
+    const switchingAgent =
+      params.continueWithAgentId !== undefined &&
+      (params.continueWithAgentId !== params.agentId ||
+        harnessOf(params.continueWithAgentId) !== sourceHarnessId ||
+        params.configDir !== undefined)
+    const autoAddProject = params.autoAddProject !== false
+
+    // Resolve candidate from disk/cache first (no protocol re-pagination per item).
+    const candidate = this.deps.importDiscovery
+      ? await this.deps.importDiscovery.resolveCandidate({
+          harnessId: sourceHarnessId,
+          agentId: this.deps.agents.has(params.agentId) ? params.agentId : null,
+          configDir: params.configDir ?? null,
+          nativeSessionId: params.acpSessionId,
+        })
+      : null
+
+    // Guard unregistered isolated config directories unless continuing as a Tier C replica.
+    if (
+      candidate?.session.unregisteredConfigDir &&
+      params.tier !== 'replica' &&
+      !switchingAgent &&
+      !params.replica
+    ) {
+      throw new HostError(
+        'restricted',
+        t('session.unregisteredConfigDir', {
+          agent: sourceHarnessId,
+          path: candidate.session.configDir ?? '',
+        }),
+        {
+          importCode: 'unregistered_config_dir',
+          configDir: candidate.session.configDir,
+        },
+      )
+    }
+
+    // Decide effective import tier: Tier A (native), Tier B (resumable), or Tier C (replica).
+    const requestedTier: SessionImportTier | null = params.tier ?? null
+    let effectiveTier: SessionImportTier
+    if (requestedTier) {
+      effectiveTier = requestedTier
+    } else if (
+      switchingAgent ||
+      params.replica !== undefined ||
+      candidate?.session.unregisteredConfigDir
+    ) {
+      effectiveTier = 'replica'
+    } else if (
+      sourceHarnessId === 'zcode' ||
+      candidate?.session.tier === 'resumable' ||
+      params.remoteSessionId !== undefined
+    ) {
+      effectiveTier = 'resumable'
+    } else if (candidate?.session.tier === 'replica') {
+      effectiveTier = 'replica'
+    } else {
+      effectiveTier = 'native'
+    }
+
+    // Resolve execution directory & main project attribution (strictly read-only `.git` check).
+    const rawExecCwd = params.overrideCwd ?? candidate?.session.cwd ?? params.projectPath ?? null
+    if (!rawExecCwd) {
+      throw invalidParams('projectPath or overrideCwd is required')
+    }
+
+    let execCwd: string
+    let attributedProjectPath: string
+    let externalWorktreeRecord: WorktreeRecord | undefined
+
+    const execAttr = await attributeDirectory(rawExecCwd, this.deps.platform)
+    if (!execAttr.cwdExists) {
+      if (candidate === null && params.overrideCwd === undefined) {
+        // Classic v1 `sessions.import` (or unit tests with mocked project directories): let
+        // `projects.resolveDirectory` own existence checks and canonicalization.
+        execCwd = await this.deps.projects.resolveDirectory(rawExecCwd)
+        attributedProjectPath = params.projectPath
+          ? await this.deps.projects.resolveDirectory(params.projectPath)
+          : execCwd
+      } else if (params.projectPath && params.overrideCwd === undefined) {
+        // If caller passed an explicit existing `projectPath` while discovered `cwd` is gone,
+        // allow Tier C replica import under `projectPath`, otherwise report structured `cwd_missing`.
+        const fallbackAttr = await attributeDirectory(params.projectPath, this.deps.platform)
+        if (
+          fallbackAttr.cwdExists &&
+          (effectiveTier === 'replica' || params.replica !== undefined)
+        ) {
+          execCwd = await this.deps.projects.resolveDirectory(params.projectPath)
+          attributedProjectPath = fallbackAttr.externalWorktree
+            ? fallbackAttr.attributedProjectPath
+            : execCwd
+        } else {
+          throw new HostError('not_found', t('session.importCwdMissing', { path: rawExecCwd }), {
+            importCode: 'cwd_missing',
+            needsOverrideCwd: true,
+            missingCwd: rawExecCwd,
+          })
+        }
+      } else {
+        throw new HostError('not_found', t('session.importCwdMissing', { path: rawExecCwd }), {
+          importCode: 'cwd_missing',
+          needsOverrideCwd: true,
+          missingCwd: rawExecCwd,
+        })
+      }
+    } else {
+      execCwd = await this.deps.projects.resolveDirectory(rawExecCwd)
+      if (execAttr.externalWorktree && execAttr.worktreePath) {
+        const worktreeRoot = await this.deps.projects.resolveDirectory(execAttr.worktreePath)
+        const mainRoot = await this.deps.projects
+          .resolveDirectory(execAttr.attributedProjectPath)
+          .catch(() => execAttr.attributedProjectPath)
+        attributedProjectPath =
+          params.projectPath && !samePath(params.projectPath, worktreeRoot, this.deps.platform)
+            ? await this.deps.projects.resolveDirectory(params.projectPath)
+            : mainRoot
+        externalWorktreeRecord = {
+          path: worktreeRoot,
+          ...(samePath(execCwd, worktreeRoot, this.deps.platform) ? {} : { cwd: execCwd }),
+          branch: execAttr.branch ?? 'HEAD',
+          base: '',
+          baseOid: execAttr.headOid ?? '',
+          externalWorktree: true,
+        }
+      } else {
+        attributedProjectPath = params.projectPath
+          ? await this.deps.projects.resolveDirectory(params.projectPath)
+          : execCwd
+      }
+    }
+
+    const projectPath = attributedProjectPath
+    const remoteResumeId =
+      params.remoteSessionId?.trim() ||
+      candidate?.session.remoteSessionId?.trim() ||
+      params.acpSessionId
+    const lookupSessionId = effectiveTier === 'resumable' ? remoteResumeId : params.acpSessionId
+
+    // Deduplicate against already-imported sessions (unless forking a copy).
+    const existing =
+      this.findByAcp(targetAgentId, lookupSessionId) ??
+      (() => {
+        const foundImported = this.findImportedSession({
+          harnessId: sourceHarnessId,
+          agentId: targetAgentId,
+          canonicalConfigDir: candidate?.session.canonicalConfigDir ?? params.configDir ?? '',
+          nativeSessionId: params.acpSessionId,
+          remoteSessionId: remoteResumeId,
+          requireTargetAgent: switchingAgent,
+        })
+        return foundImported
+          ? (this.live.get(foundImported.sessionId)?.record ??
+              this.records.get(foundImported.sessionId))
+          : undefined
+      })()
+
     if (existing && !params.fork) {
       let changed = false
       const live = this.live.get(existing.id)
@@ -53149,9 +53620,13 @@ export class SessionManager {
         this.takeBackSubSessions(existing)
         changed = true
       }
-      const listed = this.listed.get(`${params.agentId}\n${params.acpSessionId}`)
+      const listed = this.listed.get(`${targetAgentId}\n${lookupSessionId}`)
       const listedImportTitle =
-        listed?.title && !isIgnoredCodexTitle(params.agentId, listed.title) ? listed.title : null
+        listed?.title && !isIgnoredCodexTitle(targetAgentId, listed.title)
+          ? listed.title
+          : candidate?.session.title && !isIgnoredCodexTitle(targetAgentId, candidate.session.title)
+            ? candidate.session.title
+            : null
       if (existing.title === null && listedImportTitle) {
         existing.title = listedImportTitle
         existing.titleSource = 'agent'
@@ -53164,73 +53639,255 @@ export class SessionManager {
         changed = true
       }
       if (changed) {
-        await this.deps.projects.add(existing.projectPath)
+        if (autoAddProject) await this.deps.projects.add(existing.projectPath)
         this.saveIndex(existing.id)
         this.writeIndexNow()
         this.touch(existing.id)
       }
       return this.summary(existing.id)
     }
-    if (this.takenEarlier(params.agentId, params.acpSessionId) && !params.fork) {
+
+    if (
+      effectiveTier !== 'replica' &&
+      this.takenEarlier(targetAgentId, lookupSessionId) &&
+      !params.fork
+    ) {
       throw new HostError('busy', t('session.alreadyInSession'))
     }
-    // A fork reads the session itself and fails when it is gone.
-    const found = params.fork
-      ? null
-      : await this.assertListed(params.agentId, projectPath, params.acpSessionId)
-    const claude = harnessOf(params.agentId) === 'claude-code'
-    const configDir = this.deps.agents.runningConfig(params.agentId)?.chosen ?? null
+
+    const now = this.now()
+    const sourceLabel =
+      this.deps.agents.has(params.agentId) && typeof this.deps.agents.name === 'function'
+        ? this.deps.agents.name(params.agentId)
+        : sourceHarnessId
+    const sourceConfigDir =
+      candidate?.session.canonicalConfigDir ||
+      (params.configDir ? canonicalConfigDirKey(params.configDir, this.deps.platform) : undefined)
+
+    // --- Tier C: Transcript Replica + Switch-Agent Continuation ---
+    if (effectiveTier === 'replica') {
+      const turns: DiskReplicaTurn[] = params.replica
+        ? params.replica.turns
+        : this.deps.importDiscovery
+          ? await this.deps.importDiscovery.extractTurns({
+              harnessId: sourceHarnessId,
+              configDir: candidate?.session.configDir ?? params.configDir ?? null,
+              nativeSessionId: params.acpSessionId,
+              sourceFile: candidate?.sourceFile,
+            })
+          : []
+      if (autoAddProject) await this.deps.projects.add(projectPath)
+      const projectOwner = this.projectOwnerOf(projectPath)
+      const rawTitle =
+        params.replica?.title ??
+        candidate?.session.title ??
+        this.listed.get(`${params.agentId}\n${params.acpSessionId}`)?.title ??
+        null
+      const importedTitle =
+        rawTitle && !isIgnoredCodexTitle(targetAgentId, rawTitle) ? sanitizedTitle(rawTitle) : null
+      const createdAt =
+        params.replica?.createdAt ??
+        (candidate?.session.createdAt ? Date.parse(candidate.session.createdAt) : NaN)
+      const updatedAt =
+        params.replica?.updatedAt ??
+        (candidate?.session.updatedAt ? Date.parse(candidate.session.updatedAt) : NaN)
+      const model = params.replica?.model ?? candidate?.session.model ?? undefined
+      const takeoverId = `imp-to-${randomUUID().slice(0, 8)}`
+      const importInfo: SessionImportInfo = {
+        tier: 'replica',
+        sourceHarness: sourceHarnessId,
+        sourceSessionId: params.acpSessionId,
+        ...(sourceConfigDir ? { sourceConfigDir } : {}),
+        ...(externalWorktreeRecord ? { externalWorktree: true as const } : {}),
+      }
+      const record: SessionRecord = {
+        id: randomUUID(),
+        agentId: targetAgentId,
+        acpSessionId: '',
+        projectPath,
+        ...(projectOwner ? { projectOwner } : {}),
+        title: importedTitle,
+        ...(importedTitle ? { titleSource: 'agent' as const } : {}),
+        createdAt: Number.isFinite(createdAt) ? createdAt : now,
+        updatedAt: Number.isFinite(updatedAt) ? updatedAt : now,
+        lastViewedAt: now,
+        parentId: null,
+        origin: 'user',
+        description: null,
+        branch: externalWorktreeRecord?.branch ?? execAttr.branch ?? null,
+        ...(model ? { model } : {}),
+        ...(externalWorktreeRecord
+          ? { worktree: externalWorktreeRecord, externalWorktree: true as const }
+          : {}),
+        earlier: [{ agentId: sourceHarnessId, acpSessionId: '', endedAt: takeoverId }],
+        ...(turns.length > 0
+          ? { carry: { entryId: takeoverId, fromTurn: 1 }, hasMessages: true as const }
+          : {}),
+        imported: true,
+        importInfo,
+      }
+      this.stampConfig(record)
+      this.records.set(record.id, record)
+      this.indexRecordLinks(record)
+      await this.seedImportedThread(record, turns, {
+        tier: 'replica',
+        sourceLabel,
+        ...(turns.length > 0 ? { takeoverEntryId: takeoverId } : {}),
+      })
+      this.saveIndex(record.id)
+      this.writeIndexNow()
+      this.touch(record.id)
+      return this.summary(record.id)
+    }
+
+    // --- Tier B: Resumable Placeholder (e.g. ZCode via `--resume <zcodeSid>`) ---
+    if (effectiveTier === 'resumable') {
+      if (autoAddProject) await this.deps.projects.add(projectPath)
+      const projectOwner = this.projectOwnerOf(projectPath)
+      const listed = this.listed.get(`${targetAgentId}\n${params.acpSessionId}`)
+      const rawTitle = candidate?.session.title ?? listed?.title ?? null
+      const importedTitle =
+        rawTitle && !isIgnoredCodexTitle(targetAgentId, rawTitle) ? sanitizedTitle(rawTitle) : null
+      const createdAt = candidate?.session.createdAt ? Date.parse(candidate.session.createdAt) : NaN
+      const updatedAt = candidate?.session.updatedAt
+        ? Date.parse(candidate.session.updatedAt)
+        : listed?.updatedAt
+          ? Date.parse(listed.updatedAt)
+          : NaN
+      const localTurns = this.deps.importDiscovery
+        ? await this.deps.importDiscovery.extractTurns({
+            harnessId: sourceHarnessId,
+            configDir: candidate?.session.configDir ?? params.configDir ?? null,
+            nativeSessionId: remoteResumeId,
+            sourceFile: candidate?.sourceFile,
+          })
+        : []
+      const historyInOriginalTool =
+        candidate?.session.historyInOriginalTool ?? localTurns.length === 0
+      const importInfo: SessionImportInfo = {
+        tier: 'resumable',
+        sourceHarness: sourceHarnessId,
+        sourceSessionId: params.acpSessionId,
+        ...(sourceConfigDir ? { sourceConfigDir } : {}),
+        ...(historyInOriginalTool ? { historyInOriginalTool: true as const } : {}),
+        ...(externalWorktreeRecord ? { externalWorktree: true as const } : {}),
+      }
+      const record: SessionRecord = {
+        id: randomUUID(),
+        agentId: targetAgentId,
+        acpSessionId: remoteResumeId,
+        projectPath,
+        ...(projectOwner ? { projectOwner } : {}),
+        title: importedTitle,
+        ...(importedTitle ? { titleSource: 'agent' as const } : {}),
+        createdAt: Number.isFinite(createdAt) ? createdAt : now,
+        updatedAt: Number.isFinite(updatedAt) ? updatedAt : now,
+        lastViewedAt: now,
+        parentId: null,
+        origin: 'user',
+        description: null,
+        branch: externalWorktreeRecord?.branch ?? execAttr.branch ?? null,
+        ...(candidate?.session.model ? { model: candidate.session.model } : {}),
+        ...(externalWorktreeRecord
+          ? { worktree: externalWorktreeRecord, externalWorktree: true as const }
+          : {}),
+        ...(localTurns.length > 0 ? { hasMessages: true as const } : {}),
+        imported: true,
+        importInfo,
+      }
+      this.stampConfig(record)
+      this.records.set(record.id, record)
+      this.indexRecordLinks(record)
+      await this.seedImportedThread(record, localTurns, {
+        tier: 'resumable',
+        sourceLabel,
+      })
+      this.saveIndex(record.id)
+      this.writeIndexNow()
+      this.touch(record.id)
+      return this.summary(record.id)
+    }
+
+    // --- Tier A: Native Hot Resume (with optional Fork Copy & Claude Prompt-Cache Preservation) ---
+    // Skip re-paginating protocol `listSessions` when already confirmed via disk discovery or cache.
+    const found: ListedSession | null =
+      params.fork || candidate !== null
+        ? null
+        : await this.assertListed(targetAgentId, execCwd, params.acpSessionId)
+    const claude = harnessOf(targetAgentId) === 'claude-code'
+    const configDir =
+      this.deps.agents.runningConfig(targetAgentId)?.chosen ?? candidate?.session.configDir ?? null
     let acpSessionId = params.acpSessionId
     if (params.fork) {
-      const runtime = await this.deps.agents.ensureReady(params.agentId)
+      const runtime = await this.deps.agents.ensureReady(targetAgentId)
       if (!runtime.connection.copySession) {
         throw new HostError(
           'agent_unavailable',
-          t('session.cannotFork', { agent: this.deps.agents.name(params.agentId) }),
+          t('session.cannotFork', { agent: this.deps.agents.name(targetAgentId) }),
         )
       }
       try {
-        acpSessionId = await runtime.connection.copySession(params.acpSessionId, projectPath)
+        acpSessionId = await runtime.connection.copySession(params.acpSessionId, execCwd)
       } catch (error) {
         throw agentError(error)
       }
     } else if (claude) {
-      await this.refuseHeld(params.agentId, acpSessionId, configDir)
+      await this.refuseHeld(targetAgentId, acpSessionId, configDir)
     }
     // Read from the original: a copy has its history but not its settings rows.
     const last = claude
       ? await this.deps.outside
-          ?.lastRequest(params.agentId, projectPath, params.acpSessionId, configDir)
+          ?.lastRequest(targetAgentId, execCwd, params.acpSessionId, configDir)
           .catch(() => null)
       : null
-    await this.deps.projects.add(projectPath)
+    if (autoAddProject) await this.deps.projects.add(projectPath)
     const projectOwner = this.projectOwnerOf(projectPath)
-    const listed = found ?? this.listed.get(`${params.agentId}\n${params.acpSessionId}`)
+    const listed = found ?? this.listed.get(`${targetAgentId}\n${params.acpSessionId}`)
+    const rawTitle = listed?.title ?? candidate?.session.title ?? null
     const importedTitle =
-      listed?.title && !isIgnoredCodexTitle(params.agentId, listed.title) ? listed.title : null
-    const now = this.now()
-    const updatedAt = listed?.updatedAt ? Date.parse(listed.updatedAt) : NaN
+      rawTitle && !isIgnoredCodexTitle(targetAgentId, rawTitle) ? rawTitle : null
+    const createdAt = candidate?.session.createdAt ? Date.parse(candidate.session.createdAt) : NaN
+    const updatedAt = listed?.updatedAt
+      ? Date.parse(listed.updatedAt)
+      : candidate?.session.updatedAt
+        ? Date.parse(candidate.session.updatedAt)
+        : NaN
     const outside = last ? outsideValuesOf(last) : null
+    const cache = last
+      ? { lastRequestAt: last.at, ttl: last.ttl }
+      : (candidate?.session.cache ?? null)
+    const importInfo: SessionImportInfo = {
+      tier: 'native',
+      sourceHarness: sourceHarnessId,
+      sourceSessionId: params.acpSessionId,
+      ...(sourceConfigDir ? { sourceConfigDir } : {}),
+      ...(externalWorktreeRecord ? { externalWorktree: true as const } : {}),
+    }
     const record: SessionRecord = {
       id: randomUUID(),
-      agentId: params.agentId,
+      agentId: targetAgentId,
       acpSessionId,
       projectPath,
       ...(projectOwner ? { projectOwner } : {}),
       title: importedTitle,
       ...(importedTitle ? { titleSource: 'agent' as const } : {}),
-      createdAt: now,
+      createdAt: Number.isFinite(createdAt) ? createdAt : now,
       updatedAt: Number.isFinite(updatedAt) ? updatedAt : now,
       lastViewedAt: now,
       parentId: null,
       origin: 'user',
       description: null,
-      branch: null,
-      ...(last ? { cache: { lastRequestAt: last.at, ttl: last.ttl } } : {}),
+      branch: externalWorktreeRecord?.branch ?? execAttr.branch ?? null,
+      ...(candidate?.session.model ? { model: candidate.session.model } : {}),
+      ...(cache ? { cache } : {}),
       ...(outside ? { outside } : {}),
       // Claude Code keeps the instructions it recorded outside Kettu, which have nothing of Kettu's.
       ...(claude ? { instructionsAhead: true as const } : {}),
+      ...(externalWorktreeRecord
+        ? { worktree: externalWorktreeRecord, externalWorktree: true as const }
+        : {}),
       imported: true,
+      importInfo,
     }
     this.stampConfig(record)
     this.records.set(record.id, record)
@@ -53239,6 +53896,104 @@ export class SessionManager {
     this.writeIndexNow()
     this.touch(record.id)
     return this.summary(record.id)
+  }
+
+  /**
+   * Bounded concurrent batch import (default concurrency = 4) without re-paginating
+   * `listSessions` per item, with per-item error classification and optional project registration.
+   */
+  async importBatch(
+    params: SessionImportBatchParams,
+  ): Promise<SessionImportBatchResult<SessionSummary>> {
+    const concurrency = Math.max(
+      1,
+      Math.min(
+        params.concurrency ?? DEFAULT_IMPORT_BATCH_CONCURRENCY,
+        MAX_IMPORT_BATCH_CONCURRENCY,
+      ),
+    )
+    const defaultAutoAdd = params.autoAddProject === true
+    const registeredBefore = new Set(
+      this.deps.projects.list().map((p) => pathKey(p.path, this.deps.platform)),
+    )
+    const addedProjects = new Map<string, string>()
+
+    const results = await mapLimit(
+      params.items,
+      concurrency,
+      async (item, index): Promise<SessionImportBatchItemResult<SessionSummary>> => {
+        const autoAddProject = item.autoAddProject ?? defaultAutoAdd
+        const effectiveAgentId: AgentId | undefined =
+          item.agentId ?? item.harnessId ?? item.continueWithAgentId
+        if (!effectiveAgentId) {
+          return {
+            index,
+            ...(item.clientKey !== undefined ? { clientKey: item.clientKey } : {}),
+            acpSessionId: item.acpSessionId,
+            ok: false,
+            error: {
+              code: 'invalid_params',
+              message: 'agentId, continueWithAgentId, or harnessId is required',
+            },
+          }
+        }
+        try {
+          const summary = await this.importSession({
+            agentId: effectiveAgentId,
+            acpSessionId: item.acpSessionId,
+            ...(item.projectPath !== undefined ? { projectPath: item.projectPath } : {}),
+            ...(item.overrideCwd !== undefined ? { overrideCwd: item.overrideCwd } : {}),
+            ...(item.harnessId !== undefined ? { sourceHarnessId: item.harnessId } : {}),
+            ...(item.configDir !== undefined ? { configDir: item.configDir } : {}),
+            ...(item.fork === true ? { fork: true } : {}),
+            ...(item.tier !== undefined ? { tier: item.tier } : {}),
+            ...(item.continueWithAgentId !== undefined
+              ? { continueWithAgentId: item.continueWithAgentId }
+              : {}),
+            ...(item.remoteSessionId !== undefined
+              ? { remoteSessionId: item.remoteSessionId }
+              : {}),
+            ...(item.replica !== undefined ? { replica: item.replica } : {}),
+            autoAddProject,
+          })
+          if (autoAddProject) {
+            const pKey = pathKey(summary.projectPath, this.deps.platform)
+            if (!registeredBefore.has(pKey) && !addedProjects.has(pKey)) {
+              addedProjects.set(pKey, summary.projectPath)
+            }
+          }
+          return {
+            index,
+            ...(item.clientKey !== undefined ? { clientKey: item.clientKey } : {}),
+            acpSessionId: item.acpSessionId,
+            ok: true,
+            session: summary,
+            tier: summary.importInfo?.tier ?? 'native',
+          }
+        } catch (error) {
+          return {
+            index,
+            ...(item.clientKey !== undefined ? { clientKey: item.clientKey } : {}),
+            acpSessionId: item.acpSessionId,
+            ok: false,
+            error: classifyImportBatchError(error),
+          }
+        }
+      },
+    )
+
+    let importedCount = 0
+    let failedCount = 0
+    for (const r of results) {
+      if (r.ok) importedCount++
+      else failedCount++
+    }
+    return {
+      results,
+      importedCount,
+      failedCount,
+      addedProjects: [...addedProjects.values()],
+    }
   }
 
   /**
@@ -53325,7 +54080,8 @@ export class SessionManager {
     const holder = await this.deps.outside
       .holder(agentId, acpSessionId, configDir)
       .catch(() => null)
-    if (holder) throw new HostError('busy', t('session.heldOutside'))
+    if (holder)
+      throw new HostError('busy', t('session.heldOutside'), { importCode: 'held_outside' })
   }
 
   // Git.
@@ -55709,6 +56465,40 @@ function mergePiSubagentUsage(
   return next
 }
 
+/** Classifies an error thrown during `sessions.importBatch` into a structured per-item result error. */
+function classifyImportBatchError(error: unknown): {
+  code: SessionImportItemErrorCode
+  message: string
+  needsOverrideCwd?: boolean
+  missingCwd?: string
+} {
+  const message = error instanceof Error ? error.message : String(error)
+  if (isHostError(error)) {
+    const data =
+      typeof error.data === 'object' && error.data !== null && !Array.isArray(error.data)
+        ? (error.data as Record<string, unknown>)
+        : null
+    const importCode = typeof data?.importCode === 'string' ? data.importCode : null
+    if (importCode === 'cwd_missing') {
+      return {
+        code: 'cwd_missing',
+        message,
+        needsOverrideCwd: true,
+        ...(typeof data?.missingCwd === 'string' ? { missingCwd: data.missingCwd } : {}),
+      }
+    }
+    if (importCode === 'held_outside') return { code: 'held_outside', message }
+    if (importCode === 'unregistered_config_dir') {
+      return { code: 'unregistered_config_dir', message }
+    }
+    if (error.code === 'not_found') return { code: 'not_found', message }
+    if (error.code === 'busy') return { code: 'busy', message }
+    if (error.code === 'agent_unavailable') return { code: 'agent_unavailable', message }
+    if (error.code === 'invalid_params') return { code: 'invalid_params', message }
+  }
+  return { code: 'internal', message }
+}
+
 /** Decouples fields that may be mutated in place on a record or live session before caching. */
 export function snapshotSummaryForDiff(summary: SessionSummary): SessionSummary {
   if (
@@ -55718,7 +56508,8 @@ export function snapshotSummaryForDiff(summary: SessionSummary): SessionSummary 
     !summary.task &&
     !summary.cache &&
     !summary.activity &&
-    !summary.prepared
+    !summary.prepared &&
+    !summary.importInfo
   ) {
     return summary
   }
@@ -55738,5 +56529,6 @@ export function snapshotSummaryForDiff(summary: SessionSummary): SessionSummary 
     ...(summary.cache ? { cache: { ...summary.cache } } : {}),
     ...(summary.activity ? { activity: { ...summary.activity } } : {}),
     ...(summary.prepared ? { prepared: structuredClone(summary.prepared) } : {}),
+    ...(summary.importInfo ? { importInfo: { ...summary.importInfo } } : {}),
   }
 }

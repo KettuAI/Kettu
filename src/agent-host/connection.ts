@@ -713,6 +713,8 @@ export interface SessionOptions {
   botContext?: string
   /** Extra authorized directories outside `cwd` granted to this session. */
   additionalDirectories?: readonly string[]
+  /** Remote session ID carried by a Tier B imported session (for example ZCode `zcodeSid`). */
+  importedRemoteSessionId?: string
   /**
    * Kettu's guide and memory worded for an agent with `systemPromptAppend`, which adds them to the
    * system prompt of a session it starts; the agent keeps them with the session, so only

@@ -5,6 +5,7 @@
 import { lstat, mkdir, readFile, readlink, realpath, rm, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { supportsDiskDiscovery } from './session-import/config-dirs'
 import type {
   AgentAccount,
   AgentAuthMethod,
@@ -14073,6 +14074,9 @@ export class AgentManager {
       capabilities: {
         loadSession: capabilities?.loadSession ?? false,
         listSessions: capabilities?.listSessions ?? false,
+        ...(supportsDiskDiscovery(slot.def.id)
+          ? { diskDiscovery: true, diskListAllSessions: true }
+          : {}),
         ...(() => {
           if (capabilities?.listAllSessions === true) return { listAllSessions: true }
           if (capabilities?.listAllSessions === false || !capabilities?.listSessions) return {}

@@ -1642,4 +1642,67 @@ describe('ZCodeConnection', () => {
 
     conn.close()
   })
+
+  it('passes --resume with importedRemoteSessionId for Tier B imported ZCode sessions (#8300)', async () => {
+    const dataDir = await makeTempDir()
+    const spawnedArgs: string[][] = []
+    const spawn: HostedSpawn = (opts) => {
+      spawnedArgs.push([...opts.args])
+      return mockChild(({ stdout, close }) => {
+        stdout.write(
+          `${JSON.stringify({
+            type: 'session.created',
+            payload: { sessionId: 'zcode-imported-sid-77' },
+          })}\n`,
+        )
+        stdout.write(
+          `${JSON.stringify({
+            type: 'model.streaming',
+            payload: { kind: 'text_delta', delta: 'Resumed imported ZCode session.' },
+          })}\n`,
+        )
+        stdout.write(`${JSON.stringify({ type: 'turn.completed', payload: {} })}\n`)
+        close(0)
+      }, opts.signal)
+    }
+
+    const conn = new ZCodeConnection({
+      def: ZCODE,
+      spec: {
+        command: 'zcode',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'zcode', args: [], env: {} },
+      },
+      env: {},
+      kettuDir: dataDir,
+      home: dataDir,
+      platform: process.platform,
+      hooks: {
+        traffic: () => {},
+        account: () => {},
+        authState: () => {},
+        ignored: () => {},
+        log: () => {},
+      },
+      spawn,
+    })
+
+    await conn.initialize()
+    const target = createTarget()
+    conn.register('zcode-imported-sid-77', target.target)
+    await conn.resumeSession('zcode-imported-sid-77', dataDir, {
+      importedRemoteSessionId: 'zcode-imported-sid-77',
+    })
+    const result = await conn.prompt('zcode-imported-sid-77', [
+      { type: 'text', text: 'Continue imported task' },
+    ])
+    expect(result.stopReason).toBe('end_turn')
+    expect(spawnedArgs).toHaveLength(1)
+    const resumeIdx = spawnedArgs[0]!.indexOf('--resume')
+    expect(resumeIdx).toBeGreaterThan(-1)
+    expect(spawnedArgs[0]![resumeIdx + 1]).toBe('zcode-imported-sid-77')
+    conn.close()
+  })
 })

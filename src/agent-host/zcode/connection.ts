@@ -746,9 +746,12 @@ export class ZCodeConnection implements AgentConnection {
     this.assertOpen()
     existing = this.sessions.get(sessionId)
     const mode: ZCodeMode = existing?.mode ?? resolveInitialMode(options)
+    const importedRemoteId = options?.importedRemoteSessionId?.trim() || null
+    const resolvedRemoteId =
+      persistedRemoteId ?? importedRemoteId ?? (sessionId.startsWith('zcode-') ? null : sessionId)
     const session: SessionState = existing ?? {
       id: sessionId,
-      remoteSessionId: persistedRemoteId ?? (sessionId.startsWith('zcode-') ? null : sessionId),
+      remoteSessionId: resolvedRemoteId,
       cwd,
       mode,
       activeTurn: null,

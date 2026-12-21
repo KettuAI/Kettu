@@ -678,6 +678,16 @@ export class HostSessions {
       if (typeof id === 'string' && id.length > 0) this.remoteSessions.set(id, hostId)
       return
     }
+    if (method === 'sessions.importBatch') {
+      const results = (result as { results?: unknown } | null)?.results
+      if (Array.isArray(results)) {
+        for (const item of results) {
+          const id = (item as { session?: { id?: unknown } } | null)?.session?.id
+          if (typeof id === 'string' && id.length > 0) this.remoteSessions.set(id, hostId)
+        }
+      }
+      return
+    }
     if (method === 'sessions.open' || method === 'sessions.snapshot') {
       const id = (result as { session?: { id?: unknown } } | null)?.session?.id
       if (typeof id === 'string' && id.length > 0) this.remoteSessions.set(id, hostId)
