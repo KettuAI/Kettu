@@ -278,6 +278,7 @@ interface PendingPrompt {
 
 interface ActivePrompt {
   accepted: boolean
+  sawActive: boolean
   deferredIdle: DeferredIdle | null
   resolve(result: PromptResult): void
   reject(error: unknown): void
@@ -1476,7 +1477,6 @@ export class AcpV2Connection implements AgentConnection {
   }
 
   private handleStateUpdate(sessionId: string, run: SessionRunState, update: StateUpdate): void {
-    const prevState = run.state
     const nextState =
       update.state === 'running' ||
       update.state === 'idle' ||
@@ -1502,6 +1502,7 @@ export class AcpV2Connection implements AgentConnection {
 
     if (nextState === 'running' || nextState === 'requires_action') {
       if (run.activePrompt) {
+        run.activePrompt.sawActive = true
         run.activePrompt.deferredIdle = null
       } else if (!run.agentTurnActive && !this.collectors.has(sessionId)) {
         run.agentTurnActive = true
@@ -1516,47 +1517,51 @@ export class AcpV2Connection implements AgentConnection {
 
     if (!StateUpdate.isIdle(update)) return
 
-    // Repeated idle snapshots are idempotent and do not signal another completion.
-    const becameIdle = prevState !== 'idle' || run.activePrompt !== null || run.agentTurnActive
-    if (!becameIdle) return
-
     const active = run.activePrompt
     if (active) {
       if (active.accepted) {
-        run.activePrompt = null
-        this.settleActive(active, this.idleOutcome(sessionId, update))
-      } else {
-        // Buffer any idle update arriving before `session/prompt` responds, even when no
-        // intermediate `running` state update preceded it.
+        // After `session/prompt` responds, settle on any transition back from `running` or
+        // `requires_action`, or on an explicit stop reason if the agent omitted `running`.
+        // Ignore bare/background-only idle snapshots while still waiting for foreground work.
+        if (active.sawActive || !IdleStateUpdate.isNone(update)) {
+          run.activePrompt = null
+          this.settleActive(active, this.idleOutcome(sessionId, update))
+        }
+      } else if (active.sawActive && active.deferredIdle === null) {
+        // Before `session/prompt` responds, only defer `idle` after an active foreground
+        // transition (`running`/`requires_action` -> `idle`). Idle snapshots arriving while
+        // still idle during the RPC round-trip are idempotent pre-prompt state, and repeated
+        // idle snapshots after a deferred completion must not overwrite it.
         active.deferredIdle = { update, receivedAt: performance.now() }
       }
       return
     }
 
-    if (run.agentTurnActive) {
-      const outcome = this.idleOutcome(sessionId, update)
-      const startedAt = run.agentTurnStartedAt ?? Date.now()
-      run.agentTurnActive = false
-      run.agentTurnStartedAt = null
-      const target = this.targets.get(sessionId)
-      if (target) {
-        if (this.agy && outcome.kind === 'error' && outcome.error.kind === 'auth_required') {
-          void this.verifyAgyAuthError(outcome.error, startedAt).then((resolved) => {
-            this.targets.get(sessionId)?.apply({
-              patches: [],
-              effects: [{ kind: 'agentTurn', phase: 'failed', error: resolved }],
-            })
-          })
-        } else {
-          target.apply({
+    // Repeated idle snapshots are idempotent and do not signal another completion.
+    if (!run.agentTurnActive) return
+
+    const outcome = this.idleOutcome(sessionId, update)
+    const startedAt = run.agentTurnStartedAt ?? Date.now()
+    run.agentTurnActive = false
+    run.agentTurnStartedAt = null
+    const target = this.targets.get(sessionId)
+    if (target) {
+      if (this.agy && outcome.kind === 'error' && outcome.error.kind === 'auth_required') {
+        void this.verifyAgyAuthError(outcome.error, startedAt).then((resolved) => {
+          this.targets.get(sessionId)?.apply({
             patches: [],
-            effects: [
-              outcome.kind === 'ok'
-                ? { kind: 'agentTurn', phase: 'ended', result: outcome.result }
-                : { kind: 'agentTurn', phase: 'failed', error: outcome.error },
-            ],
+            effects: [{ kind: 'agentTurn', phase: 'failed', error: resolved }],
           })
-        }
+        })
+      } else {
+        target.apply({
+          patches: [],
+          effects: [
+            outcome.kind === 'ok'
+              ? { kind: 'agentTurn', phase: 'ended', result: outcome.result }
+              : { kind: 'agentTurn', phase: 'failed', error: outcome.error },
+          ],
+        })
       }
     }
   }
@@ -3176,6 +3181,7 @@ export class AcpV2Connection implements AgentConnection {
 
     const active: ActivePrompt = {
       accepted: false,
+      sawActive: run.state === 'running' || run.state === 'requires_action',
       deferredIdle: null,
       resolve: resolveTurn,
       reject: rejectTurn,
