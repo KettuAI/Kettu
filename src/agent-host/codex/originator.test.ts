@@ -1875,6 +1875,17 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
 
     await writeFile(
       path.join(dir, 'config.toml'),
+      ['sandbox_mode = "danger-full-access"'].join('\n'),
+      'utf8',
+    )
+    await expect(readCodexDefaultMode(env, { platform: 'darwin' })).resolves.toBe(
+      'danger-full-access-ask',
+    )
+    const fullAccessAskFingerprint = await fingerprintCodexCatalog(env, { platform: 'darwin' })
+    expect(fullAccessAskFingerprint).not.toBe(fullAccessFingerprint)
+
+    await writeFile(
+      path.join(dir, 'config.toml'),
       [
         'sandbox_mode = "danger-full-access"',
         'approval_policy = "never"',
@@ -1888,6 +1899,6 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
     )
     await expect(readCodexDefaultMode(env, { platform: 'darwin' })).resolves.toBe('read-only')
     const safeFingerprint = await fingerprintCodexCatalog(env, { platform: 'darwin' })
-    expect(safeFingerprint).not.toBe(fullAccessFingerprint)
+    expect(safeFingerprint).not.toBe(fullAccessAskFingerprint)
   })
 })

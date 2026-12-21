@@ -264,6 +264,13 @@ export function isFullAccessMode(value: string | undefined): boolean {
   return value !== undefined && FULL_ACCESS_MODES.includes(value)
 }
 
+/** Permission modes that disable the sandbox while still asking for approval. */
+export const UNRESTRICTED_SANDBOX_MODES: readonly string[] = ['danger-full-access-ask']
+
+export function isUnrestrictedSandboxMode(value: string | undefined): boolean {
+  return value !== undefined && UNRESTRICTED_SANDBOX_MODES.includes(value)
+}
+
 /** The longest mode id a start mode may name. */
 export const START_MODE_CHARS = 64
 

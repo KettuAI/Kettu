@@ -9480,6 +9480,115 @@ describe('Follow Codex local config inheritance and permission enforcement (#737
       ],
     }))
     await expect(connection.defaultMode('/project')).resolves.toBe('agent-full-access')
+
+    for (const approval_policy of [undefined, 'on-request', 'untrusted', 'on-failure'] as const) {
+      server.on('config/read', () => ({
+        config: {
+          sandbox_mode: 'danger-full-access',
+          ...(approval_policy ? { approval_policy } : {}),
+        },
+        layers: [
+          {
+            name: { type: 'user', file: '/home/.codex/config.toml' },
+            config: {
+              sandbox_mode: 'danger-full-access',
+              ...(approval_policy ? { approval_policy } : {}),
+            },
+          },
+        ],
+      }))
+      await expect(connection.defaultMode('/project')).resolves.toBe('danger-full-access-ask')
+    }
+  })
+
+  it('displays dangerFullAccess + on-request as danger-full-access-ask, omits first-turn overrides, and still asks the user for approval (#8544)', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/start', (params) =>
+      threadResponse('thread-follow-full-ask', {
+        cwd: params.cwd as string,
+        approvalPolicy: 'on-request',
+        approvalsReviewer: 'user',
+        sandbox: { type: 'dangerFullAccess' },
+      }),
+    )
+
+    const opened = await connection.newSession('/project')
+    const startParams = server.sent('thread/start')[0]
+    expect(startParams).not.toHaveProperty('approvalPolicy')
+    expect(startParams).not.toHaveProperty('approvalsReviewer')
+    expect(startParams).not.toHaveProperty('sandbox')
+
+    const modeOption = opened.config.find((o) => o.id === 'mode')
+    expect(modeOption?.value).toBe('danger-full-access-ask')
+    expect(modeOption?.choices?.map((c) => c.value)).toEqual([
+      'read-only',
+      'workspace-write',
+      'agent',
+      'danger-full-access-ask',
+      'agent-full-access',
+    ])
+    const askChoice = modeOption?.choices?.find((c) => c.value === 'danger-full-access-ask')
+    expect(askChoice?.name).toBe('Full access (on request)')
+    expect(askChoice?.description).toBe('Any file or network; ask when approval is needed')
+
+    const t = threadTarget(() => ({ optionId: 'allow_once' }))
+    connection.register('thread-follow-full-ask', t.target)
+    const turnDone = connection.prompt('thread-follow-full-ask', [{ type: 'text', text: 'check' }])
+    await until(() => server.sent('turn/start').length === 1)
+    const turnParams = server.sent('turn/start')[0]
+    expect(turnParams).not.toHaveProperty('approvalPolicy')
+    expect(turnParams).not.toHaveProperty('approvalsReviewer')
+    expect(turnParams).not.toHaveProperty('sandboxPolicy')
+
+    server.notify('turn/started', { threadId: 'thread-follow-full-ask', turn: turn('turn-1') })
+    const cmdApproval = server.request('item/commandExecution/requestApproval', {
+      threadId: 'thread-follow-full-ask',
+      turnId: 'turn-1',
+      itemId: 'cmd-1',
+      command: 'rm -rf /tmp/demo',
+      cwd: '/project',
+    })
+    expect(await cmdApproval.answer).toEqual({ decision: 'accept' })
+    expect(t.requests).toHaveLength(1)
+
+    server.notify('turn/completed', {
+      threadId: 'thread-follow-full-ask',
+      turn: turn('turn-1', 'completed'),
+    })
+    await turnDone
+
+    const status = await connection.prompt('thread-follow-full-ask', [
+      { type: 'text', text: '/status' },
+    ])
+    expect(status.stopReason).toBe('end_turn')
+    const statusText = t
+      .entries()
+      .flatMap((entry) => (entry.kind === 'agent' ? [entry.markdown] : []))
+      .join('\n')
+    expect(statusText).toContain('**Approval:** on-request')
+    expect(statusText).toContain('**Sandbox:** danger-full-access')
+
+    // Switching explicitly to workspace-write disables Follow Codex, sends explicit overrides,
+    // and removes the follow-only danger-full-access-ask menu entry.
+    const switched = await connection.setConfigOption(
+      'thread-follow-full-ask',
+      'mode',
+      'workspace-write',
+    )
+    const switchedMode = switched.find((o) => o.id === 'mode')
+    expect(switchedMode?.value).toBe('workspace-write')
+    expect(switchedMode?.choices?.map((c) => c.value)).toEqual([
+      'read-only',
+      'workspace-write',
+      'agent',
+      'agent-full-access',
+    ])
+    expect(server.sent('thread/settings/update').at(-1)).toMatchObject({
+      threadId: 'thread-follow-full-ask',
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandboxPolicy: { type: 'workspaceWrite' },
+    })
   })
 
   it('syncs model changes via thread/settings/update, honors initialModel on thread/start, and preserves known model on warm resume (#7200)', async () => {

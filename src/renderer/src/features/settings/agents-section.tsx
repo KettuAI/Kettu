@@ -50,6 +50,7 @@ import {
 import {
   CODEBUDDY_SITES,
   isFullAccessMode,
+  isUnrestrictedSandboxMode,
   KEY_ONLY_ADDED_HARNESSES,
   reorderAgentOrder,
   signsInWithKeyOnly,
@@ -2945,7 +2946,7 @@ function StartModeRow({ status }: { status: AgentStatus }) {
                 label: choice.offered
                   ? choice.name
                   : t('agents.startMode.unoffered', { mode: choice.name }),
-                danger: isFullAccessMode(choice.value),
+                danger: isFullAccessMode(choice.value) || isUnrestrictedSandboxMode(choice.value),
               })),
             ]}
             onChange={(next) =>

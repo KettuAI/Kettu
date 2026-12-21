@@ -2,7 +2,7 @@
 // reads and changes, and what agents may do with it. The page draws its rows' words from here, and
 // Kettu's settings tools read the same entries, so a row added to the page is one agents see.
 
-import { isFullAccessMode, takesOptionalPermissionModes } from './agents'
+import { isFullAccessMode, isUnrestrictedSandboxMode, takesOptionalPermissionModes } from './agents'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
 import { takesAutoCompact } from './auto-compact'
 import { IDLE_RELEASE_MODES } from './idle-release'
@@ -4126,7 +4126,7 @@ export function presentRows(ctx: CatalogContext): { id: SettingId; item: string 
 
 /** Whether a start mode is Full access, which a row that sets one names on its card. */
 export function namesFullAccess(value: SettingScalar): boolean {
-  return typeof value === 'string' && isFullAccessMode(value)
+  return typeof value === 'string' && (isFullAccessMode(value) || isUnrestrictedSandboxMode(value))
 }
 
 /**

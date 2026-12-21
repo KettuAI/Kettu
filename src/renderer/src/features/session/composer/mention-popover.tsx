@@ -10,7 +10,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { resolveAgentSourceStatus } from '@shared/agent-availability'
 import type { DelegateTargetAgent } from '@shared/agent-host'
-import { isFullAccessMode } from '@shared/agents'
+import { isFullAccessMode, isUnrestrictedSandboxMode } from '@shared/agents'
 import type { GrantedBotSessionRow } from '@shared/bot-session-mentions'
 import {
   buildMentionBreadcrumbs,
@@ -393,7 +393,11 @@ export function DelegateAgentMentionItem({
             : agent.inheritedMode
               ? {
                   label: agent.inheritedMode.name,
-                  tone: isFullAccessMode(agent.inheritedMode.id) ? 'text-danger' : 'text-tertiary',
+                  tone:
+                    isFullAccessMode(agent.inheritedMode.id) ||
+                    isUnrestrictedSandboxMode(agent.inheritedMode.id)
+                      ? 'text-danger'
+                      : 'text-tertiary',
                 }
               : null
   return (

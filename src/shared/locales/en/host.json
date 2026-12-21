@@ -1157,6 +1157,10 @@
         "name": "Auto review",
         "description": "Only ask about potentially unsafe actions"
       },
+      "danger-full-access-ask": {
+        "name": "Full access (on request)",
+        "description": "Any file or network; ask when approval is needed"
+      },
       "agent-full-access": {
         "name": "Full access",
         "description": "Any file or network, without approval"

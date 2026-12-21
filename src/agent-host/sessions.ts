@@ -106,6 +106,7 @@ import {
   ANTIGRAVITY_FULL_ACCESS,
   canonicalClaudeModel,
   isFullAccessMode,
+  isUnrestrictedSandboxMode,
   type HarnessId,
 } from '@shared/agents'
 import {
@@ -20370,13 +20371,18 @@ export class SessionManager {
         const preparedOptions = record.provider
           ? this.withoutRememberedModels(params.agentId, rawPreparedOptions)
           : rawPreparedOptions
+        const { options: effectiveOptions, stripped: strippedFollowModes } =
+          this.withoutUntouchedFollowPreparedMode(params, projectPath, options, portId)
+        if (strippedFollowModes.length > 0 && live.explicitStartKeys) {
+          for (const id of strippedFollowModes) live.explicitStartKeys.delete(id)
+        }
         live.startValues = mergeStartValues(
           knownOptions,
           remembered,
           startMode,
           inherited,
           preparedOptions,
-          options,
+          effectiveOptions,
         )
         const modeIds = this.modeOptionIdsOf(params.agentId)
         const hasAnyModeKey = (layer: Readonly<Record<string, string | boolean>>): boolean =>
@@ -20392,7 +20398,7 @@ export class SessionManager {
         const startHasMode = hasAnyModeKey(startMode)
         const inheritedHasMode = hasAnyModeKey(inherited)
         const preparedHasMode = hasAnyModeKey(preparedOptions)
-        const optionsHasMode = hasAnyModeKey(options)
+        const optionsHasMode = hasAnyModeKey(effectiveOptions)
         for (const id of Object.keys(remembered)) {
           if (
             modeIds.has(id) &&
@@ -22121,6 +22127,66 @@ export class SessionManager {
     }
   }
 
+  private matchingReadyPrepared(
+    params: {
+      agentId: AgentId
+      projectPath: string | null
+      parentId?: string
+      preparedId?: string
+    },
+    projectPath: string,
+    portId?: string,
+  ): Live | null {
+    if (params.preparedId === undefined) return null
+    const asked = this.live.get(params.preparedId)
+    if (!asked?.prepared || asked.prepared.bot || asked.record.agentId !== params.agentId) {
+      return null
+    }
+    if (portId !== undefined && asked.prepared.portId !== portId) return null
+    if (asked.record.parentId !== (params.parentId ?? null)) return null
+    if (asked.thread.session.status !== 'ready') return null
+    if (this.preparedSlots.get(asked.prepared.portId)?.stale) return null
+    if (
+      params.projectPath === null
+        ? !asked.prepared.scratch
+        : !samePath(asked.record.projectPath, projectPath, this.deps.platform)
+    ) {
+      return null
+    }
+    return asked
+  }
+
+  /**
+   * Drops untouched permission mode values echoed from a prepared session that is still following
+   * the agent's native config (`followNativeMode`), so non-adopted starts (such as a new worktree)
+   * keep following local config without turning it into an explicit override or remembered mode.
+   */
+  private withoutUntouchedFollowPreparedMode(
+    params: {
+      agentId: AgentId
+      projectPath: string | null
+      parentId?: string
+      preparedId?: string
+    },
+    projectPath: string,
+    options: Record<string, string | boolean>,
+    portId?: string,
+  ): { options: Record<string, string | boolean>; stripped: string[] } {
+    const asked = this.matchingReadyPrepared(params, projectPath, portId)
+    if (!asked?.prepared?.followNativeMode) return { options, stripped: [] }
+    const stripped: string[] = []
+    let next: Record<string, string | boolean> | null = null
+    for (const option of asked.thread.session.config) {
+      if (option.category !== 'mode') continue
+      if (options[option.id] === option.value) {
+        if (next === null) next = { ...options }
+        delete next[option.id]
+        stripped.push(option.id)
+      }
+    }
+    return { options: next ?? options, stripped }
+  }
+
   /**
    * Effective config values from a referenced prepared session that could not be adopted (for
    * example because the new session runs in a new worktree or as a role), so one-off choices
@@ -22137,20 +22203,8 @@ export class SessionManager {
     options: Record<string, string | boolean>,
     portId?: string,
   ): Record<string, string | boolean> {
-    if (params.preparedId === undefined) return {}
-    const asked = this.live.get(params.preparedId)
-    if (!asked?.prepared || asked.prepared.bot || asked.record.agentId !== params.agentId) return {}
-    if (portId !== undefined && asked.prepared.portId !== portId) return {}
-    if (asked.record.parentId !== (params.parentId ?? null)) return {}
-    if (asked.thread.session.status !== 'ready') return {}
-    if (this.preparedSlots.get(asked.prepared.portId)?.stale) return {}
-    if (
-      params.projectPath === null
-        ? !asked.prepared.scratch
-        : !samePath(asked.record.projectPath, projectPath, this.deps.platform)
-    ) {
-      return {}
-    }
+    const asked = this.matchingReadyPrepared(params, projectPath, portId)
+    if (!asked?.prepared) return {}
     const config = asked.thread.session.config
     const model = config.find((o) => o.category === 'model' && o.type === 'select')
     const switchedModel =
@@ -25204,13 +25258,28 @@ export class SessionManager {
       }
       if (option.category !== 'mode' || typeof option.value !== 'string') return option
       if (!explicitMode && !isFullAccessMode(option.value)) return option
-      const prev = cached.find((c) => c.id === option.id)?.value
-      if (
-        typeof prev === 'string' &&
-        (explicitMode || !isFullAccessMode(prev)) &&
-        isValueOf(option, prev)
-      ) {
-        return { ...option, value: prev }
+      const prevOption = cached.find((c) => c.id === option.id)
+      const prev = prevOption?.value
+      if (typeof prev === 'string' && (explicitMode || !isFullAccessMode(prev))) {
+        if (isValueOf(option, prev)) {
+          return { ...option, value: prev }
+        }
+        if (
+          explicitMode &&
+          option.type === 'select' &&
+          option.choices &&
+          prevOption?.type === 'select' &&
+          prevOption.choices
+        ) {
+          const prevChoice = prevOption.choices.find((c) => c.value === prev)
+          if (prevChoice) {
+            const insertAt = option.choices.findIndex((c) => isFullAccessMode(c.value))
+            const choices = [...option.choices]
+            if (insertAt >= 0) choices.splice(insertAt, 0, prevChoice)
+            else choices.push(prevChoice)
+            return { ...option, value: prev, choices }
+          }
+        }
       }
       if (fallback !== null && isValueOf(option, fallback)) {
         return { ...option, value: fallback }
@@ -25586,7 +25655,7 @@ export class SessionManager {
     if (options?.ignoreRememberedMode && live.rememberedModeKeys?.has(optionId)) {
       return undefined
     }
-    if (isFullAccessMode(raw) && !allowFullAccess) {
+    if ((isFullAccessMode(raw) || isUnrestrictedSandboxMode(raw)) && !allowFullAccess) {
       return startedMode('codex', raw, FULL_ACCESS_RANK, { allowFullAccess: false })
     }
     return raw

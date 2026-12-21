@@ -1,6 +1,12 @@
 // What a Bot may touch and how far: grants, entry ceilings and the level a session runs at.
 
-import { FULL_ACCESS_MODES, harnessOf, isFullAccessMode, type AgentId } from './agents'
+import {
+  FULL_ACCESS_MODES,
+  harnessOf,
+  isFullAccessMode,
+  isUnrestrictedSandboxMode,
+  type AgentId,
+} from './agents'
 import {
   BOT_GATED_HARNESSES,
   BOT_MAX_GRANTS,
@@ -117,11 +123,11 @@ export function requestedModeGrantLevel(
   const harness = harnessOf(agentId)
   if (isRankedHarness(harness)) {
     const normalized = normalizeModeAlias(harness, trimmed)
-    if (isFullAccessModeString(normalized)) return 'full'
+    if (isFullAccessModeString(normalized) || isUnrestrictedSandboxMode(normalized)) return 'full'
     const rank = permissionModeRank(harness, normalized)
     if (rank !== null) return grantLevelOfModeRank(rank)
   }
-  if (isFullAccessModeString(trimmed)) return 'full'
+  if (isFullAccessModeString(trimmed) || isUnrestrictedSandboxMode(trimmed)) return 'full'
   if (
     lower === 'accept-edits' ||
     lower === 'accept_edits' ||

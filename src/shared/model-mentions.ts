@@ -4,7 +4,13 @@
 // the primary agent / Bot can invoke `start_session` with exact coordinates, and lossless
 // round-trip splitting for sent-message inline chip rendering and cancel-restore.
 
-import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
+import {
+  harnessOf,
+  isAgentId,
+  isFullAccessMode,
+  isUnrestrictedSandboxMode,
+  type AgentId,
+} from './agents'
 import {
   effectiveModeOf,
   isRankedHarness,
@@ -121,10 +127,13 @@ export function resolveTargetAgentModes(input: {
 
   const targetHarness = harnessOf(targetAgentId)
   let ceilingRank: ModeRank | null = null
-  if (parentAgentId && parentConfig && parentConfig.length > 0) {
-    const parentMode = effectiveModeOf(parentAgentId, parentConfig)
+  const parentMode =
+    parentAgentId && parentConfig && parentConfig.length > 0
+      ? effectiveModeOf(parentAgentId, parentConfig)
+      : null
+  if (parentAgentId && parentMode) {
     const parentHarness = harnessOf(parentAgentId)
-    if (parentMode && isRankedHarness(parentHarness)) {
+    if (isRankedHarness(parentHarness)) {
       ceilingRank = parentMode.planning
         ? 1
         : (permissionModeRank(parentHarness, parentMode.value) ?? 1)
@@ -133,6 +142,9 @@ export function resolveTargetAgentModes(input: {
 
   const allowedModes = allFromOptions.filter((choice) => {
     if (ceilingRank === null || !isRankedHarness(targetHarness)) return true
+    if (isUnrestrictedSandboxMode(choice.id)) {
+      return ceilingRank >= 4 || parentMode?.value === choice.id
+    }
     const rank = permissionModeRank(targetHarness, choice.id)
     if (rank === null) return !isFullAccessMode(choice.id)
     return rank <= ceilingRank
