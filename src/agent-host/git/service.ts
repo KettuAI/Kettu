@@ -1307,9 +1307,10 @@ export function createGitService(
           logChange(state, 'watch', 'warn', `Watching the git dir failed: ${error.message}`),
       })
       .then((watcher) => {
-        if (isLive(state)) {
+        if (isLive(state) && watcher.alive) {
           state.watcher = watcher
           state.watcherGitDir = gitDir
+          logChange(state, 'watch', 'warn', null)
         } else {
           watcher.close()
         }
