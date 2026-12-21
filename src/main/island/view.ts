@@ -1014,6 +1014,131 @@ function sameSummary(a: IslandSummary, b: IslandSummary): boolean {
   )
 }
 
+function sameAgent(a: IslandRow['agent'], b: IslandRow['agent']): boolean {
+  return (
+    a === b ||
+    (a.id === b.id && a.name === b.name && a.harness === b.harness && a.color === b.color)
+  )
+}
+
+function sameLimit(a: IslandRow['limit'], b: IslandRow['limit']): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.label === b.label && a.resetsAt === b.resetsAt
+}
+
+function sameCollapsedPlan(a: IslandRow['plan'], b: IslandRow['plan']): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.done === b.done && a.step === b.step && a.total === b.total
+}
+
+function isStuckRow(row: IslandRow, now: number, stuckAfterMs: number): boolean {
+  return row.status === 'running' && row.toolSince !== null && now - row.toolSince > stuckAfterMs
+}
+
+function leadRunningKey(
+  rows: readonly IslandRow[],
+  now: number,
+  stuckAfterMs: number,
+): string | null {
+  for (const row of rows) {
+    if (
+      (row.status === 'running' || row.status === 'starting') &&
+      !isStuckRow(row, now, stuckAfterMs)
+    ) {
+      return row.key
+    }
+  }
+  return null
+}
+
+/**
+ * Whether `after` changes anything visible while the island is collapsed at `now`.
+ * Expanded-only fields (`line`, `toolKind`, `turnStartedAt`, `subagents`, `plan.current`, `cache`,
+ * `model`, `project`, `parent`, `notices`, idle rows, and non-lead running `phase`/`plan`) are
+ * ignored until the island opens; running `toolSince` updates are deferred until stuck state
+ * changes or `nextCollapsedStuckSyncAt` is reached.
+ */
+export function collapsedViewChanged(
+  before: IslandView,
+  after: IslandView,
+  now: number,
+  stuckAfterMs: number,
+): boolean {
+  if (!sameSummary(before.summary, after.summary)) return true
+  if (!sameOrder(before.requests, after.requests)) return true
+  for (let i = 0; i < before.requests.length; i++) {
+    if (!sameRequest(before.requests[i]!, after.requests[i]!)) return true
+  }
+  const requestRows = new Set<string>()
+  for (const request of before.requests) {
+    if (request.row !== null) requestRows.add(request.row)
+  }
+  for (const request of after.requests) {
+    if (request.row !== null) requestRows.add(request.row)
+  }
+  const beforeActive = before.rows.filter(
+    (row) => row.status !== 'idle' || requestRows.has(row.key),
+  )
+  const afterActive = after.rows.filter((row) => row.status !== 'idle' || requestRows.has(row.key))
+  if (beforeActive.length !== afterActive.length) return true
+  const beforeLead = leadRunningKey(beforeActive, now, stuckAfterMs)
+  const afterLead = leadRunningKey(afterActive, now, stuckAfterMs)
+  if (beforeLead !== afterLead) return true
+  for (let i = 0; i < beforeActive.length; i++) {
+    const a = beforeActive[i]!
+    const b = afterActive[i]!
+    if (a.key !== b.key || a.status !== b.status || a.title !== b.title) return true
+    if (!sameAgent(a.agent, b.agent)) return true
+    const aStuck = isStuckRow(a, now, stuckAfterMs)
+    const bStuck = isStuckRow(b, now, stuckAfterMs)
+    if (aStuck !== bStuck) return true
+    if (aStuck && a.toolSince !== b.toolSince) return true
+    if ((a.status === 'failed' || a.status === 'unread') && a.since !== b.since) return true
+    if (a.status === 'limited') {
+      if (!sameLimit(a.limit, b.limit)) return true
+      if (!a.limit && a.since !== b.since) return true
+    }
+    if (a.key === afterLead) {
+      if (a.phase !== b.phase) return true
+      if (!sameCollapsedPlan(a.plan, b.plan)) return true
+    }
+  }
+  return false
+}
+
+/**
+ * Earliest timestamp (ms) at which a collapsed view must flush a deferred running `toolSince`
+ * change so stuck detection neither triggers early on a stale `before.toolSince` nor misses a
+ * genuine stuck transition on `after.toolSince`. Returns null when no running `toolSince` diverges.
+ */
+export function nextCollapsedStuckSyncAt(
+  before: IslandView,
+  after: IslandView,
+  stuckAfterMs: number,
+  leadMarginMs = 2_000,
+): number | null {
+  const beforeRows = keyed(before.rows)
+  let earliest: number | null = null
+  const consider = (at: number): void => {
+    if (earliest === null || at < earliest) earliest = at
+  }
+  for (const row of after.rows) {
+    if (row.status !== 'running') continue
+    const prev = beforeRows.get(row.key)
+    if (!prev || prev.status !== 'running') continue
+    if (prev.toolSince === row.toolSince) continue
+    if (prev.toolSince !== null) {
+      consider(prev.toolSince + stuckAfterMs - leadMarginMs)
+    }
+    if (row.toolSince !== null) {
+      consider(row.toolSince + stuckAfterMs - leadMarginMs)
+    }
+  }
+  return earliest
+}
+
 /** What changed from `before` to `after`; null when nothing did. */
 export function diffView(before: IslandView, after: IslandView): ViewChange | null {
   const oldRows = keyed(before.rows)
