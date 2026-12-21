@@ -441,7 +441,7 @@ const ActivityBotHostGroup = memo(function ActivityBotHostGroup({
         addMenu={addMenu}
       />
       {open && (
-        <div className={cn(away && 'kettu-ab-off')}>
+        <div className={cn('kettu-host-body', away && 'kettu-ab-off')}>
           <HostBots hostId={hostId} away={away} />
         </div>
       )}
@@ -1730,13 +1730,15 @@ export function ActivityPanel() {
                     {botsPlacement === 'global' && hosts ? (
                       <GlobalBotList hosts={hosts} away={away} />
                     ) : isAllComputers && hosts ? (
-                      hosts.map((h) => (
-                        <ActivityBotHostGroup
-                          key={h ?? THIS_COMPUTER}
-                          hostId={h}
-                          away={h !== null && away.includes(h)}
-                        />
-                      ))
+                      <div className="kettu-ab-hosts">
+                        {hosts.map((h) => (
+                          <ActivityBotHostGroup
+                            key={h ?? THIS_COMPUTER}
+                            hostId={h}
+                            away={h !== null && away.includes(h)}
+                          />
+                        ))}
+                      </div>
                     ) : (
                       <BotList hostId={singleHostId} away={singleHostAway} />
                     )}
@@ -1967,7 +1969,7 @@ export function ActivityPanel() {
                         <span className="ui-as-side__empty">{t('view.noMatches')}</span>
                       )}
                       <SortableList
-                        className="kettu-side-hosts"
+                        className="kettu-ab-hosts"
                         onMove={handleMoveHost}
                         onPress={toggleGroup}
                       >

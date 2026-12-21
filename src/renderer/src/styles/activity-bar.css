@@ -532,11 +532,31 @@
 }
 
 /* -- Per-computer subsections inside All computers views & offline state -- */
-.kettu-ab-sub {
-  margin-top: 6px;
+.kettu-ab-hosts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--kettu-side-row-gap);
 }
-.kettu-ab-sub:first-child {
-  margin-top: 0;
+.kettu-ab-sub {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+/* Collapsed computer groups stay at the standard inter-row gap; expanded groups add breathing
+   room before the next computer while keeping drag cards and placeholders cleanly sized. */
+.kettu-ab-hosts
+  > .kettu-ab-sub:has(.kettu-host-body):not([data-dnd-dragging]):has(
+    ~ .kettu-ab-sub:not([data-dnd-dragging])
+  ) {
+  margin-bottom: calc(8px * var(--spacing-scale));
+}
+.kettu-ab-hosts > .kettu-ab-sub:is([data-dragging], [data-dnd-dragging]) {
+  border-radius: var(--radius-code);
+  background: var(--bg-surface);
+  box-shadow: var(--elevation-float);
 }
 .kettu-ab-off {
   opacity: 0.5;
