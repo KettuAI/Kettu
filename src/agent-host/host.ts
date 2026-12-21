@@ -4380,9 +4380,12 @@ export class AgentHost {
         this.options.send({ type: 'host:bot-remote-events', needed }),
       memoryCount: async (botId) =>
         (await this.memory.list({ layer: 'bot', botId }).catch(() => [])).length,
-      memoryIndex: (botId) =>
+      memoryIndex: (botId, sessionId) =>
         this.memory.botEnabled && !this.artifactService.isMemoryGroupDisabled()
-          ? this.memory.botIndex(botId)
+          ? this.memory.botIndex(
+              botId,
+              this.artifactService.memoryAccessFor(sessionId ?? null) ?? true,
+            )
           : Promise.resolve(''),
       globalMemoryEnabled: () => this.memory.enabled,
       fetchProject: async (projectPath) => {
