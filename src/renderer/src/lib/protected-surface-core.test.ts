@@ -775,54 +775,82 @@ describe('shouldBringModalToFront (#7520)', () => {
 
 describe('resolveToastAnchorLayout', () => {
   const area = { left: 260, top: 48, right: 1260, bottom: 800, width: 1000, height: 752 }
+  const composer = { top: 680, height: 120 }
+  const scrollBottom = { top: 634, height: 34 }
 
-  it('keeps toasts bottom-centered above the composer floor when no approval card collides', () => {
+  it('hangs toasts top-center under the top bar when no approval card collides', () => {
     const layout = resolveToastAnchorLayout({
       area,
       floorTop: 680,
       elevatedRects: [],
     })
     expect(layout).toEqual({
-      placement: 'bottom',
-      anchorTop: 680,
+      placement: 'top',
+      anchorTop: 88,
       left: 260,
       width: 1000,
     })
   })
 
-  it('ignores elevated surfaces outside the active content area such as sidebar cards', () => {
-    const sidebarCard = { left: 12, top: 560, right: 248, bottom: 680, width: 236, height: 120 }
-    const layout = resolveToastAnchorLayout({
+  it('keeps toasts at the top whatever the bottom floor, so the jump pill never moves them', () => {
+    const withPill = resolveToastAnchorLayout({
       area,
-      floorTop: 680,
-      elevatedRects: [sidebarCard],
+      floorTop: resolveToastFloorTop(area.bottom, [composer, scrollBottom]),
+      elevatedRects: [],
     })
-    expect(layout.placement).toBe('bottom')
-    expect(layout.anchorTop).toBe(680)
+    const withoutPill = resolveToastAnchorLayout({
+      area,
+      floorTop: resolveToastFloorTop(area.bottom, [composer]),
+      elevatedRects: [],
+    })
+    expect(withPill).toEqual(withoutPill)
+    expect(withPill.placement).toBe('top')
   })
 
-  it('shifts toasts to the top-center safe zone when an inline approval card occupies the bottom zone', () => {
+  it('keeps toasts at the top while an inline approval card sits by the composer', () => {
     const approvalCard = { left: 420, top: 520, right: 1100, bottom: 672, width: 680, height: 152 }
     const layout = resolveToastAnchorLayout({
       area,
       floorTop: 680,
       elevatedRects: [approvalCard],
     })
+    expect(layout.placement).toBe('top')
+    expect(layout.anchorTop).toBe(88)
+  })
+
+  it('ignores elevated surfaces outside the active content area such as sidebar cards', () => {
+    const sidebarCard = { left: 12, top: 60, right: 248, bottom: 180, width: 236, height: 120 }
+    const layout = resolveToastAnchorLayout({
+      area,
+      floorTop: 680,
+      elevatedRects: [sidebarCard],
+    })
+    expect(layout.placement).toBe('top')
+    expect(layout.anchorTop).toBe(88)
+  })
+
+  it('falls back to bottom-center above the floor when an approval card occupies the top zone', () => {
+    const approvalCard = { left: 420, top: 70, right: 1100, bottom: 230, width: 680, height: 160 }
+    const layout = resolveToastAnchorLayout({
+      area,
+      floorTop: resolveToastFloorTop(area.bottom, [composer, scrollBottom]),
+      elevatedRects: [approvalCard],
+    })
     expect(layout).toEqual({
-      placement: 'top',
-      anchorTop: 84,
+      placement: 'bottom',
+      anchorTop: 634,
       left: 260,
       width: 1000,
     })
   })
 
-  it('shifts toasts away even when an approval card sits just within the safety margin of bottom toasts', () => {
-    // Bottom toast zone is [552, 680]; card ending at 540 is within the 24px safetyGap.
+  it('falls back even when an approval card sits just within the safety margin of top toasts', () => {
+    // Top toast zone is [88, 216]; a card starting at 230 is within the 24px safetyGap.
     const nearbyApproval = {
       left: 500,
-      top: 410,
+      top: 230,
       right: 1020,
-      bottom: 540,
+      bottom: 360,
       width: 520,
       height: 130,
     }
@@ -831,89 +859,40 @@ describe('resolveToastAnchorLayout', () => {
       floorTop: 680,
       elevatedRects: [nearbyApproval],
     })
-    expect(layout.placement).toBe('top')
-  })
-
-  it('keeps bottom-center placement when an elevated card sits strictly in the upper half', () => {
-    const topCard = { left: 460, top: 80, right: 1060, bottom: 200, width: 600, height: 120 }
-    const layout = resolveToastAnchorLayout({
-      area,
-      floorTop: 680,
-      elevatedRects: [topCard],
-    })
     expect(layout.placement).toBe('bottom')
   })
 
-  it('lifts bottom-centered toasts above a visible scroll-to-bottom pill and restores when hidden', () => {
-    const composer = { top: 680, height: 120 }
-    const scrollBottomVisible = { top: 634, height: 34 }
-
-    const liftedFloor = resolveToastFloorTop(area.bottom, [composer, scrollBottomVisible])
-    expect(liftedFloor).toBe(634)
-    expect(
-      resolveToastAnchorLayout({
-        area,
-        floorTop: liftedFloor,
-        elevatedRects: [],
-      }),
-    ).toEqual({
-      placement: 'bottom',
-      anchorTop: 634,
-      left: 260,
-      width: 1000,
+  it('stays at the top when approval cards occupy both zones', () => {
+    const topCard = { left: 420, top: 70, right: 1100, bottom: 230, width: 680, height: 160 }
+    const bottomCard = { left: 420, top: 520, right: 1100, bottom: 672, width: 680, height: 152 }
+    const layout = resolveToastAnchorLayout({
+      area,
+      floorTop: 680,
+      elevatedRects: [topCard, bottomCard],
     })
-
-    const restoredFloor = resolveToastFloorTop(area.bottom, [composer])
-    expect(restoredFloor).toBe(680)
-    expect(
-      resolveToastAnchorLayout({
-        area,
-        floorTop: restoredFloor,
-        elevatedRects: [],
-      }),
-    ).toEqual({
-      placement: 'bottom',
-      anchorTop: 680,
-      left: 260,
-      width: 1000,
-    })
+    expect(layout.placement).toBe('top')
   })
 
-  it('shifts to top-center when lifting above the scroll-to-bottom pill collides with an inline approval card', () => {
-    const composer = { top: 680, height: 120 }
-    const scrollBottom = { top: 634, height: 34 }
-    // Card sits at [390, 496]: clear of the composer-only bottom zone ([552, 680] with 24px gap -> 528),
-    // but collides with the lifted bottom zone ([506, 634] with 24px gap -> 482).
-    const approvalCard = { left: 440, top: 390, right: 1080, bottom: 496, width: 640, height: 106 }
-
-    const withoutPill = resolveToastAnchorLayout({
+  it('steps under a find bar it would overlap side by side and stays put when clear of it', () => {
+    // Toasts span [582, 938] around the area's center.
+    const overlapping = { left: 900, top: 112, right: 1236, bottom: 148, width: 336, height: 36 }
+    const stepped = resolveToastAnchorLayout({
       area,
-      floorTop: resolveToastFloorTop(area.bottom, [composer]),
-      elevatedRects: [approvalCard],
-    })
-    expect(withoutPill.placement).toBe('bottom')
-    expect(withoutPill.anchorTop).toBe(680)
-
-    const withPill = resolveToastAnchorLayout({
-      area,
-      floorTop: resolveToastFloorTop(area.bottom, [composer, scrollBottom]),
-      elevatedRects: [approvalCard],
-    })
-    expect(withPill).toEqual({
-      placement: 'top',
-      anchorTop: 84,
-      left: 260,
-      width: 1000,
-    })
-
-    // Once the approval card resolves while the pill stays visible, toasts settle back above the pill.
-    const afterApproval = resolveToastAnchorLayout({
-      area,
-      floorTop: resolveToastFloorTop(area.bottom, [composer, scrollBottom]),
+      floorTop: 680,
       elevatedRects: [],
+      ceilingRects: [overlapping],
     })
-    expect(afterApproval.placement).toBe('bottom')
-    expect(afterApproval.anchorTop).toBe(634)
+    expect(stepped.placement).toBe('top')
+    expect(stepped.anchorTop).toBe(136)
+
+    const clear = { left: 960, top: 112, right: 1236, bottom: 148, width: 276, height: 36 }
+    const kept = resolveToastAnchorLayout({
+      area,
+      floorTop: 680,
+      elevatedRects: [],
+      ceilingRects: [clear],
+    })
+    expect(kept.anchorTop).toBe(88)
   })
 })
 
