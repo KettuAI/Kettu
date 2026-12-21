@@ -25,6 +25,7 @@ export function AutoPublishNotice() {
   }
   return (
     <AlertDialog
+      protected
       surface="publish"
       open={waiting && !hidden}
       onOpenChange={(open) => !open && setHidden(true)}

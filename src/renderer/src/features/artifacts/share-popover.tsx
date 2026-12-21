@@ -747,7 +747,12 @@ function ShareButtonBody({
           )}
         </Popover>
       </span>
-      <AlertDialog open={confirming} onOpenChange={(next) => !next && setConfirming(false)}>
+      <AlertDialog
+        protected
+        surface="publish"
+        open={confirming}
+        onOpenChange={(next) => !next && setConfirming(false)}
+      >
         <AlertDialogContent finalFocus={trigger}>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('share.unpublishTitle', { title })}</AlertDialogTitle>

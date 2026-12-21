@@ -77,7 +77,12 @@ export function NativePluginSessionGuardDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
+    <Dialog
+      protected
+      surface="update"
+      open={open}
+      onOpenChange={(next) => !busy && onOpenChange(next)}
+    >
       <SettingsDialogContent>
         <SettingsDialogHeader
           title={t('marketplace:updates.sessionGuard.title', { name: texts.title })}

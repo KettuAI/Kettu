@@ -204,7 +204,7 @@ export function WebLockScreen({
           <RefreshCacheFooter />
         </div>
 
-        <AlertDialog open={confirmClear} onOpenChange={setConfirmClear}>
+        <AlertDialog protected surface="confirm" open={confirmClear} onOpenChange={setConfirmClear}>
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>{t('lock.resetDialog.title')}</AlertDialogTitle>

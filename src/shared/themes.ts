@@ -475,6 +475,15 @@ const THEME_FALLBACKS: readonly (readonly [ThemeToken, ThemeToken])[] = [
   ['destructive-foreground', 'bg-surface'],
 ]
 
+const TOAST_SURFACE_FALLBACKS: readonly (readonly [ThemeToken, ThemeToken])[] = [
+  ['toast', 'bg-surface'],
+  ['toast-foreground', 'text-primary'],
+  ['toast-success', 'success'],
+  ['toast-warning', 'warning'],
+  ['toast-info', 'info'],
+  ['toast-muted', 'text-tertiary'],
+]
+
 const hasColorValue = (colors: ThemeColors, token: ThemeToken): boolean => {
   const value = colors[token]
   return typeof value === 'string' && value.trim() !== ''
@@ -486,13 +495,25 @@ const hasColorValue = (colors: ThemeColors, token: ThemeToken): boolean => {
  */
 export function themeFallbacks(colors: ThemeColors): [ThemeToken, ThemeToken][] {
   const taken = new Set<ThemeToken>()
-  return THEME_FALLBACKS.flatMap(([token, from]) => {
+  const base = THEME_FALLBACKS.flatMap(([token, from]) => {
     if (hasColorValue(colors, token) || (!hasColorValue(colors, from) && !taken.has(from))) {
       return []
     }
     taken.add(token)
-    return [[token, from]]
+    return [[token, from] as [ThemeToken, ThemeToken]]
   })
+  // Derive toast-* from the theme's surface palette only when the theme sets bg-surface and
+  // leaves `toast` unset, so custom dark toasts and minimal themes never mix opposite polarities.
+  if (!hasColorValue(colors, 'toast') && hasColorValue(colors, 'bg-surface')) {
+    for (const [token, from] of TOAST_SURFACE_FALLBACKS) {
+      if (hasColorValue(colors, token) || (!hasColorValue(colors, from) && !taken.has(from))) {
+        continue
+      }
+      taken.add(token)
+      base.push([token, from])
+    }
+  }
+  return base
 }
 
 /** The tokens a theme's tile draws, which the catalog's index carries for each theme. */

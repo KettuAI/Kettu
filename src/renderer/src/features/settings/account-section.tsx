@@ -227,7 +227,7 @@ function SignOutAndClear() {
       <DangerButton busy={busy} onClick={() => setOpen(true)}>
         {t('account.clear.button')}
       </DangerButton>
-      <AlertDialog open={open} onOpenChange={setOpen}>
+      <AlertDialog protected surface="confirm" open={open} onOpenChange={setOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('account.clear.title')}</AlertDialogTitle>

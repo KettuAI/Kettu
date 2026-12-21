@@ -30,6 +30,7 @@ import {
   SettingsField,
 } from '@renderer/features/settings/settings-dialog'
 import { errorMessage } from '@renderer/lib/host'
+import type { ProtectedSurfaceKind } from '@renderer/lib/protected-surface-core'
 import { useTextFieldLabels } from '@renderer/lib/text-field-labels'
 import { resolveHostLabel } from '@renderer/stores/hosts'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -398,6 +399,7 @@ export function ConfirmDialog({
   note,
   confirm,
   variant = 'destructive',
+  surface = 'confirm',
   action,
 }: {
   open: boolean
@@ -408,6 +410,7 @@ export function ConfirmDialog({
   note?: ReactNode
   confirm: string
   variant?: 'destructive' | 'default'
+  surface?: ProtectedSurfaceKind
   action: () => Promise<void>
 }) {
   const { t } = useTranslation(['marketplace', 'common'])
@@ -420,7 +423,7 @@ export function ConfirmDialog({
     }
   }
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
+    <AlertDialog protected surface={surface} open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>

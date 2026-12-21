@@ -605,6 +605,8 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
         />
       )}
       <AlertDialog
+        protected
+        surface="confirm"
         open={trimming !== null}
         onOpenChange={(open) => {
           if (!open) setTrimming(null)

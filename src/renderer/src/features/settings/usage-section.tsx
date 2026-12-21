@@ -303,7 +303,7 @@ export function LogRow({ agentId }: { agentId: AgentId }) {
           />
         </span>
       </div>
-      <AlertDialog open={open} onOpenChange={setOpen}>
+      <AlertDialog protected surface="confirm" open={open} onOpenChange={setOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('settings.reimport.title', { agent: name })}</AlertDialogTitle>
@@ -439,7 +439,7 @@ export function ClearRecord() {
       <DangerButton busy={busy} disabled={empty} onClick={() => setOpen(true)}>
         {t('settings.clear.button')}
       </DangerButton>
-      <AlertDialog open={open} onOpenChange={setOpen}>
+      <AlertDialog protected surface="confirm" open={open} onOpenChange={setOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('settings.clear.title')}</AlertDialogTitle>

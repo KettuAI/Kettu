@@ -38,7 +38,12 @@ export function DeletePrompt({
   const unsavedNames = deleting?.unsaved.map(nameOf) ?? []
   const sep = t('common:dialog.listSep')
   return (
-    <AlertDialog open={deleting !== null} onOpenChange={(open) => !open && onAnswer(false)}>
+    <AlertDialog
+      protected
+      surface="confirm"
+      open={deleting !== null}
+      onOpenChange={(open) => !open && onAnswer(false)}
+    >
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>

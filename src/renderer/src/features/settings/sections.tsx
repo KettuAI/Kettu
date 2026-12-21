@@ -2481,7 +2481,7 @@ export function ClearBrowsingData() {
       <SetButton loading={busy} onClick={() => setOpen(true)}>
         {t('browser.clearData.button')}
       </SetButton>
-      <AlertDialog open={open} onOpenChange={setOpen}>
+      <AlertDialog protected surface="confirm" open={open} onOpenChange={setOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('browser.clearData.dialogTitle')}</AlertDialogTitle>
@@ -2675,7 +2675,7 @@ export function RemoveAll() {
       <DangerButton busy={busy} disabled={!hasAny} onClick={() => setOpen(true)}>
         {t('advanced.removeSessions.button')}
       </DangerButton>
-      <AlertDialog open={open} onOpenChange={setOpen}>
+      <AlertDialog protected surface="confirm" open={open} onOpenChange={setOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>

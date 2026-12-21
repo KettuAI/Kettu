@@ -1285,6 +1285,8 @@ function BotRoutineBody({
       )}
 
       <AlertDialog
+        protected
+        surface="confirm"
         open={trimming !== null}
         onOpenChange={(open) => {
           if (!open) setTrimming(null)

@@ -297,6 +297,8 @@ export function useRolesSection(): SectionDef {
 
   const confirmDialog = (
     <AlertDialog
+      protected
+      surface="confirm"
       open={activeDeleteTarget !== null}
       onOpenChange={(open) => {
         if (!open) setDeleteTarget(null)

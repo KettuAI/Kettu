@@ -592,13 +592,14 @@ export function reconcileElevatedSlotGeometry({
   return { spacerHeight, visibleRect, geometry }
 }
 
-// Controlled Top Layer tiers enforce: Protected Modal > Modal > Toaster > Popover/Menu > ElevatedInlineSurface.
-export type TopLayerTier = 'elevated-inline' | 'popover' | 'toast' | 'modal' | 'protected-modal'
+// Controlled Top Layer tiers enforce: Protected Modal > Modal > Popover/Menu > ElevatedInlineSurface > Toaster.
+// Keeping toasts below elevated inline trust cards ensures themed toast CSS can never cover them.
+export type TopLayerTier = 'toast' | 'elevated-inline' | 'popover' | 'modal' | 'protected-modal'
 
 export const TOP_LAYER_TIER_RANK: Readonly<Record<TopLayerTier, number>> = {
-  'elevated-inline': 10,
-  popover: 20,
-  toast: 30,
+  toast: 10,
+  'elevated-inline': 20,
+  popover: 30,
   modal: 40,
   'protected-modal': 50,
 }

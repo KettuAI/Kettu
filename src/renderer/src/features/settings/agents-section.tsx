@@ -2469,7 +2469,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
         />
       )}
       {/* Signing out of an agent that shares its sign-in signs its vendor's own apps out too. */}
-      <AlertDialog open={signingOut} onOpenChange={setSigningOut}>
+      <AlertDialog protected surface="sign-in" open={signingOut} onOpenChange={setSigningOut}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
@@ -3069,7 +3069,7 @@ function RemoveDialog({
   const created = !!status.configDir?.created
   const [trash, setTrash] = useState(false)
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
+    <AlertDialog protected surface="confirm" open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('agents.remove.title', { name: status.name })}</AlertDialogTitle>

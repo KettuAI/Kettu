@@ -456,7 +456,7 @@ function WorkspaceRow({
           })}
         </div>
       )}
-      <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+      <AlertDialog protected surface="confirm" open={confirmDelete} onOpenChange={setConfirmDelete}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>

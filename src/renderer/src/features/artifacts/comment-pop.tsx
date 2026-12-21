@@ -558,6 +558,8 @@ export function DeleteCommentDialog({
       : t('comments.deleteConfirm')
   return (
     <AlertDialog
+      protected
+      surface="confirm"
       open={open}
       onOpenChange={(nextOpen) => {
         if (!nextOpen) onCancel()

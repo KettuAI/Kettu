@@ -326,7 +326,12 @@ export function WslKettuRow({ host, version }: { host: WslHost; version: string 
           )
         )}
       </RowFrame>
-      <AlertDialog open={confirming !== null} onOpenChange={(open) => !open && setConfirming(null)}>
+      <AlertDialog
+        protected
+        surface="update"
+        open={confirming !== null}
+        onOpenChange={(open) => !open && setConfirming(null)}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
@@ -459,7 +464,12 @@ export function RemoveWslHost({ host, onRemoved }: { host: WslHost; onRemoved: (
   return (
     <>
       <DangerButton onClick={openDialog}>{t('hosts.page.remove.button')}</DangerButton>
-      <AlertDialog open={open} onOpenChange={(next) => busy === null && setOpen(next)}>
+      <AlertDialog
+        protected
+        surface="confirm"
+        open={open}
+        onOpenChange={(next) => busy === null && setOpen(next)}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>

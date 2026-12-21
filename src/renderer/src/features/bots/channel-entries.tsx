@@ -843,7 +843,7 @@ export function ChannelEntryPage({
         )}
       </Dialog>
 
-      <AlertDialog open={leaving} onOpenChange={setLeaving}>
+      <AlertDialog protected surface="confirm" open={leaving} onOpenChange={setLeaving}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
