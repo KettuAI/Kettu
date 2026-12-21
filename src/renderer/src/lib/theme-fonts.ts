@@ -7,6 +7,7 @@ import { applyThemeFontStyle } from './theme-style'
 
 const activeFaces = new Set<FontFace>()
 let loadGeneration = 0
+let loadedFontSignature: string | null = null
 
 function slugifyFamily(family: string): string {
   return family
@@ -160,16 +161,17 @@ export async function syncThemeFonts(
   revision: number,
 ): Promise<void> {
   const generation = ++loadGeneration
-  clearLoadedFaces()
 
   if (!themeId || !theme?.fonts) {
+    clearLoadedFaces()
+    loadedFontSignature = null
     applyThemeFontStyle('')
     return
   }
 
   const fonts = theme.fonts
-  // Apply built-in heading role immediately without waiting for async font loads.
-  applyThemeFontStyle(buildFontStyleCss(theme, new Map()))
+  const signature = JSON.stringify({ themeId, revision, fonts })
+  if (signature === loadedFontSignature) return
 
   const requestedFamilies = new Set<string>()
   for (const role of ['ui', 'prose', 'code', 'heading'] as const) {
@@ -181,8 +183,15 @@ export async function syncThemeFonts(
   }
 
   const facesToLoad = (fonts.faces ?? []).filter((face) => requestedFamilies.has(face.family))
-  if (facesToLoad.length === 0) return
+  if (facesToLoad.length === 0) {
+    clearLoadedFaces()
+    loadedFontSignature = signature
+    applyThemeFontStyle(buildFontStyleCss(theme, new Map()))
+    return
+  }
 
+  // Keep existing bundled faces and CSS active until replacement faces finish loading so
+  // updates and theme refreshes never flash back to default fonts mid-load.
   const loadedScopedFamilies = new Map<string, string>()
   const loadedFaces: FontFace[] = []
 
@@ -198,10 +207,22 @@ export async function syncThemeFonts(
 
   if (generation !== loadGeneration) return
 
+  const previousFaces = [...activeFaces]
+  activeFaces.clear()
   for (const face of loadedFaces) {
     document.fonts.add(face)
     activeFaces.add(face)
   }
+  for (const oldFace of previousFaces) {
+    if (!activeFaces.has(oldFace)) {
+      try {
+        document.fonts.delete(oldFace)
+      } catch {
+        // Ignore faces already removed from the FontFaceSet.
+      }
+    }
+  }
 
+  loadedFontSignature = signature
   applyThemeFontStyle(buildFontStyleCss(theme, loadedScopedFamilies))
 }

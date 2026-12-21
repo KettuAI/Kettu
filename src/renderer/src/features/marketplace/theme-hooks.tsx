@@ -25,7 +25,11 @@ import {
 } from '@renderer/stores/host-scope'
 import { resolveHostLabel } from '@renderer/stores/hosts'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { receiveThemes, useThemesStore } from '@renderer/stores/themes'
+import {
+  localThemesPushVersion,
+  syncLocalThemesAfterMutation,
+  useThemesStore,
+} from '@renderer/stores/themes'
 import { updateFor } from './model'
 
 const SHAPE_TOKEN = /^(?:radius(?:$|[-])|hairline$|border-width|elevation-|blur-)/
@@ -280,18 +284,20 @@ export async function uninstallMarketplaceTheme({
   onRemoved?: () => void
 }): Promise<void> {
   const wasChosen = useThemesStore.getState().state.chosen === id
+  const pushVersion = localThemesPushVersion()
   try {
     await window.kettu.themes.remove(id)
-    receiveThemes(await window.kettu.themes.get())
+    await syncLocalThemesAfterMutation(pushVersion)
     void scopeOfHost(null).useMarketplaceStore.getState().loadCommunityInstalled(true)
     onRemoved?.()
     toast(i18n.t('settings:appearance.theme.removed', { name }), {
       label: i18n.t('common:actions.undo'),
       onClick: () => {
+        const undoVersion = localThemesPushVersion()
         void window.kettu.themes
           .installMarketplace(listingId, { use: wasChosen })
           .then(async (result) => {
-            receiveThemes(await window.kettu.themes.get())
+            await syncLocalThemesAfterMutation(undoVersion)
             void scopeOfHost(null).useMarketplaceStore.getState().loadCommunityInstalled(true)
             if (result.status === 'failed') {
               toast(

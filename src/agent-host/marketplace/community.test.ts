@@ -251,6 +251,19 @@ describe('writeFolder', () => {
     ).rejects.toThrow()
     expect(await written()).toEqual([])
   })
+
+  it('replaces an existing folder via backup swap and leaves no leftover partial folders', async () => {
+    const dir = path.join(root, 'plugins', 'theme-plugin')
+    await writeFolder(dir, [
+      { path: 'theme.json', data: Buffer.from('{"v":1}') },
+      { path: 'old.txt', data: Buffer.from('old') },
+    ])
+    await writeFolder(dir, [{ path: 'theme.json', data: Buffer.from('{"v":2}') }])
+
+    expect(await readFile(path.join(dir, 'theme.json'), 'utf8')).toBe('{"v":2}')
+    expect(await readdir(path.join(root, 'plugins'))).toEqual(['theme-plugin'])
+    expect(await readdir(dir)).toEqual(['theme.json'])
+  })
 })
 
 describe('MarketCommunityService', () => {

@@ -15,7 +15,7 @@ import { basename } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { receiveThemes } from '@renderer/stores/themes'
+import { loadLocalThemes } from '@renderer/stores/themes'
 import { openMarketplace, setMarketplaceTab } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import { installSkill } from './actions'
@@ -74,7 +74,7 @@ export function useMarketAddController(): MarketAddController {
 
   const refreshLocalThemes = useCallback(async () => {
     if (scope.hostId === null) {
-      receiveThemes(await window.kettu.themes.get())
+      await loadLocalThemes({ bypassFreshness: true })
     }
   }, [scope.hostId])
 
