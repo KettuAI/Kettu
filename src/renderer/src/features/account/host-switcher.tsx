@@ -11,7 +11,7 @@ import { systemLogoOf } from '@renderer/features/settings/remote-text'
 import { formatShortcut, isHosted, isMod, isWeb, platform } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
 import { switchHost } from '@renderer/stores/host-switch'
-import { useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
+import { useHostsStore, useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { ONLINE_HOSTS, openSettings, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
@@ -175,6 +175,7 @@ function HostMenu({
   const { t } = useTranslation('sidebar')
   const { t: ts } = useTranslation('settings')
   const selfName = useThisComputerName()
+  const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
   const counts = useSessionsStore(useShallow((s) => countByHost(s.byId)))
   const now = useNow()
   useOverlayPresence(true, { dismissible: true })
@@ -202,7 +203,10 @@ function HostMenu({
           description:
             indicator.away || indicator.connecting
               ? connectionText(ts, host, now)
-              : t('account.hostLine', { route: routeName(ts, host), count: counts[host.id] ?? 0 }),
+              : t('account.hostLine', {
+                  route: routeName(ts, host, relayNodes),
+                  count: counts[host.id] ?? 0,
+                }),
           logo: (
             <HostTile platform={host.platform} state={indicator.dotState} away={indicator.away} />
           ),

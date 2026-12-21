@@ -23,6 +23,7 @@ export function HostPicker({ hostId }: { hostId: string | null }) {
   const { t } = useTranslation('settings')
   const hosts = useOtherHosts()
   const self = useHostsStore((s) => s.status?.self ?? null)
+  const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
   const keyFailed = useHostsStore((s) => s.status?.keyFailed === true)
   const selfTriggerLabel = useLocalHostLabel(t('hostPicker.selfUnnamed'))
   const [adding, setAdding] = useState(false)
@@ -30,7 +31,7 @@ export function HostPicker({ hostId }: { hostId: string | null }) {
   const chosen = hostId === null ? null : hosts.find((host) => host.id === hostId)
   const state = (host: OtherHost) =>
     host.connection.state === 'online'
-      ? `${connectionText(t, host)} · ${routeName(t, host)}`
+      ? `${connectionText(t, host)} · ${routeName(t, host, relayNodes)}`
       : connectionText(t, host)
   const platform = chosen ? chosen.platform : self?.platform
   return (

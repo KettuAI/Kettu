@@ -5547,7 +5547,9 @@ export class HostClient {
       if (official.some((node) => node.url === url)) continue
       const id = client?.regions?.regionId?.(url) ?? (url === client?.main ? 'main' : null)
       if (!id) continue
+      const directGroup = client?.regions?.regionGroup?.(url)
       const explicitGroup =
+        (directGroup === 'official' || directGroup === 'community' ? directGroup : undefined) ??
         this.relayRegions(link.id)?.find((r) => r.url === url)?.group ??
         client?.regions?.activeRegions?.().find((r) => r.url === url)?.group
       official.push({

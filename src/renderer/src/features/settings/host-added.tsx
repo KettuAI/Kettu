@@ -41,12 +41,13 @@ export function Added({
   onDone: () => void
 }) {
   const { t } = useTranslation('settings')
-  const mainRelayUrl = useHostsStore((s) => mainRelayOrigin(s.status?.relayNodes))
+  const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
+  const mainRelayUrl = mainRelayOrigin(relayNodes)
   const customSelfName = useSettingsStore((s) => s.settings.remote.name)
   const selfName =
     useHostsStore((s) => customSelfName ?? s.status?.self.name) || t('hosts.self.label')
   const displayName = hostDisplayName(host)
-  const dualRelay = hostHasDualRelay(host, mainRelayUrl)
+  const dualRelay = hostHasDualRelay(host, mainRelayUrl, relayNodes)
   const [name, setName] = useState(host.deviceName)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -65,7 +66,7 @@ export function Added({
   const summaryParts = [
     platformName(host.platform),
     host.version.trim() ? t('hosts.version', { version: host.version.trim() }) : null,
-    routeText(t, host, mainRelayUrl),
+    routeText(t, host, mainRelayUrl, relayNodes),
     dualRelay ? t('hosts.via.dualRelayBadge') : null,
   ].filter((part): part is string => !!part)
 
