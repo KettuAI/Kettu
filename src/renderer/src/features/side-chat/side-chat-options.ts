@@ -2,6 +2,7 @@ import type { AgentOptions } from '@shared/agent-host'
 import {
   decodeProviderModelChoice,
   encodeProviderModelChoice,
+  isKettuManagedModelChoice,
   supportsModelProviders,
   type AgentProvidersConfig,
 } from '@shared/agent-providers'
@@ -87,7 +88,7 @@ export function buildSideAgentModels({
   const harnessId = harnessOf(agentId)
   const providerCapable = supportsModelProviders(harnessId)
   const officialDisabled = Boolean(providerCapable && providerConfig?.officialDisabled === true)
-  const rawOfficial = (baseOption?.choices ?? []).filter((c) => !c.value.startsWith('kettu_'))
+  const rawOfficial = (baseOption?.choices ?? []).filter((c) => !isKettuManagedModelChoice(c))
   const officialReads = rawOfficial.length > 0 ? modelLists(rawOfficial, undefined).all : undefined
   const officialChoices = officialDisabled ? [] : rawOfficial
 

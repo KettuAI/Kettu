@@ -11,6 +11,7 @@ import { readFile, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { parse as parseYaml } from 'yaml'
+import { isKettuManagedModelChoice, isKettuManagedModelValue } from '@shared/agent-providers'
 import type { Platform } from '@shared/platform'
 import type { ConfigOption } from '@shared/thread'
 import { getEnv, type Env } from '../find-command'
@@ -267,6 +268,12 @@ function collectProviderEntry(
     nonEmptyString(rawProvider.id) ??
     fallbackName
 
+  // Ignore Kettu's temporary mirrored `providers.kettu` entry so reading a provider-run
+  // `HERMES_HOME/config.yaml` never injects bare `group: "kettu"` duplicates.
+  if (fallbackName?.toLowerCase() === 'kettu' || providerName?.toLowerCase() === 'kettu') {
+    return
+  }
+
   collectModelCollection(rawProvider.models, byId, providerName)
 
   const providerDefault =
@@ -346,6 +353,17 @@ export function parseHermesConfigYaml(content: string): ParsedHermesConfig {
   }
   if (!defaultGroup) {
     defaultGroup = normalizeActiveProvider(parsed.provider)
+  }
+
+  // Skip synthetic Kettu provider defaults written to temporary mirrored `config.yaml` files.
+  if (
+    defaultGroup?.toLowerCase() === 'kettu' ||
+    (defaultModel !== null && isKettuManagedModelValue(defaultModel))
+  ) {
+    defaultModel = null
+    defaultName = null
+    defaultGroup = null
+    defaultDescription = null
   }
 
   collectProviders(parsed.custom_providers, byId)
@@ -540,12 +558,25 @@ export function sessionModelStateConfigOption(
   }
 }
 
+function customProviderModelParts(value: string): { group: string; id: string } | null {
+  if (!value.toLowerCase().startsWith('custom:')) return null
+  const rest = value.slice('custom:'.length)
+  const colon = rest.indexOf(':')
+  if (colon <= 0 || colon === rest.length - 1) return null
+  const group = rest.slice(0, colon).trim().toLowerCase()
+  const id = rest.slice(colon + 1).trim()
+  return group && id ? { group, id } : null
+}
+
 /**
  * Merges a live ACP session's `ConfigOption[]` with Hermes's `config.yaml`-discovered `model`
  * option:
  * - Live ACP `currentValue` / `currentModelId` and live choice ordering remain authoritative.
  * - Live choices are enriched with provider `group` (and friendly display names when live only
- *   returned raw IDs) from `config.yaml`.
+ *   returned raw IDs) from `config.yaml`, matching both exact values and `custom:<group>:<id>`
+ *   live entries so bare duplicates are never appended.
+ * - Synthetic Kettu provider choices (`custom:kettu:*` / `group: "kettu"`) from a mirrored
+ *   `config.yaml` are never merged into the model list.
  * - Configured models not already present in the live ACP list are appended without duplicates.
  * - If the live ACP session omitted a `model` option altogether, the `config.yaml` option is added.
  */
@@ -561,25 +592,46 @@ export function mergeHermesModelConfig(
     return [...liveConfig]
   }
 
+  const configChoices = configModelOption.choices.filter(
+    (choice) => !isKettuManagedModelChoice(choice),
+  )
+  if (configChoices.length === 0) {
+    return [...liveConfig]
+  }
+
   const modelIndex = liveConfig.findIndex(
     (option) => option.type === 'select' && (option.category === 'model' || option.id === 'model'),
   )
   if (modelIndex < 0) {
-    return [...liveConfig, configModelOption]
+    const fallbackValue =
+      typeof configModelOption.value === 'string' &&
+      configChoices.some((choice) => choice.value === configModelOption.value)
+        ? configModelOption.value
+        : configChoices[0]!.value
+    return [...liveConfig, { ...configModelOption, value: fallbackValue, choices: configChoices }]
   }
 
   const liveModel = liveConfig[modelIndex]!
   const configByValue = new Map<string, ConfigChoice>()
-  for (const choice of configModelOption.choices) {
+  const configByGroupAndId = new Map<string, ConfigChoice>()
+  for (const choice of configChoices) {
     configByValue.set(choice.value, choice)
+    if (choice.group) {
+      configByGroupAndId.set(`${choice.group.trim().toLowerCase()}\0${choice.value}`, choice)
+    }
   }
 
   const seen = new Set<string>()
+  const matchedConfigChoices = new Set<ConfigChoice>()
   const mergedChoices: ConfigChoice[] = []
   for (const choice of liveModel.choices ?? []) {
     if (seen.has(choice.value)) continue
     seen.add(choice.value)
-    const fromConfig = configByValue.get(choice.value)
+    const parts = customProviderModelParts(choice.value)
+    const fromConfig =
+      configByValue.get(choice.value) ??
+      (parts ? configByGroupAndId.get(`${parts.group}\0${parts.id}`) : undefined)
+    if (fromConfig) matchedConfigChoices.add(fromConfig)
     mergedChoices.push({
       ...choice,
       name:
@@ -594,8 +646,8 @@ export function mergeHermesModelConfig(
           : {}),
     })
   }
-  for (const choice of configModelOption.choices) {
-    if (seen.has(choice.value)) continue
+  for (const choice of configChoices) {
+    if (seen.has(choice.value) || matchedConfigChoices.has(choice)) continue
     seen.add(choice.value)
     mergedChoices.push(choice)
   }
@@ -603,7 +655,8 @@ export function mergeHermesModelConfig(
   const liveValue =
     typeof liveModel.value === 'string' && liveModel.value.trim() !== ''
       ? liveModel.value
-      : typeof configModelOption.value === 'string'
+      : typeof configModelOption.value === 'string' &&
+          mergedChoices.some((choice) => choice.value === configModelOption.value)
         ? configModelOption.value
         : (mergedChoices[0]?.value ?? '')
 

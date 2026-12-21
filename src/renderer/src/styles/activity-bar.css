@@ -399,8 +399,15 @@
 }
 .kettu-ab-view:hover > .kettu-ab-view__head .kettu-ab-view__tools,
 .kettu-ab-view:focus-within > .kettu-ab-view__head .kettu-ab-view__tools,
-.kettu-ab-view[data-hot] > .kettu-ab-view__head .kettu-ab-view__tools {
+.kettu-ab-view[data-hot] > .kettu-ab-view__head .kettu-ab-view__tools,
+.kettu-ab-view__tools:has(.kettu-projects-view[data-active]) {
   opacity: 1;
+}
+.kettu-ab-view:not(:hover):not(:focus-within):not([data-hot])
+  > .kettu-ab-view__head
+  .kettu-ab-view__tools:has(.kettu-projects-view[data-active])
+  > :not(.kettu-projects-view[data-active]) {
+  display: none;
 }
 .kettu-ab-view:hover > .kettu-ab-view__head .kettu-ab-view__sum,
 .kettu-ab-view:focus-within > .kettu-ab-view__head .kettu-ab-view__sum,
@@ -431,6 +438,19 @@
 .kettu-ab-tool[data-on] {
   background: var(--hover);
   color: var(--ink);
+}
+.kettu-ab-tool.kettu-projects-view {
+  margin: 0;
+  opacity: 1;
+}
+.kettu-ab-tool.kettu-projects-view[data-active] {
+  background: var(--control-on-tint);
+  color: var(--control-on);
+}
+.kettu-ab-tool.kettu-projects-view[data-active]:hover,
+.kettu-ab-tool.kettu-projects-view[data-active][aria-expanded='true'] {
+  background: color-mix(in srgb, var(--control-on) 14%, transparent);
+  color: var(--control-on);
 }
 .kettu-ab-dens {
   display: inline-flex;

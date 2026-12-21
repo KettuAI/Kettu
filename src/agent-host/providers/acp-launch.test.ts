@@ -2021,6 +2021,7 @@ describe('hermes', () => {
         key_env: variable,
         transport: 'chat_completions',
         default_model: 'vendor/model-v1.5:free',
+        discover_models: false,
         models: { 'vendor/model-v1.5:free': {}, 'example-model': {}, 'other-model': {} },
         extra_headers: { 'X-Tenant': 'acme' },
       },
@@ -2168,5 +2169,43 @@ describe('hermes', () => {
 
     expect(built.env[variable]).toBe('local-no-key')
     expect(built.env.NO_PROXY).toContain('127.0.0.1')
+  })
+
+  it('pins discover_models false and writes per-model reasoning_efforts filtered to Hermes wire levels', () => {
+    const built = launch('hermes', 'chat', {
+      model: 'gemini-4-hydrogen',
+      modelIds: ['gemini-4-hydrogen', 'gemini-helium', 'plain-model'],
+      efforts: ['low', 'medium', 'high', 'ultra'],
+      modelEfforts: {
+        'gemini-4-hydrogen': ['low', 'medium', 'high', 'ultra', 'low'],
+        'gemini-helium': ['none'],
+      },
+    })
+    const settings = config(built)
+
+    expect(settings.providers.kettu).toMatchObject({
+      discover_models: false,
+      models: {
+        'gemini-4-hydrogen': { reasoning_efforts: ['low', 'medium', 'high'] },
+        'gemini-helium': { reasoning_efforts: ['none'] },
+        'plain-model': {},
+      },
+    })
+
+    // Falls back to `efforts` for the active model when `modelEfforts` is omitted.
+    const single = config(
+      launch('hermes', 'responses', {
+        model: 'gpt-5.2',
+        modelIds: ['gpt-5.2', 'gpt-5.2-mini'],
+        efforts: ['low', 'medium', 'high', 'xhigh'],
+      }),
+    )
+    expect(single.providers.kettu).toMatchObject({
+      discover_models: false,
+      models: {
+        'gpt-5.2': { reasoning_efforts: ['low', 'medium', 'high', 'xhigh'] },
+        'gpt-5.2-mini': {},
+      },
+    })
   })
 })

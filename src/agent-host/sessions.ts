@@ -16421,13 +16421,21 @@ export class SessionManager {
     config: AgentProvidersConfig,
     meta?: AgentProvidersChangeMeta,
   ): void {
-    if (harnessOf(agentId) !== 'claude-code') return
+    this.deps.options?.purgeSyntheticModels(agentId)
+    const defaultSelectionOnly = meta?.defaultSelectionOnly === true
+    if (harnessOf(agentId) !== 'claude-code') {
+      if (meta?.providerDefinitionChanged === true) {
+        void this.dropPreparedFor(agentId, (live) => live.record.provider !== undefined)
+      } else if (!defaultSelectionOnly) {
+        void this.dropPreparedFor(agentId)
+      }
+      return
+    }
     if (meta?.providerDefinitionChanged === true) {
       // A bound provider definition changed: drop only prepared sessions using a custom provider.
       void this.dropPreparedFor(agentId, (live) => live.record.provider !== undefined)
       return
     }
-    const defaultSelectionOnly = meta?.defaultSelectionOnly === true
     const shouldClear = config.bindings.length === 0 || !this.shouldIsolateOfficialClaude(agentId)
     if (!shouldClear) {
       if (!defaultSelectionOnly) {
@@ -18453,7 +18461,12 @@ export class SessionManager {
       ? this.syncProviderModelFromConfig(live, live.thread.session.config)
       : null
     if (hadConfigPatch && live.saved) this.persist(live)
-    if (hadConfigPatch && live.record.origin !== 'subagent' && !live.pendingModelSwitch) {
+    if (
+      hadConfigPatch &&
+      live.record.origin !== 'subagent' &&
+      !live.pendingModelSwitch &&
+      !live.record.provider
+    ) {
       const model = live.thread.session.config.find((option) => option.category === 'model')
       if (model?.type === 'select' && model.choices && model.choices.length > 0) {
         this.deps.options?.opened(live.record.agentId, live.thread.session.config)
@@ -21381,17 +21394,18 @@ export class SessionManager {
     const own = setup.config
     const cacheConfig = attach.fullAccess ? this.defaultConfigForCache(agentId, own, cached) : own
     const poisonedAgyNew = isPoisonedAgySetup(runtime, setup)
-    const replaced = poisonedAgyNew
-      ? []
-      : (this.deps.options?.started(
-          agentId,
-          cacheConfig,
-          pathKey(live.record.projectPath, this.deps.platform),
-          setup.modelLevels,
-          setup.modelSpeeds,
-          live.prepared?.externalConfigChanged ? { externalConfigChanged: true } : undefined,
-        ) ?? [])
-    if (own.length > 0 && !poisonedAgyNew) {
+    const replaced =
+      poisonedAgyNew || live.record.provider !== undefined
+        ? []
+        : (this.deps.options?.started(
+            agentId,
+            cacheConfig,
+            pathKey(live.record.projectPath, this.deps.platform),
+            setup.modelLevels,
+            setup.modelSpeeds,
+            live.prepared?.externalConfigChanged ? { externalConfigChanged: true } : undefined,
+          ) ?? [])
+    if (own.length > 0 && !poisonedAgyNew && live.record.provider === undefined) {
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
     }
     for (const { option, wanted, rememberedId } of replaced) {
@@ -21926,17 +21940,18 @@ export class SessionManager {
           })
         : own
     const poisonedAgyNew = isPoisonedAgySetup(runtime, setup)
-    const replaced = poisonedAgyNew
-      ? []
-      : (this.deps.options?.started(
-          agentId,
-          cacheConfig,
-          pathKey(live.record.projectPath, this.deps.platform),
-          setup.modelLevels,
-          setup.modelSpeeds,
-          live.prepared?.externalConfigChanged ? { externalConfigChanged: true } : undefined,
-        ) ?? [])
-    if (own.length > 0 && !poisonedAgyNew)
+    const replaced =
+      poisonedAgyNew || live.record.provider !== undefined
+        ? []
+        : (this.deps.options?.started(
+            agentId,
+            cacheConfig,
+            pathKey(live.record.projectPath, this.deps.platform),
+            setup.modelLevels,
+            setup.modelSpeeds,
+            live.prepared?.externalConfigChanged ? { externalConfigChanged: true } : undefined,
+          ) ?? [])
+    if (own.length > 0 && !poisonedAgyNew && live.record.provider === undefined)
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
     this.update(live, {
       acpSessionId: setup.sessionId,
@@ -22722,17 +22737,18 @@ export class SessionManager {
           })
         : own
     const poisonedAgyNew = isPoisonedAgySetup(runtime, setup)
-    const replaced = poisonedAgyNew
-      ? []
-      : (this.deps.options?.started(
-          agentId,
-          cacheConfig,
-          pathKey(live.record.projectPath, this.deps.platform),
-          setup.modelLevels,
-          setup.modelSpeeds,
-          live.externalConfigChanged ? { externalConfigChanged: true } : undefined,
-        ) ?? [])
-    if (own.length > 0 && !poisonedAgyNew)
+    const replaced =
+      poisonedAgyNew || live.record.provider !== undefined
+        ? []
+        : (this.deps.options?.started(
+            agentId,
+            cacheConfig,
+            pathKey(live.record.projectPath, this.deps.platform),
+            setup.modelLevels,
+            setup.modelSpeeds,
+            live.externalConfigChanged ? { externalConfigChanged: true } : undefined,
+          ) ?? [])
+    if (own.length > 0 && !poisonedAgyNew && live.record.provider === undefined)
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
     // A remembered value that a later change outside Kettu replaced is not set again.
     // Workflow step sessions and tool-dispatched sessions carry explicit picks rather than
@@ -23177,7 +23193,12 @@ export class SessionManager {
           value === asked &&
           this.deps.options?.rememberedOf(agentId)[option.id] !== value
         ) {
-          this.deps.options?.chose(agentId, option, value, config)
+          this.deps.options?.chose(
+            agentId,
+            option,
+            value,
+            this.configForOptionRemember(live, config),
+          )
         }
         continue
       }
@@ -23256,8 +23277,8 @@ export class SessionManager {
           }
         }
         if (canRemember(id) && !mapped && value === asked) {
-          this.deps.options?.chose(agentId, option, value, next)
-        } else if (!restore) this.deps.options?.seen(agentId, next)
+          this.deps.options?.chose(agentId, option, value, this.configForOptionRemember(live, next))
+        } else if (!restore && !live.record.provider) this.deps.options?.seen(agentId, next)
       } catch (error) {
         this.deps.diagnostics.log(
           'warn',
@@ -25250,6 +25271,7 @@ export class SessionManager {
 
   /** Whether a manual `setConfigOption` on `live` should persist to `AgentOptionsStore.remembered`. */
   private shouldRememberOption(live: Live, option: ConfigOption): boolean {
+    if (live.record.provider !== undefined && option.category === 'model') return false
     if (option.category !== 'mode') return true
     return (
       live.routineScope === null &&
@@ -25257,6 +25279,12 @@ export class SessionManager {
       live.record.origin !== 'task' &&
       live.record.origin !== 'bot_work'
     )
+  }
+
+  /** Strips provider-session model entries when recording non-model remembered choices. */
+  private configForOptionRemember(live: Live, config: readonly ConfigOption[]): ConfigOption[] {
+    if (live.record.provider === undefined) return [...config]
+    return config.filter((option) => option.category !== 'model')
   }
 
   private allowsAgentFullAccess(agentId: AgentId): boolean {
@@ -26728,22 +26756,24 @@ export class SessionManager {
           this.attach(live, runtime.connection)
           this.attachedOn(live, setup.harnessVersion, false)
           live.sessionDirty = true
-          const cachedForRebuild = this.deps.options?.get(agentId)?.config ?? []
-          const rebuildCacheConfig =
-            attach.fullAccess || attach.initialMode !== undefined
-              ? this.defaultConfigForCache(agentId, setup.config, cachedForRebuild, {
-                  explicitMode: attach.initialMode !== undefined,
-                })
-              : setup.config
-          this.deps.options?.started(
-            agentId,
-            rebuildCacheConfig,
-            pathKey(live.record.projectPath, this.deps.platform),
-            setup.modelLevels,
-            setup.modelSpeeds,
-          )
-          if (setup.config.length > 0) {
-            void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
+          if (live.record.provider === undefined) {
+            const cachedForRebuild = this.deps.options?.get(agentId)?.config ?? []
+            const rebuildCacheConfig =
+              attach.fullAccess || attach.initialMode !== undefined
+                ? this.defaultConfigForCache(agentId, setup.config, cachedForRebuild, {
+                    explicitMode: attach.initialMode !== undefined,
+                  })
+                : setup.config
+            this.deps.options?.started(
+              agentId,
+              rebuildCacheConfig,
+              pathKey(live.record.projectPath, this.deps.platform),
+              setup.modelLevels,
+              setup.modelSpeeds,
+            )
+            if (setup.config.length > 0) {
+              void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
+            }
           }
           this.update(live, {
             acpSessionId: setup.sessionId,
@@ -28285,7 +28315,7 @@ export class SessionManager {
         connection,
         acpSessionId: record.acpSessionId,
       })
-      if (!poisonedAgyRenew) {
+      if (!poisonedAgyRenew && record.provider === undefined) {
         const cachedForRenew = this.deps.options?.get(record.agentId)?.config ?? []
         const renewCacheConfig =
           attach.fullAccess || attach.initialMode !== undefined || attach.initialModel !== undefined
@@ -28399,6 +28429,7 @@ export class SessionManager {
           }
           if (
             takeover &&
+            record.provider === undefined &&
             !this.isDegradedAgyConfig(record.agentId, config, {
               provider: record.provider,
               connection,
@@ -29497,7 +29528,9 @@ export class SessionManager {
       provider: live.record.provider ? { ...live.record.provider } : null,
     })
     if (live.saved) this.persist(live)
-    this.deps.options?.opened(agentId, config, modelLevels, modelSpeeds)
+    if (live.record.provider === undefined) {
+      this.deps.options?.opened(agentId, config, modelLevels, modelSpeeds)
+    }
   }
 
   /** Attaches a closed session for something only its agent can do, such as a setting or a fork. */
@@ -30634,7 +30667,9 @@ export class SessionManager {
     }
     if (live.userTurn) {
       this.deps.onUserPrompt?.(live.id)
-      this.deps.options?.used(live.record.agentId, live.thread.session.config)
+      if (live.record.provider === undefined) {
+        this.deps.options?.used(live.record.agentId, live.thread.session.config)
+      }
     }
     const now = this.now()
     const entryId = this.addPrompt(
@@ -31230,7 +31265,12 @@ export class SessionManager {
             if (live.saved) this.persist(live)
             this.touch(live.id)
             if (pendingModel.remember && this.shouldRememberOption(live, option)) {
-              this.deps.options?.chose(live.record.agentId, option, pendingModel.value, nextConfig)
+              this.deps.options?.chose(
+                live.record.agentId,
+                option,
+                pendingModel.value,
+                this.configForOptionRemember(live, nextConfig),
+              )
             }
           }
         }
@@ -45497,7 +45537,12 @@ export class SessionManager {
         if (live.saved) this.persist(live)
         this.touch(live.id)
         if (opts.remember && this.shouldRememberOption(live, option)) {
-          this.deps.options?.chose(live.record.agentId, option, value, next)
+          this.deps.options?.chose(
+            live.record.agentId,
+            option,
+            value,
+            this.configForOptionRemember(live, next),
+          )
         }
         return
       }
@@ -45541,7 +45586,12 @@ export class SessionManager {
         if (live.saved) await this.flushed(live)
         this.touch(live.id)
         if (opts.remember && this.shouldRememberOption(live, option)) {
-          this.deps.options?.chose(live.record.agentId, option, value, next)
+          this.deps.options?.chose(
+            live.record.agentId,
+            option,
+            value,
+            this.configForOptionRemember(live, next),
+          )
         }
         return
       }
@@ -45799,7 +45849,12 @@ export class SessionManager {
             if (live.saved) this.save(live)
           }
           if (opts.remember && this.shouldRememberOption(live, appliedOption)) {
-            this.deps.options?.chose(live.record.agentId, appliedOption, rememberedValue, next)
+            this.deps.options?.chose(
+              live.record.agentId,
+              appliedOption,
+              rememberedValue,
+              this.configForOptionRemember(live, next),
+            )
           }
         }
         // Keep persisted permissionPolicy synchronized when the user switches mode directly on a

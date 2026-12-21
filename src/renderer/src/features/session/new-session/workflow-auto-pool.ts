@@ -1,7 +1,11 @@
 import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { resolveAgentProviderState } from '@shared/agent-availability'
-import { decodeProviderModelChoice, encodeProviderModelChoice } from '@shared/agent-providers'
+import {
+  decodeProviderModelChoice,
+  encodeProviderModelChoice,
+  isKettuManagedModelChoice,
+} from '@shared/agent-providers'
 import type { AgentId } from '@shared/thread'
 import {
   canRunWorkflowSteps,
@@ -85,7 +89,7 @@ export function useAutoPoolCatalog(hostId: string | null): {
       const discovered: CandidateModelEntry[] = officialDisabled
         ? []
         : (modelOpt?.choices ?? [])
-            .filter((choice) => !choice.value.startsWith('kettu_'))
+            .filter((choice) => !isKettuManagedModelChoice(choice))
             .map((choice) => ({
               value: choice.value,
               name: choice.name || choice.value,

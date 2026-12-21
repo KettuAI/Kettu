@@ -6,6 +6,7 @@ import type { AgentOptions, AgentStatus } from '@shared/agent-host'
 import {
   decodeProviderModelChoice,
   encodeProviderModelChoice,
+  isKettuManagedModelChoice,
   providerEffortOptionId,
   providerModelEffortLevels,
   resolveProviderRoute,
@@ -123,7 +124,7 @@ export function workflowAgents(sources: WorkflowAgentSources): WorkflowAgent[] {
       const listedModels: WorkflowModel[] =
         !officialDisabled && model?.choices?.length
           ? model.choices
-              .filter((choice) => !choice.value.startsWith('kettu_'))
+              .filter((choice) => !isKettuManagedModelChoice(choice))
               .map((choice) => {
                 const tier = tiers[`${status.id}:${choice.value}`]
                 return {

@@ -3,6 +3,7 @@ import { harnessOf } from '@shared/agents'
 import {
   decodeProviderModelChoice,
   encodeProviderModelChoice,
+  isKettuManagedModelChoice,
   protocolsForModel,
   resolveProviderRoute,
   supportsModelProviders,
@@ -77,7 +78,7 @@ export function modelGroups(
 
   const option = options?.config.find((o) => o.category === 'model' && o.type === 'select')
   const rawOfficialChoices = (option?.choices ?? []).filter(
-    (choice) => choice.shownAs === undefined && !choice.value.startsWith('kettu_'),
+    (choice) => choice.shownAs === undefined && !isKettuManagedModelChoice(choice),
   )
   const officialReads =
     rawOfficialChoices.length > 0 ? modelLists(rawOfficialChoices, undefined).all : undefined
