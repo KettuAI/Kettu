@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
 import { Readable, Writable } from 'node:stream'
+import type { ToolCallUpdate as V1ToolCallUpdate } from '@agentclientprotocol/sdk/unstable'
 import {
   client,
   ContentBlock,
@@ -131,6 +132,7 @@ import {
 import { agyStore, agyStoreFile, agyStoreFileInGeminiDir } from '../agy-subagents'
 import { AgyStreamRetryWatcher, type ModelRetryEffect } from '../agy-stream-retry'
 import { AgySystemMessageStripper, stripAgySystemMessage } from '../agy-system-message'
+import { fromAgy, unwrapAgyMcpTool } from '../agy-tools'
 import { addModels } from '../agy-steering'
 import {
   AGY_APP_DATA_DIR_FLAG,
@@ -569,6 +571,8 @@ export class AcpV2Connection implements AgentConnection {
   private readonly agyPoisonedSessions = new Set<string>()
   /** Working directory of each agy session for disk-based skill tagging. */
   private readonly agySkillCwds = new Map<string, string>()
+  /** Configured MCP server names per agy session for accurate `mcp_<server>_<tool>` splitting. */
+  private readonly agyMcpServers = new Map<string, readonly string[]>()
   /** Skill names discovered on disk per agy working directory, to tag skills as stackable. */
   private readonly agySkillNames = new Map<
     string,
@@ -734,7 +738,28 @@ export class AcpV2Connection implements AgentConnection {
           baseContext.platform !== undefined || this.hooks.platform === undefined
             ? baseContext
             : { ...baseContext, platform: this.hooks.platform }
-        const mapped = mapV2PermissionRequest(ctx.params, context, {
+        let permissionParams = ctx.params
+        if (
+          this.agy &&
+          ctx.params.subject &&
+          RequestPermissionSubject.isToolCall(ctx.params.subject)
+        ) {
+          const shapedTool = fromAgy(
+            unwrapAgyMcpTool(
+              ctx.params.subject.toolCall as unknown as V1ToolCallUpdate,
+              context.scope,
+            ),
+            this.agyMcpServersFor(ctx.params.sessionId),
+          )
+          permissionParams = {
+            ...ctx.params,
+            subject: {
+              ...ctx.params.subject,
+              toolCall: shapedTool as unknown as typeof ctx.params.subject.toolCall,
+            },
+          }
+        }
+        const mapped = mapV2PermissionRequest(permissionParams, context, {
           sessionId: ctx.params.sessionId,
           terminals: this.terminals,
           echoedUserMessages: run.echoedUserMessages,
@@ -1099,6 +1124,16 @@ export class AcpV2Connection implements AgentConnection {
       ) {
         run.agyTurnNotice = null
       }
+    }
+    if (this.agy && SessionUpdate.isToolCallUpdate(effectiveUpdate)) {
+      const shaped = fromAgy(
+        unwrapAgyMcpTool(effectiveUpdate as unknown as V1ToolCallUpdate, context.scope),
+        this.agyMcpServersFor(sessionId),
+      ) as unknown as typeof effectiveUpdate
+      if (typeof shaped.title === 'string' && shaped.title !== '') {
+        run.toolTitles.set(shaped.toolCallId, shaped.title)
+      }
+      effectiveUpdate = shaped
     }
     const cwd = this.agy ? this.agySkillCwdOf(sessionId) : undefined
     const skills = cwd ? this.agySkillsForCwd(cwd) : undefined
@@ -1719,6 +1754,7 @@ export class AcpV2Connection implements AgentConnection {
     this.agySystemStrippers.delete(sessionId)
     this.sessionProcesses.delete(sessionId)
     this.agySkillCwds.delete(sessionId)
+    this.agyMcpServers.delete(sessionId)
     this.agyRawCommands.delete(sessionId)
     this.codebuddyUnsyncedModels.delete(sessionId)
     this.codebuddySyncedModels.delete(sessionId)
@@ -1762,6 +1798,7 @@ export class AcpV2Connection implements AgentConnection {
     this.modeOptionIds.clear()
     this.sessionProcesses.clear()
     this.agySkillCwds.clear()
+    this.agyMcpServers.clear()
     this.agySkillNames.clear()
     this.agySkillScans.clear()
     this.agyRawCommands.clear()
@@ -2426,6 +2463,23 @@ export class AcpV2Connection implements AgentConnection {
     return { additionalDirectories: [...options.additionalDirectories] }
   }
 
+  private agyMcpServersFor(sessionId: string): readonly string[] | undefined {
+    const direct = this.agyMcpServers.get(sessionId)
+    if (direct) return direct
+    const root = this.rootOf(sessionId)
+    return root !== sessionId ? this.agyMcpServers.get(root) : undefined
+  }
+
+  private rememberAgyMcpServers(
+    sessionId: string,
+    servers: readonly McpServer[] | undefined,
+  ): void {
+    if (!this.agy) return
+    const names = [...new Set((servers ?? []).map((s) => s.name).filter(Boolean))]
+    if (names.length > 0) this.agyMcpServers.set(sessionId, names)
+    else this.agyMcpServers.delete(sessionId)
+  }
+
   private agySkillCwdOf(sessionId: string): string | undefined {
     let id: string | undefined = sessionId
     const seen = new Set<string>()
@@ -2615,6 +2669,7 @@ export class AcpV2Connection implements AgentConnection {
       ),
     )
     this.recordSessionProcess(response.sessionId, response._meta)
+    this.rememberAgyMcpServers(response.sessionId, options.mcpServers)
     if (options.hidden) {
       this.hiddenCwds.set(response.sessionId, cwd)
       if (!this.hiddenSessions) this.unprompted.add(response.sessionId)
@@ -2664,7 +2719,10 @@ export class AcpV2Connection implements AgentConnection {
     const run = this.runOf(sessionId)
     run.replay = { expected: true, sawComplete: false }
     const hadSkillCwd = this.agySkillCwds.has(sessionId)
-    if (this.agy) this.agySkillCwds.set(sessionId, cwd)
+    if (this.agy) {
+      this.agySkillCwds.set(sessionId, cwd)
+      this.rememberAgyMcpServers(sessionId, options.mcpServers)
+    }
     const skillScan = this.agy ? this.ensureAgySkills(cwd) : null
     let response
     try {
@@ -2683,7 +2741,10 @@ export class AcpV2Connection implements AgentConnection {
         ),
       )
     } catch (error) {
-      if (!hadSkillCwd) this.agySkillCwds.delete(sessionId)
+      if (!hadSkillCwd) {
+        this.agySkillCwds.delete(sessionId)
+        this.agyMcpServers.delete(sessionId)
+      }
       throw error
     } finally {
       this.finishAgySystem(sessionId, this.targets.get(sessionId), 'replay')
@@ -2722,7 +2783,10 @@ export class AcpV2Connection implements AgentConnection {
     const servers = v2McpServers(options.mcpServers, this.mcpSupport)
     this.clearChildrenOf(sessionId)
     const hadSkillCwd = this.agySkillCwds.has(sessionId)
-    if (this.agy) this.agySkillCwds.set(sessionId, cwd)
+    if (this.agy) {
+      this.agySkillCwds.set(sessionId, cwd)
+      this.rememberAgyMcpServers(sessionId, options.mcpServers)
+    }
     const skillScan = this.agy ? this.ensureAgySkills(cwd) : null
     let response
     try {
@@ -2740,7 +2804,10 @@ export class AcpV2Connection implements AgentConnection {
         ),
       )
     } catch (error) {
-      if (!hadSkillCwd) this.agySkillCwds.delete(sessionId)
+      if (!hadSkillCwd) {
+        this.agySkillCwds.delete(sessionId)
+        this.agyMcpServers.delete(sessionId)
+      }
       throw error
     }
     this.recordSessionProcess(sessionId, response._meta)
@@ -2859,6 +2926,7 @@ export class AcpV2Connection implements AgentConnection {
       }
     }
     this.recordSessionProcess(response.sessionId, response._meta)
+    this.rememberAgyMcpServers(response.sessionId, options.mcpServers)
     if (options.hidden) this.hiddenCwds.set(response.sessionId, cwd)
     if (this.agy) {
       if (options.hidden) {
@@ -2992,6 +3060,7 @@ export class AcpV2Connection implements AgentConnection {
     this.agySystemStrippers.delete(sessionId)
     this.sessionProcesses.delete(sessionId)
     this.agySkillCwds.delete(sessionId)
+    this.agyMcpServers.delete(sessionId)
     this.agyRawCommands.delete(sessionId)
     this.unprompted.delete(sessionId)
     this.agyHidden.delete(sessionId)
