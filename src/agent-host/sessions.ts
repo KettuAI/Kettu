@@ -4821,25 +4821,63 @@ export class SessionManager {
     return { byProject, noProject }
   }
 
+  /** Finds the canonical project for `folderPath`, preferring primary path over extra folders. */
+  private findProjectByPath(
+    folderPath: string,
+  ):
+    | { path: string; name: string; folders?: readonly string[]; archivedAt?: number | null }
+    | undefined {
+    const { projects, platform } = this.deps
+    if (typeof projects.find === 'function') return projects.find(folderPath)
+    const list = projects.list()
+    return (
+      list.find((p) => samePath(p.path, folderPath, platform)) ??
+      list.find((p) => p.folders?.some((f) => samePath(f, folderPath, platform)))
+    )
+  }
+
   /** Resolves the owning project for a non-scratch session record, matching renderer ownership rules. */
   private owningProjectOf(
     record: Pick<SessionRecord, 'projectPath' | 'projectOwner' | 'scratch'>,
-  ): { path: string; name: string } | undefined {
+  ):
+    | { path: string; name: string; folders?: readonly string[]; archivedAt?: number | null }
+    | undefined {
     if (this.isScratchRecord(record)) return undefined
     const { projects, platform } = this.deps
-    if (typeof projects.find === 'function') {
-      return (
-        projects.find(record.projectPath) ??
-        (record.projectOwner !== undefined ? projects.findPrimary(record.projectOwner) : undefined)
-      )
+    const hasFindPrimary = typeof projects.findPrimary === 'function'
+    const hasFind = typeof projects.find === 'function'
+    if (hasFindPrimary || hasFind) {
+      const primary = hasFindPrimary ? projects.findPrimary(record.projectPath) : undefined
+      if (primary) return primary
+      const explicitOwner =
+        hasFindPrimary && record.projectOwner !== undefined
+          ? projects.findPrimary(record.projectOwner)
+          : undefined
+      if (
+        explicitOwner &&
+        explicitOwner.folders?.some((f) => samePath(f, record.projectPath, platform))
+      ) {
+        return explicitOwner
+      }
+      const folderOwner = hasFind ? projects.find(record.projectPath) : undefined
+      return folderOwner ?? explicitOwner
     }
     const list = projects.list()
-    return (
-      list.find((p) => samePath(p.path, record.projectPath, platform)) ??
-      list.find((p) => p.folders?.some((f) => samePath(f, record.projectPath, platform))) ??
-      (record.projectOwner !== undefined
+    const primary = list.find((p) => samePath(p.path, record.projectPath, platform))
+    if (primary) return primary
+    const explicitOwner =
+      record.projectOwner !== undefined
         ? list.find((p) => samePath(p.path, record.projectOwner!, platform))
-        : undefined)
+        : undefined
+    if (
+      explicitOwner &&
+      explicitOwner.folders?.some((f) => samePath(f, record.projectPath, platform))
+    ) {
+      return explicitOwner
+    }
+    return (
+      list.find((p) => p.folders?.some((f) => samePath(f, record.projectPath, platform))) ??
+      explicitOwner
     )
   }
 
@@ -4899,16 +4937,7 @@ export class SessionManager {
     if (params.projectPath === null) {
       projectFilterKey = null
     } else if (params.projectPath !== undefined) {
-      const owner =
-        typeof this.deps.projects.find === 'function'
-          ? this.deps.projects.find(params.projectPath)
-          : this.deps.projects
-              .list()
-              .find(
-                (p) =>
-                  samePath(p.path, params.projectPath!, platform) ||
-                  (p.folders?.some((f) => samePath(f, params.projectPath!, platform)) ?? false),
-              )
+      const owner = this.findProjectByPath(params.projectPath)
       projectFilterKey = pathKey(owner?.path ?? params.projectPath, platform)
     }
 
@@ -5471,18 +5500,8 @@ export class SessionManager {
   /** Primary path of the project that owns `projectPath` when it is an additional source folder. */
   private projectOwnerOf(projectPath: string): string | undefined {
     if (this.deps.scratch.contains(projectPath)) return undefined
-    const { projects, platform } = this.deps
-    const project =
-      typeof projects.find === 'function'
-        ? projects.find(projectPath)
-        : projects
-            .list()
-            .find(
-              (item) =>
-                samePath(item.path, projectPath, platform) ||
-                (item.folders?.some((folder) => samePath(folder, projectPath, platform)) ?? false),
-            )
-    if (!project || samePath(project.path, projectPath, platform)) return undefined
+    const project = this.findProjectByPath(projectPath)
+    if (!project || samePath(project.path, projectPath, this.deps.platform)) return undefined
     return project.path
   }
 
@@ -17030,6 +17049,8 @@ export class SessionManager {
       if (!projectByKey.has(mainKey)) {
         projectByKey.set(mainKey, { path: project.path, name: project.name })
       }
+    }
+    for (const project of projects) {
       for (const extra of project.folders ?? []) {
         const extraKey = pathKey(extra, platform)
         if (!projectByKey.has(extraKey)) {
@@ -50474,25 +50495,8 @@ export class SessionManager {
   private isProjectArchived(
     record: Pick<SessionRecord, 'projectPath' | 'projectOwner' | 'scratch'>,
   ): boolean {
-    const { projectPath } = record
     if (this.isScratchRecord(record)) return false
-    const { projects, platform } = this.deps
-    if (typeof projects.find === 'function') {
-      const owner =
-        projects.find(projectPath) ??
-        (record.projectOwner !== undefined ? projects.findPrimary(record.projectOwner) : undefined)
-      return owner?.archivedAt != null
-    }
-    const owner = projects
-      .list()
-      .find(
-        (project) =>
-          samePath(project.path, projectPath, platform) ||
-          (project.folders?.some((folder) => samePath(folder, projectPath, platform)) ?? false) ||
-          (record.projectOwner !== undefined &&
-            samePath(project.path, record.projectOwner, platform)),
-      )
-    return owner?.archivedAt != null
+    return this.owningProjectOf(record)?.archivedAt != null
   }
 
   /**
@@ -51412,9 +51416,18 @@ export class SessionManager {
     const { projectPath } = record
     const { projects, platform } = this.deps
     if (typeof projects.find === 'function') {
+      const hasFindPrimary = typeof projects.findPrimary === 'function'
+      const explicitOwner =
+        hasFindPrimary && record.projectOwner !== undefined
+          ? projects.findPrimary(record.projectOwner)
+          : undefined
       const owner =
+        (hasFindPrimary ? projects.findPrimary(projectPath) : undefined) ??
+        (explicitOwner?.folders?.some((folder) => samePath(folder, projectPath, platform))
+          ? explicitOwner
+          : undefined) ??
         projects.find(projectPath) ??
-        (record.projectOwner !== undefined ? projects.findPrimary(record.projectOwner) : undefined)
+        explicitOwner
       // Never auto-register a Bot workspace or extra folder as a sidebar project on unarchive.
       const isBotNonProject =
         record.origin === 'bot_work' || (record.origin === 'routine' && record.bot !== undefined)
@@ -51428,15 +51441,7 @@ export class SessionManager {
         projects.unarchive(owner)
       }
     } else {
-      const listed = projects
-        .list()
-        .some(
-          (project) =>
-            samePath(project.path, projectPath, platform) ||
-            (project.folders?.some((folder) => samePath(folder, projectPath, platform)) ?? false) ||
-            (record.projectOwner !== undefined &&
-              samePath(project.path, record.projectOwner, platform)),
-        )
+      const listed = this.owningProjectOf(record) !== undefined
       if (
         !listed &&
         !this.isScratchRecord(record) &&
@@ -52361,6 +52366,34 @@ export class SessionManager {
     this.removeThreads([...ids])
   }
 
+  /** Whether a session belongs to the project rooted at `projectPath` under primary-path precedence. */
+  private sessionBelongsToProjectRoot(
+    item: {
+      projectPath: string
+      projectOwner?: string | null
+      scratch?: boolean
+    },
+    primaryKey: string,
+    fallbackKeys: ReadonlySet<string>,
+  ): boolean {
+    if (item.scratch === true || this.isScratchRecord({ projectPath: item.projectPath })) {
+      return false
+    }
+    const owner = this.owningProjectOf({
+      projectPath: item.projectPath,
+      ...(item.projectOwner ? { projectOwner: item.projectOwner } : {}),
+    })
+    if (owner) {
+      return pathKey(owner.path, this.deps.platform) === primaryKey
+    }
+    return (
+      fallbackKeys.has(pathKey(item.projectPath, this.deps.platform)) ||
+      (item.projectOwner !== undefined &&
+        item.projectOwner !== null &&
+        pathKey(item.projectOwner, this.deps.platform) === primaryKey)
+    )
+  }
+
   /**
    * Stops live and prepared sessions belonging to a project while keeping its session index,
    * thread history, and per-session archive state intact.
@@ -52375,12 +52408,7 @@ export class SessionManager {
       projectPath: string
       projectOwner?: string | null
       scratch?: boolean
-    }): boolean =>
-      item.scratch !== true &&
-      (keys.has(pathKey(item.projectPath, this.deps.platform)) ||
-        (item.projectOwner !== undefined &&
-          item.projectOwner !== null &&
-          pathKey(item.projectOwner, this.deps.platform) === primaryKey))
+    }): boolean => this.sessionBelongsToProjectRoot(item, primaryKey, keys)
     await Promise.all(
       [...this.live.values()]
         .filter((l) => l.prepared && belongs(l.record))
@@ -52413,12 +52441,7 @@ export class SessionManager {
       projectPath: string
       projectOwner?: string | null
       scratch?: boolean
-    }): boolean =>
-      item.scratch !== true &&
-      (keys.has(pathKey(item.projectPath, this.deps.platform)) ||
-        (item.projectOwner !== undefined &&
-          item.projectOwner !== null &&
-          pathKey(item.projectOwner, this.deps.platform) === primaryKey))
+    }): boolean => this.sessionBelongsToProjectRoot(item, primaryKey, keys)
     const resolveRoot = (record: SessionRecord): SessionRecord => {
       let current = record
       const visited = new Set<string>([current.id])

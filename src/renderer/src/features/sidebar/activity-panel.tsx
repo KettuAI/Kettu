@@ -28,6 +28,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { PinnedSessionSortMode, Project, ProjectGroup } from '@shared/agent-host'
+import { getProjectOwnershipIndex, normalizeProjectPathKey } from '@shared/project-ownership'
 import { projectGroupCollapseKey } from '@shared/project-groups'
 import { isGloballyPinned } from '@shared/session-pin'
 import {
@@ -87,7 +88,6 @@ import {
   noProjectKey,
   noProjectPinned,
   pinnedFolders,
-  projectFolders,
   useProjectsStore,
 } from '@renderer/stores/projects'
 import { useRoutinesStore } from '@renderer/stores/routines'
@@ -101,7 +101,7 @@ import {
   useSessionsStore,
 } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { listedTasks, pinnedTasks, useTasksStore } from '@renderer/stores/tasks'
+import { pinnedTasks, useTasksStore } from '@renderer/stores/tasks'
 import {
   isBotsGroupOpen,
   isGlobalBotsGroupOpen,
@@ -776,14 +776,14 @@ function useTopPinnedSummary({
     ),
   )
 
-  const folderPaths = useMemo(
+  const pinnedProjectKeys = useMemo(
     () =>
       new Set(
-        folders.flatMap((folder) =>
-          folder.project && !(folder.hostId !== null && awaySet.has(folder.hostId))
-            ? projectFolders(folder.project)
-            : [],
-        ),
+        folders
+          .filter(
+            (folder) => folder.project && !(folder.hostId !== null && awaySet.has(folder.hostId)),
+          )
+          .map((folder) => normalizeProjectPathKey(folder.project!.path)),
       ),
     [folders, awaySet],
   )
@@ -835,10 +835,13 @@ function useTopPinnedSummary({
         if (task.status === 'running') running = true
       }
       if (!waiting || !running) {
+        const ownership = getProjectOwnershipIndex(allProjects)
         for (const summary of Object.values(s.byId)) {
           if (summary.archivedAt !== null) continue
           if (summary.origin === 'bot_main' || summary.origin === 'routine') continue
-          const inPinnedProject = !summary.scratch && folderPaths.has(summary.projectPath)
+          const owner = summary.scratch ? undefined : ownership.ownerForSession(summary)
+          const inPinnedProject =
+            owner !== undefined && pinnedProjectKeys.has(normalizeProjectPathKey(owner.path))
           const inPinnedScratch =
             summary.scratch && pinnedScratchHostSet.has(hostOfSession(summary))
           if (!inPinnedProject && !inPinnedScratch) continue
@@ -881,13 +884,13 @@ function useProjectsFoldedSignals({
 }): { hasWaiting: boolean; hasRunning: boolean } {
   const awaySet = useMemo(() => new Set(away), [away])
   const hostSet = useMemo(() => new Set(hosts), [hosts])
-  const scopedFolders = useMemo(() => {
+  const scopedProjectKeys = useMemo(() => {
     const out = new Set<string>()
     for (const project of projects) {
       if (!includePins && project.pinnedAt != null) continue
       const h = hostOfPath(project.path)
       if (!hostSet.has(h) || (h !== null && awaySet.has(h))) continue
-      for (const folder of projectFolders(project)) out.add(folder)
+      out.add(normalizeProjectPathKey(project.path))
     }
     return out
   }, [projects, includePins, hostSet, awaySet])
@@ -896,12 +899,16 @@ function useProjectsFoldedSignals({
   const taskSignals = useTasksStore(
     useShallow((s): [boolean, boolean] => {
       if (!active) return [false, false]
-      const list = listedTasks(s.summaries, [...scopedFolders])
+      const ownership = getProjectOwnershipIndex(allProjects)
       let waiting = false
       let running = false
-      for (const task of list) {
+      for (const task of Object.values(s.summaries)) {
+        if (task.pinnedAt || task.archivedAt) continue
+        const owner = ownership.ownerForPath(task.projectPath)
+        if (!owner || !scopedProjectKeys.has(normalizeProjectPathKey(owner.path))) continue
         if (task.status === 'running' && task.needsYou && !task.error) waiting = true
         if (task.status === 'running') running = true
+        if (waiting && running) break
       }
       return [waiting, running]
     }),
@@ -910,6 +917,7 @@ function useProjectsFoldedSignals({
   const sessionSignals = useSessionsStore(
     useShallow((s): [boolean, boolean] => {
       if (!active) return [false, false]
+      const ownership = getProjectOwnershipIndex(allProjects)
       let waiting = false
       let running = false
       for (const summary of Object.values(s.byId)) {
@@ -917,9 +925,10 @@ function useProjectsFoldedSignals({
         if (summary.origin === 'bot_main' || summary.origin === 'routine') continue
         const h = hostOfSession(summary)
         if (!hostSet.has(h) || (h !== null && awaySet.has(h))) continue
+        const owner = summary.scratch ? undefined : ownership.ownerForSession(summary)
         const inScope = summary.scratch
           ? includePins || !noProjectPinned(noProjects, h)
-          : scopedFolders.has(summary.projectPath)
+          : owner !== undefined && scopedProjectKeys.has(normalizeProjectPathKey(owner.path))
         if (!inScope) continue
         if (summary.status === 'awaiting_permission' || summary.permissionCount > 0) {
           waiting = true

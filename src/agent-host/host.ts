@@ -4190,7 +4190,10 @@ export class AgentHost {
       removeProject: async (projectPath) => {
         const record = this.projects.findPrimary(projectPath)
         if (!record) return false
-        await this.autofix.removeProject(record.path, record.folders)
+        const ownedExtraFolders = (record.folders ?? []).filter(
+          (folder) => this.projects.find(folder) === record,
+        )
+        await this.autofix.removeProject(record.path, ownedExtraFolders)
         this.projects.remove(record)
         this.options.send({ type: 'host:media-revoke', sessionId: null })
         return true
@@ -10653,7 +10656,10 @@ export class AgentHost {
       'projects.remove': async ({ path }) => {
         const record = projects.matchPrimary(path)
         await sessions.removeProject(record.path, record.folders)
-        await this.autofix.removeProject(record.path, record.folders)
+        const ownedExtraFolders = (record.folders ?? []).filter(
+          (folder) => projects.find(folder) === record,
+        )
+        await this.autofix.removeProject(record.path, ownedExtraFolders)
         projects.remove(record)
         this.options.send({ type: 'host:media-revoke', sessionId: null })
       },

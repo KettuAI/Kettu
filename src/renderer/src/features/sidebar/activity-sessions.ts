@@ -17,6 +17,7 @@ import {
   type BotView,
 } from '@shared/bots'
 import { canArchiveSession } from '@shared/session-archive'
+import { getProjectOwnershipIndex, type ProjectOwnershipIndex } from '@shared/project-ownership'
 import type { TaskSummary } from '@shared/workflow'
 import { projectNameHints } from '@renderer/features/session/project-names'
 import { taskRowStatus } from '@renderer/features/tasks/model'
@@ -144,8 +145,7 @@ function pathLeafName(path: string): string | null {
 }
 
 interface ProjectPathIndex {
-  byPrimaryPath: Map<string, Project>
-  byAnyPath: Map<string, Project>
+  ownership: ProjectOwnershipIndex<Project>
   visible: Project[]
   hints?: Map<string, string>
 }
@@ -156,22 +156,12 @@ function projectPathIndexOf(projects: readonly Project[]): ProjectPathIndex {
   let index = projectPathIndexes.get(projects)
   if (index) return index
 
-  const byPrimaryPath = new Map<string, Project>()
-  const byAnyPath = new Map<string, Project>()
+  const ownership = getProjectOwnershipIndex(projects)
   const visible: Project[] = []
   for (const project of projects) {
-    if (!byPrimaryPath.has(project.path)) byPrimaryPath.set(project.path, project)
-    if (!byAnyPath.has(project.path)) byAnyPath.set(project.path, project)
     if (!isProjectArchived(project)) visible.push(project)
   }
-  for (const project of projects) {
-    const folders = project.folders
-    if (!folders) continue
-    for (const folder of folders) {
-      if (!byAnyPath.has(folder)) byAnyPath.set(folder, project)
-    }
-  }
-  index = { byPrimaryPath, byAnyPath, visible }
+  index = { ownership, visible }
   projectPathIndexes.set(projects, index)
   return index
 }
@@ -183,12 +173,9 @@ function projectNameHintsOf(index: ProjectPathIndex): ReadonlyMap<string, string
 
 function lookupProjectForSession(
   index: ProjectPathIndex,
-  summary: Pick<SessionSummary, 'projectPath' | 'projectOwner'>,
+  summary: Pick<SessionSummary, 'projectPath' | 'projectOwner'> & { scratch?: boolean },
 ): Project | undefined {
-  return (
-    index.byAnyPath.get(summary.projectPath) ??
-    (summary.projectOwner ? index.byPrimaryPath.get(summary.projectOwner) : undefined)
-  )
+  return index.ownership.ownerForSession(summary)
 }
 
 function isSessionInArchivedProjectIndexed(
@@ -218,7 +205,7 @@ function resolveTaskProjectName(
   index: ProjectPathIndex,
   hints: ReadonlyMap<string, string>,
 ): string | null {
-  const project = index.byAnyPath.get(task.projectPath)
+  const project = index.ownership.ownerForPath(task.projectPath)
   if (!project) return pathLeafName(task.projectPath)
   const hint = hints.get(project.path)
   return hint ? `${project.name} · ${hint}` : project.name
@@ -226,7 +213,7 @@ function resolveTaskProjectName(
 
 /** Returns true when a workflow task belongs to an archived project. */
 function isTaskInArchivedProject(task: TaskSummary, index: ProjectPathIndex): boolean {
-  const project = index.byAnyPath.get(task.projectPath)
+  const project = index.ownership.ownerForPath(task.projectPath)
   return project !== undefined && isProjectArchived(project)
 }
 

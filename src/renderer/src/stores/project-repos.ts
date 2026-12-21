@@ -139,17 +139,22 @@ export function findProjectForRepoPath(
     projects.find((p) => p.folders?.some((f) => sameRepoPath(f, folderPath))) ??
     projects.find((p) => p.repositories?.some((r) => sameRepoPath(r.path, folderPath)))
   if (direct) return direct
-  // Fall back to the deepest project folder containing `folderPath`.
+  // Fall back to the deepest project folder containing `folderPath` (preferring primary paths on tie).
   let best: Project | undefined
   let bestLen = -1
+  let bestIsPrimary = false
   for (const project of projects) {
-    const roots = [project.path, ...(project.folders ?? [])]
-    for (const root of roots) {
+    const roots: readonly [string, boolean][] = [
+      [project.path, true],
+      ...(project.folders ?? []).map((folder): [string, boolean] => [folder, false]),
+    ]
+    for (const [root, isPrimary] of roots) {
       if (isPathWithinRepo(folderPath, root)) {
         const len = normalizeRepoPathKey(root).length
-        if (len > bestLen) {
+        if (len > bestLen || (len === bestLen && isPrimary && !bestIsPrimary)) {
           best = project
           bestLen = len
+          bestIsPrimary = isPrimary
         }
       }
     }

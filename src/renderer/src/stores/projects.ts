@@ -13,6 +13,14 @@ import {
   type SessionSummary,
 } from '@shared/agent-host'
 import { dissolveProjectGroup, normalizeReorderedGroups } from '@shared/project-groups'
+import {
+  findProjectForPath as findCanonicalProjectForPath,
+  findProjectForSession as findCanonicalProjectForSession,
+  ownedProjectFolders,
+  projectFoldersList,
+  projectHasConfiguredFolder,
+  sameProjectPath,
+} from '@shared/project-ownership'
 import { reorderPinnedProjectOrder } from '@shared/session-pin'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -29,15 +37,17 @@ export interface ProjectUpdatePatch {
 
 /** All source folders associated with a project, primary folder first. */
 export function projectFolders(project: Pick<Project, 'path' | 'folders'>): string[] {
-  return project.folders && project.folders.length > 0 ? project.folders : [project.path]
+  return projectFoldersList(project)
 }
+
+export { ownedProjectFolders }
 
 /** Whether `folderPath` is the project's primary path or one of its additional source folders. */
 export function projectOwnsPath(
   project: Pick<Project, 'path' | 'folders'>,
   folderPath: string,
 ): boolean {
-  return project.path === folderPath || (project.folders?.includes(folderPath) ?? false)
+  return projectHasConfiguredFolder(project, folderPath)
 }
 
 /** Whether a specific source folder of `project` is currently missing on disk. */
@@ -45,33 +55,8 @@ export function isFolderMissing(
   project: Pick<Project, 'path' | 'missing' | 'missingFolders'>,
   folderPath: string,
 ): boolean {
-  if (folderPath === project.path) return project.missing
-  return project.missingFolders?.includes(folderPath) ?? false
-}
-
-interface ProjectPathIndex {
-  byPrimary: Map<string, Project>
-  byFolder: Map<string, Project>
-}
-
-const projectPathIndexes = new WeakMap<readonly Project[], ProjectPathIndex>()
-
-function projectPathIndexOf(projects: readonly Project[]): ProjectPathIndex {
-  let index = projectPathIndexes.get(projects)
-  if (index) return index
-  const byPrimary = new Map<string, Project>()
-  const byFolder = new Map<string, Project>()
-  for (const p of projects) {
-    if (!byPrimary.has(p.path)) byPrimary.set(p.path, p)
-    if (p.folders) {
-      for (const folder of p.folders) {
-        if (!byFolder.has(folder)) byFolder.set(folder, p)
-      }
-    }
-  }
-  index = { byPrimary, byFolder }
-  projectPathIndexes.set(projects, index)
-  return index
+  if (sameProjectPath(folderPath, project.path)) return project.missing
+  return project.missingFolders?.some((missing) => sameProjectPath(missing, folderPath)) ?? false
 }
 
 /** Finds the project that directly owns `folderPath` (primary path preferred, then additional). */
@@ -79,23 +64,15 @@ export function findProjectForPath(
   projects: readonly Project[],
   folderPath: string,
 ): Project | undefined {
-  if (projects.length === 0) return undefined
-  const { byPrimary, byFolder } = projectPathIndexOf(projects)
-  return byPrimary.get(folderPath) ?? byFolder.get(folderPath)
+  return findCanonicalProjectForPath(projects, folderPath)
 }
 
 /** Finds the project a session belongs to, preserving association after secondary folder removal. */
 export function findProjectForSession(
   projects: readonly Project[],
-  session: Pick<SessionSummary, 'projectPath' | 'projectOwner'>,
+  session: Pick<SessionSummary, 'projectPath' | 'projectOwner'> & { scratch?: boolean },
 ): Project | undefined {
-  if (projects.length === 0) return undefined
-  const { byPrimary, byFolder } = projectPathIndexOf(projects)
-  return (
-    byPrimary.get(session.projectPath) ??
-    byFolder.get(session.projectPath) ??
-    (session.projectOwner ? byPrimary.get(session.projectOwner) : undefined)
-  )
+  return findCanonicalProjectForSession(projects, session)
 }
 
 /** Whether a project is currently archived (hidden from the sidebar, history kept). */

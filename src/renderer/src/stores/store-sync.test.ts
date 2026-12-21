@@ -1813,6 +1813,258 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ).toEqual({ kind: 'group', key: 'pinned' })
     })
 
+    it('enforces primary-path precedence across sidebar grouping, tasks, activity sort, Activity view, and multi-host isolation (#8361)', async () => {
+      const sessionsMod = await import('./sessions')
+      const projectsMod = await import('./projects')
+      const tasksMod = await import('./tasks')
+      const activityMod = await import('@renderer/features/sidebar/activity-sessions')
+      const { onHost } = await import('@renderer/lib/host-paths')
+
+      const store = sessionsMod.useSessionsStore.getState()
+      const projectA: Project = {
+        path: '/data/dev/code/20230919hdsp/hdsp-metadata',
+        name: 'hdsp-metadata',
+        folders: [
+          '/data/dev/code/20230919hdsp/hdsp-metadata',
+          '/data/dev/code/20230919hdsp/hdsp-agent',
+          '/data/dev/code/20230919hdsp/hdsp-ops',
+        ],
+        missing: false,
+        lastOpenedAt: 100,
+        pinnedAt: null,
+        archivedAt: null,
+      }
+      const projectB: Project = {
+        path: '/data/dev/code/20230919hdsp/hdsp-ops',
+        name: 'hdsp-ops',
+        missing: false,
+        lastOpenedAt: 90,
+        pinnedAt: null,
+        archivedAt: null,
+      }
+      const projectC: Project = {
+        path: '/data/dev/code/20230919hdsp/hdsp-other',
+        name: 'hdsp-other',
+        missing: false,
+        lastOpenedAt: 80,
+        pinnedAt: null,
+        archivedAt: null,
+      }
+      const remoteProjectA: Project = {
+        path: onHost(REMOTE_HOST_A, '/data/dev/code/20230919hdsp/hdsp-metadata'),
+        name: 'remote-metadata',
+        folders: [
+          onHost(REMOTE_HOST_A, '/data/dev/code/20230919hdsp/hdsp-metadata'),
+          onHost(REMOTE_HOST_A, '/data/dev/code/20230919hdsp/hdsp-ops'),
+        ],
+        missing: false,
+        lastOpenedAt: 70,
+        pinnedAt: null,
+        archivedAt: null,
+      }
+      const projects = [projectA, projectB, projectC, remoteProjectA]
+
+      store.upsertMany([
+        makeSummary('sess-a-main', {
+          projectPath: projectA.path,
+          updatedAt: 100,
+        }),
+        makeSummary('sess-a-extra', {
+          projectPath: '/data/dev/code/20230919hdsp/hdsp-agent',
+          projectOwner: projectA.path,
+          updatedAt: 150,
+        }),
+        makeSummary('sess-b-1', {
+          projectPath: projectB.path,
+          status: 'running',
+          updatedAt: 900,
+        }),
+        makeSummary('sess-b-slash', {
+          projectPath: `${projectB.path}/`,
+          updatedAt: 850,
+        }),
+        makeSummary('sess-b-stale-owner', {
+          projectPath: projectB.path,
+          projectOwner: projectA.path,
+          updatedAt: 800,
+        }),
+        makeSummary('sess-c-1', {
+          projectPath: projectC.path,
+          updatedAt: 400,
+        }),
+        // Remote extra folder matching local projectB's raw path must stay owned by remoteProjectA.
+        makeSummary('sess-remote-a-extra', {
+          projectPath: onHost(REMOTE_HOST_A, '/data/dev/code/20230919hdsp/hdsp-ops'),
+          updatedAt: 700,
+        }),
+      ])
+
+      const byId = sessionsMod.useSessionsStore.getState().byId
+
+      // Classic sidebar: Project A lists ONLY its primary + non-colliding extra folder sessions.
+      const aSummaries = sessionsMod.projectGroupSummaries(byId, projectA, null, projects)
+      const bSummaries = sessionsMod.projectGroupSummaries(byId, projectB, null, projects)
+      const remoteASummaries = sessionsMod.projectGroupSummaries(
+        byId,
+        remoteProjectA,
+        REMOTE_HOST_A,
+        projects,
+      )
+      expect(aSummaries.map((s) => s.id).sort()).toEqual(['sess-a-extra', 'sess-a-main'])
+      expect(bSummaries.map((s) => s.id).sort()).toEqual([
+        'sess-b-1',
+        'sess-b-slash',
+        'sess-b-stale-owner',
+      ])
+      expect(remoteASummaries.map((s) => s.id)).toEqual(['sess-remote-a-extra'])
+
+      expect(
+        sessionsMod.projectSessionTree(byId, projectA, projects).map((n) => n.summary.id),
+      ).toEqual(['sess-a-extra', 'sess-a-main'])
+      expect(
+        sessionsMod.groupSessionTree(aSummaries, projectA, null, projects).map((n) => n.summary.id),
+      ).toEqual(['sess-a-extra', 'sess-a-main'])
+      expect(
+        sessionsMod.projectSessionTree(byId, projectB, projects).map((n) => n.summary.id),
+      ).toEqual(['sess-b-1', 'sess-b-slash', 'sess-b-stale-owner'])
+      expect(
+        sessionsMod.groupSessionTree(bSummaries, projectB, null, projects).map((n) => n.summary.id),
+      ).toEqual(['sess-b-1', 'sess-b-slash', 'sess-b-stale-owner'])
+      expect(
+        sessionsMod.projectSessionTree(byId, remoteProjectA, projects).map((n) => n.summary.id),
+      ).toEqual(['sess-remote-a-extra'])
+
+      // Workflow tasks obey the same primary-path precedence via ownedProjectFolders & listedProjectTasks.
+      const tasks = {
+        'task-b': {
+          id: 'task-b',
+          projectPath: projectB.path,
+          title: 'Ops task',
+          workflowId: 'wf-1',
+          workflowName: 'Deploy',
+          status: 'running' as const,
+          end: null,
+          steps: [],
+          at: 1,
+          needsYou: false,
+          error: false,
+          running: true,
+          branch: null,
+          worktreePath: null,
+          agents: ['claude-code' as const],
+          pinnedAt: null,
+          archivedAt: null,
+          unread: false,
+          createdAt: 950,
+          updatedAt: 950,
+        },
+        'task-a-extra': {
+          id: 'task-a-extra',
+          projectPath: '/data/dev/code/20230919hdsp/hdsp-agent',
+          title: 'Agent task',
+          workflowId: 'wf-1',
+          workflowName: 'Audit',
+          status: 'done' as const,
+          end: 'done' as const,
+          steps: [],
+          at: 1,
+          needsYou: false,
+          error: false,
+          running: false,
+          branch: null,
+          worktreePath: null,
+          agents: ['claude-code' as const],
+          pinnedAt: null,
+          archivedAt: null,
+          unread: false,
+          createdAt: 120,
+          updatedAt: 120,
+        },
+      }
+      expect(
+        tasksMod
+          .listedTasks(tasks, projectsMod.ownedProjectFolders(projectA, projects))
+          .map((t) => t.id),
+      ).toEqual(['task-a-extra'])
+      expect(
+        tasksMod
+          .listedTasks(tasks, projectsMod.ownedProjectFolders(projectB, projects))
+          .map((t) => t.id),
+      ).toEqual(['task-b'])
+      expect(tasksMod.listedProjectTasks(tasks, projectA, projects).map((t) => t.id)).toEqual([
+        'task-a-extra',
+      ])
+      expect(tasksMod.listedProjectTasks(tasks, projectB, projects).map((t) => t.id)).toEqual([
+        'task-b',
+      ])
+
+      // visibleOrder emits every session and task strictly once (zero double-listing).
+      const order = sessionsMod.visibleOrder(
+        {
+          main: { kind: 'session', sessionId: 'sess-b-1' },
+          collapsedProjects: {},
+          expandedParents: {},
+          hosts: [null],
+        },
+        byId,
+        projects,
+        tasks,
+      )
+      expect(new Set(order).size).toBe(order.length)
+      expect(order).toEqual([
+        'sess-a-extra',
+        'task-a-extra',
+        'sess-a-main',
+        'task-b',
+        'sess-b-1',
+        'sess-b-slash',
+        'sess-b-stale-owner',
+        'sess-c-1',
+      ])
+
+      // Activity-sorted host entries do not let Project B's newer activity bump Project A above Project C.
+      const activityEntries = sessionsMod.hostOrderedSidebarEntries({
+        mode: 'activity',
+        hostId: null,
+        projects: [projectA, projectB, projectC],
+        allProjects: projects,
+        groups: [],
+        noProjectPinned: false,
+        away: false,
+        byId,
+        tasks,
+      })
+      expect(
+        activityEntries.map((entry) =>
+          entry.kind === 'project' ? entry.project.name : entry.kind,
+        ),
+      ).toEqual(['hdsp-ops', 'hdsp-other', 'hdsp-metadata'])
+
+      // Activity view attributes Project B's running session & task strictly to hdsp-ops (not hdsp-metadata)
+      // and respects archived Project B without leaking into active Project A.
+      const items = activityMod.activityItems(byId, tasks, projects, { hosts: [null] })
+      const bItem = items.find((item) => item.id === 'sess-b-1')
+      const bTaskItem = items.find((item) => item.id === 'task-b')
+      expect(bItem?.projectName).toBe('hdsp-ops')
+      expect(bTaskItem?.projectName).toBe('hdsp-ops')
+
+      const archivedProjects = [
+        projectA,
+        { ...projectB, archivedAt: 1700000000000 },
+        projectC,
+        remoteProjectA,
+      ]
+      expect(projectsMod.isSessionInArchivedProject(byId['sess-b-1']!, archivedProjects)).toBe(true)
+      const activeCounts = activityMod.countActivityItems(byId, tasks, archivedProjects, {
+        hosts: [null],
+      })
+      const activeItems = activityMod.activityItems(byId, tasks, archivedProjects, {
+        hosts: [null],
+      })
+      expect(activeItems.some((item) => item.id === 'sess-b-1' || item.id === 'task-b')).toBe(false)
+      expect(activeCounts.total).toBe(activeItems.length)
+    })
+
     it('keeps incremental applyIndexChanges equivalent to full indexOf rebuild under randomized sequences', async () => {
       const sessionsMod = await import('./sessions')
       const { onHost } = await import('@renderer/lib/host-paths')

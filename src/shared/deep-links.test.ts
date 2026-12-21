@@ -230,4 +230,49 @@ describe('read-only registered project and existing session resolvers', () => {
     ).toBe('remote-1')
     expect(resolveExistingSessionTarget(byId, { sessionId: 'missing' }, hostOf)).toBeNull()
   })
+
+  it('prefers primary-path project over an earlier project extra folder for id targets and session picking (#8361)', () => {
+    const projectA = {
+      path: '/data/hdsp-metadata',
+      name: 'hdsp-metadata',
+      folders: ['/data/hdsp-metadata', '/data/hdsp-agent', '/data/hdsp-ops'],
+      archivedAt: null,
+    }
+    const projectB = {
+      path: '/data/hdsp-ops',
+      name: 'hdsp-ops',
+      archivedAt: null,
+    }
+    const projects = [projectA, projectB]
+
+    expect(resolveRegisteredProjectTarget(projects, { id: '/data/hdsp-ops' }, hostHelpers)).toEqual(
+      {
+        ok: true,
+        project: projectB,
+      },
+    )
+
+    const sessions = [
+      {
+        id: 's-b-newer',
+        projectPath: '/data/hdsp-ops',
+        archivedAt: null,
+        origin: 'user' as const,
+        updatedAt: 500,
+        scratch: false,
+      },
+      {
+        id: 's-a-extra',
+        projectPath: '/data/hdsp-agent',
+        projectOwner: '/data/hdsp-metadata',
+        archivedAt: null,
+        origin: 'user' as const,
+        updatedAt: 200,
+        scratch: false,
+      },
+    ]
+
+    expect(pickProjectNavigationSession(sessions, projectA, projects)?.id).toBe('s-a-extra')
+    expect(pickProjectNavigationSession(sessions, projectB, projects)?.id).toBe('s-b-newer')
+  })
 })
