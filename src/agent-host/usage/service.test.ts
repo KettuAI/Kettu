@@ -7,6 +7,7 @@ import { inUsageWorker } from '../testing/usage-worker'
 import { UsageManager } from './manager'
 import type { LogReader, UsageRow } from './model'
 import type { UsageReply } from './protocol'
+import { claudeReader } from './readers/claude'
 import { opencodeReader } from './readers/opencode'
 import { startUsageService, type ScanOutcome } from './service'
 import { UsageStore } from './store'
@@ -186,6 +187,82 @@ describe('usage log scan error handling (#7697)', () => {
       const total = await manager.total(dayStart, dayEnd)
       expect(total.total).toBe(3000)
       expect(total.byAgent.opencode).toBe(3000)
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it('keeps Kettu usage while a found log folder has given no usage rows', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const projects = path.join(home, '.claude', 'projects', '-repo-demo')
+    mkdirSync(projects, { recursive: true })
+    // A transcript whose usage is all zeros, as some agents write for their own models.
+    writeFileSync(
+      path.join(projects, 'zero.jsonl'),
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: '2026-12-18T12:00:00.000Z',
+        sessionId: 'sess-zero',
+        message: { id: 'msg_zero', model: 'claude-sonnet-4-6', usage: { input_tokens: 0 } },
+      }) + '\n',
+      'utf8',
+    )
+    const dayStart = Date.UTC(2026, 11, 18, 0, 0, 0)
+    const dayEnd = Date.UTC(2026, 11, 19, 0, 0, 0)
+    const readers = [claudeReader]
+    const store = new UsageStore({
+      file: path.join(root, 'state', 'usage.db'),
+      createWorker: (file) => inUsageWorker(file, readers),
+      log: () => {},
+      onChanged: () => {},
+      onProgress: () => {},
+      onStatus: () => {},
+    })
+    const manager = new UsageManager({
+      store,
+      readers,
+      fromComputer: true,
+      platform: process.platform,
+      home,
+      env: async () => ({}),
+      isScratch: () => false,
+      log: () => {},
+      changed: () => {},
+      status: () => {},
+      timings: { enableWatcher: false },
+    })
+
+    try {
+      await store.ready
+      await store.write([
+        makeRow({ key: 'ob:k1:t1:claude-sonnet-4-6', source: 'kettu', agentId: 'claude-code' }),
+      ])
+      await manager.sync()
+
+      expect(manager.status().logs.find((l) => l.agentId === 'claude-code')?.found).toBe(true)
+      expect(manager.sources('computer')['claude-code']).toBe('kettu')
+      expect((await manager.total(dayStart, dayEnd)).byAgent['claude-code']).toBe(1200)
+
+      writeFileSync(
+        path.join(projects, 'real.jsonl'),
+        JSON.stringify({
+          type: 'assistant',
+          timestamp: '2026-12-18T12:00:00.000Z',
+          sessionId: 'sess-real',
+          message: {
+            id: 'msg_real',
+            model: 'claude-sonnet-4-6',
+            stop_reason: 'end_turn',
+            usage: { input_tokens: 700, output_tokens: 300 },
+          },
+        }) + '\n',
+        'utf8',
+      )
+      await manager.sync()
+
+      expect(manager.sources('computer')['claude-code']).toBe('log')
+      expect((await manager.total(dayStart, dayEnd)).byAgent['claude-code']).toBe(1000)
     } finally {
       await manager.close()
     }
@@ -431,16 +508,17 @@ describe('usage log scan error handling (#7697)', () => {
       expect(byStatus.codex).toMatchObject({ found: true, rows: 0, error: null })
       expect(byStatus.pi).toMatchObject({ found: true, rows: 1, error: null })
 
+      // A found folder without usage rows keeps Kettu's own record counting.
       expect(manager.sources('computer')).toMatchObject({
         'claude-code': 'kettu',
-        codex: 'log',
+        codex: 'kettu',
         pi: 'log',
       })
 
       const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
       const byAgent = Object.fromEntries(summary.days.map((d) => [d.agentId, d]))
       expect(byAgent['claude-code']).toMatchObject({ input: 700, output: 100 })
-      expect(byAgent.codex).toBeUndefined()
+      expect(byAgent.codex).toMatchObject({ input: 800, output: 100 })
       expect(byAgent.pi).toMatchObject({ input: 4000, output: 800 })
     } finally {
       await manager.close()

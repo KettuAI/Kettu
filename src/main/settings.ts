@@ -180,6 +180,21 @@ export class SettingsStore {
       }
       loaded.settings.remoteDirectVersion = 1
     }
+    // Usage on this computer now comes on by default, so agents run outside Kettu are counted
+    // too. Off was the old default, so a file from before turns it on once; the owner may turn it
+    // off again in Settings > Usage.
+    const needsUsageLogs = !(
+      read.kind === 'ok' &&
+      isRecord(read.value) &&
+      read.value.usageLogsVersion === 1
+    )
+    if (needsUsageLogs) {
+      if (!loaded.settings.usage.fromComputer) {
+        loaded.settings.usage.fromComputer = true
+        log.info('Turned Usage on this computer on, which is now the default')
+      }
+      loaded.settings.usageLogsVersion = 1
+    }
     // A file that turns direct connections on by hand gets its port as a change would.
     const settings = withDirectPort(loaded.settings, randomDirectPort)
     if (loaded.readOnly) {
@@ -264,6 +279,7 @@ export class SettingsStore {
       settings !== loaded.settings ||
       needsRegistration ||
       needsDirect ||
+      needsUsageLogs ||
       clearedHide ||
       migratedTerminal ||
       needsStartedSessionsMigration ||

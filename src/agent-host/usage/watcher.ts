@@ -12,6 +12,8 @@ const MAX_WATCHERS = 48
 /** On Linux (non-recursive watch), watch up to this many recent subdirs per log root. */
 const MAX_NON_RECURSIVE_SUBDIRS = 8
 const MAX_NON_RECURSIVE_DEPTH = 3
+/** Steady changes defer a batch by at most this many debounce windows. */
+const MAX_WAIT_DEBOUNCES = 5
 
 interface WatchSlot {
   watcher: FSWatcher
@@ -81,6 +83,8 @@ export class UsageLogWatcher {
   private readonly slots = new Map<string, WatchSlot>()
   private readonly pending = new Set<AgentId>()
   private timer: ReturnType<typeof setTimeout> | null = null
+  /** When the pending batch got its first change; bounds how long steady writes defer it. */
+  private dirtySince: number | null = null
   private closed = false
 
   constructor(private readonly options: UsageLogWatcherOptions) {}
@@ -186,14 +190,24 @@ export class UsageLogWatcher {
   private markDirty(agents: ReadonlySet<AgentId>): void {
     if (this.closed || agents.size === 0) return
     for (const id of agents) this.pending.add(id)
+    const now = Date.now()
+    this.dirtySince ??= now
+    // An agent streaming into its log writes every few hundred milliseconds; past the longest
+    // wait the batch goes anyway, or the page would stay stale for the whole turn.
+    const maxWaitMs = this.options.debounceMs * MAX_WAIT_DEBOUNCES
+    if (this.timer && now - this.dirtySince >= maxWaitMs) return
     if (this.timer) clearTimeout(this.timer)
-    this.timer = setTimeout(() => {
-      this.timer = null
-      if (this.closed || this.pending.size === 0) return
-      const batch = [...this.pending]
-      this.pending.clear()
-      this.options.onAgentsChanged(batch)
-    }, this.options.debounceMs)
+    this.timer = setTimeout(
+      () => {
+        this.timer = null
+        this.dirtySince = null
+        if (this.closed || this.pending.size === 0) return
+        const batch = [...this.pending]
+        this.pending.clear()
+        this.options.onAgentsChanged(batch)
+      },
+      Math.max(0, Math.min(this.options.debounceMs, this.dirtySince + maxWaitMs - now)),
+    )
     this.timer.unref?.()
   }
 
@@ -203,6 +217,7 @@ export class UsageLogWatcher {
       clearTimeout(this.timer)
       this.timer = null
     }
+    this.dirtySince = null
     this.pending.clear()
     for (const slot of this.slots.values()) {
       try {

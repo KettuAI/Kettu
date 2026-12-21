@@ -1,16 +1,18 @@
-// Grok CLI 本地用量日志读取器：
-// 扫描 `~/.grok/agent-host/sessions/*/usage.json`（及兼容的 `~/.grok/sessions/*/usage.json`），
-// 结合同目录 `meta.json` 中的 `workspacePaths` 关联项目路径。
-// 文件为整份重写，使用稳定幂等主键 `grok:<sessionId>:<turn>:<model>`，
-// 口径为 `input = max(0, inputTokens - cachedReadTokens)`、`cacheRead = cachedReadTokens`、
-// `cacheWrite = cacheCreationTokens`、`output = outputTokens`（reasoning 已含在 output 内不重复叠加）。
+// Grok CLI's usage from its local session folders.
+// - TUI and headless sessions live in `<GROK_HOME|~/.grok>/{sessions,archived_sessions}/<encoded cwd>/<id>/`
+//   and log one `turn_completed` update per prompt in `updates.jsonl`, with that prompt's usage split
+//   by model. Read incrementally by byte cursor; key `grok:<sessionId>:<prompt_id>:<model>`.
+// - Agent-host sessions (`agent-host/sessions/<id>/`) and older builds keep a rewritten `usage.json`
+//   (per turn, or a running total) beside `meta.json`; key `grok:<sessionId>:<turn>:<model>`.
+// `inputTokens` holds the cached part, so input = inputTokens - cachedReadTokens; reasoning is part of
+// output. `costUsdTicks` (1e-10 USD) is the CLI's own cost and is kept unless marked partial.
 
 import type { Dirent } from 'node:fs'
 import { readdir, readFile, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
-import { unchanged } from '../lines'
+import { eachLine, openLog, resumeOffset, tailHash, unchanged } from '../lines'
 import {
   normalizeModel,
   type FileCursor,
@@ -29,10 +31,31 @@ interface GrokCursorState {
   metaMtimeNs: string
 }
 
+/** A session folder, with the file its usage is read from. */
+type SessionEntry =
+  | {
+      kind: 'usage'
+      usageFile: string
+      metaFile: string
+      sessionDirName: string
+      project: string | null
+    }
+  | { kind: 'updates'; updatesFile: string; sessionDirName: string; project: string | null }
+
+interface PendingUpdatesFile {
+  file: string
+  sessionDirName: string
+  project: string | null
+  cursor: FileCursor | null
+  /** What `plan` counted for it. */
+  bytes: number
+}
+
 interface PendingSessionFile {
   usageFile: string
   metaFile: string
   sessionDirName: string
+  project: string | null
   size: number
   mtimeNs: bigint
   metaMtimeNs: bigint
@@ -156,15 +179,25 @@ export function grokSessionRoots(
 ): string[] {
   const p = pathModule(platform)
   const base = grokHomeDir(env, home, platform)
-  const roots = [p.join(base, 'agent-host', 'sessions'), p.join(base, 'sessions')]
+  const roots = [
+    p.join(base, 'agent-host', 'sessions'),
+    p.join(base, 'sessions'),
+    p.join(base, 'archived_sessions'),
+  ]
   for (const extra of extraPaths ?? []) {
     const trimmed = extra.trim()
     if (!trimmed) continue
     const resolved = p.resolve(home, trimmed)
-    if (p.basename(resolved) === 'sessions') {
+    const name = p.basename(resolved)
+    if (name === 'sessions' || name === 'archived_sessions') {
       roots.push(resolved)
     } else {
-      roots.push(p.join(resolved, 'agent-host', 'sessions'), p.join(resolved, 'sessions'), resolved)
+      roots.push(
+        p.join(resolved, 'agent-host', 'sessions'),
+        p.join(resolved, 'sessions'),
+        p.join(resolved, 'archived_sessions'),
+        resolved,
+      )
     }
   }
   const seen = new Set<string>()
@@ -534,19 +567,51 @@ export function parseGrokUsageFile(
   return [...byKey.values()]
 }
 
-async function listSessionUsageFiles(
+async function isFile(file: string): Promise<boolean> {
+  try {
+    return (await stat(file)).isFile()
+  } catch {
+    return false
+  }
+}
+
+async function listDirs(dir: string): Promise<Dirent[]> {
+  try {
+    return (await readdir(dir, { withFileTypes: true })).filter(
+      (entry) => entry.isDirectory() || entry.isSymbolicLink(),
+    )
+  } catch {
+    return []
+  }
+}
+
+/** A TUI session folder's parent is named after its working folder, percent-encoded. */
+function decodeCwdFolder(name: string): string | null {
+  if (!name.includes('%')) return null
+  try {
+    const decoded = decodeURIComponent(name).trim()
+    return decoded || null
+  } catch {
+    return null
+  }
+}
+
+async function listSessionFiles(
   roots: readonly string[],
   platform: Platform,
   log: ScanContext['log'],
-): Promise<{
-  found: boolean
-  files: { usageFile: string; metaFile: string; sessionDirName: string }[]
-}> {
+): Promise<{ found: boolean; files: SessionEntry[] }> {
   let found = false
   const visitedRoots = new Set<string>()
   const visitedDirs = new Set<string>()
-  const files: { usageFile: string; metaFile: string; sessionDirName: string }[] = []
+  const files: SessionEntry[] = []
   const keyOf = (dir: string): string => (platform === 'win32' ? dir.toLowerCase() : dir)
+  const firstVisit = async (dir: string): Promise<boolean> => {
+    const key = keyOf(await realpath(dir).catch(() => path.resolve(dir)))
+    if (visitedDirs.has(key)) return false
+    visitedDirs.add(key)
+    return true
+  }
 
   for (const root of roots) {
     let entries: Dirent[]
@@ -567,19 +632,169 @@ async function listSessionUsageFiles(
     for (const entry of entries) {
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
       const sessionDir = path.join(root, entry.name)
-      const realSessionDir = await realpath(sessionDir).catch(() => path.resolve(sessionDir))
-      const dirKey = keyOf(realSessionDir)
-      if (visitedDirs.has(dirKey)) continue
-      visitedDirs.add(dirKey)
-      files.push({
-        usageFile: path.join(sessionDir, 'usage.json'),
-        metaFile: path.join(sessionDir, 'meta.json'),
-        sessionDirName: entry.name,
-      })
+      const usageFile = path.join(sessionDir, 'usage.json')
+      const updatesFile = path.join(sessionDir, 'updates.jsonl')
+      // A session folder right under the root keeps `usage.json` first, as it always did, so
+      // usage imported from it is not counted again under the update keys.
+      if (await isFile(usageFile)) {
+        if (!(await firstVisit(sessionDir))) continue
+        files.push({
+          kind: 'usage',
+          usageFile,
+          metaFile: path.join(sessionDir, 'meta.json'),
+          sessionDirName: entry.name,
+          project: null,
+        })
+        continue
+      }
+      if (await isFile(updatesFile)) {
+        if (!(await firstVisit(sessionDir))) continue
+        files.push({ kind: 'updates', updatesFile, sessionDirName: entry.name, project: null })
+        continue
+      }
+      // Otherwise a working folder holding sessions: its updates hold every prompt, while
+      // `usage.json` there can miss the first ones, so updates win.
+      const project = decodeCwdFolder(entry.name)
+      for (const child of await listDirs(sessionDir)) {
+        const dir = path.join(sessionDir, child.name)
+        const updates = path.join(dir, 'updates.jsonl')
+        const usage = path.join(dir, 'usage.json')
+        if (await isFile(updates)) {
+          if (!(await firstVisit(dir))) continue
+          files.push({ kind: 'updates', updatesFile: updates, sessionDirName: child.name, project })
+        } else if (await isFile(usage)) {
+          if (!(await firstVisit(dir))) continue
+          files.push({
+            kind: 'usage',
+            usageFile: usage,
+            metaFile: path.join(dir, 'meta.json'),
+            sessionDirName: child.name,
+            project,
+          })
+        }
+      }
     }
   }
 
   return { found, files }
+}
+
+/** The rows of one `turn_completed` update line; anything else gives none. */
+export function parseGrokUpdateLine(
+  json: string,
+  options: {
+    agentId: AgentId
+    sessionDirName: string
+    project: string | null
+    fallbackAt: number
+    /** The offset just past the line, which names a prompt without an id. */
+    end: number
+  },
+): UsageRow[] {
+  let record: JsonRecord | null
+  try {
+    record = asObject(JSON.parse(json))
+  } catch {
+    return []
+  }
+  if (!record || record.method !== '_x.ai/session/update') return []
+  const params = asObject(record.params)
+  const update = asObject(params?.update)
+  const kind = update?.sessionUpdate
+  // A snapshot of another kind may carry usage too; counting it beside the turn's would double.
+  if (!update || (kind !== undefined && kind !== 'turn_completed')) return []
+  const usage = asObject(update.usage)
+  if (!usage) return []
+  const sessionId = nonEmpty(params?.sessionId) ?? options.sessionDirName
+  const promptId = nonEmpty(update.prompt_id) ?? `off${options.end}`
+  const at = parseTimestamp(record.timestamp) ?? options.fallbackAt
+  const partial = usage.costIsPartial === true
+
+  const perModel: [string | null, JsonRecord][] = []
+  const byModel = asObject(usage.modelUsage)
+  if (byModel) {
+    for (const [model, counters] of Object.entries(byModel)) {
+      const rec = asObject(counters)
+      if (rec) perModel.push([model, rec])
+    }
+  }
+  if (perModel.length === 0) perModel.push([null, usage])
+
+  const rows = new Map<string, UsageRow>()
+  for (const [modelName, counters] of perModel) {
+    const item = extractTokenRow(counters, modelName)
+    if (!item) continue
+    const key = `grok:${sessionId}:${promptId}:${item.model || 'unknown'}`
+    const ticks = nonNegInt(counters.costUsdTicks)
+    const confirmed = !partial && counters.costIsPartial !== true && ticks > 0
+    const known = rows.get(key)
+    if (known) {
+      known.input += item.input
+      known.output += item.output
+      known.cacheRead += item.cacheRead
+      known.cacheWrite += item.cacheWrite
+      known.cost = known.cost != null && confirmed ? known.cost + ticks / 1e10 : null
+      continue
+    }
+    rows.set(key, {
+      key,
+      source: 'log',
+      agentId: options.agentId,
+      sessionId,
+      project: options.project,
+      model: item.model,
+      at,
+      input: item.input,
+      output: item.output,
+      reasoning: null,
+      cacheRead: item.cacheRead,
+      cacheWrite: item.cacheWrite,
+      cacheWrite1h: 0,
+      turn: 0,
+      cost: confirmed ? ticks / 1e10 : null,
+    })
+  }
+  return [...rows.values()]
+}
+
+/** What changed in one `updates.jsonl` since its cursor. */
+async function readUpdates(
+  item: PendingUpdatesFile,
+  agentId: AgentId,
+  signal: AbortSignal,
+): Promise<{ rows: UsageRow[]; cursor: FileCursor }> {
+  const log = await openLog(item.file)
+  const start = await resumeOffset(log.source, item.cursor)
+  const fallbackAt = Number(log.mtimeNs / 1_000_000n)
+  const rows = new Map<string, UsageRow>()
+  const offset = await eachLine(
+    log.source,
+    start,
+    (json, end) => {
+      for (const row of parseGrokUpdateLine(json, {
+        agentId,
+        sessionDirName: item.sessionDirName,
+        project: item.project,
+        fallbackAt,
+        end,
+      })) {
+        rows.set(row.key, row)
+      }
+    },
+    { contains: '"turn_completed"', signal },
+  )
+  return {
+    rows: [...rows.values()],
+    cursor: {
+      id: item.file,
+      agentId,
+      size: log.size,
+      mtimeNs: log.mtimeNs,
+      offset,
+      tail: await tailHash(log.source, offset),
+      state: null,
+    },
+  }
 }
 
 async function readJsonFile(file: string, log: ScanContext['log']): Promise<unknown | null> {
@@ -612,15 +827,7 @@ export function createGrokReader(agentId: AgentId = AGENT_ID): LogReader {
     agentId,
 
     locations(env, home, platform = process.platform, extraPaths) {
-      const p = pathModule(platform)
-      const roots = [grokSessionRoots(env, home, platform)[0]!]
-      for (const extra of extraPaths ?? []) {
-        const trimmed = extra.trim()
-        if (!trimmed) continue
-        const resolved = p.resolve(home, trimmed)
-        if (!roots.includes(resolved)) roots.push(resolved)
-      }
-      return roots
+      return grokSessionRoots(env, home, platform, extraPaths)
     },
 
     forAgent: (id) => createGrokReader(id),
@@ -632,22 +839,40 @@ export function createGrokReader(agentId: AgentId = AGENT_ID): LogReader {
         context.platform,
         context.extraPaths,
       )
-      const listed = await listSessionUsageFiles(roots, context.platform, context.log)
+      const listed = await listSessionFiles(roots, context.platform, context.log)
       if (!listed.found) return false
 
       const pending: PendingSessionFile[] = []
+      const updates: PendingUpdatesFile[] = []
       await Promise.all(
         listed.files.map(async (entry) => {
-          let usageStat
+          const file = entry.kind === 'usage' ? entry.usageFile : entry.updatesFile
+          let info
           try {
-            usageStat = await stat(entry.usageFile, { bigint: true })
+            info = await stat(file, { bigint: true })
           } catch (error) {
             if (!isMissing(error)) {
-              context.log('warn', `Could not check ${entry.usageFile}: ${(error as Error).message}`)
+              context.log('warn', `Could not check ${file}: ${(error as Error).message}`)
             }
             return
           }
-          if (!usageStat.isFile()) return
+          if (!info.isFile()) return
+          const size = Number(info.size)
+          const rawCursor = context.cursor(file)
+          const cursor = rawCursor && rawCursor.agentId === agentId ? rawCursor : null
+
+          if (entry.kind === 'updates') {
+            if (unchanged(cursor, size, info.mtimeNs)) return
+            const bytes = cursor && cursor.offset <= size ? size - cursor.offset : size
+            updates.push({
+              file,
+              sessionDirName: entry.sessionDirName,
+              project: entry.project,
+              cursor,
+              bytes,
+            })
+            return
+          }
 
           let metaMtimeNs = 0n
           try {
@@ -658,31 +883,26 @@ export function createGrokReader(agentId: AgentId = AGENT_ID): LogReader {
               context.log('warn', `Could not check ${entry.metaFile}: ${(error as Error).message}`)
             }
           }
-
-          const size = Number(usageStat.size)
-          const rawCursor = context.cursor(entry.usageFile)
-          const cursor = rawCursor && rawCursor.agentId === agentId ? rawCursor : null
           const state = restoreState(cursor?.state)
-          if (
-            unchanged(cursor, size, usageStat.mtimeNs) &&
-            state?.metaMtimeNs === String(metaMtimeNs)
-          ) {
+          if (unchanged(cursor, size, info.mtimeNs) && state?.metaMtimeNs === String(metaMtimeNs)) {
             return
           }
           pending.push({
             usageFile: entry.usageFile,
             metaFile: entry.metaFile,
             sessionDirName: entry.sessionDirName,
+            project: entry.project,
             size,
-            mtimeNs: usageStat.mtimeNs,
+            mtimeNs: info.mtimeNs,
             metaMtimeNs,
           })
         }),
       )
 
       context.plan(
-        pending.length,
-        pending.reduce((sum, item) => sum + item.size, 0),
+        pending.length + updates.length,
+        pending.reduce((sum, item) => sum + item.size, 0) +
+          updates.reduce((sum, item) => sum + item.bytes, 0),
       )
 
       for (const item of pending) {
@@ -695,7 +915,7 @@ export function createGrokReader(agentId: AgentId = AGENT_ID): LogReader {
           const rows = parseGrokUsageFile(usageJson, {
             agentId,
             fallbackSessionId: item.sessionDirName,
-            project: meta.project,
+            project: meta.project ?? item.project,
             fallbackAt: Number(item.mtimeNs / 1_000_000n),
             metaSessionId: meta.sessionId,
             metaAt: meta.at,
@@ -715,6 +935,20 @@ export function createGrokReader(agentId: AgentId = AGENT_ID): LogReader {
           context.commit(rows, cursor)
         }
         context.done(item.size)
+      }
+
+      for (const item of updates) {
+        context.signal.throwIfAborted()
+        let read
+        try {
+          read = await readUpdates(item, agentId, context.signal)
+        } catch (error) {
+          if (context.signal.aborted) throw error
+          // Not committed, so the next scan tries the file again.
+          context.log('warn', `Could not read ${item.file}: ${(error as Error).message}`)
+        }
+        if (read) context.commit(read.rows, read.cursor)
+        context.done(item.bytes)
       }
 
       return true
