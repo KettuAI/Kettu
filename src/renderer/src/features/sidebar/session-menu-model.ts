@@ -11,7 +11,6 @@ import {
   rootSessionIds,
 } from '@shared/session-archive'
 import { sessionPinScope, supportsProjectPin } from '@shared/session-pin'
-import { isSessionSettled, supportsSessionSettle } from '@shared/session-settle'
 import type { WorkAtStake } from './running-work'
 
 export {
@@ -53,7 +52,6 @@ export type SessionMenuItem =
   | 'moveToBotPrivate'
   | 'removeWorktree'
   | 'leave'
-  | 'settle'
   | 'archive'
   | 'delete'
 
@@ -136,8 +134,6 @@ export interface SessionMenuContext {
   worktree?: boolean
   /** Its host supports opening a new top-level session in this live worktree. */
   newInWorktree?: boolean
-  /** Its host supports manually settling/unsettling sessions. */
-  canSettle?: boolean
   /** Its worktree can be removed now. */
   removeWorktree?: boolean
   /** Its row's badge lists sub-agents, which the menu lists too. */
@@ -162,7 +158,6 @@ export interface SessionMenuContext {
 export function sessionMenuGroups(
   summary: Pick<SessionSummary, 'status' | 'parentId' | 'origin' | 'pr' | 'prs'> & {
     archivedAt?: number | null
-    settledAt?: number | null
     pinnedAt?: number | null
     pinScope?: SessionPinScope
     scratch?: boolean
@@ -180,7 +175,6 @@ export function sessionMenuGroups(
     rename = true,
     worktree = false,
     newInWorktree = false,
-    canSettle = false,
     removeWorktree = false,
     subagents = false,
     leave = false,
@@ -284,7 +278,6 @@ export function sessionMenuGroups(
           : ['pinProject', 'pinGlobal']
       : ['pin']
   const canArchive = canArchiveSession(summary)
-  const showSettle = canSettle && supportsSessionSettle(summary)
   const { status } = summary
   const forks: SessionMenuItem[] =
     topLevel && canFork ? (worktree ? ['fork', 'forkSame'] : ['fork']) : []
@@ -295,7 +288,6 @@ export function sessionMenuGroups(
     ...(place === 'more' && leave ? (['leave'] as const) : []),
     ...(removeWorktree ? (['removeWorktree'] as const) : []),
     ...(running ? (['stop'] as const) : []),
-    ...(showSettle ? (['settle'] as const) : []),
     ...(canArchive ? (['archive'] as const) : []),
     'delete',
   ]
@@ -350,17 +342,7 @@ export function sessionMenuGroups(
 }
 
 export type MultiSessionMenuItem =
-  | 'stop'
-  | 'read'
-  | 'unread'
-  | 'pin'
-  | 'pinProject'
-  | 'pinGlobal'
-  | 'unpin'
-  | 'settle'
-  | 'unsettle'
-  | 'archive'
-  | 'delete'
+  'stop' | 'read' | 'unread' | 'pin' | 'pinProject' | 'pinGlobal' | 'unpin' | 'archive' | 'delete'
 
 export const MULTI_ACCELERATORS: Partial<Record<MultiSessionMenuItem, string>> = {
   stop: 'Mod+.',
@@ -377,7 +359,6 @@ export function multiSessionMenuGroups(
     'status' | 'parentId' | 'origin' | 'attention' | 'pinnedAt'
   > & {
     archivedAt?: number | null
-    settledAt?: number | null
     pinScope?: SessionPinScope
     scratch?: boolean
     workPending?: boolean
@@ -385,7 +366,6 @@ export function multiSessionMenuGroups(
   })[],
   inFront: (index: number) => boolean = () => false,
   isActiveBotWork?: (index: number) => boolean,
-  canSettleHost?: (index: number) => boolean,
 ): MultiSessionMenuItem[][] {
   const every = (test: (s: (typeof summaries)[number], index: number) => boolean) =>
     summaries.length > 0 && summaries.every(test)
@@ -432,21 +412,10 @@ export function multiSessionMenuGroups(
           ? ['pinProject', 'pinGlobal']
           : ['pin']
         : []
-  const settleable =
-    canSettleHost !== undefined &&
-    every((s, index) => canSettleHost(index) && supportsSessionSettle(s))
-  const settleItems: MultiSessionMenuItem[] = !settleable
-    ? []
-    : every((s) => isSessionSettled(s))
-      ? ['unsettle']
-      : every((s) => !isSessionSettled(s))
-        ? ['settle']
-        : []
   const groups: MultiSessionMenuItem[][] = [
     own ? [...reading, ...pinning] : [],
     [
       ...(running ? (['stop'] as const) : []),
-      ...settleItems,
       ...(canArchive ? (['archive'] as const) : []),
       ...(own && every((s) => !isRunning(s)) ? (['delete'] as const) : []),
     ],

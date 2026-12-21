@@ -871,22 +871,3 @@ describe('sidebar collapse/expand all groups helpers', () => {
     ).toBeNull()
   })
 })
-
-describe('collapsed folder status with settled sessions', () => {
-  it('ignores settled sessions when computing collapsed folder status indicators', () => {
-    const settledUnread = makeNode({
-      id: 'settled-unread',
-      attention: 'unread',
-      settledAt: 5_000,
-    })
-    const settledFailed = makeNode({
-      id: 'settled-failed',
-      status: 'failed',
-      attention: 'error',
-      settledAt: 6_000,
-    })
-    expect(classifyCollapsedFolderSession(settledUnread)).toBeNull()
-    expect(classifyCollapsedFolderSession(settledFailed)).toBeNull()
-    expect(collectCollapsedFolderStatus([settledUnread, settledFailed])).toBeNull()
-  })
-})

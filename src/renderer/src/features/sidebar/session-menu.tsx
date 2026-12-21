@@ -5,7 +5,6 @@ import {
   ArrowMoveDownRightIcon,
   Cancel01Icon,
   CancelCircleIcon,
-  CheckmarkCircle02Icon,
   FolderRemoveIcon,
   ComputerTerminal01Icon,
   Copy01Icon,
@@ -34,11 +33,6 @@ import type { SessionSummary } from '@shared/agent-host'
 import { isActiveBotRequest } from '@shared/bots'
 import { canStartNewSessionInWorktree } from '@shared/existing-worktree'
 import { sessionPinScope } from '@shared/session-pin'
-import {
-  isSessionSettled,
-  isSessionTreeWaitingForApproval,
-  supportsSessionSettle,
-} from '@shared/session-settle'
 import type { SessionView } from '@shared/thread'
 import {
   deleteSession,
@@ -51,7 +45,6 @@ import {
   regenerateSessionTitle,
   renameSession,
   retrySession,
-  settleSession,
   treeIds,
 } from '@renderer/app/actions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -109,12 +102,7 @@ import {
 } from '@renderer/stores/agents'
 import { useBotsStore, useBotWorkVisibility } from '@renderer/stores/bots'
 import { pullRequestOf, useGitStore } from '@renderer/stores/git'
-import {
-  hostSupportsSessionSettle,
-  useHostSupportsExistingWorktree,
-  useHostSupportsSessionSettle,
-  useTerminalAllowed,
-} from '@renderer/stores/hosts'
+import { useHostSupportsExistingWorktree, useTerminalAllowed } from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { clearSelection } from '@renderer/stores/session-selection'
 import {
@@ -167,7 +155,6 @@ import {
   useArchivePending,
 } from './archive-confirm-model'
 import { archiveWithUndo } from './archive-with-undo'
-import { settleWithUndo } from './settle-with-undo'
 import { workAtStake, type WorkAtStake } from './running-work'
 import { RunningWorkList } from './running-work-list'
 import { dissolveRows } from './row-dust'
@@ -267,7 +254,6 @@ export function SessionMenuItems({
   const inSplit = useViewStore((s) => !!paneWithSession(s.layout, summary.id))
   const terminal = useTerminalAllowed(summary.projectPath)
   const hostSupportsExistingWorktree = useHostSupportsExistingWorktree(hostId)
-  const hostSupportsSettle = useHostSupportsSessionSettle(hostId)
   const unread = summary.attention === 'unread'
   const running = isRunning(summary)
   const botWorkActive = useBotsStore((s) =>
@@ -297,7 +283,6 @@ export function SessionMenuItems({
   const local = localSessionDir !== null
   const resume = resumeCommand(summary, hostPath(sessionDir))
   const { id } = summary
-  const waitingForApproval = useSessionsStore((s) => isSessionTreeWaitingForApproval(s.byId, id))
   const regeneratingTitle = useSessionsStore((s) => Boolean(s.regeneratingTitles?.[id]))
   const archiveChecking = useArchiveChecking(id)
   const archivePending = useArchivePending(id)
@@ -726,29 +711,6 @@ export function SessionMenuItems({
             {!isWeb && <DropdownMenuShortcut>{formatShortcut('Mod+W')}</DropdownMenuShortcut>}
           </DropdownMenuItem>
         )
-      case 'settle': {
-        const settled = isSessionSettled(summary)
-        const disabled = !settled && waitingForApproval
-        return (
-          <DropdownMenuItem
-            key={name}
-            {...props}
-            disabled={disabled}
-            title={disabled ? t('row.settleWaitingTooltip') : undefined}
-            onClick={() => {
-              if (settled) {
-                void settleSession(id, false).catch((error: unknown) => toast(errorMessage(error)))
-              } else {
-                settleWithUndo([summary])
-              }
-            }}
-          >
-            <MenuGlyph icon={CheckmarkCircle02Icon} />
-            {settled ? t('row.unsettle') : t('row.settle')}
-            {shortcut}
-          </DropdownMenuItem>
-        )
-      }
       case 'archive': {
         if (archiveDisabled) {
           return (
@@ -880,7 +842,6 @@ export function SessionMenuItems({
     rename: onRename !== undefined,
     worktree: hasLiveWorktree(summary),
     newInWorktree: canStartNewSessionInWorktree(summary, hostSupportsExistingWorktree),
-    canSettle: hostSupportsSettle && supportsSessionSettle(summary),
     removeWorktree: canRemoveWorktree(summary),
     subagents: listed.length > 0,
     leave: canLeave,
@@ -995,14 +956,10 @@ export function MultiSessionMenuItems({
   const subSessions = useListedSubSessions(listed)
   const archiveChecking = useAnyArchiveChecking(listed)
   const archivePending = useAnyArchivePending(listed)
-  const anyWaitingForApproval = useSessionsStore((s) =>
-    summaries.some((summary) => isSessionTreeWaitingForApproval(s.byId, summary.id)),
-  )
   const groups = multiSessionMenuGroups(
     summaries,
     (index) => front[index] ?? false,
     (index) => activeBotWork[index] ?? false,
-    (index) => hostSupportsSessionSettle(hostOfSession(summaries[index]!)),
   )
   const shortcut = (accelerator: string | undefined) =>
     accelerator && <DropdownMenuShortcut>{shortcutLabel(accelerator)}</DropdownMenuShortcut>
@@ -1087,35 +1044,6 @@ export function MultiSessionMenuItems({
                         : name === 'pin'
                           ? t('row.pin')
                           : t('row.unpin')}
-                  </DropdownMenuItem>
-                )
-              case 'settle':
-                return (
-                  <DropdownMenuItem
-                    key={name}
-                    {...props}
-                    disabled={anyWaitingForApproval}
-                    title={anyWaitingForApproval ? t('row.settleWaitingTooltip') : undefined}
-                    onClick={() => {
-                      clearSelection()
-                      settleWithUndo(summaries)
-                    }}
-                  >
-                    <MenuGlyph icon={CheckmarkCircle02Icon} />
-                    {t('row.settle')}
-                    {shortcut(accelerator)}
-                  </DropdownMenuItem>
-                )
-              case 'unsettle':
-                return (
-                  <DropdownMenuItem
-                    key={name}
-                    {...props}
-                    onClick={each((s) => settleSession(s.id, false))}
-                  >
-                    <MenuGlyph icon={CheckmarkCircle02Icon} />
-                    {t('row.unsettle')}
-                    {shortcut(accelerator)}
                   </DropdownMenuItem>
                 )
               case 'archive': {

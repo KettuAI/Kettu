@@ -1266,11 +1266,6 @@ export async function pinSession(
   }
 }
 
-/** Marks or unmarks a session as manually settled on its host. */
-export async function settleSession(sessionId: string, settled: boolean): Promise<void> {
-  await host('sessions.settle', { sessionId, settled })
-}
-
 /**
  * Closes the session with its sub-sessions, or without them when `subSessions` is false, leaving
  * them in the list on their own, and takes it off the list; Settings lists it.

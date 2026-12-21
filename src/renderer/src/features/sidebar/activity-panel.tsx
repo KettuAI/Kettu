@@ -897,7 +897,7 @@ function useTopPinnedSummary({
       if (!waiting || !running) {
         const ownership = getProjectOwnershipIndex(allProjects)
         for (const summary of Object.values(s.byId)) {
-          if (summary.archivedAt !== null || summary.settledAt != null) continue
+          if (summary.archivedAt !== null) continue
           if (summary.origin === 'bot_main' || summary.origin === 'routine') continue
           const owner = summary.scratch ? undefined : ownership.ownerForSession(summary)
           const inPinnedProject =
@@ -981,7 +981,7 @@ function useProjectsFoldedSignals({
       let waiting = false
       let running = false
       for (const summary of Object.values(s.byId)) {
-        if (summary.archivedAt !== null || summary.settledAt != null) continue
+        if (summary.archivedAt !== null) continue
         if (summary.origin === 'bot_main' || summary.origin === 'routine') continue
         const h = hostOfSession(summary)
         if (!hostSet.has(h) || (h !== null && awaySet.has(h))) continue

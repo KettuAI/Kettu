@@ -13,7 +13,6 @@ import {
   sameSidebarStatusFilters,
   sessionNodeStatusFlags,
   shouldBypassSidebarRowLimit,
-  sidebarRowStatusFlags,
   SIDEBAR_STATUS_FILTERS,
   toggleSidebarStatusFilter,
   type SidebarStatusFilter,
@@ -471,44 +470,6 @@ describe('sidebar-view helpers (#3380)', () => {
       ]
       const { rows: ordered } = orderSidebarRowsActiveFirst(noProjectRows, { enabled: true })
       expect(ordered.map((r) => r.id)).toEqual(['np-wait', 'np-run', 'np-start', 'np-idle'])
-    })
-
-    it('suppresses live/unread status flags for settled sessions so they never float or match active filters', () => {
-      const settledUnread = makeSessionRow('settled-unread', {
-        attention: 'unread',
-        settledAt: 9_000,
-      })
-      const settledRunning = makeSessionRow('settled-running', {
-        status: 'running',
-        phase: 'working',
-        settledAt: 9_000,
-      })
-      const activeIdle = makeSessionRow('active-idle')
-      const activeUnread = makeSessionRow('active-unread', { attention: 'unread' })
-
-      expect(sidebarRowStatusFlags(settledUnread)).toEqual({
-        waiting: false,
-        running: false,
-        starting: false,
-        unread: false,
-      })
-      expect(sidebarRowStatusFlags(settledRunning)).toEqual({
-        waiting: false,
-        running: false,
-        starting: false,
-        unread: false,
-      })
-      expect(
-        filterSidebarRowsByStatus(
-          [settledUnread, settledRunning, activeIdle, activeUnread],
-          ['running', 'unread'],
-        ).map((row) => row.id),
-      ).toEqual(['active-unread'])
-      expect(
-        orderSidebarRowsActiveFirst([activeIdle, settledRunning], { enabled: true }).rows.map(
-          (row) => row.id,
-        ),
-      ).toEqual(['active-idle', 'settled-running'])
     })
   })
 })
