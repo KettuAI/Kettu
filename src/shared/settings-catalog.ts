@@ -4026,17 +4026,6 @@ const ENTRIES = {
     kind: 'list',
     access: 'read',
   },
-  'ssh-servers.credentials': {
-    section: 'ssh-servers',
-    row: 'credentials',
-    group: 'sections.ssh-servers',
-    name: 'sshServers.credentials.name',
-    description: 'sshServers.credentials.description',
-    keywords: 'sshServers.credentials.keywords',
-    part: 'host',
-    kind: 'list',
-    access: 'read',
-  },
   'ssh-servers.audit': {
     section: 'ssh-servers',
     row: 'audit',

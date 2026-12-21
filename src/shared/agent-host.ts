@@ -149,7 +149,12 @@ import type { ExternalMcpStatus } from './external-mcp'
 import type { ExternalQuotaRefreshInput, ExternalQuotaSnapshot } from './external-quotas'
 import type {
   SshAccessLease,
+  SshAgentKeysResult,
+  SshAgentProvider,
+  SshDraftProbeParams,
+  SshDraftProbeResult,
   SshLeaseDurationMinutes,
+  SshLocalKeyFile,
   SshPortForward,
   SshRevokeLeaseParams,
   SshTestResult,
@@ -4830,6 +4835,24 @@ export interface HostContract {
     params: { serverIds: string[] }
     result: SshTestResult[]
   }
+  /** Checks a server that is not saved yet; sends no secret before its host key is trusted. */
+  'ssh.probeDraft': {
+    params: SshDraftProbeParams
+    result: SshDraftProbeResult
+  }
+  'ssh.cancelDraftProbe': {
+    params: { requestId: string }
+    result: void
+  }
+  /** Private key files in this computer's `~/.ssh`, without their contents. */
+  'ssh.listKeyFiles': {
+    params: void
+    result: SshLocalKeyFile[]
+  }
+  'ssh.listAgentKeys': {
+    params: { agentProvider: SshAgentProvider; agentSocketPath?: string }
+    result: SshAgentKeysResult
+  }
   // 本机静态模型服务商库（不含自建运行时网关）。
   'providers.list': { params: void; result: ProviderEntry[] }
   'providers.get': { params: { providerId: string }; result: ProviderEntry | null }
@@ -5584,6 +5607,10 @@ export const HOST_METHODS = [
   'ssh.listForwards',
   'ssh.stopForward',
   'ssh.probeServers',
+  'ssh.probeDraft',
+  'ssh.cancelDraftProbe',
+  'ssh.listKeyFiles',
+  'ssh.listAgentKeys',
   'providers.list',
   'providers.get',
   'providers.presets',

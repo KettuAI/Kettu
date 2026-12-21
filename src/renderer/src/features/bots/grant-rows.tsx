@@ -721,7 +721,7 @@ function SshList({
   onToggle: (server: ManagedSshServer) => void
 }) {
   const { t } = useTranslation('bots')
-  const openSsh = () => openHostSettingsItem(home, 'ssh-servers', 'servers')
+  const openSsh = () => openHostSettingsItem(home, 'ssh-servers', null)
   const note = (
     <p className="kbg-pop__note">
       {t('grants.sshFrom', { home: homeName })}{' '}

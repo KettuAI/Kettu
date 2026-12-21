@@ -6436,6 +6436,69 @@ describe('static model provider requests', () => {
     rejects(() => revoke(null))
   })
 
+  it('validates ssh.probeDraft logins, addresses, trusted keys and secret sizes', () => {
+    const probe = posix['ssh.probeDraft']
+    const base = {
+      requestId: 'req-1',
+      host: 'example.com',
+      port: 22,
+      username: 'deploy',
+      login: { kind: 'typed', authType: 'managed_password', password: 'secret' },
+    }
+    const fingerprint = `SHA256:${'A'.repeat(43)}`
+    expect(probe({ ...base, trustedKey: { algorithm: 'ssh-ed25519', fingerprint } })).toEqual({
+      ...base,
+      trustedKey: { algorithm: 'ssh-ed25519', fingerprint },
+    })
+    expect(probe({ ...base, login: { kind: 'saved', credentialId: 'cred-1', extra: 1 } })).toEqual({
+      ...base,
+      login: { kind: 'saved', credentialId: 'cred-1' },
+    })
+    expect(
+      probe({
+        ...base,
+        login: { kind: 'typed', authType: 'ssh_agent', agentProvider: '1password' },
+      }).login,
+    ).toEqual({ kind: 'typed', authType: 'ssh_agent', agentProvider: '1password' })
+
+    rejects(() => probe({ ...base, host: '-oProxyCommand=x' }))
+    rejects(() => probe({ ...base, username: '-x' }))
+    rejects(() => probe({ ...base, port: 0 }))
+    rejects(() => probe({ ...base, port: '22' }))
+    rejects(() => probe({ ...base, requestId: 'r'.repeat(129) }))
+    rejects(() => probe({ ...base, login: { kind: 'other' } }))
+    rejects(() => probe({ ...base, login: { kind: 'typed', authType: 'nope' } }))
+    rejects(() =>
+      probe({
+        ...base,
+        login: { kind: 'typed', authType: 'managed_password', password: 'p'.repeat(4097) },
+      }),
+    )
+    rejects(() =>
+      probe({
+        ...base,
+        login: { kind: 'typed', authType: 'managed_key', privateKey: 'k'.repeat(64 * 1024 + 1) },
+      }),
+    )
+    rejects(() =>
+      probe({
+        ...base,
+        login: { kind: 'typed', authType: 'ssh_agent', agentProvider: 'gpg' },
+      }),
+    )
+    rejects(() =>
+      probe({ ...base, trustedKey: { algorithm: 'ssh-ed25519', fingerprint: 'MD5:x' } }),
+    )
+    rejects(() => probe({ ...base, trustedKey: { algorithm: 'a b', fingerprint } }))
+
+    expect(posix['ssh.cancelDraftProbe']({ requestId: 'req-1' })).toEqual({ requestId: 'req-1' })
+    rejects(() => posix['ssh.cancelDraftProbe']({ requestId: '' }))
+    expect(posix['ssh.listAgentKeys']({ agentProvider: 'system' })).toEqual({
+      agentProvider: 'system',
+    })
+    rejects(() => posix['ssh.listAgentKeys']({ agentProvider: 'system', agentSocketPath: 'a\0b' }))
+  })
+
   it('validates git.discardChanges for legacy paths and typed change entries (#7530)', () => {
     const discard = posix['git.discardChanges']
     expect(discard({ projectPath: '/repo', paths: ['a'] })).toEqual({
