@@ -255,6 +255,8 @@ export interface MarketplaceStore {
   loadCommunityInstalled(refresh?: boolean): Promise<void>
   /** Checks upstream updates for managed skills in batch. */
   checkSkillUpdates(ids?: string[]): Promise<void>
+  /** Clears a skill's cached update entry and supersedes any earlier in-flight check for it. */
+  clearSkillUpdate(skillId: string): void
   /** Loads per-skill usage timestamps and recent 7-day rollbackable updates from the host. */
   loadSkillUsage(): Promise<void>
   /** Records or clears pre-inspected update risk for a community workflow entry. */
@@ -322,6 +324,8 @@ export function createMarketplaceStore(
   let ownPluginsRead = 0
   let pluginsRead = 0
   let skillsRead = 0
+  const skillRepoReads = new Map<string, number>()
+  const listingReads = new Map<string, number>()
   // By scope key; a first page read voids any read of the same scope still on its way.
   const communityReads = new Map<string, number>()
   const communityMoreInFlight = new Map<string, Promise<void>>()
@@ -329,7 +333,16 @@ export function createMarketplaceStore(
   let searchKey: string | null = null
   let installedRead = 0
   let installedAt = 0
+  let skillUpdatesRead = 0
+  let fullSkillUpdatesRead = 0
+  let skillUpdatesInFlight = 0
+  // Tracks the latest read or clear version per skill so an older in-flight checkSkillUpdates()
+  // never overwrites a newer targeted check or resurrects a cleared entry.
+  const skillUpdateVersions = new Map<string, number>()
   let skillUpdatesAt = 0
+  let skillUsageRead = 0
+  let commandsAndRolesRead = 0
+  let builtinSkillsRead = 0
   // When each list was last known to be within the host's keeping time.
   const readAt = { catalog: 0, skills: 0 }
   /** Short cache window (ms) for auxiliary state so view switches reuse recent reads without blocking refreshes. */
@@ -423,6 +436,9 @@ export function createMarketplaceStore(
     },
     async setSkillTerminal(agentId, on) {
       const rows = await request('market.setSkillTerminal', { agentId, on })
+      // A read under way would bring back what was there before this change.
+      skillTerminalRead++
+      auxInFlight.delete('skillTerminal')
       auxReadAt.skillTerminal = Date.now()
       set({ skillTerminal: rows, skillTerminalError: false })
       return rows
@@ -655,6 +671,7 @@ export function createMarketplaceStore(
       const keys = await storeKeys(patch)
       // A read under way would bring back what was there before this change.
       keysRead++
+      auxInFlight.delete('keys')
       auxReadAt.keys = Date.now()
       set({ keys, keysError: null })
     },
@@ -936,13 +953,21 @@ export function createMarketplaceStore(
     async loadCommunityListing(id, refresh = false) {
       const known = get().communityListings[id]
       if (known && !refresh && (known.listing || !known.error)) return
+      const read = (listingReads.get(id) ?? 0) + 1
+      listingReads.set(id, read)
       const put = (state: CommunityListingState) =>
         set((s) => ({ communityListings: { ...s.communityListings, [id]: state } }))
       if (!known?.listing) put({ listing: null, error: null })
       try {
-        put({ listing: await request('market.communityListing', { id }), error: null })
+        const listing = await request('market.communityListing', { id })
+        if (listingReads.get(id) === read) put({ listing, error: null })
       } catch (e) {
-        put({ listing: known?.listing ?? null, error: errorMessage(e) })
+        if (listingReads.get(id) === read) {
+          put({
+            listing: get().communityListings[id]?.listing ?? known?.listing ?? null,
+            error: errorMessage(e),
+          })
+        }
       }
     },
     async loadCommunityInstalled(refresh = false) {
@@ -987,51 +1012,120 @@ export function createMarketplaceStore(
       }
     },
     async loadSkillRepository(repositoryId, refresh = false) {
-      let read: MarketSkillRepository
+      const read = (skillRepoReads.get(repositoryId) ?? 0) + 1
+      skillRepoReads.set(repositoryId, read)
+      const skillsVersion = skillsRead
+      let result: MarketSkillRepository
       try {
-        read = await request('market.skillRepository', {
+        result = await request('market.skillRepository', {
           id: repositoryId,
           ...(refresh && { refresh }),
         })
       } catch (e) {
+        if (skillRepoReads.get(repositoryId) !== read || skillsVersion !== skillsRead) return
         const shown = get().skills?.repositories?.find((r) => r.id === repositoryId)
         if (!shown) return
-        read = {
+        result = {
           repository: { ...shown, error: errorMessage(e) },
           skills: (get().skills?.catalog ?? []).filter((s) => s.id.startsWith(`${repositoryId}:`)),
         }
       }
+      if (skillRepoReads.get(repositoryId) !== read || skillsVersion !== skillsRead) return
       const skills = get().skills
-      if (skills) set({ skills: withRepository(skills, read) })
+      if (skills) set({ skills: withRepository(skills, result) })
     },
     async checkSkillUpdates(ids) {
+      const read = ++skillUpdatesRead
+      const isFull = !ids?.length
+      skillUpdatesInFlight++
       set({ skillUpdatesLoading: true })
+      let settled = false
       try {
-        const res = await request('market.checkSkillUpdates', ids?.length ? { ids } : {})
+        const res = await request('market.checkSkillUpdates', isFull ? {} : { ids })
+        skillUpdatesInFlight = Math.max(0, skillUpdatesInFlight - 1)
+        settled = true
+        const done = skillUpdatesInFlight === 0
+        if (read < fullSkillUpdatesRead) {
+          if (done) set({ skillUpdatesLoading: false })
+          return
+        }
         const now = Date.now()
-        skillUpdatesAt = now
-        set((s) => ({
-          skillUpdates: { ...s.skillUpdates, ...res.updates },
-          skillUpdatesLoading: false,
-          lastCheckedAt: s.lastCheckedAt === null ? now : Math.max(s.lastCheckedAt, now),
-        }))
+        if (isFull) {
+          fullSkillUpdatesRead = read
+          skillUpdatesAt = now
+        }
+        set((s) => {
+          let next: Record<string, SkillUpdateInfo> | null = null
+          let hasFreshEntry = isFull
+          const ensureNext = () => (next ??= { ...s.skillUpdates })
+          for (const [skillId, info] of Object.entries(res.updates)) {
+            if ((skillUpdateVersions.get(skillId) ?? 0) > read) continue
+            skillUpdateVersions.set(skillId, read)
+            hasFreshEntry = true
+            ensureNext()[skillId] = info
+          }
+          if (isFull) {
+            for (const skillId of Object.keys(s.skillUpdates)) {
+              if (!(skillId in res.updates) && (skillUpdateVersions.get(skillId) ?? 0) <= read) {
+                skillUpdateVersions.set(skillId, read)
+                delete ensureNext()[skillId]
+              }
+            }
+          } else {
+            for (const skillId of ids) {
+              if (!(skillId in res.updates) && (skillUpdateVersions.get(skillId) ?? 0) <= read) {
+                skillUpdateVersions.set(skillId, read)
+                hasFreshEntry = true
+                if (skillId in s.skillUpdates) delete ensureNext()[skillId]
+              }
+            }
+          }
+          if (!next && !hasFreshEntry) {
+            return done ? { skillUpdatesLoading: false } : s
+          }
+          return {
+            ...(next ? { skillUpdates: next } : {}),
+            ...(done ? { skillUpdatesLoading: false } : {}),
+            ...(hasFreshEntry
+              ? { lastCheckedAt: s.lastCheckedAt === null ? now : Math.max(s.lastCheckedAt, now) }
+              : {}),
+          }
+        })
       } catch {
-        set({ skillUpdatesLoading: false })
+        // Leave existing update entries intact when the check fails.
+      } finally {
+        if (!settled) {
+          skillUpdatesInFlight = Math.max(0, skillUpdatesInFlight - 1)
+          if (skillUpdatesInFlight === 0) set({ skillUpdatesLoading: false })
+        }
       }
     },
+    clearSkillUpdate(skillId) {
+      const version = ++skillUpdatesRead
+      skillUpdateVersions.set(skillId, version)
+      set((s) => {
+        if (!(skillId in s.skillUpdates)) return s
+        const next = { ...s.skillUpdates }
+        delete next[skillId]
+        return { skillUpdates: next }
+      })
+    },
     async loadSkillUsage() {
+      const read = ++skillUsageRead
       auxInFlight.add('skillUsage')
       try {
         const res = await request('market.skillUsage', undefined)
-        auxReadAt.skillUsage = Date.now()
-        set({
-          skillUsage: { trackedSince: res.trackedSince, usage: res.usage },
-          recentSkillUpdates: res.recentUpdates ?? [],
-        })
+        if (read === skillUsageRead) {
+          auxReadAt.skillUsage = Date.now()
+          set({
+            skillUsage: { trackedSince: res.trackedSince, usage: res.usage },
+            recentSkillUpdates: res.recentUpdates ?? [],
+          })
+        }
       } catch {
         // Older remote hosts may not expose `market.skillUsage`; fall back cleanly.
       } finally {
-        auxInFlight.delete('skillUsage')
+        if (read === skillUsageRead) auxInFlight.delete('skillUsage')
       }
     },
     setWorkflowUpdateRisk(workflowId, risk) {
@@ -1050,11 +1144,11 @@ export function createMarketplaceStore(
       if (get().checkingUpdates) return
       set({ checkingUpdates: true })
       try {
+        const pluginsId = ++pluginsRead
         const tasks: Promise<unknown>[] = [
           request('plugins.checkUpdates', {})
             .then(({ plugins }) => {
-              pluginsRead++
-              set({ plugins, pluginsError: null })
+              if (pluginsId === pluginsRead) set({ plugins, pluginsError: null })
             })
             .catch(() => undefined),
           get().loadCommunityInstalled(true),
@@ -1073,22 +1167,26 @@ export function createMarketplaceStore(
       }
     },
     async loadCommandsAndRoles() {
+      const read = ++commandsAndRolesRead
       auxInFlight.add('commandsAndRoles')
       if (get().commandsAndRoles === null) set({ commandsAndRolesLoading: true })
       try {
         const commandsAndRoles = await request('market.commandsAndRoles', undefined)
-        auxReadAt.commandsAndRoles = Date.now()
-        set({ commandsAndRoles, commandsAndRolesLoading: false })
+        if (read === commandsAndRolesRead) {
+          auxReadAt.commandsAndRoles = Date.now()
+          set({ commandsAndRoles, commandsAndRolesLoading: false })
+        }
       } catch {
-        set({ commandsAndRolesLoading: false })
+        if (read === commandsAndRolesRead) set({ commandsAndRolesLoading: false })
       } finally {
-        auxInFlight.delete('commandsAndRoles')
+        if (read === commandsAndRolesRead) auxInFlight.delete('commandsAndRoles')
       }
     },
     async loadBuiltinSkills() {
+      const read = ++builtinSkillsRead
       try {
         const res = await request('market.builtinSkills', undefined)
-        set({ builtinSkills: res.skills })
+        if (read === builtinSkillsRead) set({ builtinSkills: res.skills })
       } catch {
         // Fall back silently on older hosts where this method is unavailable.
       }
