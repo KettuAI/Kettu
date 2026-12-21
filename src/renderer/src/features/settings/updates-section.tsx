@@ -86,8 +86,7 @@ import {
 } from '@renderer/stores/updates'
 import { useMarketplaceStore } from '@renderer/stores/marketplace'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { openMarketplace, openSettings } from '@renderer/stores/view'
-import { useLocalMarketplaceSummary } from '@renderer/features/marketplace/hooks'
+import { openSettings } from '@renderer/stores/view'
 import { useNativePluginsStore } from '@renderer/features/marketplace/native-plugin-hooks'
 import { NoUpdates, UpdateRow } from './about-section'
 import { ControlError, Pill, SetButton } from './controls'
@@ -587,88 +586,7 @@ function BrowserExtensionUpdatesGroup() {
   )
 }
 
-/** Quiet summary card cross-linking to Marketplace › Installed without duplicating extension management. */
-function MarketplaceExtensionsGroup() {
-  const { t } = useTranslation('updates')
-  const summary = useLocalMarketplaceSummary()
-  const { attentionCount, updateCount, deferredUpdateCount, updateNames, attentionNames } = summary
-
-  const namesList = (() => {
-    const combined = attentionCount > 0 ? [...attentionNames, ...updateNames] : updateNames
-    const unique = [...new Set(combined)]
-    if (unique.length === 0) return null
-    return unique.length <= 3 ? unique.join(', ') : `${unique.slice(0, 3).join(', ')}…`
-  })()
-
-  let title: string
-  let dotTone: 'warn' | 'new' | null = null
-  let allUpToDate = false
-
-  if (attentionCount > 0 && updateCount > 0) {
-    title = t('extensions.reviewAndUpdates', {
-      review: t('extensions.reviewCount', { count: attentionCount }),
-      updates: t('extensions.updateCount', { count: updateCount }),
-    })
-    dotTone = 'warn'
-  } else if (attentionCount > 0) {
-    title = t('extensions.reviewOnly', { count: attentionCount })
-    dotTone = 'warn'
-  } else if (updateCount > 0) {
-    title = t('extensions.updatesOnly', { count: updateCount })
-    dotTone = 'new'
-  } else if (deferredUpdateCount > 0) {
-    title = t('extensions.deferredOnly', { count: deferredUpdateCount })
-  } else {
-    title = t('extensions.allUpToDate')
-    allUpToDate = true
-  }
-
-  return (
-    <section className="k-group" aria-label={t('extensions.groupTitle')}>
-      <GroupLabel
-        group={{
-          id: 'marketplace-extensions',
-          label: t('extensions.groupTitle'),
-        }}
-      />
-      <div className="ui-sg-card k-fleet-card">
-        <div className="k-row">
-          <div className="ui-sg-row">
-            <div className="ui-sg-label">
-              <b className="k-row-title">
-                {allUpToDate ? (
-                  <span className="k-ok">
-                    <Icon icon={Tick02Icon} size={14} />
-                  </span>
-                ) : dotTone ? (
-                  <span className="k-dot" data-tone={dotTone} aria-hidden="true" />
-                ) : null}
-                <span>{title}</span>
-              </b>
-              {namesList ? (
-                <small>{namesList}</small>
-              ) : (
-                <small>{t('extensions.managedInMarketplace')}</small>
-              )}
-            </div>
-            <div className="ui-sg-control">
-              <SetButton
-                variant="secondary"
-                size="sm"
-                iconRight={<Icon icon={ArrowRight01Icon} size={13} />}
-                onClick={() => openMarketplace({ tab: 'updates', focusUpdates: true })}
-              >
-                {t('extensions.viewInMarketplace')}
-              </SetButton>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-  )
-}
-
-/** Main body of Settings › Updates: Needs attention, Kettu (all computers), Agent harnesses, and Marketplace summary. */
+/** Main body of Settings › Updates: Needs attention, Kettu (all computers) and Agent harnesses. */
 export function UpdatesOverview() {
   const { t } = useTranslation(['updates', 'settings', 'common'])
   const { t: tUpdates } = useTranslation('updates')
@@ -747,7 +665,6 @@ export function UpdatesOverview() {
           </div>
         </div>
         <BrowserExtensionUpdatesGroup />
-        <MarketplaceExtensionsGroup />
       </div>
     )
   }
@@ -1403,9 +1320,8 @@ export function UpdatesOverview() {
         </div>
       </section>
 
-      {/* 4. Offline browser extension & Marketplace extensions summary */}
+      {/* 4. Offline browser extension */}
       <BrowserExtensionUpdatesGroup />
-      <MarketplaceExtensionsGroup />
       {shownConfirmNow && (
         <UpdateNowDialog
           agentId={shownConfirmNow.agentId}

@@ -144,6 +144,7 @@ try {
   await check('first screen')
   await walkOnboarding()
   await walkPages()
+  await walkMarketplace()
   await walkSessionImport()
   await walkComposerMenus()
   await walkSettings()
@@ -204,6 +205,31 @@ async function walkPages() {
   if (names.length === 0) throw new Error('the sidebar shows no pages')
   for (const [index, name] of names.entries()) {
     await step(`page: ${name || index + 1}`, () => page.locator(CLASSIC_PAGES).nth(index).click())
+  }
+}
+
+async function walkMarketplace() {
+  await step('marketplace: open', async () => {
+    if (sidebar === 'activity') {
+      await page.locator('button[data-page="marketplace"]').click()
+    } else {
+      // The classic pass runs in English, so the page is found by its name.
+      await page.locator(CLASSIC_PAGES).filter({ hasText: 'Marketplace' }).first().click()
+    }
+    await page.locator('[data-market-tab]').first().waitFor()
+  })
+  const tabs = await page
+    .locator('[data-market-tab]')
+    .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-market-tab') ?? ''))
+  for (const id of tabs) {
+    await step(`marketplace: ${id}`, () => page.locator(`[data-market-tab="${id}"]`).click())
+  }
+  await step('marketplace: installed', () => page.locator('[data-market-tab="installed"]').click())
+  const kinds = await page.locator('[role="tab"][data-installed-tab]').count()
+  for (let index = 0; index < kinds; index += 1) {
+    await step(`marketplace: installed tab ${index + 1}`, () =>
+      page.locator('[role="tab"][data-installed-tab]').nth(index).click(),
+    )
   }
 }
 

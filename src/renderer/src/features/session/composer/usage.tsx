@@ -767,8 +767,8 @@ function McpServersPart({
     const hostId = sessionHost(sessionId)
     openMarketplace(
       server
-        ? { item: itemKey({ kind: 'mcp', id: server.serverId }), hostId }
-        : { tab: 'mcp', hostId },
+        ? { item: itemKey({ kind: 'mcp', id: server.serverId }), tab: 'installed', hostId }
+        : { tab: 'installed', subtab: 'mcp', hostId },
     )
   }
   if (changed.length === 0 && (servers === null || servers.length === 0)) return null

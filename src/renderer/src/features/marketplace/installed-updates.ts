@@ -37,8 +37,6 @@ import { readScope } from './multi-host'
 import { useNativePluginsStore } from './native-plugin-hooks'
 import { applyAvailablePluginUpdate } from './plugin-actions'
 import { pluginTitle } from './plugin-model'
-import { reviewWorkflowVersion } from './workflow-actions'
-import { listingOrigin, workflowName, workflowState } from './workflow-model'
 
 /** One update that Update all can apply. */
 export interface UpdateCandidate {
@@ -158,26 +156,7 @@ export function collectUpdateCandidates(src: UpdateSources): UpdateCandidate[] {
     }
   }
 
-  // A new workflow version is never applied here: it is fetched beside the approved one, which
-  // keeps running, and waits for the user to compare and approve it on the workflow's page.
-  for (const entry of src.workflows) {
-    if (workflowState(entry) !== 'ready') continue
-    const origin = listingOrigin(entry)
-    if (!origin) continue
-    const nextVer = updateFor(standings?.[origin.listingId], origin.version)
-    if (!nextVer) continue
-    const key = `wf:${entry.id}`
-    if (!seen.has(key)) {
-      seen.add(key)
-      const name = workflowName(entry, src.locale)
-      list.push({
-        key,
-        kind: 'workflows',
-        name,
-        run: () => reviewWorkflowVersion(scope, entry, name, { stay: true }),
-      })
-    }
-  }
+  // A workflow's new version is never part of Update all: each one is approved on its own page.
 
   const { themeReason } = src
   if (!src.cloudOff && themeReason) {

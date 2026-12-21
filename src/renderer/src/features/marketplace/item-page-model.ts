@@ -45,12 +45,8 @@ export function backLabelForTab(tab: MarketplaceTab, t: TFunction<'marketplace'>
       return t('page.tabs.themes')
     case 'installed':
       return t('v2.spaces.installed')
-    case 'updates':
-      return t('rail.updates')
-    case 'builtin':
-      return t('redesign.installed.builtIntoKettu')
     case 'published':
-      return t('redesign.you.yourListings')
+      return t('v5.rail.publish')
     case 'all':
     default:
       return t('v2.spaces.discover')

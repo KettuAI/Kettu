@@ -31,21 +31,6 @@ const CHECK_EPOCH_KEY = 'kettu.marketplace.inbox.checkEpoch'
 
 export type InboxOpenSource = 'button' | 'toast' | 'host-link' | 'rail'
 
-export interface OpenMarketInboxOptions {
-  /** Scope to a single computer (`null` for this computer); opens in `computer` mode with an "Only" chip. */
-  hostId?: string | null
-  /** Focus and scroll to one merged item id (opens in `thing` mode, clears category/host filters). */
-  focus?: string
-  /** Override grouping mode for this open without changing the remembered choice. */
-  mode?: InboxGroupMode
-  /** Highlight the focused row for 2 s and tag it "Just now" (when opened from toast "Go to it"). */
-  fromToast?: boolean
-  /** Describes how the inbox was opened for contextual subtitle copy. */
-  source?: InboxOpenSource
-  /** Navigate to Marketplace > Installed when not already there (default true). */
-  navigate?: boolean
-}
-
 function loadMode(): InboxGroupMode {
   const saved = readJson<unknown>(MODE_KEY, 'thing')
   return saved === 'computer' ? 'computer' : 'thing'
@@ -400,52 +385,26 @@ export const useMarketInboxStore = create<MarketInboxState>()((set, get) => ({
 }))
 
 /**
- * Single public entrypoint to open the Marketplace Needs you inbox from the page-head button,
- * bottom toast ("Go to it"), Installed subtitle link ("N need you"), or rail count badge.
+ * Takes the user to what needs them: Installed, whose "needs you" strip lists every fix and
+ * update. The toast's "Go to it" and the sidebar open it here.
  */
-export function openMarketInbox(options: OpenMarketInboxOptions = {}): void {
-  const { navigate = true, focus, hostId, mode, fromToast = false, source } = options
-
-  if (navigate) {
-    const main = useViewStore.getState().main
-    // Clear any active rail search so Installed is visible behind the inbox.
-    if (LOCAL_SCOPE.useMarketplaceStore.getState().query) {
-      LOCAL_SCOPE.useMarketplaceStore.setState({ query: '' })
-    }
-    if (main.kind === 'marketplace' && main.hostId) {
-      const pinned = cachedHostScopeOf(main.hostId)
-      if (pinned?.useMarketplaceStore.getState().query) {
-        pinned.useMarketplaceStore.setState({ query: '' })
-      }
-    }
-    if (main.kind !== 'marketplace') {
-      openMarketplace({ tab: 'installed', subtab: 'overview' })
-    } else if (main.item || main.tab !== 'installed') {
-      setMarketplaceTab('installed', 'overview')
+export function openMarketInbox(): void {
+  const main = useViewStore.getState().main
+  // Clear any active rail search so Installed is visible.
+  if (LOCAL_SCOPE.useMarketplaceStore.getState().query) {
+    LOCAL_SCOPE.useMarketplaceStore.setState({ query: '' })
+  }
+  if (main.kind === 'marketplace' && main.hostId) {
+    const pinned = cachedHostScopeOf(main.hostId)
+    if (pinned?.useMarketplaceStore.getState().query) {
+      pinned.useMarketplaceStore.setState({ query: '' })
     }
   }
-
-  useMarketInboxStore.setState((state) => {
-    const nextMode: InboxGroupMode = focus
-      ? 'thing'
-      : hostId !== undefined
-        ? 'computer'
-        : (mode ?? state.rememberedMode)
-
-    const nextJustNow =
-      focus && fromToast ? { ...state.justNowIds, [focus]: true as const } : state.justNowIds
-
-    return {
-      open: true,
-      mode: nextMode,
-      category: focus || hostId !== undefined ? 'all' : state.category,
-      onlyHostId: focus ? undefined : hostId,
-      focusId: focus ?? null,
-      focusSeq: focus ? state.focusSeq + 1 : state.focusSeq,
-      source: source ?? (fromToast ? 'toast' : hostId !== undefined ? 'host-link' : null),
-      justNowIds: nextJustNow,
-    }
-  })
+  if (main.kind !== 'marketplace') {
+    openMarketplace({ tab: 'installed' })
+  } else if (main.item || main.tab !== 'installed') {
+    setMarketplaceTab('installed')
+  }
 }
 
 /** Closes the Needs you inbox panel and clears transient highlight markers. */
@@ -457,15 +416,6 @@ export function closeMarketInbox(): void {
     fadingThings: {},
     source: null,
   })
-}
-
-/** Toggles the Needs you inbox from the page-head button. */
-export function toggleMarketInbox(): void {
-  if (useMarketInboxStore.getState().open) {
-    closeMarketInbox()
-  } else {
-    openMarketInbox({ navigate: false, source: 'button' })
-  }
 }
 
 /** Wakes any items snoozed with "At the next check" once an update check runs. */
