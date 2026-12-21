@@ -85,6 +85,9 @@ export default defineConfig({
           isolate: true,
           // Styles are left out, except the tokens the theme code reads as text.
           css: { include: [/\/styles\/tokens\.css/] },
+          // A file's first mount transforms most of the renderer, which takes seconds on a runner
+          // busy with the rest of the suite.
+          testTimeout: 60_000,
         },
       },
       {
