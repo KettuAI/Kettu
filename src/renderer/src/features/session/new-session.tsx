@@ -23,8 +23,10 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { StarLine } from '@renderer/features/github-star/star-prompts'
 import type { KettuRole, Project, SessionSummary, StartNotice } from '@shared/agent-host'
+import type { BotView } from '@shared/bots'
 import type { GitStatus, RepositorySummary } from '@shared/git'
 import { harnessOf } from '@shared/agents'
+import { resolveBotHomeHost } from '@shared/new-session-targets'
 import {
   providerEffortOptionId,
   resolveAgentDefaultProviderView,
@@ -110,6 +112,7 @@ import { ThemeRegionBackground } from '@renderer/components/theme-region-backgro
 import { cn } from '@renderer/lib/utils'
 import { useAccountStore } from '@renderer/stores/account'
 import { draftAttachments, selectDraft, useAttachmentsStore } from '@renderer/stores/attachments'
+import { useBotsStore } from '@renderer/stores/bots'
 import {
   agentKey,
   optionsLoaded,
@@ -127,7 +130,7 @@ import {
   sameRepoPath,
 } from '@renderer/stores/project-repos'
 import { useHostDefaultAgent, useHostNewSessionWorkspace } from '@renderer/stores/host-scope'
-import { shownHosts, useOtherHosts } from '@renderer/stores/hosts'
+import { isAway, shownHosts, useOtherHost, useOtherHosts } from '@renderer/stores/hosts'
 import {
   activeProjects,
   findProjectForSession,
@@ -149,6 +152,7 @@ import {
 } from '@renderer/stores/worktree-choice'
 import {
   applyDefaultPaneAgent,
+  chooseNewSessionBot,
   chooseNewSessionHost,
   chooseNewSessionProject,
   choosePaneAgent,
@@ -197,6 +201,7 @@ import { useSlashCommands } from './composer/use-slash-commands'
 import { useBoxText, usePromptBox, type BoxText } from './composer/use-prompt-box'
 import { useStableCallback } from './composer/use-stable-callback'
 import {
+  buildBotTargetChange,
   buildHostTargetChange,
   buildProjectTargetChange,
   predictNextNewSessionTarget,
@@ -208,6 +213,7 @@ import {
 import { buildNewSessionFirstPrompt } from './new-session/first-prompt'
 import { HostMenu } from './new-session/host-menu'
 import { ProjectMenu } from './new-session/project-menu'
+import { startNewSessionBotChat } from './new-session/send-bot-chat'
 import { SourceFolderMenu } from './new-session/source-folder-menu'
 import {
   clearOptionRefused,
@@ -388,6 +394,7 @@ export function NewSessionView({
   noProject = false,
   hostId: chosenHost = null,
   parentId = null,
+  botId = null,
 }: {
   /** The pane that shows it; New session's own controls change that pane's view. */
   paneId: string | null
@@ -399,17 +406,36 @@ export function NewSessionView({
   hostId?: string | null
   /** A sub-session of that session, in its project. */
   parentId?: string | null
+  /** Selected Bot ID when New session targets a Bot chat directly. */
+  botId?: string | null
 }) {
   const { t } = useTranslation('session')
   const chosenId = useViewStore((s) => (paneId ? paneAgent(s.layout, paneId) : null))
   const parent = useSessionsStore((s) => (parentId ? s.byId[parentId] : undefined))
+  const effectiveBotId = parent ? null : botId
+  const selectedBot = useBotsStore((s) =>
+    effectiveBotId ? (s.byId[effectiveBotId] ?? null) : null,
+  )
+  const selectedBotHome = useBotsStore((s) =>
+    effectiveBotId ? resolveBotHomeHost(effectiveBotId, s.homes) : null,
+  )
+  const inBotMode = selectedBot !== null
   // The agents listed are those of the host the session will be on.
   const startPath = parent?.projectPath ?? (noProject ? null : (folder ?? project?.path ?? null))
   const folderMissing =
-    !parent && !noProject && !!project && !!startPath && isFolderMissing(project, startPath)
+    !parent &&
+    !inBotMode &&
+    !noProject &&
+    !!project &&
+    !!startPath &&
+    isFolderMissing(project, startPath)
   // Side panel project tools require an existing project folder (or the parent session's folder).
-  const toolsPath = startPath && (parent || !folderMissing) ? startPath : null
-  const hostId = startPath === null ? chosenHost : hostOfPath(startPath)
+  const toolsPath = !inBotMode && startPath && (parent || !folderMissing) ? startPath : null
+  const hostId = inBotMode
+    ? selectedBotHome
+    : startPath === null
+      ? chosenHost
+      : hostOfPath(startPath)
   const panel = toolsPath ? newSessionPanel(toolsPath) : newSessionNoProjectPanel(hostId)
   const installed = useAgentsStore((s) => {
     // This computer's agents are read after launch; until then the chosen agent stands.
@@ -423,11 +449,13 @@ export function NewSessionView({
     noProject: noProject || !!parent?.scratch,
     hostId,
     parentId,
+    botId: selectedBot?.id ?? null,
   })
   const [draftBridge] = useState(() => new DraftTextBridge())
 
   const workflowEnabled = useSettingsStore((s) => s.settings.workflow.enabled !== false)
-  const taskProject = !parent && !noProject && project && !folderMissing ? project : null
+  const taskProject =
+    !parent && !inBotMode && !noProject && project && !folderMissing ? project : null
   const taskPathForMode = taskProject ? (startPath ?? taskProject.path) : null
   const sessionMode = useWorkflowChoice((s) =>
     taskPathForMode ? (s.modes[taskPathForMode] ?? 'chat') : 'chat',
@@ -488,6 +516,7 @@ export function NewSessionView({
                   folder={folder}
                   noProject={noProject}
                   parent={parent}
+                  selectedBot={selectedBot}
                   draftBridge={draftBridge}
                 >
                   {!inWorkflowMode && <StartListSlot bridge={draftBridge} draftKey={draftKey} />}
@@ -556,6 +585,7 @@ function DraftComposer({
   folder,
   noProject,
   parent,
+  selectedBot,
   draftBridge,
   children,
 }: {
@@ -569,12 +599,19 @@ function DraftComposer({
   folder: string | null
   noProject: boolean
   parent: SessionSummary | undefined
+  selectedBot: BotView | null
   /** Shared live text bridge so Pick up / StarLine hide in the same commit without re-rendering NewSessionView. */
   draftBridge: DraftTextBridge
   children?: ReactNode
 }) {
   const { t, i18n } = useTranslation('session')
   const { t: tc } = useTranslation('composer')
+  const { t: tb } = useTranslation('bots')
+  const inBotMode = selectedBot !== null
+  const botRemoteHost = useOtherHost(inBotMode ? hostId : null)
+  const selectedBotAway =
+    inBotMode && hostId !== null && (!botRemoteHost || isAway(botRemoteHost.connection))
+  const botHostName = useHostLabel(inBotMode ? hostId : null)
   const [projectErrorState, setProjectErrorState] = useState<{
     key: string
     message: string | null
@@ -592,9 +629,9 @@ function DraftComposer({
     resolveHostDefaultAgent(hostId, s, hostDefault),
   )
   useEffect(() => {
-    if (!paneId || agentId || parent) return
+    if (!paneId || agentId || parent || inBotMode) return
     if (resolvedDefaultAgent) applyDefaultPaneAgent(paneId, resolvedDefaultAgent)
-  }, [paneId, agentId, parent, resolvedDefaultAgent])
+  }, [paneId, agentId, parent, inBotMode, resolvedDefaultAgent])
   // The agents listed in the unified picker rail (startable plus signed-out/needs-action).
   const railAgents = useAgentsStore(
     useShallow((s) => {
@@ -621,12 +658,14 @@ function DraftComposer({
   const inScratch = noProject || !!parent?.scratch
   const projectPath = parent?.projectPath ?? (noProject ? null : (folder ?? project?.path ?? null))
   const folderMissing =
-    !inScratch && !!project && !!projectPath && isFolderMissing(project, projectPath)
+    !inBotMode && !inScratch && !!project && !!projectPath && isFolderMissing(project, projectPath)
   // A sub-session works in its parent's worktree, so only a top-level session in a repository
   // with a commit (or a multi-repo project with at least one valid repository) chooses one.
-  const workingPath = !parent && !inScratch && project ? (projectPath ?? project.path) : null
-  // A task runs in a project of its own host, never as a sub-session or with No project.
-  const taskProject = !parent && !inScratch && project && !folderMissing ? project : null
+  const workingPath =
+    !parent && !inBotMode && !inScratch && project ? (projectPath ?? project.path) : null
+  // A task runs in a project of its own host, never as a sub-session, Bot chat, or with No project.
+  const taskProject =
+    !parent && !inBotMode && !inScratch && project && !folderMissing ? project : null
   const taskPath = taskProject ? (workingPath ?? taskProject.path) : null
   const workflowEnabled = useSettingsStore((s) => s.settings.workflow.enabled !== false)
   const sessionMode = useWorkflowChoice((s) => (taskPath ? (s.modes[taskPath] ?? 'chat') : 'chat'))
@@ -637,8 +676,8 @@ function DraftComposer({
     draft: draftKey,
     sessionId: null,
     sidePanel,
-    projectPath,
-    noProject: inScratch,
+    projectPath: inBotMode ? null : projectPath,
+    noProject: inBotMode ? true : inScratch,
     hostId,
     disabled: submitting,
     attachmentsDisabled: workflowMode,
@@ -880,20 +919,22 @@ function DraftComposer({
   const canSend =
     !submitting &&
     !(workflowMode && aiPlanning && (aiGenerateMode || selection?.kind === 'ai')) &&
-    (workflowMode
-      ? aiGenerateMode
-        ? !!agentId && !!taskProject && hasText && !held && attachments.length === 0
-        : !!agentId &&
-          !!taskProject &&
-          (!!workflow || !!marketTarget || aiDraftReady) &&
-          !workflowUnreadable &&
-          holdsMessage &&
-          !held &&
-          attachments.length === 0 &&
-          !firstOff &&
-          !taskBranchHeld &&
-          !taskNoWorktreeRepos
-      : !!agentId && ready && holdsMessage && !held && !branchHeld && !noWorktreeRepos)
+    (inBotMode
+      ? !selectedBotAway && !selectedBot.paused && holdsMessage && !held
+      : workflowMode
+        ? aiGenerateMode
+          ? !!agentId && !!taskProject && hasText && !held && attachments.length === 0
+          : !!agentId &&
+            !!taskProject &&
+            (!!workflow || !!marketTarget || aiDraftReady) &&
+            !workflowUnreadable &&
+            holdsMessage &&
+            !held &&
+            attachments.length === 0 &&
+            !firstOff &&
+            !taskBranchHeld &&
+            !taskNoWorktreeRepos
+        : !!agentId && ready && holdsMessage && !held && !branchHeld && !noWorktreeRepos)
   const parentConfig = useSessionView(parent?.id ?? '')?.config
   const cachedEntry = useAgentOptionsStore((s) =>
     agentId ? optionsOn(s, hostId)[agentId] : undefined,
@@ -1065,23 +1106,26 @@ function DraftComposer({
   )
   const add = useAddMenu({
     box,
-    agentName: name ?? tc('attachments.theAgent'),
-    commands,
+    agentName: inBotMode ? selectedBot.name : (name ?? tc('attachments.theAgent')),
+    commands: inBotMode ? NO_COMMANDS : commands,
   })
 
   // The session the first message will use opens while it is written, so the menu shows what the
   // agent reports for it and the send only adopts it.
   useEffect(() => {
     prepareFor(
-      agentId && ready && agentsRead && !signIn ? { hostId, agentId, projectPath, parentId } : null,
+      !inBotMode && agentId && ready && agentsRead && !signIn
+        ? { hostId, agentId, projectPath, parentId }
+        : null,
     )
-  }, [hostId, agentId, ready, agentsRead, signIn, projectPath, parentId])
+  }, [inBotMode, hostId, agentId, ready, agentsRead, signIn, projectPath, parentId])
 
   // Without a folder nothing is prepared, so an agent with no options cached reads them once, and
   // the menu lists its models before a project is chosen.
   const cacheLoaded = useAgentOptionsStore((s) => optionsLoaded(s, hostId))
   useEffect(() => {
     if (
+      !inBotMode &&
       agentId &&
       hostId === null &&
       !ready &&
@@ -1092,7 +1136,7 @@ function DraftComposer({
     ) {
       void readFirstOptions(hostId, agentId)
     }
-  }, [agentId, hostId, ready, agentsRead, signIn, agentOfficialDisabled, cacheLoaded])
+  }, [inBotMode, agentId, hostId, ready, agentsRead, signIn, agentOfficialDisabled, cacheLoaded])
 
   // A phone would raise its keyboard over half the screen before anything was asked of it.
   useEffect(() => {
@@ -1210,6 +1254,36 @@ function DraftComposer({
   const rawMode = config?.find((o): o is SelectOption => o.category === 'mode' && isSelect(o))
 
   const send = async () => {
+    if (inBotMode && selectedBot) {
+      if (!canSend || sending.current) return
+      sending.current = true
+      setSubmitting(true)
+      box.setError(null)
+      try {
+        const liveText = editor.current?.text() ?? box.source.text
+        const displaced = displacedRef.current
+        await startNewSessionBotChat({
+          botId: selectedBot.id,
+          draftKey,
+          paneId,
+          liveText,
+          attachments,
+          artifacts,
+          displaced,
+          onDraftMoved: () => {
+            displacedRef.current = null
+            editor.current?.setText('')
+            box.source.set('', null)
+          },
+        })
+      } catch (error) {
+        box.setError(errorMessage(error))
+      } finally {
+        sending.current = false
+        setSubmitting(false)
+      }
+      return
+    }
     const activeAgentId = agentId
     if (!canSend || !activeAgentId || sending.current) return
     sending.current = true
@@ -1545,27 +1619,34 @@ function DraftComposer({
     }
   }
 
-  const blocked = !agentId
-    ? t('newSession.chooseAgentFirst')
-    : !inScratch && !project
-      ? t('newSession.chooseProjectFirst')
-      : folderMissing
-        ? t('newSession.missingLine')
-        : workflowUnreadable
-          ? (selectedLibraryEntry?.problems[0]?.message ?? t('newSession.workflow.unreadableHint'))
-          : firstOff
-            ? t('newSession.workflow.stepAgents')
-            : workflowMode && attachments.length > 0
-              ? t('newSession.workflow.textOnly')
-              : (!workflowMode && noWorktreeRepos) || taskNoWorktreeRepos
-                ? t('worktree.selectAtLeastOneRepo')
-                : (!workflowMode && branchHeld === 'invalid') || taskBranchHeld === 'invalid'
-                  ? t('worktree.branchInvalid')
-                  : (!workflowMode && branchHeld === 'failed') || taskBranchHeld === 'failed'
-                    ? t('worktree.templateFailed', { message: templateError })
-                    : (!workflowMode && branchHeld === 'reading') || taskBranchHeld === 'reading'
-                      ? t('worktree.templateReading')
-                      : (held?.message ?? null)
+  const blocked = inBotMode
+    ? selectedBotAway
+      ? tb('state.offlineComposer', { host: botHostName })
+      : selectedBot.paused
+        ? tb('state.pausedComposer', { name: selectedBot.name })
+        : (held?.message ?? null)
+    : !agentId
+      ? t('newSession.chooseAgentFirst')
+      : !inScratch && !project
+        ? t('newSession.chooseProjectFirst')
+        : folderMissing
+          ? t('newSession.missingLine')
+          : workflowUnreadable
+            ? (selectedLibraryEntry?.problems[0]?.message ??
+              t('newSession.workflow.unreadableHint'))
+            : firstOff
+              ? t('newSession.workflow.stepAgents')
+              : workflowMode && attachments.length > 0
+                ? t('newSession.workflow.textOnly')
+                : (!workflowMode && noWorktreeRepos) || taskNoWorktreeRepos
+                  ? t('worktree.selectAtLeastOneRepo')
+                  : (!workflowMode && branchHeld === 'invalid') || taskBranchHeld === 'invalid'
+                    ? t('worktree.branchInvalid')
+                    : (!workflowMode && branchHeld === 'failed') || taskBranchHeld === 'failed'
+                      ? t('worktree.templateFailed', { message: templateError })
+                      : (!workflowMode && branchHeld === 'reading') || taskBranchHeld === 'reading'
+                        ? t('worktree.templateReading')
+                        : (held?.message ?? null)
   const blockedEnter = useBlockedEnter({
     // A missing folder is said under the box already.
     reason: folderMissing ? null : blocked,
@@ -1669,6 +1750,11 @@ function DraftComposer({
     )
   }
 
+  const chooseBot = (nextBotId: string) => {
+    if (sending.current) return
+    switchTarget(buildBotTargetChange(nextBotId), () => chooseNewSessionBot(nextBotId))
+  }
+
   const isProviderEffortOption = (targetAgentId: AgentId, optionId: string): boolean => {
     const effortId = providerEffortOptionId(harnessOf(targetAgentId))
     if (effortId !== null && optionId === effortId) return true
@@ -1690,7 +1776,7 @@ function DraftComposer({
     return Promise.resolve(true)
   }
   const mode: SelectOption | undefined = useMemo(() => {
-    if (!agentId) return undefined
+    if (!agentId || inBotMode) return undefined
     if (!startingTask) return rawMode
     return {
       id: 'workflow_permission',
@@ -1704,7 +1790,7 @@ function DraftComposer({
         description: t(`workflow.permission.modes.${level}.description`),
       })),
     }
-  }, [agentId, startingTask, rawMode, workflowPermissionMode, inheritedWorkflowLevel, t])
+  }, [agentId, inBotMode, startingTask, rawMode, workflowPermissionMode, inheritedWorkflowLevel, t])
   const pickMode = (optionId: string, value: string | boolean) => {
     if (startingTask && agentId && typeof value === 'string' && isWorkflowPermissionMode(value)) {
       chooseWorkflowPermissionMode(draftScopeKey, value)
@@ -1725,7 +1811,7 @@ function DraftComposer({
   ])
   const { left: leftOthers, right: rightOthers } = useMemo(
     () =>
-      !agentId || (workflowMode && (aiGenerateMode || workflowUsesAutoMode))
+      !agentId || inBotMode || (workflowMode && (aiGenerateMode || workflowUsesAutoMode))
         ? { left: [], right: [] }
         : composerExtraSelectOptions(
             config,
@@ -1734,6 +1820,7 @@ function DraftComposer({
           ),
     [
       agentId,
+      inBotMode,
       workflowMode,
       aiGenerateMode,
       workflowUsesAutoMode,
@@ -1763,6 +1850,7 @@ function DraftComposer({
   }, [effort?.id, effortReported])
   // Shift+Tab steps through permission modes and Alt+E steps through effort levels.
   const cycle = (category: 'mode' | 'thought_level') => {
+    if (inBotMode) return false
     if (category === 'mode') {
       if (!mode) return false
       return modeControl.onApprovalCycle ? modeControl.onApprovalCycle() : true
@@ -1787,6 +1875,7 @@ function DraftComposer({
       return
     }
     if (event.key !== 'Enter') return
+    if (event.isComposing || event.keyCode === 229) return
     const sends = sendKey === 'enter' ? !event.shiftKey : isMod(event)
     if (!sends) return
     event.preventDefault()
@@ -1871,7 +1960,7 @@ function DraftComposer({
 
   return (
     <>
-      {noAgent && guide && <AgentGuide statuses={guide} />}
+      {!inBotMode && noAgent && guide && <AgentGuide statuses={guide} />}
       <div
         className="ui-as-start__composer kettu-composer"
         data-kettu-region="composer"
@@ -1908,33 +1997,46 @@ function DraftComposer({
           field={
             <PromptBox
               box={box}
-              agentId={agentId}
+              agentId={inBotMode ? selectedBot.agentId : agentId}
+              botId={selectedBot?.id ?? null}
               hostId={hostId}
-              agentName={name ?? tc('attachments.theAgent')}
-              commands={commands}
-              commandsNote={commandsNote}
+              agentName={inBotMode ? selectedBot.name : (name ?? tc('attachments.theAgent'))}
+              commands={inBotMode ? NO_COMMANDS : commands}
+              commandsNote={inBotMode ? null : commandsNote}
               placeholder={
-                reached && (reached.resetsAt || reached.extraUsage)
-                  ? tc(
-                      reached.extraUsage
-                        ? 'prompt.placeholder.limitExtraUsage'
-                        : 'prompt.placeholder.limitReached',
-                      { limit: limitPhrase(reached), time: reachedResetTime },
-                    )
-                  : workflowMode
-                    ? selection === null
-                      ? t('newSession.workflow.galleryPromptPlaceholder')
-                      : aiGenerateMode
-                        ? t('newSession.workflow.aiPromptPlaceholder')
-                        : t('newSession.workflow.promptPlaceholder', {
-                            name:
-                              aiDraft?.workflow.name ??
-                              marketTarget?.name ??
-                              (workflow ? workflowName(workflow) : ''),
-                          })
-                    : t('newSession.describeTask')
+                inBotMode
+                  ? selectedBotAway
+                    ? tb('state.offlineComposer', { host: botHostName })
+                    : selectedBot.paused
+                      ? tb('state.pausedComposer', { name: selectedBot.name })
+                      : tb('chats.placeholderNew')
+                  : reached && (reached.resetsAt || reached.extraUsage)
+                    ? tc(
+                        reached.extraUsage
+                          ? 'prompt.placeholder.limitExtraUsage'
+                          : 'prompt.placeholder.limitReached',
+                        { limit: limitPhrase(reached), time: reachedResetTime },
+                      )
+                    : workflowMode
+                      ? selection === null
+                        ? t('newSession.workflow.galleryPromptPlaceholder')
+                        : aiGenerateMode
+                          ? t('newSession.workflow.aiPromptPlaceholder')
+                          : t('newSession.workflow.promptPlaceholder', {
+                              name:
+                                aiDraft?.workflow.name ??
+                                marketTarget?.name ??
+                                (workflow ? workflowName(workflow) : ''),
+                            })
+                      : t('newSession.describeTask')
               }
-              label={name ? t('newSession.messageAgent', { agent: name }) : t('newSession.message')}
+              label={
+                inBotMode
+                  ? tb('chats.placeholderNew')
+                  : name
+                    ? t('newSession.messageAgent', { agent: name })
+                    : t('newSession.message')
+              }
               size={COMPOSER_EDITOR_SIZE}
               canAssignModel={!parent && !workflowMode}
               onKeyDown={stableKeyDown}
@@ -1979,7 +2081,7 @@ function DraftComposer({
             </>
           }
           modelSlot={
-            workflowMode && workflowUsesAutoMode ? (
+            inBotMode ? undefined : workflowMode && workflowUsesAutoMode ? (
               <Tooltip>
                 <TooltipTrigger
                   render={
@@ -2072,9 +2174,11 @@ function DraftComposer({
             )
           }
           labels={{
-            composer: name
-              ? t('newSession.messageAgent', { agent: name })
-              : t('newSession.message'),
+            composer: inBotMode
+              ? tb('chats.placeholderNew')
+              : name
+                ? t('newSession.messageAgent', { agent: name })
+                : t('newSession.message'),
             add: workflowMode ? tc('attachments.addTextOnly') : tc('attachments.add'),
             addMenu: workflowMode ? tc('attachments.addTextOnly') : tc('attachments.add'),
             approvalMenu: tc('controls.permissionMode'),
@@ -2101,13 +2205,15 @@ function DraftComposer({
                     <ProjectMenu
                       project={project}
                       noProject={noProject}
+                      botId={selectedBot?.id ?? null}
                       onError={setProjectError}
                       onChoose={chooseProject}
+                      onChooseBot={chooseBot}
                       chip
                       host={hostId}
                       disabled={submitting}
                     />
-                    {!noProject && (
+                    {!noProject && !inBotMode && (
                       <SourceFolderMenu
                         project={project}
                         folder={projectPath}
@@ -2117,35 +2223,36 @@ function DraftComposer({
                     )}
                   </>
                 )}
-                {startingTask && taskWorktreeEligible && workingPath ? (
-                  <WorktreeMenu
-                    projectPath={workingPath}
-                    status={gitStatus}
-                    where={taskWhere}
-                    onChangeWhere={handleChangeTaskWhere}
-                    ownerProjectPath={project?.path}
-                    multiRepo={multiRepoWorktree}
-                    plainRoot={plainProjectRoot}
-                    repoCandidates={repoCandidates}
-                  />
-                ) : worktreeEligible && workingPath ? (
-                  <WorktreeMenu
-                    projectPath={workingPath}
-                    status={gitStatus}
-                    where={effectiveWhere}
-                    onChangeWhere={handleChangeWhere}
-                    ownerProjectPath={project?.path}
-                    multiRepo={multiRepoWorktree}
-                    plainRoot={plainProjectRoot}
-                    repoCandidates={repoCandidates}
-                  />
-                ) : parent?.worktree ? (
-                  <WorktreeTrayTag worktree={parent.worktree} />
-                ) : (
-                  !inScratch && workingPath && <BranchLabel projectPath={workingPath} />
-                )}
+                {!inBotMode &&
+                  (startingTask && taskWorktreeEligible && workingPath ? (
+                    <WorktreeMenu
+                      projectPath={workingPath}
+                      status={gitStatus}
+                      where={taskWhere}
+                      onChangeWhere={handleChangeTaskWhere}
+                      ownerProjectPath={project?.path}
+                      multiRepo={multiRepoWorktree}
+                      plainRoot={plainProjectRoot}
+                      repoCandidates={repoCandidates}
+                    />
+                  ) : worktreeEligible && workingPath ? (
+                    <WorktreeMenu
+                      projectPath={workingPath}
+                      status={gitStatus}
+                      where={effectiveWhere}
+                      onChangeWhere={handleChangeWhere}
+                      ownerProjectPath={project?.path}
+                      multiRepo={multiRepoWorktree}
+                      plainRoot={plainProjectRoot}
+                      repoCandidates={repoCandidates}
+                    />
+                  ) : parent?.worktree ? (
+                    <WorktreeTrayTag worktree={parent.worktree} />
+                  ) : (
+                    !inScratch && workingPath && <BranchLabel projectPath={workingPath} />
+                  ))}
               </span>
-              {!parent && workflowEnabled && (
+              {!parent && !inBotMode && workflowEnabled && (
                 <ModeSwitch
                   taskPath={taskPath}
                   mode={sessionMode}
@@ -2193,31 +2300,34 @@ function DraftComposer({
             {shownError}
           </p>
         )}
-        {startingTask && taskWorktreeEligible && workingPath ? (
-          <WorktreeNote
-            projectPath={workingPath}
-            status={gitStatus}
-            where={taskWhere}
-            multiRepo={multiRepoWorktree}
-            selectedRepoCount={selectedWorktreeRepos.length}
-          />
-        ) : (
-          worktreeEligible &&
-          workingPath && (
+        {!inBotMode &&
+          (startingTask && taskWorktreeEligible && workingPath ? (
             <WorktreeNote
               projectPath={workingPath}
               status={gitStatus}
-              where={effectiveWhere}
+              where={taskWhere}
               multiRepo={multiRepoWorktree}
               selectedRepoCount={selectedWorktreeRepos.length}
             />
-          )
-        )}
-        {agentId && role && (
+          ) : (
+            worktreeEligible &&
+            workingPath && (
+              <WorktreeNote
+                projectPath={workingPath}
+                status={gitStatus}
+                where={effectiveWhere}
+                multiRepo={multiRepoWorktree}
+                selectedRepoCount={selectedWorktreeRepos.length}
+              />
+            )
+          ))}
+        {!inBotMode && agentId && role && (
           <RoleNotices role={role} agentId={agentId} agents={roleAgents} hostId={hostId} />
         )}
-        {agentId && <StartNotices agentId={agentId} hostId={hostId} />}
-        {stopped && !(noAgent && guide) && <NoAgentLine stopped={stopped} hostId={hostId} />}
+        {!inBotMode && agentId && <StartNotices agentId={agentId} hostId={hostId} />}
+        {!inBotMode && stopped && !(noAgent && guide) && (
+          <NoAgentLine stopped={stopped} hostId={hostId} />
+        )}
       </div>
       {children}
     </>

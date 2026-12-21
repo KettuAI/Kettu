@@ -106,10 +106,11 @@ export function isNewSessionDraft(id: string): boolean {
 const NEW_SESSION_PROJECT_PREFIX = `${NEW_SESSION_DRAFT_PREFIX}project:`
 const NEW_SESSION_SCRATCH_PREFIX = `${NEW_SESSION_DRAFT_PREFIX}scratch:`
 const NEW_SESSION_SUB_PREFIX = `${NEW_SESSION_DRAFT_PREFIX}sub:`
+const NEW_SESSION_BOT_PREFIX = `${NEW_SESSION_DRAFT_PREFIX}bot:`
 
 /**
  * Whether `id` is a trackable New session draft key (`new`, `new:project:<path>`,
- * `new:scratch:<host|local>`, or `new:sub:<parentId>`).
+ * `new:scratch:<host|local>`, `new:sub:<parentId>`, or `new:bot:<botId>`).
  */
 export function isTrackableNewSessionDraftId(id: string): boolean {
   if (id === NEW_SESSION_DRAFT) return true
@@ -121,6 +122,9 @@ export function isTrackableNewSessionDraftId(id: string): boolean {
   }
   if (id.startsWith(NEW_SESSION_SUB_PREFIX)) {
     return id.length > NEW_SESSION_SUB_PREFIX.length
+  }
+  if (id.startsWith(NEW_SESSION_BOT_PREFIX)) {
+    return id.length > NEW_SESSION_BOT_PREFIX.length
   }
   return false
 }

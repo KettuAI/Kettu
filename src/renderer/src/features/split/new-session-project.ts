@@ -48,6 +48,7 @@ export function newSessionPaneDraft(
   projects: readonly Project[],
 ): string {
   if (view.parentId) return newSessionDraftId({ parentId: view.parentId })
+  if (view.botId) return newSessionDraftId({ botId: view.botId })
   if (view.noProject) return newSessionDraftId({ noProject: true, hostId: view.hostId ?? null })
   const project = newSessionProject(view, selected, projects)
   const folder = newSessionFolder(view, selected, project)

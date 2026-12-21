@@ -1,3 +1,4 @@
+import { hostOfScopedBotId } from '@shared/bot-sidebar-dedupe'
 import type { PaneView } from '@renderer/features/split/layout'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import type { MainView } from '@renderer/stores/view'
@@ -21,6 +22,7 @@ export function resolveActiveHostId(input: {
     return projectPath ? hostOfPath(projectPath) : undefined
   }
   if (main.kind === 'new') {
+    if (main.botId) return hostOfScopedBotId(main.botId)
     if (main.noProject) return main.hostId ?? null
     if (projectPath) return hostOfPath(projectPath)
     return main.hostId
@@ -33,6 +35,7 @@ export function resolveActiveHostId(input: {
     if (host !== undefined) return host
     if (focusedPaneView.projectPath) return hostOfPath(focusedPaneView.projectPath)
   } else if (focusedPaneView.kind === 'new') {
+    if (focusedPaneView.botId) return hostOfScopedBotId(focusedPaneView.botId)
     if (focusedPaneView.noProject) return focusedPaneView.hostId ?? null
     if (focusedPaneView.projectPath) return hostOfPath(focusedPaneView.projectPath)
     if (focusedPaneView.hostId !== undefined) return focusedPaneView.hostId

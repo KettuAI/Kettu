@@ -17,6 +17,7 @@ export type PaneView =
       noProject: boolean
       hostId?: string | null
       parentId?: string
+      botId?: string | null
     }
 
 export interface Pane {
@@ -782,6 +783,7 @@ function readView(view: unknown): PaneView | null {
         ? { hostId: value.hostId }
         : {}),
       ...(typeof value.parentId === 'string' ? { parentId: value.parentId } : {}),
+      ...(typeof value.botId === 'string' && value.botId ? { botId: value.botId } : {}),
     }
   }
   return null

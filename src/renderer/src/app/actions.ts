@@ -5,6 +5,7 @@ import {
   type SessionPinScope,
   type SessionSummary,
 } from '@shared/agent-host'
+import { hostOfScopedBotId } from '@shared/bot-sidebar-dedupe'
 import type { BrowserElementAnnotation } from '@shared/browser'
 import { queuedAttachmentOverflow } from '@shared/composer-attachments'
 import { referencedModelMentions, type ModelMentionRef } from '@shared/model-mentions'
@@ -267,11 +268,13 @@ export function newSession(
 function currentNewSessionHost(): string | null {
   const { projectPath: selected, newSessionDraft, main } = useViewStore.getState()
   if (main.kind === 'new') {
+    if (main.botId) return hostOfScopedBotId(main.botId)
     if (main.noProject) return main.hostId ?? null
     return selected !== null ? hostOfPath(selected) : (main.hostId ?? null)
   }
   if (selected !== null) return hostOfPath(selected)
   if (newSessionDraft) {
+    if (newSessionDraft.botId) return hostOfScopedBotId(newSessionDraft.botId)
     return newSessionDraft.noProject
       ? (newSessionDraft.hostId ?? null)
       : newSessionDraft.projectPath !== null

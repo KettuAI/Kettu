@@ -1,5 +1,6 @@
 // Pure agent-selection and reset rules for the in-memory New session draft.
 
+import { hostOfScopedBotId } from '@shared/bot-sidebar-dedupe'
 import type { AgentId } from '@shared/thread'
 
 export interface NewSessionDraftLike {
@@ -11,14 +12,17 @@ export interface NewSessionDraftLike {
   noProject: boolean
   hostId?: string | null
   parentId?: string
+  /** Renderer-scoped Bot ID when New session targets a Bot chat directly. */
+  botId?: string | null
 }
 
 /** Resolves which host (`null` for local) a New session view targets. */
 export function newSessionViewHost(
-  view: Pick<NewSessionDraftLike, 'noProject' | 'projectPath' | 'hostId'>,
+  view: Pick<NewSessionDraftLike, 'noProject' | 'projectPath' | 'hostId' | 'botId'>,
   fallbackProjectPath: string | null,
   hostOfPath: (path: string) => string | null,
 ): string | null {
+  if (view.botId) return hostOfScopedBotId(view.botId)
   if (view.noProject) return view.hostId ?? null
   const projectPath = view.projectPath ?? fallbackProjectPath
   if (projectPath !== null) return hostOfPath(projectPath)
@@ -90,7 +94,7 @@ export function matchesSubmittedNewSessionDraft(
   draftHost: string | null,
   submitted: { projectPath: string | null; noProject: boolean; hostId: string | null },
 ): boolean {
-  if (!draft || draft.parentId) return false
+  if (!draft || draft.parentId || draft.botId) return false
   if (draftHost !== submitted.hostId) return false
   if (draft.noProject !== submitted.noProject) return false
   if (submitted.noProject) return true
