@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { normalizeWebPageFile } from '@shared/artifact-change-walk'
 import { normalizeArtifactVersionPatch, type ArtifactCompareState } from '@shared/artifact-compare'
 
 /** What the viewer lets the user do with the content: look, pin comments, or change it. */
@@ -88,7 +89,9 @@ export function setViewerState(
     const was = s.byId[id] ?? VIEWER_DEFAULTS
     const partial = typeof patch === 'function' ? patch(was) : patch
     const normalized = normalizeArtifactVersionPatch(was, partial)
-    const next: ViewerState = { ...was, ...partial, ...normalized }
+    const file =
+      'file' in partial ? normalizeWebPageFile(partial.file) : normalizeWebPageFile(was.file)
+    const next: ViewerState = { ...was, ...partial, ...normalized, file }
     const same = (Object.keys(next) as Array<keyof ViewerState>).every((k) => next[k] === was[k])
     return same ? s : { byId: { ...s.byId, [id]: next } }
   })

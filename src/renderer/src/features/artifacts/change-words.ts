@@ -2,28 +2,10 @@
 // and the viewer's change pill read "4 frames changed", "2 files changed", "3 passages changed".
 
 import type { ArtifactChanges } from '@shared/artifact-changes'
+import { changeCount, type ChangeUnit } from '@shared/artifact-change-walk'
 import { i18n } from '@renderer/lib/i18n'
 
-export type ChangeUnit = 'frames' | 'files' | 'passages' | 'slides' | 'cells'
-
-/** How many of what changed: a document counts its passages, or its sections when none is left. */
-export function changeCount(changes: ArtifactChanges): { unit: ChangeUnit; count: number } {
-  switch (changes.kind) {
-    case 'frames':
-      return { unit: 'frames', count: changes.frames.length }
-    case 'files':
-      return { unit: 'files', count: changes.paths.length }
-    case 'slides':
-      return { unit: 'slides', count: changes.slides.length }
-    case 'sections':
-      return {
-        unit: 'passages',
-        count: changes.passages.length || changes.sections.length,
-      }
-    case 'ranges':
-      return { unit: 'cells', count: changes.ranges.reduce((sum, r) => sum + r.cells, 0) }
-  }
-}
+export { changeCount, type ChangeUnit }
 
 /** "4 frames changed". */
 export function changesLabel(changes: ArtifactChanges): string {

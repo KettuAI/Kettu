@@ -12,6 +12,7 @@ import {
 import { saveCamera } from '@renderer/stores/artifact-viewer'
 import {
   askedPlaceOf,
+  hasWalkChanges,
   landingOf,
   markVersions,
   placeOf,
@@ -146,6 +147,7 @@ export function useChangeWalk({
 
   const changes = useChanges(id, range?.from ?? null, range?.to ?? null, range !== null && latest)
   const places = useMemo(() => (changes ? walkPlaces(changes) : []), [changes])
+  const hasChanges = changes ? hasWalkChanges(changes) : false
 
   // Each version's own changes in a range of several, for the version each place carries.
   const [stepsOf, setStepsOf] = useState<{
@@ -225,7 +227,7 @@ export function useChangeWalk({
     }
   }
 
-  const shown = !!range && !!changes && places.length > 0 && latest && dismissed !== rangeKey
+  const shown = !!range && hasChanges && latest && dismissed !== rangeKey
   // The change the pill is at, which the card that opened the viewer rings.
   const current = shown && ringed === rangeKey ? (places[atNow]?.key ?? null) : null
   useEffect(() => {
@@ -243,7 +245,7 @@ export function useChangeWalk({
   useEffect(() => () => setWalkRange(id, null), [id])
 
   const walk: ChangeWalk | null =
-    range && changes && places.length > 0 && latest
+    range && changes && hasChanges && latest
       ? {
           range,
           changes,
@@ -264,7 +266,7 @@ export function useChangeWalk({
     landed: landedFor === landKey,
     done: (seq) => setAsk((was) => (was?.seq === seq ? null : was)),
     step: (direction, open) => {
-      if (!walk) return
+      if (!walk || places.length === 0) return
       const next = stepFrom(atNow, places.length, direction)
       setAt({ key: rangeKey, at: next })
       setAsk(askOf(placeOf(places[next]!, walk.range.later === null), true, open))
