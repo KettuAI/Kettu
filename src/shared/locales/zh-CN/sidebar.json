@@ -26,6 +26,7 @@
       "archived": "当前会话已归档",
       "archivedProject": "当前会话所属项目已归档",
       "hostFiltered": "当前会话位于当前主机筛选范围之外",
+      "statusFiltered": "当前会话被当前状态筛选隐藏",
       "unlisted": "当前会话未在侧边栏项目列表中显示",
       "notFound": "未在侧边栏中找到当前会话"
     },
@@ -721,6 +722,21 @@
     "activeLabel": "项目排序：运行中与最近活跃",
     "manual": "手动排序",
     "activity": "运行中与最近活跃"
+  },
+  "view": {
+    "label": "视图",
+    "activeLabel": "视图（已启用）",
+    "activeSessionsFirst": "进行中的会话排在前面",
+    "onlyShow": "只显示",
+    "filters": {
+      "running": "运行中",
+      "waiting": "等你处理",
+      "unread": "未读"
+    },
+    "filterBar": "筛选：{{filters}}",
+    "filterSeparator": "、",
+    "clear": "清除",
+    "noMatches": "没有匹配的会话。"
   },
   "needsYou": {
     "label": "等你处理"

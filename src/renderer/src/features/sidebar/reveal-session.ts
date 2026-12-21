@@ -14,7 +14,7 @@ import { draftedIds } from '@renderer/features/session/composer/drafts'
 import { isNarrowWindow, useNarrowWindow } from '@renderer/features/shell/narrow'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
-import { shownHosts, sidebarHosts, useOtherHosts } from '@renderer/stores/hosts'
+import { awayHosts, isAway, shownHosts, sidebarHosts, useOtherHosts } from '@renderer/stores/hosts'
 import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@renderer/stores/bots'
 import { noProjectKey, useProjectsStore } from '@renderer/stores/projects'
 import { hostGroup, noProjectGroup, useSessionsStore } from '@renderer/stores/sessions'
@@ -177,6 +177,7 @@ export function revealSession(
   const tasksState = useTasksStore.getState()
   const hosts = sidebarHosts()
 
+  const viewState = useViewStore.getState()
   const plan = computeSessionRevealPlan({
     sessionId,
     sessionsById: sessionsState.byId,
@@ -185,6 +186,8 @@ export function revealSession(
     noProjects: projectsState.noProjects,
     projectGroups: projectsState.projectGroups,
     hosts,
+    away: awayHosts(),
+    sessionStatusFilters: viewState.sessionStatusFilters,
     globalPins: useSettingsStore.getState().settings.appearance.sidebarPins === 'global',
     draftedIds: draftedIds(),
     shownBotIds: parseShownProjectBotIds(shownProjectBotIdsKey(useBotsStore.getState().byId)),
@@ -252,6 +255,8 @@ export function locateUnavailableMessage(
       return i18n.t('sidebar:nav.locateSessionUnavailable.archivedProject')
     case 'host-filtered':
       return i18n.t('sidebar:nav.locateSessionUnavailable.hostFiltered')
+    case 'status-filtered':
+      return i18n.t('sidebar:nav.locateSessionUnavailable.statusFiltered')
     case 'unlisted':
       return i18n.t('sidebar:nav.locateSessionUnavailable.unlisted')
     case 'not-found':
@@ -289,9 +294,14 @@ export function useActiveSessionLocateState(): ActiveSessionLocateState {
   const hostFilter = useViewStore((s) => s.hostFilter)
   const hostOrder = useViewStore((s) => s.hostOrder)
   const hostWorkspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
+  const sessionStatusFilters = useViewStore((s) => s.sessionStatusFilters)
   const hosts = useMemo(
     () => (others.length > 0 ? shownHosts(others, hostFilter, hostOrder, hostWorkspaces) : null),
     [others, hostFilter, hostOrder, hostWorkspaces],
+  )
+  const away = useMemo(
+    () => others.filter((host) => isAway(host.connection)).map((host) => host.id),
+    [others],
   )
   const shownBotKey = useBotsStore((s) => shownProjectBotIdsKey(s.byId))
   const shownBotIds = useMemo(() => parseShownProjectBotIds(shownBotKey), [shownBotKey])
@@ -303,6 +313,8 @@ export function useActiveSessionLocateState(): ActiveSessionLocateState {
       projects,
       tasks,
       hosts,
+      away,
+      sessionStatusFilters,
       shownBotIds,
       hostOfPath,
       keys: SIDEBAR_REVEAL_KEYS,
