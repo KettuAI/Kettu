@@ -451,7 +451,7 @@
       "name": "App icon",
       "description": "Shown in the Dock and inside Kettu. By default the signed .app bundle stays untouched; opt in below to sync Finder and Applications too.",
       "descriptionWindows": "Shown on the taskbar, window and inside Kettu.",
-      "descriptionLinux": "Shown on the taskbar, window and inside Kettu.",
+      "descriptionLinux": "Shown on the Dock, taskbar, window and inside Kettu. Some Linux desktop environments may require restarting Kettu to refresh the Dock icon.",
       "syncBundleTitle": "Also sync to Finder and Applications",
       "syncBundleDescription": "Writes custom icon metadata to Kettu.app so Finder, Applications, and Spotlight show the chosen icon. Breaks strict signature checks (codesign --strict) until reset, reapplies on launch after auto-updates, and resets when turned off or returned to default. System icon caches may take a moment to refresh.",
       "syncBundleKeywords": "finder applications launchpad spotlight app bundle icon sync",

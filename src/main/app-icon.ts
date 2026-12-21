@@ -1,6 +1,6 @@
 // Runtime app icon management: updates the macOS Dock icon (and optional opt-in macOS .app bundle
-// icon), Linux window icons, and Windows window/taskbar icons (including AppUserModel relaunch
-// metadata and existing Windows shortcuts).
+// icon), Linux window icons and user .desktop launchers, and Windows window/taskbar icons
+// (including AppUserModel relaunch metadata and existing Windows shortcuts).
 
 import { existsSync, readdirSync } from 'node:fs'
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
@@ -17,6 +17,7 @@ import {
 } from 'electron'
 import type { AppIconBundleStatus } from '@shared/ipc'
 import { DEFAULT_SETTINGS, normalizeAppIcon, type AppIcon } from '@shared/settings'
+import { createLinuxDesktopIconSync, type LinuxDesktopIconSyncRequest } from './linux-desktop-icon'
 import { createLogger } from './log'
 import {
   createMacBundleIconSync,
@@ -363,6 +364,8 @@ export interface AppIconDeps {
   syncMacBundleIcon?: (request: MacBundleIconSyncRequest) => void
   flushMacBundleIcon?: () => Promise<void>
   macBundleIconStatus?: () => AppIconBundleStatus
+  syncLinuxDesktopIcon?: (request: LinuxDesktopIconSyncRequest) => void
+  flushLinuxDesktopIcon?: () => Promise<void>
   onWindowTaskbarChanged?: (window: WindowIconTarget) => void
   warn: (message: string) => void
 }
@@ -387,6 +390,11 @@ export class AppIconController {
   private macBundleIconEnabled: boolean
   private macBundleWasEverEnabled: boolean
   private lastSyncedMacBundle: { enabled: boolean; imagePath: string | null } | null = null
+  private lastSyncedLinuxDesktop: {
+    icon: AppIcon
+    sourcePath: string | null
+    isThemeIcon: boolean
+  } | null = null
   private dockCustomized = false
   private pinnedAppId: string | null
   private readonly cache = new Map<string, NativeImage>()
@@ -459,13 +467,20 @@ export class AppIconController {
       Boolean(this.deps.syncMacBundleIcon) &&
       this.macBundleIconEnabled &&
       this.lastSyncedMacBundle === null
+    const linuxDesktopSyncPending =
+      !deferShortcutSync &&
+      this.deps.platform === 'linux' &&
+      this.deps.isPackaged &&
+      Boolean(this.deps.syncLinuxDesktopIcon) &&
+      this.lastSyncedLinuxDesktop === null
     if (
       this.appliedState !== null &&
       this.appliedState.icon === icon &&
       this.appliedState.themeIconPath === this.themeIconPath &&
       !shortcutSyncPending &&
       !bundleEnabledChanged &&
-      !macBundleSyncPending
+      !macBundleSyncPending &&
+      !linuxDesktopSyncPending
     ) {
       return
     }
@@ -514,6 +529,17 @@ export class AppIconController {
       this.deps.syncWindowsShortcuts
     ) {
       this.syncWindowsShortcutsIfNeeded(effectiveIcon, icoPath)
+    }
+
+    if (
+      !deferShortcutSync &&
+      this.deps.platform === 'linux' &&
+      this.deps.isPackaged &&
+      this.deps.syncLinuxDesktopIcon
+    ) {
+      this.syncLinuxDesktopIconIfNeeded(
+        this.buildLinuxDesktopSyncRequest(effectiveIcon, themeImage !== null),
+      )
     }
 
     for (const window of this.deps.getWindows()) {
@@ -566,6 +592,22 @@ export class AppIconController {
       })
       return
     }
+    if (this.deps.platform === 'linux') {
+      if (
+        !this.deps.isPackaged ||
+        !this.deps.syncLinuxDesktopIcon ||
+        this.lastSyncedLinuxDesktop !== null
+      ) {
+        return
+      }
+      const themeImg = this.loadThemeIcon()
+      const loaded = themeImg ? { icon: this.selected } : this.loadWithFallback(this.selected)
+      const effectiveIcon = loaded?.icon ?? this.selected
+      this.syncLinuxDesktopIconIfNeeded(
+        this.buildLinuxDesktopSyncRequest(effectiveIcon, themeImg !== null),
+      )
+      return
+    }
     if (
       this.deps.platform !== 'win32' ||
       !this.deps.isPackaged ||
@@ -596,12 +638,52 @@ export class AppIconController {
     return this.deps.macBundleIconStatus?.() ?? 'idle'
   }
 
-  /** Waits for any in-flight macOS Dock tile or bundle icon write to finish before quitting. */
+  /** Waits for any in-flight macOS or Linux desktop icon sync write to finish before quitting. */
   flush(): Promise<void> {
     return Promise.all([
       this.deps.flushMacDockPlugin?.() ?? Promise.resolve(),
       this.deps.flushMacBundleIcon?.() ?? Promise.resolve(),
+      this.deps.flushLinuxDesktopIcon?.() ?? Promise.resolve(),
     ]).then(() => undefined)
+  }
+
+  private buildLinuxDesktopSyncRequest(
+    effectiveIcon: AppIcon,
+    useThemeIcon: boolean,
+  ): LinuxDesktopIconSyncRequest {
+    const defaultSourcePath = this.deps.resolvePath(DEFAULT_SETTINGS.appearance.appIcon, 'linux')
+    if (useThemeIcon && this.themeIconPath) {
+      return {
+        icon: effectiveIcon,
+        sourcePath: this.themeIconPath,
+        isThemeIcon: true,
+        defaultSourcePath,
+      }
+    }
+    return {
+      icon: effectiveIcon,
+      sourcePath: this.deps.resolvePath(effectiveIcon, 'linux'),
+      isThemeIcon: false,
+      defaultSourcePath,
+    }
+  }
+
+  private syncLinuxDesktopIconIfNeeded(request: LinuxDesktopIconSyncRequest): void {
+    if (!this.deps.isPackaged || !this.deps.syncLinuxDesktopIcon) return
+    if (
+      this.lastSyncedLinuxDesktop !== null &&
+      this.lastSyncedLinuxDesktop.icon === request.icon &&
+      this.lastSyncedLinuxDesktop.sourcePath === request.sourcePath &&
+      this.lastSyncedLinuxDesktop.isThemeIcon === request.isThemeIcon
+    ) {
+      return
+    }
+    this.lastSyncedLinuxDesktop = {
+      icon: request.icon,
+      sourcePath: request.sourcePath,
+      isThemeIcon: request.isThemeIcon,
+    }
+    this.deps.syncLinuxDesktopIcon(request)
   }
 
   private syncMacBundleIconIfNeeded(imagePath: string | null, defer: boolean): void {
@@ -754,7 +836,7 @@ export class AppIconController {
   }
 }
 
-function safeAppPath(name: 'appData' | 'desktop'): string | null {
+function safeAppPath(name: 'appData' | 'desktop' | 'home'): string | null {
   try {
     return app.getPath(name)
   } catch {
@@ -820,6 +902,21 @@ export function initAppIcon<T extends WindowIconTarget>(
           warn: (message) => log.warn(message),
         })
       : null
+  const linuxDesktopSync =
+    process.platform === 'linux'
+      ? createLinuxDesktopIconSync({
+          isPackaged: app.isPackaged,
+          execPath: process.execPath,
+          appImage: process.env['APPIMAGE'],
+          env: process.env,
+          home: safeAppPath('home') ?? process.env['HOME'] ?? '',
+          convertToPng: (filePath) => {
+            const image = nativeImage.createFromPath(filePath)
+            return image.isEmpty() ? null : image.toPNG()
+          },
+          warn: (message) => log.warn(message),
+        })
+      : null
   controller = new AppIconController({
     platform: process.platform,
     isPackaged: app.isPackaged,
@@ -841,6 +938,10 @@ export function initAppIcon<T extends WindowIconTarget>(
     syncMacBundleIcon: macBundleSync ? (request) => macBundleSync.sync(request) : undefined,
     flushMacBundleIcon: macBundleSync ? () => macBundleSync.flush() : undefined,
     macBundleIconStatus: macBundleSync ? () => macBundleSync.status() : undefined,
+    syncLinuxDesktopIcon: linuxDesktopSync
+      ? (request) => linuxDesktopSync.sync(request)
+      : undefined,
+    flushLinuxDesktopIcon: linuxDesktopSync ? () => linuxDesktopSync.flush() : undefined,
     syncWindowsShortcuts: (icon, icoPath) =>
       syncWindowsShortcuts(icon, icoPath, {
         execPath: process.execPath,

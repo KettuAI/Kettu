@@ -618,3 +618,108 @@ describe('macOS opt-in .app bundle icon synchronization', () => {
     ])
   })
 })
+
+describe('AppIconController Linux window and desktop launcher icon synchronization', () => {
+  it('keeps window.setIcon working, defers startup desktop sync, and forwards built-in, theme, and reset updates', async () => {
+    const setIcon = vi.fn()
+    const fakeWindow = {
+      isDestroyed: () => false,
+      setIcon,
+    }
+    const linuxRequests: Array<{
+      icon: string
+      sourcePath: string | null
+      isThemeIcon: boolean
+      defaultSourcePath?: string | null
+    }> = []
+    const flushLinux = vi.fn(async () => {})
+    const missingThemePath = '/home/u/.config/Kettu/themes/broken/icon.png'
+
+    const controller = new AppIconController({
+      platform: 'linux',
+      isPackaged: true,
+      resolvePath: (icon) => `/tmp/.mount_Kettu/resources/app-icons/${icon}.png`,
+      loadImage: (filePath) =>
+        ({ isEmpty: () => filePath === missingThemePath }) as unknown as NativeImage,
+      createEmptyImage: fakeImage,
+      setDockIcon: vi.fn(),
+      getWindows: () => [fakeWindow],
+      syncLinuxDesktopIcon: (req) => linuxRequests.push(req),
+      flushLinuxDesktopIcon: flushLinux,
+      warn: vi.fn(),
+    })
+
+    // Startup with deferShortcutSync updates window.setIcon immediately without disk I/O yet.
+    controller.apply('ink-sheets', { deferShortcutSync: true })
+    expect(setIcon).toHaveBeenCalledTimes(1)
+    expect(linuxRequests).toEqual([])
+
+    // Deferred startup sync triggers once after first paint.
+    controller.syncShortcuts()
+    expect(linuxRequests).toEqual([
+      {
+        icon: 'ink-sheets',
+        sourcePath: '/tmp/.mount_Kettu/resources/app-icons/ink-sheets.png',
+        isThemeIcon: false,
+        defaultSourcePath: '/tmp/.mount_Kettu/resources/app-icons/kettu.png',
+      },
+    ])
+
+    // Duplicate syncShortcuts() call is ignored once synced.
+    controller.syncShortcuts()
+    expect(linuxRequests).toHaveLength(1)
+
+    // Applying a readable theme icon updates both window.setIcon and Linux desktop sync.
+    controller.setThemeIcon('/home/u/.config/Kettu/themes/aurora/app-icon.png')
+    expect(setIcon).toHaveBeenCalledTimes(2)
+    expect(linuxRequests.at(-1)).toEqual({
+      icon: 'ink-sheets',
+      sourcePath: '/home/u/.config/Kettu/themes/aurora/app-icon.png',
+      isThemeIcon: true,
+      defaultSourcePath: '/tmp/.mount_Kettu/resources/app-icons/kettu.png',
+    })
+
+    // An unreadable theme icon falls back to the built-in selected icon.
+    controller.setThemeIcon(missingThemePath)
+    expect(linuxRequests.at(-1)).toEqual({
+      icon: 'ink-sheets',
+      sourcePath: '/tmp/.mount_Kettu/resources/app-icons/ink-sheets.png',
+      isThemeIcon: false,
+      defaultSourcePath: '/tmp/.mount_Kettu/resources/app-icons/kettu.png',
+    })
+
+    // Clearing theme icon and resetting to default triggers a default-icon sync.
+    controller.setThemeIcon(null)
+    controller.apply('kettu')
+    expect(linuxRequests.at(-1)).toEqual({
+      icon: 'kettu',
+      sourcePath: '/tmp/.mount_Kettu/resources/app-icons/kettu.png',
+      isThemeIcon: false,
+      defaultSourcePath: '/tmp/.mount_Kettu/resources/app-icons/kettu.png',
+    })
+
+    await controller.flush()
+    expect(flushLinux).toHaveBeenCalledTimes(1)
+  })
+
+  it('updates window.setIcon but skips Linux desktop launcher sync in unpackaged dev builds', () => {
+    const setIcon = vi.fn()
+    const syncLinuxDesktopIcon = vi.fn()
+    const controller = new AppIconController({
+      platform: 'linux',
+      isPackaged: false,
+      resolvePath: (icon) => `/repo/resources/app-icons/${icon}.png`,
+      loadImage: fakeImage,
+      createEmptyImage: fakeImage,
+      setDockIcon: vi.fn(),
+      getWindows: () => [{ isDestroyed: () => false, setIcon }],
+      syncLinuxDesktopIcon,
+      warn: vi.fn(),
+    })
+
+    controller.apply('ink-sheets')
+    controller.syncShortcuts()
+    expect(setIcon).toHaveBeenCalledTimes(1)
+    expect(syncLinuxDesktopIcon).not.toHaveBeenCalled()
+  })
+})
