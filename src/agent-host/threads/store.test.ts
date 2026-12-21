@@ -943,4 +943,52 @@ describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
     const reclaimed = await store.reclaimSpace()
     expect(reclaimed.reclaimedPages).toBeGreaterThanOrEqual(0)
   })
+
+  it('persists and search-indexes entries whose id was null through the thread service (#8539)', async () => {
+    const store = open(inThreadWorker)
+    expect(await store.ready).toBe('created')
+
+    await store.write('s-null-service', {
+      head: { agentId: 'claude-code', acpSessionId: 'acp-null' },
+      entries: [
+        {
+          pos: 0,
+          entry: {
+            kind: 'agent',
+            id: null as unknown as string,
+            markdown: 'SEARCHABLE_REPAIRED_NULL_ENTRY_TOKEN',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      setAside: [
+        {
+          pos: 1,
+          entry: {
+            kind: 'agent',
+            id: null as unknown as string,
+            markdown: 'SET_ASIDE_REPAIRED_TOKEN',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+    })
+
+    const loaded = await store.load('s-null-service')
+    expect(loaded?.entries[0]?.entry).toMatchObject({
+      kind: 'agent',
+      id: 'recovered:0',
+      markdown: 'SEARCHABLE_REPAIRED_NULL_ENTRY_TOKEN',
+    })
+    expect(loaded?.setAside[0]?.entry).toMatchObject({
+      kind: 'agent',
+      id: 'recovered:aside:1',
+      markdown: 'SET_ASIDE_REPAIRED_TOKEN',
+    })
+
+    const found = await store.search(['searchable_repaired_null_entry_token'])
+    expect(found.candidates.map((c) => c.sessionId)).toEqual(['s-null-service'])
+  })
 })

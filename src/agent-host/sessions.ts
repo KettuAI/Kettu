@@ -329,6 +329,7 @@ import {
   harnessOf,
   hasTrailingRetryableNotice,
   isSkillCommand,
+  isValidEntryId,
   lastVisibleEntry,
   retryableTurn,
   samePendingInterSessionTasks,
@@ -6098,6 +6099,20 @@ export class SessionManager {
     let becameNonEmpty = false
     for (const rawPatch of patches) {
       let patch = rawPatch
+      if (patch.op === 'entry.add') {
+        if (!patch.entry || typeof patch.entry !== 'object') {
+          this.deps.diagnostics.log('warn', `Session ${live.id}: skipped malformed entry.add patch`)
+          continue
+        }
+        if (!isValidEntryId(patch.entry.id)) {
+          const repairedId = this.nextId(live)
+          this.deps.diagnostics.log(
+            'warn',
+            `Session ${live.id}: repaired missing entry id on ${String(patch.entry.kind)} entry -> ${repairedId}`,
+          )
+          patch = { op: 'entry.add', entry: { ...patch.entry, id: repairedId } }
+        }
+      }
       if (
         patch.op === 'session.update' &&
         'lastRequest' in patch.changes &&
@@ -6179,6 +6194,29 @@ export class SessionManager {
 
   /** Applies one patch and queues it to send; false for one the thread could not take. */
   private apply(live: Live, patch: Patch): boolean {
+    if (patch.op === 'entry.add') {
+      if (!patch.entry || typeof patch.entry !== 'object') return false
+      if (!isValidEntryId(patch.entry.id)) {
+        const repairedId = this.nextId(live)
+        this.deps.diagnostics.log(
+          'warn',
+          `Session ${live.id}: repaired missing entry id on ${String(patch.entry.kind)} entry -> ${repairedId}`,
+        )
+        patch = { op: 'entry.add', entry: { ...patch.entry, id: repairedId } }
+      }
+    } else if (
+      (patch.op === 'entry.appendText' ||
+        patch.op === 'entry.appendOutput' ||
+        patch.op === 'entry.update' ||
+        patch.op === 'thread.truncate') &&
+      !isValidEntryId(patch.id)
+    ) {
+      this.deps.diagnostics.log(
+        'error',
+        `Session ${live.id}: dropped ${patch.op} with invalid entry id ${String(patch.id)}`,
+      )
+      return false
+    }
     const late = this.leftOut(live) > 0 ? leftEntryOf(live, patch) : null
     if (late !== null) {
       if (patch.op === 'entry.add') {

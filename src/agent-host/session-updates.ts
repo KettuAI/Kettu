@@ -582,7 +582,7 @@ export function messageEntryId(
   messageId: string | null | undefined,
   options?: { preferSuffix?: boolean },
 ): string | null {
-  if (!messageId) return null
+  if (typeof messageId !== 'string' || messageId === '') return null
   const key = `${kind}:${messageId}`
   const bound = ctx.scope?.messages?.get(key)
   if (bound !== undefined) return bound
@@ -631,7 +631,7 @@ export function findMessageEntryId(
   kind: 'agent' | 'thought' | 'user',
   messageId: string | null | undefined,
 ): string | null {
-  if (!messageId) return null
+  if (typeof messageId !== 'string' || messageId === '') return null
   const bound = ctx.scope?.messages?.get(`${kind}:${messageId}`)
   if (bound !== undefined && ctx.thread.byId[bound]?.kind === kind) return bound
   if (!ctx.replaying && (kind === 'agent' || kind === 'thought')) {
@@ -653,6 +653,7 @@ export function findMessageEntryId(
 
 /** Finds the bound or newest open (pending/in_progress) tool entry matching `toolCallId`. */
 export function findActiveToolEntryId(ctx: MapperContext, toolCallId: string): string | null {
+  if (typeof toolCallId !== 'string' || toolCallId === '') return null
   const bound = ctx.scope?.tools?.get(toolCallId)
   if (bound !== undefined) return ctx.thread.byId[bound]?.kind === 'tool' ? bound : null
   const base = `t:${toolCallId}`
@@ -666,6 +667,7 @@ export function findActiveToolEntryId(ctx: MapperContext, toolCallId: string): s
 
 /** Finds the bound or newest tool entry matching `toolCallId`, including terminal entries. */
 export function findToolEntryId(ctx: MapperContext, toolCallId: string): string | null {
+  if (typeof toolCallId !== 'string' || toolCallId === '') return null
   const bound = ctx.scope?.tools?.get(toolCallId)
   if (bound !== undefined) return ctx.thread.byId[bound]?.kind === 'tool' ? bound : null
   const base = `t:${toolCallId}`
@@ -678,6 +680,7 @@ export function findToolEntryId(ctx: MapperContext, toolCallId: string): string 
 
 /** Resolves a tool call's entry ID, disambiguating collisions with settled or trimmed entries. */
 export function toolEntryId(ctx: MapperContext, toolCallId: string): string {
+  if (typeof toolCallId !== 'string' || toolCallId === '') return ctx.nextId()
   const bound = ctx.scope?.tools?.get(toolCallId)
   if (bound !== undefined) return bound
   const open = findActiveToolEntryId(ctx, toolCallId)
@@ -694,6 +697,7 @@ export function toolEntryId(ctx: MapperContext, toolCallId: string): string {
 
 /** Resolves a compaction's entry ID, continuing an in-progress one or disambiguating collisions. */
 export function compactionEntryId(ctx: MapperContext, compactionId: string): string {
+  if (typeof compactionId !== 'string' || compactionId === '') return ctx.nextId()
   const bound = ctx.scope?.compactions?.get(compactionId)
   if (bound !== undefined) return bound
   const base = `c:${compactionId}`
@@ -721,6 +725,7 @@ export function compactionEntryId(ctx: MapperContext, compactionId: string): str
 
 /** Resolves the entry ID for an inter-session message, disambiguating collisions across turns. */
 export function sessionMessageEntryId(ctx: MapperContext, messageId: string): string {
+  if (typeof messageId !== 'string' || messageId === '') return ctx.nextId()
   const bound = ctx.scope?.sessionMessages?.get(messageId)
   if (bound !== undefined) return bound
   const id = allocateUnique(ctx, `sm:${messageId}`)
@@ -731,6 +736,7 @@ export function sessionMessageEntryId(ctx: MapperContext, messageId: string): st
 
 /** Resolves the entry ID for an external plan, disambiguating collisions across turns. */
 export function planEntryId(ctx: MapperContext, planId: string): string {
+  if (typeof planId !== 'string' || planId === '') return ctx.nextId()
   const bound = ctx.scope?.plans?.get(planId)
   if (bound !== undefined) return bound
   const id = allocateUnique(ctx, `p:${planId}`)
@@ -741,6 +747,7 @@ export function planEntryId(ctx: MapperContext, planId: string): string {
 
 /** Finds the bound or newest plan entry matching `planId`, without creating a new binding. */
 export function findPlanEntryId(ctx: MapperContext, planId: string): string | null {
+  if (typeof planId !== 'string' || planId === '') return null
   const bound = ctx.scope?.plans?.get(planId)
   if (bound !== undefined) return ctx.thread.byId[bound]?.kind === 'plan' ? bound : null
   const base = `p:${planId}`

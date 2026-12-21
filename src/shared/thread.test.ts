@@ -15,6 +15,7 @@ import {
   isLatestLimitContinueNotice,
   isMemoryProposal,
   isMemoryStep,
+  isOptimisticSendingId,
   isThreadEntry,
   isToolAutoReview,
   isToolContent,
@@ -1830,6 +1831,9 @@ describe('entryMessageId', () => {
     expect(entryMessageId('e:12')).toBeNull()
     expect(entryMessageId('t:call_1')).toBeNull()
     expect(entryMessageId('sm:msg_1')).toBeNull()
+    expect(entryMessageId('')).toBeNull()
+    expect(entryMessageId(null)).toBeNull()
+    expect(entryMessageId(undefined)).toBeNull()
   })
 })
 
@@ -2988,5 +2992,75 @@ describe('isAttachment animated flag validation (#6688)', () => {
     expect(isAttachment({ ...base, animated: true })).toBe(true)
     expect(isAttachment({ ...base, animated: false })).toBe(false)
     expect(isAttachment({ ...base, animated: 'true' })).toBe(false)
+  })
+})
+
+describe('null or empty entry ID guards (#8539)', () => {
+  it('rejects null, missing, and empty entry IDs in isThreadEntry', () => {
+    expect(
+      isThreadEntry({ kind: 'agent', id: null, markdown: 'hi', attachments: [], streaming: false }),
+    ).toBe(false)
+    expect(
+      isThreadEntry({ kind: 'agent', id: '', markdown: 'hi', attachments: [], streaming: false }),
+    ).toBe(false)
+  })
+
+  it('guards optimistic sending id checks against null, undefined, and non-strings', () => {
+    expect(isOptimisticSendingId('sending-1')).toBe(true)
+    expect(isOptimisticSendingId('m:msg_1')).toBe(false)
+    expect(isOptimisticSendingId('')).toBe(false)
+    expect(isOptimisticSendingId(null)).toBe(false)
+    expect(isOptimisticSendingId(undefined)).toBe(false)
+    expect(isOptimisticSendingId(42)).toBe(false)
+  })
+
+  it('drops entries and patches with null or empty IDs across snapshot and patch reducers', () => {
+    const valid = {
+      kind: 'agent' as const,
+      id: 'm:ok',
+      markdown: 'ok',
+      attachments: [],
+      streaming: false,
+    }
+    const nullEntry = {
+      kind: 'agent' as const,
+      id: null as unknown as string,
+      markdown: 'broken',
+      attachments: [],
+      streaming: false,
+    }
+    const emptyEntry = {
+      kind: 'agent' as const,
+      id: '',
+      markdown: 'empty',
+      attachments: [],
+      streaming: false,
+    }
+
+    const fromSnap = threadFromSnapshot({
+      session,
+      entries: [valid, nullEntry, emptyEntry],
+      seq: 1,
+    })
+    expect(fromSnap.order).toEqual(['m:ok'])
+    expect(Object.keys(fromSnap.byId)).toEqual(['m:ok'])
+
+    const patched = applyPatches(fromSnap, [
+      { op: 'entry.add', entry: nullEntry },
+      { op: 'entry.add', entry: emptyEntry },
+      { op: 'entry.appendText', id: null as unknown as string, text: 'x' },
+      { op: 'entry.update', id: null as unknown as string, changes: { streaming: false } },
+    ])
+    expect(patched).toBe(fromSnap)
+
+    const owned = threadFromSnapshot({ session, entries: [valid], seq: 1 })
+    applyPatchInPlace(owned, { op: 'entry.add', entry: nullEntry })
+    applyPatchInPlace(owned, { op: 'entry.appendText', id: null as unknown as string, text: 'x' })
+    expect(owned.order).toEqual(['m:ok'])
+    expect(Object.keys(owned.byId)).toEqual(['m:ok'])
+
+    expect(prependEntries(fromSnap, [nullEntry, emptyEntry])).toBe(fromSnap)
+    expect(insertEntriesBefore(fromSnap, 'm:ok', [nullEntry, emptyEntry])).toBe(fromSnap)
+    expect(replacePrefixBefore(fromSnap, 'm:ok', [nullEntry, emptyEntry])).toBe(fromSnap)
   })
 })
