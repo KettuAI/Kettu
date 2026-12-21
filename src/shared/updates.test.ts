@@ -875,6 +875,7 @@ describe('release notes context, error body, and locale invariants (#8068)', () 
 
     expect(collectBaseKeys(enUpdates.releaseNotes)).toEqual(collectBaseKeys(zhUpdates.releaseNotes))
     expect(collectBaseKeys(enUpdates.dialog)).toEqual(collectBaseKeys(zhUpdates.dialog))
+    expect(collectBaseKeys(enUpdates.fleet)).toEqual(collectBaseKeys(zhUpdates.fleet))
 
     const enAvailable = enUpdates.releaseNotes.errorLoadBodyAvailable
     const zhAvailable = zhUpdates.releaseNotes.errorLoadBodyAvailable

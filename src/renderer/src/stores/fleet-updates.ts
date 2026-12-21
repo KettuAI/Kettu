@@ -14,6 +14,7 @@ import {
   deriveFleetCombinedView,
   deriveFleetHarnessSummary,
   fleetHarnessHostKey,
+  parseFleetHarnessKey,
   type FleetCombinedView,
   type FleetHarnessHostInput,
   type FleetHarnessItem,
@@ -2540,6 +2541,25 @@ export function useFleetHarnessSummary(): FleetHarnessSummary {
   )
 }
 
+function remoteBlockingHarnessHostIds(
+  installing: readonly string[],
+  queued: readonly string[],
+): string[] {
+  const selfPrefix = `${fleetHarnessHostKey(null)}\0`
+  const ids: string[] = []
+  const seen = new Set<string>()
+  for (const list of [installing, queued]) {
+    for (const key of list) {
+      if (key.startsWith(selfPrefix)) continue
+      const parsed = parseFleetHarnessKey(key)
+      if (!parsed?.hostId || seen.has(parsed.hostId)) continue
+      seen.add(parsed.hostId)
+      ids.push(parsed.hostId)
+    }
+  }
+  return ids
+}
+
 /** Computes a complete fleet snapshot synchronously from current store states. */
 export function computeFleetSummary(now: number): FleetSummary {
   const hostsStatus = useHostsStore.getState().status
@@ -2547,13 +2567,11 @@ export function computeFleetSummary(now: number): FleetSummary {
   const localStatus = useUpdatesStore.getState().status
   const fleet = useFleetUpdatesStore.getState()
   const busyByHost = runningSessionsByHost(useSessionsStore.getState().byId)
-  const remoteHarnessBlocking =
-    useUpdatesStore
-      .getState()
-      .fleetHarnessInstalling.some((key) => !key.startsWith(`${fleetHarnessHostKey(null)}\0`)) ||
-    useUpdatesStore
-      .getState()
-      .fleetHarnessQueued.some((key) => !key.startsWith(`${fleetHarnessHostKey(null)}\0`))
+  const updatesState = useUpdatesStore.getState()
+  const blockingHarnessHostIds = remoteBlockingHarnessHostIds(
+    updatesState.fleetHarnessInstalling,
+    updatesState.fleetHarnessQueued,
+  )
 
   // Determine the highest known version per channel so beta hosts never bleed into stable hosts.
   const latestByChannel = latestKnownFleetVersionByChannel()
@@ -2637,10 +2655,23 @@ export function computeFleetSummary(now: number): FleetSummary {
     )
   }
 
+  const blockingHarnessHostSet = new Set(blockingHarnessHostIds)
+  const extraRemoteBlockingHosts: string[] = []
+  for (const host of remoteHosts) {
+    if (blockingHarnessHostSet.has(host.id)) {
+      extraRemoteBlockingHosts.push(hostDisplayName(host))
+      blockingHarnessHostSet.delete(host.id)
+    }
+  }
+  for (const hostId of blockingHarnessHostSet) {
+    extraRemoteBlockingHosts.push(fleet.hostInfos[hostId]?.name ?? hostId)
+  }
+
   return deriveFleetSummary(nodes, {
     checkingAll: fleet.checkingAll,
     batchActive: fleet.batchActive,
-    extraRemoteBlocking: remoteHarnessBlocking,
+    extraRemoteBlocking: blockingHarnessHostIds.length > 0,
+    extraRemoteBlockingHosts,
   })
 }
 
@@ -2661,10 +2692,8 @@ export function useFleetSummary(): FleetSummary {
     s.beta?.status?.isActiveBeta ? s.beta.status.version : null,
   )
   const localChannelSetting = useSettingsStore((s) => s.settings.updates.channel)
-  const remoteHarnessBlocking = useUpdatesStore(
-    (s) =>
-      s.fleetHarnessInstalling.some((key) => !key.startsWith(`${fleetHarnessHostKey(null)}\0`)) ||
-      s.fleetHarnessQueued.some((key) => !key.startsWith(`${fleetHarnessHostKey(null)}\0`)),
+  const remoteHarnessBlockingKey = useUpdatesStore((s) =>
+    remoteBlockingHarnessHostIds(s.fleetHarnessInstalling, s.fleetHarnessQueued).join('\0'),
   )
   const fleet = useFleetUpdatesStore(
     useShallow((s) => ({
@@ -2699,7 +2728,7 @@ export function useFleetSummary(): FleetSummary {
       localStatus,
       localActiveBetaVersion,
       localChannelSetting,
-      remoteHarnessBlocking,
+      remoteHarnessBlockingKey,
       fleet,
       busy,
       now,

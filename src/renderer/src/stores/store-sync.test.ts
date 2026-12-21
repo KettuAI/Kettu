@@ -27009,4 +27009,298 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(worktreeChoiceMod.useWorktreeChoice.getState().manual[projectPath]).toBeUndefined()
     })
   })
+
+  describe('mutually paired update restart prompts: non-batch vs batch (#6738)', () => {
+    const NOW = 1_700_000_000_000
+
+    function makeMockT() {
+      return ((key: string, params?: Record<string, unknown>) =>
+        params
+          ? `${key}:${JSON.stringify(params)}`
+          : key) as unknown as import('i18next').TFunction<'updates'>
+    }
+
+    function makeUpdateStatus(
+      overrides: Partial<import('@shared/updates').UpdateStatus> = {},
+    ): import('@shared/updates').UpdateStatus {
+      return {
+        current: '0.1.80',
+        channel: 'stable',
+        mode: 'install',
+        readOnly: false,
+        dismissed: null,
+        updatedFrom: null,
+        restartWhenIdle: null,
+        phase: 'ready',
+        state: { kind: 'ready', version: '0.1.81' },
+        ...overrides,
+      }
+    }
+
+    it('surfaces local and remote restarts side-by-side with explicit target labels in non-batch updates, while holding local last and naming waiting targets during batch updates', async () => {
+      const fleetMod = await import('./fleet-updates')
+      const hostsMod = await import('./hosts')
+      const updatesMod = await import('./updates')
+      const viewModelMod = await import('@renderer/features/updates/fleet-view-model')
+      const { deriveFleetCombinedView, deriveFleetHarnessSummary } =
+        await import('@shared/fleet-harness-updates')
+
+      const t = makeMockT()
+      const emptyHarnesses = deriveFleetHarnessSummary({
+        hosts: [],
+        waiting: [],
+        queued: [],
+        installing: [],
+        batch: [],
+      })
+
+      hostsMod.useHostsStore.setState({
+        status: {
+          self: {
+            deviceId: 'dev-a',
+            name: 'Windows-A',
+            platform: 'win32',
+            version: '0.1.80',
+          },
+          hosts: [
+            {
+              id: 'host-b',
+              name: 'Windows-B',
+              platform: 'win32',
+              version: '0.1.80',
+              addedAt: NOW - 60_000,
+              connection: { state: 'online', relay: 'self' },
+            },
+          ],
+          relay: { state: 'connected' },
+        } as unknown as NonNullable<ReturnType<typeof hostsMod.useHostsStore.getState>['status']>,
+        sshUpdates: {},
+      })
+
+      updatesMod.useUpdatesStore.setState({
+        status: makeUpdateStatus(),
+        fleetHarnessInstalling: [],
+        fleetHarnessQueued: [],
+        fleetHarnessWaiting: [],
+        fleetHarnessBatch: [],
+      })
+
+      fleetMod.useFleetUpdatesStore.setState({
+        checkingAll: false,
+        batchActive: false,
+        batchMembers: {},
+        batchSkipped: {},
+        hostInfos: {
+          'host-b': {
+            name: 'Windows-B',
+            version: '0.1.80',
+            system: 'Windows 11 (x64)',
+            userDataPath: 'C:/Users/B/AppData/Roaming/Kettu',
+            isPackaged: true,
+            sharing: true,
+            updates: true,
+            remoteSwitch: true,
+            remoteReset: true,
+            thumbnails: false,
+          },
+        },
+        remoteStatuses: {
+          'host-b': makeUpdateStatus(),
+        },
+        restartSessions: {},
+        completed: {},
+        localErrors: {},
+        pendingConfirmHarnesses: {},
+        dismissedVersion: null,
+        dismissedTaskIds: [],
+      })
+
+      // 1. Non-batch: both Windows-A (local) and Windows-B (remote) are ready -> side-by-side!
+      const nonBatchSummary = fleetMod.computeFleetSummary(NOW)
+      const nonBatchCombined = deriveFleetCombinedView(nonBatchSummary, emptyHarnesses, {
+        dismissedKey: null,
+        batchActive: false,
+      })
+      const nonBatchView = viewModelMod.deriveFleetViewModel(
+        {
+          summary: nonBatchSummary,
+          harnesses: emptyHarnesses,
+          combined: nonBatchCombined,
+          batchActive: false,
+          pendingConfirmHarnesses: {},
+          lastCheckedAt: NOW,
+          browserExtension: null,
+          selfDeviceId: 'dev-a',
+        },
+        { now: NOW, t },
+      )
+
+      expect(nonBatchView.state).toBe('attention')
+      expect(nonBatchView.canUpdateAll).toBe(false)
+      expect(nonBatchView.onlyRestartSelf).toBe(false)
+      expect(nonBatchView.selfRestartHeld).toBe(false)
+      expect(nonBatchView.selfRestartHoldHosts).toEqual([])
+      expect(nonBatchView.tasks.map((task) => task.id)).toEqual([
+        'restart-self',
+        'restart-remote:host-b',
+      ])
+      expect(nonBatchView.tasks[0]).toMatchObject({
+        action: { kind: 'restart-self' },
+        actionLabel: 'fleet.restartSelfAction',
+        cardActionLabel: 'fleet.restartSelfAction',
+        sub: 'fleet.taskRestartSelfReadySub',
+      })
+      expect(nonBatchView.tasks[1]).toMatchObject({
+        action: { kind: 'restart-remote', hostId: 'host-b' },
+        actionLabel: 'fleet.restartRemoteAction:{"host":"Windows-B"}',
+        cardActionLabel: 'fleet.restartRemoteAction:{"host":"Windows-B"}',
+        sub: 'fleet.taskRestartRemoteSub',
+      })
+
+      // 2. Batch with remote downloading -> local restarts last and names Windows-B explicitly.
+      fleetMod.useFleetUpdatesStore.setState({
+        batchActive: true,
+        batchMembers: { __self__: true, 'host-b': true },
+        remoteStatuses: {
+          'host-b': makeUpdateStatus({
+            phase: 'downloading',
+            state: { kind: 'downloading', version: '0.1.81', percent: 50, manual: true },
+          }),
+        },
+      })
+      const batchDownloadingSummary = fleetMod.computeFleetSummary(NOW)
+      const batchDownloadingCombined = deriveFleetCombinedView(
+        batchDownloadingSummary,
+        emptyHarnesses,
+        {
+          dismissedKey: null,
+          batchActive: true,
+        },
+      )
+      const batchDownloadingView = viewModelMod.deriveFleetViewModel(
+        {
+          summary: batchDownloadingSummary,
+          harnesses: emptyHarnesses,
+          combined: batchDownloadingCombined,
+          batchActive: true,
+          pendingConfirmHarnesses: {},
+          lastCheckedAt: NOW,
+          browserExtension: null,
+          selfDeviceId: 'dev-a',
+        },
+        { now: NOW, t },
+      )
+
+      expect(batchDownloadingView.state).toBe('updating')
+      expect(batchDownloadingView.tasks).toEqual([])
+      expect(batchDownloadingView.selfRestartHeld).toBe(true)
+      expect(batchDownloadingView.selfRestartHoldHosts).toEqual(['Windows-B'])
+      expect(batchDownloadingView.sub).toBe('fleet.subSelfHoldWaitingHosts:{"hosts":"Windows-B"}')
+      expect(batchDownloadingView.sidebarSub).toBe(
+        'fleet.cardSelfHoldWaitingHosts:{"hosts":"Windows-B"}',
+      )
+
+      // 3. Batch with remote ready (pending batch restart) -> surface remote B while holding local.
+      fleetMod.useFleetUpdatesStore.setState({
+        batchActive: true,
+        batchMembers: { __self__: true, 'host-b': true },
+        remoteStatuses: {
+          'host-b': makeUpdateStatus(),
+        },
+      })
+      const batchRemoteReadySummary = fleetMod.computeFleetSummary(NOW)
+      const batchRemoteReadyCombined = deriveFleetCombinedView(
+        batchRemoteReadySummary,
+        emptyHarnesses,
+        {
+          dismissedKey: null,
+          batchActive: true,
+        },
+      )
+      const batchRemoteReadyView = viewModelMod.deriveFleetViewModel(
+        {
+          summary: batchRemoteReadySummary,
+          harnesses: emptyHarnesses,
+          combined: batchRemoteReadyCombined,
+          batchActive: true,
+          pendingConfirmHarnesses: {},
+          lastCheckedAt: NOW,
+          browserExtension: null,
+          selfDeviceId: 'dev-a',
+        },
+        { now: NOW, t },
+      )
+
+      expect(batchRemoteReadyView.state).toBe('attention')
+      expect(batchRemoteReadyView.selfRestartHeld).toBe(true)
+      expect(batchRemoteReadyView.selfRestartHoldHosts).toEqual(['Windows-B'])
+      expect(batchRemoteReadyView.tasks.map((task) => task.id)).toEqual(['restart-remote:host-b'])
+      expect(batchRemoteReadyView.tasks[0]).toMatchObject({
+        actionLabel: 'fleet.restartRemoteAction:{"host":"Windows-B"}',
+        cardActionLabel: 'fleet.restartRemoteAction:{"host":"Windows-B"}',
+        sub: 'fleet.taskRestartRemoteBatchSub:{"hosts":"Windows-B"}',
+      })
+      expect(batchRemoteReadyView.sub).toBe('fleet.subSelfHoldWaitingHosts:{"hosts":"Windows-B"}')
+
+      // 4. Batch with remote harness installing -> computeFleetSummary names the remote host.
+      fleetMod.useFleetUpdatesStore.setState({
+        batchActive: true,
+        batchMembers: { __self__: true },
+        remoteStatuses: {
+          'host-b': makeUpdateStatus({
+            current: '0.1.81',
+            phase: 'idle',
+            state: { kind: 'idle', checkedAt: NOW },
+          }),
+        },
+      })
+      updatesMod.useUpdatesStore.setState({
+        fleetHarnessInstalling: ['host-b\0codex'],
+      })
+      const harnessHoldSummary = fleetMod.computeFleetSummary(NOW)
+      expect(harnessHoldSummary.shouldHoldSelfRestart).toBe(true)
+      expect(harnessHoldSummary.selfRestartHoldHosts).toEqual(['Windows-B'])
+
+      // 5. Batch settled after remote updated -> hold releases and self restart becomes final action.
+      updatesMod.useUpdatesStore.setState({
+        fleetHarnessInstalling: [],
+      })
+      fleetMod.useFleetUpdatesStore.setState({
+        batchActive: true,
+        batchMembers: { __self__: true, 'host-b': true },
+        completed: {
+          'host-b': { fromVersion: '0.1.80', toVersion: '0.1.81', at: NOW },
+        },
+      })
+      const batchSettledSummary = fleetMod.computeFleetSummary(NOW)
+      const batchSettledCombined = deriveFleetCombinedView(batchSettledSummary, emptyHarnesses, {
+        dismissedKey: null,
+        batchActive: true,
+      })
+      const batchSettledView = viewModelMod.deriveFleetViewModel(
+        {
+          summary: batchSettledSummary,
+          harnesses: emptyHarnesses,
+          combined: batchSettledCombined,
+          batchActive: true,
+          pendingConfirmHarnesses: {},
+          lastCheckedAt: NOW,
+          browserExtension: null,
+          selfDeviceId: 'dev-a',
+        },
+        { now: NOW, t },
+      )
+
+      expect(batchSettledView.state).toBe('attention')
+      expect(batchSettledView.onlyRestartSelf).toBe(true)
+      expect(batchSettledView.selfRestartHeld).toBe(false)
+      expect(batchSettledView.selfRestartHoldHosts).toEqual([])
+      expect(batchSettledView.tasks.map((task) => task.id)).toEqual(['restart-self'])
+      expect(batchSettledView.tasks[0]).toMatchObject({
+        actionLabel: 'fleet.restartSelfAction',
+        cardActionLabel: 'fleet.restartSelfAction',
+        sub: 'fleet.taskRestartSelfSub',
+      })
+    })
+  })
 })
