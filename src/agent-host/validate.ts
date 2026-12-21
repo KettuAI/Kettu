@@ -4,6 +4,11 @@ import type { McpImportChoice } from '@shared/mcp-discovery'
 
 import { isHarnessId, START_MODE_CHARS, type HarnessId } from '@shared/agents'
 import {
+  isMigrationSourceId,
+  validateMigrationPlanV1,
+  type MigrationApplyOptions,
+} from '@shared/migration-contract'
+import {
   isSessionImportTier,
   MAX_DISCOVER_LIMIT,
   MAX_IMPORT_BATCH_CONCURRENCY,
@@ -4754,6 +4759,7 @@ export function createValidators(platform: Platform): Validators {
         tier = o.tier
       }
       const autoAddProject = optionalFlag(o, 'autoAddProject')
+      const externalWorktree = optionalFlag(o, 'externalWorktree')
       const replica = o.replica === undefined ? undefined : validateImportReplica(o.replica)
       return {
         agentId: agentId(o),
@@ -4766,6 +4772,7 @@ export function createValidators(platform: Platform): Validators {
         ...(configDir !== undefined ? { configDir } : {}),
         ...(continueWithAgentId !== undefined ? { continueWithAgentId } : {}),
         ...(autoAddProject !== undefined ? { autoAddProject } : {}),
+        ...(externalWorktree === true ? { externalWorktree: true } : {}),
         ...(remoteSessionId !== undefined ? { remoteSessionId } : {}),
         ...(replica !== undefined ? { replica } : {}),
       }
@@ -8194,6 +8201,50 @@ export function createValidators(platform: Platform): Validators {
         provider,
         ...(sameProtocol !== undefined ? { sameProtocol } : {}),
       }
+    },
+    'migration.detect': none,
+    'migration.cacheStatus': none,
+    'migration.clearCache': none,
+    'migration.scan': (params) => {
+      const o = fields(params)
+      const scanId = string(o, 'scanId', ID_CHARS)
+      if (!isMigrationSourceId(o.source)) {
+        throw invalidParams('source must be one of orca, t3, or paseo')
+      }
+      const sourceDir =
+        o.sourceDir === undefined ? undefined : absolutePath(o, 'sourceDir', platform)
+      return {
+        scanId,
+        source: o.source,
+        ...(sourceDir !== undefined ? { sourceDir } : {}),
+      }
+    },
+    'migration.cancelScan': (params) => {
+      const o = fields(params)
+      return { scanId: string(o, 'scanId', ID_CHARS) }
+    },
+    'migration.inspectOffline': (params) => {
+      const o = fields(params)
+      return {
+        scanId: string(o, 'scanId', ID_CHARS),
+        targetPath: absolutePath(o, 'targetPath', platform),
+      }
+    },
+    'migration.apply': (params) => {
+      const o = fields(params)
+      const validated = validateMigrationPlanV1(o.plan)
+      if (!validated.ok) throw invalidParams(validated.error)
+      const rawOpts = fields(o.options)
+      const options: MigrationApplyOptions = {
+        importProjects: rawOpts.importProjects === true,
+        importSessions: rawOpts.importSessions === true,
+        importBots: rawOpts.importBots === true,
+        importRepoInitScripts: rawOpts.importRepoInitScripts === true,
+        ...(typeof rawOpts.clearCacheAfter === 'boolean'
+          ? { clearCacheAfter: rawOpts.clearCacheAfter }
+          : {}),
+      }
+      return { plan: validated.plan, options }
     },
   }
 }

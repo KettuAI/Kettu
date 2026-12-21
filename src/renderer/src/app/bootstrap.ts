@@ -40,6 +40,7 @@ import {
   subscribeWindowBlurred,
 } from '@renderer/lib/page-visibility'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
+import { receiveMigrationProgress } from '@renderer/stores/migration'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
 import { toast } from '@renderer/components/ui/toast'
 import { identityOf } from '@renderer/features/account/model'
@@ -438,6 +439,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'protocolBridge.changed':
       useProtocolBridgeStore.getState().receive(hostId, event.status)
+      return
+    case 'migration.progress':
+      receiveMigrationProgress(hostId, event.progress)
       return
     case 'host.load':
       receiveLoad(hostId, event.load)

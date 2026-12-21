@@ -358,6 +358,8 @@ export interface SessionImportParams {
   remoteSessionId?: string
   /** Optional pre-parsed transcript turns for Tier C replica / standard bundle import. */
   replica?: ImportReplicaPayload
+  /** Preserves external worktree protection (`externalWorktree: true`) even outside linked Git trees. */
+  externalWorktree?: boolean
 }
 
 export interface SessionImportBatchItem {

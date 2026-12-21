@@ -53556,6 +53556,15 @@ export class SessionManager {
         attributedProjectPath = params.projectPath
           ? await this.deps.projects.resolveDirectory(params.projectPath)
           : execCwd
+        if (params.externalWorktree === true) {
+          externalWorktreeRecord = {
+            path: execCwd,
+            branch: execAttr.branch ?? 'HEAD',
+            base: '',
+            baseOid: execAttr.headOid ?? '',
+            externalWorktree: true,
+          }
+        }
       }
     }
 

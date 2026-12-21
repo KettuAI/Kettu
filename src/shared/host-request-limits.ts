@@ -682,6 +682,13 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   // A download, which takes as long as the network does.
   'protocolBridge.ensure': NONE,
   'sessions.setProvider': AGENT_MS,
+  'migration.detect': HOST_MS,
+  'migration.cacheStatus': HOST_MS,
+  'migration.clearCache': HOST_MS,
+  'migration.scan': NONE,
+  'migration.cancelScan': HOST_MS,
+  'migration.inspectOffline': AGENT_MS,
+  'migration.apply': NONE,
 }
 
 /** How long to wait for `method`'s answer; null to wait as long as it takes. */

@@ -15,6 +15,66 @@ import type {
   McpTerminalRow,
   McpTerminalTarget,
 } from './mcp-terminal'
+import type {
+  DetectedSource,
+  MigratedBot,
+  MigratedBotMemory,
+  MigratedBotRoutine,
+  MigratedProject,
+  MigratedRepoInitScript,
+  MigratedSession,
+  MigratedTranscriptTurn,
+  MigrationApplyOptions,
+  MigrationApplyParams,
+  MigrationApplyResult,
+  MigrationCacheStatus,
+  MigrationCancelScanParams,
+  MigrationDetectResult,
+  MigrationImportTier,
+  MigrationInspectOfflineParams,
+  MigrationPlanPreview,
+  MigrationPlanV1,
+  MigrationPreviewSummary,
+  MigrationProgressEvent,
+  MigrationProgressStage,
+  MigrationScanParams,
+  MigrationSourceId,
+  MigrationWarning,
+  MigratorBundleInfo,
+  MigratorReleaseManifest,
+  SkippedItem,
+  SkippedItemCategory,
+} from './migration-contract'
+export type {
+  DetectedSource,
+  MigratedBot,
+  MigratedBotMemory,
+  MigratedBotRoutine,
+  MigratedProject,
+  MigratedRepoInitScript,
+  MigratedSession,
+  MigratedTranscriptTurn,
+  MigrationApplyOptions,
+  MigrationApplyParams,
+  MigrationApplyResult,
+  MigrationCacheStatus,
+  MigrationCancelScanParams,
+  MigrationDetectResult,
+  MigrationImportTier,
+  MigrationInspectOfflineParams,
+  MigrationPlanPreview,
+  MigrationPlanV1,
+  MigrationPreviewSummary,
+  MigrationProgressEvent,
+  MigrationProgressStage,
+  MigrationScanParams,
+  MigrationSourceId,
+  MigrationWarning,
+  MigratorBundleInfo,
+  MigratorReleaseManifest,
+  SkippedItem,
+  SkippedItemCategory,
+}
 import type { SessionFailureReason } from './session-failure'
 import type {
   DiscoverImportableParams,
@@ -4829,6 +4889,18 @@ export interface HostContract {
     }
     result: SessionProviderSwitchResult
   }
+  // External workbench migration (#3451): millisecond directory check, on-demand verified migrator,
+  // offline bundle inspection, idempotent apply, and cache management.
+  'migration.detect': { params: void; result: MigrationDetectResult }
+  'migration.cacheStatus': { params: void; result: MigrationCacheStatus }
+  'migration.clearCache': { params: void; result: { cleared: boolean } }
+  'migration.scan': { params: MigrationScanParams; result: MigrationPlanPreview }
+  'migration.cancelScan': { params: MigrationCancelScanParams; result: { cancelled: boolean } }
+  'migration.inspectOffline': {
+    params: MigrationInspectOfflineParams
+    result: MigrationPlanPreview
+  }
+  'migration.apply': { params: MigrationApplyParams; result: MigrationApplyResult }
 }
 
 export type HostMethod = keyof HostContract
@@ -5518,6 +5590,13 @@ export const HOST_METHODS = [
   'agentProviders.import',
   'protocolBridge.ensure',
   'sessions.setProvider',
+  'migration.detect',
+  'migration.cacheStatus',
+  'migration.clearCache',
+  'migration.scan',
+  'migration.cancelScan',
+  'migration.inspectOffline',
+  'migration.apply',
 ] as const satisfies readonly HostMethod[]
 
 /** `sessions.list({ since })` 返回的修订号增量同步结果。 */
@@ -5672,6 +5751,8 @@ export type HostEvent =
   | { type: 'agentProviders.changed'; agentId: AgentId }
   // The protocol converter's download started, moved on, finished or failed.
   | { type: 'protocolBridge.changed'; status: ProtocolBridgeStatus }
+  // On-demand external workbench migration scan progress (download, SHA-256 verify, isolated scan).
+  | { type: 'migration.progress'; progress: MigrationProgressEvent }
   // Non-blocking Agent inbox item created/updated, removed, or all marked read.
   | {
       type: 'agentInbox.changed'

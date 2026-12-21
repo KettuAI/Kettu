@@ -273,6 +273,7 @@ export async function startDaemonAdmin({
         partThumbnails: false,
         pinnedModels: true,
         sessionImportV2: true,
+        migration: true,
         drives: true,
         mkdir: true,
         folderAttachments: true,

@@ -33,6 +33,7 @@
     "bots": "Bots",
     "devtools": "开发工具",
     "permissions": "权限",
+    "migration": "导入与迁移",
     "storage": "存储"
   },
   "page": {
@@ -2680,6 +2681,8 @@
     "devtools_web": "{{host}} 上智能体用到的 Git、工作树、终端和 SSH 服务器。",
     "permissions": "Kettu 和智能体在这台电脑上能做什么，以及哪些不用先问就能用。",
     "permissions_web": "Kettu 和智能体在 {{host}} 上能做什么，以及哪些不用先问就能用。",
+    "migration": "外部迁移器按需下载（~30 KB 纯脚本，经 SHA-256 校验），仅只读扫描、绝不迁凭据，用完即可清缓存。",
+    "migration_web": "{{host}} 上的外部迁移器按需下载（~30 KB 纯脚本，经 SHA-256 校验），仅只读扫描、绝不迁凭据，用完即可清缓存。",
     "storage": "已归档会话、没有项目的会话把文件放在哪，以及 Kettu 在这台电脑上占的空间。",
     "storage_web": "已归档会话、没有项目的会话把文件放在哪，以及 Kettu 在 {{host}} 上占的空间。",
     "artifactsSection": "智能体写进项目的文档，以及发布成链接的页面。"
@@ -6058,6 +6061,120 @@
     "groups": {
       "sessions": "会话",
       "space": "存储空间"
+    }
+  },
+  "migration": {
+    "keywords": "导入 迁移 import migrate migration orca t3 code paseo worktree bot 角色 记忆 离线包 zip 缓存",
+    "groups": {
+      "workbenches": "从其他编码工作台迁移",
+      "offline": "离线包与标准目录",
+      "cliAndOther": "本机 CLI 会话与其他配置",
+      "cache": "按需迁移器缓存"
+    },
+    "detected": "已检测到目录",
+    "notDetected": "未检测到",
+    "migrateButton": "迁移…",
+    "chooseFolderButton": "指定目录…",
+    "sources": {
+      "orca": {
+        "name": "Orca",
+        "description": "项目、Worktree 历史会话、Bot 人设 (SOUL.md) 与 Markdown 记忆"
+      },
+      "t3": {
+        "name": "T3 Code",
+        "description": "项目列表、~/.t3/worktrees 归属与线程消息记录"
+      },
+      "paseo": {
+        "name": "Paseo",
+        "description": "项目、工作区与各 Agent 会话配置，可手动指定目录扫描"
+      }
+    },
+    "offline": {
+      "name": "导入标准迁移目录或 Bot 导出包",
+      "description": "支持 Kettu Bot 导出 .zip、kettu-migration.json 标准目录或含 ROLE.md / SOUL.md 的文件夹。",
+      "chooseFileButton": "选择文件…",
+      "chooseArchiveItem": "选择 .zip 或 JSON 文件…",
+      "chooseFolderItem": "选择标准迁移目录或 Bot 文件夹…"
+    },
+    "cliSessions": {
+      "name": "导入本机 CLI 会话",
+      "description": "Claude Code、Codex、OpenCode、ZCode 等 16+ 工具历史直接发现与热接续"
+    },
+    "otherSettings": {
+      "name": "MCP 服务器 / Claude 记忆 / 浏览器登录态",
+      "description": "前往各自原有设置分区管理，不重复搬运",
+      "mcpServers": "MCP 服务器",
+      "claudeMemories": "Claude 记忆",
+      "browserProfiles": "浏览器登录态"
+    },
+    "cache": {
+      "catalogName": "按需迁移器缓存",
+      "sha256Verified": "SHA-256 已校验",
+      "cachedDescription": "按需下载并在执行前经 SHA-256 严格校验，迁移完成后自动清理。",
+      "emptyTitle": "暂无本地缓存",
+      "emptyDescription": "仅在点击迁移时按需下载（~30 KB），迁移完成后会自动清理。",
+      "clearButton": "清理缓存",
+      "clearedToast": "已清理迁移器缓存"
+    },
+    "wizard": {
+      "offlineSource": "离线包",
+      "offlineBadge": "离线迁移包",
+      "preparingTitle": "准备从 {{tool}} 迁移",
+      "preparingSubtitle": "正按需获取轻量只读脚本，主程序本身不内置第三方解析代码。",
+      "stepDownload": "正在下载 kettu-migrate.mjs…",
+      "stepDownloadDone": "已下载 kettu-migrate.mjs v{{version}}（{{size}}）",
+      "stepVerify": "正在校验 SHA-256 摘要…",
+      "stepVerifyDone": "SHA-256 校验通过（{{hash}}…）",
+      "stepScan": "正在隔离 Node 只读子进程中扫描 {{tool}} 数据与 Bot 目录…",
+      "scanFailedTitle": "迁移扫描失败",
+      "readOnlyFooterNote": "只读模式 · 不修改原目录",
+      "reviewTitle": "从 {{tool}} 迁移",
+      "reviewSubtitle": "只读扫描完成，不会改动 {{tool}} 原目录、数据库或已有账户配置。",
+      "emptyTitle": "未在 {{tool}} 中发现可迁移内容",
+      "emptyDescription": "所选目录中没有检测到项目、历史会话、Bot 或仓库初始化脚本。",
+      "willMigrateHeading": "将迁移（开关决定要带来的内容）",
+      "autoDeduplicated": "已自动去重",
+      "projectsCount": "{{count}} 个项目",
+      "projectsAlreadyAdded": "（{{count}} 个已在侧边栏，将跳过）",
+      "projectsDescWithWorktrees": "{{names}}（自动识别并保留 {{worktrees}} 个外部 worktree）",
+      "projectsToggleLabel": "迁移项目",
+      "sessionsCount": "{{count}} 条历史会话",
+      "sessionsNativePill": "{{count}} 原生热接续",
+      "sessionsReplicaPill": "{{count}} 副本续聊",
+      "sessionsAlreadyImported": "（{{count}} 条已导入，将跳过）",
+      "sessionsDesc": "保留原始执行目录用于续接，绝不纳入 Kettu 自动清理范围",
+      "sessionsToggleLabel": "迁移历史会话",
+      "botsCount": "{{count}} 个 Bot：{{names}}",
+      "botsRoutinesPausedPill": "{{count}} 条定时默认暂停",
+      "botsDesc": "SOUL.md → ROLE.md、{{memories}} 条干净记忆、{{skills}} 个 Skill 提示；默认新建独立 Bot，不授权项目",
+      "botsToggleLabel": "迁移 Bot",
+      "reviewOrSkippedHeading": "需要审阅或已跳过",
+      "initScriptsCount": "{{count}} 份仓库初始化脚本（{{files}}）",
+      "offByDefaultPill": "默认关闭",
+      "initScriptsDesc": "{{preview}} · 开启后仅保存配置，迁移期间不会运行",
+      "initScriptsToggleLabel": "保存仓库初始化脚本",
+      "skippedSensitiveSummary": "已自动跳过 {{count}} 项敏感内容：{{items}}。",
+      "autoClearFooter": "完成后自动清理迁移器缓存",
+      "autoClearFooterWithSize": "完成后自动清理迁移器缓存（{{size}}）",
+      "confirmMigration": "确认迁移",
+      "applyFailedTitle": "写入迁移数据失败",
+      "doneTitle": "已完成从 {{tool}} 迁移",
+      "doneSubtitle": "所有已选数据已幂等写入 Kettu。",
+      "doneSubtitleCacheCleared": "所有数据已幂等写入 Kettu，并已自动清理本地迁移器缓存。",
+      "receiptProjects": "新增项目",
+      "receiptSessions": "导入历史会话",
+      "receiptSessionsDetail": "{{count}} 条（{{native}} 热接续 · {{replica}} 副本）",
+      "receiptBots": "新建独立 Bot",
+      "receiptBotsPaused": "{{count}} 个（定时规则保持暂停）",
+      "receiptInitScripts": "保存初始化脚本",
+      "receiptInitScriptsValue": "{{count}} 份（仅保存配置，未运行）",
+      "receiptSkipped": "跳过敏感项",
+      "receiptSkippedValue": "{{count}} 项（凭据与疑似密钥记忆）",
+      "receiptCount": "{{count}} 个",
+      "partialErrorsTitle": "部分条目未能导入",
+      "sourceUntouchedFooter": "原 {{tool}} 目录未做任何修改",
+      "viewSkipped": "查看跳过详情",
+      "hideSkipped": "收起跳过详情"
     }
   },
   "bots": {

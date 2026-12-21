@@ -33,6 +33,7 @@
     "bots": "Bots",
     "devtools": "Developer tools",
     "permissions": "Permissions",
+    "migration": "Import & Migration",
     "storage": "Storage"
   },
   "page": {
@@ -2701,6 +2702,8 @@
     "devtools_web": "The Git, worktrees, terminal and SSH servers agents work with on {{host}}.",
     "permissions": "What Kettu and its agents may do on this computer, and what they may use without asking.",
     "permissions_web": "What Kettu and its agents may do on {{host}}, and what they may use without asking.",
+    "migration": "External migrator is downloaded on demand (~30 KB pure JS, SHA-256 verified), scans read-only, never migrates credentials, and clears cache when finished.",
+    "migration_web": "External migrator on {{host}} is downloaded on demand (~30 KB pure JS, SHA-256 verified), scans read-only, never migrates credentials, and clears cache when finished.",
     "storage": "Archived sessions, where sessions without a project keep their files, and the space Kettu takes on this computer.",
     "storage_web": "Archived sessions, where sessions without a project keep their files, and the space Kettu takes on {{host}}.",
     "artifactsSection": "Documents agents write into projects, and pages published to links."
@@ -6157,6 +6160,120 @@
     "groups": {
       "sessions": "Sessions",
       "space": "Storage space"
+    }
+  },
+  "migration": {
+    "keywords": "import migrate migration orca t3 code paseo worktree bot role soul offline zip cache",
+    "groups": {
+      "workbenches": "Migrate from other coding workbenches",
+      "offline": "Offline packages & standard folders",
+      "cliAndOther": "Local CLI sessions & other settings",
+      "cache": "On-demand migrator cache"
+    },
+    "detected": "Detected",
+    "notDetected": "Not detected",
+    "migrateButton": "Migrate…",
+    "chooseFolderButton": "Choose folder…",
+    "sources": {
+      "orca": {
+        "name": "Orca",
+        "description": "Projects, worktree history sessions, Bot personas (SOUL.md) and Markdown memories"
+      },
+      "t3": {
+        "name": "T3 Code",
+        "description": "Project list, ~/.t3/worktrees attribution and thread transcripts"
+      },
+      "paseo": {
+        "name": "Paseo",
+        "description": "Projects, workspaces and Agent session configs; pick a folder to scan manually"
+      }
+    },
+    "offline": {
+      "name": "Import standard migration folder or Bot export (.zip)",
+      "description": "Supports Kettu Bot export .zip, kettu-migration.json folders, or folders containing ROLE.md / SOUL.md.",
+      "chooseFileButton": "Choose file…",
+      "chooseArchiveItem": "Choose .zip or JSON file…",
+      "chooseFolderItem": "Choose migration or Bot folder…"
+    },
+    "cliSessions": {
+      "name": "Import local CLI sessions",
+      "description": "Discover and hot-resume history from Claude Code, Codex, OpenCode, ZCode and 16+ tools"
+    },
+    "otherSettings": {
+      "name": "MCP servers / Claude memories / Browser profiles",
+      "description": "Manage in their existing Settings sections without duplicating config",
+      "mcpServers": "MCP servers",
+      "claudeMemories": "Claude memories",
+      "browserProfiles": "Browser profiles"
+    },
+    "cache": {
+      "catalogName": "On-demand migrator cache",
+      "sha256Verified": "SHA-256 verified",
+      "cachedDescription": "Downloaded on demand and verified before execution. Automatically cleared after migration finishes.",
+      "emptyTitle": "No cached migrator",
+      "emptyDescription": "Downloaded on demand (~30 KB) when you start a migration and cleared automatically when finished.",
+      "clearButton": "Clear cache",
+      "clearedToast": "Migrator cache cleared"
+    },
+    "wizard": {
+      "offlineSource": "Offline package",
+      "offlineBadge": "Offline package",
+      "preparingTitle": "Preparing migration from {{tool}}",
+      "preparingSubtitle": "Fetching lightweight read-only script on demand. Kettu bundles zero third-party parsers.",
+      "stepDownload": "Downloading kettu-migrate.mjs…",
+      "stepDownloadDone": "Downloaded kettu-migrate.mjs v{{version}} ({{size}})",
+      "stepVerify": "Verifying SHA-256 checksum…",
+      "stepVerifyDone": "SHA-256 verified ({{hash}}…)",
+      "stepScan": "Running read-only scan of {{tool}} data in an isolated Node child process…",
+      "scanFailedTitle": "Migration scan failed",
+      "readOnlyFooterNote": "Read-only mode · source folders untouched",
+      "reviewTitle": "Migrate from {{tool}}",
+      "reviewSubtitle": "Read-only scan complete. Source folders, databases, and existing accounts remain untouched.",
+      "emptyTitle": "Nothing to migrate from {{tool}}",
+      "emptyDescription": "No projects, sessions, Bots, or init scripts were found in the selected directory.",
+      "willMigrateHeading": "Will migrate (switches choose what to bring)",
+      "autoDeduplicated": "Auto-deduplicated",
+      "projectsCount": "{{count}} projects",
+      "projectsAlreadyAdded": "({{count}} already in sidebar, will skip)",
+      "projectsDescWithWorktrees": "{{names}} (auto-detected & preserved {{worktrees}} external worktrees)",
+      "projectsToggleLabel": "Migrate projects",
+      "sessionsCount": "{{count}} sessions",
+      "sessionsNativePill": "{{count}} native resume",
+      "sessionsReplicaPill": "{{count}} seed replica",
+      "sessionsAlreadyImported": "({{count}} already imported, will skip)",
+      "sessionsDesc": "Preserves original working directories for resume; never added to Kettu auto-cleanup.",
+      "sessionsToggleLabel": "Migrate sessions",
+      "botsCount": "{{count}} Bots: {{names}}",
+      "botsRoutinesPausedPill": "{{count}} routines paused by default",
+      "botsDesc": "SOUL.md → ROLE.md · {{memories}} clean memories · {{skills}} skill hints · creates standalone Bots with no project access",
+      "botsToggleLabel": "Migrate Bots",
+      "reviewOrSkippedHeading": "Review or skipped",
+      "initScriptsCount": "{{count}} repo init scripts ({{files}})",
+      "offByDefaultPill": "Off by default",
+      "initScriptsDesc": "{{preview}} · Enabling only saves config; never runs commands during migration",
+      "initScriptsToggleLabel": "Save repo init scripts",
+      "skippedSensitiveSummary": "Automatically skipped {{count}} sensitive items: {{items}}.",
+      "autoClearFooter": "Migrator cache is cleared automatically when finished",
+      "autoClearFooterWithSize": "Migrator cache is cleared automatically when finished ({{size}})",
+      "confirmMigration": "Confirm migration",
+      "applyFailedTitle": "Migration failed",
+      "doneTitle": "Migration from {{tool}} complete",
+      "doneSubtitle": "All selected data was written idempotently into Kettu.",
+      "doneSubtitleCacheCleared": "All data was written idempotently into Kettu and the local migrator cache was cleared.",
+      "receiptProjects": "Projects added",
+      "receiptSessions": "Sessions imported",
+      "receiptSessionsDetail": "{{count}} ({{native}} native resume · {{replica}} seed replica)",
+      "receiptBots": "Standalone Bots created",
+      "receiptBotsPaused": "{{count}} (routines paused)",
+      "receiptInitScripts": "Repo init scripts saved",
+      "receiptInitScriptsValue": "{{count}} (saved only, not executed)",
+      "receiptSkipped": "Sensitive items skipped",
+      "receiptSkippedValue": "{{count}} (credentials & secret-flagged memories)",
+      "receiptCount": "{{count}}",
+      "partialErrorsTitle": "Some items could not be imported",
+      "sourceUntouchedFooter": "Original {{tool}} folder was not modified",
+      "viewSkipped": "View skipped items",
+      "hideSkipped": "Hide skipped items"
     }
   },
   "bots": {

@@ -515,6 +515,7 @@ import {
   suggestAgentNameForConfigDir,
 } from './session-import/config-dirs'
 import { SessionImportDiscoveryService } from './session-import/discovery-service'
+import { MigrationService, MigratorRunner } from './migration'
 import { MULTI_AGENT_HARNESSES } from '@shared/agents'
 import type {
   RegisterImportConfigDirParams,
@@ -774,6 +775,10 @@ export interface HostOptions {
   usageReaders?: readonly LogReader[]
   /** Where the agents' logs are looked for; the user's home by default. */
   homeDir?: string
+  /** Optional override for `KettuAI/migrate` download base URL (for tests / offline mirrors). */
+  migratorReleaseBaseUrl?: string
+  /** Optional injectable fetch for `MigratorRunner` (for deterministic tests). */
+  migratorFetch?: typeof globalThis.fetch
   /** Where harness packages are installed; `~/.kettu/harnesses` by default, which apps share. */
   harnessesDir?: string
   /** Reads a session's prompt cache lifetime; Claude Code's transcripts by default. */
@@ -907,6 +912,7 @@ export class AgentHost {
   private readonly trees: AgentTrees
   readonly sessions: SessionManager
   private readonly importDiscovery: SessionImportDiscoveryService
+  readonly migration: MigrationService
   /** When idle Claude Code sessions let their agent go, by the setting and the system's memory. */
   private readonly idleRelease: IdleRelease
   /** The computer's load, read only while a client watches it. */
@@ -4589,6 +4595,49 @@ export class AgentHost {
     this.accountId = options.accountId ?? null
     this.webhookRoute = options.settings.webhookRoute
     this.syncWebhookRoute()
+
+    const migratorRunner = new MigratorRunner({
+      cacheDir: path.join(options.userDataPath, 'cache', 'kettu-migrate'),
+      nodeRuntime: options.nodeRuntime,
+      platform,
+      homeDir: home,
+      getEnv: () => this.env.agentEnv('claude-code'),
+      ...(options.migratorReleaseBaseUrl ? { releaseBaseUrl: options.migratorReleaseBaseUrl } : {}),
+      ...(options.migratorFetch ? { fetchImpl: options.migratorFetch } : {}),
+      log: (level, message) => writeLog(level, 'migration', message),
+    })
+    this.migration = new MigrationService({
+      platform,
+      homeDir: home,
+      env: () => this.env.agentEnv('claude-code'),
+      runner: migratorRunner,
+      listProjects: () => this.projects.list(),
+      addProject: (folderPath) => this.projects.add(folderPath),
+      updateProjectScripts: async (projectPath, scripts) => {
+        const record = this.projects.find(projectPath)
+        if (!record) throw notFound(`Project ${projectPath} not found`)
+        return this.projects.update(record, { scripts })
+      },
+      listAgents: () =>
+        this.agents
+          .statuses()
+          .filter((status) => status.registered)
+          .map((status) => ({
+            id: status.id,
+            harnessId: harnessOf(status.id),
+            disabled: status.disabled === true,
+            configDir: this.agents.configFolder(status.id),
+          })),
+      defaultAgentId: () => this.settings.defaultAgent,
+      findImportedSession: (lookup) => this.sessions.findImportedSession(lookup),
+      importSession: (params) => this.sessions.importSession(params),
+      listBots: async () => (await this.bots.list()).bots,
+      createBot: (draft) => this.bots.create(draft),
+      saveBotMemory: (scope, id, draft, by) => this.memory.save(scope, id, draft, by),
+      createRoutine: (draft) => this.routines.create(draft),
+      onProgress: (progress) => this.hub.broadcast({ type: 'migration.progress', progress }),
+      log: (level, message) => writeLog(level, 'migration', message),
+    })
     this.memory.onChange((scope) => {
       if (scope?.layer !== 'bot') return
       void this.bots.onBotMemoryChanged(scope.botId).catch((error: unknown) => {
@@ -10001,6 +10050,7 @@ export class AgentHost {
       for (const controller of this.activeWorkflowPlans.values()) controller.abort()
       this.activeWorkflowPlans.clear()
       this.tasks.close()
+      this.migration.dispose()
       this.autofix.beginShutdown()
       await this.routines.shutdown()
       this.webhookConnector.dispose()
@@ -12837,6 +12887,13 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.setProvider(sessionId, provider, sameProtocol === true)
       },
+      'migration.detect': () => this.migration.detect(),
+      'migration.cacheStatus': () => this.migration.cacheStatus(),
+      'migration.clearCache': () => this.migration.clearCache(),
+      'migration.scan': (params) => this.migration.scan(params),
+      'migration.cancelScan': ({ scanId }) => this.migration.cancelScan(scanId),
+      'migration.inspectOffline': (params) => this.migration.inspectOffline(params),
+      'migration.apply': (params) => this.migration.apply(params),
     }
   }
 }
