@@ -240,7 +240,7 @@
     "readingTime": "正在读取…",
     "allModels": "所有模型",
     "thisMonth": "本月",
-    "hoverHint": "悬停一行，看窗口的时间过去了多少",
+    "tickHint": "竖线：窗口的时间过去了多少",
     "viewAccountUsage": "看这个账号的用量",
     "usingCredits": "正在用积分",
     "usingExtraUsage": "正在用额外用量",

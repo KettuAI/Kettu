@@ -257,7 +257,7 @@
     "readingTime": "Reading…",
     "allModels": "All models",
     "thisMonth": "Month",
-    "hoverHint": "Hover a row to see how much of the window has passed",
+    "tickHint": "The line on a bar shows how much of the window has passed",
     "viewAccountUsage": "View account usage",
     "usingCredits": "Using credits",
     "usingExtraUsage": "Using extra usage",
