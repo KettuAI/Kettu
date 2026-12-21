@@ -621,6 +621,82 @@ describe('the host files', () => {
       version: 1,
       sessions: [{ ...session, lastTurn }],
     })
+
+    const coldPaused = {
+      ...session,
+      lastTurn: {
+        ...lastTurn,
+        continuesAt: null,
+        continuePaused: { reason: 'cold_cache' as const, contextTokens: 342_000 },
+      },
+    }
+    expect(parseSessionsFile({ sessions: [coldPaused] })).toEqual({
+      version: 1,
+      sessions: [coldPaused],
+    })
+
+    const coldPausedNoTokens = {
+      ...session,
+      lastTurn: {
+        ...lastTurn,
+        continuesAt: null,
+        continuePaused: { reason: 'cold_cache' as const, contextTokens: -10 },
+      },
+    }
+    expect(parseSessionsFile({ sessions: [coldPausedNoTokens] })).toEqual({
+      version: 1,
+      sessions: [
+        {
+          ...session,
+          lastTurn: {
+            ...lastTurn,
+            continuesAt: null,
+            continuePaused: { reason: 'cold_cache' },
+          },
+        },
+      ],
+    })
+
+    const invalidPauseReason = {
+      ...session,
+      lastTurn: {
+        ...lastTurn,
+        continuesAt: null,
+        continuePaused: { reason: 'unknown_reason', contextTokens: 200_000 },
+      },
+    }
+    expect(parseSessionsFile({ sessions: [invalidPauseReason] })).toEqual({
+      version: 1,
+      sessions: [cancelled],
+    })
+
+    // A scheduled numeric continuesAt contradicts continuePaused, so continuePaused is dropped.
+    const conflicting = {
+      ...session,
+      lastTurn: {
+        ...lastTurn,
+        continuesAt: 20,
+        continuePaused: { reason: 'cold_cache' as const, contextTokens: 200_000 },
+      },
+    }
+    expect(parseSessionsFile({ sessions: [conflicting] })).toEqual({
+      version: 1,
+      sessions: [planned],
+    })
+
+    // Non-limit turns never keep continuePaused.
+    const nonLimit = {
+      ...session,
+      lastTurn: {
+        reason: 'failed' as const,
+        endedAt: 10,
+        continuePaused: { reason: 'cold_cache' as const, contextTokens: 200_000 },
+      },
+    }
+    expect(parseSessionsFile({ sessions: [nonLimit] })).toEqual({
+      version: 1,
+      sessions: [{ ...session, lastTurn: { reason: 'failed', endedAt: 10 } }],
+    })
   })
 
   it('keeps allowlisted lastTurn failureReason and retryAt and drops invalid or non-failed values (#7641)', () => {
@@ -3066,5 +3142,48 @@ describe('the host files', () => {
         { pid: 103, startedAt: 1_300 },
       ],
     })
+  })
+
+  it('preserves codexStuckCompactionModel across sessions.json persistence (#7200)', () => {
+    const parsed = parseSessionsFile({
+      version: 1,
+      sessions: [
+        {
+          id: 'sess-codex-stuck',
+          agentId: 'codex',
+          acpSessionId: 'thread-stuck',
+          projectPath: '/tmp/project',
+          title: 'Stuck compaction',
+          createdAt: 1_700_000_000_000,
+          updatedAt: 1_700_000_000_000,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          codexStuckCompactionModel: '  gpt-6.3-astra  ',
+        },
+        {
+          id: 'sess-codex-blank',
+          agentId: 'codex',
+          acpSessionId: 'thread-blank',
+          projectPath: '/tmp/project',
+          title: 'Blank field dropped',
+          createdAt: 1_700_000_000_000,
+          updatedAt: 1_700_000_000_000,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          codexStuckCompactionModel: '   ',
+        },
+      ],
+    })
+    expect(typeof parsed).not.toBe('string')
+    if (typeof parsed !== 'string') {
+      expect(parsed.sessions[0]?.codexStuckCompactionModel).toBe('gpt-6.3-astra')
+      expect(parsed.sessions[1]?.codexStuckCompactionModel).toBeUndefined()
+    }
   })
 })

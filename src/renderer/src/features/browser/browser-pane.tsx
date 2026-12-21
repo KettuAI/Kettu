@@ -27,12 +27,17 @@ import { useDefaultLayout } from 'react-resizable-panels'
 import { useTranslation } from 'react-i18next'
 import { useSessionBotWorkReadOnly } from '@renderer/stores/bots'
 import {
+  browserSplitMinHeight,
   fitPageViewport,
   isAgentOwnedBrowserTab,
   isAnnotatableBrowserUrl,
   isFixedFrameViewport,
   isUsableBrowserFrame,
+  isUsableDevToolsFrame,
   maxAdaptiveViewportHeight,
+  MIN_BROWSER_FRAME_SIDE,
+  MIN_DEVTOOLS_FRAME_SIDE,
+  MIN_DEVTOOLS_PANEL_HEIGHT,
   PANE_PAGE_SIZE_MODES,
   PAGE_SIZES,
   SIZE_LINE_ROOM,
@@ -98,9 +103,12 @@ interface ReportedBounds {
   radius: number
 }
 
-function sameReportedBounds(a: ReportedBounds | null, b: ReportedBounds): boolean {
+type ReportedBoundsState = ReportedBounds | 'hidden' | null
+
+function sameReportedBounds(a: ReportedBoundsState, b: ReportedBounds): boolean {
   return (
     a !== null &&
+    a !== 'hidden' &&
     a.sessionId === b.sessionId &&
     a.x === b.x &&
     a.y === b.y &&
@@ -152,6 +160,8 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   // Tracks explicit user new-tab actions so the blank address bar focuses even from the composer.
   const focusEmptyAddress = useRef(false)
   const [frameSize, setFrameSize] = useState<{ width: number; height: number } | null>(null)
+  const [findBarHeight, setFindBarHeight] = useState(0)
+  const [devtoolsChromeHeight, setDevToolsChromeHeight] = useState(0)
   const [findTarget, setFindTarget] = useState<{ sessionId: string; tabId: string | null } | null>(
     null,
   )
@@ -167,6 +177,15 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   const devtoolsDocked = showsPage && devtoolsMode === 'docked'
   const devtoolsActive = devtoolsMode !== 'closed'
   const consoleErrorCount = state?.consoleErrorCount ?? 0
+  const activeFindBarHeight = findOpen ? findBarHeight : 0
+  const activeDevToolsChromeHeight = devtoolsDocked ? devtoolsChromeHeight : 0
+  const pageMinHeight = browserSplitMinHeight(MIN_BROWSER_FRAME_SIDE, activeFindBarHeight, zoom)
+  const devtoolsMinHeight = browserSplitMinHeight(
+    MIN_DEVTOOLS_FRAME_SIDE,
+    activeDevToolsChromeHeight,
+    zoom,
+    MIN_DEVTOOLS_PANEL_HEIGHT,
+  )
   const splitLayout = useDefaultLayout({
     id: 'browser-devtools-split',
     panelIds: devtoolsDocked ? [PAGE_PANEL, DEVTOOLS_PANEL] : [PAGE_PANEL],
@@ -312,8 +331,8 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   }
 
   // Cache the last integer bounds sent to main so identical rounded frames skip IPC.
-  const lastReportedBounds = useRef<ReportedBounds | null>(null)
-  const lastReportedDevToolsBounds = useRef<ReportedBounds | null>(null)
+  const lastReportedBounds = useRef<ReportedBoundsState>(null)
+  const lastReportedDevToolsBounds = useRef<ReportedBoundsState>(null)
   const hasViewport = Boolean(state?.viewport)
 
   // The page's frame, in the window's own pixels: the renderer's zoom scales CSS pixels. Main
@@ -322,12 +341,25 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     const element = page.current
     if (!element || !sessionId || isInGlidingSidePanel(element)) return
     const rect = element.getBoundingClientRect()
-    // With no page or a transient mount/collapse strip there is no settled frame; keep the last one.
-    if (rect.width === 0 || rect.height === 0) return
-    const radius = parseFloat(getComputedStyle(element).borderBottomLeftRadius) || 0
     const width = Math.round(rect.width * zoom)
     const height = Math.round(rect.height * zoom)
-    if (!isUsableBrowserFrame({ width, height })) return
+    if (!isUsableBrowserFrame({ width, height })) {
+      if (
+        lastReportedBounds.current !== 'hidden' &&
+        (showsPage || lastReportedBounds.current !== null)
+      ) {
+        lastReportedBounds.current = 'hidden'
+        if (frozenSession.current === sessionId || freezingSession.current === sessionId) {
+          freezeOp.current += 1
+          frozenSession.current = null
+          freezingSession.current = null
+          useBrowserStore.getState().setStill(sessionId, null)
+        }
+        void window.kettu.browser.setBounds(sessionId, null)
+      }
+      return
+    }
+    const radius = parseFloat(getComputedStyle(element).borderBottomLeftRadius) || 0
     // Defer frameSize state updates during divider drags in fit mode to avoid per-frame React
     // re-renders, while still updating letterboxed viewports and settling on drag end.
     if (!isShellResizing(element) || hasViewport) {
@@ -348,7 +380,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     }
     lastReportedBounds.current = next
     void window.kettu.browser.setBounds(sessionId, bounds)
-  }, [sessionId, zoom, hasViewport])
+  }, [sessionId, zoom, hasViewport, showsPage])
 
   // An overlay that covers the page takes a still in its place: a web view is a native layer the
   // renderer cannot draw over. Whether one covers it depends on where the overlays and the page's
@@ -479,13 +511,30 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     const element = devtoolsBody.current
     if (!element || !sessionId || isInGlidingSidePanel(element)) return
     const rect = element.getBoundingClientRect()
-    if (rect.width === 0 || rect.height === 0) return
+    const width = Math.round(rect.width * zoom)
+    const height = Math.round(rect.height * zoom)
+    if (!isUsableDevToolsFrame({ width, height })) {
+      if (lastReportedDevToolsBounds.current !== 'hidden') {
+        lastReportedDevToolsBounds.current = 'hidden'
+        if (
+          devtoolsFrozenSession.current === sessionId ||
+          devtoolsFreezingSession.current === sessionId
+        ) {
+          devtoolsFreezeOp.current += 1
+          devtoolsFrozenSession.current = null
+          devtoolsFreezingSession.current = null
+          useBrowserStore.getState().setDevToolsStill(sessionId, null)
+        }
+        void window.kettu.browser.setDevToolsBounds(sessionId, null).catch(() => {})
+      }
+      return
+    }
     const radius = parseFloat(getComputedStyle(element).borderBottomLeftRadius) || 0
     const bounds = {
       x: Math.max(0, Math.round(rect.left * zoom)),
       y: Math.max(0, Math.round(rect.top * zoom)),
-      width: Math.round(rect.width * zoom),
-      height: Math.round(rect.height * zoom),
+      width,
+      height,
       radius: Math.max(0, Math.round(radius * zoom)),
     }
     const next: ReportedBounds = { sessionId, ...bounds }
@@ -634,6 +683,8 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     externalMode,
     devtoolsDocked,
     findOpen,
+    pageMinHeight,
+    devtoolsMinHeight,
     state?.annotating,
     readOnly,
     maximized,
@@ -1029,7 +1080,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
             >
               <ResizablePanel
                 id={PAGE_PANEL}
-                minSize="120px"
+                minSize={`${pageMinHeight}px`}
                 className="kp-browser-split__pane"
                 style={{ overflow: 'hidden' }}
               >
@@ -1038,6 +1089,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                     sessionId={sessionId}
                     tabId={state.selected}
                     openSeq={findOpenSeq}
+                    onHeightChange={setFindBarHeight}
                     onClose={closeFind}
                   />
                 )}
@@ -1067,7 +1119,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                   <ResizablePanel
                     id={DEVTOOLS_PANEL}
                     defaultSize="42%"
-                    minSize="140px"
+                    minSize={`${devtoolsMinHeight}px`}
                     className="kp-browser-split__pane"
                     style={{ overflow: 'hidden' }}
                   >
@@ -1080,6 +1132,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                       bodyRef={devtoolsBody}
                       reportBounds={reportDevToolsBounds}
                       onLayoutChange={frameChanged}
+                      onChromeHeightChange={setDevToolsChromeHeight}
                       onPopOut={() => setDevToolsMode('detached')}
                       onClose={() => setDevToolsMode('closed')}
                     />

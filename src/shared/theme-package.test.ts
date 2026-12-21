@@ -374,6 +374,128 @@ describe('whole-package validation security boundaries', () => {
     expect(err?.file).toBe('assets/icon.svg')
   })
 
+  it('allows static SVG text, tspan, and local-fragment textPath elements in theme packages', () => {
+    const textSvg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 240 80">
+  <defs>
+    <path id="arc" d="M 10 60 Q 120 10 230 60"/>
+    <linearGradient id="ink" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#e5e7eb"/>
+      <stop offset="100%" stop-color="#9ca3af"/>
+    </linearGradient>
+  </defs>
+  <rect width="240" height="80" rx="8" fill="#18181b"/>
+  <text id="heading" x="16" y="28" font-family="Inter, sans-serif" font-size="14" font-weight="600" fill="url(#ink)" text-anchor="start">
+    Usage &amp; Limits <tspan fill="#a1a1aa" font-weight="400">(&gt; 80%)</tspan>
+  </text>
+  <text font-size="11" fill="#d4d4d8">
+    <textPath href="#arc" startOffset="10%">Curved label</textPath>
+  </text>
+  <text font-size="11" fill="#d4d4d8">
+    <textPath xlink:href="#arc">Legacy xlink label</textPath>
+  </text>
+</svg>`
+
+    const inspected = inspectSvgAsset('assets/usage-panel-dark.svg', Buffer.from(textSvg, 'utf8'))
+    expect(inspected.ok).toBe(true)
+    if (!inspected.ok) return
+    expect([...inspected.info.filterIds]).toEqual([])
+    expect([...inspected.info.referencedAssets]).toEqual([])
+    expect(validateSvgAsset('assets/usage-panel-dark.svg', Buffer.from(textSvg, 'utf8'))).toBeNull()
+
+    const manifest = {
+      kettuTheme: 2,
+      name: 'Text SVG Pack',
+      dark: {
+        backgrounds: { thread: { src: 'assets/usage-panel-dark.svg', fit: 'contain' } },
+        colors: { 'bg-app': '#18181b', 'text-primary': '#f4f4f5' },
+      },
+    }
+    const pkgRes = validateThemePackage([
+      file('theme.json', manifest),
+      file('assets/usage-panel-dark.svg', textSvg),
+    ])
+    expect(pkgRes.ok).toBe(true)
+  })
+
+  it.each([
+    [
+      'textPath with https href',
+      '<svg xmlns="http://www.w3.org/2000/svg"><text><textPath href="https://evil.test/path.svg#arc">hi</textPath></text></svg>',
+    ],
+    [
+      'textPath with external xlink:href',
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><text><textPath xlink:href="https://evil.test/path.svg#arc">hi</textPath></text></svg>',
+    ],
+    [
+      'textPath with javascript href',
+      '<svg xmlns="http://www.w3.org/2000/svg"><text><textPath href="javascript:alert(1)">hi</textPath></text></svg>',
+    ],
+    [
+      'textPath with javascript xlink:href',
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><text><textPath xlink:href="javascript:alert(1)">hi</textPath></text></svg>',
+    ],
+    [
+      'textPath with entity-encoded javascript href',
+      '<svg xmlns="http://www.w3.org/2000/svg"><text><textPath href="&#x6a;avascript:alert(1)">hi</textPath></text></svg>',
+    ],
+    [
+      'textPath with data uri href',
+      '<svg xmlns="http://www.w3.org/2000/svg"><text><textPath href="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=">hi</textPath></text></svg>',
+    ],
+    [
+      'textPath pointing to another package file',
+      '<svg xmlns="http://www.w3.org/2000/svg"><text><textPath href="other.svg#arc">hi</textPath></text></svg>',
+    ],
+    [
+      'textPath with valid href and external xlink:href',
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><text><textPath href="#arc" xlink:href="https://evil.test/p.svg#arc">hi</textPath></text></svg>',
+    ],
+    [
+      'text with href attribute',
+      '<svg xmlns="http://www.w3.org/2000/svg"><text href="#arc">hi</text></svg>',
+    ],
+    [
+      'tspan with href attribute',
+      '<svg xmlns="http://www.w3.org/2000/svg"><text><tspan href="#arc">hi</tspan></text></svg>',
+    ],
+    [
+      'text with onload event handler',
+      '<svg xmlns="http://www.w3.org/2000/svg"><text onload="alert(1)">hi</text></svg>',
+    ],
+    [
+      'tspan with onclick event handler',
+      '<svg xmlns="http://www.w3.org/2000/svg"><text><tspan onclick="alert(1)">hi</tspan></text></svg>',
+    ],
+    [
+      'textPath with onclick event handler',
+      '<svg xmlns="http://www.w3.org/2000/svg"><text><textPath href="#arc" onclick="alert(1)">hi</textPath></text></svg>',
+    ],
+    [
+      'text containing script element',
+      '<svg xmlns="http://www.w3.org/2000/svg"><text><script>alert(1)</script></text></svg>',
+    ],
+    [
+      'text containing foreignObject element',
+      '<svg xmlns="http://www.w3.org/2000/svg"><text><foreignObject><div>x</div></foreignObject></text></svg>',
+    ],
+    [
+      'text containing anchor element',
+      '<svg xmlns="http://www.w3.org/2000/svg"><text><a href="https://evil.test">click</a></text></svg>',
+    ],
+    [
+      'text with unsafe style url()',
+      '<svg xmlns="http://www.w3.org/2000/svg"><text style="fill: url(https://evil.test/x)">hi</text></svg>',
+    ],
+    [
+      'text with unknown XML entity',
+      '<svg xmlns="http://www.w3.org/2000/svg"><text>&xxe;</text></svg>',
+    ],
+  ])('rejects unsafe SVG text construct: %s', (_, markup) => {
+    const err = validateSvgAsset('assets/usage-panel-dark.svg', Buffer.from(markup, 'utf8'))
+    expect(err).not.toBeNull()
+    expect(err?.code).toBe('unsafe-svg')
+  })
+
   it('enforces package total cap, file count cap, and per-type file size caps', () => {
     const manifest = { kettuTheme: 2, name: 'Caps', dark: { colors: {} } }
 

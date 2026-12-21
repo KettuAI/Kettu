@@ -46,6 +46,7 @@ import {
   openFileInDefaultApp,
   showFileInManager,
 } from '@renderer/features/files/operations'
+import { useLocalWslDistroForPath } from '@renderer/features/files/wsl-local'
 import { openGitPane } from '@renderer/features/git/pane/open-pane'
 import { findBotWorkSessionForRepo } from '@renderer/features/bots/bot-open-targets'
 import { useDeletedGitPaths } from '@renderer/features/git/use-git-data'
@@ -848,9 +849,10 @@ function ChangeRow({
   const stats = useDiffStats(change.diffs)
   const shown = displayPath ?? relativePath(change.path, projectPath)
   const cut = shown.lastIndexOf('/') + 1
+  const wslDistro = useLocalWslDistroForPath(projectPath)
   const menu = useMemo(
-    () => changeRowMenuModel({ projectPath, path: change.path, local, deleted }),
-    [projectPath, change.path, local, deleted],
+    () => changeRowMenuModel({ projectPath, path: change.path, local, wslDistro, deleted }),
+    [projectPath, change.path, local, wslDistro, deleted],
   )
   const fileOpenTarget = useMemo(
     () => (deleted ? null : resolveFileOpenTarget(change.path, panelProjectPath, groupRoot)),

@@ -37,6 +37,8 @@ const toastMock = vi.fn()
 const attachmentHosts = new Map<string, string>()
 const terminalHosts = new Map<string, string>()
 const sessionHosts = new Map<string, string>()
+const routineHosts = new Map<string, string>()
+const ownRoutines = new Set<string>()
 const taskHosts = new Map<string, string>()
 const ownBots = new Set<string>()
 const remoteBotHosts = new Map<string, Set<string>>()
@@ -101,10 +103,21 @@ vi.mock('@renderer/lib/host', () => ({
       : undefined,
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
   isWindowRevokedError: () => false,
+  artifactHost: () => null,
+  learnArtifactHost: () => {},
   sessionHost: (id: string) => sessionHosts.get(id) ?? null,
   learnSessionHosts: () => {},
-  routineHost: () => null,
-  learnRoutineHost: () => true,
+  routineHost: (id: string) => routineHosts.get(id) ?? null,
+  learnRoutineHost: (id: string, hostId: string | null) => {
+    if (hostId === null) {
+      ownRoutines.add(id)
+      routineHosts.delete(id)
+      return true
+    }
+    if (ownRoutines.has(id)) return false
+    routineHosts.set(id, hostId)
+    return true
+  },
   learnAgentInboxHost: () => {},
   botHost: (id: string) => mockBotHost(id),
   botWorkspaceHost: () => null,
@@ -301,6 +314,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     attachmentHosts.clear()
     terminalHosts.clear()
     sessionHosts.clear()
+    routineHosts.clear()
+    ownRoutines.clear()
     taskHosts.clear()
     ownBots.clear()
     remoteBotHosts.clear()
@@ -324,6 +339,49 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     vi.clearAllTimers()
     vi.useRealTimers()
     vi.unstubAllGlobals()
+  })
+
+  describe('proxy health store lifecycle & dismissal reset', () => {
+    it('tracks unreachable proxy, clears dismissal on recovery or endpoint change, and keeps outage suppression active', async () => {
+      const { dismissProxyHealthNotice, proxyNoticeKey, receiveProxyHealth, useProxyHealthStore } =
+        await import('@renderer/stores/proxy-health')
+      const { healthyProxyStatus, isAgentAffectedByProxyOutage } =
+        await import('@shared/proxy-health')
+
+      const outageA = {
+        state: 'unreachable' as const,
+        proxyUrl: 'http://127.0.0.1:7890',
+        source: 'custom' as const,
+        scope: 'global' as const,
+        affectedAgents: [],
+        errorCode: 'ECONNREFUSED',
+        checkedAt: 1000,
+      }
+      receiveProxyHealth(outageA)
+      expect(useProxyHealthStore.getState().status).toEqual(outageA)
+      expect(useProxyHealthStore.getState().dismissedKey).toBeNull()
+
+      dismissProxyHealthNotice()
+      expect(useProxyHealthStore.getState().dismissedKey).toBe(proxyNoticeKey(outageA))
+      // Even after dismissing the card, false sign-in suppression stays active while unreachable.
+      expect(
+        isAgentAffectedByProxyOutage('claude-code', useProxyHealthStore.getState().status),
+      ).toBe(true)
+
+      // Switching to a different unreachable proxy surfaces the card again.
+      const outageB = { ...outageA, proxyUrl: 'http://127.0.0.1:7891', checkedAt: 2000 }
+      receiveProxyHealth(outageB)
+      expect(useProxyHealthStore.getState().dismissedKey).toBeNull()
+
+      // Recovering clears both outage status and dismissal so a future outage notifies again.
+      dismissProxyHealthNotice()
+      receiveProxyHealth(healthyProxyStatus(3000))
+      expect(useProxyHealthStore.getState().status?.state).toBe('ok')
+      expect(useProxyHealthStore.getState().dismissedKey).toBeNull()
+      expect(
+        isAgentAffectedByProxyOutage('claude-code', useProxyHealthStore.getState().status),
+      ).toBe(false)
+    })
   })
 
   describe('files store autosave close race (#5991)', () => {
@@ -1620,6 +1678,391 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
       expect(orderPrev.length).toBeGreaterThan(0)
       expect(orderNext).toEqual(orderNextFresh)
+    })
+
+    it('keeps globally pinned sessions in project and No-project trees alongside Pinned while deduplicating visibleOrder', async () => {
+      const sessionsMod = await import('./sessions')
+      const store = sessionsMod.useSessionsStore.getState()
+      const projA: Project = {
+        path: '/proj-a',
+        name: 'Proj A',
+        folders: ['/proj-a', '/proj-a-extra'],
+        missing: false,
+        lastOpenedAt: 1,
+        pinnedAt: null,
+        archivedAt: null,
+      }
+      const projects = [projA]
+
+      store.upsertMany([
+        makeSummary('gp-proj', {
+          projectPath: '/proj-a',
+          updatedAt: 500,
+          pinnedAt: 10,
+          pinScope: 'global',
+        }),
+        makeSummary('gp-extra', {
+          projectPath: '/proj-a-extra',
+          updatedAt: 400,
+          pinnedAt: 20,
+          pinScope: 'global',
+        }),
+        makeSummary('pp-proj', {
+          projectPath: '/proj-a',
+          updatedAt: 200,
+          pinnedAt: 30,
+          pinScope: 'project',
+        }),
+        makeSummary('plain-proj', {
+          projectPath: '/proj-a',
+          updatedAt: 300,
+        }),
+        makeSummary('gp-scratch', {
+          projectPath: '/scratch/gp',
+          scratch: true,
+          updatedAt: 600,
+          pinnedAt: 40,
+          pinScope: 'global',
+        }),
+        makeSummary('plain-scratch', {
+          projectPath: '/scratch/plain',
+          scratch: true,
+          updatedAt: 250,
+        }),
+      ])
+
+      const byId = sessionsMod.useSessionsStore.getState().byId
+      expect(sessionsMod.pinnedTree(byId).map((n) => n.summary.id)).toEqual([
+        'gp-proj',
+        'gp-extra',
+        'gp-scratch',
+      ])
+      expect(sessionsMod.sessionTree(byId, '/proj-a').map((n) => n.summary.id)).toEqual([
+        'gp-proj',
+        'plain-proj',
+        'pp-proj',
+      ])
+      expect(
+        sessionsMod.projectSessionTree(byId, projA, projects).map((n) => n.summary.id),
+      ).toEqual(['gp-proj', 'gp-extra', 'plain-proj', 'pp-proj'])
+      expect(
+        sessionsMod
+          .groupSessionTree(
+            sessionsMod.projectGroupSummaries(byId, projA, null, projects),
+            projA,
+            null,
+            projects,
+          )
+          .map((n) => n.summary.id),
+      ).toEqual(['gp-proj', 'gp-extra', 'plain-proj', 'pp-proj'])
+      expect(sessionsMod.sessionTree(byId, null, null).map((n) => n.summary.id)).toEqual([
+        'gp-scratch',
+        'plain-scratch',
+      ])
+      expect(
+        sessionsMod
+          .groupSessionTree(sessionsMod.projectGroupSummaries(byId, null, null), null, null)
+          .map((n) => n.summary.id),
+      ).toEqual(['gp-scratch', 'plain-scratch'])
+
+      // visibleOrder visits globally pinned sessions once at their canonical Pinned position.
+      const order = sessionsMod.visibleOrder(
+        {
+          main: { kind: 'session', sessionId: 'gp-proj' },
+          collapsedProjects: {},
+          expandedParents: {},
+          hosts: null,
+        },
+        byId,
+        projects,
+      )
+      expect(order).toEqual([
+        'gp-proj',
+        'gp-extra',
+        'gp-scratch',
+        'plain-scratch',
+        'pp-proj',
+        'plain-proj',
+      ])
+
+      // Tab stop follows the canonical Pinned row when Pinned is open and falls back to the
+      // collapsed Pinned header (not the project duplicate) when Pinned is collapsed.
+      expect(
+        sessionsMod.sidebarTabStop(
+          {
+            main: { kind: 'session', sessionId: 'gp-proj' },
+            collapsedProjects: {},
+            expandedParents: {},
+            hosts: null,
+          },
+          byId,
+          projects,
+        ),
+      ).toEqual({ kind: 'session', id: 'gp-proj' })
+      expect(
+        sessionsMod.sidebarTabStop(
+          {
+            main: { kind: 'session', sessionId: 'gp-proj' },
+            collapsedProjects: { pinned: true },
+            expandedParents: {},
+            hosts: null,
+          },
+          byId,
+          projects,
+        ),
+      ).toEqual({ kind: 'group', key: 'pinned' })
+    })
+
+    it('enforces primary-path precedence across sidebar grouping, tasks, activity sort, Activity view, and multi-host isolation (#8361)', async () => {
+      const sessionsMod = await import('./sessions')
+      const projectsMod = await import('./projects')
+      const tasksMod = await import('./tasks')
+      const activityMod = await import('@renderer/features/sidebar/activity-sessions')
+      const { onHost } = await import('@renderer/lib/host-paths')
+
+      const store = sessionsMod.useSessionsStore.getState()
+      const projectA: Project = {
+        path: '/data/dev/code/20230919hdsp/hdsp-metadata',
+        name: 'hdsp-metadata',
+        folders: [
+          '/data/dev/code/20230919hdsp/hdsp-metadata',
+          '/data/dev/code/20230919hdsp/hdsp-agent',
+          '/data/dev/code/20230919hdsp/hdsp-ops',
+        ],
+        missing: false,
+        lastOpenedAt: 100,
+        pinnedAt: null,
+        archivedAt: null,
+      }
+      const projectB: Project = {
+        path: '/data/dev/code/20230919hdsp/hdsp-ops',
+        name: 'hdsp-ops',
+        missing: false,
+        lastOpenedAt: 90,
+        pinnedAt: null,
+        archivedAt: null,
+      }
+      const projectC: Project = {
+        path: '/data/dev/code/20230919hdsp/hdsp-other',
+        name: 'hdsp-other',
+        missing: false,
+        lastOpenedAt: 80,
+        pinnedAt: null,
+        archivedAt: null,
+      }
+      const remoteProjectA: Project = {
+        path: onHost(REMOTE_HOST_A, '/data/dev/code/20230919hdsp/hdsp-metadata'),
+        name: 'remote-metadata',
+        folders: [
+          onHost(REMOTE_HOST_A, '/data/dev/code/20230919hdsp/hdsp-metadata'),
+          onHost(REMOTE_HOST_A, '/data/dev/code/20230919hdsp/hdsp-ops'),
+        ],
+        missing: false,
+        lastOpenedAt: 70,
+        pinnedAt: null,
+        archivedAt: null,
+      }
+      const projects = [projectA, projectB, projectC, remoteProjectA]
+
+      store.upsertMany([
+        makeSummary('sess-a-main', {
+          projectPath: projectA.path,
+          updatedAt: 100,
+        }),
+        makeSummary('sess-a-extra', {
+          projectPath: '/data/dev/code/20230919hdsp/hdsp-agent',
+          projectOwner: projectA.path,
+          updatedAt: 150,
+        }),
+        makeSummary('sess-b-1', {
+          projectPath: projectB.path,
+          status: 'running',
+          updatedAt: 900,
+        }),
+        makeSummary('sess-b-slash', {
+          projectPath: `${projectB.path}/`,
+          updatedAt: 850,
+        }),
+        makeSummary('sess-b-stale-owner', {
+          projectPath: projectB.path,
+          projectOwner: projectA.path,
+          updatedAt: 800,
+        }),
+        makeSummary('sess-c-1', {
+          projectPath: projectC.path,
+          updatedAt: 400,
+        }),
+        // Remote extra folder matching local projectB's raw path must stay owned by remoteProjectA.
+        makeSummary('sess-remote-a-extra', {
+          projectPath: onHost(REMOTE_HOST_A, '/data/dev/code/20230919hdsp/hdsp-ops'),
+          updatedAt: 700,
+        }),
+      ])
+
+      const byId = sessionsMod.useSessionsStore.getState().byId
+
+      // Classic sidebar: Project A lists ONLY its primary + non-colliding extra folder sessions.
+      const aSummaries = sessionsMod.projectGroupSummaries(byId, projectA, null, projects)
+      const bSummaries = sessionsMod.projectGroupSummaries(byId, projectB, null, projects)
+      const remoteASummaries = sessionsMod.projectGroupSummaries(
+        byId,
+        remoteProjectA,
+        REMOTE_HOST_A,
+        projects,
+      )
+      expect(aSummaries.map((s) => s.id).sort()).toEqual(['sess-a-extra', 'sess-a-main'])
+      expect(bSummaries.map((s) => s.id).sort()).toEqual([
+        'sess-b-1',
+        'sess-b-slash',
+        'sess-b-stale-owner',
+      ])
+      expect(remoteASummaries.map((s) => s.id)).toEqual(['sess-remote-a-extra'])
+
+      expect(
+        sessionsMod.projectSessionTree(byId, projectA, projects).map((n) => n.summary.id),
+      ).toEqual(['sess-a-extra', 'sess-a-main'])
+      expect(
+        sessionsMod.groupSessionTree(aSummaries, projectA, null, projects).map((n) => n.summary.id),
+      ).toEqual(['sess-a-extra', 'sess-a-main'])
+      expect(
+        sessionsMod.projectSessionTree(byId, projectB, projects).map((n) => n.summary.id),
+      ).toEqual(['sess-b-1', 'sess-b-slash', 'sess-b-stale-owner'])
+      expect(
+        sessionsMod.groupSessionTree(bSummaries, projectB, null, projects).map((n) => n.summary.id),
+      ).toEqual(['sess-b-1', 'sess-b-slash', 'sess-b-stale-owner'])
+      expect(
+        sessionsMod.projectSessionTree(byId, remoteProjectA, projects).map((n) => n.summary.id),
+      ).toEqual(['sess-remote-a-extra'])
+
+      // Workflow tasks obey the same primary-path precedence via ownedProjectFolders & listedProjectTasks.
+      const tasks = {
+        'task-b': {
+          id: 'task-b',
+          projectPath: projectB.path,
+          title: 'Ops task',
+          workflowId: 'wf-1',
+          workflowName: 'Deploy',
+          status: 'running' as const,
+          end: null,
+          steps: [],
+          at: 1,
+          needsYou: false,
+          error: false,
+          running: true,
+          branch: null,
+          worktreePath: null,
+          agents: ['claude-code' as const],
+          pinnedAt: null,
+          archivedAt: null,
+          unread: false,
+          createdAt: 950,
+          updatedAt: 950,
+        },
+        'task-a-extra': {
+          id: 'task-a-extra',
+          projectPath: '/data/dev/code/20230919hdsp/hdsp-agent',
+          title: 'Agent task',
+          workflowId: 'wf-1',
+          workflowName: 'Audit',
+          status: 'done' as const,
+          end: 'done' as const,
+          steps: [],
+          at: 1,
+          needsYou: false,
+          error: false,
+          running: false,
+          branch: null,
+          worktreePath: null,
+          agents: ['claude-code' as const],
+          pinnedAt: null,
+          archivedAt: null,
+          unread: false,
+          createdAt: 120,
+          updatedAt: 120,
+        },
+      }
+      expect(
+        tasksMod
+          .listedTasks(tasks, projectsMod.ownedProjectFolders(projectA, projects))
+          .map((t) => t.id),
+      ).toEqual(['task-a-extra'])
+      expect(
+        tasksMod
+          .listedTasks(tasks, projectsMod.ownedProjectFolders(projectB, projects))
+          .map((t) => t.id),
+      ).toEqual(['task-b'])
+      expect(tasksMod.listedProjectTasks(tasks, projectA, projects).map((t) => t.id)).toEqual([
+        'task-a-extra',
+      ])
+      expect(tasksMod.listedProjectTasks(tasks, projectB, projects).map((t) => t.id)).toEqual([
+        'task-b',
+      ])
+
+      // visibleOrder emits every session and task strictly once (zero double-listing).
+      const order = sessionsMod.visibleOrder(
+        {
+          main: { kind: 'session', sessionId: 'sess-b-1' },
+          collapsedProjects: {},
+          expandedParents: {},
+          hosts: [null],
+        },
+        byId,
+        projects,
+        tasks,
+      )
+      expect(new Set(order).size).toBe(order.length)
+      expect(order).toEqual([
+        'sess-a-extra',
+        'task-a-extra',
+        'sess-a-main',
+        'task-b',
+        'sess-b-1',
+        'sess-b-slash',
+        'sess-b-stale-owner',
+        'sess-c-1',
+      ])
+
+      // Activity-sorted host entries do not let Project B's newer activity bump Project A above Project C.
+      const activityEntries = sessionsMod.hostOrderedSidebarEntries({
+        mode: 'activity',
+        hostId: null,
+        projects: [projectA, projectB, projectC],
+        allProjects: projects,
+        groups: [],
+        noProjectPinned: false,
+        away: false,
+        byId,
+        tasks,
+      })
+      expect(
+        activityEntries.map((entry) =>
+          entry.kind === 'project' ? entry.project.name : entry.kind,
+        ),
+      ).toEqual(['hdsp-ops', 'hdsp-other', 'hdsp-metadata'])
+
+      // Activity view attributes Project B's running session & task strictly to hdsp-ops (not hdsp-metadata)
+      // and respects archived Project B without leaking into active Project A.
+      const items = activityMod.activityItems(byId, tasks, projects, { hosts: [null] })
+      const bItem = items.find((item) => item.id === 'sess-b-1')
+      const bTaskItem = items.find((item) => item.id === 'task-b')
+      expect(bItem?.projectName).toBe('hdsp-ops')
+      expect(bTaskItem?.projectName).toBe('hdsp-ops')
+
+      const archivedProjects = [
+        projectA,
+        { ...projectB, archivedAt: 1700000000000 },
+        projectC,
+        remoteProjectA,
+      ]
+      expect(projectsMod.isSessionInArchivedProject(byId['sess-b-1']!, archivedProjects)).toBe(true)
+      const activeCounts = activityMod.countActivityItems(byId, tasks, archivedProjects, {
+        hosts: [null],
+      })
+      const activeItems = activityMod.activityItems(byId, tasks, archivedProjects, {
+        hosts: [null],
+      })
+      expect(activeItems.some((item) => item.id === 'sess-b-1' || item.id === 'task-b')).toBe(false)
+      expect(activeCounts.total).toBe(activeItems.length)
     })
 
     it('keeps incremental applyIndexChanges equivalent to full indexOf rebuild under randomized sequences', async () => {
@@ -3284,6 +3727,187 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       )
       preparedMod.sessionStarted(null, 'codex', 'final-session')
     })
+
+    it('exposes and propagates Codex collaboration_mode picks on New session before the first message (#7024)', async () => {
+      const optionsMod = await import('./agent-options')
+      const preparedMod = await import('@renderer/features/session/new-session/prepared')
+      const startOptionsMod = await import('@renderer/features/session/new-session/start-options')
+      const composerOptionsMod = await import('@renderer/features/session/composer/options')
+
+      const codexMode: ConfigOption = {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'agent',
+        choices: [
+          { value: 'read-only', name: 'Read-only' },
+          { value: 'agent', name: 'Auto review' },
+        ],
+      }
+      const collabDefault: ConfigOption = {
+        id: 'collaboration_mode',
+        name: 'Collaboration mode',
+        category: 'other',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'plan', name: 'Plan' },
+        ],
+      }
+      const codexModel: ConfigOption = {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'gpt-6-luna',
+        choices: [{ value: 'gpt-6-luna', name: '6 Luna' }],
+      }
+
+      const cachedConfig: ConfigOption[] = [codexMode, collabDefault, codexModel]
+      const entry = {
+        agentId: 'codex' as const,
+        config: cachedConfig,
+        levels: {},
+        remembered: {},
+        observedAt: 1,
+        pinned: [],
+        recent: [],
+      }
+      optionsMod.useAgentOptionsStore.setState({
+        loaded: true,
+        byId: { codex: entry },
+        picks: {},
+        prepared: null,
+      })
+
+      // 1. Even before a prepared session answers, New session exposes collaboration_mode from
+      // cached startConfig, filters primary/model_config/boolean options, and omits it in workflow mode.
+      const beforePrepare = startOptionsMod.startConfig(entry, undefined, { startMode: true })
+      const serviceTier: ConfigOption = {
+        id: 'service-tier',
+        name: 'Speed',
+        category: 'model_config',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Standard' },
+          { value: 'priority', name: 'Fast' },
+        ],
+      }
+      const boolOther: ConfigOption = {
+        id: 'auto_approve',
+        name: 'Auto-approve',
+        category: 'other',
+        type: 'boolean',
+        value: false,
+      }
+      const secondaryProvider: ConfigOption = {
+        id: 'provider',
+        name: 'Provider',
+        category: 'other',
+        type: 'select',
+        value: 'anthropic',
+        choices: [
+          { value: 'anthropic', name: 'Anthropic' },
+          { value: 'openai', name: 'OpenAI' },
+        ],
+      }
+      const extras = composerOptionsMod.composerExtraSelectOptions(
+        [...beforePrepare, serviceTier, boolOther],
+        {
+          modeId: beforePrepare.find((o) => o.category === 'mode')?.id,
+          modelId: beforePrepare.find((o) => o.category === 'model')?.id,
+        },
+      )
+      expect(extras.left.map((o) => o.id)).toEqual(['collaboration_mode'])
+      expect(extras.right).toEqual([])
+      expect(
+        composerOptionsMod.composerExtraSelectOptions(
+          [...beforePrepare, secondaryProvider],
+          {
+            modeId: beforePrepare.find((o) => o.category === 'mode')?.id,
+            modelId: beforePrepare.find((o) => o.category === 'model')?.id,
+          },
+          { workflowMode: true },
+        ),
+      ).toEqual({ left: [secondaryProvider], right: [] })
+      expect(composerOptionsMod.composerExtraSelectOptions(null, {})).toEqual({
+        left: [],
+        right: [],
+      })
+
+      const setOptionCalls: Array<{ sessionId: string; optionId: string; value: unknown }> = []
+      let prepConfig: ConfigOption[] = cachedConfig.map((o) => ({ ...o }))
+      hostMock.mockImplementation((method: string, params: Record<string, unknown>) => {
+        if (method === 'sessions.prepare') {
+          const initialOpts = (params.options ?? {}) as Record<string, string | boolean>
+          prepConfig = cachedConfig.map((o) =>
+            o.id in initialOpts ? { ...o, value: initialOpts[o.id]! } : { ...o },
+          )
+          return Promise.resolve(makePreparedSummary('prep-collab-1', 'codex', prepConfig))
+        }
+        if (method === 'sessions.setConfigOption') {
+          setOptionCalls.push({
+            sessionId: String(params.sessionId),
+            optionId: String(params.optionId),
+            value: params.value,
+          })
+          prepConfig = prepConfig.map((o) =>
+            o.id === params.optionId ? { ...o, value: params.value as string | boolean } : o,
+          )
+          preparedMod.receivePrepared(
+            { ...makePreparedSummary(String(params.sessionId), 'codex', prepConfig), bot: null },
+            null,
+          )
+          return Promise.resolve(undefined)
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await preparedMod.prepare({
+        hostId: null,
+        agentId: 'codex',
+        projectPath: '/project',
+        parentId: null,
+      })
+
+      // 2. Picking Plan collaboration mode before sending dispatches to the prepared session and
+      // is carried by startValues (for both adopted and non-adopted/worktree session creation).
+      preparedMod.setOption(null, 'codex', 'collaboration_mode', 'plan')
+      await preparedMod.settleOptions(null, 'codex')
+      expect(setOptionCalls).toContainEqual({
+        sessionId: 'prep-collab-1',
+        optionId: 'collaboration_mode',
+        value: 'plan',
+      })
+
+      const stateAfterPick = optionsMod.useAgentOptionsStore.getState()
+      const preparedList = optionsMod.preparedFor(stateAfterPick, null, 'codex')?.summary?.prepared
+        ?.config
+      expect(preparedList?.find((o) => o.id === 'collaboration_mode')?.value).toBe('plan')
+      expect(
+        startOptionsMod.startValues(entry, optionsMod.picksOf(stateAfterPick, null, 'codex'), {
+          startMode: true,
+          prepared: preparedList,
+        }),
+      ).toMatchObject({ collaboration_mode: 'plan' })
+
+      // 3. Discarding while staying on top-level New session keeps the touched collaboration_mode;
+      // switching to a sub-session (`keepMode: false`) clears it so it never bleeds into children.
+      preparedMod.discardPrepared({ keepMode: true })
+      expect(
+        optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex'),
+      ).toMatchObject({ collaboration_mode: 'plan' })
+
+      optionsMod.clearModePick(null, 'codex')
+      expect(
+        optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex'),
+      ).toBeUndefined()
+
+      preparedMod.sessionStarted(null, 'codex', 'final-collab-session')
+    })
   })
 
   describe('files store missing & changedOnDisk recovery (#6482)', () => {
@@ -3715,6 +4339,700 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(state?.changedOnDisk).toBe(false)
       expect(state?.diskKind).toBeNull()
       expect(state?.saveError).toBeNull()
+    })
+  })
+
+  describe('files store keepEdits undo and disk version sync (#7087)', () => {
+    it('clears kept overwrite version on keyboard undo and external reload so saves carry the latest disk version', async () => {
+      const filesMod = await import('./files')
+
+      const project = '/project'
+      const panel = 's1'
+      const path = 'notes.txt'
+      let diskText = 'A'
+      let diskVersion = 'v-A'
+      const writes: Array<{ text?: string; version?: string | null }> = []
+
+      hostMock.mockImplementation(
+        (method: string, params?: { text?: string; version?: string | null }) => {
+          if (method === 'files.read') {
+            return Promise.resolve(makeTextContent(path, diskText, diskVersion))
+          }
+          if (method === 'files.write') {
+            writes.push({ text: params?.text, version: params?.version })
+            if (params?.version !== diskVersion) {
+              return Promise.reject(
+                Object.assign(new Error('changed on disk'), { code: 'conflict' }),
+              )
+            }
+            diskText = params?.text ?? ''
+            diskVersion = `v-saved-${writes.length}`
+            return Promise.resolve({ version: diskVersion, size: diskText.length })
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      filesMod.notePanel(panel, project)
+      filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      await flushMicrotasks()
+
+      const baseA = EditorState.create({ doc: 'A' })
+      const buffer: import('./files').Buffer = {
+        path,
+        version: 'v-A',
+        base: baseA.doc,
+        state: EditorState.create({ doc: 'A-local' }),
+        scroll: null,
+        jumped: 0,
+      }
+      filesMod.putBuffer(project, buffer)
+      filesMod.setDirty(project, path, true)
+
+      // External process writes B -> conflict bar appears -> user clicks "Keep mine".
+      diskText = 'B'
+      diskVersion = 'v-B'
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        changedOnDisk: true,
+        diskVersion: 'v-B',
+      })
+      expect(filesMod.keepEdits(project, path)).toBe(true)
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        changedOnDisk: false,
+        kept: 'v-B',
+      })
+
+      // Keyboard Cmd/Ctrl+Z undoes back to clean A before saving.
+      buffer.state = baseA
+      filesMod.setDirty(project, path, false)
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        dirty: false,
+        changedOnDisk: false,
+        diskVersion: null,
+        kept: null,
+      })
+
+      // External process writes C; clean file loads C and CodeEditor syncs buffer baseline to C.
+      diskText = 'C'
+      diskVersion = 'v-C'
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+
+      const reloaded = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(reloaded?.content).toEqual(makeTextContent(path, 'C', 'v-C'))
+      expect(reloaded?.kept).toBeNull()
+
+      const baseC = EditorState.create({ doc: 'C' })
+      buffer.version = 'v-C'
+      buffer.base = baseC.doc
+      buffer.state = EditorState.create({ doc: 'C-manual' })
+      filesMod.setDirty(project, path, true)
+
+      // Manual save sends v-C (never stale v-B) and succeeds.
+      expect(await filesMod.saveFile(project, path)).toBe(true)
+      expect(writes).toEqual([{ text: 'C-manual', version: 'v-C' }])
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        dirty: false,
+        kept: null,
+        saveError: null,
+      })
+
+      // Subsequent edit + auto-save carries the latest saved version and succeeds.
+      buffer.state = EditorState.create({ doc: 'C-auto' })
+      filesMod.setDirty(project, path, true)
+      expect(await filesMod.autoSaveFile(project, path)).toBe(true)
+      expect(writes).toEqual([
+        { text: 'C-manual', version: 'v-C' },
+        { text: 'C-auto', version: 'v-saved-1' },
+      ])
+    })
+
+    it('clears stale kept token on disk changes and re-evaluates conflict retries against the baseline', async () => {
+      const filesMod = await import('./files')
+
+      const project = '/project'
+      const path = 'recover.txt'
+      let diskText = 'A'
+      let diskVersion = 'v-A'
+      const writes: Array<{ text?: string; version?: string | null }> = []
+
+      hostMock.mockImplementation(
+        (method: string, params?: { text?: string; version?: string | null }) => {
+          if (method === 'files.read') {
+            return Promise.resolve(makeTextContent(path, diskText, diskVersion))
+          }
+          if (method === 'files.write') {
+            writes.push({ text: params?.text, version: params?.version })
+            if (params?.version !== diskVersion) {
+              return Promise.reject(
+                Object.assign(new Error('changed on disk'), { code: 'conflict' }),
+              )
+            }
+            diskText = params?.text ?? ''
+            diskVersion = `v-saved-${writes.length}`
+            return Promise.resolve({ version: diskVersion, size: diskText.length })
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      await flushMicrotasks()
+
+      const buffer: import('./files').Buffer = {
+        path,
+        version: 'v-A',
+        base: EditorState.create({ doc: 'A' }).doc,
+        state: EditorState.create({ doc: 'local-1' }),
+        scroll: null,
+        jumped: 0,
+      }
+      filesMod.putBuffer(project, buffer)
+      filesMod.setDirty(project, path, true)
+
+      // Keep mine for B, then external writes C while dirty -> kept clears and conflict bar shows C.
+      diskText = 'B'
+      diskVersion = 'v-B'
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+      expect(filesMod.keepEdits(project, path)).toBe(true)
+
+      diskText = 'C'
+      diskVersion = 'v-C'
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        changedOnDisk: true,
+        diskVersion: 'v-C',
+        kept: null,
+      })
+
+      // Keep mine for C, then disk reverts to baseline A before save without an intervening read:
+      // save hits conflict on v-C, clears kept, re-reads A matching buffer.version, and retries with v-A.
+      expect(filesMod.keepEdits(project, path)).toBe(true)
+      diskText = 'A'
+      diskVersion = 'v-A'
+      expect(await filesMod.saveFile(project, path)).toBe(true)
+      expect(writes).toEqual([
+        { text: 'local-1', version: 'v-C' },
+        { text: 'local-1', version: 'v-A' },
+      ])
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        dirty: false,
+        kept: null,
+        changedOnDisk: false,
+        saveError: null,
+      })
+
+      // Keep mine for D, then disk moves to E without an intervening read:
+      // save hits conflict on v-D, clears kept, re-reads E, and resurfaces the conflict bar for E.
+      writes.length = 0
+      const savedVersion = diskVersion
+      buffer.state = EditorState.create({ doc: 'local-2' })
+      filesMod.setDirty(project, path, true)
+
+      diskText = 'D'
+      diskVersion = 'v-D'
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+      expect(filesMod.keepEdits(project, path)).toBe(true)
+
+      diskText = 'E'
+      diskVersion = 'v-E'
+      expect(await filesMod.saveFile(project, path)).toBe(false)
+      expect(writes).toEqual([{ text: 'local-2', version: 'v-D' }])
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        dirty: true,
+        changedOnDisk: true,
+        diskVersion: 'v-E',
+        kept: null,
+      })
+      expect(buffer.version).toBe(savedVersion)
+    })
+  })
+
+  describe('files store mid-save parent directory rename (#7086)', () => {
+    it('migrates in-flight save across parent rename, retries remapped path on not_found, and keeps later saves working', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+      const opsMod = await import('@renderer/features/files/operations')
+
+      const project = '/project'
+      const panel = 's1'
+      const oldPath = 'parent/notes.txt'
+      const newPath = 'moved/notes.txt'
+      const firstWrite = deferred<{ version: string; size: number }>()
+      const writeCalls: Array<{ path?: string; text?: string; version?: string | null }> = []
+
+      hostMock.mockImplementation(
+        (method: string, params?: { path?: string; text?: string; version?: string | null }) => {
+          if (method === 'files.read') {
+            return Promise.resolve(makeTextContent(params?.path ?? oldPath, 'v0', 'v0'))
+          }
+          if (method === 'files.write') {
+            writeCalls.push({
+              path: params?.path,
+              text: params?.text,
+              version: params?.version,
+            })
+            if (writeCalls.length === 1) return firstWrite.promise
+            return Promise.resolve({
+              version: `v-${writeCalls.length}`,
+              size: (params?.text ?? '').length,
+            })
+          }
+          if (method === 'files.rename') return Promise.resolve(undefined)
+          if (method === 'files.list') {
+            return Promise.resolve({
+              paths: [newPath],
+              folders: [],
+              truncated: false,
+            })
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      filesMod.notePanel(panel, project)
+      viewMod.openFileTab(panel, { kind: 'file', id: oldPath })
+      filesMod.showOpenFile(project, { kind: 'file', id: oldPath, preview: false })
+      await flushMicrotasks()
+
+      const buffer: import('./files').Buffer = {
+        path: oldPath,
+        version: 'v0',
+        base: EditorState.create({ doc: 'v0' }).doc,
+        state: EditorState.create({ doc: 'edited-1' }),
+        scroll: null,
+        jumped: 0,
+      }
+      filesMod.putBuffer(project, buffer)
+      filesMod.setDirty(project, oldPath, true)
+
+      // Start saving parent/notes.txt and pause its write request.
+      const savePromise = filesMod.saveFile(project, oldPath)
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        path: oldPath,
+        saving: true,
+        dirty: true,
+      })
+
+      // Rename parent -> moved while the write is still in flight.
+      expect(await opsMod.renameEntry(project, 'parent', 'moved')).toBe(true)
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        path: newPath,
+        saving: true,
+        dirty: true,
+      })
+
+      // Resume original write with not_found (old parent folder no longer exists on disk).
+      firstWrite.reject(Object.assign(new Error('not found'), { code: 'not_found' }))
+      expect(await savePromise).toBe(true)
+
+      expect(writeCalls).toEqual([
+        { path: oldPath, text: 'edited-1', version: 'v0' },
+        { path: newPath, text: 'edited-1', version: 'v0' },
+      ])
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        path: newPath,
+        saving: false,
+        dirty: false,
+        saveError: null,
+        content: { kind: 'text', path: newPath, text: 'edited-1', version: 'v-2' },
+      })
+
+      // Subsequent manual save and auto-save on moved/notes.txt both work normally.
+      buffer.state = EditorState.create({ doc: 'edited-2' })
+      filesMod.setDirty(project, newPath, true)
+      expect(await filesMod.saveFile(project, newPath)).toBe(true)
+
+      buffer.state = EditorState.create({ doc: 'edited-3' })
+      filesMod.setDirty(project, newPath, true)
+      expect(await filesMod.autoSaveFile(project, newPath)).toBe(true)
+
+      expect(writeCalls.slice(2)).toEqual([
+        { path: newPath, text: 'edited-2', version: 'v-2' },
+        { path: newPath, text: 'edited-3', version: 'v-3' },
+      ])
+    })
+
+    it('clears saving on remapped path when mid-save write fails so manual and auto retries succeed', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+      const opsMod = await import('@renderer/features/files/operations')
+
+      const project = '/project'
+      const panel = 's1'
+      const oldPath = 'parent/notes.txt'
+      const newPath = 'moved/notes.txt'
+      const firstWrite = deferred<{ version: string; size: number }>()
+      const writeCalls: Array<{ path?: string; text?: string }> = []
+
+      hostMock.mockImplementation((method: string, params?: { path?: string; text?: string }) => {
+        if (method === 'files.read') {
+          return Promise.resolve(makeTextContent(params?.path ?? oldPath, 'v0', 'v0'))
+        }
+        if (method === 'files.write') {
+          writeCalls.push({ path: params?.path, text: params?.text })
+          if (writeCalls.length === 1) return firstWrite.promise
+          return Promise.resolve({
+            version: `v-${writeCalls.length}`,
+            size: (params?.text ?? '').length,
+          })
+        }
+        if (method === 'files.rename') return Promise.resolve(undefined)
+        if (method === 'files.list') {
+          return Promise.resolve({ paths: [newPath], folders: [], truncated: false })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      filesMod.notePanel(panel, project)
+      viewMod.openFileTab(panel, { kind: 'file', id: oldPath })
+      filesMod.showOpenFile(project, { kind: 'file', id: oldPath, preview: false })
+      await flushMicrotasks()
+
+      const buffer: import('./files').Buffer = {
+        path: oldPath,
+        version: 'v0',
+        base: EditorState.create({ doc: 'v0' }).doc,
+        state: EditorState.create({ doc: 'unsaved-draft' }),
+        scroll: null,
+        jumped: 0,
+      }
+      filesMod.putBuffer(project, buffer)
+      filesMod.setDirty(project, oldPath, true)
+
+      const firstSave = filesMod.saveFile(project, oldPath)
+      expect(await opsMod.renameEntry(project, 'parent', 'moved')).toBe(true)
+
+      // Fail original write with a non-not_found error after rename.
+      firstWrite.reject(new Error('temporary write failure'))
+      expect(await firstSave).toBe(false)
+
+      const afterFailure = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(afterFailure).toMatchObject({
+        path: newPath,
+        saving: false,
+        dirty: true,
+        saveError: 'temporary write failure',
+      })
+      expect(filesMod.getBuffer(project, newPath)?.state.sliceDoc()).toBe('unsaved-draft')
+
+      // Manual save retry succeeds on the new path.
+      expect(await filesMod.saveFile(project, newPath)).toBe(true)
+      expect(writeCalls).toEqual([
+        { path: oldPath, text: 'unsaved-draft' },
+        { path: newPath, text: 'unsaved-draft' },
+      ])
+
+      // Further edit + auto-save on blur also writes to the new path.
+      buffer.state = EditorState.create({ doc: 'after-blur' })
+      filesMod.setDirty(project, newPath, true)
+      expect(await filesMod.autoSaveFile(project, newPath)).toBe(true)
+      expect(writeCalls.at(-1)).toEqual({ path: newPath, text: 'after-blur' })
+    })
+
+    it('finishes in-flight write on remapped path, flushes concurrent typing, and clears copy-save flag on rename', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+      const opsMod = await import('@renderer/features/files/operations')
+
+      const project = '/project'
+      const panel = 's1'
+      const oldPath = 'parent/notes.txt'
+      const newPath = 'moved/notes.txt'
+      const write1 = deferred<{ version: string; size: number }>()
+      const write2 = deferred<{ version: string; size: number }>()
+      const writeCalls: Array<{ path?: string; text?: string }> = []
+
+      hostMock.mockImplementation((method: string, params?: { path?: string; text?: string }) => {
+        if (method === 'files.read') {
+          return Promise.resolve(makeTextContent(params?.path ?? oldPath, 'v0', 'v0'))
+        }
+        if (method === 'files.write') {
+          writeCalls.push({ path: params?.path, text: params?.text })
+          if (writeCalls.length === 1) return write1.promise
+          return write2.promise
+        }
+        if (method === 'files.rename') return Promise.resolve(undefined)
+        if (method === 'files.list') {
+          return Promise.resolve({ paths: [newPath], folders: [], truncated: false })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      filesMod.notePanel(panel, project)
+      viewMod.openFileTab(panel, { kind: 'file', id: oldPath })
+      filesMod.showOpenFile(project, { kind: 'file', id: oldPath, preview: false })
+      await flushMicrotasks()
+
+      const buffer: import('./files').Buffer = {
+        path: oldPath,
+        version: 'v0',
+        base: EditorState.create({ doc: 'v0' }).doc,
+        state: EditorState.create({ doc: 'edit-1' }),
+        scroll: null,
+        jumped: 0,
+      }
+      filesMod.putBuffer(project, buffer)
+      filesMod.setDirty(project, oldPath, true)
+
+      const firstSave = filesMod.saveFile(project, oldPath)
+      // User keeps typing while write1 is still pending, then renames the parent folder.
+      buffer.state = EditorState.create({ doc: 'edit-2' })
+      expect(await opsMod.renameEntry(project, 'parent', 'moved')).toBe(true)
+
+      // Concurrent autoSaveFile on the remapped path awaits the migrated save rather than failing.
+      const concurrentAuto = filesMod.autoSaveFile(project, newPath)
+
+      write1.resolve({ version: 'v1', size: 6 })
+      await flushMicrotasks()
+      expect(writeCalls).toEqual([
+        { path: oldPath, text: 'edit-1' },
+        { path: newPath, text: 'edit-2' },
+      ])
+
+      write2.resolve({ version: 'v2', size: 6 })
+      expect(await firstSave).toBe(true)
+      expect(await concurrentAuto).toBe(true)
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        path: newPath,
+        saving: false,
+        dirty: false,
+        content: { kind: 'text', path: newPath, text: 'edit-2', version: 'v2' },
+      })
+
+      // Mid-saveEditsAsCopy parent rename also clears saving on the remapped path.
+      const createDeferred = deferred<void>()
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'files.create') return createDeferred.promise
+        if (method === 'files.rename') return Promise.resolve(undefined)
+        if (method === 'files.list') {
+          return Promise.resolve({ paths: ['moved2/notes.txt'], folders: [], truncated: false })
+        }
+        return Promise.resolve(undefined)
+      })
+      const copyPromise = filesMod.saveEditsAsCopy(project, newPath)
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]?.saving).toBe(true)
+      expect(await opsMod.renameEntry(project, 'moved', 'moved2')).toBe(true)
+      createDeferred.reject(new Error('copy failed'))
+      expect(await copyPromise).toBeNull()
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        path: 'moved2/notes.txt',
+        saving: false,
+        saveError: 'copy failed',
+      })
+    })
+  })
+
+  describe('files store directory replacement of open file (#7081)', () => {
+    const makeDirReadError = (path: string) =>
+      Object.assign(new Error(`${path} is not a file`), {
+        code: 'invalid_params',
+        data: { reason: 'is_directory' },
+      })
+
+    it('preserves dirty tab, buffer, and unsaved state on refresh when file becomes a directory and allows saving a copy', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+
+      const project = '/project'
+      const panel = 's1'
+      const path = 'config'
+      let isDir = false
+      const createdPaths: string[] = []
+      const writes: Array<{ path?: string; text?: string; version?: string | null }> = []
+
+      hostMock.mockImplementation(
+        (method: string, params?: { path?: string; text?: string; version?: string | null }) => {
+          if (method === 'files.read') {
+            if (params?.path === path && isDir) return Promise.reject(makeDirReadError(path))
+            return Promise.resolve(makeTextContent(params?.path ?? path, 'port=8080', 'v0'))
+          }
+          if (method === 'files.create') {
+            if (params?.path) createdPaths.push(params.path)
+            return Promise.resolve(undefined)
+          }
+          if (method === 'files.write') {
+            writes.push({ path: params?.path, text: params?.text, version: params?.version })
+            if (params?.path === path && isDir) return Promise.reject(makeDirReadError(path))
+            return Promise.resolve({ version: 'v-copy', size: (params?.text ?? '').length })
+          }
+          if (method === 'files.list') {
+            return Promise.resolve({ paths: [], folders: [path], truncated: false })
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      viewMod.openSession(panel, project)
+      filesMod.notePanel(panel, project)
+      viewMod.openFileTab(panel, { kind: 'file', id: path })
+      filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      await flushMicrotasks()
+
+      filesMod.putBuffer(project, {
+        path,
+        version: 'v0',
+        base: EditorState.create({ doc: 'port=8080' }).doc,
+        state: EditorState.create({ doc: 'port=9090' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, path, true)
+
+      // External process replaces `config` with a same-name directory and auto-refresh runs.
+      isDir = true
+      filesMod.refreshFiles(project)
+      await flushMicrotasks()
+
+      // Tab, buffer, and unsaved list remain intact; folder is not force-revealed over the editor.
+      expect(viewMod.useViewStore.getState().sideDocs[panel]?.map((t) => t.id)).toContain(path)
+      expect(filesMod.useFilesStore.getState().revealedFolder[panel]).toBeUndefined()
+      expect(filesMod.getBuffer(project, path)?.state.sliceDoc()).toBe('port=9090')
+      expect(filesMod.unsavedFiles()).toEqual([{ projectPath: project, path }])
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        path,
+        dirty: true,
+        changedOnDisk: true,
+        diskVersion: null,
+        diskKind: 'directory',
+        kept: null,
+        error: null,
+        missing: false,
+      })
+
+      // Repeated refreshes still preserve the dirty tab and buffer.
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+      expect(filesMod.getBuffer(project, path)?.state.sliceDoc()).toBe('port=9090')
+      expect(filesMod.unsavedFiles()).toEqual([{ projectPath: project, path }])
+
+      // autoSaveFile skips writing and keepEdits refuses without clearing the warning.
+      expect(await filesMod.autoSaveFile(project, path)).toBe(false)
+      expect(writes).toEqual([])
+      expect(filesMod.keepEdits(project, path)).toBe(false)
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        changedOnDisk: true,
+        diskKind: 'directory',
+        kept: null,
+      })
+
+      // Batch close blocks on conflict instead of silently closing the dirty tab.
+      const batch = await filesMod.closeFileTabsBatch(panel, project, [path])
+      expect(batch.closed).toEqual([])
+      expect(batch.blocked).toHaveLength(1)
+      expect(batch.blocked[0]).toMatchObject({ path, reason: 'conflict' })
+      expect(filesMod.getBuffer(project, path)?.state.sliceDoc()).toBe('port=9090')
+
+      // Save a copy writes user edits to a sibling file without dropping the dirty buffer.
+      const copyPath = await filesMod.saveEditsAsCopy(project, path)
+      expect(copyPath).toBe('config copy')
+      expect(createdPaths).toEqual(['config copy'])
+      expect(writes).toEqual([
+        {
+          path: 'config copy',
+          text: 'port=9090',
+          version: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+        },
+      ])
+      expect(filesMod.getBuffer(project, path)?.state.sliceDoc()).toBe('port=9090')
+    })
+
+    it('handles direct saveFile hitting is_directory, recovers if file returns, and closes clean/discarded directory tabs', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+
+      const project = '/project'
+      const panel = 's1'
+      const path = 'config'
+      let isDir = false
+
+      hostMock.mockImplementation((method: string, params?: { path?: string; text?: string }) => {
+        if (method === 'files.read') {
+          if (params?.path === path && isDir) return Promise.reject(makeDirReadError(path))
+          return Promise.resolve(makeTextContent(params?.path ?? path, 'port=8080', 'v0'))
+        }
+        if (method === 'files.write') {
+          if (params?.path === path && isDir) return Promise.reject(makeDirReadError(path))
+          return Promise.resolve({ version: 'v1', size: (params?.text ?? '').length })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      viewMod.openSession(panel, project)
+      filesMod.notePanel(panel, project)
+      viewMod.openFileTab(panel, { kind: 'file', id: path })
+      filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      await flushMicrotasks()
+
+      filesMod.putBuffer(project, {
+        path,
+        version: 'v0',
+        base: EditorState.create({ doc: 'port=8080' }).doc,
+        state: EditorState.create({ doc: 'port=9090' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, path, true)
+
+      // Direct saveFile before refresh sees is_directory -> preserves dirty tab with directory conflict.
+      isDir = true
+      expect(await filesMod.saveFile(project, path)).toBe(false)
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        saving: false,
+        dirty: true,
+        changedOnDisk: true,
+        diskVersion: null,
+        diskKind: 'directory',
+      })
+      expect(filesMod.getBuffer(project, path)?.state.sliceDoc()).toBe('port=9090')
+
+      // If the original file returns on disk, refresh clears the directory conflict cleanly.
+      isDir = false
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        dirty: true,
+        changedOnDisk: false,
+        diskKind: null,
+        saveError: null,
+      })
+
+      // If it becomes a directory again and user explicitly discards edits, tab closes and reveals folder.
+      isDir = true
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]?.diskKind).toBe('directory')
+
+      filesMod.discardEdits(project, path)
+      await flushMicrotasks()
+      expect(filesMod.useFilesStore.getState().open[project]).toBeUndefined()
+      expect(
+        viewMod.useViewStore.getState().sideDocs[panel]?.find((t) => t.id === path),
+      ).toBeUndefined()
+      expect(filesMod.useFilesStore.getState().revealedFolder[panel]).toMatchObject({
+        root: project,
+        path,
+      })
+
+      // Control: opening a clean path that is actually a directory closes the tab and reveals the folder.
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'files.read') return Promise.reject(makeDirReadError('subdir'))
+        return Promise.resolve(undefined)
+      })
+      viewMod.openFileTab(panel, { kind: 'file', id: 'subdir' })
+      filesMod.showOpenFile(project, { kind: 'file', id: 'subdir', preview: false })
+      await flushMicrotasks()
+      expect(filesMod.useFilesStore.getState().open[project]).toBeUndefined()
+      expect(filesMod.useFilesStore.getState().revealedFolder[panel]).toMatchObject({
+        root: project,
+        path: 'subdir',
+      })
     })
   })
 
@@ -5150,6 +6468,100 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         version: 0,
       })
     })
+
+    it('paginates past 30 builtin Bot memory entries with accurate total and ignores stale loadMore after refresh (#7172)', async () => {
+      const botMem = await import('@renderer/features/bots/bot-memory-store')
+      const pagedBotId = 'bot-paged-31'
+
+      const all31 = Array.from({ length: 31 }, (_, idx) => {
+        const num = String(31 - idx).padStart(2, '0')
+        return {
+          id: `entry-${num}`,
+          title: `条目${num}`,
+          description: `说明${num}`,
+          body: `正文${num}`,
+          createdAt: 1000 - idx,
+          updatedAt: 1000 - idx,
+          source: { agentId: null, sessionId: null },
+        }
+      })
+
+      const staleMore = deferred<{
+        items: typeof all31
+        hasMore: boolean
+        total: number
+        mode: 'keyword'
+      }>()
+      let staleTriggered = false
+
+      hostAtMock.mockImplementation(
+        (
+          _hostId: string | null,
+          method: string,
+          params?: { offset?: number; limit?: number; query?: string },
+        ) => {
+          if (method !== 'memory.query') return Promise.resolve(undefined)
+          const offset = params?.offset ?? 0
+          const limit = params?.limit ?? 30
+          if (staleTriggered && offset === 30) {
+            staleTriggered = false
+            return staleMore.promise
+          }
+          const items = all31.slice(offset, offset + limit)
+          return Promise.resolve({
+            items,
+            hasMore: offset + items.length < all31.length,
+            total: all31.length,
+            mode: 'keyword' as const,
+          })
+        },
+      )
+
+      // 1. Page 1 returns 30 items with total: 31 and hasMore: true.
+      const page1 = await botMem.refreshBotMemory(pagedBotId, { home: null, force: true })
+      expect(page1).toHaveLength(30)
+      expect(botMem.useBotMemoryStore.getState().meta[pagedBotId]).toEqual({
+        hasMore: true,
+        total: 31,
+        mode: 'keyword',
+      })
+
+      // 2. loadMoreBotMemory appends the 31st earliest entry and clears hasMore.
+      await botMem.loadMoreBotMemory(pagedBotId, null)
+      const afterMore = botMem.useBotMemoryStore.getState()
+      expect(afterMore.entries[pagedBotId]).toHaveLength(31)
+      expect(afterMore.entries[pagedBotId]?.at(-1)?.title).toBe('条目01')
+      expect(afterMore.meta[pagedBotId]).toEqual({
+        hasMore: false,
+        total: 31,
+        mode: 'keyword',
+      })
+
+      // 3. Stale in-flight loadMore must not overwrite a newer refreshBotMemory.
+      await botMem.refreshBotMemory(pagedBotId, { home: null, force: true })
+      staleTriggered = true
+      const pendingMore = botMem.loadMoreBotMemory(pagedBotId, null)
+      await botMem.refreshBotMemory(pagedBotId, { home: null, force: true })
+      staleMore.resolve({
+        items: [
+          {
+            id: 'stale-entry',
+            title: 'Stale',
+            description: '',
+            body: '',
+            createdAt: 1,
+            updatedAt: 1,
+            source: { agentId: null, sessionId: null },
+          },
+        ],
+        hasMore: false,
+        total: 99,
+        mode: 'keyword',
+      })
+      await pendingMore
+      expect(botMem.useBotMemoryStore.getState().entries[pagedBotId]).toHaveLength(30)
+      expect(botMem.useBotMemoryStore.getState().meta[pagedBotId]?.total).toBe(31)
+    })
   })
 
   describe('threads store rewatchAll generation & focusSession error recovery (#6481)', () => {
@@ -5698,6 +7110,19 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             const inst = activeHook
             if (!inst) {
               actual.useEffect(create, deps)
+              return
+            }
+            const idx = inst.cursor++
+            const prev = inst.effects[idx]
+            if (!prev || depsChanged(prev.deps, deps)) {
+              inst.effects[idx] = { deps, create, cleanup: prev?.cleanup }
+              inst.pendingEffects.push(idx)
+            }
+          },
+          useLayoutEffect: (create: () => void | (() => void), deps?: readonly unknown[]) => {
+            const inst = activeHook
+            if (!inst) {
+              actual.useLayoutEffect(create, deps)
               return
             }
             const idx = inst.cursor++
@@ -6606,6 +8031,377 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
 
       stop()
+    })
+
+    it('tracks partialFolders, loads them on demand, refreshes them, and prunes reads once untruncated (#6748)', async () => {
+      const filesMod = await import('./files')
+      const largeProject = `kettu-host:${REMOTE_HOST}:/Users/dev/monorepo`
+      let phase: 'truncated-v1' | 'truncated-v2' | 'complete' = 'truncated-v1'
+      const listFolderPaths: string[] = []
+
+      hostMock.mockImplementation(
+        (method: string, params?: { projectPath?: string; path?: string }) => {
+          if (method === 'files.list' && params?.projectPath === largeProject) {
+            if (phase === 'complete') {
+              return Promise.resolve({
+                paths: ['README.md', 'data/a.json', 'data/b.json'],
+                folders: [],
+                ignored: [],
+                ignoredFolders: ['dist'],
+                truncated: false,
+              })
+            }
+            return Promise.resolve({
+              paths: ['README.md'],
+              folders: [],
+              ignored: [],
+              ignoredFolders: ['dist'],
+              partialFolders: ['data'],
+              truncated: true,
+            })
+          }
+          if (method === 'files.listFolder' && params?.projectPath === largeProject) {
+            const folder = params.path ?? ''
+            listFolderPaths.push(folder)
+            if (folder === 'data') {
+              return Promise.resolve({
+                files: phase === 'truncated-v2' ? ['data/a.json', 'data/b.json'] : ['data/a.json'],
+                folders: ['data/sub'],
+                truncated: false,
+              })
+            }
+            if (folder === 'data/sub') {
+              return Promise.resolve({
+                files: ['data/sub/deep.json'],
+                folders: [],
+                truncated: false,
+              })
+            }
+            if (folder === 'dist') {
+              return Promise.resolve({
+                files: ['dist/out.js'],
+                folders: [],
+                truncated: false,
+              })
+            }
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      await filesMod.loadFiles(largeProject)
+      const initial = filesMod.useFilesStore.getState().byProject[largeProject]
+      expect(initial?.truncated).toBe(true)
+      expect(initial?.partialFolders).toEqual(['data'])
+      expect(initial?.knownFolders.has('data')).toBe(true)
+
+      // Expand a partial folder, a nested subfolder inside it, and an ignored folder.
+      await filesMod.readProjectFolder(largeProject, 'data')
+      await filesMod.readProjectFolder(largeProject, 'data/sub')
+      await filesMod.readProjectFolder(largeProject, 'dist')
+      expect(filesMod.useFilesStore.getState().folderReads[largeProject]?.data).toMatchObject({
+        status: 'read',
+        files: ['data/a.json'],
+        folders: ['data/sub'],
+      })
+
+      // Refresh while still truncated re-reads both partialFolders (including descendants) and ignoredFolders.
+      phase = 'truncated-v2'
+      listFolderPaths.length = 0
+      await filesMod.loadFiles(largeProject)
+      expect(listFolderPaths.sort()).toEqual(['data', 'data/sub', 'dist'])
+      expect(filesMod.useFilesStore.getState().folderReads[largeProject]?.data).toMatchObject({
+        status: 'read',
+        files: ['data/a.json', 'data/b.json'],
+      })
+
+      // Once the project is no longer truncated, partial folder reads are pruned while ignored ones stay.
+      phase = 'complete'
+      listFolderPaths.length = 0
+      await filesMod.loadFiles(largeProject)
+      expect(listFolderPaths).toEqual(['dist'])
+      const afterComplete = filesMod.useFilesStore.getState()
+      expect(afterComplete.byProject[largeProject]?.truncated).toBe(false)
+      expect(afterComplete.byProject[largeProject]?.partialFolders).toEqual([])
+      expect(Object.keys(afterComplete.folderReads[largeProject] ?? {})).toEqual(['dist'])
+    })
+
+    it('preserves stable tree ordering, deduplicates colliding entries, and guards folderReads races (#7011)', async () => {
+      const pathsMod = await import('@renderer/features/files/paths')
+      const filesMod = await import('./files')
+      const gitMod = await import('./git')
+
+      // 1. Deterministic ordering for case-colliding Linux filenames regardless of input permutation.
+      const orderA = pathsMod
+        .treeRows(
+          pathsMod.indexFolders(
+            ['docs/readme.md', 'docs/README.md', 'docs/Readme.md', 'docs/readme.md'],
+            ['docs/Sub', 'docs/sub', 'docs/Sub'],
+          ),
+          new Set(['docs']),
+        )
+        .map((row) => row.path)
+      const orderB = pathsMod
+        .treeRows(
+          pathsMod.indexFolders(
+            ['docs/Readme.md', 'docs/readme.md', 'docs/README.md'],
+            ['docs/sub', 'docs/Sub'],
+          ),
+          new Set(['docs']),
+        )
+        .map((row) => row.path)
+      expect(orderA).toEqual(orderB)
+      expect(orderA).toEqual([
+        'docs',
+        'docs/Sub',
+        'docs/sub',
+        'docs/README.md',
+        'docs/Readme.md',
+        'docs/readme.md',
+      ])
+
+      // 2. Duplicate/overlapping folder vs file vs externalSymlink entries never yield duplicate keys.
+      const dedupedIndex = pathsMod.indexFolders(
+        ['pkg/a.ts', 'pkg/a.ts', 'pkg/sub'],
+        ['pkg/sub'],
+        ['pkg/a.ts', 'pkg/sub', 'pkg/ext', 'pkg/ext'],
+      )
+      const dedupedRows = pathsMod.treeRows(dedupedIndex, new Set(['pkg']))
+      expect(dedupedRows.map((row) => row.path)).toEqual(['pkg', 'pkg/sub', 'pkg/ext', 'pkg/a.ts'])
+
+      const mergedReads = pathsMod.withReads(
+        pathsMod.indexFolders([], ['data/b', 'data/a']),
+        [
+          [
+            'data/b',
+            {
+              folders: ['data/b/sub', 'data/b/sub'],
+              files: ['data/b/sub', 'data/b/z.md', 'data/b/Z.md', 'data/b/z.md'],
+              externalSymlinks: ['data/b/z.md', 'data/b/link', 'data/b/link'],
+            },
+          ],
+          ['data/a', { folders: [], files: ['data/a/file.md'] }],
+        ],
+        () => true,
+      )
+      const mergedRows = pathsMod.treeRows(mergedReads, new Set(['data', 'data/a', 'data/b']))
+      expect(mergedRows.map((row) => row.path)).toEqual([
+        'data',
+        'data/a',
+        'data/a/file.md',
+        'data/b',
+        'data/b/sub',
+        'data/b/link',
+        'data/b/Z.md',
+        'data/b/z.md',
+      ])
+
+      // 3. Unchanged refresh preserves both byProject and folderReads reference identity, and
+      // concurrent readProjectFolder opens / newer reads survive in-flight readFoldersAgain.
+      const project = `kettu-host:${REMOTE_HOST}:/srv/large-workspace`
+      const slowRefreshData = deferred<{
+        files: string[]
+        folders: string[]
+        truncated: boolean
+      }>()
+      let dataReadCalls = 0
+
+      hostMock.mockImplementation(
+        (method: string, params?: { projectPath?: string; path?: string }) => {
+          if (method === 'files.list' && params?.projectPath === project) {
+            return Promise.resolve({
+              paths: ['README.md'],
+              folders: [],
+              ignored: [],
+              ignoredFolders: [],
+              partialFolders: ['data', 'archive'],
+              truncated: true,
+            })
+          }
+          if (method === 'files.listFolder' && params?.projectPath === project) {
+            if (params.path === 'data') {
+              dataReadCalls++
+              if (dataReadCalls === 1) {
+                return Promise.resolve({
+                  files: ['data/a.md'],
+                  folders: [],
+                  truncated: false,
+                })
+              }
+              if (dataReadCalls === 2) {
+                // Slow readFoldersAgain response returning stale v1 list.
+                return slowRefreshData.promise
+              }
+              // Explicit user re-read returning newer v2 list while readFoldersAgain is in flight.
+              return Promise.resolve({
+                files: ['data/a.md', 'data/b.md'],
+                folders: [],
+                truncated: false,
+              })
+            }
+            if (params.path === 'archive') {
+              return Promise.resolve({
+                files: ['archive/issue-1.md'],
+                folders: [],
+                truncated: false,
+              })
+            }
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      await filesMod.loadFiles(project)
+      await filesMod.readProjectFolder(project, 'data')
+      const filesSnap1 = filesMod.useFilesStore.getState().byProject[project]
+      const readsSnap1 = filesMod.useFilesStore.getState().folderReads[project]
+
+      // Start background loadFiles -> readFoldersAgain('data') which stalls over LAN.
+      const slowLoad = filesMod.loadFiles(project)
+      await flushMicrotasks()
+
+      // While readFoldersAgain('data') is in flight, the user opens 'archive' AND re-reads 'data'.
+      await filesMod.readProjectFolder(project, 'archive')
+      await filesMod.readProjectFolder(project, 'data')
+      expect(filesMod.useFilesStore.getState().folderReads[project]?.archive).toMatchObject({
+        status: 'read',
+        files: ['archive/issue-1.md'],
+      })
+      expect(filesMod.useFilesStore.getState().folderReads[project]?.data).toMatchObject({
+        status: 'read',
+        files: ['data/a.md', 'data/b.md'],
+      })
+
+      // Now the stale readFoldersAgain('data') resolves: it must NOT delete 'archive' or overwrite 'data'.
+      slowRefreshData.resolve({ files: ['data/a.md'], folders: [], truncated: false })
+      await slowLoad
+      expect(filesMod.useFilesStore.getState().byProject[project]).toBe(filesSnap1)
+      expect(filesMod.useFilesStore.getState().folderReads[project]?.archive).toMatchObject({
+        status: 'read',
+        files: ['archive/issue-1.md'],
+      })
+      expect(filesMod.useFilesStore.getState().folderReads[project]?.data).toMatchObject({
+        status: 'read',
+        files: ['data/a.md', 'data/b.md'],
+      })
+
+      // Another unchanged refresh preserves exact folderReads identity (no re-render churn).
+      const readsAfterRace = filesMod.useFilesStore.getState().folderReads[project]
+      expect(readsAfterRace).not.toBe(readsSnap1)
+      await filesMod.loadFiles(project)
+      expect(filesMod.useFilesStore.getState().folderReads[project]).toBe(readsAfterRace)
+
+      // 4. filesChanged bursts coalesce into a single scan, and metadata-only git status updates
+      // never trigger redundant files.list refreshes while real working-tree changes do.
+      vi.useFakeTimers()
+      try {
+        let listCalls = 0
+        hostMock.mockImplementation((method: string, params?: { projectPath?: string }) => {
+          if (method === 'files.list' && params?.projectPath === project) {
+            listCalls++
+            return Promise.resolve({
+              paths: ['README.md'],
+              folders: [],
+              ignored: [],
+              ignoredFolders: [],
+              partialFolders: ['data', 'archive'],
+              truncated: true,
+            })
+          }
+          if (method === 'files.listFolder') {
+            return Promise.resolve({ files: [], folders: [], truncated: false })
+          }
+          return Promise.resolve(undefined)
+        })
+
+        const stopWatch = filesMod.watchFiles(project)
+        await flushMicrotasks()
+        listCalls = 0
+
+        // Burst of 5 filesChanged events coalesces into 1 files.list call.
+        for (let i = 0; i < 5; i++) filesMod.filesChanged(project)
+        await vi.advanceTimersByTimeAsync(100)
+        expect(listCalls).toBe(1)
+
+        // Baseline git status + metadata-only updates (updatedAt/lastFetchedAt/upstream/stale)
+        // trigger 0 files.list calls.
+        const makeGitStatus = (
+          overrides: Partial<import('@shared/git').GitStatus> = {},
+        ): import('@shared/git').GitStatus => ({
+          projectPath: project,
+          repo: { root: project, gitDir: `${project}/.git` },
+          head: { branch: 'main', oid: '111111', detached: false },
+          upstream: { name: 'origin/main', ahead: 0, behind: 0 },
+          base: null,
+          changes: {
+            staged: 0,
+            unstaged: 0,
+            untracked: 0,
+            untrackedExact: true,
+            conflicted: 0,
+            insertions: 0,
+            deletions: 0,
+          },
+          operation: null,
+          commits: [],
+          remote: null,
+          defaultBranch: 'main',
+          push: null,
+          lastFetchedAt: 1000,
+          updatedAt: 1000,
+          stale: false,
+          ...overrides,
+        })
+
+        listCalls = 0
+        gitMod.receiveGitStatus(makeGitStatus({ updatedAt: 1000 }))
+        gitMod.receiveGitStatus(
+          makeGitStatus({
+            updatedAt: 2000,
+            lastFetchedAt: 2000,
+            upstream: { name: 'origin/main', ahead: 0, behind: 3 },
+          }),
+        )
+        gitMod.receiveGitStatus(
+          makeGitStatus({
+            updatedAt: 3000,
+            stale: true,
+            changes: {
+              staged: 0,
+              unstaged: 2,
+              untracked: 0,
+              untrackedExact: true,
+              conflicted: 0,
+              insertions: 4,
+              deletions: 1,
+            },
+          }),
+        )
+        await vi.advanceTimersByTimeAsync(500)
+        expect(listCalls).toBe(0)
+
+        // An actual working-tree change schedules a coalesced refresh.
+        gitMod.receiveGitStatus(
+          makeGitStatus({
+            updatedAt: 4000,
+            changes: {
+              staged: 0,
+              unstaged: 1,
+              untracked: 0,
+              untrackedExact: true,
+              conflicted: 0,
+              insertions: 1,
+              deletions: 0,
+            },
+          }),
+        )
+        await vi.advanceTimersByTimeAsync(400)
+        expect(listCalls).toBe(1)
+
+        stopWatch()
+      } finally {
+        vi.useRealTimers()
+      }
     })
 
     it('sessionWorkspaceRoots includes session folders and multi-repo worktree roots without leaking main checkout', async () => {
@@ -9074,6 +10870,92 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(
         mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]?.clientTunnelsError,
       ).toBeNull()
+    })
+  })
+
+  describe('remote transfer tray active task retention (#7224)', () => {
+    it('keeps the 1st running task cancellable after 20 more transfers start, finish, and are cleared', async () => {
+      const cancelTransferMock = vi.fn().mockResolvedValue(undefined)
+      const prevWindow = globalThis.window
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        writable: true,
+        value: {
+          kettu: {
+            remote: {
+              cancelTransfer: cancelTransferMock,
+            },
+          },
+        },
+      })
+      try {
+        const {
+          cancelTransfer,
+          clearCompletedTransfers,
+          toggleTransferTray,
+          upsertTransfer,
+          useTransfersStore,
+        } = await import('./transfers')
+
+        useTransfersStore.setState({ items: [], collapsed: false })
+
+        const makeItem = (
+          id: string,
+          state: import('@shared/remote/transfers').RemoteTransferState,
+        ): import('@shared/remote/transfers').RemoteTransferItem => ({
+          id,
+          hostId: 'host-1',
+          direction: 'upload',
+          kind: 'file',
+          name: `${id}.bin`,
+          bytesDone: state === 'done' ? 64 : 0,
+          bytesTotal: state === 'done' ? 64 : null,
+          state,
+          startedAt: 100,
+          updatedAt: 100,
+        })
+
+        // 1. Start a large upload that stays in its silent pre-upload hashing phase.
+        upsertTransfer(makeItem('tx-large-1', 'running'))
+        // 2. Start 20 smaller uploads while the first has emitted no progress yet.
+        for (let i = 2; i <= 21; i++) {
+          upsertTransfer(makeItem(`tx-small-${i}`, 'running'))
+        }
+
+        const whileAllRunning = useTransfersStore.getState().items
+        expect(whileAllRunning).toHaveLength(21)
+        expect(whileAllRunning.filter((item) => item.state === 'running')).toHaveLength(21)
+        expect(whileAllRunning.some((item) => item.id === 'tx-large-1')).toBe(true)
+
+        // Collapsing the tray stays collapsed on progress updates to an existing running item.
+        toggleTransferTray()
+        expect(useTransfersStore.getState().collapsed).toBe(true)
+        upsertTransfer({ ...makeItem('tx-large-1', 'running'), bytesDone: 16 })
+        expect(useTransfersStore.getState().collapsed).toBe(true)
+
+        // 3. Complete all 20 small uploads and clear finished items: tx-large-1 remains cancellable.
+        for (let i = 2; i <= 21; i++) {
+          upsertTransfer(makeItem(`tx-small-${i}`, 'done'))
+        }
+        expect(
+          useTransfersStore
+            .getState()
+            .items.some((item) => item.id === 'tx-large-1' && item.state === 'running'),
+        ).toBe(true)
+
+        clearCompletedTransfers()
+        expect(useTransfersStore.getState().items.map((item) => item.id)).toEqual(['tx-large-1'])
+
+        await cancelTransfer('tx-large-1')
+        expect(cancelTransferMock).toHaveBeenCalledTimes(1)
+        expect(cancelTransferMock).toHaveBeenCalledWith('tx-large-1')
+      } finally {
+        Object.defineProperty(globalThis, 'window', {
+          configurable: true,
+          writable: true,
+          value: prevWindow,
+        })
+      }
     })
   })
 
@@ -13860,7 +15742,15 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         )
 
         expect(overflow).toBe(0)
-        expect(hostMock).toHaveBeenCalledWith('sessions.unqueue', { sessionId, itemId: 'q-1' })
+        expect(hostMock).toHaveBeenCalledWith('sessions.unqueue', {
+          sessionId,
+          itemId: 'q-1',
+          holdForEdit: true,
+        })
+        expect(hostMock).toHaveBeenCalledWith('sessions.discardUnqueued', {
+          sessionId,
+          itemId: 'q-1',
+        })
 
         const draftText = draftsMod.readDraft(sessionId)
         expect(draftText).toBe('Check button spacing')
@@ -14074,6 +15964,703 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       } finally {
         stopEvents()
       }
+    })
+  })
+
+  describe('editFromMessage and putBackRewound draft quote & metadata restore (#7143)', () => {
+    const ART_SPEC = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D8'
+    const ART_OLD = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D9'
+
+    const makeAttachment = (id: string, name: string): Attachment => ({
+      id,
+      type: 'image',
+      name,
+      uri: null,
+      mimeType: 'image/png',
+      size: 256,
+      sent: null,
+      thumb: null,
+      blob: null,
+    })
+
+    const makeAnnotation = (
+      id: string,
+      selector: string,
+      text: string,
+    ): import('@shared/browser').BrowserElementAnnotation => ({
+      id,
+      url: 'http://localhost:3000/page',
+      pageTitle: 'Page',
+      selector,
+      tag: 'button',
+      domId: null,
+      role: 'button',
+      accessibleName: text,
+      text,
+      attributes: {},
+      rect: { x: 0, y: 0, width: 80, height: 32 },
+      viewport: { width: 1280, height: 720 },
+    })
+
+    it('preserves 0, 1, and 2 inline quotes across editFromMessage -> putBackRewound, persisted storage, and send serialization', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const quotesMod = await import('@renderer/features/session/composer/draft-quotes')
+
+      const stashedBySession = new Map<string, UserContent[]>()
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.rewind') {
+          const sid = String(params?.sessionId)
+          if (!stashedBySession.has(sid)) {
+            stashedBySession.set(sid, (params?.draft as UserContent[]) ?? [])
+          }
+          return Promise.resolve({
+            content: [{ type: 'text', text: 'Previous user message' }],
+          })
+        }
+        if (method === 'sessions.putBack') {
+          const sid = String(params?.sessionId)
+          const draft = stashedBySession.get(sid) ?? []
+          stashedBySession.delete(sid)
+          return Promise.resolve({ draft })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // 1. Control case: 0 quotes (plain text draft) — no metadata block injected, plain text restored.
+      const s0 = 'sess-7143-zero'
+      draftsMod.writeDraft(s0, 'Plain unsent note')
+      draftsMod.flushDraft(s0)
+      await actionsMod.editFromMessage(s0, 'u-1')
+      expect(stashedBySession.get(s0)).toEqual([{ type: 'text', text: 'Plain unsent note' }])
+      expect(draftsMod.readDraft(s0)).toBe('Previous user message\n\nPlain unsent note')
+      await actionsMod.putBackRewound(s0)
+      expect(draftsMod.readDraft(s0)).toBe('Plain unsent note')
+      expect(quotesMod.draftQuotes(s0)).toEqual([])
+      expect(draftsMod.readDraftQuotes(s0)).toEqual([])
+
+      // 2. Single inline quote + user text (exact #7143 scenario).
+      const s1 = 'sess-7143-one'
+      const q1 = quotesMod.addDraftQuote(s1, '', {
+        text: 'PASSAGE 1',
+        entryId: 'e-agent-1',
+        start: 5,
+        end: 14,
+        turnNumber: 1,
+      })!
+      const rawOne = `${quotesMod.quoteToken(q1.id)} Explain this`
+      draftsMod.writeDraft(s1, rawOne)
+      draftsMod.flushDraft(s1)
+
+      expect(
+        quotesMod.serializeComposerQuotes(draftsMod.readDraft(s1), quotesMod.draftQuotes(s1)),
+      ).toBe('> PASSAGE 1\n\nExplain this')
+
+      await actionsMod.editFromMessage(s1, 'u-1')
+      expect(draftsMod.readDraft(s1)).toBe(`Previous user message\n\n${rawOne}`)
+      expect(quotesMod.draftQuotes(s1)).toEqual([q1])
+
+      await actionsMod.putBackRewound(s1)
+      expect(draftsMod.readDraft(s1)).toBe(rawOne)
+      expect(quotesMod.draftQuotes(s1)).toEqual([q1])
+      expect(draftsMod.readDraftQuotes(s1)).toEqual([q1])
+      expect(
+        quotesMod.serializeComposerQuotes(draftsMod.readDraft(s1), quotesMod.draftQuotes(s1)),
+      ).toBe('> PASSAGE 1\n\nExplain this')
+
+      // 3. Two inline quotes + multiline passage.
+      const s2 = 'sess-7143-two'
+      const q2a = quotesMod.addDraftQuote(s2, '', {
+        text: 'PASSAGE 1\n\nSecond paragraph',
+        entryId: 'e-agent-1',
+        turnNumber: 1,
+      })!
+      const textAfterFirst = `${quotesMod.quoteToken(q2a.id)} compare with `
+      const q2b = quotesMod.addDraftQuote(s2, textAfterFirst, {
+        text: 'PASSAGE 2',
+        entryId: 'e-agent-2',
+        turnNumber: 2,
+      })!
+      const rawTwo = `${textAfterFirst}${quotesMod.quoteToken(q2b.id)} please`
+      draftsMod.writeDraft(s2, rawTwo)
+      draftsMod.flushDraft(s2)
+
+      await actionsMod.editFromMessage(s2, 'u-1')
+      await actionsMod.putBackRewound(s2)
+
+      expect(draftsMod.readDraft(s2)).toBe(rawTwo)
+      expect(quotesMod.draftQuotes(s2)).toEqual([q2a, q2b])
+      expect(draftsMod.readDraftQuotes(s2)).toEqual([q2a, q2b])
+      expect(
+        quotesMod.serializeComposerQuotes(draftsMod.readDraft(s2), quotesMod.draftQuotes(s2)),
+      ).toBe('> PASSAGE 1\n>\n> Second paragraph\n\ncompare with\n\n> PASSAGE 2\n\nplease')
+
+      // 4. Reload from persisted localStorage confirms quote records survived flush.
+      vi.resetModules()
+      const reloadedDrafts = await import('@renderer/features/session/composer/drafts')
+      const reloadedQuotes = await import('@renderer/features/session/composer/draft-quotes')
+      reloadedQuotes.hydrateDraftQuotes(s1)
+      reloadedQuotes.hydrateDraftQuotes(s2)
+      expect(reloadedDrafts.readDraftQuotes(s1)).toEqual([q1])
+      expect(reloadedDrafts.readDraftQuotes(s2)).toEqual([q2a, q2b])
+      expect(
+        reloadedQuotes.serializeComposerQuotes(
+          reloadedDrafts.readDraft(s1),
+          reloadedQuotes.draftQuotes(s1),
+        ),
+      ).toBe('> PASSAGE 1\n\nExplain this')
+      expect(
+        reloadedQuotes.serializeComposerQuotes(
+          reloadedDrafts.readDraft(s2),
+          reloadedQuotes.draftQuotes(s2),
+        ),
+      ).toBe('> PASSAGE 1\n>\n> Second paragraph\n\ncompare with\n\n> PASSAGE 2\n\nplease')
+    })
+
+    it('recovers pre-edit quotes even when the composer is edited, cleared, given new quotes, or reloaded before putBackRewound', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const quotesMod = await import('@renderer/features/session/composer/draft-quotes')
+
+      let stashedDraft: UserContent[] = []
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.rewind') {
+          if (stashedDraft.length === 0) stashedDraft = (params?.draft as UserContent[]) ?? []
+          return Promise.resolve({
+            content: [{ type: 'text', text: 'Turn 2 prompt' }],
+          })
+        }
+        if (method === 'sessions.putBack') {
+          return Promise.resolve({ draft: stashedDraft })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const sessionId = 'sess-7143-edited-reloaded'
+      const origQuote = quotesMod.addDraftQuote(sessionId, '', {
+        text: 'ORIGINAL PASSAGE',
+        entryId: 'e-1',
+        start: 0,
+        end: 16,
+        turnNumber: 1,
+      })!
+      const origText = `${quotesMod.quoteToken(origQuote.id)} `
+      draftsMod.writeDraft(sessionId, origText)
+      draftsMod.flushDraft(sessionId)
+
+      // Enter rewound state.
+      await actionsMod.editFromMessage(sessionId, 'u-2')
+
+      // While rewound: user deletes the original quote, adds a different quote, clears & flushes
+      // (simulating editing/stashing/sending & failing before clicking Put back), and adds another.
+      const tempQuote = quotesMod.addDraftQuote(sessionId, 'Temporary edit ', {
+        text: 'TEMP QUOTE WHILE REWOUND',
+      })!
+      draftsMod.writeDraft(sessionId, `Temporary edit ${quotesMod.quoteToken(tempQuote.id)}`)
+      draftsMod.flushDraft(sessionId)
+      // Simulate full window reload while rewound (in-memory stores empty, localStorage only has tempQuote).
+      vi.resetModules()
+      const freshActions = await import('@renderer/app/actions')
+      const freshDrafts = await import('@renderer/features/session/composer/drafts')
+      const freshQuotes = await import('@renderer/features/session/composer/draft-quotes')
+
+      freshQuotes.hydrateDraftQuotes(sessionId)
+      expect(freshQuotes.draftQuotes(sessionId)).toEqual([tempQuote])
+
+      // Click "Put back" after reload: original quote returns and temporary quote is removed.
+      await freshActions.putBackRewound(sessionId)
+
+      expect(freshDrafts.readDraft(sessionId)).toBe(origText)
+      expect(freshQuotes.draftQuotes(sessionId)).toEqual([origQuote])
+      expect(freshDrafts.readDraftQuotes(sessionId)).toEqual([origQuote])
+      expect(
+        freshQuotes.serializeComposerQuotes(
+          freshDrafts.readDraft(sessionId),
+          freshQuotes.draftQuotes(sessionId),
+        ),
+      ).toBe('> ORIGINAL PASSAGE')
+    })
+
+    it('preserves full rich unsent draft (quotes, model/session/plugin mentions, artifacts, browser annotations, attachments, delegate target) and discards rewound-message items on Put back', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const quotesMod = await import('@renderer/features/session/composer/draft-quotes')
+      const modelsMod = await import('@renderer/features/session/composer/model-mentions')
+      const sessionsMod = await import('@renderer/features/session/composer/session-mentions')
+      const pluginsMod = await import('@renderer/features/session/composer/plugin-mentions')
+      const artifactsMod = await import('@renderer/features/session/composer/artifact-attachments')
+      const browserMod = await import('@renderer/features/session/composer/browser-annotations')
+      const delegateMod = await import('@renderer/features/session/composer/delegation')
+      const attachmentsMod = await import('@renderer/features/session/composer/attachments')
+      const attachmentsStore = await import('@renderer/stores/attachments')
+
+      const sessionId = 'sess-7143-rich'
+      const draftAtt = makeAttachment('att-draft-1', 'draft.png')
+      const oldMsgAtt = makeAttachment('att-old-1', 'old.png')
+      const draftArt: import('@shared/prompt-stash').AttachedArtifact = {
+        id: ART_SPEC,
+        title: 'Draft Spec',
+        kind: 'document',
+      }
+      const oldArt: import('@shared/prompt-stash').AttachedArtifact = {
+        id: ART_OLD,
+        title: 'Old Msg Spec',
+        kind: 'slides',
+      }
+      const draftAnn = makeAnnotation('ba-draft', 'button#submit', 'Submit')
+      const oldAnn = makeAnnotation('ba-old', 'header > a', 'Home')
+      const pluginMention: import('@shared/plugin-refs').PluginMentionRef = {
+        pluginId: 'p0123456789ab',
+        source: 'linear',
+        item: 'ENG-42',
+        word: 'ENG-42',
+        name: 'Fix rewind quote loss',
+      }
+      const modelRef: import('@shared/model-mentions').ModelMentionRef = {
+        kind: 'model',
+        id: 'm11223344',
+        agentId: 'claude-code',
+        agentName: 'Claude Code',
+        harnessId: 'claude-code',
+        modelId: 'claude-opus-4-6',
+        modelName: 'Opus 4.6',
+        effort: 'high',
+        effortLabel: 'High',
+      }
+      const sessionRef: import('@shared/bot-session-mentions').SessionMentionRef = {
+        kind: 'session',
+        id: 's11223344',
+        sessionId: 'sess-linked-1',
+        hostId: null,
+        projectPath: '/repo/kettu',
+        projectName: 'kettu',
+        title: 'Linked session',
+      }
+      const delegateTarget: import('@shared/prompt-stash').DelegateTarget = {
+        agentId: 'codex',
+        name: 'Codex',
+      }
+
+      const quote = quotesMod.addDraftQuote(sessionId, '', {
+        text: 'QUOTED SNIPPET',
+        entryId: 'e-5',
+        turnNumber: 2,
+      })!
+      const rawText = `${quotesMod.quoteToken(quote.id)} ask [[model:${modelRef.id}]] about [[session:${sessionRef.id}]] and @${pluginMention.word}`
+
+      draftsMod.writeDraft(sessionId, rawText)
+      modelsMod.setDraftModelMentions(sessionId, [modelRef])
+      sessionsMod.setDraftSessionMentions(sessionId, [sessionRef])
+      pluginsMod.setDraftMentions(sessionId, [pluginMention])
+      artifactsMod.setDraftArtifactAttachments(sessionId, [draftArt])
+      browserMod.setDraftBrowserAnnotations(sessionId, [draftAnn])
+      delegateMod.setDraftDelegateTarget(sessionId, delegateTarget)
+      attachmentsMod.restoreAttachments(
+        sessionId,
+        [{ type: 'ref', ref: { kind: 'attachment', attachment: draftAtt } }],
+        null,
+      )
+      draftsMod.flushDraft(sessionId)
+
+      let stashedDraft: UserContent[] = []
+      const removedAttachments: string[] = []
+      const oldMsgWire = artifactsMod.formatAttachedArtifactsPrompt(
+        browserMod.formatBrowserAnnotationsPrompt('Old turn prompt', [oldAnn]),
+        [oldArt],
+      )
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.rewind') {
+          stashedDraft = (params?.draft as UserContent[]) ?? []
+          return Promise.resolve({
+            content: [
+              { type: 'text', text: oldMsgWire },
+              { type: 'ref', ref: { kind: 'attachment', attachment: oldMsgAtt } },
+            ],
+          })
+        }
+        if (method === 'sessions.putBack') {
+          return Promise.resolve({ draft: stashedDraft })
+        }
+        if (method === 'attachments.remove') {
+          removedAttachments.push(String(params?.id))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // Rewind merges old message above the unsent draft.
+      await actionsMod.editFromMessage(sessionId, 'u-old')
+      expect(draftsMod.readDraft(sessionId)).toBe(`Old turn prompt\n\n${rawText}`)
+      expect(artifactsMod.draftArtifactAttachments(sessionId).map((a) => a.id)).toEqual([
+        oldArt.id,
+        draftArt.id,
+      ])
+      expect(attachmentsStore.draftAttachments(sessionId).map((a) => a.attachment?.id)).toEqual([
+        oldMsgAtt.id,
+        draftAtt.id,
+      ])
+
+      // Put back restores the exact pre-edit draft and discards items brought in by the historical message.
+      await actionsMod.putBackRewound(sessionId)
+
+      expect(draftsMod.readDraft(sessionId)).toBe(rawText)
+      expect(quotesMod.draftQuotes(sessionId)).toEqual([quote])
+      expect(modelsMod.draftModelMentions(sessionId)).toEqual([modelRef])
+      expect(sessionsMod.draftSessionMentions(sessionId)).toEqual([sessionRef])
+      expect(pluginsMod.draftMentions(sessionId)).toEqual([pluginMention])
+      expect(artifactsMod.draftArtifactAttachments(sessionId)).toEqual([draftArt])
+      expect(browserMod.draftBrowserAnnotations(sessionId).map((a) => a.selector)).toEqual([
+        draftAnn.selector,
+      ])
+      expect(delegateMod.draftDelegateTarget(sessionId)).toEqual(delegateTarget)
+      expect(attachmentsStore.draftAttachments(sessionId).map((a) => a.attachment?.id)).toEqual([
+        draftAtt.id,
+      ])
+      expect(removedAttachments).toEqual([oldMsgAtt.id])
+    })
+
+    it('keeps first pre-edit quotes across consecutive rewinds, falls back gracefully for legacy rewound drafts, and survives failed RPCs', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const quotesMod = await import('@renderer/features/session/composer/draft-quotes')
+
+      // 1. Consecutive rewinds where host keeps `prior.draft`, plus a failed putBack retry.
+      const sConsec = 'sess-7143-consecutive'
+      const firstQuote = quotesMod.addDraftQuote(sConsec, '', { text: 'FIRST QUOTE' })!
+      const firstDraftText = `${quotesMod.quoteToken(firstQuote.id)} original`
+      draftsMod.writeDraft(sConsec, firstDraftText)
+      draftsMod.flushDraft(sConsec)
+
+      let hostStoredDraft: UserContent[] | null = null
+      let failPutBackOnce = true
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.rewind') {
+          if (hostStoredDraft === null) hostStoredDraft = (params?.draft as UserContent[]) ?? []
+          const entryId = String(params?.entryId)
+          return Promise.resolve({
+            content: [{ type: 'text', text: entryId === 'u-3' ? 'Turn 3' : 'Turn 1' }],
+          })
+        }
+        if (method === 'sessions.putBack') {
+          if (failPutBackOnce) {
+            failPutBackOnce = false
+            return Promise.reject(new Error('host busy'))
+          }
+          return Promise.resolve({ draft: hostStoredDraft ?? [] })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await actionsMod.editFromMessage(sConsec, 'u-3')
+      // Add a second quote while rewound, then rewind even further to u-1.
+      const secondQuote = quotesMod.addDraftQuote(sConsec, draftsMod.readDraft(sConsec), {
+        text: 'SECOND QUOTE ADDED WHILE REWOUND',
+      })!
+      draftsMod.writeDraft(
+        sConsec,
+        `${draftsMod.readDraft(sConsec)} ${quotesMod.quoteToken(secondQuote.id)}`,
+      )
+      await actionsMod.editFromMessage(sConsec, 'u-1')
+
+      // Failed putBack must not wipe the draft or break retry.
+      await expect(actionsMod.putBackRewound(sConsec)).rejects.toThrow('host busy')
+      expect(quotesMod.draftQuotes(sConsec)).toEqual([firstQuote, secondQuote])
+
+      // Retry succeeds and restores ONLY the original pre-first-rewind draft and quote.
+      await actionsMod.putBackRewound(sConsec)
+      expect(draftsMod.readDraft(sConsec)).toBe(firstDraftText)
+      expect(quotesMod.draftQuotes(sConsec)).toEqual([firstQuote])
+      expect(
+        quotesMod.serializeComposerQuotes(
+          draftsMod.readDraft(sConsec),
+          quotesMod.draftQuotes(sConsec),
+        ),
+      ).toBe('> FIRST QUOTE\n\noriginal')
+
+      // 2. Legacy rewound draft (no `<kettu-rewound-draft>` footer) still preserves referenced quotes.
+      const sLegacy = 'sess-7143-legacy'
+      const legacyQuote = quotesMod.addDraftQuote(sLegacy, '', { text: 'LEGACY PASSAGE' })!
+      const extraQuote = quotesMod.addDraftQuote(sLegacy, quotesMod.quoteToken(legacyQuote.id), {
+        text: 'EXTRA UNREFERENCED',
+      })!
+      expect(extraQuote.id).not.toBe(legacyQuote.id)
+      const legacyText = `${quotesMod.quoteToken(legacyQuote.id)} keep me`
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'sessions.putBack') {
+          return Promise.resolve({ draft: [{ type: 'text', text: legacyText }] })
+        }
+        return Promise.resolve(undefined)
+      })
+      await actionsMod.putBackRewound(sLegacy)
+      expect(draftsMod.readDraft(sLegacy)).toBe(legacyText)
+      expect(quotesMod.draftQuotes(sLegacy)).toEqual([legacyQuote])
+      expect(
+        quotesMod.serializeComposerQuotes(
+          draftsMod.readDraft(sLegacy),
+          quotesMod.draftQuotes(sLegacy),
+        ),
+      ).toBe('> LEGACY PASSAGE\n\nkeep me')
+
+      // 3. Failed sessions.rewind leaves existing draft text and quotes untouched.
+      const sFailRewind = 'sess-7143-fail-rewind'
+      const keptQuote = quotesMod.addDraftQuote(sFailRewind, '', { text: 'KEEP ON FAIL' })!
+      const keptText = `${quotesMod.quoteToken(keptQuote.id)} intact`
+      draftsMod.writeDraft(sFailRewind, keptText)
+      hostMock.mockRejectedValueOnce(new Error('rewind busy'))
+      await expect(actionsMod.editFromMessage(sFailRewind, 'u-1')).rejects.toThrow('rewind busy')
+      expect(draftsMod.readDraft(sFailRewind)).toBe(keptText)
+      expect(quotesMod.draftQuotes(sFailRewind)).toEqual([keptQuote])
+    })
+
+    it('preserves unsent draft quotes across sibling restore paths (editQueuedMessage, takeReturnedMessages, restoreDraftQuotes + putBackDraft)', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const quotesMod = await import('@renderer/features/session/composer/draft-quotes')
+
+      // 1. editQueuedMessage keeps existing draft quote intact when restoring a queued message.
+      const sQueue = 'sess-7143-sibling-queue'
+      const qQueue = quotesMod.addDraftQuote(sQueue, '', { text: 'QUEUE DRAFT PASSAGE' })!
+      draftsMod.writeDraft(sQueue, `${quotesMod.quoteToken(qQueue.id)} draft`)
+      hostMock.mockResolvedValue(undefined)
+
+      await actionsMod.editQueuedMessage(
+        sQueue,
+        { id: 'q-1', content: [{ type: 'text', text: 'Queued follow-up' }] },
+        null,
+      )
+      expect(draftsMod.readDraft(sQueue)).toBe(
+        `${quotesMod.quoteToken(qQueue.id)} draft\n\nQueued follow-up`,
+      )
+      expect(quotesMod.draftQuotes(sQueue)).toEqual([qQueue])
+      expect(
+        quotesMod.serializeComposerQuotes(
+          draftsMod.readDraft(sQueue),
+          quotesMod.draftQuotes(sQueue),
+        ),
+      ).toBe('> QUEUE DRAFT PASSAGE\n\ndraft\n\nQueued follow-up')
+
+      // 2. takeReturnedMessages keeps existing draft quote intact when appending returned messages.
+      const sReturned = 'sess-7143-sibling-returned'
+      const qReturned = quotesMod.addDraftQuote(sReturned, '', { text: 'RETURNED PASSAGE' })!
+      draftsMod.writeDraft(sReturned, `${quotesMod.quoteToken(qReturned.id)} draft`)
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'sessions.takeReturned') {
+          return Promise.resolve([
+            { sessionId: sReturned, content: [{ type: 'text', text: 'Returned message' }] },
+          ])
+        }
+        return Promise.resolve(undefined)
+      })
+      await actionsMod.takeReturnedMessages(sReturned, null)
+      expect(draftsMod.readDraft(sReturned)).toBe(
+        `${quotesMod.quoteToken(qReturned.id)} draft\n\nReturned message`,
+      )
+      expect(quotesMod.draftQuotes(sReturned)).toEqual([qReturned])
+      expect(
+        quotesMod.serializeComposerQuotes(
+          draftsMod.readDraft(sReturned),
+          quotesMod.draftQuotes(sReturned),
+        ),
+      ).toBe('> RETURNED PASSAGE\n\ndraft\n\nReturned message')
+
+      // 3. Failed-send putBackDraft + restoreDraftQuotes preserves both failed-send and newly written quotes.
+      const sFailed = 'sess-7143-sibling-failed'
+      const qFailed = quotesMod.addDraftQuote(sFailed, '', { text: 'FAILED SEND QUOTE' })!
+      const failedText = `${quotesMod.quoteToken(qFailed.id)} sent`
+      quotesMod.setDraftQuotes(sFailed, [])
+      draftsMod.clearDraft(sFailed)
+
+      const qNew = quotesMod.addDraftQuote(sFailed, '', { text: 'NEW TYPED QUOTE' })!
+      draftsMod.writeDraft(sFailed, `${quotesMod.quoteToken(qNew.id)} typed since`)
+
+      quotesMod.restoreDraftQuotes(sFailed, [qFailed])
+      actionsMod.putBackDraft(sFailed, failedText, [])
+
+      expect(draftsMod.readDraft(sFailed)).toBe(
+        `${failedText}\n\n${quotesMod.quoteToken(qNew.id)} typed since`,
+      )
+      expect(quotesMod.draftQuotes(sFailed)).toEqual([qFailed, qNew])
+      expect(
+        quotesMod.serializeComposerQuotes(
+          draftsMod.readDraft(sFailed),
+          quotesMod.draftQuotes(sFailed),
+        ),
+      ).toBe('> FAILED SEND QUOTE\n\nsent\n\n> NEW TYPED QUOTE\n\ntyped since')
+    })
+  })
+
+  describe('worktree settings dialog save close guard (#7168)', () => {
+    it('keeps newly opened project B settings open while updating project A cache when A finishes saving late', async () => {
+      const [{ useProjectsStore }, worktreeChoice, worktreeSettings] = await Promise.all([
+        import('./projects'),
+        import('./worktree-choice'),
+        import('@renderer/features/worktrees/worktree-settings-model'),
+      ])
+
+      const projectA = {
+        path: '/repo/project-a',
+        name: 'Project A',
+        folders: ['/repo/project-a/sub'],
+      }
+      const projectB = { path: '/repo/project-b', name: 'Project B' }
+      useProjectsStore.setState({
+        projects: [
+          { path: projectA.path, name: projectA.name, folders: projectA.folders } as Project,
+          { path: projectB.path, name: projectB.name } as Project,
+        ],
+      })
+      worktreeChoice.useWorktreeChoice.setState({
+        remembered: {},
+        manual: { [projectA.path]: 'worktree', [projectB.path]: 'worktree' },
+        base: {},
+        slug: null,
+        template: {},
+        templateError: {},
+        settings: {},
+        repositories: {},
+        defaultRepositories: {},
+      })
+      worktreeSettings.useWorktreeSettings.setState({ shown: null })
+
+      const saveADeferred = deferred<void>()
+      const saveBDeferred = deferred<void>()
+      hostMock.mockImplementation((method: string, params?: { path?: string }) => {
+        if (method === 'projects.setWorktreeSettings') {
+          if (params?.path === projectA.path) return saveADeferred.promise
+          if (params?.path === projectB.path) return saveBDeferred.promise
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // 1. Open Project A settings and start saving.
+      const dialogA = worktreeSettings.openWorktreeSettings(projectA)
+      const settingsA = {
+        branchTemplate: 'first/{slug}',
+        copy: ['.env'],
+        setup: 'pnpm install',
+        waitForSetup: true,
+        defaultWorkspace: 'worktree' as const,
+      }
+      const saveAPromise = worktreeSettings.saveWorktreeSettings(
+        dialogA.id,
+        projectA.path,
+        settingsA,
+      )
+
+      // 2. Cancel Project A before its save finishes, then open Project B.
+      expect(worktreeSettings.closeWorktreeSettings(dialogA.id)).toBe(true)
+      expect(worktreeSettings.useWorktreeSettings.getState().shown).toBeNull()
+
+      const dialogB = worktreeSettings.openWorktreeSettings(projectB)
+      expect(dialogB.id).not.toBe(dialogA.id)
+      expect(worktreeSettings.useWorktreeSettings.getState().shown).toEqual(dialogB)
+
+      // 3. Project A's slow save succeeds: A's caches update, but Project B's dialog stays open.
+      saveADeferred.resolve(undefined)
+      await expect(saveAPromise).resolves.toEqual({ closed: false })
+
+      expect(worktreeSettings.useWorktreeSettings.getState().shown).toEqual(dialogB)
+      const choiceState = worktreeChoice.useWorktreeChoice.getState()
+      expect(choiceState.settings[projectA.path]).toEqual(settingsA)
+      expect(choiceState.template[projectA.path]).toBe('first/{slug}')
+      expect(choiceState.template['/repo/project-a/sub']).toBe('first/{slug}')
+      expect(choiceState.manual[projectA.path]).toBeUndefined()
+      expect(choiceState.manual[projectB.path]).toBe('worktree')
+
+      // 4. Stale close with dialogA.id is ignored; saving dialogB while active closes normally.
+      expect(worktreeSettings.closeWorktreeSettings(dialogA.id)).toBe(false)
+      expect(worktreeSettings.useWorktreeSettings.getState().shown).toEqual(dialogB)
+
+      const settingsB = {
+        branchTemplate: 'second/{slug}',
+        copy: [],
+        setup: null,
+        waitForSetup: true,
+      }
+      const saveBPromise = worktreeSettings.saveWorktreeSettings(
+        dialogB.id,
+        projectB.path,
+        settingsB,
+      )
+      saveBDeferred.resolve(undefined)
+      await expect(saveBPromise).resolves.toEqual({ closed: true })
+      expect(worktreeSettings.useWorktreeSettings.getState().shown).toBeNull()
+      expect(worktreeChoice.useWorktreeChoice.getState().settings[projectB.path]).toEqual(settingsB)
+      expect(worktreeChoice.useWorktreeChoice.getState().template[projectB.path]).toBe(
+        'second/{slug}',
+      )
+      expect(worktreeChoice.useWorktreeChoice.getState().manual[projectB.path]).toBeUndefined()
+    })
+
+    it('does not close a reopened dialog for the same project or affect project B when a late save fails', async () => {
+      const [worktreeChoice, worktreeSettings] = await Promise.all([
+        import('./worktree-choice'),
+        import('@renderer/features/worktrees/worktree-settings-model'),
+      ])
+
+      const projectA = { path: '/repo/same-project', name: 'Same Project' }
+      const projectB = { path: '/repo/other-project', name: 'Other Project' }
+      worktreeChoice.useWorktreeChoice.setState({
+        remembered: {},
+        manual: {},
+        base: {},
+        slug: null,
+        template: {},
+        templateError: {},
+        settings: {},
+        repositories: {},
+        defaultRepositories: {},
+      })
+      worktreeSettings.useWorktreeSettings.setState({ shown: null })
+
+      const firstSave = deferred<void>()
+      const failingSave = deferred<void>()
+      let calls = 0
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'projects.setWorktreeSettings') {
+          calls += 1
+          return calls === 1 ? firstSave.promise : failingSave.promise
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // Reopening the same project gets a fresh id so the earlier save cannot close it.
+      const firstOpen = worktreeSettings.openWorktreeSettings(projectA)
+      const firstSettings = {
+        branchTemplate: 'reopen/{slug}',
+        copy: [],
+        setup: null,
+        waitForSetup: false,
+      }
+      const firstPromise = worktreeSettings.saveWorktreeSettings(
+        firstOpen.id,
+        projectA.path,
+        firstSettings,
+      )
+      expect(worktreeSettings.closeWorktreeSettings(firstOpen.id)).toBe(true)
+      const reopened = worktreeSettings.openWorktreeSettings(projectA)
+      expect(reopened.id).not.toBe(firstOpen.id)
+
+      firstSave.resolve(undefined)
+      await expect(firstPromise).resolves.toEqual({ closed: false })
+      expect(worktreeSettings.useWorktreeSettings.getState().shown).toEqual(reopened)
+      expect(worktreeChoice.useWorktreeChoice.getState().settings[projectA.path]).toEqual(
+        firstSettings,
+      )
+
+      // A failing save from a cancelled dialog leaves the newly opened Project B dialog intact.
+      const failingPromise = worktreeSettings.saveWorktreeSettings(reopened.id, projectA.path, {
+        ...firstSettings,
+        branchTemplate: 'bad/{slug}',
+      })
+      expect(worktreeSettings.closeWorktreeSettings(reopened.id)).toBe(true)
+      const openB = worktreeSettings.openWorktreeSettings(projectB)
+
+      failingSave.reject(new Error('save failed'))
+      await expect(failingPromise).rejects.toThrow('save failed')
+      expect(worktreeSettings.useWorktreeSettings.getState().shown).toEqual(openB)
+      expect(worktreeChoice.useWorktreeChoice.getState().settings[projectA.path]).toEqual(
+        firstSettings,
+      )
     })
   })
 
@@ -15875,6 +18462,303 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(hostRequest.mock.calls.filter((c) => c[1] === 'themes.get')).toHaveLength(2)
       expect(scopeMod.getInstalledThemesForHost('remote-a')[0]?.theme.name).toBe('Remote 2')
     })
+
+    it('keeps active third-party theme styles, CSS, and bundled fonts steady across Marketplace refreshes and updates (#6958)', async () => {
+      vi.setSystemTime(10_000)
+
+      interface FakeStyleEl {
+        tagName: string
+        attrs: Map<string, string>
+        _text: string
+        textWrites: string[]
+        parentNode: FakeHead | null
+        nextElementSibling: FakeStyleEl | null
+        setAttribute: (name: string, value: string) => void
+        getAttribute: (name: string) => string | null
+        textContent: string
+      }
+
+      interface FakeHead {
+        children: FakeStyleEl[]
+        readonly lastElementChild: FakeStyleEl | null
+        append: (...els: FakeStyleEl[]) => void
+        appendChild: (el: FakeStyleEl) => FakeStyleEl
+        querySelector: (selector: string) => FakeStyleEl | null
+      }
+
+      const relink = (head: FakeHead): void => {
+        for (let i = 0; i < head.children.length; i++) {
+          head.children[i]!.nextElementSibling = head.children[i + 1] ?? null
+        }
+      }
+
+      const fakeHead: FakeHead = {
+        children: [],
+        get lastElementChild() {
+          return this.children[this.children.length - 1] ?? null
+        },
+        append(...els: FakeStyleEl[]) {
+          for (const el of els) {
+            const idx = this.children.indexOf(el)
+            if (idx >= 0) this.children.splice(idx, 1)
+            el.parentNode = this
+            this.children.push(el)
+          }
+          relink(this)
+        },
+        appendChild(el: FakeStyleEl) {
+          this.append(el)
+          return el
+        },
+        querySelector(selector: string) {
+          const match = /style\[data-kettu-sheet="([^"]+)"\]/.exec(selector)
+          if (!match) return null
+          return this.children.find((el) => el.attrs.get('data-kettu-sheet') === match[1]) ?? null
+        },
+      }
+
+      const rootAttrs = new Map<string, string>()
+      const installedAttrHistory: boolean[] = []
+      const fakeDoc = {
+        head: fakeHead,
+        documentElement: {
+          setAttribute: (name: string, value: string) => {
+            rootAttrs.set(name, value)
+          },
+          removeAttribute: (name: string) => {
+            rootAttrs.delete(name)
+          },
+          getAttribute: (name: string) => rootAttrs.get(name) ?? null,
+          toggleAttribute: (name: string, force?: boolean) => {
+            const next = force === undefined ? !rootAttrs.has(name) : force
+            if (next) rootAttrs.set(name, '')
+            else rootAttrs.delete(name)
+            if (name === 'data-installed-theme') installedAttrHistory.push(next)
+            return next
+          },
+        },
+        createElement: (tag: string): FakeStyleEl => {
+          const el: FakeStyleEl = {
+            tagName: tag.toUpperCase(),
+            attrs: new Map(),
+            _text: '',
+            textWrites: [],
+            parentNode: null,
+            nextElementSibling: null,
+            setAttribute: (name: string, value: string) => {
+              el.attrs.set(name, value)
+            },
+            getAttribute: (name: string) => el.attrs.get(name) ?? null,
+            get textContent() {
+              return el._text
+            },
+            set textContent(value: string) {
+              el._text = value
+              el.textWrites.push(value)
+            },
+          }
+          return el
+        },
+        fonts: {
+          faces: new Set<unknown>(),
+          added: [] as unknown[],
+          deleted: [] as unknown[],
+          add(face: unknown) {
+            this.faces.add(face)
+            this.added.push(face)
+          },
+          delete(face: unknown) {
+            this.faces.delete(face)
+            this.deleted.push(face)
+            return true
+          },
+        },
+      }
+
+      const fontLoads: { face: FakeFontFace; gate: ReturnType<typeof deferred<FakeFontFace>> }[] =
+        []
+      class FakeFontFace {
+        constructor(
+          public readonly family: string,
+          public readonly source: string,
+          public readonly descriptors?: FontFaceDescriptors,
+        ) {}
+        load(): Promise<FakeFontFace> {
+          const gate = deferred<FakeFontFace>()
+          fontLoads.push({ face: this, gate })
+          return gate.promise
+        }
+      }
+
+      const prevDoc = globalThis.document
+      const prevFontFace = globalThis.FontFace
+      Object.defineProperty(globalThis, 'document', {
+        value: fakeDoc,
+        configurable: true,
+        writable: true,
+      })
+      Object.defineProperty(globalThis, 'FontFace', {
+        value: FakeFontFace,
+        configurable: true,
+        writable: true,
+      })
+
+      try {
+        const thirdPartyState = (
+          marketVersion = '1.0.0',
+          manifestVersion = '1.0.0',
+        ): import('@shared/themes').ThemesState => ({
+          installed: [
+            {
+              id: 'aurora-pack',
+              theme: {
+                format: 2,
+                name: 'Aurora Pack',
+                version: manifestVersion,
+                fonts: {
+                  ui: 'Aurora Sans',
+                  faces: [{ family: 'Aurora Sans', src: 'assets/aurora.woff2' }],
+                },
+                dark: { colors: { 'bg-app': '#101218', 'text-primary': '#eef2f6' } },
+              },
+              ignored: [],
+              hasCss: true,
+              assets: ['assets/aurora.woff2'],
+              marketplace: {
+                listingId: 'aurora2345',
+                version: marketVersion,
+                handle: 'community-maker',
+              },
+            },
+          ],
+          chosen: 'aurora-pack',
+          failed: null,
+        })
+
+        const listenerRef: {
+          current: ((state: import('@shared/themes').ThemesState) => void) | null
+        } = { current: null }
+        let activeCss = '.surface { opacity: 0.96; }'
+        const readCss = vi.fn(async () => activeCss)
+        let nextGetState = thirdPartyState('1.0.0', '1.0.0')
+        const themesGet = vi.fn(async () => nextGetState)
+        const installMarketplace = vi.fn(async () => {
+          activeCss = '.surface { opacity: 0.99; }'
+          nextGetState = thirdPartyState('1.1.0', '1.0.0')
+          listenerRef.current?.(nextGetState)
+          return { status: 'installed' as const, id: 'aurora-pack', ignored: [] }
+        })
+
+        Object.assign((window as unknown as { kettu: Record<string, unknown> }).kettu, {
+          themes: {
+            get: themesGet,
+            onChanged: vi.fn((cb: (state: import('@shared/themes').ThemesState) => void) => {
+              listenerRef.current = cb
+              return () => {
+                listenerRef.current = null
+              }
+            }),
+            readCss,
+            installMarketplace,
+          },
+        })
+
+        const themesMod = await import('./themes')
+        const scopeMod = await import('./host-scope')
+
+        // 1. Initial load applies the active third-party theme at revision 1.
+        await themesMod.initThemes()
+        await flushMicrotasks()
+        expect(themesMod.useThemesStore.getState().revision).toBe(1)
+        expect(readCss).toHaveBeenCalledTimes(1)
+        expect(fontLoads).toHaveLength(1)
+        fontLoads[0]!.gate.resolve(fontLoads[0]!.face)
+        await flushMicrotasks()
+
+        const customEl = fakeHead.children.find(
+          (el) => el.attrs.get('data-kettu-theme-style') === 'custom',
+        )!
+        const fontEl = fakeHead.children.find(
+          (el) => el.attrs.get('data-kettu-theme-style') === 'fonts',
+        )!
+        expect(customEl.textContent).toContain('opacity: 0.96')
+        expect(fontEl.textContent).toContain('kettu-tf-aurora-pack-aurora-sans')
+        expect(fakeDoc.fonts.faces.size).toBe(1)
+        expect(fakeDoc.fonts.deleted).toHaveLength(0)
+
+        // 2. Navigating to Marketplace after freshness expires (and even an explicit force refresh)
+        // must NOT re-run CSS/font sync or clear active styles while the theme is unchanged.
+        vi.advanceTimersByTime(themesMod.LOCAL_THEMES_FRESH_MS + 1_000)
+        await scopeMod.loadHostThemes(null)
+        await scopeMod.loadHostThemes(null, true)
+        await flushMicrotasks()
+
+        expect(themesGet).toHaveBeenCalledTimes(3)
+        expect(readCss).toHaveBeenCalledTimes(1)
+        expect(fontLoads).toHaveLength(1)
+        expect(fakeDoc.fonts.deleted).toHaveLength(0)
+        expect(installedAttrHistory).toEqual([true])
+        expect(customEl.textWrites).toEqual(['.surface { opacity: 0.96; }'])
+        expect(fontEl.textWrites).toHaveLength(1)
+
+        // 3. Updating the active third-party theme (even when only marketplace.version & CSS changed)
+        // keeps the old bundled FontFace and font CSS active while the replacement font loads,
+        // and skips redundant themes.get() because themes:changed already delivered the update.
+        const getCallsBeforeUpdate = themesGet.mock.calls.length
+        const updatePromise = scopeMod.installMarketplaceThemeOnHost(null, 'aurora2345', {
+          update: true,
+        })
+        await flushMicrotasks()
+        await updatePromise
+
+        expect(themesGet).toHaveBeenCalledTimes(getCallsBeforeUpdate)
+        expect(themesMod.useThemesStore.getState().revision).toBe(2)
+        expect(readCss).toHaveBeenCalledTimes(2)
+        expect(fontLoads).toHaveLength(2)
+        // While font #2 is still loading, font #1 must remain active (zero flash to default fonts).
+        expect(fakeDoc.fonts.deleted).toHaveLength(0)
+        expect(fakeDoc.fonts.faces.has(fontLoads[0]!.face)).toBe(true)
+        expect(fontEl.textContent).toContain('kettu-tf-aurora-pack-aurora-sans')
+
+        fontLoads[1]!.gate.resolve(fontLoads[1]!.face)
+        await flushMicrotasks()
+        expect(fakeDoc.fonts.faces.has(fontLoads[1]!.face)).toBe(true)
+        expect(fakeDoc.fonts.deleted).toEqual([fontLoads[0]!.face])
+        expect(customEl.textContent).toContain('opacity: 0.99')
+        expect(installedAttrHistory).toEqual([true])
+
+        // 4. An out-of-order themes.get() reply arriving AFTER a newer themes:changed push must not
+        // revert the active theme to an older or failed snapshot.
+        const staleRead = deferred<import('@shared/themes').ThemesState>()
+        themesGet.mockImplementationOnce(() => staleRead.promise)
+        const refreshInFlight = themesMod.loadLocalThemes({ force: true })
+        listenerRef.current?.(thirdPartyState('1.2.0', '1.0.0'))
+        staleRead.resolve({
+          installed: [],
+          chosen: 'aurora-pack',
+          failed: { id: 'aurora-pack', failure: { code: 'missing' } },
+        })
+        await refreshInFlight
+
+        expect(themesMod.useThemesStore.getState().state.failed).toBeNull()
+        expect(
+          themesMod.useThemesStore.getState().state.installed.find((t) => t.id === 'aurora-pack')
+            ?.marketplace?.version,
+        ).toBe('1.2.0')
+        expect(installedAttrHistory).toEqual([true])
+      } finally {
+        Object.defineProperty(globalThis, 'document', {
+          value: prevDoc,
+          configurable: true,
+          writable: true,
+        })
+        Object.defineProperty(globalThis, 'FontFace', {
+          value: prevFontFace,
+          configurable: true,
+          writable: true,
+        })
+      }
+    })
   })
 
   describe('Settings waiting harness update Now confirmation (#8067)', () => {
@@ -16075,6 +18959,19 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             const inst = activeHook
             if (!inst) {
               actual.useEffect(create, deps)
+              return
+            }
+            const idx = inst.cursor++
+            const prev = inst.effects[idx]
+            if (!prev || depsChanged(prev.deps, deps)) {
+              inst.effects[idx] = { deps, create, cleanup: prev?.cleanup }
+              inst.pendingEffects.push(idx)
+            }
+          },
+          useLayoutEffect: (create: () => void | (() => void), deps?: readonly unknown[]) => {
+            const inst = activeHook
+            if (!inst) {
+              actual.useLayoutEffect(create, deps)
               return
             }
             const idx = inst.cursor++
@@ -16544,7 +19441,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             (el) => el.type === alertDialogMod.AlertDialogTitle,
           )[0]!
           expect(updatedTitle.props.children).toBe(
-            `harness.nowTitleHost:${JSON.stringify({ name: 'Codex', count: 1, host: remoteHostName })}`,
+            `harness.nowTitleHostSingle:${JSON.stringify({ name: 'Codex', host: remoteHostName })}`,
           )
         } finally {
           liveDialog.unmount()
@@ -16748,9 +19645,11 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       taskId: string,
       overrides?: {
         step1RunningSessionId?: string | null
+        step2RunningSessionId?: string | null
       },
     ): TaskView {
       const runningSessionId = overrides?.step1RunningSessionId ?? null
+      const step2RunningSessionId = overrides?.step2RunningSessionId ?? null
       return {
         id: taskId,
         projectPath: '/project',
@@ -16773,18 +19672,18 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           {
             id: 'step-2',
             name: 'Implement',
-            state: 'done',
+            state: step2RunningSessionId ? 'running' : 'done',
             rounds: 1,
             agentId: 'claude-code',
-            sessionId: null,
+            sessionId: step2RunningSessionId,
             startedAt: 170,
-            endedAt: 190,
+            endedAt: step2RunningSessionId ? null : 190,
           },
         ],
         at: 1,
         needsYou: false,
         error: false,
-        running: Boolean(runningSessionId),
+        running: Boolean(runningSessionId || step2RunningSessionId),
         branch: 'feat/task-branch',
         worktreePath: null,
         agents: ['claude-code'],
@@ -16856,15 +19755,15 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             id: 'round-2',
             stepId: 'step-2',
             n: 1,
-            state: 'done',
+            state: step2RunningSessionId ? 'working' : 'done',
             by: null,
             pickedBy: { kind: 'first' },
             reason: null,
-            sessionId: null,
+            sessionId: step2RunningSessionId,
             branch: null,
             queuedAt: 160,
             startedAt: 170,
-            endedAt: 190,
+            endedAt: step2RunningSessionId ? null : 190,
             outcome: null,
             note: null,
             document: null,
@@ -16892,6 +19791,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ResizablePanelGroupStub: (props: Record<string, unknown>) => unknown
       ResizablePanelStub: (props: Record<string, unknown>) => unknown
       ResizableHandleStub: (props: Record<string, unknown>) => null
+      readStepAttachmentsMock: ReturnType<typeof vi.fn>
     } {
       const defaultLayoutCalls: Array<{
         id: string
@@ -16903,6 +19803,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const ResizablePanelGroupStub = (props: Record<string, unknown>) => props.children ?? null
       const ResizablePanelStub = (props: Record<string, unknown>) => props.children ?? null
       const ResizableHandleStub = () => null
+      const readStepAttachmentsMock = vi.fn(async () => ({ drafts: [], errors: [] }))
 
       const mockEffect = (create: () => void | (() => void), deps?: readonly unknown[]) => {
         const inst = activeHook
@@ -17090,7 +19991,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           attachments: (drafts as Array<{ attachment: unknown }>).map((d) => d.attachment),
           drafts,
         })),
-        readStepAttachments: vi.fn(async () => ({ drafts: [], errors: [] })),
+        readStepAttachments: readStepAttachmentsMock,
         removeStepAttachment: vi.fn(async () => {}),
       }))
 
@@ -17101,6 +20002,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         ResizablePanelGroupStub,
         ResizablePanelStub,
         ResizableHandleStub,
+        readStepAttachmentsMock,
       }
     }
 
@@ -17481,6 +20383,1039 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       } finally {
         composer.unmount()
         page.unmount()
+      }
+    })
+
+    it('preserves newer text (including retyped identical text) typed while sessions.queue or tasks.retriggerStep is in flight (#7077)', async () => {
+      vi.resetModules()
+      const narrow = false
+      installTaskPageHarnessMocks(() => narrow)
+
+      const tasksStoreMod = await import('./tasks')
+      const taskPageMod = await import('@renderer/features/tasks/task-page')
+      const TaskPage = taskPageMod.default
+
+      localStorage.setItem('kettu:task-inspector-open', '0')
+      const runningView = makeTaskView('task-7077', { step1RunningSessionId: 'sess-7077' })
+      const completedView = makeTaskView('task-7077')
+      tasksStoreMod.useTasksStore.getState().receive(runningView, null)
+      tasksStoreMod.useTasksStore.setState({ loaded: true })
+
+      let queueDeferred = deferred<void>()
+      let retriggerDeferred = deferred<TaskView>()
+      const sentQueueTexts: string[] = []
+      const sentRetriggerPayloads: Array<Record<string, unknown>> = []
+
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.queue') {
+          const content = (params?.content ?? []) as Array<{ text?: string }>
+          sentQueueTexts.push(content[0]?.text ?? '')
+          return queueDeferred.promise
+        }
+        return Promise.resolve(undefined)
+      })
+      hostAtMock.mockImplementation(
+        (_hostId: string | null, method: string, params?: Record<string, unknown>) => {
+          if (method === 'tasks.get') return Promise.resolve(runningView)
+          if (method === 'tasks.retriggerStep') {
+            sentRetriggerPayloads.push(params ?? {})
+            return retriggerDeferred.promise
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      const isStepComposer = (el: ReactEl) =>
+        typeof el.type === 'function' && el.type.name === 'StepActionComposer'
+
+      const page = mountComponent(() => TaskPage({ taskId: 'task-7077', flow: false }))
+      const hit0 = findElementPath(page.current, isStepComposer)!
+      let composerProps = hit0.el.props as Record<string, unknown>
+      const ComposerFn = hit0.el.type as (props: Record<string, unknown>) => ReactEl
+      const composer = mountComponent(() => ComposerFn(composerProps))
+
+      const syncComposer = () => {
+        const hit = findElementPath(page.current, isStepComposer)!
+        composerProps = hit.el.props as Record<string, unknown>
+        composer.rerender()
+      }
+
+      const readTextarea = () => {
+        const chatComposer = collectElements(
+          composer.current,
+          (el) => 'field' in el.props && isReactEl(el.props.field),
+        )[0]!
+        return chatComposer.props.field as ReactEl
+      }
+
+      const readSendButton = () => {
+        const chatComposer = collectElements(
+          composer.current,
+          (el) => 'send' in el.props && isReactEl(el.props.send),
+        )[0]!
+        return chatComposer.props.send as ReactEl
+      }
+
+      const typeText = (value: string) => {
+        ;(readTextarea().props.onChange as (event: { target: { value: string } }) => void)({
+          target: { value },
+        })
+        composer.rerender()
+      }
+
+      try {
+        // 1. Running local step (`sessions.queue`): send 'first', replace with 'second' mid-flight.
+        typeText('first')
+        const queueSend1 = (readSendButton().props.onClick as () => Promise<void>)()
+        composer.rerender()
+        expect(sentQueueTexts).toEqual(['first'])
+
+        typeText('second')
+        expect(readTextarea().props.value).toBe('second')
+
+        queueDeferred.resolve()
+        await queueSend1
+        await flushMicrotasks()
+        composer.rerender()
+
+        expect(readTextarea().props.value).toBe('second')
+
+        // 2. Running local step (`sessions.queue`): edit -> clear -> retype identical text mid-flight.
+        queueDeferred = deferred<void>()
+        typeText('first')
+        const queueSend2 = (readSendButton().props.onClick as () => Promise<void>)()
+        composer.rerender()
+        expect(sentQueueTexts).toEqual(['first', 'first'])
+
+        typeText('')
+        typeText('first')
+        queueDeferred.resolve()
+        await queueSend2
+        await flushMicrotasks()
+        composer.rerender()
+
+        expect(readTextarea().props.value).toBe('first')
+
+        // 3. Running local step (`sessions.queue`): untouched text clears cleanly on resolve.
+        queueDeferred = deferred<void>()
+        const queueSend3 = (readSendButton().props.onClick as () => Promise<void>)()
+        composer.rerender()
+        queueDeferred.resolve()
+        await queueSend3
+        await flushMicrotasks()
+        composer.rerender()
+        expect(readTextarea().props.value).toBe('')
+
+        // 4. Completed step (`tasks.retriggerStep`): send 'first' + attachment, replace with 'second' mid-flight.
+        tasksStoreMod.useTasksStore.getState().receive(completedView, null)
+        page.rerender()
+        syncComposer()
+        // Default step for completedView is step-2 (latest done step).
+        typeText('first')
+        tasksStoreMod.useTasksStore.getState().appendStepDraftAttachments(
+          'task-7077',
+          'step-2',
+          [
+            {
+              id: 'retrigger-att-1',
+              attachment: {
+                kind: 'file',
+                name: 'spec.md',
+                mimeType: 'text/markdown',
+                attachmentId: 'host-spec-1',
+              },
+              uploadedHostId: null,
+            },
+          ],
+          5,
+        )
+        composer.rerender()
+
+        const retriggerSend1 = (readSendButton().props.onClick as () => Promise<void>)()
+        await flushMicrotasks()
+        composer.rerender()
+        expect(sentRetriggerPayloads).toHaveLength(1)
+        expect(sentRetriggerPayloads[0]).toMatchObject({
+          taskId: 'task-7077',
+          stepId: 'step-2',
+          text: 'first',
+        })
+
+        // Replace text with 'second' while tasks.retriggerStep is still waiting.
+        typeText('second')
+        expect(readTextarea().props.value).toBe('second')
+
+        retriggerDeferred.resolve(completedView)
+        await retriggerSend1
+        await flushMicrotasks()
+        composer.rerender()
+
+        // 'second' is preserved while the submitted attachment is cleared.
+        expect(readTextarea().props.value).toBe('second')
+        expect(
+          collectElements(composer.current, (el) => el.props.children === 'spec.md'),
+        ).toHaveLength(0)
+
+        // 5. Completed step (`tasks.retriggerStep`): clear -> retype identical text mid-flight preserves draft.
+        retriggerDeferred = deferred<TaskView>()
+        typeText('first')
+        const retriggerSend2 = (readSendButton().props.onClick as () => Promise<void>)()
+        await flushMicrotasks()
+        composer.rerender()
+
+        typeText('')
+        typeText('first')
+        retriggerDeferred.resolve(completedView)
+        await retriggerSend2
+        await flushMicrotasks()
+        composer.rerender()
+        expect(readTextarea().props.value).toBe('first')
+
+        // 6. Completed step (`tasks.retriggerStep`): untouched draft clears cleanly on resolve.
+        retriggerDeferred = deferred<TaskView>()
+        const retriggerSend3 = (readSendButton().props.onClick as () => Promise<void>)()
+        await flushMicrotasks()
+        composer.rerender()
+        retriggerDeferred.resolve(completedView)
+        await retriggerSend3
+        await flushMicrotasks()
+        composer.rerender()
+        expect(readTextarea().props.value).toBe('')
+
+        // 7. Failed `tasks.retriggerStep` keeps mid-flight edits intact and surfaces error.
+        retriggerDeferred = deferred<TaskView>()
+        typeText('first')
+        const retriggerSend4 = (readSendButton().props.onClick as () => Promise<void>)()
+        await flushMicrotasks()
+        composer.rerender()
+
+        typeText('keep after failure')
+        retriggerDeferred.reject(new Error('retrigger rejected'))
+        await retriggerSend4
+        await flushMicrotasks()
+        composer.rerender()
+        expect(readTextarea().props.value).toBe('keep after failure')
+        expect(
+          collectElements(composer.current, (el) => el.props.role === 'alert')[0]?.props.children,
+        ).toBe('retrigger rejected')
+      } finally {
+        composer.unmount()
+        page.unmount()
+      }
+    })
+
+    it('keeps residual attachments isolated and blocks empty sessions.queue submits when switching from rerun to a running step (#7079)', async () => {
+      vi.resetModules()
+      const narrow = false
+      const stubs = installTaskPageHarnessMocks(() => narrow)
+
+      const tasksStoreMod = await import('./tasks')
+      const taskPageMod = await import('@renderer/features/tasks/task-page')
+      const TaskPage = taskPageMod.default
+
+      // Wide screen, flowchart view, details inspector open (exact #7079 repro layout).
+      localStorage.setItem('kettu:task-inspector-open', '1')
+      const view = makeTaskView('task-7079', { step2RunningSessionId: 'sess-working-2' })
+      tasksStoreMod.useTasksStore.getState().receive(view, null)
+      tasksStoreMod.useTasksStore.setState({ loaded: true })
+
+      const sampleDraft = {
+        id: 'draft-sample',
+        attachment: {
+          kind: 'file' as const,
+          name: 'sample.txt',
+          mimeType: 'text/plain',
+          attachmentId: 'host-att-sample',
+        },
+        uploadedHostId: null,
+      }
+      const delayedDraft = {
+        id: 'draft-late',
+        attachment: {
+          kind: 'file' as const,
+          name: 'late.txt',
+          mimeType: 'text/plain',
+          attachmentId: 'host-att-late',
+        },
+        uploadedHostId: null,
+      }
+
+      const queuedCalls: Array<Record<string, unknown>> = []
+      const retriggerCalls: Array<Record<string, unknown>> = []
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.queue') queuedCalls.push(params ?? {})
+        return Promise.resolve(undefined)
+      })
+      hostAtMock.mockImplementation(
+        (_hostId: string | null, method: string, params?: Record<string, unknown>) => {
+          if (method === 'tasks.get') return Promise.resolve(view)
+          if (method === 'tasks.retriggerStep') {
+            retriggerCalls.push(params ?? {})
+            return Promise.resolve(view)
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      const isStepComposer = (el: ReactEl) =>
+        typeof el.type === 'function' && el.type.name === 'StepActionComposer'
+      const page = mountComponent(() => TaskPage({ taskId: 'task-7079', flow: true }))
+      const hit0 = findElementPath(page.current, isStepComposer)!
+      let composerProps = hit0.el.props as Record<string, unknown>
+      const ComposerFn = hit0.el.type as (props: Record<string, unknown>) => ReactEl
+      const composer = mountComponent(() => ComposerFn(composerProps))
+
+      const syncComposer = () => {
+        const hit = findElementPath(page.current, isStepComposer)!
+        composerProps = hit.el.props as Record<string, unknown>
+        composer.rerender()
+      }
+
+      const selectStep = (stepId: string) => {
+        const flowEl = collectElements(page.current, (el) => el.type === stubs.FlowchartStub)[0]!
+        ;(flowEl.props.onSelectStep as (id: string) => void)(stepId)
+        syncComposer()
+      }
+
+      const readTextarea = () => {
+        const chatComposer = collectElements(
+          composer.current,
+          (el) => 'field' in el.props && isReactEl(el.props.field),
+        )[0]!
+        return chatComposer.props.field as ReactEl
+      }
+
+      const readSendButton = () => {
+        const chatComposer = collectElements(
+          composer.current,
+          (el) => 'send' in el.props && isReactEl(el.props.send),
+        )[0]!
+        return chatComposer.props.send as ReactEl
+      }
+
+      const readFileInput = () =>
+        collectElements(
+          composer.current,
+          (el) => el.type === 'input' && el.props.type === 'file',
+        )[0]!
+
+      const typeText = (value: string) => {
+        ;(readTextarea().props.onChange as (event: { target: { value: string } }) => void)({
+          target: { value },
+        })
+        composer.rerender()
+      }
+
+      try {
+        // 1. Select completed rerun step (step-1) and attach sample.txt with empty text.
+        selectStep('step-1')
+        stubs.readStepAttachmentsMock.mockResolvedValueOnce({ drafts: [sampleDraft], errors: [] })
+        const sampleFile = { name: 'sample.txt' } as File
+        await (
+          readFileInput().props.onChange as (event: {
+            target: { files: File[]; value: string }
+          }) => Promise<void>
+        )({ target: { files: [sampleFile], value: 'sample.txt' } })
+        await flushMicrotasks()
+        composer.rerender()
+
+        expect(
+          collectElements(composer.current, (el) => el.props.children === 'sample.txt'),
+        ).toHaveLength(1)
+        expect(readSendButton().props.disabled).toBe(false)
+
+        // 2. Switch to running local step (step-2, state=working):
+        //    step-1's sample.txt must NOT leak, Send stays disabled, and neither click nor Enter
+        //    submits an empty sessions.queue payload.
+        selectStep('step-2')
+        expect(
+          collectElements(composer.current, (el) => el.props.children === 'sample.txt'),
+        ).toHaveLength(0)
+        expect(readSendButton().props.disabled).toBe(true)
+
+        await (readSendButton().props.onClick as () => Promise<void>)()
+        ;(
+          readTextarea().props.onKeyDown as (event: {
+            key: string
+            shiftKey: boolean
+            keyCode: number
+            nativeEvent: { isComposing: boolean }
+            preventDefault: () => void
+          }) => void
+        )({
+          key: 'Enter',
+          shiftKey: false,
+          keyCode: 13,
+          nativeEvent: { isComposing: false },
+          preventDefault: vi.fn(),
+        })
+        await flushMicrotasks()
+        expect(queuedCalls).toEqual([])
+
+        // Whitespace-only text also keeps Send disabled and never calls sessions.queue.
+        typeText('   \n\t  ')
+        expect(readSendButton().props.disabled).toBe(true)
+        await (readSendButton().props.onClick as () => Promise<void>)()
+        await flushMicrotasks()
+        expect(queuedCalls).toEqual([])
+
+        // File input change while in text-only queue mode is ignored.
+        stubs.readStepAttachmentsMock.mockClear()
+        await (
+          readFileInput().props.onChange as (event: {
+            target: { files: File[]; value: string }
+          }) => Promise<void>
+        )({ target: { files: [sampleFile], value: 'sample.txt' } })
+        expect(stubs.readStepAttachmentsMock).not.toHaveBeenCalled()
+
+        // 3. Even if the running local step itself already has a residual attachment in its draft,
+        //    Send remains disabled while text is empty/whitespace and never sends empty text.
+        tasksStoreMod.useTasksStore
+          .getState()
+          .appendStepDraftAttachments('task-7079', 'step-2', [sampleDraft], 5)
+        typeText('')
+        expect(readSendButton().props.disabled).toBe(true)
+        await (readSendButton().props.onClick as () => Promise<void>)()
+        await flushMicrotasks()
+        expect(queuedCalls).toEqual([])
+
+        // Typing real text enables Send and sends valid non-empty text via sessions.queue.
+        typeText('please check failing tests')
+        expect(readSendButton().props.disabled).toBe(false)
+        await (readSendButton().props.onClick as () => Promise<void>)()
+        await flushMicrotasks()
+        composer.rerender()
+        expect(queuedCalls).toEqual([
+          {
+            sessionId: 'sess-working-2',
+            content: [{ type: 'text', text: 'please check failing tests' }],
+            language: 'en',
+          },
+        ])
+        // After text clears (keeping step-2's residual attachment), Send immediately disables again.
+        expect(readTextarea().props.value).toBe('')
+        expect(readSendButton().props.disabled).toBe(true)
+
+        // 4. Async upload started on step-1 before switching to step-2 lands ONLY on step-1.
+        selectStep('step-1')
+        const pendingUpload = deferred<{ drafts: (typeof delayedDraft)[]; errors: string[] }>()
+        stubs.readStepAttachmentsMock.mockReturnValueOnce(pendingUpload.promise)
+        const uploadPromise = (
+          readFileInput().props.onChange as (event: {
+            target: { files: File[]; value: string }
+          }) => Promise<void>
+        )({ target: { files: [{ name: 'late.txt' } as File], value: 'late.txt' } })
+        selectStep('step-2')
+        pendingUpload.resolve({ drafts: [delayedDraft], errors: [] })
+        await uploadPromise
+        await flushMicrotasks()
+        composer.rerender()
+        expect(
+          collectElements(composer.current, (el) => el.props.children === 'late.txt'),
+        ).toHaveLength(0)
+        expect(readSendButton().props.disabled).toBe(true)
+
+        // 5. Switch back to step-1: its attachments are preserved and can retrigger without text.
+        selectStep('step-1')
+        expect(
+          collectElements(composer.current, (el) => el.props.children === 'sample.txt'),
+        ).toHaveLength(1)
+        expect(
+          collectElements(composer.current, (el) => el.props.children === 'late.txt'),
+        ).toHaveLength(1)
+        expect(readSendButton().props.disabled).toBe(false)
+
+        // If step-1 transitions to running local in the store right before a stale click fires,
+        // send() re-checks live send mode and refuses to submit empty text or retrigger.
+        const step1RunningView = makeTaskView('task-7079', {
+          step1RunningSessionId: 'sess-working-1',
+          step2RunningSessionId: 'sess-working-2',
+        })
+        const staleClick = readSendButton().props.onClick as () => Promise<void>
+        tasksStoreMod.useTasksStore.getState().receive(step1RunningView, null)
+        await staleClick()
+        await flushMicrotasks()
+        expect(queuedCalls).toHaveLength(1)
+        expect(retriggerCalls).toHaveLength(0)
+
+        // Restore completed step-1 view and verify attachment-only retrigger still works cleanly.
+        tasksStoreMod.useTasksStore.getState().receive(view, null)
+        page.rerender()
+        syncComposer()
+        expect(readSendButton().props.disabled).toBe(false)
+        await (readSendButton().props.onClick as () => Promise<void>)()
+        await flushMicrotasks()
+        expect(retriggerCalls).toEqual([
+          {
+            taskId: 'task-7079',
+            stepId: 'step-1',
+            attachments: [sampleDraft.attachment, delayedDraft.attachment],
+          },
+        ])
+      } finally {
+        composer.unmount()
+        page.unmount()
+      }
+    })
+  })
+
+  describe('SideChat in-flight draft preservation (#7078)', () => {
+    interface HookEffectSlot {
+      deps: readonly unknown[] | undefined
+      create: () => void | (() => void)
+      cleanup?: (() => void) | void
+    }
+
+    interface HookSubSlot {
+      unsubscribe?: () => void
+    }
+
+    interface HookInstance {
+      cursor: number
+      states: unknown[]
+      effects: (HookEffectSlot | undefined)[]
+      pendingEffects: number[]
+      subs: Map<number, HookSubSlot>
+      mounted: boolean
+      inRender: boolean
+      needsRerender: boolean
+      renderFn: () => unknown
+      lastResult: unknown
+    }
+
+    interface ReactEl {
+      type: unknown
+      key?: string | null
+      props: Record<string, unknown>
+    }
+
+    let activeHook: HookInstance | null = null
+
+    function depsChanged(
+      prev: readonly unknown[] | undefined,
+      next: readonly unknown[] | undefined,
+    ): boolean {
+      if (!prev || !next || prev.length !== next.length) return true
+      for (let i = 0; i < prev.length; i++) if (!Object.is(prev[i], next[i])) return true
+      return false
+    }
+
+    function flushHookEffects(inst: HookInstance): void {
+      const queue = inst.pendingEffects.splice(0)
+      for (const idx of queue) {
+        const slot = inst.effects[idx]
+        if (!slot) continue
+        if (typeof slot.cleanup === 'function') slot.cleanup()
+        slot.cleanup = slot.create()
+      }
+    }
+
+    function runHookRender<T>(inst: HookInstance): T {
+      let guard = 0
+      do {
+        if (++guard > 25) throw new Error('Too many synchronous re-renders in test hook harness')
+        inst.needsRerender = false
+        inst.cursor = 0
+        const prev = activeHook
+        activeHook = inst
+        inst.inRender = true
+        try {
+          inst.lastResult = inst.renderFn()
+        } finally {
+          inst.inRender = false
+          activeHook = prev
+        }
+      } while (inst.needsRerender && inst.mounted)
+      flushHookEffects(inst)
+      return inst.lastResult as T
+    }
+
+    function mountComponent<T>(renderFn: () => T) {
+      const inst: HookInstance = {
+        cursor: 0,
+        states: [],
+        effects: [],
+        pendingEffects: [],
+        subs: new Map(),
+        mounted: true,
+        inRender: false,
+        needsRerender: false,
+        renderFn,
+        lastResult: undefined,
+      }
+      runHookRender<T>(inst)
+      return {
+        get current(): T {
+          return inst.lastResult as T
+        },
+        rerender(nextRender?: () => T): T {
+          if (nextRender) inst.renderFn = nextRender
+          return runHookRender<T>(inst)
+        },
+        unmount(): void {
+          inst.mounted = false
+          for (const sub of inst.subs.values()) sub.unsubscribe?.()
+          inst.subs.clear()
+          for (const slot of inst.effects) {
+            if (typeof slot?.cleanup === 'function') slot.cleanup()
+          }
+          inst.effects.length = 0
+        },
+      }
+    }
+
+    function isReactEl(node: unknown): node is ReactEl {
+      return (
+        typeof node === 'object' &&
+        node !== null &&
+        'type' in node &&
+        'props' in node &&
+        typeof (node as { props: unknown }).props === 'object' &&
+        (node as { props: unknown }).props !== null
+      )
+    }
+
+    function collectElements(
+      node: unknown,
+      match: (el: ReactEl) => boolean,
+      out: ReactEl[] = [],
+    ): ReactEl[] {
+      if (Array.isArray(node)) {
+        for (const child of node) collectElements(child, match, out)
+        return out
+      }
+      if (!isReactEl(node)) return out
+      if (match(node)) out.push(node)
+      if ('children' in node.props) collectElements(node.props.children, match, out)
+      return out
+    }
+
+    function makeReadySideImage(
+      key: string,
+      name: string,
+      thumb: string | null = null,
+    ): import('./side-chat').SideDraftImage {
+      return {
+        key,
+        name,
+        status: 'ready',
+        mimeType: 'image/png',
+        size: 16,
+        thumb,
+        pixels: { width: 1, height: 1 },
+        scaled: null,
+        data: 'AAAA',
+        blob: null,
+        error: null,
+      }
+    }
+
+    function installSideChatHarnessMocks(): void {
+      const mockEffect = (create: () => void | (() => void), deps?: readonly unknown[]) => {
+        const inst = activeHook
+        if (!inst) return
+        const idx = inst.cursor++
+        const prev = inst.effects[idx]
+        if (!prev || depsChanged(prev.deps, deps)) {
+          inst.effects[idx] = { deps, create, cleanup: prev?.cleanup }
+          inst.pendingEffects.push(idx)
+        }
+      }
+
+      vi.doMock('react', async () => {
+        const actual = await vi.importActual<typeof import('react')>('react')
+        const mocked = {
+          ...actual,
+          memo: <T>(component: T) => component,
+          useContext: (ctx: { _currentValue?: unknown }) => {
+            if (!activeHook) return actual.useContext(ctx as never)
+            return ctx._currentValue ?? null
+          },
+          useState: <T>(initial: T | (() => T)) => {
+            const inst = activeHook
+            if (!inst) return actual.useState(initial)
+            const idx = inst.cursor++
+            if (!(idx in inst.states)) {
+              inst.states[idx] = typeof initial === 'function' ? (initial as () => T)() : initial
+            }
+            const setState = (next: T | ((prev: T) => T)): void => {
+              if (!inst.mounted) return
+              const prev = inst.states[idx] as T
+              const value = typeof next === 'function' ? (next as (prev: T) => T)(prev) : next
+              if (Object.is(prev, value)) return
+              inst.states[idx] = value
+              if (inst.inRender) inst.needsRerender = true
+              else runHookRender(inst)
+            }
+            return [inst.states[idx] as T, setState] as const
+          },
+          useRef: <T>(initial: T) => {
+            const inst = activeHook
+            if (!inst) return actual.useRef(initial)
+            const idx = inst.cursor++
+            if (!(idx in inst.states)) inst.states[idx] = { current: initial }
+            return inst.states[idx] as { current: T }
+          },
+          useMemo: <T>(factory: () => T, deps?: readonly unknown[]) => {
+            const inst = activeHook
+            if (!inst) return actual.useMemo(factory, deps as never)
+            const idx = inst.cursor++
+            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
+            if (!prev || depsChanged(prev.deps, deps)) {
+              const value = factory()
+              inst.states[idx] = { value, deps }
+              return value
+            }
+            return prev.value
+          },
+          useCallback: <T extends (...args: never[]) => unknown>(
+            fn: T,
+            deps?: readonly unknown[],
+          ) => {
+            const inst = activeHook
+            if (!inst) return actual.useCallback(fn, deps as never)
+            const idx = inst.cursor++
+            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
+            if (!prev || depsChanged(prev.deps, deps)) {
+              inst.states[idx] = { value: fn, deps }
+              return fn
+            }
+            return prev.value
+          },
+          useEffect: mockEffect,
+          useLayoutEffect: mockEffect,
+          useSyncExternalStore: <T>(
+            subscribe: (onStoreChange: () => void) => () => void,
+            getSnapshot: () => T,
+          ): T => {
+            const inst = activeHook
+            if (!inst) return actual.useSyncExternalStore(subscribe, getSnapshot)
+            const idx = inst.cursor++
+            if (!inst.subs.has(idx)) {
+              const slot: HookSubSlot = {}
+              slot.unsubscribe = subscribe(() => {
+                if (inst.mounted && !inst.inRender) runHookRender(inst)
+              })
+              inst.subs.set(idx, slot)
+            }
+            return getSnapshot()
+          },
+        }
+        return { ...mocked, default: mocked }
+      })
+
+      vi.doMock('zustand', async () => {
+        const actual = await vi.importActual<typeof import('zustand')>('zustand')
+        const { createStore } =
+          await vi.importActual<typeof import('zustand/vanilla')>('zustand/vanilla')
+        const makeStore = <T>(initializer: import('zustand/vanilla').StateCreator<T>) => {
+          const store = createStore<T>()(initializer)
+          const useBound = <U = T>(selector?: (state: T) => U): U => {
+            const inst = activeHook
+            if (!inst) return (selector ? selector(store.getState()) : store.getState()) as U
+            const idx = inst.cursor++
+            if (!inst.subs.has(idx)) {
+              const slot: HookSubSlot = {}
+              slot.unsubscribe = store.subscribe(() => {
+                if (inst.mounted && !inst.inRender) runHookRender(inst)
+              })
+              inst.subs.set(idx, slot)
+            }
+            return (selector ? selector(store.getState()) : store.getState()) as U
+          }
+          return Object.assign(useBound, store)
+        }
+        return {
+          ...actual,
+          create: <T>(initializer?: import('zustand/vanilla').StateCreator<T>) =>
+            initializer ? makeStore(initializer) : makeStore,
+        }
+      })
+
+      vi.doMock('zustand/react/shallow', () => ({
+        useShallow: <T, U>(selector: (state: T) => U) => selector,
+      }))
+
+      vi.doMock('react-i18next', async () => {
+        const actual = await vi.importActual<typeof import('react-i18next')>('react-i18next')
+        return {
+          ...actual,
+          useTranslation: () => ({
+            t: (key: string, opts?: Record<string, unknown>) =>
+              opts ? `${key}:${JSON.stringify(opts)}` : key,
+            i18n: { language: 'en' },
+          }),
+        }
+      })
+
+      vi.doMock('@renderer/features/session/markdown', () => ({
+        Markdown: () => null,
+      }))
+
+      vi.doMock('@renderer/features/side-chat/side-chat-controls', () => ({
+        SideChatControls: () => null,
+      }))
+    }
+
+    afterEach(() => {
+      activeHook = null
+      vi.doUnmock('react')
+      vi.doUnmock('zustand')
+      vi.doUnmock('zustand/react/shallow')
+      vi.doUnmock('react-i18next')
+      vi.doUnmock('@renderer/features/session/markdown')
+      vi.doUnmock('@renderer/features/side-chat/side-chat-controls')
+    })
+
+    it('clears only submitted text, quote, and image keys in side-chat store while preserving concurrent edits', async () => {
+      const sideChatMod = await import('./side-chat')
+      const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      try {
+        const sid = 'sess-side-store-7078'
+        const otherSid = 'sess-side-other-7078'
+        sideChatMod.clearSideChatSession(sid)
+        sideChatMod.clearSideChatSession(otherSid)
+
+        // 1. Mixed text + quote + image: replace text & add a second image while first send is in flight.
+        const img1 = makeReadySideImage('si-old', 'old.png', 'blob:old-thumb')
+        const img2 = makeReadySideImage('si-new', 'new.png', 'blob:new-thumb')
+        sideChatMod.setSideDraft(sid, { text: 'first', quote: 'old quote', images: [img1] })
+        sideChatMod.setSideDraft(otherSid, { text: 'other session draft' })
+
+        const snap1 = sideChatMod.captureSideDraft(sid)
+        expect(snap1.images).toHaveLength(1)
+        expect(snap1.submitted.imageKeys).toEqual(['si-old'])
+
+        sideChatMod.setSideDraft(sid, { text: 'second' })
+        sideChatMod.setSideDraft(sid, { images: [img1, img2] })
+        sideChatMod.clearSubmittedSideDraft(sid, snap1.submitted)
+
+        expect(sideChatMod.sideDraft(sid)).toEqual({
+          text: 'second',
+          quote: null,
+          images: [img2],
+        })
+        expect(revokeSpy).toHaveBeenCalledWith('blob:old-thumb')
+        expect(revokeSpy).not.toHaveBeenCalledWith('blob:new-thumb')
+        expect(sideChatMod.sideDraft(otherSid).text).toBe('other session draft')
+
+        // 2. Re-quoting the same passage via openSideChat while a send is in flight preserves the new quote.
+        sideChatMod.setSideDraft(sid, { text: 'q-msg', quote: 'same passage', images: [] })
+        const snap2 = sideChatMod.captureSideDraft(sid)
+        sideChatMod.openSideChat(sid, 'same passage')
+        sideChatMod.clearSubmittedSideDraft(sid, snap2.submitted)
+        expect(sideChatMod.sideDraft(sid)).toEqual({
+          text: '',
+          quote: 'same passage',
+          images: [],
+        })
+
+        // 3. Clearing -> retyping identical text while a send is in flight preserves the new draft.
+        sideChatMod.setSideDraft(sid, { text: 'repeat', quote: null, images: [] })
+        const snap3 = sideChatMod.captureSideDraft(sid)
+        sideChatMod.setSideDraft(sid, { text: '' })
+        sideChatMod.setSideDraft(sid, { text: 'repeat' })
+        sideChatMod.clearSubmittedSideDraft(sid, snap3.submitted)
+        expect(sideChatMod.sideDraft(sid).text).toBe('repeat')
+
+        // 4. Clearing a session also removes its draftVersions entry.
+        sideChatMod.clearSideChatSession(sid)
+        expect(sideChatMod.useSideChatStore.getState().drafts[sid]).toBeUndefined()
+        expect(sideChatMod.useSideChatStore.getState().draftVersions[sid]).toBeUndefined()
+      } finally {
+        revokeSpy.mockRestore()
+      }
+    })
+
+    it('preserves newer text typed in SideChatPane while sessions.sideAsk is delayed, and still clears untouched drafts (#7078)', async () => {
+      vi.resetModules()
+      installSideChatHarnessMocks()
+
+      const sessionsMod = await import('./sessions')
+      const threadsMod = await import('./threads')
+      const sideChatStoreMod = await import('./side-chat')
+      const sideChatRailMod = await import('@renderer/features/side-chat/side-chat-rail')
+      const SideChatPane = sideChatRailMod.default
+
+      const sid = 'sess-side-rail-7078'
+      sessionsMod.useSessionsStore.setState({
+        byId: {
+          [sid]: {
+            id: sid,
+            agentId: 'claude-code',
+            projectPath: '/project',
+            scratch: false,
+            title: 'Side Chat Session',
+            status: 'ready',
+            attention: 'none',
+            permissionCount: 0,
+            createdAt: 1,
+            updatedAt: 10,
+            parentId: null,
+            provider: null,
+          } as SessionSummary,
+        },
+      })
+      threadsMod.useThreadsStore.setState({
+        replicas: {
+          [sid]: {
+            state: {
+              session: {
+                id: sid,
+                agentId: 'claude-code',
+                config: [],
+                provider: null,
+                sideChat: {
+                  route: 'claude',
+                  answerAgent: 'claude-code',
+                  canSteer: false,
+                  entries: [
+                    {
+                      id: 'entry-failed-1',
+                      question: 'failed question',
+                      quote: null,
+                      answer: '',
+                      status: 'failed',
+                      error: 'timeout',
+                      agentId: 'claude-code',
+                      askedAt: 1,
+                      answeredAt: 2,
+                      steps: [],
+                      saw: null,
+                    },
+                  ],
+                  queue: [],
+                },
+              },
+            },
+          },
+        } as never,
+      })
+
+      let askDeferred = deferred<{ outcome: 'started' }>()
+      const askedQuestions: string[] = []
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.sideAgents') return Promise.resolve({ agents: [] })
+        if (method === 'sessions.sideAsk') {
+          askedQuestions.push(String(params?.question ?? ''))
+          return askDeferred.promise
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const pane = mountComponent(() => SideChatPane({ sessionId: sid }))
+      const sideChatEl = pane.current as unknown as ReactEl
+      const SideChatFn = sideChatEl.type as (props: Record<string, unknown>) => ReactEl
+      const sideChat = mountComponent(() => SideChatFn(sideChatEl.props))
+
+      const findDraftTextareaEl = () =>
+        collectElements(
+          sideChat.current,
+          (el) => typeof el.type === 'function' && el.type.name === 'SideDraftTextarea',
+        )[0]!
+      const DraftTextareaFn = findDraftTextareaEl().type as (
+        props: Record<string, unknown>,
+      ) => ReactEl
+      let textareaProps = findDraftTextareaEl().props
+      const draftField = mountComponent(() => DraftTextareaFn(textareaProps))
+
+      const syncField = () => {
+        sideChat.rerender()
+        textareaProps = findDraftTextareaEl().props
+        draftField.rerender()
+      }
+
+      const readTextarea = () => draftField.current as unknown as ReactEl
+      const typeDraft = (value: string) => {
+        ;(readTextarea().props.onChange as (event: { target: { value: string } }) => void)({
+          target: { value },
+        })
+        syncField()
+      }
+      const clickSend = () => {
+        const sendBtn = collectElements(
+          sideChat.current,
+          (el) => typeof el.type === 'function' && el.type.name === 'SendButton',
+        )[0]!
+        ;(sendBtn.props.onClick as () => void)()
+        syncField()
+      }
+
+      try {
+        // 1. Exact #7078 repro: submit 'first', delay sessions.sideAsk, change input to 'second', resolve.
+        typeDraft('first')
+        expect(readTextarea().props.value).toBe('first')
+        clickSend()
+        expect(askedQuestions).toEqual(['first'])
+
+        typeDraft('second')
+        expect(readTextarea().props.value).toBe('second')
+
+        askDeferred.resolve({ outcome: 'started' })
+        await flushMicrotasks()
+        syncField()
+
+        expect(askedQuestions).toEqual(['first'])
+        expect(readTextarea().props.value).toBe('second')
+        expect(sideChatStoreMod.sideDraft(sid).text).toBe('second')
+
+        // 2. Edit -> clear -> retype identical text while in flight preserves the re-typed draft.
+        askDeferred = deferred<{ outcome: 'started' }>()
+        typeDraft('first')
+        clickSend()
+        expect(askedQuestions).toEqual(['first', 'first'])
+
+        typeDraft('')
+        typeDraft('first')
+        askDeferred.resolve({ outcome: 'started' })
+        await flushMicrotasks()
+        syncField()
+
+        expect(readTextarea().props.value).toBe('first')
+        expect(sideChatStoreMod.sideDraft(sid).text).toBe('first')
+
+        // 3. Untouched draft clears cleanly once sessions.sideAsk resolves.
+        askDeferred = deferred<{ outcome: 'started' }>()
+        clickSend()
+        expect(askedQuestions).toEqual(['first', 'first', 'first'])
+
+        askDeferred.resolve({ outcome: 'started' })
+        await flushMicrotasks()
+        syncField()
+
+        expect(readTextarea().props.value).toBe('')
+        expect(sideChatStoreMod.useSideChatStore.getState().drafts[sid]).toBeUndefined()
+
+        // 4. Retrying a failed historical entry never wipes the current draft.
+        askDeferred = deferred<{ outcome: 'started' }>()
+        typeDraft('keep me during retry')
+        const sideEntry = collectElements(
+          sideChat.current,
+          (el) => typeof el.type === 'function' && el.type.name === 'SideEntry',
+        )[0]!
+        ;(sideEntry.props.onRetry as (entryId: string) => void)('entry-failed-1')
+        syncField()
+        expect(askedQuestions).toEqual(['first', 'first', 'first', 'failed question'])
+
+        askDeferred.resolve({ outcome: 'started' })
+        await flushMicrotasks()
+        syncField()
+        expect(readTextarea().props.value).toBe('keep me during retry')
+
+        // 5. Rejected sessions.sideAsk preserves draft text and surfaces the error.
+        askDeferred = deferred<{ outcome: 'started' }>()
+        clickSend()
+        askDeferred.reject(new Error('side ask failed'))
+        await flushMicrotasks()
+        syncField()
+        expect(readTextarea().props.value).toBe('keep me during retry')
+        expect(
+          collectElements(sideChat.current, (el) => el.props.role === 'alert')[0]?.props.children,
+        ).toBe('side ask failed')
+      } finally {
+        draftField.unmount()
+        sideChat.unmount()
+        pane.unmount()
       }
     })
   })
@@ -18279,6 +22214,6108 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         from: ' hello.txt',
         to: 'hello.txt',
       })
+    })
+  })
+
+  describe('agents store load lifecycle and onboarding retry/skip recovery (#7193)', () => {
+    const makeRunnableAgent = (id: AgentId, overrides: Record<string, unknown> = {}): AgentStatus =>
+      ({
+        id,
+        harnessId: id,
+        name: id === 'codex' ? 'Codex' : 'Claude Code',
+        harnessName: id === 'codex' ? 'Codex' : 'Claude Code',
+        isDefault: true,
+        registered: true,
+        state: 'ready',
+        installed: true,
+        disabled: false,
+        hidden: false,
+        signIn: 'signed-in',
+        limits: [],
+        update: null,
+        cli: null,
+        task: null,
+        ...overrides,
+      }) as unknown as AgentStatus
+
+    const makeEnvironment = (resolvedAt = 1_700_000_000_000) => ({
+      resolvedAt,
+      path: '/usr/local/bin:/usr/bin',
+      shell: '/bin/zsh',
+      node: null,
+      npm: null,
+      brew: null,
+      bun: null,
+      uv: null,
+    })
+
+    it('tracks idle, loading, failed, and loaded (including empty list) without conflating environment failures or stale refreshes', async () => {
+      const { createAgentsStore } = await import('./agents')
+
+      const list1 = deferred<AgentStatus[]>()
+      const env1 = deferred<ReturnType<typeof makeEnvironment>>()
+      const list2 = deferred<AgentStatus[]>()
+      const env2 = deferred<ReturnType<typeof makeEnvironment>>()
+      const list3 = deferred<AgentStatus[]>()
+      const env3 = deferred<ReturnType<typeof makeEnvironment>>()
+      let listCalls = 0
+      let envCalls = 0
+
+      const request = vi.fn((method: string) => {
+        if (method === 'agents.list') {
+          listCalls += 1
+          if (listCalls === 1) return list1.promise
+          if (listCalls === 2) return list2.promise
+          if (listCalls === 3) return list3.promise
+          return Promise.reject(new Error('background list failed'))
+        }
+        if (method === 'agents.environment') {
+          envCalls += 1
+          if (envCalls === 1) return env1.promise
+          if (envCalls === 2) return env2.promise
+          if (envCalls === 3) return env3.promise
+          return Promise.resolve(makeEnvironment(400))
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      const store = createAgentsStore(request as never)
+
+      // Initial idle state before any read starts.
+      expect(store.getState()).toMatchObject({
+        loaded: false,
+        loadStatus: 'idle',
+        loadError: null,
+      })
+
+      // First refresh: environment succeeds while agents.list fails.
+      const p1 = store.getState().refresh()
+      expect(store.getState()).toMatchObject({
+        loaded: false,
+        loadStatus: 'loading',
+        loadError: null,
+      })
+
+      const firstEnv = makeEnvironment(100)
+      env1.resolve(firstEnv)
+      await flushMicrotasks()
+      expect(store.getState().environment).toEqual(firstEnv)
+      expect(store.getState().loadStatus).toBe('loading')
+
+      list1.reject(new Error('agents.list timeout'))
+      await expect(p1).rejects.toThrow('agents.list timeout')
+      expect(store.getState()).toMatchObject({
+        loaded: false,
+        loadStatus: 'failed',
+        loadError: 'agents.list timeout',
+        environment: firstEnv,
+      })
+
+      // Overlapping refresh guard: if refresh #3 starts before #2 settles, a late rejection from #2
+      // must not overwrite #3's loading or loaded state.
+      const p2 = store.getState().refresh()
+      expect(store.getState()).toMatchObject({
+        loaded: false,
+        loadStatus: 'loading',
+        loadError: null,
+      })
+      const p3 = store.getState().refresh()
+
+      list2.reject(new Error('stale failure'))
+      env2.resolve(makeEnvironment(200))
+      await expect(p2).rejects.toThrow('stale failure')
+      expect(store.getState()).toMatchObject({
+        loaded: false,
+        loadStatus: 'loading',
+        loadError: null,
+      })
+
+      // Refresh #3 succeeds with an empty list even though its environment read fails:
+      // empty list is distinct from failed/loading and environment failure does not flip loadStatus.
+      list3.resolve([])
+      env3.reject(new Error('env probe failed'))
+      await expect(p3).rejects.toThrow('env probe failed')
+      expect(store.getState()).toMatchObject({
+        loaded: true,
+        loadStatus: 'loaded',
+        loadError: null,
+        order: [],
+      })
+
+      // Once loaded, a subsequent background agents.list failure keeps the loaded list intact.
+      const p4 = store.getState().refresh()
+      expect(store.getState().loadStatus).toBe('loaded')
+      await expect(p4).rejects.toThrow('background list failed')
+      expect(store.getState()).toMatchObject({
+        loaded: true,
+        loadStatus: 'loaded',
+        loadError: null,
+      })
+    })
+
+    it('exposes Retry and Skip on initial agents.list failure, recovers on Retry, and auto-retries on Back -> Forward', async () => {
+      const { createAgentsStore } = await import('./agents')
+      const {
+        loadOnboardingAgents,
+        resolveOnboardingAgentsStep,
+        selectOnboardingAgents,
+        shouldLoadOnboardingAgents,
+      } = await import('@renderer/features/onboarding/agents-step')
+
+      const readStep = (store: ReturnType<typeof createAgentsStore>) => {
+        const s = store.getState()
+        return resolveOnboardingAgentsStep(
+          s.loaded,
+          s.loadStatus,
+          s.loadError,
+          selectOnboardingAgents(s),
+        )
+      }
+
+      const list1 = deferred<AgentStatus[]>()
+      const list2 = deferred<AgentStatus[]>()
+      const list3 = deferred<AgentStatus[]>()
+      let listCalls = 0
+
+      const request = vi.fn((method: string) => {
+        if (method === 'agents.list') {
+          listCalls += 1
+          if (listCalls === 1) return list1.promise
+          if (listCalls === 2) return list2.promise
+          return list3.promise
+        }
+        if (method === 'agents.environment') return Promise.resolve(makeEnvironment())
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      const store = createAgentsStore(request as never)
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        // 1. Bootstrap starts agents.list; entering the Agents step while in flight does not duplicate it.
+        const bootstrapRead = store
+          .getState()
+          .refresh()
+          .catch(() => {})
+        expect(listCalls).toBe(1)
+        expect(readStep(store)).toMatchObject({
+          phase: 'loading',
+          canRetry: false,
+          canSkip: false,
+          canStart: false,
+        })
+        expect(await loadOnboardingAgents(store)).toBe(false)
+        expect(listCalls).toBe(1)
+
+        // 2. Initial agents.list fails while environment succeeded -> failed phase enables Retry and Skip.
+        list1.reject(new Error('host unavailable'))
+        await bootstrapRead
+        expect(readStep(store)).toMatchObject({
+          phase: 'failed',
+          error: 'host unavailable',
+          canRetry: true,
+          canSkip: true,
+          canStart: false,
+        })
+
+        // 3. Skip fallback is actionable while in failed state.
+        let finished = false
+        if (readStep(store).canSkip) finished = true
+        expect(finished).toBe(true)
+
+        // 4. Clicking Retry while backend still fails coalesces concurrent clicks and returns to failed.
+        const retry1 = loadOnboardingAgents(store)
+        expect(listCalls).toBe(2)
+        expect(readStep(store)).toMatchObject({
+          phase: 'loading',
+          canRetry: false,
+          canSkip: false,
+          canStart: false,
+        })
+        // Duplicate click while loading is ignored.
+        expect(await loadOnboardingAgents(store)).toBe(false)
+        expect(listCalls).toBe(2)
+
+        list2.reject(new Error('still failing'))
+        expect(await retry1).toBe(true)
+        expect(readStep(store)).toMatchObject({
+          phase: 'failed',
+          error: 'still failing',
+          canRetry: true,
+          canSkip: true,
+          canStart: false,
+        })
+
+        // 5. Backend recovers; clicking Retry recovers to ready and enables Start.
+        const retry2 = loadOnboardingAgents(store)
+        expect(listCalls).toBe(3)
+        list3.resolve([makeRunnableAgent('codex'), makeRunnableAgent('fake-agent')])
+        expect(await retry2).toBe(true)
+        expect(readStep(store)).toMatchObject({
+          phase: 'ready',
+          error: null,
+          canRetry: false,
+          canSkip: false,
+          canStart: true,
+        })
+        expect(readStep(store).agents.map((a) => a.id)).toEqual(['codex'])
+        expect(shouldLoadOnboardingAgents(store.getState())).toBe(false)
+      } finally {
+        warnSpy.mockRestore()
+      }
+    })
+
+    it('auto-retries when re-entering onboarding Agents step after Back -> Forward and handles empty-list recovery and idle direct entry', async () => {
+      const { createAgentsStore } = await import('./agents')
+      const { loadOnboardingAgents, resolveOnboardingAgentsStep, selectOnboardingAgents } =
+        await import('@renderer/features/onboarding/agents-step')
+
+      const readStep = (store: ReturnType<typeof createAgentsStore>) => {
+        const s = store.getState()
+        return resolveOnboardingAgentsStep(
+          s.loaded,
+          s.loadStatus,
+          s.loadError,
+          selectOnboardingAgents(s),
+        )
+      }
+
+      let mode: 'fail' | 'empty' | 'ready' = 'fail'
+      let listCalls = 0
+      const request = vi.fn((method: string) => {
+        if (method === 'agents.list') {
+          listCalls += 1
+          if (mode === 'fail') return Promise.reject(new Error('temporary outage'))
+          if (mode === 'empty') return Promise.resolve([])
+          return Promise.resolve([makeRunnableAgent('claude-code')])
+        }
+        if (method === 'agents.environment') return Promise.resolve(makeEnvironment())
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        // Scenario A: idle direct entry triggers initial load; failure -> Back -> Forward after recovery.
+        const store = createAgentsStore(request as never)
+        expect(readStep(store).phase).toBe('loading')
+
+        // Entering Agents step from idle initiates attempt #1 (which fails).
+        expect(await loadOnboardingAgents(store)).toBe(true)
+        expect(listCalls).toBe(1)
+        expect(readStep(store)).toMatchObject({
+          phase: 'failed',
+          error: 'temporary outage',
+          canRetry: true,
+          canSkip: true,
+          canStart: false,
+        })
+
+        // User goes Back, backend recovers with an empty list, user goes Forward -> re-entering retries.
+        mode = 'empty'
+        expect(await loadOnboardingAgents(store)).toBe(true)
+        expect(listCalls).toBe(2)
+        expect(readStep(store)).toMatchObject({
+          phase: 'empty',
+          error: null,
+          canRetry: false,
+          canSkip: true,
+          canStart: false,
+        })
+
+        // Re-entering once loaded does not fire redundant requests.
+        expect(await loadOnboardingAgents(store)).toBe(false)
+        expect(listCalls).toBe(2)
+
+        // Scenario B: Back -> Forward recovery directly to runnable agents.
+        const store2 = createAgentsStore(request as never)
+        mode = 'fail'
+        await store2
+          .getState()
+          .refresh()
+          .catch(() => {})
+        expect(listCalls).toBe(3)
+        expect(readStep(store2).phase).toBe('failed')
+
+        mode = 'ready'
+        expect(await loadOnboardingAgents(store2)).toBe(true)
+        expect(listCalls).toBe(4)
+        expect(readStep(store2)).toMatchObject({
+          phase: 'ready',
+          error: null,
+          canRetry: false,
+          canSkip: false,
+          canStart: true,
+        })
+      } finally {
+        warnSpy.mockRestore()
+      }
+    })
+  })
+
+  describe('PanoramaView remote routine stop routing (#7149)', () => {
+    interface HookEffectSlot {
+      deps: readonly unknown[] | undefined
+      create: () => void | (() => void)
+      cleanup?: (() => void) | void
+    }
+
+    interface HookSubSlot {
+      unsubscribe?: () => void
+    }
+
+    interface HookInstance {
+      cursor: number
+      states: unknown[]
+      effects: (HookEffectSlot | undefined)[]
+      pendingEffects: number[]
+      subs: Map<number, HookSubSlot>
+      mounted: boolean
+      inRender: boolean
+      needsRerender: boolean
+      renderFn: () => unknown
+      lastResult: unknown
+    }
+
+    interface ReactEl {
+      type: unknown
+      key?: string | null
+      props: Record<string, unknown>
+    }
+
+    let activeHook: HookInstance | null = null
+
+    function depsChanged(
+      prev: readonly unknown[] | undefined,
+      next: readonly unknown[] | undefined,
+    ): boolean {
+      if (!prev || !next || prev.length !== next.length) return true
+      for (let i = 0; i < prev.length; i++) if (!Object.is(prev[i], next[i])) return true
+      return false
+    }
+
+    function flushHookEffects(inst: HookInstance): void {
+      const queue = inst.pendingEffects.splice(0)
+      for (const idx of queue) {
+        const slot = inst.effects[idx]
+        if (!slot) continue
+        if (typeof slot.cleanup === 'function') slot.cleanup()
+        slot.cleanup = slot.create()
+      }
+    }
+
+    function runHookRender<T>(inst: HookInstance): T {
+      let guard = 0
+      do {
+        if (++guard > 25) throw new Error('Too many synchronous re-renders in test hook harness')
+        inst.needsRerender = false
+        inst.cursor = 0
+        const prev = activeHook
+        activeHook = inst
+        inst.inRender = true
+        try {
+          inst.lastResult = inst.renderFn()
+        } finally {
+          inst.inRender = false
+          activeHook = prev
+        }
+      } while (inst.needsRerender && inst.mounted)
+      flushHookEffects(inst)
+      return inst.lastResult as T
+    }
+
+    function mountComponent<T>(renderFn: () => T) {
+      const inst: HookInstance = {
+        cursor: 0,
+        states: [],
+        effects: [],
+        pendingEffects: [],
+        subs: new Map(),
+        mounted: true,
+        inRender: false,
+        needsRerender: false,
+        renderFn,
+        lastResult: undefined,
+      }
+      runHookRender<T>(inst)
+      return {
+        get current(): T {
+          return inst.lastResult as T
+        },
+        unmount(): void {
+          inst.mounted = false
+          for (const sub of inst.subs.values()) sub.unsubscribe?.()
+          inst.subs.clear()
+          for (const slot of inst.effects) {
+            if (typeof slot?.cleanup === 'function') slot.cleanup()
+          }
+          inst.effects.length = 0
+        },
+      }
+    }
+
+    function isReactEl(node: unknown): node is ReactEl {
+      return (
+        typeof node === 'object' &&
+        node !== null &&
+        'type' in node &&
+        'props' in node &&
+        typeof (node as { props: unknown }).props === 'object' &&
+        (node as { props: unknown }).props !== null
+      )
+    }
+
+    function collectElements(
+      node: unknown,
+      match: (el: ReactEl) => boolean,
+      out: ReactEl[] = [],
+    ): ReactEl[] {
+      if (Array.isArray(node)) {
+        for (const child of node) collectElements(child, match, out)
+        return out
+      }
+      if (!isReactEl(node)) return out
+      if (match(node)) out.push(node)
+      if ('children' in node.props) collectElements(node.props.children, match, out)
+      return out
+    }
+
+    function installReactHarnessMocks(): void {
+      vi.doMock('react', async () => {
+        const actual = await vi.importActual<typeof import('react')>('react')
+        const mocked = {
+          ...actual,
+          useContext: (ctx: { _currentValue?: unknown }) => {
+            if (!activeHook) return actual.useContext(ctx as never)
+            return ctx._currentValue ?? null
+          },
+          useState: <T>(initial: T | (() => T)) => {
+            const inst = activeHook
+            if (!inst) return actual.useState(initial)
+            const idx = inst.cursor++
+            if (!(idx in inst.states)) {
+              inst.states[idx] = typeof initial === 'function' ? (initial as () => T)() : initial
+            }
+            const setState = (next: T | ((prev: T) => T)): void => {
+              if (!inst.mounted) return
+              const prev = inst.states[idx] as T
+              const value = typeof next === 'function' ? (next as (prev: T) => T)(prev) : next
+              if (Object.is(prev, value)) return
+              inst.states[idx] = value
+              if (inst.inRender) inst.needsRerender = true
+              else runHookRender(inst)
+            }
+            return [inst.states[idx] as T, setState] as const
+          },
+          useRef: <T>(initial: T) => {
+            const inst = activeHook
+            if (!inst) return actual.useRef(initial)
+            const idx = inst.cursor++
+            if (!(idx in inst.states)) inst.states[idx] = { current: initial }
+            return inst.states[idx] as { current: T }
+          },
+          useMemo: <T>(factory: () => T, deps?: readonly unknown[]) => {
+            const inst = activeHook
+            if (!inst) return actual.useMemo(factory, deps as never)
+            const idx = inst.cursor++
+            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
+            if (!prev || depsChanged(prev.deps, deps)) {
+              const value = factory()
+              inst.states[idx] = { value, deps }
+              return value
+            }
+            return prev.value
+          },
+          useCallback: <T extends (...args: never[]) => unknown>(
+            fn: T,
+            deps?: readonly unknown[],
+          ) => {
+            const inst = activeHook
+            if (!inst) return actual.useCallback(fn, deps as never)
+            const idx = inst.cursor++
+            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
+            if (!prev || depsChanged(prev.deps, deps)) {
+              inst.states[idx] = { value: fn, deps }
+              return fn
+            }
+            return prev.value
+          },
+          useEffect: (create: () => void | (() => void), deps?: readonly unknown[]) => {
+            const inst = activeHook
+            if (!inst) {
+              actual.useEffect(create, deps)
+              return
+            }
+            const idx = inst.cursor++
+            const prev = inst.effects[idx]
+            if (!prev || depsChanged(prev.deps, deps)) {
+              inst.effects[idx] = { deps, create, cleanup: prev?.cleanup }
+              inst.pendingEffects.push(idx)
+            }
+          },
+          useLayoutEffect: (create: () => void | (() => void), deps?: readonly unknown[]) => {
+            const inst = activeHook
+            if (!inst) {
+              actual.useLayoutEffect(create, deps)
+              return
+            }
+            const idx = inst.cursor++
+            const prev = inst.effects[idx]
+            if (!prev || depsChanged(prev.deps, deps)) {
+              inst.effects[idx] = { deps, create, cleanup: prev?.cleanup }
+              inst.pendingEffects.push(idx)
+            }
+          },
+          useSyncExternalStore: <T>(
+            subscribe: (onStoreChange: () => void) => () => void,
+            getSnapshot: () => T,
+          ): T => {
+            const inst = activeHook
+            if (!inst) return actual.useSyncExternalStore(subscribe, getSnapshot)
+            const idx = inst.cursor++
+            if (!inst.subs.has(idx)) {
+              const slot: HookSubSlot = {}
+              slot.unsubscribe = subscribe(() => {
+                if (inst.mounted && !inst.inRender) runHookRender(inst)
+              })
+              inst.subs.set(idx, slot)
+            }
+            return getSnapshot()
+          },
+        }
+        return { ...mocked, default: mocked }
+      })
+
+      vi.doMock('zustand', async () => {
+        const actual = await vi.importActual<typeof import('zustand')>('zustand')
+        const { createStore } =
+          await vi.importActual<typeof import('zustand/vanilla')>('zustand/vanilla')
+        const makeStore = <T>(initializer: import('zustand/vanilla').StateCreator<T>) => {
+          const store = createStore<T>()(initializer)
+          const useBound = <U = T>(selector?: (state: T) => U): U => {
+            const inst = activeHook
+            if (!inst) return (selector ? selector(store.getState()) : store.getState()) as U
+            const idx = inst.cursor++
+            if (!inst.subs.has(idx)) {
+              const slot: HookSubSlot = {}
+              slot.unsubscribe = store.subscribe(() => {
+                if (inst.mounted && !inst.inRender) runHookRender(inst)
+              })
+              inst.subs.set(idx, slot)
+            }
+            return (selector ? selector(store.getState()) : store.getState()) as U
+          }
+          return Object.assign(useBound, store)
+        }
+        return {
+          ...actual,
+          create: <T>(initializer?: import('zustand/vanilla').StateCreator<T>) =>
+            initializer ? makeStore(initializer) : makeStore,
+        }
+      })
+
+      vi.doMock('zustand/react/shallow', () => ({
+        useShallow: <T, U>(selector: (state: T) => U) => selector,
+      }))
+
+      vi.doMock('react-i18next', async () => {
+        const actual = await vi.importActual<typeof import('react-i18next')>('react-i18next')
+        return {
+          ...actual,
+          useTranslation: () => ({
+            t: (key: string, opts?: Record<string, unknown>) =>
+              opts ? `${key}:${JSON.stringify(opts)}` : key,
+            i18n: { language: 'en' },
+          }),
+        }
+      })
+    }
+
+    afterEach(() => {
+      activeHook = null
+      vi.doUnmock('react')
+      vi.doUnmock('zustand')
+      vi.doUnmock('zustand/react/shallow')
+      vi.doUnmock('react-i18next')
+    })
+
+    const makeRunningRoutine = (
+      id: string,
+      name: string,
+      runId: string,
+      projectPath: string | null,
+      status: 'starting' | 'running' = 'starting',
+    ): RoutineView => ({
+      id,
+      name,
+      enabled: true,
+      prompt: 'Check status',
+      projectPath,
+      agentId: 'claude-code',
+      options: [],
+      trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: 1000 } },
+      scope: { level: 'read', web: false },
+      timeLimitMinutes: 30,
+      keptRunSessions: 10,
+      createdAt: 1000,
+      updatedAt: 2000,
+      checkedThrough: 1500,
+      state: 'on',
+      nextRunAt: null,
+      pause: null,
+      activeRun: {
+        id: runId,
+        routineId: id,
+        trigger: 'manual',
+        scheduledFor: null,
+        count: 1,
+        status,
+        reason: null,
+        sessionId: null,
+        startedAt: 2000,
+        endedAt: null,
+        workingMs: 0,
+        stopReason: null,
+        error: null,
+        output: null,
+        usage: null,
+        changedFiles: [],
+        seen: false,
+      },
+      lastRun: null,
+      unseen: { failed: 0, ended: 0 },
+      runs: 1,
+      sessions: 0,
+    })
+
+    it('routes routine stop requests from PanoramaView to the routine owning host and matches cancelRun', async () => {
+      installReactHarnessMocks()
+      Object.assign(window, {
+        setInterval: globalThis.setInterval.bind(globalThis),
+        clearInterval: globalThis.clearInterval.bind(globalThis),
+      })
+
+      const { onHost } = await import('@renderer/lib/host-paths')
+      const hostsMod = await import('./hosts')
+      const routinesMod = await import('./routines')
+      const { usePanoramaLiveJobs } = await import('@renderer/features/overview/use-overview')
+      const { PanoramaView } = await import('@renderer/features/overview/panorama-view')
+
+      const remoteHostId = 'b'.repeat(32)
+      hostsMod.useHostsStore.setState({
+        status: {
+          self: {
+            id: 'self',
+            deviceId: 'dev-self',
+            name: 'MacBook',
+            platform: 'darwin',
+            version: '0.1.88',
+          },
+          hosts: [
+            {
+              id: remoteHostId,
+              name: 'Linux Worker',
+              platform: 'linux',
+              version: '0.1.88',
+              features: [],
+              connection: { state: 'online', relay: 'self' },
+            },
+          ],
+        } as never,
+      })
+
+      hostMock.mockResolvedValue(undefined)
+      hostAtMock.mockImplementation(async (_hostId: string | null, method: string) => {
+        if (method === 'host.load.watch') {
+          return {
+            load: {
+              at: Date.now(),
+              cpu: { percent: 12 },
+              memory: { used: 100, total: 1000 },
+            },
+          }
+        }
+        if (method === 'artifacts.list' || method === 'artifacts.hidden') return []
+        return undefined
+      })
+
+      const remoteRoutine = makeRunningRoutine(
+        'r-remote-proj',
+        'Remote Nightly Check',
+        'run-remote-starting',
+        onHost(remoteHostId, '/work/remote-repo'),
+        'starting',
+      )
+      const remoteScratchRoutine = makeRunningRoutine(
+        'r-remote-scratch',
+        'Remote Scratch Job',
+        'run-remote-scratch',
+        null,
+        'running',
+      )
+      const localRoutine = makeRunningRoutine(
+        'r-local-proj',
+        'Local Health Check',
+        'run-local-running',
+        '/work/local-repo',
+        'running',
+      )
+
+      routinesMod.useRoutinesStore.getState().receive(remoteRoutine, remoteHostId)
+      routinesMod.useRoutinesStore.getState().receive(remoteScratchRoutine, remoteHostId)
+      routinesMod.useRoutinesStore.getState().receive(localRoutine, null)
+
+      const jobsHook = mountComponent(() => usePanoramaLiveJobs(null))
+      const liveJobs = jobsHook.current
+      const jobByRoutine = new Map(liveJobs.map((j) => [j.targetId, j]))
+      expect(jobByRoutine.get('r-remote-proj')).toMatchObject({
+        kind: 'routine',
+        targetId: 'r-remote-proj',
+        runId: 'run-remote-starting',
+        hostId: remoteHostId,
+        canStop: true,
+      })
+      expect(jobByRoutine.get('r-remote-scratch')).toMatchObject({
+        kind: 'routine',
+        targetId: 'r-remote-scratch',
+        runId: 'run-remote-scratch',
+        hostId: remoteHostId,
+        canStop: true,
+      })
+      expect(jobByRoutine.get('r-local-proj')).toMatchObject({
+        kind: 'routine',
+        targetId: 'r-local-proj',
+        runId: 'run-local-running',
+        hostId: null,
+        canStop: true,
+      })
+
+      const view = mountComponent(() =>
+        PanoramaView({
+          hostFilter: null,
+          loading: false,
+          reviewCounts: { blocking: 0, delivery: 0, failure: 0, total: 0 },
+          liveJobs,
+          onGoToReview: () => {},
+        }),
+      )
+
+      const findStopButtonFor = (jobId: string): ReactEl => {
+        const rows = collectElements(
+          view.current,
+          (el) => el.type === 'div' && el.props.className === 'k-ov-live-row' && el.key === jobId,
+        )
+        expect(rows).toHaveLength(1)
+        const buttons = collectElements(
+          rows[0]!,
+          (el) => el.props.children === 'workbench.panorama.live.stop',
+        )
+        expect(buttons).toHaveLength(1)
+        return buttons[0]!
+      }
+
+      try {
+        hostMock.mockClear()
+        hostAtMock.mockClear()
+
+        // 1. Stopping a remote project routine routes routines.cancelRun to remoteHostId.
+        const remoteStopBtn = findStopButtonFor(jobByRoutine.get('r-remote-proj')!.id)
+        ;(remoteStopBtn.props.onClick as () => void)()
+        await flushMicrotasks()
+
+        const cancelCallsAfterRemote = hostAtMock.mock.calls.filter(
+          (call) => call[1] === 'routines.cancelRun',
+        )
+        expect(cancelCallsAfterRemote).toEqual([
+          [remoteHostId, 'routines.cancelRun', { runId: 'run-remote-starting' }],
+        ])
+        expect(hostMock.mock.calls.filter((call) => call[0] === 'routines.cancelRun')).toHaveLength(
+          0,
+        )
+
+        // 2. Stopping a remote scratch routine (projectPath: null) also routes to remoteHostId.
+        hostAtMock.mockClear()
+        const remoteScratchStopBtn = findStopButtonFor(jobByRoutine.get('r-remote-scratch')!.id)
+        ;(remoteScratchStopBtn.props.onClick as () => void)()
+        await flushMicrotasks()
+
+        expect(hostAtMock.mock.calls.filter((call) => call[1] === 'routines.cancelRun')).toEqual([
+          [remoteHostId, 'routines.cancelRun', { runId: 'run-remote-scratch' }],
+        ])
+
+        // 3. Stopping a local routine routes routines.cancelRun to null (this computer).
+        hostAtMock.mockClear()
+        const localStopBtn = findStopButtonFor(jobByRoutine.get('r-local-proj')!.id)
+        ;(localStopBtn.props.onClick as () => void)()
+        await flushMicrotasks()
+
+        expect(hostAtMock.mock.calls.filter((call) => call[1] === 'routines.cancelRun')).toEqual([
+          [null, 'routines.cancelRun', { runId: 'run-local-running' }],
+        ])
+
+        // 4. Matches RoutinePage's store entry point for the same remote run.
+        hostAtMock.mockClear()
+        await routinesMod.useRoutinesStore
+          .getState()
+          .cancelRun(remoteRoutine.id, remoteRoutine.activeRun!.id)
+        expect(hostAtMock.mock.calls.filter((call) => call[1] === 'routines.cancelRun')).toEqual([
+          [remoteHostId, 'routines.cancelRun', { runId: 'run-remote-starting' }],
+        ])
+
+        // 5. Remote cancel failures surface via toast and release busy state for retry.
+        hostAtMock.mockImplementationOnce(async (_hostId: string | null, method: string) => {
+          if (method === 'routines.cancelRun') throw new Error('Remote host busy')
+          return undefined
+        })
+        toastMock.mockClear()
+        hostAtMock.mockClear()
+        ;(findStopButtonFor(jobByRoutine.get('r-remote-proj')!.id).props.onClick as () => void)()
+        await flushMicrotasks()
+
+        expect(toastMock).toHaveBeenCalledWith('Remote host busy')
+        expect(hostAtMock.mock.calls.filter((call) => call[1] === 'routines.cancelRun')).toEqual([
+          [remoteHostId, 'routines.cancelRun', { runId: 'run-remote-starting' }],
+        ])
+
+        hostAtMock.mockClear()
+        ;(findStopButtonFor(jobByRoutine.get('r-remote-proj')!.id).props.onClick as () => void)()
+        await flushMicrotasks()
+
+        expect(hostAtMock.mock.calls.filter((call) => call[1] === 'routines.cancelRun')).toEqual([
+          [remoteHostId, 'routines.cancelRun', { runId: 'run-remote-starting' }],
+        ])
+      } finally {
+        view.unmount()
+        jobsHook.unmount()
+      }
+    })
+
+    it('tracks live job and upcoming routine actions independently per row in PanoramaView (#7151)', async () => {
+      installReactHarnessMocks()
+      Object.assign(window, {
+        setInterval: globalThis.setInterval.bind(globalThis),
+        clearInterval: globalThis.clearInterval.bind(globalThis),
+      })
+
+      const routinesMod = await import('./routines')
+      const { PanoramaView } = await import('@renderer/features/overview/panorama-view')
+
+      const now = Date.now()
+      const makeIdleRoutine = (id: string, name: string, nextRunAt: number): RoutineView => ({
+        id,
+        name,
+        enabled: true,
+        prompt: 'Run check',
+        projectPath: '/work/repo',
+        agentId: 'claude-code',
+        options: [],
+        trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: 1000 } },
+        scope: { level: 'read', web: false },
+        timeLimitMinutes: 30,
+        keptRunSessions: 10,
+        createdAt: 1000,
+        updatedAt: 2000,
+        checkedThrough: 1500,
+        state: 'on',
+        nextRunAt,
+        pause: null,
+        activeRun: null,
+        lastRun: null,
+        unseen: { failed: 0, ended: 0 },
+        runs: 0,
+        sessions: 0,
+      })
+
+      routinesMod.useRoutinesStore
+        .getState()
+        .receive(makeIdleRoutine('rt-idle-1', 'Nightly Lint', now + 10 * 60_000), null)
+      routinesMod.useRoutinesStore
+        .getState()
+        .receive(makeIdleRoutine('rt-idle-2', 'Weekly Audit', now + 20 * 60_000), null)
+
+      const cancelJob1 = deferred<void>()
+      const cancelJob2 = deferred<void>()
+      const resumeJob3 = deferred<void>()
+      const runNow1 = deferred<RoutineView['activeRun']>()
+      const runNow2 = deferred<RoutineView['activeRun']>()
+
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'sessions.cancel') {
+          const sid = (params as { sessionId?: string })?.sessionId
+          if (sid === 'sess-live-1') return cancelJob1.promise
+          if (sid === 'sess-live-2') return cancelJob2.promise
+        }
+        if (method === 'sessions.resumeInterrupted') {
+          const sid = (params as { sessionId?: string })?.sessionId
+          if (sid === 'sess-paused-3') return resumeJob3.promise
+        }
+        if (method === 'routines.runNow') {
+          const rid = (params as { routineId?: string })?.routineId
+          if (rid === 'rt-idle-1') return runNow1.promise
+          if (rid === 'rt-idle-2') return runNow2.promise
+        }
+        return Promise.resolve(undefined)
+      })
+      hostAtMock.mockImplementation(async (_hostId: string | null, method: string) => {
+        if (method === 'host.load.watch') {
+          return {
+            load: {
+              at: Date.now(),
+              cpu: { percent: 15 },
+              memory: { used: 100, total: 1000 },
+            },
+          }
+        }
+        if (method === 'artifacts.list' || method === 'artifacts.hidden') return []
+        return undefined
+      })
+
+      const liveJobs: import('@renderer/features/overview/use-overview').PanoramaLiveJob[] = [
+        {
+          id: 'session:sess-live-1',
+          kind: 'session',
+          targetId: 'sess-live-1',
+          sessionId: 'sess-live-1',
+          runId: null,
+          botId: null,
+          agentId: 'claude-code',
+          agentHostId: null,
+          taskId: null,
+          projectPath: '/work/repo',
+          projectLabel: 'repo',
+          hostId: null,
+          title: 'First live job',
+          stepBadge: 'Session',
+          shimmer: 'Working',
+          startedAt: now - 5_000,
+          state: 'running',
+          canStop: true,
+          canCancel: false,
+          canResume: false,
+        },
+        {
+          id: 'session:sess-live-2',
+          kind: 'session',
+          targetId: 'sess-live-2',
+          sessionId: 'sess-live-2',
+          runId: null,
+          botId: null,
+          agentId: 'claude-code',
+          agentHostId: null,
+          taskId: null,
+          projectPath: '/work/repo',
+          projectLabel: 'repo',
+          hostId: null,
+          title: 'Second live job',
+          stepBadge: 'Session',
+          shimmer: 'Working',
+          startedAt: now - 4_000,
+          state: 'running',
+          canStop: true,
+          canCancel: false,
+          canResume: false,
+        },
+        {
+          id: 'session:sess-paused-3',
+          kind: 'session',
+          targetId: 'sess-paused-3',
+          sessionId: 'sess-paused-3',
+          runId: null,
+          botId: null,
+          agentId: 'claude-code',
+          agentHostId: null,
+          taskId: null,
+          projectPath: '/work/repo',
+          projectLabel: 'repo',
+          hostId: null,
+          title: 'Paused live job',
+          stepBadge: 'Session',
+          shimmer: 'Paused',
+          startedAt: now - 3_000,
+          state: 'paused',
+          canStop: false,
+          canCancel: false,
+          canResume: true,
+        },
+      ]
+
+      const view = mountComponent(() =>
+        PanoramaView({
+          hostFilter: null,
+          loading: false,
+          reviewCounts: { blocking: 0, delivery: 0, failure: 0, total: 0 },
+          liveJobs,
+          onGoToReview: () => {},
+        }),
+      )
+
+      const findLiveActionButton = (jobId: string, label: string): ReactEl => {
+        const rows = collectElements(
+          view.current,
+          (el) => el.type === 'div' && el.props.className === 'k-ov-live-row' && el.key === jobId,
+        )
+        expect(rows).toHaveLength(1)
+        const buttons = collectElements(rows[0]!, (el) => el.props.children === label)
+        expect(buttons).toHaveLength(1)
+        return buttons[0]!
+      }
+
+      const findRunNowButton = (routineId: string): ReactEl => {
+        const rows = collectElements(
+          view.current,
+          (el) =>
+            el.type === 'div' && el.props.className === 'k-ov-routine-row' && el.key === routineId,
+        )
+        expect(rows).toHaveLength(1)
+        const buttons = collectElements(
+          rows[0]!,
+          (el) => el.props.children === 'workbench.panorama.routines.runNow',
+        )
+        expect(buttons).toHaveLength(1)
+        return buttons[0]!
+      }
+
+      try {
+        hostMock.mockClear()
+        toastMock.mockClear()
+
+        // 1. Clicking Stop on live job 1 disables only job 1; job 2 and job 3 remain enabled.
+        const stop1 = findLiveActionButton('session:sess-live-1', 'workbench.panorama.live.stop')
+        ;(stop1.props.onClick as () => void)()
+
+        expect(
+          findLiveActionButton('session:sess-live-1', 'workbench.panorama.live.stop').props
+            .disabled,
+        ).toBe(true)
+        expect(
+          findLiveActionButton('session:sess-live-2', 'workbench.panorama.live.stop').props
+            .disabled,
+        ).toBe(false)
+        expect(
+          findLiveActionButton('session:sess-paused-3', 'workbench.panorama.live.resume').props
+            .disabled,
+        ).toBe(false)
+
+        // Duplicate click on in-flight job 1 is ignored.
+        ;(
+          findLiveActionButton('session:sess-live-1', 'workbench.panorama.live.stop').props
+            .onClick as () => void
+        )()
+        expect(hostMock.mock.calls.filter((call) => call[0] === 'sessions.cancel')).toHaveLength(1)
+
+        // 2. While job 1 is still pending, clicking Stop on job 2 and Resume on job 3 both dispatch immediately.
+        ;(
+          findLiveActionButton('session:sess-live-2', 'workbench.panorama.live.stop').props
+            .onClick as () => void
+        )()
+        ;(
+          findLiveActionButton('session:sess-paused-3', 'workbench.panorama.live.resume').props
+            .onClick as () => void
+        )()
+
+        expect(hostMock.mock.calls.filter((call) => call[0] === 'sessions.cancel')).toEqual([
+          ['sessions.cancel', { sessionId: 'sess-live-1' }],
+          ['sessions.cancel', { sessionId: 'sess-live-2' }],
+        ])
+        expect(
+          hostMock.mock.calls.filter((call) => call[0] === 'sessions.resumeInterrupted'),
+        ).toEqual([['sessions.resumeInterrupted', { sessionId: 'sess-paused-3' }]])
+        expect(
+          findLiveActionButton('session:sess-live-2', 'workbench.panorama.live.stop').props
+            .disabled,
+        ).toBe(true)
+        expect(
+          findLiveActionButton('session:sess-paused-3', 'workbench.panorama.live.resume').props
+            .disabled,
+        ).toBe(true)
+
+        // 3. Out-of-order completion: resolving job 2 only clears job 2's busy state.
+        cancelJob2.resolve(undefined)
+        await flushMicrotasks()
+        expect(
+          findLiveActionButton('session:sess-live-2', 'workbench.panorama.live.stop').props
+            .disabled,
+        ).toBe(false)
+        expect(
+          findLiveActionButton('session:sess-live-1', 'workbench.panorama.live.stop').props
+            .disabled,
+        ).toBe(true)
+        expect(
+          findLiveActionButton('session:sess-paused-3', 'workbench.panorama.live.resume').props
+            .disabled,
+        ).toBe(true)
+
+        // 4. Rejecting job 1 surfaces toast and clears only job 1; job 3 stays busy until settled.
+        cancelJob1.reject(new Error('Cancel timed out'))
+        await flushMicrotasks()
+        expect(toastMock).toHaveBeenCalledWith('Cancel timed out')
+        expect(
+          findLiveActionButton('session:sess-live-1', 'workbench.panorama.live.stop').props
+            .disabled,
+        ).toBe(false)
+        expect(
+          findLiveActionButton('session:sess-paused-3', 'workbench.panorama.live.resume').props
+            .disabled,
+        ).toBe(true)
+
+        resumeJob3.resolve(undefined)
+        await flushMicrotasks()
+        expect(
+          findLiveActionButton('session:sess-paused-3', 'workbench.panorama.live.resume').props
+            .disabled,
+        ).toBe(false)
+
+        // 5. Upcoming routines: clicking "Run now" on routine 1 leaves routine 2 clickable and dispatches both.
+        hostMock.mockClear()
+        toastMock.mockClear()
+
+        ;(findRunNowButton('rt-idle-1').props.onClick as () => void)()
+        expect(findRunNowButton('rt-idle-1').props.disabled).toBe(true)
+        expect(findRunNowButton('rt-idle-2').props.disabled).toBe(false)
+
+        // Duplicate click on pending routine 1 does not send a second request.
+        ;(findRunNowButton('rt-idle-1').props.onClick as () => void)()
+        expect(hostMock.mock.calls.filter((call) => call[0] === 'routines.runNow')).toEqual([
+          ['routines.runNow', { routineId: 'rt-idle-1' }],
+        ])
+
+        // While routine 1 is still pending, clicking "Run now" on routine 2 dispatches immediately.
+        ;(findRunNowButton('rt-idle-2').props.onClick as () => void)()
+        expect(hostMock.mock.calls.filter((call) => call[0] === 'routines.runNow')).toEqual([
+          ['routines.runNow', { routineId: 'rt-idle-1' }],
+          ['routines.runNow', { routineId: 'rt-idle-2' }],
+        ])
+        expect(findRunNowButton('rt-idle-1').props.disabled).toBe(true)
+        expect(findRunNowButton('rt-idle-2').props.disabled).toBe(true)
+
+        // Out-of-order rejection on routine 2 releases only routine 2; routine 1 stays disabled.
+        runNow2.reject(new Error('Routine host offline'))
+        await flushMicrotasks()
+        expect(toastMock).toHaveBeenCalledWith('Routine host offline')
+        expect(findRunNowButton('rt-idle-2').props.disabled).toBe(false)
+        expect(findRunNowButton('rt-idle-1').props.disabled).toBe(true)
+
+        // Resolving routine 1 updates its activeRun (so it remains disabled as running) and toasts.
+        runNow1.resolve({
+          id: 'run-started-1',
+          routineId: 'rt-idle-1',
+          trigger: 'manual',
+          scheduledFor: null,
+          count: 1,
+          status: 'starting',
+          reason: null,
+          sessionId: null,
+          startedAt: now,
+          endedAt: null,
+          workingMs: 0,
+          stopReason: null,
+          error: null,
+          output: null,
+          usage: null,
+          changedFiles: [],
+          seen: false,
+        })
+        await flushMicrotasks()
+        expect(toastMock).toHaveBeenCalledWith(
+          'workbench.panorama.routines.startedToast:{"name":"Nightly Lint"}',
+        )
+        expect(findRunNowButton('rt-idle-1').props.disabled).toBe(true)
+        expect(findRunNowButton('rt-idle-2').props.disabled).toBe(false)
+      } finally {
+        view.unmount()
+      }
+    })
+
+    it('renders destructive Cancel with confirmation dialog for Panorama workflows and auto-dismisses stale dialogs (#6463)', async () => {
+      installReactHarnessMocks()
+      Object.assign(window, {
+        setInterval: globalThis.setInterval.bind(globalThis),
+        clearInterval: globalThis.clearInterval.bind(globalThis),
+      })
+
+      const tasksMod = await import('./tasks')
+      const { usePanoramaLiveJobs } = await import('@renderer/features/overview/use-overview')
+      const { PanoramaView } = await import('@renderer/features/overview/panorama-view')
+      const { CancelTaskDialog } = await import('@renderer/features/tasks/task-menu')
+      const alertDialogMod = await import('@renderer/components/ui/alert-dialog')
+
+      const makeWorkflowTaskView = (
+        id: string,
+        title: string,
+        overrides: Partial<TaskView> = {},
+      ): TaskView => ({
+        id,
+        projectPath: '/work/repo',
+        title,
+        workflowId: 'wf-ship',
+        workflowName: 'Ship Fix',
+        status: 'running',
+        end: null,
+        steps: [
+          {
+            id: 'step-1',
+            name: 'Implement',
+            state: 'running',
+            rounds: 1,
+            agentId: 'claude-code',
+            sessionId: `sess-${id}`,
+            startedAt: 1_000,
+            endedAt: null,
+          },
+        ],
+        at: 0,
+        needsYou: false,
+        error: false,
+        running: true,
+        branch: null,
+        worktreePath: null,
+        agents: ['claude-code'],
+        pinnedAt: null,
+        archivedAt: null,
+        unread: false,
+        createdAt: 1_000,
+        updatedAt: 2_000,
+        text: title,
+        workflow: {
+          format: 2,
+          name: 'Ship Fix',
+          description: 'Test workflow',
+          locales: {},
+          sendBackLimit: 2,
+          steps: [
+            {
+              id: 'step-1',
+              name: 'Implement',
+              prompt: 'Implement the fix',
+              by: 'agent',
+              handIn: 'note',
+              outcomes: [],
+              youReview: false,
+              hint: null,
+              reviewOf: [],
+              tools: { mcp: [], skills: [] },
+            },
+          ],
+        },
+        workflowHash: 'hash-wf',
+        pins: {},
+        notes: [],
+        rounds: [],
+        waiting: [],
+        arrows: [],
+        needs: [],
+        from: null,
+        ...overrides,
+      })
+
+      const wfRunning1 = makeWorkflowTaskView('wf-1', 'Ship Auth Fix', { branch: 'fix/auth' })
+      const wfRunning2 = makeWorkflowTaskView('wf-2', 'Refactor Router')
+      const wfNeedsYou = makeWorkflowTaskView('wf-wait', 'Review Design', {
+        needsYou: true,
+        steps: [
+          {
+            id: 'step-1',
+            name: 'Review',
+            state: 'needs_you',
+            rounds: 1,
+            agentId: 'claude-code',
+            sessionId: 'sess-wf-wait',
+            startedAt: 1_000,
+            endedAt: null,
+          },
+        ],
+      })
+      const wfErrored = makeWorkflowTaskView('wf-err', 'Run Migration', {
+        error: true,
+        steps: [
+          {
+            id: 'step-1',
+            name: 'Migrate',
+            state: 'error',
+            rounds: 1,
+            agentId: 'claude-code',
+            sessionId: 'sess-wf-err',
+            startedAt: 1_000,
+            endedAt: null,
+          },
+        ],
+      })
+
+      tasksMod.useTasksStore.getState().receive(wfRunning1, null)
+      tasksMod.useTasksStore.getState().receive(wfRunning2, null)
+      tasksMod.useTasksStore.getState().receive(wfNeedsYou, null)
+      tasksMod.useTasksStore.getState().receive(wfErrored, null)
+
+      const cancelWf1 = deferred<TaskView>()
+      const cancelWf2 = deferred<TaskView>()
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'tasks.cancel') {
+          const taskId = (params as { taskId?: string })?.taskId
+          if (taskId === 'wf-1') return cancelWf1.promise
+          if (taskId === 'wf-2') return cancelWf2.promise
+        }
+        return Promise.resolve(undefined)
+      })
+      hostAtMock.mockImplementation(async (_hostId: string | null, method: string) => {
+        if (method === 'host.load.watch') {
+          return {
+            load: {
+              at: Date.now(),
+              cpu: { percent: 10 },
+              memory: { used: 100, total: 1000 },
+            },
+          }
+        }
+        if (method === 'artifacts.list' || method === 'artifacts.hidden') return []
+        return undefined
+      })
+
+      const mounted = mountComponent(() => {
+        const liveJobs = usePanoramaLiveJobs(null)
+        return {
+          liveJobs,
+          tree: PanoramaView({
+            hostFilter: null,
+            loading: false,
+            reviewCounts: { blocking: 0, delivery: 0, failure: 0, total: 0 },
+            liveJobs,
+            onGoToReview: () => {},
+          }),
+        }
+      })
+
+      const findWorkflowRow = (taskId: string): ReactEl => {
+        const rows = collectElements(
+          mounted.current.tree,
+          (el) =>
+            el.type === 'div' &&
+            el.props.className === 'k-ov-live-row' &&
+            el.key === `task:${taskId}`,
+        )
+        expect(rows).toHaveLength(1)
+        return rows[0]!
+      }
+
+      const findCancelDialog = (): ReactEl | null => {
+        const dialogs = collectElements(mounted.current.tree, (el) => el.type === CancelTaskDialog)
+        expect(dialogs.length).toBeLessThanOrEqual(1)
+        return dialogs[0] ?? null
+      }
+
+      try {
+        hostMock.mockClear()
+        toastMock.mockClear()
+
+        // 1. usePanoramaLiveJobs exposes canCancel only on running workflows and never canPause.
+        const byTask = new Map(mounted.current.liveJobs.map((j) => [j.targetId, j]))
+        expect(byTask.get('wf-1')).toMatchObject({
+          kind: 'workflow',
+          state: 'running',
+          canStop: false,
+          canCancel: true,
+          canResume: false,
+        })
+        expect('canPause' in byTask.get('wf-1')!).toBe(false)
+        expect(byTask.get('wf-wait')).toMatchObject({
+          kind: 'workflow',
+          state: 'needs-you',
+          canStop: false,
+          canCancel: false,
+          canResume: false,
+        })
+        expect(byTask.get('wf-err')).toMatchObject({
+          kind: 'workflow',
+          state: 'paused',
+          canStop: false,
+          canCancel: false,
+          canResume: false,
+        })
+
+        // 2. Running workflow renders destructive-tint Cancel with aria-label and never Pause/Stop.
+        const wf1Row = findWorkflowRow('wf-1')
+        const wf1CancelBtns = collectElements(
+          wf1Row,
+          (el) => el.props.children === 'workbench.panorama.live.cancel',
+        )
+        expect(wf1CancelBtns).toHaveLength(1)
+        expect(wf1CancelBtns[0]!.props.variant).toBe('destructive-tint')
+        expect(wf1CancelBtns[0]!.props['aria-label']).toBe(
+          'workbench.panorama.live.cancelWorkflowAria:{"name":"Ship Auth Fix"}',
+        )
+        expect(
+          collectElements(
+            wf1Row,
+            (el) =>
+              el.props.children === 'workbench.panorama.live.pause' ||
+              el.props.children === 'workbench.panorama.live.stop',
+          ),
+        ).toHaveLength(0)
+
+        // Needs-you and errored workflows render neither Cancel nor Pause.
+        for (const nonRunningId of ['wf-wait', 'wf-err']) {
+          const row = findWorkflowRow(nonRunningId)
+          expect(
+            collectElements(
+              row,
+              (el) =>
+                el.props.children === 'workbench.panorama.live.cancel' ||
+                el.props.children === 'workbench.panorama.live.pause' ||
+                el.props.children === 'workbench.panorama.live.stop',
+            ),
+          ).toHaveLength(0)
+        }
+
+        // 3. Clicking Cancel opens CancelTaskDialog without invoking tasks.cancel immediately.
+        ;(wf1CancelBtns[0]!.props.onClick as () => void)()
+        expect(hostMock.mock.calls.filter((call) => call[0] === 'tasks.cancel')).toHaveLength(0)
+
+        const openedDialog = findCancelDialog()
+        expect(openedDialog).not.toBeNull()
+        expect(openedDialog!.props.open).toBe(true)
+        expect((openedDialog!.props.task as TaskView).id).toBe('wf-1')
+
+        // 4. Inspect rendered CancelTaskDialog: branch copy, dismiss button, destructive confirm.
+        const dialogMount = mountComponent(() =>
+          CancelTaskDialog(openedDialog!.props as Parameters<typeof CancelTaskDialog>[0]),
+        )
+        try {
+          const desc = collectElements(
+            dialogMount.current,
+            (el) => el.type === alertDialogMod.AlertDialogDescription,
+          )
+          expect(desc[0]?.props.children).toBe('menu.cancelBodyBranch')
+
+          const dismissBtns = collectElements(
+            dialogMount.current,
+            (el) => el.type === alertDialogMod.AlertDialogCancel,
+          )
+          expect(dismissBtns).toHaveLength(1)
+
+          const confirmBtns = collectElements(
+            dialogMount.current,
+            (el) => el.type === alertDialogMod.AlertDialogAction,
+          )
+          expect(confirmBtns).toHaveLength(1)
+          expect(confirmBtns[0]!.props.variant).toBe('destructive')
+
+          // Dismissing closes the dialog without cancelling the workflow.
+          ;(openedDialog!.props.onOpenChange as (open: boolean) => void)(false)
+          expect(findCancelDialog()).toBeNull()
+          expect(hostMock.mock.calls.filter((call) => call[0] === 'tasks.cancel')).toHaveLength(0)
+        } finally {
+          dialogMount.unmount()
+        }
+
+        // 5. Re-open for wf-1 and confirm; only wf-1 becomes busy while wf-2 stays actionable.
+        const wf1BtnAgain = collectElements(
+          findWorkflowRow('wf-1'),
+          (el) => el.props.children === 'workbench.panorama.live.cancel',
+        )[0]!
+        ;(wf1BtnAgain.props.onClick as () => void)()
+        const confirmDialog1 = findCancelDialog()
+        expect(confirmDialog1).not.toBeNull()
+
+        const dialogMount1 = mountComponent(() =>
+          CancelTaskDialog(confirmDialog1!.props as Parameters<typeof CancelTaskDialog>[0]),
+        )
+        try {
+          const confirmBtn1 = collectElements(
+            dialogMount1.current,
+            (el) => el.type === alertDialogMod.AlertDialogAction,
+          )[0]!
+          ;(confirmBtn1.props.onClick as () => void)()
+        } finally {
+          dialogMount1.unmount()
+        }
+
+        expect(findCancelDialog()).toBeNull()
+        expect(hostMock.mock.calls.filter((call) => call[0] === 'tasks.cancel')).toEqual([
+          ['tasks.cancel', { taskId: 'wf-1' }],
+        ])
+        expect(
+          collectElements(
+            findWorkflowRow('wf-1'),
+            (el) => el.props.children === 'workbench.panorama.live.cancel',
+          )[0]!.props.disabled,
+        ).toBe(true)
+        expect(
+          collectElements(
+            findWorkflowRow('wf-2'),
+            (el) => el.props.children === 'workbench.panorama.live.cancel',
+          )[0]!.props.disabled,
+        ).toBe(false)
+
+        // Clicking busy wf-1 again does not reopen dialog or dispatch a duplicate tasks.cancel.
+        ;(
+          collectElements(
+            findWorkflowRow('wf-1'),
+            (el) => el.props.children === 'workbench.panorama.live.cancel',
+          )[0]!.props.onClick as () => void
+        )()
+        expect(findCancelDialog()).toBeNull()
+        expect(hostMock.mock.calls.filter((call) => call[0] === 'tasks.cancel')).toHaveLength(1)
+
+        // 6. While wf-1 is in flight, wf-2 opens its own confirmation dialog (non-branch copy).
+        const wf2Btn = collectElements(
+          findWorkflowRow('wf-2'),
+          (el) => el.props.children === 'workbench.panorama.live.cancel',
+        )[0]!
+        ;(wf2Btn.props.onClick as () => void)()
+        const confirmDialog2 = findCancelDialog()
+        expect((confirmDialog2?.props.task as TaskView | undefined)?.id).toBe('wf-2')
+
+        // Stale dialog auto-dismissal: transitioning wf-2 to needs-you dismisses the dialog.
+        tasksMod.useTasksStore.getState().receive(
+          {
+            ...wfRunning2,
+            needsYou: true,
+            updatedAt: 3_000,
+          },
+          null,
+        )
+        expect(findCancelDialog()).toBeNull()
+
+        // Even when wf-2 returns to running, the dismissed stale dialog does NOT reopen.
+        tasksMod.useTasksStore.getState().receive(
+          {
+            ...wfRunning2,
+            needsYou: false,
+            updatedAt: 4_000,
+          },
+          null,
+        )
+        expect(findCancelDialog()).toBeNull()
+
+        // Confirming wf-2 now cancels wf-2 independently and updates store + toast on resolve.
+        ;(
+          collectElements(
+            findWorkflowRow('wf-2'),
+            (el) => el.props.children === 'workbench.panorama.live.cancel',
+          )[0]!.props.onClick as () => void
+        )()
+        const confirmDialog2Again = findCancelDialog()
+        expect((confirmDialog2Again?.props.task as TaskView | undefined)?.id).toBe('wf-2')
+        const dialogMount2 = mountComponent(() =>
+          CancelTaskDialog(confirmDialog2Again!.props as Parameters<typeof CancelTaskDialog>[0]),
+        )
+        try {
+          const desc2 = collectElements(
+            dialogMount2.current,
+            (el) => el.type === alertDialogMod.AlertDialogDescription,
+          )
+          expect(desc2[0]?.props.children).toBe('menu.cancelBody')
+          const confirmBtn2 = collectElements(
+            dialogMount2.current,
+            (el) => el.type === alertDialogMod.AlertDialogAction,
+          )[0]!
+          ;(confirmBtn2.props.onClick as () => void)()
+        } finally {
+          dialogMount2.unmount()
+        }
+
+        expect(hostMock.mock.calls.filter((call) => call[0] === 'tasks.cancel')).toEqual([
+          ['tasks.cancel', { taskId: 'wf-1' }],
+          ['tasks.cancel', { taskId: 'wf-2' }],
+        ])
+
+        // Rejecting wf-1 surfaces error toast and releases wf-1 busy state for retry.
+        cancelWf1.reject(new Error('Cancel failed'))
+        await flushMicrotasks()
+        expect(toastMock).toHaveBeenCalledWith('Cancel failed')
+        expect(
+          collectElements(
+            findWorkflowRow('wf-1'),
+            (el) => el.props.children === 'workbench.panorama.live.cancel',
+          )[0]!.props.disabled,
+        ).toBe(false)
+
+        // Resolving wf-2 marks it cancelled in store, removes it from live rows, and toasts.
+        cancelWf2.resolve({
+          ...wfRunning2,
+          status: 'cancelled',
+          running: false,
+          updatedAt: 5_000,
+        })
+        await flushMicrotasks()
+        expect(tasksMod.useTasksStore.getState().summaries['wf-2']?.status).toBe('cancelled')
+        expect(toastMock).toHaveBeenCalledWith(
+          'workbench.panorama.live.cancelledToast:{"name":"Refactor Router"}',
+        )
+        expect(mounted.current.liveJobs.some((j) => j.targetId === 'wf-2')).toBe(false)
+      } finally {
+        mounted.unmount()
+      }
+    })
+
+    it('rolls back failed remote archiveReports in OverviewPage, keeps the archive button, and retries failed hosts (#7150)', async () => {
+      installReactHarnessMocks()
+      const origResizeObserver = globalThis.ResizeObserver
+      class FakeResizeObserver {
+        observe(): void {}
+        unobserve(): void {}
+        disconnect(): void {}
+      }
+      globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver
+      Object.assign(window, {
+        setTimeout: globalThis.setTimeout.bind(globalThis),
+        clearTimeout: globalThis.clearTimeout.bind(globalThis),
+        setInterval: globalThis.setInterval.bind(globalThis),
+        clearInterval: globalThis.clearInterval.bind(globalThis),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      })
+
+      const hostsMod = await import('./hosts')
+      const agentInboxMod = await import('./agent-inbox')
+      const overviewUiMod = await import('@renderer/features/overview/use-overview')
+      const { default: OverviewPage } = await import('@renderer/features/overview/overview-page')
+
+      const remoteHostId = 'c'.repeat(32)
+      hostsMod.useHostsStore.setState({
+        status: {
+          self: {
+            id: 'self',
+            deviceId: 'dev-self',
+            name: 'MacBook',
+            platform: 'darwin',
+            version: '0.1.88',
+          },
+          hosts: [
+            {
+              id: remoteHostId,
+              name: 'Linux Worker',
+              platform: 'linux',
+              version: '0.1.88',
+              features: [],
+              connection: { state: 'online', relay: 'self' },
+            },
+          ],
+        } as never,
+      })
+
+      const remoteReport: import('@shared/agent-inbox').AgentInboxItem = {
+        id: 'ibx-remote-report-1',
+        sessionId: 'sess-remote-1',
+        kind: 'report',
+        renderKind: 'report',
+        title: 'Build completed on Linux Worker',
+        taskTitle: 'CI pipeline',
+        projectPath: '/work/remote-repo',
+        status: 'open',
+        unread: true,
+        createdAt: 1000,
+        updatedAt: 2000,
+      }
+
+      agentInboxMod.useAgentInboxStore.setState({
+        byId: { [remoteReport.id]: remoteReport },
+        hosts: { [remoteReport.id]: remoteHostId },
+        loadedHosts: { local: true, [remoteHostId]: true },
+        loaded: true,
+        error: null,
+        remoteErrors: {},
+      })
+      overviewUiMod.useOverviewUiStore.setState({
+        tab: 'review',
+        tabLocked: true,
+        hostFilter: remoteHostId,
+      })
+
+      let failArchive = true
+      let failList = true
+      hostAtMock.mockImplementation(async (hostId: string | null, method: string) => {
+        if (method === 'agentInbox.archiveReports' && hostId === remoteHostId) {
+          if (failArchive) throw new Error('Remote daemon unreachable')
+          return { count: 1 }
+        }
+        if (method === 'agentInbox.list' && hostId === remoteHostId) {
+          if (failList) throw new Error('Remote list failed')
+          return { items: [remoteReport] }
+        }
+        return undefined
+      })
+
+      const page = mountComponent(() => OverviewPage())
+
+      const findArchiveButton = (): ReactEl | undefined => {
+        const buttons = collectElements(
+          page.current,
+          (el) => el.props.title === 'workbench.topbar.archiveReportsHint',
+        )
+        return buttons[0]
+      }
+
+      const flushAllMicrotasks = async (): Promise<void> => {
+        for (let i = 0; i < 12; i++) await Promise.resolve()
+      }
+
+      try {
+        toastMock.mockClear()
+        hostAtMock.mockClear()
+
+        // 1. Archive button is visible for the open remote report.
+        const initialBtn = findArchiveButton()
+        expect(initialBtn).toBeDefined()
+
+        // 2. Click Archive while BOTH archiveReports and follow-up list fail.
+        ;(initialBtn!.props.onClick as () => void)()
+        await flushAllMicrotasks()
+
+        // Record is rolled back to open (NOT stuck as done), and the Archive button stays visible.
+        const storedAfterFail = agentInboxMod.useAgentInboxStore.getState().byId[remoteReport.id]
+        expect(storedAfterFail).toBe(remoteReport)
+        expect(storedAfterFail?.status).toBe('open')
+        expect(storedAfterFail?.done).toBeUndefined()
+        expect(findArchiveButton()).toBeDefined()
+        expect(findArchiveButton()!.props.disabled).toBe(false)
+
+        // Warning toast names the failed host, includes the error detail, and exposes a Retry action.
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        const [title, action, options] = toastMock.mock.calls[0] as [
+          string,
+          { label: string; onClick: () => void } | undefined,
+          { tone?: string; description?: string } | undefined,
+        ]
+        expect(title).toBe('workbench.topbar.archiveReportsFailedHostToast:{"host":"Linux Worker"}')
+        expect(options).toEqual({
+          tone: 'warning',
+          description: 'Remote daemon unreachable',
+        })
+        expect(action?.label).toBe('inbox.retry')
+        expect(typeof action?.onClick).toBe('function')
+
+        // 3. Clicking Retry once the remote host recovers archives the report cleanly.
+        failArchive = false
+        failList = false
+        toastMock.mockClear()
+        hostAtMock.mockClear()
+
+        action!.onClick()
+        await flushAllMicrotasks()
+
+        expect(
+          hostAtMock.mock.calls.filter((call) => call[1] === 'agentInbox.archiveReports'),
+        ).toEqual([[remoteHostId, 'agentInbox.archiveReports', {}]])
+        expect(agentInboxMod.useAgentInboxStore.getState().byId[remoteReport.id]?.status).toBe(
+          'done',
+        )
+        expect(findArchiveButton()).toBeUndefined()
+        expect(toastMock).toHaveBeenCalledWith('workbench.topbar.archivedReportsToast:{"count":1}')
+
+        // 4. Multi-host partial failure: local succeeds while remote fails -> partial warning toast
+        //    reports the failed host, keeps remote open, and Retry targets only the failed host.
+        const localReport2: import('@shared/agent-inbox').AgentInboxItem = {
+          ...remoteReport,
+          id: 'ibx-local-report-2',
+          sessionId: 'sess-local-2',
+          projectPath: '/work/local-repo',
+          title: 'Local report',
+        }
+        const remoteReport2: import('@shared/agent-inbox').AgentInboxItem = {
+          ...remoteReport,
+          id: 'ibx-remote-report-2',
+          sessionId: 'sess-remote-2',
+          title: 'Remote report 2',
+        }
+        agentInboxMod.useAgentInboxStore.setState({
+          byId: {
+            [localReport2.id]: localReport2,
+            [remoteReport2.id]: remoteReport2,
+          },
+          hosts: {
+            [localReport2.id]: null,
+            [remoteReport2.id]: remoteHostId,
+          },
+          loadedHosts: { local: true, [remoteHostId]: true },
+          loaded: true,
+          error: null,
+          remoteErrors: {},
+        })
+        overviewUiMod.useOverviewUiStore.setState({
+          tab: 'review',
+          tabLocked: true,
+          hostFilter: null,
+        })
+
+        let failPartialRemote = true
+        hostAtMock.mockImplementation(async (hostId: string | null, method: string) => {
+          if (method === 'agentInbox.archiveReports') {
+            if (hostId === null) return { count: 1 }
+            if (hostId === remoteHostId) {
+              if (failPartialRemote) throw new Error('Timed out')
+              return { count: 1 }
+            }
+          }
+          if (method === 'agentInbox.list' && hostId === remoteHostId) {
+            throw new Error('Offline')
+          }
+          return undefined
+        })
+        toastMock.mockClear()
+        hostAtMock.mockClear()
+
+        const partialBtn = findArchiveButton()
+        expect(partialBtn).toBeDefined()
+        ;(partialBtn!.props.onClick as () => void)()
+        await flushAllMicrotasks()
+
+        expect(agentInboxMod.useAgentInboxStore.getState().byId[localReport2.id]?.status).toBe(
+          'done',
+        )
+        expect(agentInboxMod.useAgentInboxStore.getState().byId[remoteReport2.id]).toBe(
+          remoteReport2,
+        )
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        const [partialTitle, partialAction, partialOpts] = toastMock.mock.calls[0] as [
+          string,
+          { label: string; onClick: () => void } | undefined,
+          { tone?: string; description?: string } | undefined,
+        ]
+        expect(partialTitle).toBe(
+          'workbench.topbar.archiveReportsPartialHostToast:{"count":1,"host":"Linux Worker"}',
+        )
+        expect(partialOpts).toEqual({ tone: 'warning', description: 'Timed out' })
+        expect(partialAction?.label).toBe('inbox.retry')
+
+        failPartialRemote = false
+        toastMock.mockClear()
+        hostAtMock.mockClear()
+
+        partialAction!.onClick()
+        await flushAllMicrotasks()
+
+        expect(
+          hostAtMock.mock.calls.filter((call) => call[1] === 'agentInbox.archiveReports'),
+        ).toEqual([[remoteHostId, 'agentInbox.archiveReports', {}]])
+        expect(agentInboxMod.useAgentInboxStore.getState().byId[remoteReport2.id]?.status).toBe(
+          'done',
+        )
+        expect(toastMock).toHaveBeenCalledWith('workbench.topbar.archivedReportsToast:{"count":1}')
+      } finally {
+        page.unmount()
+        globalThis.ResizeObserver = origResizeObserver
+      }
+    })
+
+    it('preserves non-recommended decision selection from thread card into enlarged compare view and syncs back on close/switch (#7103)', async () => {
+      installReactHarnessMocks()
+      const origAddEventListener = window.addEventListener
+      const origRemoveEventListener = window.removeEventListener
+      Object.assign(window, {
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      })
+
+      try {
+        const { DecisionFullCard, DecisionThreadCard } =
+          await import('@renderer/features/session/decision/decision-card')
+        const { DecisionCompareStage } =
+          await import('@renderer/features/session/decision/decision-preview')
+        const selectionMod = await import('@renderer/stores/decision-selection')
+        const threadsMod = await import('@renderer/stores/threads')
+        const overviewUiMod = await import('@renderer/features/overview/use-overview')
+        const viewMod = await import('@renderer/stores/view')
+
+        const renderThreadCard = (
+          DecisionThreadCard as unknown as {
+            type?: (props: {
+              sessionId: string
+              entryId: string
+              agentName: string
+              onEnlarge?: (entry: import('@shared/thread').DecisionEntry) => void
+            }) => unknown
+          }
+        ).type!
+
+        const IMG_A = 'a'.repeat(64)
+        const IMG_B = 'b'.repeat(64)
+        const IMG_C = 'c'.repeat(64)
+
+        const makeDecisionEntry = (
+          id: string,
+          opts: {
+            version?: number
+            recommendedA?: boolean
+            includeC?: boolean
+            status?: import('@shared/decision').DecisionStatus
+            answer?: import('@shared/decision').DecisionAnswer | null
+            history?: import('@shared/decision').DecisionSnapshot[]
+          } = {},
+        ): import('@shared/thread').DecisionEntry => {
+          const options: import('@shared/decision').DecisionOption[] = [
+            {
+              id: 'A',
+              label: 'Option A',
+              summary: 'Summary A',
+              then: 'Apply A',
+              ...(opts.recommendedA ? { recommended: true as const } : {}),
+              preview: {
+                kind: 'image',
+                blob: IMG_A,
+                mimeType: 'image/png',
+                width: 200,
+                height: 120,
+              },
+            },
+            {
+              id: 'B',
+              label: 'Option B',
+              summary: 'Summary B',
+              then: 'Apply B',
+              preview: {
+                kind: 'image',
+                blob: IMG_B,
+                mimeType: 'image/png',
+                width: 200,
+                height: 120,
+              },
+            },
+            ...(opts.includeC
+              ? [
+                  {
+                    id: 'C',
+                    label: 'Option C',
+                    summary: 'Summary C',
+                    then: 'Apply C',
+                    preview: {
+                      kind: 'image' as const,
+                      blob: IMG_C,
+                      mimeType: 'image/png',
+                      width: 200,
+                      height: 120,
+                    },
+                  },
+                ]
+              : []),
+          ]
+          return {
+            kind: 'decision',
+            id,
+            format: 1,
+            version: opts.version ?? 1,
+            title: 'Choose layout',
+            context: 'Compare the visual options.',
+            options,
+            compare: 'swipe',
+            blocking: true,
+            status: opts.status ?? 'waiting',
+            answer: opts.answer ?? null,
+            fallbackMarkdown: '',
+            after: null,
+            at: 1000,
+            ...(opts.history ? { history: opts.history } : {}),
+          }
+        }
+
+        const seedThreadEntry = (
+          sessionId: string,
+          entry: import('@shared/thread').DecisionEntry,
+        ) => {
+          threadsMod.useThreadsStore.setState((s) => ({
+            replicas: {
+              ...s.replicas,
+              [sessionId]: {
+                status: 'ready',
+                seq: 1,
+                state: {
+                  session: { id: sessionId } as never,
+                  byId: { [entry.id]: entry },
+                  order: [entry.id],
+                },
+                error: null,
+                older: null,
+                loadingOlder: false,
+                olderFailure: null,
+                gap: null,
+                plan: null,
+                writingStalled: false,
+              },
+            },
+          }))
+        }
+
+        const answerCalls: unknown[] = []
+        hostMock.mockImplementation((method: string, params?: unknown) => {
+          if (method === 'decisions.answer') {
+            answerCalls.push(params)
+            return Promise.resolve({ ok: true })
+          }
+          return Promise.resolve(undefined)
+        })
+
+        const resetAll = () => {
+          selectionMod.useDecisionSelectionStore.setState({ byKey: {} })
+          overviewUiMod.useOverviewUiStore.setState({
+            tab: 'review',
+            tabLocked: false,
+            pickedOpen: null,
+            enlargedKey: null,
+          })
+          answerCalls.length = 0
+        }
+
+        const findCompareStage = (tree: unknown) =>
+          collectElements(tree, (el) => el.type === DecisionCompareStage)[0]
+        const findPrimaryButton = (tree: unknown) =>
+          collectElements(
+            tree,
+            (el) =>
+              typeof el.props.className === 'string' &&
+              el.props.className.includes('ks-dec__btn--primary'),
+          )[0]
+        const findThumbCards = (tree: unknown) =>
+          collectElements(tree, (el) => el.props.className === 'ks-dec-thread__thumb-card')
+        const findEnlargeButton = (tree: unknown) =>
+          collectElements(
+            tree,
+            (el) =>
+              el.type === 'button' &&
+              typeof el.props.className === 'string' &&
+              el.props.className.includes('ks-dec__btn--sm') &&
+              !el.props.className.includes('ks-dec__btn--primary'),
+          )[0]
+
+        // 1. Recommended A, user clicks non-recommended B thumbnail in thread card -> enlarged view
+        //    preserves B (does not reset to A) and confirming submits optionId: 'B'.
+        resetAll()
+        const entryRec = makeDecisionEntry('dec-layout', { recommendedA: true, includeC: true })
+        seedThreadEntry('sess-1', entryRec)
+
+        const threadCard = mountComponent(() =>
+          renderThreadCard({ sessionId: 'sess-1', entryId: 'dec-layout', agentName: 'Claude' }),
+        )
+        try {
+          const thumbs = findThumbCards(threadCard.current)
+          expect(thumbs).toHaveLength(3)
+          expect(thumbs[0]!.props['data-picked']).toBe(true)
+          expect(thumbs[1]!.props['data-picked']).toBe(false)
+
+          // Click thumbnail B: selects B and opens Overview enlarged compare without submitting.
+          ;(thumbs[1]!.props.onClick as () => void)()
+          expect(answerCalls).toEqual([])
+          expect(overviewUiMod.useOverviewUiStore.getState().enlargedKey).toBe('sess-1:dec-layout')
+          expect(viewMod.useViewStore.getState().main.kind).toBe('overview')
+        } finally {
+          threadCard.unmount()
+        }
+
+        const enlargedCard = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-1',
+            entry: entryRec,
+            agentName: 'Claude',
+            enlarged: true,
+            onCloseEnlarge: () => overviewUiMod.useOverviewUiStore.getState().setEnlargedKey(null),
+          }),
+        )
+        try {
+          const stage = findCompareStage(enlargedCard.current)
+          expect(stage?.props.selectedId).toBe('B')
+          const primary = findPrimaryButton(enlargedCard.current)
+          expect(primary?.props.disabled).toBe(false)
+          const primaryLabel = collectElements(primary, (el) => el.type === 'span')[0]
+          expect(primaryLabel?.props.children).toBe('decision.pickLetterAndGo:{"letter":"B"}')
+
+          // Confirm directly from enlarged view -> submits B, NOT recommended A.
+          ;(primary!.props.onClick as () => void)()
+          await Promise.resolve()
+          await Promise.resolve()
+          expect(answerCalls).toEqual([
+            { sessionId: 'sess-1', entryId: 'dec-layout', kind: 'pick', optionId: 'B' },
+          ])
+        } finally {
+          enlargedCard.unmount()
+        }
+
+        // After undoing back to waiting at the same version, B remains selected.
+        const enlargedAfterUndo = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-1',
+            entry: entryRec,
+            agentName: 'Claude',
+            enlarged: true,
+          }),
+        )
+        try {
+          expect(findCompareStage(enlargedAfterUndo.current)?.props.selectedId).toBe('B')
+        } finally {
+          enlargedAfterUndo.unmount()
+        }
+
+        // 2. Switching option inside enlarged view syncs cleanly back to embedded Overview card and
+        //    session thread card after closing enlarged view, and embedded -> enlarged also preserves.
+        resetAll()
+        seedThreadEntry('sess-1', entryRec)
+
+        const embeddedCard1 = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-1',
+            entry: entryRec,
+            agentName: 'Claude',
+            embedded: true,
+            onEnlarge: () =>
+              overviewUiMod.useOverviewUiStore.getState().setEnlargedKey('sess-1:dec-layout'),
+          }),
+        )
+        try {
+          // Pick B in embedded Overview card.
+          const stage = findCompareStage(embeddedCard1.current)
+          expect(stage?.props.selectedId).toBe('A')
+          ;(stage!.props.onSelect as (id: string) => void)('B')
+          expect(findCompareStage(embeddedCard1.current)?.props.selectedId).toBe('B')
+        } finally {
+          embeddedCard1.unmount()
+        }
+
+        const enlargedCard2 = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-1',
+            entry: entryRec,
+            agentName: 'Claude',
+            enlarged: true,
+            onCloseEnlarge: () => overviewUiMod.useOverviewUiStore.getState().setEnlargedKey(null),
+          }),
+        )
+        try {
+          // Enlarged view preserves B from embedded card, then user switches to C and closes.
+          const stage = findCompareStage(enlargedCard2.current)
+          expect(stage?.props.selectedId).toBe('B')
+          ;(stage!.props.onSelect as (id: string) => void)('C')
+          expect(findCompareStage(enlargedCard2.current)?.props.selectedId).toBe('C')
+        } finally {
+          enlargedCard2.unmount()
+        }
+
+        // Both re-mounted embedded Overview card and session thread card sync to C.
+        const embeddedCard2 = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-1',
+            entry: entryRec,
+            agentName: 'Claude',
+            embedded: true,
+          }),
+        )
+        const threadCardAfter = mountComponent(() =>
+          renderThreadCard({ sessionId: 'sess-1', entryId: 'dec-layout', agentName: 'Claude' }),
+        )
+        try {
+          expect(findCompareStage(embeddedCard2.current)?.props.selectedId).toBe('C')
+          const thumbs = findThumbCards(threadCardAfter.current)
+          expect(thumbs[2]!.props['data-picked']).toBe(true)
+          expect(thumbs[0]!.props['data-picked']).toBe(false)
+        } finally {
+          embeddedCard2.unmount()
+          threadCardAfter.unmount()
+        }
+
+        // 3. Without any recommended option: clicking "Enlarge to compare" directly keeps selection
+        //    empty & primary disabled; clicking B thumbnail selects B & enables primary submit.
+        resetAll()
+        const entryNoRec = makeDecisionEntry('dec-norec', { recommendedA: false })
+        seedThreadEntry('sess-2', entryNoRec)
+
+        const threadNoRec = mountComponent(() =>
+          renderThreadCard({ sessionId: 'sess-2', entryId: 'dec-norec', agentName: 'Claude' }),
+        )
+        try {
+          ;(findEnlargeButton(threadNoRec.current)!.props.onClick as () => void)()
+        } finally {
+          threadNoRec.unmount()
+        }
+
+        const enlargedNoRecUnpicked = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-2',
+            entry: entryNoRec,
+            agentName: 'Claude',
+            enlarged: true,
+          }),
+        )
+        try {
+          expect(findCompareStage(enlargedNoRecUnpicked.current)?.props.selectedId).toBeNull()
+          expect(findPrimaryButton(enlargedNoRecUnpicked.current)?.props.disabled).toBe(true)
+        } finally {
+          enlargedNoRecUnpicked.unmount()
+        }
+
+        const threadNoRecPickB = mountComponent(() =>
+          renderThreadCard({ sessionId: 'sess-2', entryId: 'dec-norec', agentName: 'Claude' }),
+        )
+        try {
+          const thumbs = findThumbCards(threadNoRecPickB.current)
+          ;(thumbs[1]!.props.onClick as () => void)()
+        } finally {
+          threadNoRecPickB.unmount()
+        }
+
+        const enlargedNoRecPicked = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-2',
+            entry: entryNoRec,
+            agentName: 'Claude',
+            enlarged: true,
+          }),
+        )
+        try {
+          expect(findCompareStage(enlargedNoRecPicked.current)?.props.selectedId).toBe('B')
+          const primary = findPrimaryButton(enlargedNoRecPicked.current)
+          expect(primary?.props.disabled).toBe(false)
+          ;(primary!.props.onClick as () => void)()
+          await Promise.resolve()
+          await Promise.resolve()
+          expect(answerCalls).toEqual([
+            { sessionId: 'sess-2', entryId: 'dec-norec', kind: 'pick', optionId: 'B' },
+          ])
+        } finally {
+          enlargedNoRecPicked.unmount()
+        }
+
+        // 4. Isolation across sessions with the same entryId, and version bump (v1 -> v2) reset.
+        resetAll()
+        const sharedIdEntryV1 = makeDecisionEntry('same-id', { version: 1, recommendedA: true })
+        const sharedIdEntryV2 = makeDecisionEntry('same-id', {
+          version: 2,
+          recommendedA: true,
+          history: [
+            {
+              version: 1,
+              title: sharedIdEntryV1.title,
+              context: sharedIdEntryV1.context,
+              options: sharedIdEntryV1.options,
+              compare: sharedIdEntryV1.compare,
+              status: 'withdrawn',
+              answer: null,
+              fallbackMarkdown: '',
+              at: 900,
+            },
+          ],
+        })
+        selectionMod.selectDecisionOption('sess-a', 'same-id', 1, 'B')
+
+        const sessBCard = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-b',
+            entry: sharedIdEntryV1,
+            agentName: 'Claude',
+            enlarged: true,
+          }),
+        )
+        const sessAV2Card = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-a',
+            entry: sharedIdEntryV2,
+            agentName: 'Claude',
+            enlarged: true,
+          }),
+        )
+        try {
+          // Different session with same entryId stays on its own default (A).
+          expect(findCompareStage(sessBCard.current)?.props.selectedId).toBe('A')
+          // Version bump on sess-a does not leak v1's selection 'B' into v2; defaults cleanly to A.
+          expect(findCompareStage(sessAV2Card.current)?.props.selectedId).toBe('A')
+
+          // Picking B on v2, switching to view historical v1, then returning to v2 preserves B.
+          ;(findCompareStage(sessAV2Card.current)!.props.onSelect as (id: string) => void)('B')
+          expect(findCompareStage(sessAV2Card.current)?.props.selectedId).toBe('B')
+          const versionBtns = collectElements(
+            sessAV2Card.current,
+            (el) => el.props.className === 'ks-dec__version-btn',
+          )
+          expect(versionBtns).toHaveLength(2)
+          ;(versionBtns[0]!.props.onClick as () => void)()
+          ;(versionBtns[1]!.props.onClick as () => void)()
+          expect(findCompareStage(sessAV2Card.current)?.props.selectedId).toBe('B')
+        } finally {
+          sessBCard.unmount()
+          sessAV2Card.unmount()
+        }
+      } finally {
+        Object.assign(window, {
+          addEventListener: origAddEventListener,
+          removeEventListener: origRemoveEventListener,
+        })
+      }
+    })
+  })
+
+  describe('agentInbox bulk archiveReports rollback and failure reporting (#7150)', () => {
+    const REMOTE_HOST = 'd'.repeat(32)
+
+    const makeReport = (
+      id: string,
+      overrides: Partial<import('@shared/agent-inbox').AgentInboxItem> = {},
+    ): import('@shared/agent-inbox').AgentInboxItem => ({
+      id,
+      sessionId: `sess-${id}`,
+      kind: 'report',
+      renderKind: 'report',
+      title: `Report ${id}`,
+      taskTitle: 'Task',
+      projectPath: '/work/repo',
+      status: 'open',
+      unread: true,
+      createdAt: 1000,
+      updatedAt: 2000,
+      ...overrides,
+    })
+
+    it('rolls back remote reports when archiveReports and follow-up list both fail, while preserving live updates and succeeded hosts', async () => {
+      const agentInboxMod = await import('./agent-inbox')
+
+      const localReport = makeReport('rep-local')
+      const remoteA = makeReport('rep-remote-a')
+      const remoteB = makeReport('rep-remote-b')
+      const remoteC = makeReport('rep-remote-c')
+
+      agentInboxMod.useAgentInboxStore.setState({
+        byId: {
+          [localReport.id]: localReport,
+          [remoteA.id]: remoteA,
+          [remoteB.id]: remoteB,
+          [remoteC.id]: remoteC,
+        },
+        hosts: {
+          [localReport.id]: null,
+          [remoteA.id]: REMOTE_HOST,
+          [remoteB.id]: REMOTE_HOST,
+          [remoteC.id]: REMOTE_HOST,
+        },
+        loadedHosts: { local: true, [REMOTE_HOST]: true },
+        loaded: true,
+        error: null,
+        remoteErrors: {},
+      })
+
+      const remoteArchiveDeferred = deferred<{ count: number }>()
+      hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+        if (method === 'agentInbox.archiveReports') {
+          if (hostId === null) return Promise.resolve({ count: 1 })
+          if (hostId === REMOTE_HOST) return remoteArchiveDeferred.promise
+        }
+        if (method === 'agentInbox.list' && hostId === REMOTE_HOST) {
+          return Promise.reject(new Error('Refresh also failed'))
+        }
+        return Promise.resolve({ items: [] })
+      })
+
+      const archivePromise = agentInboxMod.useAgentInboxStore.getState().archiveReports()
+
+      // While remote archive is in flight, remoteB gets a newer live update and remoteC is deleted.
+      const newerRemoteB: import('@shared/agent-inbox').AgentInboxItem = {
+        ...remoteB,
+        title: 'Updated mid-flight',
+        updatedAt: 9_000,
+      }
+      agentInboxMod.useAgentInboxStore.getState().receive({ item: newerRemoteB }, REMOTE_HOST)
+      agentInboxMod.useAgentInboxStore.getState().receive({ removedId: remoteC.id }, REMOTE_HOST)
+
+      remoteArchiveDeferred.reject(new Error('Host disconnected'))
+      const result = await archivePromise
+
+      expect(result).toEqual({
+        status: 'partial',
+        archived: 1,
+        succeededHosts: [null],
+        failedHosts: [
+          {
+            hostId: REMOTE_HOST,
+            error: 'Host disconnected',
+            reloadFailed: true,
+            rolledBackCount: 1,
+          },
+        ],
+      })
+
+      const stateAfter = agentInboxMod.useAgentInboxStore.getState()
+      // Succeeded local host stays done.
+      expect(stateAfter.byId[localReport.id]?.status).toBe('done')
+      // Untouched failed remote report rolls back to original open record.
+      expect(stateAfter.byId[remoteA.id]).toBe(remoteA)
+      expect(stateAfter.byId[remoteA.id]?.status).toBe('open')
+      // Newer live update is preserved; deleted report stays deleted.
+      expect(stateAfter.byId[remoteB.id]).toBe(newerRemoteB)
+      expect(stateAfter.byId[remoteC.id]).toBeUndefined()
+      expect(stateAfter.remoteErrors[REMOTE_HOST]).toBe('Refresh also failed')
+
+      // Retrying strictly for the failed host succeeds without re-archiving local host.
+      hostAtMock.mockClear()
+      hostAtMock.mockImplementation(async (hostId: string | null, method: string) => {
+        if (method === 'agentInbox.archiveReports' && hostId === REMOTE_HOST) {
+          return { count: 2 }
+        }
+        return { items: [] }
+      })
+
+      const retryResult = await agentInboxMod.useAgentInboxStore
+        .getState()
+        .archiveReports({ hostIds: [REMOTE_HOST] })
+
+      expect(retryResult).toEqual({
+        status: 'ok',
+        archived: 2,
+        succeededHosts: [REMOTE_HOST],
+        failedHosts: [],
+      })
+      expect(
+        hostAtMock.mock.calls.filter((call) => call[1] === 'agentInbox.archiveReports'),
+      ).toEqual([[REMOTE_HOST, 'agentInbox.archiveReports', {}]])
+      expect(agentInboxMod.useAgentInboxStore.getState().byId[remoteA.id]?.status).toBe('done')
+      expect(agentInboxMod.useAgentInboxStore.getState().byId[remoteB.id]?.status).toBe('done')
+    })
+
+    it('preserves server truth when archiveReports fails but follow-up list succeeds, and rolls back when list returns unknown_method', async () => {
+      const agentInboxMod = await import('./agent-inbox')
+
+      const remoteReport = makeReport('rep-remote-reload')
+      agentInboxMod.useAgentInboxStore.setState({
+        byId: { [remoteReport.id]: remoteReport },
+        hosts: { [remoteReport.id]: REMOTE_HOST },
+        loadedHosts: { [REMOTE_HOST]: true },
+        loaded: true,
+        error: null,
+        remoteErrors: {},
+      })
+
+      // Case 1: archiveReports fails, follow-up list succeeds returning fresh server open record.
+      const freshServerCopy: import('@shared/agent-inbox').AgentInboxItem = {
+        ...remoteReport,
+        title: 'Fresh from server',
+      }
+      hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+        if (method === 'agentInbox.archiveReports' && hostId === REMOTE_HOST) {
+          return Promise.reject(new Error('Permission denied'))
+        }
+        if (method === 'agentInbox.list' && hostId === REMOTE_HOST) {
+          return Promise.resolve({ items: [freshServerCopy] })
+        }
+        return Promise.resolve({ items: [] })
+      })
+
+      const reloadOkResult = await agentInboxMod.useAgentInboxStore
+        .getState()
+        .archiveReports({ hostId: REMOTE_HOST })
+
+      expect(reloadOkResult).toEqual({
+        status: 'failed',
+        archived: 0,
+        succeededHosts: [],
+        failedHosts: [
+          {
+            hostId: REMOTE_HOST,
+            error: 'Permission denied',
+            reloadFailed: false,
+            rolledBackCount: 0,
+          },
+        ],
+      })
+      expect(agentInboxMod.useAgentInboxStore.getState().byId[remoteReport.id]).toBe(
+        freshServerCopy,
+      )
+
+      // Case 2: archiveReports fails and older remote host returns unknown_method on list
+      // (load returns ok without rewriting items) -> still rolls back optimistic done item.
+      hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+        if (method === 'agentInbox.archiveReports' && hostId === REMOTE_HOST) {
+          return Promise.reject(
+            Object.assign(new Error('Unknown method "agentInbox.archiveReports"'), {
+              code: 'unknown_method',
+            }),
+          )
+        }
+        if (method === 'agentInbox.list' && hostId === REMOTE_HOST) {
+          return Promise.reject(
+            Object.assign(new Error('Unknown method "agentInbox.list"'), {
+              code: 'unknown_method',
+            }),
+          )
+        }
+        return Promise.resolve({ items: [] })
+      })
+
+      const unsupportedResult = await agentInboxMod.useAgentInboxStore
+        .getState()
+        .archiveReports({ hostId: REMOTE_HOST })
+
+      expect(unsupportedResult.status).toBe('failed')
+      expect(unsupportedResult.failedHosts).toHaveLength(1)
+      expect(unsupportedResult.failedHosts[0]?.rolledBackCount).toBe(1)
+      expect(agentInboxMod.useAgentInboxStore.getState().byId[remoteReport.id]).toBe(
+        freshServerCopy,
+      )
+      expect(agentInboxMod.useAgentInboxStore.getState().byId[remoteReport.id]?.status).toBe('open')
+    })
+  })
+
+  describe('swarm coordinator action draft preservation (#7175) and stale focus cleanup (#7178)', () => {
+    it('appends switch-model instruction while preserving unsent text, comments, attachments, and persisted draft (#7175)', async () => {
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const swarmModelMod = await import('@renderer/features/swarm/swarm-model')
+      const useSwarmMod = await import('@renderer/features/swarm/use-swarm')
+
+      const coordId = 'sess-swarm-coord-7175'
+      const existingText = 'Keep this unsent review note [[quote:q-1]]'
+      const existingComment: import('@renderer/features/session/composer/drafts').DraftComment = {
+        id: 'c-1',
+        entryId: 'e-1',
+        passage: 'old passage',
+        start: 0,
+        end: 11,
+        comment: 'Double check this edge case',
+      }
+      const existingAttachment: import('@shared/prompt-stash').SavedAttachment = {
+        attachment: {
+          id: 'att-1',
+          type: 'file',
+          name: 'spec.md',
+          uri: 'file:///tmp/spec.md',
+          mimeType: 'text/markdown',
+          size: 128,
+          sent: null,
+          thumb: null,
+          blob: null,
+        },
+        pixels: null,
+        scaled: null,
+      }
+      const existingQuote: import('@shared/prompt-stash').DraftQuote = {
+        id: 'q-1',
+        text: 'old passage',
+        entryId: 'e-1',
+        start: 0,
+        end: 11,
+      }
+
+      draftsMod.writeDraft(coordId, existingText)
+      draftsMod.writeDraftComments(coordId, [existingComment])
+      draftsMod.writeDraftAttachments(coordId, [existingAttachment])
+      draftsMod.writeDraftQuotes(coordId, [existingQuote])
+
+      const expectedInstruction = swarmModelMod.buildCoordinatorActionDraft(
+        'switch-model',
+        'web',
+        'gemini-4-neon',
+        'zh-CN',
+      )
+      const nextText = useSwarmMod.appendCoordinatorActionDraft(
+        coordId,
+        'switch-model',
+        { name: 'web', model: 'gemini-4-neon' },
+        'zh-CN',
+      )
+
+      const expectedMerged = `${existingText}\n\n${expectedInstruction}`
+      expect(nextText).toBe(expectedMerged)
+      expect(draftsMod.readDraft(coordId)).toBe(expectedMerged)
+      expect(draftsMod.readDraftComments(coordId)).toEqual([existingComment])
+      expect(draftsMod.readDraftAttachments(coordId)).toEqual([existingAttachment])
+      expect(draftsMod.readDraftQuotes(coordId)).toEqual([existingQuote])
+
+      // Advance past the 300 ms debounce window and verify persisted localStorage JSON.
+      vi.advanceTimersByTime(300)
+      const rawStored = localStorage.getItem(`draft:${coordId}`)
+      expect(rawStored).not.toBeNull()
+      const parsedStored = draftsMod.parseDraft(rawStored!)
+      expect(parsedStored.text).toBe(expectedMerged)
+      expect(parsedStored.comments).toEqual([existingComment])
+      expect(parsedStored.attachments).toEqual([existingAttachment])
+      expect(parsedStored.quotes).toEqual([existingQuote])
+
+      // Empty and whitespace-only drafts prefill cleanly without leading blank lines.
+      const emptyCoordId = 'sess-swarm-coord-empty-7175'
+      draftsMod.writeDraft(emptyCoordId, '   \n  ')
+      const emptyResult = useSwarmMod.appendCoordinatorActionDraft(
+        emptyCoordId,
+        'switch-model',
+        { name: 'api', model: null },
+        'en',
+      )
+      expect(emptyResult).toBe(
+        swarmModelMod.buildCoordinatorActionDraft('switch-model', 'api', null, 'en'),
+      )
+      expect(draftsMod.readDraft(emptyCoordId)).toBe(emptyResult)
+    })
+
+    it('clears persisted swarm focus when an unposted removed member disappears, and keeps focus for posted members (#7178)', async () => {
+      const swarmStoreMod = await import('@renderer/features/swarm/swarm-store')
+      const swarmId = 'swarm-store-7178'
+
+      swarmStoreMod.setSwarmFocus(swarmId, 'web')
+      expect(swarmStoreMod.useSwarmUiStore.getState().focusBySwarm[swarmId]).toBe('web')
+
+      // Unposted killed web disappears from visible lane agents -> store resets to null (Everyone).
+      const cleared = swarmStoreMod.reconcileSwarmFocus(
+        swarmId,
+        [{ id: 'coordinator' }, { id: 'api' }],
+        [
+          { from: 'coordinator', to: 'web' },
+          { from: 'api', to: 'coordinator' },
+        ],
+      )
+      expect(cleared).toBeNull()
+      expect(swarmStoreMod.useSwarmUiStore.getState().focusBySwarm[swarmId]).toBeNull()
+
+      // Posted killed web stays in lane agents -> focus is preserved.
+      swarmStoreMod.setSwarmFocus(swarmId, 'web')
+      const kept = swarmStoreMod.reconcileSwarmFocus(
+        swarmId,
+        [{ id: 'coordinator' }, { id: 'api' }, { id: 'web' }],
+        [{ from: 'web', to: 'coordinator' }],
+      )
+      expect(kept).toBe('web')
+      expect(swarmStoreMod.useSwarmUiStore.getState().focusBySwarm[swarmId]).toBe('web')
+
+      // Focusing "you" stays valid while any message addresses "you".
+      swarmStoreMod.setSwarmFocus(swarmId, 'you')
+      expect(
+        swarmStoreMod.reconcileSwarmFocus(
+          swarmId,
+          [{ id: 'coordinator' }, { id: 'api' }],
+          [{ from: 'api', to: 'you' }],
+        ),
+      ).toBe('you')
+      expect(swarmStoreMod.useSwarmUiStore.getState().focusBySwarm[swarmId]).toBe('you')
+    })
+  })
+
+  describe('split-pane history swap, retained terminal open, dock move, and tab order (#7164-#7167)', () => {
+    const PROJECT = '/tmp/project-split-terminal'
+    const SPLIT_SIZE = { width: 1400, height: 900 }
+
+    const makeTerminal = (
+      id: string,
+      sessionId: string,
+      createdAt: number,
+    ): import('./terminals').TerminalState => ({
+      id,
+      projectPath: PROJECT,
+      sessionId,
+      shell: 'zsh',
+      title: id,
+      createdAt,
+      busy: false,
+      exitCode: null,
+      owner: null,
+      agentAllowed: false,
+      control: { kind: 'idle' },
+      waiting: null,
+      waitingSource: null,
+      name: null,
+      namedBy: null,
+      localUrl: null,
+      activity: false,
+      stale: false,
+    })
+
+    const stubWideWindow = () => {
+      vi.stubGlobal('window', {
+        innerWidth: 1600,
+        innerHeight: 1000,
+        matchMedia: vi.fn(() => ({
+          matches: false,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        })),
+      })
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+
+    it('restores swapped split panes and recorded focus on Back, Back menu goTo, and Forward (#7164)', async () => {
+      const [viewMod, layoutMod] = await Promise.all([
+        import('./view'),
+        import('@renderer/features/split/layout'),
+      ])
+      const alwaysShow = () => true
+
+      const resetTwoPaneSplit = (focusedSession: 'A' | 'B') => {
+        const initial = layoutMod.createLayout({
+          kind: 'session',
+          sessionId: 'A',
+          projectPath: PROJECT,
+        })
+        const split = layoutMod.openBeside(
+          initial,
+          { kind: 'session', sessionId: 'B', projectPath: PROJECT },
+          'right',
+          SPLIT_SIZE,
+        )!
+        const [paneLeft, paneRight] = layoutMod.allPanes(split)
+        const withFocus = layoutMod.focusPane(
+          split,
+          focusedSession === 'A' ? paneLeft!.id : paneRight!.id,
+        )
+        viewMod.restoreLayout(withFocus)
+        viewMod.useViewStore.setState({
+          history: { back: [], forward: [] },
+          settings: { open: false, section: null, item: null, row: null },
+        })
+        return { paneLeft: paneLeft!.id, paneRight: paneRight!.id }
+      }
+
+      // 1. Start Left A / Right B with focus on A; drag A onto B center to swap -> Left B / Right A (focus A).
+      const { paneLeft, paneRight } = resetTwoPaneSplit('A')
+      viewMod.dropViewAt(
+        { kind: 'session', sessionId: 'A', projectPath: PROJECT },
+        { paneId: paneRight, side: 'center' },
+        SPLIT_SIZE,
+      )
+      const afterSwap = viewMod.useViewStore.getState()
+      expect(layoutMod.allPanes(afterSwap.layout).map((p) => p.view)).toEqual([
+        { kind: 'session', sessionId: 'B', projectPath: PROJECT },
+        { kind: 'session', sessionId: 'A', projectPath: PROJECT },
+      ])
+      expect(afterSwap.layout.focus).toBe(paneRight)
+      expect(afterSwap.history.back.at(-1)?.place).toEqual({ kind: 'session', sessionId: 'A' })
+
+      // Back restores Left A / Right B and focuses A (not B).
+      viewMod.goBack(alwaysShow)
+      const afterBack = viewMod.useViewStore.getState()
+      expect(layoutMod.allPanes(afterBack.layout).map((p) => p.view)).toEqual([
+        { kind: 'session', sessionId: 'A', projectPath: PROJECT },
+        { kind: 'session', sessionId: 'B', projectPath: PROJECT },
+      ])
+      expect(afterBack.layout.focus).toBe(paneLeft)
+      expect(afterBack.main).toEqual({ kind: 'session', sessionId: 'A' })
+
+      // Forward re-applies the swap cleanly.
+      viewMod.goForward(alwaysShow)
+      const afterForward = viewMod.useViewStore.getState()
+      expect(layoutMod.allPanes(afterForward.layout).map((p) => p.view)).toEqual([
+        { kind: 'session', sessionId: 'B', projectPath: PROJECT },
+        { kind: 'session', sessionId: 'A', projectPath: PROJECT },
+      ])
+      expect(afterForward.layout.focus).toBe(paneRight)
+
+      // Selecting the step directly from the Back menu via goTo also restores layout and focus A.
+      const backStep = viewMod.useViewStore.getState().history.back.at(-1)!
+      expect(viewMod.goTo('back', backStep, alwaysShow)).toBe(true)
+      const afterMenuJump = viewMod.useViewStore.getState()
+      expect(layoutMod.allPanes(afterMenuJump.layout).map((p) => p.view)).toEqual([
+        { kind: 'session', sessionId: 'A', projectPath: PROJECT },
+        { kind: 'session', sessionId: 'B', projectPath: PROJECT },
+      ])
+      expect(afterMenuJump.layout.focus).toBe(paneLeft)
+      expect(afterMenuJump.main).toEqual({ kind: 'session', sessionId: 'A' })
+
+      // 2. Focus originally on B before dragging A onto B: Back restores Left A / Right B with focus on B.
+      const focusB = resetTwoPaneSplit('B')
+      viewMod.dropViewAt(
+        { kind: 'session', sessionId: 'A', projectPath: PROJECT },
+        { paneId: focusB.paneRight, side: 'center' },
+        SPLIT_SIZE,
+      )
+      expect(viewMod.useViewStore.getState().history.back.at(-1)?.place).toEqual({
+        kind: 'session',
+        sessionId: 'B',
+      })
+      viewMod.goBack(alwaysShow)
+      expect(layoutMod.allPanes(viewMod.useViewStore.getState().layout).map((p) => p.view)).toEqual(
+        [
+          { kind: 'session', sessionId: 'A', projectPath: PROJECT },
+          { kind: 'session', sessionId: 'B', projectPath: PROJECT },
+        ],
+      )
+      expect(viewMod.useViewStore.getState().layout.focus).toBe(focusB.paneRight)
+      expect(viewMod.useViewStore.getState().main).toEqual({ kind: 'session', sessionId: 'B' })
+
+      // 3. Replacing A with external session C still restores A on Back.
+      const ext = resetTwoPaneSplit('A')
+      viewMod.dropViewAt(
+        { kind: 'session', sessionId: 'C', projectPath: PROJECT },
+        { paneId: ext.paneLeft, side: 'center' },
+        SPLIT_SIZE,
+      )
+      viewMod.goBack(alwaysShow)
+      expect(layoutMod.allPanes(viewMod.useViewStore.getState().layout).map((p) => p.view)).toEqual(
+        [
+          { kind: 'session', sessionId: 'A', projectPath: PROJECT },
+          { kind: 'session', sessionId: 'B', projectPath: PROJECT },
+        ],
+      )
+      expect(viewMod.useViewStore.getState().layout.focus).toBe(ext.paneLeft)
+
+      // 4. Duplicate outside restoration scope: when A is already shown in a third pane outside
+      //    the step's panes, Back skips creating duplicate sessions and redirects focus to A's pane.
+      const baseThree = layoutMod.createLayout({
+        kind: 'session',
+        sessionId: 'B',
+        projectPath: PROJECT,
+      })
+      const two = layoutMod.openBeside(
+        baseThree,
+        { kind: 'session', sessionId: 'C', projectPath: PROJECT },
+        'right',
+        SPLIT_SIZE,
+      )!
+      const three = layoutMod.openBeside(
+        two,
+        { kind: 'session', sessionId: 'A', projectPath: PROJECT },
+        'right',
+        SPLIT_SIZE,
+      )!
+      const [p1, p2, p3] = layoutMod.allPanes(three)
+      viewMod.restoreLayout(layoutMod.focusPane(three, p2!.id))
+      viewMod.useViewStore.setState({
+        history: {
+          back: [
+            {
+              page: null,
+              panes: [
+                { id: p1!.id, view: { kind: 'session', sessionId: 'A', projectPath: PROJECT } },
+                { id: p2!.id, view: { kind: 'session', sessionId: 'B', projectPath: PROJECT } },
+              ],
+              focus: p1!.id,
+              place: { kind: 'session', sessionId: 'A' },
+              at: 1,
+            },
+          ],
+          forward: [],
+        },
+      })
+      viewMod.goBack(alwaysShow)
+      const afterConflict = viewMod.useViewStore.getState()
+      expect(layoutMod.allPanes(afterConflict.layout).map((p) => p.view)).toEqual([
+        { kind: 'session', sessionId: 'B', projectPath: PROJECT },
+        { kind: 'session', sessionId: 'C', projectPath: PROJECT },
+        { kind: 'session', sessionId: 'A', projectPath: PROJECT },
+      ])
+      expect(afterConflict.layout.focus).toBe(p3!.id)
+      expect(afterConflict.main).toEqual({ kind: 'session', sessionId: 'A' })
+
+      // 5. Closing one of the swapped panes after swap still restores the recorded focused session.
+      const closedCase = resetTwoPaneSplit('A')
+      viewMod.dropViewAt(
+        { kind: 'session', sessionId: 'A', projectPath: PROJECT },
+        { paneId: closedCase.paneRight, side: 'center' },
+        SPLIT_SIZE,
+      )
+      viewMod.closeLayoutSession('A')
+      viewMod.goBack(alwaysShow)
+      const afterClosedBack = viewMod.useViewStore.getState()
+      expect(layoutMod.allPanes(afterClosedBack.layout)).toHaveLength(1)
+      expect(afterClosedBack.main).toEqual({ kind: 'session', sessionId: 'A' })
+    })
+
+    it('creates a terminal on first explicit open for split session B while session A retains a side panel (#7165)', async () => {
+      stubWideWindow()
+      const [viewMod, termsMod, layoutMod] = await Promise.all([
+        import('./view'),
+        import('./terminals'),
+        import('@renderer/features/split/layout'),
+      ])
+
+      const createdInfo = makeTerminal('term-b-1', 'B', 1_000)
+      terminalsMock.mockReset()
+      terminalsMock.mockImplementation((method: string, params: { sessionId?: string }) => {
+        if (method === 'terminals.create') {
+          return Promise.resolve({ ...createdInfo, sessionId: params.sessionId ?? null })
+        }
+        return Promise.resolve([])
+      })
+
+      const resetSplitWithRetained = (retainedKind: 'files' | 'terminal') => {
+        termsMod.useTerminalsStore.setState({
+          byId: {},
+          active: {},
+          order: {},
+          split: {},
+          focusedSide: {},
+          focusing: null,
+          errors: {},
+          controls: {},
+        })
+        viewMod.clearTerminalOpenRequest('A')
+        viewMod.clearTerminalOpenRequest('B')
+        const single = layoutMod.createLayout({
+          kind: 'session',
+          sessionId: 'A',
+          projectPath: PROJECT,
+        })
+        viewMod.restoreLayout(single)
+        viewMod.useViewStore.setState({
+          terminalPlacement: 'side',
+          sidePane: { A: retainedKind },
+          sideLast: {},
+          sideTabs: retainedKind === 'files' ? { A: ['files'] } : {},
+          sideOrder: {},
+          sideDocs: {},
+          sideDoc: {},
+          bottomTerminalOpen: {},
+          retainedSidePanel: null,
+        })
+        // Split session B onto the right; B takes focus while A's side panel stays retained.
+        viewMod.openInSplit(
+          { kind: 'session', sessionId: 'B', projectPath: PROJECT },
+          'right',
+          SPLIT_SIZE,
+        )
+        const state = viewMod.useViewStore.getState()
+        const resolved = viewMod.resolveSplitSidePanel(state, { compact: false, phone: false })
+        expect(resolved.panel).toBe('A')
+        expect(resolved.retained).toBe(true)
+      }
+
+      // 1. A retains 'files', focus is on B (no terminals): first toggleTerminal('B') creates B's terminal.
+      resetSplitWithRetained('files')
+      viewMod.toggleTerminal('B')
+      expect(viewMod.useViewStore.getState().sidePane['B']).toBe('terminal')
+      expect(viewMod.useViewStore.getState().retainedSidePanel).toBeNull()
+
+      const trackedFromFiles = termsMod.trackTerminalOpen(
+        { panel: 'A', open: false },
+        { panel: 'B', open: true },
+        false,
+      )
+      expect(trackedFromFiles).toEqual({ opening: true, explicitOpen: true })
+
+      // Second StrictMode/effect pass on the same open preserves explicitOpen.
+      expect(
+        termsMod.trackTerminalOpen(
+          { panel: 'B', open: true },
+          { panel: 'B', open: true },
+          trackedFromFiles.opening,
+        ),
+      ).toEqual({ opening: true, explicitOpen: true })
+
+      termsMod.finishTerminalLoad(PROJECT, 'B', {
+        explicitOpen: trackedFromFiles.explicitOpen,
+        stale: false,
+        loaded: true,
+      })
+      await vi.waitFor(() => {
+        expect(terminalsMock).toHaveBeenCalledWith(
+          'terminals.create',
+          expect.objectContaining({ projectPath: PROJECT, sessionId: 'B' }),
+        )
+      })
+      expect(viewMod.useViewStore.getState().sidePane['B']).toBe('terminal')
+
+      // 2. A retains 'terminal', focus is on B (no terminals): panel changes A->B while open stays true->true.
+      terminalsMock.mockClear()
+      resetSplitWithRetained('terminal')
+      viewMod.toggleTerminal('B')
+      const trackedFromTerminal = termsMod.trackTerminalOpen(
+        { panel: 'A', open: true },
+        { panel: 'B', open: true },
+        false,
+      )
+      expect(trackedFromTerminal).toEqual({ opening: true, explicitOpen: true })
+      termsMod.finishTerminalLoad(PROJECT, 'B', {
+        explicitOpen: trackedFromTerminal.explicitOpen,
+        stale: false,
+        loaded: true,
+      })
+      await vi.waitFor(() => {
+        expect(terminalsMock).toHaveBeenCalledTimes(1)
+      })
+
+      // 3. Passive switch/restore (B already has sidePane['B']='terminal' without toggleTerminal)
+      //    must NOT create a terminal and must fold B's empty terminal pane.
+      terminalsMock.mockClear()
+      resetSplitWithRetained('files')
+      viewMod.useViewStore.setState((s) => ({
+        sidePane: { ...s.sidePane, B: 'terminal' },
+      }))
+      const passive = termsMod.trackTerminalOpen(
+        { panel: 'A', open: false },
+        { panel: 'B', open: true },
+        false,
+      )
+      expect(passive).toEqual({ opening: false, explicitOpen: false })
+      termsMod.finishTerminalLoad(PROJECT, 'B', {
+        explicitOpen: passive.explicitOpen,
+        stale: false,
+        loaded: true,
+      })
+      expect(terminalsMock).not.toHaveBeenCalled()
+      expect(viewMod.useViewStore.getState().sidePane['B']).not.toBe('terminal')
+
+      // 4. Load failure / stale response guards remain intact, and an unconsumed request clears on close.
+      terminalsMock.mockClear()
+      resetSplitWithRetained('files')
+      viewMod.toggleTerminal('B')
+      const failedRun = termsMod.trackTerminalOpen(
+        { panel: 'A', open: false },
+        { panel: 'B', open: true },
+        false,
+      )
+      expect(failedRun.explicitOpen).toBe(true)
+      termsMod.finishTerminalLoad(PROJECT, 'B', {
+        explicitOpen: failedRun.explicitOpen,
+        stale: false,
+        loaded: false,
+      })
+      termsMod.finishTerminalLoad(PROJECT, 'B', {
+        explicitOpen: failedRun.explicitOpen,
+        stale: true,
+        loaded: true,
+      })
+      expect(terminalsMock).not.toHaveBeenCalled()
+      expect(viewMod.useViewStore.getState().sidePane['B']).toBe('terminal')
+
+      // Switching away and passively back to B does not re-trigger the already consumed request.
+      expect(
+        termsMod.trackTerminalOpen({ panel: 'A', open: false }, { panel: 'B', open: true }, false),
+      ).toEqual({ opening: false, explicitOpen: false })
+
+      // Closing before consumption drops the pending request so a passive reopen does not auto-create.
+      resetSplitWithRetained('files')
+      viewMod.toggleTerminal('B')
+      viewMod.closeSidePanel('B')
+      expect(
+        termsMod.trackTerminalOpen({ panel: 'A', open: false }, { panel: 'B', open: true }, false),
+      ).toEqual({ opening: false, explicitOpen: false })
+    })
+
+    it('focuses the owning split pane when moving an unfocused retained terminal to the bottom dock (#7166)', async () => {
+      stubWideWindow()
+      const [viewMod, termsMod, layoutMod, openSurfacesMod] = await Promise.all([
+        import('./view'),
+        import('./terminals'),
+        import('@renderer/features/split/layout'),
+        import('@renderer/features/shell/open-surfaces'),
+      ])
+
+      const setupUnfocusedRetainedTerminal = (withFilesTab: boolean) => {
+        const t1 = makeTerminal('term-a-1', 'A', 1_000)
+        termsMod.useTerminalsStore.setState({
+          byId: { [t1.id]: { ...t1, activity: false, stale: false } },
+          active: { A: t1.id },
+          order: {},
+          split: {},
+          focusedSide: {},
+          focusing: null,
+          errors: {},
+          controls: {},
+        })
+        const single = layoutMod.createLayout({
+          kind: 'session',
+          sessionId: 'A',
+          projectPath: PROJECT,
+        })
+        viewMod.restoreLayout(single)
+        viewMod.useViewStore.setState({
+          terminalPlacement: 'side',
+          sidePane: { A: 'terminal' },
+          sideLast: {},
+          sideTabs: withFilesTab ? { A: ['files'] } : {},
+          sideOrder: withFilesTab
+            ? { A: ['files:', `terminal:${t1.id}`] }
+            : { A: [`terminal:${t1.id}`] },
+          sideDocs: {},
+          sideDoc: {},
+          bottomTerminalOpen: {},
+          sidePaneMaximized: false,
+          retainedSidePanel: null,
+        })
+        // Split session B to the right; focus moves to B while A's terminal stays retained on the right.
+        viewMod.openInSplit(
+          { kind: 'session', sessionId: 'B', projectPath: PROJECT },
+          'right',
+          SPLIT_SIZE,
+        )
+        const [paneA, paneB] = layoutMod.allPanes(viewMod.useViewStore.getState().layout)
+        expect(viewMod.useViewStore.getState().layout.focus).toBe(paneB!.id)
+        expect(viewMod.useViewStore.getState().retainedSidePanel).toEqual({
+          paneId: paneA!.id,
+          panel: 'A',
+        })
+        return { paneA: paneA!.id, paneB: paneB!.id, termId: t1.id }
+      }
+
+      // 1. A only has its terminal tab open; moving to bottom from retained side panel focuses A so bottom dock shows immediately.
+      const solo = setupUnfocusedRetainedTerminal(false)
+      openSurfacesMod.moveTerminalPlacement('bottom', 'A')
+      const afterSolo = viewMod.useViewStore.getState()
+      expect(afterSolo.terminalPlacement).toBe('bottom')
+      expect(afterSolo.layout.focus).toBe(solo.paneA)
+      expect(afterSolo.main).toEqual({ kind: 'session', sessionId: 'A' })
+      expect(afterSolo.retainedSidePanel).toBeNull()
+      expect(afterSolo.sidePane['A']).toBeUndefined()
+      expect(afterSolo.bottomTerminalOpen['A']).toBe(true)
+      expect(viewMod.isBottomTerminalOpen(afterSolo, 'A')).toBe(true)
+      expect(termsMod.terminalsOf(termsMod.useTerminalsStore.getState().byId, 'A')).toHaveLength(1)
+      expect(termsMod.useTerminalsStore.getState().focusing).toBe(solo.termId)
+
+      // 2. A also has a Files tab; moving to bottom keeps Files open on the right, focuses A, and opens A's bottom dock.
+      const withFiles = setupUnfocusedRetainedTerminal(true)
+      openSurfacesMod.moveTerminalPlacement('bottom', 'A')
+      const afterWithFiles = viewMod.useViewStore.getState()
+      expect(afterWithFiles.terminalPlacement).toBe('bottom')
+      expect(afterWithFiles.layout.focus).toBe(withFiles.paneA)
+      expect(afterWithFiles.retainedSidePanel).toBeNull()
+      expect(afterWithFiles.sidePane['A']).toBe('files')
+      expect(afterWithFiles.bottomTerminalOpen['A']).toBe(true)
+      expect(termsMod.useTerminalsStore.getState().focusing).toBe(withFiles.termId)
+
+      // 3. Moving A's bottom terminal back to side while B has a retained side panel clears retention and displays A's terminal.
+      viewMod.useViewStore.setState({
+        sidePane: { B: 'files' },
+        sideTabs: { B: ['files'] },
+        retainedSidePanel: { paneId: withFiles.paneB, panel: 'B' },
+      })
+      openSurfacesMod.moveTerminalPlacement('side', 'A')
+      const afterBackToSide = viewMod.useViewStore.getState()
+      expect(afterBackToSide.terminalPlacement).toBe('side')
+      expect(afterBackToSide.sidePane['A']).toBe('terminal')
+      expect(afterBackToSide.bottomTerminalOpen).toEqual({})
+      expect(afterBackToSide.retainedSidePanel).toBeNull()
+    })
+
+    it('preserves manually dragged terminal tab order and selection across side <-> bottom moves (#7167)', async () => {
+      stubWideWindow()
+      const [viewMod, termsMod, surfaceTabsMod, openSurfacesMod] = await Promise.all([
+        import('./view'),
+        import('./terminals'),
+        import('./surface-tabs'),
+        import('@renderer/features/shell/open-surfaces'),
+      ])
+
+      const t1 = makeTerminal('T1', 'A', 100)
+      const t2 = makeTerminal('T2', 'A', 200)
+      const t3 = makeTerminal('T3', 'A', 300)
+      const b1 = makeTerminal('B1', 'B', 100)
+      const b2 = makeTerminal('B2', 'B', 200)
+
+      // 1. Two terminals in side panel: drag T2 before T1, move to bottom, reorder in bottom, move back to side.
+      termsMod.useTerminalsStore.setState({
+        byId: {
+          T1: { ...t1, activity: false, stale: false },
+          T2: { ...t2, activity: false, stale: false },
+        },
+        active: { A: 'T2' },
+        order: {},
+        split: {},
+        focusedSide: {},
+        focusing: null,
+        errors: {},
+        controls: {},
+      })
+      viewMod.useViewStore.setState({
+        terminalPlacement: 'side',
+        sidePane: { A: 'terminal' },
+        sideTabs: {},
+        sideOrder: { A: ['terminal:T1', 'terminal:T2'] },
+        sideDocs: {},
+        sideDoc: {},
+        bottomTerminalOpen: {},
+      })
+
+      surfaceTabsMod.moveSurfaceTab('A', ['terminal:T1', 'terminal:T2'], 'terminal:T2', 0)
+      expect(viewMod.useViewStore.getState().sideOrder['A']).toEqual(['terminal:T2', 'terminal:T1'])
+
+      openSurfacesMod.moveTerminalPlacement('bottom', 'A')
+      expect(
+        termsMod
+          .terminalsOf(
+            termsMod.useTerminalsStore.getState().byId,
+            'A',
+            termsMod.useTerminalsStore.getState().order['A'],
+          )
+          .map((t) => t.id),
+      ).toEqual(['T2', 'T1'])
+      expect(termsMod.useTerminalsStore.getState().active['A']).toBe('T2')
+      expect(termsMod.useTerminalsStore.getState().focusing).toBe('T2')
+
+      // Drag T1 back ahead of T2 in the bottom dock, then move back to side.
+      termsMod.moveTerminal('A', 'T1', 0)
+      openSurfacesMod.moveTerminalPlacement('side', 'A')
+      expect(
+        surfaceTabsMod.arrangeSurfaceKeys(viewMod.useViewStore.getState().sideOrder['A'], [
+          'terminal:T1',
+          'terminal:T2',
+        ]),
+      ).toEqual(['terminal:T1', 'terminal:T2'])
+      expect(termsMod.useTerminalsStore.getState().active['A']).toBe('T2')
+
+      // 2. Mixed with files + second panel affected globally: preserve terminal relative order and non-terminal relative positions.
+      termsMod.useTerminalsStore.setState({
+        byId: {
+          T1: { ...t1, activity: false, stale: false },
+          T2: { ...t2, activity: false, stale: false },
+          T3: { ...t3, activity: false, stale: false },
+          B1: { ...b1, activity: false, stale: false },
+          B2: { ...b2, activity: false, stale: false },
+        },
+        active: { A: 'T3', B: 'B2' },
+        order: {},
+        split: {},
+        focusedSide: {},
+        focusing: null,
+        errors: {},
+        controls: {},
+      })
+      viewMod.useViewStore.setState({
+        terminalPlacement: 'side',
+        sidePane: { A: 'terminal', B: 'terminal' },
+        sideTabs: { A: ['files'], B: ['git'] },
+        sideDocs: {
+          A: [{ kind: 'file', id: `${PROJECT}/a.ts`, preview: false }],
+          B: [{ kind: 'file', id: `${PROJECT}/b.ts`, preview: false }],
+        },
+        sideOrder: {
+          A: ['files:', 'terminal:T3', `file:${PROJECT}/a.ts`, 'terminal:T1', 'terminal:T2'],
+          B: [`file:${PROJECT}/b.ts`, 'terminal:B2', 'git:', 'terminal:B1'],
+        },
+        sideDoc: {},
+        bottomTerminalOpen: {},
+      })
+
+      // Move to bottom from panel A: both A and B sync their side order into terminals.order.
+      openSurfacesMod.moveTerminalPlacement('bottom', 'A')
+      expect(
+        termsMod
+          .terminalsOf(
+            termsMod.useTerminalsStore.getState().byId,
+            'A',
+            termsMod.useTerminalsStore.getState().order['A'],
+          )
+          .map((t) => t.id),
+      ).toEqual(['T3', 'T1', 'T2'])
+      expect(
+        termsMod
+          .terminalsOf(
+            termsMod.useTerminalsStore.getState().byId,
+            'B',
+            termsMod.useTerminalsStore.getState().order['B'],
+          )
+          .map((t) => t.id),
+      ).toEqual(['B2', 'B1'])
+      expect(termsMod.useTerminalsStore.getState().active['A']).toBe('T3')
+
+      // Simulate SurfaceTabs re-recording remaining non-terminal tabs in A while docked at bottom.
+      surfaceTabsMod.recordSurfaceOrder('A', ['files:', `file:${PROJECT}/a.ts`])
+
+      // Reorder terminals in bottom dock for both A and B, then move back to side.
+      termsMod.moveTerminal('A', 'T2', 0) // T2, T3, T1
+      termsMod.moveTerminal('B', 'B1', 0) // B1, B2
+      openSurfacesMod.moveTerminalPlacement('side', 'A')
+
+      const finalOrderA = viewMod.useViewStore.getState().sideOrder['A'] ?? []
+      expect(finalOrderA.filter((k) => !k.startsWith('terminal:'))).toEqual([
+        'files:',
+        `file:${PROJECT}/a.ts`,
+      ])
+      expect(finalOrderA.filter((k) => k.startsWith('terminal:'))).toEqual([
+        'terminal:T2',
+        'terminal:T3',
+        'terminal:T1',
+      ])
+
+      const finalOrderB = viewMod.useViewStore.getState().sideOrder['B'] ?? []
+      expect(finalOrderB.filter((k) => !k.startsWith('terminal:'))).toEqual([
+        `file:${PROJECT}/b.ts`,
+        'git:',
+      ])
+      expect(finalOrderB.filter((k) => k.startsWith('terminal:'))).toEqual([
+        'terminal:B1',
+        'terminal:B2',
+      ])
+      expect(termsMod.useTerminalsStore.getState().active['A']).toBe('T3')
+      expect(termsMod.useTerminalsStore.getState().focusing).toBe('T3')
+    })
+  })
+
+  describe('marketplace plugin notifications, community search paging, and stale MCP detail (#7156, #7157, #7158)', () => {
+    function makeDeferred<T>() {
+      let resolve!: (value: T) => void
+      let reject!: (reason?: unknown) => void
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      return { promise, resolve, reject }
+    }
+
+    it('serializes rapid plugin channel toggles into marketplace store without overwriting the first choice (#7156)', async () => {
+      const marketMod = await import('@renderer/stores/marketplace')
+      const { createPluginChannelKindsPool } = await import('@shared/plugin-channels')
+      type PluginNoticeKind = import('@shared/plugin-channels').PluginNoticeKind
+      type InstalledKettuPlugin = import('@shared/plugins').InstalledKettuPlugin
+
+      const makePlugin = (kinds: PluginNoticeKind[]): InstalledKettuPlugin => ({
+        id: 'acme-notify',
+        source: { kind: 'local', path: '/tmp/acme-notify' },
+        development: false,
+        enabled: true,
+        installedAt: 1,
+        updatedAt: 1,
+        revision: 'rev-1',
+        origin: null,
+        kept: { skills: [], servers: [], workflows: [] },
+        previous: null,
+        held: null,
+        updateError: null,
+        contents: {
+          name: 'acme-notify',
+          title: 'Acme Notify',
+          description: 'Test notification plugin',
+          version: '1.0.0',
+          author: null,
+          homepage: null,
+          repository: null,
+          license: null,
+          titles: {},
+          descriptions: {},
+          kettu: null,
+          icon: null,
+          skills: [],
+          servers: [],
+          workflows: [],
+          themes: [],
+          commands: [],
+          roles: [],
+          templates: [],
+          script: null,
+          events: [],
+          settings: [],
+          permissions: [],
+          tools: [],
+          views: [],
+          mentions: [],
+          links: [],
+          channels: [{ id: 'alerts', title: { en: 'Alerts' } }],
+          hooks: false,
+          warnings: [],
+        },
+        values: {},
+        secretsSet: [],
+        channelKinds: kinds.length > 0 ? { alerts: [...kinds] } : {},
+      })
+
+      let hostKinds: PluginNoticeKind[] | undefined
+      const sent: PluginNoticeKind[][] = []
+      const gates: Array<ReturnType<typeof makeDeferred<InstalledKettuPlugin>>> = []
+      const request = vi.fn((method: string, params?: unknown) => {
+        if (method === 'plugins.setChannelKinds') {
+          const { kinds } = params as { kinds: PluginNoticeKind[] }
+          sent.push([...kinds])
+          const gate = makeDeferred<InstalledKettuPlugin>()
+          gates.push(gate)
+          return gate.promise
+        }
+        return Promise.resolve(undefined)
+      })
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+      store.getState().putPlugin(makePlugin([]))
+
+      const pool = createPluginChannelKindsPool<InstalledKettuPlugin>({
+        onSaved: (plugin) => store.getState().putPlugin(plugin),
+      })
+      const queue = pool.get(
+        'acme-notify\0alerts',
+        (kinds) =>
+          request('plugins.setChannelKinds', {
+            pluginId: 'acme-notify',
+            channel: 'alerts',
+            kinds,
+          }) as Promise<InstalledKettuPlugin>,
+      )
+
+      const stored = () =>
+        store.getState().plugins?.find((p) => p.id === 'acme-notify')?.channelKinds?.alerts ?? []
+
+      const first = queue.toggle(stored(), 'turnEnded', true)
+      const second = queue.toggle(stored(), 'error', true)
+      expect(sent).toEqual([['turnEnded']])
+
+      // Host applies full-array replacement for request #1.
+      hostKinds = [...sent[0]!]
+      gates[0]!.resolve(makePlugin(hostKinds))
+      await Promise.resolve()
+      await Promise.resolve()
+
+      // Request #2 merges both switches instead of replacing with ['error'] alone.
+      expect(sent).toEqual([['turnEnded'], ['turnEnded', 'error']])
+      hostKinds = [...sent[1]!]
+      gates[1]!.resolve(makePlugin(hostKinds))
+
+      expect(await first).toBeNull()
+      expect(await second).toBeNull()
+      expect(hostKinds).toEqual(['turnEnded', 'error'])
+      expect(stored()).toEqual(['turnEnded', 'error'])
+    })
+
+    it('paginates unified community search results with retry and exposes later-page categories (#7157)', async () => {
+      const marketMod = await import('@renderer/stores/marketplace')
+      const discoverMod = await import('@renderer/features/marketplace/discover-model')
+      type CommunityItem = import('@shared/market-community').CommunityItem
+
+      const makeItem = (id: string, kind: 'skill' | 'theme'): CommunityItem => ({
+        id,
+        slug: id,
+        kind,
+        name: `Shared ${id}`,
+        description: `Shared ${kind} description`,
+        handle: 'kettu',
+        official: true,
+        installs: 10,
+        version: '1.0.0',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+        visibility: 'public',
+      })
+
+      const page1Skills = Array.from({ length: 24 }, (_, idx) =>
+        makeItem(`skill-${idx + 1}`, 'skill'),
+      )
+      const page2Theme = makeItem('theme-1', 'theme')
+      let page2Attempts = 0
+      const staleGate = makeDeferred<{
+        signedIn: boolean
+        items: CommunityItem[]
+        yours: CommunityItem[]
+        next: string | null
+        total: number | null
+        error: string | null
+      }>()
+
+      const request = vi.fn((method: string, params?: unknown) => {
+        if (method === 'market.community') {
+          const { q, cursor } = (params ?? {}) as { q?: string; cursor?: string }
+          if (q === 'shared' && !cursor) {
+            return Promise.resolve({
+              signedIn: true,
+              items: page1Skills,
+              yours: [],
+              next: 'cursor-2',
+              total: null,
+              error: null,
+            })
+          }
+          if (q === 'shared' && cursor === 'cursor-2') {
+            page2Attempts++
+            if (page2Attempts === 1) {
+              return Promise.reject(new Error('temporary failure'))
+            }
+            return Promise.resolve({
+              signedIn: true,
+              items: [page2Theme],
+              yours: [],
+              next: null,
+              total: null,
+              error: null,
+            })
+          }
+          if (q === 'old-query' && !cursor) {
+            return Promise.resolve({
+              signedIn: true,
+              items: [makeItem('old-skill', 'skill')],
+              yours: [],
+              next: 'old-cursor',
+              total: null,
+              error: null,
+            })
+          }
+          if (q === 'old-query' && cursor === 'old-cursor') {
+            return staleGate.promise
+          }
+          if (q === 'new-query' && !cursor) {
+            return Promise.resolve({
+              signedIn: true,
+              items: [makeItem('new-skill', 'skill')],
+              yours: [],
+              next: null,
+              total: null,
+              error: null,
+            })
+          }
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      const sources = () => ({
+        catalog: null,
+        catalogPending: false,
+        skills: null,
+        skillsPending: false,
+        workflows: [],
+        workflowsPending: false,
+        nativePlugins: [],
+        search: store.getState().search,
+        communityPages: store.getState().communityPages,
+      })
+
+      await store.getState().loadCommunity({ q: 'shared' })
+      const buckets1 = discoverMod.buildSearchBuckets(sources(), 'shared', 'shared', 'en')
+      expect(buckets1.counts.all).toBe(24)
+      expect(buckets1.counts.skills).toBe(24)
+      expect(buckets1.counts.themes).toBe(0)
+      expect(buckets1.hasMorePages).toBe(true)
+      expect(buckets1.moreError).toBeNull()
+      expect(buckets1.communityScope).toEqual({ q: 'shared' })
+
+      // First loadMore fails -> error is surfaced while keeping page 1 items and cursor intact for retry.
+      await store.getState().loadMoreCommunity(buckets1.communityScope!)
+      const bucketsFailed = discoverMod.buildSearchBuckets(sources(), 'shared', 'shared', 'en')
+      expect(bucketsFailed.counts.all).toBe(24)
+      expect(bucketsFailed.hasMorePages).toBe(true)
+      expect(bucketsFailed.moreError).toBe('temporary failure')
+
+      // Retrying loadMore succeeds -> page 2 theme appears and cursor closes.
+      await store.getState().loadMoreCommunity(bucketsFailed.communityScope!)
+      const buckets2 = discoverMod.buildSearchBuckets(sources(), 'shared', 'shared', 'en')
+      expect(buckets2.counts.all).toBe(25)
+      expect(buckets2.counts.skills).toBe(24)
+      expect(buckets2.counts.themes).toBe(1)
+      expect(buckets2.hasMorePages).toBe(false)
+      expect(buckets2.moreError).toBeNull()
+
+      // Stale loadMoreCommunity from an earlier query resolving after switching queries must not overwrite state.
+      await store.getState().loadCommunity({ q: 'old-query' })
+      const staleMore = store.getState().loadMoreCommunity({ q: 'old-query' })
+      await store.getState().loadCommunity({ q: 'new-query' })
+      staleGate.resolve({
+        signedIn: true,
+        items: [makeItem('late-item', 'theme')],
+        yours: [],
+        next: null,
+        total: null,
+        error: null,
+      })
+      await staleMore
+      const newKey = marketMod.communityScopeKey({ q: 'new-query' })
+      expect(store.getState().communityPages[newKey]?.items.map((item) => item.id)).toEqual([
+        'new-skill',
+      ])
+    })
+
+    it('keeps clicked online MCP search cards resolvable while the next query is pending and after it returns empty (#7158)', async () => {
+      const marketMod = await import('@renderer/stores/marketplace')
+      const discoverMod = await import('@renderer/features/marketplace/discover-model')
+      const modelMod = await import('@renderer/features/marketplace/model')
+      type CatalogServer = import('@shared/marketplace').CatalogServer
+
+      const alphaPapers: CatalogServer = {
+        id: 'io.example/alpha-papers',
+        title: 'Alpha Papers',
+        publisher: 'example',
+        official: false,
+        description: 'Search academic papers',
+        version: '1.0.0',
+        updated: null,
+        repository: null,
+        website: null,
+        brand: null,
+        spec: {
+          type: 'http',
+          transport: 'streamable-http',
+          url: 'https://example.com/mcp',
+          headers: [],
+        },
+      }
+
+      const bravoGate = makeDeferred<{
+        query: string
+        items: CatalogServer[]
+        error: string | null
+      }>()
+      const request = vi.fn((method: string, params?: unknown) => {
+        if (method === 'market.search') {
+          const { query } = params as { query: string }
+          if (query === 'alpha') {
+            return Promise.resolve({ query: 'alpha', items: [alphaPapers], error: null })
+          }
+          if (query === 'bravo') {
+            return bravoGate.promise
+          }
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+      const scope = {
+        useMarketplaceStore: store,
+      } as unknown as import('@renderer/stores/host-scope').HostScope
+
+      // 1. Search "alpha" -> Alpha Papers appears and opens cleanly.
+      await store.getState().find('alpha')
+      expect(modelMod.catalogEntry(scope, alphaPapers.id)).toEqual(alphaPapers)
+      expect(modelMod.findListing(scope, alphaPapers.id, [])?.title).toBe('Alpha Papers')
+
+      // 2. Edit search to "bravo" -> while in flight, previousResult keeps Alpha Papers visible in the list.
+      const bravoPending = store.getState().find('bravo')
+      const pendingBuckets = discoverMod.buildSearchBuckets(
+        {
+          catalog: null,
+          catalogPending: false,
+          skills: null,
+          skillsPending: false,
+          workflows: [],
+          workflowsPending: false,
+          nativePlugins: [],
+          search: store.getState().search,
+          communityPages: {},
+        },
+        'bravo',
+        'bravo',
+        'en',
+      )
+      expect(pendingBuckets.byKind.mcp.map((entry) => entry.key)).toEqual([`mcp:${alphaPapers.id}`])
+
+      // Even before snapshotting, detail lookup resolves from previousResult while in flight.
+      expect(modelMod.catalogEntry(scope, alphaPapers.id)).toEqual(alphaPapers)
+      expect(modelMod.findListing(scope, alphaPapers.id, [])?.title).toBe('Alpha Papers')
+
+      // Clicking the visible card snapshots it in the store before opening the detail page.
+      store.getState().rememberServer(alphaPapers)
+
+      // 3. "bravo" resolves with an empty list -> Alpha Papers disappears from search results,
+      //    but the opened detail page still resolves its entry and listing cleanly.
+      bravoGate.resolve({ query: 'bravo', items: [], error: null })
+      await bravoPending
+      const settledBuckets = discoverMod.buildSearchBuckets(
+        {
+          catalog: null,
+          catalogPending: false,
+          skills: null,
+          skillsPending: false,
+          workflows: [],
+          workflowsPending: false,
+          nativePlugins: [],
+          search: store.getState().search,
+          communityPages: {},
+        },
+        'bravo',
+        'bravo',
+        'en',
+      )
+      expect(settledBuckets.byKind.mcp).toEqual([])
+      expect(modelMod.catalogEntry(scope, alphaPapers.id)).toEqual(alphaPapers)
+      expect(modelMod.findListing(scope, alphaPapers.id, [])?.title).toBe('Alpha Papers')
+
+      // 4. Clearing search still preserves the opened server snapshot.
+      store.getState().clearSearch()
+      expect(modelMod.catalogEntry(scope, alphaPapers.id)).toEqual(alphaPapers)
+    })
+  })
+
+  describe('New session copied quote expansion and draft recovery (#7092)', () => {
+    beforeEach(() => {
+      vi.doMock('@renderer/features/session/markdown/preload', () => ({
+        loadMarkdown: () => Promise.resolve(undefined),
+        preloadRenderers: () => {},
+      }))
+    })
+
+    afterEach(() => {
+      vi.doUnmock('@renderer/features/session/markdown/preload')
+    })
+
+    it('expands pasted inline quote chips into Markdown blockquotes in first message while preserving raw chips on failure recovery', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const quotesMod = await import('@renderer/features/session/composer/draft-quotes')
+      const modelsMod = await import('@renderer/features/session/composer/model-mentions')
+      const chipsMod = await import('@renderer/features/session/composer/chips')
+      const firstPromptMod = await import('@renderer/features/session/new-session/first-prompt')
+      const viewMod = await import('./view')
+      const layoutMod = await import('@renderer/features/split/layout')
+
+      const projectPath = '/repo/quote-new-session'
+      const draftKey = draftsMod.newSessionDraftId({ projectPath })
+
+      // 1. Copy a quote block from an existing session and paste it structurally into a new session.
+      const sourceSession = 'sess-quote-source'
+      const copiedQuote = quotesMod.addDraftQuote(sourceSession, '', {
+        text: '原文中的里程碑',
+        entryId: 'entry-1',
+        turnNumber: 1,
+      })!
+      const rawCopied = quotesMod.quoteToken(copiedQuote.id)
+      const encoded = quotesMod.encodeClipboardQuotes(rawCopied, [copiedQuote])
+      expect(encoded).not.toBeNull()
+      const decoded = quotesMod.decodeClipboardQuotes(encoded!)
+      expect(decoded).not.toBeNull()
+
+      const pastedPureQuote = quotesMod.importDraftQuotes(
+        draftKey,
+        '',
+        decoded!.raw,
+        decoded!.quotes,
+      )
+      draftsMod.writeDraft(draftKey, pastedPureQuote)
+      draftsMod.flushDraft(draftKey)
+
+      const builtPure = firstPromptMod.buildNewSessionFirstPrompt({
+        rawText: pastedPureQuote,
+        quotes: quotesMod.draftQuotes(draftKey),
+        modelMentions: [],
+        browserAnnotations: [],
+        artifacts: [],
+        attachments: [],
+        surfaces: chipsMod.NO_SURFACES,
+        pluginMentions: [],
+      })
+      expect(builtPure.baseText).toBe('> 原文中的里程碑')
+      expect(builtPure.content).toEqual([{ type: 'text', text: '> 原文中的里程碑' }])
+      expect(builtPure.text).not.toContain('[[quote:')
+
+      // 2. Submit through createSession: first attempt fails -> raw chip and quote metadata restore;
+      //    second attempt succeeds -> sessions.create receives expanded blockquote and clears draft.
+      viewMod.openNewSession(projectPath, 'claude-code')
+      const paneId = layoutMod.focusedPane(viewMod.useViewStore.getState().layout).id
+      const createCalls: HostParams<'sessions.create'>[] = []
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'sessions.create') {
+          createCalls.push(params as HostParams<'sessions.create'>)
+          if (createCalls.length === 1) return Promise.reject(new Error('temporary create failure'))
+          return Promise.resolve({
+            id: 'sess-created-7092',
+            agentId: 'claude-code',
+            projectPath,
+            scratch: false,
+            acpSessionId: null,
+            status: 'ready',
+            title: 'Quote session',
+            createdAt: 100,
+            updatedAt: 200,
+            parentId: null,
+            origin: 'user',
+            attention: 'none',
+            permissionCount: 0,
+            archivedAt: null,
+            pinnedAt: null,
+            routine: null,
+            description: null,
+            missing: false,
+            branch: null,
+            pr: null,
+            cache: null,
+            model: null,
+          } satisfies SessionSummary)
+        }
+        if (method === 'sessions.snapshot') {
+          return Promise.resolve(makeSnapshot('sess-created-7092', 1))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await actionsMod.startNewSession(
+        'claude-code',
+        projectPath,
+        builtPure.content,
+        null,
+        null,
+        null,
+        null,
+        null,
+        paneId,
+        { draft: draftKey, text: builtPure.baseText },
+      )
+      expect(createCalls).toHaveLength(1)
+      expect(createCalls[0]!.prompt).toEqual([{ type: 'text', text: '> 原文中的里程碑' }])
+      // Failed create must restore the raw quote chip token and its quote entry, not raw placeholder loss.
+      expect(draftsMod.readDraft(draftKey)).toBe(pastedPureQuote)
+      expect(quotesMod.draftQuotes(draftKey)).toEqual([
+        expect.objectContaining({ text: '原文中的里程碑' }),
+      ])
+
+      // Retry after clearing draft: if retry also fails, empty-draft fallback writes expanded blockquote
+      // rather than an unresolved `[[quote:...]]` placeholder.
+      quotesMod.setDraftQuotes(draftKey, [])
+      draftsMod.clearDraft(draftKey)
+      hostMock.mockRejectedValueOnce(new Error('second failure'))
+      await actionsMod.createSession(
+        'claude-code',
+        projectPath,
+        null,
+        builtPure.content,
+        null,
+        null,
+        paneId,
+        null,
+        null,
+        null,
+        { draft: draftKey, text: builtPure.baseText },
+      )
+      expect(draftsMod.readDraft(draftKey)).toBe('> 原文中的里程碑')
+      expect(draftsMod.readDraft(draftKey)).not.toContain('[[quote:')
+
+      // 3. Mixed body text + multiple quotes + model mention expands cleanly in order.
+      const mixedKey = draftsMod.newSessionDraftId({ projectPath: '/repo/quote-mixed' })
+      const qA = quotesMod.addDraftQuote(mixedKey, '', { text: 'First milestone\nLine two' })!
+      const qB = quotesMod.addDraftQuote(mixedKey, quotesMod.quoteToken(qA.id), {
+        text: 'Second milestone',
+      })!
+      const modelToken = modelsMod.addDraftModelMention(mixedKey, '', {
+        agentId: 'codex',
+        agentName: 'Codex',
+        harnessId: 'codex',
+        modelId: 'gpt-5',
+        modelName: 'GPT-5',
+      })!
+      const mixedRaw = `Compare ${quotesMod.quoteToken(qA.id)} with ${quotesMod.quoteToken(qB.id)} using ${modelToken}`
+      draftsMod.writeDraft(mixedKey, mixedRaw)
+      draftsMod.flushDraft(mixedKey)
+
+      const builtMixed = firstPromptMod.buildNewSessionFirstPrompt({
+        rawText: mixedRaw,
+        quotes: quotesMod.draftQuotes(mixedKey),
+        modelMentions: modelsMod.draftModelMentions(mixedKey),
+        browserAnnotations: [],
+        artifacts: [],
+        attachments: [],
+        surfaces: chipsMod.NO_SURFACES,
+        pluginMentions: [],
+      })
+      expect(builtMixed.baseText).toContain(
+        'Compare\n\n> First milestone\n> Line two\n\nwith\n\n> Second milestone\n\nusing ',
+      )
+      expect(builtMixed.baseText).not.toContain('[[quote:')
+      expect(builtMixed.baseText).not.toContain('[[model:')
+
+      await actionsMod.createSession(
+        'claude-code',
+        '/repo/quote-mixed',
+        null,
+        builtMixed.content,
+        null,
+        null,
+        '',
+        null,
+        null,
+        null,
+        { draft: mixedKey, text: builtMixed.baseText },
+      )
+      // Successful create matched draftIsPrompt and cleared the mixed draft cleanly.
+      expect(draftsMod.readDraft(mixedKey)).toBe('')
+      expect(quotesMod.draftQuotes(mixedKey)).toEqual([])
+      expect(modelsMod.draftModelMentions(mixedKey)).toEqual([])
+    })
+  })
+
+  describe('editQueuedMessage session-switch persistence and attachment cap guards (#7083, #7082)', () => {
+    const makeAtt = (id: string, name = `${id}.png`): Attachment => ({
+      id,
+      type: 'image',
+      name,
+      uri: null,
+      mimeType: 'image/png',
+      size: 256,
+      sent: null,
+      thumb: null,
+      blob: null,
+    })
+
+    const makeDraftTile = (id: string) => ({
+      key: `tile-${id}`,
+      name: `${id}.png`,
+      kind: 'image' as const,
+      status: 'ready' as const,
+      attachment: makeAtt(id),
+      thumb: null,
+      size: 256,
+      pixels: null,
+      scaled: null,
+      error: null,
+    })
+
+    it('merges dequeued text into session A persisted draft when switching to session B while unqueue is in flight (#7083)', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const eventsMod = await import('@renderer/app/events')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const viewMod = await import('./view')
+
+      const sessionA = 'sess-7083-a'
+      const sessionB = 'sess-7083-b'
+
+      viewMod.openSession(sessionA, '/repo/a')
+      draftsMod.writeDraft(sessionA, 'existing')
+      draftsMod.flushDraft(sessionA)
+
+      const unqueueGate = deferred<void>()
+      const hostCalls: Array<{ method: string; params: unknown }> = []
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        hostCalls.push({ method, params })
+        if (method === 'sessions.unqueue') return unqueueGate.promise
+        return Promise.resolve(undefined)
+      })
+
+      const events: import('@renderer/app/events').AppEvent[] = []
+      const stopEvents = eventsMod.onAppEvent((event) => events.push(event))
+
+      try {
+        const editing = actionsMod.editQueuedMessage(
+          sessionA,
+          { id: 'q-7083', content: [{ type: 'text', text: 'queued' }] },
+          null,
+        )
+
+        // Immediately switch to session B before sessions.unqueue returns (unmounting A's composer).
+        viewMod.openSession(sessionB, '/repo/b')
+        draftsMod.flushDraft(sessionA)
+
+        unqueueGate.resolve(undefined)
+        const overflow = await editing
+        expect(overflow).toBe(0)
+
+        // Session A persisted draft holds both existing + queued; session B stays untouched.
+        expect(draftsMod.readDraft(sessionA)).toBe('existing\n\nqueued')
+        expect(draftsMod.readDraft(sessionB)).toBe('')
+        expect(events).toEqual([{ kind: 'draft-written', draft: sessionA, focus: true }])
+        expect(hostCalls).toEqual([
+          {
+            method: 'sessions.unqueue',
+            params: { sessionId: sessionA, itemId: 'q-7083', holdForEdit: true },
+          },
+          {
+            method: 'sessions.discardUnqueued',
+            params: { sessionId: sessionA, itemId: 'q-7083' },
+          },
+        ])
+
+        // Simulate switching back to A after full module reload: persisted localStorage holds both.
+        vi.resetModules()
+        const reloadedDrafts = await import('@renderer/features/session/composer/drafts')
+        expect(reloadedDrafts.readDraft(sessionA)).toBe('existing\n\nqueued')
+        expect(reloadedDrafts.readDraft(sessionB)).toBe('')
+      } finally {
+        stopEvents()
+      }
+    })
+
+    it('blocks editing a queued screenshot before unqueue when draft already has 20 attachments and allows 19+1 or text-only (#7082)', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const attachmentsStore = await import('@renderer/stores/attachments')
+
+      const sessionFull = 'sess-7082-full'
+      const existing20 = Array.from({ length: ATTACHMENT_LIMIT }, (_, i) =>
+        makeDraftTile(`att-draft-${i}`),
+      )
+      attachmentsStore.setDraftAttachments(sessionFull, existing20)
+      draftsMod.writeDraft(sessionFull, 'full draft')
+
+      const removedIds: string[] = []
+      const unqueueCalls: unknown[] = []
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.unqueue') unqueueCalls.push(params)
+        if (method === 'attachments.remove') removedIds.push(String(params?.id))
+        return Promise.resolve(undefined)
+      })
+
+      const queuedShot = makeAtt('att-queued-shot', 'screenshot.png')
+      const overflowFull = await actionsMod.editQueuedMessage(
+        sessionFull,
+        {
+          id: 'q-shot-full',
+          content: [
+            { type: 'text', text: 'Queued with shot' },
+            { type: 'ref', ref: { kind: 'attachment', attachment: queuedShot } },
+          ],
+        },
+        null,
+      )
+      expect(overflowFull).toBe(1)
+      expect(unqueueCalls).toEqual([])
+      expect(removedIds).toEqual([])
+      expect(draftsMod.readDraft(sessionFull)).toBe('full draft')
+      expect(attachmentsStore.draftAttachments(sessionFull)).toHaveLength(ATTACHMENT_LIMIT)
+
+      // Text-only queued message still restores even when draft has 20 attachments.
+      const overflowTextOnly = await actionsMod.editQueuedMessage(
+        sessionFull,
+        {
+          id: 'q-text-only',
+          content: [{ type: 'text', text: 'Plain text queued' }],
+        },
+        null,
+      )
+      expect(overflowTextOnly).toBe(0)
+      expect(unqueueCalls).toHaveLength(1)
+      expect(removedIds).toEqual([])
+      expect(draftsMod.readDraft(sessionFull)).toBe('full draft\n\nPlain text queued')
+      expect(attachmentsStore.draftAttachments(sessionFull)).toHaveLength(ATTACHMENT_LIMIT)
+
+      // With 19 existing attachments: a 2-attachment queued item is blocked pre-flight,
+      // while a 1-attachment queued item succeeds without deleting any cache record.
+      const session19 = 'sess-7082-19'
+      attachmentsStore.setDraftAttachments(
+        session19,
+        Array.from({ length: ATTACHMENT_LIMIT - 1 }, (_, i) => makeDraftTile(`att-19-${i}`)),
+      )
+      unqueueCalls.length = 0
+      removedIds.length = 0
+
+      const overflow19Plus2 = await actionsMod.editQueuedMessage(
+        session19,
+        {
+          id: 'q-two-shots',
+          content: [
+            { type: 'ref', ref: { kind: 'attachment', attachment: makeAtt('att-q-a') } },
+            { type: 'ref', ref: { kind: 'attachment', attachment: makeAtt('att-q-b') } },
+          ],
+        },
+        null,
+      )
+      expect(overflow19Plus2).toBe(1)
+      expect(unqueueCalls).toEqual([])
+      expect(removedIds).toEqual([])
+
+      const overflow19Plus1 = await actionsMod.editQueuedMessage(
+        session19,
+        {
+          id: 'q-one-shot',
+          content: [{ type: 'ref', ref: { kind: 'attachment', attachment: queuedShot } }],
+        },
+        null,
+      )
+      expect(overflow19Plus1).toBe(0)
+      expect(unqueueCalls).toEqual([
+        { sessionId: session19, itemId: 'q-one-shot', holdForEdit: true },
+      ])
+      expect(removedIds).toEqual([])
+      expect(attachmentsStore.draftAttachments(session19)).toHaveLength(ATTACHMENT_LIMIT)
+      expect(
+        attachmentsStore
+          .draftAttachments(session19)
+          .some((item) => item.attachment?.id === queuedShot.id),
+      ).toBe(true)
+    })
+
+    it('rolls back unqueue without deleting attachment cache if draft fills up while unqueue is in flight, and reserves slots against concurrent edits (#7082)', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const attachmentsStore = await import('@renderer/stores/attachments')
+
+      const sessionId = 'sess-7082-race'
+      const initial19 = Array.from({ length: ATTACHMENT_LIMIT - 1 }, (_, i) =>
+        makeDraftTile(`att-race-${i}`),
+      )
+      attachmentsStore.setDraftAttachments(sessionId, initial19)
+      draftsMod.writeDraft(sessionId, 'race draft')
+
+      const unqueueGate = deferred<void>()
+      const removedIds: string[] = []
+      const restoreCalls: unknown[] = []
+      const discardCalls: unknown[] = []
+      const unqueueCalls: unknown[] = []
+
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.unqueue') {
+          unqueueCalls.push(params)
+          return unqueueGate.promise
+        }
+        if (method === 'sessions.restoreUnqueued') {
+          restoreCalls.push(params)
+          return Promise.resolve({ restored: true })
+        }
+        if (method === 'sessions.discardUnqueued') {
+          discardCalls.push(params)
+          return Promise.resolve(undefined)
+        }
+        if (method === 'attachments.remove') {
+          removedIds.push(String(params?.id))
+          return Promise.resolve(undefined)
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const shot1 = makeAtt('att-race-shot-1', 'shot1.png')
+      const shot2 = makeAtt('att-race-shot-2', 'shot2.png')
+
+      // Start editing first queued item (19 + 1 = 20 -> passes pre-flight and reserves 1 slot).
+      const editFirst = actionsMod.editQueuedMessage(
+        sessionId,
+        {
+          id: 'q-race-1',
+          content: [
+            { type: 'text', text: 'First shot text' },
+            { type: 'ref', ref: { kind: 'attachment', attachment: shot1 } },
+          ],
+        },
+        null,
+      )
+
+      // Concurrent edit of second queued item sees 19 + 1 reserved + 1 = 21 -> rejected pre-flight!
+      const overflowSecond = await actionsMod.editQueuedMessage(
+        sessionId,
+        {
+          id: 'q-race-2',
+          content: [{ type: 'ref', ref: { kind: 'attachment', attachment: shot2 } }],
+        },
+        null,
+      )
+      expect(overflowSecond).toBe(1)
+      expect(unqueueCalls).toEqual([{ sessionId, itemId: 'q-race-1', holdForEdit: true }])
+
+      // While first unqueue is still in flight, user adds a 20th attachment directly to the draft.
+      attachmentsStore.setDraftAttachments(sessionId, [...initial19, makeDraftTile('att-user-20')])
+
+      // First unqueue resolves -> post-unqueue re-check detects overflow, rolls back via
+      // sessions.restoreUnqueued, keeps draft untouched, and NEVER calls attachments.remove.
+      unqueueGate.resolve(undefined)
+      const overflowFirst = await editFirst
+      expect(overflowFirst).toBe(1)
+      expect(restoreCalls).toEqual([{ sessionId, itemId: 'q-race-1' }])
+      expect(discardCalls).toEqual([])
+      expect(removedIds).toEqual([])
+      expect(draftsMod.readDraft(sessionId)).toBe('race draft')
+      expect(attachmentsStore.draftAttachments(sessionId)).toHaveLength(ATTACHMENT_LIMIT)
+      expect(
+        attachmentsStore
+          .draftAttachments(sessionId)
+          .some((item) => item.attachment?.id === shot1.id),
+      ).toBe(false)
+    })
+  })
+
+  describe('CommandLogsDialog stop state and error isolation (#7080)', () => {
+    interface HookEffectSlot {
+      deps: readonly unknown[] | undefined
+      create: () => void | (() => void)
+      cleanup?: (() => void) | void
+    }
+
+    interface HookInstance {
+      cursor: number
+      states: unknown[]
+      effects: (HookEffectSlot | undefined)[]
+      pendingEffects: number[]
+      mounted: boolean
+      inRender: boolean
+      needsRerender: boolean
+      renderFn: () => unknown
+      lastResult: unknown
+    }
+
+    interface ReactEl {
+      type: unknown
+      props: Record<string, unknown>
+    }
+
+    let activeHook: HookInstance | null = null
+
+    function depsChanged(
+      prev: readonly unknown[] | undefined,
+      next: readonly unknown[] | undefined,
+    ): boolean {
+      if (!prev || !next || prev.length !== next.length) return true
+      for (let i = 0; i < prev.length; i++) if (!Object.is(prev[i], next[i])) return true
+      return false
+    }
+
+    function flushHookEffects(inst: HookInstance): void {
+      const queue = inst.pendingEffects.splice(0)
+      for (const idx of queue) {
+        const slot = inst.effects[idx]
+        if (!slot) continue
+        if (typeof slot.cleanup === 'function') slot.cleanup()
+        slot.cleanup = slot.create()
+      }
+    }
+
+    function runHookRender<T>(inst: HookInstance): T {
+      let guard = 0
+      do {
+        if (++guard > 25) throw new Error('Too many synchronous re-renders in dialog test harness')
+        inst.needsRerender = false
+        inst.cursor = 0
+        const prev = activeHook
+        activeHook = inst
+        inst.inRender = true
+        try {
+          inst.lastResult = inst.renderFn()
+        } finally {
+          inst.inRender = false
+          activeHook = prev
+        }
+      } while (inst.needsRerender && inst.mounted)
+      flushHookEffects(inst)
+      return inst.lastResult as T
+    }
+
+    function mountDialog<T>(renderFn: () => T) {
+      const inst: HookInstance = {
+        cursor: 0,
+        states: [],
+        effects: [],
+        pendingEffects: [],
+        mounted: true,
+        inRender: false,
+        needsRerender: false,
+        renderFn,
+        lastResult: undefined,
+      }
+      runHookRender<T>(inst)
+      return {
+        get current(): T {
+          return inst.lastResult as T
+        },
+        rerender(): T {
+          return runHookRender<T>(inst)
+        },
+        unmount(): void {
+          inst.mounted = false
+          for (const slot of inst.effects) {
+            if (typeof slot?.cleanup === 'function') slot.cleanup()
+          }
+          inst.effects.length = 0
+          inst.pendingEffects.length = 0
+        },
+      }
+    }
+
+    function isReactEl(node: unknown): node is ReactEl {
+      return (
+        typeof node === 'object' &&
+        node !== null &&
+        'type' in node &&
+        'props' in node &&
+        typeof (node as { props: unknown }).props === 'object' &&
+        (node as { props: unknown }).props !== null
+      )
+    }
+
+    function collectElements(
+      node: unknown,
+      match: (el: ReactEl) => boolean,
+      out: ReactEl[] = [],
+    ): ReactEl[] {
+      if (Array.isArray(node)) {
+        for (const child of node) collectElements(child, match, out)
+        return out
+      }
+      if (!isReactEl(node)) return out
+      if (match(node)) out.push(node)
+      if ('children' in node.props) collectElements(node.props.children, match, out)
+      return out
+    }
+
+    function extractText(node: unknown): string {
+      if (typeof node === 'string' || typeof node === 'number') return String(node)
+      if (Array.isArray(node)) return node.map(extractText).join('')
+      if (isReactEl(node) && 'children' in node.props) return extractText(node.props.children)
+      return ''
+    }
+
+    afterEach(() => {
+      activeHook = null
+      vi.unstubAllGlobals()
+      vi.doUnmock('react')
+      vi.doUnmock('react-i18next')
+      vi.doUnmock('@renderer/components/ui/button')
+      vi.doUnmock('@renderer/components/ui/dialog')
+      vi.doUnmock('@renderer/features/board/use-task-log')
+    })
+
+    it('keeps task B stop button enabled, ask_agent label accurate, and error banner isolated when task A settles after switching (#7080)', async () => {
+      vi.resetModules()
+      vi.stubGlobal('window', {
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })
+
+      vi.doMock('react', async () => {
+        const actual = await vi.importActual<typeof import('react')>('react')
+        const mockEffect = (create: () => void | (() => void), deps?: readonly unknown[]) => {
+          const inst = activeHook
+          if (!inst) return
+          const idx = inst.cursor++
+          const prev = inst.effects[idx]
+          if (!prev || depsChanged(prev.deps, deps)) {
+            inst.effects[idx] = { deps, create, cleanup: prev?.cleanup }
+            inst.pendingEffects.push(idx)
+          }
+        }
+        const mocked = {
+          ...actual,
+          memo: <T>(component: T) => component,
+          useState: <T>(initial: T | (() => T)) => {
+            const inst = activeHook
+            if (!inst) return actual.useState(initial)
+            const idx = inst.cursor++
+            if (!(idx in inst.states)) {
+              inst.states[idx] = typeof initial === 'function' ? (initial as () => T)() : initial
+            }
+            const setState = (next: T | ((prev: T) => T)): void => {
+              if (!inst.mounted) return
+              const prev = inst.states[idx] as T
+              const value = typeof next === 'function' ? (next as (prev: T) => T)(prev) : next
+              if (Object.is(prev, value)) return
+              inst.states[idx] = value
+              if (inst.inRender) {
+                inst.needsRerender = true
+              } else {
+                runHookRender(inst)
+              }
+            }
+            return [inst.states[idx] as T, setState] as const
+          },
+          useRef: <T>(initial: T) => {
+            const inst = activeHook
+            if (!inst) return actual.useRef(initial)
+            const idx = inst.cursor++
+            if (!(idx in inst.states)) inst.states[idx] = { current: initial }
+            return inst.states[idx] as { current: T }
+          },
+          useMemo: <T>(factory: () => T, deps?: readonly unknown[]) => {
+            const inst = activeHook
+            if (!inst) return actual.useMemo(factory, deps as never)
+            const idx = inst.cursor++
+            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
+            if (!prev || depsChanged(prev.deps, deps)) {
+              const value = factory()
+              inst.states[idx] = { value, deps }
+              return value
+            }
+            return prev.value
+          },
+          useCallback: <T extends (...args: never[]) => unknown>(
+            fn: T,
+            deps?: readonly unknown[],
+          ) => {
+            const inst = activeHook
+            if (!inst) return actual.useCallback(fn, deps as never)
+            const idx = inst.cursor++
+            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
+            if (!prev || depsChanged(prev.deps, deps)) {
+              inst.states[idx] = { value: fn, deps }
+              return fn
+            }
+            return prev.value
+          },
+          useEffect: mockEffect,
+          useLayoutEffect: mockEffect,
+        }
+        return { ...mocked, default: mocked }
+      })
+
+      vi.doMock('react-i18next', async () => {
+        const actual = await vi.importActual<typeof import('react-i18next')>('react-i18next')
+        return {
+          ...actual,
+          useTranslation: () => ({
+            t: (key: string, opts?: Record<string, unknown>) =>
+              opts ? `${key}:${JSON.stringify(opts)}` : key,
+          }),
+        }
+      })
+
+      const ButtonStub = (props: Record<string, unknown>) => props
+      vi.doMock('@renderer/components/ui/button', () => ({ Button: ButtonStub }))
+      vi.doMock('@renderer/components/ui/dialog', () => ({
+        Dialog: (props: Record<string, unknown>) => props.children ?? null,
+        DialogContent: (props: Record<string, unknown>) => props.children ?? null,
+        DialogHeader: (props: Record<string, unknown>) => props.children ?? null,
+        DialogTitle: (props: Record<string, unknown>) => props.children ?? null,
+      }))
+      vi.doMock('@renderer/features/board/use-task-log', () => ({
+        useCommandLog: () => ({
+          text: '',
+          startOffset: 0,
+          endOffset: 0,
+          shownBytes: 0,
+          totalBytes: 0,
+          hasEarlier: false,
+          logPath: null,
+          loading: false,
+          loadingEarlier: false,
+          error: null,
+          earlierError: null,
+          loadEarlier: vi.fn(),
+        }),
+      }))
+
+      const { CommandLogsDialog } = await import('@renderer/features/board/command-logs-dialog')
+      type SessionCommandRun =
+        import('@renderer/features/board/command-runs-model').SessionCommandRun
+
+      const stopA1 = deferred<void>()
+      const stopA2 = deferred<void>()
+      let attempt = 0
+      hostMock.mockImplementation(
+        (method: string, params: { sessionId: string; taskId: string }) => {
+          expect(method).toBe('sessions.stopTask')
+          expect(params).toEqual({ sessionId: 'sess-7080', taskId: 'task-a' })
+          attempt += 1
+          return attempt === 1 ? stopA1.promise : stopA2.promise
+        },
+      )
+
+      const runA: SessionCommandRun = {
+        id: 'task-a',
+        taskId: 'task-a',
+        kind: 'shell',
+        title: 'Task A',
+        command: 'pnpm dev',
+        status: 'running',
+        startedAt: 1_700_000_000_000,
+        endedAt: null,
+        durationMs: null,
+        exitCode: null,
+        summary: null,
+        isBackground: true,
+        isSchedule: false,
+        outputReadable: true,
+        stopCapability: 'process_tree',
+        entryOutput: null,
+        seq: 1,
+      }
+      const runB: SessionCommandRun = {
+        ...runA,
+        id: 'task-b',
+        taskId: 'task-b',
+        title: 'Task B (ask_agent)',
+        stopCapability: 'ask_agent',
+        seq: 2,
+      }
+      const runs = [runA, runB]
+      let openRunId: string | null = 'task-a'
+
+      const dialog = mountDialog(() =>
+        CommandLogsDialog({
+          sessionId: 'sess-7080',
+          runs,
+          openRunId,
+          onOpenChange: vi.fn(),
+          onSelectRun: (nextId) => {
+            openRunId = nextId
+          },
+        }),
+      )
+
+      const findStopButton = () => {
+        const headerActs = collectElements(
+          dialog.current,
+          (el) => el.type === 'div' && el.props.className === 'kl-header-acts',
+        )[0]!
+        const buttons = collectElements(headerActs, (el) => el.type === ButtonStub)
+        return buttons[buttons.length - 1]!
+      }
+
+      const findAlerts = () => collectElements(dialog.current, (el) => el.props.role === 'alert')
+
+      try {
+        // 1. Click Stop on A, switch to ask_agent B before A returns, then resolve A.
+        expect(findStopButton().props.disabled).toBe(false)
+        ;(findStopButton().props.onClick as () => void)()
+        expect(findStopButton().props.disabled).toBe(true)
+
+        openRunId = 'task-b'
+        dialog.rerender()
+        expect(findStopButton().props.disabled).toBe(false)
+        expect(extractText(findStopButton())).toContain('actions.requestCancel')
+        expect(extractText(findStopButton())).not.toContain('actions.cancelRequested')
+        expect(findAlerts()).toHaveLength(0)
+
+        stopA1.resolve()
+        await flushMicrotasks()
+        expect(findStopButton().props.disabled).toBe(false)
+        expect(extractText(findStopButton())).toContain('actions.requestCancel')
+        expect(extractText(findStopButton())).not.toContain('actions.cancelRequested')
+        expect(findAlerts()).toHaveLength(0)
+
+        // 2. Click Stop on A again, switch to B before A returns, then reject A.
+        openRunId = 'task-a'
+        dialog.rerender()
+        ;(findStopButton().props.onClick as () => void)()
+        expect(findStopButton().props.disabled).toBe(true)
+
+        openRunId = 'task-b'
+        dialog.rerender()
+        expect(findStopButton().props.disabled).toBe(false)
+
+        stopA2.reject(new Error('stop task A failed'))
+        await flushMicrotasks()
+        expect(findStopButton().props.disabled).toBe(false)
+        expect(extractText(findStopButton())).toContain('actions.requestCancel')
+        expect(findAlerts()).toHaveLength(0)
+
+        // Switching back to A reveals A's own error alert.
+        openRunId = 'task-a'
+        dialog.rerender()
+        expect(findStopButton().props.disabled).toBe(false)
+        expect(findAlerts().map((el) => extractText(el))).toEqual(['stop task A failed'])
+        expect(hostMock).toHaveBeenCalledTimes(2)
+      } finally {
+        dialog.unmount()
+      }
+    })
+  })
+
+  describe('per-host agentOrder synchronization across local and remote stores and pickers (#6455)', () => {
+    it('applies custom agentOrder to local agents, preserves installed-first menuAgents order, appends new agents at the end, and isolates remote host order', async () => {
+      vi.resetModules()
+      const { DEFAULT_SETTINGS } = await import('@shared/settings')
+      const { hostSettingsPart } = await import('@shared/remote/host-admin')
+      const { applySettings, useSettingsStore } = await import('./settings-store')
+      const agentsMod = await import('./agents')
+      const { menuAgents: startMenuAgents } =
+        await import('@renderer/features/session/new-session/start-options')
+      const hostScopeMod = await import('./host-scope')
+
+      const REMOTE_HOST = 'remote-order-6455'
+      const remotePart = hostSettingsPart({
+        ...structuredClone(DEFAULT_SETTINGS),
+        agentOrder: ['pi', 'antigravity~remote', 'claude-code'],
+      })
+
+      const makeStatus = (
+        id: import('@shared/agents').AgentId,
+        options?: { installed?: boolean; disabled?: boolean },
+      ) => {
+        const harnessId = id.split('~')[0] as import('@shared/agents').HarnessId
+        const installed = options?.installed !== false
+        return {
+          id,
+          harnessId,
+          harnessName: harnessId,
+          name: id,
+          isDefault: !id.includes('~'),
+          registered: true,
+          disabled: options?.disabled ?? false,
+          hidden: false,
+          uninstalled: false,
+          state: 'ready',
+          version: '1.0.0',
+          signIn: 'optional',
+          account: { kind: 'none' },
+          package: installed ? null : { name: `${harnessId}-acp`, installed: false },
+          release: null,
+          cli: installed
+            ? null
+            : { command: harnessId, installed: { version: '1.0.0', path: `/bin/${harnessId}` } },
+          update: null,
+          updateCheckedAt: 1_700_000_000_000,
+          updateSkipped: false,
+          task: null,
+        } as unknown as import('@shared/agent-host').AgentStatus
+      }
+
+      const remoteStatuses = [
+        makeStatus('claude-code'),
+        makeStatus('codex'),
+        makeStatus('pi'),
+        makeStatus('antigravity~remote'),
+      ]
+
+      hostAtMock.mockImplementation((_hostId: string, method: string) => {
+        if (method === 'agents.list') return Promise.resolve(remoteStatuses)
+        if (method === 'agents.environment') {
+          return Promise.resolve({ source: 'inherited', path: '', resolvedAt: 1 })
+        }
+        if (method === 'usage.status') return Promise.resolve(null)
+        if (method === 'git.tools') {
+          return Promise.resolve({
+            git: { installed: true, version: '2.0.0' },
+            gh: { state: 'missing' },
+            glab: { state: 'missing' },
+          })
+        }
+        if (method === 'market.plugins') return Promise.resolve({ plugins: [] })
+        if (method === 'market.setKeys') return Promise.resolve([])
+        return Promise.resolve(undefined)
+      })
+
+      const kettu = (window as unknown as { kettu: Record<string, unknown> }).kettu
+      kettu.hosts = {
+        request: vi.fn(async (_hostId: string, method: string) => {
+          if (method === 'settings.get') return structuredClone(remotePart)
+          if (method === 'host.info') {
+            return {
+              name: 'Remote Box',
+              version: '0.1.88',
+              system: 'Linux',
+              userDataPath: '/tmp/kettu',
+              isPackaged: true,
+              sharing: false,
+              updates: false,
+              remoteSwitch: false,
+              remoteReset: false,
+              thumbnails: false,
+            }
+          }
+          if (method === 'remote.status') return {}
+          return undefined
+        }),
+      }
+
+      // 1. Local host starts in default catalog order.
+      applySettings(structuredClone(DEFAULT_SETTINGS), { loaded: true })
+      agentsMod.useAgentsStore
+        .getState()
+        .setAll([
+          makeStatus('claude-code'),
+          makeStatus('codex', { installed: false }),
+          makeStatus('antigravity'),
+          makeStatus('antigravity~work'),
+          makeStatus('antigravity~personal'),
+        ])
+      expect(agentsMod.useAgentsStore.getState().order).toEqual([
+        'claude-code',
+        'codex',
+        'antigravity',
+        'antigravity~personal',
+        'antigravity~work',
+      ])
+
+      // 2. Updating local agentOrder immediately re-sorts local order & pickers while keeping installed-first.
+      applySettings({
+        ...structuredClone(DEFAULT_SETTINGS),
+        agentOrder: [
+          'codex',
+          'antigravity~work',
+          'antigravity~personal',
+          'claude-code',
+          'antigravity',
+        ],
+      })
+      const localState = agentsMod.useAgentsStore.getState()
+      expect(localState.order).toEqual([
+        'codex',
+        'antigravity~work',
+        'antigravity~personal',
+        'claude-code',
+        'antigravity',
+      ])
+      // menuAgents puts installed agents first in custom order, then uninstalled in custom order.
+      expect(
+        startMenuAgents(agentsMod.usableAgents(localState.order, localState.byId), true).map(
+          (a) => a.id,
+        ),
+      ).toEqual(['antigravity~work', 'antigravity~personal', 'claude-code', 'antigravity', 'codex'])
+
+      // 3. Newly discovered agent lands at the end after custom order entries.
+      agentsMod.useAgentsStore.getState().setOne(makeStatus('pi'))
+      expect(agentsMod.useAgentsStore.getState().order).toEqual([
+        'codex',
+        'antigravity~work',
+        'antigravity~personal',
+        'claude-code',
+        'antigravity',
+        'pi',
+      ])
+
+      // 4. Remote host maintains its own independent agentOrder via hostScope and live settings.changed.
+      agentsMod.setHostAgents(REMOTE_HOST, [
+        makeStatus('claude-code'),
+        makeStatus('codex'),
+        makeStatus('pi'),
+        makeStatus('antigravity~remote'),
+      ])
+      const remoteScope = hostScopeMod.hostScope(REMOTE_HOST)
+      await flushMicrotasks()
+      await flushMicrotasks()
+
+      expect(remoteScope.useSettingsStore.getState().settings.agentOrder).toEqual([
+        'pi',
+        'antigravity~remote',
+        'claude-code',
+      ])
+      expect(agentsMod.agentsOn(agentsMod.useAgentsStore.getState(), REMOTE_HOST).order).toEqual([
+        'pi',
+        'antigravity~remote',
+        'claude-code',
+        'codex',
+      ])
+      // Local order stayed completely unaffected by remote host's order.
+      expect(useSettingsStore.getState().settings.agentOrder).toEqual([
+        'codex',
+        'antigravity~work',
+        'antigravity~personal',
+        'claude-code',
+        'antigravity',
+      ])
+
+      // Live settings.changed event from remote host updates remote order without touching local.
+      hostScopeMod.hostScopeEvent(REMOTE_HOST, {
+        type: 'settings.changed',
+        settings: hostSettingsPart({
+          ...structuredClone(DEFAULT_SETTINGS),
+          agentOrder: ['codex', 'pi', 'claude-code', 'antigravity~remote'],
+        }),
+      })
+      expect(agentsMod.agentsOn(agentsMod.useAgentsStore.getState(), REMOTE_HOST).order).toEqual([
+        'codex',
+        'pi',
+        'claude-code',
+        'antigravity~remote',
+      ])
+      expect(agentsMod.useAgentsStore.getState().order[0]).toBe('codex')
+      expect(agentsMod.useAgentsStore.getState().order[1]).toBe('antigravity~work')
+    })
+  })
+
+  describe('New session Bot target picker, draft transfer, and Activity view parity (#6342)', () => {
+    const REMOTE_HOST = '0123456789abcdef0123456789abcdef'
+    const OFFLINE_HOST = 'fedcba9876543210fedcba9876543210'
+
+    const makeBotView = (
+      id: string,
+      overrides: Partial<import('@shared/bots').BotView> = {},
+    ): import('@shared/bots').BotView => ({
+      id,
+      name: `Bot ${id}`,
+      handle: id.replace(/[^a-z0-9_-]/gi, '').toLowerCase(),
+      description: '',
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+      grants: [],
+      limits: {
+        maxConcurrent: 3,
+        maxDaily: 20,
+        timeLimitMinutes: null,
+        maxUnattendedRounds: null,
+      },
+      paused: false,
+      mainSessionId: null,
+      chats: [
+        {
+          id: 'chat-main',
+          kind: 'main',
+          sessionId: null,
+          title: '',
+          archived: false,
+          createdAt: 1_000,
+          updatedAt: 1_000,
+        },
+      ],
+      createdAt: 1_000,
+      updatedAt: 1_000,
+      roleMarkdown: '',
+      authorizedHosts: [],
+      unassignedTargetPolicy: 'ask',
+      targetMode: 'local',
+      targets: [],
+      scope: { level: 'read', web: false },
+      status: 'idle',
+      unread: false,
+      activeCount: 0,
+      needsYouCount: 0,
+      pendingHostCount: 0,
+      todayCount: 0,
+      memoryCount: 0,
+      lastActivityAt: 1_000,
+      ...overrides,
+    })
+
+    it('groups Bots after projects and before Open project…, disables offline host Bots, and expands >5 in place', async () => {
+      const model = await import('@renderer/features/session/new-session/project-menu-model')
+      const { scopedBotIdForHost } = await import('@shared/bot-sidebar-dedupe')
+
+      const localProject: Project = {
+        path: '/repo/app',
+        name: 'App',
+        lastOpenedAt: 1_000,
+        missing: false,
+      }
+      const hosts = [
+        {
+          id: REMOTE_HOST,
+          name: 'Remote Mac',
+          platform: 'darwin' as const,
+          connection: { state: 'online' as const, peer: true as const, terminal: true as const },
+          lastOnlineAt: 1_000,
+        },
+        {
+          id: OFFLINE_HOST,
+          name: 'Offline Box',
+          platform: 'linux' as const,
+          connection: { state: 'offline' as const },
+          lastOnlineAt: 900,
+        },
+      ]
+
+      const bots = Array.from({ length: 6 }, (_, idx) => {
+        if (idx === 0) {
+          return makeBotView(scopedBotIdForHost(OFFLINE_HOST, 'bot-off'), {
+            name: 'Offline Ops',
+            handle: 'offops',
+            status: 'needs_you',
+            lastActivityAt: 9_000,
+          })
+        }
+        if (idx === 1) {
+          return makeBotView(scopedBotIdForHost(REMOTE_HOST, 'bot-rem'), {
+            name: 'Remote Builder',
+            handle: 'rembuild',
+            status: 'running',
+            lastActivityAt: 8_000,
+          })
+        }
+        return makeBotView(`bot-local-${idx}`, {
+          name: `Local ${idx}`,
+          handle: `local${idx}`,
+          status: 'idle',
+          lastActivityAt: 7_000 - idx * 100,
+        })
+      })
+      const byId = Object.fromEntries(bots.map((b) => [b.id, b]))
+      const homes = Object.fromEntries(
+        bots.map((b) => [
+          b.id,
+          b.id.includes(OFFLINE_HOST)
+            ? OFFLINE_HOST
+            : b.id.includes(REMOTE_HOST)
+              ? REMOTE_HOST
+              : null,
+        ]),
+      )
+
+      const targets = model.collectNewSessionBotTargets({ byId, homes, hosts })
+      expect(targets.map((t) => t.bot.handle)).toEqual([
+        'offops',
+        'rembuild',
+        'local2',
+        'local3',
+        'local4',
+        'local5',
+      ])
+      expect(targets[0]!.away).toBe(true)
+      expect(targets[1]!.away).toBe(false)
+      expect(targets[2]!.away).toBe(false)
+
+      const collapsed = model.projectGroups([localProject], hosts, null, {
+        bots: targets.map((t) => t.bot),
+        botsExpanded: false,
+      })
+      expect(collapsed.map((g) => g.value)).toEqual(['none', 'recent', 'bots', 'open'])
+      expect(collapsed[2]!.items).toHaveLength(6) // 5 visible Bots + MORE_BOTS
+      expect(collapsed[2]!.items[5]).toBe(model.MORE_BOTS)
+
+      const expanded = model.projectGroups([localProject], hosts, null, {
+        bots: targets.map((t) => t.bot),
+        botsExpanded: true,
+      })
+      expect(expanded[2]!.items).toHaveLength(6)
+      expect(expanded[2]!.items).not.toContain(model.MORE_BOTS)
+    })
+
+    it('orders pinned projects in sidebar pinned order ahead of Recent and per host in project-menu-model', async () => {
+      const model = await import('@renderer/features/session/new-session/project-menu-model')
+      const projectsMod = await import('./projects')
+
+      const localRecent: Project = {
+        path: '/repo/recent',
+        name: 'Recent',
+        lastOpenedAt: 3_000,
+        missing: false,
+      }
+      const localPinnedA: Project = {
+        path: '/repo/pin-a',
+        name: 'Pin A',
+        lastOpenedAt: 2_000,
+        pinnedAt: 100,
+        missing: false,
+      }
+      const localPinnedB: Project = {
+        path: '/repo/pin-b',
+        name: 'Pin B',
+        lastOpenedAt: 1_000,
+        pinnedAt: 200,
+        missing: false,
+      }
+      const remoteRecent: Project = {
+        path: `kettu-host:${REMOTE_HOST}:/srv/recent`,
+        name: 'Srv Recent',
+        lastOpenedAt: 3_000,
+        missing: false,
+      }
+      const remotePinned: Project = {
+        path: `kettu-host:${REMOTE_HOST}:/srv/pin`,
+        name: 'Srv Pin',
+        lastOpenedAt: 1_000,
+        pinnedAt: 150,
+        missing: false,
+      }
+      const hosts = [
+        {
+          id: REMOTE_HOST,
+          name: 'Remote Mac',
+          platform: 'darwin' as const,
+          connection: { state: 'online' as const, peer: true as const, terminal: true as const },
+          lastOnlineAt: 1_000,
+        },
+      ]
+      const noProjects = {
+        '': {
+          pinnedAt: null,
+          pinnedProjectOrder: ['/repo/pin-b', remotePinned.path, '/repo/pin-a'],
+        },
+      }
+      const allProjects = [localRecent, localPinnedA, localPinnedB, remoteRecent, remotePinned]
+      const pinnedOrder = projectsMod.pinnedProjectOrder(noProjects)
+      const sidebarLocalPinned = projectsMod
+        .pinnedFolders(allProjects, noProjects, [null])
+        .map((folder) => folder.project!.path)
+
+      const bots = [makeBotView('bot-1', { name: 'Helper', handle: 'helper' })]
+      const scopedLocal = model.projectGroups(allProjects, hosts, null, { pinnedOrder, bots })
+      expect(scopedLocal.map((g) => g.value)).toEqual(['none', 'pinned', 'recent', 'bots', 'open'])
+      expect(scopedLocal[1]!.items).toEqual(sidebarLocalPinned)
+      expect(scopedLocal[1]!.items).toEqual(['/repo/pin-b', '/repo/pin-a'])
+      expect(scopedLocal[2]!.items).toEqual(['/repo/recent'])
+
+      const multiHost = model.projectGroups(allProjects, hosts, undefined, { pinnedOrder, bots })
+      expect(multiHost.map((g) => g.value)).toEqual([
+        'none',
+        'host:',
+        `host:${REMOTE_HOST}`,
+        'bots',
+        'open',
+      ])
+      expect(multiHost[1]!.items).toEqual(['/repo/pin-b', '/repo/pin-a', '/repo/recent'])
+      expect(multiHost[2]!.items).toEqual([remotePinned.path, remoteRecent.path])
+    })
+
+    it('starts and opens a local Bot chat with draft text + attachments, transfers draft back on project switch, and preserves Activity view', async () => {
+      const viewMod = await import('./view')
+      const botsMod = await import('./bots')
+      const projectsMod = await import('./projects')
+      const attachmentsMod = await import('./attachments')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const transferMod = await import('@renderer/features/session/new-session/draft-transfer')
+      const sendBotMod = await import('@renderer/features/session/new-session/send-bot-chat')
+      const actionsMod = await import('@renderer/app/actions')
+      const layoutMod = await import('@renderer/features/split/layout')
+
+      const projectPath = '/repo/activity-parity'
+      projectsMod.useProjectsStore.setState({
+        projects: [{ path: projectPath, name: 'Parity', lastOpenedAt: 1_000, missing: false }],
+      })
+
+      const localBot = makeBotView('bot-fox', { name: 'Fox Helper', handle: 'fox' })
+      botsMod.useBotsStore.getState().receiveBot(localBot, null)
+
+      // Enter Activity View first, then open New Session.
+      viewMod.setSidebarView('activity')
+      viewMod.openNewSession(projectPath, 'claude-code')
+      const paneId = layoutMod.focusedPane(viewMod.useViewStore.getState().layout).id
+      expect(viewMod.useViewStore.getState().sidebarView).toBe('activity')
+
+      // Draft text + attachment while targeting the project, then switch target to Bot via draft-transfer.
+      const projectDraftKey = draftsMod.newSessionDraftId({ projectPath })
+      const botDraftKey = draftsMod.newSessionDraftId({ botId: localBot.id })
+      draftsMod.writeDraft(projectDraftKey, 'Inspect release notes')
+      draftsMod.flushDraft(projectDraftKey)
+      attachmentsMod.setDraftAttachments(projectDraftKey, [
+        {
+          key: 'att-k1',
+          kind: 'file',
+          name: 'notes.md',
+          thumb: null,
+          size: 42,
+          pixels: null,
+          scaled: null,
+          status: 'ready',
+          error: null,
+          attachment: {
+            id: 'att-1',
+            type: 'file',
+            name: 'notes.md',
+            uri: 'file:///tmp/notes.md',
+            mimeType: 'text/markdown',
+            size: 42,
+            sent: null,
+            thumb: null,
+            blob: null,
+          },
+        },
+      ])
+
+      const toBotTarget = transferMod.predictNextNewSessionTarget(
+        transferMod.buildBotTargetChange(localBot.id),
+      )
+      expect(toBotTarget).toEqual({ draftKey: botDraftKey, hostId: null })
+      const movedToBot = transferMod.transferNewSessionDraft({
+        fromDraftKey: projectDraftKey,
+        fromHostId: null,
+        toDraftKey: botDraftKey,
+        toHostId: null,
+      })
+      expect(movedToBot.transferred).toBe(true)
+      viewMod.chooseNewSessionBot(localBot.id)
+
+      // Active draft key in sidebar tracks `new:bot:bot-fox` (Activity bar & Classic sidebar parity).
+      expect(actionsMod.currentNewSessionDraft()).toBe(botDraftKey)
+      expect(draftsMod.readDraft(botDraftKey)).toBe('Inspect release notes')
+      expect(attachmentsMod.draftAttachments(botDraftKey)).toHaveLength(1)
+
+      // Switching back to the project clears `botId` and restores the normal target + moves draft back.
+      const backToProject = transferMod.predictNextNewSessionTarget(
+        transferMod.buildProjectTargetChange(projectPath),
+      )
+      expect(backToProject).toEqual({ draftKey: projectDraftKey, hostId: null })
+      transferMod.transferNewSessionDraft({
+        fromDraftKey: botDraftKey,
+        fromHostId: null,
+        toDraftKey: projectDraftKey,
+        toHostId: null,
+      })
+      viewMod.chooseNewSessionProject(projectPath)
+      expect(viewMod.useViewStore.getState().main).toMatchObject({ kind: 'new' })
+      expect(
+        (viewMod.useViewStore.getState().main as { botId?: string | null }).botId,
+      ).toBeUndefined()
+      expect(draftsMod.readDraft(projectDraftKey)).toBe('Inspect release notes')
+
+      // Switch to Bot again and send: bots.newChat -> draft-transfer -> bots.sendChat -> openBotChat.
+      transferMod.transferNewSessionDraft({
+        fromDraftKey: projectDraftKey,
+        fromHostId: null,
+        toDraftKey: botDraftKey,
+        toHostId: null,
+      })
+      viewMod.chooseNewSessionBot(localBot.id)
+
+      const calls: Array<{ hostId: string | null; method: string; params: unknown }> = []
+      hostAtMock.mockImplementation((hostId: string | null, method: string, params?: unknown) => {
+        calls.push({ hostId, method, params })
+        if (method === 'bots.newChat') {
+          const updated = makeBotView(localBot.id, {
+            name: localBot.name,
+            handle: localBot.handle,
+            chats: [
+              ...localBot.chats!,
+              {
+                id: 'chat-new-1',
+                kind: 'user',
+                sessionId: null,
+                title: '',
+                archived: false,
+                createdAt: 2_000,
+                updatedAt: 2_000,
+              },
+            ],
+          })
+          return Promise.resolve({ chatId: 'chat-new-1', bot: updated })
+        }
+        if (method === 'bots.sendChat') {
+          const updated = makeBotView(localBot.id, {
+            name: localBot.name,
+            handle: localBot.handle,
+            chats: [
+              ...localBot.chats!,
+              {
+                id: 'chat-new-1',
+                kind: 'user',
+                sessionId: 'sess-bot-1',
+                title: 'Inspect release notes',
+                archived: false,
+                createdAt: 2_000,
+                updatedAt: 2_100,
+              },
+            ],
+          })
+          return Promise.resolve({ sessionId: 'sess-bot-1', bot: updated })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const result = await sendBotMod.startNewSessionBotChat({
+        botId: localBot.id,
+        draftKey: botDraftKey,
+        paneId,
+      })
+
+      expect(result).toEqual({ chatId: 'chat-new-1', sessionId: 'sess-bot-1' })
+      expect(calls.map((c) => `${c.hostId ?? 'local'}:${c.method}`)).toEqual([
+        'local:bots.newChat',
+        'local:bots.sendChat',
+      ])
+      expect(calls[1]!.params).toMatchObject({
+        botId: localBot.id,
+        chatId: 'chat-new-1',
+        text: 'Inspect release notes',
+        content: [
+          { type: 'text', text: 'Inspect release notes' },
+          {
+            type: 'ref',
+            ref: {
+              kind: 'attachment',
+              attachment: { id: 'att-1', name: 'notes.md' },
+            },
+          },
+        ],
+      })
+      // Opens the Bot chat, clears both draft keys, clears New session botId, and keeps Activity view.
+      expect(viewMod.useViewStore.getState().main).toEqual({ kind: 'bot', botId: localBot.id })
+      expect(botsMod.useBotsStore.getState().chatShown[localBot.id]).toBe('chat-new-1')
+      expect(viewMod.useViewStore.getState().sidebarView).toBe('activity')
+      expect(draftsMod.readDraft(botDraftKey)).toBe('')
+      expect(draftsMod.readDraft(`bot:${localBot.id}:chat-new-1`)).toBe('')
+      const paneAfter = layoutMod.findPane(viewMod.useViewStore.getState().layout, paneId)
+      expect(paneAfter?.view.kind === 'new' ? paneAfter.view.botId : undefined).toBeUndefined()
+    })
+
+    it('routes remote Bot chats through their home host and preserves moved draft on sendChat failure', async () => {
+      const viewMod = await import('./view')
+      const botsMod = await import('./bots')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const sendBotMod = await import('@renderer/features/session/new-session/send-bot-chat')
+      const layoutMod = await import('@renderer/features/split/layout')
+      const { scopedBotIdForHost } = await import('@shared/bot-sidebar-dedupe')
+
+      const remoteBotId = scopedBotIdForHost(REMOTE_HOST, 'bot-remote')
+      const remoteBot = makeBotView(remoteBotId, { name: 'Remote Ops', handle: 'remops' })
+      botsMod.useBotsStore.getState().receiveBot(remoteBot, REMOTE_HOST)
+
+      viewMod.openNewSession('/repo/local', 'claude-code')
+      const paneId = layoutMod.focusedPane(viewMod.useViewStore.getState().layout).id
+      viewMod.chooseNewSessionBot(remoteBotId)
+
+      const botDraftKey = draftsMod.newSessionDraftId({ botId: remoteBotId })
+      draftsMod.writeDraft(botDraftKey, 'Check remote cluster')
+      draftsMod.flushDraft(botDraftKey)
+
+      const routedHosts: Array<{ hostId: string | null; method: string }> = []
+      hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+        routedHosts.push({ hostId, method })
+        if (method === 'bots.newChat') {
+          const updated = makeBotView('bot-remote', {
+            name: 'Remote Ops',
+            handle: 'remops',
+            chats: [
+              ...remoteBot.chats!,
+              {
+                id: 'chat-rem-1',
+                kind: 'user',
+                sessionId: null,
+                title: '',
+                archived: false,
+                createdAt: 3_000,
+                updatedAt: 3_000,
+              },
+            ],
+          })
+          return Promise.resolve({ chatId: 'chat-rem-1', bot: updated })
+        }
+        if (method === 'bots.sendChat') {
+          return Promise.reject(new Error('Remote agent unavailable'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await expect(
+        sendBotMod.startNewSessionBotChat({
+          botId: remoteBotId,
+          draftKey: botDraftKey,
+          paneId,
+        }),
+      ).rejects.toThrow('Remote agent unavailable')
+
+      // Both RPCs routed through REMOTE_HOST, and the moved draft survived on the Bot chat key.
+      expect(routedHosts).toEqual([
+        { hostId: REMOTE_HOST, method: 'bots.newChat' },
+        { hostId: REMOTE_HOST, method: 'bots.sendChat' },
+      ])
+      expect(draftsMod.readDraft(botDraftKey)).toBe('')
+      expect(draftsMod.readDraft(`bot:${remoteBotId}:chat-rem-1`)).toBe('Check remote cluster')
+      expect(viewMod.useViewStore.getState().main).toEqual({ kind: 'bot', botId: remoteBotId })
+    })
+
+    it('keeps the New session draft untouched when bots.newChat fails', async () => {
+      const viewMod = await import('./view')
+      const botsMod = await import('./bots')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const sendBotMod = await import('@renderer/features/session/new-session/send-bot-chat')
+      const layoutMod = await import('@renderer/features/split/layout')
+
+      const localBot = makeBotView('bot-fail-new', { name: 'Fail New', handle: 'failnew' })
+      botsMod.useBotsStore.getState().receiveBot(localBot, null)
+
+      viewMod.openNewSession('/repo/local', 'claude-code')
+      const paneId = layoutMod.focusedPane(viewMod.useViewStore.getState().layout).id
+      viewMod.chooseNewSessionBot(localBot.id)
+
+      const botDraftKey = draftsMod.newSessionDraftId({ botId: localBot.id })
+      draftsMod.writeDraft(botDraftKey, 'Keep this draft safe')
+      draftsMod.flushDraft(botDraftKey)
+
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'bots.newChat') {
+          return Promise.reject(new Error('Bot chat limit reached'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await expect(
+        sendBotMod.startNewSessionBotChat({
+          botId: localBot.id,
+          draftKey: botDraftKey,
+          paneId,
+        }),
+      ).rejects.toThrow('Bot chat limit reached')
+
+      expect(draftsMod.readDraft(botDraftKey)).toBe('Keep this draft safe')
+      expect(viewMod.useViewStore.getState().main).toMatchObject({
+        kind: 'new',
+        botId: localBot.id,
+      })
+    })
+  })
+
+  describe('existing worktree session menu, tray selection, and submit/retry lifecycle (#5763)', () => {
+    const makeCreatedSummary = (
+      id: string,
+      projectPath: string,
+      agentId: AgentId = 'codex',
+    ): SessionSummary => ({
+      id,
+      agentId,
+      projectPath,
+      scratch: false,
+      acpSessionId: null,
+      status: 'ready',
+      title: `Session ${id}`,
+      createdAt: 100,
+      updatedAt: 200,
+      parentId: null,
+      origin: 'user',
+      attention: 'none',
+      permissionCount: 0,
+      archivedAt: null,
+      pinnedAt: null,
+      routine: null,
+      description: null,
+      missing: false,
+      branch: null,
+      pr: null,
+      cache: null,
+      model: null,
+    })
+
+    const makeCreatedSnapshot = (
+      id: string,
+      projectPath: string,
+      agentId: AgentId = 'codex',
+    ): SessionSnapshot => {
+      const snap = makeSnapshot(id, 1)
+      return {
+        ...snap,
+        session: {
+          ...snap.session,
+          id,
+          agentId,
+          projectPath,
+        },
+      }
+    }
+
+    const settlePendingRetry = async (predicate: () => boolean): Promise<void> => {
+      for (let i = 0; i < 40; i += 1) {
+        await flushMicrotasks()
+        if (predicate()) return
+      }
+    }
+
+    it('places newInWorktree after fork in sessionMenuGroups when enabled and hides it on older hosts', async () => {
+      const { sessionMenuGroups } = await import('@renderer/features/sidebar/session-menu-model')
+      const summary = {
+        status: 'ready' as const,
+        parentId: null,
+        origin: 'user' as const,
+        pr: null,
+      }
+
+      const withForkAndWorktree = sessionMenuGroups(summary, {
+        canFork: true,
+        local: true,
+        terminal: true,
+        resume: false,
+        worktree: true,
+        newInWorktree: true,
+        removeWorktree: true,
+      })
+      const rowForkGroup = withForkAndWorktree.find((group) => group.includes('fork'))
+      expect(rowForkGroup).toBeDefined()
+      expect(rowForkGroup!.indexOf('newInWorktree')).toBeGreaterThan(rowForkGroup!.indexOf('fork'))
+      expect(rowForkGroup).toEqual(['fork', 'forkSame', 'newInWorktree', 'newSubSession'])
+
+      // Still offered for agents without forkSession capability.
+      const withoutFork = sessionMenuGroups(summary, {
+        canFork: false,
+        local: true,
+        terminal: true,
+        resume: false,
+        worktree: true,
+        newInWorktree: true,
+      })
+      expect(withoutFork.flat()).toContain('newInWorktree')
+
+      // Hidden on older hosts (newInWorktree: false).
+      const olderHost = sessionMenuGroups(summary, {
+        canFork: true,
+        local: true,
+        terminal: true,
+        resume: false,
+        worktree: true,
+        newInWorktree: false,
+      })
+      expect(olderHost.flat()).not.toContain('newInWorktree')
+
+      // Hidden on sub-sessions even if flag were passed.
+      const subSession = sessionMenuGroups(
+        { ...summary, parentId: 'parent-1' },
+        {
+          canFork: true,
+          local: true,
+          terminal: true,
+          resume: false,
+          worktree: true,
+          newInWorktree: true,
+        },
+      )
+      expect(subSession.flat()).not.toContain('newInWorktree')
+    })
+
+    it('pre-selects an existing worktree via openNewSessionInWorktree, allows switching away and back, and restores on failed create', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const pendingMod = await import('./pending-sessions')
+      const viewMod = await import('./view')
+      const layoutMod = await import('@renderer/features/split/layout')
+      const worktreeChoiceMod = await import('./worktree-choice')
+      const workflowChoiceMod =
+        await import('@renderer/features/session/new-session/workflow-choice')
+
+      const projectPath = '/repo/shared-wt'
+      const wtPath = '/repo/shared-wt-worktrees/feat-x'
+
+      // Even if workflow mode was active on this project, openNewSessionInWorktree returns to chat mode.
+      workflowChoiceMod.chooseNewSessionMode(projectPath, 'workflow')
+      actionsMod.openNewSessionInWorktree(projectPath, { path: wtPath, branch: 'kettu/feat-x' })
+
+      expect(workflowChoiceMod.useWorkflowChoice.getState().modes[projectPath]).toBe('chat')
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().existing[projectPath]).toEqual({
+        path: wtPath,
+        branch: 'kettu/feat-x',
+      })
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().manual[projectPath]).toBe('existing')
+
+      // Switching to local or new worktree keeps the pre-selected worktree listed so the user can switch back.
+      worktreeChoiceMod.chooseWhere(projectPath, 'local')
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().manual[projectPath]).toBe('local')
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().existing[projectPath]).toEqual({
+        path: wtPath,
+        branch: 'kettu/feat-x',
+      })
+      worktreeChoiceMod.chooseExistingWhere(projectPath)
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().manual[projectPath]).toBe('existing')
+
+      // Submitting with worktree: { path } preserves it on failure and retries cleanly.
+      const paneId = layoutMod.focusedPane(viewMod.useViewStore.getState().layout).id
+      const createCalls: HostParams<'sessions.create'>[] = []
+      const retryDone = deferred<SessionSummary>()
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'sessions.create') {
+          createCalls.push(params as HostParams<'sessions.create'>)
+          if (createCalls.length === 1) {
+            return Promise.reject(new Error('temporary error'))
+          }
+          return retryDone.promise
+        }
+        if (method === 'sessions.snapshot') {
+          return Promise.resolve(makeCreatedSnapshot('sess-shared-2', projectPath))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await actionsMod.createSession(
+        'codex',
+        projectPath,
+        null,
+        [{ type: 'text', text: 'Work alongside Claude Code' }],
+        null,
+        null,
+        paneId,
+        { path: wtPath },
+      )
+
+      expect(createCalls).toHaveLength(1)
+      expect(createCalls[0]).toMatchObject({
+        agentId: 'codex',
+        projectPath,
+        worktree: { path: wtPath },
+      })
+      // Failure restores both existing and manual so the draft keeps the pre-selected worktree.
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().existing[projectPath]).toEqual({
+        path: wtPath,
+        branch: 'kettu/feat-x',
+      })
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().manual[projectPath]).toBe('existing')
+
+      const failedPending = pendingMod.pendingForPane(
+        pendingMod.usePendingSession.getState(),
+        paneId,
+      )
+      expect(failedPending?.worktree).toEqual({ path: wtPath })
+
+      actionsMod.retryPendingSession(failedPending!.id)
+      await settlePendingRetry(() => createCalls.length === 2)
+      expect(createCalls[1]?.worktree).toEqual({ path: wtPath })
+
+      retryDone.resolve(makeCreatedSummary('sess-shared-2', projectPath))
+      await settlePendingRetry(() => !pendingMod.hasPendingSessions())
+
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().existing[projectPath]).toBeUndefined()
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().manual[projectPath]).toBeUndefined()
+
+      // Ordinary newSession() clears any stale pre-selected existing worktree.
+      actionsMod.openNewSessionInWorktree(projectPath, { path: wtPath, branch: 'kettu/feat-x' })
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().existing[projectPath]).toBeDefined()
+      actionsMod.newSession(projectPath)
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().existing[projectPath]).toBeUndefined()
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().manual[projectPath]).toBeUndefined()
+    })
+
+    it('clearLayoutForPageRecovery clears persisted crashing sessions immediately while keeping launch state and preferences', async () => {
+      const projectPath = '/repo/app'
+      const crashedSessionId = 'sess-paused-crash'
+      const savedLayout = {
+        root: {
+          kind: 'pane',
+          id: 'pane-1',
+          share: 1,
+          view: { kind: 'session', sessionId: crashedSessionId, projectPath },
+        },
+        focus: 'pane-1',
+      }
+      localStorage.setItem(
+        'view:v1',
+        JSON.stringify({
+          projectPath,
+          lastSessionId: crashedSessionId,
+          sidebarCollapsed: true,
+          collapsedProjects: { [projectPath]: true },
+          expandedParents: {},
+          layout: savedLayout,
+        }),
+      )
+
+      vi.resetModules()
+      const viewMod = await import('@renderer/stores/view')
+
+      expect(viewMod.useViewStore.getState().main).toEqual({ kind: 'launch' })
+      expect(viewMod.layoutSessions(viewMod.useViewStore.getState().layout)).toEqual([
+        crashedSessionId,
+      ])
+
+      viewMod.clearLayoutForPageRecovery()
+
+      const recovered = viewMod.useViewStore.getState()
+      expect(recovered.main).toEqual({ kind: 'launch' })
+      expect(recovered.projectPath).toBe(projectPath)
+      expect(recovered.sidebarCollapsed).toBe(true)
+      expect(viewMod.layoutSessions(recovered.layout)).toEqual([])
+
+      // localStorage must be scrubbed synchronously so a subsequent reload or restart cannot loop.
+      const persisted = JSON.parse(localStorage.getItem('view:v1') ?? '{}') as {
+        lastSessionId?: string | null
+        sidebarCollapsed?: boolean
+        layout?: unknown
+      }
+      expect(persisted.lastSessionId).toBeNull()
+      expect(persisted.sidebarCollapsed).toBe(true)
+      const layoutMod = await import('@renderer/features/split/layout')
+      const reloadedLayout = layoutMod.readLayout(persisted.layout)
+      expect(reloadedLayout).not.toBeNull()
+      expect(viewMod.layoutSessions(reloadedLayout!)).toEqual([])
+
+      // Navigating away before finishLaunch() cannot leak the crashed session back into layout.
+      viewMod.openOverview()
+      expect(viewMod.useViewStore.getState().main).toEqual({ kind: 'overview' })
+      expect(viewMod.layoutSessions(viewMod.useViewStore.getState().layout)).toEqual([])
+    })
+  })
+
+  describe('mutually paired update restart prompts: non-batch vs batch (#6738)', () => {
+    const NOW = 1_700_000_000_000
+
+    function makeMockT() {
+      return ((key: string, params?: Record<string, unknown>) =>
+        params
+          ? `${key}:${JSON.stringify(params)}`
+          : key) as unknown as import('i18next').TFunction<'updates'>
+    }
+
+    function makeUpdateStatus(
+      overrides: Partial<import('@shared/updates').UpdateStatus> = {},
+    ): import('@shared/updates').UpdateStatus {
+      return {
+        current: '0.1.80',
+        channel: 'stable',
+        mode: 'install',
+        readOnly: false,
+        dismissed: null,
+        updatedFrom: null,
+        restartWhenIdle: null,
+        phase: 'ready',
+        state: { kind: 'ready', version: '0.1.81' },
+        ...overrides,
+      }
+    }
+
+    it('surfaces local and remote restarts side-by-side with explicit target labels in non-batch updates, while holding local last and naming waiting targets during batch updates', async () => {
+      const fleetMod = await import('./fleet-updates')
+      const hostsMod = await import('./hosts')
+      const updatesMod = await import('./updates')
+      const viewModelMod = await import('@renderer/features/updates/fleet-view-model')
+      const { deriveFleetCombinedView, deriveFleetHarnessSummary } =
+        await import('@shared/fleet-harness-updates')
+
+      const t = makeMockT()
+      const emptyHarnesses = deriveFleetHarnessSummary({
+        hosts: [],
+        waiting: [],
+        queued: [],
+        installing: [],
+        batch: [],
+      })
+
+      hostsMod.useHostsStore.setState({
+        status: {
+          self: {
+            deviceId: 'dev-a',
+            name: 'Windows-A',
+            platform: 'win32',
+            version: '0.1.80',
+          },
+          hosts: [
+            {
+              id: 'host-b',
+              name: 'Windows-B',
+              platform: 'win32',
+              version: '0.1.80',
+              addedAt: NOW - 60_000,
+              connection: { state: 'online', relay: 'self' },
+            },
+          ],
+          relay: { state: 'connected' },
+        } as unknown as NonNullable<ReturnType<typeof hostsMod.useHostsStore.getState>['status']>,
+        sshUpdates: {},
+      })
+
+      updatesMod.useUpdatesStore.setState({
+        status: makeUpdateStatus(),
+        fleetHarnessInstalling: [],
+        fleetHarnessQueued: [],
+        fleetHarnessWaiting: [],
+        fleetHarnessBatch: [],
+      })
+
+      fleetMod.useFleetUpdatesStore.setState({
+        checkingAll: false,
+        batchActive: false,
+        batchMembers: {},
+        batchSkipped: {},
+        hostInfos: {
+          'host-b': {
+            name: 'Windows-B',
+            version: '0.1.80',
+            system: 'Windows 11 (x64)',
+            userDataPath: 'C:/Users/B/AppData/Roaming/Kettu',
+            isPackaged: true,
+            sharing: true,
+            updates: true,
+            remoteSwitch: true,
+            remoteReset: true,
+            thumbnails: false,
+          },
+        },
+        remoteStatuses: {
+          'host-b': makeUpdateStatus(),
+        },
+        restartSessions: {},
+        completed: {},
+        localErrors: {},
+        pendingConfirmHarnesses: {},
+        dismissedVersion: null,
+        dismissedTaskIds: [],
+      })
+
+      // 1. Non-batch: both Windows-A (local) and Windows-B (remote) are ready -> side-by-side!
+      const nonBatchSummary = fleetMod.computeFleetSummary(NOW)
+      const nonBatchCombined = deriveFleetCombinedView(nonBatchSummary, emptyHarnesses, {
+        dismissedKey: null,
+        batchActive: false,
+      })
+      const nonBatchView = viewModelMod.deriveFleetViewModel(
+        {
+          summary: nonBatchSummary,
+          harnesses: emptyHarnesses,
+          combined: nonBatchCombined,
+          batchActive: false,
+          pendingConfirmHarnesses: {},
+          lastCheckedAt: NOW,
+          browserExtension: null,
+          selfDeviceId: 'dev-a',
+        },
+        { now: NOW, t },
+      )
+
+      expect(nonBatchView.state).toBe('attention')
+      expect(nonBatchView.canUpdateAll).toBe(false)
+      expect(nonBatchView.onlyRestartSelf).toBe(false)
+      expect(nonBatchView.selfRestartHeld).toBe(false)
+      expect(nonBatchView.selfRestartHoldHosts).toEqual([])
+      expect(nonBatchView.tasks.map((task) => task.id)).toEqual([
+        'restart-self',
+        'restart-remote:host-b',
+      ])
+      expect(nonBatchView.tasks[0]).toMatchObject({
+        action: { kind: 'restart-self' },
+        actionLabel: 'fleet.restartSelfAction',
+        cardActionLabel: 'fleet.restartSelfAction',
+        sub: 'fleet.taskRestartSelfReadySub',
+      })
+      expect(nonBatchView.tasks[1]).toMatchObject({
+        action: { kind: 'restart-remote', hostId: 'host-b' },
+        actionLabel: 'fleet.restartRemoteAction:{"host":"Windows-B"}',
+        cardActionLabel: 'fleet.restartRemoteAction:{"host":"Windows-B"}',
+        sub: 'fleet.taskRestartRemoteSub',
+      })
+
+      // 2. Batch with remote downloading -> local restarts last and names Windows-B explicitly.
+      fleetMod.useFleetUpdatesStore.setState({
+        batchActive: true,
+        batchMembers: { __self__: true, 'host-b': true },
+        remoteStatuses: {
+          'host-b': makeUpdateStatus({
+            phase: 'downloading',
+            state: { kind: 'downloading', version: '0.1.81', percent: 50, manual: true },
+          }),
+        },
+      })
+      const batchDownloadingSummary = fleetMod.computeFleetSummary(NOW)
+      const batchDownloadingCombined = deriveFleetCombinedView(
+        batchDownloadingSummary,
+        emptyHarnesses,
+        {
+          dismissedKey: null,
+          batchActive: true,
+        },
+      )
+      const batchDownloadingView = viewModelMod.deriveFleetViewModel(
+        {
+          summary: batchDownloadingSummary,
+          harnesses: emptyHarnesses,
+          combined: batchDownloadingCombined,
+          batchActive: true,
+          pendingConfirmHarnesses: {},
+          lastCheckedAt: NOW,
+          browserExtension: null,
+          selfDeviceId: 'dev-a',
+        },
+        { now: NOW, t },
+      )
+
+      expect(batchDownloadingView.state).toBe('updating')
+      expect(batchDownloadingView.tasks).toEqual([])
+      expect(batchDownloadingView.selfRestartHeld).toBe(true)
+      expect(batchDownloadingView.selfRestartHoldHosts).toEqual(['Windows-B'])
+      expect(batchDownloadingView.sub).toBe('fleet.subSelfHoldWaitingHosts:{"hosts":"Windows-B"}')
+      expect(batchDownloadingView.sidebarSub).toBe(
+        'fleet.cardSelfHoldWaitingHosts:{"hosts":"Windows-B"}',
+      )
+
+      // 3. Batch with remote ready (pending batch restart) -> surface remote B while holding local.
+      fleetMod.useFleetUpdatesStore.setState({
+        batchActive: true,
+        batchMembers: { __self__: true, 'host-b': true },
+        remoteStatuses: {
+          'host-b': makeUpdateStatus(),
+        },
+      })
+      const batchRemoteReadySummary = fleetMod.computeFleetSummary(NOW)
+      const batchRemoteReadyCombined = deriveFleetCombinedView(
+        batchRemoteReadySummary,
+        emptyHarnesses,
+        {
+          dismissedKey: null,
+          batchActive: true,
+        },
+      )
+      const batchRemoteReadyView = viewModelMod.deriveFleetViewModel(
+        {
+          summary: batchRemoteReadySummary,
+          harnesses: emptyHarnesses,
+          combined: batchRemoteReadyCombined,
+          batchActive: true,
+          pendingConfirmHarnesses: {},
+          lastCheckedAt: NOW,
+          browserExtension: null,
+          selfDeviceId: 'dev-a',
+        },
+        { now: NOW, t },
+      )
+
+      expect(batchRemoteReadyView.state).toBe('attention')
+      expect(batchRemoteReadyView.selfRestartHeld).toBe(true)
+      expect(batchRemoteReadyView.selfRestartHoldHosts).toEqual(['Windows-B'])
+      expect(batchRemoteReadyView.tasks.map((task) => task.id)).toEqual(['restart-remote:host-b'])
+      expect(batchRemoteReadyView.tasks[0]).toMatchObject({
+        actionLabel: 'fleet.restartRemoteAction:{"host":"Windows-B"}',
+        cardActionLabel: 'fleet.restartRemoteAction:{"host":"Windows-B"}',
+        sub: 'fleet.taskRestartRemoteBatchSub:{"hosts":"Windows-B"}',
+      })
+      expect(batchRemoteReadyView.sub).toBe('fleet.subSelfHoldWaitingHosts:{"hosts":"Windows-B"}')
+
+      // 4. Batch with remote harness installing -> computeFleetSummary names the remote host.
+      fleetMod.useFleetUpdatesStore.setState({
+        batchActive: true,
+        batchMembers: { __self__: true },
+        remoteStatuses: {
+          'host-b': makeUpdateStatus({
+            current: '0.1.81',
+            phase: 'idle',
+            state: { kind: 'idle', checkedAt: NOW },
+          }),
+        },
+      })
+      updatesMod.useUpdatesStore.setState({
+        fleetHarnessInstalling: ['host-b\0codex'],
+      })
+      const harnessHoldSummary = fleetMod.computeFleetSummary(NOW)
+      expect(harnessHoldSummary.shouldHoldSelfRestart).toBe(true)
+      expect(harnessHoldSummary.selfRestartHoldHosts).toEqual(['Windows-B'])
+
+      // 5. Batch settled after remote updated -> hold releases and self restart becomes final action.
+      updatesMod.useUpdatesStore.setState({
+        fleetHarnessInstalling: [],
+      })
+      fleetMod.useFleetUpdatesStore.setState({
+        batchActive: true,
+        batchMembers: { __self__: true, 'host-b': true },
+        completed: {
+          'host-b': { fromVersion: '0.1.80', toVersion: '0.1.81', at: NOW },
+        },
+      })
+      const batchSettledSummary = fleetMod.computeFleetSummary(NOW)
+      const batchSettledCombined = deriveFleetCombinedView(batchSettledSummary, emptyHarnesses, {
+        dismissedKey: null,
+        batchActive: true,
+      })
+      const batchSettledView = viewModelMod.deriveFleetViewModel(
+        {
+          summary: batchSettledSummary,
+          harnesses: emptyHarnesses,
+          combined: batchSettledCombined,
+          batchActive: true,
+          pendingConfirmHarnesses: {},
+          lastCheckedAt: NOW,
+          browserExtension: null,
+          selfDeviceId: 'dev-a',
+        },
+        { now: NOW, t },
+      )
+
+      expect(batchSettledView.state).toBe('attention')
+      expect(batchSettledView.onlyRestartSelf).toBe(true)
+      expect(batchSettledView.selfRestartHeld).toBe(false)
+      expect(batchSettledView.selfRestartHoldHosts).toEqual([])
+      expect(batchSettledView.tasks.map((task) => task.id)).toEqual(['restart-self'])
+      expect(batchSettledView.tasks[0]).toMatchObject({
+        actionLabel: 'fleet.restartSelfAction',
+        cardActionLabel: 'fleet.restartSelfAction',
+        sub: 'fleet.taskRestartSelfSub',
+      })
+    })
+  })
+
+  describe('saved multi-host workspaces end-to-end store flows (#5003)', () => {
+    const stubMinimalDom = (): void => {
+      vi.stubGlobal('document', {
+        documentElement: {
+          dataset: {} as Record<string, string | undefined>,
+          style: {
+            setProperty() {},
+            removeProperty() {},
+          },
+          setAttribute() {},
+          removeAttribute() {},
+          lang: '',
+        },
+      })
+      vi.stubGlobal('requestAnimationFrame', (cb: () => void) => {
+        cb()
+        return 0
+      })
+    }
+
+    it('keeps out-of-workspace sessions open on workspace switch, scopes New session defaults, survives restart, and falls back when active workspace is deleted', async () => {
+      const corpOfflineId = 'a'.repeat(32)
+      const homeOfflineId = 'b'.repeat(32)
+      const homeOnlineId = 'c'.repeat(32)
+      const companyWs = {
+        id: 'company',
+        name: 'Company',
+        hostIds: ['this-computer', corpOfflineId],
+      }
+      const homeWs = {
+        id: 'home',
+        name: 'Home',
+        hostIds: [homeOfflineId, homeOnlineId],
+      }
+
+      // Persist active workspace choice before reload to verify restart recovery.
+      localStorage.setItem('view:v1', JSON.stringify({ hostFilter: 'ws:company' }))
+
+      vi.resetModules()
+      const settingsMod = await import('@renderer/stores/settings')
+      const settingsStoreMod = await import('@renderer/stores/settings-store')
+      const viewMod = await import('@renderer/stores/view')
+      const hostsMod = await import('@renderer/stores/hosts')
+      const hostSwitchMod = await import('@renderer/stores/host-switch')
+      const windowHostMod = await import('@renderer/stores/window-host')
+      const sessionsMod = await import('@renderer/stores/sessions')
+      const projectsMod = await import('@renderer/stores/projects')
+      const actionsMod = await import('@renderer/app/actions')
+      const switcherModelMod = await import('@renderer/features/account/host-switcher-model')
+      const { onHost } = await import('@renderer/lib/host-paths')
+      const { DEFAULT_SETTINGS } = await import('@shared/settings')
+
+      // Stub minimal DOM and settings API for initSettings() subscription.
+      stubMinimalDom()
+      const prevKettu = (window as unknown as { kettu?: unknown }).kettu
+      ;(window as unknown as { kettu: unknown }).kettu = {
+        settings: {
+          get: async () => ({ ...DEFAULT_SETTINGS, hostWorkspaces: [companyWs, homeWs] }),
+          onChanged: () => () => {},
+          update: async (patch: Record<string, unknown>) => ({ ...DEFAULT_SETTINGS, ...patch }),
+        },
+        hosts: {
+          wakeWsl: async () => {},
+        },
+      }
+      try {
+        // Before initSettings resolves, persisted ws:company stays intact.
+        expect(viewMod.useViewStore.getState().hostFilter).toBe('ws:company')
+        await settingsMod.initSettings()
+        expect(viewMod.useViewStore.getState().hostFilter).toBe('ws:company')
+
+        hostsMod.useHostsStore.setState({
+          status: {
+            self: {
+              name: 'My Mac',
+              systemName: 'My Mac',
+              platform: 'darwin',
+              version: '0.1.88',
+              model: 'MacBook Pro',
+            },
+            hosts: [
+              {
+                id: corpOfflineId,
+                publicKey: 'pk-corp',
+                name: 'Corp Server',
+                platform: 'linux',
+                version: '0.1.88',
+                addresses: [],
+                deviceName: 'corp',
+                addedAt: 1,
+                removed: false,
+                connection: { state: 'offline' },
+                lastOnlineAt: 1000,
+              },
+              {
+                id: homeOfflineId,
+                publicKey: 'pk-home-offline',
+                name: 'Home Lab',
+                platform: 'linux',
+                version: '0.1.88',
+                addresses: [],
+                deviceName: 'home-lab',
+                addedAt: 2,
+                removed: false,
+                connection: { state: 'offline' },
+                lastOnlineAt: 1000,
+              },
+              {
+                id: homeOnlineId,
+                publicKey: 'pk-home-online',
+                name: 'Home NAS',
+                platform: 'linux',
+                version: '0.1.88',
+                addresses: [],
+                deviceName: 'home-nas',
+                addedAt: 3,
+                removed: false,
+                connection: { state: 'online', peer: true, terminal: true },
+                lastOnlineAt: 2000,
+              },
+            ],
+            plainTextKey: false,
+            keyFailed: false,
+          },
+        })
+
+        // Offline member stays included in Company without mixing in Home hosts.
+        expect(windowHostMod.windowHosts()).toEqual([null, corpOfflineId])
+
+        // Open a session on homeOnlineId (outside Company).
+        const homeProjectPath = onHost(homeOnlineId, '/srv/home-app')
+        const remoteSession: SessionSummary = {
+          id: 'sess-home',
+          agentId: 'claude-code',
+          projectPath: homeProjectPath,
+          scratch: false,
+          title: 'Home task',
+          status: 'ready',
+          attention: 'none',
+          permissionCount: 0,
+          createdAt: 1000,
+          updatedAt: 2000,
+          parentId: null,
+          origin: 'user',
+          routine: null,
+          description: null,
+          missing: false,
+          branch: null,
+          pr: null,
+          cache: null,
+          model: null,
+          pinnedAt: null,
+          archivedAt: null,
+          acpSessionId: null,
+        }
+        sessionHosts.set(remoteSession.id, homeOnlineId)
+        projectsMod.useProjectsStore.setState({
+          projects: [
+            { path: '/local/app', name: 'local-app', missing: false, lastOpenedAt: 1 },
+            { path: homeProjectPath, name: 'home-app', missing: false, lastOpenedAt: 2 },
+          ],
+          loaded: true,
+        })
+        sessionsMod.useSessionsStore.setState({
+          byId: { [remoteSession.id]: remoteSession },
+          loaded: true,
+        })
+        viewMod.openSession(remoteSession.id, remoteSession.projectPath)
+        expect(viewMod.useViewStore.getState().main).toEqual({
+          kind: 'session',
+          sessionId: remoteSession.id,
+        })
+
+        // Switching to workspace Home and back to Company keeps the open session open.
+        hostSwitchMod.switchHost('ws:home', false)
+        expect(windowHostMod.windowHosts()).toEqual([homeOfflineId, homeOnlineId])
+        expect(viewMod.useViewStore.getState().main).toEqual({
+          kind: 'session',
+          sessionId: remoteSession.id,
+        })
+
+        hostSwitchMod.switchHost('ws:company', false)
+        expect(viewMod.useViewStore.getState().main).toEqual({
+          kind: 'session',
+          sessionId: remoteSession.id,
+        })
+
+        // Non-workspace single-host switch still leaves an off-host open session.
+        hostSwitchMod.switchHost(viewMod.THIS_COMPUTER, false)
+        expect(viewMod.useViewStore.getState().main.kind).toBe('new')
+
+        // New session default inside Home (no this-computer) picks first online member (homeOnlineId).
+        hostSwitchMod.switchHost('ws:home', false)
+        actionsMod.newSession()
+        expect(hostsMod.activeWorkspaceNewSessionScope()?.defaultHostId).toBe(homeOnlineId)
+        expect(viewMod.useViewStore.getState().projectPath).toBe(homeProjectPath)
+
+        // New session default inside Company (includes this-computer) picks this computer first.
+        hostSwitchMod.switchHost('ws:company', false)
+        actionsMod.newSession()
+        expect(hostsMod.activeWorkspaceNewSessionScope()?.defaultHostId).toBeNull()
+        expect(viewMod.useViewStore.getState().projectPath).toBe('/local/app')
+
+        // Host switcher menu order matches spec both with and without workspaces.
+        const remotes = hostsMod.otherHosts(hostsMod.useHostsStore.getState())
+        const withWsPlan = switcherModelMod.buildDesktopHostMenuPlan({
+          hosts: remotes,
+          value: 'ws:company',
+          workspaces: [companyWs, homeWs],
+          selfName: 'My Mac',
+        })
+        expect(withWsPlan.map((e) => e.kind)).toEqual([
+          'self',
+          'remote',
+          'remote',
+          'remote',
+          'workspaces-heading',
+          'workspace',
+          'workspace',
+          'manage-workspaces',
+          'all',
+          'online',
+          'add',
+        ])
+        const noWsPlan = switcherModelMod.buildDesktopHostMenuPlan({
+          hosts: remotes,
+          value: null,
+          workspaces: [],
+          selfName: 'My Mac',
+        })
+        expect(noWsPlan.map((e) => e.kind)).toEqual([
+          'self',
+          'remote',
+          'remote',
+          'remote',
+          'new-workspace',
+          'all',
+          'online',
+          'add',
+        ])
+
+        // Deleting a non-active workspace keeps the active workspace selected.
+        settingsStoreMod.applySettings({
+          ...settingsStoreMod.useSettingsStore.getState().settings,
+          hostWorkspaces: [companyWs],
+        })
+        expect(viewMod.useViewStore.getState().hostFilter).toBe('ws:company')
+
+        // Deleting the active workspace falls back to All hosts (null) without removing hosts or sessions.
+        settingsStoreMod.applySettings({
+          ...settingsStoreMod.useSettingsStore.getState().settings,
+          hostWorkspaces: [],
+        })
+        expect(viewMod.useViewStore.getState().hostFilter).toBeNull()
+        expect(hostsMod.otherHosts(hostsMod.useHostsStore.getState())).toHaveLength(3)
+        expect(sessionsMod.useSessionsStore.getState().byId[remoteSession.id]).toBeDefined()
+      } finally {
+        ;(window as unknown as { kettu?: unknown }).kettu = prevKettu
+      }
+    })
+
+    it('falls back to All hosts after settings load when persisted workspace no longer exists', async () => {
+      localStorage.setItem('view:v1', JSON.stringify({ hostFilter: 'ws:deleted-ws' }))
+
+      vi.resetModules()
+      const settingsMod = await import('@renderer/stores/settings')
+      const viewMod = await import('@renderer/stores/view')
+      const { DEFAULT_SETTINGS } = await import('@shared/settings')
+
+      stubMinimalDom()
+      const prevKettu = (window as unknown as { kettu?: unknown }).kettu
+      ;(window as unknown as { kettu: unknown }).kettu = {
+        settings: {
+          get: async () => ({
+            ...DEFAULT_SETTINGS,
+            hostWorkspaces: [{ id: 'other', name: 'Other', hostIds: ['this-computer'] }],
+          }),
+          onChanged: () => () => {},
+          update: async (patch: Record<string, unknown>) => ({ ...DEFAULT_SETTINGS, ...patch }),
+        },
+      }
+      try {
+        // Persisted workspace filter stays intact until settings finish loading.
+        expect(viewMod.useViewStore.getState().hostFilter).toBe('ws:deleted-ws')
+        await settingsMod.initSettings()
+        // Once settings load without that workspace, selection falls back to All hosts.
+        expect(viewMod.useViewStore.getState().hostFilter).toBeNull()
+      } finally {
+        ;(window as unknown as { kettu?: unknown }).kettu = prevKettu
+      }
     })
   })
 })

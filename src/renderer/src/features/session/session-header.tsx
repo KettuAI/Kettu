@@ -53,10 +53,13 @@ import { useSessionView } from './use-thread'
 import { useSessionViewers } from './use-session-viewers'
 import { ViewersChip } from './viewers-chip'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
+import { RemoteHostPill } from '@renderer/features/sidebar/host-pill'
+import type { RemoteHostPillData } from '@renderer/features/sidebar/host-pill-model'
 import { SessionTitleField } from '@renderer/features/sidebar/session-menu'
 import { useRenaming } from '@renderer/features/sidebar/use-renaming'
 import { agentName } from '@renderer/stores/agents'
 import { useGitStore } from '@renderer/stores/git'
+import { isAway, useLocalHostLabel, useOtherHost } from '@renderer/stores/hosts'
 import { isSessionInArchivedProject, useProjectsStore } from '@renderer/stores/projects'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { taskFrom, useTasksStore } from '@renderer/stores/tasks'
@@ -68,7 +71,9 @@ import {
 } from '@renderer/stores/sessions'
 import { useBotsStore } from '@renderer/stores/bots'
 import { openBot, openRoutine, openSession } from '@renderer/stores/view'
+import { useActiveHostWorkspace, useWindowHosts } from '@renderer/stores/window-host'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { platform } from '@renderer/lib/platform'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { cn } from '@renderer/lib/utils'
 
@@ -175,6 +180,22 @@ export const SessionHeader = memo(function SessionHeader({
   const { t: ts } = useTranslation('session')
   const { t: tt } = useTranslation('tasks')
   const sessionHostId = hostOfSession(summary)
+  const activeWorkspace = useActiveHostWorkspace()
+  const windowHostList = useWindowHosts()
+  const sessionRemoteHost = useOtherHost(sessionHostId)
+  const localHostName = useLocalHostLabel(ts('newSession.thisComputer'))
+  const outOfWorkspacePill = useMemo<RemoteHostPillData | null>(() => {
+    if (!activeWorkspace || windowHostList.includes(sessionHostId)) return null
+    if (sessionHostId === null) {
+      return { name: localHostName, platform, away: false }
+    }
+    if (!sessionRemoteHost) return null
+    return {
+      name: sessionRemoteHost.name,
+      platform: sessionRemoteHost.platform,
+      away: isAway(sessionRemoteHost.connection),
+    }
+  }, [activeWorkspace, windowHostList, sessionHostId, localHostName, sessionRemoteHost])
   const subagentDot = useAgentDot(
     summary.origin === 'subagent' ? summary.agentId : null,
     sessionHostId,
@@ -497,6 +518,16 @@ export const SessionHeader = memo(function SessionHeader({
           onNewSubSession={rename.menu.onLeave}
           menu={rename.menu}
         />
+        {outOfWorkspacePill && activeWorkspace && (
+          <RemoteHostPill
+            host={outOfWorkspacePill}
+            title={ts('workspace.outsideSessionHint', {
+              host: outOfWorkspacePill.name,
+              workspace: activeWorkspace.name,
+            })}
+            className="ml-0.5 max-w-36"
+          />
+        )}
       </NoDrag>
       <span className="flex-1" />
       {/* What is happening in it, quiet icons and counts; what does not fit folds into +N. */}

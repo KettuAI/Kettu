@@ -5,6 +5,7 @@ import {
   partitionSidebarPins,
   pinsUnderHostHeadings,
   readSidebarPinsMode,
+  resolvePinnedProjectChip,
   resolveSidebarPinsPlacement,
   shouldAutoExpandPinnedGroup,
   type SidebarPinProjectItem,
@@ -75,6 +76,59 @@ describe('sidebar pins mode validation and placement', () => {
     expect(shouldAutoExpandPinnedGroup('global', 'global')).toBe(false)
     expect(shouldAutoExpandPinnedGroup('global', 'byHost')).toBe(false)
     expect(shouldAutoExpandPinnedGroup('byHost', 'byHost')).toBe(false)
+  })
+})
+
+describe('resolvePinnedProjectChip', () => {
+  it('returns the trimmed project chip data for pinned project rows and hides it for scratch or unshown rows', () => {
+    expect(
+      resolvePinnedProjectChip({
+        showProject: true,
+        scratch: false,
+        projectName: '  Kettu  ',
+      }),
+    ).toEqual({ name: 'Kettu', away: false })
+
+    expect(
+      resolvePinnedProjectChip({
+        showProject: true,
+        scratch: false,
+        projectName: 'RemoteRepo',
+        away: true,
+      }),
+    ).toEqual({ name: 'RemoteRepo', away: true })
+
+    // No-project (scratch) sessions never show a project chip.
+    expect(
+      resolvePinnedProjectChip({
+        showProject: true,
+        scratch: true,
+        projectName: 'No project',
+      }),
+    ).toBeNull()
+
+    // Non-pinned rows and missing/blank project names show no chip.
+    expect(
+      resolvePinnedProjectChip({
+        showProject: false,
+        scratch: false,
+        projectName: 'Kettu',
+      }),
+    ).toBeNull()
+    expect(
+      resolvePinnedProjectChip({
+        showProject: true,
+        scratch: false,
+        projectName: '   ',
+      }),
+    ).toBeNull()
+    expect(
+      resolvePinnedProjectChip({
+        showProject: true,
+        scratch: false,
+        projectName: undefined,
+      }),
+    ).toBeNull()
   })
 })
 

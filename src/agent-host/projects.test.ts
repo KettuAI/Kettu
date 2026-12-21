@@ -65,4 +65,30 @@ describe('Projects.resolveDirectory', () => {
     expect(realpathCalls).toBe(2)
     expect(isDirCalls).toBe(2)
   })
+
+  it('enforces checkFolder when adding a new project or appending a new folder (#6564)', async () => {
+    const blockedDir = path.join(base, 'direct-scratch')
+    const extraDir = path.join(base, 'other-ok')
+    await mkdir(blockedDir)
+    await mkdir(extraDir)
+
+    const projects = new Projects({
+      file: memoryFile(),
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      checkFolder: (canonical) => {
+        if (canonical === blockedDir) throw new Error('conflicts with direct scratch')
+      },
+    })
+    await projects.load()
+
+    await expect(projects.add(blockedDir)).rejects.toThrow(/conflicts with direct scratch/)
+    await projects.add(projectDir)
+    const record = projects.matchPrimary(projectDir)
+    await expect(projects.update(record, { folders: [projectDir, blockedDir] })).rejects.toThrow(
+      /conflicts with direct scratch/,
+    )
+    await expect(
+      projects.update(record, { folders: [projectDir, extraDir] }),
+    ).resolves.toMatchObject({ path: projectDir })
+  })
 })

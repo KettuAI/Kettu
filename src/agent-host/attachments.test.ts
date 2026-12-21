@@ -1,15 +1,24 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { IMAGE_BYTES } from '@shared/attachments'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   Attachments,
   blockBytes,
   materializeStepAttachment,
+  parseAttachmentsFile,
   readMaterializedAttachmentText,
   resolvePath,
   sendAttachment,
+  toArrayBuffer,
 } from './attachments'
+import { promptContent as claudePromptContent } from './claude/connection'
+import { promptParts as clinePromptParts } from './cline/connection'
+import { userInputs as codexUserInputs } from './codex/connection'
+import { promptContent as dshPromptContent } from './dsh/connection'
+import { promptMessage as piPromptMessage } from './pi/connection'
 
 describe('Attachments.addFolder', () => {
   const dirs: string[] = []
@@ -649,5 +658,308 @@ describe('Attachments.addFile', () => {
       ),
     ).toBeNull()
     await store.flush()
+  })
+})
+
+function makeGifBuffer(frameCount: number, commentPadBytes = 0): Buffer {
+  const bytes: number[] = [
+    0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
+  ]
+  for (let i = 0; i < frameCount; i++) {
+    bytes.push(
+      0x21,
+      0xf9,
+      0x04,
+      0x00,
+      0x0a,
+      0x00,
+      0x00,
+      0x00,
+      0x2c,
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0x02,
+      0x00,
+      0x02,
+      0x00,
+      0x00,
+      0x02,
+      0x02,
+      0x4c,
+      0x01,
+      0x00,
+    )
+  }
+  if (commentPadBytes > 0) {
+    bytes.push(0x21, 0xfe)
+    let remaining = commentPadBytes
+    while (remaining > 0) {
+      const chunk = Math.min(255, remaining)
+      bytes.push(chunk)
+      for (let i = 0; i < chunk; i++) bytes.push(0x41)
+      remaining -= chunk
+    }
+    bytes.push(0x00)
+  }
+  bytes.push(0x3b)
+  return Buffer.from(bytes)
+}
+
+describe('animated GIF preservation and link delivery (#6688)', () => {
+  const dirs: string[] = []
+  const fullPrompt = { image: true, audio: true, embeddedContext: true, embeddedMedia: true }
+
+  afterEach(async () => {
+    await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+  })
+
+  async function makeStore() {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-attachments-gif-'))
+    dirs.push(root)
+    const userDataPath = path.join(root, 'user-data')
+    const store = new Attachments({ userDataPath, log: () => {} })
+    await store.load()
+    return { root, userDataPath, store }
+  }
+
+  it('preserves original animated GIF bytes/path past 3.75 MB, refuses scaled overwrite, and sends resource_link to multimodal agents', async () => {
+    const { root, store } = await makeStore()
+    const animatedGif = makeGifBuffer(3, IMAGE_BYTES + 64 * 1024)
+    expect(animatedGif.byteLength).toBeGreaterThan(IMAGE_BYTES)
+    const gifPath = path.join(root, 'animation.gif')
+    await writeFile(gifPath, animatedGif)
+
+    const initial = await store.addFile(gifPath, process.platform, null)
+    expect(initial.type).toBe('image')
+    expect(initial.mimeType).toBe('image/gif')
+    expect(initial.animated).toBe(true)
+    expect(initial.size).toBe(animatedGif.byteLength)
+    expect(initial.uri).toMatch(/^file:\/\/.*\/animation\.gif$/)
+
+    // Even if a caller passes a flattened PNG in `scaled`, the host updates only the thumbnail
+    // and keeps the original animated GIF bytes, hash, MIME type, and file path intact.
+    const thumb = 'data:image/webp;base64,AAAA'
+    const fakePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    const updated = await store.update(initial.id, thumb, {
+      bytes: toArrayBuffer(fakePng),
+      mimeType: 'image/png',
+    })
+    expect(updated.thumb).toBe(thumb)
+    expect(updated.mimeType).toBe('image/gif')
+    expect(updated.size).toBe(animatedGif.byteLength)
+    expect(updated.animated).toBe(true)
+    expect(updated.uri).toBe(initial.uri)
+    expect(Buffer.from((await store.read(initial.id)).bytes)).toEqual(animatedGif)
+
+    const sent = await sendAttachment(store, store.get(initial.id), fullPrompt)
+    expect(sent.block).toEqual({
+      type: 'resource_link',
+      uri: initial.uri,
+      name: 'animation.gif',
+      mimeType: 'image/gif',
+      size: animatedGif.byteLength,
+    })
+    expect(blockBytes(sent.block)).toBe(0)
+    expect(sent.changes).toMatchObject({
+      uri: initial.uri,
+      sent: 'linked',
+      size: animatedGif.byteLength,
+      animated: true,
+    })
+    expect(sent.blob).not.toBeNull()
+    expect(sent.blob?.mime).toBe('image/gif')
+    expect(Buffer.from(sent.blob!.data)).toEqual(animatedGif)
+
+    // Verify agent prompt payload formatting preserves the GIF path/URI across adapters.
+    const blocks = [{ type: 'text' as const, text: 'Inspect this GIF' }, sent.block]
+    expect(claudePromptContent(blocks)).toEqual([
+      { type: 'text', text: 'Inspect this GIF' },
+      { type: 'text', text: `[@animation.gif](${initial.uri})` },
+    ])
+    expect(codexUserInputs(blocks)).toEqual([
+      { type: 'text', text: 'Inspect this GIF', text_elements: [] },
+      { type: 'text', text: `[@animation.gif](${initial.uri})`, text_elements: [] },
+    ])
+    expect(piPromptMessage(blocks)).toEqual({
+      message: `Inspect this GIF\n[@animation.gif](${initial.uri})`,
+      images: [],
+    })
+    expect(clinePromptParts(blocks)).toEqual({
+      text: 'Inspect this GIF',
+      images: [],
+      files: [fileURLToPath(initial.uri!)],
+    })
+    expect(dshPromptContent(blocks)).toEqual([
+      { type: 'text', text: 'Inspect this GIF' },
+      { type: 'text', text: `@${fileURLToPath(initial.uri!)}` },
+    ])
+
+    await store.flush()
+  })
+
+  it('writes a durable .gif copy in attachments/sent for byte-uploaded animated GIFs and missing disk originals', async () => {
+    const { root, store } = await makeStore()
+    const animatedGif = makeGifBuffer(2)
+
+    // Uploaded bytes (no disk path, e.g. clipboard GIF bytes or web upload)
+    const uploaded = await store.add(
+      {
+        bytes: toArrayBuffer(animatedGif),
+        mimeType: 'image/gif',
+        name: 'Image 1',
+      },
+      'data:image/webp;base64,BBBB',
+    )
+    expect(uploaded.type).toBe('image')
+    expect(uploaded.animated).toBe(true)
+    expect(uploaded.uri).toBeNull()
+
+    const sentUploaded = await sendAttachment(store, store.get(uploaded.id), fullPrompt)
+    expect(sentUploaded.block.type).toBe('resource_link')
+    if (sentUploaded.block.type === 'resource_link') {
+      expect(sentUploaded.block.uri).toMatch(/\.gif$/)
+      expect(sentUploaded.block.mimeType).toBe('image/gif')
+      const savedPath = fileURLToPath(sentUploaded.block.uri)
+      expect(savedPath.startsWith(store.sentFolder)).toBe(true)
+      expect(await readFile(savedPath)).toEqual(animatedGif)
+    }
+    expect(sentUploaded.changes.sent).toBe('linked')
+    expect(sentUploaded.changes.animated).toBe(true)
+    expect(sentUploaded.blob?.mime).toBe('image/gif')
+
+    // Original disk file removed before Send: falls back seamlessly to durable sent .gif copy.
+    const transientPath = path.join(root, 'gone-later.gif')
+    await writeFile(transientPath, animatedGif)
+    const attached = await store.addFile(transientPath, process.platform, null)
+    await rm(transientPath)
+    const sentFallback = await sendAttachment(store, store.get(attached.id), fullPrompt)
+    expect(sentFallback.block.type).toBe('resource_link')
+    if (sentFallback.block.type === 'resource_link') {
+      const savedPath = fileURLToPath(sentFallback.block.uri)
+      expect(savedPath.startsWith(store.sentFolder)).toBe(true)
+      expect(savedPath.endsWith('.gif')).toBe(true)
+      expect(await readFile(savedPath)).toEqual(animatedGif)
+    }
+
+    // Protected macOS path copy hook is honored for linked animated GIFs too.
+    const protectedPath = path.join(root, 'protected.gif')
+    await writeFile(protectedPath, animatedGif)
+    const protectedAtt = await store.addFile(protectedPath, process.platform, null)
+    const copiedTarget = path.join(store.sentFolder, 'copied-protected.gif')
+    await mkdir(store.sentFolder, { recursive: true })
+    await writeFile(copiedTarget, animatedGif)
+    const sentProtected = await sendAttachment(store, store.get(protectedAtt.id), fullPrompt, {
+      copyProtectedPath: async () => copiedTarget,
+    })
+    expect(sentProtected.block).toMatchObject({
+      type: 'resource_link',
+      name: 'protected.gif',
+      mimeType: 'image/gif',
+    })
+    if (sentProtected.block.type === 'resource_link') {
+      expect(fileURLToPath(sentProtected.block.uri)).toBe(copiedTarget)
+    }
+
+    await store.flush()
+  })
+
+  it('keeps static 1-frame GIF inline image delivery unchanged and handles legacy animated records without flag', async () => {
+    const { root, userDataPath, store } = await makeStore()
+    const staticGif = makeGifBuffer(1)
+    const staticPath = path.join(root, 'static.gif')
+    await writeFile(staticPath, staticGif)
+
+    const staticAtt = await store.addFile(staticPath, process.platform, null)
+    expect(staticAtt.type).toBe('image')
+    expect(staticAtt.mimeType).toBe('image/gif')
+    expect(staticAtt.animated).toBeUndefined()
+
+    const sentInline = await sendAttachment(store, store.get(staticAtt.id), fullPrompt)
+    expect(sentInline.block).toEqual({
+      type: 'image',
+      mimeType: 'image/gif',
+      data: staticGif.toString('base64'),
+      uri: staticAtt.uri,
+    })
+    expect(sentInline.changes.sent).toBe('image')
+    expect(sentInline.changes.animated).toBeUndefined()
+
+    // Non-image agents still get a resource_link without `animated: true` for static GIFs.
+    const sentStaticLink = await sendAttachment(store, store.get(staticAtt.id), {
+      image: false,
+      audio: false,
+      embeddedContext: true,
+    })
+    expect(sentStaticLink.block).toMatchObject({
+      type: 'resource_link',
+      uri: staticAtt.uri,
+      mimeType: 'image/gif',
+    })
+    expect(sentStaticLink.changes.sent).toBe('linked')
+    expect(sentStaticLink.changes.animated).toBeUndefined()
+
+    // Persisting and reloading keeps `animated: true` on animated GIF records.
+    const animatedGif = makeGifBuffer(2)
+    const animatedPath = path.join(root, 'loop.gif')
+    await writeFile(animatedPath, animatedGif)
+    const animatedAtt = await store.addFile(animatedPath, process.platform, null)
+    await store.flush()
+
+    const reloaded = new Attachments({ userDataPath, log: () => {} })
+    await reloaded.load()
+    expect(reloaded.view(animatedAtt.id).animated).toBe(true)
+
+    // Legacy persisted record missing `animated` still sends animated GIF as resource_link.
+    const legacyRecord = { ...reloaded.get(animatedAtt.id) }
+    delete legacyRecord.animated
+    const sentLegacy = await sendAttachment(reloaded, legacyRecord, fullPrompt)
+    expect(sentLegacy.block).toMatchObject({
+      type: 'resource_link',
+      uri: animatedAtt.uri,
+      name: 'loop.gif',
+      mimeType: 'image/gif',
+    })
+    expect(sentLegacy.changes.sent).toBe('linked')
+    expect(sentLegacy.changes.animated).toBe(true)
+
+    // parseAttachmentsFile rejects invalid animated flags on non-image records.
+    const parsed = parseAttachmentsFile({
+      attachments: [
+        {
+          id: 'bad-1',
+          type: 'file',
+          name: 'notes.txt',
+          mimeType: 'text/plain',
+          size: 5,
+          hash: null,
+          path: '/tmp/notes.txt',
+          thumb: null,
+          addedAt: 1,
+          animated: true,
+        },
+        {
+          id: 'ok-1',
+          type: 'image',
+          name: 'loop.gif',
+          mimeType: 'image/gif',
+          size: 100,
+          hash: 'a'.repeat(64),
+          path: '/tmp/loop.gif',
+          thumb: null,
+          addedAt: 1,
+          animated: true,
+        },
+      ],
+    })
+    expect(typeof parsed).toBe('object')
+    if (typeof parsed === 'object') {
+      expect(parsed.attachments).toHaveLength(1)
+      expect(parsed.attachments[0]?.id).toBe('ok-1')
+      expect(parsed.attachments[0]?.animated).toBe(true)
+    }
+
+    await reloaded.flush()
   })
 })

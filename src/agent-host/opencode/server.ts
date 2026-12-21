@@ -13,6 +13,9 @@ const REQUEST_TIMEOUT_MS = 60_000
 /** OpenCode sends a heartbeat comment every 15 s; a stream quiet for three has stalled. */
 const QUIET_STREAM_MS = 45_000
 const USER = 'opencode'
+const LF = 0x0a
+const CR = 0x0d
+const BOM = 0xfeff
 
 /** A request the server refused, with the `_tag` its error body names. */
 export class ServerError extends Error {
@@ -48,35 +51,77 @@ export type StartServer = (context: HostedContext, signal?: AbortSignal) => Prom
 
 /** The `data` of each event a server-sent event stream completes, chunk by chunk. */
 export class SseParser {
-  private buffer = ''
+  private lineBuffer = ''
+  private dataLines: string[] = []
+  private trailingCr = false
+  private started = false
 
-  private extract(block: string): string | null {
-    const data = block
-      .split('\n')
-      .flatMap((line) => (line.startsWith('data:') ? [line.slice(5).replace(/^ /, '')] : []))
-    return data.length > 0 ? data.join('\n') : null
+  private processLine(line: string, events: string[]): void {
+    if (line === '') {
+      if (this.dataLines.length > 0) {
+        events.push(this.dataLines.join('\n'))
+        this.dataLines = []
+      }
+      return
+    }
+    if (line.startsWith(':')) return
+    const colon = line.indexOf(':')
+    const field = colon < 0 ? line : line.slice(0, colon)
+    if (field !== 'data') return
+    let value = colon < 0 ? '' : line.slice(colon + 1)
+    if (value.startsWith(' ')) value = value.slice(1)
+    this.dataLines.push(value)
   }
 
   push(chunk: string): string[] {
-    this.buffer += chunk.replace(/\r\n?/g, '\n')
+    if (chunk === '') return []
     const events: string[] = []
-    for (;;) {
-      const end = this.buffer.indexOf('\n\n')
-      if (end < 0) return events
-      const block = this.buffer.slice(0, end)
-      this.buffer = this.buffer.slice(end + 2)
-      const data = this.extract(block)
-      if (data !== null) events.push(data)
+    let start = 0
+    if (!this.started) {
+      this.started = true
+      if (chunk.charCodeAt(0) === BOM) start = 1
+    } else if (this.trailingCr) {
+      this.trailingCr = false
+      // Drop the LF half of a CRLF pair split across the previous chunk boundary.
+      if (chunk.charCodeAt(0) === LF) start = 1
     }
+    for (let i = start; i < chunk.length; i++) {
+      const code = chunk.charCodeAt(i)
+      if (code === CR || code === LF) {
+        const segment = chunk.slice(start, i)
+        const line = this.lineBuffer === '' ? segment : this.lineBuffer + segment
+        this.lineBuffer = ''
+        this.processLine(line, events)
+        if (code === CR) {
+          if (i + 1 < chunk.length) {
+            if (chunk.charCodeAt(i + 1) === LF) i++
+          } else {
+            this.trailingCr = true
+          }
+        }
+        start = i + 1
+      }
+    }
+    if (start < chunk.length) {
+      this.lineBuffer += chunk.slice(start)
+    }
+    return events
   }
 
   /** Emits any remaining buffered event block when the stream closes without a trailing blank line. */
   flush(): string[] {
-    if (this.buffer === '') return []
-    const tail = this.buffer
-    this.buffer = ''
-    const data = this.extract(tail)
-    return data !== null ? [data] : []
+    const events: string[] = []
+    this.trailingCr = false
+    this.started = false
+    if (this.lineBuffer !== '') {
+      this.processLine(this.lineBuffer, events)
+      this.lineBuffer = ''
+    }
+    if (this.dataLines.length > 0) {
+      events.push(this.dataLines.join('\n'))
+      this.dataLines = []
+    }
+    return events
   }
 }
 
@@ -192,9 +237,15 @@ export const startServer: StartServer = async (context, signal) => {
   const { spec, env } = context
   const password = randomBytes(32).toString('base64url')
   addLogSecret(password)
+  const launchArgs = context.def.launch.kind === 'binary' ? context.def.launch.args : []
+  const at = spec.args.length - launchArgs.length
+  const prefix =
+    at > 0 && launchArgs.every((word, index) => spec.args[at + index] === word)
+      ? spec.args.slice(0, at)
+      : []
   const child = context.spawn({
     command: spec.command,
-    args: ['serve', '--stdio', '--hostname', '127.0.0.1', '--port', '0'],
+    args: [...prefix, 'serve', '--stdio', '--hostname', '127.0.0.1', '--port', '0'],
     env: { ...env, ...spec.env, OPENCODE_PASSWORD: password },
     ...(signal ? { signal } : {}),
   })

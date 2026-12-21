@@ -22,6 +22,14 @@ export interface ScopedAgentLists {
   all: AgentLists
 }
 
+/** Display state for one agent's session list pane. */
+export type SessionListState = 'error' | 'loading' | 'empty_more' | 'empty' | 'no_match' | 'ready'
+
+export interface PruneSelectionResult {
+  selected: ReadonlySet<string>
+  removed: number
+}
+
 export function emptyScopedLists(): ScopedAgentLists {
   return { project: {}, all: {} }
 }
@@ -31,9 +39,47 @@ export function importKey(agentId: AgentId, acpSessionId: string): string {
   return `${agentId}\n${acpSessionId}`
 }
 
+/**
+ * Whether a listed session can be selected for regular (non-fork) batch import.
+ * Shared across checkbox rendering, selected counts, pruning, and batch submission so
+ * already-imported and terminal-held sessions never drift out of sync.
+ */
+export function isSelectableForImport(
+  session: Pick<ImportableSession, 'imported' | 'held'>,
+): boolean {
+  return !session.imported && !session.held
+}
+
+/** Whether the list still has an unexamined continuation cursor for older pages. */
+export function hasMoreSessions(list: AgentList | undefined): boolean {
+  return Boolean(list?.nextCursor)
+}
+
 /** Whether the list came, so its count is known. */
 export function listed(list: AgentList | undefined): list is AgentList {
   return !!list && !list.error && !(list.loading && list.sessions.length === 0)
+}
+
+/** Whether the list has finished loading all pages and contains zero sessions. */
+export function isEmptyList(list: AgentList | undefined): boolean {
+  return listed(list) && list.sessions.length === 0 && !hasMoreSessions(list)
+}
+
+/**
+ * Classifies the session list pane state. An empty first batch with a non-empty `nextCursor`
+ * resolves to `'empty_more'` rather than `'empty'` so users can continue scanning older pages.
+ */
+export function sessionListState(
+  list: AgentList | undefined,
+  visibleCount: number,
+): SessionListState {
+  if (list?.error) return 'error'
+  if (!listed(list)) return 'loading'
+  if (list.sessions.length === 0) {
+    return hasMoreSessions(list) ? 'empty_more' : 'empty'
+  }
+  if (visibleCount === 0) return 'no_match'
+  return 'ready'
 }
 
 /** Appends a page of sessions without duplicating any `acpSessionId` already shown. */
@@ -45,6 +91,97 @@ export function appendSessions(
   const seen = new Set(existing.map((s) => s.acpSessionId))
   const extra = incoming.filter((s) => !seen.has(s.acpSessionId))
   return extra.length === 0 ? [...existing] : [...existing, ...extra]
+}
+
+/**
+ * Applies a fetched page to `scoped[scope][agentId]` and reconciles known `imported`/`held`
+ * flags with the sibling scope for the same agent so both views agree on selectability.
+ */
+export function applySessionPage(
+  scoped: ScopedAgentLists,
+  agentId: AgentId,
+  scope: ImportScope,
+  page: { sessions: readonly ImportableSession[]; nextCursor: string | null },
+  append: boolean,
+): ScopedAgentLists {
+  const otherScope: ImportScope = scope === 'project' ? 'all' : 'project'
+  const otherList = scoped[otherScope][agentId]
+  const otherById = new Map((otherList?.sessions ?? []).map((s) => [s.acpSessionId, s]))
+
+  // Only `project` scope checks external terminal holders on the host; when `all` scope loads
+  // without `held`, preserve any `held` status already observed in `project` scope.
+  const normalizedIncoming = page.sessions.map((s) => {
+    const sibling = otherById.get(s.acpSessionId)
+    if (!sibling) return s
+    const nextHeld = scope === 'all' && s.held === undefined ? sibling.held : s.held
+    const nextImported = s.imported || (append && sibling.imported)
+    if (nextHeld === s.held && nextImported === s.imported) return s
+    return {
+      ...s,
+      imported: nextImported,
+      ...(nextHeld !== undefined ? { held: nextHeld } : {}),
+    }
+  })
+
+  const prev = scoped[scope][agentId]
+  const nextSessions = append
+    ? appendSessions(prev?.sessions ?? [], normalizedIncoming)
+    : normalizedIncoming
+  const nextCursor = page.nextCursor || null
+
+  // Propagate fresh selectability facts back to the sibling scope if it is already loaded.
+  let nextOtherList = otherList
+  if (otherList && otherList.sessions.length > 0 && normalizedIncoming.length > 0) {
+    const incomingById = new Map(normalizedIncoming.map((s) => [s.acpSessionId, s]))
+    let changed = false
+    const synced = otherList.sessions.map((s) => {
+      const fresh = incomingById.get(s.acpSessionId)
+      if (!fresh) return s
+      const nextHeld = scope === 'project' ? fresh.held : s.held
+      const nextImported = fresh.imported
+      const nextProjectPath = fresh.imported
+        ? (fresh.importedProjectPath ?? s.importedProjectPath)
+        : undefined
+      if (
+        nextHeld === s.held &&
+        nextImported === s.imported &&
+        nextProjectPath === s.importedProjectPath
+      ) {
+        return s
+      }
+      changed = true
+      const updated: ImportableSession = { ...s, imported: nextImported }
+      if (nextProjectPath !== undefined) updated.importedProjectPath = nextProjectPath
+      else delete updated.importedProjectPath
+      if (nextHeld !== undefined) updated.held = nextHeld
+      else delete updated.held
+      return updated
+    })
+    if (changed) {
+      nextOtherList = { ...otherList, sessions: synced }
+    }
+  }
+
+  return {
+    ...scoped,
+    [scope]: {
+      ...scoped[scope],
+      [agentId]: {
+        sessions: nextSessions,
+        nextCursor,
+        loading: false,
+        error: null,
+      },
+    },
+    ...(nextOtherList !== otherList
+      ? {
+          [otherScope]: {
+            ...scoped[otherScope],
+            [agentId]: nextOtherList,
+          },
+        }
+      : {}),
+  }
 }
 
 /** Normalizes a folder path for equality checks across separators and trailing slashes. */
@@ -85,18 +222,16 @@ export function filterImportSessions(
 }
 
 /**
- * The keys of the sessions that are not in Kettu yet, in order; one a terminal still has open is
- * left out, since it cannot be attached.
+ * The keys of the sessions that are selectable for regular import, in order; ones already in
+ * Kettu or still open in a terminal are left out.
  */
 export function importableKeys(agentId: AgentId, sessions: readonly ImportableSession[]): string[] {
-  return sessions
-    .filter((s) => !s.imported && !s.held)
-    .map((s) => importKey(agentId, s.acpSessionId))
+  return sessions.filter(isSelectableForImport).map((s) => importKey(agentId, s.acpSessionId))
 }
 
 /**
  * The agent whose tab shows: the one chosen, else the first whose list is not known to be empty,
- * so a list that is still loading keeps its place and an empty one gives way to the next.
+ * so a list that is still loading or still has older pages to check keeps its place.
  */
 export function shownAgent(
   agents: readonly AgentId[],
@@ -104,11 +239,7 @@ export function shownAgent(
   chosen: AgentId | null,
 ): AgentId | null {
   if (chosen && agents.includes(chosen)) return chosen
-  const empty = (id: AgentId) => {
-    const list = lists[id]
-    return listed(list) && list.sessions.length === 0 && !list.nextCursor
-  }
-  return agents.find((id) => !empty(id)) ?? agents[0] ?? null
+  return agents.find((id) => !isEmptyList(lists[id])) ?? agents[0] ?? null
 }
 
 /** What a source's row says of its list: how many sessions can be imported and how many are picked. */
@@ -122,16 +253,93 @@ export interface SourceCount {
   empty: boolean
 }
 
-/** Count of selected sessions for an agent across both scopes, deduplicated by session id. */
+function unselectableIdsForAgent(agentId: AgentId, scoped: ScopedAgentLists): Set<string> {
+  const blocked = new Set<string>()
+  for (const scope of ['project', 'all'] as const) {
+    for (const s of scoped[scope][agentId]?.sessions ?? []) {
+      if (!isSelectableForImport(s)) blocked.add(s.acpSessionId)
+    }
+  }
+  return blocked
+}
+
+/**
+ * Removes selected keys for `agentId` that are no longer selectable after a page arrives.
+ * Any session reported as non-selectable (already imported or terminal-held) is always pruned.
+ * When `replaced` is true (a reload/retry from page 1), selected keys for `agentId` that are no
+ * longer present and selectable in either scope of `nextScoped` are also pruned.
+ */
+export function pruneSelectedForAgent(
+  selected: ReadonlySet<string>,
+  agentId: AgentId,
+  incoming: readonly ImportableSession[],
+  nextScoped: ScopedAgentLists,
+  replaced: boolean,
+): PruneSelectionResult {
+  if (selected.size === 0) return { selected, removed: 0 }
+  const prefix = `${agentId}\n`
+  let hasAgentSelection = false
+  for (const key of selected) {
+    if (key.startsWith(prefix)) {
+      hasAgentSelection = true
+      break
+    }
+  }
+  if (!hasAgentSelection) return { selected, removed: 0 }
+
+  const blocked = unselectableIdsForAgent(agentId, nextScoped)
+  for (const s of incoming) {
+    if (!isSelectableForImport(s)) blocked.add(s.acpSessionId)
+  }
+
+  let selectableKeys: Set<string> | null = null
+  if (replaced) {
+    selectableKeys = new Set<string>()
+    for (const scope of ['project', 'all'] as const) {
+      for (const s of nextScoped[scope][agentId]?.sessions ?? []) {
+        if (isSelectableForImport(s) && !blocked.has(s.acpSessionId)) {
+          selectableKeys.add(importKey(agentId, s.acpSessionId))
+        }
+      }
+    }
+  }
+
+  let removed = 0
+  const next = new Set<string>()
+  for (const key of selected) {
+    if (!key.startsWith(prefix)) {
+      next.add(key)
+      continue
+    }
+    const sessionId = key.slice(prefix.length)
+    if (blocked.has(sessionId)) {
+      removed += 1
+      continue
+    }
+    if (selectableKeys !== null && !selectableKeys.has(key)) {
+      removed += 1
+      continue
+    }
+    next.add(key)
+  }
+  return removed === 0 ? { selected, removed: 0 } : { selected: next, removed }
+}
+
+/** Count of selectable, selected sessions for an agent across both scopes, deduplicated by id. */
 export function selectedCountForAgent(
   agentId: AgentId,
   scoped: ScopedAgentLists,
   selected: ReadonlySet<string>,
 ): number {
+  const blocked = unselectableIdsForAgent(agentId, scoped)
   const seen = new Set<string>()
   for (const scope of ['project', 'all'] as const) {
     for (const s of scoped[scope][agentId]?.sessions ?? []) {
-      if (!s.imported && selected.has(importKey(agentId, s.acpSessionId))) {
+      if (
+        isSelectableForImport(s) &&
+        !blocked.has(s.acpSessionId) &&
+        selected.has(importKey(agentId, s.acpSessionId))
+      ) {
         seen.add(s.acpSessionId)
       }
     }
@@ -148,7 +356,7 @@ export function sourceCount(
 ): SourceCount | null {
   if (!listed(list)) return null
   const keys = importableKeys(agentId, list.sessions)
-  const more = list.nextCursor !== null || list.loading
+  const more = hasMoreSessions(list) || list.loading
   const picked = selectedOverride ?? keys.filter((key) => selected.has(key)).length
   return {
     importable: Math.max(keys.length, picked),
@@ -177,7 +385,7 @@ export function withKeys(
   return next
 }
 
-/** The selected sessions still to import, in the tabs' order, deduplicated across scopes. */
+/** The selectable, selected sessions still to import, in the tabs' order, deduplicated across scopes. */
 export function selectedSessions(
   agents: readonly AgentId[],
   scoped: ScopedAgentLists,
@@ -186,10 +394,12 @@ export function selectedSessions(
   const out: { agentId: AgentId; acpSessionId: string }[] = []
   const seen = new Set<string>()
   for (const agentId of agents) {
+    const blocked = unselectableIdsForAgent(agentId, scoped)
     for (const scope of ['project', 'all'] as const) {
       for (const s of scoped[scope][agentId]?.sessions ?? []) {
         const key = importKey(agentId, s.acpSessionId)
-        if (s.imported || !selected.has(key) || seen.has(key)) continue
+        if (!isSelectableForImport(s) || blocked.has(s.acpSessionId)) continue
+        if (!selected.has(key) || seen.has(key)) continue
         seen.add(key)
         out.push({ agentId, acpSessionId: s.acpSessionId })
       }

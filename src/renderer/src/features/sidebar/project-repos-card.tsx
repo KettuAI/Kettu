@@ -1,13 +1,14 @@
 import { useMemo } from 'react'
-import { Layers01Icon } from '@hugeicons/core-free-icons'
+import { Copy01Icon, Layers01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { Project } from '@shared/agent-host'
+import { projectPrimaryHostPath } from '@shared/project-menu'
 import { openProjectRepoInGitPane } from '@renderer/features/git/pane/open-pane'
 import { RepoRow } from '@renderer/features/git/pane/repo-row'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
+import { copyWithToast } from '@renderer/lib/clipboard'
 import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
-import { hostPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { useGitStore } from '@renderer/stores/git'
 import {
@@ -141,6 +142,8 @@ export function ProjectReposCard({
     openProjectRepoInGitPane(project, item.root)
   }
 
+  const rawProjectPath = projectPrimaryHostPath(project)
+
   return (
     <div data-project-repos-card={project.path} className="flex flex-col">
       <div className="mb-1 border-b border-subtle px-2 pt-1.5 pb-2">
@@ -153,12 +156,21 @@ export function ProjectReposCard({
           />
           <span className="min-w-0 truncate">{project.name}</span>
         </div>
-        <div
-          className="mt-0.5 truncate font-mono text-hint text-tertiary"
-          title={hostPath(project.path)}
+        <button
+          type="button"
+          data-project-repos-copy-path=""
+          title={rawProjectPath}
+          aria-label={`${t('sidebar:project.menu.copyPath')}: ${rawProjectPath}`}
+          onClick={() => copyWithToast(rawProjectPath, t('sidebar:project.copiedPath'))}
+          className="group/path -mx-1 mt-0.5 flex w-[calc(100%+0.5rem)] cursor-pointer items-center justify-between gap-1.5 rounded-lg px-1 py-0.75 text-left font-mono text-hint text-tertiary transition-colors duration-(--duration-fast) outline-none hover:bg-hover focus-visible:bg-hover"
         >
-          {compactDisplayPath(project.path)}
-        </div>
+          <span className="min-w-0 flex-1 truncate">{compactDisplayPath(project.path)}</span>
+          <Glyph
+            icon={Copy01Icon}
+            size={13}
+            className="shrink-0 opacity-0 transition-opacity duration-(--duration-fast) group-hover/path:opacity-100 group-focus-visible/path:opacity-100 no-hover:opacity-100"
+          />
+        </button>
         <div className="mt-1.25 flex items-center gap-1.5 text-small text-secondary tabular">
           <Glyph icon={Layers01Icon} size={12} className="shrink-0 text-tertiary" />
           <span>

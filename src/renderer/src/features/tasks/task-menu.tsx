@@ -132,19 +132,43 @@ export function CancelTaskDialog({
   task,
   open,
   onOpenChange,
+  onCancelStart,
+  onCancelled,
+  onCancelSettled,
 }: {
   task: TaskSummary
   open: boolean
   onOpenChange: (open: boolean) => void
+  onCancelStart?: (task: TaskSummary) => boolean | void
+  onCancelled?: (task: TaskSummary) => void
+  onCancelSettled?: (task: TaskSummary) => void
 }) {
   const { t } = useTranslation(['tasks', 'common'])
+  const inFlightIdsRef = useRef<Set<string>>(new Set())
   const cancel = async () => {
+    const target = task
+    if (inFlightIdsRef.current.has(target.id)) return
+    if (onCancelStart?.(target) === false) {
+      onOpenChange(false)
+      return
+    }
+    inFlightIdsRef.current.add(target.id)
     onOpenChange(false)
     try {
-      const view = await host('tasks.cancel', { taskId: task.id })
-      useTasksStore.getState().receive(view, useTasksStore.getState().hosts[task.id] ?? null)
+      const originHostId = useTasksStore.getState().hosts[target.id] ?? null
+      const view = await host('tasks.cancel', { taskId: target.id })
+      if (view) {
+        const currentHosts = useTasksStore.getState().hosts
+        if (originHostId === null || target.id in currentHosts) {
+          useTasksStore.getState().receive(view, currentHosts[target.id] ?? originHostId)
+        }
+      }
+      onCancelled?.(target)
     } catch (error) {
       toast(errorMessage(error))
+    } finally {
+      inFlightIdsRef.current.delete(target.id)
+      onCancelSettled?.(target)
     }
   }
   return (

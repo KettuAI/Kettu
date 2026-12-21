@@ -1,8 +1,14 @@
-// Pure draft normalization, dirty detection, and validation for Settings > Roles editor.
+// Pure draft normalization, dirty detection, serialization, and validation for Settings > Roles.
 
+import { stringify } from 'yaml'
 import { PLUGIN_ITEM_NAME } from './plugins'
 
 export const ROLE_FILE_BYTES = 32 * 1024
+export const ROLE_TITLE_CHARS = 100
+export const ROLE_DESCRIPTION_CHARS = 500
+export const ROLE_SUGGESTION_CHARS = 200
+
+const UTF8_ENCODER = new TextEncoder()
 
 export interface RoleDraftFields {
   title: string
@@ -30,11 +36,32 @@ export interface NormalizedRoleDraft {
 
 export type RoleDraftValidationError =
   | 'titleRequired'
+  | 'titleTooLong'
+  | 'descriptionTooLong'
   | 'slugRequired'
   | 'slugInvalid'
   | 'slugExists'
   | 'instructionsRequired'
   | 'tooLarge'
+
+export function normalizeRoleOneLine(value: string): string {
+  return value.replace(/\s+/g, ' ').trim()
+}
+
+export function countRoleChars(value: string): number {
+  return Array.from(value).length
+}
+
+/** Slices `value` to at most `max` Unicode code points so surrogate pairs are never split. */
+export function sliceRoleChars(value: string, max: number): string {
+  if (value.length <= max) return value
+  const chars = Array.from(value)
+  return chars.length <= max ? value : chars.slice(0, max).join('')
+}
+
+export function roleMarkdownBytes(markdown: string): number {
+  return UTF8_ENCODER.encode(markdown).byteLength
+}
 
 export function slugifyRoleTitle(input: string): string {
   return input
@@ -63,54 +90,57 @@ export function parseRoleListInput(raw: string): string[] {
   return out
 }
 
-function yamlScalar(value: string): string {
-  if (
-    value === '' ||
-    /^[\s"'#&*!|>%@`?,-]|[:\n\r]|[\s]$/.test(value) ||
-    /^(?:true|false|null|yes|no|on|off|~|-?\d+(?:\.\d+)?)$/i.test(value)
-  ) {
-    return JSON.stringify(value)
-  }
-  return value
-}
-
-export function buildRolePreviewMarkdown(fields: {
-  title: string
+export interface RoleMarkdownInput {
+  title?: string
   description: string
-  agent: string
-  model: string
-  effort: string
+  agent?: string
+  model?: string
+  effort?: string
   skills: readonly string[]
   mcp: readonly string[]
   instructions: string
-}): string {
-  const lines: string[] = []
-  if (fields.title.trim()) lines.push(`name: ${yamlScalar(fields.title.trim())}`)
-  if (fields.description.trim()) lines.push(`description: ${yamlScalar(fields.description.trim())}`)
-  if (fields.agent.trim()) lines.push(`agent: ${yamlScalar(fields.agent.trim())}`)
-  if (fields.model.trim()) lines.push(`model: ${yamlScalar(fields.model.trim())}`)
-  if (fields.effort.trim()) lines.push(`effort: ${yamlScalar(fields.effort.trim())}`)
-  if (fields.skills.length > 0) {
-    lines.push('skills:')
-    for (const item of fields.skills) lines.push(`  - ${yamlScalar(item)}`)
-  }
-  if (fields.mcp.length > 0) {
-    lines.push('mcp:')
-    for (const item of fields.mcp) lines.push(`  - ${yamlScalar(item)}`)
-  }
-  const body = fields.instructions.replace(/\r\n?/g, '\n').trim()
-  if (lines.length === 0) return body ? `${body}\n` : ''
-  return `---\n${lines.join('\n')}\n---\n\n${body}\n`
 }
+
+/**
+ * Formats a role into its canonical Markdown + YAML frontmatter representation.
+ * Shared by the editor preview and disk writer so byte counts always match.
+ */
+export function formatRoleMarkdown(fields: RoleMarkdownInput): string {
+  const meta: Record<string, unknown> = {}
+  const title = fields.title === undefined ? '' : normalizeRoleOneLine(fields.title)
+  if (title !== '') meta.name = title
+  const description = normalizeRoleOneLine(fields.description)
+  if (description !== '') meta.description = description
+  for (const [key, raw] of [
+    ['agent', fields.agent],
+    ['model', fields.model],
+    ['effort', fields.effort],
+  ] as const) {
+    if (raw === undefined) continue
+    const value = normalizeRoleOneLine(raw)
+    if (value !== '') meta[key] = value
+  }
+  if (fields.skills.length > 0) meta.skills = [...fields.skills]
+  if (fields.mcp.length > 0) meta.mcp = [...fields.mcp]
+  const body = fields.instructions.replace(/\r\n?/g, '\n').trim()
+  if (Object.keys(meta).length === 0) {
+    if (body === '') return ''
+    return body.startsWith('---') ? `---\n{}\n---\n\n${body}\n` : `${body}\n`
+  }
+  const frontMatter = stringify(meta, { lineWidth: 0 }).trimEnd()
+  return `---\n${frontMatter}\n---\n\n${body}\n`
+}
+
+export const buildRolePreviewMarkdown = formatRoleMarkdown
 
 export function normalizeRoleDraft(fields: RoleDraftFields): NormalizedRoleDraft {
   return {
-    title: fields.title.trim(),
+    title: normalizeRoleOneLine(fields.title),
     slug: fields.slug.trim().toLowerCase(),
-    description: fields.description.trim(),
-    agent: fields.agent.trim(),
-    model: fields.model.trim(),
-    effort: fields.effort.trim(),
+    description: normalizeRoleOneLine(fields.description),
+    agent: normalizeRoleOneLine(fields.agent),
+    model: normalizeRoleOneLine(fields.model),
+    effort: normalizeRoleOneLine(fields.effort),
     skills: parseRoleListInput(fields.skills),
     mcp: parseRoleListInput(fields.mcp),
     instructions: fields.instructions.replace(/\r\n?/g, '\n').trim(),
@@ -145,19 +175,47 @@ export function isRoleDraftDirty(current: RoleDraftFields, baseline: RoleDraftFi
   )
 }
 
+/**
+ * Case-insensitive collision check so creating or renaming a role never collides with
+ * a case-variant Markdown file on Windows/macOS or across Cloud Sync.
+ */
+export function hasRoleSlugConflict(
+  slug: string,
+  existingUserSlugs: ReadonlySet<string>,
+  previousSlug: string | null,
+): boolean {
+  const trimmed = slug.trim()
+  if (trimmed === '' || trimmed === previousSlug) return false
+  const lower = trimmed.toLowerCase()
+  for (const existing of existingUserSlugs) {
+    if (previousSlug !== null && existing === previousSlug) continue
+    if (existing.toLowerCase() === lower) return true
+  }
+  return false
+}
+
 export function validateRoleDraft(params: {
   title: string
+  description?: string
   slug: string
   instructions: string
   previousSlug: string | null
   existingUserSlugs: ReadonlySet<string>
   previewBytes: number
 }): RoleDraftValidationError | null {
-  if (params.title.trim().length === 0) return 'titleRequired'
+  const normalizedTitle = normalizeRoleOneLine(params.title)
+  if (normalizedTitle.length === 0) return 'titleRequired'
+  if (countRoleChars(normalizedTitle) > ROLE_TITLE_CHARS) return 'titleTooLong'
+  if (
+    params.description !== undefined &&
+    countRoleChars(normalizeRoleOneLine(params.description)) > ROLE_DESCRIPTION_CHARS
+  ) {
+    return 'descriptionTooLong'
+  }
   const trimmedSlug = params.slug.trim()
   if (trimmedSlug.length === 0) return 'slugRequired'
   if (!validRoleSlug(trimmedSlug)) return 'slugInvalid'
-  if (trimmedSlug !== params.previousSlug && params.existingUserSlugs.has(trimmedSlug)) {
+  if (hasRoleSlugConflict(trimmedSlug, params.existingUserSlugs, params.previousSlug)) {
     return 'slugExists'
   }
   if (params.instructions.trim().length === 0) return 'instructionsRequired'

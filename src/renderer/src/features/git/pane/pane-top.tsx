@@ -393,6 +393,10 @@ export function SyncStrip({
     )
   }
   if (ahead > 0) {
+    const pushLabel =
+      plan.push.kind === 'push' && plan.push.count > 0
+        ? t('next.action.push', { count: plan.push.count })
+        : t('sync.push')
     return (
       <Note
         icon={Upload04Icon}
@@ -402,7 +406,7 @@ export function SyncStrip({
             <ActionBtn
               primary
               icon={Upload04Icon}
-              label={t('next.action.push', { count: ahead })}
+              label={pushLabel}
               busy={pushing}
               disabled={!plan.push.enabled || (running !== null && !pushing)}
               reason={pushReason}

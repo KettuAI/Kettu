@@ -3,11 +3,13 @@
 // whether a Claude Code process outside an SDK host still has it open. Only settings, usage and
 // that writer are read, never what was said.
 
+import { createHash } from 'node:crypto'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { canonicalClaudeModel } from '@shared/agents'
 import { harnessOf, type AgentId } from '@shared/thread'
+import { findCodexRollout } from './model-requests/codex'
 import { findSessionFile as findPiSessionFile, piFolders } from './pi/session-files'
 import {
   cacheTtlOfLine,
@@ -17,6 +19,7 @@ import {
 } from './prompt-cache'
 import { claudeEntrypoint } from './claude/entrypoint'
 import { projectsFolder } from './usage/readers/claude'
+import { codexHome } from './usage/readers/codex'
 
 /** The last request of a session's main thread, as its transcript records it. */
 export interface LastRequest {
@@ -47,7 +50,7 @@ export interface TranscriptTail {
   uuid: string
   /** A program outside an SDK host wrote it, such as a terminal. */
   outside: boolean
-  /** 文件最近修改时间（ms），用于 Pi 会话缺少历史基线时的兜底对比。 */
+  /** Last modified time (ms) of the transcript file for baseline backfill comparison. */
   updatedAt?: number
 }
 
@@ -248,6 +251,53 @@ export async function readPiTail(
   }
 }
 
+/**
+ * Scans a Codex rollout JSONL file backwards and returns a stable tail fingerprint
+ * (`<endOffset>:<sha256-prefix>`) for the last non-metadata record, ignoring broken trailing lines,
+ * header-only `session_meta` files, and compressed `.zst` archives.
+ */
+export async function readCodexTail(
+  file: string,
+  options: { limit?: number; chunk?: number } = {},
+): Promise<TranscriptTail | null> {
+  if (file.endsWith('.zst')) return null
+  let uuid: string | null = null
+  await scanBackwards(
+    file,
+    (line, endOffset) => {
+      const raw = line.toString('utf8').trim()
+      if (!raw || !raw.includes('"type"')) return false
+      let json: unknown
+      try {
+        json = JSON.parse(raw)
+      } catch {
+        return false
+      }
+      if (!isRecord(json)) return false
+      const type = stringOr(json.type)
+      if (!type || type === 'session_meta') return false
+      if (
+        type === 'event_msg' &&
+        isRecord(json.payload) &&
+        json.payload.type === 'thread_settings_applied'
+      ) {
+        return false
+      }
+      const digest = createHash('sha256').update(raw).digest('hex').slice(0, 16)
+      uuid = `${endOffset}:${digest}`
+      return true
+    },
+    options,
+  )
+  if (!uuid) return null
+  const info = await stat(file).catch(() => null)
+  return {
+    uuid,
+    outside: true,
+    ...(info ? { updatedAt: info.mtimeMs } : {}),
+  }
+}
+
 /** Whether a process runs, as far as signal 0 can tell; one of another user's runs too. */
 function alive(pid: number): boolean {
   try {
@@ -297,6 +347,7 @@ export async function findHolder(
 }
 
 const PI_PATH_CACHE_LIMIT = 1_000
+const CODEX_PATH_CACHE_LIMIT = 1_000
 
 async function isRegularFile(file: string): Promise<boolean> {
   try {
@@ -310,8 +361,10 @@ export function claudeOutside(deps: {
   platform: Platform
   home: string
   env(): Promise<Record<string, string | undefined>>
-  /** 读取 Pi Agent 环境变量的回调，用于定位外部修改过的 Pi JSONL 会话文件。 */
+  /** Resolves per-agent environment variables for Pi session file discovery. */
   piEnv?: (agentId: AgentId) => Promise<Record<string, string | undefined>>
+  /** Resolves per-agent environment variables for Codex rollout discovery. */
+  codexEnv?: (agentId: AgentId) => Promise<Record<string, string | undefined>>
   /** PIDs of agent child processes started by Kettu, skipped before reading session files. */
   ownPids?: () => ReadonlySet<number>
   /** Shared bounded cache of resolved Claude transcript file paths. */
@@ -320,6 +373,7 @@ export function claudeOutside(deps: {
 }): OutsideReader {
   const transcriptCache = deps.transcriptCache ?? createClaudeTranscriptPathCache()
   const piFound = new Map<string, string>()
+  const codexFound = new Map<string, string>()
   const root = async (configDir: string | null): Promise<string> =>
     projectsFolder(await deps.env(), deps.home, deps.platform, configDir)
   const resolveClaude = (
@@ -348,6 +402,30 @@ export function claudeOutside(deps: {
     }
     return file
   }
+  const resolveCodex = async (
+    agentId: AgentId,
+    acpSessionId: string,
+    configDir: string | null,
+  ): Promise<string | null> => {
+    const key = `${agentId}\0${configDir ?? ''}\0${acpSessionId}`
+    let file = codexFound.get(key)
+    if (!file || file.endsWith('.zst') || !(await isRegularFile(file))) {
+      if (file) codexFound.delete(key)
+      const env = deps.codexEnv ? await deps.codexEnv(agentId) : await deps.env()
+      const p = deps.platform === 'win32' ? path.win32 : path.posix
+      const chosen = configDir?.trim()
+      const home = chosen ? p.resolve(deps.home, chosen) : codexHome(env, deps.home, deps.platform)
+      const found = await findCodexRollout(home, acpSessionId)
+      if (!found || found.endsWith('.zst')) return null
+      file = found
+      codexFound.delete(key)
+      codexFound.set(key, file)
+      if (codexFound.size > CODEX_PATH_CACHE_LIMIT) {
+        codexFound.delete(codexFound.keys().next().value!)
+      }
+    }
+    return file
+  }
   return {
     async lastRequest(agentId, projectPath, acpSessionId, configDir) {
       if (harnessOf(agentId) !== 'claude-code') return null
@@ -368,6 +446,19 @@ export function claudeOutside(deps: {
     },
     async tail(agentId, projectPath, acpSessionId, configDir) {
       const harness = harnessOf(agentId)
+      if (harness === 'codex') {
+        try {
+          const file = await resolveCodex(agentId, acpSessionId, configDir)
+          if (!file) return null
+          return await readCodexTail(file)
+        } catch (error) {
+          deps.log(
+            'warn',
+            `Could not read Codex rollout ${acpSessionId}: ${(error as Error).message}`,
+          )
+          return null
+        }
+      }
       if (harness === 'pi') {
         try {
           const file = await resolvePi(agentId, projectPath, acpSessionId, configDir)

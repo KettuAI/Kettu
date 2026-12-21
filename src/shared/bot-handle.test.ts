@@ -16,7 +16,7 @@ import {
   type BotMutationErrorI18nKey,
 } from './bot-handle'
 
-function makeLocaleTranslator(catalog: typeof enBots): BotErrorTranslator {
+function makeLocaleTranslator(catalog: { errors: typeof enBots.errors }): BotErrorTranslator {
   return (key, params = {}) => {
     const [, leaf] = key.split('.') as ['errors', keyof typeof enBots.errors]
     const template = catalog.errors[leaf]

@@ -1,7 +1,7 @@
 // Built-in remote file download / archive / upload transfer store and action helpers.
 
 import { create } from 'zustand'
-import type { RemoteTransferItem } from '@shared/remote/transfers'
+import { upsertTransferItem, type RemoteTransferItem } from '@shared/remote/transfers'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
@@ -10,8 +10,6 @@ import { isWeb } from '@renderer/lib/platform'
 import { loadFiles } from '@renderer/stores/files'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { nameOf } from '@renderer/features/files/paths'
-
-const MAX_ITEMS = 20
 
 export interface TransfersStore {
   items: RemoteTransferItem[]
@@ -55,13 +53,9 @@ export function startTransferListener(): () => void {
 
 export function upsertTransfer(item: RemoteTransferItem): void {
   useTransfersStore.setState((state) => {
-    const idx = state.items.findIndex((existing) => existing.id === item.id)
-    const isNew = idx === -1
-    const next = isNew
-      ? [item, ...state.items].slice(0, MAX_ITEMS)
-      : state.items.map((existing, i) => (i === idx ? item : existing))
+    const { items, isNew } = upsertTransferItem(state.items, item)
     return {
-      items: next,
+      items,
       collapsed: isNew && item.state === 'running' ? false : state.collapsed,
     }
   })

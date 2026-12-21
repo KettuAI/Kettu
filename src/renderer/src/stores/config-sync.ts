@@ -32,6 +32,7 @@ export {
   resolveSyncMasterStatusRowView,
   resolveSyncPageMode,
   shouldShowOnboardingBackendRow,
+  shouldShowSyncRelayPushRow,
   SYNC_MASTER_KEY_EXISTS_CODE,
   SYNC_MASTER_KEY_EXISTS_MESSAGE,
   type FreePluginBackendRowState,

@@ -40,7 +40,7 @@ export function AddressField({
   if (!editing && text !== shown) setText(shown)
 
   const finish = (): boolean => {
-    const nextUrl = normalizeAddress(text)
+    const nextUrl = normalizeAddress(text, url)
     if (!nextUrl) {
       setInvalid(true)
       return false

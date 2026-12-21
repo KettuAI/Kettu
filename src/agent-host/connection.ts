@@ -73,7 +73,16 @@ export type PermissionAnswer =
   | { optionId: string; note?: string }
   | { answers: QuestionAnswer[] }
   | { values: FormValues }
+  | { unsupported: string }
   | 'cancelled'
+
+/** Error thrown by question-card bridges when interactive prompts are unavailable in the current turn. */
+export class UnsupportedQuestionError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'UnsupportedQuestionError'
+  }
+}
 
 /** An answer that picks an option, which is all a request without questions or a form gets. */
 export type OptionAnswer = { optionId: string; note?: string } | 'cancelled'
@@ -717,6 +726,11 @@ export interface SessionOptions {
    * configuration instead of overriding it with a hardcoded default.
    */
   initialMode?: string
+  /**
+   * Explicit initial model override when creating a fresh thread (for example when renewing a
+   * Codex thread onto a newly selected model so `thread/start` opens directly on that model).
+   */
+  initialModel?: string
   /** Ask the agent for a guess at the user's next message after each turn, where it offers one. */
   suggestions?: boolean
   /** Antigravity next-message suggestion route chosen for this attach, persisted on `session/new`. */

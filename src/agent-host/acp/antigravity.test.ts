@@ -611,6 +611,16 @@ describe("agy's plans in Plan mode", () => {
     expect(entry).toMatchObject({ kind: 'tool', planVersion: 2 })
     session.connection.close()
   })
+
+  it('cancels a deferred plan proposal timer when cancel runs right after turn completion (#7023)', async () => {
+    const session = planSession('1.5.9', 'plan', 'cancelled')
+    const sessionId = await openPlanSession(session)
+    await session.connection.prompt(sessionId, [{ type: 'text', text: 'Add add(a, b)' }])
+    await session.connection.cancel(sessionId)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(session.plans).toEqual([])
+    session.connection.close()
+  })
 })
 
 describe("agy's permission requests", () => {
@@ -1267,7 +1277,128 @@ describe("agy 1.5.26's call_mcp_tool lazy wrapper", () => {
     // 任何伪造调用都绝不能被标题化为 mcp__kettu__*（防止伪造工作流卡片或隐藏行）。
     const titles = entries.map((entry) => (entry.kind === 'tool' ? entry.title : ''))
     expect(titles.every((title) => !title.startsWith('mcp__kettu__'))).toBe(true)
+    expect(titles).toEqual([
+      'mcp__github__set_plan',
+      'mcp__kettu_set__plan',
+      'mcp__kettu_suggest__workflow',
+      'mcp__kettu_call_kettu__tool',
+      'mcp__github__list_sessions',
+      'Run call_mcp_tool',
+    ])
     expect(entries).toHaveLength(6)
+  })
+
+  it('normalizes Antigravity MCP calls with kind execute and empty {} or non-empty args into canonical mcp__<server>__<tool> titles with toolKind other (#8342)', async () => {
+    const directEmpty = {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'mcp-exec-1',
+      name: 'mcp_playwright_browser_tabs',
+      args: {},
+      status: 'in_progress',
+      kind: 'execute',
+      title: 'Run mcp_playwright_browser_tabs',
+      rawInput: {},
+    }
+    const lazyEmpty = lazyCall(
+      'mcp-exec-2',
+      { ServerName: 'figma', ToolName: 'get_file', Arguments: {} },
+      { kind: 'execute', status: 'in_progress' },
+    )
+    const directNonEmpty = {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'mcp-exec-3',
+      name: 'mcp_my_docs_search_pages',
+      args: { query: 'mcp', toolSummary: 'Search docs' },
+      status: 'in_progress',
+      kind: 'execute',
+      title: 'Run mcp_my_docs_search_pages',
+      rawInput: { query: 'mcp', toolSummary: 'Search docs' },
+    }
+    const metaOnly = {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'mcp-exec-4',
+      status: 'in_progress',
+      kind: 'execute',
+      title: 'Run tool',
+      rawInput: {},
+      _meta: { mcp: { server: 'linear', tool: 'list_issues' } },
+    }
+    const shellCmd = {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'sh-1',
+      name: 'run_command',
+      args: { CommandLine: 'echo ok', toolSummary: 'Echo ok' },
+      status: 'in_progress',
+      kind: 'execute',
+      title: 'echo ok',
+      rawInput: { CommandLine: 'echo ok', toolSummary: 'Echo ok' },
+    }
+
+    const { entries } = await runLazy(
+      [
+        {
+          call: directEmpty as unknown as ReturnType<typeof lazyCall>,
+          ask: false,
+          done: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'mcp-exec-1',
+            kind: 'execute',
+            status: 'completed',
+          },
+        },
+        {
+          call: lazyEmpty,
+          ask: true,
+          done: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'mcp-exec-2',
+            name: 'call_mcp_tool',
+            title: 'Run call_mcp_tool',
+            kind: 'execute',
+            status: 'completed',
+          },
+        },
+        {
+          call: directNonEmpty as unknown as ReturnType<typeof lazyCall>,
+          ask: false,
+        },
+        {
+          call: metaOnly as unknown as ReturnType<typeof lazyCall>,
+          ask: false,
+          done: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'mcp-exec-4',
+            kind: 'execute',
+            status: 'completed',
+          },
+        },
+        {
+          call: shellCmd as unknown as ReturnType<typeof lazyCall>,
+          ask: false,
+        },
+      ],
+      {
+        extraServers: [{ name: 'playwright' }, { name: 'figma' }, { name: 'my_docs' }],
+      },
+    )
+
+    expect(
+      entries.map((entry) =>
+        entry.kind === 'tool'
+          ? { title: entry.title, toolKind: entry.toolKind, rawInput: entry.rawInput }
+          : entry.kind,
+      ),
+    ).toEqual([
+      { title: 'mcp__playwright__browser_tabs', toolKind: 'other', rawInput: '{}' },
+      { title: 'mcp__figma__get_file', toolKind: 'other', rawInput: '{}' },
+      {
+        title: 'mcp__my_docs__search_pages',
+        toolKind: 'other',
+        rawInput: JSON.stringify({ query: 'mcp', toolSummary: 'Search docs' }, null, 2),
+      },
+      { title: 'mcp__linear__list_issues', toolKind: 'other', rawInput: '{}' },
+      { title: 'echo ok', toolKind: 'execute', rawInput: 'echo ok' },
+    ])
   })
 })
 

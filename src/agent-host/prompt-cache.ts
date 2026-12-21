@@ -82,7 +82,7 @@ function ttlOf(line: Buffer): number | null {
  */
 export async function scanBackwards(
   file: string,
-  visit: (line: Buffer) => boolean,
+  visit: (line: Buffer, endOffset: number) => boolean,
   { limit = TAIL_LIMIT, chunk = CHUNK }: { limit?: number; chunk?: number } = {},
 ): Promise<void> {
   const handle = await open(file, 'r')
@@ -96,19 +96,20 @@ export async function scanBackwards(
       const start = Math.max(floor, end - chunk)
       const buffer = Buffer.alloc(end - start)
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, start)
-      const data = Buffer.concat([buffer.subarray(0, bytesRead), rest])
+      const data =
+        bytesRead === buffer.length ? Buffer.concat([buffer, rest]) : buffer.subarray(0, bytesRead)
       let stop = data.length
       while (stop > 0) {
         const newline = data.lastIndexOf(NEWLINE, stop - 1)
         if (newline === -1) break
-        if (visit(data.subarray(newline + 1, stop))) return
+        if (visit(data.subarray(newline + 1, stop), start + stop)) return
         stop = newline
       }
       rest = data.subarray(0, stop)
       end = start
     }
     // Whole only when it is the file's first line; otherwise it was cut at the limit.
-    if (floor === 0) visit(rest)
+    if (floor === 0) visit(rest, rest.length)
   } finally {
     await handle.close()
   }

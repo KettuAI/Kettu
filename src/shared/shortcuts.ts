@@ -5,7 +5,7 @@ import type { RunningSend } from './settings'
 /** 快捷键在设置页与快捷键清单中的分组名称。 */
 export type ShortcutGroupName = 'general' | 'sessions' | 'composer' | 'terminal'
 
-/** 开放给用户自定义的 15 项核心快捷键标识。 */
+/** 开放给用户自定义的 16 项核心快捷键标识。 */
 export const CUSTOMIZABLE_SHORTCUT_IDS = [
   'newSession',
   'newSessionNoProject',
@@ -13,6 +13,7 @@ export const CUSTOMIZABLE_SHORTCUT_IDS = [
   'openProject',
   'settings',
   'toggleSidebar',
+  'toggleSidePanel',
   'toggleAlwaysOnTop',
   'showShortcuts',
   'previousSession',
@@ -41,7 +42,7 @@ export interface CustomizableShortcutDef {
   macMenu?: boolean
 }
 
-/** 全部 15 项核心可自定义快捷键定义，按设置页展示顺序排列。 */
+/** 全部 16 项核心可自定义快捷键定义，按设置页展示顺序排列。 */
 export const CUSTOMIZABLE_SHORTCUTS: readonly CustomizableShortcutDef[] = [
   { id: 'newSession', group: 'general', defaultKeys: 'Mod+N', macMenu: true },
   { id: 'newSessionNoProject', group: 'general', defaultKeys: 'Mod+Shift+N', macMenu: true },
@@ -49,6 +50,7 @@ export const CUSTOMIZABLE_SHORTCUTS: readonly CustomizableShortcutDef[] = [
   { id: 'openProject', group: 'general', defaultKeys: 'Mod+O', desktopOnly: true, macMenu: true },
   { id: 'settings', group: 'general', defaultKeys: 'Mod+,', macMenu: true },
   { id: 'toggleSidebar', group: 'general', defaultKeys: 'Mod+B', macMenu: true },
+  { id: 'toggleSidePanel', group: 'general', defaultKeys: 'Mod+Shift+B', macMenu: true },
   {
     id: 'toggleAlwaysOnTop',
     group: 'general',
@@ -516,7 +518,7 @@ export function resolveShortcut(
   return CUSTOMIZABLE_SHORTCUT_MAP[id].defaultKeys
 }
 
-/** 一次性解析全部 15 项可自定义快捷键当前生效绑定。 */
+/** 一次性解析全部 16 项可自定义快捷键当前生效绑定。 */
 export function resolveAllShortcuts(
   overrides?: CustomShortcutOverrides | null,
 ): Record<CustomizableShortcutId, string> {
@@ -1186,6 +1188,7 @@ export type ShortcutAction =
   | 'openProject'
   | 'settings'
   | 'toggleSidebar'
+  | 'toggleSidePanel'
   | 'toggleAlwaysOnTop'
   | 'toggleWindow'
   | 'back'
@@ -1276,6 +1279,7 @@ export function buildShortcutList({
     ...customItem('openProject'),
     ...customItem('settings'),
     ...customItem('toggleSidebar'),
+    ...customItem('toggleSidePanel'),
     ...customItem('toggleAlwaysOnTop'),
     ...(desktop && toggleWindow
       ? [{ group: 'general' as const, action: 'toggleWindow' as const, keys: toggleWindow }]

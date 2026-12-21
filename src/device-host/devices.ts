@@ -11,6 +11,7 @@ import {
   type ControlWaitOptions,
   type SurfaceControl,
 } from '@shared/control'
+import type { DeviceLeaseReclaim } from '@shared/device-agent'
 import {
   SESSION_DEVICE_LIMIT,
   type DeviceAppearance,
@@ -117,8 +118,27 @@ export interface DeviceManagerDeps {
   endAgentSessions?: (sessionIds: string[]) => Promise<void>
   /** Closes remaining agent-device sessions and stops the background daemon on dispose. */
   disposeAgent?: () => Promise<void>
+  /** Sessions that ended while the device host was offline before this startup. */
+  initialEndedSessionIds?: readonly string[]
+  /**
+   * Checks persisted lease holder session IDs after restoring `device-leases.json` and returns
+   * those that are archived, deleted, or otherwise ended so orphan leases are reclaimed.
+   */
+  reconcileEndedSessions?: (sessionIds: string[]) => Promise<readonly string[]>
   now?: () => number
   log(message: string): void
+}
+
+export interface OpenDeviceOptions {
+  reclaimFrom?: DeviceLeaseReclaim
+  /** True when an agent action is already running on the device in the device host. */
+  hasActiveCall?: boolean
+}
+
+export interface OpenDeviceResult {
+  device: DeviceInfo
+  reclaimedFrom: string | null
+  reclaimReason: DeviceLeaseReclaim['reason'] | null
 }
 
 /** The turn that uses a device: its session and its agent's name. */
@@ -161,6 +181,7 @@ export class DeviceManager {
   private poll: ReturnType<typeof setInterval> | null = null
   private lastList = ''
   private saving: Promise<void> = Promise.resolve()
+  private pendingCleanup: Promise<void> = Promise.resolve()
   /** Per-provider failure backoff and error-log deduplication state for discovery polling. */
   private readonly providerStates: Record<DiscoveryProvider, ProviderBackoffState> = {
     simulators: { failures: 0, nextAttemptAt: 0, lastError: null },
@@ -177,7 +198,7 @@ export class DeviceManager {
   private readonly restored: Promise<void>
 
   constructor(private readonly deps: DeviceManagerDeps) {
-    this.restored = this.restoreLeases()
+    this.restored = this.restoreAndReconcileLeases()
     this.controls = new SurfaceControls({
       changed: (id, state) => {
         if (state.kind === 'idle') this.turns.delete(id)
@@ -194,7 +215,7 @@ export class DeviceManager {
     return this.deps.dataDir ? path.join(this.deps.dataDir, 'state', 'device-leases.json') : null
   }
 
-  private async restoreLeases(): Promise<void> {
+  private async restoreAndReconcileLeases(): Promise<void> {
     const file = this.leasesFile()
     if (!file) return
     const text = await readFile(file, 'utf8').catch(() => null)
@@ -214,7 +235,62 @@ export class DeviceManager {
       }
     } catch {
       this.deps.log('Ignored an unreadable device-leases.json')
+      return
     }
+    const reclaimedSessions = new Set<string>()
+    const reclaimedBooted: Array<{ id: DeviceId; gen: number }> = []
+    const dropEnded = (ended: ReadonlySet<string>): void => {
+      if (ended.size === 0) return
+      for (const [id, sessionId] of [...this.leases]) {
+        if (!ended.has(sessionId)) continue
+        this.leases.delete(id)
+        const gen = this.bumpGeneration(id)
+        reclaimedSessions.add(sessionId)
+        if (this.booted.has(id)) reclaimedBooted.push({ id, gen })
+      }
+    }
+    if (this.deps.initialEndedSessionIds && this.deps.initialEndedSessionIds.length > 0) {
+      dropEnded(new Set(this.deps.initialEndedSessionIds))
+    }
+    const remaining = [...new Set(this.leases.values())]
+    if (remaining.length > 0 && this.deps.reconcileEndedSessions) {
+      const reconciled = await this.deps
+        .reconcileEndedSessions(remaining)
+        .catch((error: unknown) => {
+          this.deps.log(`Cannot reconcile persisted device leases: ${reasonOf(error)}`)
+          return [] as readonly string[]
+        })
+      if (reconciled.length > 0) dropEnded(new Set(reconciled))
+    }
+    if (reclaimedSessions.size === 0) return
+    this.saveLeases()
+    this.deps.log(
+      `Reclaimed persisted device leases for ${reclaimedSessions.size} ended ${reclaimedSessions.size === 1 ? 'session' : 'sessions'}`,
+    )
+    const sessionIds = [...reclaimedSessions]
+    // Run teardown after `restored` settles so `shutDown` -> `list` never deadlocks on `restored`.
+    this.pendingCleanup = this.pendingCleanup
+      .then(() => this.cleanupReclaimedLeases(sessionIds, reclaimedBooted))
+      .catch((error: unknown) =>
+        this.deps.log(`Cannot finish startup device lease cleanup: ${reasonOf(error)}`),
+      )
+  }
+
+  private async cleanupReclaimedLeases(
+    sessionIds: string[],
+    booted: Array<{ id: DeviceId; gen: number }>,
+  ): Promise<void> {
+    await this.deps.endAgentSessions?.(sessionIds).catch(() => undefined)
+    if (booted.length === 0) return
+    await Promise.all(
+      booted.map(async ({ id, gen }) => {
+        if (this.leases.has(id) || this.generation(id) !== gen) return
+        await this.stopLive(id)
+        if (this.leases.has(id) || this.generation(id) !== gen) return
+        await this.shutDown(id, gen)
+      }),
+    )
+    await this.list().catch(() => undefined)
   }
 
   /**
@@ -303,6 +379,27 @@ export class DeviceManager {
   }
 
   async open(id: DeviceId, sessionId: string): Promise<DeviceInfo> {
+    return (await this.openInternal(id, sessionId)).device
+  }
+
+  /**
+   * Opens a device for an agent call, optionally reclaiming a persisted lease atomically when the
+   * expected holder is ended (orphan) or an idle, unwatched session holding a simulator/emulator.
+   */
+  openForAgent(
+    id: DeviceId,
+    sessionId: string,
+    options?: OpenDeviceOptions,
+  ): Promise<OpenDeviceResult> {
+    return this.openInternal(id, sessionId, options)
+  }
+
+  private async openInternal(
+    id: DeviceId,
+    sessionId: string,
+    options?: OpenDeviceOptions,
+  ): Promise<OpenDeviceResult> {
+    await this.restored
     while (this.shuttingDown?.has(id)) {
       await this.shuttingDown.get(id)?.catch(() => undefined)
       await this.list()
@@ -314,13 +411,50 @@ export class DeviceManager {
     }
     if (!found) throw new DeviceError('not_found', t('devices.noSuchDevice'))
     const holder = this.leases.get(id)
+    let reclaimedFrom: string | null = null
+    let reclaimReason: DeviceLeaseReclaim['reason'] | null = null
     if (holder && holder !== sessionId) {
-      throw new DeviceError('busy', t('devices.busyOther'), { sessionId: holder })
+      const watched = this.isWatched(id)
+      const activeTurn =
+        this.controls.state(id).kind !== 'idle' ||
+        this.turns.has(id) ||
+        options?.hasActiveCall === true
+      const isBooting = this.booting.has(id) || found.state === 'booting'
+      const reclaim = options?.reclaimFrom
+      const canReclaim =
+        reclaim !== undefined &&
+        reclaim.sessionId === holder &&
+        (reclaim.reason === 'ended' ||
+          (reclaim.reason === 'idle_virtual' &&
+            found.kind !== 'physical' &&
+            !watched &&
+            !activeTurn &&
+            !isBooting))
+      if (!canReclaim) {
+        throw new DeviceError('busy', t('devices.busyOther'), {
+          sessionId: holder,
+          watched,
+          activeTurn,
+          kind: found.kind,
+        })
+      }
+      this.checkRoom(id, sessionId)
+      this.abortRunnerProbe(id)
+      this.controls.forget(id)
+      this.dropWatchers(id)
+      this.leases.set(id, sessionId)
+      this.bumpGeneration(id)
+      this.saveLeases()
+      this.broadcastList()
+      void this.deps.closeAgentDevice?.(holder, id).catch(() => undefined)
+      reclaimedFrom = holder
+      reclaimReason = reclaim.reason
+    } else {
+      this.checkRoom(id, sessionId)
+      this.leases.set(id, sessionId)
+      this.bumpGeneration(id)
+      this.saveLeases()
     }
-    this.checkRoom(id, sessionId)
-    this.leases.set(id, sessionId)
-    this.bumpGeneration(id)
-    this.saveLeases()
     const tools = await this.loadTools()
     const env = await this.deps.env()
     if (found.kind === 'simulator' && found.state !== 'booted' && tools.xcrun) {
@@ -365,7 +499,7 @@ export class DeviceManager {
     }
     const info = this.info(id)
     if (!info) throw new DeviceError('not_found', t('devices.wentAway'))
-    return info
+    return { device: info, reclaimedFrom, reclaimReason }
   }
 
   /** Runs a device's boot once however many open it meanwhile. */
@@ -602,6 +736,11 @@ export class DeviceManager {
 
   holder(id: DeviceId): string | null {
     return this.leases.get(id) ?? null
+  }
+
+  /** Whether any local window or paired client is currently watching this device's screen stream. */
+  isWatched(id: DeviceId): boolean {
+    return this.portsOf(id).length > 0
   }
 
   async watch(
@@ -892,6 +1031,7 @@ export class DeviceManager {
         this.deps.log(`Cannot dispose agent-device: ${String(error)}`)
       }),
     ])
+    await this.pendingCleanup
     await this.saving
   }
 

@@ -1590,7 +1590,11 @@ describe('Antigravity transient EOF hidden-probe and refreshAccount protection (
       },
       probeCli: async () => ({ version }),
       ...(options.runProgram ? { runProgram: options.runProgram } : {}),
-      timings: { limitsMs: 60_000, limitsBackgroundMs: 5 * 60_000 },
+      timings: {
+        limitsMs: 60_000,
+        limitsBackgroundMs: 5 * 60_000,
+        antigravityUsageRetryDelaysMs: [0, 0],
+      },
       status: () => {},
       processes: () => {},
       authCommands: () => {},
@@ -1683,18 +1687,19 @@ describe('Antigravity transient EOF hidden-probe and refreshAccount protection (
     await ctx.agents.refreshLimits('antigravity').catch(() => {})
     runProgram.mockClear()
 
-    // 1. Transient EOF during manual refreshAccount must NOT restart idle agy acp or spawn a hidden session.
+    // 1. Transient EOF during manual refreshAccount retries bounded times, and must NOT restart
+    //    idle agy acp or spawn a hidden session.
     await ctx.agents.refreshAccount('antigravity', { force: true })
-    expect(runProgram).toHaveBeenCalledTimes(1)
+    expect(runProgram).toHaveBeenCalledTimes(3)
     expect(ctx.stopCount()).toBe(0)
     expect(ctx.newSessionCalls).toHaveLength(0)
     expect(ctx.agents.status('antigravity').signIn).not.toBe('required')
     expect(ctx.agents.status('antigravity').limitsError).toContain('EOF')
 
-    // 2. Non-transient usage error on a forced idle refresh still runs probeAntigravityPlan.
+    // 2. Non-transient usage error on a forced idle refresh does not retry and still runs probeAntigravityPlan.
     usageError = 'Error: unexpected usage command payload\n'
     await ctx.agents.refreshAccount('antigravity', { force: true })
-    expect(runProgram).toHaveBeenCalledTimes(2)
+    expect(runProgram).toHaveBeenCalledTimes(4)
     expect(ctx.stopCount()).toBe(1)
     expect(ctx.newSessionCalls).toHaveLength(1)
     expect(ctx.newSessionCalls[0]?.hidden).toBe('options')
@@ -1966,7 +1971,11 @@ describe('Antigravity model catalog refresh on upgrade, manual refresh, and degr
       },
       probeCli: async () => ({ version }),
       ...(options.runProgram ? { runProgram: options.runProgram } : {}),
-      timings: { limitsMs: 60_000, limitsBackgroundMs: 5 * 60_000 },
+      timings: {
+        limitsMs: 60_000,
+        limitsBackgroundMs: 5 * 60_000,
+        antigravityUsageRetryDelaysMs: [0, 0],
+      },
       status: () => {},
       processes: () => {},
       authCommands: () => {},

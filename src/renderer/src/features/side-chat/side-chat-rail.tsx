@@ -84,17 +84,19 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import {
   askSide,
   attachSideImages,
+  captureSideDraft,
+  clearSubmittedSideDraft,
   FOLLOW_SESSION_OVERRIDE,
   removeSideImage,
   restoreSideImages,
   setSideDraft,
-  sideImageInputs,
   steerSide,
   storedImageInputs,
   unqueueSide,
   useSideChatStore,
   type SideDraft,
   type SideDraftImage,
+  type SubmittedSideDraft,
 } from '@renderer/stores/side-chat'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openViewer } from '@renderer/stores/viewer'
@@ -370,7 +372,7 @@ const SideChat = memo(function SideChat({
     quote: string | null,
     mode: 'queue' | 'steer' = 'queue',
     images?: readonly SideChatImageInput[],
-    fromDraft = true,
+    submittedDraft: SubmittedSideDraft | null = null,
   ) => {
     const trimmed = question.trim()
     const hasPayload = trimmed !== '' || (images !== undefined && images.length > 0)
@@ -380,6 +382,7 @@ const SideChat = memo(function SideChat({
       setError(t('sideChat.images.unsupported', { agent: targetAgentName }))
       return
     }
+    const targetSessionId = sessionId
     const runningNow = answering
     const effectiveAgentId =
       override.agentId ?? (route === 'none' ? (answerAgent ?? undefined) : undefined)
@@ -396,7 +399,7 @@ const SideChat = memo(function SideChat({
     setSending(true)
     setError(null)
     askSide(
-      sessionId,
+      targetSessionId,
       trimmed,
       quote,
       effectiveAgentId,
@@ -405,8 +408,8 @@ const SideChat = memo(function SideChat({
       askOverrides,
     )
       .then((result) => {
-        if (fromDraft) {
-          setSideDraft(sessionId, { text: '', quote: null, images: [] })
+        if (submittedDraft) {
+          clearSubmittedSideDraft(targetSessionId, submittedDraft)
         }
         setPicking(false)
         if (runningNow && mode === 'steer' && result.outcome === 'queued') {
@@ -419,9 +422,8 @@ const SideChat = memo(function SideChat({
 
   const askFromDraft = (mode: 'queue' | 'steer' = 'queue') => {
     if (!canSubmitDraft) return
-    const current = useSideChatStore.getState().drafts[sessionId] ?? NO_DRAFT
-    const inputs = sideImageInputs(current.images)
-    ask(current.text, current.quote, mode, inputs.length > 0 ? inputs : undefined, true)
+    const { draft, images, submitted } = captureSideDraft(sessionId)
+    ask(draft.text, draft.quote, mode, images.length > 0 ? images : undefined, submitted)
   }
 
   const addFiles = (files: readonly File[], options?: { pasted?: boolean }) => {
@@ -657,7 +659,7 @@ const SideChat = memo(function SideChat({
   const handleRetryEntry = useStableCallback((entryId: string) => {
     const entry = entries.find((item) => item.id === entryId)
     if (!entry) return
-    ask(entry.question, entry.quote, 'queue', storedImageInputs(entry.images), false)
+    ask(entry.question, entry.quote, 'queue', storedImageInputs(entry.images), null)
   })
   const stableKeyDown = useStableCallback(onKeyDown)
   const stablePaste = useStableCallback(onPaste)

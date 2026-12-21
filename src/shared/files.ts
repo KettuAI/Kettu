@@ -1,5 +1,6 @@
 // A project's files as the Files pane lists, reads and searches them through the agent host.
 
+import { preserveEditorLineBreaks } from './editor-text'
 import type { MediaFile, MediaGrant } from './media'
 import type { Platform } from './platform'
 
@@ -15,6 +16,11 @@ export interface FileList {
   ignored?: string[]
   /** Folders git ignores as a whole, whose insides are read with `files.listFolder` when opened. */
   ignoredFolders?: string[]
+  /**
+   * Folders whose contents were truncated or omitted when the project exceeded FILE_LIST_LIMIT,
+   * omitted when empty. Their direct children are read on demand with `files.listFolder`.
+   */
+  partialFolders?: string[]
   /**
    * Symlinked folders pointing outside the project root, omitted when empty. Not expanded into to
    * preserve workspace boundaries.
@@ -209,6 +215,63 @@ export const HTML_PREVIEW_LIMIT = 10_000_000
 export const HTML_PREVIEW_WARN_BYTES = 2_000_000
 export const FILE_SEARCH_LIMIT = 500
 export const FILE_MATCH_CHARS = 300
+/** Maximum filename component length (UTF-16 code units on Windows, UTF-8 bytes on POSIX). */
+export const MAX_FILE_NAME_LENGTH = 255
+
+function codePointUtf8Bytes(codePoint: number): number {
+  if (codePoint <= 0x7f) return 1
+  if (codePoint <= 0x7ff) return 2
+  if (codePoint <= 0xffff) return 3
+  return 4
+}
+
+function fileNameLength(value: string, utf16: boolean): number {
+  if (utf16) return value.length
+  let bytes = 0
+  for (const ch of value) {
+    bytes += codePointUtf8Bytes(ch.codePointAt(0)!)
+  }
+  return bytes
+}
+
+function truncateFileStem(stem: string, maxUnits: number, utf16: boolean): string {
+  if (maxUnits <= 0) return ''
+  let used = 0
+  let end = 0
+  for (const ch of stem) {
+    const cost = utf16 ? ch.length : codePointUtf8Bytes(ch.codePointAt(0)!)
+    if (used + cost > maxUnits) break
+    used += cost
+    end += ch.length
+  }
+  return stem.slice(0, end)
+}
+
+/**
+ * Formats the `n`th copy name (`a copy.ts`, `a copy 2.ts`; folders keep no extension), clamping
+ * the stem without splitting surrogate pairs or multi-byte UTF-8 characters so the resulting
+ * basename stays within the platform's 255-unit filename component limit. Returns `null` when
+ * even a single stem code point plus suffix and extension cannot fit.
+ */
+export function copyFileName(
+  name: string,
+  n: number,
+  folder: boolean,
+  platform?: Platform,
+): string | null {
+  const dot = folder ? -1 : name.lastIndexOf('.')
+  // A leading dot starts a name such as `.env`, not an extension.
+  const [stem, extension] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, '']
+  const suffix = ` copy${n > 1 ? ` ${n}` : ''}`
+  const utf16 = platform === 'win32'
+  const candidate = `${stem}${suffix}${extension}`
+  if (fileNameLength(candidate, utf16) <= MAX_FILE_NAME_LENGTH) return candidate
+  const stemBudget =
+    MAX_FILE_NAME_LENGTH - fileNameLength(suffix, utf16) - fileNameLength(extension, utf16)
+  const truncatedStem = truncateFileStem(stem, stemBudget, utf16)
+  if (truncatedStem.length === 0) return null
+  return `${truncatedStem}${suffix}${extension}`
+}
 
 export type FileSearchTruncationNotice = 'limit' | 'incomplete' | null
 
@@ -547,32 +610,118 @@ function isWithinAnyFolder(entryPath: string, roots: ReadonlySet<string>): boole
 }
 
 /**
+ * Whether `folder` should be loaded on demand with `files.listFolder` when expanded in the file
+ * tree: always for truncated `partialFolders` and their descendants, and for `ignoredFolders` (and
+ * their descendants) whenever ignored files are shown.
+ */
+export function shouldReadFolderOnDemand(options: {
+  folder: string
+  ignoredFolders?: readonly string[]
+  partialFolders?: readonly string[]
+  hideIgnored: boolean
+}): boolean {
+  const { folder, ignoredFolders, partialFolders, hideIgnored } = options
+  if (!folder) return false
+  if (partialFolders?.length && isWithinAnyFolder(folder, new Set(partialFolders))) return true
+  if (
+    !hideIgnored &&
+    ignoredFolders?.length &&
+    isWithinAnyFolder(folder, new Set(ignoredFolders))
+  ) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Returns the cached `folderReads` keys that still belong to an ignored or partial folder root so
+ * project refreshes re-read them in place and prune folders now fully covered by `files.list`.
+ */
+export function retainLazyFolderReadKeys(
+  folders: readonly string[],
+  ignoredFolders: readonly string[],
+  partialFolders: readonly string[] = [],
+): string[] {
+  if (folders.length === 0) return []
+  const roots = new Set([...ignoredFolders, ...partialFolders])
+  if (roots.size === 0) return []
+  return folders.filter((folder) => isWithinAnyFolder(folder, roots))
+}
+
+/**
+ * Filters a `files.listFolder` response for tree display when `hideIgnored` is enabled, hiding
+ * entries already known to be gitignored while leaving non-ignored children of partial folders
+ * visible.
+ */
+export function filterFolderReadEntries<
+  T extends Pick<FolderList, 'files' | 'folders' | 'externalSymlinks'>,
+>(
+  read: T,
+  options: {
+    hideIgnored: boolean
+    ignored?: ReadonlySet<string>
+    ignoredFolders?: ReadonlySet<string>
+  },
+): T {
+  const { hideIgnored, ignored, ignoredFolders } = options
+  if (!hideIgnored) return read
+  const hasIgnoredFiles = (ignored?.size ?? 0) > 0
+  const hasIgnoredFolders = (ignoredFolders?.size ?? 0) > 0
+  if (!hasIgnoredFiles && !hasIgnoredFolders) return read
+  const isIgnoredFile = (entry: string): boolean =>
+    (hasIgnoredFiles && ignored!.has(entry)) ||
+    (hasIgnoredFolders && isWithinAnyFolder(entry, ignoredFolders!))
+  const isIgnoredFolder = (entry: string): boolean =>
+    hasIgnoredFolders && isWithinAnyFolder(entry, ignoredFolders!)
+  const files = read.files.filter((entry) => !isIgnoredFile(entry))
+  const folders = read.folders.filter((entry) => !isIgnoredFolder(entry))
+  const externalSymlinks = read.externalSymlinks?.filter((entry) => !isIgnoredFolder(entry))
+  return {
+    ...read,
+    files,
+    folders,
+    ...(read.externalSymlinks !== undefined ? { externalSymlinks } : {}),
+  }
+}
+
+/**
  * Collects external symlink folder paths currently visible in a project's file tree, respecting
- * `hideIgnored` so links inside hidden ignored folders do not leak into the notice.
+ * `hideIgnored` so links inside hidden ignored folders do not leak into the notice while links
+ * discovered inside expanded partial folders still surface.
  */
 export function collectVisibleExternalSymlinks(options: {
   externalSymlinks?: readonly string[]
   ignoredFolders?: readonly string[]
+  partialFolders?: readonly string[]
   hideIgnored: boolean
   folderReads?: Readonly<
     Record<string, { status?: string; externalSymlinks?: readonly string[] } | undefined>
   >
 }): string[] {
-  const { externalSymlinks, ignoredFolders, hideIgnored, folderReads } = options
+  const { externalSymlinks, ignoredFolders, partialFolders, hideIgnored, folderReads } = options
   const ignoredRoots = new Set(ignoredFolders ?? [])
+  const partialRoots = new Set(partialFolders ?? [])
   const visible = new Set<string>()
   for (const link of externalSymlinks ?? []) {
     if (!link) continue
     if (hideIgnored && ignoredRoots.size > 0 && isWithinAnyFolder(link, ignoredRoots)) continue
     visible.add(link)
   }
-  if (!hideIgnored && folderReads && ignoredRoots.size > 0) {
+  if (folderReads && (ignoredRoots.size > 0 || partialRoots.size > 0)) {
     for (const [folder, read] of Object.entries(folderReads)) {
       if (!read || (read.status !== undefined && read.status !== 'read')) continue
       if (!read.externalSymlinks?.length) continue
-      if (!isWithinAnyFolder(folder, ignoredRoots)) continue
+      const inIgnored = ignoredRoots.size > 0 && isWithinAnyFolder(folder, ignoredRoots)
+      const inPartial = partialRoots.size > 0 && isWithinAnyFolder(folder, partialRoots)
+      if (hideIgnored) {
+        if (!inPartial || inIgnored) continue
+      } else if (!inIgnored && !inPartial) {
+        continue
+      }
       for (const link of read.externalSymlinks) {
-        if (link) visible.add(link)
+        if (!link) continue
+        if (hideIgnored && ignoredRoots.size > 0 && isWithinAnyFolder(link, ignoredRoots)) continue
+        visible.add(link)
       }
     }
   }
@@ -656,7 +805,21 @@ export interface HostFilePreviewState {
 
 export type HostFilePreviewAction =
   | { type: 'clear'; seq: number; hostId: string | null }
-  | { type: 'clearIfPath'; seq: number; hostId: string | null; path: string }
+  | {
+      type: 'clearIfPath'
+      seq: number
+      hostId: string | null
+      path: string
+      platform?: Platform
+    }
+  | {
+      type: 'remapPath'
+      seq: number
+      hostId: string | null
+      from: string
+      to: string
+      platform?: Platform
+    }
   | { type: 'startRead'; seq: number; hostId: string | null; entry: HostFsEntry }
   | {
       type: 'finishRead'
@@ -699,6 +862,177 @@ export function createHostFilePreviewState(hostId: string | null): HostFilePrevi
   }
 }
 
+interface ParsedHostAbsolutePath {
+  isWin: boolean
+  root: string
+  segments: string[]
+}
+
+function looksLikeWindowsAbsolutePath(value: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(value) || /^[\\/]{2}[^\\/]/.test(value)
+}
+
+function parseHostAbsolutePath(value: string, platform?: Platform): ParsedHostAbsolutePath | null {
+  if (!value) return null
+  const isWin = platform ? platform === 'win32' : looksLikeWindowsAbsolutePath(value)
+  if (isWin) {
+    const drive = /^([A-Za-z]:)[\\/]+/.exec(value)
+    if (drive) {
+      const root = `${drive[1]}\\`
+      const rest = value.slice(drive[0].length)
+      const segments = rest ? rest.split(/[\\/]+/).filter((segment) => segment !== '') : []
+      return { isWin: true, root, segments }
+    }
+    const unc = /^([\\/]{2}[^\\/]+[\\/][^\\/]+)(?:[\\/]+|$)/.exec(value)
+    if (unc) {
+      const root = unc[1]!.replace(/\//g, '\\')
+      const rest = value.slice(unc[0].length)
+      const segments = rest ? rest.split(/[\\/]+/).filter((segment) => segment !== '') : []
+      return { isWin: true, root, segments }
+    }
+    return null
+  }
+  if (!value.startsWith('/')) return null
+  const segments = value
+    .slice(1)
+    .split('/')
+    .filter((segment) => segment !== '')
+  return { isWin: false, root: '/', segments }
+}
+
+function formatHostAbsolutePath(
+  parsed: ParsedHostAbsolutePath,
+  segments: readonly string[],
+): string {
+  if (segments.length === 0) return parsed.root
+  if (parsed.isWin) {
+    return parsed.root.endsWith('\\')
+      ? `${parsed.root}${segments.join('\\')}`
+      : `${parsed.root}\\${segments.join('\\')}`
+  }
+  return `/${segments.join('/')}`
+}
+
+function hostPathSegmentKey(
+  segment: string,
+  platform: Platform | undefined,
+  isWin: boolean,
+): string {
+  if (isWin || platform === 'win32') return segment.toLowerCase()
+  if (platform === 'darwin') return segment.normalize('NFC').toLowerCase()
+  return segment
+}
+
+/**
+ * Whether absolute host path `targetPath` equals `ancestorOrFilePath` or lies inside it, honoring
+ * host platform case-folding (`win32`, `darwin`), Unicode NFC normalization (`darwin`), and exact
+ * segment whitespace without trimming.
+ */
+export function isHostPathWithin(
+  targetPath: string,
+  ancestorOrFilePath: string,
+  platform?: Platform,
+): boolean {
+  const parsedTarget = parseHostAbsolutePath(targetPath, platform)
+  const parsedAncestor = parseHostAbsolutePath(ancestorOrFilePath, platform)
+  if (!parsedTarget || !parsedAncestor || parsedTarget.isWin !== parsedAncestor.isWin) {
+    return false
+  }
+  if (
+    hostPathSegmentKey(parsedTarget.root, platform, parsedTarget.isWin) !==
+    hostPathSegmentKey(parsedAncestor.root, platform, parsedAncestor.isWin)
+  ) {
+    return false
+  }
+  if (parsedTarget.segments.length < parsedAncestor.segments.length) return false
+  for (let i = 0; i < parsedAncestor.segments.length; i++) {
+    if (
+      hostPathSegmentKey(parsedTarget.segments[i]!, platform, parsedTarget.isWin) !==
+      hostPathSegmentKey(parsedAncestor.segments[i]!, platform, parsedAncestor.isWin)
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function isSameHostPath(a: string, b: string, platform?: Platform): boolean {
+  const parsedA = parseHostAbsolutePath(a, platform)
+  const parsedB = parseHostAbsolutePath(b, platform)
+  if (!parsedA || !parsedB || parsedA.isWin !== parsedB.isWin) return false
+  if (parsedA.segments.length !== parsedB.segments.length) return false
+  return isHostPathWithin(a, b, platform)
+}
+
+/**
+ * Remaps absolute host path `targetPath` when it equals or lies inside a renamed `fromPath` ->
+ * `toPath`, preserving exact casing and whitespace of any untouched descendant segments. Returns
+ * `null` when `targetPath` is unrelated to `fromPath`.
+ */
+export function remapHostPath(
+  targetPath: string,
+  fromPath: string,
+  toPath: string,
+  platform?: Platform,
+): string | null {
+  const parsedTarget = parseHostAbsolutePath(targetPath, platform)
+  const parsedFrom = parseHostAbsolutePath(fromPath, platform)
+  const parsedTo = parseHostAbsolutePath(toPath, platform)
+  if (
+    !parsedTarget ||
+    !parsedFrom ||
+    !parsedTo ||
+    parsedTarget.isWin !== parsedFrom.isWin ||
+    parsedFrom.isWin !== parsedTo.isWin
+  ) {
+    return null
+  }
+  if (!isHostPathWithin(targetPath, fromPath, platform)) return null
+  const remappedSegments = [
+    ...parsedTo.segments,
+    ...parsedTarget.segments.slice(parsedFrom.segments.length),
+  ]
+  return formatHostAbsolutePath(parsedTo, remappedSegments)
+}
+
+function hostPathBasename(targetPath: string, platform?: Platform): string {
+  const parsed = parseHostAbsolutePath(targetPath, platform)
+  if (!parsed || parsed.segments.length === 0) return ''
+  return parsed.segments[parsed.segments.length - 1]!
+}
+
+/**
+ * Validates an inline rename draft in the host file browser. Checks raw equality against
+ * `originalName` before trimming so entries with leading or trailing spaces (including Unicode
+ * whitespace like U+3000 or U+00A0) are never silently renamed on an unedited blur or Enter.
+ */
+export function resolveHostRenameName(draft: string, originalName: string): string | null {
+  if (draft === originalName) return null
+  const trimmed = draft.trim()
+  if (
+    !trimmed ||
+    trimmed === originalName ||
+    trimmed === '.' ||
+    trimmed === '..' ||
+    trimmed.includes('/') ||
+    trimmed.includes('\\')
+  ) {
+    return null
+  }
+  return trimmed
+}
+
+/**
+ * Resolves a directory path typed in the host file browser address bar without stripping trailing
+ * Unicode whitespace (e.g. U+3000 / U+00A0) or altering an unchanged `currentPath`.
+ */
+export function resolveHostPathDraftInput(draft: string, currentPath: string): string | null {
+  if (draft.trim().length === 0) return null
+  if (draft === currentPath) return draft
+  const stripped = draft.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '')
+  return stripped.trim().length > 0 ? stripped : null
+}
+
 function matchesActivePreview(
   state: HostFilePreviewState,
   seq: number,
@@ -734,7 +1068,8 @@ export function hostFilePreviewReducer(
       if (
         action.seq < state.seq ||
         state.hostId !== action.hostId ||
-        state.selected?.path !== action.path
+        state.selected === null ||
+        !isHostPathWithin(state.selected.path, action.path, action.platform)
       ) {
         return state
       }
@@ -748,6 +1083,37 @@ export function hostFilePreviewReducer(
         error: null,
         saving: false,
       }
+    case 'remapPath': {
+      if (action.seq < state.seq || state.hostId !== action.hostId || state.selected === null) {
+        return state
+      }
+      const nextPath = remapHostPath(state.selected.path, action.from, action.to, action.platform)
+      if (nextPath === null || nextPath === state.selected.path) return state
+      const directRename = isSameHostPath(state.selected.path, action.from, action.platform)
+      const nextName = directRename
+        ? hostPathBasename(nextPath, action.platform) || state.selected.name
+        : state.selected.name
+      const nextPreview =
+        state.preview !== null
+          ? {
+              ...state.preview,
+              path:
+                remapHostPath(state.preview.path, action.from, action.to, action.platform) ??
+                nextPath,
+            }
+          : null
+      return {
+        ...state,
+        seq: action.seq,
+        selected: {
+          ...state.selected,
+          path: nextPath,
+          name: nextName,
+        },
+        preview: nextPreview,
+        saving: false,
+      }
+    }
     case 'startRead':
       if (action.seq < state.seq) return state
       return {
@@ -871,7 +1237,7 @@ export function getHostFileSaveTarget(
     seq: state.seq,
     hostId: state.hostId,
     path: state.preview.path,
-    text: state.draftText,
+    text: preserveEditorLineBreaks(state.preview.text, state.draftText),
     version: state.preview.version,
   }
 }
@@ -1005,13 +1371,14 @@ function normalizeRelativeTreePath(value: string): string {
 export function findSelfContainedBatchTarget(
   paths: readonly string[],
   folder: string,
+  platform?: Platform,
 ): string | null {
   const target = normalizeRelativeTreePath(folder)
   if (target === '') return null
   for (const source of paths) {
     const normalized = normalizeRelativeTreePath(source)
     if (normalized === '') continue
-    if (target === normalized || target.startsWith(`${normalized}/`)) return source
+    if (isRelativePathWithin(target, normalized, platform)) return source
   }
   return null
 }
@@ -1324,4 +1691,167 @@ export function createHostBrowserDeleteRunner(
     trash: (target) => run(target, false),
     deletePermanently: (target) => run(target, true),
   }
+}
+
+export interface CodeEditorLineLookupView {
+  readonly documentTop: number
+  readonly state: {
+    readonly doc: {
+      readonly lines: number
+      lineAt(pos: number): { readonly number: number }
+    }
+  }
+  lineBlockAtHeight(height: number): { readonly from: number }
+}
+
+/**
+ * Resolves the 1-based document line number at viewport coordinate `clientY`.
+ * CodeMirror's `documentTop` already shifts in viewport coordinates as the editor scrolls, so
+ * the document-relative height is `clientY - documentTop` without adding `scrollTop` again.
+ */
+export function resolveCodeEditorLineAtClientY(
+  editor: CodeEditorLineLookupView,
+  clientY: number,
+): number | null {
+  if (editor.state.doc.lines === 0) return null
+  if (!Number.isFinite(clientY) || !Number.isFinite(editor.documentTop)) return null
+  const height = Math.max(0, clientY - editor.documentTop)
+  const block = editor.lineBlockAtHeight(height)
+  return editor.state.doc.lineAt(block.from).number
+}
+
+export interface HostInlineInputKeyEventLike {
+  readonly key: string
+  readonly isComposing?: boolean
+  readonly keyCode?: number
+  preventDefault(): void
+  stopPropagation(): void
+}
+
+export type HostInlineInputKeyAction = 'ignored' | 'submit' | 'cancel'
+
+/**
+ * Handles Enter/Escape keydowns on inline edit inputs (rename, new folder) inside the host file
+ * browser dialog. Ignores IME composition, submits on Enter, and consumes Escape propagation so
+ * the enclosing dialog stays open on the first Escape press.
+ */
+export function resolveHostInlineInputKeyDown(
+  event: HostInlineInputKeyEventLike,
+): HostInlineInputKeyAction {
+  if (event.isComposing || event.keyCode === 229) return 'ignored'
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    return 'submit'
+  }
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    return 'cancel'
+  }
+  return 'ignored'
+}
+
+export interface HostBrowserCloseAttempt {
+  readonly reason?: string
+  readonly isEscapeComposing?: boolean
+  readonly escapeAlreadyHandled?: boolean
+  readonly hasNestedDialog: boolean
+  readonly renaming: boolean
+  readonly creatingFolder: boolean
+  readonly dirty: boolean
+}
+
+export type HostBrowserCloseAction =
+  'block' | 'cancel-rename' | 'cancel-new-folder' | 'guard-unsaved' | 'close'
+
+/**
+ * Resolves what the host file browser dialog should do when Base UI requests a close.
+ * Nested confirmation dialogs always block outer dismissal; an Escape key press first cancels an
+ * active inline rename or new-folder edit (or blocks if the inline input already consumed that
+ * native Escape event) before allowing a subsequent Escape to close or trigger the unsaved guard.
+ */
+export function resolveHostBrowserCloseAttempt(
+  attempt: HostBrowserCloseAttempt,
+): HostBrowserCloseAction {
+  if (attempt.hasNestedDialog) return 'block'
+  if (attempt.reason === 'escape-key') {
+    if (attempt.isEscapeComposing || attempt.escapeAlreadyHandled) return 'block'
+    if (attempt.renaming) return 'cancel-rename'
+    if (attempt.creatingFolder) return 'cancel-new-folder'
+  }
+  return attempt.dirty ? 'guard-unsaved' : 'close'
+}
+
+export interface GitStatusWorkingTreeSnapshot {
+  readonly repo: { readonly root: string; readonly gitDir: string } | null
+  readonly head: {
+    readonly branch: string | null
+    readonly oid: string | null
+    readonly detached: boolean
+  }
+  readonly changes: {
+    readonly staged: number
+    readonly unstaged: number
+    readonly untracked: number
+    readonly untrackedExact?: boolean
+    readonly conflicted: number
+    readonly insertions: number
+    readonly deletions: number
+  }
+  readonly operation: {
+    readonly kind: string
+    readonly step?: readonly [number, number]
+  } | null
+  readonly stale: boolean
+}
+
+/**
+ * Whether a `GitStatus` update reflects a working-tree change that warrants refreshing cached
+ * project file listings and open file/diff views. Ignores initial baseline snapshots, stale
+ * error-fallback snapshots, and metadata-only refreshes (such as `updatedAt`, `lastFetchedAt`,
+ * `upstream` ahead/behind counts, or remote metadata) so idle or polling git updates do not
+ * trigger redundant remote file-list scans.
+ */
+export function shouldRefreshFilesForGitStatus(
+  previous: GitStatusWorkingTreeSnapshot | undefined,
+  next: GitStatusWorkingTreeSnapshot,
+): boolean {
+  if (!previous || previous === next || next.stale) return false
+  if ((previous.repo === null) !== (next.repo === null)) return true
+  if (
+    previous.repo &&
+    next.repo &&
+    (previous.repo.root !== next.repo.root || previous.repo.gitDir !== next.repo.gitDir)
+  ) {
+    return true
+  }
+  if (
+    previous.head.branch !== next.head.branch ||
+    previous.head.oid !== next.head.oid ||
+    previous.head.detached !== next.head.detached
+  ) {
+    return true
+  }
+  if (
+    previous.changes.staged !== next.changes.staged ||
+    previous.changes.unstaged !== next.changes.unstaged ||
+    previous.changes.untracked !== next.changes.untracked ||
+    previous.changes.untrackedExact !== next.changes.untrackedExact ||
+    previous.changes.conflicted !== next.changes.conflicted ||
+    previous.changes.insertions !== next.changes.insertions ||
+    previous.changes.deletions !== next.changes.deletions
+  ) {
+    return true
+  }
+  if ((previous.operation === null) !== (next.operation === null)) return true
+  if (
+    previous.operation &&
+    next.operation &&
+    (previous.operation.kind !== next.operation.kind ||
+      previous.operation.step?.[0] !== next.operation.step?.[0] ||
+      previous.operation.step?.[1] !== next.operation.step?.[1])
+  ) {
+    return true
+  }
+  return false
 }

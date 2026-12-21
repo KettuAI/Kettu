@@ -1,5 +1,6 @@
 // Pure availability and path rules for a changed file row's context menu.
 
+import { mapWslPathToWindows } from '@shared/wsl-path'
 import { relativeToRoot, resolveFilePath } from '@renderer/features/files/file-location'
 
 export interface ChangeRowMenuInput {
@@ -7,6 +8,8 @@ export interface ChangeRowMenuInput {
   path: string
   /** Whether the project lives on this computer and runs in the desktop app. */
   local: boolean
+  /** Local WSL 2 distribution name when running on Windows desktop for a local WSL host. */
+  wslDistro?: string | null
   /** Whether the file is known to be deleted. */
   deleted: boolean
 }
@@ -27,11 +30,19 @@ export function changeRowMenuModel({
   projectPath,
   path,
   local,
+  wslDistro,
   deleted,
 }: ChangeRowMenuInput): ChangeRowMenuModel {
   const resolved = resolveFilePath(projectPath, path)
+  const localTarget = deleted
+    ? null
+    : local
+      ? resolved.absolutePath
+      : wslDistro && resolved.absolutePath
+        ? mapWslPathToWindows(resolved.absolutePath, wslDistro)
+        : null
   return {
-    localTarget: local && !deleted ? resolved.absolutePath : null,
+    localTarget,
     filesTarget: !deleted ? resolved.relativePath : null,
     copyPath: resolved.absolutePath ?? path,
     copyRelativePath: resolved.relativePath,

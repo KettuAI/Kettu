@@ -93,7 +93,23 @@
     "plugIn": "Plug in",
     "notAllowed": "Not allowed yet",
     "elsewhere": "In another session",
-    "move": "Move here"
+    "move": "Move here",
+    "holderUntitled": "Untitled",
+    "holderExternal": "External MCP",
+    "holderUnknown": "Another session",
+    "holderBusy": "In use by “{{title}}” ({{status}}, {{id}})",
+    "holderStatus": {
+      "starting": "Starting",
+      "auth_required": "Sign in",
+      "ready": "Idle",
+      "running": "Running",
+      "awaiting_permission": "Waiting",
+      "failed": "Failed",
+      "closed": "Closed",
+      "archived": "Archived",
+      "external": "External",
+      "unknown": "In use"
+    }
   },
   "more": {
     "appearance": "Appearance",

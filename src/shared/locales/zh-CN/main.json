@@ -27,6 +27,7 @@
     "stopSpeaking": "停止朗读",
     "view": "显示",
     "toggleSidebar": "显示或隐藏侧边栏",
+    "toggleSidePanel": "显示或隐藏侧边面板",
     "resetZoom": "重置缩放",
     "zoomIn": "放大",
     "zoomOut": "缩小",
@@ -56,6 +57,7 @@
     "saveReport": "保存问题报告",
     "saveReportWarning": "报告请自己留着：贴进公开的 GitHub issue 的文件谁都能下载。",
     "programs": "程序",
+    "allFiles": "所有文件",
     "addFiles": "添加文件或照片",
     "addFolder": "添加文件夹",
     "installTheme": "安装主题",
@@ -263,6 +265,7 @@
     "hostSilent": "智能体后台进程没有响应",
     "notFound": "找不到这个产物",
     "notRendered": "这一页画不出来",
+    "pdfUnsupported": "这个产物不支持导出为 PDF",
     "exportFailed": "导出失败：{{reason}}",
     "hostExportFailed": "导出失败",
     "hostSentNoFiles": "那台电脑没有发来文件",
@@ -361,7 +364,9 @@
       "systemRoot": "不能将系统根目录（/）设为无项目会话默认目录，请选择专用子目录。",
       "driveRoot": "不能将磁盘或共享根目录（如 C:\\）设为无项目会话默认目录，请选择专用子目录。",
       "homeRoot": "不能将用户主目录根路径设为无项目会话默认目录，请选择其下的子目录。",
-      "notDirectory": "所选路径不是文件夹，请选择有效的目录路径。"
+      "notDirectory": "所选路径不是文件夹，请选择有效的目录路径。",
+      "registeredProject": "不能将已注册项目目录或其内部子目录直接用作无项目会话目录，请选择独立目录或开启“为每个会话创建独立 scratch-* 子目录”。",
+      "projectAncestor": "不能将已注册项目的祖先目录直接用作无项目会话目录，请选择独立目录或开启“为每个会话创建独立 scratch-* 子目录”。"
     },
     "loginItem": {
       "enableFailed": "无法开启开机自启动（{{reason}}）。",

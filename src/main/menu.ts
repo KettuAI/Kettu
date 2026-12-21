@@ -237,6 +237,11 @@ export function installMenu(deps: MenuDeps): void {
           ...menuAccelerator('toggleSidebar'),
           click: () => toCurrentWindow({ kind: 'toggle-sidebar' }),
         },
+        {
+          label: t('menu.toggleSidePanel'),
+          ...menuAccelerator('toggleSidePanel'),
+          click: () => toCurrentWindow({ kind: 'toggle-side-panel' }),
+        },
         { type: 'separator' },
         { label: t('menu.resetZoom'), accelerator: 'Cmd+0', click: () => deps.zoom(0) },
         { label: t('menu.zoomIn'), accelerator: 'Cmd+=', click: () => deps.zoom(1) },

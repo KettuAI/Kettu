@@ -5,6 +5,7 @@ import {
   joinEditorLines,
   lineBreakOf,
   lineChange,
+  preserveEditorLineBreaks,
   sameLineBreaks,
   splitEditorText,
   type LineBreak,
@@ -173,6 +174,35 @@ describe('editor-text', () => {
         to: 2,
         insert: [],
       })
+    })
+  })
+
+  describe('preserveEditorLineBreaks', () => {
+    it('preserves CRLF, CR, and LF endings for textarea-normalized edits', () => {
+      const crlf = 'L1\r\nL2\r\nL3\r\n'
+      const savedCrlf = preserveEditorLineBreaks(crlf, 'L1\nX2\nL3\n')
+      expect(savedCrlf).toBe('L1\r\nX2\r\nL3\r\n')
+      expect(Buffer.byteLength(savedCrlf, 'utf8')).toBe(12)
+
+      const cr = 'L1\rL2\rL3\r'
+      expect(preserveEditorLineBreaks(cr, 'L1\nX2\nL3\n')).toBe('L1\rX2\rL3\r')
+
+      const lf = 'L1\nL2\nL3\n'
+      expect(preserveEditorLineBreaks(lf, 'L1\nX2\nL3\n')).toBe('L1\nX2\nL3\n')
+    })
+
+    it('uses dominant break for inserted lines and preserves untouched mixed breaks', () => {
+      expect(preserveEditorLineBreaks('L1\r\nL2\r\n', 'L1\nL2\nL3\n')).toBe('L1\r\nL2\r\nL3\r\n')
+      expect(preserveEditorLineBreaks('L1\r\nL2\r\nL3\r\n', 'L1\nL2')).toBe('L1\r\nL2')
+      expect(preserveEditorLineBreaks('L1\r\nL2\nL3\r\n', 'L1\nX2\nL3\n')).toBe('L1\r\nX2\nL3\r\n')
+      expect(preserveEditorLineBreaks('L1\r\nL2\nL3\r\n', '0\nL1\nL2\nL3\n')).toBe(
+        '0\r\nL1\r\nL2\nL3\r\n',
+      )
+      expect(preserveEditorLineBreaks('\uFEFFL1\r\nL2\r\n', '\uFEFFL1\nX2\n')).toBe(
+        '\uFEFFL1\r\nX2\r\n',
+      )
+      expect(preserveEditorLineBreaks('single', 'single\nsecond')).toBe('single\nsecond')
+      expect(preserveEditorLineBreaks('L1\r\nL2\r\n', '')).toBe('')
     })
   })
 })

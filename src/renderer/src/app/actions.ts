@@ -5,9 +5,14 @@ import {
   type SessionPinScope,
   type SessionSummary,
 } from '@shared/agent-host'
+import { hostOfScopedBotId } from '@shared/bot-sidebar-dedupe'
 import type { BrowserElementAnnotation } from '@shared/browser'
-import { serializeModelMentionsPrompt, type ModelMentionRef } from '@shared/model-mentions'
-import type { PluginMentionRef } from '@shared/plugin-refs'
+import { queuedAttachmentOverflow } from '@shared/composer-attachments'
+import { referencedModelMentions, type ModelMentionRef } from '@shared/model-mentions'
+import { PLUGIN_REF_ID, PLUGIN_REF_LIMITS, type PluginMentionRef } from '@shared/plugin-refs'
+import { PLUGIN_ID } from '@shared/plugins'
+import { referencedDraftQuotes, referencedDraftSessionMentions } from '@shared/prompt-stash'
+import { formatRewoundDraftMetadata, splitRewoundDraftMetadata } from '@shared/rewound-draft'
 import {
   failedAfterTurnEnd,
   retryableTurn,
@@ -30,6 +35,7 @@ import {
   newSessionDraftId,
   readDraft,
   writeDraft,
+  writeDraftAttachments,
   type DelegateTarget,
   type DraftQuote,
 } from '@renderer/features/session/composer/drafts'
@@ -52,35 +58,48 @@ import {
 } from '@renderer/features/session/composer/browser-annotations'
 import {
   draftDelegateTarget,
+  hydrateDraftDelegateTarget,
   restoreDraftDelegateTarget,
   setDraftDelegateTarget,
 } from '@renderer/features/session/composer/delegation'
+import { mentionResolver, NO_SURFACES, pluginRefs } from '@renderer/features/session/composer/chips'
 import {
   draftQuotes,
+  hydrateDraftQuotes,
   restoreDraftQuotes,
   serializeComposerQuotes,
   setDraftQuotes,
 } from '@renderer/features/session/composer/draft-quotes'
 import {
   draftModelMentions,
+  hydrateDraftModelMentions,
   restoreDraftModelMentions,
   setDraftModelMentions,
 } from '@renderer/features/session/composer/model-mentions'
 import {
   draftMentions,
+  hydrateDraftMentions,
   restoreDraftMentions,
   setDraftMentions,
 } from '@renderer/features/session/composer/plugin-mentions'
-import { setDraftSessionMentions } from '@renderer/features/session/composer/session-mentions'
+import {
+  draftSessionMentions,
+  hydrateDraftSessionMentions,
+  setDraftSessionMentions,
+} from '@renderer/features/session/composer/session-mentions'
 import {
   attachmentContent,
   contentAttachments,
+  draftAttachmentCount,
   dropAttachments,
+  hydrateDraftAttachments,
   releaseResent,
   releaseResentDraft,
   resetAttachments,
   restoreAttachments,
+  savedAttachmentsOf,
 } from '@renderer/features/session/composer/attachments'
+import { composeNewSessionDraftText } from '@renderer/features/session/new-session/first-prompt'
 import { loadMarkdown, preloadRenderers } from '@renderer/features/session/markdown/preload'
 import { toast } from '@renderer/components/ui/toast'
 import {
@@ -121,6 +140,7 @@ import {
 } from '@renderer/stores/attachments'
 import {
   activeProjects,
+  findProjectForPath,
   findProjectForSession,
   isFolderMissing,
   projectFolders,
@@ -141,7 +161,11 @@ import {
   sessionTitle,
   useSessionsStore,
 } from '@renderer/stores/sessions'
-import { allowsTerminal, useHostsStore } from '@renderer/stores/hosts'
+import {
+  activeWorkspaceNewSessionScope,
+  allowsTerminal,
+  useHostsStore,
+} from '@renderer/stores/hosts'
 import {
   assignTerminals,
   busyTerminalsOf,
@@ -195,11 +219,20 @@ import { emitAppEvent } from './events'
 import { goneHosts, hostListed } from './host-sessions'
 import { withAutomaticNavigation } from './navigation-context'
 import {
+  clearExistingWorktree,
   clearManualWhere,
+  selectExistingWorktree,
+  setExistingWorktree,
   setManualWhere,
   useWorktreeChoice,
   writeSlug,
+  type ExistingWorktreeSelection,
 } from '@renderer/stores/worktree-choice'
+import {
+  chooseNewSessionMode,
+  useWorkflowChoice,
+} from '@renderer/features/session/new-session/workflow-choice'
+import { isExistingWorktreeRequest } from '@shared/existing-worktree'
 
 export {
   usePendingSession,
@@ -239,7 +272,30 @@ export function newSession(
   noProject = false,
   hostId?: string | null,
 ): void {
-  openNewSession(...newSessionStart(projectPath, noProject, hostId))
+  const start = newSessionStart(projectPath, noProject, hostId)
+  if (!start[2]) {
+    const targetProject =
+      start[0] ??
+      useViewStore.getState().newSessionDraft?.projectPath ??
+      useViewStore.getState().projectPath
+    if (targetProject !== null) clearExistingWorktree(targetProject)
+  }
+  openNewSession(...start)
+}
+
+/**
+ * Opens New session in `projectPath` (switching out of workflow mode if active) with an existing
+ * live worktree pre-selected so any agent and model can be chosen on that worktree.
+ */
+export function openNewSessionInWorktree(
+  projectPath: string,
+  worktree: ExistingWorktreeSelection,
+): void {
+  selectExistingWorktree(projectPath, worktree)
+  if (useWorkflowChoice.getState().modes[projectPath] === 'workflow') {
+    chooseNewSessionMode(projectPath, 'chat')
+  }
+  openNewSession(...newSessionStart(projectPath, false))
 }
 
 /**
@@ -248,19 +304,25 @@ export function newSession(
  */
 function currentNewSessionHost(): string | null {
   const { projectPath: selected, newSessionDraft, main } = useViewStore.getState()
+  let resolved: string | null = null
   if (main.kind === 'new') {
-    if (main.noProject) return main.hostId ?? null
-    return selected !== null ? hostOfPath(selected) : (main.hostId ?? null)
+    if (main.botId) resolved = hostOfScopedBotId(main.botId)
+    else if (main.noProject) resolved = main.hostId ?? null
+    else resolved = selected !== null ? hostOfPath(selected) : (main.hostId ?? null)
+  } else if (selected !== null) {
+    resolved = hostOfPath(selected)
+  } else if (newSessionDraft) {
+    if (newSessionDraft.botId) resolved = hostOfScopedBotId(newSessionDraft.botId)
+    else if (newSessionDraft.noProject) resolved = newSessionDraft.hostId ?? null
+    else if (newSessionDraft.projectPath !== null) {
+      resolved = hostOfPath(newSessionDraft.projectPath)
+    } else {
+      resolved = newSessionDraft.hostId ?? null
+    }
   }
-  if (selected !== null) return hostOfPath(selected)
-  if (newSessionDraft) {
-    return newSessionDraft.noProject
-      ? (newSessionDraft.hostId ?? null)
-      : newSessionDraft.projectPath !== null
-        ? hostOfPath(newSessionDraft.projectPath)
-        : (newSessionDraft.hostId ?? null)
-  }
-  return null
+  const wsScope = activeWorkspaceNewSessionScope()
+  if (wsScope && !wsScope.memberHostIds.includes(resolved)) return wsScope.defaultHostId
+  return resolved
 }
 
 /**
@@ -294,6 +356,7 @@ function newSessionStart(
     !newSessionDraft &&
     projectPath === null &&
     selected !== null &&
+    !useProjectsStore.getState().projects.some((project) => projectOwnsPath(project, selected)) &&
     isScratchFolder(useSessionsStore.getState().byId, selected)
   const resolvedHost =
     hostId !== undefined
@@ -309,6 +372,35 @@ function newSessionStart(
     : effectiveProject !== null
       ? hostOfPath(effectiveProject)
       : (resolvedHost ?? draft?.hostId ?? null)
+  if (projectPath === null && hostId === undefined) {
+    const wsScope = activeWorkspaceNewSessionScope()
+    if (wsScope) {
+      const targetOffline =
+        targetHost !== null &&
+        wsScope.remoteHosts.some((host) => host.id === targetHost && !host.online)
+      if (!wsScope.memberHostIds.includes(targetHost) || (draft === null && targetOffline)) {
+        const defaultHost = wsScope.defaultHostId
+        if (nextNoProject) {
+          return [
+            null,
+            readHostDefaultAgent(defaultHost, useAgentsStore.getState()),
+            true,
+            defaultHost,
+          ]
+        }
+        const firstProject =
+          activeProjects(useProjectsStore.getState().projects).find(
+            (project) => hostOfPath(project.path) === defaultHost && !project.missing,
+          )?.path ?? null
+        return [
+          firstProject,
+          readHostDefaultAgent(defaultHost, useAgentsStore.getState()),
+          false,
+          firstProject === null ? defaultHost : undefined,
+        ]
+      }
+    }
+  }
   return [
     projectPath,
     readHostDefaultAgent(targetHost, useAgentsStore.getState()),
@@ -381,13 +473,17 @@ function draftIsPrompt(
   draft: string,
   expectedText: string = promptText(prompt),
 ): boolean {
+  hydrateDraftQuotes(draft)
+  hydrateDraftModelMentions(draft)
   const ids = contentAttachments(prompt).map((a) => a.id)
   const items = draftAttachments(draft).filter((item) => item.status !== 'failed')
-  const withModels = serializeModelMentionsPrompt(readDraft(draft), draftModelMentions(draft), {
-    includeMode: true,
+  const composed = composeNewSessionDraftText({
+    text: readDraft(draft),
+    quotes: draftQuotes(draft),
+    modelMentions: draftModelMentions(draft),
+    browserAnnotations: draftBrowserAnnotations(draft),
+    artifacts: draftArtifactAttachments(draft),
   })
-  const withBrowser = formatBrowserAnnotationsPrompt(withModels, draftBrowserAnnotations(draft))
-  const composed = formatAttachedArtifactsPrompt(withBrowser, draftArtifactAttachments(draft))
   return (
     composed.trim() === expectedText.trim() &&
     items.length === ids.length &&
@@ -465,13 +561,20 @@ export async function createSession(
   // 记录本次发起时的临时选项与 worktree slug 快照，防止并发新建下一个会话后被误清。
   const submittedPicks = picksOf(useAgentOptionsStore.getState(), hostId, agentId)
   const picksSnapshot = submittedPicks ? { ...submittedPicks } : null
-  const submittedSlug = requestedWorktree ? useWorktreeChoice.getState().slug : null
+  const isNewWorktreeRequest =
+    requestedWorktree !== null && !isExistingWorktreeRequest(requestedWorktree)
+  const submittedSlug = isNewWorktreeRequest ? useWorktreeChoice.getState().slug : null
   // Clear a one-off composer workspace override on submit so the next new session returns to its
   // default policy; restore it below if session creation fails.
   const submittedManualWhere =
     !parentId && projectPath ? (useWorktreeChoice.getState().manual[projectPath] ?? null) : null
+  const submittedExistingWorktree =
+    !parentId && projectPath ? (useWorktreeChoice.getState().existing[projectPath] ?? null) : null
   if (!parentId && projectPath && submittedManualWhere !== null) {
     clearManualWhere(projectPath, submittedManualWhere)
+  }
+  if (!parentId && projectPath && submittedExistingWorktree !== null) {
+    clearExistingWorktree(projectPath, submittedExistingWorktree.path)
   }
   // 若本次显式指定了服务商或切回官方，跳过默认预热句柄，由后端按实际参数新建。
   const effectivePreparedId = provider !== undefined ? null : preparedId
@@ -533,7 +636,7 @@ export async function createSession(
     sessionStarted(hostId, agentId, summary.id, effectivePreparedId)
     if (role && useRoleChoice.getState().ref === role) roleStarted()
     if (
-      requestedWorktree &&
+      isNewWorktreeRequest &&
       submittedSlug !== null &&
       useWorktreeChoice.getState().slug === submittedSlug
     ) {
@@ -599,6 +702,14 @@ export async function createSession(
       removePendingSession(pendingId)
     }
   } catch (error) {
+    if (
+      !parentId &&
+      projectPath &&
+      submittedExistingWorktree !== null &&
+      useWorktreeChoice.getState().existing[projectPath] === undefined
+    ) {
+      setExistingWorktree(projectPath, submittedExistingWorktree)
+    }
     if (
       !parentId &&
       projectPath &&
@@ -668,15 +779,54 @@ function resolveSessionHost(sessionId: string): string | null {
  */
 export async function editFromMessage(sessionId: string, entryId: string): Promise<void> {
   const hostId = resolveSessionHost(sessionId)
+  hydrateDraftQuotes(sessionId)
+  hydrateDraftMentions(sessionId)
+  hydrateDraftSessionMentions(sessionId)
+  hydrateDraftModelMentions(sessionId)
+  hydrateDraftArtifactAttachments(sessionId)
+  hydrateDraftBrowserAnnotations(sessionId)
+  hydrateDraftDelegateTarget(sessionId)
   const held = draftAttachments(sessionId).filter((item) => item.status === 'ready')
-  const withBrowser = formatBrowserAnnotationsPrompt(
-    readDraft(sessionId),
-    draftBrowserAnnotations(sessionId),
+  const rawText = readDraft(sessionId)
+  const withBrowser = formatBrowserAnnotationsPrompt(rawText, draftBrowserAnnotations(sessionId))
+  const withArtifacts = formatAttachedArtifactsPrompt(
+    withBrowser,
+    draftArtifactAttachments(sessionId),
   )
-  const text = formatAttachedArtifactsPrompt(withBrowser, draftArtifactAttachments(sessionId))
+  const text = formatRewoundDraftMetadata(
+    withArtifacts,
+    {
+      quotes: draftQuotes(sessionId),
+      modelMentions: draftModelMentions(sessionId),
+      sessionMentions: draftSessionMentions(sessionId),
+      delegateTarget: draftDelegateTarget(sessionId),
+    },
+    rawText,
+  )
+  const mentions = pluginRefs(
+    rawText,
+    mentionResolver([], null, NO_SURFACES, draftMentions(sessionId)),
+  )
+    .filter(
+      (ref) =>
+        PLUGIN_ID.test(ref.pluginId) &&
+        PLUGIN_REF_ID.test(ref.source) &&
+        ref.item.length > 0 &&
+        ref.item.length <= PLUGIN_REF_LIMITS.itemId &&
+        ref.word.length > 0 &&
+        ref.word.length <= PLUGIN_REF_LIMITS.itemWord &&
+        !/\s/.test(ref.word) &&
+        ref.name.length > 0 &&
+        ref.name.length <= PLUGIN_REF_LIMITS.itemTitle,
+    )
+    .slice(0, PLUGIN_REF_LIMITS.perMessage)
   const draft: UserContent[] = [
     ...(text.trim() ? [{ type: 'text' as const, text }] : []),
     ...attachmentContent(held),
+    ...mentions.map((ref) => ({
+      type: 'ref' as const,
+      ref: { kind: 'plugin' as const, ...ref },
+    })),
   ]
   const { content } = await host('sessions.rewind', { sessionId, entryId, draft })
   const parsed = splitRestorablePrompt(promptText(content), hostId)
@@ -698,54 +848,160 @@ export async function editFromMessage(sessionId: string, entryId: string): Promi
   emitAppEvent({ kind: 'draft-written', draft: sessionId, focus: true })
 }
 
+const inFlightQueueEdits = new Set<string>()
+const reservedQueueEditAttachments = new Map<string, number>()
+
+function adjustReservedQueueEditAttachments(sessionId: string, delta: number): void {
+  if (delta === 0) return
+  const next = (reservedQueueEditAttachments.get(sessionId) ?? 0) + delta
+  if (next > 0) reservedQueueEditAttachments.set(sessionId, next)
+  else reservedQueueEditAttachments.delete(sessionId)
+}
+
+async function rollbackQueuedEdit(
+  sessionId: string,
+  item: Pick<QueuedPrompt, 'id' | 'content'> & Partial<Pick<QueuedPrompt, 'comments'>>,
+): Promise<boolean> {
+  try {
+    const result = await host('sessions.restoreUnqueued', { sessionId, itemId: item.id })
+    if (result?.restored) return true
+  } catch (error) {
+    if (errorCode(error) !== 'unknown_method') throw error
+  }
+  // Older remote hosts ignore `holdForEdit` and hold no recovery snapshot; only re-queue when the
+  // session is still busy or its queue is paused so an edited prompt is never auto-sent.
+  const summary = useSessionsStore.getState().byId[sessionId]
+  const threadSession = useThreadsStore.getState().replicas[sessionId]?.state?.session
+  const status = threadSession?.status ?? summary?.status
+  const canRequeueWithoutAutoSend =
+    status === 'running' || status === 'awaiting_permission' || threadSession?.queuePaused === true
+  if (!canRequeueWithoutAutoSend) return false
+  await host('sessions.queue', {
+    sessionId,
+    content: item.content,
+    ...(item.comments ? { comments: item.comments } : {}),
+  })
+  return true
+}
+
 /**
  * Unqueues a pending message and restores its text, attachments, attached artifact chips, and
- * browser element annotation chips into the session composer. Returns how many attachments did not
- * fit under the composer limit.
+ * browser element annotation chips into the originating session's draft (even if the user switched
+ * sessions while the unqueue request was in flight). Checks attachment capacity both before and
+ * after unqueue so queued attachments and host cache files are never deleted on overflow.
+ * Returns how many attachments did not fit under the composer limit.
  */
 export async function editQueuedMessage(
   sessionId: string,
-  item: Pick<QueuedPrompt, 'id' | 'content'>,
+  item: Pick<QueuedPrompt, 'id' | 'content'> & Partial<Pick<QueuedPrompt, 'comments'>>,
   hostId: string | null = resolveSessionHost(sessionId),
 ): Promise<number> {
-  await host('sessions.unqueue', { sessionId, itemId: item.id })
-  const overflow = restoreAttachments(sessionId, item.content, hostId)
-  const parsed = splitRestorablePrompt(promptText(item.content), hostId)
-  if (parsed.artifacts.length > 0) {
-    hydrateDraftArtifactAttachments(sessionId)
-    restoreDraftArtifactAttachments(sessionId, parsed.artifacts)
-  }
-  if (parsed.browserAnnotations.length > 0) {
-    hydrateDraftBrowserAnnotations(sessionId)
-    restoreDraftBrowserAnnotations(sessionId, parsed.browserAnnotations)
-  }
-  const body = parsed.text.trim() ? parsed.text.trimEnd() : ''
-  const links = item.content.flatMap((c) =>
-    c.type === 'ref' && c.ref.kind === 'link' && c.ref.uri.trim() ? [c.ref.uri.trim()] : [],
+  const editKey = `${sessionId}\0${item.id}`
+  if (inFlightQueueEdits.has(editKey)) return 0
+
+  const incomingCount = contentAttachments(item.content).length
+  const reserved = reservedQueueEditAttachments.get(sessionId) ?? 0
+  const preOverflow = queuedAttachmentOverflow(
+    draftAttachmentCount(sessionId) + reserved,
+    incomingCount,
   )
-  const text = [body, ...links].filter(Boolean).join(' ')
-  if (text) {
-    const written = readDraft(sessionId).replace(/\s+$/, '')
-    writeDraft(sessionId, written ? `${written}\n\n${text}` : text)
+  if (preOverflow > 0) return preOverflow
+
+  inFlightQueueEdits.add(editKey)
+  adjustReservedQueueEditAttachments(sessionId, incomingCount)
+  let reservedReleased = false
+  const releaseReserved = (): void => {
+    if (reservedReleased) return
+    reservedReleased = true
+    adjustReservedQueueEditAttachments(sessionId, -incomingCount)
   }
-  flushDraft(sessionId)
-  emitAppEvent(
-    text
-      ? { kind: 'draft-written', draft: sessionId, focus: true }
-      : { kind: 'focus-composer', sessionId },
-  )
-  return overflow
+  let unqueued = false
+  let finalized = false
+  try {
+    await host('sessions.unqueue', { sessionId, itemId: item.id, holdForEdit: true })
+    unqueued = true
+
+    // Release our own reservation before checking live capacity against any attachments added
+    // while `sessions.unqueue` was in flight.
+    releaseReserved()
+    const postOverflow = queuedAttachmentOverflow(draftAttachmentCount(sessionId), incomingCount)
+    if (postOverflow > 0) {
+      await rollbackQueuedEdit(sessionId, item)
+      finalized = true
+      return postOverflow
+    }
+
+    if (incomingCount > 0) hydrateDraftAttachments(sessionId)
+    const overflow = restoreAttachments(sessionId, item.content, hostId)
+    if (incomingCount > 0) {
+      writeDraftAttachments(sessionId, savedAttachmentsOf(draftAttachments(sessionId)))
+    }
+    const parsed = splitRestorablePrompt(promptText(item.content), hostId)
+    if (parsed.artifacts.length > 0) {
+      hydrateDraftArtifactAttachments(sessionId)
+      restoreDraftArtifactAttachments(sessionId, parsed.artifacts)
+    }
+    if (parsed.browserAnnotations.length > 0) {
+      hydrateDraftBrowserAnnotations(sessionId)
+      restoreDraftBrowserAnnotations(sessionId, parsed.browserAnnotations)
+    }
+    const body = parsed.text.trim() ? parsed.text.trimEnd() : ''
+    const links = item.content.flatMap((c) =>
+      c.type === 'ref' && c.ref.kind === 'link' && c.ref.uri.trim() ? [c.ref.uri.trim()] : [],
+    )
+    const text = [body, ...links].filter(Boolean).join(' ')
+    if (text) {
+      const written = readDraft(sessionId).replace(/\s+$/, '')
+      writeDraft(sessionId, written ? `${written}\n\n${text}` : text)
+    }
+    flushDraft(sessionId)
+    finalized = true
+    void host('sessions.discardUnqueued', { sessionId, itemId: item.id }).catch(() => {})
+    emitAppEvent(
+      text
+        ? { kind: 'draft-written', draft: sessionId, focus: true }
+        : { kind: 'focus-composer', sessionId },
+    )
+    return overflow
+  } catch (error) {
+    if (unqueued && !finalized) {
+      await rollbackQueuedEdit(sessionId, item).catch(() => {})
+    }
+    throw error
+  } finally {
+    releaseReserved()
+    inFlightQueueEdits.delete(editKey)
+  }
 }
 
 /** Put back: the turns an edit set aside return, and the composer holds what it did before it. */
 export async function putBackRewound(sessionId: string): Promise<void> {
   const hostId = resolveSessionHost(sessionId)
   const { draft } = await host('sessions.putBack', { sessionId })
-  const parsed = splitRestorablePrompt(promptText(draft), hostId)
+  const raw = promptText(draft)
+  const meta = splitRewoundDraftMetadata(raw)
+  const parsed = splitRestorablePrompt(meta ? meta.text : raw, hostId)
+  if (!meta) {
+    hydrateDraftQuotes(sessionId)
+    hydrateDraftModelMentions(sessionId)
+    hydrateDraftSessionMentions(sessionId)
+  }
+  const quotes = referencedDraftQuotes(parsed.text, meta ? meta.quotes : draftQuotes(sessionId))
+  const modelMentions = referencedModelMentions(
+    parsed.text,
+    meta ? meta.modelMentions : draftModelMentions(sessionId),
+  )
+  const sessionMentions = referencedDraftSessionMentions(
+    parsed.text,
+    meta ? meta.sessionMentions : draftSessionMentions(sessionId),
+  )
   writeDraft(sessionId, parsed.text)
   setDraftArtifactAttachments(sessionId, parsed.artifacts)
   setDraftBrowserAnnotations(sessionId, parsed.browserAnnotations)
-  setDraftQuotes(sessionId, [])
+  setDraftQuotes(sessionId, quotes)
+  setDraftModelMentions(sessionId, modelMentions)
+  setDraftSessionMentions(sessionId, sessionMentions)
+  setDraftDelegateTarget(sessionId, meta?.delegateTarget ?? null)
   resetAttachments(sessionId, draft, hostId)
   flushDraft(sessionId)
   emitAppEvent({ kind: 'draft-written', draft: sessionId })
@@ -1277,7 +1533,12 @@ export async function archiveProject(path: string): Promise<void> {
   const fallbackProject =
     remaining.find((p) => hostOfPath(p.path) === hostId)?.path ?? remaining[0]?.path ?? null
   const ownsPath = (candidate: string | null | undefined): boolean =>
-    !!candidate && (candidate === path || (!!target && projectOwnsPath(target, candidate)))
+    !!candidate &&
+    (candidate === path ||
+      findProjectForPath(before, candidate)?.path === path ||
+      (target !== undefined &&
+        findProjectForPath(before, candidate) === undefined &&
+        projectOwnsPath(target, candidate)))
   useViewStore.setState((s) => {
     const selectedOwns = ownsPath(s.projectPath)
     const draftOwns = s.newSessionDraft !== null && ownsPath(s.newSessionDraft.projectPath)
@@ -1483,7 +1744,12 @@ export function leaveSession(summary: SessionSummary | undefined): void {
  *
  * 参数兼容传入单台目标主机（`string | null`）或可见主机集合（`readonly (string | null)[]`）。
  */
-export function leaveSessionOffHost(allowed: string | null | readonly (string | null)[]): void {
+export function leaveSessionOffHost(
+  allowed: string | null | readonly (string | null)[],
+  options?: { keepOpen?: boolean },
+): void {
+  // Workspace switches keep the currently open session in view and mark it with RemoteHostPill.
+  if (options?.keepOpen) return
   const { main, layout } = useViewStore.getState()
   if (main.kind !== 'session') return
   const summary = useSessionsStore.getState().byId[main.sessionId]

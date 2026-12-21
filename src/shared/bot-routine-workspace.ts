@@ -4,7 +4,16 @@
 // (`kettu-host:<hostId>:<path>`).
 
 import type { Project } from '@shared/agent-host'
-import type { BotGrant, BotView } from '@shared/bots'
+import { grantLevelForTarget, maxGrantLevel } from '@shared/bot-grants'
+import {
+  isBotPathEqualOrInside,
+  isBotPlaceGrant,
+  normalizeBotProjectPath,
+  type BotGrant,
+  type BotGrantLevel,
+  type BotView,
+} from '@shared/bots'
+import type { Platform } from '@shared/platform'
 
 const HOST_PREFIX = 'kettu-host:'
 const HOST_QUALIFIED = /^kettu-host:([0-9a-f]{32}):([\s\S]*)$/
@@ -120,6 +129,75 @@ export function botRoutineWorkspaceName(
   const matched = findHomeProject(projects, home, clean)
   const matchedGrant = grants ? findHomePathGrant(grants, home, clean) : undefined
   return matched?.name ?? matchedGrant?.name ?? (pathBasename(clean) || clean)
+}
+
+/**
+ * Resolves the Bot's effective grant ceiling for a Routine target on the Bot's home host:
+ * - `projectPath === null` (the Bot's own workspace) returns `'full'`.
+ * - A path on a different host than `home` fails closed (`null`).
+ * - Otherwise checks home-host project, folder, and computer grants (limiting computer grants to
+ *   registered projects and their subdirectories, matching backend enforcement).
+ */
+export function botRoutineGrantLevel(
+  bot: Pick<BotView, 'grants'>,
+  projects: readonly Project[],
+  home: string | null,
+  projectPath: string | null,
+  platform: Platform = 'linux',
+): BotGrantLevel | null {
+  if (projectPath === null) return 'full'
+  const targetHost = hostOfPath(projectPath)
+  if (targetHost !== null && targetHost !== home) return null
+  const cleanPath = hostPath(projectPath)
+  if (!cleanPath) return null
+
+  const homeGrants: BotGrant[] = []
+  for (const grant of bot.grants) {
+    if (!isBotPlaceGrant(grant) || !isBotHomeGrant(grant.hostId, home)) continue
+    if (grant.kind === 'computer') {
+      homeGrants.push({ ...grant, hostId: null })
+    } else {
+      homeGrants.push({ ...grant, hostId: null, path: hostPath(grant.path) })
+    }
+  }
+  if (homeGrants.length === 0) return null
+
+  const targetKey = normalizeBotProjectPath(cleanPath, platform)
+  const isRegisteredProject = projects.some(
+    (p) =>
+      hostOfPath(p.path) === home &&
+      normalizeBotProjectPath(hostPath(p.path), platform) === targetKey,
+  )
+  const hasExplicitProjectGrant = homeGrants.some(
+    (g) => g.kind === 'project' && normalizeBotProjectPath(g.path, platform) === targetKey,
+  )
+  const enclosingProject = projects.find(
+    (p) =>
+      hostOfPath(p.path) === home && isBotPathEqualOrInside(cleanPath, hostPath(p.path), platform),
+  )
+
+  const projLevel =
+    isRegisteredProject || hasExplicitProjectGrant
+      ? grantLevelForTarget(
+          homeGrants,
+          [],
+          { hostId: null, path: cleanPath, source: 'project' },
+          platform,
+        )
+      : null
+  const folderLevel = grantLevelForTarget(
+    homeGrants,
+    [],
+    {
+      hostId: null,
+      path: cleanPath,
+      source: 'extra_folder',
+      ...(enclosingProject ? { inheritedProjectPath: hostPath(enclosingProject.path) } : {}),
+    },
+    platform,
+  )
+  if (projLevel && folderLevel) return maxGrantLevel(projLevel, folderLevel)
+  return projLevel ?? folderLevel
 }
 
 /**

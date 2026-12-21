@@ -1,7 +1,16 @@
 import { create } from 'zustand'
+import { isWorkspaceFilter } from '@shared/host-workspaces'
 import { leaveSessionOffHost } from '@renderer/app/actions'
-import { otherHosts, shownHosts, useHostsStore } from './hosts'
-import { ONLINE_HOSTS, THIS_COMPUTER, unpinMarketplaceHost, useViewStore } from './view'
+import { activeWorkspaceNewSessionScope, otherHosts, shownHosts, useHostsStore } from './hosts'
+import { activeProjects, useProjectsStore } from './projects'
+import { hostOfPath } from '@renderer/lib/host-paths'
+import {
+  ONLINE_HOSTS,
+  reconcileNewSessionHostForWorkspace,
+  THIS_COMPUTER,
+  unpinMarketplaceHost,
+  useViewStore,
+} from './view'
 
 interface HostSwitchStore {
   /** The host the window just switched to, and the choice before it, while it connects. */
@@ -20,8 +29,9 @@ export function switchHost(choice: string | null, connecting: boolean): void {
   if (choice === from) return
   useViewStore.setState({ hostFilter: choice })
   unpinMarketplaceHost()
+  const isWorkspace = isWorkspaceFilter(choice)
   let effectiveConnecting = connecting
-  if (choice !== null && choice !== THIS_COMPUTER && choice !== ONLINE_HOSTS) {
+  if (choice !== null && choice !== THIS_COMPUTER && choice !== ONLINE_HOSTS && !isWorkspace) {
     const target = otherHosts(useHostsStore.getState()).find((h) => h.id === choice)
     if (
       target?.wsl?.startup === 'on_demand' &&
@@ -36,13 +46,31 @@ export function switchHost(choice: string | null, connecting: boolean): void {
     effectiveConnecting &&
     choice !== null &&
     choice !== THIS_COMPUTER &&
-    choice !== ONLINE_HOSTS
+    choice !== ONLINE_HOSTS &&
+    !isWorkspace
   ) {
     useHostSwitchStore.setState({ switching: { hostId: choice, from } })
     return
   }
   useHostSwitchStore.setState({ switching: null })
   if (choice === null) return
+  if (isWorkspace) {
+    const shown = shownHosts(otherHosts(useHostsStore.getState()), choice)
+    leaveSessionOffHost(shown, { keepOpen: true })
+    const wsScope = activeWorkspaceNewSessionScope()
+    if (wsScope) {
+      const firstProject =
+        activeProjects(useProjectsStore.getState().projects).find(
+          (p) => hostOfPath(p.path) === wsScope.defaultHostId && !p.missing,
+        )?.path ?? null
+      reconcileNewSessionHostForWorkspace(
+        wsScope.memberHostIds,
+        wsScope.defaultHostId,
+        firstProject,
+      )
+    }
+    return
+  }
   if (choice === ONLINE_HOSTS) {
     // 仅当当前会话不在在线主机集合内时才离开，避免误跳出仍在展示范围内的本机或在线远端会话。
     leaveSessionOffHost(shownHosts(otherHosts(useHostsStore.getState()), ONLINE_HOSTS))

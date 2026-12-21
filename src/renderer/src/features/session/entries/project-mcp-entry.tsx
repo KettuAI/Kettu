@@ -109,11 +109,16 @@ export const ProjectMcpEntry = memo(function ProjectMcpEntry({
               t('projectMcp.whereFiles', { files: (entry.files ?? []).join(', ') }),
               ...(entry.selfRun && entry.selfRun.length > 0
                 ? [
-                    t('projectMcp.selfRun', {
-                      agent: agentName,
-                      names: entry.selfRun.join(', '),
-                      count: entry.selfRun.length,
-                    }),
+                    entry.selfRun.length === 1
+                      ? t('projectMcp.selfRunSingle', {
+                          agent: agentName,
+                          names: entry.selfRun.join(', '),
+                        })
+                      : t('projectMcp.selfRun', {
+                          agent: agentName,
+                          names: entry.selfRun.join(', '),
+                          count: entry.selfRun.length,
+                        }),
                   ]
                 : []),
             ].join(' ')

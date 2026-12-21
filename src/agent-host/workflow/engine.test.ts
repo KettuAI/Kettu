@@ -956,6 +956,43 @@ describe('the task engine', () => {
     expect(h.engine.get(task.id).needs).toEqual([
       { kind: 'blocked', stepId: 'split', reason: { ...held, resetsAt: 9_000 } },
     ])
+    h.engine.turnLimit(session, {
+      continuesAt: null,
+      continuePaused: { reason: 'cold_cache', contextTokens: 342_000 },
+      limitResetsAt: 12_000,
+    })
+    await h.settle()
+    expect(h.engine.get(task.id).needs).toEqual([
+      {
+        kind: 'blocked',
+        stepId: 'split',
+        reason: {
+          ...held,
+          resetsAt: null,
+          continuePaused: { reason: 'cold_cache', contextTokens: 342_000 },
+          limitResetsAt: 12_000,
+        },
+      },
+    ])
+
+    // Persisted cold-cache blocked metadata survives a host restart through `isBlocked`.
+    const restartedCold = await harness({
+      workflows: { parallel: PARALLEL },
+      stored: [...h.store.values()],
+    })
+    expect(restartedCold.engine.get(task.id).needs).toEqual([
+      {
+        kind: 'blocked',
+        stepId: 'split',
+        reason: {
+          ...held,
+          resetsAt: null,
+          continuePaused: { reason: 'cold_cache', contextTokens: 342_000 },
+          limitResetsAt: 12_000,
+        },
+      },
+    ])
+
     h.engine.turnLimit(session, { continuesAt: null })
     await h.settle()
     expect(h.engine.get(task.id).needs).toEqual([
@@ -11672,6 +11709,107 @@ steps:
       next: { kind: 'person', steps: ['approve1', 'approve2'] },
     })
     await h.engine.cancel(purePersonTask.id)
+
+    h.engine.close()
+  })
+
+  it('#8304: retriggerStep validates required input and explicit outcome before mutating state or cancelling downstream sessions', async () => {
+    const REQUIRED_INPUT_FLOW = `format: 2
+name: Required Input Flow
+steps:
+  - id: brief
+    name: Brief
+    mode: input
+    prompt: Describe what to build.
+    input:
+      required: true
+    next: work
+  - id: work
+    name: Work
+    mode: auto
+    prompt: Build it.
+    next: done
+`
+    const h = await harness({ workflows: { req: REQUIRED_INPUT_FLOW } })
+    const task = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.req!,
+      text: 'Validate retrigger preconditions',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+    })
+    await h.engine.triggerInput(task.id, { stepId: 'brief', text: 'Initial brief' })
+    await h.settle()
+
+    const workSession = h.sessionOf(task.id, 'work')
+    const snapshotRunning = structuredClone(h.store.get(task.id)!)
+    const cancelledBefore = h.cancelled.length
+
+    // 1. Missing input with explicit outcome must fail without cancelling downstream work or mutating state.
+    await expect(
+      h.engine.retriggerStep(task.id, { stepId: 'brief', outcome: 'Done' }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(h.cancelled).toHaveLength(cancelledBefore)
+    expect(h.cancelled).not.toContain(workSession)
+    expect(h.store.get(task.id)).toEqual(snapshotRunning)
+    expect(h.engine.get(task.id).rounds.findLast((r) => r.stepId === 'work')?.state).toBe('working')
+
+    // 2. Whitespace-only text with explicit outcome is also rejected without side effects.
+    await expect(
+      h.engine.retriggerStep(task.id, { stepId: 'brief', text: '   ', outcome: 'Done' }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(h.cancelled).toHaveLength(cancelledBefore)
+    expect(h.store.get(task.id)).toEqual(snapshotRunning)
+
+    // 3. Unknown explicit outcome is rejected before cancelling downstream work or mutating state.
+    await expect(
+      h.engine.retriggerStep(task.id, {
+        stepId: 'brief',
+        text: 'Has text',
+        outcome: 'DoesNotExist',
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(h.cancelled).toHaveLength(cancelledBefore)
+    expect(h.store.get(task.id)).toEqual(snapshotRunning)
+
+    // 4. Finish the task so it ends as done, then verify rejected retriggers do not reopen it.
+    await h.engine.report(workSession, done)
+    await h.settle()
+    expect(h.engine.get(task.id).status).toBe('done')
+    const snapshotEnded = structuredClone(h.store.get(task.id)!)
+
+    await expect(
+      h.engine.retriggerStep(task.id, { stepId: 'brief', outcome: 'Done' }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(h.engine.get(task.id).status).toBe('done')
+    expect(h.engine.get(task.id).end).toBe('done')
+    expect(h.engine.get(task.id).endedAt).toBe(snapshotEnded.endedAt)
+    expect(h.store.get(task.id)).toEqual(snapshotEnded)
+
+    await expect(
+      h.engine.retriggerStep(task.id, { stepId: 'brief', text: 'Updated', outcome: 'Nope' }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(h.engine.get(task.id).status).toBe('done')
+    expect(h.store.get(task.id)).toEqual(snapshotEnded)
+
+    // 5. Pure rewind (no input and no outcome) still reopens to the person step waiting for input.
+    const rewound = await h.engine.retriggerStep(task.id, { stepId: 'brief' })
+    expect(rewound.status).toBe('running')
+    expect(rewound.rounds.findLast((r) => r.stepId === 'brief')?.state).toBe('person')
+
+    // 6. Retrigger with valid input and explicit outcome advances downstream cleanly.
+    const advanced = await h.engine.retriggerStep(task.id, {
+      stepId: 'brief',
+      text: 'Revised brief',
+      outcome: 'Done',
+    })
+    await h.settle()
+    expect(advanced.rounds.findLast((r) => r.stepId === 'brief')).toMatchObject({
+      state: 'done',
+      outcome: 'Done',
+      userInput: { text: 'Revised brief' },
+    })
+    expect(h.engine.get(task.id).rounds.findLast((r) => r.stepId === 'work')?.state).toBe('working')
 
     h.engine.close()
   })

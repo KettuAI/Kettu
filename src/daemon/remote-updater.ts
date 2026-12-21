@@ -1127,12 +1127,19 @@ export class DaemonUpdater implements AdminUpdates {
       this.status.phase === 'restarting' ||
       this.status.phase === 'downloading' ||
       this.status.phase === 'accepted' ||
-      this.status.phase === 'awaiting_confirmation' ||
-      this.status.phase === 'waiting_for_idle'
+      this.status.phase === 'awaiting_confirmation'
     ) {
       return this.getStatus()
     }
     const who: UpdateInitiator = initiator ?? { kind: 'local', deviceId: null, deviceName: null }
+    if (
+      this.status.phase === 'waiting_for_idle' &&
+      this.status.initiator?.kind === 'remote' &&
+      who.kind === 'remote' &&
+      who.deviceId !== this.status.initiator.deviceId
+    ) {
+      return this.getStatus()
+    }
 
     const verified = this.verified
     if (!verified || !verified.staged) {

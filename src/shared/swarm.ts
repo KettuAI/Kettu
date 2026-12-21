@@ -825,6 +825,8 @@ export interface SwarmBoardMessage {
   channel: string
   from: string
   to: string | string[]
+  /** Resolved member names targeted when `@#channel` mentions expand to subscribed members. */
+  audience?: string[]
   kind: SwarmBoardMessageKind
   text: string
   at?: string
@@ -1132,21 +1134,204 @@ interface TimedPost {
   ts: number
 }
 
+/** Normalizes a Swarm channel identifier (trimmed, lowercased, without leading `#`). */
+export function normalizeSwarmChannel(raw: string): string {
+  return raw.trim().toLowerCase().replace(/^#+/, '')
+}
+
+/**
+ * Returns true when `post.mentions` targets `memberName` directly, via `@all`, or via any
+ * subscribed `@#channel` mention (never matching the post's own author).
+ */
+export function swarmPostMentionsMember(
+  post: Pick<SwarmPost, 'agent' | 'mentions'>,
+  memberName: string,
+  memberChannels: Iterable<string>,
+): boolean {
+  const selfKey = memberName.trim().toLowerCase()
+  if (!selfKey || post.agent.trim().toLowerCase() === selfKey) return false
+  let channelKeys: Set<string> | null = null
+  for (const rawMention of post.mentions) {
+    const mention = rawMention.trim().toLowerCase()
+    if (!mention) continue
+    if (mention === 'all' || mention === selfKey) return true
+    if (mention.startsWith('#')) {
+      const channel = normalizeSwarmChannel(mention)
+      if (!channel) continue
+      if (channelKeys === null) {
+        channelKeys = new Set<string>()
+        for (const ch of memberChannels) {
+          const normalized = normalizeSwarmChannel(ch)
+          if (normalized) channelKeys.add(normalized)
+        }
+      }
+      if (channelKeys.has(channel)) return true
+    }
+  }
+  return false
+}
+
+/**
+ * Resolves valid prior post references for `post`, ignoring self-references (`seq === post.seq`),
+ * future post-number collisions (`seq > post.seq`), and unknown sequence numbers.
+ */
+function resolvePriorRefPosts(
+  post: Pick<SwarmPost, 'seq' | 'refs'>,
+  postBySeq: ReadonlyMap<number, SwarmPost>,
+): SwarmPost[] {
+  const out: SwarmPost[] = []
+  const seen = new Set<number>()
+  for (const seq of post.refs) {
+    if (seq >= post.seq || seen.has(seq)) continue
+    const refPost = postBySeq.get(seq)
+    if (!refPost) continue
+    seen.add(seq)
+    out.push(refPost)
+  }
+  return out
+}
+
+interface SwarmMentionIndex {
+  canonicalNameByKey: ReadonlyMap<string, string>
+  canonicalChannelByKey: ReadonlyMap<string, string>
+  subscribersByChannel: ReadonlyMap<string, readonly string[]>
+}
+
+interface ResolvedSwarmPostMentionTargets {
+  broadcast: boolean
+  hasChannelMention: boolean
+  displayTargets: string[]
+  memberTargets: string[]
+}
+
+function buildSwarmMentionIndex(
+  members: readonly Pick<SwarmMember, 'name' | 'channels'>[],
+  snapshotChannels: readonly string[] = [],
+  channelEligibleKeys?: ReadonlySet<string>,
+): SwarmMentionIndex {
+  const canonicalNameByKey = new Map<string, string>()
+  const canonicalChannelByKey = new Map<string, string>()
+  const subscribersByChannel = new Map<string, string[]>()
+
+  const registerChannel = (raw: string): string => {
+    const trimmed = raw.trim().replace(/^#+/, '')
+    const key = trimmed.toLowerCase()
+    if (key && !canonicalChannelByKey.has(key)) {
+      canonicalChannelByKey.set(key, trimmed)
+    }
+    return key
+  }
+
+  for (const ch of snapshotChannels) registerChannel(ch)
+
+  for (const member of members) {
+    const memberKey = member.name.trim().toLowerCase()
+    if (!memberKey) continue
+    if (!canonicalNameByKey.has(memberKey)) {
+      canonicalNameByKey.set(memberKey, member.name)
+    }
+    const eligible = channelEligibleKeys ? channelEligibleKeys.has(memberKey) : true
+    const seenMemberChannels = new Set<string>()
+    for (const ch of member.channels) {
+      const chKey = registerChannel(ch)
+      if (!chKey || !eligible || seenMemberChannels.has(chKey)) continue
+      seenMemberChannels.add(chKey)
+      let list = subscribersByChannel.get(chKey)
+      if (!list) {
+        list = []
+        subscribersByChannel.set(chKey, list)
+      }
+      list.push(canonicalNameByKey.get(memberKey)!)
+    }
+  }
+
+  return { canonicalNameByKey, canonicalChannelByKey, subscribersByChannel }
+}
+
+function resolveSwarmPostMentionTargets(
+  post: Pick<SwarmPost, 'agent' | 'mentions'>,
+  index: SwarmMentionIndex,
+): ResolvedSwarmPostMentionTargets {
+  const rawFromKey = post.agent.trim().toLowerCase()
+  const fromKey = rawFromKey === 'user' ? 'you' : rawFromKey
+  const displayTargets: string[] = []
+  const seenDisplay = new Set<string>()
+  const memberTargets: string[] = []
+  const seenMembers = new Set<string>()
+  let broadcast = false
+  let hasChannelMention = false
+
+  const addDisplay = (label: string) => {
+    const key = label.toLowerCase()
+    if (!key || seenDisplay.has(key)) return
+    seenDisplay.add(key)
+    displayTargets.push(label)
+  }
+
+  const addMember = (name: string) => {
+    const key = name.trim().toLowerCase()
+    if (!key || key === fromKey || seenMembers.has(key)) return
+    seenMembers.add(key)
+    memberTargets.push(name)
+  }
+
+  for (const rawMention of post.mentions) {
+    const mKey = rawMention.trim().toLowerCase()
+    if (!mKey) continue
+    if (mKey === 'all') {
+      broadcast = true
+      break
+    }
+    if (mKey.startsWith('#')) {
+      const chKey = normalizeSwarmChannel(mKey)
+      if (!chKey) continue
+      hasChannelMention = true
+      const canonicalCh = index.canonicalChannelByKey.get(chKey) ?? chKey
+      addDisplay(`#${canonicalCh}`)
+      for (const subscriber of index.subscribersByChannel.get(chKey) ?? []) {
+        addMember(subscriber)
+      }
+      continue
+    }
+    const resolved =
+      mKey === 'you' || mKey === 'user'
+        ? 'you'
+        : (index.canonicalNameByKey.get(mKey) ?? rawMention.trim())
+    if (resolved.toLowerCase() === fromKey) continue
+    addDisplay(resolved)
+    addMember(resolved)
+  }
+
+  return { broadcast, hasChannelMention, displayTargets, memberTargets }
+}
+
 function postTargetsMember(
   post: SwarmPost,
   memberKey: string,
+  memberChannels: readonly string[],
   postBySeq: ReadonlyMap<number, SwarmPost>,
 ): boolean {
   if (post.agent.trim().toLowerCase() === memberKey) return false
-  for (const mention of post.mentions) {
-    const target = mention.trim().toLowerCase()
-    if (target === memberKey || target === 'all') return true
-  }
-  for (const seq of post.refs) {
-    const refPost = postBySeq.get(seq)
-    if (refPost && refPost.agent.trim().toLowerCase() === memberKey) return true
+  if (swarmPostMentionsMember(post, memberKey, memberChannels)) return true
+  for (const refPost of resolvePriorRefPosts(post, postBySeq)) {
+    if (refPost.agent.trim().toLowerCase() === memberKey) return true
   }
   return false
+}
+
+/**
+ * Returns true when a derived board message involves `memberId` as sender, direct recipient,
+ * `@#channel` subscriber (`audience`), or `@all` broadcast target.
+ */
+export function swarmBoardMessageInvolvesMember(
+  message: Pick<SwarmBoardMessage, 'from' | 'to' | 'audience'>,
+  memberId: string,
+): boolean {
+  if (message.from === memberId) return true
+  const to = Array.isArray(message.to) ? message.to : [message.to]
+  if (to.includes(memberId)) return true
+  if (message.audience?.includes(memberId)) return true
+  return to.includes('all') && message.from !== memberId
 }
 
 /**
@@ -1291,6 +1476,7 @@ export function deriveSwarmLanes(
     colorKey: swarmMemberColorOf(colorMap, member.name),
   }))
   const canonicalNameByKey = new Map(agents.map((a) => [a.id.toLowerCase(), a.id]))
+  const mentionIndex = buildSwarmMentionIndex(visibleMembers, snapshot.channels)
 
   interface InternalTask extends SwarmLaneTask {
     agentKey: string
@@ -1315,7 +1501,7 @@ export function deriveSwarmLanes(
       for (const tp of timedPosts) {
         if (tp.post.seq <= afterSeq) continue
         if (beforeSeq !== null && tp.post.seq >= beforeSeq) break
-        if (postTargetsMember(tp.post, memberKey, postBySeq)) return tp
+        if (postTargetsMember(tp.post, memberKey, member.channels, postBySeq)) return tp
       }
       return undefined
     }
@@ -1492,17 +1678,14 @@ export function deriveSwarmLanes(
       targetKeys.push(key)
     }
 
-    for (const mention of endPost.post.mentions) {
-      const normalized = mention.trim().toLowerCase()
-      if (normalized === 'all') {
-        for (const key of canonicalNameByKey.keys()) addTarget(key)
-      } else if (!normalized.startsWith('#')) {
-        addTarget(normalized)
-      }
+    const resolvedMentions = resolveSwarmPostMentionTargets(endPost.post, mentionIndex)
+    if (resolvedMentions.broadcast) {
+      for (const key of canonicalNameByKey.keys()) addTarget(key)
+    } else {
+      for (const target of resolvedMentions.memberTargets) addTarget(target)
     }
-    for (const refSeq of endPost.post.refs) {
-      const refPost = postBySeq.get(refSeq)
-      if (refPost) addTarget(refPost.agent)
+    for (const refPost of resolvePriorRefPosts(endPost.post, postBySeq)) {
+      addTarget(refPost.agent)
     }
 
     const handoffIds: string[] = []
@@ -1615,49 +1798,47 @@ export function deriveSwarmBoardMessages(
   const sortedPosts = [...snapshot.posts].sort((a, b) => a.seq - b.seq)
   const naiveOffsetMs = inferSwarmNaiveOffsetFromCreatedAt(snapshot.createdAt, sortedPosts)
   const postBySeq = new Map(sortedPosts.map((p) => [p.seq, p]))
-  const canonicalByKey = new Map(
-    snapshot.members.map((m) => [m.name.trim().toLowerCase(), m.name] as const),
-  )
-  const coordinatorName = snapshot.members.find((m) => m.role === 'coordinator')?.name ?? null
+  const speakers = new Set(sortedPosts.map((p) => p.agent.trim().toLowerCase()))
   const pendingMembers = new Set(
     pendingApprovals.map((a) => a.memberName.trim().toLowerCase()).filter(Boolean),
   )
+  const channelEligibleKeys = new Set<string>()
+  for (const member of snapshot.members) {
+    const key = member.name.trim().toLowerCase()
+    if (!key) continue
+    if (member.state !== 'killed' || speakers.has(key) || pendingMembers.has(key)) {
+      channelEligibleKeys.add(key)
+    }
+  }
+  const mentionIndex = buildSwarmMentionIndex(
+    snapshot.members,
+    snapshot.channels,
+    channelEligibleKeys,
+  )
+  const coordinatorName = snapshot.members.find((m) => m.role === 'coordinator')?.name ?? null
 
   const resolveName = (raw: string): string => {
     const key = raw.trim().toLowerCase()
     if (key === 'you' || key === 'user') return 'you'
     if (key === 'all') return 'all'
-    return canonicalByKey.get(key) ?? raw.trim()
+    return mentionIndex.canonicalNameByKey.get(key) ?? raw.trim()
   }
 
   return sortedPosts.map((post) => {
     const from = resolveName(post.agent)
     const fromKey = from.toLowerCase()
 
-    const recipients: string[] = []
-    let broadcast = false
-    for (const mention of post.mentions) {
-      const mKey = mention.trim().toLowerCase()
-      if (!mKey || mKey.startsWith('#')) continue
-      if (mKey === 'all') {
-        broadcast = true
-        break
-      }
-      const resolved = resolveName(mention)
-      if (resolved.toLowerCase() === fromKey) continue
-      if (!recipients.includes(resolved)) recipients.push(resolved)
-    }
-
-    const firstValidRef = post.refs.find((seq) => postBySeq.has(seq))
-    const refAuthor = firstValidRef ? resolveName(postBySeq.get(firstValidRef)!.agent) : null
+    const resolvedMentions = resolveSwarmPostMentionTargets(post, mentionIndex)
+    const firstValidRefPost = resolvePriorRefPosts(post, postBySeq)[0]
+    const refAuthor = firstValidRefPost ? resolveName(firstValidRefPost.agent) : null
 
     let to: string | string[]
-    if (broadcast) {
+    if (resolvedMentions.broadcast) {
       to = 'all'
-    } else if (recipients.length === 1) {
-      to = recipients[0]!
-    } else if (recipients.length > 1) {
-      to = recipients
+    } else if (resolvedMentions.displayTargets.length === 1) {
+      to = resolvedMentions.displayTargets[0]!
+    } else if (resolvedMentions.displayTargets.length > 1) {
+      to = resolvedMentions.displayTargets
     } else if (refAuthor && refAuthor.toLowerCase() !== fromKey) {
       to = refAuthor
     } else if (coordinatorName && fromKey !== coordinatorName.toLowerCase() && fromKey !== 'you') {
@@ -1665,6 +1846,13 @@ export function deriveSwarmBoardMessages(
     } else {
       to = 'all'
     }
+
+    const audience =
+      !resolvedMentions.broadcast &&
+      resolvedMentions.hasChannelMention &&
+      resolvedMentions.memberTargets.length > 0
+        ? resolvedMentions.memberTargets
+        : undefined
 
     const toArray = Array.isArray(to) ? to : [to]
     const addressedToYou = toArray.includes('you')
@@ -1678,7 +1866,7 @@ export function deriveSwarmBoardMessages(
       kind = 'share'
     } else if (post.kind === 'stall') {
       kind = 'ask'
-    } else if (firstValidRef !== undefined) {
+    } else if (firstValidRefPost !== undefined) {
       kind = 'reply'
     } else if (post.text.trim().endsWith('?')) {
       kind = 'ask'
@@ -1693,12 +1881,53 @@ export function deriveSwarmBoardMessages(
       channel: post.channel,
       from,
       to,
+      ...(audience ? { audience } : {}),
       kind,
       text: post.text,
       ...(at ? { at } : {}),
-      ...(firstValidRef !== undefined ? { replyTo: String(firstValidRef) } : {}),
+      ...(firstValidRefPost !== undefined ? { replyTo: String(firstValidRefPost.seq) } : {}),
     }
   })
+}
+
+/**
+ * Returns the filterable member tab ids available on the Swarm board: every visible lane agent,
+ * plus `'you'` when any message is authored by or addressed to `'you'`.
+ */
+export function deriveSwarmFilterableFocusIds(
+  agents: readonly Pick<SwarmLaneAgent, 'id'>[],
+  messages: readonly Pick<SwarmBoardMessage, 'from' | 'to' | 'audience'>[],
+): string[] {
+  const ids: string[] = []
+  const seen = new Set<string>()
+  for (const agent of agents) {
+    if (!agent.id || seen.has(agent.id)) continue
+    seen.add(agent.id)
+    ids.push(agent.id)
+  }
+  const hasYou = messages.some(
+    (m) =>
+      m.from === 'you' ||
+      (Array.isArray(m.to) ? m.to.includes('you') : m.to === 'you') ||
+      (m.audience?.includes('you') ?? false),
+  )
+  if (hasYou && !seen.has('you')) {
+    ids.push('you')
+  }
+  return ids
+}
+
+/**
+ * Validates the focused Swarm member against currently filterable board tabs, resetting to `null`
+ * ("Everyone") when the focused member's tab has disappeared.
+ */
+export function resolveSwarmFocus(
+  focus: string | null,
+  agents: readonly Pick<SwarmLaneAgent, 'id'>[],
+  messages: readonly Pick<SwarmBoardMessage, 'from' | 'to' | 'audience'>[],
+): string | null {
+  if (!focus) return null
+  return deriveSwarmFilterableFocusIds(agents, messages).includes(focus) ? focus : null
 }
 
 /** Visibility state for the two stacked sections in the unified Swarm pane. */

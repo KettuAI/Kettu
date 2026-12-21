@@ -3,7 +3,7 @@
 // from unmounting the composer, and keying drafts by (taskId, stepId) isolates unsent state per
 // step across switches, remounts, and in-flight submissions.
 
-import type { TaskView } from './workflow'
+import type { RoundView, TaskSummary, TaskView } from './workflow'
 
 export const TASK_MAIN_PANEL_ID = 'task-main'
 export const TASK_INSPECTOR_PANEL_ID = 'task-inspector'
@@ -60,6 +60,49 @@ export function resolveTaskComposerStepId(
   return steps.find((step) => step.id === selectedStepId)?.id ?? steps[0]!.id
 }
 
+export type TaskStepSendMode = 'queue' | 'retrigger'
+
+export interface ResolveTaskStepSendModeInput {
+  readonly taskStatus: TaskSummary['status']
+  readonly viewStatus?: TaskView['status']
+  readonly round: Pick<RoundView, 'hostId' | 'sessionId' | 'state'> | undefined
+}
+
+/**
+ * Determines whether submitting the selected step's composer queues a text-only message into a
+ * live local step session (`'queue'`) or retriggers the step with text and/or attachments
+ * (`'retrigger'`).
+ */
+export function resolveTaskStepSendMode(input: ResolveTaskStepSendModeInput): TaskStepSendMode {
+  const { taskStatus, viewStatus, round } = input
+  if (
+    taskStatus === 'running' &&
+    (viewStatus === undefined || viewStatus === 'running') &&
+    round !== undefined &&
+    !round.hostId &&
+    typeof round.sessionId === 'string' &&
+    round.sessionId.trim().length > 0 &&
+    (round.state === 'working' || round.state === 'picking' || round.state === 'starting')
+  ) {
+    return 'queue'
+  }
+  return 'retrigger'
+}
+
+/**
+ * Checks whether a step draft has valid submittable content for the current send mode.
+ * In `'queue'` (text-only) mode, attachments alone never enable submission so `sessions.queue`
+ * can never receive an empty text payload.
+ */
+export function canSubmitTaskStepDraft<TAttachment extends TaskStepDraftAttachmentLike>(
+  mode: TaskStepSendMode,
+  draft: Pick<TaskStepDraft<TAttachment>, 'text' | 'attachments'>,
+): boolean {
+  const hasText = draft.text.trim().length > 0
+  if (mode === 'queue') return hasText
+  return hasText || draft.attachments.length > 0
+}
+
 export interface TaskStepDraftAttachmentLike {
   readonly id: string
   readonly error?: string
@@ -77,6 +120,9 @@ export type TaskStepDraftMap<
   TAttachment extends TaskStepDraftAttachmentLike = TaskStepDraftAttachmentLike,
 > = Readonly<Record<string, TaskStepDraft<TAttachment>>>
 
+/** Monotonic per-`(taskId, stepId)` text edit versions for in-flight send/retrigger guards. */
+export type TaskStepDraftVersionMap = Readonly<Record<string, number>>
+
 export interface ClearTaskStepDraftOptions {
   /**
    * `'all'` clears text, attachments, and error (after `tasks.retriggerStep`).
@@ -88,6 +134,13 @@ export interface ClearTaskStepDraftOptions {
    * typed while a request was in flight are never wiped.
    */
   readonly onlyIfTextEquals?: string
+  /**
+   * When set alongside `currentTextVersion`, clears `text` only if the draft's monotonic text
+   * version still matches this submitted version (protects edit-then-retype-same-text races).
+   */
+  readonly onlyIfTextVersion?: number
+  /** Current monotonic text version for `(taskId, stepId)` when checking `onlyIfTextVersion`. */
+  readonly currentTextVersion?: number
   /**
    * When set in `'all'` mode, removes only attachments whose IDs were part of the submitted batch.
    */
@@ -175,6 +228,46 @@ export function setTaskStepDraftText<TAttachment extends TaskStepDraftAttachment
   return writeTaskStepDraft(drafts, key, { ...prev, text })
 }
 
+export function getTaskStepDraftVersion(
+  versions: TaskStepDraftVersionMap,
+  taskId: string,
+  stepId: string,
+): number {
+  const key = taskStepDraftKey(taskId, stepId)
+  if (key === null) return 0
+  return versions[key] ?? 0
+}
+
+export function setTaskStepDraftVersion(
+  versions: TaskStepDraftVersionMap,
+  taskId: string,
+  stepId: string,
+  version: number,
+): TaskStepDraftVersionMap {
+  const key = taskStepDraftKey(taskId, stepId)
+  if (key === null || versions[key] === version) return versions
+  return { ...versions, [key]: version }
+}
+
+/** Drops every step draft text version belonging to `taskId` (for example when a task is deleted). */
+export function clearTaskDraftVersions(
+  versions: TaskStepDraftVersionMap,
+  taskId: string,
+): TaskStepDraftVersionMap {
+  if (!taskId) return versions
+  const prefix = taskPrefix(taskId)
+  let changed = false
+  const next: Record<string, number> = {}
+  for (const [key, value] of Object.entries(versions)) {
+    if (key.startsWith(prefix)) {
+      changed = true
+      continue
+    }
+    next[key] = value
+  }
+  return changed ? next : versions
+}
+
 export function setTaskStepDraftAttachments<TAttachment extends TaskStepDraftAttachmentLike>(
   drafts: TaskStepDraftMap<TAttachment>,
   taskId: string,
@@ -187,6 +280,34 @@ export function setTaskStepDraftAttachments<TAttachment extends TaskStepDraftAtt
   const nextAttachments = attachments.length === 0 ? EMPTY_ATTACHMENTS : [...attachments]
   if (prev.attachments.length === 0 && nextAttachments.length === 0) return drafts
   return writeTaskStepDraft(drafts, key, { ...prev, attachments: nextAttachments })
+}
+
+/**
+ * Updates existing attachments in place by `id` while preserving any attachments added concurrently
+ * (for example while preparing a retrigger upload batch).
+ */
+export function mergeTaskStepDraftAttachments<TAttachment extends TaskStepDraftAttachmentLike>(
+  drafts: TaskStepDraftMap<TAttachment>,
+  taskId: string,
+  stepId: string,
+  updated: readonly TAttachment[],
+): TaskStepDraftMap<TAttachment> {
+  if (updated.length === 0) return drafts
+  const key = taskStepDraftKey(taskId, stepId)
+  if (key === null) return drafts
+  const prev = drafts[key]
+  if (!prev || prev.attachments.length === 0) return drafts
+  const byId = new Map<string, TAttachment>()
+  for (const item of updated) byId.set(item.id, item)
+  let changed = false
+  const merged = prev.attachments.map((item) => {
+    const replacement = byId.get(item.id)
+    if (replacement === undefined || replacement === item) return item
+    changed = true
+    return replacement
+  })
+  if (!changed) return drafts
+  return writeTaskStepDraft(drafts, key, { ...prev, attachments: merged })
 }
 
 export function appendTaskStepDraftAttachments<TAttachment extends TaskStepDraftAttachmentLike>(
@@ -262,15 +383,24 @@ export function clearTaskStepDraft<TAttachment extends TaskStepDraftAttachmentLi
   const prev = drafts[key]
   if (!prev) return drafts
   const mode = options.mode ?? 'all'
-  const shouldClearText =
+  const versionMatches =
+    options.onlyIfTextVersion === undefined ||
+    (options.currentTextVersion ?? 0) === options.onlyIfTextVersion
+  const textMatches =
     options.onlyIfTextEquals === undefined || prev.text === options.onlyIfTextEquals
+  const shouldClearText = versionMatches && textMatches
   const nextText = shouldClearText ? '' : prev.text
   let nextAttachments: readonly TAttachment[]
   if (mode === 'text-only') {
     nextAttachments = prev.attachments
   } else if (options.onlyAttachmentIds) {
     const remaining = prev.attachments.filter((item) => !options.onlyAttachmentIds!.has(item.id))
-    nextAttachments = remaining.length === 0 ? EMPTY_ATTACHMENTS : remaining
+    nextAttachments =
+      remaining.length === 0
+        ? EMPTY_ATTACHMENTS
+        : remaining.length === prev.attachments.length
+          ? prev.attachments
+          : remaining
   } else {
     nextAttachments = EMPTY_ATTACHMENTS
   }

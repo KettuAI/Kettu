@@ -1775,4 +1775,55 @@ describe('DaemonUpdater incomplete busy-probe protection (#7472)', () => {
       },
     })
   })
+
+  it('allows the same initiator to switch from waiting_for_idle to restart confirmation while blocking other devices (#7105)', async () => {
+    const deviceA = { kind: 'remote' as const, deviceId: 'dev-web-a', deviceName: 'Chrome' }
+    const deviceB = { kind: 'remote' as const, deviceId: 'dev-web-b', deviceName: 'Safari' }
+
+    const { updater, runInstall } = await makeMacosServiceFixture({
+      busyTimeoutMs: 50,
+      idlePollMs: 500,
+      busyWork: async () => ({
+        sessions: [
+          {
+            sessionId: 'sess-active',
+            agentId: 'codex',
+            title: 'Working',
+            turnStartedAt: 1_700_000_000_000,
+            background: null,
+          },
+        ],
+        terminals: [],
+        sessionsCovered: true,
+        terminalsCovered: true,
+      }),
+    })
+
+    updater.startRemoteDownload(deviceA)
+    await waitFor(() => updater.getStatus().phase === 'awaiting_confirmation')
+    const req1 = updater.getStatus().confirmation!.requestId
+
+    updater.confirm(req1, 'whenIdle', deviceA)
+    expect(updater.getStatus().phase).toBe('waiting_for_idle')
+
+    // A different remote device cannot override deviceA's active idle wait.
+    const blocked = updater.restart(deviceB)
+    expect(blocked.phase).toBe('waiting_for_idle')
+    expect(runInstall).not.toHaveBeenCalled()
+
+    // The initiating device can override waiting_for_idle to trigger immediate restart confirmation.
+    const accepted = updater.restart(deviceA)
+    expect(accepted.phase).toBe('accepted')
+    expect(accepted.restartWhenIdle).toBeNull()
+
+    await waitFor(
+      () =>
+        updater.getStatus().phase === 'awaiting_confirmation' &&
+        updater.getStatus().confirmation?.requestId !== req1,
+    )
+    const req2 = updater.getStatus().confirmation!.requestId
+    const confirmed = updater.confirm(req2, 'now', deviceA)
+    expect(confirmed.phase).toBe('restarting')
+    await waitFor(() => runInstall.mock.calls.length === 1)
+  })
 })

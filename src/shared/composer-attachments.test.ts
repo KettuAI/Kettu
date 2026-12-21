@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { PROMPT_BYTES, promptShare, sentBytes } from './attachments'
 import enComposer from './locales/en/composer.json'
 import enSession from './locales/en/session.json'
 import zhComposer from './locales/zh-CN/composer.json'
@@ -7,6 +8,7 @@ import {
   filterAddSectionsForAttachmentPolicy,
   isAttachmentAddAction,
   lastVisibleComposerAttachment,
+  queuedAttachmentOverflow,
   resolveComposerPasteAction,
   resolveEmptyBackspaceAttachment,
   resolveRemoteFileAttachmentPath,
@@ -520,5 +522,38 @@ describe('workflow text-only attachment policy (#6716)', () => {
     expect(zhComposer.attachments.addTextOnly.trim().length).toBeGreaterThan(0)
     expect(enSession.newSession.workflow.attachmentsDisabled.trim().length).toBeGreaterThan(0)
     expect(zhSession.newSession.workflow.attachmentsDisabled.trim().length).toBeGreaterThan(0)
+  })
+})
+
+describe('queuedAttachmentOverflow (#7082)', () => {
+  it('allows text-only queued messages and attachments fitting within the 20-attachment cap', () => {
+    expect(queuedAttachmentOverflow(20, 0)).toBe(0)
+    expect(queuedAttachmentOverflow(0, 1)).toBe(0)
+    expect(queuedAttachmentOverflow(19, 1)).toBe(0)
+    expect(queuedAttachmentOverflow(18, 2)).toBe(0)
+  })
+
+  it('reports exact overflow count when merging queued attachments exceeds the cap', () => {
+    expect(queuedAttachmentOverflow(20, 1)).toBe(1)
+    expect(queuedAttachmentOverflow(19, 2)).toBe(1)
+    expect(queuedAttachmentOverflow(20, 3)).toBe(3)
+    expect(queuedAttachmentOverflow(4, 2, 5)).toBe(1)
+    expect(queuedAttachmentOverflow(-2, 1, 1)).toBe(0)
+  })
+})
+
+describe('promptShare for animated GIF attachments (#6688)', () => {
+  it('counts linked animated GIFs as 0 inline prompt bytes while keeping static images base64-counted', () => {
+    const sixteenMb = 16 * 1024 * 1024
+    expect(sentBytes(sixteenMb)).toBeGreaterThan(PROMPT_BYTES)
+    expect(
+      promptShare({ type: 'image', mimeType: 'image/gif', size: sixteenMb, animated: true }),
+    ).toBe(0)
+    expect(promptShare({ type: 'image', mimeType: 'image/gif', size: 120_000 })).toBe(
+      sentBytes(120_000),
+    )
+    expect(promptShare({ type: 'image', mimeType: 'image/png', size: 120_000 })).toBe(
+      sentBytes(120_000),
+    )
   })
 })

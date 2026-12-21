@@ -43,6 +43,7 @@ export const PaneContent = memo(function PaneContent({ paneId }: { paneId: strin
       noProject={view.noProject}
       hostId={view.hostId ?? null}
       parentId={view.parentId ?? null}
+      botId={view.botId ?? null}
     />
   )
 })

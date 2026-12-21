@@ -5,6 +5,7 @@ import {
   isValidElement,
   lazy,
   memo,
+  startTransition,
   Suspense,
   useContext,
   useDeferredValue,
@@ -30,9 +31,15 @@ import {
 } from 'streamdown'
 import { githubIssueUrl } from '@shared/git'
 import { parseInlineCodeWebUrl } from '@shared/inline-code-url'
-import { syncMarkdownChunkAttributes } from '@shared/markdown-chunks'
+import { resolveMarkdownContainCutoff, syncMarkdownChunkAttributes } from '@shared/markdown-chunks'
 import type { IconGapProps } from '@shared/markdown-icon-link-gap'
 import { shouldPreserveFileLinkLabel } from '@shared/reply-file-link'
+import {
+  INITIAL_PROGRESSIVE_MARKDOWN_CHUNKS,
+  nextProgressiveChunkCount,
+  splitLongSettledChunk,
+  type SettledMarkdownSlice,
+} from '@shared/thought-disclosure'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { AgentFileLink, FileLink } from '@renderer/features/files/file-link'
 import {
@@ -284,12 +291,41 @@ function MarkdownImage(props: ComponentProps<'img'> & ExtraProps) {
   return <span title={src}>{props.alt}</span>
 }
 
+function canBeInlineCodeRef(text: string): boolean {
+  const trimmed = text.trim()
+  if (
+    trimmed === '' ||
+    trimmed.includes('\0') ||
+    trimmed.startsWith('#') ||
+    trimmed.startsWith('//')
+  ) {
+    return false
+  }
+  return !/\s/.test(trimmed)
+}
+
+function InlineCodeRef({ raw, className }: { raw: string; className?: string }) {
+  const file = useFileRef(raw)
+  if (file) return <FileLink file={file} />
+  const webUrl = parseInlineCodeWebUrl(raw)
+  if (webUrl !== null) {
+    return (
+      <ConfirmedLink url={webUrl} preserveText>
+        {raw.trim()}
+      </ConfirmedLink>
+    )
+  }
+  return (
+    <code className={className} data-streamdown="inline-code">
+      {raw}
+    </code>
+  )
+}
+
 /** Inline code: a formula, a project file chip, a full-span web URL, or plain code (plain inside links). */
 function InlineCode({ className, children }: ComponentProps<'code'> & ExtraProps) {
-  const math = !!className?.includes('language-math')
   const insideLink = useContext(InsideLink)
-  const raw = typeof children === 'string' && !math && !insideLink ? children : null
-  const file = useFileRef(raw)
+  const math = !!className?.includes('language-math')
   if (math) {
     const tex = textOf(children)
     return (
@@ -298,14 +334,8 @@ function InlineCode({ className, children }: ComponentProps<'code'> & ExtraProps
       </Suspense>
     )
   }
-  if (file) return <FileLink file={file} />
-  const webUrl = raw !== null ? parseInlineCodeWebUrl(raw) : null
-  if (webUrl !== null) {
-    return (
-      <ConfirmedLink url={webUrl} preserveText>
-        {raw!.trim()}
-      </ConfirmedLink>
-    )
+  if (!insideLink && typeof children === 'string' && canBeInlineCodeRef(children)) {
+    return <InlineCodeRef raw={children} className={className} />
   }
   return (
     <code className={className} data-streamdown="inline-code">
@@ -322,22 +352,25 @@ function MediaUnder({ node }: ExtraProps) {
   const named = useContext(NamedMediaContext)
   const projectPath = useContext(ProjectPathContext)
   const sessionId = useContext(SessionIdContext)
-  const enabled = !!projectPath && !!sessionId && !!named
+  if (!projectPath || !sessionId || !named) return null
   const paths = namedMedia(node, projectPath)
-  const key = paths.join('\0')
+  if (paths.length === 0) return null
+  return <MediaUnderClaim named={named} keyStr={paths.join('\0')} />
+}
+
+function MediaUnderClaim({ named, keyStr }: { named: NamedMedia; keyStr: string }) {
   const ref = useRef<HTMLDivElement>(null)
   const [claim, setClaim] = useState<MediaClaim<Element> | null>(null)
-  useSyncExternalStore(named?.subscribe ?? noSubscribe, named?.getVersion ?? noVersion)
+  useSyncExternalStore(named.subscribe, named.getVersion)
   useLayoutEffect(() => {
     const at = ref.current
-    if (!at || !named || key === '') return
-    const next = { at, paths: key.split('\0') }
+    if (!at || keyStr === '') return
+    const next = { at, paths: keyStr.split('\0') }
     setClaim(next)
     return named.claim(next)
-  }, [named, key])
-  const shown = enabled && claim && named ? named.shown(claim) : []
+  }, [named, keyStr])
+  const shown = claim ? named.shown(claim) : []
   const near = useNearView(ref, shown.length > 0)
-  if (!enabled || paths.length === 0) return null
   return (
     // Empty, a box of no height, until the host finds a file it names (globals.css).
     <div ref={ref} data-media-block="" className="flex flex-col items-start gap-3">
@@ -345,9 +378,6 @@ function MediaUnder({ node }: ExtraProps) {
     </div>
   )
 }
-
-const noSubscribe = () => () => {}
-const noVersion = () => 0
 
 function Paragraph(props: ComponentProps<'p'> & ExtraProps) {
   const projectPath = useContext(ProjectPathContext)
@@ -479,9 +509,11 @@ function usePreprocessedMarkdown(
       !result.svg.active &&
       !result.math.active &&
       !result.bareMath.active &&
+      !result.tableMath.active &&
       !state.result.svg.active &&
       !state.result.math.active &&
-      !state.result.bareMath.active
+      !state.result.bareMath.active &&
+      !state.result.tableMath.active
         ? state.outputEpoch
         : state.outputEpoch + 1
     currentResult = result
@@ -523,12 +555,6 @@ function useChunks(markdown: string, appendEpoch: number): string[] {
   return next.chunks
 }
 
-/** Minimum chunks before settled upper chunks opt into `content-visibility: auto`. */
-const MIN_CONTAINED_CHUNKS = 4
-
-/** Trailing chunks kept `content-visibility: visible` so the active tail never toggles containment. */
-const UNCONTAINED_TAIL_CHUNKS = 2
-
 // Display math blocks increment a message-wide CSS `equation` counter; `content-visibility: auto`
 // implies `contain: style`, which scopes counters to the chunk, so chunks with display math stay
 // uncontained to preserve sequential equation numbering.
@@ -551,9 +577,10 @@ function MarkdownImpl({
   components: customComponents,
   remarkPlugins: customRemarkPlugins,
   hardBreaks = true,
+  progressive = false,
 }: MarkdownProps) {
   const reducedMotion = usePrefersReducedMotion()
-  // 高低 TPS 自适应平滑器：将突发大块熨平为 ~31Hz 均匀水流，消除整段跳行与高速特效脱节。
+  // Smooth bursty streaming into ~31Hz increments to keep layout and reveal steady.
   const {
     text: smoothText,
     draining,
@@ -567,7 +594,63 @@ function MarkdownImpl({
   const live = useDeferredValue(activeStreaming)
   const projectPath = useContext(ProjectPathContext)
   const preprocessed = usePreprocessedMarkdown(smoothText, live, appendEpoch)
-  const chunks = useChunks(preprocessed.output, preprocessed.appendEpoch)
+  const rawChunks = useChunks(preprocessed.output, preprocessed.appendEpoch)
+  const progressiveEnabled = progressive !== false
+  const chunks = useMemo<readonly SettledMarkdownSlice[]>(() => {
+    if (live || !progressiveEnabled) {
+      return rawChunks.map((text) => ({ text, continued: false }))
+    }
+    const out: SettledMarkdownSlice[] = []
+    for (const chunk of rawChunks) {
+      const split = splitLongSettledChunk(chunk, { hardBreaks })
+      for (const slice of split) out.push(slice)
+    }
+    return out
+  }, [rawChunks, live, progressiveEnabled, hardBreaks])
+  const shouldProgressivelyMount =
+    progressiveEnabled && !live && chunks.length > INITIAL_PROGRESSIVE_MARKDOWN_CHUNKS
+  const [progressiveState, setProgressiveState] = useState<{
+    source: string
+    mounted: number
+  }>(() => ({
+    source: preprocessed.output,
+    mounted: shouldProgressivelyMount
+      ? INITIAL_PROGRESSIVE_MARKDOWN_CHUNKS
+      : Number.POSITIVE_INFINITY,
+  }))
+  if (shouldProgressivelyMount && progressiveState.source !== preprocessed.output) {
+    setProgressiveState({
+      source: preprocessed.output,
+      mounted: INITIAL_PROGRESSIVE_MARKDOWN_CHUNKS,
+    })
+  }
+  const mountedChunks = !shouldProgressivelyMount
+    ? chunks.length
+    : progressiveState.source === preprocessed.output
+      ? Math.min(chunks.length, progressiveState.mounted)
+      : INITIAL_PROGRESSIVE_MARKDOWN_CHUNKS
+  useEffect(() => {
+    if (progressive !== true || !shouldProgressivelyMount || mountedChunks >= chunks.length) return
+    let cancelled = false
+    const frame = requestAnimationFrame(() => {
+      if (cancelled) return
+      startTransition(() => {
+        setProgressiveState((prev) => {
+          const base =
+            prev.source === preprocessed.output ? prev.mounted : INITIAL_PROGRESSIVE_MARKDOWN_CHUNKS
+          const next = nextProgressiveChunkCount(base, chunks.length)
+          return prev.source === preprocessed.output && next === prev.mounted
+            ? prev
+            : { source: preprocessed.output, mounted: next }
+        })
+      })
+    })
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(frame)
+    }
+  }, [progressive, shouldProgressivelyMount, mountedChunks, chunks.length, preprocessed.output])
+  const visibleChunks = mountedChunks < chunks.length ? chunks.slice(0, mountedChunks) : chunks
   const themes = useCodeThemes()
   const plugins = useMemo(() => pluginsFor(themes), [themes])
   const [named] = useState(() => new NamedMedia(undefined, projectPath))
@@ -576,26 +659,26 @@ function MarkdownImpl({
   }, [named, projectPath])
   const allowReveal = live && !reducedMotion && !multiStreaming && pace === 'normal'
   const rootRef = useRef<HTMLDivElement>(null)
-  const containCutoff =
-    chunks.length >= MIN_CONTAINED_CHUNKS ? chunks.length - UNCONTAINED_TAIL_CHUNKS : 0
+  const containCutoff = resolveMarkdownContainCutoff(visibleChunks.length, live)
   // Toggle containment and last-chunk markers on the DOM directly so settled chunks do not
   // re-render as the tail grows.
   useLayoutEffect(() => {
     const root = rootRef.current
     if (!root) return
     syncMarkdownChunkAttributes(root.children, containCutoff)
-  }, [containCutoff, chunks.length])
+  }, [containCutoff, visibleChunks.length])
   return (
     <div ref={rootRef} className={cn('markdown', className)}>
       <NamedMediaContext value={named}>
-        {chunks.map((chunk, i) => {
+        {visibleChunks.map((chunk, i) => {
           const isTail = i === chunks.length - 1
           return (
             // By position: when the tail settles, the chunk in its place keeps its rendered blocks.
             // Disable per-word span wrapping at high TPS, with reduced motion, or during concurrent splits.
             <Chunk
               key={i}
-              markdown={chunk}
+              markdown={chunk.text}
+              continued={chunk.continued}
               live={live && isTail}
               reveal={allowReveal && isTail}
               plugins={plugins}
@@ -645,6 +728,7 @@ const RevealBlock = memo(function RevealBlock(props: BlockProps) {
 /** `reveal`: the chunk the stream is writing, whose new words rise in; settled ones stay plain. */
 const Chunk = memo(function Chunk({
   markdown,
+  continued,
   live,
   reveal,
   plugins,
@@ -653,6 +737,7 @@ const Chunk = memo(function Chunk({
   hardBreaks = true,
 }: Pick<MarkdownProps, 'components' | 'remarkPlugins' | 'hardBreaks'> & {
   markdown: string
+  continued: boolean
   live: boolean
   reveal: boolean
   plugins: Plugins
@@ -679,6 +764,7 @@ const Chunk = memo(function Chunk({
       <MountedTextContext value={mountedWith !== null && markdown === mountedWith}>
         <Streamdown
           className="markdown-chunk"
+          data-chunk-continued={continued ? '' : undefined}
           data-has-display-math={hasDisplayMath ? '' : undefined}
           mode="streaming"
           parseIncompleteMarkdown={live}

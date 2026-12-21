@@ -8828,4 +8828,380 @@ describe('the connection', () => {
       s.connection.close()
     }
   })
+
+  describe('steer guards and post-result settlement (#7651)', () => {
+    it('settles a turn after postResultIdleMs when session_state_changed: idle never arrives and ignores requires_action while waiting', async () => {
+      const s = await setup({}, {}, {}, { postResultIdleMs: 40 })
+      const target = new Target()
+      const { sessionId } = await s.connection.newSession('/repo')
+      s.connection.register(sessionId, target)
+      const resultOnly = (query: FakeQuery) =>
+        ({
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          result: 'Done',
+          stop_reason: 'end_turn',
+          terminal_reason: 'completed',
+          total_cost_usd: 0.01,
+          usage: { input_tokens: 10, output_tokens: 5 },
+          modelUsage: {},
+          session_id: query.sessionId,
+        }) as SdkMessage
+      try {
+        // 1. Missing `idle` after a completed result settles cleanly once postResultIdleMs elapses.
+        let query!: FakeQuery
+        s.sdk.script = (q) => {
+          query = q
+          if (q.inputs.length === 1) {
+            q.running()
+            q.emit(assistant(q, 'msg_no_idle', [{ type: 'text', text: 'Done' }]), resultOnly(q))
+          }
+        }
+        const first = await s.connection.prompt(sessionId, [{ type: 'text', text: 'First turn' }])
+        expect(first.stopReason).toBe('end_turn')
+
+        // 2. A subsequent prompt still runs cleanly even if a late `idle` from the prior turn
+        // arrives before the new turn's `running` state.
+        s.sdk.script = (q) => {
+          q.emit({
+            type: 'system',
+            subtype: 'session_state_changed',
+            state: 'idle',
+            session_id: q.sessionId,
+          } as SdkMessage)
+          q.emit(assistant(q, 'msg_second', [{ type: 'text', text: 'Second done' }]), resultOnly(q))
+        }
+        const second = await s.connection.prompt(sessionId, [{ type: 'text', text: 'Second turn' }])
+        expect(second.stopReason).toBe('end_turn')
+
+        // 3. `requires_action` clears any pending post-result ceiling timer so an active approval
+        // never auto-settles while waiting on the user.
+        s.sdk.script = (q) => {
+          q.running()
+          q.emit(resultOnly(q))
+        }
+        const third = s.connection.prompt(sessionId, [{ type: 'text', text: 'Third turn' }])
+        await settle()
+        query.emit({
+          type: 'system',
+          subtype: 'session_state_changed',
+          state: 'requires_action',
+          session_id: query.sessionId,
+        } as SdkMessage)
+        let settledEarly = false
+        void third.then(() => {
+          settledEarly = true
+        })
+        await new Promise((resolve) => setTimeout(resolve, 90))
+        expect(settledEarly).toBe(false)
+        query.finish()
+        await expect(third).resolves.toMatchObject({ stopReason: 'end_turn' })
+      } finally {
+        s.connection.close()
+      }
+    })
+
+    it('returns promptRequired when steering during resultSettling, cancelled, or exited states, and settles cancel() immediately during resultSettling', async () => {
+      const s = await setup({}, {}, {}, { postResultIdleMs: 5_000 })
+      const target = new Target()
+      const { sessionId } = await s.connection.newSession('/repo')
+      s.connection.register(sessionId, target)
+      try {
+        let query!: FakeQuery
+        s.sdk.script = (q) => {
+          query = q
+          if (q.inputs.length === 1) {
+            q.running()
+            q.emit({
+              type: 'result',
+              subtype: 'success',
+              is_error: false,
+              result: 'First finished',
+              stop_reason: 'end_turn',
+              terminal_reason: 'completed',
+              total_cost_usd: 0.01,
+              usage: { input_tokens: 10, output_tokens: 5 },
+              modelUsage: {},
+              session_id: q.sessionId,
+            } as SdkMessage)
+          }
+        }
+        const first = s.connection.prompt(sessionId, [{ type: 'text', text: 'First' }])
+        await settle()
+
+        // Turn already received its final result and is waiting only for `idle`:
+        // steer() must refuse without writing to stdin.
+        expect(await s.connection.steer(sessionId, [{ type: 'text', text: 'Too late' }])).toBe(
+          'promptRequired',
+        )
+        expect(query.inputs).toHaveLength(1)
+
+        // cancel() while resultSettling settles immediately without waiting on interrupt/idle.
+        let interruptCalled = false
+        s.sdk.onInterrupt = () => {
+          interruptCalled = true
+        }
+        await s.connection.cancel(sessionId)
+        await expect(first).resolves.toMatchObject({ stopReason: 'cancelled' })
+        expect(interruptCalled).toBe(false)
+
+        // While a live turn is cancelling, steer() also returns promptRequired.
+        s.sdk.script = (q) => {
+          if (q.inputs.length === 2) q.running()
+        }
+        s.sdk.onInterrupt = () => {}
+        const second = s.connection.prompt(sessionId, [{ type: 'text', text: 'Second' }])
+        await settle()
+        const cancelling = s.connection.cancel(sessionId)
+        expect(await s.connection.steer(sessionId, [{ type: 'text', text: 'During cancel' }])).toBe(
+          'promptRequired',
+        )
+        query.finish({ terminal_reason: 'aborted_streaming' })
+        await cancelling
+        await expect(second).resolves.toMatchObject({ stopReason: 'cancelled' })
+
+        // Exited child process refuses steering without pushing to dead stdin.
+        s.sdk.script = (q) => {
+          if (q.inputs.length === 3) q.running()
+        }
+        const third = s.connection.prompt(sessionId, [{ type: 'text', text: 'Third' }])
+        await settle()
+        ;(query.process as FakeChild).exitCode = 1
+        expect(await s.connection.steer(sessionId, [{ type: 'text', text: 'After exit' }])).toBe(
+          'promptRequired',
+        )
+        query.finish()
+        await expect(third).resolves.toMatchObject({ stopReason: 'end_turn' })
+      } finally {
+        s.connection.close()
+      }
+    })
+
+    it('keeps a steered turn open across aborted_streaming + transient idle and pre-running aborts, with bounded idle fallback', async () => {
+      const s = await setup({}, {}, {}, { steerIdleGraceMs: 50, postResultIdleMs: 5_000 })
+      const target = new Target()
+      const { sessionId } = await s.connection.newSession('/repo')
+      s.connection.register(sessionId, target)
+      try {
+        // 1. Steer before `session_state_changed: running` (`!session.states` & `!session.busy`):
+        // pre-steer aborted_streaming must not prematurely settle as cancelled.
+        let query!: FakeQuery
+        s.sdk.script = (q) => {
+          query = q
+        }
+        const preRunningTurn = s.connection.prompt(sessionId, [{ type: 'text', text: 'Start' }])
+        await settle()
+        expect(await s.connection.steer(sessionId, [{ type: 'text', text: 'Steer early' }])).toBe(
+          'injected',
+        )
+        await settle()
+        query.emit({
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          stop_reason: null,
+          terminal_reason: 'aborted_streaming',
+          total_cost_usd: 0,
+          usage: {},
+          modelUsage: {},
+          session_id: query.sessionId,
+        } as SdkMessage)
+        await settle()
+        query.emit(
+          assistant(query, 'msg_steered_early', [{ type: 'text', text: 'Handled early steer' }]),
+        )
+        query.finish()
+        await expect(preRunningTurn).resolves.toMatchObject({ stopReason: 'end_turn' })
+
+        // 2. Steer during running turn where CLI emits aborted_streaming + transient `idle`
+        // before starting the steered turn with `running` + final result.
+        s.sdk.script = (q) => {
+          if (q.inputs.length === 3) q.running()
+        }
+        const transientIdleTurn = s.connection.prompt(sessionId, [{ type: 'text', text: 'Work' }])
+        await settle()
+        expect(
+          await s.connection.steer(sessionId, [{ type: 'text', text: 'Redirect mid-turn' }]),
+        ).toBe('injected')
+        await settle()
+        query.emit(
+          {
+            type: 'result',
+            subtype: 'success',
+            is_error: false,
+            stop_reason: null,
+            terminal_reason: 'aborted_streaming',
+            total_cost_usd: 0,
+            usage: {},
+            modelUsage: {},
+            session_id: query.sessionId,
+          } as SdkMessage,
+          {
+            type: 'system',
+            subtype: 'session_state_changed',
+            state: 'idle',
+            session_id: query.sessionId,
+          } as SdkMessage,
+        )
+        await settle()
+        query.running()
+        query.emit(
+          assistant(query, 'msg_steered_after_idle', [{ type: 'text', text: 'Applied redirect' }]),
+        )
+        query.finish()
+        await expect(transientIdleTurn).resolves.toMatchObject({ stopReason: 'end_turn' })
+
+        // 3. If transient `idle` arrives after aborted_streaming and the CLI never starts the
+        // steered segment, steerIdleGraceMs settles cleanly instead of hanging forever.
+        s.sdk.script = (q) => {
+          if (q.inputs.length === 5) q.running()
+        }
+        const droppedSteerTurn = s.connection.prompt(sessionId, [{ type: 'text', text: 'Run' }])
+        await settle()
+        expect(await s.connection.steer(sessionId, [{ type: 'text', text: 'Dropped steer' }])).toBe(
+          'injected',
+        )
+        await settle()
+        query.emit(
+          {
+            type: 'result',
+            subtype: 'success',
+            is_error: false,
+            stop_reason: null,
+            terminal_reason: 'aborted_streaming',
+            total_cost_usd: 0,
+            usage: {},
+            modelUsage: {},
+            session_id: query.sessionId,
+          } as SdkMessage,
+          {
+            type: 'system',
+            subtype: 'session_state_changed',
+            state: 'idle',
+            session_id: query.sessionId,
+          } as SdkMessage,
+        )
+        await expect(droppedSteerTurn).resolves.toMatchObject({ stopReason: 'cancelled' })
+      } finally {
+        s.connection.close()
+      }
+    })
+
+    it('waits for an injected steer when Turn 1 finishes with a user_message_uuid excluding the steer', async () => {
+      const s = await setup({}, {}, {}, { steerIdleGraceMs: 5_000, postResultIdleMs: 5_000 })
+      const target = new Target()
+      const { sessionId } = await s.connection.newSession('/repo')
+      s.connection.register(sessionId, target)
+      try {
+        let query!: FakeQuery
+        s.sdk.script = (q) => {
+          query = q
+          if (q.inputs.length === 1) q.running()
+        }
+        const turn = s.connection.prompt(sessionId, [{ type: 'text', text: 'Original task' }])
+        await settle()
+        const promptUuid = query.inputs[0]!.uuid
+
+        expect(
+          await s.connection.steer(sessionId, [{ type: 'text', text: 'Extra requirement' }]),
+        ).toBe('injected')
+        await settle()
+        const steerUuid = query.inputs[1]!.uuid
+
+        // Turn 1 had already finished before CLI read the steer from stdin:
+        // its result carries only promptUuid, followed by Turn 1's `idle`.
+        let settledBeforeSteer = false
+        void turn.then(() => {
+          settledBeforeSteer = true
+        })
+        query.finish({
+          result: 'Original done',
+          user_message_uuid: promptUuid,
+          user_message_uuids: [promptUuid],
+        })
+        await settle()
+        expect(settledBeforeSteer).toBe(false)
+
+        // CLI now picks up the steered message from stdin and completes it.
+        query.running()
+        query.emit(
+          {
+            type: 'user',
+            message: { role: 'user', content: [{ type: 'text', text: 'Extra requirement' }] },
+            parent_tool_use_id: null,
+            isReplay: true,
+            uuid: steerUuid,
+            session_id: query.sessionId,
+          } as SdkMessage,
+          assistant(query, 'msg_steer_reply', [{ type: 'text', text: 'Handled extra' }]),
+        )
+        query.finish({
+          result: 'Handled extra',
+          user_message_uuid: steerUuid,
+          user_message_uuids: [steerUuid],
+        })
+        await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+      } finally {
+        s.connection.close()
+      }
+    })
+
+    it('keeps a prompt joining a settling agentTurn open until the joined prompt finishes', async () => {
+      const s = await setup({}, {}, {}, { steerIdleGraceMs: 5_000, postResultIdleMs: 5_000 })
+      const target = new Target()
+      const { sessionId } = await s.connection.newSession('/repo')
+      s.connection.register(sessionId, target)
+      try {
+        await s.connection.prompt(sessionId, [{ type: 'text', text: 'Kick off' }])
+        const query = s.sdk.last
+
+        // Agent starts a wakeup turn and emits its result without `idle` yet.
+        query.running()
+        query.emit({
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          result: 'Wakeup done',
+          stop_reason: 'end_turn',
+          terminal_reason: 'completed',
+          total_cost_usd: 0,
+          usage: {},
+          modelUsage: {},
+          session_id: query.sessionId,
+        } as SdkMessage)
+        await settle()
+
+        s.sdk.script = () => {}
+        const joined = s.connection.prompt(sessionId, [{ type: 'text', text: 'Follow up' }])
+        await settle()
+        const joinedUuid = query.inputs.at(-1)!.uuid
+
+        let settledOnAgentIdle = false
+        void joined.then(() => {
+          settledOnAgentIdle = true
+        })
+        // The agentTurn's imminent `idle` must not settle the joined prompt prematurely.
+        query.emit({
+          type: 'system',
+          subtype: 'session_state_changed',
+          state: 'idle',
+          session_id: query.sessionId,
+        } as SdkMessage)
+        await settle()
+        expect(settledOnAgentIdle).toBe(false)
+
+        query.running()
+        query.emit(assistant(query, 'msg_joined_reply', [{ type: 'text', text: 'Follow up done' }]))
+        query.finish({
+          result: 'Follow up done',
+          user_message_uuid: joinedUuid,
+          user_message_uuids: [joinedUuid],
+        })
+        await expect(joined).resolves.toMatchObject({ stopReason: 'end_turn' })
+      } finally {
+        s.connection.close()
+      }
+    })
+  })
 })

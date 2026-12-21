@@ -2,7 +2,17 @@
 // list and for the instructions a session starts with, whichever agent runs it.
 
 import { randomUUID } from 'node:crypto'
-import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import {
+  link,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  stat,
+  unlink,
+  writeFile,
+} from 'node:fs/promises'
 import path from 'node:path'
 import type {
   EditableKettuRole,
@@ -12,8 +22,9 @@ import type {
 } from '@shared/agent-host'
 import type { MarketRoleItem } from '@shared/marketplace'
 import { PLUGIN_ITEM_NAME, type PluginResource } from '@shared/plugins'
+import { countRoleChars, normalizeRoleOneLine, roleMarkdownBytes } from '@shared/role-editor-draft'
 import { commandQualifier, type CommandOrigin } from '@shared/thread'
-import { names, oneLine, type CommandNeeds } from '../commands/format'
+import { names, type CommandNeeds } from '../commands/format'
 import { unmetNeeds, type KeptTool } from '../commands/service'
 import { HostError, invalidParams, notFound } from '../errors'
 import { listOf, t } from '../i18n'
@@ -192,6 +203,180 @@ export class RolesService {
     return all.map((entry) => this.describeEditable(entry, all))
   }
 
+  /** Lists every occupied Markdown slug in the user's roles folder, including unreadable files. */
+  async listOccupiedUserSlugs(): Promise<string[]> {
+    let entries: string[]
+    try {
+      entries = await readdir(this.userDir)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        this.deps.log('warn', `Could not list the user's roles: ${(error as Error).message}`)
+      }
+      return []
+    }
+    const out: string[] = []
+    for (const file of entries.sort()) {
+      if (file.startsWith('.') || !file.toLowerCase().endsWith('.md')) continue
+      const stem = file.slice(0, -'.md'.length)
+      if (!PLUGIN_ITEM_NAME.test(stem) || stem.includes('..')) continue
+      out.push(stem)
+    }
+    return out
+  }
+
+  private async listUserDirEntries(): Promise<string[]> {
+    try {
+      return await readdir(this.userDir)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw error
+    }
+  }
+
+  private tempRolePath(slug: string): string {
+    return path.join(this.userDir, `.${slug}.${process.pid}.${randomUUID()}.tmp`)
+  }
+
+  private isHardlinkUnsupported(error: unknown): boolean {
+    const code = (error as NodeJS.ErrnoException).code
+    return (
+      code === 'EPERM' ||
+      code === 'ENOTSUP' ||
+      code === 'ENOSYS' ||
+      code === 'EXDEV' ||
+      code === 'EACCES' ||
+      code === 'EINVAL'
+    )
+  }
+
+  private async isSameFile(a: string, b: string): Promise<boolean> {
+    const [statA, statB] = await Promise.all([
+      lstat(a, { bigint: true }),
+      lstat(b, { bigint: true }),
+    ])
+    if (statA.ino === 0n && statB.ino === 0n) return true
+    return statA.dev === statB.dev && statA.ino === statB.ino
+  }
+
+  /** Atomically creates a new role file, refusing to overwrite any existing entry at `targetPath`. */
+  private async writeNewRoleFile(
+    targetPath: string,
+    markdown: string,
+    slug: string,
+  ): Promise<void> {
+    await mkdir(this.userDir, { recursive: true })
+    const tmpPath = this.tempRolePath(slug)
+    await writeFile(tmpPath, markdown, { encoding: 'utf8', flag: 'wx' })
+    try {
+      await link(tmpPath, targetPath)
+    } catch (error) {
+      await unlink(tmpPath).catch(() => {})
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        throw invalidParams(t('roles.alreadyExists', { slug }))
+      }
+      if (this.isHardlinkUnsupported(error)) {
+        try {
+          await writeFile(targetPath, markdown, { encoding: 'utf8', flag: 'wx' })
+          return
+        } catch (fallbackError) {
+          if ((fallbackError as NodeJS.ErrnoException).code === 'EEXIST') {
+            throw invalidParams(t('roles.alreadyExists', { slug }))
+          }
+          throw fallbackError
+        }
+      }
+      throw error
+    }
+    await unlink(tmpPath).catch(() => {})
+  }
+
+  /** Atomically replaces an existing role file in place. */
+  private async replaceRoleFile(targetPath: string, markdown: string, slug: string): Promise<void> {
+    await mkdir(this.userDir, { recursive: true })
+    const tmpPath = this.tempRolePath(slug)
+    try {
+      await writeFile(tmpPath, markdown, { encoding: 'utf8', flag: 'wx' })
+      await rename(tmpPath, targetPath)
+    } catch (error) {
+      await unlink(tmpPath).catch(() => {})
+      throw error
+    }
+  }
+
+  /** Safely handles case-only renames (e.g. Review.md -> review.md) across case-sensitive and case-insensitive filesystems. */
+  private async renameCaseOnlyRoleFile(
+    previousPath: string,
+    targetPath: string,
+    markdown: string,
+    slug: string,
+  ): Promise<void> {
+    await mkdir(this.userDir, { recursive: true })
+    const tmpPath = this.tempRolePath(slug)
+    await writeFile(tmpPath, markdown, { encoding: 'utf8', flag: 'wx' })
+    try {
+      await link(tmpPath, targetPath)
+      await unlink(tmpPath).catch(() => {})
+      await this.unlinkRenamedSource(previousPath)
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'EEXIST') {
+        const same = await this.isSameFile(previousPath, targetPath).catch(() => false)
+        if (!same) {
+          await unlink(tmpPath).catch(() => {})
+          throw invalidParams(t('roles.alreadyExists', { slug }))
+        }
+        try {
+          await rename(previousPath, targetPath)
+          await rename(tmpPath, targetPath)
+          return
+        } catch (renameError) {
+          await unlink(tmpPath).catch(() => {})
+          throw renameError
+        }
+      }
+      if (this.isHardlinkUnsupported(error)) {
+        try {
+          const targetExists = await lstat(targetPath, { bigint: true })
+            .then(() => true)
+            .catch((statError: unknown) => {
+              if ((statError as NodeJS.ErrnoException).code === 'ENOENT') return false
+              throw statError
+            })
+          if (!targetExists) {
+            await rename(tmpPath, targetPath)
+            await this.unlinkRenamedSource(previousPath)
+            return
+          }
+          const same = await this.isSameFile(previousPath, targetPath)
+          if (!same) {
+            await unlink(tmpPath).catch(() => {})
+            throw invalidParams(t('roles.alreadyExists', { slug }))
+          }
+          await rename(previousPath, targetPath)
+          await rename(tmpPath, targetPath)
+          return
+        } catch (fallbackError) {
+          await unlink(tmpPath).catch(() => {})
+          throw fallbackError
+        }
+      }
+      await unlink(tmpPath).catch(() => {})
+      throw error
+    }
+  }
+
+  private async unlinkRenamedSource(previousPath: string): Promise<void> {
+    await unlink(previousPath).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        this.deps.log(
+          'warn',
+          `Could not remove renamed role ${previousPath}: ${(error as Error).message}`,
+        )
+      }
+    })
+  }
+
   private describeEditable(entry: Entry, all: readonly Entry[]): EditableKettuRole {
     return {
       ref: this.refOf(entry, all),
@@ -224,22 +409,32 @@ export class RolesService {
   /** Creates or updates a user-authored role Markdown file atomically. */
   async save(params: SaveKettuRoleParams): Promise<EditableKettuRole> {
     const targetPath = this.userRoleFile(params.slug)
-    const previousSlug =
-      params.previousSlug !== undefined && params.previousSlug !== params.slug
-        ? params.previousSlug
-        : undefined
+    const previousSlug = params.previousSlug
     const previousPath = previousSlug !== undefined ? this.userRoleFile(previousSlug) : null
 
-    const body = params.body.trim()
+    const body = params.body.replace(/\r\n?/g, '\n').trim()
     if (body === '') throw invalidParams(t('roles.noInstructions'))
 
-    const title = oneLine(params.title, ROLE_TITLE_CHARS)
-    const description = oneLine(params.description ?? '', ROLE_DESCRIPTION_CHARS)
+    const title = normalizeRoleOneLine(params.title)
+    if (countRoleChars(title) > ROLE_TITLE_CHARS) {
+      throw invalidParams(t('validate.tooLong', { key: 'title', max: ROLE_TITLE_CHARS }))
+    }
+    const description = normalizeRoleOneLine(params.description ?? '')
+    if (countRoleChars(description) > ROLE_DESCRIPTION_CHARS) {
+      throw invalidParams(
+        t('validate.tooLong', { key: 'description', max: ROLE_DESCRIPTION_CHARS }),
+      )
+    }
     const suggests: RoleSuggests = {}
     for (const key of ['agent', 'model', 'effort'] as const) {
       const raw = params.suggests?.[key]
       if (typeof raw !== 'string') continue
-      const clean = oneLine(raw, ROLE_SUGGESTION_CHARS)
+      const clean = normalizeRoleOneLine(raw)
+      if (countRoleChars(clean) > ROLE_SUGGESTION_CHARS) {
+        throw invalidParams(
+          t('validate.tooLong', { key: `suggests.${key}`, max: ROLE_SUGGESTION_CHARS }),
+        )
+      }
       if (clean !== '') suggests[key] = clean
     }
     const skills = names(params.needs?.skills, 'skills')
@@ -255,47 +450,53 @@ export class RolesService {
       body,
     }
     const markdown = serializeRole(definition)
-    if (Buffer.byteLength(markdown, 'utf8') > ROLE_FILE_BYTES) {
+    if (roleMarkdownBytes(markdown) > ROLE_FILE_BYTES) {
       throw invalidParams(t('roles.tooLarge', { bytes: ROLE_FILE_BYTES }))
     }
     const check = parseRole(markdown)
     if (!check.ok) throw invalidParams(check.reason)
 
-    if (previousPath !== null) {
-      try {
-        await stat(previousPath)
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-          throw notFound(t('roles.unknown', { role: previousSlug! }))
-        }
-        throw error
-      }
-      try {
-        await stat(targetPath)
-        throw invalidParams(t('roles.alreadyExists', { slug: params.slug }))
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      }
-    }
+    const entries = await this.listUserDirEntries()
+    const targetFile = `${params.slug}.md`
+    const targetLower = targetFile.toLowerCase()
 
-    await mkdir(this.userDir, { recursive: true })
-    const tmpPath = path.join(this.userDir, `.${params.slug}.${process.pid}.${randomUUID()}.tmp`)
-    try {
-      await writeFile(tmpPath, markdown, 'utf8')
-      await rename(tmpPath, targetPath)
-    } catch (error) {
-      await unlink(tmpPath).catch(() => {})
-      throw error
-    }
-    if (previousPath !== null) {
-      await unlink(previousPath).catch((error: unknown) => {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-          this.deps.log(
-            'warn',
-            `Could not remove renamed role ${previousPath}: ${(error as Error).message}`,
-          )
+    if (previousSlug === undefined) {
+      if (entries.some((entry) => entry.toLowerCase() === targetLower)) {
+        throw invalidParams(t('roles.alreadyExists', { slug: params.slug }))
+      }
+      await this.writeNewRoleFile(targetPath, markdown, params.slug)
+    } else if (previousSlug === params.slug) {
+      const hasExact = entries.includes(targetFile)
+      const hasOtherCase = entries.some(
+        (entry) => entry !== targetFile && entry.toLowerCase() === targetLower,
+      )
+      if (!hasExact && hasOtherCase) {
+        throw invalidParams(t('roles.alreadyExists', { slug: params.slug }))
+      }
+      if (hasExact) {
+        await this.replaceRoleFile(targetPath, markdown, params.slug)
+      } else {
+        await this.writeNewRoleFile(targetPath, markdown, params.slug)
+      }
+    } else {
+      const previousFile = `${previousSlug}.md`
+      if (!entries.includes(previousFile)) {
+        throw notFound(t('roles.unknown', { role: previousSlug }))
+      }
+      if (previousSlug.toLowerCase() === params.slug.toLowerCase()) {
+        if (
+          entries.some((entry) => entry !== previousFile && entry.toLowerCase() === targetLower)
+        ) {
+          throw invalidParams(t('roles.alreadyExists', { slug: params.slug }))
         }
-      })
+        await this.renameCaseOnlyRoleFile(previousPath!, targetPath, markdown, params.slug)
+      } else {
+        if (entries.some((entry) => entry.toLowerCase() === targetLower)) {
+          throw invalidParams(t('roles.alreadyExists', { slug: params.slug }))
+        }
+        await this.writeNewRoleFile(targetPath, markdown, params.slug)
+        await this.unlinkRenamedSource(previousPath!)
+      }
     }
 
     const all = await this.entries()

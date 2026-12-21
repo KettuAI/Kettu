@@ -10,7 +10,12 @@ import type {
 // the utility process or under Node.js; tests run it in-process with fakes for the launcher,
 // shell and git.
 
-import { DEVICE_ACCESS_WAIT_MS, type DeviceCall, type DeviceCallAnswer } from '@shared/device-agent'
+import {
+  DEVICE_ACCESS_WAIT_MS,
+  type DeviceCall,
+  type DeviceCallAnswer,
+  type DeviceLeaseHolder,
+} from '@shared/device-agent'
 import { projectScriptCommandProblem } from '@shared/project-scripts'
 import type { ProtocolBridgeStatus } from '@shared/protocol-bridge'
 import {
@@ -30,17 +35,18 @@ import path from 'node:path'
 import type tls from 'node:tls'
 import { cp, mkdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
 import WebSocket from 'ws'
-import type {
-  AgentOptions,
-  AgentStatus,
-  DiagnosticsBundle,
-  HostEvent,
-  HostParams,
-  HostResult,
-  LocalThemePublishCandidate,
-  McpStatus,
-  PublishCandidate,
-  PublishPlan,
+import {
+  hasActiveBackgroundWork,
+  type AgentOptions,
+  type AgentStatus,
+  type DiagnosticsBundle,
+  type HostEvent,
+  type HostParams,
+  type HostResult,
+  type LocalThemePublishCandidate,
+  type McpStatus,
+  type PublishCandidate,
+  type PublishPlan,
 } from '@shared/agent-host'
 import { OWNER } from '@shared/artifact-comments'
 import { flushLog, logFolder, redactLogText, writeLog } from '@shared/log/process-log'
@@ -85,6 +91,7 @@ import type { AttachmentGrant } from '@shared/attachments'
 import {
   BOT_EXPORT_MAX_BYTES,
   BOT_MOVE_MAX_BYTES,
+  isWorkingSessionStatus,
   lastTurnError,
   parseBotAccountContext,
   shouldExcludeArchivedBotWorkFromSearch,
@@ -446,6 +453,7 @@ import {
   type CacheTtlReader,
 } from './prompt-cache'
 import { proxyFetch } from './proxy-fetch'
+import { ProxyHealthMonitor } from './proxy-health'
 import { createProxyAgent, resolveProxyForUrl, type SystemProxyResolver } from './proxy-resolve'
 import { claudeModelRequests } from './model-requests/claude'
 import { clineModelRequests } from './model-requests/cline'
@@ -956,6 +964,7 @@ export class AgentHost {
   /** Browser calls awaiting main's answer, by the id the call was given. */
   private readonly browserCalls = new Map<number, (answer: BrowserCallAnswer) => void>()
   private readonly deviceCalls = new Map<number, (answer: DeviceCallAnswer) => void>()
+  private sessionsLoaded = false
   private readonly terminalCalls = new Map<number, (answer: TerminalCallAnswer) => void>()
   private readonly botRemoteCalls = new Map<number, (answer: BotRemoteAnswer) => void>()
   /** Timed-out `dispatch_session` calls retained briefly so late remote replies can still adopt their session. */
@@ -1068,6 +1077,8 @@ export class AgentHost {
   /** The host's proxy-aware fetch and anti-DNS-rebinding public fetch for remote MCP checks. */
   private readonly net: typeof fetch
   private readonly publicNet: typeof fetch
+  /** Tracks active proxy TCP reachability, recovery polling, and Settings connection tests. */
+  private readonly proxyHealth: ProxyHealthMonitor
   /** The sign-ins of the Marketplace's OAuth servers. */
   private readonly marketConnections: MarketConnectionsService
   private readonly mcpAnswers: Answers
@@ -1314,6 +1325,7 @@ export class AgentHost {
       usage: {
         hostId: () => os.hostname(),
         cachedLimits: (agentId) => this.agents.cachedUsageLimits(agentId),
+        agentOrder: () => this.settings.agentOrder,
       },
       providers: {
         list: () => this.providerLibrary.list(),
@@ -1495,6 +1507,16 @@ export class AgentHost {
       options.resolveSystemProxy || options.canResolveSystemProxy
         ? (url) => this.resolveSystemProxy(url)
         : undefined
+    this.proxyHealth = new ProxyHealthMonitor({
+      settings: () => this.settings,
+      env: (agentId) => this.env.agentEnv(agentId),
+      platform,
+      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
+      agentIds: () => this.agents?.ids() ?? [],
+      onChange: (status) => this.hub.broadcast({ type: 'proxy.healthChanged', status }),
+      onRecovered: (info) => this.agents?.onProxyRecovered(info),
+      log: (level, message) => writeLog(level, 'proxy', message),
+    })
     const net = proxyFetch(() => this.env.agentEnv(), platform, {
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
     })
@@ -1799,9 +1821,16 @@ export class AgentHost {
       delete: (routineId) => this.routines.delete(routineId),
       runNow: (routineId) => this.routines.runNow(routineId),
       agents: () => this.agents.statuses(),
-      agentOptions: (agentId) => this.agentOptions.get(agentId),
-      optionsStale: (agentId) => this.agents.hasStaleConfigOptions(agentId),
-      readOptions: (agentId) => this.agents.readFirstOptions(agentId),
+      agentOptions: (agentId) => this.toolAgentOptions(agentId),
+      hasRawOptions: (agentId) => this.agentOptions.get(agentId) !== null,
+      optionsStale: (agentId) =>
+        this.agentProviders?.isOfficialDisabled(agentId)
+          ? Promise.resolve(false)
+          : this.agents.hasStaleConfigOptions(agentId),
+      readOptions: (agentId) =>
+        this.agentProviders?.isOfficialDisabled(agentId)
+          ? Promise.resolve()
+          : this.agents.readFirstOptions(agentId),
       sessionAgent: (sessionId) => this.sessions.sessionAgent(sessionId),
       sessionProject: (sessionId) => {
         const projectPath = this.sessions.sessionProject(sessionId)
@@ -1821,6 +1850,7 @@ export class AgentHost {
           model: bot.model,
           effort: bot.effort,
         })),
+      botRoutineGrantLevel: (botId, projectPath) => this.bots.routineGrantLevel(botId, projectPath),
       canSeeBot: (sessionId, botId) => this.bots.canSeeBot(sessionId, botId),
       project: async (value) => {
         const found = this.projects.find(value)
@@ -2075,6 +2105,11 @@ export class AgentHost {
       file: projectsFile(options.userDataPath, log),
       platform,
       exec: this.execRunner.exec,
+      checkFolder: (canonical) => {
+        if (this.scratch.conflictsWithActiveDirectRoot(canonical)) {
+          throw invalidParams(t('project.conflictsWithDirectScratch', { path: canonical }))
+        }
+      },
     })
     this.scratch = new ScratchFolders(
       path.join(options.userDataPath, 'scratch'),
@@ -2082,6 +2117,8 @@ export class AgentHost {
       undefined,
       {
         customRoot: options.settings.scratchRoot ?? null,
+        sessionSubdirs: options.settings.scratchSessionSubdirs ?? true,
+        registeredProjectPaths: () => this.projects.paths(),
       },
     )
     this.remembered = agentsFile(options.userDataPath, log)
@@ -2796,6 +2833,7 @@ export class AgentHost {
         shared: (sessionId, deviceId) => sharedWith(this.sharedDevices, deviceId, sessionId),
         allowAlways: (deviceId) => this.deviceAccess.add(deviceId),
         found: () => this.devicesFound !== false,
+        inspectHolder: (sessionId) => this.inspectDeviceLeaseHolder(sessionId),
       },
       terminals: {
         call: (call) => this.terminalCall(call),
@@ -3080,6 +3118,7 @@ export class AgentHost {
       fromComputer: options.settings.usage.fromComputer,
       disabledLogAgents: options.settings.usage.disabledLogAgents ?? [],
       customLogPaths: options.settings.usage.customLogPaths ?? {},
+      agentOrder: () => this.settings.agentOrder,
       platform,
       home: options.homeDir ?? os.homedir(),
       env: async (agentId) => {
@@ -3149,6 +3188,7 @@ export class AgentHost {
         typeof this.agentEnvKeys[agentId]?.[variable] === 'string',
       isOfficialDisabled: (agentId) => this.agentProviders?.isOfficialDisabled(agentId) ?? false,
       hasUsableBoundProvider: (agentId) => this.hasUsableBoundProviderFor(agentId),
+      proxyHealth: this.proxyHealth,
     })
     const routineHooks: RoutineSessionHooksRef = { current: null }
     const taskHooks: TaskSessionHooksRef = { current: null }
@@ -3759,6 +3799,10 @@ export class AgentHost {
             await this.env.ready()
             return this.env.agentEnv(agentId)
           },
+          codexEnv: async (agentId) => {
+            await this.env.ready()
+            return this.env.agentEnv(agentId)
+          },
           ownPids: () => new Set(this.agents.processes().map((entry) => entry.pid)),
           transcriptCache: claudeTranscriptCache,
           log,
@@ -3815,6 +3859,7 @@ export class AgentHost {
         this.bots?.mentionTargetsForSession(sessionId, handles) ?? Promise.resolve([]),
       botMainHasActiveWork: (sessionId) =>
         this.bots?.hasActiveWorkForMainSession(sessionId) ?? false,
+      botMainServingHandoff: (sessionId) => this.bots?.isMainServingHandoff(sessionId) ?? false,
       botMainReportedWorkSessions: (sessionId) =>
         this.bots?.settledWorkSessionsForSession(sessionId) ?? [],
       botPaused: (botId) => this.bots?.isPaused(botId) ?? false,
@@ -4096,7 +4141,7 @@ export class AgentHost {
       agents: {
         limits: (agentId) => this.agents.limitsOf(agentId),
         modelOption: (agentId) =>
-          this.agentOptions.get(agentId)?.config.find((option) => option.category === 'model'),
+          this.toolAgentOptions(agentId)?.config.find((option) => option.category === 'model'),
         readLimits: (agentId) => this.agents.refreshLimits(agentId),
         name: (agentId) => this.agents.name(agentId),
         isOfficialDisabled: (agentId) => this.agentProviders?.isOfficialDisabled(agentId) ?? false,
@@ -4145,7 +4190,10 @@ export class AgentHost {
       removeProject: async (projectPath) => {
         const record = this.projects.findPrimary(projectPath)
         if (!record) return false
-        await this.autofix.removeProject(record.path, record.folders)
+        const ownedExtraFolders = (record.folders ?? []).filter(
+          (folder) => this.projects.find(folder) === record,
+        )
+        await this.autofix.removeProject(record.path, ownedExtraFolders)
         this.projects.remove(record)
         this.options.send({ type: 'host:media-revoke', sessionId: null })
         return true
@@ -4370,9 +4418,12 @@ export class AgentHost {
         this.options.send({ type: 'host:bot-remote-events', needed }),
       memoryCount: async (botId) =>
         (await this.memory.list({ layer: 'bot', botId }).catch(() => [])).length,
-      memoryIndex: (botId) =>
+      memoryIndex: (botId, sessionId) =>
         this.memory.botEnabled && !this.artifactService.isMemoryGroupDisabled()
-          ? this.memory.botIndex(botId)
+          ? this.memory.botIndex(
+              botId,
+              this.artifactService.memoryAccessFor(sessionId ?? null) ?? true,
+            )
           : Promise.resolve(''),
       globalMemoryEnabled: () => this.memory.enabled,
       fetchProject: async (projectPath) => {
@@ -4987,6 +5038,7 @@ export class AgentHost {
       host.agentProvidersStore.load(),
       host.agentInbox.load(),
     ])
+    host.sessionsLoaded = true
     host.agentProvidersData = loadedAgentProviders
     // Push initial archived bot_work exclusions before the deferred search indexer starts.
     void host.sessions.syncSearchIndexExclusions().catch((error: unknown) => {
@@ -5114,6 +5166,10 @@ export class AgentHost {
     host.agents.startLimitReads()
     void host.agents.removeAntigravityUsageServer()
     const agentsDetected = host.agents.detectAll()
+    void host.env
+      .ready()
+      .then(() => host.proxyHealth.checkActiveProxies())
+      .catch(() => {})
     void agentsDetected.then(() => {
       host.agents.scheduleUpdateChecks()
       host.agents.scheduleRegistryReads()
@@ -5620,15 +5676,26 @@ export class AgentHost {
       if (proxyChanged) void this.bots.reconnectChannels()
       void this.protocolBridge.refreshProxy()
     }
-    if (JSON.stringify(previous.agentProxies ?? {}) !== JSON.stringify(next.agentProxies ?? {})) {
+    const agentProxiesChanged =
+      JSON.stringify(previous.agentProxies ?? {}) !== JSON.stringify(next.agentProxies ?? {})
+    const disabledAgentsChanged =
+      JSON.stringify(previous.disabledAgents) !== JSON.stringify(next.disabledAgents)
+    if (agentProxiesChanged) {
       this.env.setAgentProxies(next.agentProxies ?? {})
       void this.protocolBridge.refreshProxy()
+    }
+    if (proxyChanged || agentProxiesChanged || disabledAgentsChanged) {
+      void this.proxyHealth.onSettingsChanged().catch(() => {})
     }
     if ((previous.terminalShellPath ?? null) !== (next.terminalShellPath ?? null)) {
       void this.env.setTerminalShellPath(next.terminalShellPath ?? null)
     }
-    if ((previous.scratchRoot ?? null) !== (next.scratchRoot ?? null)) {
+    const scratchRootChanged = (previous.scratchRoot ?? null) !== (next.scratchRoot ?? null)
+    const scratchSubdirsChanged =
+      (previous.scratchSessionSubdirs ?? true) !== (next.scratchSessionSubdirs ?? true)
+    if (scratchRootChanged || scratchSubdirsChanged) {
       await this.scratch.setCustomRoot(next.scratchRoot ?? null)
+      this.scratch.setSessionSubdirs(next.scratchSessionSubdirs ?? true)
       await this.sessions.dropPreparedScratch()
     }
     if (previous.git.backgroundFetch !== next.git.backgroundFetch) {
@@ -8389,9 +8456,9 @@ export class AgentHost {
   }
 
   /**
-   * Returns `AgentOptions` for session tools and `sessions.toolCatalog`, combining cached native
-   * options with routable bound Model API provider models while hiding disabled/signed-out
-   * official sources.
+   * Returns `AgentOptions` for session tools, routine tools, and `sessions.toolCatalog`,
+   * combining cached native options with routable bound Model API provider models while hiding
+   * disabled/signed-out official sources.
    */
   private toolAgentOptions(agentId: AgentId): AgentOptions | null {
     const cached = this.agentOptions.get(agentId)
@@ -8863,7 +8930,8 @@ export class AgentHost {
         result = read
       } else {
         // Made only now, so a file that cannot be read leaves no empty folder behind.
-        folder ??= await this.scratch.create()
+        // Imported no-project artifacts always keep an isolated scratch-* subfolder.
+        folder ??= await this.scratch.create({ isolated: true })
         const { id } = await this.artifacts.create({
           project: folder,
           sessionId: NO_SESSION,
@@ -9034,7 +9102,7 @@ export class AgentHost {
         else this.browserAsksInFlight.set(page, leftAsks)
       }
     }
-    if (routeForCall && shouldBindBrowserRoute(answer)) {
+    if (routeForCall && shouldBindBrowserRoute(answer, request.tool)) {
       this.browserRoutes.bind(page, routeForCall)
     }
     if ('result' in answer) {
@@ -9243,6 +9311,69 @@ export class AgentHost {
   /** `host:device-handed-back`: the user handed a device back; the thread says for how long. */
   deviceHandedBack(sessionId: string, durationMs: number): void {
     this.sessions.controlHandedBack(sessionId, 'device', durationMs)
+  }
+
+  /** Inspects a session holding a device lease for diagnostics, takeover gating, and reconciliation. */
+  inspectDeviceLeaseHolder(sessionId: string): DeviceLeaseHolder {
+    if (isExternalStarter(sessionId)) {
+      const connected = this.artifactService.hasExternalSession(sessionId)
+      return {
+        sessionId,
+        title: 'External MCP',
+        status: connected ? 'external' : 'missing',
+        running: connected,
+        showing: false,
+        ended: !connected,
+      }
+    }
+    if (!this.sessions.has(sessionId)) {
+      return {
+        sessionId,
+        title: null,
+        status: 'missing',
+        running: false,
+        showing: false,
+        ended: true,
+      }
+    }
+    const summary = this.sessions.summary(sessionId)
+    if (this.sessions.isSessionArchived(sessionId)) {
+      return {
+        sessionId,
+        title: summary.title,
+        status: 'archived',
+        running: false,
+        showing: false,
+        ended: true,
+      }
+    }
+    const running =
+      this.sessions.hasOpenSessionWork(sessionId) ||
+      isWorkingSessionStatus(summary.status) ||
+      hasActiveBackgroundWork(summary) ||
+      summary.workPending === true
+    const showing = this.sessions.showing(sessionId).length > 0
+    return {
+      sessionId,
+      title: summary.title,
+      status: summary.status,
+      running,
+      showing,
+      ended: false,
+    }
+  }
+
+  /** Answers `host:reconcile-device-leases` with the subset of session IDs that are ended/orphaned. */
+  reconcileDeviceLeases(requestId: number, sessionIds: readonly string[]): void {
+    const endedSessionIds: string[] = []
+    if (this.sessionsLoaded) {
+      for (const sessionId of sessionIds) {
+        if (this.inspectDeviceLeaseHolder(sessionId).ended) {
+          endedSessionIds.push(sessionId)
+        }
+      }
+    }
+    this.options.send({ type: 'host:device-leases-reconciled', requestId, endedSessionIds })
   }
 
   /**
@@ -9816,6 +9947,7 @@ export class AgentHost {
         this.usage.close(),
       ])
       this.stopStorageWatch()
+      this.proxyHealth.stop()
       this.hub.closeAll()
       this.browserRoutes.clear()
       this.failBrowserCalls()
@@ -9978,6 +10110,7 @@ export class AgentHost {
         const result = await agents.reloadEnvironment()
         // A tool installed since the last probe shows up without a restart.
         if (this.git) await this.gitCall((g) => g.reloadTools())
+        void this.proxyHealth.onSettingsChanged().catch(() => {})
         return result
       },
       'agents.detectedPrograms': async () => {
@@ -9985,6 +10118,8 @@ export class AgentHost {
         return agents.userPrograms()
       },
       'agents.environment': () => this.env.info(),
+      'proxy.status': () => this.proxyHealth.status(),
+      'proxy.test': (params) => this.proxyHealth.testProxy(params),
       'agents.authenticate': ({ agentId, methodId }, ctx) =>
         agents.authenticate(agentId, methodId, {
           device: ctx.device !== null,
@@ -10521,7 +10656,10 @@ export class AgentHost {
       'projects.remove': async ({ path }) => {
         const record = projects.matchPrimary(path)
         await sessions.removeProject(record.path, record.folders)
-        await this.autofix.removeProject(record.path, record.folders)
+        const ownedExtraFolders = (record.folders ?? []).filter(
+          (folder) => projects.find(folder) === record,
+        )
+        await this.autofix.removeProject(record.path, ownedExtraFolders)
         projects.remove(record)
         this.options.send({ type: 'host:media-revoke', sessionId: null })
       },
@@ -11057,16 +11195,26 @@ export class AgentHost {
       'sessions.dispatchRemote': (params) => this.dispatcher.dispatchRemoteManual(params),
       'sessions.context': ({ sessionId }) => sessions.context(sessionId),
       'sessions.contextEstimates': ({ sessionId }) => sessions.contextEstimates(sessionId),
-      'sessions.queue': ({ sessionId, content, comments, language }, { portId, device }) => {
+      'sessions.queue': (
+        { sessionId, content, comments, language, requestId },
+        { portId, device },
+      ) => {
         sessions.assertUserWritable(sessionId)
         this.shareSurfaces(sessionId, content)
+        const queueOptions =
+          language !== undefined || requestId !== undefined
+            ? {
+                ...(language !== undefined ? { language } : {}),
+                ...(requestId !== undefined ? { requestId } : {}),
+              }
+            : undefined
         return sessions.queue(
           sessionId,
           content,
           portId,
           fromDevice(device),
           comments,
-          language === undefined ? undefined : { language },
+          queueOptions,
         )
       },
       'sessions.runCommand': (params, { portId, device }) => {
@@ -11077,9 +11225,9 @@ export class AgentHost {
         sessions.assertUserWritable(params.sessionId)
         return this.runProjectScript(params, device)
       },
-      'sessions.unqueue': ({ sessionId, itemId, holdForUndo }) => {
+      'sessions.unqueue': ({ sessionId, itemId, holdForUndo, holdForEdit }) => {
         sessions.assertUserWritable(sessionId)
-        return sessions.unqueue(sessionId, itemId, holdForUndo === true)
+        return sessions.unqueue(sessionId, itemId, holdForUndo === true, holdForEdit === true)
       },
       'sessions.restoreUnqueued': ({ sessionId, itemId }) => {
         sessions.assertUserWritable(sessionId)
@@ -11248,8 +11396,8 @@ export class AgentHost {
       'bots.dismissIdle': ({ botIds }) => this.bots.dismissIdle(botIds),
       'bots.uploadAvatar': ({ botId, mimeType, dataBase64, crop }) =>
         this.bots.uploadAvatar(botId, mimeType, dataBase64, crop),
-      'bots.applyPackAvatar': ({ botId, packId, avatarId, palette }) =>
-        this.bots.applyPackAvatar(botId, packId, avatarId, palette),
+      'bots.applyPackAvatar': ({ botId, packId, avatarId, palette, bundle }) =>
+        this.bots.applyPackAvatar(botId, packId, avatarId, palette, bundle),
       'bots.readAvatar': ({ botId, file }) => this.bots.readAvatar(botId, file),
       'avatarPacks.list': async () => ({ packs: await this.bots.avatarPacks.list() }),
       'avatarPacks.installFolder': ({ path: folderPath }) =>
@@ -11280,6 +11428,10 @@ export class AgentHost {
       'avatarPacks.asset': async ({ packId, path: assetPath }) => {
         const dataUrl = await this.bots.avatarPacks.readAssetDataUrl(packId, assetPath)
         return dataUrl ? { dataUrl } : null
+      },
+      'avatarPacks.readAvatar': async ({ packId, avatarId }) => {
+        const bundle = await this.bots.avatarPacks.readAvatarBundle(packId, avatarId)
+        return bundle ? { bundle } : null
       },
       'avatarPacks.previewAsset': async ({ asset }) => {
         const dataUrl = await this.marketIcons.waitedAvatarAsset(asset)
@@ -11429,10 +11581,17 @@ export class AgentHost {
         this.pluginProjectAdds.answer(requestId, allow, portId),
       'commands.list': async () => ({ commands: await this.commands.list() }),
       'roles.list': async () => ({ roles: await this.roles.list() }),
-      'roles.listEditable': async () => ({
-        roles: await this.roles.listEditable(),
-        rolesDir: this.roles.userDir,
-      }),
+      'roles.listEditable': async () => {
+        const [roles, occupiedSlugs] = await Promise.all([
+          this.roles.listEditable(),
+          this.roles.listOccupiedUserSlugs(),
+        ])
+        return {
+          roles,
+          rolesDir: this.roles.userDir,
+          occupiedSlugs,
+        }
+      },
       'roles.save': async (params) => ({ role: await this.roles.save(params) }),
       'roles.delete': async ({ slug }) => {
         await this.roles.delete(slug)
@@ -12022,8 +12181,8 @@ export class AgentHost {
       'artifacts.deleteCommentMessage': ({ id, threadId, commentN }) =>
         artifacts.deleteComment(id, threadId, commentN),
       'artifacts.repin': ({ id, threadId, anchor }) => artifacts.repin(id, threadId, anchor),
-      'artifacts.markSent': ({ id, threadIds, sessionId }) =>
-        artifacts.markSent(id, threadIds, sessionId),
+      'artifacts.markSent': ({ id, threadIds, sessionId, sentComments }) =>
+        artifacts.markSent(id, threadIds, sessionId, sentComments),
       'artifacts.editElement': ({ id, baseVersion, path, offset, style, text }) =>
         artifacts.editElement({ id, baseVersion, path, offset, change: { style, text } }),
       'artifacts.view': ({ id, page }, { portId }) => artifacts.view(id, portId, page),
@@ -12112,6 +12271,16 @@ export class AgentHost {
       'browser.reportTabs': ({ sessionId, tabs }, ctx) => {
         browserApp(ctx)
         this.reportBrowserTabs(ctx.portId, sessionId, tabs)
+      },
+      'browser.bind': ({ sessionId }, ctx) => {
+        browserApp(ctx)
+        const page = sessions.browserSession(sessionId)
+        if (!page || !ctx.device?.browser) return
+        this.browserRoutes.bind(page, {
+          kind: 'device',
+          deviceId: ctx.device.id,
+          portId: ctx.portId,
+        })
       },
       // 允许在普通会话与 Bot 工作会话中回应控制步骤交接，避免 bot_work 触发浏览器人工登录时被误拦。
       'control.answerAsk': ({ sessionId, entryId, outcome }, { device }) => {

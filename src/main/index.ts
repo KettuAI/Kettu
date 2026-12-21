@@ -63,6 +63,7 @@ import type {
   PluginRemoteInboxStatus,
 } from '@shared/plugin-remote'
 import { parsePluginSyncBackendId } from '@shared/plugin-sync'
+import { PortRequestError } from '@shared/port-rpc'
 import { protocolBridgeFile } from '@shared/protocol-bridge'
 import type { ComputerHold } from '@shared/computer-use'
 import type { SettingFacts } from '@shared/host-control'
@@ -154,6 +155,10 @@ import { bundledIslandHelperFile, spawnIslandHelper } from './island/helper'
 import { IslandHostPort } from './island/host-port'
 import { IslandSnapshotWriter, islandSnapshotPath } from './island/snapshot'
 import { ClientNativePluginHost, resolveRemoteDesktopDevBinary } from './native-plugins/host'
+import {
+  mirrorSourcesFromSignedList,
+  type NativePluginFetchResponse,
+} from './native-plugins/manifest'
 import { ensureProtocolBridge, registerProtocolBridge } from './native-plugins/protocol-bridge'
 import {
   RemoteDesktopHostService,
@@ -168,6 +173,7 @@ import {
   registerTrayIpc,
 } from './ipc'
 import { configurePageRecovery } from './page-recovery'
+import { hasPageRecoveryFlag } from '@shared/page-recovery'
 import { RELEASE_NOTES_CACHE_FILE } from './release-notes-cache'
 import { Reports } from './report'
 import { createStorageCleanupService } from './storage-cleanup'
@@ -191,7 +197,7 @@ import {
   RepeatedNotices,
 } from './notifications'
 import { notificationSoundPlayer } from './notification-sound'
-import { IdleSleepBlocker } from './power-save'
+import { createPowerSaveBackend, IdleSleepBlocker } from './power-save'
 import {
   BrowserProxySync,
   CustomProxyAuthHandler,
@@ -252,7 +258,7 @@ import { SettingsStore } from './settings'
 import { answerSettingsCall } from './settings-call'
 import { answerThemeCall } from './theme-call'
 import {
-  assertSafeScratchRootOnDisk,
+  assertSafeScratchSettingsOnDisk,
   effectiveDirect,
   hostSettings,
   mergeSettings,
@@ -319,10 +325,8 @@ import {
   createMainWindow,
   currentWindow,
   isAppHidden,
-  isDevToolsWindow,
-  isHiddenBrowserHostWindow,
+  isAuxiliaryWindow,
   isHiddenOnClose,
-  isOverlayWindow,
   reloadMainWindow,
   setBeforeShowWindow,
   setWindowHistoryHandler,
@@ -521,6 +525,10 @@ async function start(): Promise<void> {
     cache: false,
   })
   let extensionUpdatesProxy = extensionUpdatesSession.setProxy(sessionProxy(settings.get().proxy))
+  // Tier 3 native component manifests and binaries (such as the protocol converter), honoring
+  // Kettu's proxy setting and OS system proxy without cookies or HTTP cache.
+  const nativePluginsSession = session.fromPartition('kettu-native-plugins', { cache: false })
+  let nativePluginsProxy = nativePluginsSession.setProxy(sessionProxy(settings.get().proxy))
   // Dedicated session pinned to OS system proxy mode so agent-host and plugins can query
   // Chromium's native Windows/macOS/Linux proxy stack (including PAC and bypass rules).
   const systemProxySession = session.fromPartition('kettu-system-proxy', { cache: false })
@@ -720,9 +728,15 @@ async function start(): Promise<void> {
   applyWindowTheme(themes.chosenTheme())
   watchTheme()
   nativeTheme.on('updated', syncThemeDesktopIcons)
+  let pendingInitialPageRecovery = hasPageRecoveryFlag(process.argv)
   configureWindows({
     state: windowState,
     systemLocale,
+    consumeInitialPageRecovery: () => {
+      if (!pendingInitialPageRecovery) return false
+      pendingInitialPageRecovery = false
+      return true
+    },
     onThemeSafeShortcut: enterThemeSafeMode,
     onWindowThemeLoaded: () => scheduleThemeStabilityCheck(),
     onWindowThemeIncident: (kind) => {
@@ -1073,6 +1087,12 @@ async function start(): Promise<void> {
   }
   const initialRemote = settings.get().remote
   const idleSleepBlocker = new IdleSleepBlocker({
+    backend: createPowerSaveBackend({
+      electronBackend: powerSaveBlocker,
+      ozonePlatform: app.commandLine.getSwitchValue('ozone-platform') || undefined,
+      ozonePlatformHint: app.commandLine.getSwitchValue('ozone-platform-hint') || undefined,
+      log: createLogger('power-save'),
+    }),
     onBattery: readOnBattery(),
     remoteEnabled: initialRemote.enabled,
     remotePreventSleep: initialRemote.preventSleep,
@@ -1086,6 +1106,8 @@ async function start(): Promise<void> {
   const deviceHost = new DeviceHost({
     allowDevices: () => true,
     onHandedBack: (sessionId, ms) => hostRef.current?.deviceHandedBack(sessionId, ms),
+    reconcileLeases: (sessionIds) =>
+      hostRef.current?.reconcileDeviceLeases(sessionIds) ?? Promise.resolve(null),
   })
   const pluginHost = new PluginHost({
     handPort: (port) => hostRef.current?.pluginPort(port) ?? false,
@@ -1162,10 +1184,20 @@ async function start(): Promise<void> {
   const nativePlugins = new ClientNativePluginHost({
     baseDir: join(app.getPath('userData'), 'native-plugins'),
     appVersion: app.getVersion(),
-    route: () => ({
-      downloadSource: settings.get().updates.source,
-      cloudEnabled: settings.get().cloud.enabled,
-    }),
+    route: () => {
+      const mirrors = mirrorSourcesFromSignedList(appState.get().updateSources)
+      return {
+        downloadSource: settings.get().updates.source,
+        cloudEnabled: settings.get().cloud.enabled,
+        mirrorSources: mirrors.mirrorSources,
+        connectTimeoutMs: mirrors.connectTimeoutMs,
+        stallTimeoutMs: mirrors.stallTimeoutMs,
+      }
+    },
+    fetcher: async (url, init) => {
+      await nativePluginsProxy
+      return nativePluginsSession.fetch(url, init) as unknown as Promise<NativePluginFetchResponse>
+    },
     // A development run installs a bridge built by `pnpm build:bridge`; releases download it.
     bundledSource: (id) =>
       id === DYNAMIC_ISLAND_PLUGIN_ID
@@ -1201,6 +1233,7 @@ async function start(): Promise<void> {
         : settings.get().notifications[ATTENTION_SETTING[kind]],
     windowFocused: appFocused,
     colorMode,
+    reduceMotion: () => settings.get().appearance.reduceMotion,
     style: () => settings.get().notifications.islandStyle,
     version: app.getVersion(),
     locale: () => currentLocale(),
@@ -1627,6 +1660,7 @@ async function start(): Promise<void> {
     onReady: () => {
       reconcileSharing?.()
       island.localHostReady()
+      deviceHost.flushDeferredReconcile()
     },
     onDown: () => {
       island.localHostDown()
@@ -1695,10 +1729,10 @@ async function start(): Promise<void> {
         facts: () => settingsFacts(),
         beforeChange: async (patch, options) => {
           const validated = validateSettingsPatch(patch)
-          mergeSettings(settings.get(), validated, options)
-          if (typeof validated.general?.scratchRoot === 'string') {
-            await assertSafeScratchRootOnDisk(validated.general.scratchRoot)
-          }
+          const merged = mergeSettings(settings.get(), validated, options)
+          await assertSafeScratchSettingsOnDisk(merged, validated, {
+            userDataPath: settings.dataPath,
+          })
           if (validated.general?.openAtLogin !== undefined) {
             await applyLoginItemChange(validated.general.openAtLogin, settings)
           }
@@ -2207,7 +2241,9 @@ async function start(): Promise<void> {
   }
   /** An id a paired device names, which is this computer's alone: never another host's. */
   const ownArtifact = (id: unknown): unknown => {
-    if (typeof id !== 'string' || !ARTIFACT_ID.test(id)) throw new Error('Not an artifact id')
+    if (typeof id !== 'string' || !ARTIFACT_ID.test(id)) {
+      throw new PortRequestError({ code: 'invalid_params', message: 'Not an artifact id' })
+    }
     return id
   }
   let lastRemoteHostNames: Map<string, string> | null = null
@@ -2939,9 +2975,10 @@ async function start(): Promise<void> {
   const quitFlow = quit
   isAppQuitting = () => quitFlow.quitting
   configurePageRecovery({
-    restart: () => quitFlow.restart(() => prepareRelaunch(isDebugRun())),
+    restart: () => quitFlow.restart(() => prepareRelaunch(isDebugRun(), { pageRecovery: true })),
     quit: () => app.quit(),
     quitting: () => quitFlow.quitting,
+    beforeReload: (target) => browserViews.hideWindow(target),
   })
   checkForUpdates = () => void updater.check()
   const agentFolders = new AgentFolders(
@@ -3251,7 +3288,8 @@ async function start(): Promise<void> {
     island.settingsChanged()
     // The agent host reads `general.sessionTitles`, `general.lightModel`,
     // `general.localizeUpstreamTitles`, `general.sessionTitleConstraints`,
-    // `general.thinkingTranslationModel` and `general.scratchRoot`, which `reachesHost` cannot single out.
+    // `general.thinkingTranslationModel`, `general.scratchRoot`, and
+    // `general.scratchSessionSubdirs`, which `reachesHost` cannot single out.
     if (
       reachesHost(changed) ||
       localeChanged ||
@@ -3347,6 +3385,7 @@ async function start(): Promise<void> {
       avatarsProxy = applySessionProxy(avatarsSession)
       releaseNotesProxy = applySessionProxy(releaseNotesSession)
       extensionUpdatesProxy = applySessionProxy(extensionUpdatesSession)
+      nativePluginsProxy = applySessionProxy(nativePluginsSession)
       accountProxy = applySessionProxy(accountSession)
       marketPublicProxy = applySessionProxy(marketPublicSession)
       // 代理切换后清空旧失败/miss 缓存并中止挂起请求，待新代理生效后立即重试账号头像、登录态刷新与中继凭证。
@@ -3406,8 +3445,12 @@ async function start(): Promise<void> {
     browserViews,
     externalBrowser,
     onLocalBrowserBound: (sessionId) => {
-      if (!isDraftBrowserSession(sessionId) && browserSessionHostOf(sessionId) === null) {
+      if (isDraftBrowserSession(sessionId)) return
+      const hostId = browserSessionHostOf(sessionId)
+      if (hostId === null) {
         hostRef.current?.browserBound([sessionId])
+      } else {
+        hostSessions.request(hostId, 'browser.bind', { sessionId })
       }
     },
     browserExtensionUpdater,
@@ -3544,13 +3587,9 @@ async function start(): Promise<void> {
   })
 
   app.on('browser-window-created', (_, window) => {
-    // 跳过离屏缩略图窗口、Computer use 悬浮覆盖层及后台内置浏览器隐藏宿主窗口
-    if (
-      window.webContents.isOffscreen() ||
-      isOverlayWindow(window) ||
-      isHiddenBrowserHostWindow(window) ||
-      isDevToolsWindow(window)
-    ) {
+    // Skip offscreen windows, the menu bar tray panel, computer-use overlays, hidden browser hosts,
+    // and detached DevTools windows.
+    if (isAuxiliaryWindow(window)) {
       return
     }
     // 真实主窗口打开后，将后台隐藏宿主窗口中存活的内置浏览器视图平滑迁回可见窗口

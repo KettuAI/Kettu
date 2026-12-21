@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { DeviceAccessAnswer, DeviceCall } from '@shared/device-agent'
+import type {
+  DeviceAccessAnswer,
+  DeviceCall,
+  DeviceCallAnswer,
+  DeviceLeaseHolder,
+} from '@shared/device-agent'
 import type { DeviceInfo } from '@shared/device-host'
 import { DeviceTools } from './tools'
 
@@ -369,5 +374,368 @@ describe('DeviceTools screenshot MIME emission', () => {
     )
     expect(relaxedRes.isError).toBe(true)
     expect(askRelaxed).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('DeviceTools lease holder diagnostics and safe auto-reclaim (#6621)', () => {
+  const EMULATOR: DeviceInfo = {
+    id: 'android:emulator-5554',
+    name: 'SM N9810',
+    platform: 'android',
+    kind: 'emulator',
+    osVersion: '9',
+    model: 'SM N9810',
+    state: 'booted',
+    connection: null,
+    sessionId: 'sess-old',
+    operator: null,
+    problems: [],
+    input: true,
+    bootedByHost: false,
+  }
+
+  function textOf(result: { content: Array<{ type: string; text?: string }> }): string {
+    return result.content[0]?.type === 'text' ? (result.content[0].text ?? '') : ''
+  }
+
+  it('shows holder title, internal ID, status, and watched state in device_list and reclaims orphan leases', async () => {
+    let devices: DeviceInfo[] = [
+      { ...EMULATOR, sessionId: 'sess-closed' },
+      { ...SIMULATOR, sessionId: 'sess-archived' },
+      { ...PHYSICAL_PHONE, sessionId: 'sess-running' },
+    ]
+    const calls: DeviceCall[] = []
+    const holders: Record<string, DeviceLeaseHolder> = {
+      'sess-closed': {
+        sessionId: 'sess-closed',
+        title: 'LDPlayer Debug',
+        status: 'closed',
+        running: false,
+        showing: false,
+        ended: false,
+      },
+      'sess-archived': {
+        sessionId: 'sess-archived',
+        title: 'Old Archived Task',
+        status: 'archived',
+        running: false,
+        showing: false,
+        ended: true,
+      },
+      'sess-running': {
+        sessionId: 'sess-running',
+        title: 'Release Check',
+        status: 'running',
+        running: true,
+        showing: true,
+        ended: false,
+      },
+    }
+
+    const tools = new DeviceTools({
+      call: vi.fn(async (call: DeviceCall) => {
+        calls.push(call)
+        if (call.kind === 'reclaim_ended') {
+          const ended = new Set(call.sessionIds)
+          devices = devices.map((d) =>
+            d.sessionId && ended.has(d.sessionId) ? { ...d, sessionId: null } : d,
+          )
+          return { result: { text: 'Reclaimed.' } }
+        }
+        return {
+          result: {
+            text: 'fallback',
+            value: { devices, watchedIds: [PHYSICAL_PHONE.id] },
+          },
+        }
+      }),
+      sessionOf: (sid) => sid,
+      agentName: () => 'Claude Code',
+      projectOf: () => '/repo/app',
+      ask: vi.fn(async (): Promise<DeviceAccessAnswer> => 'session'),
+      alwaysAllowed: () => false,
+      allowAlways: () => {},
+      inspectHolder: (sid) => holders[sid]!,
+    })
+
+    const res = await tools.call({ sessionId: 'sess-cur', project: '/repo/app' }, 'device_list', {})
+    expect(res.isError).toBeUndefined()
+    expect(calls.map((c) => c.kind)).toEqual(['list', 'reclaim_ended', 'list'])
+    expect(calls[1]).toEqual({ kind: 'reclaim_ended', sessionIds: ['sess-archived'] })
+    const output = textOf(res)
+    expect(output).toContain('in use by session "LDPlayer Debug" [id: sess-closed, status: closed]')
+    expect(output).toContain(
+      'in use by session "Release Check" [id: sess-running, status: running, watched]',
+    )
+    expect(output).not.toContain('sess-archived')
+  })
+
+  it('auto-reclaims an idle unwatched historical emulator on device_open and names the source session', async () => {
+    const calls: DeviceCall[] = []
+    let holderId: string | null = 'sess-closed'
+    const tools = new DeviceTools({
+      call: vi.fn(async (call: DeviceCall): Promise<DeviceCallAnswer> => {
+        calls.push(call)
+        if (call.kind === 'list') {
+          return {
+            result: {
+              text: 'list',
+              value: { devices: [{ ...EMULATOR, sessionId: holderId }], watchedIds: [] },
+            },
+          }
+        }
+        if (call.kind === 'open') {
+          if (holderId && holderId !== call.sessionId) {
+            if (
+              call.reclaimFrom?.sessionId === holderId &&
+              call.reclaimFrom.reason === 'idle_virtual'
+            ) {
+              const previous = holderId
+              holderId = call.sessionId
+              return {
+                result: {
+                  text: `Opened ${EMULATOR.name} (${EMULATOR.id}). It is shown beside the session.`,
+                  value: {
+                    device: { ...EMULATOR, sessionId: call.sessionId },
+                    reclaimedFrom: previous,
+                    reclaimReason: 'idle_virtual',
+                  },
+                },
+              }
+            }
+            return {
+              error: {
+                code: 'busy',
+                message: 'Another session is using this device',
+                data: {
+                  sessionId: holderId,
+                  watched: false,
+                  activeTurn: false,
+                  kind: 'emulator',
+                },
+              },
+            }
+          }
+          return { result: { text: 'Opened.', value: { device: EMULATOR } } }
+        }
+        return { result: { text: 'ok' } }
+      }),
+      sessionOf: (sid) => sid,
+      agentName: () => 'Claude Code',
+      projectOf: () => '/repo/app',
+      ask: vi.fn(async (): Promise<DeviceAccessAnswer> => 'deny'),
+      alwaysAllowed: () => false,
+      allowAlways: () => {},
+      inspectHolder: () => ({
+        sessionId: 'sess-closed',
+        title: 'Old Emulator Session',
+        status: 'closed',
+        running: false,
+        showing: false,
+        ended: false,
+      }),
+    })
+
+    const res = await tools.call({ sessionId: 'sess-new', project: '/repo/app' }, 'device_open', {
+      deviceId: EMULATOR.id,
+    })
+    expect(res.isError).toBeUndefined()
+    expect(calls.filter((c) => c.kind === 'open')).toHaveLength(2)
+    expect(calls.filter((c) => c.kind === 'open')[1]).toMatchObject({
+      kind: 'open',
+      reclaimFrom: { sessionId: 'sess-closed', reason: 'idle_virtual' },
+    })
+    const out = textOf(res)
+    expect(out).toContain('Opened SM N9810 (android:emulator-5554).')
+    expect(out).toContain(
+      'Reclaimed from idle session "Old Emulator Session" (id: sess-closed, status: closed).',
+    )
+  })
+
+  it('refuses auto-reclaim and reports holder diagnostics for running, viewed, watched, and physical devices', async () => {
+    const cases: Array<{
+      label: string
+      device: DeviceInfo
+      holder: DeviceLeaseHolder
+      busyData: { watched: boolean; activeTurn: boolean; kind: DeviceInfo['kind'] }
+      expectSnippet: string
+    }> = [
+      {
+        label: 'running session on emulator',
+        device: { ...EMULATOR, sessionId: 'sess-run' },
+        holder: {
+          sessionId: 'sess-run',
+          title: 'Active Build',
+          status: 'running',
+          running: true,
+          showing: false,
+          ended: false,
+        },
+        busyData: { watched: false, activeTurn: false, kind: 'emulator' },
+        expectSnippet: 'session "Active Build" (id: sess-run, status: running)',
+      },
+      {
+        label: 'viewed idle session on emulator',
+        device: { ...EMULATOR, sessionId: 'sess-viewed' },
+        holder: {
+          sessionId: 'sess-viewed',
+          title: 'Inspect Screen',
+          status: 'ready',
+          running: false,
+          showing: true,
+          ended: false,
+        },
+        busyData: { watched: false, activeTurn: false, kind: 'emulator' },
+        expectSnippet:
+          'session "Inspect Screen" (id: sess-viewed, status: ready, currently viewed)',
+      },
+      {
+        label: 'stream-watched idle session on emulator',
+        device: { ...EMULATOR, sessionId: 'sess-stream' },
+        holder: {
+          sessionId: 'sess-stream',
+          title: 'Stream Watcher',
+          status: 'ready',
+          running: false,
+          showing: false,
+          ended: false,
+        },
+        busyData: { watched: true, activeTurn: false, kind: 'emulator' },
+        expectSnippet:
+          'session "Stream Watcher" (id: sess-stream, status: ready, currently viewed)',
+      },
+      {
+        label: 'physical phone held by idle closed session',
+        device: { ...PHYSICAL_PHONE, sessionId: 'sess-phone' },
+        holder: {
+          sessionId: 'sess-phone',
+          title: 'iPhone QA',
+          status: 'closed',
+          running: false,
+          showing: false,
+          ended: false,
+        },
+        busyData: { watched: false, activeTurn: false, kind: 'physical' },
+        expectSnippet:
+          'Physical device is in use by session "iPhone QA" (id: sess-phone, status: closed)',
+      },
+    ]
+
+    for (const scenario of cases) {
+      const openCalls: DeviceCall[] = []
+      const tools = new DeviceTools({
+        call: vi.fn(async (call: DeviceCall): Promise<DeviceCallAnswer> => {
+          if (call.kind === 'list') {
+            return { result: { text: 'list', value: { devices: [scenario.device] } } }
+          }
+          if (call.kind === 'open') {
+            openCalls.push(call)
+            return {
+              error: {
+                code: 'busy',
+                message: 'Another session is using this device',
+                data: { sessionId: scenario.holder.sessionId, ...scenario.busyData },
+              },
+            }
+          }
+          return { result: { text: 'ok' } }
+        }),
+        sessionOf: (sid) => sid,
+        agentName: () => 'Claude Code',
+        projectOf: () => '/repo/app',
+        ask: vi.fn(async (): Promise<DeviceAccessAnswer> => 'session'),
+        alwaysAllowed: () => true,
+        allowAlways: () => {},
+        inspectHolder: () => scenario.holder,
+      })
+
+      const res = await tools.call({ sessionId: 'sess-new', project: '/repo/app' }, 'device_open', {
+        deviceId: scenario.device.id,
+      })
+      expect(res.isError, scenario.label).toBe(true)
+      expect(openCalls, scenario.label).toHaveLength(1)
+      expect(textOf(res), scenario.label).toContain(scenario.expectSnippet)
+      expect(res.structuredContent, scenario.label).toMatchObject({
+        code: 'busy',
+        sessionId: scenario.holder.sessionId,
+        holder: {
+          sessionId: scenario.holder.sessionId,
+          title: scenario.holder.title,
+          status: scenario.holder.status,
+        },
+      })
+    }
+  })
+
+  it('reclaims an orphan ended lease even on a physical device once access is allowed', async () => {
+    const openCalls: DeviceCall[] = []
+    let holderId: string | null = 'sess-deleted'
+    const tools = new DeviceTools({
+      call: vi.fn(async (call: DeviceCall): Promise<DeviceCallAnswer> => {
+        if (call.kind === 'list') {
+          return {
+            result: {
+              text: 'list',
+              value: { devices: [{ ...PHYSICAL_PHONE, sessionId: holderId }] },
+            },
+          }
+        }
+        if (call.kind === 'open') {
+          openCalls.push(call)
+          if (call.reclaimFrom?.reason === 'ended' && call.reclaimFrom.sessionId === holderId) {
+            holderId = call.sessionId
+            return {
+              result: {
+                text: `Opened ${PHYSICAL_PHONE.name} (${PHYSICAL_PHONE.id}).`,
+                value: {
+                  device: { ...PHYSICAL_PHONE, sessionId: call.sessionId },
+                  reclaimedFrom: 'sess-deleted',
+                  reclaimReason: 'ended',
+                },
+              },
+            }
+          }
+          return {
+            error: {
+              code: 'busy',
+              message: 'Another session is using this device',
+              data: {
+                sessionId: holderId,
+                watched: false,
+                activeTurn: false,
+                kind: 'physical',
+              },
+            },
+          }
+        }
+        return { result: { text: 'ok' } }
+      }),
+      sessionOf: (sid) => sid,
+      agentName: () => 'Claude Code',
+      projectOf: () => '/repo/app',
+      ask: vi.fn(async (): Promise<DeviceAccessAnswer> => 'session'),
+      alwaysAllowed: () => true,
+      allowAlways: () => {},
+      inspectHolder: () => ({
+        sessionId: 'sess-deleted',
+        title: null,
+        status: 'missing',
+        running: false,
+        showing: false,
+        ended: true,
+      }),
+    })
+
+    const res = await tools.call({ sessionId: 'sess-new', project: '/repo/app' }, 'device_open', {
+      deviceId: PHYSICAL_PHONE.id,
+    })
+    expect(res.isError).toBeUndefined()
+    expect(openCalls).toHaveLength(2)
+    expect(openCalls[1]).toMatchObject({
+      reclaimFrom: { sessionId: 'sess-deleted', reason: 'ended' },
+    })
+    expect(textOf(res)).toContain(
+      'Reclaimed from missing session (id: sess-deleted, status: missing).',
+    )
   })
 })

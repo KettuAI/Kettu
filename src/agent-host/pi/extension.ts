@@ -643,7 +643,9 @@ export default function kettu(pi) {
       if (held.scope && !held.scopeSent) {
         held.scopeSent = true
         const scoped = Array.isArray(ctx.scopedModels) ? ctx.scopedModels : []
-        const models = scoped.map((entry) => entry.model.provider + '/' + entry.model.id)
+        const models = scoped
+          .filter((entry) => entry?.model?.provider && entry?.model?.id)
+          .map((entry) => entry.model.provider + '/' + entry.model.id)
         try {
           ctx.ui.setStatus(${JSON.stringify(SCOPE_STATUS)}, JSON.stringify({ models }))
         } catch (error) {

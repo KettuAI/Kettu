@@ -4,7 +4,7 @@ name: CNB Mirror
 # 同时每小时自动巡检 KettuAI/android 最新正式版并以独立标签 `android-v<ver>`（绝不影响桌面端 latest）同步至 CNB。
 on:
   release:
-    types: [published]
+    types: [published, released]
   schedule:
     - cron: '15 * * * *'
   workflow_dispatch:
@@ -40,7 +40,7 @@ concurrency:
 jobs:
   release:
     name: Release assets
-    if: ${{ vars.CNB_REPO != '' && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.target != 'android')) }}
+    if: ${{ vars.CNB_REPO != '' && ((github.event_name == 'release' && !github.event.release.prerelease) || (github.event_name == 'workflow_dispatch' && inputs.target != 'android')) }}
     runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
     steps:
       - name: Check credentials
@@ -123,7 +123,7 @@ jobs:
 
   docker:
     name: Docker image
-    if: ${{ vars.CNB_REPO != '' && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.target != 'android')) }}
+    if: ${{ vars.CNB_REPO != '' && ((github.event_name == 'release' && !github.event.release.prerelease) || (github.event_name == 'workflow_dispatch' && inputs.target != 'android')) }}
     runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
     permissions:
       contents: read

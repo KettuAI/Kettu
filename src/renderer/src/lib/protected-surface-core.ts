@@ -59,6 +59,23 @@ export interface ClippedSlotGeometry {
   visible: boolean
 }
 
+export interface ElevatedSlotSyncInput {
+  slotRect: RectBox
+  measuredHeight: number
+  lastSpacerHeight: string
+  /** Applies the updated CSS height to the flow spacer and returns the refreshed slot rect. */
+  applySpacerHeight: (heightPx: string) => RectBox
+  clips: readonly RectBox[]
+  viewport: { width: number; height: number }
+  occlusions?: readonly RectBox[]
+}
+
+export interface ElevatedSlotSyncResult {
+  spacerHeight: string
+  visibleRect: RectBox | null
+  geometry: ClippedSlotGeometry
+}
+
 function normalizedDirPrefix(pathname: string): string {
   const slash = pathname.lastIndexOf('/')
   return slash >= 0 ? pathname.slice(0, slash + 1) : '/'
@@ -517,6 +534,62 @@ export function computeClippedViewportRect(
       : 'none',
     visible: true,
   }
+}
+
+/**
+ * Reconciles an elevated inline surface's flow spacer and clipped viewport geometry.
+ * Always writes measured spacer height changes before checking visibility and re-reads the slot
+ * rect afterward so shrinking a tall card while scrolled to the bottom clamps the scroller and
+ * brings the slot back into view instead of deadlocking on a stale off-screen rect with an
+ * oversized blank spacer.
+ */
+export function reconcileElevatedSlotGeometry({
+  slotRect,
+  measuredHeight,
+  lastSpacerHeight,
+  applySpacerHeight,
+  clips,
+  viewport,
+  occlusions = [],
+}: ElevatedSlotSyncInput): ElevatedSlotSyncResult {
+  let effectiveRect = slotRect
+  let spacerHeight = lastSpacerHeight
+  if (measuredHeight > 0) {
+    const nextSpacerHeight = `${measuredHeight}px`
+    if (lastSpacerHeight !== nextSpacerHeight) {
+      spacerHeight = nextSpacerHeight
+      effectiveRect = applySpacerHeight(nextSpacerHeight)
+    }
+  }
+  if (effectiveRect.width <= 0) {
+    return {
+      spacerHeight,
+      visibleRect: null,
+      geometry: {
+        left: effectiveRect.left,
+        top: effectiveRect.top,
+        width: effectiveRect.width,
+        height: effectiveRect.height,
+        clipPath: 'inset(100%)',
+        visible: false,
+      },
+    }
+  }
+  const height = measuredHeight > 0 ? measuredHeight : effectiveRect.height
+  const nextRect: RectBox =
+    height !== effectiveRect.height
+      ? {
+          left: effectiveRect.left,
+          top: effectiveRect.top,
+          right: effectiveRect.right,
+          bottom: effectiveRect.top + height,
+          width: effectiveRect.width,
+          height,
+        }
+      : effectiveRect
+  const visibleRect = resolveClippedVisibleRect(nextRect, clips, viewport, occlusions)
+  const geometry = computeClippedViewportRect(nextRect, clips, viewport, occlusions)
+  return { spacerHeight, visibleRect, geometry }
 }
 
 // Controlled Top Layer tiers enforce: Protected Modal > Modal > Toaster > Popover/Menu > ElevatedInlineSurface.

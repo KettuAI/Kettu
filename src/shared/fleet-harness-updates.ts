@@ -906,7 +906,7 @@ export function deriveFleetCombinedView(
   let overallPhase: FleetOverallPhase = 'idle'
   if (clients.overallPhase === 'checking') {
     overallPhase = 'checking'
-  } else if (totalAttention > 0) {
+  } else if (totalAttention > 0 || clients.overallPhase === 'attention') {
     overallPhase = 'attention'
   } else if (clients.overallPhase === 'self_ready' && !harnesses.hasInstallingOrQueued) {
     overallPhase = 'self_ready'

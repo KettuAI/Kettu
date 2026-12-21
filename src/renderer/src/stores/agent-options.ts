@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type { AgentOptions, SessionSummary } from '@shared/agent-host'
-import { modeOptionIdFor } from '@shared/permission-modes'
+import { CODEX_COLLABORATION_OPTION_ID, modeOptionIdFor } from '@shared/permission-modes'
 import type { AgentId } from '@shared/thread'
 import { host, hostAt } from '@renderer/lib/host'
 
@@ -222,7 +222,7 @@ export function clearModePick(hostId: string | null, agentId: AgentId): void {
   useAgentOptionsStore.setState((s) => {
     const picks = s.picks[key]
     if (!picks) return s
-    const modeIds = new Set<string>(['__mode'])
+    const modeIds = new Set<string>(['__mode', CODEX_COLLABORATION_OPTION_ID])
     const canonical = modeOptionIdFor(agentId)
     if (canonical !== null) modeIds.add(canonical)
     for (const option of optionsOn(s, hostId)[agentId]?.config ?? []) {

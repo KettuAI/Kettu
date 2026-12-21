@@ -1,5 +1,8 @@
-// Shared async action guards, keyed single-flight deduplication, and one-shot confirm guards for
-// Settings > Archived rows, archived project cards, bulk restore, and delete confirmation.
+// Shared async action guards, keyed single-flight deduplication, one-shot confirm guards, and
+// delete confirmation view-state derivation for Settings > Archived rows, archived project cards,
+// bulk restore, and delete confirmation.
+
+import { isBotWorkSession, type BotSessionRef, type BotView } from './bots'
 
 /** Async or sync callback accepted by archived row and project card action triggers. */
 export type ArchivedAsyncAction = () => Promise<void> | void
@@ -168,5 +171,121 @@ export function createConfirmOnceGuard<T extends object>(): ConfirmOnceGuard<T> 
     reset: () => {
       claimed = null
     },
+  }
+}
+
+export interface ArchivedDeleteDialogTarget {
+  summary: {
+    origin?: string
+    bot?: BotSessionRef | null
+  }
+  title: string
+  subSessionCount: number
+}
+
+export interface ArchivedDeleteOwningBot<TLive extends { name: string } = BotView> {
+  botId: string
+  name: string
+  live: TLive | undefined
+}
+
+export type ArchivedDeleteDialogDescription =
+  | { kind: 'one' }
+  | { kind: 'oneWithSubs'; count: number }
+  | { kind: 'oneBotWork'; bot: string }
+  | { kind: 'many' }
+  | { kind: 'manyBotWorkSingleBot'; bot: string }
+  | { kind: 'manyBotWorkMixed'; count: number; botNames: string[] }
+
+export interface ArchivedDeleteDialogState<
+  TEntry extends ArchivedDeleteDialogTarget = ArchivedDeleteDialogTarget,
+  TLive extends { name: string } = BotView,
+> {
+  first: TEntry | null
+  several: boolean
+  subTotal: number
+  botWorkEntries: TEntry[]
+  owningBots: ArchivedDeleteOwningBot<TLive>[]
+  liveOwningBots: (ArchivedDeleteOwningBot<TLive> & { live: TLive })[]
+  singleBotWork: boolean
+  singleBotName: string
+  description: ArchivedDeleteDialogDescription
+}
+
+/** Resolves a Bot's display name from live store state, falling back to snapshot metadata. */
+export function resolveArchivedBotName(
+  bot: BotSessionRef,
+  live: { name: string } | undefined,
+): string {
+  return live?.name ?? bot.botName ?? (bot.botHandle ? `@${bot.botHandle}` : 'Bot')
+}
+
+/**
+ * Derives display metadata for Settings > Archived's delete confirmation dialog from `shown`.
+ * Safely handles an empty `shown` array while the dialog is closed/unopened so callers never
+ * dereference `shown[0]` before targets exist.
+ */
+export function resolveDeleteArchivedDialogState<
+  TEntry extends ArchivedDeleteDialogTarget,
+  TLive extends { name: string } = BotView,
+>(
+  shown: readonly TEntry[],
+  botsById: Readonly<Record<string, TLive | undefined>>,
+): ArchivedDeleteDialogState<TEntry, TLive> {
+  const first = shown[0] ?? null
+  const several = shown.length > 1
+  const subTotal = shown.reduce((sum, entry) => sum + entry.subSessionCount, 0)
+  const botWorkEntries = shown.filter((entry) => isBotWorkSession(entry.summary))
+
+  const owningBots: ArchivedDeleteOwningBot<TLive>[] = []
+  const seen = new Set<string>()
+  for (const entry of botWorkEntries) {
+    const bot = entry.summary.bot
+    if (!bot) continue
+    const key = bot.botId || bot.botHandle || bot.botName || 'bot'
+    if (seen.has(key)) continue
+    seen.add(key)
+    const live = bot.botId ? botsById[bot.botId] : undefined
+    owningBots.push({ botId: bot.botId, name: resolveArchivedBotName(bot, live), live })
+  }
+
+  const liveOwningBots = owningBots.filter(
+    (item): item is ArchivedDeleteOwningBot<TLive> & { live: TLive } => item.live !== undefined,
+  )
+
+  const singleBotWork = shown.length === 1 && first !== null && isBotWorkSession(first.summary)
+  const singleBotName = owningBots[0]?.name ?? 'Bot'
+
+  let description: ArchivedDeleteDialogDescription
+  if (several) {
+    if (botWorkEntries.length === 0) {
+      description = { kind: 'many' }
+    } else if (botWorkEntries.length === shown.length && owningBots.length === 1) {
+      description = { kind: 'manyBotWorkSingleBot', bot: owningBots[0]!.name }
+    } else {
+      description = {
+        kind: 'manyBotWorkMixed',
+        count: botWorkEntries.length,
+        botNames: owningBots.map((item) => item.name),
+      }
+    }
+  } else if (singleBotWork) {
+    description = { kind: 'oneBotWork', bot: singleBotName }
+  } else if (subTotal > 0) {
+    description = { kind: 'oneWithSubs', count: subTotal }
+  } else {
+    description = { kind: 'one' }
+  }
+
+  return {
+    first,
+    several,
+    subTotal,
+    botWorkEntries,
+    owningBots,
+    liveOwningBots,
+    singleBotWork,
+    singleBotName,
+    description,
   }
 }

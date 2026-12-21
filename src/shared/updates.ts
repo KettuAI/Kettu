@@ -407,6 +407,243 @@ export function restartWaitsFor(session: BusySession): boolean {
   return session.turnStartedAt !== null || (session.background?.subagents.length ?? 0) > 0
 }
 
+/**
+ * Whether this client device is allowed to answer a remote host's pending confirmation prompt.
+ * When both `selfDeviceId` and `confirmation.initiator.deviceId` are known, they must match so
+ * another paired device never renders action buttons that HostAdmin will reject as `forbidden`.
+ */
+export function canAnswerUpdateConfirmation(
+  confirmation: UpdateConfirmationRequest | null | undefined,
+  selfDeviceId?: string | null,
+): boolean {
+  if (!confirmation || confirmation.initiator.kind !== 'remote') return false
+  if (selfDeviceId && confirmation.initiator.deviceId) {
+    return confirmation.initiator.deviceId === selfDeviceId
+  }
+  return true
+}
+
+/** Whether a remote host's live state satisfies the user's requested confirmation action. */
+export function isConfirmationOutcomeSatisfied(
+  action: UpdateConfirmationAction,
+  status: UpdateStatus | null | undefined,
+  hasActiveRestartOrCompleted: boolean,
+): boolean {
+  if (action === 'now') {
+    return (
+      hasActiveRestartOrCompleted ||
+      status?.phase === 'restarting' ||
+      status?.phase === 'awaiting_host_confirmation' ||
+      (status?.phase === 'accepted' && !status.confirmation)
+    )
+  }
+  if (action === 'whenIdle') {
+    return (
+      hasActiveRestartOrCompleted ||
+      status?.phase === 'waiting_for_idle' ||
+      (status?.restartWhenIdle ?? null) !== null ||
+      status?.phase === 'restarting' ||
+      status?.phase === 'awaiting_host_confirmation'
+    )
+  }
+  return (
+    !hasActiveRestartOrCompleted &&
+    status !== undefined &&
+    status !== null &&
+    !status.confirmation &&
+    status.phase !== 'waiting_for_idle' &&
+    status.restartWhenIdle === null &&
+    status.phase !== 'restarting' &&
+    status.phase !== 'awaiting_host_confirmation'
+  )
+}
+
+export type UpdateDialogWaitUnavailableReason =
+  | 'host_unsupported'
+  | 'unsaved_files'
+  | 'background_terminals'
+  | 'probe_incomplete'
+  | 'other_initiator'
+
+export type UpdateRestartErrorCode =
+  | 'confirmation_required'
+  | 'confirmation_other_initiator'
+  | 'when_idle_unsupported'
+  | 'when_idle_disallowed'
+  | 'unsaved_files_confirmation_required'
+  | 'confirmation_timeout'
+  | 'confirmation_not_applied'
+  | 'restart_failed'
+
+/** Typed error emitted when a remote/web update restart or timing confirmation cannot complete. */
+export class UpdateRestartError extends Error {
+  constructor(
+    readonly code: UpdateRestartErrorCode,
+    message: string,
+  ) {
+    super(message)
+    this.name = 'UpdateRestartError'
+  }
+}
+
+export function isUpdateRestartError(
+  error: unknown,
+  code?: UpdateRestartErrorCode,
+): error is UpdateRestartError {
+  if (!(error instanceof UpdateRestartError)) return false
+  return code === undefined || error.code === code
+}
+
+export interface UpdateDialogTimingInput {
+  isWeb: boolean
+  work: {
+    sessions: readonly BusySession[]
+    terminals: readonly BusyTerminal[]
+    systemdCgroupKill?: boolean
+  } | null
+  status: Pick<UpdateStatus, 'phase' | 'confirmation' | 'restartWhenIdle'> | null
+  /** Whether the connected remote host advertises `HostInfo.remoteUpdateFlow`. */
+  hostSupportsConfirm: boolean | null
+  /** This web client's paired device id, when known. */
+  selfDeviceId?: string | null
+}
+
+export interface UpdateDialogTimingState {
+  waiting: boolean
+  busy: boolean
+  waitable: boolean
+  notWaited: boolean
+  hasCgroupKillWarning: boolean
+  ownsConfirmation: boolean
+  blockedByOtherInitiator: boolean
+  otherInitiatorName: string | null
+  unsavedFiles: number
+  probeIncomplete: boolean
+  waitUnavailableReason: UpdateDialogWaitUnavailableReason | null
+  useConfirmedRestart: boolean
+}
+
+/**
+ * Derives UpdateDialog timing actions and pre-action notices for both Desktop and Web clients.
+ * Desktop preserves local quit-flow behavior; Web aligns choices with host capabilities and any
+ * active host timing confirmation (`awaiting_confirmation`).
+ */
+export function deriveUpdateDialogTiming(input: UpdateDialogTimingInput): UpdateDialogTimingState {
+  const { isWeb, work, status, hostSupportsConfirm, selfDeviceId } = input
+  const sessions = work?.sessions ?? []
+  const terminals = work?.terminals ?? []
+  const waiting = (status?.restartWhenIdle ?? null) !== null
+  const workHasBackgroundTerminals = terminals.some((terminal) => terminal.background)
+  const workBusy = sessions.length + terminals.length > 0
+  const workWaitable = !workHasBackgroundTerminals && sessions.some(restartWaitsFor)
+
+  if (!isWeb) {
+    const notWaited = terminals.length > 0 || sessions.some((session) => !restartWaitsFor(session))
+    return {
+      waiting,
+      busy: workBusy,
+      waitable: workWaitable,
+      notWaited,
+      hasCgroupKillWarning: Boolean(work?.systemdCgroupKill && workHasBackgroundTerminals),
+      ownsConfirmation: false,
+      blockedByOtherInitiator: false,
+      otherInitiatorName: null,
+      unsavedFiles: 0,
+      probeIncomplete: false,
+      waitUnavailableReason: null,
+      useConfirmedRestart: workBusy || waiting,
+    }
+  }
+
+  const confirmation =
+    status?.phase === 'awaiting_confirmation' ? (status.confirmation ?? null) : null
+  const ownsConfirmation = Boolean(
+    confirmation && canAnswerUpdateConfirmation(confirmation, selfDeviceId),
+  )
+  const blockedByOtherInitiator = Boolean(confirmation && !ownsConfirmation)
+  const otherInitiatorName =
+    blockedByOtherInitiator && confirmation?.initiator.kind === 'remote'
+      ? confirmation.initiator.deviceName?.trim() || null
+      : null
+
+  const confirmationBusy = confirmation?.busy ?? null
+  const unsavedFiles = ownsConfirmation ? (confirmationBusy?.unsavedFiles ?? 0) : 0
+  const probeIncomplete = ownsConfirmation && confirmationBusy?.probeIncomplete === true
+  const confBackgroundTerminals = ownsConfirmation
+    ? (confirmationBusy?.backgroundTerminals ?? 0)
+    : 0
+  const hasBackgroundTerminals = workHasBackgroundTerminals || confBackgroundTerminals > 0
+  const hasCgroupKillWarning = Boolean(
+    (work?.systemdCgroupKill || (ownsConfirmation && confirmationBusy?.systemdCgroupKill)) &&
+    hasBackgroundTerminals,
+  )
+  const confirmationHasBusy = Boolean(
+    ownsConfirmation &&
+    confirmationBusy &&
+    (confirmationBusy.sessions > 0 ||
+      confirmationBusy.terminals > 0 ||
+      confirmationBusy.unsavedFiles > 0 ||
+      confirmationBusy.probeIncomplete === true),
+  )
+  const busy = workBusy || confirmationHasBusy
+
+  let waitable = false
+  let waitUnavailableReason: UpdateDialogWaitUnavailableReason | null = null
+
+  if (!waiting) {
+    if (ownsConfirmation && confirmation) {
+      if (confirmation.choices.includes('whenIdle')) {
+        waitable = true
+      } else if (unsavedFiles > 0) {
+        waitUnavailableReason = 'unsaved_files'
+      } else if (probeIncomplete) {
+        waitUnavailableReason = 'probe_incomplete'
+      } else if (confBackgroundTerminals > 0 && !workHasBackgroundTerminals) {
+        waitUnavailableReason = 'background_terminals'
+      }
+    } else if (blockedByOtherInitiator) {
+      waitUnavailableReason = 'other_initiator'
+      if (hostSupportsConfirm !== false) {
+        waitable = workWaitable
+      }
+    } else if (workWaitable) {
+      if (hostSupportsConfirm === false) {
+        waitable = false
+        waitUnavailableReason = 'host_unsupported'
+      } else {
+        waitable = true
+      }
+    }
+  }
+
+  const nonWaitableSessions = sessions.some((session) => !restartWaitsFor(session))
+  const confNonWaitableSessions = Boolean(
+    ownsConfirmation &&
+    confirmationBusy &&
+    confirmationBusy.sessions > confirmationBusy.waitableSessions,
+  )
+  const notWaited =
+    terminals.length > 0 ||
+    nonWaitableSessions ||
+    confNonWaitableSessions ||
+    Boolean(ownsConfirmation && (confirmationBusy?.terminals ?? 0) > 0)
+
+  return {
+    waiting,
+    busy,
+    waitable,
+    notWaited,
+    hasCgroupKillWarning,
+    ownsConfirmation,
+    blockedByOtherInitiator,
+    otherInitiatorName,
+    unsavedFiles,
+    probeIncomplete,
+    waitUnavailableReason,
+    useConfirmedRestart: busy || waiting || ownsConfirmation,
+  }
+}
+
 export interface ReleaseNotes {
   /** Normalized semver version without a leading `v`, e.g. `0.1.35`. */
   version: string

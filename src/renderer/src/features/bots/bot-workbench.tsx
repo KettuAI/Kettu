@@ -49,6 +49,7 @@ import {
   isBotPrivate,
   resolveBotEmptyPermissionMode,
   type BotChat,
+  type BotStatus,
   type BotView,
 } from '@shared/bots'
 import { saveBotChatRename } from '@shared/bot-chat-rename'
@@ -119,7 +120,6 @@ import {
   prepareBotChatFor,
   useBotPreparedOpening,
 } from './bot-prepared'
-import { agentNeed } from '@renderer/features/session/new-session/start-options'
 import { useStartConfig } from '@renderer/features/session/new-session/use-start-config'
 import {
   ColumnScroller,
@@ -145,6 +145,8 @@ import { isMod, isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { resolveAgentSourceStatus } from '@shared/agent-availability'
+import { hostProviderStateOf, useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { loadBotCommands, useBotCommands } from '@renderer/stores/bot-commands'
 import { loadKettuCommands, useKettuCommands } from '@renderer/stores/kettu-commands'
@@ -220,7 +222,7 @@ import { BotMemoryDocPage } from './bot-memory-doc'
 import { useBotChannels } from './bot-page-model'
 import { BotProfileColumn } from './bot-panel'
 import { BotColumnResizer } from './bot-panel-resizer'
-import { useBotColumnCounts } from './bot-task-extras'
+import { useBotColumnCounts, useBotOpenChatSummaries } from './bot-task-extras'
 import { BotWorkRecord } from './bot-work-record'
 import { BotLockedComposer, BotStateBanner } from './bot-state-banner'
 import { ChannelMark } from './channel-mark'
@@ -988,6 +990,12 @@ export function BotTopBar({
 }) {
   const { t } = useTranslation('bots')
   const newChat = useNewChat(bot.id)
+  const waitingChats = useBotOpenChatSummaries(bot)
+  const avatarStatus: BotStatus = bot.paused
+    ? 'paused'
+    : Object.keys(waitingChats).length > 0
+      ? 'needs_you'
+      : bot.status
 
   const toggleSettings = () => {
     guardMainNavigation(() => {
@@ -1018,7 +1026,7 @@ export function BotTopBar({
             name={bot.name}
             botId={bot.id}
             size={22}
-            status={bot.status}
+            status={avatarStatus}
           />
           <h1 className="kbw-ident__name">{bot.name}</h1>
           {isBotPrivate(bot) && (
@@ -1272,7 +1280,7 @@ function useChatStates(bot: BotView, chats: readonly BotChat[]): Record<string, 
           summary?.status === 'running' ||
           summary?.status === 'starting' ||
           summary?.status === 'awaiting_permission',
-        waiting: (summary?.permissionCount ?? 0) > 0,
+        waiting: summary?.status === 'awaiting_permission' || (summary?.permissionCount ?? 0) > 0,
         unread: summary?.attention === 'unread',
         waitingTitle: null,
         working: 0,
@@ -2263,7 +2271,10 @@ export function BotEmptyComposer({
   const { attachments, artifacts, editor } = box
   const agentsRead = useAgentsStore((s) => hostId !== null || s.loaded)
   const agentStatus = useAgentsStore((s) => agentsOn(s, hostId).byId[start.agentId])
-  const agentSignIn = !!agentStatus && agentNeed(agentStatus) === 'sign-in'
+  const hostProviders = useAgentProvidersStore((s) => hostProviderStateOf(s.byHost, hostId))
+  const agentSourceStatus = agentStatus
+    ? resolveAgentSourceStatus(agentStatus, hostProviders)
+    : 'ready'
   const agentUnusable =
     !!agentStatus &&
     (agentStatus.disabled ||
@@ -2272,7 +2283,9 @@ export function BotEmptyComposer({
       agentStatus.state === 'node-outdated')
   const hasProviderModel =
     typeof start.model === 'string' && decodeProviderModelChoice(start.model) !== null
-  const agentNeedsOfficialSignIn = agentSignIn && !hasProviderModel
+  const agentNeedsOfficialSignIn =
+    agentSourceStatus === 'no_model_source' ||
+    (agentSourceStatus === 'needs_sign_in' && !hasProviderModel)
   const chatLevel = botChatLevel(bot, shownChat)
   const canPrepare =
     !offline &&
@@ -2346,7 +2359,7 @@ export function BotEmptyComposer({
     [kettuCommands, botCommands.commands],
   )
   const commandsNote: SlashNote | null =
-    offline || bot.paused || agentSignIn
+    offline || bot.paused || agentNeedsOfficialSignIn
       ? null
       : (botCommands.loading || preparedOpening) && !botCommands.loaded
         ? 'loading'

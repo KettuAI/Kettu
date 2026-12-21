@@ -123,10 +123,12 @@ export const HOST_SETTING_KEYS = {
     'sessionTitleConstraints',
     'thinkingTranslationModel',
     'scratchRoot',
+    'scratchSessionSubdirs',
   ],
   agents: 'all',
   addedAgents: 'all',
   disabledAgents: 'all',
+  agentOrder: 'all',
   proxy: 'all',
   agentProxies: 'all',
   terminal: ['shellPath'],
@@ -214,8 +216,10 @@ export interface HostSettingsPart {
     sessionTitleConstraints?: SettingsFile['general']['sessionTitleConstraints']
     /** Dedicated model override for thinking translations; absent from older hosts, which follow lightModel. */
     thinkingTranslationModel?: SettingsFile['general']['thinkingTranslationModel']
-    /** 无项目（Scratch）会话默认根目录；旧版主机缺省时按默认目录处理。 */
+    /** Custom default root directory for no-project sessions; absent from older hosts (defaults to null). */
     scratchRoot?: SettingsFile['general']['scratchRoot']
+    /** Whether new no-project sessions create isolated `scratch-*` subfolders under a custom root; absent from older hosts (defaults to true). */
+    scratchSessionSubdirs?: SettingsFile['general']['scratchSessionSubdirs']
     /** Whether to auto-resume interrupted sessions after an update restart; absent from older hosts. */
     autoResumeAfterUpdate?: SettingsFile['general']['autoResumeAfterUpdate']
     /** 遇限额时自动切换至同 Harness 同模型就绪备用账号；旧版主机缺省时关闭。 */
@@ -228,6 +232,8 @@ export interface HostSettingsPart {
   agents: SettingsFile['agents']
   addedAgents: SettingsFile['addedAgents']
   disabledAgents: SettingsFile['disabledAgents']
+  /** User-defined display order of agents on this host; absent from older hosts (defaults to []). */
+  agentOrder?: SettingsFile['agentOrder']
   proxy: SettingsFile['proxy']
   /** Per-agent proxy overrides; absent from older hosts, which follow global. */
   agentProxies?: SettingsFile['agentProxies']
@@ -692,6 +698,8 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
           hostGeneral.scratchRoot !== undefined
             ? hostGeneral.scratchRoot
             : DEFAULT_SETTINGS.general.scratchRoot,
+        scratchSessionSubdirs:
+          hostGeneral.scratchSessionSubdirs ?? DEFAULT_SETTINGS.general.scratchSessionSubdirs,
       }
       continue
     }

@@ -1,8 +1,15 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { PluginResource } from '@shared/plugins'
+import {
+  ROLE_DESCRIPTION_CHARS,
+  ROLE_SUGGESTION_CHARS,
+  ROLE_TITLE_CHARS,
+  buildRolePreviewMarkdown,
+  roleMarkdownBytes,
+} from '@shared/role-editor-draft'
 import { HostError } from '../errors'
 import { ROLE_FILE_BYTES } from './format'
 import { RolesService } from './service'
@@ -63,6 +70,7 @@ describe('RolesService CRUD & validation', () => {
 
     const updated = await service.save({
       slug: 'code-reviewer',
+      previousSlug: 'code-reviewer',
       title: 'Code Reviewer v2',
       description: 'Updated description',
       suggests: { agent: 'codex' },
@@ -142,7 +150,6 @@ describe('RolesService CRUD & validation', () => {
 
   it('lists plugin roles as read-only and refuses to delete plugin roles', async () => {
     await rm(pluginDir, { recursive: true, force: true })
-    const { mkdir } = await import('node:fs/promises')
     await mkdir(pluginDir, { recursive: true })
     const pluginRoleFile = path.join(pluginDir, 'auditor.md')
     await writeFile(
@@ -181,5 +188,199 @@ describe('RolesService CRUD & validation', () => {
     keptSkills = [{ id: 'sec-scan', name: 'sec-scan', on: true }]
     const resolved = await service.resolve('auditor')
     expect(resolved.instructions).toBe('Check OWASP issues.')
+  })
+
+  it('refuses to overwrite existing role files on create, including case-variant and unreadable files (#7130)', async () => {
+    const service = makeService()
+    await mkdir(service.userDir, { recursive: true })
+
+    // 1. Existing uppercase-cased valid role file: creating lowercase slug must fail and preserve original.
+    const reviewFile = path.join(service.userDir, 'Review.md')
+    await writeFile(reviewFile, '---\nname: Review\n---\n\nORIGINAL\n', 'utf8')
+
+    await expect(
+      service.save({ slug: 'review', title: 'Review', body: 'NEW' }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(await readFile(reviewFile, 'utf8')).toContain('ORIGINAL')
+
+    // Claiming in-place edit on a mismatched case slug must also refuse to clobber Review.md.
+    await expect(
+      service.save({ slug: 'review', previousSlug: 'review', title: 'Review', body: 'NEW' }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(await readFile(reviewFile, 'utf8')).toContain('ORIGINAL')
+
+    // Editing Review.md in place with its exact slug still succeeds.
+    const edited = await service.save({
+      slug: 'Review',
+      previousSlug: 'Review',
+      title: 'Review',
+      body: 'UPDATED',
+    })
+    expect(edited.slug).toBe('Review')
+    expect(edited.body).toBe('UPDATED')
+
+    // Case-only rename Review -> review updates casing and content without losing the file.
+    const caseRenamed = await service.save({
+      slug: 'review',
+      previousSlug: 'Review',
+      title: 'Review',
+      body: 'RENAMED_CASE',
+    })
+    expect(caseRenamed.slug).toBe('review')
+    expect(await readdir(service.userDir)).toEqual(['review.md'])
+    expect(await readFile(path.join(service.userDir, 'review.md'), 'utf8')).toContain(
+      'RENAMED_CASE',
+    )
+
+    // 2. Oversized existing file (> 32 KiB, skipped by listEditable) must be protected on create.
+    const oversizedPath = path.join(service.userDir, 'oversized.md')
+    const oversizedContent = 'a'.repeat(ROLE_FILE_BYTES + 1)
+    await writeFile(oversizedPath, oversizedContent, 'utf8')
+    expect((await service.listEditable()).map((r) => r.slug)).not.toContain('oversized')
+    expect(await service.listOccupiedUserSlugs()).toContain('oversized')
+
+    await expect(
+      service.save({ slug: 'oversized', title: 'Oversized', body: 'NEW' }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(await readFile(oversizedPath, 'utf8')).toBe(oversizedContent)
+
+    // 3. Invalid-YAML existing file (skipped by listEditable) must be protected on create.
+    const invalidYamlPath = path.join(service.userDir, 'broken.md')
+    const invalidYamlContent = '---\nname: [test]\n---\n\nKEEP_ME\n'
+    await writeFile(invalidYamlPath, invalidYamlContent, 'utf8')
+    expect((await service.listEditable()).map((r) => r.slug)).not.toContain('broken')
+    expect(await service.listOccupiedUserSlugs()).toContain('broken')
+
+    await expect(
+      service.save({ slug: 'broken', title: 'Broken', body: 'NEW' }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(await readFile(invalidYamlPath, 'utf8')).toBe(invalidYamlContent)
+
+    // 4. Renaming onto a case-variant existing file must fail and keep both files untouched.
+    await service.save({ slug: 'alpha', title: 'Alpha', body: 'ALPHA_BODY' })
+    await expect(
+      service.save({ slug: 'REVIEW', previousSlug: 'alpha', title: 'Alpha', body: 'ALPHA_BODY' }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(await readFile(path.join(service.userDir, 'alpha.md'), 'utf8')).toContain('ALPHA_BODY')
+    expect(await readFile(path.join(service.userDir, 'review.md'), 'utf8')).toContain(
+      'RENAMED_CASE',
+    )
+
+    // 5. Concurrent creates for the same slug only let one writer succeed.
+    const raceResults = await Promise.allSettled([
+      service.save({ slug: 'race-role', title: 'Race 1', body: 'ONE' }),
+      service.save({ slug: 'race-role', title: 'Race 2', body: 'TWO' }),
+    ])
+    const fulfilled = raceResults.filter((r) => r.status === 'fulfilled')
+    const rejected = raceResults.filter((r) => r.status === 'rejected')
+    expect(fulfilled).toHaveLength(1)
+    expect(rejected).toHaveLength(1)
+  })
+
+  it('rejects overlong role metadata instead of silently truncating and preserves surrogate pairs (#7133)', async () => {
+    const service = makeService()
+
+    const maxTitle = 'a'.repeat(ROLE_TITLE_CHARS)
+    const savedMax = await service.save({ slug: 'title-100', title: maxTitle, body: 'BODY' })
+    expect(savedMax.title).toBe(maxTitle)
+
+    await expect(
+      service.save({ slug: 'title-101', title: 'a'.repeat(ROLE_TITLE_CHARS + 1), body: 'BODY' }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(
+      service.save({ slug: 'title-120', title: 'a'.repeat(120), body: 'BODY' }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+
+    // 99 ASCII chars + 1 emoji = 100 Unicode code points (101 UTF-16 code units): must save intact.
+    const emojiTitle = `${'a'.repeat(ROLE_TITLE_CHARS - 1)}😀`
+    const savedEmoji = await service.save({ slug: 'title-emoji', title: emojiTitle, body: 'BODY' })
+    expect(savedEmoji.title).toBe(emojiTitle)
+    expect(savedEmoji.title.isWellFormed()).toBe(true)
+    const reloaded = (await service.listEditable()).find((r) => r.slug === 'title-emoji')
+    expect(reloaded?.title).toBe(emojiTitle)
+
+    // 100 ASCII chars + 1 emoji = 101 code points: must be rejected.
+    await expect(
+      service.save({
+        slug: 'title-emoji-over',
+        title: `${'a'.repeat(ROLE_TITLE_CHARS)}😀`,
+        body: 'BODY',
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+
+    // Description and suggestion fields also reject over-limit inputs rather than silently truncating.
+    await expect(
+      service.save({
+        slug: 'desc-over',
+        title: 'Desc',
+        description: 'd'.repeat(ROLE_DESCRIPTION_CHARS + 1),
+        body: 'BODY',
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(
+      service.save({
+        slug: 'model-over',
+        title: 'Model',
+        suggests: { model: 'm'.repeat(ROLE_SUGGESTION_CHARS + 1) },
+        body: 'BODY',
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+
+    // Rejected creates must not leave files behind.
+    expect(await readdir(service.userDir)).toEqual(['title-100.md', 'title-emoji.md'])
+  })
+
+  it('matches editor preview YAML byte length with persisted files around the 32 KiB limit (#7134)', async () => {
+    const service = makeService()
+
+    const hashBodyOver = 'x'.repeat(32742)
+    const hashPreviewOver = buildRolePreviewMarkdown({
+      title: 'Review #1',
+      description: '',
+      agent: '',
+      model: '',
+      effort: '',
+      skills: [],
+      mcp: [],
+      instructions: hashBodyOver,
+    })
+    expect(roleMarkdownBytes(hashPreviewOver)).toBe(32770)
+    await expect(
+      service.save({ slug: 'review-hash-over', title: 'Review #1', body: hashBodyOver }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+
+    const hashBodyExact = 'x'.repeat(32740)
+    const hashPreviewExact = buildRolePreviewMarkdown({
+      title: 'Review #1',
+      description: '',
+      agent: '',
+      model: '',
+      effort: '',
+      skills: [],
+      mcp: [],
+      instructions: hashBodyExact,
+    })
+    expect(roleMarkdownBytes(hashPreviewExact)).toBe(ROLE_FILE_BYTES)
+    await service.save({ slug: 'review-hash-exact', title: 'Review #1', body: hashBodyExact })
+    const hashDisk = await readFile(path.join(service.userDir, 'review-hash-exact.md'), 'utf8')
+    expect(hashDisk).toBe(hashPreviewExact)
+    expect(Buffer.byteLength(hashDisk, 'utf8')).toBe(ROLE_FILE_BYTES)
+
+    const colonBody = 'x'.repeat(32742)
+    const colonPreview = buildRolePreviewMarkdown({
+      title: 'Review:1',
+      description: '',
+      agent: '',
+      model: '',
+      effort: '',
+      skills: [],
+      mcp: [],
+      instructions: colonBody,
+    })
+    expect(roleMarkdownBytes(colonPreview)).toBe(32767)
+    await service.save({ slug: 'review-colon', title: 'Review:1', body: colonBody })
+    const colonDisk = await readFile(path.join(service.userDir, 'review-colon.md'), 'utf8')
+    expect(colonDisk).toBe(colonPreview)
+    expect(Buffer.byteLength(colonDisk, 'utf8')).toBe(32767)
   })
 })

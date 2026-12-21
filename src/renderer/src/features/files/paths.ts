@@ -104,9 +104,24 @@ export interface Folder {
 }
 
 const byName = (a: string, b: string) => {
-  const x = nameOf(a).toLowerCase()
-  const y = nameOf(b).toLowerCase()
-  return x < y ? -1 : x > y ? 1 : 0
+  const na = nameOf(a)
+  const nb = nameOf(b)
+  const x = na.toLowerCase()
+  const y = nb.toLowerCase()
+  if (x !== y) return x < y ? -1 : 1
+  if (na !== nb) return na < nb ? -1 : 1
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+function sortUniqueByName(items: string[]): string[] {
+  items.sort(byName)
+  if (items.length <= 1) return items
+  let write = 1
+  for (let read = 1; read < items.length; read++) {
+    if (items[read] !== items[write - 1]) items[write++] = items[read]!
+  }
+  items.length = write
+  return items
 }
 
 /**
@@ -130,6 +145,7 @@ export function indexFolders(
     return entry
   }
   for (const path of paths) {
+    if (path === '') continue
     const slash = path.lastIndexOf('/')
     folder(slash < 0 ? '' : path.slice(0, slash)).files.push(path)
   }
@@ -138,20 +154,23 @@ export function indexFolders(
     if (path === '') continue
     const slash = path.lastIndexOf('/')
     const parent = folder(slash < 0 ? '' : path.slice(0, slash))
-    if (
-      parent.files.includes(path) ||
-      parent.folders.includes(path) ||
-      parent.externalSymlinks?.includes(path)
-    ) {
-      continue
-    }
     parent.externalSymlinks ??= []
     parent.externalSymlinks.push(path)
   }
   for (const entry of index.values()) {
-    entry.folders.sort(byName)
-    entry.files.sort(byName)
-    entry.externalSymlinks?.sort(byName)
+    sortUniqueByName(entry.folders)
+    // Never render a path as both a folder and a file if a concurrent scan/mutation mixed them.
+    if (entry.files.length > 0) {
+      entry.files = sortUniqueByName(entry.files.filter((file) => !index.has(file)))
+    }
+    if (entry.externalSymlinks?.length) {
+      const fileSet = entry.files.length > 0 ? new Set(entry.files) : null
+      const links = sortUniqueByName(
+        entry.externalSymlinks.filter((link) => !index.has(link) && !fileSet?.has(link)),
+      )
+      if (links.length > 0) entry.externalSymlinks = links
+      else delete entry.externalSymlinks
+    }
   }
   return index
 }
@@ -188,9 +207,9 @@ export function ignoredOnly(
 }
 
 /**
- * The index with the insides of folders read one at a time, which the list left empty; a read
- * folder's own folders come in empty until they are read too. Only folders `unread` names take
- * their read.
+ * The index with the insides of folders read one at a time, which the list left empty or partial;
+ * a read folder's own folders come in empty until they are read too. Only folders `unread` names
+ * take their read.
  */
 export function withReads(
   index: ReadonlyMap<string, Folder>,
@@ -199,19 +218,26 @@ export function withReads(
 ): Map<string, Folder> {
   const out = new Map(index)
   // A folder before the folders in it, which its read brings into the index.
-  const ordered = [...reads].sort(([a], [b]) => a.length - b.length)
+  const ordered = [...reads].sort(([a], [b]) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0))
   for (const [folder, read] of ordered) {
     if (!out.has(folder) || !unread(folder)) continue
+    const folders = sortUniqueByName([...read.folders])
+    const folderSet = folders.length > 0 ? new Set(folders) : null
+    const files = sortUniqueByName(
+      folderSet ? read.files.filter((file) => !folderSet.has(file)) : [...read.files],
+    )
+    const fileSet = files.length > 0 ? new Set(files) : null
     const externalSymlinks = read.externalSymlinks?.length
-      ? [...read.externalSymlinks].sort(byName)
+      ? sortUniqueByName(
+          read.externalSymlinks.filter((link) => !folderSet?.has(link) && !fileSet?.has(link)),
+        )
       : undefined
     out.set(folder, {
-      folders: [...read.folders].sort(byName),
-      files: [...read.files].sort(byName),
-      ...(externalSymlinks && { externalSymlinks }),
+      folders,
+      files,
+      ...(externalSymlinks && externalSymlinks.length > 0 && { externalSymlinks }),
     })
-    for (const inner of read.folders)
-      if (!out.has(inner)) out.set(inner, { folders: [], files: [] })
+    for (const inner of folders) if (!out.has(inner)) out.set(inner, { folders: [], files: [] })
   }
   return out
 }
@@ -263,13 +289,14 @@ export function foldersAbove(path: string): string[] {
   return folders
 }
 
-/** 汇总项目内所有已知目录（含文件祖先目录、空目录与被忽略目录），用于 O(1) 判断路径是否为文件夹。 */
+/** Collects all known project folders (file ancestors, empty, ignored, and partial) for O(1) lookup. */
 export function collectKnownFolders(
   paths: readonly string[],
   folders: readonly string[] = [],
   ignored: readonly string[] = [],
   ignoredFolders: readonly string[] = [],
   externalSymlinks: readonly string[] = [],
+  partialFolders: readonly string[] = [],
 ): ReadonlySet<string> {
   const knownFolders = new Set<string>()
   const addWithAncestors = (folder: string): void => {
@@ -285,6 +312,7 @@ export function collectKnownFolders(
   for (const folder of folders) addWithAncestors(folder)
   for (const file of ignored) addWithAncestors(folderOf(file))
   for (const folder of ignoredFolders) addWithAncestors(folder)
+  for (const folder of partialFolders) addWithAncestors(folder)
   // Add only ancestor folders of external symlinks, never the non-expandable links themselves.
   for (const link of externalSymlinks) addWithAncestors(folderOf(link))
   return knownFolders

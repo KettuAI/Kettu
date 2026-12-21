@@ -11,7 +11,7 @@ import { HostChip } from '@renderer/features/session/composer/host-chip'
 import { useHostInfo } from '@renderer/features/session/composer/host-info'
 import { HostMenuLoad } from '@renderer/features/settings/host-load'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
-import { isAway, useOtherHosts } from '@renderer/stores/hosts'
+import { isAway, useActiveWorkspaceNewSessionScope, useOtherHosts } from '@renderer/stores/hosts'
 import { THIS_COMPUTER } from '@renderer/stores/view'
 
 /**
@@ -22,6 +22,7 @@ export function HostMenuContent({
   hostId,
   onChoose,
   disabled = false,
+  allowedHostIds,
   title,
   side = 'top',
   align = 'start',
@@ -30,6 +31,8 @@ export function HostMenuContent({
   hostId: string | null
   onChoose: (hostId: string | null) => void
   disabled?: boolean
+  /** Restricts the host list to these member host ids (null for this computer) when set. */
+  allowedHostIds?: readonly (string | null)[]
   /** Left header label beside CPU and Memory; defaults to the session host header. */
   title?: string
   side?: ComponentProps<typeof DropdownMenuContent>['side']
@@ -38,8 +41,12 @@ export function HostMenuContent({
 }) {
   const { t } = useTranslation('session')
   const { t: ts } = useTranslation('settings')
-  const hosts = useOtherHosts()
+  const allHosts = useOtherHosts()
   const here = useHostInfo(null)
+  const showThisComputer = !allowedHostIds || allowedHostIds.includes(null)
+  const hosts = allowedHostIds
+    ? allHosts.filter((host) => allowedHostIds.includes(host.id))
+    : allHosts
 
   return (
     <DropdownMenuContent
@@ -63,11 +70,13 @@ export function HostMenuContent({
           onChoose(value === THIS_COMPUTER ? null : String(value))
         }}
       >
-        <DropdownMenuRadioItem value={THIS_COMPUTER} check={false}>
-          <HostIcon platform={here.platform} />
-          <span className="k-host-menu__name">{here.name}</span>
-          <HostMenuLoad hostId={null} />
-        </DropdownMenuRadioItem>
+        {showThisComputer && (
+          <DropdownMenuRadioItem value={THIS_COMPUTER} check={false}>
+            <HostIcon platform={here.platform} />
+            <span className="k-host-menu__name">{here.name}</span>
+            <HostMenuLoad hostId={null} />
+          </DropdownMenuRadioItem>
+        )}
         {hosts.map((host) => (
           <DropdownMenuRadioItem
             key={host.id}
@@ -105,6 +114,7 @@ export function HostMenu({
 }) {
   const { t } = useTranslation('session')
   const hosts = useOtherHosts()
+  const workspaceScope = useActiveWorkspaceNewSessionScope()
   const chosen = useHostInfo(hostId)
   const [open, setOpen] = useState(false)
   if (disabled && open) setOpen(false)
@@ -128,7 +138,12 @@ export function HostMenu({
         <HostIcon platform={chosen.platform} className="size-3.5" />
         <span className="kettu-tray-link__text">{chosen.name}</span>
       </DropdownMenuTrigger>
-      <HostMenuContent hostId={hostId} onChoose={onChoose} disabled={disabled} />
+      <HostMenuContent
+        hostId={hostId}
+        onChoose={onChoose}
+        disabled={disabled}
+        allowedHostIds={workspaceScope?.memberHostIds}
+      />
     </DropdownMenu>
   )
 }

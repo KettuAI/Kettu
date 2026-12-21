@@ -276,19 +276,21 @@ export class HostFeed {
         if (followSessions) this.follow(summary)
         return true
       }
-      case 'session.removed':
-        this.sessions.delete(event.sessionId)
-        this.requests.delete(event.sessionId)
+      case 'session.removed': {
+        const hadSession = this.sessions.delete(event.sessionId)
+        const hadRequests = this.requests.delete(event.sessionId)
         this.readAt.delete(event.sessionId)
         this.reading.delete(event.sessionId)
-        return true
+        return hadSession || hadRequests
+      }
       case 'agent.status':
         this.agents.set(event.status.id, event.status)
         return true
-      case 'agent.removed':
-        this.agents.delete(event.agentId)
-        this.options.delete(event.agentId)
-        return true
+      case 'agent.removed': {
+        const hadAgent = this.agents.delete(event.agentId)
+        const hadOptions = this.options.delete(event.agentId)
+        return hadAgent || hadOptions
+      }
       case 'agent.options':
         this.options.set(event.options.agentId, event.options)
         return true

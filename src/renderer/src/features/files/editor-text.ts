@@ -6,6 +6,7 @@ export {
   joinEditorLines,
   lineBreakOf,
   lineChange,
+  preserveEditorLineBreaks,
   sameLineBreaks,
   splitEditorText,
   type LineBreak,

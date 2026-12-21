@@ -2,7 +2,7 @@ import { McpInstalledPage } from './mcp-server-page'
 // A server's listing: what it is and who publishes it, Install or its controls once installed,
 // the facts, what it runs and the values it needs, its links, and a few servers like it.
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   CommandLineIcon,
   Copy01Icon,
@@ -199,9 +199,13 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
   const kept = useSettingsStore((s) => s.settings.marketplace.mcp)
   const catalog = useMarketplaceStore((s) => s.catalog)
   useMarketplaceStore((s) => s.search)
+  useMarketplaceStore((s) => s.rememberedServers[id])
   const loading = useMarketplaceStore((s) => s.catalogLoading || (!s.catalog && !s.catalogError))
   const listing = findListing(scope, id, kept)
   const entry = catalogEntry(scope, id)
+  useEffect(() => {
+    if (entry) useMarketplaceStore.getState().rememberServer(entry)
+  }, [entry, useMarketplaceStore])
   const server = useMatchedServer(id, entry?.spec)
   const installing = useConnectFlow(server?.id ?? id)
   const busy = useInstalling(id)

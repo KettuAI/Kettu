@@ -144,8 +144,8 @@ import { applyLoginItemChange, loginItemStatus } from './login-item'
 import { createLogger } from './log'
 import { parseActionBatch } from './action-records'
 import { clearVerboseRecords, dismissUnexpectedExit, unexpectedExitNotice } from './app-log'
-import { grantedPath, type MediaGrants } from './media'
-import { copyImage, onHostText, revealMedia, saveMediaAs } from './media-actions'
+import type { MediaGrants } from './media'
+import { copyImage, openExternalMedia, revealMedia, saveMediaAs } from './media-actions'
 import { requestQuitByShortcut } from './menu'
 import type { IslandBridge } from './island/bridge'
 import { registerNativePluginIpc, type NativePluginIpcHost } from './native-plugins/ipc'
@@ -156,7 +156,7 @@ import type { QuitFlow } from './quit'
 import type { HostMedia } from './host-media'
 import type { HostSessions } from './host-sessions'
 import {
-  assertSafeScratchRootOnDisk,
+  assertSafeScratchSettingsOnDisk,
   mergeSettings,
   validateSettingsPatch,
 } from './settings-schema'
@@ -836,20 +836,57 @@ export function unsavedGuardNames(value: unknown): string[] | null {
   return names
 }
 
-async function chooseProgram(window: BrowserWindow | null, title: string): Promise<string | null> {
-  const options: Electron.OpenDialogOptions = {
+export interface ChooseProgramOptions {
+  /** Allow Node.js CLI entry scripts (`.cjs`, `.js`, `.mjs`) and an "All Files" fallback filter on Windows. */
+  allowNodeScripts?: boolean
+}
+
+const WINDOWS_PROGRAM_EXTENSIONS = ['exe', 'cmd', 'bat', 'com'] as const
+const WINDOWS_AGENT_PROGRAM_EXTENSIONS = [
+  ...WINDOWS_PROGRAM_EXTENSIONS,
+  'cjs',
+  'js',
+  'mjs',
+] as const
+
+/** Builds open-dialog options for picking a runnable program or Node-based agent CLI script. */
+export function chooseProgramDialogOptions(
+  title: string,
+  platform: Platform = process.platform,
+  options: ChooseProgramOptions = {},
+): Electron.OpenDialogOptions {
+  if (platform !== 'win32') {
+    return {
+      title,
+      properties: ['openFile', 'dontAddToRecent'],
+    }
+  }
+  const extensions = options.allowNodeScripts
+    ? [...WINDOWS_AGENT_PROGRAM_EXTENSIONS]
+    : [...WINDOWS_PROGRAM_EXTENSIONS]
+  const filters: Electron.FileFilter[] = [{ name: t('dialogs.programs'), extensions }]
+  if (options.allowNodeScripts) {
+    filters.push({ name: t('dialogs.allFiles'), extensions: ['*'] })
+  }
+  return {
     title,
     properties: ['openFile', 'dontAddToRecent'],
-    ...(process.platform === 'win32'
-      ? { filters: [{ name: t('dialogs.programs'), extensions: ['exe', 'cmd', 'bat', 'com'] }] }
-      : {}),
+    filters,
   }
+}
+
+async function chooseProgram(
+  window: BrowserWindow | null,
+  title: string,
+  options: ChooseProgramOptions = {},
+): Promise<string | null> {
+  const dialogOptions = chooseProgramDialogOptions(title, process.platform, options)
   const result = window
-    ? await dialog.showOpenDialog(window, options)
-    : await dialog.showOpenDialog(options)
+    ? await dialog.showOpenDialog(window, dialogOptions)
+    : await dialog.showOpenDialog(dialogOptions)
   const [path] = result.filePaths
   if (result.canceled || !path) return null
-  return runnableProgram(path, process.platform)
+  return runnableProgram(path, process.platform, options)
 }
 
 /** `app:get-info`, which a device's `host.info` carries too. */
@@ -1034,10 +1071,10 @@ export function registerIpcHandlers({
   handle('settings:get', 0, () => settings.get())
   handle('settings:update', 1, async (_, patch) => {
     const validated = validateSettingsPatch(patch)
-    mergeSettings(settings.get(), validated)
-    if (typeof validated.general?.scratchRoot === 'string') {
-      await assertSafeScratchRootOnDisk(validated.general.scratchRoot)
-    }
+    const merged = mergeSettings(settings.get(), validated)
+    await assertSafeScratchSettingsOnDisk(merged, validated, {
+      userDataPath: settings.dataPath,
+    })
     if (validated.general?.openAtLogin !== undefined) {
       await applyLoginItemChange(validated.general.openAtLogin, settings)
     }
@@ -1183,7 +1220,9 @@ export function registerIpcHandlers({
 
   handle('dialog:choose-agent-binary', 1, async ({ window }, id) => {
     const harness = harnessId(id)
-    const path = await chooseProgram(window, t('dialogs.chooseAgentProgram'))
+    const path = await chooseProgram(window, t('dialogs.chooseAgentProgram'), {
+      allowNodeScripts: true,
+    })
     if (path) settings.setAgentBinary(harness, path)
     return path
   })
@@ -1357,14 +1396,33 @@ export function registerIpcHandlers({
     if (error) throw new Error(error)
   })
 
+  const wslDistroForHost = (hostId: string): string | null => {
+    if (process.platform !== 'win32') return null
+    const found = (remoteHost.hosts ?? []).find((entry) => entry.id === hostId)
+    return found?.wsl?.distro ?? null
+  }
+  const allowedWslDistros = (): ReadonlySet<string> | undefined => {
+    if (process.platform !== 'win32') return undefined
+    const distros = new Set<string>()
+    for (const entry of remoteHost.hosts ?? []) {
+      if (entry.wsl?.distro) distros.add(entry.wsl.distro.toLowerCase())
+    }
+    return distros.size > 0 ? distros : undefined
+  }
+
   // Revealing selects the item in the file manager and never runs it, unlike shell.openPath.
   handle('shell:show-item', 2, (_, target, withinRoot) => {
-    if (withinRoot !== undefined) return showLocalItem(target, { withinRoot })
+    if (withinRoot !== undefined) {
+      return showLocalItem(target, { withinRoot, allowedWslDistros: allowedWslDistros() })
+    }
     shell.showItemInFolder(absolutePath(target))
   })
   // Opens an existing local regular file in its default app after validating it is not a folder or executable.
   handle('shell:open-file', 2, (_, target, withinRoot) =>
-    openLocalFile(target, withinRoot !== undefined ? { withinRoot } : undefined),
+    openLocalFile(target, {
+      ...(withinRoot !== undefined ? { withinRoot } : {}),
+      allowedWslDistros: allowedWslDistros(),
+    }),
   )
 
   const editors = new Editors({ file: join(app.getPath('userData'), 'editors.json') })
@@ -1379,13 +1437,13 @@ export function registerIpcHandlers({
   handle('media:save-as', 1, ({ window }, source) =>
     saveMediaAs(window, source, mediaGrants, hostMedia),
   )
-  handle('media:reveal', 1, (_, url) => revealMedia(url, mediaGrants, hostMedia))
+  handle('media:reveal', 1, (_, url) =>
+    revealMedia(url, mediaGrants, hostMedia, { wslDistroForHost }),
+  )
 
-  handle('media:open-external', 1, async (_, url) => {
-    if (hostMedia.byUrl(url)) throw new Error(onHostText())
-    const error = await shell.openPath(await grantedPath(url, mediaGrants))
-    if (error) throw new Error(error)
-  })
+  handle('media:open-external', 1, (_, url) =>
+    openExternalMedia(url, mediaGrants, hostMedia, { wslDistroForHost }),
+  )
 
   handle('notifications:test', 0, () => notifyTest(settings.get()))
   handle('notifications:preview-sound', 2, (_, sound, scenario) =>
@@ -2085,7 +2143,7 @@ export function registerIpcHandlers({
     browserViews.allowTab(page, browserTabId(tab), false)
   })
   handle('browser:bounds', 2, (_, id, bounds) =>
-    browserViews.setBounds(sessionId(id), browserBounds(bounds)),
+    browserViews.setBounds(sessionId(id), bounds === null ? null : browserBounds(bounds)),
   )
   // The pane's own controls act for the user, except while the agent has the page: they are held
   // back as a click on it is, and only Take over takes it.

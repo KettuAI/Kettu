@@ -8,6 +8,7 @@ import {
   SparklesIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
+import { resolveAgentSourceStatus } from '@shared/agent-availability'
 import type { DelegateTargetAgent } from '@shared/agent-host'
 import { isFullAccessMode } from '@shared/agents'
 import type { GrantedBotSessionRow } from '@shared/bot-session-mentions'
@@ -28,6 +29,8 @@ import { addressText } from '@renderer/features/browser/address'
 import { VIEW_ICONS } from '@renderer/features/plugin-views/icons'
 import { PluginMark } from '@renderer/features/plugin-views/plugin-mark'
 import { cn } from '@renderer/lib/utils'
+import { hostProviderStateOf, useAgentProvidersStore } from '@renderer/stores/agent-providers'
+import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { isSelectableDelegateAgent } from './delegation'
 import {
   markedRuns,
@@ -368,21 +371,31 @@ export function DelegateAgentMentionItem({
   onChoose: (agent: DelegateTargetAgent) => void
 }) {
   const { t } = useTranslation('composer')
+  const liveStatus = useAgentsStore((s) => agentsOn(s, hostId).byId[agent.id])
+  const hostProviders = useAgentProvidersStore((s) => hostProviderStateOf(s.byHost, hostId))
   const selectable = isSelectableDelegateAgent(agent)
   const subtitle = agent.harnessName !== agent.name ? agent.harnessName : null
-  const trailing =
+  const sourceStatus =
     agent.status === 'needs_sign_in'
-      ? { label: t('delegation.statusSignIn'), tone: 'text-warning' }
-      : agent.status === 'installing'
-        ? { label: t('delegation.statusInstalling'), tone: 'text-tertiary' }
-        : agent.status === 'failed'
-          ? { label: t('delegation.statusFailed'), tone: 'text-danger' }
-          : agent.inheritedMode
-            ? {
-                label: agent.inheritedMode.name,
-                tone: isFullAccessMode(agent.inheritedMode.id) ? 'text-danger' : 'text-tertiary',
-              }
-            : null
+      ? liveStatus
+        ? resolveAgentSourceStatus(liveStatus, hostProviders)
+        : 'needs_sign_in'
+      : 'ready'
+  const trailing =
+    agent.status === 'needs_sign_in' && sourceStatus === 'no_model_source'
+      ? { label: t('delegation.statusNoModelSource'), tone: 'text-warning' }
+      : agent.status === 'needs_sign_in' && sourceStatus === 'needs_sign_in'
+        ? { label: t('delegation.statusSignIn'), tone: 'text-warning' }
+        : agent.status === 'installing'
+          ? { label: t('delegation.statusInstalling'), tone: 'text-tertiary' }
+          : agent.status === 'failed'
+            ? { label: t('delegation.statusFailed'), tone: 'text-danger' }
+            : agent.inheritedMode
+              ? {
+                  label: agent.inheritedMode.name,
+                  tone: isFullAccessMode(agent.inheritedMode.id) ? 'text-danger' : 'text-tertiary',
+                }
+              : null
   return (
     <div
       role="option"

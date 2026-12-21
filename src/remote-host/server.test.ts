@@ -348,6 +348,7 @@ describe('a paired device', () => {
         'device-list-watch',
         'session-scope',
         'session-authorized-root',
+        'session-existing-worktree',
         'response-stream',
         'data-lane',
         'file-transfer',
@@ -605,6 +606,7 @@ describe("a device's notifications", () => {
         'device-list-watch',
         'session-scope',
         'session-authorized-root',
+        'session-existing-worktree',
         'response-stream',
         'data-lane',
         'file-transfer',
@@ -651,6 +653,7 @@ describe("a device's notifications", () => {
         'device-list-watch',
         'session-scope',
         'session-authorized-root',
+        'session-existing-worktree',
         'response-stream',
         'data-lane',
         'file-transfer',
@@ -674,6 +677,7 @@ describe("a device's notifications", () => {
         'device-list-watch',
         'session-scope',
         'session-authorized-root',
+        'session-existing-worktree',
         'response-stream',
         'data-lane',
         'file-transfer',
@@ -1918,6 +1922,43 @@ describe("an owner's calls beyond its sessions", () => {
     const device = await t.connect()
     await device.first
     await expect(call(device)('host.info')).rejects.toMatchObject({ code: 'internal' })
+    expect(t.logs).toContain(`warn: Device ${t.phone.id}'s host.info failed before answering: gone`)
+  })
+
+  it('logs classified admin error details and strips internal log lines on the wire (#8348)', async () => {
+    const t = await setup({
+      admin: async (_deviceId, method) => {
+        if (method === 'artifacts.printPdf') {
+          return {
+            error: {
+              code: 'unsupported',
+              message: 'This artifact cannot be exported as PDF',
+              log: 'Canvas artifacts do not support PDF export',
+            },
+          }
+        }
+        return { result: null }
+      },
+    })
+    const device = await t.connect()
+    await device.first
+    let caught: unknown
+    try {
+      await call(device)('artifacts.printPdf', {
+        id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+        version: 1,
+      })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toMatchObject({
+      code: 'unsupported',
+      message: 'This artifact cannot be exported as PDF',
+    })
+    expect((caught as { log?: unknown }).log).toBeUndefined()
+    expect(t.logs).toContain(
+      `warn: Device ${t.phone.id}'s artifacts.printPdf failed (unsupported): Canvas artifacts do not support PDF export`,
+    )
   })
 })
 
@@ -2423,6 +2464,7 @@ describe('control lane file.read and file.archive', () => {
         'device-list-watch',
         'session-scope',
         'session-authorized-root',
+        'session-existing-worktree',
       ]),
     )
 
@@ -2683,6 +2725,69 @@ describe('control lane file.read and file.archive', () => {
     expect(afterRes.kind).toBe('granted')
     expect(afterRes.entryCount).toBe(1)
     await device.download(afterRes.bytes.$stream)
+  })
+
+  it('preserves leading spaces in project-relative file.read and file.archive paths (#7228)', async () => {
+    const t = await setup()
+    const device = await t.connect()
+    await device.first
+
+    const req = device.port.request.bind(device.port) as (m: string, p: unknown) => Promise<unknown>
+    const projectDir = await tempFolder('kettu-file-read-leading-space-')
+    const outsideDir = await tempFolder('kettu-file-read-space-outside-')
+    await writeFile(path.join(projectDir, ' note.txt'), 'selected', 'utf8')
+    await writeFile(path.join(projectDir, 'note.txt'), 'other', 'utf8')
+    await writeFile(path.join(projectDir, 'only-trimmed.txt'), 'trimmed', 'utf8')
+    await writeFile(path.join(outsideDir, 'secret.txt'), 'do-not-leak', 'utf8')
+    await symlink(outsideDir, path.join(projectDir, ' '))
+
+    // file.read reads " note.txt" verbatim rather than trimming to "note.txt".
+    const readSpaced = (await req('file.read', {
+      projectPath: projectDir,
+      path: ' note.txt',
+    })) as {
+      kind: 'granted'
+      name: string
+      bytes: { $stream: number }
+    }
+    expect(readSpaced.kind).toBe('granted')
+    expect(readSpaced.name).toBe(' note.txt')
+    expect(Buffer.from(await device.download(readSpaced.bytes.$stream)).toString('utf8')).toBe(
+      'selected',
+    )
+
+    // Missing leading-space file returns not_found instead of falling back to the trimmed name.
+    expect(
+      await req('file.read', {
+        projectPath: projectDir,
+        path: ' only-trimmed.txt',
+      }),
+    ).toEqual({ kind: 'not_found' })
+
+    // file.archive also archives " note.txt" verbatim.
+    const archiveSpaced = (await req('file.archive', {
+      projectPath: projectDir,
+      paths: [' note.txt'],
+    })) as {
+      kind: 'granted'
+      entryCount: number
+      bytes: { $stream: number }
+    }
+    expect(archiveSpaced.kind).toBe('granted')
+    expect(archiveSpaced.entryCount).toBe(1)
+    const zip = await JSZip.loadAsync(
+      Buffer.from(await device.download(archiveSpaced.bytes.$stream)),
+    )
+    expect(Object.keys(zip.files)).toEqual([' note.txt'])
+    expect(await zip.file(' note.txt')?.async('string')).toBe('selected')
+
+    // Leading-space path starting with " /" is still project-scoped and rejects symlink escapes.
+    await expect(
+      req('file.read', {
+        projectPath: projectDir,
+        path: ' /secret.txt',
+      }),
+    ).rejects.toThrow(/escapes/i)
   })
 })
 

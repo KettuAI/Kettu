@@ -17,7 +17,6 @@ import {
   MEMORY_BODY_CHARS,
   MEMORY_DESCRIPTION_CHARS,
   MEMORY_ENTRIES_PER_LAYER,
-  MEMORY_ID,
   MEMORY_TITLE_CHARS,
   type MemoryBackendId,
   type MemoryBackendStatusResponse,
@@ -81,11 +80,17 @@ import type {
   MemoryListOptions,
   MemoryListPage,
 } from './driver'
-import { formatEntry, normalizeBody, oneLine, parseEntry } from './entry-file'
+import {
+  formatEntry,
+  isValidBuiltinMemoryId,
+  normalizeBody,
+  oneLine,
+  parseEntry,
+} from './entry-file'
 import { MemoryError } from './errors'
 import {
+  botIndexText,
   botOnlyIndexText,
-  defangMemoryText,
   INDEX_BYTES,
   indexText,
   type LayerContextInput,
@@ -1225,7 +1230,7 @@ export class MemoryService {
       updatedAt: number
     },
   ): Promise<void> {
-    if (!MEMORY_ID.test(input.id)) return
+    if (!isValidBuiltinMemoryId(input.id)) return
     const driverScope = await this.toDriverScope(scope, false)
     const layer = this.builtin.layerFor(driverScope)
     const clean = this.clean({
@@ -1264,7 +1269,7 @@ export class MemoryService {
 
   /** Removes a synced memory entry from builtin Markdown storage (idempotent on missing files). */
   async syncDelete(scope: MemoryScope, id: string): Promise<void> {
-    if (!MEMORY_ID.test(id)) return
+    if (!isValidBuiltinMemoryId(id)) return
     const driverScope = await this.toDriverScope(scope, false)
     await this.exclusive(async () => {
       const deleted = await this.builtin.delete(driverScope, id)
@@ -1509,7 +1514,7 @@ export class MemoryService {
       if (raw.version !== UNDO_BUILTIN_VERSION && raw.version !== undefined) return null
       const validV1 =
         typeof raw.memoryId === 'string' &&
-        MEMORY_ID.test(raw.memoryId) &&
+        isValidBuiltinMemoryId(raw.memoryId) &&
         (raw.before === null || typeof raw.before === 'string') &&
         (raw.after === null || typeof raw.after === 'string')
       return validV1 ? (raw as unknown as BuiltinUndoRecord) : null
@@ -1666,9 +1671,13 @@ export class MemoryService {
     const route = this.resolveLayerRoute(scope.layer)
     const capabilities = route.capabilities ?? BUILTIN_MEMORY_CAPABILITIES
     if (!route.driver) {
+      const target =
+        scope.layer === 'bot'
+          ? `bot memory for ${scope.botId}`
+          : `${scope.layer} memory for session start`
       this.deps.log(
         'warn',
-        `Skipping ${scope.layer} memory for session start (${route.backendId}): ${route.error ?? route.state}`,
+        `Skipping ${target} (${route.backendId}): ${route.error ?? route.state}`,
       )
       return { unavailable: true, capabilities }
     }
@@ -1688,9 +1697,13 @@ export class MemoryService {
         capabilities,
       }
     } catch (error) {
+      const target =
+        scope.layer === 'bot'
+          ? `bot memory context for ${scope.botId}`
+          : `${scope.layer} memory context`
       this.deps.log(
         'warn',
-        `Failed to fetch ${scope.layer} memory context (${route.backendId}); failing open: ${(error as Error).message}`,
+        `Failed to fetch ${target} (${route.backendId}); failing open: ${(error as Error).message}`,
       )
       return { unavailable: true, capabilities }
     }
@@ -1751,46 +1764,9 @@ export class MemoryService {
   }
 
   /** Builds the Layer 3 Bot memory index injected into the Bot's conversation; fails open on error. */
-  async botIndex(botId: string): Promise<string> {
-    const route = this.resolveLayerRoute('bot')
-    if (!route.driver) {
-      this.deps.log(
-        'warn',
-        `Skipping bot memory for ${botId} (${route.backendId}): ${route.error ?? route.state}`,
-      )
-      return '(temporarily unavailable)'
-    }
-    try {
-      const driverScope = await this.toDriverScope({ layer: 'bot', botId }, !route.driver.isBuiltin)
-      const ctx = await route.driver.getSessionContext(driverScope, INDEX_BYTES)
-      if (ctx.kind === 'text') {
-        const cleaned = defangMemoryText(ctx.text.replace(/\r\n?/g, '\n').trim())
-        if (cleaned === '') return '(none yet)'
-        let out = ''
-        let used = 0
-        for (const ch of cleaned) {
-          const size = Buffer.byteLength(ch, 'utf8')
-          if (used + size > INDEX_BYTES) break
-          out += ch
-          used += size
-        }
-        return out
-      }
-      if (ctx.entries.length === 0) return '(none yet)'
-      return ctx.entries
-        .slice(0, 60)
-        .map((entry) => {
-          const desc = entry.description ? `: ${entry.description}` : ''
-          return defangMemoryText(`- [${entry.id}] ${entry.title}${desc}`)
-        })
-        .join('\n')
-    } catch (error) {
-      this.deps.log(
-        'warn',
-        `Failed to fetch bot memory context for ${botId} (${route.backendId}); failing open: ${(error as Error).message}`,
-      )
-      return '(temporarily unavailable)'
-    }
+  async botIndex(botId: string, tools: boolean | MemoryToolAccess = true): Promise<string> {
+    const layer = await this.fetchLayerContext({ layer: 'bot', botId }, INDEX_BYTES)
+    return botIndexText({ bot: layer, tools })
   }
 
   // Import from Claude Code's own memory.

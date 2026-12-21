@@ -7,6 +7,7 @@ import {
   type BrowserState,
   type ExternalBrowserSessionState,
 } from '@shared/browser'
+import { mapWslPathToWindows } from '@shared/wsl-path'
 
 const HOST_PREFIX = 'kettu-host:'
 const HOST_QUALIFIED = /^kettu-host:([0-9a-f]{32}):([\s\S]*)$/
@@ -112,6 +113,11 @@ export interface BotFileOpenInput {
   grantedRoot?: boolean
   agent?: boolean
   web: boolean
+  /**
+   * Local WSL 2 distribution name when running on Windows desktop and the target host is a
+   * same-machine WSL 2 host; omit or pass null for non-Windows clients and remote hosts.
+   */
+  wslDistro?: string | null
 }
 
 /**
@@ -154,8 +160,15 @@ export function resolveBotFileOpenTarget(input: BotFileOpenInput): BotFileOpenRe
     : isAbsoluteHostPath(input.path)
       ? stripHost(input.path)
       : joinHostFilePath(targetRoot, input.path)
-  if (!input.web && hostOf(targetRoot) === null && isAbsoluteHostPath(hostFile)) {
-    return { kind: 'default-app', localPath: hostFile }
+  if (!input.web) {
+    const targetHostId = hostOf(targetRoot)
+    if (targetHostId === null && isAbsoluteHostPath(hostFile)) {
+      return { kind: 'default-app', localPath: hostFile }
+    }
+    if (targetHostId !== null && input.wslDistro) {
+      const mapped = mapWslPathToWindows(hostFile, input.wslDistro)
+      if (mapped !== null) return { kind: 'default-app', localPath: mapped }
+    }
   }
   return { kind: 'unsupported-remote', hostFile }
 }
@@ -187,8 +200,15 @@ export function resolveBotFolderRevealTarget(
   const hostFile = isAbsoluteHostPath(input.path)
     ? stripHost(input.path)
     : joinHostFilePath(targetRoot, input.path)
-  if (!input.web && hostOf(targetRoot) === null && isAbsoluteHostPath(hostFile)) {
-    return { kind: 'file-manager', localPath: hostFile }
+  if (!input.web) {
+    const targetHostId = hostOf(targetRoot)
+    if (targetHostId === null && isAbsoluteHostPath(hostFile)) {
+      return { kind: 'file-manager', localPath: hostFile }
+    }
+    if (targetHostId !== null && input.wslDistro) {
+      const mapped = mapWslPathToWindows(hostFile, input.wslDistro)
+      if (mapped !== null) return { kind: 'file-manager', localPath: mapped }
+    }
   }
   return { kind: 'unsupported-remote', hostFile }
 }

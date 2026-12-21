@@ -74,6 +74,7 @@
     "records_one": "{{count}} record from {{source}}",
     "records_other": "{{count}} records from {{source}}",
     "showFull": "Show in full",
+    "showFullFailed": "Couldn't load full text: {{error}}",
     "copy": "Copy JSON",
     "copied": "Copied",
     "reading": "Reading…",

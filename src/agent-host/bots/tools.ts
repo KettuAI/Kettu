@@ -6,7 +6,7 @@
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { AgentStatus, Project } from '@shared/agent-host'
-import { isAgentId, type AgentId } from '@shared/agents'
+import { isAgentId, START_MODE_CHARS, type AgentId } from '@shared/agents'
 import {
   BOT_AVATAR_PALETTES,
   BOT_AVATAR_PRESETS,
@@ -708,6 +708,13 @@ export const BOT_TOOLS: Tool[] = [
           maxLength: 4_000,
           description: 'Concise context summary from this session.',
         },
+        mode: {
+          type: 'string',
+          minLength: 1,
+          maxLength: START_MODE_CHARS,
+          description:
+            'Optional permission mode to narrow the handed-off session (never exceeds caller or target Bot ceiling).',
+        },
       },
       required: ['bot', 'text'],
       additionalProperties: false,
@@ -1114,6 +1121,7 @@ export interface BotToolsDeps {
     text: string
     contextSummary?: string
     title?: string
+    mode?: string
   }): Promise<{
     botSessionId: string | null
     entryId: string
@@ -2905,12 +2913,22 @@ export class BotTools {
     if (o.title !== undefined && typeof o.title !== 'string') {
       throw new Refusal('title must be a string.')
     }
+    let mode: string | undefined
+    if (o.mode !== undefined) {
+      if (typeof o.mode !== 'string' || !o.mode.trim() || o.mode.trim().length > START_MODE_CHARS) {
+        throw new Refusal(
+          `mode must be a non-empty string (at most ${START_MODE_CHARS} characters).`,
+        )
+      }
+      mode = o.mode.trim()
+    }
     const res = await this.deps.handoff({
       botId: target.id,
       sessionId: caller.sessionId,
       text: o.text.trim(),
       contextSummary: typeof o.contextSummary === 'string' ? o.contextSummary.trim() : undefined,
       ...(typeof o.title === 'string' && o.title.trim() ? { title: o.title.trim() } : {}),
+      ...(mode ? { mode } : {}),
     })
     const where = res.botSessionId
       ? `It works on this job in a session of its own (${res.botSessionId}).`

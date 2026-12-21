@@ -2551,6 +2551,146 @@ describe("the thread database's comments", () => {
     db.close()
   })
 
+  it('marks only snapshotted comments sent and keeps concurrent newer replies pending', () => {
+    const db = withArtifact()
+    add(db, T1)
+    add(db, T2)
+    // Reply B arrives in T1 after A (n=0, createdAt=5) was snapshotted, before markSent executes.
+    db.replyThread({ id: ID, project: null, threadId: T1, author: owner, body: 'Reply B', at: 6 })
+    // An agent reply in T2 should stay untouched (sentAt: null) and not keep T2 pending.
+    db.replyThread({
+      id: ID,
+      project: '/p',
+      threadId: T2,
+      author: agent,
+      body: 'Agent note',
+      at: 6,
+    })
+
+    db.markThreadsSent({
+      id: ID,
+      threadIds: [T1, T2],
+      sessionId: 's2',
+      at: 8,
+      sentComments: [
+        { threadId: T1, comments: [{ n: 0, createdAt: 5 }] },
+        { threadId: T2, comments: [{ n: 0, createdAt: 5 }] },
+      ],
+    })
+
+    const threads = db.artifactThreads({ id: ID, project: null })
+    const t1 = threads.find((t) => t.id === T1)!
+    const t2 = threads.find((t) => t.id === T2)!
+
+    // Only A is marked sent; concurrent reply B remains unsent and T1 stays pending.
+    expect(isPending(t1)).toBe(true)
+    expect(t1.sentAt).toBeNull()
+    expect(t1.sentTo).toBeNull()
+    expect(t1.comments.map((c) => [c.n, c.body, c.sentAt])).toEqual([
+      [0, 'Make it orange', 8],
+      [1, 'Reply B', null],
+    ])
+
+    // T2 had no concurrent user reply, so T2 is fully marked sent while the agent reply keeps sentAt: null.
+    expect(isPending(t2)).toBe(false)
+    expect(t2.sentAt).toBe(8)
+    expect(t2.sentTo).toBe('s2')
+    expect(t2.comments.map((c) => [c.n, c.author.session, c.sentAt])).toEqual([
+      [0, null, 8],
+      [1, 's1', null],
+    ])
+
+    // Sending B next marks B sent and settles T1 as sent.
+    db.markThreadsSent({
+      id: ID,
+      threadIds: [T1],
+      sessionId: 's2',
+      at: 10,
+      sentComments: [{ threadId: T1, comments: [{ n: 1, createdAt: 6 }] }],
+    })
+    const t1Final = db.artifactThreads({ id: ID, project: null }).find((t) => t.id === T1)!
+    expect(isPending(t1Final)).toBe(false)
+    expect(t1Final.sentAt).toBe(10)
+    expect(t1Final.sentTo).toBe('s2')
+    expect(t1Final.comments.map((c) => [c.n, c.sentAt])).toEqual([
+      [0, 8],
+      [1, 10],
+    ])
+    db.close()
+  })
+
+  it('guards scoped markSent against delete-and-reinsert at the same n and reopened concurrent replies', () => {
+    const db = withArtifact()
+    add(db, T1)
+    db.markThreadsSent({
+      id: ID,
+      threadIds: [T1],
+      sessionId: 's2',
+      at: 8,
+      sentComments: [{ threadId: T1, comments: [{ n: 0, createdAt: 5 }] }],
+    })
+    db.replyThread({ id: ID, project: null, threadId: T1, author: owner, body: 'Draft A', at: 10 })
+    // User deletes Draft A (n=1, createdAt=10) and writes Draft B, which reuses n=1 with createdAt=20.
+    db.deleteComment({ id: ID, project: null, threadId: T1, commentN: 1 })
+    db.replyThread({ id: ID, project: null, threadId: T1, author: owner, body: 'Draft B', at: 20 })
+
+    db.markThreadsSent({
+      id: ID,
+      threadIds: [T1],
+      sessionId: 's2',
+      at: 25,
+      sentComments: [{ threadId: T1, comments: [{ n: 1, createdAt: 10 }] }],
+    })
+    const afterReinsert = db.artifactThreads({ id: ID, project: null })[0]!
+    expect(isPending(afterReinsert)).toBe(true)
+    expect(afterReinsert.comments.find((c) => c.n === 1)?.sentAt).toBeNull()
+
+    // Mark Draft B sent, resolve, reopen, then add a concurrent reply while a resend (comments: []) is in flight.
+    db.markThreadsSent({
+      id: ID,
+      threadIds: [T1],
+      sessionId: 's2',
+      at: 26,
+      sentComments: [{ threadId: T1, comments: [{ n: 1, createdAt: 20 }] }],
+    })
+    db.resolveThread({ id: ID, project: '/p', threadId: T1, resolved: true, at: 27 })
+    db.resolveThread({ id: ID, project: null, threadId: T1, resolved: false, at: 28 })
+    db.replyThread({
+      id: ID,
+      project: null,
+      threadId: T1,
+      author: owner,
+      body: 'After reopen',
+      at: 29,
+    })
+    db.markThreadsSent({
+      id: ID,
+      threadIds: [T1],
+      sessionId: 's2',
+      at: 30,
+      sentComments: [{ threadId: T1, comments: [] }],
+    })
+    const afterReopenReply = db.artifactThreads({ id: ID, project: null })[0]!
+    expect(isPending(afterReopenReply)).toBe(true)
+    expect(afterReopenReply.comments.find((c) => c.n === 2)?.sentAt).toBeNull()
+
+    // Deleting the concurrent reply and marking empty comments on a reopened thread settles it.
+    db.deleteComment({ id: ID, project: null, threadId: T1, commentN: 2 })
+    db.resolveThread({ id: ID, project: '/p', threadId: T1, resolved: true, at: 31 })
+    db.resolveThread({ id: ID, project: null, threadId: T1, resolved: false, at: 32 })
+    db.markThreadsSent({
+      id: ID,
+      threadIds: [T1],
+      sessionId: 's2',
+      at: 33,
+      sentComments: [{ threadId: T1, comments: [] }],
+    })
+    const settledReopened = db.artifactThreads({ id: ID, project: null })[0]!
+    expect(isPending(settledReopened)).toBe(false)
+    expect(settledReopened.sentAt).toBe(33)
+    db.close()
+  })
+
   it("reaches no thread of another project's artifact, or one that does not exist", () => {
     const db = withArtifact()
     add(db)

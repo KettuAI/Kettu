@@ -5,6 +5,8 @@ import type { Platform } from './platform'
 import type { HostInfo } from './remote/host-admin'
 import type { HostStatus, SshManageResult } from './remote/hosts'
 import {
+  canAnswerUpdateConfirmation,
+  isConfirmationOutcomeSatisfied,
   isPrereleaseVersion,
   parseReleaseVersion,
   type UpdateBusyTerminalDetail,
@@ -14,6 +16,8 @@ import {
   type UpdateHostConfirmation,
   type UpdateStatus,
 } from './updates'
+
+export { canAnswerUpdateConfirmation, isConfirmationOutcomeSatisfied }
 
 export interface FleetVersionByChannel {
   stable: string | null
@@ -305,6 +309,8 @@ export interface FleetSummary {
   overallPhase: FleetOverallPhase
   progressPercent: number
   shouldHoldSelfRestart: boolean
+  /** Remote host display names currently holding back local restart during an active batch. */
+  selfRestartHoldHosts: string[]
   counts: {
     total: number
     triggerable: number
@@ -391,57 +397,6 @@ export function evaluateRemoteUpdateResponse(
     }
   }
   return { kind: 'failed', error: FLEET_UPDATE_NOT_STARTED_ERROR }
-}
-
-/**
- * Whether this client device is allowed to answer a remote host's pending confirmation prompt.
- * When both `selfDeviceId` and `confirmation.initiator.deviceId` are known, they must match so
- * another paired device never renders action buttons that HostAdmin will reject as `forbidden`.
- */
-export function canAnswerUpdateConfirmation(
-  confirmation: UpdateConfirmationRequest | null | undefined,
-  selfDeviceId?: string | null,
-): boolean {
-  if (!confirmation || confirmation.initiator.kind !== 'remote') return false
-  if (selfDeviceId && confirmation.initiator.deviceId) {
-    return confirmation.initiator.deviceId === selfDeviceId
-  }
-  return true
-}
-
-/** Whether a remote host's live state satisfies the user's requested confirmation action. */
-export function isConfirmationOutcomeSatisfied(
-  action: UpdateConfirmationAction,
-  status: UpdateStatus | null | undefined,
-  hasActiveRestartOrCompleted: boolean,
-): boolean {
-  if (action === 'now') {
-    return (
-      hasActiveRestartOrCompleted ||
-      status?.phase === 'restarting' ||
-      status?.phase === 'awaiting_host_confirmation' ||
-      (status?.phase === 'accepted' && !status.confirmation)
-    )
-  }
-  if (action === 'whenIdle') {
-    return (
-      hasActiveRestartOrCompleted ||
-      status?.phase === 'waiting_for_idle' ||
-      (status?.restartWhenIdle ?? null) !== null ||
-      status?.phase === 'restarting' ||
-      status?.phase === 'awaiting_host_confirmation'
-    )
-  }
-  return (
-    !hasActiveRestartOrCompleted &&
-    status !== undefined &&
-    status !== null &&
-    !status.confirmation &&
-    status.phase !== 'waiting_for_idle' &&
-    status.restartWhenIdle === null &&
-    status.phase !== 'restarting' &&
-    status.phase !== 'awaiting_host_confirmation'
-  )
 }
 
 /**
@@ -1437,12 +1392,48 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
 /** Aggregates all node snapshots into the fleet-wide summary shown in Settings and the Sidebar card. */
 export function deriveFleetSummary(
   rawNodes: readonly FleetNodeSnapshot[],
-  options: { checkingAll: boolean; batchActive: boolean; extraRemoteBlocking?: boolean },
+  options: {
+    checkingAll: boolean
+    batchActive: boolean
+    extraRemoteBlocking?: boolean
+    extraRemoteBlockingHosts?: readonly string[]
+  },
 ): FleetSummary {
-  const remoteBlocking =
+  const extraBlockingHosts = (options.extraRemoteBlockingHosts ?? []).filter(
+    (name) => name.trim().length > 0,
+  )
+  const remoteActivelyBlocking =
     options.extraRemoteBlocking === true ||
+    extraBlockingHosts.length > 0 ||
     rawNodes.some((node) => !node.isSelf && blocksLocalRestart(node.phase, node.restartTimedOut))
-  const shouldHoldSelfRestart = options.batchActive && remoteBlocking
+  const remotePendingRestartInBatch =
+    options.batchActive &&
+    rawNodes.some((node) => !node.isSelf && node.inBatch === true && node.phase === 'ready')
+  const shouldHoldSelfRestart =
+    options.batchActive && (remoteActivelyBlocking || remotePendingRestartInBatch)
+
+  const selfRestartHoldHosts: string[] = []
+  if (shouldHoldSelfRestart) {
+    const seen = new Set<string>()
+    const addHoldHost = (name: string): void => {
+      const trimmed = name.trim()
+      if (!trimmed || seen.has(trimmed)) return
+      seen.add(trimmed)
+      selfRestartHoldHosts.push(trimmed)
+    }
+    for (const node of rawNodes) {
+      if (node.isSelf) continue
+      if (
+        blocksLocalRestart(node.phase, node.restartTimedOut) ||
+        (node.inBatch === true && node.phase === 'ready')
+      ) {
+        addHoldHost(node.name)
+      }
+    }
+    for (const name of extraBlockingHosts) {
+      addHoldHost(name)
+    }
+  }
 
   // Promote self `ready` into `ready_self_hold` whenever a batch is active so self never restarts first.
   const nodes = rawNodes.map((node): FleetNodeSnapshot => {
@@ -1504,10 +1495,12 @@ export function deriveFleetSummary(
     overallPhase = 'checking'
   } else if (needsAttention > 0 || failed > 0) {
     overallPhase = 'attention'
-  } else if (selfReadyHold && !remoteBlocking) {
+  } else if (selfReadyHold && !shouldHoldSelfRestart) {
     overallPhase = 'self_ready'
-  } else if (active > 0 || waitingIdle > 0 || (selfReadyHold && remoteBlocking)) {
+  } else if (active > 0 || waitingIdle > 0 || (selfReadyHold && remoteActivelyBlocking)) {
     overallPhase = 'running'
+  } else if (remotePendingRestartInBatch) {
+    overallPhase = 'attention'
   } else if (primaryNodes.length > 0 && updated === primaryNodes.length) {
     overallPhase = 'done'
   } else if (triggerable > 0) {
@@ -1522,6 +1515,7 @@ export function deriveFleetSummary(
     overallPhase,
     progressPercent,
     shouldHoldSelfRestart,
+    selfRestartHoldHosts,
     counts: {
       total: nodes.length,
       triggerable,
@@ -1535,5 +1529,86 @@ export function deriveFleetSummary(
       manual,
       uptodate,
     },
+  }
+}
+
+export interface FleetRestartTaskPlan {
+  /** Whether the local desktop restart task should be surfaced now. */
+  showSelfRestart: boolean
+  /** Remote host IDs whose pending restart tasks should be surfaced now. */
+  remoteRestartHostIds: string[]
+  /** Remote host display names currently holding back local restart during a batch update. */
+  selfHoldHosts: string[]
+  /** True when local restart is the final step of a batch whose remotes all settled cleanly. */
+  selfRestartBatchCompleted: boolean
+}
+
+/**
+ * Decides which pending Kettu restart tasks (local and remote) should be surfaced.
+ *
+ * - During a coordinated batch update (`batchActive === true`), local Kettu waits until all
+ *   blocking or batch-ready remote hosts settle, and exposes `selfHoldHosts` so the UI names
+ *   exactly which computers it is waiting for.
+ * - Outside a batch update (`batchActive === false`), local and remote ready restarts are shown
+ *   side-by-side so mutually paired computers never hide their own local restart behind each other.
+ */
+export function deriveFleetRestartTaskPlan(input: {
+  summary: FleetSummary
+  batchActive: boolean
+  hasActiveWork: boolean
+  hasPriorTasks: boolean
+  remainingAutoTriggerable: number
+  hasWaitingWork?: boolean
+  hasRemoteHarnessUpdated?: boolean
+}): FleetRestartTaskPlan {
+  const {
+    summary,
+    batchActive,
+    hasActiveWork,
+    hasPriorTasks,
+    remainingAutoTriggerable,
+    hasWaitingWork = false,
+    hasRemoteHarnessUpdated = false,
+  } = input
+
+  const surfaceReadyTasks =
+    !hasActiveWork && (batchActive || hasPriorTasks || remainingAutoTriggerable === 0)
+
+  const remoteRestartHostIds: string[] = []
+  if (surfaceReadyTasks) {
+    for (const node of summary.primaryNodes) {
+      if (node.isSelf || !node.id || node.phase !== 'ready') continue
+      remoteRestartHostIds.push(node.id)
+    }
+  }
+
+  const selfNode = summary.primaryNodes.find((n) => n.isSelf) ?? null
+  const selfIsReady = selfNode?.phase === 'ready' || selfNode?.phase === 'ready_self_hold'
+  const selfHeldInBatch = Boolean(
+    batchActive && selfNode?.phase === 'ready_self_hold' && summary.shouldHoldSelfRestart,
+  )
+  const selfHoldHosts = selfHeldInBatch ? [...summary.selfRestartHoldHosts] : []
+
+  const showSelfRestart = batchActive
+    ? Boolean(selfIsReady && !summary.shouldHoldSelfRestart)
+    : Boolean(selfIsReady && surfaceReadyTasks)
+
+  const hasRemoteUpdated =
+    hasRemoteHarnessUpdated || summary.primaryNodes.some((n) => !n.isSelf && n.phase === 'updated')
+  const selfRestartBatchCompleted = Boolean(
+    showSelfRestart &&
+    batchActive &&
+    !hasPriorTasks &&
+    !hasWaitingWork &&
+    remainingAutoTriggerable === 0 &&
+    remoteRestartHostIds.length === 0 &&
+    hasRemoteUpdated,
+  )
+
+  return {
+    showSelfRestart,
+    remoteRestartHostIds,
+    selfHoldHosts,
+    selfRestartBatchCompleted,
   }
 }

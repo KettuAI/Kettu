@@ -1,6 +1,11 @@
 // The artifact records the thread worker keeps, and the calls the host makes on them.
 
-import type { CommentAnchor, CommentAuthor, CommentThread } from '@shared/artifact-comments'
+import type {
+  CommentAnchor,
+  CommentAuthor,
+  CommentThread,
+  SentThreadScope,
+} from '@shared/artifact-comments'
 import type { ArtifactSummary } from '@shared/artifacts'
 import type { ArtifactTypeInfo } from '@shared/artifact-types'
 import type { ArtifactBrief } from '@shared/host-control'
@@ -223,6 +228,7 @@ export interface ArtifactCalls {
       threadIds: string[]
       sessionId: string
       at: number
+      sentComments?: SentThreadScope[]
       accountId?: string | null
     }
     result: null

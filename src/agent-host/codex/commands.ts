@@ -29,6 +29,7 @@ export type CodexCommand = (typeof COMMANDS)[number]
 
 /** The commands that take text after their name. */
 const WITH_INPUT = [
+  'plan',
   'fast',
   'ultrafast',
   'mcp',

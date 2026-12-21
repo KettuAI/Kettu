@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import {
   isKettuBuiltinGroup,
   KETTU_BUILTIN_GROUPS,
@@ -86,6 +87,7 @@ import {
   NEW_SESSION_WORKSPACES,
   ONBOARDING_STEPS,
   RUNNING_SENDS,
+  SIDEBAR_BOTS_MODES,
   SIDEBAR_PAGES,
   SIDEBAR_PINS_MODES,
   SIDEBAR_STYLES,
@@ -122,6 +124,7 @@ import {
 } from '@shared/settings'
 import { isComputerApp, isStopShortcut } from '@shared/computer-use'
 import { REMOTE_DESKTOP_QUALITIES } from '@shared/remote-desktop'
+import { sanitizeHostWorkspaces, validateHostWorkspaces } from '@shared/host-workspaces'
 import {
   CUSTOMIZABLE_SHORTCUT_MAP,
   isCustomizableShortcutId,
@@ -189,6 +192,8 @@ import {
   validateScratchRootPath,
   type ScratchRootIssue,
 } from '../agent-host/scratch'
+import { parseProjectsFile } from '../agent-host/storage'
+import { readJsonFile } from './json-file'
 import { isRetiredHarness } from '@shared/agents'
 import {
   AUTO_AGENT_HARNESSES,
@@ -675,7 +680,7 @@ const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknow
   },
 }
 
-/** 将无项目会话根目录安全校验失败码转为当前语言的清晰报错文案。 */
+/** Converts a scratch root validation issue code into a localized user-facing error message. */
 export function scratchRootErrorMessage(issue: ScratchRootIssue): string {
   switch (issue) {
     case 'system-root':
@@ -694,21 +699,76 @@ export function scratchRootErrorMessage(issue: ScratchRootIssue): string {
       return t('settings.scratchRoot.notDirectory')
     case 'empty':
       return t('settings.scratchRoot.empty')
+    case 'registered-project':
+      return t('settings.scratchRoot.registeredProject')
+    case 'project-ancestor':
+      return t('settings.scratchRoot.projectAncestor')
   }
 }
 
-/** 校验无项目（Scratch）会话默认根目录：允许 null（默认目录）或通过严格安全校验的绝对路径。 */
+/** Validates the custom no-project session root path (null for default, or a safe absolute path). */
 function isScratchRoot(value: unknown): string | null {
   if (value === null) return null
   const issue = validateScratchRootPath(value)
   return issue ? scratchRootErrorMessage(issue) : null
 }
 
-/** 对磁盘上的无项目会话根目录执行符号链接与非目录复核，失败时抛出本地化 SettingsError。 */
-export async function assertSafeScratchRootOnDisk(dir: string | null): Promise<void> {
+export interface ScratchRootDiskCheckOptions {
+  /** Direct mode (`scratchSessionSubdirs === false`) rejects registered projects and their ancestors. */
+  directMode?: boolean
+  /** Explicit registered project folders; falls back to `state/projects.json` under `userDataPath`. */
+  registeredProjectPaths?: readonly string[]
+  /** Host data folder used to read `state/projects.json` when `registeredProjectPaths` is omitted. */
+  userDataPath?: string | null
+}
+
+/** Reads all registered project folders (primary + additional) from `state/projects.json`. */
+export async function readRegisteredProjectPaths(userDataPath: string): Promise<string[]> {
+  const file = join(userDataPath, 'state', 'projects.json')
+  const read = await readJsonFile(file)
+  if (read.kind !== 'ok' || !isRecord(read.value)) return []
+  const parsed = parseProjectsFile(read.value)
+  if (typeof parsed === 'string') return []
+  const out: string[] = []
+  for (const project of parsed.projects) {
+    out.push(project.path)
+    if (project.folders) out.push(...project.folders)
+  }
+  return out
+}
+
+/** Verifies scratch root safety on disk (symlinks, folder type, and direct-mode project conflicts). */
+export async function assertSafeScratchRootOnDisk(
+  dir: string | null,
+  options: ScratchRootDiskCheckOptions = {},
+): Promise<void> {
   if (dir === null) return
-  const checked = await validateScratchRootOnDisk(dir)
+  const registeredProjectPaths = options.directMode
+    ? (options.registeredProjectPaths ??
+      (options.userDataPath ? await readRegisteredProjectPaths(options.userDataPath) : undefined))
+    : undefined
+  const checked = await validateScratchRootOnDisk(dir, {
+    ...(registeredProjectPaths && registeredProjectPaths.length > 0
+      ? { registeredProjectPaths }
+      : {}),
+  })
   if (!checked.ok) throw new SettingsError(scratchRootErrorMessage(checked.issue))
+}
+
+/** Validates scratch root and direct-mode boundaries whenever a patch changes either setting. */
+export async function assertSafeScratchSettingsOnDisk(
+  next: SettingsFile,
+  validated: SettingsPatch,
+  options: Omit<ScratchRootDiskCheckOptions, 'directMode'> = {},
+): Promise<void> {
+  const rootChanged = typeof validated.general?.scratchRoot === 'string'
+  const directToggledOn =
+    validated.general?.scratchSessionSubdirs === false && next.general.scratchRoot !== null
+  if (!rootChanged && !directToggledOn) return
+  await assertSafeScratchRootOnDisk(next.general.scratchRoot, {
+    ...options,
+    directMode: !next.general.scratchSessionSubdirs,
+  })
 }
 
 /** Null, or an absolute path on this computer that has no NUL. */
@@ -778,6 +838,7 @@ const SECTION_FIELDS = {
     sessionTitleConstraints: isSessionTitleConstraintsValue,
     thinkingTranslationModel: isThinkingTranslationModel,
     scratchRoot: isScratchRoot,
+    scratchSessionSubdirs: isBoolean,
   },
   thread: {
     outlineSummaries: isBoolean,
@@ -827,6 +888,7 @@ const SECTION_FIELDS = {
     sidebarActivityTime: isBoolean,
     closeSidePanelWithLastTab: isBoolean,
     sidebarPins: oneOf(...SIDEBAR_PINS_MODES),
+    sidebarBots: oneOf(...SIDEBAR_BOTS_MODES),
     projectSort: oneOf(...PROJECT_SORT_MODES),
     thisComputerName: oneOf(...THIS_COMPUTER_NAMES),
     sidebarOrder: isSidebarOrder,
@@ -2459,6 +2521,12 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
     } else if (section === 'disabledAgents') {
       const problem = checkAgentIds(value, 'disabledAgents')
       if (problem) problems.push(problem)
+    } else if (section === 'agentOrder') {
+      const problem = checkAgentIds(value, 'agentOrder')
+      if (problem) problems.push(problem)
+    } else if (section === 'hostWorkspaces') {
+      const problem = validateHostWorkspaces(value, 'hostWorkspaces')
+      if (problem) problems.push(problem)
     } else if (section === 'startModes') {
       const problem = checkStartModes(value, 'startModes')
       if (problem) problems.push(problem)
@@ -2748,6 +2816,14 @@ export function mergeSettings(
   if (patch.disabledAgents) {
     next.disabledAgents = [...patch.disabledAgents]
     cloned.add('disabledAgents')
+  }
+  if (patch.agentOrder) {
+    next.agentOrder = [...patch.agentOrder]
+    cloned.add('agentOrder')
+  }
+  if (patch.hostWorkspaces !== undefined) {
+    next.hostWorkspaces = sanitizeHostWorkspaces(patch.hostWorkspaces)
+    cloned.add('hostWorkspaces')
   }
   if (patch.startModes) {
     const startModes = edit('startModes')
@@ -3078,6 +3154,7 @@ export function withMovedAgent(
     if (item.agents !== 'all') item.agents = item.agents.filter((id) => id !== agentId)
   }
   next.disabledAgents = next.disabledAgents.filter((id) => id !== agentId)
+  next.agentOrder = next.agentOrder.filter((id) => id !== agentId)
   delete next.agentProxies[agentId]
   delete next.startModes[agentId]
   if (next.general.defaultAgent === agentId) next.general.defaultAgent = null
@@ -3311,6 +3388,14 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
   if (raw.disabledAgents !== undefined) {
     if (!Array.isArray(raw.disabledAgents)) problems.push('"disabledAgents" must be an array')
     else settings.disabledAgents = readAgentIds(raw.disabledAgents)
+  }
+  if (raw.agentOrder !== undefined) {
+    if (!Array.isArray(raw.agentOrder)) problems.push('"agentOrder" must be an array')
+    else settings.agentOrder = readAgentIds(raw.agentOrder)
+  }
+  if (raw.hostWorkspaces !== undefined) {
+    if (!Array.isArray(raw.hostWorkspaces)) problems.push('"hostWorkspaces" must be an array')
+    else settings.hostWorkspaces = sanitizeHostWorkspaces(raw.hostWorkspaces)
   }
   if (raw.startModes !== undefined) settings.startModes = readStartModes(raw.startModes, problems)
   if (raw.remote !== undefined) {
@@ -3814,6 +3899,7 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     agents: structuredClone(settings.agents),
     addedAgents: structuredClone(settings.addedAgents),
     disabledAgents: [...settings.disabledAgents],
+    agentOrder: [...settings.agentOrder],
     proxy: structuredClone(settings.proxy),
     ownRelayUrl: enabledOwnUrls[0] ?? null,
     ownRelayUrls: enabledOwnUrls,
@@ -3849,6 +3935,7 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     sessionTitleConstraints: settings.general.sessionTitleConstraints,
     thinkingTranslationModel: structuredClone(settings.general.thinkingTranslationModel),
     scratchRoot: settings.general.scratchRoot,
+    scratchSessionSubdirs: settings.general.scratchSessionSubdirs,
     terminalShellPath: settings.terminal.shellPath ?? null,
     defaultAgent: settings.general.defaultAgent,
     computerUse: structuredClone(settings.computerUse),
@@ -3876,6 +3963,7 @@ const HOST_SECTIONS: ReadonlySet<SettingsSection> = new Set([
   'agents',
   'addedAgents',
   'disabledAgents',
+  'agentOrder',
   'proxy',
   'agentProxies',
   'git',

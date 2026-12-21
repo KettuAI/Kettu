@@ -52,6 +52,7 @@ export {
   type UsagePageFreshnessInput,
 }
 import { isAway, otherHosts, shownHosts, useHostsStore, type OtherHost } from './hosts'
+import { useSettingsStore } from './settings'
 import { THIS_COMPUTER, useViewStore } from './view'
 import type { WindowHost } from './window-host'
 
@@ -1021,7 +1022,7 @@ export function followUsageHosts(): () => void {
 
   const followSidebar = (): void => {
     const hosts = sidebarUsageHosts()
-    const key = usageKey(hosts)
+    const key = hosts.map((hostId) => hostId ?? '').join('\n')
     const reach = hosts
       .filter(reachable)
       .map((hostId) => hostId ?? '')
@@ -1081,6 +1082,11 @@ export function followUsageHosts(): () => void {
       followPage()
     }
   })
+  const offSettings = useSettingsStore.subscribe((state, previous) => {
+    if (state.settings.hostWorkspaces !== previous.settings.hostWorkspaces) {
+      followSidebar()
+    }
+  })
   followSidebar()
   followPage()
 
@@ -1088,6 +1094,7 @@ export function followUsageHosts(): () => void {
     offView()
     offUsage()
     offHosts()
+    offSettings()
     if (stopFollowing === stop) stopFollowing = null
   }
   stopFollowing = stop

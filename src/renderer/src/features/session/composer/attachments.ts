@@ -620,8 +620,10 @@ async function addFromHost(
           }),
       )
       // The worker hands back the original unless it had to scale or re-encode it.
+      // Animated GIFs keep their original bytes and file path without flattening.
       const changed =
-        image.bytes.byteLength !== attachment.size || image.mimeType !== attachment.mimeType
+        !image.animated &&
+        (image.bytes.byteLength !== attachment.size || image.mimeType !== attachment.mimeType)
       attachment = await requestHost('attachments.update', {
         id,
         thumb: image.thumb,
@@ -806,6 +808,22 @@ export function contentAttachments(content: readonly UserContent[]): Attachment[
   return content.flatMap((c) =>
     c.type === 'ref' && c.ref.kind === 'attachment' ? [c.ref.attachment] : [],
   )
+}
+
+/** Hydrates persisted draft attachments into memory once when not already loaded for `draft`. */
+export function hydrateDraftAttachments(draft: string): void {
+  if (draft in useAttachmentsStore.getState().byDraft) return
+  const saved = readDraftAttachments(draft)
+  if (saved.length > 0) {
+    setDraftAttachments(draft, saved.map(readyTile))
+  }
+}
+
+/** Counts draft attachments across in-memory composer tiles and persisted draft storage. */
+export function draftAttachmentCount(draft: string): number {
+  const { byDraft } = useAttachmentsStore.getState()
+  if (draft in byDraft) return byDraft[draft]!.length
+  return readDraftAttachments(draft).length
 }
 
 /**

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   FILE_ACCESS_TOOL,
@@ -340,7 +340,7 @@ function ThoughtStepCard({
   const record = useThoughtTranslationsStore((s) =>
     thoughtTranslationOf(s.records, sessionId, entry.id, entry.markdown, language),
   )
-  const hasText = entry.markdown.trim() !== ''
+  const hasText = useMemo(() => /\S/.test(entry.markdown), [entry.markdown])
   const canTranslate = hasText && !entry.streaming
   const showingTranslation =
     canTranslate &&
@@ -348,13 +348,15 @@ function ThoughtStepCard({
     record.view === 'translation' &&
     record.translation !== null
   const summarySource = showingTranslation ? record.translation! : entry.markdown
+  const summary = useMemo(() => thoughtTitle(summarySource) ?? undefined, [summarySource])
   return (
     <ToolCallCard
       {...facts}
+      className={cn(facts.className, 'ks-thought-card')}
       open={open}
       openOnError={false}
       name={t('summary.thought')}
-      summary={thoughtTitle(summarySource) ?? undefined}
+      summary={summary}
       // 传入 null 而非 undefined 保持头部三段结构稳定，展开后在耗时左侧显示翻译控件
       headerActions={
         open && canTranslate ? (

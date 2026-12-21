@@ -105,7 +105,8 @@
     "copyCommand": "Copy command",
     "showAll": "Show all",
     "showFullDiff": "Show full diff",
-    "mcp": "{{server}}: {{tool}}"
+    "mcp": "{{server}}: {{tool}}",
+    "hookFailed": "Hook failed"
   },
   "kettuTool": {
     "read_kettu_guide": "Read Kettu guide",
@@ -462,6 +463,7 @@
   "projectMcp": {
     "where": "Declared in the project’s .mcp.json. Once used, they run on this computer as you.",
     "whereFiles": "From the project’s {{files}}. Once used, they run on this computer as you; until then this session works without them.",
+    "selfRunSingle": "{{agent}} runs {{names}} itself once used, so Kettu shows no calls or tool changes for it.",
     "selfRun_one": "{{agent}} runs {{names}} itself once used, so Kettu shows no calls or tool changes for it.",
     "selfRun_other": "{{agent}} runs {{names}} itself once used, so Kettu shows no calls or tool changes for them.",
     "everything": "What this project runs or changes",
@@ -1139,6 +1141,7 @@
     "notGranted": "Not granted",
     "cwdOnlyHint": "{{agent}} can only access the primary working directory (cwd). Additional external folders are not granted to its sandbox.",
     "acpDependsHint": "Additional folder access depends on whether {{agent}}’s ACP adapter declares support.",
+    "outsideSessionHint": "Running on {{host}} (outside {{workspace}})",
     "openIn": {
       "fileManagerAction": "Open in {{name}}",
       "appAction": "Open in {{name}}",
@@ -1332,8 +1335,16 @@
     "noProject": "No project",
     "searchProjects": "Search projects…",
     "searchProjectsLabel": "Search projects",
+    "searchProjectsOrBots": "Search projects or Bots…",
+    "searchProjectsOrBotsLabel": "Search projects or Bots",
+    "botsGroup": "Bots",
+    "moreBots": "More Bots…",
+    "botTarget": "Bot: {{name}}",
+    "botOnHost": "Bot: {{name}} on {{host}}",
+    "pinned": "Pinned",
     "recent": "Recent",
     "noMatchingProjects": "No matching projects",
+    "noMatchingTargets": "No matching projects or Bots",
     "greeting": {
       "hello": {
         "morning": "Good morning",
@@ -1808,7 +1819,16 @@
     "plannedWithLimit": "Will continue automatically at {{time}} after limit resets · {{limit}} limit",
     "off": "Won't continue automatically",
     "cancel": "Cancel auto-continue",
-    "cancelFailed": "Couldn't cancel auto-continue"
+    "cancelFailed": "Couldn't cancel auto-continue",
+    "coldCacheTitle": "Resets at {{time}}, but won’t continue automatically",
+    "coldCacheTitleWithLimit": "Resets at {{time}} · {{limit}} limit, but won’t continue automatically",
+    "coldCacheTitleReset": "Limit reset time has passed — auto-continue was paused",
+    "coldCacheTitleResetWithLimit": "{{limit}} limit reset time has passed — auto-continue was paused",
+    "coldCacheTitleNoTime": "Auto-continue paused (prompt cache will expire)",
+    "coldCacheDetail": "Context is ~{{tokens}} tokens and the prompt cache will expire before then, so auto-continue is paused to avoid a costly cold-cache rewrite. Continue manually after reset, or switch agents, compact context, or start a new session.",
+    "coldCacheDetailNoTokens": "Context is large and the prompt cache will expire before then, so auto-continue is paused to avoid a costly cold-cache rewrite. Continue manually after reset, or switch agents, compact context, or start a new session.",
+    "coldCacheDetailReset": "Context is ~{{tokens}} tokens and the prompt cache expired while waiting, so auto-continue was paused to avoid a costly cold-cache rewrite. Continue manually now, or switch agents, compact context, or start a new session.",
+    "coldCacheDetailResetNoTokens": "Context is large and the prompt cache expired while waiting, so auto-continue was paused to avoid a costly cold-cache rewrite. Continue manually now, or switch agents, compact context, or start a new session."
   },
   "protocolConversion": {
     "useAnotherProvider": "Use another provider"
@@ -2154,6 +2174,7 @@
     "keepPlanning": "Keep planning, and tell {{agent}} what to change…",
     "sendNote": "Send note",
     "keepPlanningButton": "Keep planning",
+    "stop": "Stop",
     "startBuilding": "Start building",
     "implement": "Implement",
     "approved": "Plan approved",
@@ -2219,7 +2240,8 @@
       "output": "Output",
       "content": "Content",
       "result": "Result",
-      "changes": "Changes"
+      "changes": "Changes",
+      "details": "Details"
     },
     "exitCode": "Exit code {{code}}",
     "earlierLines_one": "{{count}} earlier line",
@@ -2248,6 +2270,9 @@
     "local": "Local",
     "new": "New worktree",
     "newTrigger": "Worktree · <name>{{branch}}</name>",
+    "existingTrigger": "Worktree · <name>{{branch}}</name>",
+    "existingBadge": "Existing",
+    "existingHint": "This new session shares the selected worktree with its existing sessions. Any agent and model can be chosen.",
     "newMultiTrigger_one": "New worktree · {{count}} repo",
     "newMultiTrigger_other": "New worktree · {{count}} repos",
     "reposHeading": "Worktree repositories",
@@ -2276,6 +2301,8 @@
     "showLog": "Show log",
     "localRunningWarning_one": "1 session is running in this folder. Switching branches changes its files.",
     "localRunningWarning_other": "{{count}} sessions are running in this folder. Switching branches changes their files.",
+    "folderRunningWarning_one": "1 session is running in this folder. Working together edits the same files.",
+    "folderRunningWarning_other": "{{count}} sessions are running in this folder. Working together edits the same files.",
     "basedOn": "Based on",
     "auto": "Auto",
     "autoHint": "named from your message",

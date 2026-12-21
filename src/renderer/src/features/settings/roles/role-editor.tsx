@@ -7,10 +7,17 @@ import { useShallow } from 'zustand/react/shallow'
 import type { EditableKettuRole, SaveKettuRoleParams } from '@shared/agent-host'
 import { resolveModelDisambiguators } from '@shared/provider-model-display'
 import {
+  ROLE_DESCRIPTION_CHARS,
   ROLE_FILE_BYTES,
+  ROLE_SUGGESTION_CHARS,
+  ROLE_TITLE_CHARS,
   buildRolePreviewMarkdown,
+  countRoleChars,
+  hasRoleSlugConflict,
   isRoleDraftDirty,
+  normalizeRoleOneLine,
   parseRoleListInput,
+  roleMarkdownBytes,
   slugifyRoleTitle,
   validRoleSlug,
   validateRoleDraft,
@@ -57,12 +64,14 @@ const FALLBACK_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 
 function pickUniqueCopySlug(base: string, taken: ReadonlySet<string>): string {
   const cleaned = validRoleSlug(base) ? base : 'custom-role'
-  if (!taken.has(cleaned)) return cleaned
+  if (!hasRoleSlugConflict(cleaned, taken, null)) return cleaned
   const withCustom = `${cleaned}-custom`.slice(0, 64)
-  if (validRoleSlug(withCustom) && !taken.has(withCustom)) return withCustom
+  if (validRoleSlug(withCustom) && !hasRoleSlugConflict(withCustom, taken, null)) {
+    return withCustom
+  }
   for (let i = 2; i < 100; i++) {
     const candidate = `${cleaned}-${i}`.slice(0, 64)
-    if (validRoleSlug(candidate) && !taken.has(candidate)) return candidate
+    if (validRoleSlug(candidate) && !hasRoleSlugConflict(candidate, taken, null)) return candidate
   }
   return cleaned
 }
@@ -110,20 +119,25 @@ interface InitialDraft {
 export function RoleEditorPage({
   item,
   roles,
+  occupiedSlugs,
   onChanged,
 }: {
   item: string
   roles: readonly EditableKettuRole[]
+  occupiedSlugs?: readonly string[]
   onChanged: () => Promise<void>
 }) {
   const { t } = useTranslation(['settings', 'common'])
   const scope = useHostScope()
   const { hostId, request } = scope
 
-  const existingUserSlugs = useMemo(
-    () => new Set(roles.filter((r) => r.origin.kind === 'user').map((r) => r.slug)),
-    [roles],
-  )
+  const existingUserSlugs = useMemo(() => {
+    const slugs = new Set(roles.filter((r) => r.origin.kind === 'user').map((r) => r.slug))
+    if (occupiedSlugs) {
+      for (const slug of occupiedSlugs) slugs.add(slug)
+    }
+    return slugs
+  }, [roles, occupiedSlugs])
 
   const initial = useMemo<InitialDraft>(() => {
     if (item.startsWith(ROLE_EDITOR_ITEM_EDIT_PREFIX)) {
@@ -302,12 +316,17 @@ export function RoleEditorPage({
     [title, description, agent, model, effort, parsedSkills, parsedMcp, instructions],
   )
 
-  const previewBytes = useMemo(() => new TextEncoder().encode(preview).length, [preview])
+  const previewBytes = useMemo(() => roleMarkdownBytes(preview), [preview])
   const trimmedSlug = slug.trim()
-  const slugConflict =
-    trimmedSlug !== '' &&
-    trimmedSlug !== effectivePreviousSlug &&
-    existingUserSlugs.has(trimmedSlug)
+  const titleError =
+    countRoleChars(normalizeRoleOneLine(title)) > ROLE_TITLE_CHARS
+      ? t('roles.editor.titleTooLong', { max: ROLE_TITLE_CHARS })
+      : null
+  const descriptionError =
+    countRoleChars(normalizeRoleOneLine(description)) > ROLE_DESCRIPTION_CHARS
+      ? t('roles.editor.descriptionTooLong', { max: ROLE_DESCRIPTION_CHARS })
+      : null
+  const slugConflict = hasRoleSlugConflict(trimmedSlug, existingUserSlugs, effectivePreviousSlug)
   const slugError = !trimmedSlug
     ? null
     : !validRoleSlug(trimmedSlug)
@@ -318,13 +337,21 @@ export function RoleEditorPage({
   const tooLarge = previewBytes > ROLE_FILE_BYTES
   const validationErrorCode = validateRoleDraft({
     title,
+    description,
     slug,
     instructions,
     previousSlug: effectivePreviousSlug,
     existingUserSlugs,
     previewBytes,
   })
-  const validationError = validationErrorCode ? t(`roles.editor.${validationErrorCode}`) : null
+  const validationError =
+    validationErrorCode === null
+      ? null
+      : validationErrorCode === 'titleTooLong'
+        ? t('roles.editor.titleTooLong', { max: ROLE_TITLE_CHARS })
+        : validationErrorCode === 'descriptionTooLong'
+          ? t('roles.editor.descriptionTooLong', { max: ROLE_DESCRIPTION_CHARS })
+          : t(`roles.editor.${validationErrorCode}`)
   const canSubmit = !saving && !deleting && validationErrorCode === null
 
   const currentDraft = useMemo<RoleDraftFields>(
@@ -385,27 +412,30 @@ export function RoleEditorPage({
       const savedSnapshot = currentDraft
       const savedSlug = trimmedSlug
       const wasExisting = initial.mode === 'edit' || persistedSlug !== null
+      const cleanAgent = normalizeRoleOneLine(agent)
+      const cleanModel = normalizeRoleOneLine(model)
+      const cleanEffort = normalizeRoleOneLine(effort)
       const suggests = {
-        ...(agent.trim() ? { agent: agent.trim() } : {}),
-        ...(model.trim() ? { model: model.trim() } : {}),
-        ...(effort.trim() ? { effort: effort.trim() } : {}),
+        ...(cleanAgent ? { agent: cleanAgent } : {}),
+        ...(cleanModel ? { model: cleanModel } : {}),
+        ...(cleanEffort ? { effort: cleanEffort } : {}),
       }
       const needs = {
         ...(parsedSkills.length > 0 ? { skills: parsedSkills } : {}),
         ...(parsedMcp.length > 0 ? { mcp: parsedMcp } : {}),
       }
+      const cleanTitle = normalizeRoleOneLine(title)
+      const cleanDescription = normalizeRoleOneLine(description)
       const params: SaveKettuRoleParams = {
         slug: savedSlug,
-        ...(effectivePreviousSlug && effectivePreviousSlug !== savedSlug
-          ? { previousSlug: effectivePreviousSlug }
-          : {}),
-        title: title.trim(),
-        ...(description.trim() ? { description: description.trim() } : {}),
+        ...(effectivePreviousSlug ? { previousSlug: effectivePreviousSlug } : {}),
+        title: cleanTitle,
+        ...(cleanDescription ? { description: cleanDescription } : {}),
         ...(Object.keys(suggests).length > 0 ? { suggests } : {}),
         ...(parsedSkills.length > 0 || parsedMcp.length > 0
           ? { needs: { skills: needs.skills ?? [], mcp: needs.mcp ?? [] } }
           : {}),
-        body: instructions.trim(),
+        body: instructions.replace(/\r\n?/g, '\n').trim(),
       }
       try {
         await request('roles.save', params)
@@ -547,8 +577,9 @@ export function RoleEditorPage({
               <SetInput
                 type="text"
                 className="k-input--full"
-                maxLength={120}
+                maxLength={ROLE_TITLE_CHARS}
                 value={title}
+                aria-invalid={titleError ? 'true' : undefined}
                 placeholder={t('roles.editor.titlePlaceholder')}
                 onChange={(e) => {
                   const next = e.target.value
@@ -564,6 +595,7 @@ export function RoleEditorPage({
                   patchDraftRef({ title: next })
                 }}
               />
+              {titleError && <span className="kro-field__error">{titleError}</span>}
             </label>
 
             <label className="kro-field">
@@ -599,8 +631,9 @@ export function RoleEditorPage({
             <SetInput
               type="text"
               className="k-input--full"
-              maxLength={200}
+              maxLength={ROLE_DESCRIPTION_CHARS}
               value={description}
+              aria-invalid={descriptionError ? 'true' : undefined}
               placeholder={t('roles.editor.descriptionPlaceholder')}
               onChange={(e) => {
                 const next = e.target.value
@@ -608,6 +641,7 @@ export function RoleEditorPage({
                 patchDraftRef({ description: next })
               }}
             />
+            {descriptionError && <span className="kro-field__error">{descriptionError}</span>}
           </label>
 
           <div className="kro-grid-3">
@@ -666,7 +700,7 @@ export function RoleEditorPage({
                 <SetInput
                   type="text"
                   className="k-input--full"
-                  maxLength={120}
+                  maxLength={ROLE_SUGGESTION_CHARS}
                   value={model}
                   placeholder={t('roles.editor.modelPlaceholder')}
                   onChange={(e) => {

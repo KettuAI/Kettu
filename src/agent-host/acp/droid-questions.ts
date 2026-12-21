@@ -12,7 +12,7 @@ import type {
   QuestionAnswer,
   ToolEntry,
 } from '@shared/thread'
-import type { PermissionAnswer, SessionTarget } from '../connection'
+import { UnsupportedQuestionError, type PermissionAnswer, type SessionTarget } from '../connection'
 import { formFields } from '../elicitation'
 import { t } from '../i18n'
 import { toolEntryId as resolveToolEntryId, type MapperOutput } from '../session-updates'
@@ -423,6 +423,10 @@ export async function askDroidInCard(
       finish('cancelled')
       return { action: 'cancel' }
     }
+    if ('unsupported' in answer) {
+      finish('cancelled')
+      throw new UnsupportedQuestionError(answer.unsupported)
+    }
     let answers: readonly QuestionAnswer[]
     if ('answers' in answer) {
       answers = answer.answers
@@ -490,7 +494,7 @@ export async function askDroidInCard(
     finish('cancelled')
     return { action: 'cancel' }
   }
-  if (answer === 'cancelled' || 'answers' in answer) {
+  if (answer === 'cancelled' || 'answers' in answer || 'unsupported' in answer) {
     finish('cancelled')
     return { action: 'cancel' }
   }

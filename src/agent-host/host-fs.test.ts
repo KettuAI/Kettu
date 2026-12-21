@@ -2,6 +2,11 @@ import { link, mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from 
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  createHostFilePreviewState,
+  getHostFileSaveTarget,
+  hostFilePreviewReducer,
+} from '@shared/files'
 import { HostFsService } from './host-fs'
 
 const tempDirs: string[] = []
@@ -241,5 +246,151 @@ describe('HostFsService (fs.*)', () => {
     const savedPlainBytes = await readFile(plainPath)
     expect(savedPlainBytes.subarray(0, 3).equals(utf8Bom)).toBe(false)
     expect(savedPlainBytes.toString('utf8')).toBe('after 汉字')
+  })
+
+  it('targets exact files with trailing Unicode whitespace without touching plain sibling files (#7218)', async () => {
+    const { home, service, trashed } = await createHarness()
+    const plainPath = path.join(home, 'demo.txt')
+    const fullwidthPath = path.join(home, 'demo.txt\u3000')
+    const nbspPath = path.join(home, 'demo.txt\u00a0')
+    const renamedPath = path.join(home, 'fresh.txt')
+
+    await writeFile(plainPath, 'plain', 'utf8')
+    await writeFile(fullwidthPath, 'selected', 'utf8')
+    await writeFile(nbspPath, 'nbsp-selected', 'utf8')
+
+    // Read, stat, and write operate on the exact trailing-whitespace entry.
+    const readFullwidth = await service.read(fullwidthPath, true)
+    expect(readFullwidth).toMatchObject({
+      kind: 'text',
+      path: fullwidthPath,
+      text: 'selected',
+    })
+    const statNbsp = await service.stat(nbspPath)
+    expect(statNbsp.path).toBe(nbspPath)
+    expect(statNbsp.name).toBe('demo.txt\u00a0')
+
+    // Rename demo.txt\u3000 -> fresh.txt leaves demo.txt untouched.
+    await service.rename(fullwidthPath, renamedPath)
+    expect(await readFile(renamedPath, 'utf8')).toBe('selected')
+    expect(await readFile(plainPath, 'utf8')).toBe('plain')
+    await expect(service.stat(fullwidthPath)).rejects.toMatchObject({ code: 'not_found' })
+
+    // Delete demo.txt\u00a0 passes the exact path to trash and leaves demo.txt untouched.
+    await service.delete([nbspPath], false)
+    expect(trashed).toEqual([[nbspPath]])
+    expect(await readFile(plainPath, 'utf8')).toBe('plain')
+    await expect(service.stat(nbspPath)).rejects.toMatchObject({ code: 'not_found' })
+
+    // Blank / whitespace-only paths are still rejected cleanly.
+    await expect(service.read('   ')).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(service.read('\u3000')).rejects.toMatchObject({ code: 'invalid_params' })
+  })
+
+  it('remaps preview writes after parent directory rename and rejects stale versioned writes to missing paths (#7219)', async () => {
+    const { home, service } = await createHarness()
+    const subDir = path.join(home, 'sub')
+    const sub2Dir = path.join(home, 'sub2')
+    const oldFile = path.join(subDir, 'f.txt')
+    const movedFile = path.join(sub2Dir, 'f.txt')
+
+    await mkdir(subDir, { recursive: true })
+    await writeFile(oldFile, 'before', 'utf8')
+
+    const listed = await service.listDir({ path: subDir })
+    const entry = listed.entries.find((item) => item.name === 'f.txt')!
+    const content = await service.read(entry.path, true)
+    expect(content.kind).toBe('text')
+    if (content.kind !== 'text') return
+
+    let preview = createHostFilePreviewState(null)
+    preview = hostFilePreviewReducer(preview, { type: 'startRead', seq: 1, hostId: null, entry })
+    preview = hostFilePreviewReducer(preview, {
+      type: 'finishRead',
+      seq: 1,
+      hostId: null,
+      path: entry.path,
+      content,
+    })
+
+    // Rename parent folder sub -> sub2 and recreate an empty sub folder.
+    await service.rename(subDir, sub2Dir)
+    await service.mkdir(subDir)
+
+    // Defense-in-depth: a stale versioned write to the old path inside recreated sub/ fails closed.
+    await expect(service.write(oldFile, 'stale', content.version)).rejects.toMatchObject({
+      code: 'not_found',
+    })
+    await expect(service.stat(oldFile)).rejects.toMatchObject({ code: 'not_found' })
+
+    // Remapping the open preview writes edits into sub2/f.txt and leaves recreated sub/ empty.
+    preview = hostFilePreviewReducer(preview, {
+      type: 'remapPath',
+      seq: 2,
+      hostId: null,
+      from: subDir,
+      to: sub2Dir,
+      platform: process.platform,
+    })
+    preview = hostFilePreviewReducer(preview, { type: 'editDraft', text: 'edited' })
+    const saveTarget = getHostFileSaveTarget(preview, null)
+    expect(saveTarget?.path).toBe(movedFile)
+
+    await service.write(saveTarget!.path, saveTarget!.text, saveTarget!.version)
+    expect(await readFile(movedFile, 'utf8')).toBe('edited')
+    await expect(service.stat(oldFile)).rejects.toMatchObject({ code: 'not_found' })
+  })
+
+  it('preserves CRLF, LF, and CR line endings on disk when saving textarea edits (#7215)', async () => {
+    const { home, service } = await createHarness()
+
+    for (const tc of [
+      {
+        name: 'crlf.txt',
+        initial: 'L1\r\nL2\r\nL3\r\n',
+        editedTextarea: 'L1\nX2\nL3\n',
+        expected: 'L1\r\nX2\r\nL3\r\n',
+        expectedBytes: 12,
+      },
+      {
+        name: 'lf.txt',
+        initial: 'L1\nL2\nL3\n',
+        editedTextarea: 'L1\nX2\nL3\n',
+        expected: 'L1\nX2\nL3\n',
+        expectedBytes: 9,
+      },
+      {
+        name: 'cr.txt',
+        initial: 'L1\rL2\rL3\r',
+        editedTextarea: 'L1\nX2\nL3\n',
+        expected: 'L1\rX2\rL3\r',
+        expectedBytes: 9,
+      },
+    ]) {
+      const filePath = path.join(home, tc.name)
+      await writeFile(filePath, Buffer.from(tc.initial, 'utf8'))
+      const entry = await service.stat(filePath)
+      const content = await service.read(filePath, true)
+      expect(content.kind).toBe('text')
+      if (content.kind !== 'text') return
+
+      let preview = createHostFilePreviewState(null)
+      preview = hostFilePreviewReducer(preview, { type: 'startRead', seq: 1, hostId: null, entry })
+      preview = hostFilePreviewReducer(preview, {
+        type: 'finishRead',
+        seq: 1,
+        hostId: null,
+        path: filePath,
+        content,
+      })
+      preview = hostFilePreviewReducer(preview, { type: 'editDraft', text: tc.editedTextarea })
+      const saveTarget = getHostFileSaveTarget(preview, null)!
+      const written = await service.write(saveTarget.path, saveTarget.text, saveTarget.version)
+
+      const diskBytes = await readFile(filePath)
+      expect(diskBytes.equals(Buffer.from(tc.expected, 'utf8'))).toBe(true)
+      expect(diskBytes.length).toBe(tc.expectedBytes)
+      expect(written.size).toBe(tc.expectedBytes)
+    }
   })
 })

@@ -53,8 +53,13 @@ export class TerminalHost {
   private nextBusyId = 1
   private readonly calls = new Map<number, (answer: TerminalCallAnswer) => void>()
   private readonly pending: { callId: number; call: TerminalCall }[] = []
-  private readonly pendingDevicePorts: { device: PortDevice; port: MessagePortMain }[] = []
-  private devicePortOpened = false
+  private readonly pendingDevicePorts: {
+    devicePortId: number
+    device: PortDevice
+    port: MessagePortMain
+  }[] = []
+  private readonly activeDevicePorts = new Set<number>()
+  private nextDevicePortId = 1
   private nextCall = 1
 
   constructor(deps: TerminalHostDeps) {
@@ -86,12 +91,15 @@ export class TerminalHost {
         deps.onReady?.()
       },
       onExit: (_clean, reason) => {
-        this.devicePortOpened = false
         for (const resolve of this.busyRequests.values()) {
           resolve({ ok: false, reason: 'unavailable' })
         }
         this.busyRequests.clear()
         if (reason === 'idle') {
+          const queuedPortIds = new Set(this.pendingDevicePorts.map((item) => item.devicePortId))
+          for (const portId of [...this.activeDevicePorts]) {
+            if (!queuedPortIds.has(portId)) this.activeDevicePorts.delete(portId)
+          }
           const queuedIds = new Set(this.pending.map((item) => item.callId))
           for (const [callId, resolve] of [...this.calls]) {
             if (queuedIds.has(callId)) continue
@@ -100,6 +108,7 @@ export class TerminalHost {
           }
           return
         }
+        this.activeDevicePorts.clear()
         for (const resolve of this.calls.values()) {
           resolve({ error: { code: 'unavailable', message: t('terminalHost.stopped') } })
         }
@@ -139,13 +148,16 @@ export class TerminalHost {
     this.host.touch()
     this.host.start()
     const { port1, port2 } = new MessageChannelMain()
-    if (this.host.post({ type: 'terminal-host:connect', windowId: -1, device }, [port1])) {
-      this.devicePortOpened = true
+    const devicePortId = this.nextDevicePortId++
+    if (
+      this.host.post({ type: 'terminal-host:connect', windowId: -1, device, devicePortId }, [port1])
+    ) {
+      this.activeDevicePorts.add(devicePortId)
       return port2
     }
     if (this.host.state === 'stopping') {
-      this.devicePortOpened = true
-      this.pendingDevicePorts.push({ device, port: port1 })
+      this.activeDevicePorts.add(devicePortId)
+      this.pendingDevicePorts.push({ devicePortId, device, port: port1 })
       return port2
     }
     port1.close()
@@ -216,12 +228,19 @@ export class TerminalHost {
   private flushPending(): void {
     for (const entry of this.pendingDevicePorts.splice(0)) {
       if (
-        this.host.post({ type: 'terminal-host:connect', windowId: -1, device: entry.device }, [
-          entry.port,
-        ])
+        this.host.post(
+          {
+            type: 'terminal-host:connect',
+            windowId: -1,
+            device: entry.device,
+            devicePortId: entry.devicePortId,
+          },
+          [entry.port],
+        )
       ) {
-        this.devicePortOpened = true
+        this.activeDevicePorts.add(entry.devicePortId)
       } else {
+        this.activeDevicePorts.delete(entry.devicePortId)
         entry.port.close()
       }
     }
@@ -238,7 +257,8 @@ export class TerminalHost {
       this.calls.size > 0 ||
       this.pending.length > 0 ||
       this.busyRequests.size > 0 ||
-      this.devicePortOpened ||
+      this.activeDevicePorts.size > 0 ||
+      this.pendingDevicePorts.length > 0 ||
       this.host.state !== 'ready'
     ) {
       return Promise.resolve(false)
@@ -311,6 +331,16 @@ export class TerminalHost {
       const { sessionId, durationMs } = message
       if (typeof sessionId === 'string' && Number.isSafeInteger(durationMs) && durationMs >= 0) {
         deps.onHandedBack?.(sessionId, durationMs)
+      }
+      return
+    }
+    if (message.type === 'terminal-host:device-port-closed') {
+      if (
+        Number.isSafeInteger(message.devicePortId) &&
+        this.activeDevicePorts.delete(message.devicePortId) &&
+        this.activeDevicePorts.size === 0
+      ) {
+        this.host.touch()
       }
       return
     }

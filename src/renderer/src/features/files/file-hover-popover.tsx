@@ -24,22 +24,23 @@ export function AnchoredFileHoverPopover({
   align?: 'start' | 'center' | 'end'
 }) {
   const { target, clear, popupHandlers } = hover
-  useOverlayPresence(!!target)
+  const activeTarget = target && target.element.isConnected ? target : null
+  useOverlayPresence(!!activeTarget)
 
-  const handleOpen = target?.onOpen
+  const handleOpen = activeTarget?.onOpen
     ? () => {
-        const open = target.onOpen
+        const open = activeTarget.onOpen
         clear()
         open?.()
       }
     : null
 
   return (
-    <Popover.Root open={!!target}>
+    <Popover.Root open={!!activeTarget}>
       <Popover.Portal>
         <HostPopoverTopLayer>
           <Popover.Positioner
-            anchor={target?.element}
+            anchor={activeTarget?.element}
             side={side}
             align={align}
             sideOffset={8}
@@ -59,12 +60,12 @@ export function AnchoredFileHoverPopover({
                 FILE_HOVER_POPUP_SIZE,
               )}
             >
-              {target && (
+              {activeTarget && (
                 <FileHoverPreviewCard
-                  source={target.source}
-                  path={target.path}
-                  kind={target.kind}
-                  range={target.range}
+                  source={activeTarget.source}
+                  path={activeTarget.path}
+                  kind={activeTarget.kind}
+                  range={activeTarget.range}
                   onOpen={handleOpen}
                 />
               )}

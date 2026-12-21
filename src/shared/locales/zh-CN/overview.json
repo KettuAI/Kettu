@@ -35,6 +35,11 @@
       "archiveReports": "归档通知",
       "archiveReportsHint": "归档全部普通汇报通知",
       "archivedReportsToast": "已归档 {{count}} 条通知",
+      "archiveReportsPartialHostToast_other": "已归档 {{count}} 条通知 · {{host}} 归档失败",
+      "archiveReportsPartialHostsToast_other": "已归档 {{archived}} 条通知 · {{count}} 台电脑归档失败",
+      "archiveReportsFailedToast": "归档通知失败",
+      "archiveReportsFailedHostToast": "{{host}} 归档通知失败",
+      "archiveReportsFailedHostsToast_other": "{{count}} 台电脑归档通知失败",
       "refresh": "刷新态势",
       "refreshedToast": "已刷新运行态势",
       "refreshPartialToast": "部分刷新失败，部分数据未能加载",
@@ -180,12 +185,14 @@
         "empty": "当前没有正在运行的作业",
         "emptyFiltered": "当前分类下没有正在运行的作业",
         "newSession": "新建会话",
-        "pause": "暂停",
+        "cancel": "取消",
+        "cancelWorkflowAria": "取消工作流「{{name}}」",
         "stop": "停止",
         "takeover": "接管",
         "resume": "恢复",
         "open": "打开",
-        "stoppedToast": "已停止「{{name}}」"
+        "stoppedToast": "已停止「{{name}}」",
+        "cancelledToast": "已取消「{{name}}」"
       },
       "delivery": {
         "title": "近期交付",

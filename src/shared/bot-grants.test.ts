@@ -3,11 +3,13 @@ import {
   addBotMcpToolGrant,
   authorizedHostsFromGrants,
   botGrantRowDisplay,
+  botRoutinePermissionAllowed,
   botTargetAccessMigrationLevel,
   botTurnLevel,
   botWorkExecutionLevel,
   botWorktreeForLevel,
   callerLevelOfRank,
+  capBotRoutinePermissionMode,
   deduplicateBotGrants,
   effectiveBotRequestLevel,
   entryCeiling,
@@ -24,6 +26,7 @@ import {
   normalizeBotGrants,
   removeBotMcpToolGrant,
   requestedModeGrantLevel,
+  resolveBotHandoffWorkspaceLevel,
   scopeOfLevel,
   sshGrantsAt,
   widerGrantIndices,
@@ -1101,5 +1104,206 @@ describe('Authorized project subdirectory inheritance (#7777)', () => {
         'darwin',
       ),
     ).toBeNull()
+  })
+})
+
+describe('Bot routine permissionMode capping (#6948)', () => {
+  it('caps requested permissionMode to the Bot grant ceiling and fails closed without a grant', () => {
+    expect(capBotRoutinePermissionMode(null, 'full')).toBeNull()
+    expect(capBotRoutinePermissionMode(undefined, 'full')).toBeNull()
+    expect(capBotRoutinePermissionMode('full-access', null)).toBeNull()
+
+    expect(capBotRoutinePermissionMode('full-access', 'full')).toBe('full-access')
+    expect(capBotRoutinePermissionMode('auto', 'full')).toBe('auto')
+    expect(capBotRoutinePermissionMode('accept-edits', 'full')).toBe('accept-edits')
+    expect(capBotRoutinePermissionMode('ask', 'full')).toBe('ask')
+
+    expect(capBotRoutinePermissionMode('full-access', 'commands')).toBe('auto')
+    expect(capBotRoutinePermissionMode('auto', 'commands')).toBe('auto')
+    expect(capBotRoutinePermissionMode('accept-edits', 'commands')).toBe('accept-edits')
+
+    expect(capBotRoutinePermissionMode('full-access', 'write')).toBe('accept-edits')
+    expect(capBotRoutinePermissionMode('auto', 'write')).toBe('accept-edits')
+    expect(capBotRoutinePermissionMode('accept-edits', 'write')).toBe('accept-edits')
+    expect(capBotRoutinePermissionMode('ask', 'write')).toBe('ask')
+
+    expect(capBotRoutinePermissionMode('full-access', 'read')).toBe('ask')
+    expect(capBotRoutinePermissionMode('auto', 'read')).toBe('ask')
+    expect(capBotRoutinePermissionMode('accept-edits', 'read')).toBe('ask')
+    expect(capBotRoutinePermissionMode('ask', 'read')).toBe('ask')
+  })
+
+  it('checks whether a permissionMode fits within a Bot grant ceiling', () => {
+    expect(botRoutinePermissionAllowed('full-access', 'full')).toBe(true)
+    expect(botRoutinePermissionAllowed('full-access', 'commands')).toBe(false)
+    expect(botRoutinePermissionAllowed('auto', 'commands')).toBe(true)
+    expect(botRoutinePermissionAllowed('auto', 'write')).toBe(false)
+    expect(botRoutinePermissionAllowed('accept-edits', 'write')).toBe(true)
+    expect(botRoutinePermissionAllowed('accept-edits', 'read')).toBe(false)
+    expect(botRoutinePermissionAllowed('ask', 'read')).toBe(true)
+    expect(botRoutinePermissionAllowed('ask', null)).toBe(false)
+  })
+})
+
+describe('resolveBotHandoffWorkspaceLevel (#6722)', () => {
+  const fullGrants: BotGrant[] = [{ kind: 'computer', hostId: null, level: 'full' }]
+  const commandsGrants: BotGrant[] = [
+    { kind: 'project', hostId: null, path: '/app', level: 'commands' },
+  ]
+  const writeGrants: BotGrant[] = [{ kind: 'project', hostId: null, path: '/app', level: 'write' }]
+  const readGrants: BotGrant[] = [{ kind: 'project', hostId: null, path: '/app', level: 'read' }]
+
+  it('computes min(callerLevel, max(targetHighestGrant, targetConfiguredLevel)) for unpinned Bots', () => {
+    // Full-access caller + full-granted unpinned target reaches full even when configured fallback is narrower.
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetConfiguredLevel: 'commands',
+        targetGrants: fullGrants,
+        targetAgentId: 'claude-code',
+      }),
+    ).toBe('full')
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetConfiguredLevel: 'read',
+        targetGrants: fullGrants,
+        targetAgentId: 'claude-code',
+      }),
+    ).toBe('full')
+
+    // Target configured Full access lifts workspace even with no place grants (still capped by caller).
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetConfiguredLevel: 'full',
+        targetGrants: [],
+        targetAgentId: 'claude-code',
+      }),
+    ).toBe('full')
+
+    // Narrower target grants + narrower configured levels stay strictly bounded below full.
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetConfiguredLevel: 'commands',
+        targetGrants: commandsGrants,
+        targetAgentId: 'claude-code',
+      }),
+    ).toBe('commands')
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetConfiguredLevel: 'read',
+        targetGrants: writeGrants,
+        targetAgentId: 'claude-code',
+      }),
+    ).toBe('write')
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetConfiguredLevel: 'read',
+        targetGrants: readGrants,
+        targetAgentId: 'claude-code',
+      }),
+    ).toBe('read')
+  })
+
+  it('honors explicit targetChatLevel pins and clamps caller ceilings and requestedMode fail-closed', () => {
+    // Explicit Bot-level pin caps handoff even when target holds full grants and full configured start mode.
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetChatLevel: 'write',
+        targetConfiguredLevel: 'full',
+        targetGrants: fullGrants,
+        targetAgentId: 'claude-code',
+      }),
+    ).toBe('write')
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetChatLevel: 'read',
+        targetConfiguredLevel: 'full',
+        targetGrants: fullGrants,
+        targetAgentId: 'claude-code',
+      }),
+    ).toBe('read')
+
+    // Caller below full-access never escalates, even when requestedMode asks for full-access.
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'commands',
+        targetConfiguredLevel: 'full',
+        targetGrants: fullGrants,
+        targetAgentId: 'claude-code',
+        requestedMode: 'bypassPermissions',
+      }),
+    ).toBe('commands')
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'write',
+        targetConfiguredLevel: 'full',
+        targetGrants: fullGrants,
+        targetAgentId: 'claude-code',
+        requestedMode: 'full-access',
+      }),
+    ).toBe('write')
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'read',
+        targetConfiguredLevel: 'full',
+        targetGrants: fullGrants,
+        targetAgentId: 'claude-code',
+        requestedMode: 'bypassPermissions',
+      }),
+    ).toBe('read')
+
+    // Narrower requestedMode and levelCap clamp cleanly across harnesses.
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetConfiguredLevel: 'full',
+        targetGrants: fullGrants,
+        targetAgentId: 'claude-code',
+        requestedMode: 'auto',
+      }),
+    ).toBe('commands')
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetConfiguredLevel: 'full',
+        targetGrants: fullGrants,
+        targetAgentId: 'claude-code',
+        requestedMode: 'accept-edits',
+      }),
+    ).toBe('write')
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetConfiguredLevel: 'full',
+        targetGrants: fullGrants,
+        targetAgentId: 'claude-code',
+        requestedMode: 'plan',
+      }),
+    ).toBe('read')
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetConfiguredLevel: 'full',
+        targetGrants: fullGrants,
+        targetAgentId: 'codex',
+        requestedMode: 'read-only',
+      }),
+    ).toBe('read')
+    expect(
+      resolveBotHandoffWorkspaceLevel({
+        callerLevel: 'full',
+        targetConfiguredLevel: 'full',
+        targetGrants: fullGrants,
+        targetAgentId: 'claude-code',
+        levelCap: 'write',
+      }),
+    ).toBe('write')
   })
 })

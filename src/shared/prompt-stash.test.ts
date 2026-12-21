@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import enComposer from './locales/en/composer.json'
+import zhComposer from './locales/zh-CN/composer.json'
 import type { SessionMentionRef } from './bot-session-mentions'
 import {
   applyRestoreRemovedStashedPrompts,
@@ -10,6 +12,8 @@ import {
   formatStashedPromptFullText,
   formatStashedPromptPreview,
   hasStashableContent,
+  isDraftComment,
+  isDraftFileComment,
   isLongStashedPrompt,
   isPromptStashShortcutEvent,
   matchesBotEmptyPromptStashScope,
@@ -27,9 +31,11 @@ import {
   referencedDraftSessionMentions,
   resolveBotChatSessionId,
   resolvePromptStashEscapeAction,
+  resolveRestoredComments,
   resolveRestoredDelegateTarget,
   serializeStashedPrompts,
   type DelegateTarget,
+  type DraftComment,
   type ScopedStashedPrompt,
   type StashedPrompt,
 } from './prompt-stash'
@@ -827,6 +833,146 @@ describe('prompt-stash shared logic', () => {
         migrations: [],
         removeScopes: [],
       })
+    })
+  })
+
+  describe('storage failure feedback localization parity (#7216)', () => {
+    it('defines non-empty en and zh-CN copy for every stash persistence warning key', () => {
+      const keys = [
+        'stashedMemoryOnly',
+        'stashStorageFull',
+        'swapStorageFull',
+        'storageFullHint',
+        'updateStorageFailed',
+        'updateStorageFailedHint',
+        'restoreStorageFailed',
+      ] as const
+      for (const key of keys) {
+        expect(enComposer.stash[key].trim().length).toBeGreaterThan(0)
+        expect(zhComposer.stash[key].trim().length).toBeGreaterThan(0)
+      }
+    })
+  })
+
+  describe('paragraph and file comment snapshots (#7084)', () => {
+    const passageComment: DraftComment = {
+      id: 'c-1',
+      entryId: 'entry-42',
+      passage: 'Original paragraph excerpt',
+      start: 12,
+      end: 38,
+      comment: 'Clarify this edge case',
+    }
+    const fileComment: DraftComment = {
+      id: 'c-2',
+      entryId: 'file:src/index.ts',
+      passage: 'const x = 1',
+      start: 0,
+      end: 11,
+      comment: 'Avoid magic constant',
+      file: {
+        projectPath: '/repo/app',
+        path: 'src/index.ts',
+        startLine: 10,
+        endLine: 12,
+        text: 'const x = 1',
+      },
+    }
+
+    it('validates, deduplicates, serializes, and parses stashed comments while keeping legacy snapshots compatible', () => {
+      expect(isDraftComment(passageComment)).toBe(true)
+      expect(isDraftComment(fileComment)).toBe(true)
+      expect(isDraftFileComment(fileComment.file)).toBe(true)
+      expect(isDraftComment({ ...passageComment, start: Number.NaN })).toBe(false)
+      expect(isDraftComment({ ...fileComment, file: { path: 'missing-fields.ts' } })).toBe(false)
+
+      expect(
+        hasStashableContent({
+          text: '',
+          attachments: [],
+          artifacts: [],
+          browserAnnotations: [],
+          comments: [passageComment],
+        }),
+      ).toBe(true)
+
+      const normalized = normalizeStashedPromptInput({
+        scopeKey: 'sess-7084',
+        text: 'Main body',
+        attachments: [],
+        mentions: [],
+        quotes: [],
+        artifacts: [],
+        browserAnnotations: [],
+        comments: [passageComment, passageComment, fileComment],
+      })
+      expect(normalized.comments).toEqual([passageComment, fileComment])
+      // Returned clones are isolated from later mutation.
+      expect(normalized.comments![0]).not.toBe(passageComment)
+      expect(normalized.comments![1]!.file).not.toBe(fileComment.file)
+
+      const serialized = serializeStashedPrompts([
+        {
+          id: 'stash-comments',
+          createdAt: 1000,
+          ...normalized,
+        },
+        // Legacy v1 snapshot without the comments field still parses cleanly.
+        {
+          id: 'stash-legacy',
+          createdAt: 900,
+          scopeKey: 'sess-7084',
+          text: 'Legacy text only',
+          attachments: [],
+          mentions: [],
+          quotes: [],
+          sessionMentions: [],
+          artifacts: [],
+          browserAnnotations: [],
+          delegateTarget: null,
+        },
+      ])
+      const reparsed = parseStashedPrompts(JSON.parse(serialized.raw))
+      expect(reparsed).toHaveLength(2)
+      expect(reparsed[0]!.comments).toEqual([passageComment, fileComment])
+      expect(reparsed[1]!.comments).toBeUndefined()
+
+      // Comments-only stashed entries survive JSON round-trip.
+      const commentsOnly = parseStashedPrompts([
+        {
+          id: 'stash-only-comments',
+          createdAt: 1100,
+          scopeKey: 'sess-7084',
+          text: '',
+          attachments: [],
+          mentions: [],
+          quotes: [],
+          sessionMentions: [],
+          artifacts: [],
+          browserAnnotations: [],
+          comments: [passageComment, { id: 'bad', start: 'nope' }],
+          delegateTarget: null,
+        },
+      ])
+      expect(commentsOnly).toHaveLength(1)
+      expect(commentsOnly[0]!.comments).toEqual([passageComment])
+    })
+
+    it('restores stashed comments only for the matching session scope and defines en/zh-CN copy', () => {
+      const entry = { scopeKey: 'sess-a', comments: [passageComment] }
+      expect(resolveRestoredComments(entry, 'sess-a')).toEqual([passageComment])
+      expect(resolveRestoredComments(entry, 'sess-b')).toEqual([])
+      expect(
+        resolveRestoredComments({ scopeKey: null, comments: [passageComment] }, 'sess-a'),
+      ).toEqual([])
+      expect(resolveRestoredComments({ scopeKey: 'sess-a' }, 'sess-a')).toEqual([])
+
+      expect(enComposer.stash.tagComments_one.trim().length).toBeGreaterThan(0)
+      expect(enComposer.stash.tagComments_other.trim().length).toBeGreaterThan(0)
+      expect(enComposer.stash.commentsOnly_one.trim().length).toBeGreaterThan(0)
+      expect(enComposer.stash.commentsOnly_other.trim().length).toBeGreaterThan(0)
+      expect(zhComposer.stash.tagComments_other.trim().length).toBeGreaterThan(0)
+      expect(zhComposer.stash.commentsOnly_other.trim().length).toBeGreaterThan(0)
     })
   })
 })

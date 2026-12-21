@@ -19,6 +19,7 @@ import {
 } from '@renderer/stores/agent-proxy-state'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openSettingsRow } from '@renderer/stores/view'
+import { ProxyTestRow } from './proxy-test-row'
 import { ControlError, Segmented, SetInput } from './controls'
 import { BlockLine, RowShell, RowText } from './rows'
 import { useApply } from './use-apply'
@@ -162,6 +163,12 @@ export function AgentProxyRow({ status }: { status: AgentStatus }) {
                 className="k-input--wide"
               />
             </label>
+            <ProxyTestRow
+              agentId={status.id}
+              url={draft.url}
+              disabled={!draft.url.trim() || invalid}
+              resetKey={`agent:${status.id}:${draft.url.trim()}`}
+            />
             <p id={noteId} role="status" className="k-subnote" data-invalid={invalid || undefined}>
               {t(customNoteKey)}
             </p>

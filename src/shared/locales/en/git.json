@@ -236,7 +236,8 @@
       "emptyText": "Commits on this branch show up here.",
       "toPull": "To pull",
       "notPushed": "Not pushed",
-      "pushed": "Pushed"
+      "pushed": "Pushed",
+      "recentLimit": "Latest {{count}} shown"
     },
     "pr": {
       "notGitHub": "This repository’s remote isn’t on a supported GitHub or GitLab host, so there is no pull or merge request page.",
@@ -512,6 +513,9 @@
     "recent": "Recent",
     "default": "default",
     "inWorktree": "in a worktree",
+    "back": "Back",
+    "openWorktreeSession": "Open its session",
+    "newSessionInWorktree": "New session there",
     "newBranch": "New branch from here…",
     "create": "Create {{name}} from here",
     "checkedOutIn": "{{branch}} is checked out in {{folder}}"
@@ -660,7 +664,8 @@
       }
     },
     "fixChecks": {
-      "title_one": "The {{name}} check failed",
+      "titleSingle": "The {{name}} check failed",
+      "title_one": "{{count}} check failed",
       "title_other": "{{count}} checks failed",
       "note": "Pull request #{{number}} can't merge until they pass.",
       "noteMr": "Merge request !{{number}} can't merge until they pass."

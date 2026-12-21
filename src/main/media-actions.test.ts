@@ -4,6 +4,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MEDIA_SCHEME } from '@shared/media'
 import type { RasterSize } from './media-rasterize'
+import type { openLocalFile, showLocalItem } from './open-file'
 
 type RasterizeFn = (
   bytes: Uint8Array,
@@ -29,7 +30,8 @@ vi.mock('@electron-toolkit/utils', () => ({ is: { dev: true } }))
 
 const { HostMedia } = await import('./host-media')
 const { MediaGrants } = await import('./media')
-const { copyImage, parseCopyImageOptions } = await import('./media-actions')
+const { copyImage, openExternalMedia, parseCopyImageOptions, revealMedia } =
+  await import('./media-actions')
 const {
   clampRasterSize,
   DEFAULT_RASTER_SIZE,
@@ -282,5 +284,108 @@ describe('media-rasterize security and sizing boundaries', () => {
         jobs,
       ).status,
     ).toBe(404)
+  })
+})
+
+describe('openExternalMedia and revealMedia for same-machine WSL 2 hosts (#8273)', () => {
+  const makeHostMedia = () => {
+    let seq = 1
+    return new HostMedia(
+      async () => ({ kind: 'not_found' }),
+      (size) => Buffer.alloc(size, seq++),
+    )
+  }
+
+  it('maps local WSL 2 HostMedia grants to Windows paths on win32 with containment and distro checks', async () => {
+    const grants = new MediaGrants(10)
+    const hostMedia = makeHostMedia()
+    const wslHostId = 'a'.repeat(32)
+
+    const linuxGrant = hostMedia.grant(
+      {
+        hostId: wslHostId,
+        projectPath: '/home/dev/repo',
+        path: 'out/demo.mp4',
+        sessionId: null,
+      },
+      { name: 'demo.mp4', kind: 'video', mimeType: 'video/mp4', size: 128 },
+    )
+    const mntGrant = hostMedia.grant(
+      {
+        hostId: wslHostId,
+        projectPath: '/home/dev/repo',
+        path: 'file:///mnt/d/shots/preview.png',
+        sessionId: 'sess-1',
+      },
+      { name: 'preview.png', kind: 'image', mimeType: 'image/png', size: 64 },
+    )
+
+    const openFile = vi.fn<typeof openLocalFile>(async () => {})
+    const showItem = vi.fn<typeof showLocalItem>(async () => {})
+    const wslDistroForHost = (id: string) => (id === wslHostId ? 'Ubuntu-26.04' : null)
+
+    await openExternalMedia(linuxGrant.url, grants, hostMedia, {
+      platform: 'win32',
+      wslDistroForHost,
+      openFile,
+    })
+    expect(openFile).toHaveBeenCalledWith(
+      '\\\\wsl.localhost\\Ubuntu-26.04\\home\\dev\\repo\\out\\demo.mp4',
+      expect.objectContaining({
+        platform: 'win32',
+        withinRoot: '\\\\wsl.localhost\\Ubuntu-26.04\\home\\dev\\repo',
+        allowedWslDistros: new Set(['ubuntu-26.04']),
+      }),
+    )
+
+    await revealMedia(mntGrant.url, grants, hostMedia, {
+      platform: 'win32',
+      wslDistroForHost,
+      showItem,
+    })
+    expect(showItem).toHaveBeenCalledWith(
+      'D:\\shots\\preview.png',
+      expect.objectContaining({
+        platform: 'win32',
+        allowedWslDistros: new Set(['ubuntu-26.04']),
+      }),
+    )
+    expect(showItem.mock.calls[0]![1]).not.toHaveProperty('withinRoot')
+  })
+
+  it('rejects non-WSL remote hosts and non-Windows clients without invoking local open/reveal', async () => {
+    const grants = new MediaGrants(10)
+    const hostMedia = makeHostMedia()
+    const remoteHostId = 'b'.repeat(32)
+    const grant = hostMedia.grant(
+      {
+        hostId: remoteHostId,
+        projectPath: '/srv/repo',
+        path: 'shot.png',
+        sessionId: null,
+      },
+      { name: 'shot.png', kind: 'image', mimeType: 'image/png', size: 64 },
+    )
+
+    const openFile = vi.fn<typeof openLocalFile>(async () => {})
+    const showItem = vi.fn<typeof showLocalItem>(async () => {})
+
+    await expect(
+      openExternalMedia(grant.url, grants, hostMedia, {
+        platform: 'win32',
+        wslDistroForHost: () => null,
+        openFile,
+      }),
+    ).rejects.toThrow()
+    await expect(
+      revealMedia(grant.url, grants, hostMedia, {
+        platform: 'darwin',
+        wslDistroForHost: () => 'Ubuntu-26.04',
+        showItem,
+      }),
+    ).rejects.toThrow()
+
+    expect(openFile).not.toHaveBeenCalled()
+    expect(showItem).not.toHaveBeenCalled()
   })
 })

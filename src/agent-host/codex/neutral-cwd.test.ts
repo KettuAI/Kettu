@@ -43,11 +43,15 @@ describe('neutralCodexCwd (#5540)', () => {
     expect(lstatSync(dir).isDirectory()).toBe(true)
   })
 
-  it('launches codex-app-server processes from neutralCodexCwd instead of os.homedir()', () => {
+  it('launches codex-app-server processes from neutralCodexCwd instead of os.homedir()', async () => {
     const calls: { cwd: string }[] = []
     vi.spyOn(agentProcess, 'spawnAgent').mockImplementation((_spec, options) => {
       calls.push({ cwd: options.cwd })
-      return {} as unknown as agentProcess.SpawnedAgent
+      return { pid: 1234 } as unknown as agentProcess.SpawnedAgent
+    })
+    vi.spyOn(agentProcess, 'spawnAgentWithRetry').mockImplementation(async (_spec, options) => {
+      calls.push({ cwd: options.cwd })
+      return { pid: 1234 } as unknown as agentProcess.SpawnedAgent
     })
 
     const launcher = processLauncher(process.platform as 'darwin')
@@ -61,6 +65,7 @@ describe('neutralCodexCwd (#5540)', () => {
     const output = { stderr: () => {}, event: () => {} }
 
     launcher.launch(CODEX, spec, {}, output)
+    await launcher.launchAsync?.(CODEX, spec, {}, output)
     launcher.launch(
       { ...CODEX, protocol: 'acp' },
       {
@@ -74,9 +79,10 @@ describe('neutralCodexCwd (#5540)', () => {
       output,
     )
 
-    expect(calls).toHaveLength(2)
+    expect(calls).toHaveLength(3)
     expect(calls[0]!.cwd).toBe(neutralCodexCwd())
     expect(calls[0]!.cwd).not.toBe(os.homedir())
-    expect(calls[1]!.cwd).toBe(os.homedir())
+    expect(calls[1]!.cwd).toBe(neutralCodexCwd())
+    expect(calls[2]!.cwd).toBe(os.homedir())
   })
 })

@@ -460,7 +460,9 @@ describe('dsh full-access permission upgrades', () => {
 
     // 启动进程并派发回合（read-only 模式下启动）。
     const running = connection.prompt(opened.sessionId, [{ type: 'text', text: 'do edits' }])
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    await vi.waitFor(() =>
+      expect(proc.received.some((msg) => msg.method === 'session/prompt')).toBe(true),
+    )
     proc.notify('subagent.started', {
       parentSessionId: opened.sessionId,
       childSessionId: 'sub-1',
@@ -740,7 +742,9 @@ describe('dsh static model provider temporary --patch', () => {
     expect(opened.config.some((o) => o.category === 'thought_level')).toBe(false)
 
     const turn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'hello' }])
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    await vi.waitFor(() =>
+      expect(proc.received.some((msg) => msg.method === 'session/prompt')).toBe(true),
+    )
 
     expect(capturedArgs).toContain('--profile')
     expect(capturedArgs).toContain('sdk')
@@ -1367,7 +1371,9 @@ describe('dsh slash commands, skills, and session/query routing', () => {
 
     // Start the process with a normal prompt, then receive a runtime skill-catalog event.
     const turn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'hello' }])
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    await vi.waitFor(() =>
+      expect(proc.received.some((msg) => msg.method === 'session/prompt')).toBe(true),
+    )
     proc.notify('session.event', {
       sessionId: opened.sessionId,
       event: {
@@ -1624,7 +1630,7 @@ describe('dsh slash commands, skills, and session/query routing', () => {
     const planTurn = connection.prompt(opened.sessionId, [
       { type: 'text', text: '/plan design API' },
     ])
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    await vi.waitFor(() => expect(cmdSeq).toBe(5))
     proc.notify('session.event', {
       sessionId: opened.sessionId,
       event: { type: 'turn/start', seq: 10, time: 10, data: { turn: 1 } },
@@ -1671,8 +1677,7 @@ describe('dsh slash commands, skills, and session/query routing', () => {
     const skillTurn = connection.prompt(opened.sessionId, [
       { type: 'text', text: '/deploy staging' },
     ])
-    await new Promise((resolve) => setTimeout(resolve, 25))
-    expect(proc.received.at(-1)?.method).toBe('session/prompt')
+    await vi.waitFor(() => expect(proc.received.at(-1)?.method).toBe('session/prompt'))
     proc.notify('session.event', {
       sessionId: opened.sessionId,
       event: {
@@ -2495,15 +2500,23 @@ describe('dsh process lifecycle races (#6336)', () => {
     }
     connection.register(opened.sessionId, target)
 
-    // P1 fails initialize, triggering unawaited stop(session, P1) whose close is delayed.
+    // P1 fails initialize, triggering stop(session, P1) whose close is delayed.
     await expect(
       connection.prompt(opened.sessionId, [{ type: 'text', text: 'first attempt' }]),
     ).rejects.toThrow(/init boom/)
     expect(procs).toHaveLength(1)
     const p1PatchDir = path.dirname(patchFiles[0]!)
 
-    // P2 starts cleanly and opens a live turn + pending question + buffered query completion.
+    // P2 waits for P1 to finish exiting before spawning so write handles never overlap.
     const p2Turn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'live turn' }])
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(procs).toHaveLength(1)
+
+    // Once P1 finishes closing, its temp patch dir is cleaned and P2 spawns cleanly.
+    procs[0]!.finishClose(0)
+    await vi.waitFor(async () => {
+      await expect(access(p1PatchDir)).rejects.toThrow()
+    })
     await vi.waitFor(() => expect(procs).toHaveLength(2))
     const p2 = procs[1]!
     await vi.waitFor(() =>
@@ -2530,13 +2543,26 @@ describe('dsh process lifecycle races (#6336)', () => {
     })
     await vi.waitFor(() => expect(resolveQuestion).toBeTypeOf('function'))
 
-    // Now P1 finally closes (stale exit).
-    procs[0]!.finishClose(0)
+    // Even if a stale process's exit callback fires late while P2 is active, P2's turn,
+    // pending question, and buffered query completion remain intact while its folder is cleaned.
+    const staleDir = await makeTempDir('kettu-dsh-stale-late-')
+    type StaleInternal = {
+      sessions: Map<string, unknown>
+      exited: (session: unknown, proc: unknown) => void
+    }
+    const staleInternal = connection as unknown as StaleInternal
+    staleInternal.exited(staleInternal.sessions.get(opened.sessionId), {
+      child: { exitCode: 0, signalCode: null },
+      hasExited: true,
+      folder: staleDir,
+      questions: new Map(),
+      completedQueries: new Map(),
+      cancelling: false,
+    })
     await vi.waitFor(async () => {
-      await expect(access(p1PatchDir)).rejects.toThrow()
+      await expect(access(staleDir)).rejects.toThrow()
     })
 
-    // P2's turn, question, and buffered query completion must remain completely intact.
     expect(questionAborted).toBe(false)
     resolveQuestion({ optionId: 'approve' })
     expect(await questionPromise).toEqual({ answers: [{ id: 'confirm', selected: ['Yes'] }] })
@@ -3956,6 +3982,737 @@ describe('dsh empty turn error surfacing (#7710)', () => {
         message: 'Summary request timed out',
       })
     } finally {
+      connection.close()
+    }
+  })
+})
+
+describe('dsh write-handle ownership serialization (#8278)', () => {
+  const tempDirs: string[] = []
+
+  async function makeTempDir(prefix: string): Promise<string> {
+    const dir = await mkdtemp(path.join(os.tmpdir(), prefix))
+    tempDirs.push(dir)
+    return dir
+  }
+
+  afterEach(async () => {
+    await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+  })
+
+  function makeProviderLaunch(model = 'deepseek-chat') {
+    return {
+      env: {},
+      dshProvider: {
+        providerKey: 'kettu_custom',
+        displayName: 'Custom',
+        api: 'openai-completions' as const,
+        baseUrl: 'https://example.com/v1',
+        model,
+        authKind: 'bearer' as const,
+        apiKey: 'sk-test',
+        models: [
+          {
+            id: model,
+            name: 'DeepSeek Chat',
+            input: ['text' as const],
+            reasoningEfforts: ['off', 'high'],
+          },
+        ],
+      },
+    }
+  }
+
+  function createLockCheckedDsh(options: {
+    procId: number
+    activeWriters: Map<string, number>
+    delayClose?: boolean
+    signal?: AbortSignal
+    holdMethod?: {
+      method: string
+      gate: Promise<void>
+      onEnter?: () => void
+    }
+    onRequest?: (
+      msg: { id: number; method: string; params?: unknown },
+      notify: (method: string, params: unknown) => void,
+    ) => { result?: unknown; error?: { code: number; message: string } } | undefined
+  }) {
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    const ownedSessions = new Set<string>()
+    let killed = false
+    let signalAborted = false
+    options.signal?.addEventListener(
+      'abort',
+      () => {
+        signalAborted = true
+      },
+      { once: true },
+    )
+
+    const releaseLocks = (): void => {
+      for (const sid of ownedSessions) {
+        if (options.activeWriters.get(sid) === options.procId) {
+          options.activeWriters.delete(sid)
+        }
+      }
+      ownedSessions.clear()
+    }
+
+    const finishExit = (code = 0): void => {
+      if (rawChild.exitCode !== null || rawChild.signalCode !== null) return
+      releaseLocks()
+      rawChild.exitCode = code
+      if (!stdout.writableEnded) stdout.end()
+      rawChild.emit('exit', code, null)
+    }
+
+    const rawChild = Object.assign(new EventEmitter(), {
+      stdin,
+      stdout,
+      stderr: new PassThrough(),
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      kill: () => {
+        killed = true
+        if (!options.delayClose) finishExit(0)
+        return true
+      },
+    })
+    const child = rawChild as unknown as ChildProcess
+    const received: { id?: number; method?: string; params?: unknown }[] = []
+    const notify = (method: string, params: unknown): void => {
+      stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`)
+    }
+
+    const claimWrite = (sessionId: string): { code: number; message: string } | null => {
+      const holder = options.activeWriters.get(sessionId)
+      if (holder !== undefined && holder !== options.procId) {
+        return {
+          code: -32000,
+          message: `session "${sessionId}" is already owned by an active write handle`,
+        }
+      }
+      options.activeWriters.set(sessionId, options.procId)
+      ownedSessions.add(sessionId)
+      return null
+    }
+
+    let buf = ''
+    stdin.on('data', (chunk: Buffer) => {
+      buf += chunk.toString()
+      let nl: number
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim()
+        buf = buf.slice(nl + 1)
+        if (!line) continue
+        const msg = JSON.parse(line) as { id?: number; method?: string; params?: unknown }
+        received.push(msg)
+        if (msg.id === undefined || msg.method === undefined) continue
+        const reply = (): void => {
+          const custom = options.onRequest?.(
+            { id: msg.id!, method: msg.method!, params: msg.params },
+            notify,
+          )
+          if (custom?.error) {
+            stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: custom.error })}\n`)
+            return
+          }
+          if (msg.method === 'session/resume' || msg.method === 'session/prompt') {
+            const sid = (msg.params as { sessionId?: string } | undefined)?.sessionId
+            if (sid) {
+              const conflict = claimWrite(sid)
+              if (conflict) {
+                stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: conflict })}\n`)
+                return
+              }
+            }
+          }
+          stdout.write(
+            `${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: custom?.result ?? {} })}\n`,
+          )
+        }
+        if (options.holdMethod && msg.method === options.holdMethod.method) {
+          options.holdMethod.onEnter?.()
+          void options.holdMethod.gate.then(() => {
+            if (!stdout.writableEnded) reply()
+          })
+          continue
+        }
+        reply()
+      }
+    })
+
+    return {
+      child,
+      stdin,
+      stdout,
+      received,
+      notify,
+      finishExit,
+      isKilled: () => killed,
+      isSignalAborted: () => signalAborted,
+    }
+  }
+
+  function emitOkReply(
+    proc: ReturnType<typeof createLockCheckedDsh>,
+    sessionId: string,
+    id: string,
+  ): void {
+    proc.notify('session.event', {
+      sessionId,
+      event: {
+        type: 'assistant/message',
+        seq: 1,
+        time: 1,
+        data: {
+          turn: 1,
+          step: 1,
+          message: { id, role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+        },
+      },
+    })
+    proc.notify('session.event', {
+      sessionId,
+      event: {
+        type: 'turn/end',
+        seq: 2,
+        time: 2,
+        data: { turn: 1, reason: { kind: 'completed' } },
+      },
+    })
+  }
+
+  it('serializes retry after handshake failure following session/resume so write handles never overlap', async () => {
+    const root = await makeTempDir('kettu-dsh-lock-handshake-')
+    const activeWriters = new Map<string, number>()
+    const procs: ReturnType<typeof createLockCheckedDsh>[] = []
+    let spawnIndex = 0
+
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: path.join(root, 'dsh') },
+      spawn: (req) => {
+        const procId = ++spawnIndex
+        const p = createLockCheckedDsh({
+          procId,
+          activeWriters,
+          delayClose: procId === 1,
+          signal: req.signal,
+          onRequest: (msg) => {
+            if (procId === 1 && msg.method === 'session/query') {
+              return { error: { code: -32000, message: 'permission sync failed' } }
+            }
+            return undefined
+          },
+        })
+        procs.push(p)
+        return p.child
+      },
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+
+    try {
+      const sid = 'kettu-handshake-lock-1'
+      await connection.resumeSession(sid, root, { providerLaunch: makeProviderLaunch() })
+
+      // P1 acquires the write handle via session/resume, then fails during handshake session/query.
+      await expect(connection.prompt(sid, [{ type: 'text', text: 'first send' }])).rejects.toThrow(
+        /permission sync failed/,
+      )
+      expect(procs).toHaveLength(1)
+      expect(activeWriters.get(sid)).toBe(1)
+
+      // Immediate retry must wait until P1 actually exits and releases its write handle.
+      const retryTurn = connection.prompt(sid, [{ type: 'text', text: 'retry send' }])
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(procs).toHaveLength(1)
+      expect(procs[0]!.isSignalAborted()).toBe(true)
+      expect(procs[0]!.isKilled()).toBe(true)
+
+      // Once P1 exits and releases its write lock, P2 starts and resumes without conflict.
+      procs[0]!.finishExit(0)
+      await vi.waitFor(() => expect(procs).toHaveLength(2))
+      await vi.waitFor(() =>
+        expect(procs[1]!.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      expect(activeWriters.get(sid)).toBe(2)
+      emitOkReply(procs[1]!, sid, 'a-retry-ok')
+      expect((await retryTurn).stopReason).toBe('end_turn')
+    } finally {
+      for (const p of procs) p.finishExit(0)
+      connection.close()
+    }
+  })
+
+  it('kills an orphaned child and serializes retry when RPC closes before OS process exit', async () => {
+    const root = await makeTempDir('kettu-dsh-lock-rpc-drop-')
+    const activeWriters = new Map<string, number>()
+    const procs: ReturnType<typeof createLockCheckedDsh>[] = []
+    let spawnIndex = 0
+
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: path.join(root, 'dsh') },
+      spawn: (req) => {
+        const procId = ++spawnIndex
+        const p = createLockCheckedDsh({
+          procId,
+          activeWriters,
+          delayClose: procId === 1,
+          signal: req.signal,
+        })
+        procs.push(p)
+        return p.child
+      },
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+
+    try {
+      const sid = 'kettu-rpc-drop-1'
+      await connection.resumeSession(sid, root, { providerLaunch: makeProviderLaunch() })
+      const firstTurn = connection.prompt(sid, [{ type: 'text', text: 'hello' }])
+      await vi.waitFor(() =>
+        expect(procs[0]?.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      expect(activeWriters.get(sid)).toBe(1)
+
+      // Stdout closes while P1's OS process has NOT exited yet (still holding the write handle).
+      procs[0]!.stdout.end()
+      await expect(firstTurn).rejects.toThrow(/DeepSeek Harness exited mid-turn/)
+      await vi.waitFor(() => expect(procs[0]!.isSignalAborted()).toBe(true))
+      expect(procs[0]!.isKilled()).toBe(true)
+      expect(activeWriters.get(sid)).toBe(1)
+
+      // Retry after re-resume waits until P1's OS process exits and releases the write handle.
+      await connection.resumeSession(sid, root, { providerLaunch: makeProviderLaunch() })
+      const retryTurn = connection.prompt(sid, [{ type: 'text', text: 'retry after drop' }])
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(procs).toHaveLength(1)
+
+      procs[0]!.finishExit(0)
+      await vi.waitFor(() => expect(procs).toHaveLength(2))
+      await vi.waitFor(() =>
+        expect(procs[1]!.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      expect(activeWriters.get(sid)).toBe(2)
+      emitOkReply(procs[1]!, sid, 'a-drop-retry')
+      expect((await retryTurn).stopReason).toBe('end_turn')
+    } finally {
+      for (const p of procs) p.finishExit(0)
+      connection.close()
+    }
+  })
+
+  it('serializes overlapping closeSession, resumeSession, prompt, and effort switch without double write handles', async () => {
+    const root = await makeTempDir('kettu-dsh-lock-overlap-')
+    const activeWriters = new Map<string, number>()
+    const procs: ReturnType<typeof createLockCheckedDsh>[] = []
+    let spawnIndex = 0
+
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: path.join(root, 'dsh') },
+      spawn: (req) => {
+        const procId = ++spawnIndex
+        const p = createLockCheckedDsh({
+          procId,
+          activeWriters,
+          delayClose: procId <= 2,
+          signal: req.signal,
+        })
+        procs.push(p)
+        return p.child
+      },
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+
+    try {
+      const sid = 'kettu-overlap-1'
+      await connection.resumeSession(sid, root, { providerLaunch: makeProviderLaunch() })
+      const turn1 = connection.prompt(sid, [{ type: 'text', text: 'turn 1' }])
+      await vi.waitFor(() =>
+        expect(procs[0]?.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      emitOkReply(procs[0]!, sid, 'a-1')
+      expect((await turn1).stopReason).toBe('end_turn')
+
+      // Start closeSession (delayed exit), issue a second concurrent closeSession, and immediately
+      // re-resume + prompt before P1 exits.
+      let firstCloseDone = false
+      let secondCloseDone = false
+      const close1 = connection.closeSession(sid).then(() => {
+        firstCloseDone = true
+      })
+      const close2 = connection.closeSession(sid).then(() => {
+        secondCloseDone = true
+      })
+      await vi.waitFor(() => expect(procs[0]!.isKilled()).toBe(true))
+      expect(firstCloseDone).toBe(false)
+      expect(secondCloseDone).toBe(false)
+
+      await connection.resumeSession(sid, root, { providerLaunch: makeProviderLaunch() })
+      const turn2 = connection.prompt(sid, [{ type: 'text', text: 'turn 2' }])
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(procs).toHaveLength(1)
+
+      procs[0]!.finishExit(0)
+      await Promise.all([close1, close2])
+      expect(firstCloseDone).toBe(true)
+      expect(secondCloseDone).toBe(true)
+
+      await vi.waitFor(() => expect(procs).toHaveLength(2))
+      await vi.waitFor(() =>
+        expect(procs[1]!.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      emitOkReply(procs[1]!, sid, 'a-2')
+      expect((await turn2).stopReason).toBe('end_turn')
+
+      // Switching effort stops P2; the next prompt must wait until P2 finishes exiting.
+      let effortDone = false
+      const switchEffort = connection.setConfigOption(sid, 'effort', 'off').then(() => {
+        effortDone = true
+      })
+      await vi.waitFor(() => expect(procs[1]!.isKilled()).toBe(true))
+      expect(effortDone).toBe(false)
+      procs[1]!.finishExit(0)
+      await switchEffort
+      expect(effortDone).toBe(true)
+
+      const turn3 = connection.prompt(sid, [{ type: 'text', text: 'turn 3' }])
+      await vi.waitFor(() => expect(procs).toHaveLength(3))
+      await vi.waitFor(() =>
+        expect(procs[2]!.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      emitOkReply(procs[2]!, sid, 'a-3')
+      expect((await turn3).stopReason).toBe('end_turn')
+    } finally {
+      for (const p of procs) p.finishExit(0)
+      connection.close()
+    }
+  })
+
+  it('retries transient session/resume write-handle contention on the same process and stops cleanly when persistent', async () => {
+    const root = await makeTempDir('kettu-dsh-lock-retry-')
+    const activeWriters = new Map<string, number>()
+    const procs: ReturnType<typeof createLockCheckedDsh>[] = []
+    let spawnIndex = 0
+    let transientFailuresLeft = 2
+    let persistentExternalLock = false
+
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: path.join(root, 'dsh') },
+      spawn: (req) => {
+        const procId = ++spawnIndex
+        const p = createLockCheckedDsh({
+          procId,
+          activeWriters,
+          signal: req.signal,
+          onRequest: (msg) => {
+            if (msg.method === 'session/resume') {
+              const sid = (msg.params as { sessionId?: string } | undefined)?.sessionId ?? ''
+              if (persistentExternalLock || transientFailuresLeft > 0) {
+                if (!persistentExternalLock) transientFailuresLeft--
+                return {
+                  error: {
+                    code: -32000,
+                    message: `session "${sid}" is already owned by an active write handle`,
+                  },
+                }
+              }
+            }
+            return undefined
+          },
+        })
+        procs.push(p)
+        return p.child
+      },
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+
+    try {
+      // 1. Transient OS lock reap lag resolves on the same process without spawning a duplicate.
+      const sid = 'kettu-transient-lock-1'
+      await connection.resumeSession(sid, root, { providerLaunch: makeProviderLaunch() })
+      const turn = connection.prompt(sid, [{ type: 'text', text: 'hello' }])
+      await vi.waitFor(() =>
+        expect(procs[0]?.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      expect(procs).toHaveLength(1)
+      expect(procs[0]!.received.filter((m) => m.method === 'session/resume')).toHaveLength(3)
+      emitOkReply(procs[0]!, sid, 'a-transient')
+      expect((await turn).stopReason).toBe('end_turn')
+
+      // 2. Persistent external holder exhausts bounded retries, surfaces the error, and kills proc.
+      persistentExternalLock = true
+      const sidExt = 'kettu-external-lock-1'
+      await connection.resumeSession(sidExt, root, { providerLaunch: makeProviderLaunch() })
+      await expect(connection.prompt(sidExt, [{ type: 'text', text: 'blocked' }])).rejects.toThrow(
+        /already owned by an active write handle/,
+      )
+      await vi.waitFor(() => expect(procs[1]!.isKilled()).toBe(true))
+    } finally {
+      for (const p of procs) p.finishExit(0)
+      connection.close()
+    }
+  })
+
+  it('marks session persisted when first prompt is dispatched so mid-turn cancel resumes cleanly', async () => {
+    const root = await makeTempDir('kettu-dsh-first-cancel-')
+    const activeWriters = new Map<string, number>()
+    const procs: ReturnType<typeof createLockCheckedDsh>[] = []
+    let spawnIndex = 0
+
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: path.join(root, 'dsh') },
+      spawn: (req) => {
+        const procId = ++spawnIndex
+        const p = createLockCheckedDsh({
+          procId,
+          activeWriters,
+          signal: req.signal,
+        })
+        procs.push(p)
+        return p.child
+      },
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+
+    try {
+      const opened = await connection.newSession(root, { providerLaunch: makeProviderLaunch() })
+      const first = connection.prompt(opened.sessionId, [{ type: 'text', text: 'first turn' }])
+      await vi.waitFor(() =>
+        expect(procs[0]?.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      await connection.cancel(opened.sessionId)
+      expect((await first).stopReason).toBe('cancelled')
+
+      const second = connection.prompt(opened.sessionId, [{ type: 'text', text: 'retry turn' }])
+      await vi.waitFor(() => expect(procs).toHaveLength(2))
+      await vi.waitFor(() =>
+        expect(procs[1]!.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      expect(procs[1]!.received.some((m) => m.method === 'session/resume')).toBe(true)
+      emitOkReply(procs[1]!, opened.sessionId, 'a-second')
+      expect((await second).stopReason).toBe('end_turn')
+    } finally {
+      for (const p of procs) p.finishExit(0)
+      connection.close()
+    }
+  })
+
+  it('aborts hosted spawn signal and waits for real OS child exit even when stdout closes early', async () => {
+    const root = await makeTempDir('kettu-dsh-real-pid-exit-')
+    const activeWriters = new Map<string, number>()
+    const procs: ReturnType<typeof createLockCheckedDsh>[] = []
+    let spawnIndex = 0
+    let p1SignalCallback: (() => void) | null = null
+
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: path.join(root, 'dsh') },
+      spawn: (req) => {
+        const procId = ++spawnIndex
+        const p = createLockCheckedDsh({
+          procId,
+          activeWriters,
+          delayClose: procId === 1,
+          signal: req.signal,
+        })
+        if (procId === 1) {
+          // Simulate a real OS process supervised by HostedRun (numeric pid + signal-driven tree stop).
+          Object.assign(p.child, { pid: 42424 })
+          req.signal?.addEventListener(
+            'abort',
+            () => {
+              p1SignalCallback = () => p.finishExit(0)
+            },
+            { once: true },
+          )
+        }
+        procs.push(p)
+        return p.child
+      },
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+
+    try {
+      const sid = 'kettu-real-pid-1'
+      await connection.resumeSession(sid, root, { providerLaunch: makeProviderLaunch() })
+      const turn1 = connection.prompt(sid, [{ type: 'text', text: 'first' }])
+      await vi.waitFor(() =>
+        expect(procs[0]?.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      emitOkReply(procs[0]!, sid, 'a-pid-1')
+      expect((await turn1).stopReason).toBe('end_turn')
+
+      // Close stdout early while child has NOT exited yet (as when transport closes ahead of OS exit).
+      let closeSettled = false
+      const closing = connection.closeSession(sid).then(() => {
+        closeSettled = true
+      })
+      await vi.waitFor(() => expect(procs[0]!.isSignalAborted()).toBe(true))
+      procs[0]!.stdout.end()
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      // Must NOT resolve stop or call direct child.kill() prematurely before HostedRun's tree stop exits.
+      expect(closeSettled).toBe(false)
+      expect(procs[0]!.isKilled()).toBe(false)
+      expect(activeWriters.get(sid)).toBe(1)
+
+      // HostedRun's tree stop finishes exiting the child -> lock releases and closeSession resolves.
+      expect(p1SignalCallback).toBeTypeOf('function')
+      p1SignalCallback!()
+      await closing
+      expect(closeSettled).toBe(true)
+      expect(activeWriters.has(sid)).toBe(false)
+    } finally {
+      for (const p of procs) p.finishExit(0)
+      connection.close()
+    }
+  })
+
+  it('aborts write-handle retry backoff immediately on closeSession and stops warming startup on effort switch', async () => {
+    const root = await makeTempDir('kettu-dsh-abort-backoff-')
+    const activeWriters = new Map<string, number>()
+    const procs: ReturnType<typeof createLockCheckedDsh>[] = []
+    let spawnIndex = 0
+    let nextHold: { method: string; gate: Promise<void>; onEnter?: () => void } | undefined
+
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: path.join(root, 'dsh') },
+      spawn: (req) => {
+        const procId = ++spawnIndex
+        const holdMethod = nextHold
+        nextHold = undefined
+        const p = createLockCheckedDsh({
+          procId,
+          activeWriters,
+          signal: req.signal,
+          ...(holdMethod ? { holdMethod } : {}),
+          onRequest: (msg) => {
+            if (procId === 1 && msg.method === 'session/resume') {
+              const sid = (msg.params as { sessionId?: string } | undefined)?.sessionId ?? ''
+              return {
+                error: {
+                  code: -32000,
+                  message: `session "${sid}" is already owned by an active write handle`,
+                },
+              }
+            }
+            return undefined
+          },
+        })
+        procs.push(p)
+        return p.child
+      },
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+
+    try {
+      // 1. closeSession during ALREADY_OWNED retry backoff exits promptly without waiting full backoff.
+      const sid1 = 'kettu-backoff-abort-1'
+      await connection.resumeSession(sid1, root, { providerLaunch: makeProviderLaunch() })
+      const blockedPrompt = connection.prompt(sid1, [{ type: 'text', text: 'blocked' }])
+      const blockedResult = blockedPrompt.then(
+        () => null,
+        (error: unknown) => error,
+      )
+      await vi.waitFor(() =>
+        expect(procs[0]?.received.some((m) => m.method === 'session/resume')).toBe(true),
+      )
+      const startedClose = Date.now()
+      await connection.closeSession(sid1)
+      const blockedError = await blockedResult
+      expect(blockedError).toBeInstanceOf(Error)
+      expect((blockedError as Error).message).toMatch(/stopped|already owned/i)
+      expect(Date.now() - startedClose).toBeLessThan(500)
+      expect(procs[0]!.isKilled()).toBe(true)
+
+      // 2. Switching effort after cancelling a warming startup tears down the warming proc first.
+      let releaseResume!: () => void
+      const resumeHoldGate = new Promise<void>((resolve) => {
+        releaseResume = resolve
+      })
+      let enteredResumeHold!: () => void
+      const resumeEntered = new Promise<void>((resolve) => {
+        enteredResumeHold = resolve
+      })
+      nextHold = { method: 'session/resume', gate: resumeHoldGate, onEnter: enteredResumeHold }
+      const sid2 = 'kettu-effort-warm-2'
+      await connection.resumeSession(sid2, root, { providerLaunch: makeProviderLaunch() })
+      const warmingPrompt = connection.prompt(sid2, [{ type: 'text', text: 'warm' }])
+      await resumeEntered
+      await connection.cancel(sid2)
+      expect((await warmingPrompt).stopReason).toBe('cancelled')
+
+      // Switching effort while P2 is still in handshake must stop P2 before P3 can spawn.
+      await connection.setConfigOption(sid2, 'effort', 'off')
+      releaseResume()
+      expect(procs[1]!.isKilled()).toBe(true)
+
+      const afterEffort = connection.prompt(sid2, [{ type: 'text', text: 'after effort' }])
+      await vi.waitFor(() => expect(procs).toHaveLength(3))
+      await vi.waitFor(() =>
+        expect(procs[2]!.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      emitOkReply(procs[2]!, sid2, 'a-after-effort')
+      expect((await afterEffort).stopReason).toBe('end_turn')
+    } finally {
+      for (const p of procs) p.finishExit(0)
       connection.close()
     }
   })

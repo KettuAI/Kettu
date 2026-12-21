@@ -778,6 +778,7 @@
     "sendOnly": "Send only this",
     "sendAgain": "Send again",
     "saveFailed": "Not saved. {{error}}",
+    "savedEarlier": "Saved “{{text}}”; your newer edit is kept here.",
     "threadLabel": "Comment {{n}}",
     "close": "Close",
     "goneText": "The element this was pinned to is gone in the latest version.",

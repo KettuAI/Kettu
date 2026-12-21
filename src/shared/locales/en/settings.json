@@ -61,7 +61,9 @@
     "defaultAgent": {
       "name": "Default agent",
       "description": "Which agent New session starts with.",
-      "askEachTime": "Ask each time"
+      "askEachTime": "Ask each time",
+      "disabledFallback": "Default agent is turned off. New sessions currently use {{fallback}}, and it will restore automatically once turned back on.",
+      "disabledNoFallback": "Default agent is turned off and no other agent is available. It will restore automatically once turned back on."
     },
     "newSessionList": {
       "name": "Under the New session input",
@@ -106,7 +108,7 @@
     },
     "continueAfterLimit": {
       "name": "Continue after a plan limit resets",
-      "description": "A session stopped by a used-up plan window carries on by itself when the window resets.",
+      "description": "A session stopped by a used-up plan window carries on by itself when the window resets. To avoid a costly cold-cache rewrite, automatic continue pauses when context is at least 150k tokens and the prompt cache will have expired by reset time.",
       "keywords": "plan limit quota reset continue session"
     },
     "promptSuggestions": {
@@ -449,7 +451,7 @@
       "name": "App icon",
       "description": "Shown in the Dock and inside Kettu. By default the signed .app bundle stays untouched; opt in below to sync Finder and Applications too.",
       "descriptionWindows": "Shown on the taskbar, window and inside Kettu.",
-      "descriptionLinux": "Shown on the taskbar, window and inside Kettu.",
+      "descriptionLinux": "Shown on the Dock, taskbar, window and inside Kettu. Some Linux desktop environments may require restarting Kettu to refresh the Dock icon.",
       "syncBundleTitle": "Also sync to Finder and Applications",
       "syncBundleDescription": "Writes custom icon metadata to Kettu.app so Finder, Applications, and Spotlight show the chosen icon. Breaks strict signature checks (codesign --strict) until reset, reapplies on launch after auto-updates, and resets when turned off or returned to default. System icon caches may take a moment to refresh.",
       "syncBundleKeywords": "finder applications launchpad spotlight app bundle icon sync",
@@ -680,6 +682,13 @@
       "keywords": "sidebar pinned global host computer group top placement multi-host",
       "byHost": "By computer",
       "global": "Global top"
+    },
+    "sidebarBots": {
+      "name": "Bot placement",
+      "description": "When viewing all computers, keep Bots under each computer or collect them into one Bots group at the top of the sidebar.",
+      "keywords": "sidebar bots placement global host computer group top multi-host",
+      "byHost": "Per computer",
+      "global": "Top of sidebar"
     },
     "sidebarPages": {
       "headingClassic": "Pages in sidebar",
@@ -1445,7 +1454,22 @@
       "environmentNote": "Uses environment proxy variables first, falling back to the system proxy until a URL is in.",
       "browserFollowNote": "The built-in browser follows the system proxy by default. To set or disable a proxy just for the browser, go to <link>Browser › Proxy</link>.",
       "browserOverriddenDirectNote": "The built-in browser is currently set to “No proxy” and ignores both this setting and the system proxy. Manage in <link>Browser › Proxy</link>.",
-      "browserOverriddenCustomNote": "The built-in browser currently uses its own custom proxy ({{url}}) and ignores both this setting and the system proxy. Manage in <link>Browser › Proxy</link>."
+      "browserOverriddenCustomNote": "The built-in browser currently uses its own custom proxy ({{url}}) and ignores both this setting and the system proxy. Manage in <link>Browser › Proxy</link>.",
+      "test": {
+        "button": "Test connection",
+        "testing": "Testing proxy connection…",
+        "hint": "Check whether the proxy service is accepting connections.",
+        "reachable": "Connected to {{url}} ({{ms}} ms)",
+        "direct": "No environment or system proxy configured (direct connection)",
+        "unreachable": "Cannot reach {{url}} ({{reason}})",
+        "reasons": {
+          "refused": "connection refused",
+          "timedOut": "timed out",
+          "dns": "host not found",
+          "network": "network unreachable",
+          "generic": "connection failed"
+        }
+      }
     },
     "report": {
       "name": "Report a problem",
@@ -1510,6 +1534,12 @@
       "default": "Default (data folder)",
       "choose": "Choose…",
       "reset": "Reset"
+    },
+    "scratchSessionSubdirs": {
+      "name": "Create a separate scratch-* subfolder per session",
+      "description": "Keep each new no-project session in its own dated scratch-* subfolder. Turn off to work directly in the selected folder (multiple sessions sharing one folder may overwrite files; imported artifacts and detached Bot chats stay isolated).",
+      "keywords": "scratch subfolder subdirectory direct shared folder no project isolate",
+      "directWarning": "Multiple no-project sessions share this folder directly and concurrent runs may overwrite each other's files. Imported artifacts and detached Bot sessions still use isolated scratch-* subfolders."
     },
     "dataFolder": {
       "name": "Data folder",
@@ -1622,6 +1652,12 @@
       "sessions": "Sessions & runtime",
       "commandsAndRoles": "Custom commands",
       "limits": "Plan limits"
+    },
+    "order": {
+      "name": "Agent order",
+      "caption": "Drag to reorder; menus follow this order",
+      "keywords": "order sort reorder drag move sequence menu",
+      "move": "Move {{name}} (drag or Alt+↑/↓)"
     },
     "commandsAndRoles": {
       "commandsName": "Your commands",
@@ -2990,6 +3026,38 @@
       "officialGroupLabel": "Quality Relay Pool",
       "communityGroupLabel": "Sponsor Relay Pool"
     },
+    "workspaces": {
+      "group": "Workspaces",
+      "description": "Save named groups of paired computers (such as Company or Home) for one-click switching in the sidebar.",
+      "keywords": "workspaces host groups switch company home multi-host computers",
+      "note": "Workspaces group paired computers for quick switching on this computer. Deleting a workspace only removes the group and keeps all computers, projects, and sessions.",
+      "newButton": "New workspace",
+      "emptyTitle": "No workspaces yet",
+      "emptyHint": "Group paired computers such as Company or Home to switch between them in one click.",
+      "createTitle": "New workspace",
+      "createDescription": "Choose a name and select the paired computers in this workspace. A computer can belong to several workspaces.",
+      "nameLabel": "Workspace name",
+      "namePlaceholder": "Company",
+      "invalidName": "Enter a valid workspace name.",
+      "membersLabel": "Computers",
+      "selectAtLeastOne": "Select at least one computer.",
+      "selectedCount_one": "1 computer selected",
+      "selectedCount_other": "{{count}} computers selected",
+      "createAction": "Create",
+      "activeBadge": "Active",
+      "memberSep": ", ",
+      "noPairedMembers": "No paired computers remaining",
+      "rename": "Rename {{name}}",
+      "membersButton_one": "1 computer",
+      "membersButton_other": "{{count}} computers",
+      "membersGroupLabel": "Computers in {{name}}",
+      "keepOneMember": "Keep at least one computer, or delete the workspace.",
+      "deleteButton": "Delete {{name}}",
+      "deleteTitle": "Delete workspace “{{name}}”?",
+      "deleteBody": "The workspace group will be removed from this computer. If it is currently active, the sidebar will switch back to All hosts.",
+      "deleteKeepsHosts": "All paired computers, projects, and sessions",
+      "deleteConfirm": "Delete"
+    },
     "naming": {
       "group": "Name",
       "name": "Call this computer",
@@ -3363,6 +3431,7 @@
         "data": "Also delete its sessions and settings",
         "dataHint": "Deletes {{folder}} and the logs on {{name}}, with the sessions, settings and identity of Kettu there.",
         "body": "Uninstalls Kettu from {{name}} and removes it from this computer. Other devices paired with it will also lose access.",
+        "turnsSingle": "This turn runs on {{name}} and stops:",
         "turns_one": "This turn runs on {{name}} and stops:",
         "turns_other": "These turns run on {{name}} and stop:",
         "activeWork": "The following sessions, built-in terminals, or background processes run on {{name}} and will stop:",
@@ -5790,7 +5859,7 @@
       "ownRelayProbeFailed": "Cannot reach this self-hosted relay to check sync support",
       "officialProHint": "Sign in to use Kettu Cloud",
       "relayPushName": "Live relay push between online devices",
-      "relayPushDesc": "Paired online computers push encrypted change notifications over the relay within seconds.",
+      "relayPushDesc": "Accelerates your active sync backend by waking paired online computers over the encrypted relay within seconds so they pull updates right away.",
       "ownRelayStorageDescStateful": "Encrypted vault is bound to {{relay}}. Changing relay routing order or failing over never moves your sync vault.",
       "ownRelayStatefulNote": "E2EE Cloud Sync stays bound to the specific self-hosted relay you choose and will not drift automatically during relay failover.",
       "syncSupportedBadge": "Sync supported",
@@ -5840,14 +5909,12 @@
       "proTitle": "End-to-end encrypted cloud sync is free for every account",
       "proDesc": "Sign in to enable Kettu Cloud zero-knowledge sync (Free 1 GB / Pro 20 GB), or use your self-hosted relay or a third-party storage plugin below.",
       "signedOutTitle": "Sign in for free Kettu Cloud E2EE sync, or use your own backend",
-      "signedOutDesc": "Every Kettu account includes zero-knowledge encrypted cloud sync (Free 1 GB / Pro 20 GB). In Local Mode you can also sync via your self-hosted relay or a storage plugin below.",
+      "signedOutDesc": "Config sync requires a storage backend. Sign in to use Kettu Cloud zero-knowledge sync (Free 1 GB / Pro 20 GB), or configure a self-hosted relay or third-party storage plugin (Git / WebDAV / S3) below.",
       "signInAction": "Sign in to Kettu",
       "useOwnRelay": "Use self-hosted relay",
       "upgradePro": "Manage storage",
       "browsePlugins": "Browse storage backend plugins",
       "availableGroup": "Available without signing in",
-      "relaySyncName": "Live encrypted sync over relay while online",
-      "relaySyncDesc": "Sync config changes end-to-end over the relay whenever two paired computers are online at the same time.",
       "pluginBackendName": "Bring-your-own storage backend plugin (Git / WebDAV / S3)",
       "pluginBackendDesc": "Uses the same Sync Provider and E2EE engine to store encrypted ciphertext in your own private Git repository, WebDAV or S3 bucket.",
       "pluginBackendInstalledDesc_one": "1 storage backend plugin is installed. Choose it to set up end-to-end encrypted sync.",
@@ -6001,6 +6068,10 @@
         "name": "Toggle sidebar",
         "description": "Show or hide the left sidebar."
       },
+      "toggleSidePanel": {
+        "name": "Show or hide side panel",
+        "description": "Show or hide the right side panel."
+      },
       "toggleAlwaysOnTop": {
         "name": "Toggle always on top",
         "description": "Pin or unpin the main window above other windows."
@@ -6127,6 +6198,7 @@
       "titleLabel": "Name",
       "titlePlaceholder": "e.g. Code Reviewer",
       "titleRequired": "Enter a role name.",
+      "titleTooLong": "Role name must be at most {{max}} characters.",
       "slugLabel": "Slug",
       "slugPlaceholder": "e.g. code-reviewer",
       "slugHint": "File: marketplace/roles/{{file}}",
@@ -6135,6 +6207,7 @@
       "slugExists": "A custom role with this slug already exists.",
       "descriptionLabel": "Short description",
       "descriptionPlaceholder": "One-line summary shown in the role menu",
+      "descriptionTooLong": "Short description must be at most {{max}} characters.",
       "agentLabel": "Suggested agent",
       "followSession": "Follow current session",
       "modelLabel": "Suggested model",

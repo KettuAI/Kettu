@@ -5,10 +5,12 @@ import {
   BETA_VOTING_CLOSED_ERROR_CODE,
   betaApprovalPercent,
   deriveAboutUpdatesSummary,
+  deriveUpdateDialogTiming,
   isBetaPromptEligible,
   isBetaVotingClosedError,
   isBetaVotingOpen,
   isSameReleaseVersion,
+  isUpdateRestartError,
   resolveAppNoticeReleaseNotesTarget,
   resolveFleetTargetReleaseNotesTarget,
   resolveReleaseNotesErrorBodyKind,
@@ -19,6 +21,7 @@ import {
   shouldShowUpdatesHeroActions,
   transitionReleaseNotesOpen,
   transitionUpdateDialogOpen,
+  UpdateRestartError,
   type BetaGateStatus,
   type BetaVerificationSnapshot,
   type UpdateStatus,
@@ -871,6 +874,8 @@ describe('release notes context, error body, and locale invariants (#8068)', () 
     }
 
     expect(collectBaseKeys(enUpdates.releaseNotes)).toEqual(collectBaseKeys(zhUpdates.releaseNotes))
+    expect(collectBaseKeys(enUpdates.dialog)).toEqual(collectBaseKeys(zhUpdates.dialog))
+    expect(collectBaseKeys(enUpdates.fleet)).toEqual(collectBaseKeys(zhUpdates.fleet))
 
     const enAvailable = enUpdates.releaseNotes.errorLoadBodyAvailable
     const zhAvailable = zhUpdates.releaseNotes.errorLoadBodyAvailable
@@ -884,5 +889,242 @@ describe('release notes context, error body, and locale invariants (#8068)', () 
     // Available-update fetch failure must never claim the version is installed or ready to install.
     expect(enAvailable).not.toMatch(/installed|downloaded|ready to install/i)
     expect(zhAvailable).not.toMatch(/已装好|已就绪/)
+  })
+})
+
+describe('deriveUpdateDialogTiming (#7105)', () => {
+  const activeSession = {
+    sessionId: 'sess-1',
+    agentId: 'codex' as const,
+    title: 'Active turn',
+    turnStartedAt: 1_700_000_000_000,
+    background: null,
+  }
+  const backgroundTerminal = {
+    id: 'term-bg',
+    projectPath: '/srv/app',
+    title: 'nohup worker',
+    pid: 42,
+    background: true,
+  }
+  const selfDeviceId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+
+  it('preserves Desktop timing parity for idle, waitable, background terminal, and waiting states', () => {
+    expect(
+      deriveUpdateDialogTiming({
+        isWeb: false,
+        work: { sessions: [activeSession], terminals: [] },
+        status: { restartWhenIdle: null },
+        hostSupportsConfirm: true,
+      }),
+    ).toMatchObject({
+      waiting: false,
+      busy: true,
+      waitable: true,
+      notWaited: false,
+      waitUnavailableReason: null,
+      useConfirmedRestart: true,
+    })
+
+    expect(
+      deriveUpdateDialogTiming({
+        isWeb: false,
+        work: {
+          sessions: [activeSession],
+          terminals: [backgroundTerminal],
+          systemdCgroupKill: true,
+        },
+        status: { restartWhenIdle: null },
+        hostSupportsConfirm: true,
+      }),
+    ).toMatchObject({
+      busy: true,
+      waitable: false,
+      hasCgroupKillWarning: true,
+      waitUnavailableReason: null,
+      useConfirmedRestart: true,
+    })
+
+    expect(
+      deriveUpdateDialogTiming({
+        isWeb: false,
+        work: { sessions: [], terminals: [] },
+        status: { restartWhenIdle: null },
+        hostSupportsConfirm: true,
+      }),
+    ).toMatchObject({
+      busy: false,
+      waitable: false,
+      useConfirmedRestart: false,
+    })
+
+    expect(
+      deriveUpdateDialogTiming({
+        isWeb: false,
+        work: null,
+        status: { restartWhenIdle: { sessions: 1 } },
+        hostSupportsConfirm: true,
+      }),
+    ).toMatchObject({
+      waiting: true,
+      useConfirmedRestart: true,
+    })
+  })
+
+  it('matches Desktop waitable timing on Web when the host supports remoteUpdateFlow and explains unsupported hosts up front', () => {
+    expect(
+      deriveUpdateDialogTiming({
+        isWeb: true,
+        work: { sessions: [activeSession], terminals: [] },
+        status: { phase: 'ready', confirmation: null, restartWhenIdle: null },
+        hostSupportsConfirm: true,
+        selfDeviceId,
+      }),
+    ).toMatchObject({
+      busy: true,
+      waitable: true,
+      waitUnavailableReason: null,
+      useConfirmedRestart: true,
+    })
+
+    expect(
+      deriveUpdateDialogTiming({
+        isWeb: true,
+        work: { sessions: [activeSession], terminals: [] },
+        status: { phase: 'ready', confirmation: null, restartWhenIdle: null },
+        hostSupportsConfirm: false,
+        selfDeviceId,
+      }),
+    ).toMatchObject({
+      busy: true,
+      waitable: false,
+      waitUnavailableReason: 'host_unsupported',
+      useConfirmedRestart: true,
+    })
+  })
+
+  it('reflects active host confirmation choices, unsaved files, incomplete probes, and foreign initiators on Web', () => {
+    const ownedBase = {
+      requestId: 'req-1',
+      version: '0.1.89',
+      initiator: { kind: 'remote' as const, deviceId: selfDeviceId, deviceName: 'Chrome' },
+      requestedAt: 1_700_000_000_000,
+    }
+
+    // Owned confirmation allowing whenIdle stays waitable even before runningWork finishes loading.
+    expect(
+      deriveUpdateDialogTiming({
+        isWeb: true,
+        work: null,
+        status: {
+          phase: 'awaiting_confirmation',
+          restartWhenIdle: null,
+          confirmation: {
+            ...ownedBase,
+            busy: { sessions: 1, waitableSessions: 1, terminals: 0, unsavedFiles: 0 },
+            choices: ['now', 'whenIdle', 'cancel'],
+          },
+        },
+        hostSupportsConfirm: true,
+        selfDeviceId,
+      }),
+    ).toMatchObject({
+      busy: true,
+      waitable: true,
+      ownsConfirmation: true,
+      waitUnavailableReason: null,
+      useConfirmedRestart: true,
+    })
+
+    // Unsaved desktop files disallow whenIdle and surface pre-action warning.
+    expect(
+      deriveUpdateDialogTiming({
+        isWeb: true,
+        work: { sessions: [activeSession], terminals: [] },
+        status: {
+          phase: 'awaiting_confirmation',
+          restartWhenIdle: null,
+          confirmation: {
+            ...ownedBase,
+            busy: { sessions: 1, waitableSessions: 1, terminals: 0, unsavedFiles: 2 },
+            choices: ['now', 'cancel'],
+          },
+        },
+        hostSupportsConfirm: true,
+        selfDeviceId,
+      }),
+    ).toMatchObject({
+      busy: true,
+      waitable: false,
+      unsavedFiles: 2,
+      waitUnavailableReason: 'unsaved_files',
+      useConfirmedRestart: true,
+    })
+
+    // Incomplete busy probe disallows whenIdle and surfaces pre-action warning.
+    expect(
+      deriveUpdateDialogTiming({
+        isWeb: true,
+        work: { sessions: [], terminals: [] },
+        status: {
+          phase: 'awaiting_confirmation',
+          restartWhenIdle: null,
+          confirmation: {
+            ...ownedBase,
+            busy: {
+              sessions: 0,
+              waitableSessions: 0,
+              terminals: 0,
+              unsavedFiles: 0,
+              probeIncomplete: true,
+            },
+            choices: ['now', 'cancel'],
+          },
+        },
+        hostSupportsConfirm: true,
+        selfDeviceId,
+      }),
+    ).toMatchObject({
+      busy: true,
+      waitable: false,
+      probeIncomplete: true,
+      waitUnavailableReason: 'probe_incomplete',
+      useConfirmedRestart: true,
+    })
+
+    // Confirmation owned by another device identifies the foreign initiator before acting.
+    expect(
+      deriveUpdateDialogTiming({
+        isWeb: true,
+        work: { sessions: [activeSession], terminals: [] },
+        status: {
+          phase: 'awaiting_confirmation',
+          restartWhenIdle: null,
+          confirmation: {
+            ...ownedBase,
+            initiator: {
+              kind: 'remote',
+              deviceId: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+              deviceName: 'iPad',
+            },
+            busy: { sessions: 1, waitableSessions: 1, terminals: 0, unsavedFiles: 0 },
+            choices: ['now', 'whenIdle', 'cancel'],
+          },
+        },
+        hostSupportsConfirm: true,
+        selfDeviceId,
+      }),
+    ).toMatchObject({
+      ownsConfirmation: false,
+      blockedByOtherInitiator: true,
+      otherInitiatorName: 'iPad',
+      waitUnavailableReason: 'other_initiator',
+    })
+
+    const err = new UpdateRestartError('when_idle_unsupported', 'not supported')
+    expect(isUpdateRestartError(err)).toBe(true)
+    expect(isUpdateRestartError(err, 'when_idle_unsupported')).toBe(true)
+    expect(isUpdateRestartError(err, 'confirmation_timeout')).toBe(false)
+    expect(isUpdateRestartError(new Error('plain'))).toBe(false)
   })
 })

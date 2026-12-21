@@ -74,6 +74,7 @@ import { artifactHost } from '@renderer/lib/host'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
 import {
+  useActiveHostWorkspace,
   useHostName,
   useNamesHosts,
   useWindowHost,
@@ -101,7 +102,7 @@ import {
   type BatchArtifactTarget,
   type ImportFailure,
 } from '@renderer/stores/artifacts'
-import { useProjectsStore } from '@renderer/stores/projects'
+import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
 import { isProjectRepository } from '@renderer/stores/project-repos'
 import { localSharing } from '@renderer/stores/sharing'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -236,6 +237,7 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
   const { t, i18n } = useTranslation(['artifacts', 'common'])
   const { list, deleted: trash, away, read } = useWindowArtifacts()
   const windowHost = useWindowHost()
+  const activeWorkspace = useActiveHostWorkspace()
   const windowHostList = useWindowHosts()
   const hostFilter = useViewStore((s) => s.hostFilter)
   const namesHosts = useNamesHosts()
@@ -668,22 +670,9 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
     }
   })
 
-  // 预先按路径索引项目名称，避免每张卡片渲染时线性扫描 projects 与 folders。
-  const projectNameByPath = useMemo(() => {
-    const map = new Map<string, string>()
-    for (const project of projects) {
-      map.set(project.path, project.name)
-      if (project.folders) {
-        for (const folder of project.folders) {
-          if (!map.has(folder)) map.set(folder, project.name)
-        }
-      }
-    }
-    return map
-  }, [projects])
   const projectNameForPath = useCallback(
-    (path: string): string => projectNameByPath.get(path) ?? basename(path),
-    [projectNameByPath],
+    (path: string): string => findProjectForPath(projects, path)?.name ?? basename(path),
+    [projects],
   )
   const projectName = useCallback(
     (artifact: ArtifactSummary): string =>
@@ -1137,7 +1126,13 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
             {!namesHosts
               ? t('page.description')
               : windowHost.kind === 'all'
-                ? t(hostFilter === ONLINE_HOSTS ? 'page.descriptionOnline' : 'page.descriptionAll')
+                ? activeWorkspace
+                  ? t('page.descriptionOn', { host: activeWorkspace.name })
+                  : t(
+                      hostFilter === ONLINE_HOSTS
+                        ? 'page.descriptionOnline'
+                        : 'page.descriptionAll',
+                    )
                 : windowHost.hostId === null
                   ? t(isMac ? 'page.descriptionThisMac' : 'page.descriptionThisComputer')
                   : t('page.descriptionOn', { host: hostName(windowHost.hostId) })}

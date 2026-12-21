@@ -1,6 +1,15 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
 import type { DeviceEnvironment, DeviceInfo, DeviceOperator } from '@shared/device-host'
+import { isExternalStarter } from '@shared/external-mcp'
+import {
+  beginSessionDeviceMove,
+  beginSessionDeviceOpen,
+  completeSessionDeviceOpen,
+  finishSessionDeviceOpen,
+  selectSessionDevice,
+  type DeviceStreamSnapshot,
+} from '@shared/device-pane-state'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
@@ -17,22 +26,21 @@ interface DevicesStore {
   error: string | null
   /** The device each session's pane shows. */
   selected: Record<string, string>
+  /** Monotonic selection version per session so late boots cannot steal focus. */
+  selectionVersion: Record<string, number>
   /** Sessions whose agent opened a device while the panel showed another pane. */
   unseen: Record<string, true>
   /** A device the pane is opening, booting it first when it is off. */
   opening: Record<string, string>
+  /** Ownership token for each session's active `opening` entry. */
+  openingToken: Record<string, number>
   /** How the stream of each device a pane shows is doing, as its screen last heard. */
   streams: Record<string, DeviceStream>
   /** The device whose screen is being recorded, and since when. */
   recording: { deviceId: string; since: number } | null
 }
 
-export interface DeviceStream {
-  state: 'starting' | 'live' | 'stopped' | 'error'
-  error: string | null
-  /** A picture was drawn, which stays under a stream that ended. */
-  drawn: boolean
-}
+export type DeviceStream = DeviceStreamSnapshot
 
 export const useDevicesStore = create<DevicesStore>()(() => ({
   environment: null,
@@ -40,18 +48,42 @@ export const useDevicesStore = create<DevicesStore>()(() => ({
   loaded: false,
   error: null,
   selected: {},
+  selectionVersion: {},
   unseen: {},
   opening: {},
+  openingToken: {},
   streams: {},
   recording: null,
 }))
 
-/** Why the host refused: its own words, or the pane's for a session that is full. */
+/** Why the host refused: its own words, the room limit, or the holding session's details. */
 function refusal(error: unknown): string {
-  const data = (error as { data?: { limit?: unknown } } | null)?.data
-  return typeof data?.limit === 'number'
-    ? i18n.t('devices:add.full', { count: data.limit })
-    : errorMessage(error)
+  const data = (error as { data?: { limit?: unknown; sessionId?: unknown } } | null)?.data
+  if (typeof data?.limit === 'number') {
+    return i18n.t('devices:add.full', { count: data.limit })
+  }
+  if (typeof data?.sessionId === 'string' && data.sessionId.length > 0) {
+    const holderId = data.sessionId
+    const summary = useSessionsStore.getState().byId[holderId]
+    const statusKey = summary
+      ? summary.archivedAt !== null
+        ? 'archived'
+        : summary.status
+      : isExternalStarter(holderId)
+        ? 'external'
+        : 'unknown'
+    const title = summary
+      ? summary.title?.trim() || i18n.t('devices:row.holderUntitled')
+      : isExternalStarter(holderId)
+        ? i18n.t('devices:row.holderExternal')
+        : i18n.t('devices:row.holderUnknown')
+    return i18n.t('devices:row.holderBusy', {
+      title,
+      status: i18n.t(`devices:row.holderStatus.${statusKey}`),
+      id: holderId,
+    })
+  }
+  return errorMessage(error)
 }
 
 // Number of mounted views needing live device list updates in this window.
@@ -113,23 +145,35 @@ export function devicesOf(devices: DeviceInfo[], sessionId: string | null): Devi
 }
 
 export async function openDevice(sessionId: string, deviceId: string): Promise<void> {
-  useDevicesStore.setState((s) => ({
-    opening: { ...s.opening, [sessionId]: deviceId },
-    error: null,
-  }))
+  let startVersion = 0
+  let token = 0
+  useDevicesStore.setState((s) => {
+    const started = beginSessionDeviceOpen(s, sessionId, deviceId)
+    startVersion = started.startVersion
+    token = started.token
+    const existingStream = s.streams[deviceId]
+    let streams = s.streams
+    if (existingStream && existingStream.state !== 'live') {
+      streams = { ...s.streams }
+      delete streams[deviceId]
+    }
+    return {
+      ...started.patch,
+      streams,
+      error: null,
+    }
+  })
   try {
     const info = await window.kettu.devices.request('devices.open', { deviceId, sessionId })
-    useDevicesStore.setState((s) => ({ selected: { ...s.selected, [sessionId]: info.id } }))
+    useDevicesStore.setState((s) =>
+      completeSessionDeviceOpen(s, sessionId, deviceId, info, startVersion),
+    )
   } catch (error) {
     // The user closed it themselves while it booted.
     if ((error as { data?: { reason?: unknown } } | null)?.data?.reason === 'closed') return
     toast(refusal(error))
   } finally {
-    useDevicesStore.setState((s) => {
-      const opening = { ...s.opening }
-      delete opening[sessionId]
-      return { opening }
-    })
+    useDevicesStore.setState((s) => finishSessionDeviceOpen(s, sessionId, token) ?? s)
   }
 }
 
@@ -147,9 +191,17 @@ export async function closeDevice(
 
 /** Takes a device another session holds into this one. */
 export async function moveDevice(sessionId: string, deviceId: string): Promise<void> {
+  let startVersion = 0
+  useDevicesStore.setState((s) => {
+    const started = beginSessionDeviceMove(s, sessionId)
+    startVersion = started.startVersion
+    return started.patch
+  })
   try {
     const info = await window.kettu.devices.request('devices.move', { deviceId, sessionId })
-    useDevicesStore.setState((s) => ({ selected: { ...s.selected, [sessionId]: info.id } }))
+    useDevicesStore.setState((s) =>
+      completeSessionDeviceOpen(s, sessionId, deviceId, info, startVersion),
+    )
   } catch (error) {
     toast(refusal(error))
   }
@@ -185,7 +237,7 @@ export function setDeviceStream(deviceId: string, stream: DeviceStream | null): 
 }
 
 export function selectDevice(sessionId: string, deviceId: string): void {
-  useDevicesStore.setState((s) => ({ selected: { ...s.selected, [sessionId]: deviceId } }))
+  useDevicesStore.setState((s) => selectSessionDevice(s, sessionId, deviceId))
 }
 
 export function seenDevices(sessionId: string): void {
@@ -211,7 +263,7 @@ export function initDevices(): void {
   // the device host itself.
   const opened = ({ sessionId, deviceId }: { sessionId: string; deviceId: string }): void => {
     if (!useSessionsStore.getState().byId[sessionId]) return
-    useDevicesStore.setState((s) => ({ selected: { ...s.selected, [sessionId]: deviceId } }))
+    useDevicesStore.setState((s) => selectSessionDevice(s, sessionId, deviceId))
     void loadDevices()
     const shown = useViewStore.getState().sidePane[sessionId]
     if (shown === undefined || shown === 'surfaces') {

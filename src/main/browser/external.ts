@@ -257,6 +257,30 @@ function isControllablePageUrl(url: string): boolean {
   return !url || isAllowedExternalUrl(url)
 }
 
+/** Short display name matching the desktop browser switcher (e.g. "Edge", "Chrome", "Brave"). */
+function shortExternalBrowserName(name: string): string {
+  return name
+    .replace(/^Google\s+/i, '')
+    .replace(/^Microsoft\s+/i, '')
+    .replace(/\s+Browser$/i, '')
+    .trim()
+}
+
+/** Normalized display-name aliases accepted by `browser_select_target` for an extension profile. */
+function extensionDisplayAliases(
+  conn: Pick<ExtensionConnection, 'browserName' | 'profileName'>,
+): Set<string> {
+  const names = new Set<string>([conn.browserName])
+  const shortName = shortExternalBrowserName(conn.browserName)
+  if (shortName) names.add(shortName)
+  const aliases = new Set<string>()
+  for (const browser of names) {
+    aliases.add(normalizeTargetLabel(`${browser} · ${conn.profileName}`))
+    aliases.add(normalizeTargetLabel(`${browser} ${conn.profileName}`))
+  }
+  return aliases
+}
+
 /** 生成与设置页一致的外部扩展 Profile 显示名（如 `Google Chrome · test2`）。 */
 function extensionDisplayName(
   conn: Pick<ExtensionConnection, 'browserName' | 'profileName'>,
@@ -5783,15 +5807,8 @@ export class ExternalBrowserManager {
     const byId = connections.find((conn) => conn.instanceId === query)
     if (byId) return { kind: 'extension', conn: byId }
 
-    // 2. 按完整显示名（如 "Google Chrome · test2" 或 "Google Chrome test2"）忽略大小写匹配。
-    const byDisplay = connections.filter((conn) => {
-      const full = normalizeTargetLabel(extensionDisplayName(conn))
-      const spaced = `${conn.browserName} ${conn.profileName}`
-        .replace(/\s+/g, ' ')
-        .trim()
-        .toLowerCase()
-      return full === normalized || spaced === normalized
-    })
+    // Match full and short UI display names (e.g. "Microsoft Edge / Default" or "Edge / Default").
+    const byDisplay = connections.filter((conn) => extensionDisplayAliases(conn).has(normalized))
     if (byDisplay.length === 1) return { kind: 'extension', conn: byDisplay[0]! }
     if (byDisplay.length > 1) {
       const choices = byDisplay.map((c) => `"${extensionDisplayName(c)}" (id: ${c.instanceId})`)

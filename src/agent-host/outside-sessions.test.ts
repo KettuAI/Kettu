@@ -1,8 +1,8 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { findHolder, readTail } from './outside-sessions'
+import { claudeOutside, findHolder, readCodexTail, readTail } from './outside-sessions'
 
 const dirs: string[] = []
 
@@ -128,5 +128,167 @@ describe('readTail', () => {
       await writeFile(file, `${line('a', 'kettu')}\n${line('b', entrypoint)}\n`)
       expect(await readTail(file, 'kettu')).toEqual({ uuid: 'b', outside: true })
     }
+  })
+})
+
+describe('readCodexTail', () => {
+  const row = (value: Record<string, unknown>): string => JSON.stringify(value)
+
+  it('returns a stable tail fingerprint for the last non-metadata record and ignores broken trailing lines', async () => {
+    const dir = await tempDir()
+    const file = path.join(
+      dir,
+      'rollout-2026-12-20T10-00-00-019b1234-5678-7abc-8def-1234567890ab.jsonl',
+    )
+    await writeFile(
+      file,
+      [
+        row({
+          timestamp: '2026-12-20T10:00:00.000Z',
+          type: 'session_meta',
+          payload: { id: '019b1234-5678-7abc-8def-1234567890ab', cwd: '/work/app' },
+        }),
+        row({
+          timestamp: '2026-12-20T10:00:01.000Z',
+          type: 'response_item',
+          payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hi' }] },
+        }),
+        row({
+          timestamp: '2026-12-20T10:00:02.000Z',
+          type: 'response_item',
+          payload: {
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: 'hello' }],
+          },
+        }),
+        '{incomplete-json-tail',
+      ].join('\r\n') + '\r\n\r\n',
+    )
+
+    const first = await readCodexTail(file)
+    const second = await readCodexTail(file, { chunk: 32 })
+    expect(first).not.toBeNull()
+    expect(first?.outside).toBe(true)
+    expect(typeof first?.updatedAt).toBe('number')
+    expect(second?.uuid).toBe(first?.uuid)
+
+    // Appending only metadata lines does not advance the tail.
+    await appendFile(
+      file,
+      [
+        row({
+          timestamp: '2026-12-20T10:00:03.000Z',
+          type: 'session_meta',
+          payload: { id: '019b1234-5678-7abc-8def-1234567890ab', cwd: '/work/app' },
+        }),
+        row({
+          timestamp: '2026-12-20T10:00:04.000Z',
+          type: 'event_msg',
+          payload: { type: 'thread_settings_applied' },
+        }),
+      ].join('\n') + '\n',
+    )
+    const afterMeta = await readCodexTail(file)
+    expect(afterMeta?.uuid).toBe(first?.uuid)
+
+    // Appending an identical response line still advances the tail via byte offset.
+    await appendFile(
+      file,
+      `${row({
+        timestamp: '2026-12-20T10:00:02.000Z',
+        type: 'response_item',
+        payload: {
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: 'hello' }],
+        },
+      })}\n`,
+    )
+    const afterAppend = await readCodexTail(file)
+    expect(afterAppend?.uuid).not.toBe(first?.uuid)
+  })
+
+  it('returns null for session_meta-only rollouts and compressed .zst archives', async () => {
+    const dir = await tempDir()
+    const headerOnly = path.join(dir, 'rollout-header-only.jsonl')
+    await writeFile(
+      headerOnly,
+      `${row({ type: 'session_meta', payload: { id: 't1', cwd: '/work/app' } })}\n`,
+    )
+    expect(await readCodexTail(headerOnly)).toBeNull()
+
+    const compressed = path.join(dir, 'rollout-old.jsonl.zst')
+    await writeFile(compressed, Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x00]))
+    expect(await readCodexTail(compressed)).toBeNull()
+  })
+})
+
+describe('claudeOutside Codex rollout discovery', () => {
+  const threadId = '019b1234-5678-7abc-8def-1234567890ab'
+
+  it('resolves rollouts under CODEX_HOME, custom configDir, and survives archive moves', async () => {
+    const root = await tempDir()
+    const codexHomeDir = path.join(root, 'custom-codex-home')
+    const altConfigDir = path.join(root, 'work-codex')
+    const dayDir = path.join(codexHomeDir, 'sessions', '2026', '12', '20')
+    const archivedDir = path.join(codexHomeDir, 'archived_sessions')
+    const altDayDir = path.join(altConfigDir, 'sessions', '2026', '12', '20')
+    await mkdir(dayDir, { recursive: true })
+    await mkdir(archivedDir, { recursive: true })
+    await mkdir(altDayDir, { recursive: true })
+
+    const rolloutName = `rollout-2026-12-20T10-00-00-${threadId}.jsonl`
+    const rolloutPath = path.join(dayDir, rolloutName)
+    await writeFile(
+      rolloutPath,
+      [
+        JSON.stringify({ type: 'session_meta', payload: { id: threadId, cwd: '/repo' } }),
+        JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: 'turn 1' } }),
+      ].join('\n') + '\n',
+    )
+
+    const altThreadId = '019b1234-5678-7abc-8def-abcdefabcdef'
+    const altRollout = path.join(altDayDir, `rollout-2026-12-20T10-00-00-${altThreadId}.jsonl`)
+    await writeFile(
+      altRollout,
+      JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: 'alt 1' } }) +
+        '\n',
+    )
+
+    const reader = claudeOutside({
+      platform: 'darwin',
+      home: root,
+      env: async () => ({}),
+      codexEnv: async () => ({ CODEX_HOME: codexHomeDir }),
+      log: () => {},
+    })
+
+    const initial = await reader.tail('codex', '/repo', threadId, null)
+    expect(initial?.outside).toBe(true)
+
+    // External CLI appends a second turn: tail changes.
+    await appendFile(
+      rolloutPath,
+      JSON.stringify({
+        type: 'event_msg',
+        payload: { type: 'agent_message', message: 'reply 2' },
+      }) + '\n',
+    )
+    const updated = await reader.tail('codex', '/repo', threadId, null)
+    expect(updated?.uuid).not.toBe(initial?.uuid)
+
+    // Moving the rollout into archived_sessions invalidates the cached path and still reads it.
+    const movedPath = path.join(archivedDir, rolloutName)
+    await rename(rolloutPath, movedPath)
+    const afterMove = await reader.tail('codex', '/repo', threadId, null)
+    expect(afterMove?.uuid).toBe(updated?.uuid)
+
+    // Explicit configDir takes precedence over CODEX_HOME for multi-instance Codex agents.
+    const altTail = await reader.tail('codex~work', '/repo', altThreadId, altConfigDir)
+    expect(altTail?.outside).toBe(true)
+
+    // Non-UUID session ids are rejected safely.
+    expect(await reader.tail('codex', '/repo', '../escape', null)).toBeNull()
   })
 })

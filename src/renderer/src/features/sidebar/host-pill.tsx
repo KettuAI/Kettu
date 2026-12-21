@@ -9,16 +9,18 @@ import type { RemoteHostPillData } from './host-pill-model'
  */
 export function RemoteHostPill({
   host,
+  title,
   className,
 }: {
   host: RemoteHostPillData
+  title?: string
   className?: string
 }) {
   const logo = systemLogoOf(host.platform)
   return (
     <span
       data-host-pill=""
-      title={host.name}
+      title={title ?? host.name}
       className={cn(
         'kettu-host-pill kettu-host-pill--remote',
         host.away && 'kettu-host-pill--away',

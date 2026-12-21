@@ -1,5 +1,6 @@
 import { type CSSProperties, Fragment, useEffect, useRef, useState } from 'react'
 import {
+  Add01Icon,
   Archive01Icon,
   ArrowMoveDownRightIcon,
   Cancel01Icon,
@@ -30,6 +31,7 @@ import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import { isActiveBotRequest } from '@shared/bots'
+import { canStartNewSessionInWorktree } from '@shared/existing-worktree'
 import { sessionPinScope } from '@shared/session-pin'
 import type { SessionView } from '@shared/thread'
 import {
@@ -38,6 +40,7 @@ import {
   forkSession,
   leaveSession,
   markSessionUnread,
+  openNewSessionInWorktree,
   pinSession,
   regenerateSessionTitle,
   renameSession,
@@ -70,8 +73,10 @@ import {
   DropdownMenuSubTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
+import { mapWslPathToWindows } from '@shared/wsl-path'
 import { OpenInEditorMenu } from '@renderer/features/files/open-in-editor-menu'
 import { isLocalProject } from '@renderer/features/files/operations'
+import { useLocalWslDistroForPath } from '@renderer/features/files/wsl-local'
 import { PrIcon } from '@renderer/features/git/pr-icon'
 import { modelName } from '@renderer/features/session/conversation-markdown'
 import { exportConversation } from '@renderer/features/session/export-conversation'
@@ -82,6 +87,7 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
+import { copyWithToast } from '@renderer/lib/clipboard'
 import { basename, tokens } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
@@ -96,7 +102,7 @@ import {
 } from '@renderer/stores/agents'
 import { useBotsStore, useBotWorkVisibility } from '@renderer/stores/bots'
 import { pullRequestOf, useGitStore } from '@renderer/stores/git'
-import { useTerminalAllowed } from '@renderer/stores/hosts'
+import { useHostSupportsExistingWorktree, useTerminalAllowed } from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { clearSelection } from '@renderer/stores/session-selection'
 import {
@@ -200,14 +206,6 @@ function useListedSubSessions(ids: readonly string[]): number {
   })
 }
 
-/** Copies the text and says so in a toast. */
-function copyWithToast(text: string, done: string): void {
-  void navigator.clipboard.writeText(text).then(
-    () => toast(done),
-    (error: unknown) => toast(errorMessage(error)),
-  )
-}
-
 /**
  * A session's actions. A context menu is a Base UI menu, so the same items serve the row's context
  * menu and the top bar's More menu (`place`); each passes `runSessionMenuAccelerator` as its
@@ -255,6 +253,7 @@ export function SessionMenuItems({
   // A session a pane shows already, in view or folded, has no Open in split view.
   const inSplit = useViewStore((s) => !!paneWithSession(s.layout, summary.id))
   const terminal = useTerminalAllowed(summary.projectPath)
+  const hostSupportsExistingWorktree = useHostSupportsExistingWorktree(hostId)
   const unread = summary.attention === 'unread'
   const running = isRunning(summary)
   const botWorkActive = useBotsStore((s) =>
@@ -273,9 +272,16 @@ export function SessionMenuItems({
   const archiveDisabled =
     summary.origin === 'bot_work' &&
     !canArchiveSession(botWorkActive ? { ...summary, activeBotRequest: true } : summary)
-  // Only this computer's folders open in its file manager and its editors.
-  const local = isLocalProject(summary.projectPath)
-  const resume = resumeCommand(summary, hostPath(sessionFolder(summary)))
+  // Only this computer's (and same-machine WSL 2 on Windows) folders open in its file manager and editors.
+  const sessionDir = sessionFolder(summary)
+  const wslDistro = useLocalWslDistroForPath(sessionDir)
+  const localSessionDir = isLocalProject(sessionDir)
+    ? sessionDir
+    : wslDistro
+      ? mapWslPathToWindows(hostPath(sessionDir), wslDistro)
+      : null
+  const local = localSessionDir !== null
+  const resume = resumeCommand(summary, hostPath(sessionDir))
   const { id } = summary
   const regeneratingTitle = useSessionsStore((s) => Boolean(s.regeneratingTitles?.[id]))
   const archiveChecking = useArchiveChecking(id)
@@ -318,7 +324,9 @@ export function SessionMenuItems({
                 event?.preventBaseUIHandler?.()
                 return
               }
-              void host('sessions.cancel', { sessionId: id })
+              void host('sessions.cancel', { sessionId: id }).catch((error: unknown) =>
+                toast(errorMessage(error)),
+              )
             }}
           >
             <Glyph icon={StopCircleIcon} size={15} />
@@ -482,6 +490,23 @@ export function SessionMenuItems({
             {t('worktree.forkSame')}
           </DropdownMenuItem>
         )
+      case 'newInWorktree':
+        return (
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            onClick={() => {
+              if (!summary.worktree) return
+              openNewSessionInWorktree(summary.projectPath, {
+                path: summary.worktree.path,
+                branch: summary.worktree.branch,
+              })
+            }}
+          >
+            <MenuGlyph icon={Add01Icon} />
+            {t('worktree.newSession')}
+          </DropdownMenuItem>
+        )
       case 'removeWorktree':
         return (
           <DropdownMenuItem key={name} {...props} onClick={() => void askRemoveWorktree(summary)}>
@@ -575,13 +600,15 @@ export function SessionMenuItems({
         )
       }
       case 'openInEditor':
-        return <OpenInEditorMenu key={name} path={sessionFolder(summary)} />
+        return localSessionDir ? <OpenInEditorMenu key={name} path={localSessionDir} /> : null
       case 'showInFolder':
         return (
           <DropdownMenuItem
             key={name}
             {...props}
-            onClick={() => void window.kettu.shell.showItem(sessionFolder(summary))}
+            onClick={() => {
+              if (localSessionDir) void window.kettu.shell.showItem(localSessionDir)
+            }}
           >
             <MenuGlyph icon={FolderOpenIcon} />
             {t('row.showIn', { name: fileManagerName() })}
@@ -814,6 +841,7 @@ export function SessionMenuItems({
     resume: resume !== null,
     rename: onRename !== undefined,
     worktree: hasLiveWorktree(summary),
+    newInWorktree: canStartNewSessionInWorktree(summary, hostSupportsExistingWorktree),
     removeWorktree: canRemoveWorktree(summary),
     subagents: listed.length > 0,
     leave: canLeave,

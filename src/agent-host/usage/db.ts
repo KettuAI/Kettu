@@ -625,6 +625,9 @@ const FILTER_WHERE = `
     AND (? IS NULL OR b.model = ?)
     AND (? IS NULL OR b.project IN (SELECT value FROM json_each(?)))`
 
+// Euclidean modulo into [0, 95] before dividing by 4 so negative quarters or UTC offsets stay in [0, 23].
+const CLOCK_HOUR = `((((b.quarter + CAST(? AS INTEGER)) % ${QUARTERS_A_DAY}) + ${QUARTERS_A_DAY}) % ${QUARTERS_A_DAY}) / 4`
+
 function prepareAll(db: DatabaseSync) {
   const sql = (text: string): StatementSync => db.prepare(text)
   const cursor = sql('SELECT * FROM cursors WHERE id = ?')
@@ -682,14 +685,14 @@ function prepareAll(db: DatabaseSync) {
       SELECT b.quarter, b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       ${FILTER_WHERE}
       GROUP BY b.quarter, b.agent_id, b.source, b.model`),
-    // The local hour each bucket began in: its quarter moved by the offset, in quarters.
+    // The local hour each bucket began in: its quarter moved by the offset, normalized to [0, 23].
     clockBuckets: sql(`
-      SELECT ((b.quarter + CAST(? AS INTEGER)) % ${QUARTERS_A_DAY}) / 4 AS hour, b.agent_id, b.source, ${SUMS}
+      SELECT ${CLOCK_HOUR} AS hour, b.agent_id, b.source, ${SUMS}
       FROM buckets b ${PRICE_JOIN}
       WHERE b.quarter >= ? AND b.quarter < ?
       GROUP BY hour, b.agent_id, b.source`),
     filteredClockBuckets: sql(`
-      SELECT ((b.quarter + CAST(? AS INTEGER)) % ${QUARTERS_A_DAY}) / 4 AS hour, b.agent_id, b.source, ${SUMS}
+      SELECT ${CLOCK_HOUR} AS hour, b.agent_id, b.source, ${SUMS}
       FROM buckets b ${PRICE_JOIN}
       ${FILTER_WHERE}
       GROUP BY hour, b.agent_id, b.source`),

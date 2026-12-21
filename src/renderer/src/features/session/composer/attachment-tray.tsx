@@ -252,7 +252,8 @@ function draftView(
   ]
     .filter(Boolean)
     .join(' · ')
-  const noImages = item.kind === 'image' && !takes.images
+  const animated = item.attachment?.animated === true
+  const noImages = item.kind === 'image' && !takes.images && !animated
   const note =
     item.status === 'failed'
       ? (item.error ?? t('attachments.cannotRead'))
@@ -268,13 +269,15 @@ function draftView(
             ? item.attachment && embedsText(item.attachment) && takes.text
               ? t('attachments.sentWithContents')
               : t('attachments.sentAsFileLink', { agent: agentName })
-            : noImages
-              ? t('attachments.sentAsLink', { agent: agentName })
-              : item.scaled
-                ? t('attachments.sentScaled', {
-                    size: `${item.scaled.width} × ${item.scaled.height}`,
-                  })
-                : t('attachments.sentAsImage')
+            : animated
+              ? t('attachments.sentAsFileLink', { agent: agentName })
+              : noImages
+                ? t('attachments.sentAsLink', { agent: agentName })
+                : item.scaled
+                  ? t('attachments.sentScaled', {
+                      size: `${item.scaled.width} × ${item.scaled.height}`,
+                    })
+                  : t('attachments.sentAsImage')
   return {
     name: item.name,
     kind: item.kind,

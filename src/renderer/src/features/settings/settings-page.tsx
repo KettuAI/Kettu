@@ -37,6 +37,7 @@ import { FLEET_UPDATE_ROW } from '@shared/fleet-harness-updates'
 import { queryWords } from '@shared/word-match'
 import {
   closeSettings,
+  openProviderSettings,
   openSettings,
   openSettingsRow,
   settingsBack,
@@ -137,7 +138,13 @@ function useShownHost(): string | null {
   const host = useOtherHost(chosen)
   const shown = host && !isAway(host.connection) ? host.id : null
   useEffect(() => {
-    if (chosen !== null && shown === null) useSettingsHostStore.setState({ hostId: null })
+    if (chosen !== null && shown === null) {
+      useSettingsHostStore.setState({ hostId: null })
+      const { settings } = useViewStore.getState()
+      if (settings.open && settings.section === 'providers' && settings.item !== null) {
+        openProviderSettings(null)
+      }
+    }
   }, [chosen, shown])
   return shown
 }

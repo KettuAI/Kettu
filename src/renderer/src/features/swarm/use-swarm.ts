@@ -12,7 +12,8 @@ import { emitAppEvent } from '@renderer/app/events'
 import { backTo } from '@renderer/app/history'
 import { toast } from '@renderer/components/ui/toast'
 import { openBotChat, selectBotChatSession } from '@renderer/features/bots/open-bot-chat'
-import { writeDraft } from '@renderer/features/session/composer/drafts'
+import { readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
+import { appendComposerText } from '@renderer/features/session/composer/use-prompt-box'
 import { closeBotSwarm, openBotSwarm } from '@renderer/stores/bot-panel'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { focusSession, registerLiveViewer, useThreadsStore } from '@renderer/stores/threads'
@@ -59,6 +60,22 @@ function subscribeSwarmCoordinator(listener: () => void): () => void {
     unsubSessions()
     unsubThreads()
   }
+}
+
+/**
+ * Appends a Coordinator control instruction to the Coordinator's composer draft without
+ * overwriting unsent text, comments, attachments, or other draft metadata.
+ */
+export function appendCoordinatorActionDraft(
+  coordinatorSessionId: string,
+  action: SwarmCoordinatorAction,
+  member: Pick<SwarmMember, 'name' | 'model'>,
+  locale: string,
+): string {
+  const draftText = buildCoordinatorActionDraft(action, member.name, member.model, locale)
+  const nextText = appendComposerText(readDraft(coordinatorSessionId), draftText)
+  writeDraft(coordinatorSessionId, nextText)
+  return nextText
 }
 
 const getNullCoordinator = (): null => null
@@ -182,13 +199,7 @@ export function useSwarmContext(sessionId: string | null | undefined): SwarmCont
       if (!coordinatorSessionId) return
       const coordSummary = useSessionsStore.getState().byId[coordinatorSessionId]
       if (!coordSummary) return
-      const draftText = buildCoordinatorActionDraft(
-        action,
-        member.name,
-        member.model,
-        i18n.language || 'en',
-      )
-      writeDraft(coordinatorSessionId, draftText)
+      appendCoordinatorActionDraft(coordinatorSessionId, action, member, i18n.language || 'en')
       const botId =
         coordSummary.origin === 'bot_main' && !coordSummary.archivedAt
           ? (coordSummary.bot?.botId ?? null)

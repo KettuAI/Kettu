@@ -20,6 +20,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { sortAgentsForSettingsList } from '@shared/agent-availability'
 import type { ArtifactConsentRow } from '@shared/artifact-capabilities'
 import { originLabel } from '@shared/browser'
 import { deriveBrowserExtensionUpdateOffer } from '@shared/browser-extension-updates'
@@ -104,6 +105,7 @@ import {
   AgentPage,
   AgentsFooter,
   AgentsGroupActions,
+  AgentsSortableCard,
   NoAgents,
 } from './agents-section'
 import {
@@ -142,6 +144,7 @@ import {
   SelfRowFromStore,
   ThisComputerNameChoice,
 } from './hosts-section'
+import { AddWorkspaceButton, HostWorkspacesCard } from './host-workspaces'
 import { ClientRelayNodesSummary, ClientRelayNodesSummaryFromStore } from './client-relay-nodes'
 import {
   AutoPublishSwitch,
@@ -212,6 +215,7 @@ import {
   ShellPicker,
   SidebarActivityTime,
   SidebarAutoFollow,
+  SidebarBots,
   SidebarHover,
   SidebarPins,
   TerminalCtrlCopyPaste,
@@ -839,6 +843,12 @@ export function useAppearanceSection(): SectionDef {
         group: sidebar,
         render: () => <SidebarPins label={t('appearance.sidebarPins.name')} />,
       },
+      {
+        id: 'sidebar-bots',
+        setting: 'appearance.sidebar-bots',
+        group: sidebar,
+        render: () => <SidebarBots label={t('appearance.sidebarBots.name')} />,
+      },
       // Drawn by the group's card, which puts them in the sidebar's order.
       ...visibleSidebarOrder.map((page) => ({
         id: pageRow(page),
@@ -1133,7 +1143,7 @@ export function useAgentsSection(): SectionDef {
     (s) => s.settings.general.sessionTitles ?? DEFAULT_SETTINGS.general.sessionTitles,
   )
   const agentMetaKey = useAgentsStore((s) =>
-    usableAgents(s.order, s.byId)
+    sortAgentsForSettingsList(usableAgents(s.order, s.byId))
       .map(
         (status) =>
           `${status.id}\0${status.name}\0${status.account?.label ?? ''}\0${status.harnessName} ${
@@ -1167,7 +1177,8 @@ export function useAgentsSection(): SectionDef {
         id: 'default-agent',
         setting: 'general.default-agent',
         group: sessions,
-        render: () => <DefaultAgent />,
+        layout: 'block',
+        render: (text) => <DefaultAgent text={text} />,
       },
       'session-titles': {
         id: 'session-titles',
@@ -1265,7 +1276,9 @@ export function useAgentsSection(): SectionDef {
             id: 'agents',
             label: t('agents.groups.list', onHost),
             count: agentMeta.length,
+            description: t('agents.order.caption'),
             actions: <AgentsGroupActions />,
+            card: (rows) => <AgentsSortableCard rows={rows} />,
             note: <AgentsFooter />,
           }
     const row = (item: (typeof agentMeta)[number]): RowDef => ({
@@ -1304,6 +1317,14 @@ export function useAgentsSection(): SectionDef {
                 // Search still finds it; the list's head carries the one Add agent.
                 id: 'add-agent',
                 setting: 'agents.add-agent',
+                group: list,
+                searchOnly: true,
+                layout: 'custom' as const,
+                render: () => null,
+              },
+              {
+                id: 'agent-order',
+                setting: 'agents.order',
                 group: list,
                 searchOnly: true,
                 layout: 'custom' as const,
@@ -2022,6 +2043,7 @@ function useDesktopHostsSection(): SectionDef {
       ? s.settings.remote.ownRelays.some((entry) => entry.enabled)
       : s.settings.remote.ownRelayEnabled && s.settings.remote.ownRelay !== null,
   )
+  const workspaceCount = useSettingsStore((s) => s.settings.hostWorkspaces.length)
   // 仅在切到电脑设置页时读取主机列表与发现列表，避免打开设置即触发系统硬件探测。
   useEffect(() => {
     if (!active) return
@@ -2122,6 +2144,18 @@ function useDesktopHostsSection(): SectionDef {
         render: () => <HostsLoading />,
       })
     }
+    const workspacesGroup = group('workspaces', t('hosts.workspaces.group'), {
+      count: workspaceCount > 0 ? workspaceCount : undefined,
+      actions: <AddWorkspaceButton />,
+      note: <GroupNote>{t('hosts.workspaces.note')}</GroupNote>,
+    })
+    rows.push({
+      id: 'workspaces',
+      setting: 'hosts.workspaces',
+      group: workspacesGroup,
+      layout: 'custom',
+      render: () => <HostWorkspacesCard />,
+    })
     const found = discovered?.state === 'ok' ? discovered.hosts : []
     const computers = discovered?.state === 'ok' ? (discovered.computers ?? []) : []
     const accountTotal = found.length + computers.length
@@ -2207,7 +2241,7 @@ function useDesktopHostsSection(): SectionDef {
       rows,
       itemPage: (id: string) => <HostPage id={id} />,
     }
-  }, [hostsMetaKey, discovered, cloudOff, ownRelayActive, t])
+  }, [hostsMetaKey, discovered, cloudOff, ownRelayActive, workspaceCount, t])
 }
 
 export { useRemoteSection } from './remote-section-def'

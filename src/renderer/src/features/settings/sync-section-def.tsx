@@ -7,6 +7,7 @@ import { isWeb } from '@renderer/lib/platform'
 import {
   resolveSyncPageMode,
   shouldShowOnboardingBackendRow,
+  shouldShowSyncRelayPushRow,
   useConfigSyncStore,
 } from '@renderer/stores/config-sync'
 import { Pill, SettingSwitch } from './controls'
@@ -18,7 +19,6 @@ import {
   SyncExecutableGateRow,
   SyncFreeHeroCard,
   SyncFreePluginBackendRow,
-  SyncFreeRelayRow,
   SyncIncomingHandoffRow,
   SyncMasterKeyRow,
   SyncMasterStatusRow,
@@ -142,13 +142,6 @@ export function useSyncSection(): SectionDef {
         setting: 'sync.master',
         group: heroGroup,
         render: () => null,
-      },
-      {
-        id: 'relay-push',
-        setting: 'sync.relay-push',
-        group: freeOptionsGroup,
-        layout: 'custom',
-        render: () => <SyncFreeRelayRow />,
       },
       {
         id: 'backend',
@@ -408,7 +401,7 @@ export function useSyncSection(): SectionDef {
       layout: 'custom',
       render: () => <SyncBackendRow />,
     },
-    ...(!isWeb
+    ...(!isWeb && shouldShowSyncRelayPushRow(state)
       ? [
           {
             id: 'relay-push',
@@ -417,6 +410,10 @@ export function useSyncSection(): SectionDef {
             layout: 'custom' as const,
             render: () => <SyncRelayPushRow />,
           } satisfies RowDef,
+        ]
+      : []),
+    ...(!isWeb
+      ? [
           {
             id: 'reset-vault',
             setting: 'sync.reset-vault',

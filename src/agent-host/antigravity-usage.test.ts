@@ -17,6 +17,7 @@ import type { ProgramRun } from './adapter-install'
 import {
   AntigravityLimitsError,
   antigravityLimitsErrorAction,
+  DEFAULT_AGY_USAGE_RETRY_DELAYS_MS,
   parseAgyAccountVerification,
   readAntigravityUsage,
   withForcedFileTokenEnv,
@@ -1585,5 +1586,293 @@ describe('Antigravity tier classification and Workspace Team plan support (#7264
       'seven_day_gemini_models:15',
       'gemini_teams_quota_usage:25',
     ])
+  })
+})
+
+describe('readAntigravityUsage transient network retries (#8381)', () => {
+  const VALID_USAGE_JSON = JSON.stringify({
+    status: 'SUCCESS',
+    command: {
+      name: 'usage',
+      data: {
+        groups: [
+          {
+            name: 'Gemini Models',
+            buckets: [
+              {
+                id: 'gemini-5h',
+                window: '5h',
+                remaining_fraction: 0.85,
+                reset_time: '2099-01-01T05:00:00Z',
+              },
+            ],
+          },
+        ],
+      },
+    },
+  })
+
+  it('retries transient EOF/timeout errors with bounded backoff and succeeds on retry', async () => {
+    const home = await tempFolder('kettu-agy-retry-ok-')
+    const delays: number[] = []
+    let calls = 0
+    const usage = await readAntigravityUsage(
+      {
+        name: 'agy1',
+        program: '/usr/local/bin/agy',
+        args: [],
+        env: { HOME: home },
+        cwd: home,
+        platform: 'darwin',
+        timeoutMs: 5_000,
+        version: '1.6.1',
+        random: () => 0.5,
+        sleep: async (ms) => {
+          delays.push(ms)
+        },
+        run: async () => {
+          calls++
+          if (calls === 1) {
+            const stderr =
+              'Error: Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF\n'
+            return makeProgramRun('', stderr, 1)
+          }
+          if (calls === 2) {
+            const stderr =
+              'Error: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": net/http: TLS handshake timeout\n'
+            return makeProgramRun('', stderr, 1)
+          }
+          return makeProgramRun(VALID_USAGE_JSON, VALID_USAGE_JSON, 0)
+        },
+      },
+      Date.now(),
+    )
+
+    expect(calls).toBe(3)
+    expect(delays).toEqual([...DEFAULT_AGY_USAGE_RETRY_DELAYS_MS])
+    expect(usage.limits).toHaveLength(1)
+    expect(usage.limits[0]?.usedPercent).toBe(15)
+  })
+
+  it('retries CLI-log transient timeout behind a sign-in prompt and JSON ERROR transient EOF', async () => {
+    const home = await tempFolder('kettu-agy-retry-log-')
+    const logDir = path.join(home, '.gemini', 'antigravity-cli', 'log')
+    const delays: number[] = []
+    let calls = 0
+
+    const usage = await readAntigravityUsage(
+      {
+        name: 'agy1',
+        program: '/usr/local/bin/agy',
+        args: [],
+        env: { HOME: home },
+        cwd: home,
+        platform: 'darwin',
+        timeoutMs: 5_000,
+        version: '1.6.1',
+        retryDelaysMs: [100, 300],
+        random: () => 0.5,
+        sleep: async (ms) => {
+          delays.push(ms)
+        },
+        run: async () => {
+          calls++
+          if (calls === 1) {
+            await mkdir(logDir, { recursive: true })
+            await writeFile(
+              path.join(logDir, 'cli-20261221_120000.log'),
+              'W1221 12:00:00.100 1 auth.go:90] keyringAuth: Post "https://oauth2.googleapis.com/token": TLS handshake timeout\n',
+              'utf8',
+            )
+            return makeProgramRun(
+              '',
+              'Authentication required. Please sign in to view account usage.\n',
+              1,
+            )
+          }
+          if (calls === 2) {
+            const errJson = JSON.stringify({
+              status: 'ERROR',
+              error:
+                'Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": connection reset by peer',
+            })
+            // Simulate stdout-only JSON error without stderr text.
+            return makeProgramRun(errJson, '', 0)
+          }
+          return makeProgramRun(VALID_USAGE_JSON, VALID_USAGE_JSON, 0)
+        },
+      },
+      Date.now(),
+    )
+
+    expect(calls).toBe(3)
+    expect(delays).toEqual([100, 300])
+    expect(usage.limits).toHaveLength(1)
+  })
+
+  it('fails cleanly with actionable hostname and cause after bounded retries are exhausted', async () => {
+    const home = await tempFolder('kettu-agy-retry-exhausted-')
+    const delays: number[] = []
+    let calls = 0
+
+    let caught: unknown = null
+    try {
+      await readAntigravityUsage(
+        {
+          name: 'agy1',
+          program: '/usr/local/bin/agy',
+          args: [],
+          env: { HOME: home },
+          cwd: home,
+          platform: 'darwin',
+          timeoutMs: 5_000,
+          version: '1.6.1',
+          random: () => 0.5,
+          sleep: async (ms) => {
+            delays.push(ms)
+          },
+          run: async () => {
+            calls++
+            const stderr =
+              'Error: Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF\n'
+            return makeProgramRun('', stderr, 1)
+          },
+        },
+        Date.now(),
+      )
+    } catch (error) {
+      caught = error
+    }
+
+    expect(calls).toBe(3)
+    expect(delays).toEqual([...DEFAULT_AGY_USAGE_RETRY_DELAYS_MS])
+    expect(caught).toBeInstanceOf(Error)
+    expect(caught).not.toBeInstanceOf(AgentRequestError)
+    expect((caught as Error).message).toContain('daily-cloudcode-pa.googleapis.com')
+    expect((caught as Error).message).toContain('EOF')
+  })
+
+  it('does not retry non-transient auth, verification, region, or spawn errors', async () => {
+    const home = await tempFolder('kettu-agy-no-retry-')
+    const cases: Array<{ label: string; run: () => Promise<ProgramRun> }> = [
+      {
+        label: 'invalid_grant token refresh failure',
+        run: async () =>
+          makeProgramRun(
+            '',
+            'Error: oauth2: cannot fetch token: 400 Bad Request {"error":"invalid_grant"}\n',
+            1,
+          ),
+      },
+      {
+        label: 'sign-in required prompt',
+        run: async () =>
+          makeProgramRun('', 'Authentication required. Please sign in to view account usage.\n', 1),
+      },
+      {
+        label: 'account verification required',
+        run: async () =>
+          makeProgramRun(
+            '',
+            'Error: Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue.\n',
+            1,
+          ),
+      },
+      {
+        label: 'unsupported location',
+        run: async () =>
+          makeProgramRun(
+            '',
+            'Error: Eligibility check failed: Antigravity is not available in your region.\n',
+            1,
+          ),
+      },
+      {
+        label: 'missing binary spawn error',
+        run: async () => ({
+          code: null,
+          signal: null,
+          timedOut: false,
+          aborted: false,
+          error: 'spawn /usr/local/bin/agy ENOENT',
+          output: new TextRing(1024),
+          stdout: '',
+        }),
+      },
+      {
+        label: 'hard subprocess timeout without transient output',
+        run: async () => ({
+          code: null,
+          signal: 'SIGTERM',
+          timedOut: true,
+          aborted: false,
+          output: new TextRing(1024),
+          stdout: '',
+        }),
+      },
+    ]
+
+    for (const testCase of cases) {
+      let calls = 0
+      const delays: number[] = []
+      await expect(
+        readAntigravityUsage(
+          {
+            name: 'agy1',
+            program: '/usr/local/bin/agy',
+            args: [],
+            env: { HOME: home },
+            cwd: home,
+            platform: 'darwin',
+            timeoutMs: 5_000,
+            version: '1.6.1',
+            sleep: async (ms) => {
+              delays.push(ms)
+            },
+            run: async () => {
+              calls++
+              return testCase.run()
+            },
+          },
+          Date.now(),
+        ),
+        testCase.label,
+      ).rejects.toThrow()
+      expect(calls, testCase.label).toBe(1)
+      expect(delays, testCase.label).toEqual([])
+    }
+  })
+
+  it('respects AbortSignal cancellation during backoff without running further retries', async () => {
+    const home = await tempFolder('kettu-agy-retry-abort-')
+    const controller = new AbortController()
+    let calls = 0
+
+    await expect(
+      readAntigravityUsage(
+        {
+          name: 'agy1',
+          program: '/usr/local/bin/agy',
+          args: [],
+          env: { HOME: home },
+          cwd: home,
+          platform: 'darwin',
+          timeoutMs: 5_000,
+          version: '1.6.1',
+          retryDelaysMs: [5_000, 10_000],
+          signal: controller.signal,
+          run: async () => {
+            calls++
+            queueMicrotask(() => controller.abort())
+            const stderr =
+              'Error: Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF\n'
+            return makeProgramRun('', stderr, 1)
+          },
+        },
+        Date.now(),
+      ),
+    ).rejects.toThrow()
+
+    expect(calls).toBe(1)
   })
 })

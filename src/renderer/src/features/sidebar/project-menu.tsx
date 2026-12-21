@@ -3,6 +3,7 @@ import {
   Archive01Icon,
   ArrowUpDownIcon,
   ComputerTerminal01Icon,
+  Copy01Icon,
   Download04Icon,
   FolderEditIcon,
   FolderMinusIcon,
@@ -12,6 +13,7 @@ import {
   PencilEdit02Icon,
   PinIcon,
   PinOffIcon,
+  TimeScheduleIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
@@ -24,6 +26,7 @@ import {
 } from '@shared/agent-host'
 import { ARCHIVED_NO_PROJECT_KEY } from '@shared/archived-filter'
 import { PROJECT_SORT_MODES, type ProjectSortMode } from '@shared/project-sort'
+import { newRoutineDraftKey } from '@shared/routine-new-draft'
 import { SIDEBAR_PINS_MODES, type SidebarPinsMode } from '@shared/settings'
 import { newSession } from '@renderer/app/actions'
 import {
@@ -38,10 +41,13 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { mapWslPathToWindows } from '@shared/wsl-path'
+import { useLocalWslDistroForHost } from '@renderer/features/files/wsl-local'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { openWorktreeSettings } from '@renderer/features/worktrees/worktree-settings-model'
-import { hostOfPath } from '@renderer/lib/host-paths'
+import { copyWithToast } from '@renderer/lib/clipboard'
+import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useGitStore } from '@renderer/stores/git'
@@ -55,12 +61,16 @@ import {
   useProjectsStore,
 } from '@renderer/stores/projects'
 import { useWebHostStore } from '@renderer/stores/web-host'
+import { clearNewRoutineDraft } from '@renderer/stores/routines'
+import { openRoutine } from '@renderer/stores/view'
+import { windowHost } from '@renderer/stores/window-host'
 import {
   hostSupportsWorktreeSettings,
   isNoProjectMenuItemDisabled,
   isProjectMenuItemDisabled,
   noProjectMenuGroups,
   openProjectTerminal,
+  projectCopyPathText,
   projectMenuGroups,
   type NoProjectMenuItem,
   type ProjectMenuItem,
@@ -113,10 +123,16 @@ export function ProjectMenuItems({
   const { t } = useTranslation('sidebar')
   const hostId = hostOfPath(project.path)
   const local = hostId === null
+  const wslDistro = useLocalWslDistroForHost(hostId)
+  const localProjectPath = local
+    ? project.path
+    : wslDistro
+      ? mapWslPathToWindows(hostPath(project.path), wslDistro)
+      : null
   const terminal = useTerminalAllowed(project.path)
   const gone = project.missing
-  // Only this computer's folders open in its file manager.
-  const revealable = !isWeb && local
+  // Only this computer's (and same-machine WSL 2 on Windows) folders open in its file manager.
+  const revealable = !isWeb && localProjectPath !== null
   // Left out once the project is known not to contain any Git repository.
   const git = useGitStore((s) => {
     if (project.repositories) {
@@ -157,6 +173,26 @@ export function ProjectMenuItems({
             <MenuGlyph icon={PencilEdit02Icon} />
             {t('project.menu.newSession')}
             <DropdownMenuShortcut>{newSessionShortcut}</DropdownMenuShortcut>
+          </DropdownMenuItem>
+        )
+      case 'newRoutine':
+        return (
+          <DropdownMenuItem
+            key={item}
+            disabled={disabled}
+            onClick={() => {
+              const current = windowHost()
+              clearNewRoutineDraft(
+                newRoutineDraftKey({
+                  fixedHost: current.kind === 'one' ? current.hostId : undefined,
+                  projectPath: project.path,
+                }),
+              )
+              openRoutine(null, { projectPath: project.path })
+            }}
+          >
+            <MenuGlyph icon={TimeScheduleIcon} />
+            {t('project.menu.newRoutine')}
           </DropdownMenuItem>
         )
       case 'edit':
@@ -216,10 +252,23 @@ export function ProjectMenuItems({
           <DropdownMenuItem
             key={item}
             disabled={disabled}
-            onClick={() => void window.kettu.shell.showItem(project.path)}
+            onClick={() => {
+              if (localProjectPath) void window.kettu.shell.showItem(localProjectPath)
+            }}
           >
             <MenuGlyph icon={FolderOpenIcon} />
             {t('project.menu.showIn', { name: fileManagerName() })}
+          </DropdownMenuItem>
+        )
+      case 'copyPath':
+        return (
+          <DropdownMenuItem
+            key={item}
+            disabled={disabled}
+            onClick={() => copyWithToast(projectCopyPathText(project), t('project.copiedPath'))}
+          >
+            <MenuGlyph icon={Copy01Icon} />
+            {t('project.menu.copyPath')}
           </DropdownMenuItem>
         )
       case 'worktreeSettings':

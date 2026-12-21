@@ -75,7 +75,7 @@ import {
   type SearchBuckets,
   type SkillScenario,
 } from './discover-model'
-import { summarizeListDescription } from '@shared/marketplace-discover'
+import { buildSearchKindChips, summarizeListDescription } from '@shared/marketplace-discover'
 import { useBusy, useConnectFlow, useInstalling, useKeptSkill, useMatchedServer } from './hooks'
 import { HostSentence } from './host-tile'
 import { McpInstallDialog } from './install-dialogs'
@@ -518,6 +518,7 @@ function McpDiscoverItem({
   const working = busy || Boolean(flow && flow.phase !== 'failed')
 
   const open = () => {
+    scope.useMarketplaceStore.getState().rememberServer(server)
     if (matched && matched.id !== server.id) {
       openMarketplace({ item: keptItemKey('mcp', matched.id), tab })
     } else {
@@ -527,6 +528,7 @@ function McpDiscoverItem({
 
   const handleInstall = () => {
     if (offline) return
+    scope.useMarketplaceStore.getState().rememberServer(server)
     if (needsDialog) {
       setDialogOpen(true)
       return
@@ -2163,6 +2165,7 @@ export function DiscoverSearchView({
   onOpenAddGithub: () => void
 }) {
   const { t } = useTranslation('marketplace')
+  const { useMarketplaceStore } = useHostScope()
   const { hasMultipleComputers, selectHost } = useMarketplaceScopeInfo()
   const chosen = useChosenComputerFacts()
   const { computers, things } = useComputerThings(hasMultipleComputers)
@@ -2172,6 +2175,11 @@ export function DiscoverSearchView({
   })
   const kind: DiscoverKind = selected.q === query ? selected.kind : 'all'
   const setKind = (next: DiscoverKind) => setSelected({ q: query, kind: next })
+
+  const loadMoreCommunity = () => {
+    if (!buckets.communityScope || buckets.loadingMore) return
+    void useMarketplaceStore.getState().loadMoreCommunity(buckets.communityScope)
+  }
 
   const presenceCounts = useMemo(
     () =>
@@ -2202,10 +2210,12 @@ export function DiscoverSearchView({
     [hasMultipleComputers, query, chosen.id, computers, things, marketplaceKeys],
   )
 
-  const countForKind = (id: DiscoverKind): number =>
-    buckets.counts[id] > 0 ? buckets.counts[id] : installedMatches.counts[id]
-
-  const effectiveKind: DiscoverKind = kind !== 'all' && countForKind(kind) === 0 ? 'all' : kind
+  const { effectiveKind, chips } = buildSearchKindChips({
+    counts: buckets.counts,
+    installedCounts: installedMatches.counts,
+    selectedKind: kind,
+    hasMorePages: buckets.hasMorePages,
+  })
   const kindTitle = (id: Exclude<DiscoverKind, 'all'>): string =>
     id === 'mcp' ? t('sections.mcp') : t(`page.tabs.${id}`)
 
@@ -2213,17 +2223,21 @@ export function DiscoverSearchView({
   const visibleInstalledCount =
     effectiveKind === 'all' ? installedMatches.total : installedMatches.counts[effectiveKind]
 
+  const formatCount = (count: number, open: boolean): string | number =>
+    open ? t('sections.countOpen', { count }) : count
+
   const subtitle: ReactNode = (() => {
     const total = buckets.counts.all
+    const totalDisplay = formatCount(total, buckets.hasMorePages)
     const installed = installedMatches.total
     if (hasMultipleComputers) {
-      if (total > 0 || installed > 0) {
+      if (total > 0 || installed > 0 || buckets.hasMorePages) {
         return (
           <>
             <HostSentence
               render={(token) =>
                 t('computers.search.subtitle', {
-                  total,
+                  total: totalDisplay,
                   installed,
                   name: token,
                 })
@@ -2236,15 +2250,22 @@ export function DiscoverSearchView({
       }
       return buckets.pending ? undefined : t('search.noneTitle')
     }
-    if (total > 0 && installed > 0) {
-      return t('search.resultsSubtitleWithInstalled', { total, installed })
+    if ((total > 0 || buckets.hasMorePages) && installed > 0) {
+      return t('search.resultsSubtitleWithInstalled', { total: totalDisplay, installed })
     }
-    if (total > 0) return t('search.resultsSubtitle', { total })
+    if (total > 0 || buckets.hasMorePages) {
+      return t('search.resultsSubtitle', { total: totalDisplay })
+    }
     if (installed > 0) return t('search.installedOnlySubtitle', { installed })
     return buckets.pending ? undefined : t('search.noneTitle')
   })()
 
-  const hasAnyMatches = buckets.counts.all > 0 || installedMatches.total > 0
+  const hasAnyMatches =
+    buckets.counts.all > 0 ||
+    installedMatches.total > 0 ||
+    buckets.hasMorePages ||
+    buckets.loadingMore ||
+    Boolean(buckets.moreError)
   const primaryOtherMatch =
     otherOnlyMatches.find((match) => match.hostOnline) ?? otherOnlyMatches[0] ?? null
 
@@ -2259,31 +2280,18 @@ export function DiscoverSearchView({
           role="group"
           aria-label={t('page.search')}
         >
-          <button
-            type="button"
-            className="mx-fchip"
-            aria-pressed={effectiveKind === 'all'}
-            onClick={() => setKind('all')}
-          >
-            <span>{t('page.tabs.all')}</span>
-            <small>{countForKind('all')}</small>
-          </button>
-          {SEARCH_GROUP_ORDER.map((id) => {
-            const count = countForKind(id)
-            if (count === 0 && effectiveKind !== id) return null
-            return (
-              <button
-                key={id}
-                type="button"
-                className="mx-fchip"
-                aria-pressed={effectiveKind === id}
-                onClick={() => setKind(id)}
-              >
-                <span>{kindTitle(id)}</span>
-                <small>{count}</small>
-              </button>
-            )
-          })}
+          {chips.map((chip) => (
+            <button
+              key={chip.kind}
+              type="button"
+              className="mx-fchip"
+              aria-pressed={chip.selected}
+              onClick={() => setKind(chip.kind)}
+            >
+              <span>{chip.kind === 'all' ? t('page.tabs.all') : kindTitle(chip.kind)}</span>
+              <small>{formatCount(chip.count, chip.open)}</small>
+            </button>
+          ))}
         </div>
       )}
 
@@ -2295,7 +2303,16 @@ export function DiscoverSearchView({
         </section>
       ) : activeEntries.length === 0 && visibleInstalledCount === 0 ? (
         <div className="ui-as-rise ui-as-int-empty">
-          <EmptyState title={t('search.noneTitle')} text={t('search.none', { query })} />
+          <EmptyState
+            title={buckets.hasMorePages ? t('search.noneLoadedYetTitle') : t('search.noneTitle')}
+            text={
+              buckets.hasMorePages
+                ? effectiveKind === 'all'
+                  ? t('search.noneLoadedYetAll', { query })
+                  : t('search.noneLoadedYet', { kind: kindTitle(effectiveKind), query })
+                : t('search.none', { query })
+            }
+          />
         </div>
       ) : activeEntries.length === 0 ? null : effectiveKind === 'all' ? (
         <>
@@ -2328,6 +2345,7 @@ export function DiscoverSearchView({
             const entries = buckets.remainingByKind[groupKind]
             if (entries.length === 0) return null
             const totalForKind = buckets.counts[groupKind]
+            const totalDisplay = formatCount(totalForKind, buckets.hasMorePages && totalForKind > 0)
             const showAllBtn =
               entries.length > SEARCH_GROUP_PREVIEW || entries.length < totalForKind
             const preview = entries.slice(0, SEARCH_GROUP_PREVIEW)
@@ -2335,11 +2353,11 @@ export function DiscoverSearchView({
               <section key={groupKind} className="mx-dsec">
                 <div className="mx-sechead">
                   <h2>{kindTitle(groupKind)}</h2>
-                  <span className="mx-sechead__n">{totalForKind}</span>
+                  <span className="mx-sechead__n">{totalDisplay}</span>
                   {showAllBtn && (
                     <div className="mx-sechead__end">
                       <button type="button" className="mx-more" onClick={() => setKind(groupKind)}>
-                        <span>{t('search.showAllCount', { count: totalForKind })}</span>
+                        <span>{t('search.showAllCount', { count: totalDisplay })}</span>
                         <Icon icon={ArrowRight01Icon} size={14} />
                       </button>
                     </div>
@@ -2359,7 +2377,9 @@ export function DiscoverSearchView({
         <section className="mx-dsec">
           <div className="mx-sechead">
             <h2>{kindTitle(effectiveKind)}</h2>
-            <span className="mx-sechead__n">{activeEntries.length}</span>
+            <span className="mx-sechead__n">
+              {formatCount(activeEntries.length, buckets.hasMorePages && activeEntries.length > 0)}
+            </span>
           </div>
           <DiscoverRowColumns
             entries={activeEntries}
@@ -2369,6 +2389,35 @@ export function DiscoverSearchView({
           />
         </section>
       )}
+
+      {buckets.communityScope && buckets.moreError ? (
+        <div className="mx-pager-wrap">
+          <div className="mx-pager-error" role="status">
+            <span>{t('notes.communityMore', { error: buckets.moreError })}</span>
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={buckets.loadingMore}
+              disabled={buckets.loadingMore}
+              onClick={loadMoreCommunity}
+            >
+              {t('pagination.retry')}
+            </Button>
+          </div>
+        </div>
+      ) : buckets.communityScope && buckets.hasMorePages ? (
+        <div className="mx-loadmore">
+          <Button
+            size="sm"
+            variant="secondary"
+            loading={buckets.loadingMore}
+            disabled={buckets.loadingMore}
+            onClick={loadMoreCommunity}
+          >
+            {t('more.load')}
+          </Button>
+        </div>
+      ) : null}
 
       {primaryOtherMatch && (
         <p className="mk4-note">

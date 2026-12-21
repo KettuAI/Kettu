@@ -23,6 +23,7 @@ import {
   AtIcon,
   Attachment01Icon,
   Cancel01Icon,
+  Comment01Icon,
   Copy01Icon,
   CursorRectangleSelection01Icon,
   QuoteDownIcon,
@@ -70,6 +71,9 @@ function entryFallbackLabel(entry: StashedPrompt, t: Translate): string {
   if (entry.artifacts.length > 0) {
     return t('stash.artifactsOnly', { count: entry.artifacts.length })
   }
+  if ((entry.comments?.length ?? 0) > 0) {
+    return t('stash.commentsOnly', { count: entry.comments!.length })
+  }
   return t('stash.elementsOnly', { count: entry.browserAnnotations.length })
 }
 
@@ -96,6 +100,13 @@ function entryTags(entry: StashedPrompt, t: Translate): StashMetaTag[] {
       key: 'quotes',
       icon: QuoteDownIcon,
       label: t('stash.tagQuotes', { count: entry.quotes.length }),
+    })
+  }
+  if ((entry.comments?.length ?? 0) > 0) {
+    tags.push({
+      key: 'comments',
+      icon: Comment01Icon,
+      label: t('stash.tagComments', { count: entry.comments!.length }),
     })
   }
   if (entry.artifacts.length > 0) {

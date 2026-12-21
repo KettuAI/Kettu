@@ -29,11 +29,13 @@ export function writeJson(key: string, value: unknown): boolean {
   }
 }
 
-export function removeKey(key: string): void {
+export function removeKey(key: string): boolean {
   try {
     localStorage.removeItem(key)
+    return true
   } catch {
     // Nothing to clean up if storage is unavailable.
+    return false
   }
 }
 

@@ -89,6 +89,14 @@ export function editComment(sessionId: string, id: string, text: string): void {
   )
 }
 
+/** Replaces the composer's reply comments for `sessionId` in memory and draft storage. */
+export function setReplyComments(sessionId: string, comments: readonly ReplyComment[]): void {
+  const next = [...comments]
+  setComments(sessionId, next)
+  const hovered = hoveredId()
+  if (hovered && !next.some((c) => c.id === hovered)) hoverComment(null)
+}
+
 /** Removes the comments `ids`, or every one without them. */
 export function removeComments(sessionId: string, ids?: readonly string[]): void {
   const kept = ids ? commentsOf(sessionId).filter((c) => !ids.includes(c.id)) : []

@@ -520,7 +520,9 @@ export function RemoveWslHost({ host, onRemoved }: { host: WslHost; onRemoved: (
               <div className="flex flex-col gap-1.5">
                 <p className="text-xs text-secondary">
                   {work.terminals.length === 0 && work.backgroundProcesses.length === 0
-                    ? t('hosts.page.uninstall.turns', { name, count: work.turns.length })
+                    ? work.turns.length === 1
+                      ? t('hosts.page.uninstall.turnsSingle', { name })
+                      : t('hosts.page.uninstall.turns', { name, count: work.turns.length })
                     : t('hosts.page.uninstall.activeWork', { name })}
                 </p>
                 <WorkList items={[...work.turns, ...work.terminals, ...work.backgroundProcesses]} />

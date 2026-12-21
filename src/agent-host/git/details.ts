@@ -4,7 +4,13 @@
 import { constants } from 'node:fs'
 import { lstat, open, readlink, realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import type { CommitDetails, FileDiff, FileDiffTooLargeReason, LogCommit } from '@shared/git'
+import {
+  GIT_CHANGES_LIMIT,
+  type CommitDetails,
+  type FileDiff,
+  type FileDiffTooLargeReason,
+  type LogCommit,
+} from '@shared/git'
 import type { Platform } from '@shared/platform'
 import { LocalizedError } from '../localized-error'
 import { pathKey } from '../paths'
@@ -27,7 +33,7 @@ export const DIFF_PATCH_MAX_BYTES = 256 * 1024
 export const DIFF_PATCH_MAX_LINE_CHARS = 4_000
 const DIFF_PATCH_MAX_BUFFER = DIFF_PATCH_MAX_BYTES + 4096
 const BINARY_SNIFF = 8 * 1024
-const CHANGES_LIMIT = 500
+const CHANGES_LIMIT = GIT_CHANGES_LIMIT
 const LOG_LIMIT = 20
 const DIFF_HUNK_HEADER_RE = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/m
 const DIFF_SECTION_HEADER_RE = /^diff --git /gm

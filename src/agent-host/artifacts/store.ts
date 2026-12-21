@@ -5,7 +5,12 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { isStrictDeclaration } from '@shared/artifact-capabilities'
-import type { CommentAnchor, CommentAuthor, CommentThread } from '@shared/artifact-comments'
+import type {
+  CommentAnchor,
+  CommentAuthor,
+  CommentThread,
+  SentThreadScope,
+} from '@shared/artifact-comments'
 import { ARTIFACT_ENTRY, DISK_FILE_BYTES, isHtmlPath } from '@shared/artifact-files'
 import { CANVAS_FILE, CANVAS_LIMITS, parseCanvasDoc } from '@shared/canvas-doc'
 import { DOCUMENT_ENTRY, findDocumentAnchor } from '@shared/artifact-document-anchors'
@@ -988,12 +993,18 @@ export class ArtifactStore {
   }
 
   /** The user sent the threads to the session; they wait no more until the user writes again. */
-  async markSent(id: string, threadIds: string[], sessionId: string): Promise<void> {
+  async markSent(
+    id: string,
+    threadIds: string[],
+    sessionId: string,
+    sentComments?: SentThreadScope[],
+  ): Promise<void> {
     await this.call('markSent', {
       id,
       threadIds,
       sessionId,
       at: this.now(),
+      ...(sentComments !== undefined ? { sentComments } : {}),
       accountId: this.currentAccountId,
     })
     this.commented(id)

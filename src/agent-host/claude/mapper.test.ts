@@ -821,3 +821,224 @@ describe('system/session_title_changed', () => {
     ])
   })
 })
+
+describe('hook lifecycle events (#7029)', () => {
+  const fullPsCommand =
+    'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\\Users\\alice\\.claude\\hooks\\check-workflow.ps1"'
+
+  it('ignores passing and cancelled hook_response events', () => {
+    const { entries } = run([
+      {
+        type: 'system',
+        subtype: 'hook_started',
+        hook_id: 'h-ok',
+        hook_event: 'PreToolUse',
+        hook_name: `PreToolUse:${fullPsCommand}`,
+      },
+      {
+        type: 'system',
+        subtype: 'hook_response',
+        hook_id: 'h-ok',
+        hook_event: 'PreToolUse',
+        hook_name: `PreToolUse:${fullPsCommand}`,
+        exit_code: 0,
+        outcome: 'success',
+        stdout: '{"continue":true}',
+        stderr: '',
+      },
+      {
+        type: 'system',
+        subtype: 'hook_response',
+        hook_id: 'h-cancel',
+        hook_event: 'PreToolUse',
+        hook_name: `PreToolUse:${fullPsCommand}`,
+        outcome: 'cancelled',
+      },
+    ])
+    expect(entries).toEqual([])
+  })
+
+  it('preserves full PowerShell command, exit code, stderr, and stdout on failed hook_response', () => {
+    const stderr =
+      '& : File C:\\Users\\alice\\.claude\\hooks\\check-workflow.ps1 cannot be loaded because running scripts is disabled on this system.'
+    const { entries } = run([
+      {
+        type: 'system',
+        subtype: 'hook_started',
+        hook_id: 'h-1',
+        hook_event: 'PreToolUse',
+        hook_name: `PreToolUse:${fullPsCommand}`,
+        source: 'user',
+      },
+      {
+        type: 'system',
+        subtype: 'hook_progress',
+        hook_id: 'h-1',
+        stderr,
+      },
+      {
+        type: 'system',
+        subtype: 'hook_response',
+        hook_id: 'h-1',
+        hook_event: 'PreToolUse',
+        hook_name: `PreToolUse:${fullPsCommand}`,
+        exit_code: 1,
+        outcome: 'error',
+        stdout: 'hook banner',
+        stderr: '',
+      },
+    ])
+
+    expect(entries).toHaveLength(1)
+    const entry = entries[0]!
+    expect(entry).toMatchObject({
+      kind: 'tool',
+      toolKind: 'other',
+      status: 'failed',
+      title: `Hook failed (PreToolUse): ${fullPsCommand}`,
+      rawInput: fullPsCommand,
+    })
+    if (entry.kind === 'tool') {
+      const markdown = entry.content[0]?.type === 'markdown' ? entry.content[0].markdown : ''
+      expect(markdown).toContain('Hook: PreToolUse')
+      expect(markdown).toContain('Source: user')
+      expect(markdown).toContain('Exit code: 1')
+      expect(markdown).toContain(stderr)
+      expect(markdown).toContain('hook banner')
+      expect(markdown.indexOf('stderr:')).toBeLessThan(markdown.indexOf('stdout:'))
+    }
+  })
+
+  it('deduplicates repeated identical hook failures in the same turn and starts fresh on the next turn', () => {
+    const stderr = 'The term "jq" is not recognized as the name of a cmdlet.'
+    let thread: ThreadState = threadFromSnapshot({
+      session: {
+        id: 's',
+        agentId: 'claude-code',
+        projectPath: os.tmpdir(),
+        acpSessionId: 'claude-1',
+        status: 'running',
+        title: null,
+        config: [],
+        commands: [],
+        usage: null,
+        error: null,
+        turnStartedAt: null,
+        turnStartUsed: null,
+        createdAt: 0,
+        updatedAt: 0,
+        parentId: null,
+        origin: 'user',
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
+      },
+      entries: [
+        {
+          kind: 'user',
+          id: 'e:0',
+          content: [{ type: 'text', text: 'delete workflow' }],
+          at: 1,
+        },
+      ],
+      seq: 1,
+    })
+    const mapper = new ClaudeMapper('claude-1', os.tmpdir())
+    const scope = newTurnScope()
+    let n = 0
+    const feed = (message: Record<string, unknown>) => {
+      for (const delivery of mapper.live(message as unknown as SdkMessage) ?? []) {
+        const out = delivery.map({
+          thread,
+          replaying: false,
+          cancelling: false,
+          scope,
+          now: 1_000,
+          nextId: () => `e:${++n}`,
+          sessionIdFor: () => null,
+        })
+        thread = applyPatches(thread, out.patches)
+      }
+    }
+
+    feed({
+      type: 'system',
+      subtype: 'hook_response',
+      hook_id: 'h-1',
+      hook_event: 'PreToolUse',
+      hook_name: `PreToolUse:${fullPsCommand}`,
+      exit_code: 1,
+      outcome: 'error',
+      stderr,
+    })
+    // Interleaved search tool call inside the same turn.
+    feed({
+      type: 'assistant',
+      message: {
+        id: 'msg-1',
+        content: [
+          { type: 'tool_use', id: 'tu-1', name: 'Glob', input: { pattern: '**/*workflow*' } },
+        ],
+      },
+    })
+    // Identical failure in the same turn coalesces into the existing entry with ×2.
+    feed({
+      type: 'system',
+      subtype: 'hook_response',
+      hook_id: 'h-2',
+      hook_event: 'PreToolUse',
+      hook_name: `PreToolUse:${fullPsCommand}`,
+      exit_code: 1,
+      outcome: 'error',
+      stderr,
+    })
+    // Distinct stderr creates a separate entry within the same turn.
+    feed({
+      type: 'system',
+      subtype: 'hook_response',
+      hook_id: 'h-distinct',
+      hook_event: 'PreToolUse',
+      hook_name: `PreToolUse:${fullPsCommand}`,
+      exit_code: 2,
+      outcome: 'error',
+      stderr: 'Blocked by workflow policy',
+    })
+    // Next turn starts when the host appends a new user message.
+    thread = applyPatches(thread, [
+      {
+        op: 'entry.add',
+        entry: {
+          kind: 'user',
+          id: 'u:2',
+          content: [{ type: 'text', text: 'try again' }],
+          at: 2,
+        },
+      },
+    ])
+    feed({
+      type: 'system',
+      subtype: 'hook_response',
+      hook_id: 'h-3',
+      hook_event: 'PreToolUse',
+      hook_name: `PreToolUse:${fullPsCommand}`,
+      exit_code: 1,
+      outcome: 'error',
+      stderr,
+    })
+
+    const hookEntries = threadEntries(thread).filter(
+      (entry): entry is Extract<ThreadEntry, { kind: 'tool' }> =>
+        entry.kind === 'tool' && entry.title.startsWith('Hook failed'),
+    )
+    expect(hookEntries).toHaveLength(3)
+    expect(hookEntries[0]!.title).toBe(`Hook failed (PreToolUse): ${fullPsCommand} (×2)`)
+    expect(
+      hookEntries[0]!.content[0]?.type === 'markdown' ? hookEntries[0]!.content[0].markdown : '',
+    ).toContain('Occurrences: 2 consecutive failures')
+    expect(
+      hookEntries[1]!.content[0]?.type === 'markdown' ? hookEntries[1]!.content[0].markdown : '',
+    ).toContain('Blocked by workflow policy')
+    expect(hookEntries[2]!.title).toBe(`Hook failed (PreToolUse): ${fullPsCommand}`)
+  })
+})

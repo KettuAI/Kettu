@@ -3,14 +3,18 @@ import enFiles from './locales/en/files.json'
 import zhFiles from './locales/zh-CN/files.json'
 import { createUnsavedGuardController } from './unsaved-guard'
 import {
+  FILE_LIST_LIMIT,
   FILE_MATCH_CHARS,
   FILE_SEARCH_LIMIT,
+  MAX_FILE_NAME_LENGTH,
   collectVisibleExternalSymlinks,
+  copyFileName,
   createHostBrowserDeleteRunner,
   createHostFileBrowserState,
   createHostFilePreviewState,
   executeHostBrowserDelete,
   filePreviewHeaderNoteState,
+  filterFolderReadEntries,
   findDuplicateBatchMoveTarget,
   findSelfContainedBatchTarget,
   folderEntryCount,
@@ -21,23 +25,35 @@ import {
   hostFilePreviewReducer,
   initialFilesNarrowDrawerOpen,
   isHostFilePreviewDirty,
+  isHostPathWithin,
   isMarkdownPath,
   isMarkdownRendered,
   isRelativePathWithin,
   mergeRootFileSearchResults,
   nextFilesDrawerOpenOnWidthChange,
   pruneClipboardPathsForRemoval,
+  remapHostPath,
   remapMovedRelativePath,
+  resolveCodeEditorLineAtClientY,
   resolveFileSearchTruncationNotice,
   resolveFileSearchView,
+  resolveHostBrowserCloseAttempt,
+  resolveHostInlineInputKeyDown,
+  resolveHostPathDraftInput,
+  resolveHostRenameName,
   resolveMovedPairs,
   resolveOpenFileTarget,
   resolveSettledFileSearch,
   resolveTreeEditTarget,
+  retainLazyFolderReadKeys,
+  shouldReadFolderOnDemand,
+  shouldRefreshFilesForGitStatus,
   shouldReloadHostBrowserDir,
   shouldRestoreCutClipboard,
   syncClipboardPathsForMoves,
+  type CodeEditorLineLookupView,
   type FileContent,
+  type GitStatusWorkingTreeSnapshot,
   type HostBrowserDeleteTarget,
   type HostFsEntry,
   type RootFileSearchState,
@@ -114,6 +130,133 @@ describe('collectVisibleExternalSymlinks', () => {
         },
       }),
     ).toEqual(['a-ext', 'b-ext', 'dist/z'])
+  })
+
+  it('includes external symlinks read from expanded partialFolders even when hideIgnored is true', () => {
+    const folderReads = {
+      'data/sub': {
+        status: 'read',
+        externalSymlinks: ['data/sub/ext-dataset', 'data/sub/ignored-dir/secret'],
+      },
+      'dist/nested': {
+        status: 'read',
+        externalSymlinks: ['dist/nested/ignored-ext'],
+      },
+    }
+
+    expect(
+      collectVisibleExternalSymlinks({
+        externalSymlinks: ['root-ext'],
+        ignoredFolders: ['dist', 'data/sub/ignored-dir'],
+        partialFolders: ['data'],
+        hideIgnored: true,
+        folderReads,
+      }),
+    ).toEqual(['data/sub/ext-dataset', 'root-ext'])
+
+    expect(
+      collectVisibleExternalSymlinks({
+        externalSymlinks: ['root-ext'],
+        ignoredFolders: ['dist', 'data/sub/ignored-dir'],
+        partialFolders: ['data'],
+        hideIgnored: false,
+        folderReads,
+      }),
+    ).toEqual([
+      'data/sub/ext-dataset',
+      'data/sub/ignored-dir/secret',
+      'dist/nested/ignored-ext',
+      'root-ext',
+    ])
+  })
+})
+
+describe('partialFolders lazy expansion helpers (#6748)', () => {
+  it('reads partialFolders on demand regardless of hideIgnored while gating ignoredFolders', () => {
+    expect(
+      shouldReadFolderOnDemand({
+        folder: 'packages/app/data',
+        ignoredFolders: ['dist'],
+        partialFolders: ['packages/app'],
+        hideIgnored: true,
+      }),
+    ).toBe(true)
+    expect(
+      shouldReadFolderOnDemand({
+        folder: 'dist/assets',
+        ignoredFolders: ['dist'],
+        partialFolders: ['packages/app'],
+        hideIgnored: true,
+      }),
+    ).toBe(false)
+    expect(
+      shouldReadFolderOnDemand({
+        folder: 'dist/assets',
+        ignoredFolders: ['dist'],
+        partialFolders: ['packages/app'],
+        hideIgnored: false,
+      }),
+    ).toBe(true)
+    expect(
+      shouldReadFolderOnDemand({
+        folder: 'src/utils',
+        ignoredFolders: ['dist'],
+        partialFolders: ['packages/app'],
+        hideIgnored: false,
+      }),
+    ).toBe(false)
+    expect(
+      shouldReadFolderOnDemand({
+        folder: '',
+        ignoredFolders: ['dist'],
+        partialFolders: ['packages/app'],
+        hideIgnored: false,
+      }),
+    ).toBe(false)
+  })
+
+  it('retains cached folderReads inside either ignoredFolders or partialFolders and prunes resolved ones', () => {
+    expect(
+      retainLazyFolderReadKeys(
+        ['dist', 'dist/sub', 'data', 'data/sub', 'src', 'old-partial'],
+        ['dist'],
+        ['data'],
+      ),
+    ).toEqual(['dist', 'dist/sub', 'data', 'data/sub'])
+
+    expect(retainLazyFolderReadKeys(['data', 'data/sub'], [], [])).toEqual([])
+  })
+
+  it('filters known gitignored entries from partialFolder reads only when hideIgnored is enabled', () => {
+    const read = {
+      files: ['data/index.ts', 'data/debug.log', 'data/dist/bundle.js'],
+      folders: ['data/src', 'data/dist'],
+      externalSymlinks: ['data/ext-ok', 'data/dist/ext-ignored'],
+      truncated: false,
+    }
+    const ignored = new Set(['data/debug.log'])
+    const ignoredFolders = new Set(['data/dist'])
+
+    expect(filterFolderReadEntries(read, { hideIgnored: true, ignored, ignoredFolders })).toEqual({
+      files: ['data/index.ts'],
+      folders: ['data/src'],
+      externalSymlinks: ['data/ext-ok'],
+      truncated: false,
+    })
+
+    expect(filterFolderReadEntries(read, { hideIgnored: false, ignored, ignoredFolders })).toBe(
+      read,
+    )
+  })
+
+  it('keeps truncation notice locale strings synchronized between en and zh-CN', () => {
+    expect(FILE_LIST_LIMIT).toBe(50_000)
+    expect(enFiles.tree.truncatedTitle).toContain('{{limit, number}}')
+    expect(zhFiles.tree.truncatedTitle).toContain('{{limit, number}}')
+    expect(enFiles.tree.truncatedHint).toContain('.gitignore')
+    expect(zhFiles.tree.truncatedHint).toContain('.gitignore')
+    expect(enFiles.tree.truncatedRoots).toContain('{{roots}}')
+    expect(zhFiles.tree.truncatedRoots).toContain('{{roots}}')
   })
 })
 
@@ -949,6 +1092,24 @@ describe('batch copy/move target validation helpers (#7267)', () => {
     expect(findSelfContainedBatchTarget(['left', 'z'], 'z2/inside')).toBeNull()
     expect(findSelfContainedBatchTarget(['left', 'z'], '')).toBeNull()
     expect(findSelfContainedBatchTarget(['left', 'z'], '.')).toBeNull()
+    expect(findSelfContainedBatchTarget(['folder'], 'Folder/new', 'win32')).toBe('folder')
+    expect(findSelfContainedBatchTarget(['folder'], 'Folder/new', 'darwin')).toBe('folder')
+    expect(findSelfContainedBatchTarget(['folder'], 'Folder/new', 'linux')).toBeNull()
+  })
+
+  it('bounds copyFileName within 255 units per platform rules (#7269)', () => {
+    expect(MAX_FILE_NAME_LENGTH).toBe(255)
+    expect(copyFileName('note.md', 1, false, 'win32')).toBe('note copy.md')
+    expect(copyFileName(`${'a'.repeat(247)}.txt`, 1, false, 'win32')).toBe(
+      `${'a'.repeat(246)} copy.txt`,
+    )
+    expect(copyFileName(`${'a'.repeat(247)}.txt`, 2, false, 'win32')).toBe(
+      `${'a'.repeat(244)} copy 2.txt`,
+    )
+    expect(copyFileName(`${'\u4f60'.repeat(83)}.txt`, 1, false, 'linux')).toBe(
+      `${'\u4f60'.repeat(82)} copy.txt`,
+    )
+    expect(copyFileName(`a.${'x'.repeat(253)}`, 1, false, 'win32')).toBeNull()
   })
 
   it('detects colliding destination basenames in batch moves while ignoring identical duplicates', () => {
@@ -1784,5 +1945,632 @@ describe('resolveTreeEditTarget (#7238)', () => {
       kind: 'path',
       path: 'src/new.ts',
     })
+  })
+})
+
+describe('host file browser path remapping, whitespace safety, and line endings (#7219, #7218, #7215)', () => {
+  it('matches and remaps POSIX and Windows host paths without sibling prefix leaks', () => {
+    expect(isHostPathWithin('/tmp/sub/f.txt', '/tmp/sub', 'linux')).toBe(true)
+    expect(isHostPathWithin('/tmp/sub/deep/f.txt', '/tmp/sub', 'linux')).toBe(true)
+    expect(isHostPathWithin('/tmp/sub2/f.txt', '/tmp/sub', 'linux')).toBe(false)
+    expect(isHostPathWithin('/tmp/Sub/f.txt', '/tmp/sub', 'linux')).toBe(false)
+    expect(isHostPathWithin('/tmp/Sub/f.txt', '/tmp/sub', 'darwin')).toBe(true)
+    expect(isHostPathWithin('/tmp/caf\u00e9/f.txt', '/tmp/cafe\u0301', 'darwin')).toBe(true)
+
+    expect(isHostPathWithin('C:\\Temp\\Sub\\f.txt', 'c:\\temp\\sub', 'win32')).toBe(true)
+    expect(isHostPathWithin('C:\\Temp\\Sub2\\f.txt', 'C:\\Temp\\Sub', 'win32')).toBe(false)
+    expect(isHostPathWithin('D:\\Temp\\Sub\\f.txt', 'C:\\Temp\\Sub', 'win32')).toBe(false)
+    expect(isHostPathWithin('\\\\SRV\\Share\\Sub\\f.txt', '\\\\srv\\share\\sub', 'win32')).toBe(
+      true,
+    )
+
+    expect(remapHostPath('/tmp/sub/f.txt', '/tmp/sub', '/tmp/sub2', 'linux')).toBe(
+      '/tmp/sub2/f.txt',
+    )
+    expect(remapHostPath('/tmp/sub/nested/f.txt', '/tmp/sub/', '/tmp/sub2/', 'linux')).toBe(
+      '/tmp/sub2/nested/f.txt',
+    )
+    expect(remapHostPath('/tmp/sub2/f.txt', '/tmp/sub', '/tmp/other', 'linux')).toBeNull()
+    expect(
+      remapHostPath('C:\\Temp\\Sub\\Nested\\F.txt', 'c:\\temp\\sub', 'C:\\Temp\\sub2', 'win32'),
+    ).toBe('C:\\Temp\\sub2\\Nested\\F.txt')
+    expect(remapHostPath('C:/Temp/sub/f.txt', 'C:\\Temp\\sub', 'C:\\Temp\\sub2', 'win32')).toBe(
+      'C:\\Temp\\sub2\\f.txt',
+    )
+    expect(
+      remapHostPath(
+        '\\\\SRV\\Share\\Sub\\f.txt',
+        '\\\\srv\\share\\sub',
+        '\\\\srv\\share\\sub2',
+        'win32',
+      ),
+    ).toBe('\\\\srv\\share\\sub2\\f.txt')
+
+    // Trailing Unicode whitespace in directory or file names is preserved verbatim.
+    expect(
+      remapHostPath('/tmp/sub\u3000/demo.txt\u00a0', '/tmp/sub\u3000', '/tmp/sub2', 'linux'),
+    ).toBe('/tmp/sub2/demo.txt\u00a0')
+    expect(remapHostPath('/tmp/sub/demo.txt', '/tmp/sub\u3000', '/tmp/sub2', 'linux')).toBeNull()
+  })
+
+  it('remaps open preview and preserves unsaved draft when renaming a parent directory on POSIX or Windows (#7219)', () => {
+    for (const scenario of [
+      {
+        platform: 'linux' as const,
+        from: '/tmp/sub',
+        to: '/tmp/sub2',
+        filePath: '/tmp/sub/f.txt',
+        remappedPath: '/tmp/sub2/f.txt',
+      },
+      {
+        platform: 'win32' as const,
+        from: 'C:\\work\\sub',
+        to: 'C:\\work\\sub2',
+        filePath: 'C:\\work\\sub\\f.txt',
+        remappedPath: 'C:\\work\\sub2\\f.txt',
+      },
+    ]) {
+      const entry: HostFsEntry = {
+        name: 'f.txt',
+        path: scenario.filePath,
+        kind: 'file',
+        size: 6,
+        mtimeMs: 1,
+        hidden: false,
+        readable: true,
+        writable: true,
+      }
+      let state = createHostFilePreviewState('host-1')
+      state = hostFilePreviewReducer(state, {
+        type: 'startRead',
+        seq: 1,
+        hostId: 'host-1',
+        entry,
+      })
+      state = hostFilePreviewReducer(state, {
+        type: 'finishRead',
+        seq: 1,
+        hostId: 'host-1',
+        path: entry.path,
+        content: {
+          kind: 'text',
+          path: entry.path,
+          size: 6,
+          text: 'before',
+          version: 'ver-1',
+          editable: true,
+        },
+      })
+      state = hostFilePreviewReducer(state, { type: 'editDraft', text: 'edited' })
+
+      // Parent folder renamed: selected path and preview path remap seamlessly with draft intact.
+      state = hostFilePreviewReducer(state, {
+        type: 'remapPath',
+        seq: 2,
+        hostId: 'host-1',
+        from: scenario.from,
+        to: scenario.to,
+        platform: scenario.platform,
+      })
+      expect(state.selected?.path).toBe(scenario.remappedPath)
+      expect(state.selected?.name).toBe('f.txt')
+      expect(state.preview?.path).toBe(scenario.remappedPath)
+      expect(state.draftText).toBe('edited')
+      expect(isHostFilePreviewDirty(state)).toBe(true)
+      expect(getHostFileSaveTarget(state, 'host-1')).toEqual({
+        seq: 2,
+        hostId: 'host-1',
+        path: scenario.remappedPath,
+        text: 'edited',
+        version: 'ver-1',
+      })
+
+      // Deleting the remapped ancestor clears preview so no stale save target remains.
+      state = hostFilePreviewReducer(state, {
+        type: 'clearIfPath',
+        seq: 3,
+        hostId: 'host-1',
+        path: scenario.to,
+        platform: scenario.platform,
+      })
+      expect(state.selected).toBeNull()
+      expect(state.preview).toBeNull()
+      expect(getHostFileSaveTarget(state, 'host-1')).toBeNull()
+    }
+  })
+
+  it('updates selected name on direct file rename and ignores unrelated directory deletes (#7219)', () => {
+    const entry: HostFsEntry = {
+      name: 'f.txt',
+      path: '/tmp/sub/f.txt',
+      kind: 'file',
+      size: 6,
+      mtimeMs: 1,
+      hidden: false,
+      readable: true,
+      writable: true,
+    }
+    let state = createHostFilePreviewState('host-1')
+    state = hostFilePreviewReducer(state, { type: 'startRead', seq: 1, hostId: 'host-1', entry })
+    state = hostFilePreviewReducer(state, {
+      type: 'finishRead',
+      seq: 1,
+      hostId: 'host-1',
+      path: entry.path,
+      content: {
+        kind: 'text',
+        path: entry.path,
+        size: 6,
+        text: 'before',
+        version: 'ver-1',
+        editable: true,
+      },
+    })
+    state = hostFilePreviewReducer(state, { type: 'editDraft', text: 'after' })
+    state = hostFilePreviewReducer(state, {
+      type: 'remapPath',
+      seq: 2,
+      hostId: 'host-1',
+      from: '/tmp/sub/f.txt',
+      to: '/tmp/sub/g.txt',
+      platform: 'linux',
+    })
+    expect(state.selected?.path).toBe('/tmp/sub/g.txt')
+    expect(state.selected?.name).toBe('g.txt')
+    expect(getHostFileSaveTarget(state, 'host-1')?.path).toBe('/tmp/sub/g.txt')
+
+    // Deleting a sibling directory does not clear the open file.
+    const unchanged = hostFilePreviewReducer(state, {
+      type: 'clearIfPath',
+      seq: 3,
+      hostId: 'host-1',
+      path: '/tmp/sub2',
+      platform: 'linux',
+    })
+    expect(unchanged).toBe(state)
+  })
+
+  it('guards inline rename drafts and address bar inputs against stripping Unicode whitespace (#7218)', () => {
+    expect(resolveHostRenameName('demo.txt\u3000', 'demo.txt\u3000')).toBeNull()
+    expect(resolveHostRenameName('demo.txt\u00a0', 'demo.txt\u00a0')).toBeNull()
+    expect(resolveHostRenameName(' leading.txt', ' leading.txt')).toBeNull()
+    expect(resolveHostRenameName('fresh.txt', 'demo.txt\u3000')).toBe('fresh.txt')
+    expect(resolveHostRenameName('   ', 'demo.txt\u3000')).toBeNull()
+    expect(resolveHostRenameName('.', 'demo.txt')).toBeNull()
+    expect(resolveHostRenameName('..', 'demo.txt')).toBeNull()
+    expect(resolveHostRenameName('nested/file.txt', 'demo.txt')).toBeNull()
+    expect(resolveHostRenameName('nested\\file.txt', 'demo.txt')).toBeNull()
+
+    expect(resolveHostPathDraftInput('/tmp/dir\u3000', '/tmp/dir\u3000')).toBe('/tmp/dir\u3000')
+    expect(resolveHostPathDraftInput('/tmp/dir ', '/tmp/dir ')).toBe('/tmp/dir ')
+    expect(resolveHostPathDraftInput('  /tmp/dir\u3000  ', '/tmp')).toBe('/tmp/dir\u3000')
+    expect(resolveHostPathDraftInput('  /tmp/dir\u00a0\n', '/tmp')).toBe('/tmp/dir\u00a0')
+    expect(resolveHostPathDraftInput('   ', '/tmp')).toBeNull()
+    expect(resolveHostPathDraftInput('\u3000', '/tmp')).toBeNull()
+  })
+
+  it('preserves CRLF, CR, and LF line endings in getHostFileSaveTarget across textarea edits (#7215)', () => {
+    const entry: HostFsEntry = {
+      name: 'win.txt',
+      path: 'C:\\temp\\win.txt',
+      kind: 'file',
+      size: 12,
+      mtimeMs: 1,
+      hidden: false,
+      readable: true,
+      writable: true,
+    }
+
+    for (const tc of [
+      {
+        initial: 'L1\r\nL2\r\nL3\r\n',
+        editedTextarea: 'L1\nX2\nL3\n',
+        expectedSaved: 'L1\r\nX2\r\nL3\r\n',
+        expectedBytes: 12,
+      },
+      {
+        initial: 'L1\nL2\nL3\n',
+        editedTextarea: 'L1\nX2\nL3\n',
+        expectedSaved: 'L1\nX2\nL3\n',
+        expectedBytes: 9,
+      },
+      {
+        initial: 'L1\rL2\rL3\r',
+        editedTextarea: 'L1\nX2\nL3\n',
+        expectedSaved: 'L1\rX2\rL3\r',
+        expectedBytes: 9,
+      },
+    ]) {
+      let state = createHostFilePreviewState('host-win')
+      state = hostFilePreviewReducer(state, {
+        type: 'startRead',
+        seq: 1,
+        hostId: 'host-win',
+        entry,
+      })
+      state = hostFilePreviewReducer(state, {
+        type: 'finishRead',
+        seq: 1,
+        hostId: 'host-win',
+        path: entry.path,
+        content: {
+          kind: 'text',
+          path: entry.path,
+          size: tc.initial.length,
+          text: tc.initial,
+          version: 'v1',
+          editable: true,
+        },
+      })
+      state = hostFilePreviewReducer(state, { type: 'editDraft', text: tc.editedTextarea })
+      expect(isHostFilePreviewDirty(state)).toBe(true)
+
+      const target = getHostFileSaveTarget(state, 'host-win')
+      expect(target).not.toBeNull()
+      expect(target?.text).toBe(tc.expectedSaved)
+      expect(Buffer.byteLength(target!.text, 'utf8')).toBe(tc.expectedBytes)
+
+      state = hostFilePreviewReducer(state, {
+        type: 'finishSave',
+        seq: target!.seq,
+        hostId: target!.hostId,
+        path: target!.path,
+        savedText: target!.text,
+        version: 'v2',
+      })
+      expect(isHostFilePreviewDirty(state)).toBe(false)
+      expect(state.preview?.kind === 'text' ? state.preview.text : null).toBe(tc.expectedSaved)
+    }
+  })
+})
+
+describe('resolveCodeEditorLineAtClientY (#7091)', () => {
+  function createScrolledEditor(options: {
+    lineHeights: readonly number[]
+    scrollerTop: number
+    paddingTop: number
+    scrollTop: number
+  }): CodeEditorLineLookupView & {
+    clientYForLineCenter(lineNumber: number): number
+  } {
+    const { lineHeights, scrollerTop, paddingTop, scrollTop } = options
+    const starts: number[] = []
+    const tops: number[] = []
+    let pos = 0
+    let y = 0
+    for (let i = 0; i < lineHeights.length; i++) {
+      starts.push(pos)
+      tops.push(y)
+      pos += 10
+      y += lineHeights[i]!
+    }
+    const contentTop = scrollerTop - scrollTop
+    const documentTop = contentTop + paddingTop
+
+    return {
+      documentTop,
+      state: {
+        doc: {
+          lines: lineHeights.length,
+          lineAt(offset: number) {
+            for (let i = starts.length - 1; i >= 0; i--) {
+              if (offset >= starts[i]!) return { number: i + 1 }
+            }
+            return { number: 1 }
+          },
+        },
+      },
+      lineBlockAtHeight(height: number) {
+        for (let i = 0; i < lineHeights.length; i++) {
+          const bottom = tops[i]! + lineHeights[i]!
+          if (height < bottom) return { from: starts[i]! }
+        }
+        return { from: starts[starts.length - 1] ?? 0 }
+      },
+      clientYForLineCenter(lineNumber: number) {
+        const index = lineNumber - 1
+        return documentTop + tops[index]! + lineHeights[index]! / 2
+      },
+    }
+  }
+
+  it('maps clicked gutter line coordinates accurately at 0px, 400px, and 2000px scroll without extra scroll offset', () => {
+    const lineHeights = Array.from({ length: 200 }, () => 20)
+
+    const atTop = createScrolledEditor({
+      lineHeights,
+      scrollerTop: 120,
+      paddingTop: 8,
+      scrollTop: 0,
+    })
+    expect(resolveCodeEditorLineAtClientY(atTop, atTop.clientYForLineCenter(5))).toBe(5)
+
+    const at400 = createScrolledEditor({
+      lineHeights,
+      scrollerTop: 120,
+      paddingTop: 8,
+      scrollTop: 400,
+    })
+    // Before the fix, adding scrollTop again shifted line 25 by +400px to line 45.
+    expect(resolveCodeEditorLineAtClientY(at400, at400.clientYForLineCenter(25))).toBe(25)
+
+    const at2000 = createScrolledEditor({
+      lineHeights,
+      scrollerTop: 120,
+      paddingTop: 8,
+      scrollTop: 2000,
+    })
+    // Before the fix, adding scrollTop again pushed line 105 past the end to line 200.
+    expect(resolveCodeEditorLineAtClientY(at2000, at2000.clientYForLineCenter(105))).toBe(105)
+  })
+
+  it('maps drag selection anchors and variable-height wrapped lines consistently while scrolled', () => {
+    const lineHeights = Array.from({ length: 120 }, (_, index) => (index === 49 ? 60 : 20))
+    const editor = createScrolledEditor({
+      lineHeights,
+      scrollerTop: 84,
+      paddingTop: 8,
+      scrollTop: 900,
+    })
+
+    const anchor = resolveCodeEditorLineAtClientY(editor, editor.clientYForLineCenter(48))
+    const wrapped = resolveCodeEditorLineAtClientY(editor, editor.clientYForLineCenter(50))
+    const end = resolveCodeEditorLineAtClientY(editor, editor.clientYForLineCenter(53))
+    expect(anchor).toBe(48)
+    expect(wrapped).toBe(50)
+    expect(end).toBe(53)
+  })
+
+  it('clamps clicks above documentTop to line 1 and returns null for empty docs or non-finite coordinates', () => {
+    const editor = createScrolledEditor({
+      lineHeights: [20, 20, 20],
+      scrollerTop: 100,
+      paddingTop: 8,
+      scrollTop: 0,
+    })
+    expect(resolveCodeEditorLineAtClientY(editor, editor.documentTop - 6)).toBe(1)
+    expect(resolveCodeEditorLineAtClientY(editor, Number.NaN)).toBeNull()
+    expect(resolveCodeEditorLineAtClientY(editor, Number.POSITIVE_INFINITY)).toBeNull()
+
+    const emptyEditor: CodeEditorLineLookupView = {
+      documentTop: 100,
+      state: { doc: { lines: 0, lineAt: () => ({ number: 1 }) } },
+      lineBlockAtHeight: () => ({ from: 0 }),
+    }
+    expect(resolveCodeEditorLineAtClientY(emptyEditor, 110)).toBeNull()
+  })
+})
+
+describe('host file browser inline Escape handling (#7107)', () => {
+  function createKeyEvent(key: string, extra?: { isComposing?: boolean; keyCode?: number }) {
+    let prevented = false
+    let stopped = false
+    return {
+      event: {
+        key,
+        ...extra,
+        preventDefault: () => {
+          prevented = true
+        },
+        stopPropagation: () => {
+          stopped = true
+        },
+      },
+      get prevented() {
+        return prevented
+      },
+      get stopped() {
+        return stopped
+      },
+    }
+  }
+
+  it('stops propagation and prevents default on Escape for inline rename and new-folder inputs', () => {
+    const esc = createKeyEvent('Escape')
+    expect(resolveHostInlineInputKeyDown(esc.event)).toBe('cancel')
+    expect(esc.prevented).toBe(true)
+    expect(esc.stopped).toBe(true)
+
+    const enter = createKeyEvent('Enter')
+    expect(resolveHostInlineInputKeyDown(enter.event)).toBe('submit')
+    expect(enter.prevented).toBe(true)
+    expect(enter.stopped).toBe(false)
+
+    const regular = createKeyEvent('a')
+    expect(resolveHostInlineInputKeyDown(regular.event)).toBe('ignored')
+    expect(regular.prevented).toBe(false)
+    expect(regular.stopped).toBe(false)
+  })
+
+  it('ignores Escape and Enter while IME composition is active', () => {
+    for (const extra of [{ isComposing: true }, { keyCode: 229 }]) {
+      const esc = createKeyEvent('Escape', extra)
+      expect(resolveHostInlineInputKeyDown(esc.event)).toBe('ignored')
+      expect(esc.prevented).toBe(false)
+      expect(esc.stopped).toBe(false)
+
+      const enter = createKeyEvent('Enter', extra)
+      expect(resolveHostInlineInputKeyDown(enter.event)).toBe('ignored')
+      expect(enter.prevented).toBe(false)
+      expect(enter.stopped).toBe(false)
+    }
+  })
+
+  it('cancels only inline rename or new-folder on first Escape and lets the next Escape close the dialog', () => {
+    // Same native Escape already handled by the inline input must never close the outer dialog.
+    expect(
+      resolveHostBrowserCloseAttempt({
+        reason: 'escape-key',
+        escapeAlreadyHandled: true,
+        hasNestedDialog: false,
+        renaming: false,
+        creatingFolder: false,
+        dirty: false,
+      }),
+    ).toBe('block')
+
+    // Escape reaching the dialog while renaming cancels rename instead of closing (even when dirty).
+    expect(
+      resolveHostBrowserCloseAttempt({
+        reason: 'escape-key',
+        hasNestedDialog: false,
+        renaming: true,
+        creatingFolder: false,
+        dirty: true,
+      }),
+    ).toBe('cancel-rename')
+
+    // Escape reaching the dialog while creating a folder cancels new-folder instead of closing.
+    expect(
+      resolveHostBrowserCloseAttempt({
+        reason: 'escape-key',
+        hasNestedDialog: false,
+        renaming: false,
+        creatingFolder: true,
+        dirty: false,
+      }),
+    ).toBe('cancel-new-folder')
+
+    // Next Escape with no inline edit closes when clean and guards when dirty.
+    expect(
+      resolveHostBrowserCloseAttempt({
+        reason: 'escape-key',
+        hasNestedDialog: false,
+        renaming: false,
+        creatingFolder: false,
+        dirty: false,
+      }),
+    ).toBe('close')
+    expect(
+      resolveHostBrowserCloseAttempt({
+        reason: 'escape-key',
+        hasNestedDialog: false,
+        renaming: false,
+        creatingFolder: false,
+        dirty: true,
+      }),
+    ).toBe('guard-unsaved')
+  })
+
+  it('preserves nested dialog blocks, IME Escape protection, and explicit close actions', () => {
+    expect(
+      resolveHostBrowserCloseAttempt({
+        reason: 'escape-key',
+        hasNestedDialog: true,
+        renaming: true,
+        creatingFolder: true,
+        dirty: false,
+      }),
+    ).toBe('block')
+
+    expect(
+      resolveHostBrowserCloseAttempt({
+        reason: 'escape-key',
+        isEscapeComposing: true,
+        hasNestedDialog: false,
+        renaming: true,
+        creatingFolder: false,
+        dirty: false,
+      }),
+    ).toBe('block')
+
+    // Explicit close-button or outside-press dismissal still closes even if an inline bar is open.
+    for (const reason of ['close-press', 'outside-press'] as const) {
+      expect(
+        resolveHostBrowserCloseAttempt({
+          reason,
+          hasNestedDialog: false,
+          renaming: true,
+          creatingFolder: true,
+          dirty: false,
+        }),
+      ).toBe('close')
+      expect(
+        resolveHostBrowserCloseAttempt({
+          reason,
+          hasNestedDialog: false,
+          renaming: false,
+          creatingFolder: true,
+          dirty: true,
+        }),
+      ).toBe('guard-unsaved')
+    }
+  })
+})
+
+describe('shouldRefreshFilesForGitStatus (#7011)', () => {
+  const baseStatus = (
+    overrides: Partial<GitStatusWorkingTreeSnapshot> = {},
+  ): GitStatusWorkingTreeSnapshot => ({
+    repo: { root: '/repo', gitDir: '/repo/.git' },
+    head: { branch: 'main', oid: 'abc123', detached: false },
+    changes: {
+      staged: 0,
+      unstaged: 0,
+      untracked: 0,
+      untrackedExact: true,
+      conflicted: 0,
+      insertions: 0,
+      deletions: 0,
+    },
+    operation: null,
+    stale: false,
+    ...overrides,
+  })
+
+  it('ignores initial baseline, stale fallbacks, and metadata-only refreshes', () => {
+    const initial = baseStatus()
+    expect(shouldRefreshFilesForGitStatus(undefined, initial)).toBe(false)
+    expect(shouldRefreshFilesForGitStatus(initial, initial)).toBe(false)
+    // Distinct object with identical working-tree state (e.g. bumped updatedAt/lastFetchedAt/upstream).
+    expect(shouldRefreshFilesForGitStatus(initial, baseStatus())).toBe(false)
+    // Stale error-fallback snapshot must never trigger a file tree rescan.
+    expect(
+      shouldRefreshFilesForGitStatus(
+        initial,
+        baseStatus({ stale: true, changes: { ...initial.changes, unstaged: 2 } }),
+      ),
+    ).toBe(false)
+  })
+
+  it('triggers refresh when repo, head, working-tree counts, or git operation actually change', () => {
+    const initial = baseStatus()
+    expect(shouldRefreshFilesForGitStatus(initial, baseStatus({ repo: null }))).toBe(true)
+    expect(
+      shouldRefreshFilesForGitStatus(
+        initial,
+        baseStatus({ head: { branch: 'dev', oid: 'abc123', detached: false } }),
+      ),
+    ).toBe(true)
+    expect(
+      shouldRefreshFilesForGitStatus(
+        initial,
+        baseStatus({ head: { branch: 'main', oid: 'def456', detached: false } }),
+      ),
+    ).toBe(true)
+    expect(
+      shouldRefreshFilesForGitStatus(
+        initial,
+        baseStatus({ changes: { ...initial.changes, untracked: 1 } }),
+      ),
+    ).toBe(true)
+    expect(
+      shouldRefreshFilesForGitStatus(
+        initial,
+        baseStatus({ changes: { ...initial.changes, insertions: 5 } }),
+      ),
+    ).toBe(true)
+    expect(
+      shouldRefreshFilesForGitStatus(
+        initial,
+        baseStatus({ operation: { kind: 'rebase', step: [1, 3] } }),
+      ),
+    ).toBe(true)
+    expect(
+      shouldRefreshFilesForGitStatus(
+        baseStatus({ operation: { kind: 'rebase', step: [1, 3] } }),
+        baseStatus({ operation: { kind: 'rebase', step: [2, 3] } }),
+      ),
+    ).toBe(true)
   })
 })

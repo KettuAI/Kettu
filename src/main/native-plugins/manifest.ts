@@ -32,6 +32,7 @@ import {
 } from '@shared/native-plugins'
 import { isPluginPermission } from '@shared/plugins'
 import {
+  BUILT_IN_SOURCES,
   DOWNLOADS_URL,
   GITHUB_SOURCE,
   RELEASE_KEYS,
@@ -39,6 +40,8 @@ import {
   updateFileMessage,
   updaterUserAgent,
   verifySignature,
+  verifySourceList,
+  type SignedSourceList,
   type SourceChoice,
   type UpdateSource,
 } from '../update-sources'
@@ -60,6 +63,15 @@ export const MAX_NATIVE_BINARY_BYTES = 256 * 1024 * 1024
 
 /** 清单文件最大允许文本字节数（512 KiB）。 */
 const MAX_MANIFEST_BYTES = 512 * 1024
+
+/** 默认拉取清单与等待二进制响应头的单次超时时间（毫秒）。 */
+export const DEFAULT_MANIFEST_TIMEOUT_MS = 15_000
+export const DEFAULT_BINARY_CONNECT_TIMEOUT_MS = 15_000
+/** 默认二进制流式下载相邻分片之间的最大停滞时间（毫秒）。 */
+export const DEFAULT_BINARY_STALL_TIMEOUT_MS = 20_000
+
+const MIN_SIGNED_TIMEOUT_MS = 3_000
+const MAX_SIGNED_TIMEOUT_MS = 60_000
 
 /** 单个清单最多包含的插件条目数量。 */
 const MAX_MANIFEST_PLUGINS = 64
@@ -108,6 +120,36 @@ export interface DownloadRouteOptions {
   cloudEnabled: boolean
   /** 可选自定义镜像基地址列表（默认使用 `download.kettu.sh`）。 */
   mirrorSources?: readonly UpdateSource[]
+  /** 单源连接/响应头超时（毫秒），超时后自动切换下一个候选源。 */
+  connectTimeoutMs?: number
+  /** 二进制流式下载停滞超时（毫秒），长时间无新分片时切换下一个候选源。 */
+  stallTimeoutMs?: number
+}
+
+function clampTimeoutMs(ms: number): number {
+  return Math.max(MIN_SIGNED_TIMEOUT_MS, Math.min(MAX_SIGNED_TIMEOUT_MS, Math.round(ms)))
+}
+
+/**
+ * 从已缓存的签名下载源清单（`sources.json`）解析可用的区域镜像源与超时参数；
+ * 未缓存或验签失败时安全回退至内置下载源，保证不弱化信任边界。
+ */
+export function mirrorSourcesFromSignedList(signed: SignedSourceList | null | undefined): {
+  mirrorSources: UpdateSource[]
+  connectTimeoutMs: number
+  stallTimeoutMs: number
+} {
+  let list = BUILT_IN_SOURCES
+  if (signed) {
+    const verified = verifySourceList(signed, BUILT_IN_SOURCES.serial)
+    if (verified.ok) list = verified.list
+  }
+  const mirrors = list.sources.filter((source) => source.url !== GITHUB_SOURCE.url)
+  return {
+    mirrorSources: mirrors.length > 0 ? mirrors : [{ id: 'kettu', url: DOWNLOADS_URL }],
+    connectTimeoutMs: clampTimeoutMs(list.connectTimeoutSeconds * 1000),
+    stallTimeoutMs: clampTimeoutMs(list.stallSeconds * 1000),
+  }
 }
 
 /** 清单验签可选项。 */
@@ -173,6 +215,80 @@ function abortReasonError(signal: AbortSignal): Error {
 
 function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw abortReasonError(signal)
+}
+
+function positiveTimeoutMs(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback
+}
+
+interface AttemptSignalHandle {
+  signal: AbortSignal
+  clearTimer(): void
+  abort(reason: Error): void
+  dispose(): void
+}
+
+/**
+ * 为单次源尝试创建带连接超时的组合 AbortSignal：
+ * - 外部 `outerSignal` 中止时立即透传取消原因（中止整次操作，不再切源）；
+ * - 单源超时仅中止当前尝试并抛出 `NativePluginError('network')`，允许调用方立即回退下一源。
+ */
+function createAttemptSignal(
+  outerSignal: AbortSignal | undefined,
+  timeoutMs: number,
+  timeoutMessage: string,
+): AttemptSignalHandle {
+  const controller = new AbortController()
+  const onOuterAbort = (): void => {
+    clearTimer()
+    if (!controller.signal.aborted) {
+      controller.abort(outerSignal ? abortReasonError(outerSignal) : new Error('Aborted'))
+    }
+  }
+  let timer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+    timer = null
+    if (!controller.signal.aborted) {
+      controller.abort(new NativePluginError('network', timeoutMessage))
+    }
+  }, timeoutMs)
+  const clearTimer = (): void => {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+  }
+  if (outerSignal) {
+    if (outerSignal.aborted) {
+      onOuterAbort()
+    } else {
+      outerSignal.addEventListener('abort', onOuterAbort, { once: true })
+    }
+  }
+  return {
+    signal: controller.signal,
+    clearTimer,
+    abort(reason: Error) {
+      clearTimer()
+      if (!controller.signal.aborted) controller.abort(reason)
+    },
+    dispose() {
+      clearTimer()
+      outerSignal?.removeEventListener('abort', onOuterAbort)
+    },
+  }
+}
+
+function isChannelMirrorSource(mirror: UpdateSource): boolean {
+  if (mirror.url === GITHUB_SOURCE.url) return false
+  if (mirror.id === 'kettu') return true
+  const parsed = URL.parse(mirror.url)
+  return Boolean(parsed && (parsed.pathname === '/' || parsed.pathname === ''))
+}
+
+function releaseAssetPathOfMirrorUrl(url: string): string | null {
+  const prefix = `${DOWNLOADS_URL.replace(/\/+$/, '')}/download/`
+  if (!url.startsWith(prefix)) return null
+  return url.slice(DOWNLOADS_URL.replace(/\/+$/, '').length)
 }
 
 function raceWithAbort<T>(
@@ -585,12 +701,24 @@ export function resolveBinaryUrls(
     : ['mirror', 'github', 'direct']
   const out: { source: 'mirror' | 'github' | 'direct'; url: string }[] = []
   const seen = new Set<string>()
-  for (const kind of order) {
-    const url = entry.urls[kind]
+  const push = (source: 'mirror' | 'github' | 'direct', url: string | undefined): void => {
     if (url && isSafeHttpsUrl(url) && !seen.has(url)) {
       seen.add(url)
-      out.push({ source: kind, url })
+      out.push({ source, url })
     }
+  }
+  for (const kind of order) {
+    const url = entry.urls[kind]
+    if (kind === 'mirror' && url && route.mirrorSources && route.mirrorSources.length > 0) {
+      const releasePath = releaseAssetPathOfMirrorUrl(url)
+      if (releasePath) {
+        for (const mirror of route.mirrorSources) {
+          if (mirror.url === GITHUB_SOURCE.url) continue
+          push('mirror', `${mirror.url.replace(/\/+$/, '')}${releasePath}`)
+        }
+      }
+    }
+    push(kind, url)
   }
   return out
 }
@@ -607,6 +735,7 @@ export async function fetchSignedReleaseManifest(options: {
 }): Promise<{ manifest: SignedReleaseManifest; source: 'mirror' | 'github' }> {
   const fetcher: NativePluginFetcher = options.fetcher ?? ((url, init) => fetch(url, init))
   const candidates = resolveManifestUrls(options.kettuVersion, options.route)
+  const timeoutMs = positiveTimeoutMs(options.route.connectTimeoutMs, DEFAULT_MANIFEST_TIMEOUT_MS)
   const headers = {
     'User-Agent': updaterUserAgent(
       options.kettuVersion,
@@ -623,24 +752,29 @@ export async function fetchSignedReleaseManifest(options: {
 
   for (const candidate of candidates) {
     throwIfAborted(options.signal)
+    const attempt = createAttemptSignal(
+      options.signal,
+      timeoutMs,
+      `拉取原生插件发版清单超时 (${candidate.url})`,
+    )
     try {
       const response = await raceWithAbort(
-        fetcher(candidate.url, { headers, signal: options.signal }),
-        options.signal,
+        fetcher(candidate.url, { headers, signal: attempt.signal }),
+        attempt.signal,
         (res) => {
           void res.body?.cancel().catch(() => {})
         },
       )
-      if (options.signal?.aborted) {
+      if (attempt.signal.aborted) {
         void response.body?.cancel().catch(() => {})
-        throw abortReasonError(options.signal)
+        throw abortReasonError(attempt.signal)
       }
       if (!response.ok) {
         lastError = new Error(`HTTP ${response.status} (${candidate.url})`)
         continue
       }
-      const text = await raceWithAbort(response.text(), options.signal)
-      throwIfAborted(options.signal)
+      const text = await raceWithAbort(response.text(), attempt.signal)
+      throwIfAborted(attempt.signal)
       if (Buffer.byteLength(text, 'utf8') > MAX_MANIFEST_BYTES) {
         lastError = new NativePluginError('invalid', '发版清单体积超过上限')
         continue
@@ -672,6 +806,8 @@ export async function fetchSignedReleaseManifest(options: {
           : abortReasonError(options.signal)
       }
       lastError = error
+    } finally {
+      attempt.dispose()
     }
   }
 
@@ -832,11 +968,12 @@ export function resolveChannelManifestUrls(
   if (githubOnly) return [github]
   const mirrors =
     route.mirrorSources && route.mirrorSources.length > 0
-      ? route.mirrorSources
+      ? route.mirrorSources.filter(isChannelMirrorSource)
       : [{ id: 'kettu', url: DOWNLOADS_URL }]
+  const effectiveMirrors = mirrors.length > 0 ? mirrors : [{ id: 'kettu', url: DOWNLOADS_URL }]
   const out: { source: 'mirror' | 'github'; url: string }[] = []
   const seen = new Set<string>()
-  for (const mirror of mirrors) {
+  for (const mirror of effectiveMirrors) {
     if (mirror.url === GITHUB_SOURCE.url) continue
     const base = mirror.url.replace(/\/+$/, '')
     const url = `${base}/native-plugins/${encodeURIComponent(pluginId)}/latest/manifest.json`
@@ -862,6 +999,7 @@ export async function fetchSignedChannelManifest(options: {
 }): Promise<{ manifest: SignedNativePluginChannelManifest; source: 'mirror' | 'github' }> {
   const fetcher: NativePluginFetcher = options.fetcher ?? ((url, init) => fetch(url, init))
   const candidates = resolveChannelManifestUrls(options.pluginId, options.route)
+  const timeoutMs = positiveTimeoutMs(options.route.connectTimeoutMs, DEFAULT_MANIFEST_TIMEOUT_MS)
   const headers = {
     'User-Agent': updaterUserAgent(
       options.appVersion,
@@ -878,24 +1016,29 @@ export async function fetchSignedChannelManifest(options: {
 
   for (const candidate of candidates) {
     throwIfAborted(options.signal)
+    const attempt = createAttemptSignal(
+      options.signal,
+      timeoutMs,
+      `拉取 ${options.pluginId} 独立频道清单超时 (${candidate.url})`,
+    )
     try {
       const response = await raceWithAbort(
-        fetcher(candidate.url, { headers, signal: options.signal }),
-        options.signal,
+        fetcher(candidate.url, { headers, signal: attempt.signal }),
+        attempt.signal,
         (res) => {
           void res.body?.cancel().catch(() => {})
         },
       )
-      if (options.signal?.aborted) {
+      if (attempt.signal.aborted) {
         void response.body?.cancel().catch(() => {})
-        throw abortReasonError(options.signal)
+        throw abortReasonError(attempt.signal)
       }
       if (!response.ok) {
         lastError = new Error(`HTTP ${response.status} (${candidate.url})`)
         continue
       }
-      const text = await raceWithAbort(response.text(), options.signal)
-      throwIfAborted(options.signal)
+      const text = await raceWithAbort(response.text(), attempt.signal)
+      throwIfAborted(attempt.signal)
       if (Buffer.byteLength(text, 'utf8') > MAX_MANIFEST_BYTES) {
         lastError = new NativePluginError('invalid', '频道清单体积超过上限')
         continue
@@ -927,6 +1070,8 @@ export async function fetchSignedChannelManifest(options: {
           : abortReasonError(options.signal)
       }
       lastError = error
+    } finally {
+      attempt.dispose()
     }
   }
 
@@ -1028,6 +1173,8 @@ export async function canReadFile(filePath: string): Promise<boolean> {
 export interface DownloadToTempFileOptions {
   createWriteStream?: (filePath: string, options: { mode: number }) => Writable
   signal?: AbortSignal
+  /** 相邻分片之间的最大停滞时间（毫秒）；超时抛出 `NativePluginError('network')`。 */
+  stallTimeoutMs?: number
 }
 
 /** 将 HTTP 响应流式写入临时文件，同时实时计算 SHA-256 并执行体积上限保护。 */
@@ -1040,6 +1187,12 @@ export async function downloadToTempFile(
   options?: DownloadToTempFileOptions,
 ): Promise<{ sha256: string; sizeBytes: number }> {
   const signal = options?.signal
+  const stallTimeoutMs =
+    typeof options?.stallTimeoutMs === 'number' &&
+    Number.isFinite(options.stallTimeoutMs) &&
+    options.stallTimeoutMs > 0
+      ? options.stallTimeoutMs
+      : null
   throwIfAborted(signal)
   await mkdir(dirname(tempFilePath), { recursive: true })
   throwIfAborted(signal)
@@ -1119,14 +1272,32 @@ export async function downloadToTempFile(
       }
       return new Promise((resolve, reject) => {
         let settled = false
+        let stallTimer: ReturnType<typeof setTimeout> | null = null
+        const clearStall = (): void => {
+          if (stallTimer !== null) {
+            clearTimeout(stallTimer)
+            stallTimer = null
+          }
+        }
         const rejectOnStreamError = (err: Error): void => {
           if (settled) return
           settled = true
+          clearStall()
           reject(err)
+        }
+        if (stallTimeoutMs !== null) {
+          stallTimer = setTimeout(() => {
+            stallTimer = null
+            if (activeWaiterReject === rejectOnStreamError) activeWaiterReject = null
+            rejectOnStreamError(
+              new NativePluginError('network', '下载连接超时（长时间未收到数据）'),
+            )
+          }, stallTimeoutMs)
         }
         activeWaiterReject = rejectOnStreamError
         reader.read().then(
           (result) => {
+            clearStall()
             if (activeWaiterReject === rejectOnStreamError) activeWaiterReject = null
             if (settled) return
             settled = true
@@ -1135,6 +1306,7 @@ export async function downloadToTempFile(
             else resolve(result)
           },
           (err) => {
+            clearStall()
             if (activeWaiterReject === rejectOnStreamError) activeWaiterReject = null
             if (settled) return
             settled = true
@@ -1262,7 +1434,22 @@ export async function downloadToTempFile(
       signal?.removeEventListener('abort', onAbort)
     }
   } else {
-    const rawBuffer = await raceWithAbort(response.arrayBuffer(), signal)
+    const readArrayBuffer = async (): Promise<ArrayBuffer> => {
+      if (stallTimeoutMs === null) {
+        return raceWithAbort(response.arrayBuffer(), signal)
+      }
+      const attempt = createAttemptSignal(
+        signal,
+        stallTimeoutMs,
+        '下载连接超时（长时间未收到数据）',
+      )
+      try {
+        return await raceWithAbort(response.arrayBuffer(), attempt.signal)
+      } finally {
+        attempt.dispose()
+      }
+    }
+    const rawBuffer = await readArrayBuffer()
     throwIfAborted(signal)
     const buf = Buffer.from(rawBuffer)
     receivedBytes = buf.byteLength
@@ -1588,6 +1775,14 @@ export async function installNativePluginBinary(
 
   const candidates = resolveBinaryUrls(entry, options.route)
   const fetcher: NativePluginFetcher = options.fetcher ?? ((url, init) => fetch(url, init))
+  const connectTimeoutMs = positiveTimeoutMs(
+    options.route.connectTimeoutMs,
+    DEFAULT_BINARY_CONNECT_TIMEOUT_MS,
+  )
+  const stallTimeoutMs = positiveTimeoutMs(
+    options.route.stallTimeoutMs,
+    DEFAULT_BINARY_STALL_TIMEOUT_MS,
+  )
   const headers = {
     'User-Agent': updaterUserAgent(options.appVersion, platform, arch),
   }
@@ -1602,19 +1797,27 @@ export async function installNativePluginBinary(
       `${entry.id}-${entry.version}-${randomBytes(6).toString('hex')}`,
     )
     const tempBinary = join(stagingDir, entry.binaryName)
+    const attempt = createAttemptSignal(
+      options.signal,
+      connectTimeoutMs,
+      `连接下载服务器超时 (${candidate.url})`,
+    )
+    let finished = false
     try {
       const response = await raceWithAbort(
-        fetcher(candidate.url, { headers, signal: options.signal }),
-        options.signal,
+        fetcher(candidate.url, { headers, signal: attempt.signal }),
+        attempt.signal,
         (res) => {
           void res.body?.cancel().catch(() => {})
         },
       )
-      if (options.signal?.aborted) {
+      attempt.clearTimer()
+      if (attempt.signal.aborted) {
         void response.body?.cancel().catch(() => {})
-        throw abortReasonError(options.signal)
+        throw abortReasonError(attempt.signal)
       }
       if (!response.ok) {
+        void response.body?.cancel().catch(() => {})
         lastError = new Error(`HTTP ${response.status} (${candidate.url})`)
         continue
       }
@@ -1624,8 +1827,9 @@ export async function installNativePluginBinary(
         entry.sizeBytes,
         entry.id,
         options.onProgress,
-        { signal: options.signal },
+        { signal: attempt.signal, stallTimeoutMs },
       )
+      finished = true
       return await finalizeTempBinary(stagingDir, tempBinary, actual, candidate.source, false)
     } catch (error) {
       if (options.signal?.aborted) {
@@ -1642,6 +1846,10 @@ export async function installNativePluginBinary(
         lastError = error
       }
     } finally {
+      if (!finished) {
+        attempt.abort(new NativePluginError('network', '下载尝试已结束'))
+      }
+      attempt.dispose()
       await rm(stagingDir, { recursive: true, force: true }).catch(() => {})
     }
   }

@@ -417,4 +417,148 @@ describe('relay-ui-model: host detail, route classification, RD path & cloud tie
     expect(grouped.official.map((n) => n.id)).toEqual(['hk-pro'])
     expect(grouped.community.map((n) => n.id)).toEqual(['sg-comm', 'main'])
   })
+
+  it('distinguishes official vs community active routes under dual relay pools in auto mode', () => {
+    const dualOfficial = baseHost({
+      connection: { state: 'online', relay: PRO_HK, region: 'Hong Kong' },
+      relay: {
+        id: 'aeiscmkbkfqxdamrugy4dupb6e',
+        urls: [MAIN, PRO_HK, COMM_SG],
+        groups: ['official', 'community'],
+        policy: { mode: 'auto', order: ['official', 'community'] },
+      },
+    })
+    const officialRoute = classifyHostActiveRoute(dualOfficial, NODES, MAIN)
+    expect(officialRoute.kind).toBe('official')
+    expect(officialRoute.cloudNode?.id).toBe('hk-pro')
+    expect(officialRoute.rtt).toBe(18)
+    expect(officialRoute.isFailover).toBe(false)
+    expect(isHostOnCommunityRelay(dualOfficial, NODES, MAIN)).toBe(false)
+    expect(
+      buildHostRelayChain(dualOfficial, NODES, MAIN).map((c) => ({
+        slot: c.slot,
+        active: c.active,
+        rank: c.rank,
+      })),
+    ).toEqual([
+      { slot: 'official', active: true, rank: null },
+      { slot: 'community', active: false, rank: null },
+    ])
+
+    const dualCommunity = baseHost({
+      connection: { state: 'online', relay: COMM_SG, region: 'Singapore' },
+      relay: dualOfficial.relay,
+    })
+    const communityRoute = classifyHostActiveRoute(dualCommunity, NODES, MAIN)
+    expect(communityRoute.kind).toBe('community')
+    expect(communityRoute.cloudNode?.id).toBe('sg-comm')
+    expect(communityRoute.rtt).toBe(45)
+    expect(isHostOnCommunityRelay(dualCommunity, NODES, MAIN)).toBe(true)
+    expect(
+      buildHostRelayChain(dualCommunity, NODES, MAIN).map((c) => ({
+        slot: c.slot,
+        active: c.active,
+      })),
+    ).toEqual([
+      { slot: 'official', active: false },
+      { slot: 'community', active: true },
+    ])
+
+    const dualMain = baseHost({
+      connection: { state: 'online', relay: MAIN },
+      relay: dualOfficial.relay,
+    })
+    expect(classifyHostActiveRoute(dualMain, NODES, MAIN).kind).toBe('community')
+    expect(isHostOnCommunityRelay(dualMain, NODES, MAIN)).toBe(true)
+
+    // Without relayNodes, dual pools cannot resolve the active node's group and fall back to community,
+    // while an official-only host still resolves to official from host.relay.groups.
+    expect(classifyHostActiveRoute(dualOfficial, undefined, MAIN).kind).toBe('community')
+    const officialOnly = baseHost({
+      connection: { state: 'online', relay: PRO_HK },
+      relay: {
+        id: 'aeiscmkbkfqxdamrugy4dupb6e',
+        urls: [PRO_HK],
+        groups: ['official'],
+        policy: { mode: 'auto', order: ['official'] },
+      },
+    })
+    expect(classifyHostActiveRoute(officialOnly, undefined, MAIN).kind).toBe('official')
+    expect(classifyHostActiveRoute(officialOnly, null, MAIN).kind).toBe('official')
+  })
+
+  it('normalizes trailing slashes, casing, default ports, and wss schemes when matching relayNodes', () => {
+    const dualRelay = {
+      id: 'aeiscmkbkfqxdamrugy4dupb6e',
+      urls: [MAIN, PRO_HK, COMM_SG],
+      owns: [{ id: 'home', name: 'Home VPS', url: OWN_A }],
+      groups: ['official', 'community'] as ('official' | 'community')[],
+      policy: { mode: 'auto' as const, order: ['official', 'community', `own:${OWN_A}`] },
+    }
+
+    for (const variant of [
+      `${PRO_HK}/`,
+      'HTTPS://HK-PRO.RELAY.KETTU.SH:443/',
+      'wss://hk-pro.relay.kettu.sh',
+      'wss://hk-pro.relay.kettu.sh/v1/hosts/aeiscmkbkfqxdamrugy4dupb6e/connect',
+    ]) {
+      const host = baseHost({
+        connection: { state: 'online', relay: variant },
+        relay: dualRelay,
+      })
+      const route = classifyHostActiveRoute(host, NODES, MAIN)
+      expect(route.kind).toBe('official')
+      expect(route.cloudNode?.id).toBe('hk-pro')
+      expect(route.rtt).toBe(18)
+      expect(isHostOnCommunityRelay(host, NODES, MAIN)).toBe(false)
+      expect(
+        buildHostRelayChain(host, NODES, MAIN).find((c) => c.slot === 'official')?.active,
+      ).toBe(true)
+    }
+
+    const commWssHost = baseHost({
+      connection: { state: 'online', relay: 'wss://sg-comm.relay.kettu.sh/' },
+      relay: dualRelay,
+    })
+    const commRoute = classifyHostActiveRoute(commWssHost, NODES, MAIN)
+    expect(commRoute.kind).toBe('community')
+    expect(commRoute.cloudNode?.id).toBe('sg-comm')
+    expect(commRoute.rtt).toBe(45)
+
+    const ownWssHost = baseHost({
+      connection: { state: 'online', relay: 'wss://RELAY-A.EXAMPLE.COM:443/', own: true },
+      relay: dualRelay,
+    })
+    const ownRoute = classifyHostActiveRoute(ownWssHost, NODES, MAIN)
+    expect(ownRoute.kind).toBe('own')
+    expect(ownRoute.origin).toBe(OWN_A)
+    expect(ownRoute.ownName).toBe('Home VPS')
+    expect(ownRoute.rtt).toBe(12)
+    expect(
+      buildHostRelayChain(ownWssHost, NODES, MAIN).find((c) => c.slot === `own:${OWN_A}`)?.active,
+    ).toBe(true)
+
+    const trailingSlashNodes: ClientRelayNodes = {
+      ...NODES,
+      official: NODES.official.map((node) => ({ ...node, url: `${node.url}/` })),
+    }
+    const normalizedConnHost = baseHost({
+      connection: { state: 'online', relay: PRO_HK },
+      relay: dualRelay,
+    })
+    expect(classifyHostActiveRoute(normalizedConnHost, trailingSlashNodes, MAIN).kind).toBe(
+      'official',
+    )
+
+    const legacyHost = baseHost({
+      connection: { state: 'online', relay: `${PRO_HK}/` },
+      relay: {
+        id: 'aeiscmkbkfqxdamrugy4dupb6e',
+        urls: ['HTTPS://HK-PRO.RELAY.KETTU.SH/'],
+      },
+    })
+    expect(buildHostRelayChain(legacyHost, NODES, MAIN).map((c) => [c.slot, c.active])).toEqual([
+      ['official', true],
+    ])
+  })
 })

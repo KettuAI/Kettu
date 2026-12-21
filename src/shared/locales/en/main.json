@@ -27,6 +27,7 @@
     "stopSpeaking": "Stop Speaking",
     "view": "View",
     "toggleSidebar": "Toggle Sidebar",
+    "toggleSidePanel": "Show or Hide Side Panel",
     "resetZoom": "Reset Zoom",
     "zoomIn": "Zoom In",
     "zoomOut": "Zoom Out",
@@ -56,6 +57,7 @@
     "saveReport": "Save Problem Report",
     "saveReportWarning": "Keep the report to yourself: anyone can download a file attached to a public GitHub issue.",
     "programs": "Programs",
+    "allFiles": "All Files",
     "addFiles": "Add Files or Photos",
     "addFolder": "Add Folder",
     "installTheme": "Install Theme",
@@ -270,6 +272,7 @@
     "hostSilent": "The agent host did not answer",
     "notFound": "Not found",
     "notRendered": "The page could not be rendered",
+    "pdfUnsupported": "This artifact cannot be exported as PDF",
     "exportFailed": "The export failed: {{reason}}",
     "hostExportFailed": "Export failed",
     "hostSentNoFiles": "The host sent no files",
@@ -368,7 +371,9 @@
       "systemRoot": "Cannot use the system root directory (/) as the no-project session folder. Choose a dedicated subfolder instead.",
       "driveRoot": "Cannot use a drive or network share root directory (such as C:\\) as the no-project session folder. Choose a dedicated subfolder instead.",
       "homeRoot": "Cannot use your home directory root as the no-project session folder. Choose a subfolder instead.",
-      "notDirectory": "The selected path is not a folder. Choose an existing or new folder path."
+      "notDirectory": "The selected path is not a folder. Choose an existing or new folder path.",
+      "registeredProject": "Cannot use a registered project folder (or a subfolder inside one) directly as the no-project session folder. Choose a separate folder or keep per-session scratch-* subfolders turned on.",
+      "projectAncestor": "Cannot use an ancestor of a registered project directly as the no-project session folder. Choose a separate folder or keep per-session scratch-* subfolders turned on."
     },
     "loginItem": {
       "enableFailed": "Could not turn on Open at login ({{reason}}).",

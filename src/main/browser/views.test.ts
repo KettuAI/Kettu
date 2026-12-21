@@ -11,6 +11,7 @@ import {
   BROWSER_TOOL_NAMES,
   MAX_SESSION_TABS,
   type BrowserBounds,
+  type BrowserFindResult,
   type BrowserOriginAnswer,
   type BrowserState,
 } from '@shared/browser'
@@ -202,6 +203,13 @@ class FakeWebContents extends EventEmitter {
   }
 
   stopFindInPage = vi.fn()
+  nextFindRequestId = 1
+  readonly findCalls: { text: string; options: Electron.FindInPageOptions }[] = []
+
+  findInPage(text: string, options: Electron.FindInPageOptions = {}): number {
+    this.findCalls.push({ text, options })
+    return this.nextFindRequestId++
+  }
 
   close(): void {
     if (!this.destroyed) {
@@ -309,6 +317,7 @@ const { BrowserOriginStore } = await import('./origins')
 const { BrowserViews, NAVIGATION_TIMEOUT_MS } = await import('./views')
 const { ExternalBrowserManager } = await import('./external')
 const { BrowserTools } = await import('./tools')
+const { createPanelWindow, markPanel } = await import('../window')
 
 describe('BrowserViews host window re-attachment across engine switches (#5852)', () => {
   const cleanups: (() => Promise<void> | void)[] = []
@@ -333,6 +342,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     const injectingTabs = new Set<string>()
     const hiddenWindows: FakeBrowserWindow[] = []
     const states: BrowserState[] = []
+    const findResults: BrowserFindResult[] = []
     const dialogsOpened: { tabId: string; type: string; accepted: boolean }[] = []
     const originRequests: { id: number; sessionId: string; origin: string }[] = []
     const originAnswers: { id: number; sessionId: string; decision: BrowserOriginAnswer }[] = []
@@ -360,6 +370,9 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       isInjecting: (tabId) => injectingTabs.has(tabId),
       send: (state) => {
         states.push(state)
+      },
+      findResult: (result) => {
+        findResults.push(result)
       },
       ...(options?.idleReleaseMs !== undefined ? { idleReleaseMs: options.idleReleaseMs } : {}),
     })
@@ -414,6 +427,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       external,
       tools,
       states,
+      findResults,
       dialogsOpened,
       hiddenWindows,
       originRequests,
@@ -2067,5 +2081,163 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     await views.clearData()
     expect(states.filter((s) => s.sessionId === sessionId).at(-1)?.certException).toBeNull()
     expect(emitCertError(view, targetUrl, cert1.cert)).toEqual({ prevented: true, trusted: false })
+  })
+
+  it('forwards Electron findNext semantics and relays found-in-page results (#7179)', async () => {
+    const window = new FakeBrowserWindow()
+    const { views, findResults } = await setup(window)
+    const sessionId = 'sess-find-7179'
+
+    views.show(sessionId)
+    views.setBounds(sessionId, { x: 400, y: 80, width: 720, height: 600, radius: 8 })
+    views.navigate(sessionId, 'https://example.com/find')
+    const view = createdViews.at(-1)!
+
+    // Default findInPage call begins a new finding session (findNext: true).
+    const defaultReq = views.findInPage(sessionId, 'foo')
+    expect(defaultReq).toBe(1)
+    expect(view.webContents.findCalls.at(-1)).toEqual({
+      text: 'foo',
+      options: { forward: true, findNext: true, matchCase: false },
+    })
+
+    // Explicit start and step calls preserve Electron's findNext flag accurately.
+    const startReq = views.findInPage(sessionId, 'foo', {
+      forward: true,
+      findNext: true,
+      matchCase: true,
+    })
+    expect(startReq).toBe(2)
+    expect(view.webContents.findCalls.at(-1)).toEqual({
+      text: 'foo',
+      options: { forward: true, findNext: true, matchCase: true },
+    })
+
+    const stepReq = views.findInPage(sessionId, 'foo', {
+      forward: false,
+      findNext: false,
+      matchCase: true,
+    })
+    expect(stepReq).toBe(3)
+    expect(view.webContents.findCalls.at(-1)).toEqual({
+      text: 'foo',
+      options: { forward: false, findNext: false, matchCase: true },
+    })
+
+    view.webContents.emit(
+      'found-in-page',
+      {},
+      {
+        requestId: stepReq,
+        activeMatchOrdinal: 2,
+        matches: 4,
+        finalUpdate: true,
+      },
+    )
+    expect(findResults.at(-1)).toMatchObject({
+      sessionId,
+      requestId: stepReq,
+      activeMatchOrdinal: 2,
+      matches: 4,
+      finalUpdate: true,
+    })
+
+    views.stopFindInPage(sessionId)
+    expect(view.webContents.stopFindInPage).toHaveBeenCalledWith('clearSelection')
+  })
+
+  it('hides native page or docked DevTools views when their split slot shrinks below minimum thresholds and restores them once space returns (#7181)', async () => {
+    const window = new FakeBrowserWindow()
+    const { views } = await setup(window)
+    const sessionId = 'sess-split-7181'
+    const initialPageBounds: BrowserBounds = { x: 400, y: 80, width: 720, height: 120, radius: 0 }
+    const initialDtBounds: BrowserBounds = { x: 400, y: 230, width: 720, height: 120, radius: 8 }
+
+    // Transient pre-frame degenerate bounds before framing remain ignored (#3255).
+    views.show(sessionId)
+    views.navigate(sessionId, 'https://example.com/split')
+    const pageView = createdViews.at(-1)!
+    views.setBounds(sessionId, { x: 400, y: 80, width: 8, height: 600, radius: 0 })
+    expect(pageView.visible).toBe(false)
+
+    // Settle initial bounds and dock DevTools.
+    views.setBounds(sessionId, initialPageBounds)
+    expect(pageView.visible).toBe(true)
+    expect(pageView.bounds).toEqual({ x: 400, y: 80, width: 720, height: 120 })
+
+    expect(views.setDevTools(sessionId, 'docked')).toBe('docked')
+    const dtView = createdViews.at(-1)!
+    views.setDevToolsBounds(sessionId, initialDtBounds)
+    expect(dtView.visible).toBe(true)
+    expect(dtView.bounds).toEqual({ x: 400, y: 230, width: 720, height: 120 })
+
+    // Path 1: Find bar opens inside a 120px upper pane, shrinking page slot to 77px (< 120px).
+    // Native page view hides so it cannot overlap the find bar, while docked DevTools stays visible.
+    views.setBounds(sessionId, { x: 400, y: 123, width: 720, height: 77, radius: 0 })
+    expect(pageView.visible).toBe(false)
+    expect(dtView.visible).toBe(true)
+
+    // Navigating or opening a tab while the page slot is too small must not unhide the native view.
+    views.navigate(sessionId, 'https://example.com/split-next')
+    expect(pageView.visible).toBe(false)
+
+    // Expanding the upper pane to 180px restores visibility and syncs exact bounds.
+    const restoredPageBounds: BrowserBounds = { x: 400, y: 123, width: 720, height: 180, radius: 0 }
+    views.setBounds(sessionId, restoredPageBounds)
+    expect(pageView.visible).toBe(true)
+    expect(pageView.bounds).toEqual({ x: 400, y: 123, width: 720, height: 180 })
+
+    // Explicit null bounds from renderer also hide only the page view cleanly.
+    views.setBounds(sessionId, null)
+    expect(pageView.visible).toBe(false)
+    expect(dtView.visible).toBe(true)
+    views.setBounds(sessionId, restoredPageBounds)
+    expect(pageView.visible).toBe(true)
+
+    // Path 2: Expanding 4 console errors shrinks DevTools body to 8px (< 40px).
+    // Native DevTools view hides so it cannot cover the error list, while page view stays visible.
+    views.setDevToolsBounds(sessionId, { x: 400, y: 445, width: 720, height: 8, radius: 8 })
+    expect(dtView.visible).toBe(false)
+    expect(pageView.visible).toBe(true)
+
+    // Enlarging the DevTools pane or collapsing errors restores DevTools visibility and bounds.
+    const restoredDtBounds: BrowserBounds = { x: 400, y: 380, width: 720, height: 160, radius: 8 }
+    views.setDevToolsBounds(sessionId, restoredDtBounds)
+    expect(dtView.visible).toBe(true)
+    expect(dtView.bounds).toEqual({ x: 400, y: 380, width: 720, height: 160 })
+  })
+
+  it('refuses to attach built-in browser views or docked DevTools onto TrayPanel windows (#8302)', async () => {
+    const mainWindow = new FakeBrowserWindow()
+    const { views } = await setup(mainWindow)
+    const sessionId = 'sess-tray-guard-8302'
+
+    views.show(sessionId)
+    views.setBounds(sessionId, { x: 320, y: 40, width: 640, height: 480, radius: 8 })
+    views.navigate(sessionId, 'https://example.com/app')
+    expect(views.setDevTools(sessionId, 'docked')).toBe('docked')
+    views.setDevToolsBounds(sessionId, { x: 320, y: 520, width: 640, height: 220, radius: 8 })
+
+    const pageView = createdViews[0]!
+    const dtView = createdViews[1]!
+    expect(mainWindow.childViews.has(pageView)).toBe(true)
+    expect(mainWindow.childViews.has(dtView)).toBe(true)
+
+    const trayWindow = createPanelWindow({
+      width: 340,
+      height: 420,
+      show: false,
+    }) as unknown as FakeBrowserWindow
+    views.attachWindow(trayWindow as unknown as BrowserWindow)
+
+    const markedPanelWindow = new FakeBrowserWindow()
+    markPanel(markedPanelWindow as unknown as BrowserWindow)
+    views.attachWindow(markedPanelWindow as unknown as BrowserWindow)
+
+    // Both page view and docked DevTools stay attached to the main window, never moved to tray panel.
+    expect(mainWindow.childViews.has(pageView)).toBe(true)
+    expect(mainWindow.childViews.has(dtView)).toBe(true)
+    expect(trayWindow.childViews.size).toBe(0)
+    expect(markedPanelWindow.childViews.size).toBe(0)
   })
 })

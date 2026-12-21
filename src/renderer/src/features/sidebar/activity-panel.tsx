@@ -28,6 +28,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { PinnedSessionSortMode, Project, ProjectGroup } from '@shared/agent-host'
+import { getProjectOwnershipIndex, normalizeProjectPathKey } from '@shared/project-ownership'
 import { projectGroupCollapseKey } from '@shared/project-groups'
 import { isGloballyPinned } from '@shared/session-pin'
 import {
@@ -38,10 +39,14 @@ import {
 import {
   computeActivitySashDrag,
   resetActivityViewHeights,
+  resolveActivityViewLayouts,
   type ActivityViewHeightsMap,
   type ActivityViewId,
+  type ActivityViewSizingMode,
 } from '@shared/sidebar-activity-layout'
+import { resolveActivityExplorerViewOrder, resolveSidebarBotsPlacement } from '@shared/sidebar-bots'
 import { resolveSidebarPinsPlacement } from '@shared/sidebar-pins'
+import { collectScopedProjectRoutineSignals } from '@shared/sidebar-project-routines'
 import { newSession } from '@renderer/app/actions'
 import { retryHostState } from '@renderer/app/bootstrap'
 import { Button } from '@renderer/components/ui/button'
@@ -69,7 +74,7 @@ import { newSessionDraftId, useDraftedSelector } from '@renderer/features/sessio
 import { projectNameHints } from '@renderer/features/session/project-names'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
-import { errorMessage } from '@renderer/lib/host'
+import { errorMessage, routineHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { parseShownProjectBotIds, shownProjectBotIdsKey, useBotsStore } from '@renderer/stores/bots'
@@ -85,9 +90,9 @@ import {
   noProjectKey,
   noProjectPinned,
   pinnedFolders,
-  projectFolders,
   useProjectsStore,
 } from '@renderer/stores/projects'
+import { useRoutinesStore } from '@renderer/stores/routines'
 import {
   hostGroup,
   hostOfSession,
@@ -98,9 +103,10 @@ import {
   useSessionsStore,
 } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { listedTasks, pinnedTasks, useTasksStore } from '@renderer/stores/tasks'
+import { pinnedTasks, useTasksStore } from '@renderer/stores/tasks'
 import {
   isBotsGroupOpen,
+  isGlobalBotsGroupOpen,
   openBotEditor,
   openSettings,
   openSettingsItem,
@@ -111,6 +117,7 @@ import {
   setProjectSort,
   THIS_COMPUTER,
   toggleBotsGroup,
+  toggleGlobalBotsGroup,
   useViewStore,
   type BotSidebarDensity,
 } from '@renderer/stores/view'
@@ -130,9 +137,9 @@ import {
 } from './app-sidebar'
 import { ArchiveProjectDialog } from './archive-project'
 import { archiveProjectWithCheck, type ProjectArchiveWorkState } from './archive-project-actions'
-import { BotList, HostBots } from './bot-group'
+import { BotList, GlobalBotList, HostBots, NewBotHostPickerButton } from './bot-group'
 import { useBotsSectionSummary, useHostBots } from './bot-group-hooks'
-import { BotSizeMenuItems } from './bot-menu'
+import { BotSizeMenuItems, SidebarBotsMenu } from './bot-menu'
 import { EditProjectDialog } from './edit-project'
 import { collapsedFolderStatus } from './folder-status'
 import { HostEmpty, HostHeading, HostStateText, NeedsYouRows } from './host-groups'
@@ -233,8 +240,7 @@ function ExplorerViewSection({
   name,
   count,
   open,
-  grow,
-  fit,
+  sizing,
   height,
   sashDraggable,
   sashActive,
@@ -255,8 +261,7 @@ function ExplorerViewSection({
   name: string
   count?: number | null
   open: boolean
-  grow?: boolean
-  fit?: boolean
+  sizing: ActivityViewSizingMode
   height?: number
   sashDraggable?: boolean
   sashActive?: boolean
@@ -280,7 +285,7 @@ function ExplorerViewSection({
   const isHot = Boolean(menuOpen || ctxOpen)
 
   const style: CSSProperties | undefined =
-    open && height !== undefined && !grow ? { flex: `0 0 ${height}px` } : undefined
+    open && sizing === 'fixed' && height !== undefined ? { flex: `0 1 ${height}px` } : undefined
 
   const headContent = (
     <div className="kettu-ab-view__head" data-menu={isHot ? '' : undefined}>
@@ -313,8 +318,9 @@ function ExplorerViewSection({
       aria-label={name}
       data-view={id}
       data-open={open ? '' : undefined}
-      data-grow={open && grow ? '' : undefined}
-      data-fit={open && fit && height === undefined ? '' : undefined}
+      data-grow={open && sizing === 'grow' ? '' : undefined}
+      data-fit={open && sizing === 'fit' ? '' : undefined}
+      data-natural={open && sizing === 'natural' ? '' : undefined}
       data-scrolled={open && scrolled ? '' : undefined}
       data-hot={isHot ? '' : undefined}
       data-sash={sashActive ? '' : undefined}
@@ -379,11 +385,16 @@ const ActivityBotHostGroup = memo(function ActivityBotHostGroup({
   const menu = () => (
     <>
       {!away && (
-        <DropdownMenuItem onClick={() => openBotEditor(null, { hostId })}>
-          <MenuGlyph icon={RoboticIcon} />
-          {t('bots:sidebar.newOn')}
-        </DropdownMenuItem>
+        <>
+          <DropdownMenuItem onClick={() => openBotEditor(null, { hostId })}>
+            <MenuGlyph icon={RoboticIcon} />
+            {t('bots:sidebar.newOn')}
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+        </>
       )}
+      <SidebarBotsMenu />
+      <DropdownMenuSeparator />
       <DropdownMenuItem
         onClick={() =>
           hostId === null ? openSettings('hosts') : openSettingsItem('hosts', hostId)
@@ -559,6 +570,8 @@ const ActivityProjectHostGroup = memo(function ActivityProjectHostGroup({
       <DropdownMenuSeparator />
       <SidebarPinsMenu />
       <DropdownMenuSeparator />
+      <SidebarBotsMenu />
+      <DropdownMenuSeparator />
       {canCreateGroup && (
         <DropdownMenuItem onClick={() => onCreateGroup(hostId)}>
           <MenuGlyph icon={Layers01Icon} />
@@ -702,12 +715,14 @@ const ActivityProjectHostGroup = memo(function ActivityProjectHostGroup({
 /** Summary metadata (count and folded status signals) for the top-level Pinned explorer view. */
 function useTopPinnedSummary({
   enabled,
+  folded,
   projects,
   allProjects,
   hosts,
   away,
 }: {
   enabled: boolean
+  folded: boolean
   projects: readonly Project[]
   allProjects: readonly Project[]
   hosts: readonly (string | null)[] | null
@@ -762,14 +777,14 @@ function useTopPinnedSummary({
     ),
   )
 
-  const folderPaths = useMemo(
+  const pinnedProjectKeys = useMemo(
     () =>
       new Set(
-        folders.flatMap((folder) =>
-          folder.project && !(folder.hostId !== null && awaySet.has(folder.hostId))
-            ? projectFolders(folder.project)
-            : [],
-        ),
+        folders
+          .filter(
+            (folder) => folder.project && !(folder.hostId !== null && awaySet.has(folder.hostId)),
+          )
+          .map((folder) => normalizeProjectPathKey(folder.project!.path)),
       ),
     [folders, awaySet],
   )
@@ -783,9 +798,28 @@ function useTopPinnedSummary({
     [folders, awaySet],
   )
 
-  const [hasWaiting, hasRunning] = useSessionsStore(
+  const signalsActive = enabled && folded
+  const routineSignals = useRoutinesStore(
     useShallow((s): [boolean, boolean] => {
-      if (!enabled) return [false, false]
+      if (!signalsActive) return [false, false]
+      const { hasWaiting, hasRunning } = collectScopedProjectRoutineSignals({
+        order: s.order,
+        byId: s.byId,
+        projects,
+        allProjects,
+        hosts: hostScope,
+        away,
+        pinScope: 'pinned',
+        hostOfRoutine: routineHost,
+        hostOfPath,
+      })
+      return [hasWaiting, hasRunning]
+    }),
+  )
+
+  const [sessionHasWaiting, sessionHasRunning] = useSessionsStore(
+    useShallow((s): [boolean, boolean] => {
+      if (!signalsActive) return [false, false]
       let waiting = false
       let running = false
       for (const node of pinnedSessions) {
@@ -802,9 +836,13 @@ function useTopPinnedSummary({
         if (task.status === 'running') running = true
       }
       if (!waiting || !running) {
+        const ownership = getProjectOwnershipIndex(allProjects)
         for (const summary of Object.values(s.byId)) {
           if (summary.archivedAt !== null) continue
-          const inPinnedProject = !summary.scratch && folderPaths.has(summary.projectPath)
+          if (summary.origin === 'bot_main' || summary.origin === 'routine') continue
+          const owner = summary.scratch ? undefined : ownership.ownerForSession(summary)
+          const inPinnedProject =
+            owner !== undefined && pinnedProjectKeys.has(normalizeProjectPathKey(owner.path))
           const inPinnedScratch =
             summary.scratch && pinnedScratchHostSet.has(hostOfSession(summary))
           if (!inPinnedProject && !inPinnedScratch) continue
@@ -824,8 +862,8 @@ function useTopPinnedSummary({
   return {
     count: folders.length + pinnedSessions.length + tasks.length,
     rowCount: pinnedSessions.length + tasks.length,
-    hasWaiting,
-    hasRunning,
+    hasWaiting: sessionHasWaiting || routineSignals[0],
+    hasRunning: sessionHasRunning || routineSignals[1],
   }
 }
 
@@ -835,23 +873,25 @@ function useProjectsFoldedSignals({
   hosts,
   away,
   projects,
+  allProjects,
   includePins,
 }: {
   active: boolean
   hosts: readonly (string | null)[]
   away: readonly string[]
   projects: readonly Project[]
+  allProjects: readonly Project[]
   includePins: boolean
 }): { hasWaiting: boolean; hasRunning: boolean } {
   const awaySet = useMemo(() => new Set(away), [away])
   const hostSet = useMemo(() => new Set(hosts), [hosts])
-  const scopedFolders = useMemo(() => {
+  const scopedProjectKeys = useMemo(() => {
     const out = new Set<string>()
     for (const project of projects) {
       if (!includePins && project.pinnedAt != null) continue
       const h = hostOfPath(project.path)
       if (!hostSet.has(h) || (h !== null && awaySet.has(h))) continue
-      for (const folder of projectFolders(project)) out.add(folder)
+      out.add(normalizeProjectPathKey(project.path))
     }
     return out
   }, [projects, includePins, hostSet, awaySet])
@@ -860,12 +900,16 @@ function useProjectsFoldedSignals({
   const taskSignals = useTasksStore(
     useShallow((s): [boolean, boolean] => {
       if (!active) return [false, false]
-      const list = listedTasks(s.summaries, [...scopedFolders])
+      const ownership = getProjectOwnershipIndex(allProjects)
       let waiting = false
       let running = false
-      for (const task of list) {
+      for (const task of Object.values(s.summaries)) {
+        if (task.pinnedAt || task.archivedAt) continue
+        const owner = ownership.ownerForPath(task.projectPath)
+        if (!owner || !scopedProjectKeys.has(normalizeProjectPathKey(owner.path))) continue
         if (task.status === 'running' && task.needsYou && !task.error) waiting = true
         if (task.status === 'running') running = true
+        if (waiting && running) break
       }
       return [waiting, running]
     }),
@@ -874,6 +918,7 @@ function useProjectsFoldedSignals({
   const sessionSignals = useSessionsStore(
     useShallow((s): [boolean, boolean] => {
       if (!active) return [false, false]
+      const ownership = getProjectOwnershipIndex(allProjects)
       let waiting = false
       let running = false
       for (const summary of Object.values(s.byId)) {
@@ -881,10 +926,10 @@ function useProjectsFoldedSignals({
         if (summary.origin === 'bot_main' || summary.origin === 'routine') continue
         const h = hostOfSession(summary)
         if (!hostSet.has(h) || (h !== null && awaySet.has(h))) continue
-        if (!includePins && isGloballyPinned(summary)) continue
+        const owner = summary.scratch ? undefined : ownership.ownerForSession(summary)
         const inScope = summary.scratch
           ? includePins || !noProjectPinned(noProjects, h)
-          : scopedFolders.has(summary.projectPath)
+          : owner !== undefined && scopedProjectKeys.has(normalizeProjectPathKey(owner.path))
         if (!inScope) continue
         if (summary.status === 'awaiting_permission' || summary.permissionCount > 0) {
           waiting = true
@@ -898,9 +943,27 @@ function useProjectsFoldedSignals({
     }),
   )
 
+  const routineSignals = useRoutinesStore(
+    useShallow((s): [boolean, boolean] => {
+      if (!active) return [false, false]
+      const { hasWaiting, hasRunning } = collectScopedProjectRoutineSignals({
+        order: s.order,
+        byId: s.byId,
+        projects,
+        allProjects,
+        hosts,
+        away,
+        pinScope: includePins ? 'all' : 'unpinned',
+        hostOfRoutine: routineHost,
+        hostOfPath,
+      })
+      return [hasWaiting, hasRunning]
+    }),
+  )
+
   return {
-    hasWaiting: taskSignals[0] || sessionSignals[0],
-    hasRunning: taskSignals[1] || sessionSignals[1],
+    hasWaiting: taskSignals[0] || sessionSignals[0] || routineSignals[0],
+    hasRunning: taskSignals[1] || sessionSignals[1] || routineSignals[1],
   }
 }
 
@@ -927,9 +990,10 @@ export function ActivityPanel() {
   const others = useOtherHosts()
   const hostFilter = useViewStore((s) => s.hostFilter)
   const hostOrder = useViewStore((s) => s.hostOrder)
+  const hostWorkspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
   const hosts = useMemo(
-    () => (others.length > 0 ? shownHosts(others, hostFilter, hostOrder) : null),
-    [others, hostFilter, hostOrder],
+    () => (others.length > 0 ? shownHosts(others, hostFilter, hostOrder, hostWorkspaces) : null),
+    [others, hostFilter, hostOrder, hostWorkspaces],
   )
   const shownHostList = useMemo(() => hosts ?? [null], [hosts])
   const isAllComputers = hosts !== null && hosts.length > 1
@@ -944,7 +1008,9 @@ export function ActivityPanel() {
   const shownBotKey = useBotsStore((s) => shownProjectBotIdsKey(s.byId))
   const shownBotIds = useMemo(() => parseShownProjectBotIds(shownBotKey), [shownBotKey])
   const sidebarPins = useSettingsStore((s) => s.settings.appearance.sidebarPins)
+  const sidebarBots = useSettingsStore((s) => s.settings.appearance.sidebarBots)
   const pinsPlacement = resolveSidebarPinsPlacement({ hosts, sidebarPins })
+  const botsPlacement = resolveSidebarBotsPlacement({ hosts, sidebarBots })
   const globalPins = sidebarPins === 'global'
 
   // Reset independent view scroll containers when switching host filter.
@@ -958,6 +1024,12 @@ export function ActivityPanel() {
     })
   }, [hostFilter])
 
+  // Fold states: share single-host Bots, global Bots and top Pinned with Classic; persist others per client.
+  const activityCollapsed = useViewStore((s) => s.activityViewCollapsed)
+  const singleBotsOpen = useViewStore((s) => isBotsGroupOpen(s.collapsedProjects, singleHostId))
+  const globalBotsOpen = useViewStore((s) => isGlobalBotsGroupOpen(s.collapsedProjects))
+  const pinnedOpen = useViewStore((s) => !s.collapsedProjects[PINNED_GROUP])
+
   // Explorer view data & summaries.
   const needsYouRows = useNeedsYouRows(hosts ?? [], away)
   const showNeedsYou = hosts !== null && needsYouRows.length > 0
@@ -965,6 +1037,7 @@ export function ActivityPanel() {
   const showBots = botsSummary.loaded
   const topPinnedSummary = useTopPinnedSummary({
     enabled: pinsPlacement === 'top',
+    folded: !pinnedOpen,
     projects: visibleProjects,
     allProjects: projects,
     hosts,
@@ -972,13 +1045,13 @@ export function ActivityPanel() {
   })
   const showTopPinned = pinsPlacement === 'top' && topPinnedSummary.count > 0
 
-  // Fold states: share single-host Bots and top Pinned with Classic; persist others per client.
-  const activityCollapsed = useViewStore((s) => s.activityViewCollapsed)
-  const singleBotsOpen = useViewStore((s) => isBotsGroupOpen(s.collapsedProjects, singleHostId))
-  const pinnedOpen = useViewStore((s) => !s.collapsedProjects[PINNED_GROUP])
-
   const needsYouOpen = !activityCollapsed.needsYou
-  const botsOpen = isAllComputers ? !activityCollapsed.bots : singleBotsOpen
+  const botsOpen =
+    botsPlacement === 'global'
+      ? globalBotsOpen
+      : isAllComputers
+        ? !activityCollapsed.bots
+        : singleBotsOpen
   const projectsOpen = !activityCollapsed.projects
 
   // Projects header count, collapse-all scope, and folded signals.
@@ -987,6 +1060,10 @@ export function ActivityPanel() {
   const [pinnedMenuOpen, setPinnedMenuOpen] = useState(false)
   const [pinnedMenuMounted, setPinnedMenuMounted] = useState(false)
   if (pinnedMenuOpen && !pinnedMenuMounted) setPinnedMenuMounted(true)
+  const [botsMenuOpen, setBotsMenuOpen] = useState(false)
+  const [botsMenuMounted, setBotsMenuMounted] = useState(false)
+  if (botsMenuOpen && !botsMenuMounted) setBotsMenuMounted(true)
+  const [botsAddOpen, setBotsAddOpen] = useState(false)
 
   const projectGroupsMap = useProjectsStore((s) => s.projectGroups)
   const noProjects = useProjectsStore((s) => s.noProjects)
@@ -1053,6 +1130,7 @@ export function ActivityPanel() {
     hosts: shownHostList,
     away,
     projects: visibleProjects,
+    allProjects: projects,
     includePins: pinsPlacement === 'byHost',
   })
 
@@ -1110,26 +1188,39 @@ export function ActivityPanel() {
 
   // Ordered visible views for flex distribution & sash dragging.
   const orderedViews = useMemo(() => {
-    const list: { id: ActivityViewId; open: boolean }[] = []
-    if (showNeedsYou) list.push({ id: 'needsYou', open: needsYouOpen })
-    if (showBots) list.push({ id: 'bots', open: botsOpen })
-    if (showTopPinned) list.push({ id: 'pinned', open: pinnedOpen })
-    list.push({ id: 'projects', open: projectsOpen })
-    return list
-  }, [showNeedsYou, needsYouOpen, showBots, botsOpen, showTopPinned, pinnedOpen, projectsOpen])
-
-  const lastOpenViewId = useMemo(() => {
-    for (let i = orderedViews.length - 1; i >= 0; i--) {
-      if (orderedViews[i]?.open) return orderedViews[i]!.id
+    const openMap: Record<ActivityViewId, boolean> = {
+      needsYou: needsYouOpen,
+      bots: botsOpen,
+      pinned: pinnedOpen,
+      projects: projectsOpen,
     }
-    return null
-  }, [orderedViews])
+    return resolveActivityExplorerViewOrder({
+      showNeedsYou,
+      showBots,
+      showTopPinned,
+      botsAboveNeedsYou: botsPlacement === 'global',
+    }).map((id) => ({ id, open: openMap[id] }))
+  }, [
+    showNeedsYou,
+    needsYouOpen,
+    showBots,
+    botsOpen,
+    showTopPinned,
+    pinnedOpen,
+    projectsOpen,
+    botsPlacement,
+  ])
 
   // Sash resize state (live drag preview + persisted client heights).
   const storedHeights = useViewStore((s) => s.activityViewHeights)
   const [dragHeights, setDragHeights] = useState<ActivityViewHeightsMap | null>(null)
   const [activeSashIndex, setActiveSashIndex] = useState<number | null>(null)
   const activeHeights = dragHeights ?? storedHeights
+
+  const viewLayouts = useMemo(
+    () => resolveActivityViewLayouts(orderedViews, activeHeights),
+    [orderedViews, activeHeights],
+  )
 
   const measureOpenHeights = useCallback((): Partial<Record<ActivityViewId, number>> => {
     const measured: Partial<Record<ActivityViewId, number>> = {}
@@ -1327,13 +1418,11 @@ export function ActivityPanel() {
           role="group"
           aria-label={t('nav.sessions')}
         >
-          {orderedViews.map((entry, viewIndex) => {
+          {viewLayouts.map((layout, viewIndex) => {
             const sashDraggable = canDragSash(viewIndex)
             const sashActive = activeSashIndex === viewIndex
-            const isLastOpen = entry.id === lastOpenViewId
-            const customHeight = isLastOpen ? undefined : activeHeights[entry.id]
 
-            if (entry.id === 'needsYou') {
+            if (layout.id === 'needsYou') {
               return (
                 <ExplorerViewSection
                   key="needsYou"
@@ -1341,9 +1430,8 @@ export function ActivityPanel() {
                   name={t('needsYou.label')}
                   count={needsYouRows.length}
                   open={needsYouOpen}
-                  grow={isLastOpen}
-                  fit={!isLastOpen}
-                  height={customHeight}
+                  sizing={layout.mode}
+                  height={layout.height}
                   sashDraggable={sashDraggable}
                   sashActive={sashActive}
                   foldedSummary={<FoldedViewSignals hasWaiting hasRunning={false} />}
@@ -1360,7 +1448,18 @@ export function ActivityPanel() {
               )
             }
 
-            if (entry.id === 'bots') {
+            if (layout.id === 'bots') {
+              const showBotsSizeControl = botsSummary.totalCount > 0
+              const showBotsHeaderMenu = showBotsSizeControl || isAllComputers
+              const botsHeaderMenuItems = showBotsHeaderMenu ? (
+                <>
+                  {showBotsSizeControl && (
+                    <BotSizeMenuItems value={botDensity} onChange={setBotDensity} />
+                  )}
+                  {showBotsSizeControl && isAllComputers && <DropdownMenuSeparator />}
+                  {isAllComputers && <SidebarBotsMenu />}
+                </>
+              ) : null
               return (
                 <ExplorerViewSection
                   key="bots"
@@ -1368,25 +1467,21 @@ export function ActivityPanel() {
                   name={t('bots:sidebar.section')}
                   count={botsSummary.totalCount > 0 ? botsSummary.totalCount : null}
                   open={botsOpen}
-                  grow={isLastOpen}
-                  fit={!isLastOpen}
-                  height={customHeight}
+                  sizing={layout.mode}
+                  height={layout.height}
                   sashDraggable={sashDraggable}
                   sashActive={sashActive}
+                  menuOpen={botsMenuOpen || botsAddOpen}
                   foldedSummary={
                     <FoldedViewSignals
                       hasWaiting={botsSummary.hasWaiting}
                       hasRunning={botsSummary.hasRunning}
                     />
                   }
-                  headerContextMenu={
-                    botsSummary.totalCount > 0 ? (
-                      <BotSizeMenuItems value={botDensity} onChange={setBotDensity} />
-                    ) : undefined
-                  }
+                  headerContextMenu={botsHeaderMenuItems ?? undefined}
                   tools={
                     <>
-                      {botsSummary.totalCount > 0 && (
+                      {showBotsSizeControl && (
                         <Tooltip>
                           <TooltipTrigger
                             delay={400}
@@ -1405,28 +1500,62 @@ export function ActivityPanel() {
                           <TooltipContent side="bottom">{densityLabel}</TooltipContent>
                         </Tooltip>
                       )}
-                      {!singleHostAway && (
-                        <Tooltip>
-                          <TooltipTrigger
-                            delay={400}
+                      {isAllComputers && (
+                        <DropdownMenu
+                          open={botsMenuOpen}
+                          onOpenChange={setBotsMenuOpen}
+                          onOpenChangeComplete={(next) => {
+                            if (!next) setBotsMenuMounted(false)
+                          }}
+                        >
+                          <DropdownMenuTrigger
                             render={
                               <button
                                 type="button"
                                 tabIndex={-1}
-                                aria-label={t('bots:sidebar.add')}
-                                onClick={() =>
-                                  openBotEditor(null, {
-                                    hostId: isAllComputers ? null : singleHostId,
-                                  })
-                                }
+                                aria-label={t('bots:sidebar.placementLabel')}
+                                title={t('bots:sidebar.placementLabel')}
                                 className="kettu-ab-tool"
                               />
                             }
                           >
-                            <Glyph icon={Add01Icon} size={14} />
-                          </TooltipTrigger>
-                          <TooltipContent side="bottom">{t('bots:sidebar.add')}</TooltipContent>
-                        </Tooltip>
+                            <Glyph icon={MoreHorizontalIcon} size={13.5} />
+                          </DropdownMenuTrigger>
+                          {botsMenuMounted && (
+                            <DropdownMenuContent align="end">
+                              {botsHeaderMenuItems}
+                            </DropdownMenuContent>
+                          )}
+                        </DropdownMenu>
+                      )}
+                      {isAllComputers && hosts ? (
+                        <NewBotHostPickerButton
+                          hosts={hosts}
+                          buttonClassName="kettu-ab-tool"
+                          align="end"
+                          withTooltip
+                          onOpenChange={setBotsAddOpen}
+                        />
+                      ) : (
+                        !singleHostAway && (
+                          <Tooltip>
+                            <TooltipTrigger
+                              delay={400}
+                              render={
+                                <button
+                                  type="button"
+                                  tabIndex={-1}
+                                  aria-label={t('bots:sidebar.add')}
+                                  onClick={() => openBotEditor(null, { hostId: singleHostId })}
+                                  className="kettu-ab-tool"
+                                />
+                              }
+                            >
+                              <Glyph icon={Add01Icon} size={14} />
+                            </TooltipTrigger>
+                            <TooltipContent side="bottom">{t('bots:sidebar.add')}</TooltipContent>
+                          </Tooltip>
+                        )
                       )}
                     </>
                   }
@@ -1434,7 +1563,8 @@ export function ActivityPanel() {
                     viewElsRef.current.bots = el
                   }}
                   onToggle={() => {
-                    if (isAllComputers) setActivityViewCollapsed('bots', botsOpen)
+                    if (botsPlacement === 'global') toggleGlobalBotsGroup()
+                    else if (isAllComputers) setActivityViewCollapsed('bots', botsOpen)
                     else toggleBotsGroup(singleHostId)
                   }}
                   onSashPointerDown={(e) => startSashDrag(viewIndex, e)}
@@ -1442,7 +1572,9 @@ export function ActivityPanel() {
                   onSashKeyDown={(e) => handleSashKeyDown(viewIndex, e)}
                 >
                   <div className="ui-as-side__group">
-                    {isAllComputers && hosts ? (
+                    {botsPlacement === 'global' && hosts ? (
+                      <GlobalBotList hosts={hosts} away={away} />
+                    ) : isAllComputers && hosts ? (
                       hosts.map((h) => (
                         <ActivityBotHostGroup
                           key={h ?? THIS_COMPUTER}
@@ -1458,7 +1590,7 @@ export function ActivityPanel() {
               )
             }
 
-            if (entry.id === 'pinned') {
+            if (layout.id === 'pinned') {
               return (
                 <ExplorerViewSection
                   key="pinned"
@@ -1466,9 +1598,8 @@ export function ActivityPanel() {
                   name={t('pinned.label')}
                   count={topPinnedSummary.count}
                   open={pinnedOpen}
-                  grow={isLastOpen}
-                  fit={!isLastOpen}
-                  height={customHeight}
+                  sizing={layout.mode}
+                  height={layout.height}
                   sashDraggable={sashDraggable}
                   sashActive={sashActive}
                   menuOpen={pinnedMenuOpen}
@@ -1554,9 +1685,8 @@ export function ActivityPanel() {
                 name={t('nav.projects')}
                 count={shownProjects.length > 0 ? shownProjects.length : null}
                 open={projectsOpen}
-                grow={isLastOpen}
-                fit={!isLastOpen}
-                height={customHeight}
+                sizing={layout.mode}
+                height={layout.height}
                 sashDraggable={sashDraggable}
                 sashActive={sashActive}
                 menuOpen={projectsSortOpen}
@@ -1737,7 +1867,7 @@ export function ActivityPanel() {
         <ImportSessionsDialog
           project={importing.project}
           open={importing.open}
-          onOpenChange={(open) => setImporting({ ...importing, open })}
+          onOpenChange={(open) => setImporting((prev) => (prev ? { ...prev, open } : prev))}
         />
       )}
       {editing && editingProject && (

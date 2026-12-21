@@ -27,6 +27,8 @@ import {
   createArchivedActionGuard,
   createConfirmOnceGuard,
   createKeyedSingleFlight,
+  resolveArchivedBotName,
+  resolveDeleteArchivedDialogState,
   runArchivedRestore,
   type ArchivedAsyncAction,
 } from '@shared/archived-actions'
@@ -45,7 +47,6 @@ import {
   findBotWorkRequest,
   isBotWorkSession,
   type BotRequest,
-  type BotView,
 } from '@shared/bots'
 import type { AgentId } from '@shared/thread'
 import { deleteSession, unarchiveProject, unarchiveSession } from '@renderer/app/actions'
@@ -1925,13 +1926,6 @@ function ArchivedBotBadge({ bot }: { bot: NonNullable<ArchivedEntry['summary']['
   )
 }
 
-function resolveBotName(
-  bot: NonNullable<ArchivedEntry['summary']['bot']>,
-  live: BotView | undefined,
-): string {
-  return live?.name ?? bot.botName ?? (bot.botHandle ? `@${bot.botHandle}` : 'Bot')
-}
-
 function DeleteArchivedDialog({
   targets,
   skippedRunning,
@@ -1955,53 +1949,34 @@ function DeleteArchivedDialog({
     setShownSkipped(skippedRunning)
   }
   const open = targets !== null
-  const several = shown.length > 1
-  const subTotal = shown.reduce((sum, e) => sum + e.subSessionCount, 0)
-  const first = shown[0]
-
-  const botWorkEntries = useMemo(
-    () => shown.filter((entry) => isBotWorkSession(entry.summary)),
-    [shown],
-  )
-  const owningBots = useMemo(() => {
-    const out: { botId: string; name: string; live: BotView | undefined }[] = []
-    const seen = new Set<string>()
-    for (const entry of botWorkEntries) {
-      const bot = entry.summary.bot
-      if (!bot) continue
-      const key = bot.botId || bot.botHandle || bot.botName || 'bot'
-      if (seen.has(key)) continue
-      seen.add(key)
-      const live = bot.botId ? botsById[bot.botId] : undefined
-      out.push({ botId: bot.botId, name: resolveBotName(bot, live), live })
-    }
-    return out
-  }, [botWorkEntries, botsById])
-  const liveOwningBots = owningBots.filter(
-    (item): item is { botId: string; name: string; live: BotView } => Boolean(item.live),
-  )
-
-  const singleBotWork = !several && first !== null && isBotWorkSession(first.summary)
-  const singleBotName = owningBots[0]?.name ?? 'Bot'
+  const {
+    first,
+    several,
+    subTotal,
+    liveOwningBots,
+    singleBotWork,
+    singleBotName,
+    description: dialogDescription,
+  } = useMemo(() => resolveDeleteArchivedDialogState(shown, botsById), [shown, botsById])
 
   const description = (() => {
-    if (several) {
-      if (botWorkEntries.length === 0) return t('archived.deleteManyBody')
-      if (botWorkEntries.length === shown.length && owningBots.length === 1) {
-        return t('archived.deleteManyBotWorkSingleBotBody', { bot: owningBots[0]!.name })
-      }
-      const botsText = owningBots.map((item) => item.name).join(t('archived.botOwnerListSep'))
-      return t('archived.deleteManyBotWorkMixedBody', {
-        count: botWorkEntries.length,
-        bots: botsText,
-      })
+    switch (dialogDescription.kind) {
+      case 'many':
+        return t('archived.deleteManyBody')
+      case 'manyBotWorkSingleBot':
+        return t('archived.deleteManyBotWorkSingleBotBody', { bot: dialogDescription.bot })
+      case 'manyBotWorkMixed':
+        return t('archived.deleteManyBotWorkMixedBody', {
+          count: dialogDescription.count,
+          bots: dialogDescription.botNames.join(t('archived.botOwnerListSep')),
+        })
+      case 'oneBotWork':
+        return t('archived.deleteOneBotWorkBody', { bot: dialogDescription.bot })
+      case 'oneWithSubs':
+        return t('archived.deleteOneBodyWithSubs', { count: dialogDescription.count })
+      case 'one':
+        return t('archived.deleteOneBody')
     }
-    if (singleBotWork) {
-      return t('archived.deleteOneBotWorkBody', { bot: singleBotName })
-    }
-    return subTotal > 0
-      ? t('archived.deleteOneBodyWithSubs', { count: subTotal })
-      : t('archived.deleteOneBody')
   })()
 
   const openBotWorkRecord = (botId: string) => {
@@ -2117,7 +2092,7 @@ function DeleteArchivedDialog({
             {shown.map((entry) => {
               const botOwner =
                 isBotWorkSession(entry.summary) && entry.summary.bot
-                  ? resolveBotName(
+                  ? resolveArchivedBotName(
                       entry.summary.bot,
                       entry.summary.bot.botId ? botsById[entry.summary.bot.botId] : undefined,
                     )

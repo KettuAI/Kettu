@@ -3,7 +3,7 @@
 // `server: tool`. It is worked out from the call's title when drawn, so earlier sessions read the same.
 
 import type session from '@shared/locales/en/session.json'
-import { KETTU_SERVER, mcpCallsOf, type McpCall } from '@shared/mcp-call'
+import { displayMcpCallsOf, KETTU_SERVER, mcpToolSummaryOf, type McpCall } from '@shared/mcp-call'
 import { isPluginToolName } from '@shared/plugins'
 import type { ToolEntry } from '@shared/thread'
 import { relativePath } from '@renderer/lib/format'
@@ -271,17 +271,27 @@ export function mcpLabel(
   projectPath: string,
   names?: CallNames,
 ): { verb: string | null; target: string | null; kind: 'tool' | 'title' } | null {
-  const calls = mcpCallsOf(entry.title)
-  if (!calls) return null
+  const resolved = displayMcpCallsOf(entry.title, entry.rawInput)
+  if (!resolved) return null
+  const { calls, allowKettuLookup, unwrappedArgs } = resolved
   const [call] = calls
-  if (calls.length > 1 || call!.server !== KETTU_SERVER) {
+  if (calls.length > 1 || call!.server !== KETTU_SERVER || !allowKettuLookup) {
+    if (calls.length === 1 && call!.direct) {
+      const labelName =
+        call!.server === KETTU_SERVER && !allowKettuLookup
+          ? i18n.t('session:tool.mcp', { server: call!.server, tool: call!.tool })
+          : nameOf(call!, names)
+      const summary = mcpToolSummaryOf(entry.rawInput, [call!.tool, labelName])
+      if (summary) return { verb: labelName, target: summary, kind: 'tool' }
+      return { verb: null, target: labelName, kind: 'title' }
+    }
     // A script that calls several tools is named by them all.
     const text = calls
       .map((one) => nameOf(one, names))
       .join(i18n.t('session:summary.nameSeparator'))
     return { verb: null, target: text, kind: 'title' }
   }
-  const outer = argsOf(entry, call!)
+  const outer = unwrappedArgs ?? argsOf(entry, call!)
   // A call through the gateway that runs a tool reads as that tool; one that only reads a tool's
   // arguments stays the gateway's.
   const through =
@@ -290,6 +300,19 @@ export function mcpLabel(
     typeof outer.arguments === 'object' &&
     outer.arguments !== null &&
     !Array.isArray(outer.arguments)
+  const throughServer =
+    through && typeof outer.server === 'string' && outer.server.trim() !== ''
+      ? outer.server.trim()
+      : KETTU_SERVER
+  if (through && throughServer !== KETTU_SERVER) {
+    const labelName = i18n.t('session:tool.mcp', {
+      server: throughServer,
+      tool: outer.tool as string,
+    })
+    const summary = mcpToolSummaryOf(entry.rawInput, [outer.tool as string, labelName])
+    if (summary) return { verb: labelName, target: summary, kind: 'tool' }
+    return { verb: null, target: labelName, kind: 'title' }
+  }
   const tool = through ? (outer.tool as string) : call!.tool
   const args = through ? (outer.arguments as Args) : outer
   if (!known(tool)) {

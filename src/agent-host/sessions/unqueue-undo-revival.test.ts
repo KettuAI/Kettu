@@ -359,4 +359,82 @@ describe('SessionManager unqueue undo revival recovery (#6018)', () => {
       restored: false,
     })
   })
+
+  it('holds edit-in-composer unqueues without releasing attachments on discard or expiry and restores them cleanly on rollback (#7082, #7083)', async () => {
+    const h = await createUndoHarness()
+    const screenshotRef = (id: string) => ({
+      type: 'ref' as const,
+      ref: {
+        kind: 'attachment' as const,
+        attachment: {
+          id,
+          name: `${id}.png`,
+          mimeType: 'image/png',
+          size: 128,
+          type: 'image' as const,
+          uri: null,
+          sent: null,
+          thumb: null,
+          blob: null,
+        },
+      },
+    })
+
+    const first = await h.sessions.queue(
+      h.sessionId,
+      [screenshotRef('att-edit-1'), { type: 'text', text: 'First queued screenshot' }],
+      'win-1',
+    )
+    const second = await h.sessions.queue(
+      h.sessionId,
+      [screenshotRef('att-edit-2'), { type: 'text', text: 'Second queued screenshot' }],
+      'win-1',
+    )
+    const removedForUndo = await h.sessions.queue(
+      h.sessionId,
+      [screenshotRef('att-undo-3'), { type: 'text', text: 'Removed with undo' }],
+      'win-1',
+    )
+
+    // 1. Remove third item with holdForUndo, then unqueue first item with holdForEdit:
+    //    the edit hold must NOT clobber or release the active undo hold.
+    await h.sessions.unqueue(h.sessionId, removedForUndo.itemId!, true)
+    await h.sessions.unqueue(h.sessionId, first.itemId!, false, true)
+    expect(h.releasedAttachments).toEqual([])
+
+    // 2. Roll back the edit hold (e.g. after in-flight attachment capacity race):
+    //    restores first item to its original position with attachment intact.
+    const rolledBack = await h.sessions.restoreUnqueued(h.sessionId, first.itemId!)
+    expect(rolledBack).toEqual({ restored: true })
+    expect(h.releasedAttachments).toEqual([])
+
+    const afterRollback = await h.sessions.open(h.sessionId)
+    expect(afterRollback.session.queue.map((item) => item.id)).toEqual([
+      first.itemId,
+      second.itemId,
+    ])
+
+    // Active undo hold for the third item still survives and can be restored independently.
+    const undoRestored = await h.sessions.restoreUnqueued(h.sessionId, removedForUndo.itemId!)
+    expect(undoRestored).toEqual({ restored: true })
+
+    // 3. Successful edit flow: unqueue with holdForEdit -> discardUnqueued drops the edit hold
+    //    WITHOUT releasing the attachment now owned by the composer draft.
+    await h.sessions.unqueue(h.sessionId, first.itemId!, false, true)
+    await h.sessions.discardUnqueued(h.sessionId, first.itemId!)
+    expect(h.releasedAttachments).toEqual([])
+    expect(await h.sessions.restoreUnqueued(h.sessionId, first.itemId!)).toEqual({
+      restored: false,
+    })
+
+    // 4. Even if the edit hold TTL expires without discardUnqueued, attachments are never released.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await h.sessions.unqueue(h.sessionId, second.itemId!, false, true)
+    h.advanceClock(5 * 60_000)
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(h.releasedAttachments).toEqual([])
+    expect(await h.sessions.restoreUnqueued(h.sessionId, second.itemId!)).toEqual({
+      restored: false,
+    })
+  })
 })

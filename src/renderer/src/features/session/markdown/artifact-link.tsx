@@ -26,6 +26,7 @@ import {
   openFileInDefaultApp,
   showFileInManager,
 } from '@renderer/features/files/operations'
+import { useLocalWslDistroForPath } from '@renderer/features/files/wsl-local'
 import { SessionIdContext } from '@renderer/features/session/media/grants'
 import { hintArtifactHost, sessionHost } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
@@ -100,6 +101,7 @@ export function ArtifactLink({
     place ? outlineKind : null,
     hovered && !hidden && !!summary && !!place,
   )
+  const projectWslDistro = useLocalWslDistroForPath(summary?.project ?? null)
   const resolved = place && outline ? resolvePlace(place, outline) : null
   const placeGone = !!place && outline !== undefined && outline !== null && resolved === null
 
@@ -156,8 +158,12 @@ export function ArtifactLink({
       : null
   const localLinkedFile =
     summary?.project && linkedHostFile
-      ? fileLinkActions({ projectPath: summary.project, hostFile: linkedHostFile, web: isWeb })
-          .localFile
+      ? fileLinkActions({
+          projectPath: summary.project,
+          hostFile: linkedHostFile,
+          web: isWeb,
+          wslDistro: projectWslDistro,
+        }).localFile
       : null
   const button = (
     <button

@@ -7,6 +7,7 @@ import {
   compareFleetVersions,
   computeFleetLatestByChannel,
   deriveFleetNode,
+  deriveFleetRestartTaskPlan,
   deriveFleetSummary,
   evaluateRemoteUpdateResponse,
   FLEET_CONFIRM_TIMEOUT_ERROR,
@@ -1091,5 +1092,307 @@ describe('daemon update unavailability reasons and manual upgrade convergence (#
     expect(upgradedLegacySsh.currentVersion).toBe('0.1.83')
     expect(upgradedLegacySsh.error).toBeNull()
     expect(upgradedLegacySsh.targetVersion).toBeNull()
+  })
+})
+
+describe('mutually paired restart ordering: non-batch vs batch (#6738)', () => {
+  function makeSelfInput(overrides: Partial<FleetNodeInput> = {}): FleetNodeInput {
+    return {
+      id: null,
+      name: 'Windows-A',
+      platform: 'win32',
+      isSelf: true,
+      currentVersion: '0.1.80',
+      connection: null,
+      hasSsh: false,
+      hostInfo: null,
+      status: makeStatus({
+        current: '0.1.80',
+        phase: 'ready',
+        state: { kind: 'ready', version: '0.1.81' },
+      }),
+      sshUpdate: null,
+      restartSession: null,
+      completedFromVersion: null,
+      completedToVersion: null,
+      localError: null,
+      busySessions: 0,
+      fleetLatestVersion: '0.1.81',
+      selfVersion: '0.1.80',
+      inBatch: false,
+      batchSkipped: false,
+      now: NOW,
+      ...overrides,
+    }
+  }
+
+  function makePairedRemote(
+    id: string,
+    name: string,
+    overrides: Partial<FleetNodeInput> = {},
+  ): FleetNodeInput {
+    return makeRemoteInput({
+      id,
+      name,
+      platform: 'win32',
+      currentVersion: '0.1.80',
+      hostInfo: makeHostInfo({ name, version: '0.1.80', system: 'Windows 11 (x64)' }),
+      status: makeStatus({
+        current: '0.1.80',
+        phase: 'ready',
+        state: { kind: 'ready', version: '0.1.81' },
+      }),
+      fleetLatestVersion: '0.1.81',
+      selfVersion: '0.1.80',
+      inBatch: false,
+      ...overrides,
+    })
+  }
+
+  it('shows local and remote ready restarts side-by-side on both mutually paired computers during non-batch updates', () => {
+    // Perspective of Computer A (paired with Computer B, both auto-downloaded 0.1.81, no batch).
+    const selfA = deriveFleetNode(makeSelfInput({ name: 'Windows-A' }))
+    const remoteB = deriveFleetNode(makePairedRemote('host-b', 'Windows-B'))
+    const summaryOnA = deriveFleetSummary([selfA, remoteB], {
+      checkingAll: false,
+      batchActive: false,
+    })
+
+    expect(summaryOnA.shouldHoldSelfRestart).toBe(false)
+    expect(summaryOnA.selfRestartHoldHosts).toEqual([])
+    expect(summaryOnA.primaryNodes.find((n) => n.isSelf)?.phase).toBe('ready')
+
+    const planOnA = deriveFleetRestartTaskPlan({
+      summary: summaryOnA,
+      batchActive: false,
+      hasActiveWork: false,
+      hasPriorTasks: false,
+      remainingAutoTriggerable: 0,
+    })
+    expect(planOnA).toEqual({
+      showSelfRestart: true,
+      remoteRestartHostIds: ['host-b'],
+      selfHoldHosts: [],
+      selfRestartBatchCompleted: false,
+    })
+
+    // Mirror perspective of Computer B (paired with Computer A, both auto-downloaded 0.1.81).
+    const selfB = deriveFleetNode(makeSelfInput({ name: 'Windows-B' }))
+    const remoteA = deriveFleetNode(makePairedRemote('host-a', 'Windows-A'))
+    const summaryOnB = deriveFleetSummary([selfB, remoteA], {
+      checkingAll: false,
+      batchActive: false,
+    })
+
+    const planOnB = deriveFleetRestartTaskPlan({
+      summary: summaryOnB,
+      batchActive: false,
+      hasActiveWork: false,
+      hasPriorTasks: false,
+      remainingAutoTriggerable: 0,
+    })
+    expect(planOnB).toEqual({
+      showSelfRestart: true,
+      remoteRestartHostIds: ['host-a'],
+      selfHoldHosts: [],
+      selfRestartBatchCompleted: false,
+    })
+  })
+
+  it('keeps local ready restart visible alongside remote ready restart when non-batch has other attention tasks and available nodes', () => {
+    const selfA = deriveFleetNode(makeSelfInput({ name: 'Windows-A' }))
+    const remoteB = deriveFleetNode(makePairedRemote('host-b', 'Windows-B'))
+    const summary = deriveFleetSummary([selfA, remoteB], {
+      checkingAll: false,
+      batchActive: false,
+    })
+
+    // With another attention task present (e.g. failed or old-daemon peer) and an available node,
+    // neither remote ready nor local ready is hidden behind the other.
+    expect(
+      deriveFleetRestartTaskPlan({
+        summary,
+        batchActive: false,
+        hasActiveWork: false,
+        hasPriorTasks: true,
+        remainingAutoTriggerable: 1,
+      }),
+    ).toEqual({
+      showSelfRestart: true,
+      remoteRestartHostIds: ['host-b'],
+      selfHoldHosts: [],
+      selfRestartBatchCompleted: false,
+    })
+
+    // When no attention tasks exist and other automatic downloads remain triggerable, defer
+    // individual restart cards so "Update all" remains the unified entry point.
+    expect(
+      deriveFleetRestartTaskPlan({
+        summary,
+        batchActive: false,
+        hasActiveWork: false,
+        hasPriorTasks: false,
+        remainingAutoTriggerable: 1,
+      }),
+    ).toEqual({
+      showSelfRestart: false,
+      remoteRestartHostIds: [],
+      selfHoldHosts: [],
+      selfRestartBatchCompleted: false,
+    })
+  })
+
+  it('holds local restart last during batch updates and names every blocking remote computer until settled', () => {
+    const selfInBatch = deriveFleetNode(makeSelfInput({ name: 'Windows-A', inBatch: true }))
+
+    // 1. Remote B downloading + Remote C restarting -> hold local and name both.
+    const remoteDownloading = deriveFleetNode(
+      makePairedRemote('host-b', 'Windows-B', {
+        inBatch: true,
+        status: makeStatus({
+          current: '0.1.80',
+          phase: 'downloading',
+          state: { kind: 'downloading', version: '0.1.81', percent: 45, manual: true },
+        }),
+      }),
+    )
+    const remoteRestarting = deriveFleetNode(
+      makePairedRemote('host-c', 'Linux-C', {
+        inBatch: true,
+        status: makeStatus({
+          current: '0.1.80',
+          phase: 'restarting',
+          state: { kind: 'ready', version: '0.1.81' },
+        }),
+      }),
+    )
+    const activeBatch = deriveFleetSummary([selfInBatch, remoteDownloading, remoteRestarting], {
+      checkingAll: false,
+      batchActive: true,
+    })
+    expect(activeBatch.shouldHoldSelfRestart).toBe(true)
+    expect(activeBatch.selfRestartHoldHosts).toEqual(['Windows-B', 'Linux-C'])
+    expect(activeBatch.overallPhase).toBe('running')
+    expect(
+      deriveFleetRestartTaskPlan({
+        summary: activeBatch,
+        batchActive: true,
+        hasActiveWork: true,
+        hasPriorTasks: false,
+        remainingAutoTriggerable: 0,
+      }),
+    ).toEqual({
+      showSelfRestart: false,
+      remoteRestartHostIds: [],
+      selfHoldHosts: ['Windows-B', 'Linux-C'],
+      selfRestartBatchCompleted: false,
+    })
+
+    // 2. Remote B ready inside the batch (e.g. downloadOnly or pending batch restart) ->
+    //    surface remote B restart while holding local and naming Windows-B without a running spinner.
+    const remoteReadyInBatch = deriveFleetNode(
+      makePairedRemote('host-b', 'Windows-B', { inBatch: true }),
+    )
+    const pendingRemoteBatch = deriveFleetSummary([selfInBatch, remoteReadyInBatch], {
+      checkingAll: false,
+      batchActive: true,
+    })
+    expect(pendingRemoteBatch.shouldHoldSelfRestart).toBe(true)
+    expect(pendingRemoteBatch.selfRestartHoldHosts).toEqual(['Windows-B'])
+    expect(pendingRemoteBatch.overallPhase).toBe('attention')
+    expect(
+      deriveFleetRestartTaskPlan({
+        summary: pendingRemoteBatch,
+        batchActive: true,
+        hasActiveWork: false,
+        hasPriorTasks: false,
+        remainingAutoTriggerable: 0,
+      }),
+    ).toEqual({
+      showSelfRestart: false,
+      remoteRestartHostIds: ['host-b'],
+      selfHoldHosts: ['Windows-B'],
+      selfRestartBatchCompleted: false,
+    })
+
+    // 3. Remote harness installing on Ubuntu-D (deduplicated against client blocking hosts).
+    const harnessHeldBatch = deriveFleetSummary([selfInBatch, remoteDownloading], {
+      checkingAll: false,
+      batchActive: true,
+      extraRemoteBlocking: true,
+      extraRemoteBlockingHosts: ['Windows-B', 'Ubuntu-D'],
+    })
+    expect(harnessHeldBatch.shouldHoldSelfRestart).toBe(true)
+    expect(harnessHeldBatch.selfRestartHoldHosts).toEqual(['Windows-B', 'Ubuntu-D'])
+
+    // 4. Remote B finishes updating -> hold clears and self restart becomes final batch step.
+    const remoteUpdated = deriveFleetNode(
+      makePairedRemote('host-b', 'Windows-B', {
+        inBatch: true,
+        currentVersion: '0.1.81',
+        completedFromVersion: '0.1.80',
+        completedToVersion: '0.1.81',
+        status: makeStatus({
+          current: '0.1.81',
+          updatedFrom: '0.1.80',
+          phase: 'idle',
+          state: { kind: 'idle', checkedAt: NOW },
+        }),
+      }),
+    )
+    const settledBatch = deriveFleetSummary([selfInBatch, remoteUpdated], {
+      checkingAll: false,
+      batchActive: true,
+    })
+    expect(settledBatch.shouldHoldSelfRestart).toBe(false)
+    expect(settledBatch.selfRestartHoldHosts).toEqual([])
+    expect(settledBatch.overallPhase).toBe('self_ready')
+    expect(
+      deriveFleetRestartTaskPlan({
+        summary: settledBatch,
+        batchActive: true,
+        hasActiveWork: false,
+        hasPriorTasks: false,
+        remainingAutoTriggerable: 0,
+      }),
+    ).toEqual({
+      showSelfRestart: true,
+      remoteRestartHostIds: [],
+      selfHoldHosts: [],
+      selfRestartBatchCompleted: true,
+    })
+
+    // 5. Remote B failed -> hold clears so user is not blocked from restarting locally, and
+    //    selfRestartBatchCompleted stays false because not all remote computers succeeded.
+    const remoteFailed = deriveFleetNode(
+      makePairedRemote('host-b', 'Windows-B', {
+        inBatch: true,
+        status: makeStatus({
+          current: '0.1.80',
+          phase: 'failed',
+          state: { kind: 'error', message: 'download failed', manual: true },
+        }),
+      }),
+    )
+    const failedRemoteBatch = deriveFleetSummary([selfInBatch, remoteFailed], {
+      checkingAll: false,
+      batchActive: true,
+    })
+    expect(failedRemoteBatch.shouldHoldSelfRestart).toBe(false)
+    expect(failedRemoteBatch.selfRestartHoldHosts).toEqual([])
+    expect(
+      deriveFleetRestartTaskPlan({
+        summary: failedRemoteBatch,
+        batchActive: true,
+        hasActiveWork: false,
+        hasPriorTasks: true,
+        remainingAutoTriggerable: 0,
+      }),
+    ).toEqual({
+      showSelfRestart: true,
+      remoteRestartHostIds: [],
+      selfHoldHosts: [],
+      selfRestartBatchCompleted: false,
+    })
   })
 })

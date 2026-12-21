@@ -6,6 +6,7 @@ import {
   type SessionSummary,
   type StillRunning,
 } from './agent-host'
+import type { RoutineView } from './routines'
 import { hasMultiHostHeadings, pinsUnderHostHeadings } from './sidebar-pins'
 import { hostGroupKey, noProjectGroupKey, SIDEBAR_PINNED_GROUP } from './sidebar-reveal'
 import type { TaskSummary } from './workflow'
@@ -47,11 +48,15 @@ export interface CollapsedSessionNode<
   }
 }
 
+/** Minimal routine fields needed for collapsed project folder status aggregation. */
+export type CollapsedRoutineSummary = Pick<RoutineView, 'activeRun' | 'unseen'>
+
 /** Structural sidebar row shape compatible with `SidebarRow` in the renderer store. */
 export type CollapsedSidebarRow<TNode extends CollapsedSessionNode = CollapsedSessionNode> =
   | { kind: 'session'; id: string; node: TNode }
   | { kind: 'task'; id: string; task: TaskSummary; origin?: TNode }
   | { kind: 'bot-work'; id: string; nodes: readonly TNode[] }
+  | { kind: 'routine'; id: string; routine: CollapsedRoutineSummary }
 
 export type CollapsedFolderIndicatorKind =
   'waiting' | 'running' | 'starting' | 'background' | 'failed' | 'interrupted' | 'unread'
@@ -207,6 +212,19 @@ export function classifyCollapsedFolderTask(
   return null
 }
 
+/** Classifies a single project-bound routine into its highest-priority collapsed folder bucket. */
+export function classifyCollapsedFolderRoutine(
+  routine: CollapsedRoutineSummary,
+): CollapsedFolderIndicatorKind | null {
+  const status = routine.activeRun?.status
+  if (status === 'waiting') return 'waiting'
+  if (status === 'running') return 'running'
+  if (status === 'starting') return 'starting'
+  if (routine.unseen.failed > 0) return 'failed'
+  if (routine.unseen.ended > 0) return 'unread'
+  return null
+}
+
 export interface CollectedCollapsedFolderStatus {
   kind: CollapsedFolderIndicatorKind
   counts: CollapsedFolderStatusCounts
@@ -221,14 +239,16 @@ export interface CollectedCollapsedFolderStatus {
 }
 
 /**
- * Collects non-archived session, sub-session, sub-agent, and workflow task status counts inside a
- * project folder. Returns null while its host is unreachable or when every item is idle.
+ * Collects non-archived session, sub-session, sub-agent, workflow task, and project routine status
+ * counts inside a project folder. Returns null while its host is unreachable or when every item is
+ * idle.
  */
 export function collectCollapsedFolderStatus(
   nodes: readonly CollapsedSessionNode[],
   options: {
     away?: boolean
     tasks?: readonly TaskSummary[]
+    routines?: readonly CollapsedRoutineSummary[]
   } = {},
 ): CollectedCollapsedFolderStatus | null {
   if (options.away) return null
@@ -246,10 +266,12 @@ export function collectCollapsedFolderStatus(
   let hasUnnamedBackground = false
   let hasConcurrentRunning = false
 
+  const seen = new Set<string>()
   const walk = (list: readonly CollapsedSessionNode[]) => {
     for (const node of list) {
       const { summary } = node
-      if (summary.archivedAt != null) continue
+      if (summary.archivedAt != null || seen.has(summary.id)) continue
+      seen.add(summary.id)
       const kind = classifyCollapsedFolderSession(node)
       if (kind) counts[kind]++
 
@@ -288,6 +310,11 @@ export function collectCollapsedFolderStatus(
 
   for (const task of options.tasks ?? []) {
     const kind = classifyCollapsedFolderTask(task)
+    if (kind) counts[kind]++
+  }
+
+  for (const routine of options.routines ?? []) {
+    const kind = classifyCollapsedFolderRoutine(routine)
     if (kind) counts[kind]++
   }
 
@@ -420,6 +447,9 @@ export function collectVisibleSidebarOrder<
       } else if (row.kind === 'bot-work') {
         // A Bot's folded row is no session of its own: its sessions show once it opens.
         if (open && expanded(row.id)) for (const node of row.nodes) pushTree(node, true)
+      } else if (row.kind === 'routine') {
+        // Project routine rows do not belong to session/task step navigation or range selection.
+        continue
       } else {
         push(row.id)
         if (open && sources.isTaskExpanded(row as Extract<TRow, { kind: 'task' }>)) {

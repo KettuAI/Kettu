@@ -89,7 +89,8 @@
     "copyCommand": "复制命令",
     "showAll": "显示全部",
     "showFullDiff": "显示完整差异",
-    "mcp": "{{server}}：{{tool}}"
+    "mcp": "{{server}}：{{tool}}",
+    "hookFailed": "Hook 失败"
   },
   "kettuTool": {
     "read_kettu_guide": "读取 Kettu 指南",
@@ -444,7 +445,7 @@
   "projectMcp": {
     "where": "来自项目的 .mcp.json；使用后它们在这台电脑上以你的权限运行。",
     "whereFiles": "来自项目的 {{files}}；使用后它们在这台电脑上以你的权限运行，在那之前这个会话照常工作，不用它们。",
-    "selfRun_one": "使用后 {{names}} 由 {{agent}} 自己运行，Kettu 看不到它的调用和工具变化。",
+    "selfRunSingle": "使用后 {{names}} 由 {{agent}} 自己运行，Kettu 看不到它的调用和工具变化。",
     "selfRun_other": "使用后 {{names}} 由 {{agent}} 自己运行，Kettu 看不到它们的调用和工具变化。",
     "everything": "这个项目会运行或改动的",
     "kind": {
@@ -1090,6 +1091,7 @@
     "notGranted": "未授权",
     "cwdOnlyHint": "{{agent}} 仅支持访问主工作目录（cwd），外部额外目录不会授予其沙箱。",
     "acpDependsHint": "外部额外目录授权取决于 {{agent}} 的 ACP 适配器是否声明支持。",
+    "outsideSessionHint": "当前会话位于 {{host}}（不在工作区「{{workspace}}」内）",
     "openIn": {
       "fileManagerAction": "在{{name}}中打开",
       "appAction": "在 {{name}} 中打开",
@@ -1268,8 +1270,16 @@
     "noProject": "无项目",
     "searchProjects": "搜索项目…",
     "searchProjectsLabel": "搜索项目",
+    "searchProjectsOrBots": "搜索项目或 Bot…",
+    "searchProjectsOrBotsLabel": "搜索项目或 Bot",
+    "botsGroup": "Bot",
+    "moreBots": "更多 Bot…",
+    "botTarget": "Bot：{{name}}",
+    "botOnHost": "Bot：{{host}} 上的 {{name}}",
+    "pinned": "已置顶",
     "recent": "最近",
     "noMatchingProjects": "没有匹配的项目",
+    "noMatchingTargets": "没有匹配的项目或 Bot",
     "greeting": {
       "hello": {
         "morning": "早上好",
@@ -1740,7 +1750,16 @@
     "plannedWithLimit": "将在 {{time}} 限额重置后自动继续 · {{limit}}限额",
     "off": "不会自动继续",
     "cancel": "取消自动继续",
-    "cancelFailed": "没能取消自动继续"
+    "cancelFailed": "没能取消自动继续",
+    "coldCacheTitle": "预计 {{time}} 限额重置，但不会自动继续",
+    "coldCacheTitleWithLimit": "预计 {{time}} 限额重置 · {{limit}}限额，但不会自动继续",
+    "coldCacheTitleReset": "限额已过重置时间，未自动继续",
+    "coldCacheTitleResetWithLimit": "{{limit}}限额已过重置时间，未自动继续",
+    "coldCacheTitleNoTime": "已暂停自动继续（提示词缓存将过期）",
+    "coldCacheDetail": "当前上下文约 {{tokens}} tokens，届时提示词缓存已过期，将跳过自动继续以避免高额冷缓存重写。可在重置后手动继续，或现在切换智能体、压缩上下文、开启新会话。",
+    "coldCacheDetailNoTokens": "当前上下文较大，届时提示词缓存已过期，将跳过自动继续以避免高额冷缓存重写。可在重置后手动继续，或现在切换智能体、压缩上下文、开启新会话。",
+    "coldCacheDetailReset": "当前上下文约 {{tokens}} tokens，等待期间提示词缓存已过期，已跳过自动继续以避免高额冷缓存重写。现在可手动继续，或切换智能体、压缩上下文、开启新会话。",
+    "coldCacheDetailResetNoTokens": "当前上下文较大，等待期间提示词缓存已过期，已跳过自动继续以避免高额冷缓存重写。现在可手动继续，或切换智能体、压缩上下文、开启新会话。"
   },
   "protocolConversion": {
     "useAnotherProvider": "换一个 API"
@@ -2072,6 +2091,7 @@
     "keepPlanning": "继续计划，告诉 {{agent}} 要改什么…",
     "sendNote": "发送意见",
     "keepPlanningButton": "继续计划",
+    "stop": "停止",
     "startBuilding": "开始构建",
     "implement": "实施",
     "approved": "计划已批准",
@@ -2133,7 +2153,8 @@
       "output": "输出",
       "content": "内容",
       "result": "结果",
-      "changes": "更改"
+      "changes": "更改",
+      "details": "详情"
     },
     "exitCode": "退出码 {{code}}",
     "earlierLines_other": "前面 {{count}} 行",
@@ -2161,6 +2182,9 @@
     "local": "本地",
     "new": "新工作树",
     "newTrigger": "工作树 · <name>{{branch}}</name>",
+    "existingTrigger": "工作树 · <name>{{branch}}</name>",
+    "existingBadge": "当前工作树",
+    "existingHint": "新会话将与已有会话共用这个工作树，可以自由选择任意智能体和模型。",
     "newMultiTrigger_other": "新工作树 · {{count}} 个仓库",
     "reposHeading": "工作树仓库",
     "reposCount": "{{selected}} / {{total}}",
@@ -2185,6 +2209,7 @@
     "useNewWorktree": "改用新工作树",
     "showLog": "查看日志",
     "localRunningWarning_other": "此文件夹有 {{count}} 个会话正在运行，切换分支会改动它们的文件。",
+    "folderRunningWarning_other": "此文件夹有 {{count}} 个会话正在运行，同时运行会改动同一批文件。",
     "basedOn": "基于",
     "auto": "自动",
     "autoHint": "按你的消息起名",
@@ -2510,11 +2535,8 @@
       "hideDetails": "收起"
     },
     "delivery": {
-      "done_one": "需求完成 · {{count}} 步 · {{time}}",
       "done_other": "需求完成 · {{count}} 步 · {{time}}",
-      "dropped_one": "需求结束：不值得做 · {{count}} 步 · {{time}}",
       "dropped_other": "需求结束：不值得做 · {{count}} 步 · {{time}}",
-      "cancelled_one": "需求已取消 · {{count}} 步 · {{time}}",
       "cancelled_other": "需求已取消 · {{count}} 步 · {{time}}",
       "openTask": "打开需求",
       "written": "这个工作流是 {{agent}} 为这次需求写的，已经跑通：",

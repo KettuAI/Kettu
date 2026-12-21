@@ -1,5 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ConversationHit, SearchIndexing } from '@shared/agent-host'
+import {
+  HostSearchController,
+  isHostSearchResultsStale,
+  projectHostSearchSnapshot,
+  type HostSearchFailure,
+} from '@shared/global-search'
 import { longEnough, queryWords } from '@shared/search-fold'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { awayHosts, otherHosts, useHostsStore } from '@renderer/stores/hosts'
@@ -15,6 +21,8 @@ const WAITING_MS = 1_500
 export interface ConversationHits {
   /** The latest answers; those of the query before stay until a host answers the new one. */
   hits: ConversationHit[]
+  /** Retained `hits` do not yet belong to the active query/filter context. */
+  stale: boolean
   /** The query is too short to ask for. */
   short: boolean
   /** Some host has not answered the query yet. */
@@ -25,22 +33,12 @@ export interface ConversationHits {
   waiting: (string | null)[]
   /** How far the hosts' indexes are, summed, while any is being built; null when none is. */
   indexing: SearchIndexing | null
-  /** Why the hosts that failed could not answer; empty when none did. */
-  failures: string[]
+  /** Structured per-host failures for the current search round; empty when none failed. */
+  failures: HostSearchFailure[]
   /** The names of the hosts that were offline, so not asked. */
   away: string[]
   retry: () => void
 }
-
-interface Answers {
-  /** The request they answer. */
-  key: string
-  byHost: Record<string, ConversationHit[]>
-  failed: Record<string, string>
-  building: Record<string, SearchIndexing>
-}
-
-const NO_ANSWERS: Answers = { key: '', byHost: {}, failed: {}, building: {} }
 
 /** The hosts the window shows that can be asked now, and the names of those that are offline. */
 function planHosts(): { hosts: (string | null)[]; away: string[] } {
@@ -57,87 +55,72 @@ function planHosts(): { hosts: (string | null)[]; away: string[] } {
 
 /**
  * What was said in the sessions of the hosts the window shows, found by each host as the query
- * rests. A host's answer shows as it comes, and one that comes after the query changed is dropped.
+ * rests. Each search round gets a unique monotonic ID so clearing and re-entering the same query
+ * never reuses a previous error, and retrying only re-queries hosts that failed.
  */
 export function useConversationHits(query: string, includeArchived = false): ConversationHits {
   const words = useMemo(() => queryWords(query.trim()), [query])
   const ready = longEnough(words)
   const text = words.join(' ')
-  const [rested, setRested] = useState('')
-  const [attempt, setAttempt] = useState(0)
-  const [answers, setAnswers] = useState<Answers>(NO_ANSWERS)
-  // The request a slow or long wait was timed out for.
-  const [slowFor, setSlowFor] = useState<string | null>(null)
-  const [waitingFor, setWaitingFor] = useState<string | null>(null)
+  const contextKey = `${includeArchived ? '1' : '0'}:${text}`
+
+  const [controller] = useState(
+    () =>
+      new HostSearchController<ConversationHit[], SearchIndexing>({
+        slowMs: SLOW_MS,
+        waitingMs: WAITING_MS,
+      }),
+  )
+  const prevRef = useRef({ active: false, text: '' })
 
   useEffect(() => {
-    if (!ready) return
-    const timer = setTimeout(() => setRested(text), DEBOUNCE_MS)
-    return () => clearTimeout(timer)
-  }, [ready, text])
-
-  const key = ready && rested === text ? `${attempt}:${includeArchived ? '1' : '0'}:${text}` : null
-  const plan = useMemo(() => (key === null ? null : planHosts()), [key])
-
-  useEffect(() => {
-    if (key === null || plan === null) return
-    let live = true
-    const answer = (update: (current: Answers) => Answers): void => {
-      // The first answer to a request replaces what the one before had shown.
-      if (live)
-        setAnswers((current) => update(current.key === key ? current : { ...NO_ANSWERS, key }))
-    }
+    const prev = prevRef.current
+    const debounceMs = ready && prev.active && prev.text === text ? 0 : DEBOUNCE_MS
+    prevRef.current = { active: ready, text: ready ? text : '' }
     const params = includeArchived ? { query: text, includeArchived: true } : { query: text }
-    for (const hostId of plan.hosts) {
-      const from = hostId ?? ''
-      hostAt(hostId, 'sessions.search', params).then(
-        ({ hits, indexing }) =>
-          answer((current) => ({
-            ...current,
-            byHost: { ...current.byHost, [from]: hits },
-            building: indexing ? { ...current.building, [from]: indexing } : current.building,
-          })),
-        (error: unknown) =>
-          answer((current) => ({
-            ...current,
-            failed: { ...current.failed, [from]: errorMessage(error) },
-          })),
-      )
-    }
-    const slow = setTimeout(() => setSlowFor(key), SLOW_MS)
-    const waiting = setTimeout(() => setWaitingFor(key), WAITING_MS)
-    return () => {
-      live = false
-      clearTimeout(slow)
-      clearTimeout(waiting)
-    }
-  }, [key, plan, text, includeArchived])
+    controller.sync({
+      active: ready,
+      contextKey,
+      debounceMs,
+      planHosts,
+      fetchHost: (hostId) =>
+        hostAt(hostId, 'sessions.search', params).then(({ hits, indexing }) => ({
+          result: hits,
+          ...(indexing ? { meta: indexing } : {}),
+        })),
+      formatError: errorMessage,
+    })
+  }, [controller, ready, text, includeArchived, contextKey])
 
-  const retry = useCallback(() => setAttempt((count) => count + 1), [])
-  const fresh = answers.key === key ? answers : NO_ANSWERS
-  const answered = new Set([...Object.keys(fresh.byHost), ...Object.keys(fresh.failed)])
-  const searching = ready && (plan === null || answered.size < plan.hosts.length)
-  const hits = useMemo(() => Object.values(answers.byHost).flat(), [answers.byHost])
-  const building = Object.values(answers.building)
+  useEffect(
+    () => () => {
+      prevRef.current = { active: false, text: '' }
+      controller.stop()
+    },
+    [controller],
+  )
+
+  const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
+  const view = projectHostSearchSnapshot(snapshot, { active: ready, contextKey })
+  const hits = useMemo(() => view.results.flat(), [view.results])
+  const indexing = useMemo<SearchIndexing | null>(() => {
+    if (!ready || view.meta.length === 0) return null
+    return {
+      done: view.meta.reduce((sum, item) => sum + item.done, 0),
+      total: view.meta.reduce((sum, item) => sum + item.total, 0),
+    }
+  }, [ready, view.meta])
+
   return {
-    // Kept while the next query waits to be asked or answered, not once it is too short.
     hits: ready ? hits : [],
+    stale: isHostSearchResultsStale(view),
     short: query.trim() !== '' && !ready,
-    searching,
-    slow: searching && slowFor === key,
-    waiting:
-      searching && key !== null && waitingFor === key
-        ? (plan?.hosts ?? []).filter((hostId) => !answered.has(hostId ?? ''))
-        : [],
-    indexing:
-      ready && building.length > 0
-        ? {
-            done: building.reduce((sum, item) => sum + item.done, 0),
-            total: building.reduce((sum, item) => sum + item.total, 0),
-          }
-        : null,
-    failures: key === null ? [] : Object.values(fresh.failed),
-    away: plan?.away ?? [],
-    retry,
+    searching: view.searching,
+    slow: view.slow,
+    waiting: view.waiting,
+    indexing,
+    failures: view.failures,
+    away: view.away,
+    retry: controller.retry,
   }
 }

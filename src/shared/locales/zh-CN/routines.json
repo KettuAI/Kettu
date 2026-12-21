@@ -102,19 +102,15 @@
     "never": "尚未运行",
     "nextAtRich": "{{when}} · <away>{{away}}</away>",
     "nextLabelRich": "下次：{{when}} · <away>{{away}}</away>",
-    "unseenResult_one": "{{count}} 条新结果",
     "unseenResult_other": "{{count}} 条新结果",
-    "unseenFailed_one": "{{count}} 次失败",
     "unseenFailed_other": "{{count}} 次失败",
     "onHost": "{{host}} · {{line}}",
     "missingBot": "已删除的 Bot"
   },
   "signal": {
     "name": "定时任务，{{signal}}",
-    "waiting_one": "{{count}} 个运行在等待批准",
     "waiting_other": "{{count}} 个运行在等待批准",
     "failed": "一个运行失败",
-    "running_one": "{{count}} 个定时任务运行中",
     "running_other": "{{count}} 个定时任务运行中",
     "withRunning": "{{signal}}，{{running}}",
     "unread": "一个运行已结束"
@@ -173,7 +169,7 @@
     "weeklySaturday": "每周六 {{time}}",
     "once": "{{date}} {{time}}，仅一次",
     "everyMinutes": "每 {{count}} 分钟，从 {{time}} 起算",
-    "everyHours_one": "每小时，从 {{time}} 起算",
+    "everyHour": "每小时，从 {{time}} 起算",
     "everyHours_other": "每 {{count}} 小时，从 {{time}} 起算",
     "cron": "Cron {{expression}}",
     "kind": {
@@ -220,6 +216,8 @@
       "empty": "{{field}}：至少选择一天。"
     },
     "unvalid": "未保存。定时任务仍按上一个有效计划运行：{{schedule}}",
+    "remoteChanged": "已在其他设备更新",
+    "remoteChangedDetail": "当前已保存的计划为：{{schedule}}。你尚未保存的修改已保留。",
     "runs": "运行",
     "runsOnce": "只运行一次",
     "dstNote": "夏令时调整时钟时，运行会顺延一小时，但不会被跳过。",
@@ -256,9 +254,7 @@
     "collapsePrompt": "收起",
     "promptMarkdownHint": "支持 Markdown 格式",
     "promptEditHint": "{{mod}}↵ 完成 · Esc 取消",
-    "promptLines_one": "{{count}} 行",
     "promptLines_other": "{{count}} 行",
-    "promptChars_one": "{{formatted}} 字",
     "promptChars_other": "{{formatted}} 字",
     "promptStats": "{{lines}} · {{chars}}",
     "project": "项目",
@@ -275,7 +271,6 @@
     "keptRuns": "保留的运行会话",
     "keptRunsDescription": "更早的运行会话会被移除，结果仍留在运行记录里。",
     "keptRunsOption": "最近 {{count}} 次",
-    "keptConfirm_one": "只保留最近 {{count}} 次；这些运行的结果仍留在运行记录里。",
     "keptConfirm_other": "只保留最近 {{count}} 次；这些运行的结果仍留在运行记录里。",
     "keptConfirmAction": "移除",
     "schedule": "计划",
@@ -301,12 +296,10 @@
     "deleted": "这个定时任务已被删除。",
     "backToRoutines": "返回定时任务",
     "deleteTitle": "删除定时任务「{{name}}」？",
-    "deleteWithSessions_one": "定时计划和它保留的 {{count}} 个运行会话会一起删掉。",
     "deleteWithSessions_other": "定时计划和它保留的 {{count}} 个运行会话会一起删掉。",
     "deleteNoSessions": "定时计划会删掉，不再按计划运行。",
     "deleteConfirm": "删除",
     "deleteFailed": "无法删除定时任务：{{error}}",
-    "keptConfirmTitle_one": "移除 {{count}} 个更早的运行会话？",
     "keptConfirmTitle_other": "移除 {{count}} 个更早的运行会话？"
   },
   "runsHint": {
@@ -354,6 +347,13 @@
       "description": "直接指定运行会话使用的权限档位（覆盖上方范围）；默认遵循上方权限范围。",
       "botLockedDescription": "该定时任务已指派给 Bot，会话权限模式将锁定为遵循 Bot 的权限范围上限。",
       "botLockedLabel": "由已绑定 Bot 接管",
+      "botFullDescription": "受该 Bot 在当前目标上的授权上限约束；当前目标最高允许「完全访问」。",
+      "botCappedDescription": "受该 Bot 在当前目标上的授权上限约束，当前目标最高可选「{{max}}」。",
+      "botNoGrantDescription": "该 Bot 尚未获得当前目标授权；请先在授权中放行该目标，或切换至 Bot 工作区。",
+      "botNoGrantLabel": "目标未授权",
+      "botOptionExceedsGrant": "超出该 Bot 在当前目标的授权上限",
+      "botCappedNotice": "当前配置为「{{configured}}」，受该 Bot 在目标上的授权上限约束，实际运行时将封顶为「{{effective}}」。",
+      "botNoGrantNotice": "当前配置为「{{configured}}」，但该 Bot 尚未获得当前目标的访问授权。",
       "followScope": "遵循上方权限范围",
       "followScopeDesc": "默认 · 由上方 3 档与联网开关控制",
       "ask": "每次询问",
@@ -386,7 +386,6 @@
   },
   "limit": {
     "minutes": "{{count}} 分钟",
-    "hours_one": "{{count}} 小时",
     "hours_other": "{{count}} 小时"
   },
   "trigger": {

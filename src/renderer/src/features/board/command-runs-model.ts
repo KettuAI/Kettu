@@ -11,6 +11,7 @@ import {
   type ThreadState,
   type ToolEntry,
 } from '@shared/thread'
+import { isMcpToolDisplay, parseJsonToolInput } from '@shared/mcp-call'
 import { toolLabel } from '@renderer/features/session/entries/helpers'
 import { ansiRuns, extractCommandContent, exitOf } from '@renderer/features/session/entries/shell'
 import { toolTime } from '@renderer/features/session/tool-times'
@@ -104,7 +105,13 @@ function extractCommandFromTool(entry: ToolEntry, projectPath: string): string |
   if (label.kind === 'command' && label.target !== null && label.target.trim() !== '') {
     return label.target
   }
-  if (entry.toolKind === 'execute' && entry.rawInput && entry.rawInput.trim() !== '') {
+  if (
+    entry.toolKind === 'execute' &&
+    !isMcpToolDisplay(entry) &&
+    entry.rawInput &&
+    entry.rawInput.trim() !== '' &&
+    parseJsonToolInput(entry.rawInput) === null
+  ) {
     return entry.rawInput.trim()
   }
   return null

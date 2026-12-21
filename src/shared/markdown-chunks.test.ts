@@ -3,6 +3,7 @@ import {
   MARKDOWN_CHUNK_CONTAIN_ATTR,
   MARKDOWN_CHUNK_LAST_ATTR,
   MARKDOWN_DISPLAY_MATH_ATTR,
+  resolveMarkdownContainCutoff,
   syncMarkdownChunkAttributes,
   type MarkdownChunkElement,
 } from './markdown-chunks'
@@ -89,5 +90,22 @@ describe('syncMarkdownChunkAttributes', () => {
     syncMarkdownChunkAttributes(chunks.slice(0, 1), 0)
     expect(chunks[0]!.hasAttribute(MARKDOWN_CHUNK_CONTAIN_ATTR)).toBe(false)
     expect(chunks[0]!.hasAttribute(MARKDOWN_CHUNK_LAST_ATTR)).toBe(true)
+  })
+})
+
+describe('resolveMarkdownContainCutoff', () => {
+  it('keeps streaming tails uncontained until at least four chunks exist', () => {
+    expect(resolveMarkdownContainCutoff(0, true)).toBe(0)
+    expect(resolveMarkdownContainCutoff(1, true)).toBe(0)
+    expect(resolveMarkdownContainCutoff(3, true)).toBe(0)
+    expect(resolveMarkdownContainCutoff(4, true)).toBe(2)
+    expect(resolveMarkdownContainCutoff(7, true)).toBe(5)
+  })
+
+  it('contains all chunks of settled multi-chunk markdown', () => {
+    expect(resolveMarkdownContainCutoff(0, false)).toBe(0)
+    expect(resolveMarkdownContainCutoff(1, false)).toBe(0)
+    expect(resolveMarkdownContainCutoff(2, false)).toBe(2)
+    expect(resolveMarkdownContainCutoff(12, false)).toBe(12)
   })
 })
