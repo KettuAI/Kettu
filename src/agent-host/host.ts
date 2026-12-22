@@ -4860,6 +4860,7 @@ export class AgentHost {
         const role = await this.roles.get(ref)
         return role ? { name: role.title, suggests: role.suggests } : null
       },
+      roles: () => this.roles.list(),
       optionsOf: (pick) => optionsOfPick(this.agentOptions.get(pick.agentId), pick),
       pickOf: (agentId, values) => pickOfOptions(this.agentOptions.get(agentId), agentId, values),
       sourceAgent: (sessionId) => this.sessions.sessionAgent(sessionId),
@@ -12318,6 +12319,7 @@ export class AgentHost {
         )
         return [...ids].flatMap((id) => (sessions.has(id) ? [sessions.summary(id)] : []))
       },
+      'tasks.checkRoles': (params) => this.tasks.checkRoles(params),
       'tasks.start': ({ from, ...params }) => this.tasks.start(params, from),
       'tasks.review': ({ taskId, roundId, approve, note }) =>
         this.tasks.review(taskId, roundId, approve, note ?? null),
