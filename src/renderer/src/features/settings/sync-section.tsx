@@ -57,6 +57,7 @@ export function SyncMasterStatusRow() {
   const actionError = useConfigSyncStore((s) => s.actionError)
   const syncNow = useConfigSyncStore((s) => s.syncNow)
   const setEnabled = useConfigSyncStore((s) => s.setEnabled)
+  const openKey = useSyncDialogStore((s) => s.openKey)
   const now = useNow()
 
   if (!state) return null
@@ -75,9 +76,12 @@ export function SyncMasterStatusRow() {
 
   const rowView = resolveSyncMasterStatusRowView(state, { busy })
   const dotTone = rowView.dotTone === 'muted' ? undefined : rowView.dotTone
+  const keyMismatch = rowView.headline === 'error' && state.errorCode === 'key_mismatch'
   const statusHeadline =
     rowView.headline === 'error'
-      ? t('sync.status.error', { message: state.error ?? '' })
+      ? keyMismatch
+        ? t('sync.status.keyMismatch')
+        : t('sync.status.error', { message: state.error ?? '' })
       : rowView.headline === 'generation_mismatch'
         ? t('sync.status.generationMismatch')
         : rowView.headline === 'syncing'
@@ -118,6 +122,16 @@ export function SyncMasterStatusRow() {
       <span className="ui-sg-control">
         <ControlError error={actionError} />
         <span className="ks-inline-actions">
+          {keyMismatch && (
+            <SetButton
+              variant="primary"
+              size="sm"
+              icon={<Icon icon={Key01Icon} size={14} />}
+              onClick={() => (isWeb ? openKey('handoff', 'receive') : openKey('restore'))}
+            >
+              {t('sync.status.replaceKey')}
+            </SetButton>
+          )}
           {rowView.syncNowDisabledReason === 'paused' ? (
             <Tooltip>
               {/* A disabled button receives no pointer events, so a wrapper holds the tooltip. */}

@@ -19,6 +19,7 @@ import {
   type ConfigSyncDomain,
   type PendingExecutableApproval,
   type SyncBackupSnapshot,
+  type SyncErrorCode,
   type SyncConflictCopy,
   type SyncedRemoteBotBackup,
   type SyncOptionalDomains,
@@ -44,6 +45,7 @@ import {
   encryptSyncJson,
   generateMasterKey,
   masterKeyFingerprint,
+  SyncCryptoError,
   type SyncKeyStore,
 } from './crypto'
 import { ExecutableApprovalGate, inspectExecutableCandidate } from './gate'
@@ -65,6 +67,7 @@ import {
   assertSafeSecretsVaultItem,
   exportPortableWorkspace,
   extractPortableSettings,
+  isClearedSetting,
   prepareBotPersonaForApply,
   prepareRoutineForApply,
   sanitizeOwnRelay,
@@ -894,6 +897,7 @@ export class ConfigSyncManager {
   private cursorResetVersion = 0
   private runState: SyncStateKind = 'idle'
   private lastError: string | null = null
+  private lastErrorCode: SyncErrorCode | null = null
   private keyInitialized = false
   private localHostId: string | null = null
   private peerUnsubscribe: (() => void) | null = null
@@ -1545,6 +1549,7 @@ export class ConfigSyncManager {
       enabledDomains: [...this.enabledDomains],
       optionalDomains: { ...this.optionalDomains },
       error: this.lastError ?? backupError,
+      ...(this.lastErrorCode ? { errorCode: this.lastErrorCode } : {}),
     }
   }
 
@@ -2065,6 +2070,7 @@ export class ConfigSyncManager {
     this.hydrateEncryptedSecretState(masterKey)
     this.runState = 'syncing'
     this.lastError = null
+    this.lastErrorCode = null
     let reachedPushPhase = false
 
     // Stage all pull/reconcile mutations on a draft snapshot until backup & local apply succeed so
@@ -2349,7 +2355,16 @@ export class ConfigSyncManager {
             revision: 0,
             fields: {},
           }
-          const mergeRes = mergeScalarFields(localGroup.fields, payload.fields, draftState.lamport)
+          const mergeRes = mergeScalarFields(
+            this.withUnsyncedSettingsKept(
+              localGroup,
+              localGroup.fields,
+              payload.fields,
+              draftState.lamport,
+            ),
+            payload.fields,
+            draftState.lamport,
+          )
           draftState.lamport = Math.max(draftState.lamport, mergeRes.nextLamport)
           const needsPush =
             computeSyncChecksum(mergeRes.merged) !== computeSyncChecksum(payload.fields)
@@ -2362,7 +2377,9 @@ export class ConfigSyncManager {
           }
           for (const key of mergeRes.changedKeys) {
             const rec = mergeRes.merged[key]
-            if (rec && !rec.deleted) {
+            // A setting this device never synced keeps its value when the cloud's was cleared.
+            const unsyncedHere = !localGroup.fields[key] && isClearedSetting(key, rec?.value)
+            if (rec && !rec.deleted && !unsyncedHere) {
               applyBatch.settings[key] = structuredClone(rec.value)
             }
           }
@@ -3324,6 +3341,9 @@ export class ConfigSyncManager {
       }
       this.runState = 'error'
       this.lastError = error instanceof Error ? error.message : String(error)
+      if (error instanceof SyncCryptoError && error.code === 'decrypt_failed') {
+        this.lastErrorCode = 'key_mismatch'
+      }
       return {
         status: 'error',
         vaultGeneration: this.state.vaultGeneration,
@@ -3363,6 +3383,8 @@ export class ConfigSyncManager {
       for (const [fieldKey, val] of Object.entries(fields)) {
         if (stateGroup.pendingApplyFields?.[fieldKey]) continue
         const existing = stateGroup.fields[fieldKey]
+        // Never set as far as sync knows, so nothing was cleared.
+        if ((!existing || existing.deleted) && isClearedSetting(fieldKey, val)) continue
         const nextChecksum = computeSyncChecksum(val)
         const prevChecksum =
           existing && !existing.deleted ? computeSyncChecksum(existing.value) : null
@@ -3396,6 +3418,27 @@ export class ConfigSyncManager {
       }
     }
     return dirtyGroups
+  }
+
+  /**
+   * The local fields for a merge, in which a value of a group that never synced outranks the mark
+   * of a cleared setting: a deletion never takes along what the cloud did not have.
+   */
+  private withUnsyncedSettingsKept(
+    group: PersistedSettingsGroupState,
+    local: ScalarFieldMap,
+    remote: ScalarFieldMap,
+    lamport: number,
+  ): ScalarFieldMap {
+    if (group.etag !== null || group.revision > 0) return local
+    const kept: ScalarFieldMap = { ...local }
+    for (const [key, remoteRec] of Object.entries(remote)) {
+      const localRec = local[key]
+      if (!isClearedSetting(key, remoteRec.value)) continue
+      if (!localRec || localRec.deleted || isClearedSetting(key, localRec.value)) continue
+      kept[key] = { ...localRec, lamport: Math.max(lamport, remoteRec.lamport) + 1 }
+    }
+    return kept
   }
 
   private reconcileLocalCollections(
@@ -3917,12 +3960,16 @@ export class ConfigSyncManager {
           resolvedWithoutReplay.push({ groupId, fieldKey, record: pendingRec })
           continue
         }
-        const hasLocal = Object.hasOwn(exportedLocal.settings, fieldKey)
+        const appliedRec = group.fields[fieldKey]
+        // Never set here is no edit: only clearing a value that was applied is one.
+        const hasLocal =
+          Object.hasOwn(exportedLocal.settings, fieldKey) &&
+          (appliedRec !== undefined ||
+            !isClearedSetting(fieldKey, exportedLocal.settings[fieldKey]))
         const localChecksum = hasLocal
           ? computeSyncChecksum(exportedLocal.settings[fieldKey])
           : null
         const pendingChecksum = computeSyncChecksum(pendingRec.value)
-        const appliedRec = group.fields[fieldKey]
         const appliedChecksum =
           appliedRec && !appliedRec.deleted ? computeSyncChecksum(appliedRec.value) : null
 
@@ -4116,11 +4163,10 @@ export class ConfigSyncManager {
             nextAppliedFields[fieldKey] = structuredClone(mergedRec)
             continue
           }
-          const alreadyMatchesApplied = Boolean(
-            appliedRec &&
-            !appliedRec.deleted &&
-            computeSyncChecksum(appliedRec.value) === computeSyncChecksum(mergedRec.value),
-          )
+          const alreadyMatchesApplied = appliedRec
+            ? !appliedRec.deleted &&
+              computeSyncChecksum(appliedRec.value) === computeSyncChecksum(mergedRec.value)
+            : isClearedSetting(fieldKey, mergedRec.value)
           if (alreadyMatchesApplied) {
             nextAppliedFields[fieldKey] = structuredClone(mergedRec)
           } else {
@@ -4196,7 +4242,16 @@ export class ConfigSyncManager {
         ) {
           return { status: 'skipped' }
         }
-        const merged = mergeScalarFields(workingGroup.fields, remotePayload.fields, workingLamport)
+        const merged = mergeScalarFields(
+          this.withUnsyncedSettingsKept(
+            group,
+            workingGroup.fields,
+            remotePayload.fields,
+            workingLamport,
+          ),
+          remotePayload.fields,
+          workingLamport,
+        )
         workingLamport = Math.max(workingLamport, merged.nextLamport)
         workingGroup.fields = merged.merged
         workingGroup.etag = latest.etag

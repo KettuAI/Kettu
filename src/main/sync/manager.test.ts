@@ -5875,6 +5875,182 @@ describe('ConfigSyncManager untouched defaults never beat real edits (#8679)', (
   })
 })
 
+describe('ConfigSyncManager syncs cleared settings (#9067)', () => {
+  const FONT = 'terminal.fontFamily'
+
+  async function setup() {
+    const vault = new FakeSyncVaultServer('kettu-cloud')
+    let clock = 1_709_000_000_000
+    const makeDevice = async (deviceId: string, settings: Record<string, unknown>) => {
+      const adapter = new InMemoryHostAdapter()
+      adapter.settings = settings
+      const dataDir = await makeTempDir(`kettu-sync-9067-${deviceId}-`)
+      const keyStore = new InMemorySyncKeyStore()
+      const start = () =>
+        new ConfigSyncManager({
+          accountId: 'acc-9067',
+          deviceId,
+          dataDir,
+          keyStore,
+          backend: vault,
+          adapter,
+          enabledDomains: ['settings'],
+          now: () => (clock += 100),
+        })
+      const device = {
+        adapter,
+        manager: start(),
+        statePath: join(dataDir, 'state.json'),
+        restart: () => (device.manager = start()),
+        terminal: () => adapter.settings.terminal as Record<string, unknown>,
+        // Like the settings store, which drops the key when it is given null.
+        font: () => device.terminal().fontFamily ?? undefined,
+        sync: async () => {
+          const result = await device.manager.sync()
+          expect(result.error).toBeUndefined()
+          expect(result.status).toBe('ok')
+          return result
+        },
+      }
+      return device
+    }
+    const terminal = (fontFamily?: string) => ({
+      terminal: { fontSize: 12, ...(fontFamily ? { fontFamily } : {}) },
+    })
+    const pairKey = async (
+      from: Awaited<ReturnType<typeof makeDevice>>,
+      to: Awaited<ReturnType<typeof makeDevice>>,
+      deviceId: string,
+    ) => to.manager.acceptKeyHandoff(await from.manager.createKeyHandoff(deviceId))
+    return { vault, makeDevice, terminal, pairKey }
+  }
+
+  async function syncedPair(font?: string) {
+    const { makeDevice, terminal, pairKey, vault } = await setup()
+    const a = await makeDevice('dev_a', { ...terminal(font), general: { defaultAgent: 'codex' } })
+    const b = await makeDevice('dev_b', { ...terminal(), general: { defaultAgent: 'codex' } })
+    await a.manager.initializeNewKey()
+    await a.sync()
+    await pairKey(a, b, 'dev_b')
+    await b.sync()
+    await a.sync()
+    expect(b.font()).toBe(font)
+    return { a, b, vault, makeDevice, terminal, pairKey }
+  }
+
+  it('clears the setting on the other device, and takes it again once it is set', async () => {
+    const { a, b } = await syncedPair('Menlo')
+    delete a.terminal().fontFamily
+    expect((await a.sync()).pushed).toBe(1)
+    await b.sync()
+    expect(b.font()).toBeUndefined()
+    expect((await b.sync()).pushed).toBe(0)
+    expect((await a.sync()).pushed).toBe(0)
+
+    b.terminal().fontFamily = 'Fira Code'
+    await b.sync()
+    await a.sync()
+    expect(a.font()).toBe('Fira Code')
+    expect(b.font()).toBe('Fira Code')
+  })
+
+  it('marks nothing as cleared for a setting that was never set', async () => {
+    const { a, b } = await syncedPair()
+    await a.sync()
+    await b.sync()
+    for (const device of [a, b]) {
+      expect(await readFile(device.statePath, 'utf8')).not.toContain(FONT)
+    }
+  })
+
+  it('leaves the other device alone when the value only makes sense here', async () => {
+    const { a, b } = await syncedPair('Menlo')
+    a.adapter.settings.general = { defaultAgent: 'codex~work' }
+    expect((await a.sync()).pushed).toBe(0)
+    await b.sync()
+    expect(b.adapter.settings.general).toEqual({ defaultAgent: 'codex' })
+    expect(a.adapter.settings.general).toEqual({ defaultAgent: 'codex~work' })
+  })
+
+  it('keeps settings of a newer version that this one does not know', async () => {
+    const { a } = await syncedPair('Menlo')
+    const state = JSON.parse(await readFile(a.statePath, 'utf8'))
+    const unknown = { value: 'x', lamport: 1, updatedAt: 1, deviceId: 'dev_new' }
+    state.settingsGroups.terminal.fields['terminal.fromTheFuture'] = unknown
+    await writeFile(a.statePath, JSON.stringify(state))
+    a.restart()
+    delete a.terminal().fontFamily
+    await a.sync()
+    const after = JSON.parse(await readFile(a.statePath, 'utf8'))
+    expect(after.settingsGroups.terminal.fields['terminal.fromTheFuture']).toEqual(unknown)
+    expect(after.settingsGroups.terminal.fields[FONT].value).toBeNull()
+  })
+
+  it('applies a waiting value instead of taking its absence for a clear', async () => {
+    const { a, b } = await syncedPair('Menlo')
+    const state = JSON.parse(await readFile(b.statePath, 'utf8'))
+    const group = state.settingsGroups.terminal
+    group.pendingApplyFields = { [FONT]: group.fields[FONT] }
+    delete group.fields[FONT]
+    await writeFile(b.statePath, JSON.stringify(state))
+    delete b.terminal().fontFamily
+    b.restart()
+    await b.sync()
+    await a.sync()
+    expect(b.font()).toBe('Menlo')
+    expect(a.font()).toBe('Menlo')
+  })
+
+  it('keeps a value that was never synced when the cloud holds a clear', async () => {
+    const { a, makeDevice, terminal, pairKey } = await syncedPair('Menlo')
+    delete a.terminal().fontFamily
+    await a.sync()
+
+    // Once on a first sync, once when the settings were tracked before they met the cloud's.
+    for (const deviceId of ['dev_c', 'dev_d']) {
+      const joining = await makeDevice(deviceId, terminal('Fira Code'))
+      if (deviceId === 'dev_d') {
+        delete a.terminal().fontFamily
+        await a.sync()
+        joining.manager.updateDomainConfig([], {
+          botPersonas: false,
+          routines: false,
+          sshBookmarks: false,
+          modelProviders: false,
+        })
+      }
+      await pairKey(a, joining, deviceId)
+      await joining.sync()
+      if (deviceId === 'dev_d') {
+        joining.manager.updateDomainConfig(['settings'], {
+          botPersonas: false,
+          routines: false,
+          sshBookmarks: false,
+          modelProviders: false,
+        })
+        await joining.sync()
+      }
+      expect(joining.font()).toBe('Fira Code')
+      await a.sync()
+      expect(a.font()).toBe('Fira Code')
+    }
+  })
+
+  it('names a key mismatch, and no other failure (#8358)', async () => {
+    const { vault, makeDevice, terminal } = await syncedPair('Menlo')
+    const other = await makeDevice('dev_other', terminal())
+    await other.manager.initializeNewKey()
+    expect((await other.manager.sync()).status).toBe('error')
+    expect((await other.manager.getStatus()).errorCode).toBe('key_mismatch')
+
+    const list = vi.spyOn(vault, 'list').mockRejectedValue(new Error('fetch failed'))
+    expect((await other.manager.sync()).status).toBe('error')
+    expect((await other.manager.getStatus()).error).toBe('fetch failed')
+    expect((await other.manager.getStatus()).errorCode).toBeUndefined()
+    list.mockRestore()
+  })
+})
+
 describe('ConfigSyncManager never loses items that were not synced (#9136, #9137)', () => {
   const COMMAND = 'command:deploy'
   const PROVIDER = 'model-provider:openai'

@@ -317,10 +317,32 @@ function SyncKeyDialogBody({
   const fingerprint = formatKeyFingerprint(
     latestRecovery?.fingerprint ?? state?.keyFingerprint ?? null,
   )
-  const handoffView = resolveSyncHandoffDialogView(state, handoffRole)
+  // A transfer that ended before the dialog opened says nothing about replacing the key now.
+  const [endedHandoffId] = useState(() =>
+    state?.keyInitialized && state.handoff?.status !== 'pending' ? state.handoff?.requestId : null,
+  )
+  const handoffView = resolveSyncHandoffDialogView(
+    state?.handoff && state.handoff.requestId === endedHandoffId
+      ? { ...state, handoff: null }
+      : state,
+    handoffRole,
+  )
   const pendingIncoming = handoffView.pendingIncomingHandoff
   const outgoingHandoff = handoffView.outgoingHandoff
   const onlinePeers = state?.onlinePeers ?? []
+
+  const showReceive = () => {
+    setActionError(null)
+    setRestoreInput('')
+    setHandoffRole('receive')
+    setMode('handoff')
+  }
+
+  const showRestore = () => {
+    setActionError(null)
+    setRestoreInput('')
+    setMode('restore')
+  }
 
   const copyRecovery = async () => {
     if (!latestRecovery?.recoveryCode) return
@@ -385,21 +407,16 @@ function SyncKeyDialogBody({
               <Icon icon={Alert02Icon} size={15} />
               <span>{t('sync.dialogs.key.zeroKnowledgeWarn')}</span>
             </div>
-            {!isWeb && (
-              <div className="ks-handoff-actions">
-                <SetButton
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    setActionError(null)
-                    setRestoreInput('')
-                    setMode('restore')
-                  }}
-                >
+            <div className="ks-handoff-actions">
+              <SetButton variant="ghost" size="sm" onClick={showReceive}>
+                {t('sync.onboarding.handoffFromPeer')}
+              </SetButton>
+              {!isWeb && (
+                <SetButton variant="ghost" size="sm" onClick={showRestore}>
                   {t('sync.dialogs.key.replaceWithRecoveryCode')}
                 </SetButton>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         )}
 
@@ -444,6 +461,16 @@ function SyncKeyDialogBody({
                   }}
                 >
                   {t('sync.dialogs.key.backToRecovery')}
+                </SetButton>
+              )}
+              {keyInitialized && (
+                <SetButton
+                  variant="ghost"
+                  size="sm"
+                  disabled={busy === 'restore-code'}
+                  onClick={showReceive}
+                >
+                  {t('sync.onboarding.handoffFromPeer')}
                 </SetButton>
               )}
               <SetButton
@@ -524,6 +551,13 @@ function SyncKeyDialogBody({
               )}
             </div>
 
+            {keyInitialized && handoffView.showPeerList && (
+              <div className="ks-key-warn">
+                <Icon icon={Alert02Icon} size={15} />
+                <span>{t('sync.dialogs.key.receiveWarn')}</span>
+              </div>
+            )}
+
             {outgoingHandoff && (
               <div className="ks-handoff-sas-row">
                 <span className="ks-handoff-sas-hint">
@@ -567,6 +601,14 @@ function SyncKeyDialogBody({
 
             {handoffView.showWaitingNewDeviceHint && (
               <div className="ks-empty-note">{t('sync.dialogs.key.waitingNewDeviceHint')}</div>
+            )}
+
+            {keyInitialized && handoffView.showPeerList && !isWeb && (
+              <div className="ks-handoff-actions">
+                <SetButton variant="ghost" size="sm" onClick={showRestore}>
+                  {t('sync.dialogs.key.switchToRestore')}
+                </SetButton>
+              </div>
             )}
           </div>
         )}

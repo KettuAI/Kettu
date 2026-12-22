@@ -5838,6 +5838,8 @@
       "syncedWithRelay": "已同步 · {{age}} · 在线设备实时经中继热推 · 离线走官方云端",
       "syncedCloudOnly": "已同步 · {{age}} · 离线经云端密文库同步",
       "error": "同步遇到错误：{{message}}",
+      "keyMismatch": "本机的同步密钥与云端数据不匹配。请换成能正常同步的电脑上的密钥。",
+      "replaceKey": "替换密钥",
       "quotaName": "云端密文库用量",
       "quotaCatalogDesc": "查看已同步加密对象数与零知识密文库配额用量。",
       "quotaDesc": "共 {{objects}} 条加密对象（{{domains}} 个同步域）· 服务端零知识，仅保存 AES-256-GCM 密文"
@@ -6087,6 +6089,7 @@
         "handoffToNewDesc": "在新设备上点击「从在线电脑转交密钥」后，此处将弹出 6 位安全核对码供你当面核验批准。",
         "handoffFromPeerTitle": "从在线已配对电脑请求主密钥",
         "handoffFromPeerDesc": "选择一台当前在线且已开启云同步的旧电脑，发起经 Noise 加密通道的一次性密钥转交。",
+        "receiveWarn": "转交来的密钥会替换本机的同步密钥，之后用旧密钥加密的数据只能凭旧恢复码读取；不会删除本机现有配置。",
         "sasHintOutgoing": "请确认“{{device}}”屏幕上显示的 6 位安全码一致并点击批准：",
         "handoffDone": "主密钥转交已完成，本机已安全写入系统钥匙串。",
         "handoffFailed": "密钥转交未完成，请重试或改用恢复码恢复。",
