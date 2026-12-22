@@ -1075,6 +1075,63 @@ describe('useImportSessions 2.0 controller (#8560)', () => {
     }
   })
 
+  it('pages through unimported sessions and asks the host for imported ones (#8874)', async () => {
+    const page = (
+      sessions: DiscoveredImportSession[],
+      nextCursor: string | null,
+    ): DiscoverImportableResult => ({
+      sessions,
+      projects: [],
+      unregisteredConfigDirs: [],
+      warnings: [],
+      total: sessions.length,
+      nextCursor,
+    })
+    const s1 = makeDiscovered('s1')
+    const older = makeDiscovered('older', { updatedAt: '2026-11-01T00:00:00.000Z' })
+    const imported = makeDiscovered('done', { title: 'Shipped work', imported: true })
+    let left = [s1, older]
+    hostAtMock.mockImplementation(
+      (_hostId: unknown, method: string, params: Record<string, unknown>) => {
+        if (method === 'sessions.previewImportable') return Promise.resolve(makePreview(s1))
+        if (method !== 'sessions.discoverImportable') throw new Error(`Unexpected RPC ${method}`)
+        if (params.query) return Promise.resolve(page([imported], null))
+        if (params.hideImported !== true) return Promise.resolve(page([imported], '1'))
+        if (params.cursor === '1') return Promise.resolve(page(left.slice(1), null))
+        return Promise.resolve(page(left.slice(0, 1), left.length > 1 ? '1' : null))
+      },
+    )
+
+    vi.useFakeTimers()
+    try {
+      const hook = mountHook(() =>
+        useImportSessions({ open: true, requestId: 1, onOpenChange: vi.fn() }),
+      )
+      const shown = () => hook.current.orderedVisibleSessions.map((s) => s.acpSessionId)
+      await flushMicrotasks()
+      expect(shown()).toEqual(['s1'])
+      expect(hook.current.hasMore).toBe(true)
+
+      hook.current.showMore()
+      await flushMicrotasks()
+      expect(shown()).toEqual(['s1', 'older'])
+      expect(hook.current.hasMore).toBe(false)
+
+      left = []
+      hook.current.rescan()
+      await flushMicrotasks()
+      expect(hook.current.viewState).toBe('empty')
+
+      hook.current.setQuery('shipped')
+      expect(hook.current.viewState).toBe('loading')
+      await vi.advanceTimersByTimeAsync(200)
+      expect(shown()).toEqual(['done'])
+      hook.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('re-reads the remote host projects after batch import and retry add one (#8740)', async () => {
     const sessions = [makeDiscovered('s1'), makeDiscovered('s2')]
     const listed = [makeProject('/projects/kettu', 'kettu')]

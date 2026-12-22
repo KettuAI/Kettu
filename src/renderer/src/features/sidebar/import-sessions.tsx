@@ -155,7 +155,7 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
         ? t('import.subtitleRemote', { host: state.remoteHostName })
         : t('import.subtitle')
 
-  const showToolbar = !state.batchActive && state.viewState !== 'empty'
+  const showToolbar = !state.batchActive
   const showChips =
     showToolbar && state.harnessSummary.total > 0 && state.harnessSummary.chips.length > 0
 
@@ -450,6 +450,19 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
                   </div>
                 </section>
               ))}
+              {state.hasMore && (
+                <div className="kettu-imp__more">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={state.loadingMore}
+                    onClick={state.showMore}
+                  >
+                    {state.loadingMore && <Spinner className="size-3" />}
+                    {t('import.showMore')}
+                  </Button>
+                </div>
+              )}
             </div>
 
             <aside className="kettu-imp__preview-col" aria-label={t('import.previewLabel')}>

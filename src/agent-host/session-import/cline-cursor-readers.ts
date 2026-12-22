@@ -27,6 +27,7 @@ import {
   tailLines,
   toIsoTimestamp,
 } from './bounded-io'
+import { firstPromptText, takeNewestTurns, withOlderTurns, type NewestTurns } from './newest-turns'
 import type {
   DiskListResult,
   DiskPreviewData,
@@ -330,6 +331,25 @@ function parseCursorBlobTurn(raw: SQLOutputValue | undefined): DiskReplicaTurn |
   }
 }
 
+/** Reads a `store.db` in the order its blobs were written, the only order they have. */
+async function readCursorStoreTurns(file: string, platform: Platform): Promise<NewestTurns> {
+  const none: NewestTurns = { turns: [], firstPrompt: null }
+  const res = await withReadOnlySqlite(
+    file,
+    (db) => {
+      if (!sqliteTables(db).has('blobs')) return none
+      const rows = (order: 'ASC' | 'DESC') =>
+        db.prepare(`SELECT data FROM blobs ORDER BY rowid ${order}`).iterate()
+      const toTurn = (row: Record<string, SQLOutputValue>) => parseCursorBlobTurn(row.data)
+      const turns = takeNewestTurns(rows('DESC'), toTurn)
+      const firstPrompt = turns[0]?.olderOmitted ? firstPromptText(rows('ASC'), toTurn) : null
+      return { turns, firstPrompt }
+    },
+    { platform },
+  )
+  return res.value ?? none
+}
+
 async function readCursorStoreDb(
   storeDb: string,
   fallbackSessionId: string,
@@ -583,10 +603,11 @@ export const cursorDiskReader: DiskSessionReader = {
     if (!file) return null
 
     if (file.endsWith('.db')) {
-      const turns = await this.extractTurns!(ctx, nativeSessionId, file)
+      const read = await readCursorStoreTurns(file, ctx.platform)
+      const { turns } = read
       const firstUser = turns.find((t) => t.role === 'user')
       const lastAssistant = [...turns].reverse().find((t) => t.role === 'assistant')
-      return {
+      const preview: DiskPreviewData = {
         title: meta?.title ?? sanitizeSnippet(firstUser?.text, MAX_TITLE_CHARS),
         firstPrompt: sanitizePreviewText(firstUser?.text ?? meta?.firstPrompt),
         latestReply: sanitizePreviewText(lastAssistant?.text),
@@ -602,6 +623,7 @@ export const cursorDiskReader: DiskSessionReader = {
         updatedAtMs: meta?.updatedAtMs ?? null,
         cwd: meta?.cwd ?? null,
       }
+      return withOlderTurns(preview, read, meta?.messageCount)
     }
 
     const slice = await readBoundedHeadTail(file, PREVIEW_SLICE_BYTES, PREVIEW_SLICE_BYTES)
@@ -659,24 +681,7 @@ export const cursorDiskReader: DiskSessionReader = {
     }
     if (!file) return []
     if (file.endsWith('.db')) {
-      const res = await withReadOnlySqlite(
-        file,
-        (db) => {
-          const tables = sqliteTables(db)
-          if (!tables.has('blobs')) return [] as DiskReplicaTurn[]
-          const rows = db.prepare('SELECT data FROM blobs LIMIT 500').all() as {
-            data?: SQLOutputValue
-          }[]
-          const out: DiskReplicaTurn[] = []
-          for (const row of rows) {
-            const turn = parseCursorBlobTurn(row.data)
-            if (turn) out.push(turn)
-          }
-          return out
-        },
-        { platform: ctx.platform },
-      )
-      return res.value ?? []
+      return (await readCursorStoreTurns(file, ctx.platform)).turns
     }
     const content = await readTextBounded(file)
     if (!content) return []

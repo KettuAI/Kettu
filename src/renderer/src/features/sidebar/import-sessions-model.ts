@@ -151,6 +151,20 @@ export function scopeDiscoveredSessions(
   })
 }
 
+/** Joins two listings of one host, newest first; `fresh` wins where both have a session. */
+export function mergeDiscoveredSessions(
+  fresh: readonly DiscoveredImportSession[],
+  known: readonly DiscoveredImportSession[],
+): DiscoveredImportSession[] {
+  const byKey = new Map<string, DiscoveredImportSession>()
+  for (const session of [...fresh, ...known]) {
+    if (!byKey.has(session.dedupeKey)) byKey.set(session.dedupeKey, session)
+  }
+  const updatedAt = (session: DiscoveredImportSession): number =>
+    session.updatedAt ? Date.parse(session.updatedAt) : 0
+  return [...byKey.values()].sort((a, b) => updatedAt(b) - updatedAt(a))
+}
+
 /**
  * Applies unified search (title, first prompt, project/folder path, branch, session ID, model,
  * harness name, or pasted CLI resume commands like `claude --resume <id>` / `codex resume <id>`).
@@ -380,7 +394,7 @@ export function resolveImportDialogViewState(input: {
 }): ImportDialogViewState {
   if (input.batchActive) return 'batch'
   if (input.error && input.scopedCount === 0) return 'error'
-  if (input.loading && input.scopedCount === 0) return 'loading'
+  if (input.loading && input.visibleCount === 0) return 'loading'
   if (input.scopedCount === 0 && !input.hasActiveFilter) return 'empty'
   if (input.visibleCount === 0) return input.hasActiveFilter ? 'no_match' : 'empty'
   return 'ready'

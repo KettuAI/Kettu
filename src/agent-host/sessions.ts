@@ -53681,6 +53681,18 @@ export class SessionManager {
         cause: 'imported_replica',
       })
     }
+    if (turns[0]?.olderOmitted) {
+      push({
+        kind: 'notice',
+        id: `imp-n-${seq}`,
+        severity: 'info',
+        title: t('session.importedOlderOmittedTitle'),
+        description: t('session.importedOlderOmittedDescription', {
+          count: turns.length,
+          agent: options.sourceLabel,
+        }),
+      })
+    }
 
     for (const turn of turns) {
       const text = turn.text.trim()

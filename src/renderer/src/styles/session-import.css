@@ -333,6 +333,12 @@
   gap: 2px;
 }
 
+.kettu-imp__more {
+  display: flex;
+  justify-content: center;
+  padding: 8px 0;
+}
+
 /* Session row: ZERO leading checkboxes, ZERO left accent stripes. */
 .kettu-imp__row {
   position: relative;

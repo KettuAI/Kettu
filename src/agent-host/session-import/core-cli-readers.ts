@@ -34,6 +34,7 @@ import {
   tailLines,
   toIsoTimestamp,
 } from './bounded-io'
+import { firstPromptText, takeNewestTurns, withOlderTurns, type NewestTurns } from './newest-turns'
 import type {
   DiskListResult,
   DiskPreviewData,
@@ -682,6 +683,81 @@ function extractOpenCodeMessageText(rawData: string): string {
   }
 }
 
+async function readOpenCodeTurns(
+  ctx: DiskReaderContext,
+  nativeSessionId: string,
+): Promise<NewestTurns> {
+  const none: NewestTurns = { turns: [], firstPrompt: null }
+  const dbFile = opencodeDbFile(ctx)
+  if (!dbFile) return none
+  const res = await withReadOnlySqlite(
+    dbFile,
+    (db) => {
+      const tables = sqliteTables(db)
+      const v2 = tables.has('session_v2') && tables.has('session_message')
+      const v1 = !v2 && tables.has('session') && tables.has('message')
+      if (!v2 && !v1) return none
+      const mTable = v2 ? 'session_message' : 'message'
+      const partStmt = tables.has('part')
+        ? db.prepare(
+            `SELECT data FROM part WHERE message_id = ? AND json_valid(data) ORDER BY time_created ASC`,
+          )
+        : null
+
+      const toTurn = (row: Record<string, SQLOutputValue>): DiskReplicaTurn | null => {
+        const rawData = sqlText(row.data)
+        if (!rawData) return null
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(rawData)
+        } catch {
+          return null
+        }
+        if (!isRecord(parsed)) return null
+        const role = (sqlText(row.type) ?? nonEmptyString(parsed.role))?.toLowerCase()
+        if (role !== 'user' && role !== 'assistant') return null
+        let text = extractOpenCodeMessageText(rawData)
+        const msgId = sqlText(row.id)
+        if (!text && partStmt && msgId) {
+          const partRows = partStmt.all(msgId) as { data?: SQLOutputValue }[]
+          const parts: string[] = []
+          for (const pr of partRows) {
+            const pStr = sqlText(pr.data)
+            if (!pStr) continue
+            try {
+              const pObj = JSON.parse(pStr) as unknown
+              if (isRecord(pObj) && pObj.type === 'text' && nonEmptyString(pObj.text)) {
+                parts.push(nonEmptyString(pObj.text)!)
+              }
+            } catch {
+              continue
+            }
+          }
+          text = parts.join('\n').trim()
+        }
+        if (!text) return null
+        const at = parseTimestampMs(row.time_created) ?? undefined
+        return { role, text, ...(at !== undefined ? { at } : {}) }
+      }
+      const rows = (order: 'ASC' | 'DESC') =>
+        db
+          .prepare(
+            `SELECT id, ${v2 ? 'type' : 'NULL'} AS type, time_created, data
+             FROM ${mTable}
+             WHERE session_id = ? AND json_valid(data)
+             ORDER BY time_created ${order}, id ${order}`,
+          )
+          .iterate(nativeSessionId)
+
+      const turns = takeNewestTurns(rows('DESC'), toTurn)
+      const firstPrompt = turns[0]?.olderOmitted ? firstPromptText(rows('ASC'), toTurn) : null
+      return { turns, firstPrompt }
+    },
+    { platform: ctx.platform },
+  )
+  return res.value ?? none
+}
+
 export const opencodeDiskReader: DiskSessionReader = {
   harnessId: 'opencode',
 
@@ -752,83 +828,15 @@ export const opencodeDiskReader: DiskSessionReader = {
   },
 
   async preview(ctx: DiskReaderContext, nativeSessionId: string): Promise<DiskPreviewData | null> {
-    const turns = await this.extractTurns!(ctx, nativeSessionId)
+    const read = await readOpenCodeTurns(ctx, nativeSessionId)
     const listed = await this.list(ctx)
     const meta = listed.sessions.find((s) => s.nativeSessionId === nativeSessionId)
-    if (!meta && turns.length === 0) return null
-    return buildPreviewFromTurns(turns, meta ?? null)
+    if (!meta && read.turns.length === 0) return null
+    return withOlderTurns(buildPreviewFromTurns(read.turns, meta ?? null), read, meta?.messageCount)
   },
 
   async extractTurns(ctx: DiskReaderContext, nativeSessionId: string): Promise<DiskReplicaTurn[]> {
-    const dbFile = opencodeDbFile(ctx)
-    if (!dbFile) return []
-    const res = await withReadOnlySqlite(
-      dbFile,
-      (db) => {
-        const tables = sqliteTables(db)
-        const v2 = tables.has('session_v2') && tables.has('session_message')
-        const v1 = !v2 && tables.has('session') && tables.has('message')
-        if (!v2 && !v1) return [] as DiskReplicaTurn[]
-        const mTable = v2 ? 'session_message' : 'message'
-        const hasPart = tables.has('part')
-        const rows = db
-          .prepare(
-            `SELECT id, ${v2 ? 'type' : 'NULL'} AS type, time_created, data
-             FROM ${mTable}
-             WHERE session_id = ? AND json_valid(data)
-             ORDER BY time_created ASC
-             LIMIT 400`,
-          )
-          .all(nativeSessionId) as Record<string, SQLOutputValue>[]
-        const partStmt = hasPart
-          ? db.prepare(
-              `SELECT data FROM part WHERE message_id = ? AND json_valid(data) ORDER BY time_created ASC`,
-            )
-          : null
-
-        const out: DiskReplicaTurn[] = []
-        for (const row of rows) {
-          const rawData = sqlText(row.data)
-          if (!rawData) continue
-          let parsed: Record<string, unknown> | null
-          try {
-            const p = JSON.parse(rawData) as unknown
-            parsed = isRecord(p) ? p : null
-          } catch {
-            continue
-          }
-          if (!parsed) continue
-          const roleRaw = (sqlText(row.type) ?? nonEmptyString(parsed.role))?.toLowerCase()
-          const role = roleRaw === 'user' ? 'user' : roleRaw === 'assistant' ? 'assistant' : null
-          if (!role) continue
-          let text = extractOpenCodeMessageText(rawData)
-          const msgId = sqlText(row.id)
-          if (!text && partStmt && msgId) {
-            const partRows = partStmt.all(msgId) as { data?: SQLOutputValue }[]
-            const parts: string[] = []
-            for (const pr of partRows) {
-              const pStr = sqlText(pr.data)
-              if (!pStr) continue
-              try {
-                const pObj = JSON.parse(pStr) as unknown
-                if (isRecord(pObj) && pObj.type === 'text' && nonEmptyString(pObj.text)) {
-                  parts.push(nonEmptyString(pObj.text)!)
-                }
-              } catch {
-                continue
-              }
-            }
-            text = parts.join('\n').trim()
-          }
-          if (!text) continue
-          const at = parseTimestampMs(row.time_created) ?? undefined
-          out.push({ role, text, ...(at !== undefined ? { at } : {}) })
-        }
-        return out
-      },
-      { platform: ctx.platform },
-    )
-    return res.value ?? []
+    return (await readOpenCodeTurns(ctx, nativeSessionId)).turns
   },
 }
 

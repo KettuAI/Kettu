@@ -20,6 +20,7 @@ import { readiness } from '@renderer/features/agents/readiness'
 import { basename } from '@renderer/lib/format'
 import { errorCode, errorMessage, hostAt } from '@renderer/lib/host'
 import { hostOfPath, hostPath, onHost } from '@renderer/lib/host-paths'
+import { i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { agentsOn, menuAgents, usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -35,6 +36,7 @@ import {
   filterDiscoveredSessions,
   groupDiscoveredByProject,
   isSessionPickable,
+  mergeDiscoveredSessions,
   pruneSelectedKeys,
   resolveImportDialogViewState,
   sameHostFolder,
@@ -177,6 +179,10 @@ export function useImportSessions({
     project: emptyScopeCache(),
   }))
   const [loading, setLoading] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
+  // Counts the discoveries started, since each one drops the search it overtakes.
+  const [searchRound, setSearchRound] = useState(0)
+  // What the host found for `queryKey`: nothing when the search failed.
   const [serverSearchResult, setServerSearchResult] = useState<{
     queryKey: string
     sessions: DiscoveredImportSession[]
@@ -223,6 +229,7 @@ export function useImportSessions({
     setQuery('')
     setSelectedHarnesses(new Set())
     setScopeCache(empty)
+    setLoadingMore(false)
     setServerSearchResult(null)
     setFocusedKey(null)
     setSelectedKeys(new Set())
@@ -344,23 +351,38 @@ export function useImportSessions({
   const runDiscover = useCallback(
     async (
       targetScope: ImportScope,
-      options?: { force?: boolean; searchQuery?: string },
+      options?: { force?: boolean; searchQuery?: string; more?: boolean },
     ): Promise<void> => {
       const atRun = run.current
       const trimmedQuery = options?.searchQuery?.trim() ?? ''
       const isServerSearch = trimmedQuery.length > 0
+      const isMore = options?.more === true
+      const cursor = isMore ? scopeCacheRef.current[targetScope].nextCursor : null
+      if (isMore && cursor === null) return
       // A search must not supersede a running discovery, which alone clears `loading`; a new
-      // discovery does supersede a running search.
-      const search = ++searchSeq.current
+      // discovery does supersede a running search, but its further pages do not.
+      if (!isMore) searchSeq.current += 1
+      const search = searchSeq.current
       if (!isServerSearch) discoverSeq.current += 1
       const discover = discoverSeq.current
       const isStale = (): boolean =>
         run.current !== atRun ||
         (isServerSearch ? searchSeq.current !== search : discoverSeq.current !== discover)
-      if (!isServerSearch && !options?.force && scopeCacheRef.current[targetScope].loaded) {
+      if (
+        !isServerSearch &&
+        !isMore &&
+        !options?.force &&
+        scopeCacheRef.current[targetScope].loaded
+      ) {
         return
       }
-      if (!isServerSearch) setLoading(true)
+      if (isMore) {
+        setLoadingMore(true)
+      } else if (!isServerSearch) {
+        setLoading(true)
+        setLoadingMore(false)
+        setSearchRound((round) => round + 1)
+      }
       try {
         let result: DiscoverImportableResult
         try {
@@ -368,7 +390,9 @@ export function useImportSessions({
             ...(targetScope === 'project' && scopedProjectPath
               ? { projectPath: scopedProjectPath }
               : {}),
-            ...(isServerSearch ? { query: trimmedQuery } : {}),
+            // Imported sessions would fill the pages, while a search still finds them.
+            ...(isServerSearch ? { query: trimmedQuery } : { hideImported: true }),
+            ...(cursor !== null ? { cursor } : {}),
             includeUnregistered: true,
             includeProtocol: true,
             limit: MAX_DISCOVER_LIMIT,
@@ -389,8 +413,11 @@ export function useImportSessions({
           })
           return
         }
+        const sessions = isMore
+          ? mergeDiscoveredSessions(result.sessions, scopeCacheRef.current[targetScope].sessions)
+          : result.sessions
         const entry: ScopeDiscoveryCache = {
-          sessions: result.sessions,
+          sessions,
           projects: result.projects,
           total: result.total,
           nextCursor: result.nextCursor,
@@ -400,11 +427,27 @@ export function useImportSessions({
         const nextCache = { ...scopeCacheRef.current, [targetScope]: entry }
         scopeCacheRef.current = nextCache
         setScopeCache(nextCache)
-        setSelectedKeys((prev) => pruneSelectedKeys(prev, result.sessions))
-        setLoading(false)
+        setSelectedKeys((prev) => pruneSelectedKeys(prev, sessions))
+        if (isMore) setLoadingMore(false)
+        else setLoading(false)
       } catch (error) {
         if (isStale()) return
-        if (isServerSearch) return
+        if (isServerSearch) {
+          setServerSearchResult({
+            queryKey: `${targetScope}\0${trimmedQuery}`,
+            sessions: [],
+            projects: [],
+          })
+          return
+        }
+        if (isMore) {
+          setLoadingMore(false)
+          toast(i18n.t('sidebar:import.discoveryErrorTitle'), undefined, {
+            tone: 'warning',
+            description: errorMessage(error),
+          })
+          return
+        }
         const entry: ScopeDiscoveryCache = {
           ...scopeCacheRef.current[targetScope],
           loaded: true,
@@ -441,27 +484,49 @@ export function useImportSessions({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per dialog open token
   }, [openToken])
 
-  // Trigger server-side discovery query ONLY when the cached scope was truncated (nextCursor !== null).
+  // A search reads every history folder again, so only what it asks for may start one, not each
+  // change of the agents or projects `runDiscover` is made from.
+  const runDiscoverRef = useRef(runDiscover)
+  useEffect(() => {
+    runDiscoverRef.current = runDiscover
+  }, [runDiscover])
+
+  // The loaded pages have no imported session and may not be all, so a search always asks the host.
   const activeScopeData = scopeCache[scope]
   const trimmedQuery = query.trim()
   useEffect(() => {
-    if (!open || !trimmedQuery || !activeScopeData.nextCursor) {
+    if (!open || !trimmedQuery) {
       setServerSearchResult(null)
       return
     }
     const timer = setTimeout(() => {
-      void runDiscover(scope, { searchQuery: trimmedQuery })
+      void runDiscoverRef.current(scope, { searchQuery: trimmedQuery })
     }, 180)
     return () => clearTimeout(timer)
-  }, [open, scope, trimmedQuery, activeScopeData.nextCursor, runDiscover])
+  }, [open, scope, trimmedQuery, searchRound])
 
   const useServerSearch =
     trimmedQuery.length > 0 &&
     serverSearchResult !== null &&
     serverSearchResult.queryKey === `${scope}\0${trimmedQuery}`
 
-  const rawSessions = useServerSearch ? serverSearchResult.sessions : activeScopeData.sessions
-  const rawProjects = useServerSearch ? serverSearchResult.projects : activeScopeData.projects
+  const searching = trimmedQuery.length > 0 && !useServerSearch
+
+  // The host matches fewer fields than the search here, so loaded sessions stay candidates.
+  const rawSessions = useMemo(
+    () =>
+      useServerSearch
+        ? mergeDiscoveredSessions(serverSearchResult.sessions, activeScopeData.sessions)
+        : activeScopeData.sessions,
+    [useServerSearch, serverSearchResult, activeScopeData.sessions],
+  )
+  const rawProjects = useMemo(
+    () =>
+      useServerSearch
+        ? [...activeScopeData.projects, ...serverSearchResult.projects]
+        : activeScopeData.projects,
+    [useServerSearch, serverSearchResult, activeScopeData.projects],
+  )
 
   // Scoped sessions before search/harness chip filtering (drives Agent filter chip counts).
   const scopedSessions = useMemo(
@@ -654,6 +719,11 @@ export function useImportSessions({
     setServerSearchResult(null)
     void refreshControl.run(() => runDiscover(scope, { force: true }))
   }, [batchRunning, refreshControl, runDiscover, scope])
+
+  const showMore = useCallback(() => {
+    if (loading || loadingMore || batchRunning) return
+    void runDiscover(scope, { more: true })
+  }, [batchRunning, loading, loadingMore, runDiscover, scope])
 
   const clearFilters = useCallback(() => {
     setQuery('')
@@ -1264,7 +1334,7 @@ export function useImportSessions({
   const hasActiveFilter = trimmedQuery.length > 0 || selectedHarnesses.size > 0
   const viewState = resolveImportDialogViewState({
     batchActive,
-    loading: loading || !activeScopeData.loaded,
+    loading: loading || !activeScopeData.loaded || searching,
     error: activeScopeData.error,
     scopedCount: scopedSessions.length,
     visibleCount: orderedVisibleSessions.length,
@@ -1302,6 +1372,9 @@ export function useImportSessions({
     batchRunning,
     batchItems,
     viewState,
+    hasMore: trimmedQuery.length === 0 && activeScopeData.nextCursor !== null,
+    loadingMore,
+    showMore,
     discoveryError: activeScopeData.error,
     refreshPhase: refreshControl.phase,
     handleOpenChange,
