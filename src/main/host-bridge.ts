@@ -13,6 +13,7 @@ import {
   type RemoteAgentCatalog,
   type RemoteHistoryTurn,
   type RemoteSessionInspect,
+  type RemoteSessionSummary,
   type RemoteToolDelivery,
   type RemoteToolMarkReadResult,
   type RemoteToolStopResult,
@@ -281,7 +282,6 @@ function inspectFromSnapshot(snap: SessionSnapshot): RemoteSessionInspect {
       pr: null,
       cache: null,
       model: modelOptVal,
-      pinnedAt: null,
       archivedAt: null,
       acpSessionId: snap.session.acpSessionId,
     },
@@ -626,8 +626,8 @@ export async function handleHostBridgeCall(params: {
         return { ok: true, data: null }
       }
       case 'unarchive_session': {
-        let target: SessionSummary | undefined
-        let lookupParent: (parentId: string) => Promise<SessionSummary | undefined>
+        let target: RemoteSessionSummary | undefined
+        let lookupParent: (parentId: string) => Promise<RemoteSessionSummary | undefined>
         try {
           const inspected = (await callHost(call.hostId, 'sessions.toolInspect', {
             sessionId: call.sessionId,
@@ -670,7 +670,7 @@ export async function handleHostBridgeCall(params: {
         }
         let effectivelyArchived = target.archivedAt !== null && target.archivedAt !== undefined
         if (!effectivelyArchived) {
-          let cursor: SessionSummary | undefined = target
+          let cursor: RemoteSessionSummary | undefined = target
           const seen = new Set<string>([target.id])
           while (cursor?.parentId && !seen.has(cursor.parentId)) {
             seen.add(cursor.parentId)

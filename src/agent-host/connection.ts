@@ -42,6 +42,13 @@ export interface PermissionRequest {
   options: PendingPermission['options']
   /** An ask's questions, answered together; `options` then serves a client that lacks them. */
   questions?: PendingQuestion[]
+  /** The card shows all of `questions` at once, instead of one at a time. */
+  questionsTogether?: true
+  /**
+   * The user's own rules want this request asked, so no saved allow answers it and the card
+   * offers none.
+   */
+  mustAsk?: true
   /** A plan to approve, as Markdown; the host numbers it among the session's plans. */
   plan?: string
   /** An MCP server's request: a form, answered with its values, or a page to open. */
