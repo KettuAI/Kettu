@@ -908,6 +908,412 @@ To start from:
 
 ## Sidebar
 
+### `sidebar.session`
+
+A session in the sidebar: in a project, among the pinned ones, in Activity, and those under another session. A press opens it; its hover card, its menu and dragging stay as they are. `var(--indent)` is how far in it starts. While it is renamed, Kettu draws it.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `id` | text | Its id |
+| `title` | text | Its title |
+| `agent` | text | Its agent, such as `claude-code` |
+| `agentName` | text | Name of the agent |
+| `model` | text | Id of the model of its last turn (may be missing) |
+| `branch` | text | Branch of its last turn (may be missing) |
+| `status` | text | What it asks for or does: `waiting`, `failed`, `running`, `interrupted`, `background`, `starting`, `expiring` (its prompt cache), `unread`, or empty |
+| `statusLabel` | text | The same in words; empty for `expiring`, which the part `status` names |
+| `waiting` | number | Requests that wait for an answer |
+| `current` | flag | Whether the page shows it |
+| `away` | flag | Whether its computer is offline |
+| `host` | text | Its computer, where rows of several computers stand together (may be missing) |
+| `selected` | flag | Whether it is picked together with others |
+| `selecting` | flag | Whether rows are being picked, when none has a menu or an archive button |
+| `split` | flag | Whether another pane shows it |
+| `unread` | flag | Whether something in it was not read yet |
+| `pinned` | flag | Whether it is pinned |
+| `draft` | flag | Whether a message was begun and not sent |
+| `archiving` | flag | Whether it is being archived |
+| `canArchive` | flag | Whether `archive` does something now |
+| `depth` | number | 0 for a session of its own, 1 for one under it, and so on |
+| `children` | number | Sessions under it |
+| `expanded` | flag | Whether they show |
+| `gutter` | flag | Whether there is room before its mark, inside `var(--indent)`, for what folds it |
+| `worktree` | flag | Whether it works in a worktree |
+| `context` | text | Its project or where it comes from, in lists across projects (may be missing) |
+| `folder` | text | Folder it works in, when that is not the project (may be missing) |
+| `updatedAt` | number | When it last changed, for `ago` |
+| `showsTime` | flag | Whether the user wants the time shown and nothing else takes its place |
+| `labels` | group | What its buttons are called, in the interface's language |
+| `labels.more` | text | Of `more` |
+| `labels.archive` | text | Of `archive` |
+| `labels.toggle` | text | Of `toggle` |
+| `labels.draft` | text | Of a draft |
+
+| Action | What a press does |
+| --- | --- |
+| `more` | Opens its menu |
+| `archive` | Archives it |
+| `toggle` | Shows or hides the sessions under it |
+| `draft` | Goes on with the session begun under it |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `agent` | Mark of the agent, or the avatar of the Bot |
+| `title` | Its title, with the step it does marked in it |
+| `status` | Kettu's own mark for its state |
+| `time` | How long ago it last changed, kept up to date: `5m` |
+| `worktree` | Mark of its worktree, with a card |
+| `pulls` | Its pull requests, with a card |
+| `subagents` | Its sub-agents, with a card |
+
+To start from:
+
+```html
+<button class="fold lead" k-if="children && gutter" k-action="toggle" aria-label="{labels.toggle}">
+  <k-icon k-if="expanded" name="ArrowDown01" size="12" />
+  <k-icon k-if="!expanded" name="ArrowRight01" size="12" />
+</button>
+<k-part name="agent" class="agent" />
+<span class="text">
+  <span class="first">
+    <k-part name="title" class="title" />
+    <k-part name="worktree" class="badge" />
+    <k-part name="pulls" class="badge" />
+    <button class="fold" k-if="children && !gutter" k-action="toggle" aria-label="{labels.toggle}">
+      {children}
+      <k-icon k-if="expanded" name="ArrowDown01" size="11" />
+      <k-icon k-if="!expanded" name="ArrowRight01" size="11" />
+    </button>
+    <span class="count" k-if="children && gutter && !expanded">{children}</span>
+    <k-part name="subagents" class="badge" />
+  </span>
+  <small k-if="context">{context}</small>
+</span>
+<span class="end">
+  <em k-if="folder">{folder}</em>
+  <em class="draft" k-if="draft" k-action="draft">{labels.draft}</em>
+  <em k-if="host">{host}</em>
+  <k-part name="status" />
+  <k-part k-if="showsTime" name="time" class="time" />
+</span>
+<span class="tools" k-if="!selecting">
+  <button k-action="more" title="{labels.more}" aria-label="{labels.more}">
+    <k-icon name="MoreHorizontal" size="15" />
+  </button>
+  <button
+    k-if="canArchive"
+    k-action="archive"
+    title="{labels.archive}"
+    aria-label="{labels.archive}"
+  >
+    <k-icon name="Archive01" size="14" />
+  </button>
+</span>
+```
+
+### `sidebar.task`
+
+A workflow's task in the sidebar. A press opens it; its hover card, its menu and dragging stay as they are. `var(--indent)` is how far in it starts. The rows of its steps are drawn by Kettu.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `id` | text | Its id |
+| `title` | text | Its title |
+| `workflow` | text | Name of its workflow |
+| `state` | text | `running`, `done`, `dropped` or `cancelled` |
+| `status` | text | What it asks for or does: `waiting`, `failed`, `running`, `interrupted`, `background`, `starting`, `expiring` (its prompt cache), `unread`, or empty |
+| `statusLabel` | text | The same in words; empty for `expiring`, which the part `status` names |
+| `waiting` | number | Requests that wait for an answer |
+| `current` | flag | Whether the page shows it |
+| `away` | flag | Whether its computer is offline |
+| `host` | text | Its computer, where rows of several computers stand together (may be missing) |
+| `selected` | flag | Whether it is picked together with others |
+| `selecting` | flag | Whether rows are being picked, when none has a menu or an archive button |
+| `unread` | flag | Whether something in it was not read yet |
+| `draft` | flag | Whether a message was begun in it and not sent |
+| `canArchive` | flag | Whether `archive` does something now |
+| `steps` | number | Rows under it: the steps that started and where it came from |
+| `expanded` | flag | Whether they show |
+| `gutter` | flag | Whether there is room before its mark, inside `var(--indent)`, for what folds it |
+| `step` | group | Where it is, while it runs and its steps are folded (may be missing) |
+| `step.at` | number | Step it is on |
+| `step.total` | number | Steps in all |
+| `branch` | text | Its branch (may be missing) |
+| `context` | text | Its project, in lists across projects (may be missing) |
+| `labels` | group | What its buttons are called, in the interface's language |
+| `labels.more` | text | Of `more` |
+| `labels.archive` | text | Of `archive` |
+| `labels.toggle` | text | Of `toggle` |
+| `labels.draft` | text | Of a draft |
+
+| Action | What a press does |
+| --- | --- |
+| `more` | Opens its menu |
+| `archive` | Archives it |
+| `toggle` | Shows or hides its steps |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `ring` | Its steps as a ring, one segment each |
+| `status` | Kettu's own mark for its state |
+| `pulls` | Its pull requests, with a card |
+
+To start from:
+
+```html
+<button class="fold lead" k-if="steps && gutter" k-action="toggle" aria-label="{labels.toggle}">
+  <k-icon k-if="expanded" name="ArrowDown01" size="12" />
+  <k-icon k-if="!expanded" name="ArrowRight01" size="12" />
+</button>
+<k-part name="ring" class="steps" />
+<span class="text">
+  <span class="first">
+    <span class="title">{title}</span>
+    <k-part name="pulls" class="badge" />
+    <button class="fold" k-if="steps && !gutter" k-action="toggle" aria-label="{labels.toggle}">
+      {step ? step.at + '/' + step.total : steps}
+      <k-icon k-if="expanded" name="ArrowDown01" size="11" />
+      <k-icon k-if="!expanded" name="ArrowRight01" size="11" />
+    </button>
+    <span class="count" k-if="gutter && step">{step.at}/{step.total}</span>
+  </span>
+  <small k-if="context">{context}</small>
+</span>
+<span class="end">
+  <em k-if="draft">{labels.draft}</em>
+  <em k-if="host">{host}</em>
+  <k-part name="status" />
+</span>
+<span class="tools" k-if="!selecting">
+  <button k-action="more" title="{labels.more}" aria-label="{labels.more}">
+    <k-icon name="MoreHorizontal" size="15" />
+  </button>
+  <button
+    k-if="canArchive"
+    k-action="archive"
+    title="{labels.archive}"
+    aria-label="{labels.archive}"
+  >
+    <k-icon name="Archive01" size="14" />
+  </button>
+</span>
+```
+
+### `sidebar.bot`
+
+A Bot in the sidebar. A press opens it; its hover card, its menu and dragging stay as they are. The rows of its conversations are drawn by Kettu.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `id` | text | Its id |
+| `name` | text | Its name |
+| `agent` | text | Its agent, such as `claude-code` |
+| `model` | text | Its model, short |
+| `status` | text | What it asks for or does: `waiting`, `failed`, `running`, `interrupted`, `background`, `starting`, `expiring` (its prompt cache), `unread`, or empty |
+| `statusLabel` | text | The same in words; empty for `expiring`, which the part `status` names |
+| `waiting` | number | Requests that wait for an answer |
+| `current` | flag | Whether the page shows it |
+| `away` | flag | Whether its computer is offline |
+| `host` | text | Its computer, where rows of several computers stand together (may be missing) |
+| `paused` | flag | Whether it is paused |
+| `private` | flag | Whether only its owner sees what it does |
+| `unread` | flag | Whether something in it was not read yet |
+| `chats` | number | Its conversations |
+| `expanded` | flag | Whether they show |
+| `running` | number | Sessions it runs now |
+| `showsTime` | flag | Whether the time shows, which a running Bot leaves out |
+| `labels` | group | What its buttons are called, in the interface's language |
+| `labels.more` | text | Of `more` |
+| `labels.new` | text | Of `new` |
+| `labels.toggle` | text | Of `toggle` |
+| `labels.needs` | text | Of `needs` |
+| `labels.chats` | text | How many conversations, in words |
+
+| Action | What a press does |
+| --- | --- |
+| `more` | Opens its menu |
+| `new` | Starts a conversation with it |
+| `toggle` | Shows or hides its conversations |
+| `needs` | Opens what waits for the user |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `avatar` | Its avatar, with its state |
+| `agent` | Mark of its agent |
+| `line` | What it does now, its latest message or what it is for |
+| `status` | Kettu's own mark for its state |
+| `time` | How long ago it last did something, kept up to date |
+
+To start from:
+
+```html
+<k-part name="avatar" class="avatar" />
+<span class="text">
+  <span class="first">
+    <span class="name">{name}</span>
+    <span class="agent" title="{model}"><k-part name="agent" size="12" /></span>
+    <k-icon k-if="private" name="SquareLock01" size="12" />
+    <button class="fold" k-if="chats > 1" k-action="toggle" aria-label="{labels.toggle}">
+      {labels.chats}
+      <k-icon k-if="expanded" name="ArrowDown01" size="11" />
+      <k-icon k-if="!expanded" name="ArrowRight01" size="11" />
+    </button>
+  </span>
+  <k-part name="line" class="line" />
+</span>
+<span class="end">
+  <span k-if="host">{host}</span>
+  <k-part k-if="showsTime" name="time" />
+  <button
+    class="needs"
+    k-if="waiting"
+    k-action="needs"
+    title="{labels.needs}"
+    aria-label="{labels.needs}"
+  >
+    <k-part name="status" />
+  </button>
+  <k-part k-if="!waiting" name="status" />
+</span>
+<span class="tools">
+  <button k-action="more" title="{labels.more}" aria-label="{labels.more}">
+    <k-icon name="MoreHorizontal" size="15" />
+  </button>
+  <button k-if="!away" k-action="new" title="{labels.new}" aria-label="{labels.new}">
+    <k-icon name="Add01" size="14" />
+  </button>
+</span>
+```
+
+### `sidebar.project`
+
+A project's folder in the sidebar, over its sessions. A press folds or unfolds it; its menu and dragging stay as they are.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `name` | text | Its name; the group of sessions without a project has one too |
+| `path` | text | Its folder; missing for the sessions without a project (may be missing) |
+| `hint` | text | What tells it from another project of the same name (may be missing) |
+| `missing` | text | That its folder is gone, in words (may be missing) |
+| `status` | text | What it asks for or does: `waiting`, `failed`, `running`, `interrupted`, `background`, `starting`, `expiring` (its prompt cache), `unread`, or empty |
+| `statusLabel` | text | The same in words; empty for `expiring`, which the part `status` names |
+| `waiting` | number | Requests that wait for an answer |
+| `away` | flag | Whether its computer is offline |
+| `host` | text | Its computer, where rows of several computers stand together (may be missing) |
+| `open` | flag | Whether its sessions show |
+| `sessions` | number | Sessions and tasks in it |
+| `draft` | flag | Whether a session was begun in it and not sent |
+| `canStart` | flag | Whether `new` does something now |
+| `labels` | group | What its buttons are called, in the interface's language |
+| `labels.more` | text | Of `more` |
+| `labels.new` | text | Of `new` |
+| `labels.draft` | text | Of a draft |
+
+| Action | What a press does |
+| --- | --- |
+| `more` | Opens its menu |
+| `new` | Starts a session in it, or goes on with the one begun |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Its icon, or Kettu's folder |
+| `status` | Kettu's own mark for what goes on in it while it is folded |
+
+To start from:
+
+```html
+<k-part name="icon" class="icon" />
+<span class="name">{name}<small k-if="hint">{hint}</small></span>
+<small k-if="missing">{missing}</small>
+<k-icon class="arrow" name="ArrowRight01" size="13" />
+<span class="end">
+  <em k-if="draft">{labels.draft}</em>
+  <em k-if="host">{host}</em>
+  <k-part name="status" />
+</span>
+<span class="tools">
+  <button k-action="more" title="{labels.more}" aria-label="{labels.more}">
+    <k-icon name="MoreHorizontal" size="15" />
+  </button>
+  <button k-if="canStart" k-action="new" title="{labels.new}" aria-label="{labels.new}">
+    <k-icon name="Add01" size="14" />
+  </button>
+</span>
+```
+
+### `sidebar.host`
+
+A computer's heading, where the sidebar shows several. A press folds or unfolds it; its menu and dragging stay as they are.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `name` | text | Its name |
+| `platform` | text | `darwin`, `win32` or `linux` |
+| `local` | flag | Whether it is this computer |
+| `connection` | text | `local`, `online`, `connecting`, `offline` or `stopped` |
+| `open` | flag | Whether what is on it shows |
+| `canStart` | flag | Whether `new` does something now |
+| `labels` | group | What its buttons are called, in the interface's language |
+| `labels.more` | text | Of `more` |
+| `labels.new` | text | Of `new` |
+| `labels.network` | text | Of `network` |
+
+| Action | What a press does |
+| --- | --- |
+| `more` | Opens its menu |
+| `new` | Opens what can be started on it |
+| `network` | Shows how it is reached |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Mark of its system |
+| `state` | How it is reached, or since when it is not |
+| `status` | What goes on on it while it is folded |
+| `bots` | Its Bots while it is folded |
+
+To start from:
+
+```html
+<k-part name="icon" class="icon" />
+<span class="name">{name}</span>
+<k-icon class="arrow" name="ArrowRight01" size="13" />
+<span class="end">
+  <k-part name="bots" />
+  <k-part name="status" />
+  <span k-if="!local" k-action="network" title="{labels.network}"><k-part name="state" /></span>
+</span>
+<span class="tools">
+  <button k-action="more" title="{labels.more}" aria-label="{labels.more}">
+    <k-icon name="MoreHorizontal" size="15" />
+  </button>
+  <button k-if="canStart" k-action="new" title="{labels.new}" aria-label="{labels.new}">
+    <k-icon name="Add01" size="14" />
+  </button>
+</span>
+```
+
+### `sidebar.account`
+
+The account at the sidebar's foot. A press opens its menu. The buttons beside it, such as Settings, are drawn by Kettu.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `name` | text | Name of the account, or what stands in its place, such as that nobody signed in |
+| `state` | text | `signed-in`, `signing-in`, `signed-out`, `self-hosted` without an account, or `host` where the web client shows a computer |
+| `hidden` | flag | Whether the user hides who they are, when `name` is masked |
+| `open` | flag | Whether its menu is open |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `picture` | Picture of the account, its initials or a mark |
+
+To start from:
+
+```html
+<k-part name="picture" class="picture" />
+<span class="name">{name}</span>
+```
+
 ### `sidebar.pages`
 
 One row of the page list: New session, the pages, then More with the hidden ones. A press opens it, and its menu stays as it is. The activity bar has the same entries, drawn by `window.activity`, in the order `layout` gives here.
@@ -1074,6 +1480,94 @@ To start from:
 >
   <k-icon name="Cancel01" size="11" />
 </button>
+```
+
+### `search.result`
+
+One row of the search over everything. A press or Enter opens it, and the arrow keys move from row to row. The field, the scopes and the names of the groups are drawn by Kettu.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `kind` | text | `session`, `conversation` found by what was said, `bot`, `task`, `workflow`, `project`, `artifact`, `routine`, `section` of Settings, `action`, `pluginAction`, or `more` for the row that shows all |
+| `title` | text | Its name |
+| `about` | text | More about it, such as its project (may be missing) |
+| `snippet` | text | The passage what was typed was found in (may be missing) |
+| `when` | text | When it last changed, or what it is set to (may be missing) |
+| `keys` | texts | The keys of its shortcut |
+| `selected` | flag | Whether Enter opens it |
+| `disabled` | flag | Whether it is still being searched again, and does nothing |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Its mark |
+| `title` | Its name, with what was typed marked in it |
+| `about` | The same of `about` |
+| `snippet` | The same of `snippet` |
+
+To start from:
+
+```html
+<k-part name="icon" class="icon" />
+<span class="text">
+  <span class="line">
+    <k-part name="title" class="name" />
+    <k-part name="about" class="about" />
+  </span>
+  <k-part name="snippet" class="snippet" />
+</span>
+<span class="when" k-if="when">{when}</span>
+<span class="keys" k-if="keys.length" aria-hidden="true">
+  <k-each of="keys" as="key"><kbd>{key}</kbd></k-each>
+</span>
+```
+
+### `window.toast`
+
+A message that shows for a moment, such as what was archived. How several stand behind each other, swiping one away, its keys and its time stay as they are. Its buttons do what they do when `k-action` names their `id`. Over an approval or a sign-in Kettu draws it.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `tone` | text | `success`, `warning`, `error`, `info`, `loading` or `plain` |
+| `title` | text | What it says |
+| `description` | text | More about it (may be missing) |
+| `buttons` | list | What it offers, such as Undo |
+| `buttons[].id` | text | For `k-action`, and for the `name` of a `k-part` that places its icon |
+| `buttons[].label` | text | Its name |
+| `behind` | flag | Whether it stands behind the newest one, when only its edge shows |
+| `seconds` | number | How long it stays; missing while it stays until it is closed (may be missing) |
+| `closeLabel` | text | What `close` is called |
+
+| Action | What a press does |
+| --- | --- |
+| `close` | Closes it |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Its mark, such as a check, an archive box or a spinner |
+| `timer` | A thin line that runs down with its time and stops with it |
+
+| Layout | Values |
+| --- | --- |
+| `at` | `top`, `top-left`, `top-right`, `bottom`, `bottom-left`, `bottom-right` |
+
+To start from:
+
+```html
+<k-part name="icon" class="icon" data-tone="{tone}" />
+<div class="text">
+  <div class="title">{title}</div>
+  <div class="more" k-if="description">{description}</div>
+</div>
+<k-each of="buttons" as="button">
+  <button class="do" k-action="{button.id}">
+    <k-part name="{button.id}" class="mark" />
+    <span>{button.label}</span>
+  </button>
+</k-each>
+<button class="close" k-action="close" aria-label="{closeLabel}">
+  <k-icon name="Cancel01" size="12" width="2" />
+</button>
+<k-part name="timer" class="timer" />
 ```
 
 ## Pages
