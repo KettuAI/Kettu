@@ -2681,6 +2681,7 @@
     "helperNotTrusted": "This version of Kettu carries no trusted checksum for the migration helper (kettu-migrate.mjs), so it does not download or run it. You can still import a migration folder or a Bot export (.zip).",
     "helperAddressNotHttps": "The migration helper can only be downloaded from an https address. Check KETTU_MIGRATE_BASE_URL.",
     "packageGone": "Kettu can no longer read the package you chose. Choose the file or folder again, then import it.",
+    "severalBots": "This package holds more than one Bot, in these folders: {{folders}}. Import each folder on its own.",
     "isolatedHistoryMissing": "Its history could not be read from {{path}}, a folder no agent in Kettu uses. Add that folder as an agent, then run the migration again.",
     "folderMissing": "Its folder no longer exists: {{path}}",
     "noAgent": "No agent is turned on in Kettu. Turn one on, then import it again.",
