@@ -6,6 +6,9 @@ import type { PermissionScope } from '@shared/routines'
 import type { SessionStatus, RoutineAction } from '@shared/thread'
 import type { HostKey } from '../i18n'
 
+/** Whose unsent drafts are those of this computer's own windows, which are no device. */
+export const LOCAL_DRAFTS = 'local'
+
 /** Harnesses that keep one full CLI process per live session and share the idle process budget. */
 export const PER_SESSION_IDLE_HARNESSES: ReadonlySet<string> = new Set([
   'claude-code',

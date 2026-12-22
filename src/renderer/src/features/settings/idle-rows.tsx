@@ -14,7 +14,7 @@ import {
 } from '@shared/idle-release'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { ControlError, Segmented, SettingSelect } from './controls'
+import { ControlError, Segmented, SettingSelect, SettingSwitch } from './controls'
 import { BlockLine, Notice } from './rows'
 import { useApply } from './use-apply'
 
@@ -54,6 +54,27 @@ function autoLine(t: TFunction<'settings'>, { memory, rule }: IdleReleaseState):
   return rule.limit === null
     ? t(`agents.idle.auto.${level}`, values)
     : t(`agents.idle.auto.${level}Limit`, values)
+}
+
+/** Whether idle sessions are compacted before their prompt cache expires, and where that works. */
+export function IdleCompact({ text }: { text: ReactNode }) {
+  const { t } = useTranslation('settings')
+  const { useSettingsStore } = useHostScope()
+  const on = useSettingsStore((s) => s.settings.idleSessions?.compact === true)
+  const [apply, error] = useApply()
+  return (
+    <>
+      <BlockLine text={text}>
+        <ControlError error={error} />
+        <SettingSwitch
+          label={t('agents.idle.compact.name')}
+          checked={on}
+          onChange={(compact) => apply({ idleSessions: { compact } })}
+        />
+      </BlockLine>
+      <p className="k-block-note">{t('agents.idle.compact.support')}</p>
+    </>
+  )
 }
 
 export function IdleRelease({ text, state }: { text: ReactNode; state: IdleReleaseState | null }) {

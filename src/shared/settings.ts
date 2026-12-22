@@ -1383,7 +1383,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   cli: { agents: { ...DEFAULT_CLI_SETTINGS.agents } },
   marketplace: { mcp: [], skills: [] },
   startModes: {},
-  idleSessions: { release: 'auto', outOfView: 5, inView: 30, limit: null },
+  idleSessions: { release: 'auto', outOfView: 5, inView: 30, limit: null, compact: false },
   workflow: {
     enabled: true,
     maxWorkingSteps: DEFAULT_WORKING_STEPS,

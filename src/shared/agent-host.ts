@@ -3858,6 +3858,10 @@ export interface HostContract {
   // The user started typing in it: a Claude Code session whose agent was let go attaches now, so
   // the message need not wait for its start. Nothing is sent; unused, it is let go again.
   'sessions.attachEarly': { params: { sessionId: string }; result: void }
+  // Every session of this host the client holds an unsent draft for, told as the list changes and
+  // as it connects; the drafts themselves stay on the client. Such a session is not compacted
+  // while idle. A host older than this refuses it, which the client leaves at that.
+  'sessions.setDrafts': { params: { sessionIds: string[] }; result: void }
   'sessions.cancel': { params: { sessionId: string }; result: void }
   // What ending these sessions and their sub-sessions would stop, for the ones with any.
   'sessions.runningWork': { params: { sessionIds: string[] }; result: { sessions: RunningWork[] } }
@@ -5486,6 +5490,7 @@ export const HOST_METHODS = [
   'sessions.show',
   'sessions.prompt',
   'sessions.attachEarly',
+  'sessions.setDrafts',
   'sessions.cancel',
   'sessions.runningWork',
   'sessions.usages',

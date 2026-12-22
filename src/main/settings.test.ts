@@ -1159,6 +1159,7 @@ describe('when idle sessions let their agent go', () => {
       outOfView: 5,
       inView: 30,
       limit: null,
+      compact: false,
     })
     expect(hostSettings(store.get(), 'en').idleSessions).toEqual(store.get().idleSessions)
   })
@@ -1178,6 +1179,9 @@ describe('when idle sessions let their agent go', () => {
     for (const limit of [null, 1, 2, 3, 5]) {
       expect(() => validateSettingsPatch({ idleSessions: { limit } })).not.toThrow()
     }
+    for (const compact of [true, false]) {
+      expect(() => validateSettingsPatch({ idleSessions: { compact } })).not.toThrow()
+    }
     for (const bad of [
       { release: 'always' },
       { release: null },
@@ -1191,6 +1195,8 @@ describe('when idle sessions let their agent go', () => {
       { limit: 4 },
       { limit: 'none' },
       { limit: 1.5 },
+      { compact: 'on' },
+      { compact: null },
       { other: true },
     ]) {
       expect(() => validateSettingsPatch({ idleSessions: bad })).toThrow()
@@ -1206,6 +1212,7 @@ describe('when idle sessions let their agent go', () => {
       outOfView: 5,
       inView: 30,
       limit: 2,
+      compact: false,
     })
     expect(splitSettingsPatch(patch)).toEqual({ host: patch, client: null })
   })
@@ -1220,6 +1227,7 @@ describe('when idle sessions let their agent go', () => {
       outOfView: 60,
       inView: 30,
       limit: 3,
+      compact: false,
     })
     await save({ version: 1, idleSessions: 'never' })
     expect((await SettingsStore.load(dir)).get().idleSessions.release).toBe('auto')

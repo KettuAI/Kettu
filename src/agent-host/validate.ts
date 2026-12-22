@@ -375,7 +375,7 @@ const SHA256_HEX = /^[0-9a-f]{64}$/
 const BOT_CONTEXT_CHARS = 24_000
 // A side question, which a hidden session gets with carried context.
 const SIDE_QUESTION_CHARS = 32_000
-// Sessions with a draft, which the one-time removal keeps.
+// Sessions with a draft, as a client names them.
 const KEPT_SESSIONS = 10_000
 // Sessions one archive or delete may take at once, as a selection in the sidebar can.
 const STAKED_SESSIONS = 10_000
@@ -2420,6 +2420,14 @@ export function createValidators(platform: Platform): Validators {
       }
     },
     'sessions.attachEarly': session,
+    'sessions.setDrafts': (params) => {
+      const { sessionIds } = fields(params)
+      if (!Array.isArray(sessionIds)) throw invalidParams('sessionIds must be a list')
+      if (sessionIds.length > KEPT_SESSIONS) {
+        throw invalidParams(`sessionIds holds more than ${KEPT_SESSIONS}`)
+      }
+      return { sessionIds: sessionIds.map((value) => sessionId({ sessionId: value })) }
+    },
     'sessions.cancel': session,
     'sessions.runningWork': (params) => {
       const o = fields(params)

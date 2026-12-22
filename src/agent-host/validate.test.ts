@@ -2687,6 +2687,18 @@ describe('attachments', () => {
   })
 })
 
+describe('the sessions a client holds a draft for', () => {
+  it('takes their ids and nothing of the drafts', () => {
+    expect(posix['sessions.setDrafts']({ sessionIds: ['a', 'b'], text: 'secret' })).toEqual({
+      sessionIds: ['a', 'b'],
+    })
+    rejects(() => posix['sessions.setDrafts']({}))
+    rejects(() => posix['sessions.setDrafts']({ sessionIds: 'a' }))
+    rejects(() => posix['sessions.setDrafts']({ sessionIds: [1] }))
+    rejects(() => posix['sessions.setDrafts']({ sessionIds: Array(10_001).fill('a') }))
+  })
+})
+
 describe('attaching a session while the user types', () => {
   it('takes the session id alone, so nothing can be sent with it', () => {
     expect(posix['sessions.attachEarly']({ sessionId: 's', content: [] })).toEqual({

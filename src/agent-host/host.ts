@@ -11257,6 +11257,7 @@ export class AgentHost {
         )
       },
       'sessions.attachEarly': ({ sessionId }) => sessions.attachEarly(sessionId),
+      'sessions.setDrafts': ({ sessionIds }, { portId }) => sessions.setDrafts(sessionIds, portId),
       'sessions.cancel': ({ sessionId }) => sessions.cancel(sessionId),
       'sessions.runningWork': ({ sessionIds }) => ({ sessions: sessions.runningWork(sessionIds) }),
       'sessions.usages': ({ sessionIds }) =>
