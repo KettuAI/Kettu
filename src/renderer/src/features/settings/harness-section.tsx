@@ -1569,7 +1569,7 @@ function AgentsGroup({ status }: { status: AgentStatus }) {
 }
 
 /** The switch for looking for agents' newer versions, and the check by hand, which works either way. */
-export function AgentUpdateChecks() {
+export function AgentUpdateChecks({ text }: { text: ReactNode }) {
   const { useAgentsStore, useSettingsStore } = useHostScope()
   const { t } = useTranslation('settings')
   const [apply, error] = useApply()
@@ -1583,23 +1583,38 @@ export function AgentUpdateChecks() {
   )
   return (
     <>
-      <ControlError error={error ?? check.error} />
-      {check.finishedAt !== null && (
-        <span className="k-muted" role="status">
-          {count > 0 ? t('agents.update.justChecked', { count }) : t('agents.update.allCurrent')}
+      <div className="k-line">
+        {text}
+        <span className="ui-sg-control">
+          <SettingSwitch
+            label={t('harnesses.checkUpdates.name')}
+            checked={on}
+            onChange={(next) => {
+              // Off hides what the last check found, which would then read as all up to date.
+              if (!check.running) {
+                useAgentsStore.setState({
+                  updateCheck: { running: false, finishedAt: null, error: null },
+                })
+              }
+              apply({ updates: { checkAgents: next } })
+            }}
+          />
         </span>
-      )}
-      <SetButton
-        loading={check.running}
-        onClick={() => void useAgentsStore.getState().checkUpdates()}
-      >
-        {t('agents.update.check')}
-      </SetButton>
-      <SettingSwitch
-        label={t('harnesses.checkUpdates.name')}
-        checked={on}
-        onChange={(next) => apply({ updates: { checkAgents: next } })}
-      />
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <SetButton
+          loading={check.running}
+          onClick={() => void useAgentsStore.getState().checkUpdates()}
+        >
+          {t('agents.update.check')}
+        </SetButton>
+        {check.finishedAt !== null && (
+          <span className="k-muted" role="status">
+            {count > 0 ? t('agents.update.justChecked', { count }) : t('agents.update.allCurrent')}
+          </span>
+        )}
+        <ControlError error={error ?? check.error} />
+      </div>
     </>
   )
 }

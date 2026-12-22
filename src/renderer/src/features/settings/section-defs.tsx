@@ -1460,7 +1460,8 @@ export function useHarnessesSection(): SectionDef {
                 id: 'check-updates',
                 setting: 'harnesses.check-updates',
                 group: { id: 'updates', label: t('harnesses.checkUpdates.group') },
-                render: () => <AgentUpdateChecks />,
+                layout: 'block',
+                render: (text) => <AgentUpdateChecks text={text} />,
               } satisfies RowDef,
             ]
           : []),
