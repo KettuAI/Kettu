@@ -1039,6 +1039,7 @@
     "description": "Not signed in. Signing in opens your browser.",
     "keywords": "account sign in log in login sign out log out kettu cloud profile email",
     "signIn": "Sign in",
+    "signInOnHost": "This page cannot sign in to a Kettu account. Sign in on the host, in the Kettu desktop app or with kettu login.",
     "signOut": "Sign out",
     "cancel": "Cancel",
     "manage": "Manage account",

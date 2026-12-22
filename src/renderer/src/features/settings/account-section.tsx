@@ -19,6 +19,7 @@ import {
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
+import { isHosted, isWeb } from '@renderer/lib/platform'
 import { limitLevel } from '@renderer/lib/plan-limit'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
@@ -46,6 +47,16 @@ type SignedIn = Extract<AccountStatus, { state: 'signed-in' }>
 
 /** The account row; it reads the account again when it shows. */
 export function AccountRow() {
+  return isWeb && !isHosted ? <HostSignInRow /> : <OwnAccountRow />
+}
+
+/** On a self-hosted web client, which cannot sign in, where to do it instead. */
+function HostSignInRow() {
+  const { t } = useTranslation('settings')
+  return <RowFrame tile={ACCOUNT_TILE} name={t('account.name')} line={t('account.signInOnHost')} />
+}
+
+function OwnAccountRow() {
   const status = useAccountStore((s) => s.status)
   const row = useRef<HTMLDivElement>(null)
   // A click that swaps the row's buttons hands the focus to the next one.
@@ -95,7 +106,7 @@ function RowFrame({
   tile: ReactNode
   name: ReactNode
   line: ReactNode
-  children: ReactNode
+  children?: ReactNode
 }) {
   return (
     <div className="ui-sg-row k-account">
@@ -106,7 +117,7 @@ function RowFrame({
           <small>{line}</small>
         </span>
       </span>
-      <span className="ui-sg-control">{children}</span>
+      {children && <span className="ui-sg-control">{children}</span>}
     </div>
   )
 }

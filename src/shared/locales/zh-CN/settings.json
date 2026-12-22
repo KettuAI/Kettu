@@ -1038,6 +1038,7 @@
     "description": "未登录。登录会打开浏览器。",
     "keywords": "账号 登录 退出登录 注销 kettu 云服务 个人资料 邮箱",
     "signIn": "登录",
+    "signInOnHost": "这个网页无法登录 Kettu 账号，需要在主机上登录：在主机的 Kettu 桌面端登录，或在主机上运行 kettu login。",
     "signOut": "退出登录",
     "cancel": "取消",
     "manage": "管理账号",
