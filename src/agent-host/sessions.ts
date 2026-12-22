@@ -13203,6 +13203,43 @@ export class SessionManager {
     if (level !== 'full') live.routineScope = scopeOfLevel(level)
   }
 
+  private promptFrom(content: UserContent[], from: FromSession): QueuedPrompt {
+    return { id: randomUUID(), content, at: this.now(), from }
+  }
+
+  /** Whether `from` is a webhook's call reaching a session the owner has changed since it opened. */
+  private isCallInChangedSession(live: Live, from: FromSession | undefined): boolean {
+    const { record } = live
+    return (
+      from?.outside === true &&
+      from.bot?.level !== undefined &&
+      record.origin === 'bot_work' &&
+      record.bot?.sourceKind === 'webhook' &&
+      record.botOutsideOnly !== true
+    )
+  }
+
+  /**
+   * Starts a webhook's call in a session the owner has changed since: the turn runs at the call's
+   * own level and the owner's mode comes back after it. False when it may start like any prompt.
+   */
+  private startCallAtItsLevel(live: Live, item: QueuedPrompt): boolean {
+    const level = item.from?.bot?.level
+    if (!level || !this.isCallInChangedSession(live, item.from)) return false
+    const plan = this.botTurnPlan(live, level)
+    if (plan?.mode === null) return false
+    if (plan === null) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Dropped a webhook's call to session ${live.id}: its agent has no mode narrow enough.`,
+      )
+      this.drainQueue(live)
+      return true
+    }
+    void this.startBotTurn(live, item, plan)
+    return true
+  }
+
   /** The owner made a webhook's session go further, so no call from outside may use it again. */
   private noteOwnerWidened(live: Live): void {
     if (!live.record.botOutsideOnly) return
@@ -33833,6 +33870,9 @@ export class SessionManager {
           ? live.pendingInterSession.length === 0 && !this.hasRunnableUserQueue(live)
           : queue.length === 0 || queuePaused)
       ) {
+        if (from && this.startCallAtItsLevel(live, this.promptFrom(content, from))) {
+          return { itemId: null }
+        }
         // At once: another prompt waiting on the same revive must see this turn running.
         this.sendPrompt(
           live,
@@ -33871,7 +33911,12 @@ export class SessionManager {
       }
       // While the agent is idle waiting on background work, steer the follow-up straight in instead
       // of flashing it in the queue bar or trapping it behind a prompt held open by background tasks.
-      if (queue.length === 0 && !queuePaused && this.canAutoSteer(live)) {
+      if (
+        queue.length === 0 &&
+        !queuePaused &&
+        this.canAutoSteer(live) &&
+        !this.isCallInChangedSession(live, from)
+      ) {
         return await this.tryAutoSteer(live, item, portId, language)
       }
       if (!kettu && !from) {
@@ -34842,6 +34887,7 @@ export class SessionManager {
     const meta = live.kettuQueued.get(next.id)
     live.kettuQueued.delete(next.id)
     meta?.onDelivered?.()
+    if (this.startCallAtItsLevel(live, next)) return
     this.sendPrompt(
       live,
       next.content,
@@ -50021,11 +50067,12 @@ export class SessionManager {
     // carrying `from.bot` for attribution must not trigger user-session mode clamping.
     const needsBotClamp =
       bot !== undefined &&
-      !(
-        live.record.origin === 'bot_work' &&
-        live.record.bot?.botId === bot.id &&
-        this.isBotWorkReadOnly(live.id)
-      )
+      (this.isCallInChangedSession(live, batch[0]!.from) ||
+        !(
+          live.record.origin === 'bot_work' &&
+          live.record.bot?.botId === bot.id &&
+          this.isBotWorkReadOnly(live.id)
+        ))
     const plan = needsBotClamp ? this.botTurnPlan(live, bot.level) : null
     if (needsBotClamp && plan === null) {
       // The agent or its modes changed since the Bot sent it: nothing can hold it to its level.
@@ -50274,11 +50321,12 @@ export class SessionManager {
     const firstBot = batch[0]?.from?.bot
     const waitsForOwnBotTurn =
       firstBot !== undefined &&
-      !(
-        live.record.origin === 'bot_work' &&
-        live.record.bot?.botId === firstBot.id &&
-        this.isBotWorkReadOnly(live.id)
-      )
+      (this.isCallInChangedSession(live, batch[0]!.from) ||
+        !(
+          live.record.origin === 'bot_work' &&
+          live.record.bot?.botId === firstBot.id &&
+          this.isBotWorkReadOnly(live.id)
+        ))
     if (batch.length === 0 || waitsForOwnBotTurn) return
     live.deliveringInterSession = true
     let outcome: 'injected' | 'promptRequired' = 'promptRequired'
@@ -50363,6 +50411,12 @@ export class SessionManager {
       !this.waitsForWorktree(live) &&
       live.pendingInterSession.length === 0
     ) {
+      if (
+        effectiveFrom &&
+        this.startCallAtItsLevel(live, this.promptFrom(content, effectiveFrom))
+      ) {
+        return { delivered: 'sent' }
+      }
       this.sendPrompt(
         live,
         content,
@@ -50391,7 +50445,7 @@ export class SessionManager {
       return { delivered: 'queued' }
     }
     // Working session: try direct steering on the independent inter-session channel first.
-    if (this.canSteerInterSession(live)) {
+    if (this.canSteerInterSession(live) && !this.isCallInChangedSession(live, effectiveFrom)) {
       this.enqueueInterSession(live, item, now)
       live.deliveringInterSession = true
       let outcome: 'injected' | 'promptRequired' | 'error' = 'error'

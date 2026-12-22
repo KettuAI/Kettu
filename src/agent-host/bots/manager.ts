@@ -8686,6 +8686,14 @@ export class BotManager {
     return this.temporaryGrants.get(this.temporaryGrantKey(botId, sessionId)) ?? []
   }
 
+  private hasTemporaryGrants(botId: string, sessionId: string): boolean {
+    const key = this.temporaryGrantKey(botId, sessionId)
+    return (
+      (this.temporaryGrants.get(key)?.length ?? 0) > 0 ||
+      (this.temporarySshGrants.get(key)?.length ?? 0) > 0
+    )
+  }
+
   private clearTemporaryGrantsForBot(botId: string): void {
     const prefix = `${botId}::`
     for (const key of this.temporaryGrants.keys()) {
@@ -13992,12 +14000,13 @@ export class BotManager {
     )
     request.level = level
     request.scope = scopeOfLevel(level === 'full' ? 'commands' : level)
-    if (level === 'read') {
+    this.capToWebhook(request)
+    if (request.level === 'read') {
       delete request.inPlace
       delete request.currentBranch
     }
     request.worktree =
-      botWorktreeForLevel(level, {
+      botWorktreeForLevel(request.level, {
         workspace: request.workspace,
         extraFolder: target.source === 'extra_folder',
       }) && !request.currentBranch
@@ -15230,6 +15239,7 @@ export class BotManager {
       this.clearWait(request)
     }
     if (request.workspace) {
+      this.capToWebhook(request)
       if (!this.hasConcurrencySlot(bot)) {
         this.resetRequestForRestart(request)
         return this.queueAgain(bot, request)
@@ -17545,6 +17555,14 @@ export class BotManager {
     return null
   }
 
+  /** How far a webhook's work may go right now; null when its project's grant is gone. */
+  private webhookAllowedLevel(bot: Bot, hook: BotWebhook): BotGrantLevel | null {
+    const ceiling = botWebhookCeiling(bot, hook)
+    if (!hook.project) return ceiling
+    const granted = this.webhookProjectLevel(bot, hook.project)
+    return granted && minGrantLevel(granted, ceiling)
+  }
+
   /** What the webhook sessions need of this manager's work. */
   private webhookSessionsHost(): ConstructorParameters<typeof WebhookSessions>[0] {
     return {
@@ -17561,12 +17579,7 @@ export class BotManager {
             r.source.deliveryId === deliveryId &&
             !r.parentRequestId,
         ),
-      allowedLevel: (bot, hook) => {
-        const ceiling = botWebhookCeiling(bot, hook)
-        if (!hook.project) return ceiling
-        const granted = this.webhookProjectLevel(bot, hook.project)
-        return granted && minGrantLevel(granted, ceiling)
-      },
+      allowedLevel: (bot, hook) => this.webhookAllowedLevel(bot, hook),
       settling: (request) =>
         this.launching.has(request.id) ||
         this.recordingState.has(request.id) ||
@@ -17637,9 +17650,7 @@ export class BotManager {
         }
       },
       lower: async (request, level) => {
-        request.level = level
-        request.scope = scopeOfLevel(level === 'full' ? 'commands' : level)
-        request.prompt = relevelWebhookPrompt(request.prompt, level)
+        this.setWebhookWorkLevel(request, level)
         request.updatedAt = this.now()
         await this.persistRequests()
         this.emitRequest(request)
@@ -17761,10 +17772,14 @@ export class BotManager {
   }
 
   /** The open work of an entry that a call with this key joins. */
-  private openWebhookWork(bot: Bot, hook: BotWebhook, key: string): BotRequest | undefined {
-    const ceiling = grantLevelRank(botWebhookCeiling(bot, hook))
-    return [...this.requests.values()].find(
-      (r) =>
+  private async openWebhookWork(
+    bot: Bot,
+    hook: BotWebhook,
+    key: string,
+  ): Promise<BotRequest | undefined> {
+    const open = (r: BotRequest): boolean => {
+      const allowed = this.webhookAllowedLevel(this.bots.get(bot.id) ?? bot, hook)
+      return (
         r.botId === bot.id &&
         r.source.kind === 'webhook' &&
         r.source.webhookId === hook.id &&
@@ -17772,9 +17787,43 @@ export class BotManager {
         !r.parentRequestId &&
         r.archivedAt === null &&
         // Work started before the entry was lowered or put on hold goes further than it may now.
-        grantLevelRank(effectiveBotRequestLevel(r)) <= ceiling &&
-        !BOT_TERMINAL_STATUSES.has(r.status),
-    )
+        allowed !== null &&
+        grantLevelRank(effectiveBotRequestLevel(r)) <= grantLevelRank(allowed) &&
+        !BOT_TERMINAL_STATUSES.has(r.status)
+      )
+    }
+    for (const request of [...this.requests.values()].filter(open)) {
+      if (!request.sessionId) return request
+      const probe = await this.readWorkStateProbe(request)
+      if (probe.kind === 'offline') throw new HostError('unavailable', probe.message)
+      // As with a `sessionKey`: a session the owner changed, or allowed something just this once,
+      // takes no more calls, and neither does one whose computer cannot tell.
+      if (
+        probe.kind === 'found' &&
+        probe.state.outsideOnly === true &&
+        !this.hasTemporaryGrants(bot.id, request.sessionId) &&
+        open(request)
+      ) {
+        return request
+      }
+    }
+    return undefined
+  }
+
+  private setWebhookWorkLevel(request: BotRequest, level: BotGrantLevel): void {
+    request.level = level
+    request.scope = scopeOfLevel(level === 'full' ? 'commands' : level)
+    request.prompt = relevelWebhookPrompt(request.prompt, level)
+  }
+
+  /** Lowers a webhook's work about to start to what its entry allows now; read once it is gone. */
+  private capToWebhook(request: BotRequest): void {
+    if (request.source.kind !== 'webhook') return
+    const { webhookId } = request.source
+    const bot = this.bots.get(request.botId)
+    const hook = bot?.webhooks?.find((item) => item.id === webhookId)
+    const ceiling = bot && hook ? botWebhookCeiling(bot, hook) : 'read'
+    this.setWebhookWorkLevel(request, minGrantLevel(effectiveBotRequestLevel(request), ceiling))
   }
 
   private async routeWebhookCall(
@@ -17823,11 +17872,6 @@ export class BotManager {
         }
       }
     }
-    const open = key ? this.openWebhookWork(bot, hook, key) : undefined
-    if (open) {
-      await this.joinWebhookWork(bot, open, hook, call, key, redactSecret)
-      return { answer: { status: 'accepted' }, outcome: 'joined', requestId: open.id }
-    }
     // Claim the singleflight slot synchronously before any async work (such as refreshRole)
     // so concurrent calls with the same key serialize behind this start.
     let releaseSlot: (() => void) | undefined
@@ -17840,6 +17884,11 @@ export class BotManager {
     }
     let request: BotRequest
     try {
+      const open = key ? await this.openWebhookWork(bot, hook, key) : undefined
+      if (open) {
+        await this.joinWebhookWork(bot, open, hook, call, key, redactSecret)
+        return { answer: { status: 'accepted' }, outcome: 'joined', requestId: open.id }
+      }
       const role = (await this.refreshRole(bot.id)).markdown.trim()
       request = await this.dispatchWebhook(bot, hook, {
         title: webhookWorkTitle(hook.name, call),
@@ -22971,6 +23020,7 @@ export class BotManager {
         continue
       }
       if (next.workspace) {
+        this.capToWebhook(next)
         await this.launchRequest(bot, next)
         continue
       }
