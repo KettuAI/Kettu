@@ -6198,6 +6198,54 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(shiftToSpot({ offset: -10, height: 0 }, { top: -4, height: 30 })).toBe(6)
     })
 
+    it('follows the end again only for the scroll the reader makes there (#9491)', async () => {
+      const rp = await import('@renderer/features/session/reading-position')
+      vi.stubGlobal('HTMLElement', class {})
+      const content = { lastElementChild: null } as unknown as HTMLElement
+      const view = { scrollTop: 0, scrollHeight: 5000, clientHeight: 600 }
+      const at = (scrollTop: number, scrollHeight = 5000): HTMLElement =>
+        Object.assign(view, { scrollTop, scrollHeight }) as unknown as HTMLElement
+      // Left by a small turn of the wheel at 1000 ms, with the end at 4400 still near.
+      const left = (): Parameters<typeof rp.syncViewportScrollFollow>[2] => ({
+        followBottom: false,
+        detached: true,
+        userScrolled: true,
+        returnPending: false,
+        gapOpen: false,
+        readerDownUntil: 0,
+        lastTop: 4400,
+        endTop: 0,
+        endUntil: 0,
+        held: null,
+        behind: false,
+      })
+      let state = left()
+      expect(rp.syncViewportScrollFollow(at(4380), content, state, 1000)).toBe(false)
+      // Scroll anchoring moves it down, and content that shrinks brings the end to it.
+      expect(rp.syncViewportScrollFollow(at(4390), content, state, 1016)).toBe(false)
+      expect(rp.syncViewportScrollFollow(at(4390, 4990), content, state, 1032)).toBe(false)
+      expect(state.followBottom).toBe(false)
+
+      // The reader's own turn down to the end follows again.
+      state.readerDownUntil = 2000 + rp.READER_SCROLL_MS
+      expect(rp.syncViewportScrollFollow(at(4395), content, state, 2010)).toBe(true)
+      expect(state).toMatchObject({ followBottom: true, detached: false, behind: false })
+
+      // So does reaching the end a fast reply has outgrown since, but not one seen long ago.
+      state = { ...left(), readerDownUntil: 3500, lastTop: 4000, endTop: 4400, endUntil: 3100 }
+      expect(rp.syncViewportScrollFollow(at(4400, 5900), content, state, 3016)).toBe(true)
+      expect(state.behind).toBe(true)
+      state = { ...left(), readerDownUntil: 3500, lastTop: 4000, endTop: 4400, endUntil: 3000 }
+      expect(rp.syncViewportScrollFollow(at(4400, 5900), content, state, 3016)).toBe(false)
+
+      // A held scrollbar only notes the end, for when it is let go.
+      state = { ...left(), readerDownUntil: 4500, held: { from: 4000, atEnd: false } }
+      expect(rp.syncViewportScrollFollow(at(4400), content, state, 4000)).toBe(false)
+      expect(state.held?.atEnd).toBe(true)
+      expect(rp.syncViewportScrollFollow(at(3000), content, state, 4200)).toBe(false)
+      expect(state.held?.atEnd).toBe(false)
+    })
+
     it('caps restingAtBottom auto loadOlder and pauses stalled collapsed turns while allowing manual pagination', async () => {
       const rp = await import('@renderer/features/session/reading-position')
       const shortViewport = { scrollTop: 0, clientHeight: 800, scrollHeight: 160 }
