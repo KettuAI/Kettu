@@ -1100,7 +1100,12 @@ export class BotChannelManager {
     const spec = this.findInstalled(channelKey)?.channel.connection
     if (spec) {
       for (const item of this.connections.values()) {
-        if (item.channelKey === channelKey && this.ownersOf(item, spec).length === 0) {
+        // Recorded peers stay, so pairing again does not reopen the chats of those still unpaired.
+        if (
+          item.channelKey === channelKey &&
+          this.ownersOf(item, spec).length === 0 &&
+          !this.ownerDmChats.get(item.id)?.peers
+        ) {
           this.ownerDmChats.delete(item.id)
         }
       }
@@ -1469,7 +1474,7 @@ export class BotChannelManager {
       if (mode === 'connections') {
         const conn = this.connectionOf(botId, item.channelKey)
         if (!conn || !this.runningConnections.has(conn.id)) continue
-        dm = this.ownerDmChats.get(conn.id)
+        dm = this.ownerDmOf(item, conn)
       } else if (mode === 'shared') {
         const cfg = this.configOf(item.channelKey)
         if (!cfg.enabled || !botAllowsSharedChannel(bot, item.channelKey, cfg.defaultBotId))
@@ -1525,7 +1530,7 @@ export class BotChannelManager {
         const seen = new Set<string>()
 
         if (caps.direct !== false) {
-          const dm = this.ownerDmChats.get(conn.id)
+          const dm = this.ownerDmOf(item, conn)
           if (dm && dm.channelKey === channelKey) {
             seen.add(dm.chatId)
             const matched = openChannelChats.find(
@@ -1554,7 +1559,8 @@ export class BotChannelManager {
               info.channelKey !== channelKey ||
               info.direct !== true ||
               (info.connectionId && info.connectionId !== conn.id) ||
-              seen.has(info.chatId)
+              seen.has(info.chatId) ||
+              this.isUnpairedDm(item, conn, info.chatId)
             ) {
               continue
             }
@@ -1979,7 +1985,15 @@ export class BotChannelManager {
           error: `No owner is paired on "${channelTitle}" for Bot "${bot.name}". Pair with /pair first.`,
         }
       }
-      const dm = this.ownerDmChats.get(conn.id)
+      if (this.isUnpairedDm(installed, conn, chatId)) {
+        return {
+          ok: false,
+          code: 'not_paired',
+          error: `The owner of private chat "${chatId}" on "${channelTitle}" is no longer paired with Bot "${bot.name}".`,
+          isDirect: true,
+        }
+      }
+      const dm = this.ownerDmOf(installed, conn)
       const matchedDirectChat = openChannelChats.find(
         (chat) =>
           chat.channel!.channelKey === channelKey &&
@@ -3202,6 +3216,21 @@ export class BotChannelManager {
       chatId: m.chatId,
       peers: [...known.filter((item) => item.chatId !== m.chatId), peer].slice(-BOT_MAX_CHATS),
     })
+  }
+
+  /** Whether a private chat is known to be with someone who is not a paired owner any more. */
+  private isUnpairedDm(item: InstalledBotChannel, conn: StoredConnection, chatId: string): boolean {
+    if (item.channel.capabilities?.pairing === false) return false
+    const peer = this.ownerDmChats.get(conn.id)?.peers?.find((entry) => entry.chatId === chatId)
+    return peer !== undefined && !this.isConnectionOwner(conn, item.channel.connection!, peer.id)
+  }
+
+  /** The latest private chat with someone who is still a paired owner. */
+  private ownerDmOf(item: InstalledBotChannel, conn: StoredConnection): OwnerDmChat | undefined {
+    const dm = this.ownerDmChats.get(conn.id)
+    if (!dm || !this.isUnpairedDm(item, conn, dm.chatId)) return dm
+    const peer = dm.peers?.findLast((entry) => !this.isUnpairedDm(item, conn, entry.chatId))
+    return peer && { channelKey: dm.channelKey, chatId: peer.chatId }
   }
 
   /**
