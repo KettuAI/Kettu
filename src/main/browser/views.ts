@@ -228,6 +228,16 @@ interface Tab {
   told: { size: PageSize; scale: number } | null
   /** The latest size or scale its page was told and has not confirmed yet. */
   sizing: Promise<void> | null
+  /** The pinch zoom limit its page was last told; null when that is not known. */
+  pinchMax: number | null
+  /** Kept at 1 while a document commits or a double tap resets it, whoever uses the page. */
+  pinchHeld: boolean
+  /** The latest pinch zoom limit or reset its page has not confirmed yet. */
+  pinching: Promise<void> | null
+  /** Whether the page is zoomed by a pinch; `maybe` when its history may have brought one back. */
+  pinched: 'no' | 'maybe' | 'yes'
+  /** The user pinched in this tab before, so its history may hold zoomed pages. */
+  everPinched: boolean
   /** Active frame-subscription listeners shared by thaw warmup and hidden-view screenshots. */
   frameSubscribers: Set<() => void>
   /** Active frame-subscription listeners used by docked DevTools thaw warmup. */
@@ -367,6 +377,12 @@ interface Browser {
 export function isHeldMouse(type: string): boolean {
   return type.length > 0
 }
+
+/** How far a page zooms with a trackpad pinch, which magnifies it without laying it out again. */
+export const MAX_PINCH_ZOOM = 3
+
+/** How long a reset keeps a page at its own size, past Chromium's smart zoom or restored zoom. */
+const PINCH_RESET_MS = 300
 
 /** Input event types that represent an explicit user pointer or touch activation of a page. */
 export function isUserActivationInput(type: string): boolean {
@@ -2744,6 +2760,11 @@ export class BrowserViews {
       frozenDesktopWidth: null,
       told: null,
       sizing: null,
+      pinchMax: null,
+      pinchHeld: false,
+      pinching: null,
+      pinched: 'no',
+      everPinched: false,
       frameSubscribers: new Set(),
       devtoolsFrameSubscribers: new Set(),
       annotating: false,
@@ -3076,6 +3097,11 @@ export class BrowserViews {
       window.contentView.addChildView(view)
       this.place(tab)
     })
+    // Electron starts a page with pinch zoom off; its first document turns it on.
+    tab.pinchMax = 1
+    tab.pinchHeld = true
+    tab.pinching = null
+    tab.pinched = 'no'
     this.wire(tab, view)
     // A popup's page has its frame already; a new page takes its size once its renderer made it.
     tab.told = null
@@ -3347,11 +3373,105 @@ export class BrowserViews {
     ).catch((error: unknown) => {
       log.warn(`Could not size a page: ${(error as Error).message}`)
     })
+    if (Boolean(told?.size.mobile) !== Boolean(tab.told?.size.mobile)) {
+      const pinched = tab.pinched !== 'no'
+      this.syncPinch(tab, true)
+      if (pinched) this.resetPinch(tab)
+    }
     // A page that went away meanwhile may never answer, and an agent's call waits on this.
     const sent: Promise<void> = Promise.race([command, delay(SIZE_MS)]).then(() => {
       if (tab.sizing === sent) tab.sizing = null
     })
     tab.sizing = sent
+  }
+
+  /**
+   * Lets the user pinch a tab's page up to `MAX_PINCH_ZOOM`, or keeps it at 1 while the agent has
+   * it: Chromium then brings a zoomed page back at once and takes no pinch, so that the agent's
+   * points and screenshots stay those of the page at its own size. This is no page zoom factor,
+   * so nothing remembers it. A page laid out as a phone or a tablet has Chromium's own limits for
+   * a device, which these do not change.
+   */
+  private syncPinch(tab: Tab, again = false): void {
+    const contents = this.contentsOf(tab)
+    if (!contents) return
+    if (tab.told?.size.mobile) {
+      tab.pinchMax = null
+      return
+    }
+    const max = tab.pinchHeld || this.agentHolds(tab) ? 1 : MAX_PINCH_ZOOM
+    if (!again && tab.pinchMax === max) return
+    tab.pinchMax = max
+    if (max === 1) tab.pinched = 'no'
+    this.awaitPinch(tab, contents.setVisualZoomLevelLimits(1, max))
+  }
+
+  /** Brings a pinched page back to its own size, for the user as well. */
+  private resetPinch(tab: Tab, holdMs = 0): void {
+    if (tab.told?.size.mobile) {
+      if (holdMs === 0) this.resetDevicePinch(tab)
+      else setTimeout(() => this.resetDevicePinch(tab), holdMs)
+      return
+    }
+    const release = (): void => {
+      tab.pinchHeld = false
+      this.syncPinch(tab)
+    }
+    tab.pinchHeld = true
+    this.syncPinch(tab)
+    if (holdMs === 0) release()
+    else setTimeout(release, holdMs)
+  }
+
+  /**
+   * Brings a page laid out as a phone or a tablet back to the scale it opened at. The smallest
+   * scale takes the visible part back to the page's corner first, which Chromium's reset leaves
+   * where it was; the reset itself waits for a layout, which the changed height makes.
+   */
+  private resetDevicePinch(tab: Tab): void {
+    const contents = this.contentsOf(tab)
+    const told = tab.told
+    if (!contents?.debugger.isAttached() || !told?.size.mobile) return
+    tab.pinched = 'no'
+    const { size, scale } = told
+    const commands: [string, Record<string, unknown>][] = [
+      ['Emulation.setPageScaleFactor', { pageScaleFactor: 0.01 }],
+      ['Emulation.resetPageScaleFactor', {}],
+      [
+        'Emulation.setDeviceMetricsOverride',
+        metricsOf({ ...size, height: size.height + 1 }, scale),
+      ],
+      ['Emulation.setDeviceMetricsOverride', metricsOf(size, scale)],
+    ]
+    this.awaitPinch(
+      tab,
+      Promise.all(
+        commands.map(([method, params]) => contents.debugger.sendCommand(method, params)),
+      ),
+    )
+  }
+
+  private awaitPinch(tab: Tab, command: Promise<unknown>): void {
+    const settled = command.catch((error: unknown) => {
+      log.warn(`Could not set a page's pinch zoom: ${(error as Error).message}`)
+    })
+    // A page that went away or hangs may never answer, and an agent's call waits on this.
+    const sent: Promise<void> = Promise.race([settled, delay(SIZE_MS)]).then(() => {
+      if (tab.pinching === sent) tab.pinching = null
+    })
+    tab.pinching = sent
+  }
+
+  /**
+   * Brings the agent's page back from the user's pinch before a step of a call; null when there is
+   * nothing to wait for. A pinch during the call is undone the same way before the next step.
+   */
+  unpinch(tabId: string): Promise<void> | null {
+    const tab = this.tabs.get(tabId)
+    if (!tab) return null
+    this.syncPinch(tab)
+    if (tab.told?.size.mobile && tab.pinched !== 'no') this.resetDevicePinch(tab)
+    return tab.pinching
   }
 
   /** Whether the host window can currently present native browser views. */
@@ -3833,8 +3953,18 @@ export class BrowserViews {
       tab.loading = true
       emit()
     })
+    contents.on('dom-ready', () => {
+      if (tab.view?.webContents !== contents) return
+      tab.pinchHeld = false
+      this.syncPinch(tab)
+    })
     contents.on('did-stop-loading', () => {
       tab.loading = false
+      tab.pinchHeld = false
+      // Chromium gives a reloaded page or one of the history its zoom back, as late as the first
+      // frame after its load.
+      if (tab.everPinched && tab.pinched !== 'yes') this.resetPinch(tab, PINCH_RESET_MS)
+      else this.syncPinch(tab)
       emit()
       // A navigation held for the user's answer settles when the answer comes.
       if (!tab.asking) {
@@ -3860,6 +3990,10 @@ export class BrowserViews {
       emit()
     })
     contents.on('did-navigate', (_event, url, code) => {
+      // Every document starts at its own size, and one in a new renderer has no limits yet.
+      tab.pinchHeld = true
+      this.syncPinch(tab, true)
+      tab.pinched = tab.everPinched ? 'maybe' : 'no'
       void this.disableAnnotate(tab, false)
       if (tab.dialog) tab.dialog = null
       if (tab.findActive) this.clearFind(tab, true)
@@ -4095,6 +4229,12 @@ export class BrowserViews {
     })
     contents.on('input-event', (_event, input) => {
       if (isUserActivationInput(input.type)) this.noteUserActivation(tab)
+      if (input.type === 'gesturePinchUpdate' || input.type === 'gestureDoubleTap') {
+        tab.pinched = 'yes'
+        tab.everPinched = true
+      }
+      // Two fingers tapped twice on a trackpad.
+      if (input.type === 'gestureDoubleTap') this.resetPinch(tab, PINCH_RESET_MS)
     })
     contents.on('focus', () => {
       if (tab.view?.webContents !== contents) return
@@ -4774,7 +4914,11 @@ export class BrowserViews {
 
   /** Whether the user's clicks and keys on a tab are held back now: only the agent's, in turn, or read-only Bot work sessions. */
   private holdsInput(tab: Tab): boolean {
-    if (this.deps.isInjecting?.(tab.id)) return false
+    return !this.deps.isInjecting?.(tab.id) && this.agentHolds(tab)
+  }
+
+  /** Whether the page is the agent's now, or a read-only Bot work session's. */
+  private agentHolds(tab: Tab): boolean {
     if (this.isReadOnly(tab.sessionId)) return true
     if (this.browsers.get(tab.sessionId)?.strip.agent !== tab.id) return false
     return this.deps.control?.(tab.sessionId).kind === 'agent'
@@ -4957,6 +5101,7 @@ export class BrowserViews {
   }
 
   private emit(browser: Browser): void {
+    for (const tab of this.tabsOf(browser)) this.syncPinch(tab)
     const tabs: BrowserTab[] = this.tabsOf(browser).map((tab) => ({
       id: tab.id,
       url: this.urlOf(tab),
