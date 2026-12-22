@@ -13,12 +13,6 @@
   container: ui-as-main / inline-size;
 }
 /* The top of the sheet drags the window, under the page's own controls. */
-.k-mkt-drag {
-  position: absolute;
-  z-index: 0;
-  inset: 0 0 auto;
-  height: 40px;
-}
 .k-mkt-scroll > .ui-as-integrations {
   position: relative;
 }

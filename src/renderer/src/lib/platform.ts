@@ -29,24 +29,23 @@ export const webMode: WebClientMode | null = isWeb
 export const webVersion: string | null = isWeb ? (window.kettu.clientVersion ?? null) : null
 
 /**
- * The window's frame: macOS's traffic lights over the content, the band beside the window controls
- * on Windows and Linux, or none in a browser.
+ * What the title row holds of the window itself: macOS's traffic lights at its left end, the
+ * caption buttons Windows and Linux draw at its right end, or nothing in a browser.
  */
-export const windowFrame: 'mac' | 'band' | 'none' = isWeb ? 'none' : isMac ? 'mac' : 'band'
+export const windowFrame: 'mac' | 'caption' | 'none' = isWeb ? 'none' : isMac ? 'mac' : 'caption'
+
+/** Whether the system draws its minimize, maximize and close buttons over the row's right end. */
+export const hasCaptionButtons = windowFrame === 'caption'
+
+/** The title row's height at 100% zoom, --title-row. */
+export const TITLE_ROW = 44
 
 /**
- * Whether a band runs across the top for the window controls, as on Windows and Linux; without
- * one, headers take the top corner as on macOS, where the traffic lights take no room in a browser.
- */
-export const hasBand = windowFrame === 'band'
-
-/**
- * What a menu keeps clear of the window's edges: the window's own controls lie over the top 40 px
- * (--title-bar), the traffic lights on macOS and the band on Windows and Linux, and the other edges
- * keep Base UI's 5 px. A menu taller than the room left scrolls inside it.
+ * What a menu keeps clear of the window's edges: the window's own controls lie over the title row,
+ * and the other edges keep Base UI's 5 px. A menu taller than the room left scrolls inside it.
  */
 export const menuCollisionPadding =
-  windowFrame === 'none' ? undefined : { top: 40, right: 5, bottom: 5, left: 5 }
+  windowFrame === 'none' ? undefined : { top: TITLE_ROW, right: 5, bottom: 5, left: 5 }
 
 /** The system of the host whose paths the page shows, which in the web client is another's. */
 export function hostPlatform(): Platform {

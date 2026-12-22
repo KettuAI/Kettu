@@ -25,7 +25,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { focusedPane } from '@renderer/features/split/layout'
 import type { ActivityBucket } from '@renderer/features/sidebar/activity-sessions'
 import { errorMessage } from '@renderer/lib/host'
-import { hasBand, isWeb } from '@renderer/lib/platform'
+import { isWeb } from '@renderer/lib/platform'
 import { readJson } from '@renderer/lib/storage'
 import { SIDEBAR_WIDTH_DEFAULT, clampSidebarWidth } from '@renderer/lib/toolbar-fold'
 import { useProjectsStore } from '@renderer/stores/projects'
@@ -47,11 +47,8 @@ import {
 /** Storage key shared with Workbench for persisting the sidebar width. */
 export const SIDEBAR_WIDTH_STORAGE_KEY = 'sidebar-width'
 
-/**
- * Whether Always on top belongs in the customizable toolbar: macOS desktop only.
- * Windows and Linux keep it beside the window controls in TitleBandActions; Web has none.
- */
-export const canCustomizeToolbarPin = !isWeb && !hasBand
+/** Whether Always on top belongs in the toolbar: a browser has no window to keep on top. */
+export const canCustomizeToolbarPin = !isWeb
 
 /** Each movable toolbar item's Hugeicon glyph, matching its action elsewhere in the app. */
 export const TOOLBAR_ITEM_ICON: Record<ToolbarItem, IconSvgElement> = {

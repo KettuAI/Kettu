@@ -94,6 +94,7 @@ import { UnsavedDot } from '@renderer/components/unsaved-prompt'
 import { chooseWorkflowSelection } from '@renderer/features/session/new-session/workflow-choice'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useNarrowWindow } from '@renderer/features/shell/narrow'
+import { RowEndContext } from '@renderer/features/shell/corner'
 import { SHEET, SHEET_PANEL } from '@renderer/features/shell/sheet'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { errorMessage, hostAt } from '@renderer/lib/host'
@@ -865,8 +866,8 @@ export default function WorkflowEditorPage({
       }
       className={cn(SHEET, 'flex h-full min-h-0 flex-1 flex-col')}
     >
-      {/* 52px 瘦身顶栏：左区 overflow-x-clip + 点击编辑自适应标题；右区配合 @container/top-bar 渐进降级零撞车 */}
-      <TopBar className="border-b border-(--border-subtle)">
+      {/* 顶栏：左区 overflow-x-clip + 点击编辑自适应标题；右区配合 @container/top-bar 渐进降级零撞车 */}
+      <TopBar>
         <NoDrag className="min-w-0 flex-1 gap-1.5 overflow-x-clip">
           <Button
             variant="quiet"
@@ -1150,6 +1151,7 @@ export default function WorkflowEditorPage({
 
   const rightSheet = (
     <StepInspector
+      overlay={narrow}
       tab={inspectorTab}
       onTabChange={setInspectorTab}
       step={selectedStep}
@@ -1211,7 +1213,7 @@ export default function WorkflowEditorPage({
         style={SHEET_PANEL}
         className="flex min-w-0 flex-col"
       >
-        {leftSheet}
+        <RowEndContext value={false}>{leftSheet}</RowEndContext>
       </ResizablePanel>
       <ResizableHandle className="app-region-no-drag w-2 bg-transparent after:hidden" />
       <ResizablePanel

@@ -49,7 +49,7 @@ import { SelfHostedMark } from '@renderer/features/settings/cloud-section'
 import { Language } from '@renderer/features/settings/sections'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import { errorMessage } from '@renderer/lib/host'
-import { hasBand } from '@renderer/lib/platform'
+import { hasCaptionButtons } from '@renderer/lib/platform'
 import { resolveAgentSourceStatus } from '@shared/agent-availability'
 import { cancelSignIn, signIn, useAccountStore } from '@renderer/stores/account'
 import { OnboardingStar } from '@renderer/features/github-star/star-prompts'
@@ -107,7 +107,7 @@ export default function Onboarding() {
       data-kettu-region="onboarding"
       className="kob app-region-drag"
       // Windows and Linux draw their window controls over the page's top band.
-      data-band={hasBand ? '' : undefined}
+      data-band={hasCaptionButtons ? '' : undefined}
       role="dialog"
       aria-modal="true"
       aria-label={t('label')}

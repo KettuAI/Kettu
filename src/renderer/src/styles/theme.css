@@ -535,22 +535,37 @@
   --card-header: 40px;
   --composer-min: 56px;
   --icon-size: 16px;
-  --top-bar: 52px;
+  /* The row across the window's top, on the desk: the window's own controls, the corner's buttons
+     and the heads of the sheets that touch it. Main centres the traffic lights on it, and its
+     title bar overlay has the same height. */
+  --title-row: 44px;
+  /* The head of a sheet below another, which a theme may resize; one in the row is as tall as it. */
+  --top-bar: 44px;
+  --head-height: var(--title-row);
+  /* How much of a sheet lies in the row, over its card, and where the card's inside starts; a
+     sheet below another has none (features/shell/sheet.ts). */
+  --sheet-head: var(--title-row);
+  --sheet-head-fill: var(--bg-sidebar);
+  --sheet-body: calc(var(--title-row) + var(--border-width));
   /* The desk around the sheets: from the window's edges and between two sheets. */
   --sheet-gap: calc(8px * var(--spacing-scale));
   /* Interactive pointer hit strip centered on the outer right-panel divider; visible line stays 1px. */
   --panel-resizer-hit: 14px;
-  /* Windows and Linux: the band across the window's top, where the window controls sit;
-     main's title bar overlay has the same height. */
-  --title-bar: 40px;
   /* 页面缩放倍率（来自外观设置）；macOS 交通灯尺寸不随页面缩放变化，按 macOS 26+ 60pt 物理灯宽预留占位。 */
   --zoom: 1;
   --traffic-lights: calc(60px / var(--zoom));
-  /* 交通灯（或 Web 桌面端左起占位）与左上角控件之间的默认间距。 */
-  --corner-gap: 12px;
+  /* 交通灯与左上角控件之间的间距；没有交通灯时为 0。 */
+  --corner-gap: 0px;
   /* A top bar in the window's top left corner starts where the corner's controls do, from the
-     edge of its sheet. */
-  --corner-inset: calc(20px + var(--corner-gap) - var(--sheet-gap) + var(--traffic-lights));
+     edge of its sheet. Beside the activity bar and without lights they start before the sheet;
+     --corner-overlap is by how much. */
+  --corner-inset: max(
+    0px,
+    calc(20px + var(--traffic-lights) + var(--corner-gap) - var(--sheet-gap))
+  );
+  --corner-overlap: 0px;
+  /* Windows and Linux: the room the window's own buttons take at the row's right end. */
+  --caption-room: 0px;
   /* 侧栏收起时主区顶栏为左上角控件预留的宽度：侧栏开关 28px + 间距 2px + 后退/前进各 24px + 16px 尾留白。 */
   --corner-controls: calc(28px + 2px + 2 * 24px + 16px);
   /* The corners of a layer over a sheet's whole inside (features/shell/sheet.ts). */
@@ -760,10 +775,21 @@
   --diffs-header-font-family: var(--font-sans);
 }
 
-/* macOS 桌面端：为红绿灯右侧保留 14px 清晰呼吸间距，并在前进按钮后增加 2px 间距与 24px 窗口置顶按钮。 */
+/* 桌面端：前进按钮后增加 2px 间距与 24px 窗口置顶按钮。 */
+:root[data-client='desktop'] {
+  --corner-controls: calc(28px + 2px + 2 * 24px + 2px + 24px + 16px);
+}
+/* macOS：为红绿灯右侧保留 14px 清晰呼吸间距。 */
 :root[data-client='desktop'][data-platform='darwin'] {
   --corner-gap: 14px;
-  --corner-controls: calc(28px + 2px + 2 * 24px + 2px + 24px + 16px);
+}
+/* Windows 与 Linux：左侧没有交通灯，系统窗口按钮占标题行右端。 */
+:root[data-client='desktop']:not([data-platform='darwin']) {
+  --traffic-lights: 0px;
+  --caption-room: max(
+    0px,
+    calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) - var(--sheet-gap))
+  );
 }
 /* macOS 原生全屏时系统隐藏交通灯，收回左侧红绿灯占位与呼吸间距，避免顶栏及收起态主区留白过宽。 */
 :root[data-client='desktop'][data-platform='darwin'][data-fullscreen] {
@@ -774,7 +800,7 @@
 :root[data-debug] {
   --corner-controls: calc(28px + 2px + 2 * 24px + 2px + 24px + 16px);
 }
-:root[data-client='desktop'][data-platform='darwin'][data-debug] {
+:root[data-client='desktop'][data-debug] {
   --corner-controls: calc(28px + 2px + 2 * 24px + 2 * (2px + 24px) + 16px);
 }
 :root[data-font-ui='system'] {

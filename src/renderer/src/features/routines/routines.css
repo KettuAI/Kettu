@@ -9,12 +9,10 @@
   overscroll-behavior: none;
   container: k-page / inline-size;
 }
-/* The top of the sheet drags the window, under the page's own controls. */
-.k-drag {
-  position: absolute;
-  z-index: 0;
-  inset: 0 0 auto;
-  height: 40px;
+/* Under its name in the title row, a page starts closer to its top than one that opens with its
+   title. */
+.kettu-sheet-head + :is(.k-scroll, .k-arts-scroll) > .ui-as-page {
+  padding-top: 24px;
 }
 
 /* ---------- The list ---------- */
@@ -594,20 +592,9 @@
   min-height: 100%;
 }
 .k-routine__bar {
-  position: sticky;
-  top: 0;
-  z-index: 6;
-  display: flex;
-  align-items: center;
   gap: calc(10px * var(--spacing-scale));
-  height: 52px;
-  padding: 0 12px 0 14px;
-  background: var(--panel);
 }
-.k-routine__bar[data-cornered] {
-  padding-left: var(--corner-inset);
-}
-.k-routine__bar > * {
+.k-routine__bar > :not([aria-hidden]) {
   -webkit-app-region: no-drag;
 }
 .k-routine__bar > .k-routine__state {

@@ -47,7 +47,7 @@ import { Switch } from '@renderer/components/ui/switch'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { SHEET } from '@renderer/features/shell/sheet'
-import { NoDrag } from '@renderer/features/shell/top-bar'
+import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { cn } from '@renderer/lib/utils'
 
 export type InspectorTab = 'step' | 'workflow'
@@ -86,6 +86,8 @@ export interface StepInspectorProps {
   onSaveAsCopy: () => void
   onCopyYaml: () => void
   onClose?: () => void
+  /** Whether it lies over the editor instead of beside it, and so takes the window's corner. */
+  overlay: boolean
 }
 
 function stepModeDescKey(
@@ -143,6 +145,7 @@ export function StepInspector({
   onSaveAsCopy,
   onCopyYaml,
   onClose,
+  overlay,
 }: StepInspectorProps) {
   const { t } = useTranslation('tasks')
   const [mcpInput, setMcpInput] = useState('')
@@ -329,9 +332,9 @@ export function StepInspector({
     : 0
 
   return (
-    <aside className={cn(SHEET, 'flex h-full min-h-0 flex-col bg-app')}>
-      {/* 52px 顶栏与左侧 TopBar 严丝合缝对齐：内嵌「步骤属性 | 流程设置」双 Tab 与关闭按钮 */}
-      <header className="kp-head flex h-(--top-bar) shrink-0 items-center justify-between gap-2 border-b border-(--border-subtle) px-3 app-region-drag">
+    <aside className={cn(SHEET, 'flex h-full min-h-0 flex-col')}>
+      {/* 与左侧 TopBar 同在标题行：内嵌「步骤属性 | 流程设置」双 Tab 与关闭按钮 */}
+      <TopBar cornered={overlay} className="justify-between gap-2 px-3">
         <NoDrag className="min-w-0">
           <SegmentedControl<InspectorTab>
             aria-label={t('editor.inspectorTabsLabel')}
@@ -358,7 +361,7 @@ export function StepInspector({
             </Button>
           </NoDrag>
         )}
-      </header>
+      </TopBar>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
         <fieldset
