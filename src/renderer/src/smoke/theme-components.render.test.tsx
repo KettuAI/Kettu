@@ -2,11 +2,19 @@
 
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { COMPONENT_IDS, componentSpec } from '@shared/theme-components/catalog'
+import { COMPONENT_SAMPLES } from '@shared/theme-components/samples'
 import { parseTemplate } from '@shared/theme-components/template'
 import { opens, type ThemedViewProps } from '@renderer/features/theme-components/active'
 import { ComponentView } from '@renderer/features/theme-components/view'
 
 afterEach(cleanup)
+
+const STARTERS = import.meta.glob<string>('../../../shared/theme-components/kettu/*.html', {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+})
 
 async function draw(html: string, props: Partial<ThemedViewProps> = {}): Promise<HTMLElement> {
   const { container } = await act(async () =>
@@ -85,4 +93,35 @@ it('leaves the part to Kettu when drawing it fails', async () => {
   const host = await draw('<k-part name="mark"/>', { parts: { mark: <Broken /> } })
   expect(host.textContent).toBe('Kettu')
   vi.restoreAllMocks()
+})
+
+it.each(COMPONENT_IDS)('draws what Kettu gives to start from for %s', async (id) => {
+  const { actions = {}, parts = {} } = componentSpec(id)
+  const all = <T,>(names: object, value: T) =>
+    Object.fromEntries(Object.keys(names).map((name) => [name, value]))
+  const part = await draw(STARTERS[`../../../shared/theme-components/kettu/${id}.html`]!, {
+    data: COMPONENT_SAMPLES[id],
+    actions: all(actions, () => {}),
+    parts: all(parts, <s>part</s>),
+  })
+  expect(part.textContent).not.toBe('Kettu')
+  expect(part.childElementCount).toBeGreaterThan(0)
+})
+
+it("draws inside an element of Kettu's, which keeps what it does", async () => {
+  const press = vi.fn()
+  const ref = { current: null as HTMLElement | null }
+  const part = await draw('<b>{x}</b><k-part name="{x}"/>', {
+    data: { x: 'on' },
+    partOf: (name) => <s>{name}</s>,
+    root: { ref, render: <button aria-pressed onClick={press} /> },
+  })
+  expect([part.tagName, part.getAttribute('aria-pressed'), part.textContent]).toEqual([
+    'BUTTON',
+    'true',
+    'onon',
+  ])
+  expect(ref.current).toBe(part)
+  act(() => part.click())
+  expect(press).toHaveBeenCalledOnce()
 })

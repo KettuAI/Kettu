@@ -3,9 +3,21 @@
 
 import type { ComponentSpec, DataOf } from '../schema'
 import { COMPOSER_COMPONENTS } from './composer'
+import { PAGES_COMPONENTS } from './pages'
+import { SETTINGS_COMPONENTS } from './settings'
+import { SIDEBAR_COMPONENTS } from './sidebar'
+import { THREAD_COMPONENTS } from './thread'
+import { UI_COMPONENTS } from './ui'
+import { WINDOW_COMPONENTS } from './window'
 
 export const COMPONENTS = {
   ...COMPOSER_COMPONENTS,
+  ...THREAD_COMPONENTS,
+  ...SIDEBAR_COMPONENTS,
+  ...WINDOW_COMPONENTS,
+  ...PAGES_COMPONENTS,
+  ...SETTINGS_COMPONENTS,
+  ...UI_COMPONENTS,
 } as const satisfies Record<string, ComponentSpec>
 
 export type ComponentId = keyof typeof COMPONENTS

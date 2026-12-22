@@ -1,7 +1,13 @@
 // Writes `docs/theme-components.md`, the reference for theme authors, from what the components
 // themselves declare, so it can never say something else.
 
-import { COMPONENTS } from './catalog'
+import { COMPOSER_COMPONENTS } from './catalog/composer'
+import { PAGES_COMPONENTS } from './catalog/pages'
+import { SETTINGS_COMPONENTS } from './catalog/settings'
+import { SIDEBAR_COMPONENTS } from './catalog/sidebar'
+import { THREAD_COMPONENTS } from './catalog/thread'
+import { UI_COMPONENTS } from './catalog/ui'
+import { WINDOW_COMPONENTS } from './catalog/window'
 import { TEMPLATE_FORMATS, type TemplateFormat } from './expression'
 import { COMMON_FIELDS, type ComponentSpec, type Fields, type FieldType } from './schema'
 import { KIT_TAGS, type KitTag } from './template'
@@ -41,6 +47,16 @@ const SHAPES: Readonly<Record<KitTag, string>> = {
   'k-each': 'Repeats what is in it for each entry of a list, with `index`, `first` and `last`',
 }
 
+const AREAS: readonly (readonly [string, Readonly<Record<string, ComponentSpec>>])[] = [
+  ['Composer', COMPOSER_COMPONENTS],
+  ['Conversation', THREAD_COMPONENTS],
+  ['Sidebar', SIDEBAR_COMPONENTS],
+  ['Window', WINDOW_COMPONENTS],
+  ['Pages', PAGES_COMPONENTS],
+  ['Settings, dialogs and menus', SETTINGS_COMPONENTS],
+  ['Small parts used everywhere', UI_COMPONENTS],
+]
+
 const typeName = (type: FieldType): string =>
   typeof type === 'string' ? type : 'group' in type ? 'group' : 'list'
 const cell = (value: string): string => value.replaceAll('|', '\\|')
@@ -58,7 +74,7 @@ function rowsOf(fields: Fields, prefix = ''): string[][] {
   })
 }
 
-function section(id: string, spec: ComponentSpec): string {
+function section(id: string, spec: ComponentSpec, starter: string): string {
   const { about, fields, actions, parts, layout, trust } = spec
   const said = [`### \`${id}\``, about]
   if (trust) {
@@ -87,10 +103,12 @@ function section(id: string, spec: ComponentSpec): string {
     }
     said.push(table(['Layout', 'Values'], rows))
   }
+  said.push('To start from:', `\`\`\`html\n${starter.trim()}\n\`\`\``)
   return said.join('\n\n')
 }
 
-export function componentReference(): string {
+/** `starterOf` gives the template a theme author starts from. */
+export function componentReference(starterOf: (id: string) => string): string {
   const shapes = (Object.keys(KIT_TAGS) as KitTag[]).map((tag) => [
     `\`<${tag}>\``,
     KIT_TAGS[tag].map((name) => `\`${name}\``).join(', ') || '–',
@@ -101,7 +119,7 @@ export function componentReference(): string {
 <!-- Written from src/shared/theme-components by reference.test.ts. After changing a component, run
      \`pnpm vitest run src/shared/theme-components/reference.test.ts -u\`. -->
 
-A format 2 theme can draw parts of the interface itself. For each part it holds \`components/<part>.html\`, a template, and \`components/<part>.css\`, its style. Kettu fills the template with the part's data, keeps the style to that part, and still does everything a press does. A part a theme leaves out is drawn by Kettu, and so is one whose template has a mistake; Kettu names the file and the line.
+A format 2 theme can draw parts of the interface itself. For each part it holds \`components/<part>.html\`, a template, and \`components/<part>.css\`, its style. Kettu fills the template with the part's data, keeps the style to that part, and still does everything a press does. A template to start from stands with each part below, with its style next to it in Kettu's source under \`src/shared/theme-components/kettu/\`. A part a theme leaves out is drawn by Kettu, and so is one whose template has a mistake; Kettu names the file and the line.
 
 \`\`\`html
 <div class="deck">
@@ -120,7 +138,7 @@ A format 2 theme can draw parts of the interface itself. For each part it holds 
 - **\`{…}\`** in text and attributes shows a value. Paths (\`cache.left\`, \`limits[0].used\`), numbers, \`'text'\`, \`+ - * / %\`, \`== != < > <= >=\`, \`&& || !\`, \`a ? b : c\`, and formats after \`|\`. A missing value shows nothing.
 - **\`k-if="…"\`** on any element shows it only while the expression holds.
 - **\`k-each of="…" as="…"\`** repeats what is in it.
-- **\`k-action="…"\`** makes an element do what the part offers under that name. On anything but a \`<button>\` Kettu adds the role and the keys.
+- **\`k-action="…"\`** makes an element do what the part offers under that name. On anything but a \`<button>\` Kettu adds the role and the keys. A menu's own element also has \`data-popup-open\` while it is open.
 - **\`k-fold="1"\`** hides an element while there is no room for all of it, \`1\` first.
 - **Elements** are the usual ones of text and layout, \`button\`, \`img\` with a \`src\` in the package's \`assets/\`, and SVG shapes. There is no script, no link, no form field and no address outside the package. \`style\` takes no \`url()\`.
 - **Styles** match only inside the part, and \`:scope\` is the element around it, which has \`data-mode="light"\` or \`"dark"\`. Animations keep to the part too. Use Kettu's tokens, such as \`var(--ink)\`, so one template suits light and dark, and \`var(--ui-scale)\` to follow the user's interface size.
@@ -144,10 +162,13 @@ ${table(['Element', 'Attributes', 'What it is'], shapes)}
 
 \`level\` is \`ok\`, \`mid\`, \`high\` or \`full\`. Colors are \`--k-ok\`, \`--k-mid\`, \`--k-high\`, \`--k-full\` and \`--k-track\`, which a theme sets on any element around them.
 
-## Parts
-
-${Object.entries(COMPONENTS)
-  .map(([id, spec]) => section(id, spec))
+${AREAS.filter(([, parts]) => Object.keys(parts).length > 0)
+  .map(([area, parts]) =>
+    [
+      `## ${area}`,
+      ...Object.entries(parts).map(([id, spec]) => section(id, spec, starterOf(id))),
+    ].join('\n\n'),
+  )
   .join('\n\n')}
 `
 }

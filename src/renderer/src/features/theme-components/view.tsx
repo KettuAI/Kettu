@@ -5,9 +5,10 @@ import {
   cloneElement,
   createElement,
   Fragment,
+  useCallback,
   useId,
-  useLayoutEffect,
   useRef,
+  type ElementType,
   type KeyboardEvent,
   type MouseEvent,
   type ReactElement,
@@ -36,6 +37,7 @@ interface Drawing {
   actions: NonNullable<ThemedViewProps['actions']>
   actionOf: ThemedViewProps['actionOf']
   parts: NonNullable<ThemedViewProps['parts']>
+  partOf: ThemedViewProps['partOf']
 }
 
 const NO_ACTIONS = {}
@@ -168,7 +170,7 @@ function elementOf(
   const fold = node.fold === undefined ? {} : { 'data-kc-fold': node.fold }
   if (node.tag === 'k-part') {
     const name = text(valueOf(node.attributes['name'] ?? '', scope))
-    const part = Object.hasOwn(drawing.parts, name) ? drawing.parts[name] : null
+    const part = Object.hasOwn(drawing.parts, name) ? drawing.parts[name] : drawing.partOf?.(name)
     const size = Number(valueOf(node.attributes['size'] ?? '', scope)) || undefined
     const drawn = typeof part === 'function' ? part(size) : part
     if (drawn === undefined || drawn === null || drawn === false) return null
@@ -219,44 +221,59 @@ function setRef(ref: Ref<HTMLElement> | undefined, element: HTMLElement | null):
   else if (ref) ref.current = element
 }
 
-function Tree({ of, data, actions = NO_ACTIONS, actionOf, parts = NO_PARTS }: ThemedViewProps) {
+function Tree({
+  of,
+  data,
+  actions = NO_ACTIONS,
+  actionOf,
+  parts = NO_PARTS,
+  partOf,
+}: ThemedViewProps) {
   const { i18n } = useTranslation()
   const mode = useDark() ? 'dark' : 'light'
   const id = `${useId().replace(/[^\w-]/g, '')}-`
   return draw(
     of.template.children,
     { ...data, lang: i18n.language, mode },
-    { of, id, actions, actionOf, parts },
+    { of, id, actions, actionOf, parts, partOf },
   )
 }
 
 /** The element around a template, which its style sheet is kept to, and what it draws. */
 export function ComponentView(props: ThemedViewProps) {
   const { of, root, fallback } = props
-  const { ref, className, ...rest } = root ?? {}
+  const { ref, className, render, ...rest } = root ?? {}
+  const Root = (render?.type ?? 'div') as ElementType
+  const given = (render?.props ?? {}) as { ref?: Ref<HTMLElement>; className?: string }
+  const givenRef = given.ref
   const own = useRef<HTMLElement>(null)
   const mode = useDark() ? 'dark' : 'light'
-  useFold(own)
-  useLayoutEffect(() => {
-    setRef(ref, own.current)
-    return () => setRef(ref, null)
-  }, [ref])
+  useFold(own, of.template.folds)
+  const setOwn = useCallback(
+    (element: HTMLElement | null) => {
+      own.current = element
+      setRef(ref, element)
+      setRef(givenRef, element)
+    },
+    [ref, givenRef],
+  )
   return (
     <ErrorBoundary
       label={`${of.by}:${of.id}`}
       resetKey={`${of.by}:${of.id}`}
       fallback={() => fallback}
     >
-      <div
-        ref={own as Ref<HTMLDivElement>}
+      <Root
+        {...given}
         {...rest}
-        className={text(className) || undefined}
+        ref={setOwn}
+        className={`${given.className ?? ''} ${text(className)}`.trim() || undefined}
         data-kc={of.id}
         data-kc-by={of.by}
         data-mode={mode}
       >
         <Tree {...props} />
-      </div>
+      </Root>
     </ErrorBoundary>
   )
 }

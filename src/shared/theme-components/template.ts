@@ -61,6 +61,8 @@ export interface Template {
   children: readonly TemplateNode[]
   /** Package images it shows, for the client to resolve. */
   images: readonly string[]
+  /** Whether something in it goes when there is no room. */
+  folds: boolean
 }
 
 const ENTITIES: Readonly<Record<string, string>> = {
@@ -110,6 +112,7 @@ export function parseTemplate(source: string): Template {
   const root: Open = { tag: '', line: 1, children: [] }
   const stack = [root]
   const images = new Set<string>()
+  let folds = false
   let line = 1
   for (const match of source.matchAll(PIECE)) {
     const [piece, closing, tag, attributeText, selfClosing] = match
@@ -140,6 +143,7 @@ export function parseTemplate(source: string): Template {
         else if (name === 'k-fold') {
           fold = Number(value)
           if (!Number.isInteger(fold) || fold < 1) throw new TemplateError('syntax', here, name)
+          folds = true
         } else if (tag === 'k-each' && name === 'as') {
           if (!/^[A-Za-z_]\w*$/.test(value)) throw new TemplateError('syntax', here, value)
           attributes['as'] = value
@@ -191,5 +195,5 @@ export function parseTemplate(source: string): Template {
     const open = stack.at(-1)!
     throw new TemplateError('unclosed', open.line, open.tag)
   }
-  return { children: root.children, images: [...images] }
+  return { children: root.children, images: [...images], folds }
 }

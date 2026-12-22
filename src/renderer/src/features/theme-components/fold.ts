@@ -25,14 +25,14 @@ function fold(root: HTMLElement): void {
 }
 
 /** Leaves out what has `k-fold`, 1 first, while the component has no room for all of it. */
-export function useFold(ref: RefObject<HTMLElement | null>): void {
+export function useFold(ref: RefObject<HTMLElement | null>, folds: boolean): void {
   // After every render, since any value may have become longer.
   useLayoutEffect(() => {
-    if (ref.current) fold(ref.current)
+    if (folds && ref.current) fold(ref.current)
   })
   useLayoutEffect(() => {
     const root = ref.current
-    if (!root) return
+    if (!folds || !root) return
     let width = root.clientWidth
     const sizes = new ResizeObserver(() => {
       if (root.clientWidth === width) return
@@ -41,5 +41,5 @@ export function useFold(ref: RefObject<HTMLElement | null>): void {
     })
     sizes.observe(root)
     return () => sizes.disconnect()
-  }, [ref])
+  }, [ref, folds])
 }

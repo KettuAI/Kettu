@@ -27,6 +27,16 @@ export const opens = (render: (trigger: ThemedTrigger) => ReactNode): ThemedActi
 
 export type ThemedPart = ReactNode | ((size: number | undefined) => ReactNode)
 
+/** The element around a template. */
+export type ThemedRoot = Readonly<Record<string, unknown>> & {
+  ref?: Ref<HTMLElement>
+  /**
+   * An element of Kettu's to draw in, such as a switch or a row, in place of a plain one. It keeps
+   * what it does, its keys and its role; give it none of Kettu's classes.
+   */
+  render?: ReactElement
+}
+
 export interface ThemedViewProps {
   of: ActiveComponent
   data: Readonly<Record<string, unknown>>
@@ -34,10 +44,11 @@ export interface ThemedViewProps {
   /** Actions named by the data itself, such as the id of a list's entry. */
   actionOf?: (name: string) => ThemedAction | null | undefined
   parts?: Readonly<Record<string, ThemedPart>>
+  /** Parts named by the data itself, such as the icon of a list's entry. */
+  partOf?: (name: string) => ThemedPart
   /** Kettu's own drawing, should this one fail while it draws. */
   fallback: ReactNode
-  /** For the element around the template, such as a row's drag handlers. */
-  root?: Readonly<Record<string, unknown>> & { ref?: Ref<HTMLElement> }
+  root?: ThemedRoot
 }
 
 export interface ActiveComponent<Id extends ComponentId = ComponentId> {
