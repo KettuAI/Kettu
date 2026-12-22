@@ -417,6 +417,10 @@ button.ks-row:focus-visible {
   overscroll-behavior: contain;
   padding: 0 0 2px;
 }
+/* Most installed themes hover in the tray's own color, which would hide the fill. */
+[data-installed-theme] :is(.ks-tray__stack, .ks-ssh-forwards-list, .ks-sublist) {
+  --glide-fill-bg: var(--bg-selected);
+}
 .ks-subitem {
   display: flex;
   align-items: center;
