@@ -11065,6 +11065,8 @@ export class SessionManager {
     role?: string | null
     /** Legacy hint; worktree allocation is decided from `level` and target folder. */
     worktree?: boolean
+    /** The Bot asked for the current branch, followed only where the project's setting allows it. */
+    currentBranch?: boolean
     /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
     repositories?: string[]
     /** Optional explicit base branch/ref for the new worktree. */
@@ -11098,7 +11100,10 @@ export class SessionManager {
     )
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
-    if (botWorktreeForLevel(level, { extraFolder: params.registerProject === false })) {
+    if (
+      botWorktreeForLevel(level, { extraFolder: params.registerProject === false }) &&
+      !(params.currentBranch === true && this.botsOnCurrentBranch(projectPath))
+    ) {
       worktree = await this.createBotWorktree(
         projectPath,
         params.title,
@@ -20098,6 +20103,8 @@ export class SessionManager {
       bot?: BotSessionRef
       /** What a remote Bot work session is told about delivering its change. */
       botContext?: string
+      /** The Bot asked for the current branch, followed only where the project's setting allows it. */
+      currentBranch?: boolean
       /** Set false to skip adding the folder to the main sidebar project list (used by Bot extra folders). */
       registerProject?: boolean
       /**
@@ -20364,7 +20371,10 @@ export class SessionManager {
     if (existingWorktree !== undefined) {
       worktree = cloneWorktreeRecord(existingWorktree)
     } else if (params.bot !== undefined) {
-      if (botWorktreeForLevel(botLevel!, { extraFolder: params.registerProject === false })) {
+      if (
+        botWorktreeForLevel(botLevel!, { extraFolder: params.registerProject === false }) &&
+        !(params.currentBranch === true && this.botsOnCurrentBranch(projectPath))
+      ) {
         const text = params.title?.trim() || (prompt && fallbackTitle(prompt)) || ''
         const explicitBase =
           requestedNewWorktree?.base && requestedNewWorktree.base !== 'HEAD'
@@ -51966,6 +51976,11 @@ export class SessionManager {
         ? await manager.createDefault(projectPath, request)
         : await manager.create(projectPath, request)
     return worktree ?? undefined
+  }
+
+  /** Whether the project's owner lets Bots change files on its current branch. */
+  private botsOnCurrentBranch(projectPath: string): boolean {
+    return this.deps.worktrees?.settings(projectPath).botsOnCurrentBranch === true
   }
 
   /** Creates a worktree and starts writing its branch name while the caller gets it ready. */

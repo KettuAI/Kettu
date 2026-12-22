@@ -480,6 +480,8 @@ export interface SessionToolsDeps {
     /** Optional explicit role reference forwarded from `start_session(role: ...)`. */
     role?: string
     worktree?: boolean
+    /** The Bot passed `worktree: false`; followed only where the project's setting allows it. */
+    currentBranch?: true
     repositories?: string[]
     /** Optional explicit base branch/ref for the new worktree. */
     baseBranch?: string
@@ -748,8 +750,8 @@ const PROJECT_TARGET: Schema = {
 }
 const WORKTREE: Schema = {
   type: 'boolean',
-  default: false,
-  description: 'Create git worktree (write-capable Bot project work isolates automatically).',
+  description:
+    'Create git worktree (default false; Bot project work that writes always gets one, unless false where list_targets allows it).',
 }
 const REPOSITORIES: Schema = {
   type: 'array',
@@ -1047,6 +1049,7 @@ export const SESSION_TOOLS: Tool[] = [
                       { type: 'array', items: { type: 'string' } },
                     ],
                   },
+                  bots_on_current_branch: { type: 'boolean' },
                 },
                 ['path', 'name'],
               ),
@@ -2382,11 +2385,13 @@ function formatStructuredTargetProject(project: HostTargetProject): Record<strin
     ...(project.defaultWorktreeRepositories !== undefined
       ? { default_worktree_repositories: project.defaultWorktreeRepositories }
       : {}),
+    ...(project.botsOnCurrentBranch ? { bots_on_current_branch: true } : {}),
   }
 }
 
 function formatTargetProjectText(project: HostTargetProject): string {
-  if (!project.multiRepo) return `${project.name} (${project.path})`
+  const branchHint = project.botsOnCurrentBranch ? ', Bots may pass worktree: false' : ''
+  if (!project.multiRepo) return `${project.name} (${project.path}${branchHint})`
   const repos = project.repositories ?? []
   const count = repos.length
   const shown = repos.slice(0, MAX_LIST_TARGETS_REPOS_SHOWN)
@@ -2407,7 +2412,7 @@ function formatTargetProjectText(project: HostTargetProject): string {
             ? `explicit repositories required (>${WORKTREE_DEFAULT_REPO_LIMIT} limit)`
             : 'all'
   const reposPart = repoList ? `; repos: ${repoList}` : ''
-  return `${project.name} (${project.path}, multi-repo: ${count} repos, default worktree: ${defaultHint}${reposPart})`
+  return `${project.name} (${project.path}, multi-repo: ${count} repos, default worktree: ${defaultHint}${branchHint}${reposPart})`
 }
 
 function modelsText(models: readonly OfferedModel[]): string {
@@ -5955,6 +5960,9 @@ export class SessionTools {
       ...(params.serviceTier ? { serviceTier: params.serviceTier } : {}),
       ...(resolvedRoleRef ? { role: resolvedRoleRef } : {}),
       worktree: dispatchWorkspace ? false : params.worktree,
+      ...(params.explicitWorktreeFalse && !dispatchWorkspace
+        ? { currentBranch: true as const }
+        : {}),
       ...(params.repositories ? { repositories: params.repositories } : {}),
       ...(params.baseBranch !== undefined ? { baseBranch: params.baseBranch } : {}),
       ...(params.visibility ? { visibility: params.visibility } : {}),
@@ -5981,9 +5989,10 @@ export class SessionTools {
     const worktreeForced = params.explicitWorktreeFalse && isolatedInWorktree
     const worktreeNote = worktreeForced
       ? (outcome.branch
-          ? ` Note: worktree: false was overridden because write-capable Bot work in registered projects always isolates in a git worktree (branch: ${outcome.branch}).`
-          : ' Note: worktree: false was overridden because write-capable Bot work in registered projects always isolates in a git worktree.') +
-        ' To run directly in the project folder without a worktree, use a read-only grant, an authorized extra folder, or a regular user session.'
+          ? ` Note: worktree: false was overridden because this project does not let Bots work on its current branch, so write-capable work isolates in a git worktree (branch: ${outcome.branch}).`
+          : ' Note: worktree: false was overridden because this project does not let Bots work on its current branch, so write-capable work isolates in a git worktree.') +
+        ` The user can allow it on "${outcome.targetHostName}" with the switch "Let Bots work on the current branch" in Project settings > Worktree settings (off by default; a computer that is offline or runs an older Kettu counts as off).` +
+        ' Otherwise, to run directly in the project folder, use a read-only grant, an authorized extra folder, or a regular user session.'
       : ''
     const baseMessage =
       outcome.status === 'waiting_host'

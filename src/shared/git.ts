@@ -1063,6 +1063,12 @@ export interface ProjectWorktreeSettings {
   repositories?: 'all' | string[]
   /** Project-level override for new sessions' default workspace; omitted or 'inherit' follows global. */
   defaultWorkspace?: ProjectNewSessionWorkspace
+  /**
+   * Lets a Bot start work that changes files on the project's current branch, without a worktree,
+   * when it asks for that. Hosts that know it always answer it; when a client leaves it out of a
+   * save, the host keeps what it has.
+   */
+  botsOnCurrentBranch?: boolean
 }
 
 export const DEFAULT_BRANCH_TEMPLATE = 'kettu/{slug}'

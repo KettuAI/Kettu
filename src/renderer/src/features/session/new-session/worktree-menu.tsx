@@ -329,7 +329,10 @@ export function WorktreeMenu({
           ...baseSettings,
           branchTemplate: nextTemplate,
         }
-        await host('projects.setWorktreeSettings', { path: settingsPath, settings: nextSettings })
+        // These settings may be old, so the host keeps its own answer on what Bots may do.
+        const sent = { ...nextSettings }
+        delete sent.botsOnCurrentBranch
+        await host('projects.setWorktreeSettings', { path: settingsPath, settings: sent })
         if (saveSeqRef.current === seq) {
           keepWorktreeSettings(settingsPath, nextSettings)
           applyLocalTemplate(nextSettings.branchTemplate)

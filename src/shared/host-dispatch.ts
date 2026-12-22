@@ -53,6 +53,8 @@ export interface HostTargetProject {
   repositories?: string[]
   /** Default worktree repository hint for multi-repo projects. */
   defaultWorktreeRepositories?: HostTargetDefaultWorktreeRepos
+  /** True when Bots may work on this Git project's current branch, without a worktree. */
+  botsOnCurrentBranch?: true
 }
 
 function stripWinExtendedPrefix(value: string): string {
@@ -215,13 +217,22 @@ function uniqueGitRepositories(
  * worktree repository hints only when the project contains more than one non-missing Git repo.
  */
 export function toHostTargetProject(
-  project: Pick<Project, 'path' | 'name' | 'repositories' | 'worktreeRepositories'>,
+  project: Pick<
+    Project,
+    'path' | 'name' | 'repositories' | 'worktreeRepositories' | 'botsOnCurrentBranch'
+  >,
   platform: Platform,
   worktreeRepositoriesOverride?: 'all' | readonly string[],
 ): HostTargetProject {
   const gitRepos = uniqueGitRepositories(project, platform)
+  // Without a repository there is no worktree to go without, so the setting says nothing.
+  const currentBranch =
+    project.botsOnCurrentBranch === true &&
+    (project.repositories === undefined || gitRepos.length > 0)
+      ? { botsOnCurrentBranch: true as const }
+      : {}
   if (gitRepos.length <= 1) {
-    return { path: project.path, name: project.name }
+    return { path: project.path, name: project.name, ...currentBranch }
   }
   const labelByKey = new Map<string, string>()
   const labelSet = new Set<string>()
@@ -260,6 +271,7 @@ export function toHostTargetProject(
     multiRepo: true,
     repositories,
     defaultWorktreeRepositories,
+    ...currentBranch,
   }
 }
 

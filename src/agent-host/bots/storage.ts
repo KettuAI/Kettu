@@ -1459,6 +1459,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(isTime(o.queuedSince) ? { queuedSince: o.queuedSince } : {}),
     ...(typeof o.queueAt === 'number' && Number.isFinite(o.queueAt) ? { queueAt: o.queueAt } : {}),
     ...(o.inPlace === true ? { inPlace: true as const } : {}),
+    ...(o.currentBranch === true ? { currentBranch: true as const } : {}),
     ...(delivery ? { delivery } : {}),
   }
 }
