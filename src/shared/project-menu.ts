@@ -20,6 +20,14 @@ export function hostImportsToNoProject(version: string | null | undefined): bool
   return hostIsSince(version, NO_PROJECT_IMPORT_SINCE)
 }
 
+/** First host version whose webhook calls may name a session with `sessionKey`. */
+export const WEBHOOK_SESSIONS_SINCE = '0.1.97'
+
+/** Whether a host reporting `version` lets webhook calls go on in a session. */
+export function hostKeepsWebhookSessions(version: string | null | undefined): boolean {
+  return hostIsSince(version, WEBHOOK_SESSIONS_SINCE)
+}
+
 function hostIsSince(version: string | null | undefined, since: string): boolean {
   if (!version) return true
   if (version === '0.0.0' || version.startsWith('0.0.0-')) return true

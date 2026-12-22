@@ -108,6 +108,7 @@ import { isPermissionScope, isRoutineReportPolicy } from '@shared/routines'
 import { invalidParams, notFound } from '../errors'
 import { isAbsolutePath, isInside, samePath } from '../paths'
 import { writeFileAtomic, type LogFn } from '../storage'
+import { parseWebhookSessionsState, type WebhookSessionsState } from './webhook-sessions'
 
 /** Bot ID validation pattern preventing path traversal. */
 export const BOT_ID_RE = /^bot-[a-z0-9]{6,24}$/
@@ -315,6 +316,8 @@ export interface BotRuntimeState {
   memoryProposals: Record<string, BotMemoryProposal[]>
   /** The latest calls of each Bot's webhook entries, the newest first. */
   webhookDeliveries: Record<string, BotWebhookDelivery[]>
+  /** The sessions each Bot's webhook calls go on in by their key, and the calls waiting for them. */
+  webhookSessions: Record<string, WebhookSessionsState>
   /** What came from a channel or a webhook while each Bot was paused, the newest first. */
   pausedCalls: Record<string, BotPausedCall[]>
   /** SSH servers allowed just once, keyed by `${botId}::${sessionId}`. */
@@ -338,6 +341,7 @@ export function emptyBotRuntimeState(): BotRuntimeState {
     mainTurnArmed: [],
     memoryProposals: {},
     webhookDeliveries: {},
+    webhookSessions: {},
     pausedCalls: {},
     temporarySshGrants: {},
     siblingBriefs: {},
@@ -469,6 +473,7 @@ function parseRuntime(raw: unknown): BotRuntimeState {
     const kept = normalizeBotWebhookDeliveries(v)
     return kept.length > 0 ? kept : null
   })
+  state.webhookSessions = botKeyed(raw.webhookSessions, parseWebhookSessionsState)
   state.pausedCalls = botKeyed(raw.pausedCalls, (v) => {
     const kept = list(parsePausedCall)(v)?.slice(0, BOT_PAUSED_CALLS_KEPT) ?? []
     return kept.length > 0 ? kept : null
