@@ -9,8 +9,8 @@ import {
   hourValues,
   matchesAgentFilter,
   metricKind,
-  oneDay,
   quietestHour,
+  wholeDays,
   type AgentFilter,
   type Metric,
 } from './model'
@@ -28,8 +28,8 @@ const LAST_DAYS: readonly string[] = ['7', '30', '90']
 
 /**
  * Beside the activity, the range by the hour of the day it was used in: the busiest hour in the
- * fox orange, the busiest nine hours in a row shaded behind the bars. A one-day range's trend is
- * by hour already, so then it covers the last 30 days.
+ * fox orange, the busiest nine hours in a row shaded behind the bars. A trend by hour, of
+ * one day or a short plan window, says as much already, so then it covers the last 30 days.
  */
 export function TimeOfDay({
   page,
@@ -66,8 +66,10 @@ export function TimeOfDay({
     () => new Intl.DateTimeFormat(i18n.language, { hour: 'numeric' }),
     [i18n.language],
   )
-  // A one-day range covers the last 30 days here, and the ranges of the last days say so too.
-  const lastDays = oneDay(page.range) || LAST_DAYS.includes(page.filters.range.kind)
+  // A range by hour covers the last 30 days here, and the ranges of the last days say so too.
+  const clockDays = wholeDays(page.clock)
+  const lastDays =
+    page.clock.from !== page.range.from || LAST_DAYS.includes(page.filters.range.kind)
   const hourSpan = (from: number) =>
     t('trend.hour', { from: hour.format(atHour(from)), to: hour.format(atHour((from + 1) % 24)) })
   const tokensUsed = useMemo(
@@ -99,7 +101,7 @@ export function TimeOfDay({
     >
       <header className="k-u-card__head">
         <h3 id="time-of-day-title">{t('timeOfDay.title')}</h3>
-        <span className="k-u-meta" title={rangeText(page.clock.from, page.clock.to)}>
+        <span className="k-u-meta" title={rangeText(clockDays.from, clockDays.to)}>
           {lastDays
             ? t('timeOfDay.lastDays', {
                 count: Math.round((page.clock.to - page.clock.from) / 86_400_000),

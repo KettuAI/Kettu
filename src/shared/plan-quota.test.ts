@@ -4,6 +4,8 @@ import { limitLevel, shortLimitScope } from './plan-limits'
 import {
   analyzeQuotaWindow,
   classifyQuotaReadError,
+  countedSpan,
+  currentQuotaWindow,
   extractQuotaErrorHost,
   groupQuotaWindows,
   planCardResetPlan,
@@ -130,6 +132,61 @@ describe('windowLength and windowPace', () => {
     })
     expect(windowPace(overage, NOW)).toBeNull()
     expect(windowElapsedShare(overage, NOW)).toBeCloseTo(18 / 30, 2)
+  })
+})
+
+describe('currentQuotaWindow and countedSpan (#9466)', () => {
+  const span = (overrides: Partial<PlanLimit>, now = NOW) =>
+    currentQuotaWindow(makeLimit(overrides), now)
+
+  it('starts a window of a fixed length that long before its reset, to the minute', () => {
+    const resetsAt = NOW + HOUR + 23 * MINUTE
+    expect(span({ window: 'five_hour', resetsAt })).toEqual({
+      startsAt: resetsAt - 5 * HOUR,
+      resetsAt,
+      estimated: false,
+    })
+    expect(span({ window: 'seven_day_gemini_models', label: 'Weekly · Gemini Models' })).toEqual({
+      startsAt: NOW - 3 * DAY,
+      resetsAt: NOW + 4 * DAY,
+      estimated: false,
+    })
+  })
+
+  it('takes a month from the calendar and says so', () => {
+    const monthly = (resetsAt: number, now: number) =>
+      span({ window: 'monthly', label: 'Monthly', resetsAt }, now)
+    expect(monthly(Date.UTC(2027, 0, 1), NOW)).toEqual({
+      startsAt: Date.UTC(2026, 11, 1),
+      resetsAt: Date.UTC(2027, 0, 1),
+      estimated: true,
+    })
+    expect(monthly(Date.UTC(2027, 2, 31), Date.UTC(2027, 2, 10))?.startsAt).toBe(
+      Date.UTC(2027, 1, 28),
+    )
+  })
+
+  it('has none before a window starts, once it has reset, or when its length is unknown', () => {
+    expect(span({ usedPercent: 0, resetsAt: null })).toBeNull()
+    expect(span({ resetsAt: NOW })).toBeNull()
+    expect(span({ resetsAt: NOW + 8 * DAY })).toBeNull()
+    expect(span({ window: 'resource_pack', label: 'Resource pack' })).toBeNull()
+    // An untouched window reported as one that would start at the reading.
+    const untouched = { window: 'five_hour', resetsAt: NOW - 30_000 + 5 * HOUR }
+    expect(span({ ...untouched, usedPercent: 0 })).toBeNull()
+    expect(span({ ...untouched, usedPercent: 1 })).not.toBeNull()
+  })
+
+  it('counts whole the quarter hours a window starts and resets in', () => {
+    const at = (hour: number, minute: number) => Date.UTC(2026, 11, 18, hour, minute)
+    expect(countedSpan({ startsAt: at(5, 14), resetsAt: at(10, 14) })).toEqual({
+      from: at(5, 0),
+      to: at(10, 15),
+    })
+    expect(countedSpan({ startsAt: at(5, 15), resetsAt: at(10, 15) })).toEqual({
+      from: at(5, 15),
+      to: at(10, 15),
+    })
   })
 })
 
