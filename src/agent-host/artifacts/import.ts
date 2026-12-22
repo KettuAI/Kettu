@@ -17,7 +17,7 @@ import {
 import { ARTIFACT_TITLE_CHARS, type ArtifactImportFailure } from '@shared/artifacts'
 import { CANVAS_FILE, CanvasError, missingPageFiles, parseCanvasDoc } from '@shared/canvas-doc'
 import { isCanvasOverview } from '@shared/canvas-overview'
-import { parseWorkbook, workbookText, csvWorkbook, type Workbook } from '@shared/artifact-sheet'
+import { parseWorkbook, readCsvWorkbook, workbookText, type Workbook } from '@shared/artifact-sheet'
 import { parseDeck } from '@shared/artifact-slides'
 import { CONTENT_ENTRIES, type ArtifactTypeName } from '@shared/artifact-types'
 import { t } from '../i18n'
@@ -228,7 +228,10 @@ export async function readSheetFile(chosen: string, bytes: Uint8Array): Promise<
   if (extension === '.csv') {
     const csv = text(bytes)
     if (csv === null) return { failed: 'not_utf8' }
-    book = csvWorkbook(csv, name)
+    const read = readCsvWorkbook(csv, name)
+    // Saved back to its file, a sheet missing some of it would drop the rest there too.
+    if (read.cut) return { failed: 'too_large' }
+    book = read.book
   } else {
     try {
       const { xlsxWorkbook } = await import('./types/xlsx')
