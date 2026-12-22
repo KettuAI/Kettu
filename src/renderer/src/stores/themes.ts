@@ -56,6 +56,7 @@ let runtimeWatchersInstalled = false
 let lastMixKey = ''
 let lastActiveTweakKey = ''
 let lastActivePackageKey = ''
+let lastHasCss = false
 let appliedCssThemeId: string | null = null
 let themesPushVersion = 0
 let localThemesInFlight: { promise: Promise<ThemesState>; force: boolean } | null = null
@@ -199,8 +200,10 @@ export function receiveThemes(
     sameTheme && !safeChanged && !tweakMetaChanged && !packageMetaChanged
       ? previous.revision
       : previous.revision + 1
-  if (!sameTheme || safeChanged) {
-    applyThemeStyle(nextId, next)
+  const hasCss = activeInstalled?.hasCss === true
+  if (!sameTheme || safeChanged || hasCss !== lastHasCss) {
+    applyThemeStyle(nextId, next, hasCss)
+    lastHasCss = hasCss
   }
   useThemesStore.setState({
     state: sameState ? previous.state : state,
