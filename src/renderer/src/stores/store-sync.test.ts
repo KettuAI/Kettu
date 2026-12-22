@@ -19480,6 +19480,153 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           .hosts.updateSsh,
       ).not.toHaveBeenCalled()
     })
+
+    describe('local WSL host that cannot reach the release servers (#8934)', () => {
+      type UpdateStatus = import('@shared/updates').UpdateStatus
+      const WSL_ID = 'wsl-ubuntu'
+
+      async function setupWsl(
+        version: string,
+        checked: Partial<UpdateStatus>,
+        work: { sessions: unknown[]; terminals: unknown[] } = { sessions: [], terminals: [] },
+      ) {
+        const requestMock = vi.fn(async (_hostId: string, method: string) => {
+          if (method === 'updates.check') {
+            return makeUpdateStatus({ current: version, channel: 'stable', ...checked })
+          }
+          if (method === 'updates.runningWork') return work
+          if (method === 'updates.download') {
+            return makeUpdateStatus({
+              current: version,
+              channel: 'stable',
+              phase: 'accepted',
+              state: { kind: 'available', version: '0.1.91', mode: 'install' },
+            })
+          }
+          throw new Error(`unexpected RPC ${method}`)
+        })
+        installKettuBridge(requestMock)
+        const updateWsl = vi.fn(async () => ({ ok: true }))
+        Object.assign((window as unknown as { kettu: { hosts: object } }).kettu.hosts, {
+          updateWsl,
+        })
+
+        const { useHostsStore } = await import('./hosts')
+        const { useUpdatesStore } = await import('./updates')
+        const fleet = await import('./fleet-updates')
+        useHostsStore.setState({
+          status: {
+            self: {
+              deviceId: 'local-windows',
+              name: 'Windows PC',
+              platform: 'win32',
+              version: '0.1.91',
+            },
+            hosts: [
+              {
+                ...makeRemoteHost(WSL_ID, 'Ubuntu', version),
+                wsl: { distro: 'Ubuntu', port: 4500, startup: 'on_launch' },
+              },
+            ],
+          } as never,
+          sshUpdates: {},
+          wslUpdates: {},
+        })
+        useUpdatesStore.setState({
+          status: makeUpdateStatus({
+            current: '0.1.91',
+            channel: 'stable',
+            state: { kind: 'idle', checkedAt: NOW },
+          }),
+        })
+        fleet.useFleetUpdatesStore.setState({
+          hostInfos: { [WSL_ID]: makeHostInfo('Ubuntu', version, true) },
+          remoteStatuses: {
+            [WSL_ID]: makeUpdateStatus({ current: version, channel: 'stable', ...checked }),
+          },
+        })
+        const node = () => fleet.computeFleetSummary(NOW).nodes.find((n) => n.id === WSL_ID)
+        return { ...fleet, node, requestMock, updateWsl }
+      }
+
+      const unreachable: Partial<UpdateStatus> = {
+        phase: 'failed',
+        state: { kind: 'error', message: 'fetch failed', manual: true },
+        outcome: { kind: 'failed', code: 'check_failed', message: 'fetch failed', at: NOW },
+      }
+
+      it('shows it as up to date when it matches this computer', async () => {
+        const { node, updateWsl } = await setupWsl('0.1.91', unreachable)
+        expect(node()).toMatchObject({ phase: 'uptodate', error: null, canTrigger: false })
+        expect(updateWsl).not.toHaveBeenCalled()
+      })
+
+      it('updates an older one through this computer', async () => {
+        const { node, requestMock, updateFleetNode, updateWsl } = await setupWsl(
+          '0.1.90',
+          unreachable,
+        )
+        expect(node()).toMatchObject({
+          phase: 'available',
+          targetVersion: '0.1.91',
+          canTrigger: true,
+        })
+        await updateFleetNode(WSL_ID)
+        expect(updateWsl).toHaveBeenCalledExactlyOnceWith(WSL_ID)
+        expect(requestMock).not.toHaveBeenCalledWith(WSL_ID, 'updates.download', undefined)
+        expect(node()).toMatchObject({ phase: 'updated', currentVersion: '0.1.91' })
+      })
+
+      it('surfaces why the update through this computer failed', async () => {
+        const { node, updateFleetNode, updateWsl } = await setupWsl('0.1.90', unreachable)
+        updateWsl.mockResolvedValue({
+          ok: false,
+          reason: 'wsl_install',
+          detail: 'no space left',
+        } as never)
+        await updateFleetNode(WSL_ID)
+        expect(node()).toMatchObject({
+          phase: 'failed',
+          error: 'no space left',
+          targetVersion: '0.1.91',
+          canTrigger: true,
+        })
+      })
+
+      it('waits for running work before it restarts the daemon', async () => {
+        const { node, restartFleetNodeNow, updateFleetNode, updateWsl } = await setupWsl(
+          '0.1.90',
+          unreachable,
+          { sessions: [{}], terminals: [] },
+        )
+        await updateFleetNode(WSL_ID)
+        expect(updateWsl).not.toHaveBeenCalled()
+        expect(node()).toMatchObject({ phase: 'waiting_idle', busySessions: 1 })
+        await restartFleetNodeNow(WSL_ID)
+        expect(updateWsl).toHaveBeenCalledExactlyOnceWith(WSL_ID)
+      })
+
+      it('retries through this computer after its own download failed', async () => {
+        const { node, updateFleetNode, updateWsl } = await setupWsl('0.1.90', {
+          ...unreachable,
+          outcome: { kind: 'failed', code: 'download_failed', message: 'fetch failed', at: NOW },
+        })
+        expect(node()).toMatchObject({ phase: 'failed', canTrigger: true })
+        await updateFleetNode(WSL_ID)
+        expect(updateWsl).toHaveBeenCalledExactlyOnceWith(WSL_ID)
+      })
+
+      it('still updates by itself when it reaches the release servers', async () => {
+        const { node, requestMock, updateFleetNode, updateWsl } = await setupWsl('0.1.90', {
+          phase: 'available',
+          state: { kind: 'available', version: '0.1.91', mode: 'install' },
+        })
+        expect(node()?.phase).toBe('available')
+        await updateFleetNode(WSL_ID)
+        expect(requestMock).toHaveBeenCalledWith(WSL_ID, 'updates.download', undefined)
+        expect(updateWsl).not.toHaveBeenCalled()
+      })
+    })
   })
 
   describe('settings language preference and dismissible overlay drag suspension (#7357)', () => {
