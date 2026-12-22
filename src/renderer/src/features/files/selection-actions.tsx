@@ -1,10 +1,16 @@
-// Words selected in a PDF's or a Word file's preview: the same Comment and Ask as a Markdown
-// file's reading view, laid over the stage. The pages scroll under it, so a scroll drops them.
+// Words selected in a PDF's, a Word or a PowerPoint file's preview: the same Comment and Ask as a
+// Markdown file's reading view, laid over the stage. The pages scroll under it, so a scroll drops
+// them.
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { firstLineSelectionRect } from '@shared/selection-anchor'
 import type { FilePassage } from './file-quote'
 import { PassageActions, type PassageAgent, type PassageAt } from './passage-actions'
+
+/** Chromium's `getSelection` on a shadow root, which the DOM types leave out. */
+interface ShadowSelectableRoot extends ShadowRoot {
+  getSelection?: () => Selection | null
+}
 
 export default function SelectionActions({
   path,
@@ -46,7 +52,7 @@ export default function SelectionActions({
     let frame = 0
     const read = () => {
       if (writing.current) return
-      const selection = window.getSelection()
+      const selection = selectionIn(root)
       const range = selection?.rangeCount ? selection.getRangeAt(0) : null
       const inside = !!range && !range.collapsed && within(root, range.commonAncestorContainer)
       const text = inside ? (selection?.toString() ?? '').trim() : ''
@@ -82,7 +88,7 @@ export default function SelectionActions({
     }
     const changed = () => {
       // A selection that went away goes at once; a new one waits for the pointer.
-      if (window.getSelection()?.isCollapsed) later()
+      if (selectionIn(root)?.isCollapsed ?? true) later()
     }
     const scrolled = () => {
       if (!writing.current) setSelected(null)
@@ -128,6 +134,17 @@ export default function SelectionActions({
       )}
     </div>
   )
+}
+
+/**
+ * The selection as the previewed pages see it. Word's and PowerPoint's are drawn in a shadow root,
+ * and outside it a selection of their words reads as collapsed at the root's host.
+ */
+function selectionIn(root: HTMLElement): Selection | null {
+  const host = root.querySelector('[data-shadow-pages]')
+  const shadow = host?.shadowRoot as ShadowSelectableRoot | null | undefined
+  const inner = shadow?.getSelection?.()
+  return inner?.rangeCount ? inner : window.getSelection()
 }
 
 /** Whether `node` is in `root`, also from inside a shadow root under it, as Word's pages are. */
