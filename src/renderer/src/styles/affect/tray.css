@@ -1,0 +1,384 @@
+/* The tray: the host, the project and the branch on the left, the prompt cache and the context on
+   the right. */
+.kettu-tray__group {
+  display: flex;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+  min-width: 0;
+}
+.kettu-tray {
+  container: kettu-tray / inline-size;
+}
+.ui-as-composer__tray.kettu-tray {
+  height: calc(36px * var(--ui-scale));
+}
+/* Other trays fold by width; the session's tray, `--fold`, folds by its content (useTrayFold). */
+.kettu-tray-link--host {
+  flex: none;
+}
+.kettu-tray-link--project {
+  flex-shrink: 2;
+  max-width: calc(170px * var(--ui-scale));
+}
+@container kettu-tray (inline-size < 580px) {
+  .kettu-tray:not(.kettu-tray--fold) .kettu-tray-link--host:not([data-remote]) {
+    padding-inline: 6px;
+  }
+  /* Still read out by screen readers and shown in the tooltip. */
+  .kettu-tray:not(.kettu-tray--fold)
+    .kettu-tray-link--host:not([data-remote])
+    > .kettu-tray-link__text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+@container kettu-tray (inline-size < 500px) {
+  .kettu-tray:not(.kettu-tray--fold) .kettu-branch__name {
+    display: none;
+  }
+}
+@container kettu-tray (inline-size < 480px) {
+  .kettu-tray:not(.kettu-tray--fold) .kettu-tray-link--host[data-remote] {
+    padding-inline: 6px;
+  }
+  .kettu-tray:not(.kettu-tray--fold) .kettu-tray-link--host[data-remote] > .kettu-tray-link__text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+/* New session's Chat / Workflow switch, in the tray links' type. The composer resets its buttons'
+   padding and font outside Tailwind's layers, so they are set here. */
+.kettu-mode-switch > [data-slot='toggle-group-item'] {
+  padding-inline: 10px;
+  font-size: var(--text-small);
+  line-height: var(--text-hint--line-height);
+}
+/* It gives way last, keeping its icons; the names are still read out. */
+@container kettu-tray (inline-size < 400px) {
+  .kettu-mode-switch__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .kettu-mode-switch > [data-slot='toggle-group-item'] {
+    padding-inline: 8px;
+  }
+}
+@container kettu-tray (inline-size < 350px) {
+  .kettu-tray:not(.kettu-tray--fold) .ui-as-tray-link {
+    padding-inline: 4px;
+    gap: calc(3px * var(--spacing-scale));
+    font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  }
+  .kettu-tray:not(.kettu-tray--fold) .kettu-tray__group {
+    gap: calc(1px * var(--spacing-scale));
+  }
+  .kettu-tray:not(.kettu-tray--fold) .kettu-tray-link--project {
+    max-width: calc(72px * var(--ui-scale));
+  }
+  .kettu-tray:not(.kettu-tray--fold) .kettu-branch__dim {
+    display: none;
+  }
+}
+@container kettu-tray (inline-size < 300px) {
+  .kettu-tray:not(.kettu-tray--fold) .kettu-tray-link--project {
+    flex: none;
+    padding-inline: 5px;
+  }
+  .kettu-tray:not(.kettu-tray--fold) .kettu-tray-link--project > .kettu-tray-link__text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+/* The session's tray. The local host is its mark alone; a remote one is named. Short of room it
+   folds, least needed first: the cache hit, the speed's unit, the remote host's name, the branch's
+   counts, the speed, the project's name, the plan's bar, then the plan and the context unless they
+   are tight. Past that the project and the branch shrink. */
+.kettu-tray--fold > .kettu-tray__group:not(.kettu-tray__group--end) {
+  overflow: clip;
+  overflow-clip-margin: 4px;
+}
+.kettu-tray--fold > .kettu-tray__group > * {
+  flex-shrink: 0;
+}
+.kettu-tray--fold .kettu-tray-link--host:not([data-remote]),
+.kettu-tray--fold[data-fold-3] .kettu-tray-link--host {
+  padding-inline: 6px;
+}
+.kettu-tray--fold .kettu-tray-link--host:not([data-remote]) > .kettu-tray-link__text,
+.kettu-tray--fold[data-fold-3] .kettu-tray-link--host > .kettu-tray-link__text,
+.kettu-tray--fold[data-fold-6] .kettu-tray-link--project > .kettu-tray-link__text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.kettu-tray--fold[data-fold-1] .kettu-tray-hit,
+.kettu-tray--fold[data-fold-1] .kettu-tray-link--meter:has(> .kettu-tray-hit:only-child),
+.kettu-tray--fold[data-fold-2] .kettu-tray-speed__unit,
+.kettu-tray--fold[data-fold-4] .kettu-branch__dim,
+.kettu-tray--fold[data-fold-5] .kettu-tray-link--speed,
+.kettu-tray--fold[data-fold-7] .kettu-tray-quota__bar,
+.kettu-tray--fold[data-fold-8] .kettu-tray-quota:not([data-alert]),
+.kettu-tray--fold[data-fold-8]
+  .kettu-tray-context:not([data-level='high'], [data-level='full'])
+  > .kettu-tray-meter__percent {
+  display: none;
+}
+.kettu-tray--fold[data-fold-8] .kettu-tray-quota:not([data-alert]) + .kettu-tray-context {
+  margin-left: 0;
+}
+.kettu-tray--fold[data-fold-6] .kettu-tray-link--project {
+  padding-inline: 5px;
+}
+.kettu-tray--fold[data-squeeze] :is(.kettu-tray-link--project, .kettu-branch) {
+  flex-shrink: 1;
+  min-width: 28px;
+}
+.kettu-tray__group:empty {
+  display: none;
+}
+/* Keeps the right end, whole, when there is no branch before it. */
+.kettu-tray__group--end {
+  flex: none;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  margin-left: auto;
+}
+.kettu-tray__error {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0 4px;
+  overflow: hidden;
+  font-size: var(--text-small);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--danger);
+}
+.ui-as-tray-link:is([data-popup-open], [aria-expanded='true']) {
+  background: var(--hover);
+  color: var(--ink);
+}
+.ui-as-tray-link.kettu-tray-link--meter {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  flex-shrink: 0;
+  padding-inline: 6px;
+  white-space: nowrap;
+}
+.kettu-tray-speed__value {
+  display: inline-flex;
+  align-items: baseline;
+}
+.kettu-tray-speed__unit {
+  margin-left: 3px;
+  color: var(--faint);
+}
+.kettu-tray-cache__ttl {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-secondary);
+}
+.kettu-tray-cache__ttl[data-state='warn'] {
+  color: var(--warning);
+  font-weight: var(--weight-medium);
+}
+.kettu-tray-cache__ttl[data-state='expired'] {
+  color: var(--text-tertiary);
+}
+.ui-as-tray-link.kettu-tray-link--cache:is(:hover, [data-popup-open], [aria-expanded='true'])
+  .kettu-tray-cache__ttl:not([data-state='warn']) {
+  color: var(--ink);
+}
+.ui-as-tray-link[data-static] {
+  cursor: default;
+}
+.ui-as-tray-link[data-static]:hover {
+  background: none;
+}
+.ui-as-tray-link[data-tone='warn'] {
+  color: var(--warning);
+}
+.ui-as-tray-link[data-existing-worktree] {
+  background: var(--control-on-tint);
+  color: var(--control-on);
+  font-weight: var(--weight-medium);
+}
+.ui-as-tray-link[data-existing-worktree]:is(:hover, [data-popup-open], [aria-expanded='true']) {
+  background: var(--control-on-tint);
+  color: var(--control-on);
+}
+.ui-as-tray-link[data-pending] {
+  color: var(--composer-muted);
+}
+.ui-as-tray-link > :is(.kettu-tray-link__text, .kettu-branch__name) {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kettu-branch__name[data-unborn] {
+  color: var(--faint);
+}
+.ui-as-tray-link > :is(.kettu-tray-link__danger, .kettu-branch__danger) {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(3px * var(--spacing-scale));
+  color: var(--danger);
+}
+.kettu-branch__dim {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Four-level usage semantic colors of the context card's bar. */
+:is(.kettu-tray-limit, .kettu-ctx__main) {
+  --meter: var(--composer-meter-ok);
+  --meter-wash: var(--composer-meter-ok-wash);
+  --meter-text: var(--composer-ink);
+}
+:is(.kettu-tray-limit, .kettu-ctx__main)[data-level='mid'] {
+  --meter: var(--composer-meter-mid);
+  --meter-wash: var(--composer-meter-mid-wash);
+  --meter-text: var(--composer-ink);
+}
+:is(.kettu-tray-limit, .kettu-ctx__main)[data-level='high'] {
+  --meter: var(--composer-meter-high);
+  --meter-wash: var(--composer-meter-high-wash);
+  --meter-text: var(--plan-warn-text);
+}
+:is(.kettu-tray-limit, .kettu-ctx__main)[data-level='full'] {
+  --meter: var(--composer-meter-full);
+  --meter-wash: var(--composer-meter-full-wash);
+  --meter-text: var(--plan-bad-text);
+}
+/* The tray's meters are in ink, and take the warning and danger colors only when tight. */
+:is(.kettu-meter-ring, .kettu-tray-quota, .kettu-tray-context) {
+  --meter: color-mix(in srgb, var(--ink) 62%, transparent);
+  --meter-track: color-mix(in srgb, var(--ink) 15%, transparent);
+}
+:is(.kettu-meter-ring, .kettu-tray-quota, .kettu-tray-context)[data-level='high'] {
+  --meter: var(--warning);
+}
+:is(.kettu-meter-ring, .kettu-tray-quota, .kettu-tray-context)[data-level='full'] {
+  --meter: var(--danger);
+}
+.kettu-meter-ring {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.kettu-meter-ring__track {
+  fill: none;
+  stroke: var(--meter-track);
+  stroke-width: 2;
+}
+.kettu-meter-ring__arc {
+  fill: none;
+  stroke: var(--meter);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.kettu-tray-limit {
+  padding: 0 5px;
+  border-radius: calc(var(--radius) * 5 / 6);
+  background: var(--meter-wash);
+  color: var(--meter);
+  font-size: var(--text-caption);
+  line-height: calc(18px * var(--ui-scale));
+}
+.kettu-tray-quota {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.kettu-tray-quota__bar {
+  display: inline-flex;
+  width: 20px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--meter-track);
+}
+.kettu-tray-quota__fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--meter);
+  transform-origin: left center;
+  transition: transform var(--duration-base) ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kettu-tray-quota__fill {
+    transition: none;
+  }
+}
+.kettu-tray-quota__window {
+  color: var(--faint);
+  font-weight: var(--weight-medium);
+}
+:is(.kettu-tray-hit__percent, .kettu-tray-quota__percent, .kettu-tray-meter__percent) {
+  color: var(--text-secondary);
+}
+:is(.kettu-tray-quota[data-alert], .kettu-tray-context:is([data-level='high'], [data-level='full']))
+  > :is(.kettu-tray-quota__percent, .kettu-tray-quota__reset, .kettu-tray-meter__percent) {
+  color: var(--meter);
+  font-weight: var(--weight-medium);
+}
+.kettu-tray-hit {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.kettu-tray-hit:not(:last-child) {
+  margin-right: calc(6px * var(--spacing-scale));
+}
+.kettu-tray-quota__reset {
+  color: var(--text-tertiary);
+}
+.kettu-tray-link--meter > .kettu-tray-quota + .kettu-tray-context {
+  margin-left: calc(6px * var(--spacing-scale));
+}
+.kettu-tray-context {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.ui-as-tray-link.kettu-tray-link--meter:is(:hover, [data-popup-open], [aria-expanded='true'])
+  :is(.kettu-tray-hit__percent, .kettu-tray-quota__percent, .kettu-tray-meter__percent) {
+  color: var(--ink);
+}
+.ui-as-tray-link.kettu-tray-link--meter:is(:hover, [data-popup-open], [aria-expanded='true'])
+  :is(
+    .kettu-tray-quota[data-alert],
+    .kettu-tray-context:is([data-level='high'], [data-level='full'])
+  )
+  > :is(.kettu-tray-quota__percent, .kettu-tray-meter__percent) {
+  color: var(--meter);
+}

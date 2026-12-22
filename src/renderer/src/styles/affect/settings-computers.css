@@ -1,0 +1,513 @@
+/* Settings › Computers: CPU and memory at a row's end, lined up as the agents' plan usage. */
+:is(.kettu-settings, .kettu-sd) .k-load-cols {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+:is(.kettu-settings, .kettu-sd) .k-load-col.k-list-meter {
+  grid-template-columns: calc(30px * var(--ui-scale)) auto;
+}
+:is(.kettu-settings, .kettu-sd) .k-load-col .k-meter__bar {
+  width: 36px;
+}
+:is(.kettu-settings, .kettu-sd) .k-load-col .k-meter__bar > .bg-limit-ok {
+  --k-level: var(--usage-blue);
+}
+:is(.kettu-settings, .kettu-sd) .k-load-col[data-kind='memory'] .k-meter__bar > .bg-limit-ok {
+  --k-level: var(--agent-violet);
+}
+:is(.kettu-settings, .kettu-sd) .k-load-col .k-meter__value {
+  min-width: 34px;
+  color: var(--strong);
+}
+/* A host's name and its badge, which goes to a line of its own before the name is cut. */
+:is(.kettu-settings, .kettu-sd) .k-host-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale)) calc(6px * var(--spacing-scale));
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-host-title:not(:has(.ui-ss-badge)) {
+  flex-wrap: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-host-title > .k-name {
+  max-width: 100%;
+}
+:is(.kettu-settings, .kettu-sd) .k-host-title__tail {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale)) calc(6px * var(--spacing-scale));
+  min-width: 0;
+  max-width: 100%;
+}
+/* A badge wider than the name column ends in an ellipsis rather than run into the row's end. */
+:is(.kettu-settings, .kettu-sd) .k-host-title__tail:not(:has(> .ui-ss-badge ~ .ui-ss-badge)) {
+  flex-wrap: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-host-title__tail > .ui-ss-badge {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+:is(.kettu-settings, .kettu-sd) .k-host-title__tail > .ui-ss-badge > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The end of a computer's row takes a line of its own once the name would keep too little room.
+   Narrower containers stack every row already. */
+@container ui-as-main (width > 600px) {
+  :is(.kettu-settings, .kettu-sd) .k-host-row {
+    flex-wrap: wrap;
+    row-gap: var(--space-2);
+  }
+  :is(.kettu-settings, .kettu-sd) .k-host-row > .k-thing {
+    flex: 1 1 180px;
+  }
+  :is(.kettu-settings, .kettu-sd) .k-host-row > :is(.k-end, .k-host-end) {
+    margin-left: auto;
+  }
+}
+:is(.kettu-settings, .kettu-sd) .k-host-end {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-host-end > .k-load-cols {
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
+}
+:is(.kettu-settings, .kettu-sd) .k-host-title__tail:empty {
+  display: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-host-title:not(:has(.ui-ss-badge)) > .k-host-title__tail {
+  flex: none;
+}
+/* Compact list-row rename trigger: keeps the 20px title rhythm and stays hidden until row hover/focus. */
+:is(.kettu-settings, .kettu-sd) .k-host-title .k-host-rename.ui-buttonc {
+  --h: calc(22px * var(--ui-scale));
+  --icon: calc(12px * var(--ui-scale));
+  --radius: 5px;
+  flex: none;
+  margin: -1px 0 -1px -2px;
+  opacity: 0;
+}
+:is(.kettu-settings, .kettu-sd)
+  .ui-sg-row:is(:hover, :focus-within)
+  .k-host-rename.ui-buttonc:not(:disabled),
+:is(.kettu-settings, .kettu-sd)
+  .k-host-rename.ui-buttonc:not(:disabled):is(:hover, :focus-visible, [data-popup-open]) {
+  opacity: 1;
+}
+@media (hover: none), (pointer: coarse), (max-width: 719px) {
+  :is(.kettu-settings, .kettu-sd) .k-host-title .k-host-rename.ui-buttonc:not(:disabled) {
+    opacity: 1;
+  }
+}
+@media (pointer: coarse) {
+  :is(.kettu-settings, .kettu-sd) .k-host-title .k-host-rename.ui-buttonc {
+    --h: calc(24px * var(--ui-scale));
+    --icon: calc(13px * var(--ui-scale));
+    --radius: 6px;
+    margin: -2px 0 -2px -2px;
+    overflow: visible;
+  }
+  :is(.kettu-settings, .kettu-sd) .k-host-title .k-host-rename.ui-buttonc::before {
+    content: '';
+    position: absolute;
+    inset: -6px;
+  }
+}
+/* This computer opens nothing, so its columns keep the room of the other rows' arrow. */
+:is(.kettu-settings, .kettu-sd) .k-load-self {
+  padding-right: 22px;
+}
+
+/* Saved multi-host workspaces card in Settings > Computers. */
+:is(.kettu-settings, .kettu-sd) .k-ws-list {
+  display: flex;
+  flex-direction: column;
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-item + .k-ws-item {
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-tile {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(24px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
+  border-radius: var(--radius);
+  background: var(--control-on-tint);
+  color: var(--control-on);
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-members-toggle svg {
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-members-toggle[data-open] svg {
+  transform: rotate(180deg);
+}
+:is(.kettu-settings, .kettu-sd) :is(.k-ws-members, .k-ws-checklist) {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--hover);
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-members {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  padding: 2px 16px 12px 48px;
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-check-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  min-height: calc(30px * var(--ui-scale));
+  padding: 4px 8px;
+  border-radius: var(--radius);
+  font-size: var(--text-control);
+  color: var(--ink);
+  cursor: pointer;
+  user-select: none;
+}
+/* Reaches over the gap to the next row, so the gliding fill does not blink there. */
+:is(.kettu-settings, .kettu-sd) .k-ws-check-row::before {
+  content: '';
+  position: absolute;
+  inset: calc(-1px * var(--spacing-scale)) 0;
+  z-index: -1;
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-check-row[data-away] .k-ws-check-row__icon,
+:is(.kettu-settings, .kettu-sd) .k-ws-check-row[data-away] .k-ws-check-row__name {
+  opacity: 0.6;
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-check-row__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-check-row__name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A computer's page: the Load group's four tiles, and its battery beside Live. */
+:is(.kettu-settings, .kettu-sd) .k-load-live {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-load-live__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+}
+:is(.kettu-settings, .kettu-sd) .k-load-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(220px * var(--ui-scale))), 1fr));
+  gap: calc(10px * var(--spacing-scale));
+  margin-top: 12px;
+}
+:is(.kettu-settings, .kettu-sd) .k-group > .k-load-tiles:nth-child(2) {
+  margin-top: 24px;
+}
+:is(.kettu-settings, .kettu-sd) .k-load-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: calc(112px * var(--ui-scale));
+  overflow: hidden;
+  padding: 12px 15px 14px;
+  border-radius: var(--radius-card);
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+}
+:is(.kettu-settings, .kettu-sd) .k-load-tile__head {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-load-tile__end {
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  font-size: var(--text-small);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--faint);
+}
+:is(.kettu-settings, .kettu-sd) .k-load-tile__value {
+  margin-top: 4px;
+  font-size: calc(22px * var(--type-scale-display) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  line-height: calc(30px * var(--ui-scale));
+  color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-load-tile__value > small {
+  margin-left: 4px;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-normal);
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-load-tile__sub {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-load-bar {
+  display: block;
+  height: 4px;
+  margin-top: auto;
+  overflow: hidden;
+  border-radius: var(--radius-xs);
+  background: var(--chip);
+}
+:is(.kettu-settings, .kettu-sd) .k-load-tile > .k-load-bar {
+  margin-top: 14px;
+}
+:is(.kettu-settings, .kettu-sd) .k-load-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--k-bar, var(--muted));
+}
+:is(.kettu-settings, .kettu-sd) .k-load-bar[data-tone='memory'] {
+  --k-bar: var(--agent-violet);
+}
+:is(.kettu-settings, .kettu-sd) .k-load-bar[data-tone='warn'] {
+  --k-bar: var(--limit-warn);
+}
+:is(.kettu-settings, .kettu-sd) .k-load-bar[data-tone='bad'] {
+  --k-bar: var(--limit-bad);
+}
+:is(.kettu-settings, .kettu-sd) .k-load-spark {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 55%;
+  height: 46px;
+}
+:is(.kettu-settings, .kettu-sd) .k-load-spark > polyline {
+  fill: none;
+  stroke: var(--usage-blue);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+:is(.kettu-settings, .kettu-sd) .k-load-spark > polygon {
+  fill: color-mix(in srgb, var(--usage-blue) 12%, transparent);
+}
+:is(.kettu-settings, .kettu-sd) .k-load-wait {
+  display: grid;
+  place-items: center;
+  min-height: calc(112px * var(--ui-scale));
+  margin-top: 12px;
+}
+:is(.kettu-settings, .kettu-sd) .k-group > .k-load-wait:nth-child(2) {
+  margin-top: 24px;
+}
+:is(.kettu-settings, .kettu-sd) .k-load-head {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(14px * var(--spacing-scale));
+}
+/* Network: received and sent side by side, a step smaller than the other tiles' figure. */
+:is(.kettu-settings, .kettu-sd) .k-load-pair {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0 calc(14px * var(--spacing-scale));
+  font-size: calc(18px * var(--type-scale-heading) * var(--ui-scale));
+}
+
+/* The battery while a computer runs on it, after CPU and memory in Settings › Computers and New
+   session's host menu, and beside Live on a computer's page; yellow at 20% or less, red at 10%. */
+.k-load-battery {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(3px * var(--spacing-scale));
+  font-size: var(--text-small);
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+:is(.kettu-settings, .kettu-sd) .k-load-battery {
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-load-battery-slot {
+  display: inline-flex;
+  justify-content: flex-end;
+  width: calc(44px * var(--ui-scale));
+  margin-left: -6px;
+}
+.k-load-battery--head {
+  gap: calc(5px * var(--spacing-scale));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+}
+.k-load-battery[data-level='warn'] {
+  color: var(--settings-warn-ink);
+}
+.k-load-battery[data-level='bad'] {
+  color: var(--danger);
+}
+.k-load-battery :is(svg, .hgi) {
+  width: 13px;
+  height: 13px;
+}
+.k-load-battery--head :is(svg, .hgi) {
+  width: 14px;
+  height: 14px;
+}
+.k-load-power {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  white-space: nowrap;
+  color: var(--muted);
+}
+.k-load-power :is(svg, .hgi) {
+  width: 14px;
+  height: 14px;
+}
+
+/* New session's host menu: one header row names the columns, and each row keeps CPU and memory in
+   two fixed columns from the first frame, a placeholder until the first reading, so the menu never
+   widens. The highlight rests on the chosen row (no check), and the others dim while the pointer
+   is on a row. */
+.k-host-menu {
+  width: calc(248px * var(--spacing-scale));
+}
+.k-host-menu__head {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--spacing-scale));
+  height: calc(24px * var(--spacing-scale));
+  padding: 2px calc(8px * var(--spacing-scale)) 0;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--text-tertiary);
+  user-select: none;
+}
+.k-host-menu__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-host-menu__head > .k-load-menu {
+  color: inherit;
+}
+.k-host-menu__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-host-menu [data-checked] .k-host-menu__name {
+  font-weight: var(--weight-medium);
+}
+.k-host-menu [data-slot='dropdown-menu-radio-item'] > * {
+  transition: opacity var(--duration-md) var(--ease-standard);
+}
+.k-host-menu:hover:has([data-highlighted])
+  [data-slot='dropdown-menu-radio-item']:not([data-highlighted])
+  > * {
+  opacity: 0.55;
+}
+.k-host-menu__offline {
+  flex: none;
+  width: calc(74px * var(--spacing-scale));
+  text-align: right;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+.k-load-menu {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+.k-load-menu > .k-load-battery {
+  margin-right: calc(4px * var(--spacing-scale));
+}
+.k-load-menu__value {
+  position: relative;
+  width: calc(34px * var(--spacing-scale));
+  text-align: right;
+  white-space: nowrap;
+}
+.k-load-menu__value[data-wait]::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: 1px;
+  width: 13px;
+  height: 2px;
+  margin-top: -1px;
+  border-radius: 2px;
+  background: var(--border-strong);
+  animation: k-load-wait calc(1100ms * var(--motion-scale)) ease-in-out infinite;
+}
+.k-load-menu__figure {
+  animation: k-load-figure-in calc(200ms * var(--motion-scale)) var(--ease-standard) both;
+}
+.k-load-menu__unit {
+  margin-left: 1px;
+  font-size: 0.875em;
+  color: var(--text-tertiary);
+}
+.k-load-menu__value[data-level='warn'],
+.k-load-menu__value[data-level='warn'] > .k-load-menu__unit {
+  color: var(--settings-warn-ink);
+}
+.k-load-menu__value[data-level='bad'],
+.k-load-menu__value[data-level='bad'] > .k-load-menu__unit {
+  color: var(--danger);
+}
+@keyframes k-load-wait {
+  50% {
+    opacity: 0.35;
+  }
+}
+@keyframes k-load-figure-in {
+  from {
+    opacity: 0;
+    filter: blur(2px);
+  }
+}

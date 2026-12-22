@@ -1,0 +1,289 @@
+/* The Model Picker's model marks without a tile, a size up from the picker's own. */
+.kettu-model-picker .ui-mdpc__glyph {
+  background: none;
+  box-shadow: none;
+}
+.kettu-model-picker .ui-mdpc__glyph > :is(svg, img) {
+  width: 16px;
+  height: 16px;
+}
+/* Keep multi-account AgentDot overlays visible and ringed in the picker trigger surface. */
+.kettu-model-picker .ui-mdpc__trigger {
+  --agent-dot-ring: var(--ui-mdpc-card);
+}
+.kettu-model-picker .ui-mdpc__trigger .ui-mdpc__glyph {
+  overflow: visible;
+}
+.kettu-model-picker .ui-mdpc__trigger .ui-mdpc__glyph > :is(svg, img) {
+  width: 14px;
+  height: 14px;
+}
+/* Keep the active model name tinted in every trigger state (idle, hover, open, pending);
+   empty ("Choose agent") and out-of-credit states omit data-accent to keep their neutral color. */
+.kettu-agent-picker .ui-mdpc__trigger .ui-mdpc__name[data-accent] {
+  color: var(--ui-mdpc-accent);
+}
+/* The Model Picker 40px wider than its own, so a model's name fits beside the bars. Its cursor is
+   reset, since the composer's writing area around it sets the text one. */
+.kettu-model-picker .ui-mdpc__pop {
+  cursor: default;
+  width: min(360px * var(--ui-scale), calc(100vw - 32px));
+}
+/* Outgoing swap items yield at once on both the trigger and footer caption so the trigger never
+   widens to hold two labels and the footer never shows overlapping old/new caption text. */
+.kettu-model-picker .ui-mdpc__trigger .ui-mdpc__swap-item[data-out],
+.kettu-model-picker .ui-mdpc__caption .ui-mdpc__swap-item[data-out] {
+  display: none;
+  opacity: 0;
+  pointer-events: none;
+}
+/* Keep the footer caption constrained to one truncated line while keeping key hints separate. */
+.kettu-model-picker .ui-mdpc__foot {
+  min-width: 0;
+}
+.kettu-model-picker .ui-mdpc__caption {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+}
+.kettu-model-picker .ui-mdpc__caption .ui-mdpc__swap {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  overflow: hidden;
+}
+.kettu-model-picker .ui-mdpc__caption .ui-mdpc__swap-item {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kettu-model-picker .ui-mdpc__keys {
+  flex: 0 0 auto;
+  flex-shrink: 0;
+}
+/* Safe static fallback for any outgoing swap item when reduced motion disables CSS animations. */
+@media (prefers-reduced-motion: reduce) {
+  .ui-mdpc.ui-mdpc .ui-mdpc__swap-item[data-out] {
+    display: none;
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+:root[data-reduce-motion='always'] .ui-mdpc.ui-mdpc .ui-mdpc__swap-item[data-out],
+:root[data-motion-none] .ui-mdpc.ui-mdpc .ui-mdpc__swap-item[data-out] {
+  display: none;
+  opacity: 0;
+  pointer-events: none;
+}
+/* The Model Picker's effort as one track with a sliding thumb, as the composer's segmented
+   controls draw it. */
+.kettu-model-picker .ui-mdpc__effort--own .ui-mdpc__segmented {
+  gap: calc(2px * var(--spacing-scale)) 0;
+  padding: 2px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: var(--ui-mdpc-fill);
+}
+.kettu-model-picker .ui-mdpc__effort--own .ui-mdpc__seg-btn {
+  height: calc(24px * var(--ui-scale));
+  box-shadow: none;
+  background: none !important;
+  white-space: nowrap;
+}
+.kettu-model-picker .ui-mdpc__seg-btn[aria-checked='false']:hover {
+  color: var(--ui-mdpc-ink);
+}
+.kettu-model-picker .ui-mdpc__thumb {
+  border-radius: var(--radius);
+  background: var(--composer-thumb);
+  box-shadow: var(--composer-thumb-shadow);
+  transition:
+    transform var(--duration-present-step) var(--ui-mdpc-ease),
+    width var(--duration-present-step) var(--ui-mdpc-ease),
+    height var(--duration-present-step) var(--ui-mdpc-ease);
+}
+/* 模型选择器内 26 × 16 开关同样采用透明 2px 边框 + 自适应正方形滑块与贴边定位，
+   避免非整数 DPI 下 26px 轨道宽度与 12px 滑块取整不一致导致上下偏移或右侧不对称 */
+.ui-mdpc__switch.ui-mdpc__switch {
+  box-sizing: border-box;
+  padding: 0;
+  border: 2px solid transparent;
+  background-clip: border-box;
+}
+.ui-mdpc__switch.ui-mdpc__switch::after {
+  top: 0;
+  left: 0;
+  width: auto;
+  height: 100%;
+  aspect-ratio: 1;
+  transition:
+    left var(--duration-present-step) var(--ui-mdpc-ease),
+    transform var(--duration-present-step) var(--ui-mdpc-ease);
+}
+.ui-mdpc__toggle[aria-checked='true'] .ui-mdpc__switch.ui-mdpc__switch::after {
+  left: 100%;
+  transform: translateX(-100%);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-mdpc__switch.ui-mdpc__switch,
+  .ui-mdpc__switch.ui-mdpc__switch::after {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] .ui-mdpc__switch.ui-mdpc__switch,
+:root[data-reduce-motion='always'] .ui-mdpc__switch.ui-mdpc__switch::after {
+  transition: none !important;
+}
+.kettu-model-picker .ui-mdpc__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(3px * var(--spacing-scale));
+  height: calc(18px * var(--ui-scale));
+  padding: 0 5px;
+  border-radius: calc(var(--radius) * 2 / 3);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--ui-mdpc-accent);
+  background: color-mix(in srgb, var(--ui-mdpc-accent) 12%, transparent);
+}
+.kettu-model-picker .ui-mdpc__badge[data-tone='intense'] {
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+}
+.kettu-model-picker .ui-mdpc__badge > svg {
+  width: 11px;
+  height: 11px;
+  flex: none;
+}
+/* More models: names end in an ellipsis, under a heading per provider when the agent's models come
+   from several. */
+.kettu-model-picker .ui-mdpc__fly-row {
+  min-width: 0;
+}
+.kettu-model-picker .ui-mdpc__fly-row .ui-mdpc__title-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kettu-model-picker .ui-mdpc__fly-group {
+  min-width: 0;
+  overflow: hidden;
+  padding: 8px 8px 2px;
+  font-size: calc(10px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  line-height: calc(16px * var(--ui-scale));
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ui-mdpc-muted);
+}
+.kettu-model-picker .ui-mdpc__fly-group:first-child {
+  padding-top: 2px;
+}
+/* The agent menu's Default tag after a model's name. */
+.kettu-model-tag {
+  flex: none;
+  height: calc(16px * var(--ui-scale));
+  padding: 0 5px;
+  border-radius: calc(var(--radius) * 2 / 3);
+  font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--text-tertiary);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
+}
+.kettu-model-warn {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+/* Ultracode: violet words with a light running through them, and a glow under the menu's rows. */
+.kettu-model-picker .ui-mdpc__glow > .kettu-ultra-floor {
+  --ui-gf-bg: transparent;
+  position: absolute;
+  inset: 0;
+  opacity: 0.5;
+}
+[data-theme='dark'] .kettu-ultra-floor .ui-gf-layer--light {
+  opacity: 0.3;
+}
+.kettu-ultra-floor stop:nth-child(1) {
+  stop-color: var(--composer-ultra-1);
+}
+.kettu-ultra-floor stop:nth-child(2) {
+  stop-color: var(--composer-ultra-2);
+}
+.kettu-ultra-floor stop:nth-child(3) {
+  stop-color: var(--composer-ultra-3);
+}
+.ui-shm-text.kettu-ultra-text {
+  --ui-shm-text: var(--composer-ultra-text);
+  --ui-shm-text-glow: var(--composer-ultra-shine);
+}
+/* The agent's switches as rows lined up with the model rows: the icon in the marks' column, the
+   name over the whole line of what it does, and the switch at the end. While on, Fast mode's icon
+   is blue and Ultracode's violet. */
+.kettu-switch-rows {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--composer-hover-fill);
+  display: flex;
+  flex-direction: column;
+}
+.kettu-switch-row {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--spacing-scale));
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 8px;
+  border-radius: var(--radius-segment);
+  text-align: left;
+}
+.kettu-switch-row:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}
+.kettu-switch-row[data-disabled] {
+  opacity: 0.5;
+  cursor: default;
+}
+.kettu-switch-row__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  color: var(--icon-default);
+  transition: color var(--duration-md) ease;
+}
+.kettu-switch-row__text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.kettu-switch-row__name {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--composer-ink);
+}
+.kettu-switch-row__line {
+  font-size: var(--text-small);
+  line-height: calc(16px * var(--ui-scale));
+  overflow-wrap: anywhere;
+  color: var(--composer-muted);
+}
+.kettu-switch-row[data-kind='fast'][data-on] .kettu-switch-row__icon {
+  color: var(--switch-on);
+}
+.kettu-switch-row[data-kind='ultra'][data-on] .kettu-switch-row__icon {
+  color: var(--composer-ultra-text);
+}

@@ -1,0 +1,889 @@
+/* settings: the Settings modal over the app, drawn as the hi-fi draws it: the shared modal scrim,
+   a box with the section list on the left in the sidebar's rows, and the section on the right in
+   affectUI's settings cards of rows. The box carries .ui-as, so the shell's variables hold inside
+   it wherever it is mounted. Rules sit under .kettu-settings to outrank the vendored sheets,
+   whose order among the hoisted styles is not fixed. */
+
+.kettu-settings-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: var(--settings-scrim);
+  transition: opacity var(--duration-frame-rise) ease;
+}
+.kettu-settings-scrim[data-starting-style],
+.kettu-settings-scrim[data-ending-style] {
+  opacity: 0;
+}
+
+.kettu-settings.ui-as[data-settings-dialog] {
+  position: fixed;
+  top: 56px;
+  left: 50%;
+  z-index: 50;
+  display: flex;
+  width: min(1060px * var(--ui-scale), calc(100% - 64px));
+  height: calc(100% - 112px);
+  translate: -50% 0;
+  overflow: hidden;
+  border-radius: calc(var(--radius-modal) * 4 / 3);
+  background: var(--panel);
+  box-shadow:
+    inset 0 0 0 0.5px var(--line-strong),
+    var(--settings-drop);
+  outline: none;
+  transition:
+    opacity var(--duration-lg) var(--ease),
+    transform var(--duration-lg) var(--ease);
+}
+.kettu-settings.ui-as[data-settings-dialog][data-starting-style],
+.kettu-settings.ui-as[data-settings-dialog][data-ending-style] {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.98);
+}
+
+/* The section list */
+.kettu-settings .kettu-settings__nav {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: calc(236px * var(--ui-scale));
+  padding: 16px 10px 12px 12px;
+  background: var(--frame);
+  box-shadow: inset -0.5px 0 0 var(--line);
+}
+.kettu-settings .kettu-settings__title {
+  margin: 0;
+  padding: 2px 6px 12px;
+  font-size: calc(14px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  color: var(--ink);
+}
+.kettu-settings .kettu-settings__search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  height: calc(32px * var(--ui-scale));
+  margin-bottom: 8px;
+  padding: 0 8px 0 10px;
+  border-radius: calc(var(--radius) * 1.5);
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  color: var(--muted);
+  transition: box-shadow var(--duration-sm) ease;
+}
+.kettu-settings .kettu-settings__search:focus-within {
+  box-shadow:
+    var(--card-shadow),
+    0 0 0 3px var(--accent-soft);
+}
+.kettu-settings .kettu-settings__search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--ui-size);
+  color: var(--ink);
+}
+.kettu-settings .kettu-settings__search input::placeholder {
+  color: var(--faint);
+}
+.kettu-settings .kettu-settings__search kbd {
+  font: inherit;
+  font-size: var(--text-caption);
+  color: var(--faint);
+}
+.kettu-settings .kettu-settings__clear {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--chip);
+  color: var(--muted);
+}
+.kettu-settings .kettu-settings__clear::before {
+  content: '';
+  position: absolute;
+  inset: -7px;
+}
+.kettu-settings .kettu-settings__clear:hover {
+  color: var(--ink);
+}
+.kettu-settings .kettu-settings__list {
+  position: relative;
+  isolation: isolate;
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  margin: 0 -4px;
+  padding: 0 4px;
+}
+.kettu-settings .kettu-settings__group {
+  display: flex;
+  flex-direction: column;
+  gap: calc(1px * var(--spacing-scale));
+}
+.kettu-settings .kettu-settings__group + .kettu-settings__group {
+  margin-top: 6px;
+  padding-top: 6px;
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+.kettu-settings .kettu-settings__group .ui-as-side__item {
+  flex: none;
+  transition:
+    background-color var(--duration-sm) ease,
+    color var(--duration-sm) ease,
+    opacity var(--duration-sm) ease;
+}
+.kettu-settings .kettu-settings__group .ui-as-side__item[data-dim] {
+  opacity: 0.42;
+}
+.kettu-settings .kettu-settings__dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin: 0 4px 0 auto;
+  border-radius: 50%;
+  background: var(--attention-dot);
+}
+.kettu-settings .kettu-settings__dot[data-tone='info'] {
+  background: var(--control-on);
+}
+.kettu-settings .kettu-settings__badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: calc(18px * var(--ui-scale));
+  padding: 0 5px;
+  margin: 0 2px 0 auto;
+  border-radius: 999px;
+  font-size: calc(11px * var(--ui-scale));
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.kettu-settings .kettu-settings__badge[data-tone='attention'] {
+  background: color-mix(in srgb, var(--attention-dot) 16%, transparent);
+  color: var(--attention);
+}
+.kettu-settings .kettu-settings__group .ui-as-side__count {
+  margin-right: 4px;
+  animation: ui-as-cmd-fade var(--duration-frame-rise) ease both;
+}
+.kettu-settings .kettu-settings__scope {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--spacing-scale));
+  padding: 14px 0 6px;
+}
+.kettu-settings .kettu-settings__scope > .ui-as-side__label {
+  margin: 0;
+}
+.kettu-settings .kettu-settings__scope .ui-as-anchor {
+  display: block;
+}
+.kettu-settings .kettu-settings__scope .ui-ss-select {
+  width: 100%;
+}
+.kettu-settings .kettu-settings__scope .ui-as-popover.ui-as-menu {
+  width: var(--as-popover-anchor-w, 100%);
+}
+
+/* The page */
+.kettu-settings .kettu-settings__page {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  container: ui-as-main / inline-size;
+}
+.kettu-settings .kettu-settings__close {
+  position: sticky;
+  top: 12px;
+  z-index: 2;
+  float: right;
+  margin: 12px 12px 0 0;
+}
+.kettu-settings .kettu-settings__body {
+  max-width: calc(640px * var(--ui-scale));
+  margin: 0 auto;
+  padding: 40px 32px 48px;
+  animation: kettu-settings-body-in var(--duration-slow) var(--ease) both;
+}
+/* Pure vertical translation + fade so entrance direction and travel stay identical regardless of
+   page height or width (including wider 800 px sections such as Harnesses and Archived). */
+@keyframes kettu-settings-body-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@container ui-as-main (max-width: 600px) {
+  .kettu-settings .kettu-settings__body {
+    padding: 36px 16px 40px;
+  }
+}
+/* Narrow desktop windows (640-759 px): tighten outer margins and nav width so Settings stays
+   unclipped beside its section list without disturbing the web phone sheet. */
+@media (max-width: 759px) {
+  :root[data-client='desktop'] .kettu-settings.ui-as[data-settings-dialog] {
+    width: min(1060px * var(--ui-scale), calc(100% - 24px));
+    top: calc(var(--title-row) + 12px);
+    height: calc(100% - var(--title-row) - 24px);
+  }
+  :root[data-client='desktop'] .kettu-settings .kettu-settings__nav {
+    width: calc(184px * var(--ui-scale));
+    padding: 12px 8px 10px 10px;
+  }
+}
+
+/* Every page starts at the same left edge; the wider Harnesses page grows to the right only. */
+.kettu-settings .kettu-settings__body[data-section='harnesses'] {
+  max-width: calc(800px * var(--ui-scale));
+  margin-left: max(0px, calc((100% - 640px) / 2));
+  margin-right: 0;
+}
+.kettu-settings [data-section='harnesses'] .ui-sg-card {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(320px * var(--ui-scale))), 1fr));
+  gap: var(--space-3);
+  background: none;
+  box-shadow: none;
+}
+.kettu-settings [data-section='harnesses'] .ui-sg-card > .k-row {
+  min-width: 0;
+  border-radius: var(--radius-card);
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+}
+.kettu-settings [data-section='harnesses'] .k-item {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+/* Settings › Appearance › Sidebar: the pages, each a shorter row dragged by its handle in front.
+   The list wraps its rows, so the hairline before each is drawn here. */
+:is(.kettu-settings, .kettu-sd) .k-sort-rows > * + * > .k-row,
+:is(.kettu-settings, .kettu-sd) .ui-sg-card > * + .k-sort-rows > :first-child > .k-row {
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+:is(.kettu-settings, .kettu-sd) .k-sort-row[data-dragging] {
+  border-radius: var(--radius-card);
+  background: var(--card);
+  box-shadow: var(--elevation-float);
+}
+:is(.kettu-settings, .kettu-sd) .k-sort-row[data-dragging] > .k-row {
+  box-shadow: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-sort-line {
+  justify-content: flex-start;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding-block: 6px;
+  padding-left: 8px;
+}
+:is(.kettu-settings, .kettu-sd) .k-sort-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-sort-handle {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: calc(24px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
+  border-radius: var(--radius-md);
+  color: var(--faint);
+  cursor: grab;
+  touch-action: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-sort-handle:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-sort-row[data-dragging] .k-sort-handle {
+  cursor: grabbing;
+}
+/* A row that cannot be dragged keeps the handle's room, so the marks after it line up. */
+:is(.kettu-settings, .kettu-sd) .k-sort-gap {
+  flex: none;
+  width: 24px;
+}
+:is(.kettu-settings, .kettu-sd) .k-sort-restore {
+  justify-content: flex-start;
+  min-height: calc(48px * var(--ui-scale));
+}
+
+/* Settings › Agents: hover/focus-revealed grip handle and spec-aligned lifted drag card. */
+:is(.kettu-settings, .kettu-sd)
+  .k-sort-row.k-agent-sort-row:is([data-dragging], [data-dnd-dragging]) {
+  border-radius: var(--radius-code);
+  background: var(--bg-surface);
+  box-shadow: var(--elevation-float);
+}
+:is(.kettu-settings, .kettu-sd)
+  .k-sort-row.k-agent-sort-row:is([data-dragging], [data-dnd-dragging])
+  > .k-row {
+  box-shadow: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-agent-sort-row .k-item--sortable {
+  padding-left: var(--space-2);
+}
+:is(.kettu-settings, .kettu-sd) .k-agent-sort-lead {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--space-5);
+  height: var(--space-6);
+  margin-right: calc(var(--space-1) - var(--space-3));
+}
+:is(.kettu-settings, .kettu-sd) .k-agent-sort-handle {
+  display: grid;
+  place-items: center;
+  width: var(--space-5);
+  height: var(--space-6);
+  border-radius: var(--radius-md);
+  color: var(--text-tertiary);
+  opacity: 0;
+  cursor: grab;
+  touch-action: none;
+  transition:
+    opacity var(--duration-fast) ease,
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+:is(.kettu-settings, .kettu-sd)
+  .k-agent-sort-row:is(:hover, :focus-within, [data-dragging], [data-dnd-dragging])
+  .k-agent-sort-handle,
+:is(.kettu-settings, .kettu-sd) .k-agent-sort-handle:focus-visible {
+  opacity: 1;
+}
+@media (hover: none), (pointer: coarse) {
+  :is(.kettu-settings, .kettu-sd) .k-agent-sort-handle {
+    opacity: 1;
+  }
+}
+:is(.kettu-settings, .kettu-sd) .k-agent-sort-handle:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd)
+  .k-agent-sort-row:is([data-dragging], [data-dnd-dragging])
+  .k-agent-sort-handle {
+  cursor: grabbing;
+}
+
+/* Settings > Appearance > Toolbar: live preview, Left/Right zone dividers, fixed rows. */
+:is(.kettu-settings, .kettu-sd) .k-tb-preview-row {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: calc(14px * var(--spacing-scale));
+  min-height: 0;
+  padding-block: 12px;
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-preview-note {
+  font-size: var(--text-small);
+  color: var(--faint);
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-preview {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: stretch;
+  height: calc(var(--title-row) + 14px);
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: var(--bg-sidebar);
+  box-shadow: 0 0 0 0.5px var(--line-strong);
+  pointer-events: none;
+  user-select: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-preview__side {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  height: var(--title-row);
+  padding: 0 8px 0 10px;
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-preview__corner {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--corner-gap);
+  padding-left: 20px;
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-preview__lights {
+  width: var(--traffic-lights);
+  height: 12px;
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-preview__corner > .ui-as-corner__tools {
+  gap: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-preview__head {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: calc(28px * var(--ui-scale));
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-preview__main {
+  flex: 1;
+  min-width: 0;
+  padding: var(--title-row) 6px 0 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-preview__sheet {
+  height: 100%;
+  border: var(--border-width) solid var(--border-subtle);
+  border-bottom: 0;
+  border-radius: var(--radius-card) var(--radius-card) 0 0;
+  background: var(--bg-app);
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-zone {
+  justify-content: flex-start;
+  gap: var(--space-2);
+  min-height: 0;
+  padding-block: 12px 4px;
+  padding-left: 8px;
+  font-size: var(--text-small);
+  line-height: calc(16px * var(--ui-scale));
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-zone b {
+  font-weight: var(--weight-semibold);
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-zone span {
+  color: var(--faint);
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-always {
+  font-size: var(--text-small);
+  color: var(--faint);
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-pair {
+  display: inline-flex;
+  flex: none;
+  justify-content: center;
+  width: 16px;
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-tb-pair > svg {
+  flex: none;
+  width: 11px;
+  height: 16px;
+  margin: 0 -1.5px;
+}
+:is(.kettu-settings, .kettu-sd) .k-sort-row.k-tb-zone-row + .k-sort-row > .k-row {
+  box-shadow: none;
+}
+
+/* A page's title, then its groups: a head, a card of rows, a note under it */
+:is(.kettu-settings, .kettu-sd) .k-page-sub {
+  text-wrap: pretty;
+}
+:is(.kettu-settings, .kettu-sd) .k-groups > .k-group:first-child > .ui-sg-head {
+  margin-top: 28px;
+}
+:is(.kettu-settings, .kettu-sd) .k-group > .ui-sg-card:first-child {
+  margin-top: 24px;
+}
+:is(.kettu-settings, .kettu-sd) .ui-sg-head h2 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+:is(.kettu-settings, .kettu-sd) .ui-ss-head > span {
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-head-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+}
+:is(.kettu-settings, .kettu-sd) .ui-ss-head:has(> .k-head-actions):not(:has(> span > p)) {
+  align-items: center;
+}
+@container ui-as-main (max-width: 600px) {
+  /* 窄容器下无描述段落的分组头保持标题与右侧操作同行两端对齐，避免单个刷新图标折到标题下方误像加载中。 */
+  :is(.kettu-settings, .kettu-sd) .ui-ss-head:has(> .k-head-actions):not(:has(> span > p)) {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2) var(--space-3);
+  }
+}
+:is(.kettu-settings, .kettu-sd) .k-group > .ui-sg-hint + .ui-sg-hint {
+  margin-top: 4px;
+}
+:is(.kettu-settings, .kettu-sd) .k-group > .k-plain {
+  margin-top: 12px;
+}
+/* Lift a group, card, or row with an open popover above later siblings in the DOM */
+:is(.kettu-settings, .kettu-sd) :is(.k-group, .ui-sg-card, .k-row):has(.ui-as-popover) {
+  position: relative;
+  z-index: 10;
+}
+
+/* Rows: the hairline between them is drawn by each row after the first, since each row is wrapped
+   to carry the light a search result leaves on it. flow-root establishes a BFC so bottom margins on
+   inset previews (.k-term, .k-inset, .k-notice) stay inside the card without clipping focus rings. */
+:is(.kettu-settings, .kettu-sd) .k-row {
+  position: relative;
+  display: flow-root;
+}
+:is(.kettu-settings, .kettu-sd) .ui-sg-card > * + .k-row {
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+:is(.kettu-settings, .kettu-sd) .k-flash {
+  position: absolute;
+  inset: 3px 4px;
+  border-radius: calc(var(--radius) * 1.5);
+  background: var(--mark);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity calc(600ms * var(--motion-scale)) ease;
+}
+:is(.kettu-settings, .kettu-sd) .k-flash[data-on] {
+  opacity: 1;
+}
+:is(.kettu-settings, .kettu-sd) .k-row > .ui-sg-row,
+:is(.kettu-settings, .kettu-sd) .k-row > .k-block {
+  position: relative;
+}
+:is(.kettu-settings, .kettu-sd) .ui-sg-row > .ui-sg-label {
+  flex: 1 1 auto;
+}
+:is(.kettu-settings, .kettu-sd) .k-block {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: calc(10px * var(--spacing-scale));
+  min-height: calc(60px * var(--ui-scale));
+  padding: 10px 12px 10px 16px;
+}
+:is(.kettu-settings, .kettu-sd) .k-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-6);
+  min-height: 40px;
+}
+:is(.kettu-settings, .kettu-sd) .k-line > .ui-sg-label,
+:is(.kettu-settings, .kettu-sd) .k-line > .k-grow {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+/* Buttons never squeeze into an ellipsis next to a long label, as in affectUI's rows */
+:is(.kettu-settings, .kettu-sd) .k-line > :is(button, .ui-buttonc) {
+  flex: none;
+}
+/* A grid item keeps its content's width, so a long path would push the control out */
+:is(.kettu-settings, .kettu-sd) .ui-sg-label > :is(b, small) {
+  min-width: 0;
+}
+/* A gray block inside a card: a preview, or what a row reveals */
+:is(.kettu-settings, .kettu-sd) .k-inset {
+  margin: 0 12px 12px 16px;
+  padding: 12px 14px;
+  border-radius: calc(var(--radius) * 5 / 3);
+  background: var(--frame);
+  font-size: var(--ui-size);
+  line-height: calc(20px * var(--ui-scale));
+  color: var(--text);
+}
+:is(.kettu-settings, .kettu-sd) .k-preview-label {
+  display: block;
+  margin: 0 16px 6px;
+  font-size: var(--text-small);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--muted);
+}
+/* Text size's preview: the thread's prose, which the inset's type would otherwise fix at 13 px. */
+:is(.kettu-settings, .kettu-sd) .k-inset.markdown {
+  font-size: calc(var(--thread-prose-size) * var(--prose-scale));
+  line-height: var(--text-prose--line-height);
+}
+/* Code size's preview: monospace code at the selected code size and line height. */
+:is(.kettu-settings, .kettu-sd) .k-inset.k-code-preview {
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: var(--code-size);
+  font-variant-ligatures: var(--code-ligatures);
+  line-height: var(--code-line-height);
+  white-space: pre;
+}
+:is(.kettu-settings, .kettu-sd) .k-block .k-inset {
+  margin: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-error {
+  max-width: calc(220px * var(--ui-scale));
+  overflow: hidden;
+  font-size: var(--text-small);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--danger);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+:is(.kettu-settings, .kettu-sd) .k-error[data-wrap] {
+  max-width: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+:is(.kettu-settings, .kettu-sd) .k-muted {
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-num {
+  font-variant-numeric: tabular-nums;
+}
+:is(.kettu-settings, .kettu-sd) .k-storage {
+  gap: calc(10px * var(--spacing-scale));
+}
+:is(.kettu-settings, .kettu-sd) .k-storage__text {
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-storage__bar {
+  width: 120px;
+}
+:is(.kettu-settings, .kettu-sd) .k-mono {
+  font-family: var(--code-face);
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+}
+:is(.kettu-settings, .kettu-sd) .k-link {
+  border-radius: calc(var(--radius) * 2 / 3);
+  font: inherit;
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+}
+:is(.kettu-settings, .kettu-sd) .k-link:hover {
+  text-decoration-color: currentColor;
+}
+:is(.kettu-settings, .kettu-sd) .k-code {
+  padding: 1px 5px;
+  border-radius: calc(var(--radius) * 5 / 6);
+  background: var(--chip);
+  font-family: var(--code-face);
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+/* A thing with its mark: agents, hosts, devices, servers; the mark has no tile, 24px beside two
+   lines of text */
+:is(.kettu-settings, .kettu-sd) .k-thing {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-mark > :is(svg, img) {
+  max-width: 24px;
+  max-height: 24px;
+}
+:is(.kettu-settings, .kettu-sd) .k-thing .ui-sg-label b {
+  font-weight: var(--weight-medium);
+}
+:is(.kettu-settings, .kettu-sd) .k-row-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-row-title > .k-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+:is(.kettu-settings, .kettu-sd) .k-thing .ui-sg-label small {
+  overflow-wrap: normal;
+}
+:is(.kettu-settings, .kettu-sd) .k-lines {
+  display: grid;
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-lines > small {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+:is(.kettu-settings, .kettu-sd) .k-lines > small.k-pool-note,
+:is(.kettu-settings, .kettu-sd) .k-lines > small[data-tone='warning'] {
+  color: var(--warning);
+}
+/* A line that says what to do, such as on another computer, wraps rather than cut it off */
+:is(.kettu-settings, .kettu-sd) .k-lines > small[data-wrap] {
+  overflow: visible;
+  white-space: normal;
+  text-overflow: clip;
+  overflow-wrap: break-word;
+  text-wrap: pretty;
+}
+:is(.kettu-settings, .kettu-sd) .k-end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* A row that opens a page of its own: the whole row is a button laid under its content */
+:is(.kettu-settings, .kettu-sd) .k-item {
+  position: relative;
+}
+/* Narrow containers stack .ui-sg-row into a column for wide controls or status meters, but item
+   rows that only carry a trailing chevron keep their horizontal layout with a centered chevron. */
+@container ui-as-main (max-width: 600px) {
+  :is(.kettu-settings, .kettu-sd) .k-item:has(> .k-end > .k-chevron:only-child) {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--space-3);
+  }
+}
+:is(.kettu-settings, .kettu-sd) .k-item > .k-hit {
+  position: absolute;
+  inset: 3px 4px;
+  border-radius: calc(var(--radius) * 1.5);
+}
+/* One fill glides between a card's rows (settings-glide.ts); it hides while a row is dragged. */
+:is(.kettu-settings, .kettu-sd) .ui-sg-card[data-glide-fill] {
+  isolation: isolate;
+  --glide-fill-bg: var(--hover);
+}
+:is(.kettu-settings, .kettu-sd)
+  .ui-sg-card:has([data-dragging], [data-dnd-dragging])
+  > .kettu-glide-fill {
+  visibility: hidden;
+}
+/* The fill can come first once the rows before it are gone; it is no row to draw a hairline under. */
+:is(.kettu-settings, .kettu-sd) .ui-sg-card > .kettu-glide-fill:first-child + .k-row {
+  box-shadow: none;
+}
+/* The harnesses are cards in a grid, so each keeps a hover of its own. */
+.kettu-settings [data-section='harnesses'] .k-item > .k-hit {
+  transition: background-color var(--duration-sm) ease;
+}
+.kettu-settings [data-section='harnesses'] .k-item > .k-hit:hover {
+  background: var(--hover);
+}
+:is(.kettu-settings, .kettu-sd) .k-item > :not(.k-hit) {
+  position: relative;
+  pointer-events: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-item > :not(.k-hit) :is(button, a, input, [role='switch']) {
+  pointer-events: auto;
+}
+:is(.kettu-settings, .kettu-sd) .k-chevron {
+  color: var(--faint);
+}
+
+/* 设置页与全应用复用的 .ui-ss-switch 开关：轨道使用透明 2px 边框承载四边留白，
+   滑块以 height: 100% + aspect-ratio: 1 随内容区自适应。非整数 DPI（125% / 175% 等）下
+   Chromium 对四边 border 统一向下取整且无视纵坐标亚像素相位，从而彻底消除同列开关滑块
+   上下翻转以及开启态右侧贴边；双类名选择器确保稳定压过组件内联样式表。 */
+.ui-ss-switch.ui-ss-switch {
+  box-sizing: border-box;
+  width: var(--switch-width);
+  height: var(--switch-height);
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: var(--switch-radius);
+  background-clip: border-box;
+}
+/* 保持原 44 × 32 触控热区（加 2px 边框后绝对定位包含块向内缩进 2px，故外扩至 -8px） */
+.ui-ss-switch.ui-ss-switch::before {
+  inset: -8px;
+}
+.ui-ss-switch.ui-ss-switch::after {
+  top: 0;
+  left: 0;
+  width: auto;
+  height: 100%;
+  aspect-ratio: 1;
+  border-radius: var(--switch-thumb-radius);
+  background: var(--switch-thumb);
+  box-shadow: var(--switch-thumb-shadow);
+}
+.ui-ccc__switch::after {
+  background: var(--switch-thumb);
+}
+
+/* States */
+:is(.kettu-settings, .kettu-sd) .ui-ss-badge[data-tone='warn'] {
+  background: var(--settings-warn-bg);
+  color: var(--settings-warn-ink);
+}
+:is(.kettu-settings, .kettu-sd) .ui-ss-badge[data-tone='primary'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+:is(.kettu-settings, .kettu-sd) .ui-ss-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(5px * var(--spacing-scale));
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+}
+/* A state that only says all is well: a green dot and its words, not a pill. */
+:is(.kettu-settings, .kettu-sd) .ui-ss-badge[data-tone='ok'] {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  padding: 0;
+  background: none;
+  font-weight: var(--weight-normal);
+  color: var(--text);
+}
+:is(.kettu-settings, .kettu-sd) .ui-ss-badge[data-tone='ok']::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+}
+/* An empty section's one row, on its own card. */
+:is(.kettu-settings, .kettu-sd) .k-empty-card {
+  margin-top: 24px;
+}
+:is(.kettu-settings, .kettu-sd) .ui-as-empty {
+  margin-top: 24px;
+}
+:is(.kettu-settings, .kettu-sd) .ui-as-empty > .ui-buttonc {
+  margin-top: 18px;
+}

@@ -1,0 +1,477 @@
+/* Global Settings › Updates section and inline focus/drawer styles */
+:is(.kettu-settings, .kettu-sd) .k-updates-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-bottom: var(--space-5);
+}
+:is(.kettu-settings, .kettu-sd) .k-updates-head > .ui-as-head {
+  flex: 1 1 0;
+  min-width: 0;
+  margin-bottom: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-updates-head__actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  padding-top: 2px;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-card {
+  position: relative;
+  overflow: hidden;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-card[data-pulse-focus],
+:is(.kettu-settings, .kettu-sd) .k-row[data-pulse-focus] {
+  position: relative;
+  z-index: 1;
+  animation: k-fleet-pulse-focus calc(1200ms * var(--motion-scale)) ease-out 1 both;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0 12px 12px 16px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-drawer__text {
+  margin: 0;
+  font-size: var(--text-caption);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-drawer__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding-top: 2px;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-node-main {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-host-update-link {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--accent);
+  cursor: pointer;
+  transition: background-color var(--duration-sm) ease;
+}
+:is(.kettu-settings, .kettu-sd) .k-host-update-link:hover {
+  background: var(--accent-soft);
+}
+:is(.kettu-settings, .kettu-sd) .k-host-update-link[data-tone='quiet'] {
+  color: var(--text-tertiary);
+}
+:is(.kettu-settings, .kettu-sd) .k-host-update-link[data-tone='quiet']:hover {
+  background: var(--bg-hover);
+}
+:is(.kettu-settings, .kettu-sd) .k-host-update-link[data-tone='attention'] {
+  color: var(--attention);
+}
+:is(.kettu-settings, .kettu-sd) .k-host-update-link[data-tone='attention']:hover {
+  background: color-mix(in srgb, var(--attention-dot) 14%, transparent);
+}
+@keyframes k-fleet-pulse-focus {
+  0% {
+    box-shadow:
+      0 0 0 0 var(--control-on),
+      0 0 0 0 var(--accent-soft);
+  }
+  28% {
+    box-shadow:
+      0 0 0 1.5px var(--control-on),
+      0 0 0 5px var(--accent-soft);
+  }
+  100% {
+    box-shadow:
+      0 0 0 0 transparent,
+      0 0 0 0 transparent;
+  }
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-summary {
+  position: relative;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-summary-title {
+  font-size: calc(var(--ui-size) + 1px);
+  font-weight: 560;
+  line-height: calc(20px * var(--ui-scale));
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: calc(36px * var(--ui-scale));
+  padding: 6px 12px 6px 16px;
+  background: var(--bg-subtle);
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-group-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-caption);
+  font-weight: 600;
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-node {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 10px 12px 10px 16px;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-node-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  min-height: 36px;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-node-label {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-node-title {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  max-width: 100%;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-node-title > .k-dot {
+  align-self: center;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-inline-cmd {
+  padding-top: 2px;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-done-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-caption);
+  color: var(--success);
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-toggle .ui-buttonc__icon > svg {
+  transition: transform calc(180ms * var(--motion-scale)) ease;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-toggle[aria-expanded='true'] .ui-buttonc__icon > svg {
+  transform: rotate(180deg);
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-progress {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  overflow: hidden;
+  background: var(--line);
+  pointer-events: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width calc(300ms * var(--motion-scale)) ease;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-task > .ui-sg-label > b {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-task > .ui-sg-label > small {
+  padding-left: 13px;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: calc(48px * var(--ui-scale));
+  padding: 8px 12px 8px 16px;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-item-main {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-item-main > b {
+  overflow: hidden;
+  font-size: var(--ui-size);
+  font-weight: 500;
+  line-height: calc(20px * var(--ui-scale));
+  color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-ver {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-hosts {
+  flex: none;
+  font-size: var(--text-small);
+  color: var(--muted);
+  white-space: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-note {
+  padding: 10px 16px 12px;
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--muted);
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+:is(.kettu-settings, .kettu-sd) .k-fleet-about-line {
+  padding-top: 10px;
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+
+/* Beta channel and embedded verification well in Settings > Updates. */
+:is(.kettu-settings, .kettu-sd) .ui-ss-badge.k-beta-points-pill {
+  background: var(--bg-code-inline);
+  color: var(--code-inline);
+}
+:is(.kettu-settings, .kettu-sd) .ui-ss-badge.k-beta-confirmed-pill {
+  height: calc(26px * var(--ui-scale));
+  padding: 0 10px;
+  background: var(--success-tint);
+  color: var(--success);
+  font-size: var(--text-caption);
+  font-weight: 500;
+}
+:is(.kettu-settings, .kettu-sd) .k-beta-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin-top: 9px;
+  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  font-size: var(--text-caption);
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+:is(.kettu-settings, .kettu-sd) .k-beta-callout__icon {
+  display: inline-flex;
+  flex: none;
+  margin-top: 2px;
+  color: var(--code-inline);
+}
+:is(.kettu-settings, .kettu-sd) .k-beta-callout strong {
+  font-weight: 500;
+  color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-beta-inline-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: var(--text-small);
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+:is(.kettu-settings, .kettu-sd) .k-beta-inline-note > svg {
+  flex: none;
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-beta-well {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+}
+:is(.kettu-settings, .kettu-sd) .k-beta-well__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+:is(.kettu-settings, .kettu-sd) .k-beta-well__body {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-beta-well__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-control);
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-beta-well__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin-top: 3px;
+  font-size: var(--text-small);
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+:is(.kettu-settings, .kettu-sd) .k-beta-well__actions {
+  display: inline-flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+:is(.kettu-settings, .kettu-sd) .k-beta-well__error {
+  margin-top: 8px;
+}
+:is(.kettu-settings, .kettu-sd) .k-beta-track {
+  display: inline-block;
+  width: 78px;
+  height: 4px;
+  overflow: hidden;
+  vertical-align: middle;
+  border-radius: 999px;
+  background: var(--border-default);
+}
+:is(.kettu-settings, .kettu-sd) .k-beta-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--control-on);
+  transition: width calc(250ms * var(--motion-scale)) ease;
+}
+:is(.kettu-settings, .kettu-sd) .k-beta-fill.is-done {
+  background: var(--success);
+}
+:is(.kettu-settings, .kettu-sd) .k-beta-drawer {
+  margin-top: 12px;
+  padding-top: 12px;
+  box-shadow: inset 0 1px 0 var(--border-subtle);
+}
+:is(.kettu-settings, .kettu-sd) .k-beta-textarea {
+  width: 100%;
+  min-height: calc(64px * var(--ui-scale));
+  padding: 8px 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  font-family: inherit;
+  font-size: var(--text-control);
+  line-height: 1.45;
+  color: var(--ink);
+  resize: vertical;
+  outline: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-beta-textarea:focus {
+  border-color: var(--border-strong);
+}
+:is(.kettu-settings, .kettu-sd) .k-beta-drawer__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: 9px;
+}
+:is(.kettu-settings, .kettu-sd) .k-beta-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+/* Reduce motion: stop Settings modal, tab entrance, disclosure, and control motion for both OS
+   prefers-reduced-motion and the in-app Reduce motion setting (skeleton pulse is stopped by
+   globals.css `.animate-pulse` and 3x3 TurnDots by dot-loops.ts). */
+@media (prefers-reduced-motion: reduce) {
+  .kettu-settings-scrim,
+  .kettu-settings.ui-as,
+  .ui-ss-switch.ui-ss-switch,
+  .ui-ss-switch.ui-ss-switch::after,
+  :is(.kettu-settings, .kettu-sd) .k-disclosure > svg,
+  :is(.kettu-settings, .kettu-sd) .k-fleet-toggle .ui-buttonc__icon > svg,
+  :is(.kettu-settings, .kettu-sd) .k-fleet-progress > span,
+  :is(.kettu-settings, .kettu-sd) .k-beta-fill,
+  :is(.kettu-settings, .kettu-sd) :is(.k-sound-timing, .k-sound-select, .k-sound-play),
+  .kettu-sd .kettu-sd__output-toggle > svg {
+    transition: none;
+  }
+  .kettu-settings.ui-as[data-starting-style],
+  .kettu-settings.ui-as[data-ending-style] {
+    transform: none;
+  }
+  .kettu-settings .kettu-settings__body,
+  .kettu-settings .kettu-settings__group .ui-as-side__count,
+  :is(.kettu-settings, .kettu-sd) .k-fleet-card[data-pulse-focus],
+  :is(.kettu-settings, .kettu-sd) .k-row[data-pulse-focus],
+  :is(.kettu-settings, .kettu-sd) :is(.k-ok, .ui-as-rise, .ui-ss-rise, .ui-sg-confirm) {
+    animation: none;
+  }
+  :is(.kettu-settings, .kettu-sd) .k-fleet-card[data-pulse-focus],
+  :is(.kettu-settings, .kettu-sd) .k-row[data-pulse-focus] {
+    box-shadow: 0 0 0 1.5px var(--control-on);
+  }
+}
+:root[data-reduce-motion='always'] .kettu-settings-scrim,
+:root[data-reduce-motion='always'] .kettu-settings.ui-as,
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .k-disclosure > svg,
+:root[data-reduce-motion='always']
+  :is(.kettu-settings, .kettu-sd)
+  .k-fleet-toggle
+  .ui-buttonc__icon
+  > svg,
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .k-fleet-progress > span,
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .k-beta-fill,
+:root[data-reduce-motion='always']
+  :is(.kettu-settings, .kettu-sd)
+  :is(.k-sound-timing, .k-sound-select, .k-sound-play),
+:root[data-reduce-motion='always'] .kettu-sd .kettu-sd__output-toggle > svg,
+:root[data-reduce-motion='always'] .ui-ss-switch.ui-ss-switch,
+:root[data-reduce-motion='always'] .ui-ss-switch.ui-ss-switch::after,
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-sm-provider__head > svg,
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-sm-models {
+  transition: none !important;
+}
+:root[data-reduce-motion='always'] .kettu-settings.ui-as[data-starting-style],
+:root[data-reduce-motion='always'] .kettu-settings.ui-as[data-ending-style] {
+  transform: none;
+}
+:root[data-reduce-motion='always'] .kettu-settings .kettu-settings__body,
+:root[data-reduce-motion='always'] .kettu-settings .kettu-settings__group .ui-as-side__count,
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .k-fleet-card[data-pulse-focus],
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .k-row[data-pulse-focus],
+:root[data-reduce-motion='always']
+  :is(.kettu-settings, .kettu-sd)
+  :is(.k-ok, .ui-as-rise, .ui-ss-rise, .ui-sg-confirm) {
+  animation: none !important;
+}
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .k-fleet-card[data-pulse-focus],
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .k-row[data-pulse-focus] {
+  box-shadow: 0 0 0 1.5px var(--control-on);
+}

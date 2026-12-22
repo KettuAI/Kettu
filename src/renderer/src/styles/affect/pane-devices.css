@@ -1,0 +1,248 @@
+/* ---------- panes: Mobile devices ---------- */
+.kp-stage {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  /* Room for the pill over the hardware keys, which stays when the pill hides, so the device keeps
+     its size each time a turn uses it. */
+  padding: 8px 0 96px;
+}
+/* While a turn uses the device: who has it, at its bottom, above the hardware keys. */
+.kp-stage__pill {
+  --ctl-dock-rest: 34px;
+  z-index: 4;
+}
+.kp-device-screen {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: 4px 0;
+}
+.kp-device-screen__room {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-self: center;
+  height: 100%;
+  max-height: 640px;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+}
+.kp-device-screen__status {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--text-tertiary);
+  text-align: center;
+}
+.kp-device-screen__status[data-on-screen] {
+  color: var(--media-control);
+}
+.kp-device-screen__status[data-over-picture] {
+  background: var(--media-overlay);
+}
+.kp-device-screen__note {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  margin: 0;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+  text-align: center;
+}
+.kp-tap {
+  position: absolute;
+  z-index: 3;
+  width: calc(30px * var(--ui-scale));
+  height: calc(30px * var(--ui-scale));
+  margin: -15px 0 0 -15px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--pane-fox) 22%, transparent);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--pane-fox) 70%, transparent);
+  pointer-events: none;
+  animation: kp-tap calc(700ms * var(--motion-scale)) var(--ease-out-quint) forwards;
+}
+@keyframes kp-tap {
+  0% {
+    scale: 0.5;
+    opacity: 0;
+  }
+  25% {
+    scale: 1;
+    opacity: 1;
+  }
+  100% {
+    scale: 1.5;
+    opacity: 0;
+  }
+}
+.kp-hw {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+  padding: 3px;
+  border-radius: calc(var(--radius) * 11 / 6);
+  background: var(--bg-hover);
+  translate: -50% 0;
+}
+.kp-hw__gap {
+  width: 1px;
+  height: calc(14px * var(--ui-scale));
+  margin: 0 3px;
+  background: var(--border-default);
+}
+.kp-devlist {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  width: min(100%, 340px);
+  text-align: left;
+}
+.kp-devlist__head {
+  padding: 8px 8px 4px;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--text-tertiary);
+}
+.kp-devrow {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--spacing-scale));
+  width: 100%;
+  min-height: calc(34px * var(--ui-scale));
+  padding: 4px 8px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--text-primary);
+  border-radius: calc(var(--radius) * 4 / 3);
+  text-align: left;
+  outline: none;
+}
+.kp-devrow:focus-visible {
+  background: color-mix(in srgb, var(--bg-hover) 75%, transparent);
+}
+.kp-devrow > svg {
+  color: var(--pane-muted);
+}
+.kp-devrow__holder {
+  display: flex;
+  align-items: center;
+  gap: calc(4px * var(--spacing-scale));
+  min-width: 0;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+.kp-devrow__id {
+  flex: 0 1 auto;
+  min-width: 8ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* A device's state after its name: in its tab, at the end of its row, and the recording's time. */
+.kp-device-state > span[aria-hidden] {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.kp-device-state > span[data-live] {
+  animation: kp-device-live calc(1.4s * var(--motion-scale)) ease-in-out infinite;
+}
+@keyframes kp-device-live {
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kp-device-state > span[data-live] {
+    animation: none;
+  }
+}
+.kp-tab__dot.kp-device-dot {
+  background: currentColor;
+}
+.kp-device-move {
+  margin-left: 6px;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+.kp-devrow:disabled {
+  opacity: 0.4;
+}
+/* Over the device, so the light around it passes under them. */
+.kp-pane[data-pane='devices'] :is(.kp-head, .kp-ctx),
+.kp-device-ask {
+  position: relative;
+  z-index: 1;
+}
+/* An agent's request, under the head. */
+.kp-device-ask {
+  flex: none;
+  margin-bottom: 8px;
+}
+.kp-device-ask .ui-prc.ks-permission {
+  max-width: none;
+}
+.kp-device-ask .ui-prc__kbd {
+  display: none;
+}
+/* States in the screen's place, the list of devices to open and the setup card. */
+.kp-device-empty {
+  min-height: 0;
+}
+.kp-device-center {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 0;
+  overflow: auto;
+}
+.kp-device-center > .kp-device-empty {
+  flex: none;
+}
+.kp-device-reason {
+  font-family: var(--font-mono);
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  overflow-wrap: anywhere;
+}
+.kp-device-scroll {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-5);
+  min-height: 0;
+  padding: 6px 4px 12px;
+  overflow: auto;
+}
+.kp-device-scroll > .ui-sgc {
+  flex: none;
+  max-width: 400px;
+}
+/* The last picture stays, dimmed, under Reconnect. */
+.kp-device-screen__status[data-lost] {
+  border-radius: inherit;
+  backdrop-filter: blur(calc(var(--blur-subtle) * 0.5));
+}
