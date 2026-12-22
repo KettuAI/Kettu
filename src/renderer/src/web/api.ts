@@ -526,6 +526,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     app: {
       // Info of the connected host computer; the browser's own bundle version is `clientVersion`.
       getInfo: () => hostInfo(),
+      userAtWindow: async () => false,
       // Links open in this browser itself, which the page cannot name.
       defaultBrowser: async () => ({ name: null, icon: null }),
       // macOS Dock tile and bundle icon inspection apply only to the macOS desktop app.

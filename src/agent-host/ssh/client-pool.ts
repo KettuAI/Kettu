@@ -31,6 +31,7 @@ import {
   normalizeSshKeyFilePath,
   sanitizeSshRawError,
   serverSignInMode,
+  sshServerDisplayName,
   type ManagedSshServer,
   type SshAgentProvider,
   type SshCredentialMeta,
@@ -39,6 +40,8 @@ import {
   type SshTestResult,
 } from '@shared/ssh-vault'
 import { formatHostKeyFingerprint, parseSshPublicKeyFilter } from '../../main/ssh-secrets'
+import { keyboardAuth } from './keyboard-auth'
+import { SshSignInError, type SshSignIn, type SshSignInFlow } from './sign-in'
 import { SystemSshTransport, type SystemSshTransportOptions } from './system-transport'
 import {
   appendBounded,
@@ -50,9 +53,11 @@ import {
   parseRemoteOsOutput,
   REMOTE_OS_PROBE_COMMAND,
   SshExecAbortedError,
+  signInFailedResult,
   SshHostKeyMismatchError,
   SshUnverifiedHostError,
   type ParsedRemoteOs,
+  type SshDisconnectOptions,
   type SshExecOutput,
   type SshForwardClientLease,
   type SshReadFileOutput,
@@ -71,6 +76,8 @@ const CONNECT_TIMEOUT_MS = 15_000
 /** Extended timeout when using an SSH agent (e.g. biometric approval prompts). */
 const AGENT_CONNECT_TIMEOUT_MS = 60_000
 const IDLE_CLOSE_MS = 2 * 60_000
+/** For a connection the user signed in to, which would need them again. */
+const SIGNED_IN_IDLE_CLOSE_MS = 30 * 60_000
 const OS_PROBE_TIMEOUT_MS = 4_000
 const WINDOWS_DEFAULT_AGENT_PIPE = String.raw`\\.\pipe\openssh-ssh-agent`
 
@@ -88,6 +95,8 @@ interface PooledConnection {
   forwardHolds: number
   /** Active approved ssh_exec runs holding this connection open across normal turn ends. */
   execHolds: number
+  /** The user answered the server to open it, so it outlives the turn and a short pause. */
+  signedIn: boolean
   /** Teardown listeners invoked when the connection closes. */
   onTeardown: Set<() => void>
   tornDown: boolean
@@ -515,6 +524,8 @@ function connectSingleHop(
     signal?: AbortSignal
     /** Handshake deadline; an SSH agent login keeps its own longer one. */
     readyTimeoutMs?: number
+    /** Lets the user answer what the server still asks after the saved sign-in. */
+    signIn?: { flow: SshSignInFlow; target: ManagedSshServer }
   },
 ): Promise<ConnectOneResult> {
   if (options.signal?.aborted) {
@@ -538,9 +549,28 @@ function connectSingleHop(
       finish(new PoolConnectionRevokedError(server.alias))
     }
 
-    const finish = (err: Error | null): void => {
+    let readyTimer: NodeJS.Timeout | null = null
+    const stopReadyTimer = (): void => {
+      if (readyTimer) clearTimeout(readyTimer)
+      readyTimer = null
+    }
+
+    let userAnswered = false
+
+    const finish = (reason: (Error & { level?: string }) | null): void => {
       if (settled) return
       settled = true
+      stopReadyTimer()
+      let err = reason
+      if (options.signIn && err) {
+        // What the server says when it refuses the user's answers is its own text, so it is dropped.
+        if (userAnswered && !options.signal?.aborted && err.level !== 'client-socket') {
+          if (!(err instanceof SshSignInError)) {
+            err = new SshSignInError(options.signIn.target.alias, 'rejected')
+          }
+        }
+        if (err instanceof SshSignInError) options.signIn.flow.end(err.reason)
+      }
       options.signal?.removeEventListener('abort', onAbort)
       auth?.agent?.detach(err !== null)
       if (err) {
@@ -680,11 +710,54 @@ function connectSingleHop(
         )
     })
 
+    const baseTimeoutMs = options.readyTimeoutMs ?? CONNECT_TIMEOUT_MS
+    const readyTimeoutMs = auth?.connectConfig.readyTimeout ?? baseTimeoutMs
+    // ssh2's own deadline cannot stop while the user answers, so this one stands in for it.
+    const startReadyTimer = (): void => {
+      stopReadyTimer()
+      readyTimer = setTimeout(() => {
+        client.emit(
+          'error',
+          Object.assign(new Error('Timed out while waiting for handshake'), {
+            level: 'client-timeout',
+          }),
+        )
+      }, readyTimeoutMs)
+    }
+    const signIn = auth ? options.signIn : undefined
+    const authConfig =
+      auth && signIn
+        ? {
+            ...keyboardAuth(auth.connectConfig, {
+              flow: signIn.flow,
+              username: server.username,
+              who: {
+                server: sshServerDisplayName(server),
+                address: `${server.username}@${server.host}:${server.port}`,
+                ...(server.id === signIn.target.id
+                  ? {}
+                  : { jumpFor: sshServerDisplayName(signIn.target) }),
+              },
+              waiting: stopReadyTimer,
+              answered: () => {
+                userAnswered = true
+              },
+              passed: () => {
+                userAnswered = false
+                startReadyTimer()
+              },
+              fail: finish,
+            }),
+            readyTimeout: 0,
+          }
+        : auth?.connectConfig
+    void signIn?.flow.failed.then(finish)
+
     const config: ConnectConfig = {
       ...(options.sock ? { sock: options.sock } : { host: server.host, port: server.port }),
       username: server.username,
-      readyTimeout: options.readyTimeoutMs ?? CONNECT_TIMEOUT_MS,
-      ...(auth ? auth.connectConfig : { authHandler: () => false }),
+      readyTimeout: baseTimeoutMs,
+      ...(authConfig ?? { authHandler: () => false }),
       keepaliveInterval: 20_000,
       keepaliveCountMax: 2,
       hostVerifier: (key: Buffer | string): boolean => {
@@ -729,6 +802,7 @@ function connectSingleHop(
     }
 
     try {
+      if (signIn) startReadyTimer()
       client.connect(config)
     } catch (err) {
       finish(err instanceof Error ? err : new Error(String(err)))
@@ -843,14 +917,14 @@ export async function probeManagedSshServer(
   credentials: readonly SshCredentialMeta[],
   secrets: SshSecretsPush,
   systemTransport?: SystemSshTransport | SystemSshTransportOptions,
-  options?: { timeoutMs?: number; signal?: AbortSignal },
+  options?: { timeoutMs?: number; signal?: AbortSignal; signIn?: SshSignIn },
 ): Promise<SshTestResult> {
   if (serverSignInMode(server) === 'ssh_config') {
     const transport =
       systemTransport instanceof SystemSshTransport
         ? systemTransport
         : new SystemSshTransport(systemTransport)
-    return transport.probe(server)
+    return transport.probe(server, options)
   }
 
   const startedAt = Date.now()
@@ -869,6 +943,7 @@ export async function probeManagedSshServer(
   }
 
   const opened: Client[] = []
+  const flow = options?.signIn?.(server.alias)
   try {
     const chain = resolveHopChain(server, serversById)
     let sock: Duplex | undefined
@@ -899,6 +974,7 @@ export async function probeManagedSshServer(
         authError,
         signal: options?.signal,
         readyTimeoutMs: options?.timeoutMs,
+        ...(flow ? { signIn: { flow, target: server } } : {}),
       })
       opened.push(conn.client)
       if (!isLeaf) {
@@ -912,6 +988,7 @@ export async function probeManagedSshServer(
       }
     }
 
+    flow?.end('done')
     const latencyMs = Date.now() - startedAt
     if (!leafResult) {
       return {
@@ -952,6 +1029,9 @@ export async function probeManagedSshServer(
     }
   } catch (error) {
     const latencyMs = Date.now() - startedAt
+    if (error instanceof SshSignInError) {
+      return { ...base, ...signInFailedResult(error), latencyMs }
+    }
     if (error instanceof SshHostKeyMismatchError) {
       return {
         ...base,
@@ -1028,6 +1108,7 @@ export async function probeManagedSshServer(
       latencyMs,
     }
   } finally {
+    flow?.end('closed')
     for (let i = opened.length - 1; i >= 0; i--) {
       try {
         opened[i]!.destroy()
@@ -1067,6 +1148,7 @@ export async function probeManagedSshServers(
   credentials: readonly SshCredentialMeta[],
   secrets: SshSecretsPush,
   systemTransport?: SystemSshTransport | SystemSshTransportOptions,
+  signIn?: SshSignIn,
 ): Promise<SshTestResult[]> {
   const sharedSystem =
     systemTransport instanceof SystemSshTransport
@@ -1077,7 +1159,7 @@ export async function probeManagedSshServers(
   if (targets.length <= 1) {
     return Promise.all(
       targets.map((server) =>
-        probeManagedSshServer(server, allServers, credentials, secrets, sharedSystem),
+        probeManagedSshServer(server, allServers, credentials, secrets, sharedSystem, { signIn }),
       ),
     )
   }
@@ -1183,8 +1265,16 @@ export class SshClientPool {
     allServers: readonly ManagedSshServer[],
     credentials: readonly SshCredentialMeta[],
     secrets: SshSecretsPush,
+    signIn?: SshSignIn,
   ): Promise<SshTestResult[]> {
-    return probeManagedSshServers(targets, allServers, credentials, secrets, this.systemTransport)
+    return probeManagedSshServers(
+      targets,
+      allServers,
+      credentials,
+      secrets,
+      this.systemTransport,
+      signIn,
+    )
   }
 
   /** Awaits pending system-ssh ControlMaster exit calls (for tests and graceful shutdown). */
@@ -1200,10 +1290,12 @@ export class SshClientPool {
   /**
    * Tears down pooled SSH connections for a session. When `keepHeld` is true (e.g. end of turn),
    * keeps connections held by active port-forward tunnels or turn-surviving approved commands open
-   * while cancelling turn-scoped commands and releasing idle connections.
+   * while cancelling turn-scoped commands and releasing idle connections. One the user signed in to
+   * stays open for the next turn too, unless `closeSignedIn` says the user stopped the turn.
    */
-  disconnectSession(sessionId: string, options?: { keepHeld?: boolean }): number {
+  disconnectSession(sessionId: string, options?: SshDisconnectOptions): number {
     const keepHeld = options?.keepHeld === true
+    const keepSignedIn = keepHeld && options?.closeSignedIn !== true
     let closed = this.revokePendingConnections(
       (pending) =>
         pending.sessionId === sessionId &&
@@ -1212,6 +1304,7 @@ export class SshClientPool {
     for (const [key, entry] of [...this.connections.entries()]) {
       if (entry.sessionId === sessionId) {
         if (keepHeld && (entry.forwardHolds > 0 || entry.execHolds > 0)) continue
+        if (keepSignedIn && entry.signedIn) continue
         this.teardownEntry(key, entry)
         closed++
       }
@@ -1301,6 +1394,7 @@ export class SshClientPool {
     allServers: readonly ManagedSshServer[]
     credentials: readonly SshCredentialMeta[]
     secrets: SshSecretsPush
+    signIn?: SshSignIn
   }): Promise<SshForwardClientLease> {
     if (serverSignInMode(options.server) === 'ssh_config') {
       return this.systemTransport.acquireForForward(options)
@@ -1311,7 +1405,7 @@ export class SshClientPool {
       options.allServers,
       options.credentials,
       options.secrets,
-      { holdForward: true },
+      { holdForward: true, signIn: options.signIn },
     )
     if (!this.isConnectionActive(pooled)) {
       this.markForwardHold(pooled, -1)
@@ -1367,6 +1461,7 @@ export class SshClientPool {
     timeoutSec?: number
     signal?: AbortSignal
     surviveTurnEnd?: boolean
+    signIn?: SshSignIn
   }): Promise<SshExecOutput> {
     if (serverSignInMode(options.server) === 'ssh_config') {
       return this.systemTransport.exec(options)
@@ -1393,6 +1488,7 @@ export class SshClientPool {
           holdBusy: true,
           holdExec: surviveTurnEnd,
           signal: options.signal,
+          signIn: options.signIn,
         },
       )
     } catch (error) {
@@ -1655,6 +1751,7 @@ export class SshClientPool {
     remotePath: string
     tailLines?: number
     maxBytes?: number
+    signIn?: SshSignIn
   }): Promise<SshReadFileOutput> {
     if (serverSignInMode(options.server) === 'ssh_config') {
       return this.systemTransport.readFile(options)
@@ -1674,7 +1771,7 @@ export class SshClientPool {
       options.allServers,
       options.credentials,
       options.secrets,
-      { holdBusy: true },
+      { holdBusy: true, signIn: options.signIn },
     )
 
     try {
@@ -1819,6 +1916,8 @@ export class SshClientPool {
       holdExec?: boolean
       holdForward?: boolean
       signal?: AbortSignal
+      /** Used only when this call opens the connection; calls that join it share its sign-in. */
+      signIn?: SshSignIn
     },
   ): Promise<PooledConnection> {
     const signal = options?.signal
@@ -1866,7 +1965,14 @@ export class SshClientPool {
         promise: Promise.resolve() as unknown as Promise<PooledConnection>,
       }
       this.connecting.set(key, created)
-      created.promise = this.openPooled(created, server, allServers, credentials, secrets)
+      created.promise = this.openPooled(
+        created,
+        server,
+        allServers,
+        credentials,
+        secrets,
+        options?.signIn,
+      )
       // Suppress unhandledRejection when every caller detaches via AbortSignal before settlement.
       created.promise.catch(() => {})
       pending = created
@@ -1942,8 +2048,10 @@ export class SshClientPool {
     allServers: readonly ManagedSshServer[],
     credentials: readonly SshCredentialMeta[],
     secrets: SshSecretsPush,
+    signIn?: SshSignIn,
   ): Promise<PooledConnection> {
     const signal = pending.abortController.signal
+    const flow = signIn?.(server.alias)
     const opened: Client[] = []
     let sock: Duplex | undefined
     let hopClosedDuringSetup = false
@@ -1998,6 +2106,7 @@ export class SshClientPool {
           sock: hopSock,
           requireVerified: true,
           signal,
+          ...(flow ? { signIn: { flow, target: server } } : {}),
         })
         opened.push(conn.client)
         conn.client.once('close', () => {
@@ -2043,6 +2152,7 @@ export class SshClientPool {
         inFlight: pending.busyHolds,
         forwardHolds: pending.forwardHolds,
         execHolds: pending.execHolds,
+        signedIn: flow?.answered === true,
         onTeardown: new Set(),
         tornDown: false,
       }
@@ -2056,12 +2166,14 @@ export class SshClientPool {
       }
       this.connections.set(pending.key, entry)
       pending.settled = true
+      flow?.end('done')
       this.scheduleIdleIfUnused(entry)
       return entry
     } catch (error) {
       destroyOpened()
       throw error
     } finally {
+      flow?.end('closed')
       pending.settled = true
       signal.removeEventListener('abort', destroyOpened)
       if (this.connecting.get(pending.key) === pending) {
@@ -2082,17 +2194,20 @@ export class SshClientPool {
       entry.execHolds === 0 &&
       this.connections.get(entry.key) === entry
     ) {
-      entry.idleTimer = setTimeout(() => {
-        if (
-          !entry.tornDown &&
-          entry.inFlight === 0 &&
-          entry.forwardHolds === 0 &&
-          entry.execHolds === 0 &&
-          this.connections.get(entry.key) === entry
-        ) {
-          this.teardownEntry(entry.key, entry)
-        }
-      }, IDLE_CLOSE_MS)
+      entry.idleTimer = setTimeout(
+        () => {
+          if (
+            !entry.tornDown &&
+            entry.inFlight === 0 &&
+            entry.forwardHolds === 0 &&
+            entry.execHolds === 0 &&
+            this.connections.get(entry.key) === entry
+          ) {
+            this.teardownEntry(entry.key, entry)
+          }
+        },
+        entry.signedIn ? SIGNED_IN_IDLE_CLOSE_MS : IDLE_CLOSE_MS,
+      )
     }
   }
 

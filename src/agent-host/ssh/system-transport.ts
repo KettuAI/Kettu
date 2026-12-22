@@ -8,7 +8,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { chmod, lstat, mkdir, mkdtemp, readFile, rm, rmdir } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { Duplex } from 'node:stream'
@@ -21,11 +21,13 @@ import {
   MAX_SSH_READ_BYTES,
   MAX_SSH_READ_LINES,
   sanitizeSshRawError,
+  sshServerDisplayName,
   type ManagedSshServer,
   type SshTestResult,
 } from '@shared/ssh-vault'
 import {
   customSshConfigArgs,
+  defaultSshConfigFile,
   isGitOnlySshHost,
   resolveSshConfigAlias,
   type Resolve,
@@ -52,17 +54,30 @@ import {
   type SshProgram,
 } from '../../remote-host/ssh'
 import { quotePosix } from '../quote'
+import { SshSignInError, type SshSignIn } from './sign-in'
+import {
+  asksForUser,
+  hopConfig,
+  namesQuestions,
+  openMaster,
+  proxyEnded,
+  SshMasterFailedError,
+  withPrivateDir,
+  type SshMaster,
+} from './system-sign-in'
 import {
   appendBounded,
   classifyAuthFailureReason,
   classifyUnreachableCause,
   isGitOnlySshBanner,
   looksBinary,
+  signInFailedResult,
   parseRemoteOsOutput,
   REMOTE_OS_PROBE_COMMAND,
   SshExecAbortedError,
   SshHostKeyMismatchError,
   SshUnverifiedHostError,
+  type SshDisconnectOptions,
   type SshExecOutput,
   type SshExecRequest,
   type SshForwardClientLease,
@@ -75,7 +90,10 @@ import {
 
 const CONTROL_PERSIST_SEC = 120
 const IDLE_CLOSE_MS = CONTROL_PERSIST_SEC * 1000
+/** For a connection the user signed in to, which would need them again. */
+const SIGNED_IN_IDLE_CLOSE_MS = 30 * 60_000
 const PROBE_TIMEOUT_MS = 20_000
+const SYSTEM_SSH_CONFIG = '/etc/ssh/ssh_config'
 const CONTROL_EXIT_TIMEOUT_MS = 3_000
 const MASTER_FD_GRACE_MS = 250
 const MAX_UNIX_CONTROL_PATH_BYTES = 84
@@ -92,9 +110,28 @@ interface SystemControlEntry {
   inFlight: number
   forwardHolds: number
   execHolds: number
+  /** The connection the user signed in to, which this entry's commands share. */
+  master: SshMaster | null
+  signingIn: SigningIn | null
+  /** The last sign-in that failed; commands that were already on their way share it. */
+  signInFailure: { at: number; error: Error } | null
   onTeardown: Set<() => void>
   idleTimer: NodeJS.Timeout | null
   tornDown: boolean
+}
+
+interface SigningIn {
+  promise: Promise<void>
+  waiters: number
+  abort: AbortController
+}
+
+/** What a sign-in needs to know of the server and the command line it stands in for. */
+interface SignInTarget {
+  server: ManagedSshServer
+  resolved: ResolvedSshConfig | null
+  /** Host key options and the like, which stay as strict as without a sign-in. */
+  hostArgs: string[]
 }
 
 interface PendingControlEntry {
@@ -137,6 +174,36 @@ interface RawRunResult {
   aborted: boolean
   killedByTeardown: boolean
   spawnError?: NodeJS.ErrnoException
+}
+
+interface RunOptions {
+  entry: SystemControlEntry | null
+  timeoutMs: number
+  maxStdoutBytes: number
+  maxStderrBytes: number
+  signal?: AbortSignal
+}
+
+const isBatchMode = (option: string, next: string | undefined): boolean =>
+  option.startsWith('BatchMode=') || (option === '-o' && next?.startsWith('BatchMode=') === true)
+
+function signInTarget(
+  server: ManagedSshServer,
+  info: { resolved: ResolvedSshConfig | null },
+  kh: { userKnownHostsFiles: string[] },
+): SignInTarget {
+  return {
+    server,
+    resolved: info.resolved,
+    hostArgs: [
+      '-o',
+      'StrictHostKeyChecking=yes',
+      '-o',
+      'UpdateHostKeys=no',
+      '-o',
+      `UserKnownHostsFile=${formatUserKnownHostsOption(kh.userKnownHostsFiles)}`,
+    ],
+  }
 }
 
 const POST_LAUNCH_DISCONNECT_RE =
@@ -189,6 +256,9 @@ export class SystemSshTransport implements SshTransport {
   private readonly pendingExits = new Set<Promise<void>>()
   private readonly teardownKilled = new WeakSet<ChildProcess>()
   private controlDirPromise: Promise<string> | null = null
+  private sshVersion: Promise<string> | null = null
+  /** Servers behind a jump host that asks the user, by id. */
+  private readonly askingJumps = new Set<string>()
 
   constructor(options: SystemSshTransportOptions = {}) {
     this.program = options.program ?? SYSTEM_SSH
@@ -364,6 +434,9 @@ export class SystemSshTransport implements SshTransport {
         inFlight: pending.busyHolds,
         forwardHolds: 0,
         execHolds: pending.execHolds,
+        master: null,
+        signingIn: null,
+        signInFailure: null,
         onTeardown: new Set(),
         idleTimer: null,
         tornDown: false,
@@ -543,13 +616,18 @@ export class SystemSshTransport implements SshTransport {
         fullCommand,
       ]
 
-      const run = await this.spawnBuffered(args, {
-        entry,
-        timeoutMs,
-        maxStdoutBytes: MAX_SSH_EXEC_OUTPUT_BYTES,
-        maxStderrBytes: MAX_SSH_EXEC_OUTPUT_BYTES,
-        signal: options.signal,
-      })
+      const run = await this.runSignedIn(
+        args,
+        options.signIn,
+        signInTarget(options.server, info, kh),
+        {
+          entry,
+          timeoutMs,
+          maxStdoutBytes: MAX_SSH_EXEC_OUTPUT_BYTES,
+          maxStderrBytes: MAX_SSH_EXEC_OUTPUT_BYTES,
+          signal: options.signal,
+        },
+      )
       const stdout = run.stdout.toString('utf8')
       const durationMs = Date.now() - startedAt
 
@@ -692,12 +770,17 @@ export class SystemSshTransport implements SshTransport {
         remoteCommand,
       ]
 
-      const run = await this.spawnBuffered(args, {
-        entry,
-        timeoutMs: DEFAULT_SSH_EXEC_TIMEOUT_SEC * 1000,
-        maxStdoutBytes: maxBytes + 256,
-        maxStderrBytes: 16 * 1024,
-      })
+      const run = await this.runSignedIn(
+        args,
+        options.signIn,
+        signInTarget(options.server, info, kh),
+        {
+          entry,
+          timeoutMs: DEFAULT_SSH_EXEC_TIMEOUT_SEC * 1000,
+          maxStdoutBytes: maxBytes + 256,
+          maxStderrBytes: 16 * 1024,
+        },
+      )
 
       if (run.spawnError?.code === 'ENOENT') {
         throw new Error('OpenSSH client (ssh) is not installed on this host.')
@@ -831,7 +914,8 @@ export class SystemSshTransport implements SshTransport {
         options.server.alias,
         'true',
       ]
-      const warmup = await this.spawnBuffered(warmupArgs, {
+      const signInTo = signInTarget(options.server, info, kh)
+      const warmup = await this.runSignedIn(warmupArgs, options.signIn, signInTo, {
         entry,
         timeoutMs: PROBE_TIMEOUT_MS,
         maxStdoutBytes: 4096,
@@ -996,7 +1080,10 @@ export class SystemSshTransport implements SshTransport {
    *   (preserving ProxyJump/ProxyCommand, never using ssh-keyscan)
    * - on success, records remote OS and latency
    */
-  async probe(server: ManagedSshServer): Promise<SshTestResult> {
+  async probe(
+    server: ManagedSshServer,
+    options?: { signal?: AbortSignal; signIn?: SshSignIn },
+  ): Promise<SshTestResult> {
     const startedAt = Date.now()
     const info = await this.resolveAliasInfo(server)
     const resolved = info.resolved
@@ -1075,14 +1162,31 @@ export class SystemSshTransport implements SshTransport {
         server.alias,
         REMOTE_OS_PROBE_COMMAND,
       ]
-      const run = await this.spawnBuffered(args, {
+      const limits = {
         entry: null,
         timeoutMs: PROBE_TIMEOUT_MS,
         maxStdoutBytes: 32 * 1024,
         maxStderrBytes: 32 * 1024,
-      })
-
-      const latencyMs = Date.now() - startedAt
+      }
+      let run = await this.spawnBuffered(args, limits)
+      let latencyMs = Date.now() - startedAt
+      const signInTo = signInTarget(server, info, kh)
+      if (options?.signIn && (await this.needsUser(run, signInTo))) {
+        const signedIn = await this.probeSignedIn(
+          args,
+          limits,
+          signInTo,
+          options.signIn,
+          options.signal,
+        )
+        if (signedIn instanceof SshSignInError) {
+          return { ...base, ...signInFailedResult(signedIn), latencyMs }
+        }
+        if (signedIn) {
+          run = signedIn.run
+          latencyMs = signedIn.latencyMs
+        }
+      }
       if (run.spawnError?.code === 'ENOENT') {
         return {
           ...base,
@@ -1429,8 +1533,288 @@ export class SystemSshTransport implements SshTransport {
     throw new Error(detail || `SSH connection to "${server.alias}" failed.`)
   }
 
-  disconnectSession(sessionId: string, options?: { keepHeld?: boolean }): number {
+  /**
+   * Runs ssh with `args`, first without the user as always. When a server on the way only takes
+   * them, they sign in once for the entry, and the command runs over that connection.
+   */
+  private async runSignedIn(
+    args: string[],
+    signIn: SshSignIn | undefined,
+    target: SignInTarget,
+    options: RunOptions & { entry: SystemControlEntry },
+  ): Promise<RawRunResult> {
+    const { entry } = options
+    if (entry.signingIn) {
+      await this.joinSignIn(entry, entry.signingIn, options.signal).catch((error: unknown) => {
+        if (!(error instanceof SshMasterFailedError)) throw error
+      })
+    }
+    const hadMaster = entry.master !== null
+    const startedAt = Date.now()
+    const run = await this.firstRun(args, target, options)
+    if (!signIn || hadMaster || !(await this.needsUser(run, target))) return run
+    if (!this.isEntryActive(entry) || options.signal?.aborted) return run
+    if (!entry.master) {
+      try {
+        if (!entry.signingIn && entry.signInFailure && entry.signInFailure.at >= startedAt) {
+          throw entry.signInFailure.error
+        }
+        entry.signingIn ??= this.startSignIn(entry, target, signIn)
+        await this.joinSignIn(entry, entry.signingIn, options.signal)
+      } catch (error) {
+        // ssh ended before it asked the user anything: its first failure says why.
+        if (error instanceof SshMasterFailedError) return run
+        throw error
+      }
+    }
+    // Without a question the server took this computer at once, so the command itself printed what
+    // looked like a refusal, and must not run twice.
+    const master = entry.master as SshMaster | null
+    return master?.answered ? this.spawnBuffered(args, options) : run
+  }
+
+  /** Behind a jump host known to ask the user, no hop may answer it with nothing. */
+  private async firstRun(
+    args: string[],
+    target: SignInTarget,
+    options: RunOptions & { entry: SystemControlEntry },
+  ): Promise<RawRunResult> {
+    if (!this.askingJumps.has(target.server.id) || options.entry.master) {
+      return this.spawnBuffered(args, options)
+    }
+    return withPrivateDir(await this.ensureControlDir(), async (dir) => {
+      const at = args.indexOf('--')
+      const hops = await this.hopArgs(dir, false)
+      return this.spawnBuffered([...args.slice(0, at), ...hops, ...args.slice(at)], options)
+    })
+  }
+
+  /** Whether `run` never reached the server's shell because a server on the way asks the user. */
+  private async needsUser(run: RawRunResult, target: SignInTarget): Promise<boolean> {
+    if (run.code !== 255 || run.stdout.length > 0 || run.killedByTeardown) return false
+    const { resolved } = target
+    if (asksForUser(run.stderr, resolved ? `${resolved.user}@${resolved.hostname}` : undefined)) {
+      return true
+    }
+    if (!proxyEnded(run.stderr) || !this.supportsControlMaster) return false
+    // A jump host's own message is lost, so ask once more with every hop saying why it stopped.
+    const dir = await this.ensureControlDir()
+    const again = await withPrivateDir(dir, async (askDir) =>
+      this.spawnBuffered(
+        [
+          ...this.program.args,
+          ...(await this.hopArgs(askDir, false)),
+          ...SSH_BASE_OPTIONS,
+          '-n',
+          '-o',
+          'ControlMaster=no',
+          '-o',
+          'ControlPath=none',
+          ...target.hostArgs,
+          '--',
+          target.server.alias,
+          'true',
+        ],
+        {
+          entry: null,
+          timeoutMs: PROBE_TIMEOUT_MS,
+          maxStdoutBytes: 4096,
+          maxStderrBytes: 16 * 1024,
+        },
+      ),
+    )
+    const asks = again.code === 255 && asksForUser(again.stderr)
+    if (asks) this.askingJumps.add(target.server.id)
+    return asks
+  }
+
+  private async hopArgs(dir: string, ask: boolean): Promise<string[]> {
+    const file = path.join(dir, 'config')
+    const custom = this.configArgs()
+    const includes =
+      custom.length > 0
+        ? [custom[1]!]
+        : [defaultSshConfigFile(this.home, this.platform), SYSTEM_SSH_CONFIG]
+    await writeFile(file, hopConfig(ask, includes), { mode: 0o600 })
+    return ['-F', file]
+  }
+
+  /** Why the user cannot sign in through this computer's ssh, or null when they can. */
+  private async signInLimit(alias: string): Promise<SshSignInError | null> {
+    const saveInstead =
+      'The connection was stopped. Tell the user they can save the login of this server in ' +
+      'Settings › SSH Servers instead of taking it from the SSH config.'
+    if (!this.supportsControlMaster) {
+      return new SshSignInError(
+        alias,
+        'unsupported',
+        `"${alias}" asks the user to sign in, and the ssh of Windows cannot keep that connection ` +
+          `open for the next command. ${saveInstead}`,
+      )
+    }
+    this.sshVersion ??= this.spawnBuffered([...this.program.args, '-V'], {
+      entry: null,
+      timeoutMs: PROBE_TIMEOUT_MS,
+      maxStdoutBytes: 4096,
+      maxStderrBytes: 4096,
+    }).then((run) => run.stderr)
+    if (namesQuestions(await this.sshVersion)) return null
+    return new SshSignInError(
+      alias,
+      'unsupported',
+      `"${alias}" asks the user to sign in, which needs OpenSSH 8.5 or later on this computer. ` +
+        saveInstead,
+    )
+  }
+
+  private async signInMaster(
+    controlPath: string | null,
+    target: SignInTarget,
+    signIn: SshSignIn,
+    signal: AbortSignal,
+  ): Promise<SshMaster> {
+    const { server, resolved, hostArgs } = target
+    const limit = await this.signInLimit(server.alias)
+    if (limit) throw limit
+    if (!controlPath) throw new SshMasterFailedError()
+    const flow = signIn(server.alias)
+    try {
+      const master = await withPrivateDir(await this.ensureControlDir(), async (askDir) => {
+        const hops = await this.hopArgs(askDir, true)
+        return openMaster({
+          program: this.program,
+          args: (ready) => [
+            ...this.program.args,
+            ...hops,
+            ...SSH_BASE_OPTIONS.filter((option, i, all) => !isBatchMode(option, all[i + 1])),
+            '-N',
+            '-o',
+            'ControlMaster=yes',
+            '-o',
+            `ControlPath=${controlPath}`,
+            // In the background ssh would hide what a jump host asks.
+            '-o',
+            'ControlPersist=no',
+            ...ready,
+            ...hostArgs,
+            '--',
+            server.alias,
+          ],
+          askDir,
+          platform: this.platform,
+          flow,
+          target: {
+            name: sshServerDisplayName(server),
+            address: `${resolved?.user ?? server.username}@${resolved?.hostname ?? server.host}:${resolved?.port ?? server.port}`,
+          },
+          signal,
+        })
+      })
+      flow.end('done')
+      return master
+    } finally {
+      flow.end('closed')
+    }
+  }
+
+  private startSignIn(
+    entry: SystemControlEntry,
+    target: SignInTarget,
+    signIn: SshSignIn,
+  ): SigningIn {
+    const abort = new AbortController()
+    const stop = (): void => abort.abort()
+    entry.onTeardown.add(stop)
+    const open = async (): Promise<void> => {
+      try {
+        const master = await this.signInMaster(entry.controlPath, target, signIn, abort.signal)
+        if (!this.isEntryActive(entry)) {
+          master.close()
+          throw new SshMasterFailedError()
+        }
+        entry.master = master
+        void master.closed.then(() => this.teardownEntry(entry.key, entry))
+      } catch (error) {
+        entry.signInFailure = {
+          at: Date.now(),
+          error: error instanceof Error ? error : new Error(String(error)),
+        }
+        throw error
+      } finally {
+        entry.onTeardown.delete(stop)
+        entry.signingIn = null
+      }
+    }
+    const promise = open()
+    promise.catch(() => {})
+    return { promise, waiters: 0, abort }
+  }
+
+  /** Waits for the entry's one sign-in, which stops once no command waits for it any more. */
+  private async joinSignIn(
+    entry: SystemControlEntry,
+    signingIn: SigningIn,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    signingIn.waiters++
+    const aborted = (): SshExecAbortedError =>
+      new SshExecAbortedError({ remoteStarted: false, alias: entry.alias })
+    let onAbort: (() => void) | undefined
+    try {
+      await (signal
+        ? Promise.race([
+            signingIn.promise,
+            new Promise<never>((_, reject) => {
+              onAbort = () => reject(aborted())
+              if (signal.aborted) onAbort()
+              else signal.addEventListener('abort', onAbort, { once: true })
+            }),
+          ])
+        : signingIn.promise)
+    } catch (error) {
+      if (!this.isEntryActive(entry)) throw aborted()
+      throw error
+    } finally {
+      if (onAbort) signal?.removeEventListener('abort', onAbort)
+      if (--signingIn.waiters === 0) signingIn.abort.abort()
+    }
+  }
+
+  /** Repeats a check over a connection of its own that the user signs in to; null when ssh failed. */
+  private async probeSignedIn(
+    args: string[],
+    limits: RunOptions,
+    target: SignInTarget,
+    signIn: SshSignIn,
+    signal: AbortSignal = new AbortController().signal,
+  ): Promise<{ run: RawRunResult; latencyMs: number } | SshSignInError | null> {
+    const controlPath = await this.controlSocketPath('probe', target.server.id)
+    let master: SshMaster | null = null
+    try {
+      master = await this.signInMaster(controlPath, target, signIn, signal)
+      const startedAt = Date.now()
+      const run = await this.spawnBuffered(
+        args.map((arg) => (arg === 'ControlPath=none' ? `ControlPath=${controlPath}` : arg)),
+        limits,
+      )
+      return { run, latencyMs: Date.now() - startedAt }
+    } catch (error) {
+      if (error instanceof SshSignInError) return error
+      if (error instanceof SshMasterFailedError) return null
+      throw error
+    } finally {
+      if (master) {
+        master.close()
+        await master.closed
+      }
+      if (controlPath) await rm(controlPath, { force: true }).catch(() => {})
+      await this.cleanupFallbackDir(controlPath)
+    }
+  }
+
+  disconnectSession(sessionId: string, options?: SshDisconnectOptions): number {
     const keepHeld = options?.keepHeld === true
+    const keepSignedIn = keepHeld && options?.closeSignedIn !== true
     this.revokePendingEntries(
       (pending) => pending.sessionId === sessionId && !(keepHeld && pending.execHolds > 0),
     )
@@ -1438,6 +1822,7 @@ export class SystemSshTransport implements SshTransport {
     for (const [key, entry] of [...this.entries.entries()]) {
       if (entry.sessionId !== sessionId) continue
       if (keepHeld && (entry.forwardHolds > 0 || entry.execHolds > 0)) continue
+      if (keepSignedIn && entry.master) continue
       this.teardownEntry(key, entry)
       closed++
     }
@@ -1506,17 +1891,20 @@ export class SystemSshTransport implements SshTransport {
       entry.execHolds === 0 &&
       this.entries.get(entry.key) === entry
     ) {
-      entry.idleTimer = setTimeout(() => {
-        if (
-          !entry.tornDown &&
-          entry.inFlight === 0 &&
-          entry.forwardHolds === 0 &&
-          entry.execHolds === 0 &&
-          this.entries.get(entry.key) === entry
-        ) {
-          this.teardownEntry(entry.key, entry)
-        }
-      }, IDLE_CLOSE_MS)
+      entry.idleTimer = setTimeout(
+        () => {
+          if (
+            !entry.tornDown &&
+            entry.inFlight === 0 &&
+            entry.forwardHolds === 0 &&
+            entry.execHolds === 0 &&
+            this.entries.get(entry.key) === entry
+          ) {
+            this.teardownEntry(entry.key, entry)
+          }
+        },
+        entry.master ? SIGNED_IN_IDLE_CLOSE_MS : IDLE_CLOSE_MS,
+      )
       entry.idleTimer.unref()
     }
   }
@@ -1564,6 +1952,7 @@ export class SystemSshTransport implements SshTransport {
       }
     }
     entry.activeChildren.clear()
+    entry.master?.close()
 
     if (entry.controlPath && this.supportsControlMaster) {
       const task = this.exitControlMaster(entry.controlPath, entry.alias).finally(() => {
@@ -1618,16 +2007,7 @@ export class SystemSshTransport implements SshTransport {
     })
   }
 
-  private spawnBuffered(
-    args: string[],
-    options: {
-      entry: SystemControlEntry | null
-      timeoutMs: number
-      maxStdoutBytes: number
-      maxStderrBytes: number
-      signal?: AbortSignal
-    },
-  ): Promise<RawRunResult> {
+  private spawnBuffered(args: string[], options: RunOptions): Promise<RawRunResult> {
     return new Promise((resolve) => {
       if (options.signal?.aborted) {
         resolve({

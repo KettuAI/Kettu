@@ -35963,6 +35963,7 @@ export class SessionManager {
       return
     }
     turn.cancelRequested = true
+    this.deps.turnStopped?.(live.id)
     const cancelTrace: TurnCancelTrace = {
       requestedAt: performance.now(),
       dispatchedAt: null,

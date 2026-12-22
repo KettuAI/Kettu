@@ -321,7 +321,11 @@ export function SshServersBody() {
         while (queue.length > 0) {
           const id = queue.shift()!
           try {
-            await scope.request('ssh.probeServers', { serverIds: [id] })
+            // Checking one server is something the user waits for; a whole list never asks them.
+            await scope.request('ssh.probeServers', {
+              serverIds: [id],
+              ...(unique.length === 1 && !isWeb ? { signIn: true } : {}),
+            })
           } catch (err) {
             if (unique.length === 1) toast(formatSshDialogError(err))
           } finally {

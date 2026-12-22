@@ -88,6 +88,12 @@ describe('logRequest', () => {
     vi.useRealTimers()
   })
 
+  it('never logs what the user answered an SSH server', () => {
+    vi.mocked(writeLog).mockClear()
+    logRequest('ssh.answerSignIn', { askId: 'a', round: 1, answers: ['123456'] }, null)
+    expect(writeLog).not.toHaveBeenCalled()
+  })
+
   it("counts a client's repeats of the same request instead of writing each", () => {
     for (let i = 0; i < 25; i++) logRequest('usage.summary', SUMMARY, 'd-1')
     expect(written()).toHaveLength(1)

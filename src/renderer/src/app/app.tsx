@@ -101,6 +101,7 @@ import {
 } from '@renderer/stores/session-import'
 import { showSearch, useViewStore } from '@renderer/stores/view'
 import { useSignInTerminalStore } from '@renderer/stores/sign-in-terminal'
+import { useSshSignInStore } from '@renderer/stores/ssh-sign-in'
 import { usePathRequest } from '@renderer/web/host-path-request'
 import { useKeyboardShortcuts } from './shortcuts'
 import { useAttentionNotices } from './attention-notices'
@@ -207,6 +208,11 @@ const TopologyOverlay = lazyPart(() =>
 const ReportDialog = lazyPart(() =>
   import('@renderer/features/report/report-dialog').then((m) => ({ default: m.ReportDialog })),
 )
+const SshSignInDialog = lazyPart(() =>
+  import('@renderer/features/ssh-sign-in/ssh-sign-in-dialog').then((m) => ({
+    default: m.SshSignInDialog,
+  })),
+)
 const SignInsDialog = lazyPart(() =>
   import('@renderer/features/browser/sign-ins-dialog').then((m) => ({ default: m.SignInsDialog })),
 )
@@ -273,6 +279,7 @@ export function App() {
     launchCoverShown || launchCoverExiting || onboarding || onboardingExiting
   // Settings and global modals stay mounted once loaded, so they close with their own exits.
   const settingsLoaded = useMountedOnce(settingsOpen)
+  const sshSignInMounted = useMountedOnce(useSshSignInStore((s) => s.requests.length > 0))
   const pathPicker = useMountedOnce(usePathRequest((s) => s.asked !== null))
   const installMounted = useInstallWindow((s) => s.mounted)
   const updateDialogMounted = useMountedOnce(useUpdatesStore((s) => s.dialogOpen))
@@ -524,6 +531,11 @@ export function App() {
         )}
         {/* Mount unconditionally so local-mode own-relay account-free discovery prompts work too. */}
         <DiscoveryRequestDialog />
+        {sshSignInMounted && (
+          <PartBoundary>
+            <SshSignInDialog />
+          </PartBoundary>
+        )}
         {pathPicker && (
           <PartBoundary>
             <HostPathDialog />
