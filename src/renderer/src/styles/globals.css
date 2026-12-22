@@ -162,14 +162,17 @@
   kbd {
     font-family: var(--font-mono);
   }
-  /* JetBrains Mono's ligatures stay off, so -> and != show as typed. Diffs and the terminal draw
-     their text inside these hosts, which pass it on. */
+  /* Ligatures are off unless Settings turns them on, so -> and != show as typed. Diffs and the
+     terminal draw their text inside these hosts, which pass it on; keys and the terminal never
+     take them. */
   code,
   pre,
-  kbd,
   samp,
   .font-mono,
-  .diff,
+  .diff {
+    font-variant-ligatures: var(--code-ligatures);
+  }
+  kbd,
   .xterm {
     font-variant-ligatures: none;
   }
@@ -1300,7 +1303,7 @@ span[data-slot='spinner'] {
     color: var(--code-inline);
     padding: 0.0667em 0.3333em;
     font-family: var(--font-mono);
-    font-variant-ligatures: none;
+    font-variant-ligatures: var(--code-ligatures);
     font-size: calc(0.8667em + var(--code-size-offset));
     letter-spacing: calc(var(--letter-spacing-code) * 1em);
   }
@@ -2223,7 +2226,7 @@ body > div[id^='dkettu-mermaid-'] {
   padding: 2px 0 11px;
   font-family: var(--font-mono);
   font-size: calc(var(--prose-size) - 2.5px + var(--code-size-offset));
-  font-variant-ligatures: none;
+  font-variant-ligatures: var(--code-ligatures);
   letter-spacing: calc(var(--letter-spacing-code) * 1em);
   line-height: var(--line-height-code);
   scrollbar-width: var(--scrollbar-width);
@@ -2359,7 +2362,7 @@ body > div[id^='dkettu-mermaid-'] {
   padding: 3px 0;
   font-family: var(--font-mono);
   font-size: calc(var(--prose-size) - 2.5px + var(--code-size-offset));
-  font-variant-ligatures: none;
+  font-variant-ligatures: var(--code-ligatures);
   letter-spacing: calc(var(--letter-spacing-code) * 1em);
   line-height: var(--line-height-code);
 }
@@ -2643,7 +2646,7 @@ body > div[id^='dkettu-mermaid-'] {
   color: var(--text-tertiary);
   font-family: var(--font-mono);
   font-size: calc(11.5px + var(--code-size-offset));
-  font-variant-ligatures: none;
+  font-variant-ligatures: var(--code-ligatures);
   line-height: calc(19px + var(--code-line-height-offset));
   white-space: pre;
   text-overflow: ellipsis;
@@ -2673,7 +2676,7 @@ body > div[id^='dkettu-mermaid-'] {
 /* Compact line height for inline working-tree previews inside the Git changes list. */
 .git-inline-diff {
   --diffs-line-height: var(--code-line-height);
-  font-variant-ligatures: none;
+  font-variant-ligatures: var(--code-ligatures);
 }
 
 /* The Files pane keeps theme tints; lines picked to mention take the selection's fox tint. */
@@ -2699,7 +2702,7 @@ body > div[id^='dkettu-mermaid-'] {
   --diffs-line-height: calc(21px + var(--code-line-height-offset));
   /* A changed line's tint runs from the numbers into the code without a seam. */
   --diffs-gap-style: none;
-  font-variant-ligatures: none;
+  font-variant-ligatures: var(--code-ligatures);
 }
 .files-diff-hunk {
   font-size: var(--code-size);

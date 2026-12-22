@@ -217,7 +217,7 @@
     color: var(--code-inline);
     font-family: var(--font-mono);
     font-size: calc(0.8667em + var(--code-size-offset));
-    font-variant-ligatures: none;
+    font-variant-ligatures: var(--code-ligatures);
   }
 }
 .ks-run-chip__more {
@@ -361,7 +361,7 @@
   padding: 2px 12px 10px;
   font-family: var(--font-mono);
   font-size: calc(var(--prose-size) - 2.5px + var(--code-size-offset));
-  font-variant-ligatures: none;
+  font-variant-ligatures: var(--code-ligatures);
   line-height: 1.65;
   white-space: pre;
   overflow-wrap: normal;
@@ -1477,7 +1477,7 @@
   color: var(--ui-tcc-text);
   font-family: var(--font-mono);
   font-size: var(--code-size);
-  font-variant-ligatures: none;
+  font-variant-ligatures: var(--code-ligatures);
   line-height: var(--code-line-height);
   white-space: pre;
   scrollbar-width: var(--scrollbar-width);

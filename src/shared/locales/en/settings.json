@@ -622,6 +622,11 @@
       "previewLabel": "Preview",
       "preview": "const size = settings.appearance.codeSize\nreturn formatCode(size, \"settings.json\")"
     },
+    "codeLigatures": {
+      "name": "Code ligatures",
+      "description": "Draw sequences like => and != as joined glyphs in code blocks, inline code, the editor and diffs, when the code font has them.",
+      "keywords": "code font ligature ligatures fira jetbrains arrow monospace"
+    },
     "conversationWidth": {
       "name": "Conversation width",
       "description": "Default width for the thread and composer. Drag the side edges to adjust, or double-click a handle to reset to this preset.",

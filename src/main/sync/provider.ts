@@ -143,6 +143,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.effortGlow',
   'appearance.textSize',
   'appearance.codeSize',
+  'appearance.codeLigatures',
   'appearance.conversationWidth',
   'appearance.codeBlockWrap',
   'appearance.codeBlockExpand',

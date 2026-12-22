@@ -7696,7 +7696,7 @@ li[data-row-exit='dust'] > * {
   overflow-x: auto;
   font-family: var(--font-mono);
   font-size: var(--code-size);
-  font-variant-ligatures: none;
+  font-variant-ligatures: var(--code-ligatures);
   line-height: var(--code-line-height);
   white-space: pre;
 }
@@ -8926,6 +8926,7 @@ li[data-row-exit='dust'] > * {
 :is(.kettu-settings, .kettu-sd) .k-font-preview__line--code .k-font-preview__sample {
   font-size: calc(12.5px + var(--code-size-offset));
   line-height: calc(20px + var(--code-line-height-offset));
+  font-variant-ligatures: var(--code-ligatures);
 }
 :is(.kettu-settings, .kettu-sd) .k-font-preview__line--terminal .k-font-preview__sample {
   line-height: 1.45;
@@ -16140,7 +16141,7 @@ button.kettu-ctx__part-row:focus-visible {
   background: transparent;
   font-family: var(--font-mono);
   font-size: calc(12.5px + var(--code-size-offset));
-  font-variant-ligatures: none;
+  font-variant-ligatures: var(--code-ligatures);
   line-height: 1.75;
   color: var(--ink);
   resize: none;

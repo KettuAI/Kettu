@@ -621,6 +621,11 @@
       "previewLabel": "预览",
       "preview": "const size = settings.appearance.codeSize // 代码字号\nreturn formatCode(size, \"settings.json\")"
     },
+    "codeLigatures": {
+      "name": "代码连字",
+      "description": "代码字体支持时，在代码块、行内代码、编辑器和差异对比中把 =>、!= 等显示为连字。",
+      "keywords": "代码 连字 合字 字体 等宽 箭头 code font ligature ligatures"
+    },
     "conversationWidth": {
       "name": "会话宽度",
       "description": "对话正文和输入框的默认宽度。仍可拖动两侧边缘调整，双击把手可重置为当前档位。",
