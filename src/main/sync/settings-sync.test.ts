@@ -8,9 +8,10 @@ import type {
   SyncRemoteItemMeta,
   SyncStorageBackend,
 } from '@shared/config-sync'
-import { InMemorySyncKeyStore } from './crypto'
+import { decryptSyncJson, encryptSyncJson, InMemorySyncKeyStore } from './crypto'
 import { ConfigSyncManager, type LocalSyncAdapter, type SyncApplyBatch } from './manager'
 import { applyPortableSettings, type ExportedSyncItems } from './provider'
+import type { SettingFields } from './settings-merge'
 
 const TITLES = 'general.sessionTitleConstraints'
 const tempDirs: string[] = []
@@ -115,6 +116,7 @@ type Settings = Record<string, Record<string, unknown>>
 function setup() {
   const vault = new FakeVault()
   let recoveryCode: string | null = null
+  const keyStore = new InMemorySyncKeyStore()
   const device = async (deviceId: string, settings: Settings, clockOffset = 0) => {
     let clock = 1_720_000_000_000 + clockOffset
     const dataDir = await mkdtemp(join(tmpdir(), 'kettu-settings-sync-'))
@@ -124,7 +126,7 @@ function setup() {
       accountId: 'acc-8680',
       deviceId,
       dataDir,
-      keyStore: new InMemorySyncKeyStore(),
+      keyStore,
       backend: vault,
       adapter,
       enabledDomains: ['settings'],
@@ -154,7 +156,41 @@ function setup() {
       },
     }
   }
-  return { vault, device }
+  /** The fields of a group in the cloud. `edit` replaces them the way another version would. */
+  const cloud = async (
+    groupId: string,
+    edit?: (fields: SettingFields) => SettingFields,
+  ): Promise<SettingFields> => {
+    const { masterKey } = (await keyStore.loadKey('acc-8680'))!
+    const stored = vault.store.get(groupId)!
+    const about = {
+      masterKey,
+      accountId: 'acc-8680',
+      domain: 'settings' as const,
+      schemaVersion: stored.schemaVersion,
+      itemId: groupId,
+    }
+    const payload = decryptSyncJson<{ fields: SettingFields }>({
+      ...about,
+      ciphertext: stored.ciphertext,
+    })
+    if (!edit) return payload.fields
+    const fields = edit(payload.fields)
+    const { ciphertext } = encryptSyncJson({
+      ...about,
+      vaultGeneration: vault.generation,
+      payload: { ...payload, fields },
+    })
+    vault.revision += 1
+    vault.store.set(groupId, {
+      ...stored,
+      ciphertext,
+      revision: vault.revision,
+      etag: `"${vault.revision}"`,
+    })
+    return fields
+  }
+  return { vault, device, cloud }
 }
 
 const MODELS = 'workflow.customModels'
@@ -425,6 +461,100 @@ describe('settings sync between devices (#8680)', () => {
       expect(models.toSorted()).toEqual(['base', ...added].toSorted())
     },
     30_000,
+  )
+})
+
+describe('settings newer than 0.1.96 (#9593)', () => {
+  const IDLE = { release: 'auto', outOfView: 5, inView: 30, limit: null }
+  const start = (compact: boolean, indicators: string[]): Settings => ({
+    idleSessions: { ...IDLE, compact },
+    usage: { indicators },
+    appearance: { theme: 'system' },
+  })
+
+  const omit = (fields: SettingFields, key: string): SettingFields =>
+    Object.fromEntries(Object.entries(fields).filter(([name]) => name !== key))
+
+  async function shared() {
+    const { vault, device, cloud } = setup()
+    const a = await device('dev_a', start(true, ['context', 'cacheHit']))
+    await a.sync()
+    return { vault, device, cloud, a }
+  }
+
+  it('uploads what 0.1.96 refuses under keys it skips', async () => {
+    const { vault, device, cloud, a } = await shared()
+    const idle = await cloud('agent-defaults')
+    expect(idle.idleSessions?.value).toEqual(IDLE)
+    expect(idle['idleSessions.compact']?.value).toBe(true)
+    const usage = await cloud('usage')
+    expect(usage['usage.indicators']?.value).toEqual(['context'])
+    expect(usage['usage.indicators.cacheHit']?.value).toBe(true)
+
+    const b = await device('dev_b', start(false, ['context', 'quota', 'reset']))
+    await settle(vault, [a, b])
+    expect(b.adapter.settings).toEqual(start(true, ['context', 'cacheHit']))
+    b.set('idleSessions.compact', false)
+    b.set('usage.indicators', ['context'])
+    await b.sync()
+    await settle(vault, [a, b])
+    expect(a.adapter.settings).toEqual(start(false, ['context']))
+  })
+
+  it('keeps them when 0.1.96 writes the settings they belong to', async () => {
+    const { cloud, a } = await shared()
+    const written = (value: unknown) => ({
+      value,
+      lamport: 99,
+      updatedAt: 1_730_000_000_000,
+      deviceId: 'dev_old',
+    })
+    await cloud('agent-defaults', (fields) => ({
+      ...fields,
+      idleSessions: written({ ...IDLE, limit: 2 }),
+    }))
+    await cloud('usage', (fields) => ({
+      ...fields,
+      'usage.indicators': written(['context', 'reset']),
+    }))
+    await a.sync()
+    expect(a.adapter.settings).toEqual({
+      ...start(true, ['context', 'reset', 'cacheHit']),
+      idleSessions: { ...IDLE, limit: 2, compact: true },
+    })
+  })
+
+  it.each([false, true])(
+    'takes and rewrites what a development build left in the cloud, met on upload: %s',
+    async (onUpload) => {
+      const { vault, device, cloud, a } = await shared()
+      const leave = async () => {
+        await cloud('agent-defaults', (fields) => {
+          const { idleSessions, ...rest } = omit(fields, 'idleSessions.compact')
+          return { ...rest, idleSessions: { ...idleSessions!, value: { ...IDLE, compact: true } } }
+        })
+        await cloud('usage', (fields) => {
+          const rest = omit(fields, 'usage.indicators.cacheHit')
+          const indicators = { ...rest['usage.indicators']!, value: ['context', 'cacheHit'] }
+          return { ...rest, 'usage.indicators': indicators }
+        })
+      }
+      if (onUpload) {
+        a.set('idleSessions.limit', 3)
+        vault.beforePut = leave
+        await a.sync()
+        await a.sync()
+      } else await leave()
+      const b = await device('dev_b', start(false, ['context', 'quota', 'reset']))
+      await b.sync()
+      await settle(vault, [a, b])
+      expect(b.adapter.settings).toEqual({
+        ...start(true, ['context', 'cacheHit']),
+        idleSessions: { ...IDLE, limit: onUpload ? 3 : null, compact: true },
+      })
+      expect((await cloud('agent-defaults')).idleSessions?.value).not.toHaveProperty('compact')
+      expect((await cloud('usage'))['usage.indicators']?.value).toEqual(['context'])
+    },
   )
 })
 

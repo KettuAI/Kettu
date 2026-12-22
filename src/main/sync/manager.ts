@@ -96,6 +96,7 @@ import {
   type SettingFields,
   type SettingRecord,
 } from './settings-merge'
+import { splitRecords, splitSetting } from './split-settings'
 
 const STATE_FILE_VERSION = 1
 const STATE_FILE_MODE = 0o600
@@ -854,9 +855,10 @@ function fieldsToUpload(
 
 /** 按功能顶级前缀把 settings 字段分组，减少跨功能区并发修改碰撞。 */
 function settingsGroupOf(fieldKey: string): string {
-  const dot = fieldKey.indexOf('.')
+  const path = splitSetting(fieldKey)?.parent ?? fieldKey
+  const dot = path.indexOf('.')
   if (dot < 0) return 'agent-defaults'
-  return fieldKey.slice(0, dot)
+  return path.slice(0, dot)
 }
 
 /** The local item's checksum as exported, or null when this device does not have it. */
@@ -2432,6 +2434,10 @@ export class ConfigSyncManager {
             itemId: meta.itemId,
             ciphertext: fetched.ciphertext,
           })
+          const splitFields = splitRecords(payload.fields)
+          // Uploaded again even when nothing else changed, since released versions refuse it.
+          const wasUnsplit = splitFields !== payload.fields
+          payload.fields = splitFields
           const payloadGroupId =
             typeof payload.groupId === 'string' && payload.groupId.length > 0
               ? payload.groupId
@@ -2484,10 +2490,12 @@ export class ConfigSyncManager {
           newConflicts.push(
             ...this.trackSettingConflicts(draftState, groupId, mergeRes.conflicts, now),
           )
-          const needsPush = !sameValue(
-            fieldsToUpload(nextGroup.fields, this.heldSettings(draftState), payload.fields),
-            payload.fields,
-          )
+          const needsPush =
+            wasUnsplit ||
+            !sameValue(
+              fieldsToUpload(nextGroup.fields, this.heldSettings(draftState), payload.fields),
+              payload.fields,
+            )
           if (needsPush) nextGroup.pendingUpload = true
           for (const key of new Set([
             ...mergeRes.changedKeys,
@@ -4522,6 +4530,9 @@ export class ConfigSyncManager {
           itemId: wireGroupId,
           ciphertext: latest.ciphertext,
         })
+        const splitFields = splitRecords(remotePayload.fields)
+        const wasUnsplit = splitFields !== remotePayload.fields
+        remotePayload.fields = splitFields
         const payloadGroupId =
           typeof remotePayload.groupId === 'string' && remotePayload.groupId.length > 0
             ? remotePayload.groupId
@@ -4558,7 +4569,7 @@ export class ConfigSyncManager {
         base = remotePayload.fields
         conflictKeys = merged.conflicts
         held = new Set(conflictKeys)
-        if (sameValue(fieldsToUpload(workingGroup.fields, held, base), base)) {
+        if (!wasUnsplit && sameValue(fieldsToUpload(workingGroup.fields, held, base), base)) {
           return {
             status: 'pushed',
             peerEntry: null,
