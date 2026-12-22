@@ -54,7 +54,22 @@ export function blockAtTop(
   const { top } = viewport.getBoundingClientRect()
   if (item.getBoundingClientRect().top >= top) return null
   const block = blockAcross(item, top)
-  if (!block) return null
+  return block && placeOf(viewport, item, block, scale)
+}
+
+/** The block of a reply's markdown that `node` is in, or null outside of one. */
+export function blockAround(item: HTMLElement, node: Node): HTMLElement | null {
+  const block = node.parentElement?.closest<HTMLElement>(BLOCKS) ?? null
+  return block && item.contains(block) ? block : null
+}
+
+export function placeOf(
+  viewport: HTMLElement,
+  item: HTMLElement,
+  block: HTMLElement,
+  scale: string,
+): BlockPlace {
+  const { top } = viewport.getBoundingClientRect()
   const box = block.getBoundingClientRect()
   const blocks = blocksOf(item)
   const at = blocks.indexOf(block)
@@ -100,4 +115,29 @@ export function findBlock(item: HTMLElement, place: BlockPlace): HTMLElement | n
   })
   const found = same >= 0 ? same : grown
   return found < 0 ? null : (blocks[found + step] ?? null)
+}
+
+/** How many characters of the block's text come before the start of `range`. */
+export function charactersBefore(block: HTMLElement, range: Range): number {
+  const before = document.createRange()
+  before.setStart(block, 0)
+  before.setEnd(range.startContainer, range.startOffset)
+  return before.toString().length
+}
+
+/** The character after the first `count` of the block's text, or null when it has no more. */
+export function characterAt(block: HTMLElement, count: number): Range | null {
+  const texts = document.createTreeWalker(block, NodeFilter.SHOW_TEXT)
+  let left = count
+  for (let node = texts.nextNode(); node; node = texts.nextNode()) {
+    const { length } = node as Text
+    if (left < length) {
+      const range = document.createRange()
+      range.setStart(node, left)
+      range.setEnd(node, left + 1)
+      return range
+    }
+    left -= length
+  }
+  return null
 }

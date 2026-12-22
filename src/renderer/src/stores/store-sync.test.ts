@@ -6306,6 +6306,232 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(old.view.scrollTop).toBe(2235)
     })
 
+    it('keeps the line at the top while text streams in during a change of scale (#9627)', async () => {
+      const rp = await import('@renderer/features/session/reading-position')
+      vi.useFakeTimers()
+      class FakeText {
+        parentElement: unknown = null
+        constructor(public data: string) {}
+        get length(): number {
+          return this.data.length
+        }
+      }
+      const dataset = { textSize: '15' }
+      let resized = (): void => {}
+      const ranges: FakeRange[] = []
+      type Row = { text: FakeText | null; tag: string; height: number }
+      let rows: Row[] = []
+      let scrollTop = 0
+      const LINE = 10
+      const scale = (): number => Number(dataset.textSize) / 15
+      const lineHeight = (): number => 20 * scale()
+      // Text is laid out ten characters to a line; a picture keeps its height at every size.
+      const heightOf = (row: Row): number =>
+        row.text ? Math.ceil(row.text.length / LINE) * lineHeight() : row.height
+      const topOf = (at: number): number =>
+        rows.slice(0, at).reduce((sum, row) => sum + heightOf(row), 0) - scrollTop
+      const rect = (top: number, height: number) => ({ top, height, bottom: top + height, left: 0 })
+      const lineTop = (at: number, char: number): number =>
+        topOf(at) + Math.floor(char / LINE) * lineHeight()
+      class FakeRange {
+        startContainer: unknown = null
+        startOffset = 0
+        endContainer: unknown = null
+        endOffset = 0
+        constructor() {
+          ranges.push(this)
+        }
+        get collapsed(): boolean {
+          return this.startContainer === this.endContainer && this.startOffset === this.endOffset
+        }
+        setStart(node: unknown, offset: number): void {
+          this.startContainer = node
+          this.startOffset = offset
+        }
+        setEnd(node: unknown, offset: number): void {
+          this.endContainer = node
+          this.endOffset = offset
+        }
+        toString(): string {
+          return (this.endContainer as FakeText).data.slice(0, this.endOffset)
+        }
+        getClientRects() {
+          const at = rows.findIndex((row) => row.text === this.startContainer)
+          return [rect(lineTop(at, this.startOffset), lineHeight())]
+        }
+      }
+      vi.stubGlobal('HTMLElement', class {})
+      vi.stubGlobal('Text', FakeText)
+      vi.stubGlobal('NodeFilter', { SHOW_TEXT: 4 })
+      vi.stubGlobal('getComputedStyle', () => ({ position: 'static' }))
+      vi.stubGlobal('window', { devicePixelRatio: 2 })
+      vi.stubGlobal('document', {
+        documentElement: { dataset },
+        createRange: () => new FakeRange(),
+        createTreeWalker: (block: { row: Row }) => {
+          const nodes = [block.row.text]
+          return { nextNode: () => nodes.shift() ?? null }
+        },
+        caretRangeFromPoint: (_x: number, y: number) => {
+          const at = rows.findIndex((row, i) => topOf(i) <= y && topOf(i) + heightOf(row) > y)
+          const text = rows[at]?.text
+          if (!text) return null
+          const range = new FakeRange()
+          range.setStart(text, Math.floor((y - topOf(at)) / lineHeight()) * LINE)
+          return range
+        },
+      })
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(callback: () => void) {
+            resized = callback
+          }
+          observe(): void {}
+          disconnect(): void {}
+        },
+      )
+      const heightOfAll = (): number => topOf(rows.length) + scrollTop
+      const blocks = new Map<Row, HTMLElement>()
+      const content = new HTMLElement()
+      const item = new HTMLElement()
+      const blockOf = (row: Row): HTMLElement => {
+        const known = blocks.get(row)
+        if (known) return known
+        const block = Object.assign(new HTMLElement(), {
+          row,
+          tagName: row.tag,
+          parentElement: content,
+          querySelector: () => null,
+          closest: (selector: string) => (selector === '[data-message-id]' ? item : block),
+          getBoundingClientRect: () => rect(topOf(rows.indexOf(row)), heightOf(row)),
+        }) as unknown as HTMLElement
+        Object.defineProperty(block, 'textContent', { get: () => row.text?.data ?? '' })
+        if (row.text) row.text.parentElement = block
+        blocks.set(row, block)
+        return block
+      }
+      const whole = () => rect(-scrollTop, heightOfAll())
+      Object.assign(item, {
+        dataset: { messageId: 'a1' },
+        clientWidth: 700,
+        contains: (node: unknown) => [...blocks.values()].includes(node as HTMLElement),
+        getBoundingClientRect: whole,
+        querySelectorAll: (selector: string) =>
+          selector === '.markdown-chunk'
+            ? [{ getBoundingClientRect: whole, querySelectorAll: () => rows.map(blockOf) }]
+            : rows.map(blockOf),
+      })
+      Object.assign(content, {
+        children: [item],
+        lastElementChild: null,
+        contains: () => true,
+        getBoundingClientRect: () => ({ ...whole(), width: 700 }),
+      })
+      const view = Object.assign(new HTMLElement(), {
+        clientHeight: 600,
+        getAttribute: () => 'start end',
+        getBoundingClientRect: () => ({ ...rect(0, 600), width: 800 }),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      })
+      Object.defineProperty(view, 'scrollHeight', { get: heightOfAll })
+      Object.defineProperty(view, 'scrollTop', {
+        get: () => scrollTop,
+        set: (top: number) => (scrollTop = top),
+      })
+      let toEnd = 0
+      const open = (shown: Row[], top: number, following = false) => {
+        rows = shown
+        scrollTop = top
+        dataset.textSize = '15'
+        shown.forEach(blockOf)
+        const hold = rp.attachScaleHold({
+          viewport: view,
+          content,
+          following: () => following,
+          toEnd: () => toEnd++,
+        })
+        vi.advanceTimersByTime(200)
+        return hold
+      }
+      const text = (tag: string, words: string): Row => ({
+        tag,
+        text: new FakeText(words),
+        height: 0,
+      })
+      const stream = (count: number): void => {
+        for (let i = 0; i < count; i++) rows.push(text('P', `Streamed ${rows.length}`.repeat(9)))
+        rows.forEach(blockOf)
+      }
+      // React writes a grown text into its node anew, which collapses the ranges in it.
+      const grow = (row: Row, by: string): void => {
+        row.text!.data += by
+        for (const range of ranges) {
+          if (range.startContainer === row.text) range.startOffset = 0
+          if (range.endContainer === row.text) range.endOffset = 0
+        }
+      }
+      const sections = (): Row[] =>
+        Array.from({ length: 8 }, (_, i) => [
+          text('H2', `Section ${i}`),
+          { tag: 'SPAN', text: null, height: 300 },
+          text('P', 'The same words in each section. '.repeat(4)),
+        ]).flat()
+
+      // A picture at the top, with no text near it, while the reply below it grows.
+      let hold = open(sections(), 0)
+      scrollTop = topOf(16) + 100
+      hold.scrolled()
+      vi.advanceTimersByTime(200)
+      expect(topOf(16)).toBe(-100)
+      dataset.textSize = '18'
+      stream(40)
+      resized()
+      expect(topOf(16)).toBe(-100)
+      stream(40)
+      resized()
+      expect(topOf(16)).toBe(-100)
+      hold.dispose()
+
+      // A paragraph that itself streams, read at its fortieth line.
+      const long = text('P', 'word '.repeat(400))
+      hold = open([text('H2', 'Title'), long], 20 + 39 * 20 + 4)
+      expect(lineTop(1, 390)).toBe(-4)
+      dataset.textSize = '30'
+      grow(long, 'more '.repeat(40))
+      resized()
+      expect(lineTop(1, 390)).toBe(-8)
+      grow(long, 'more '.repeat(40))
+      dataset.textSize = '15'
+      resized()
+      expect(lineTop(1, 390)).toBe(-4)
+      hold.dispose()
+
+      // Scroll anchoring makes up for a change above, and the size changes right after it.
+      const shrinking: Row = { tag: 'SPAN', text: null, height: 300 }
+      hold = open([shrinking, ...sections()], 0)
+      scrollTop = topOf(17) + 100
+      hold.scrolled()
+      vi.advanceTimersByTime(200)
+      shrinking.height -= 40
+      scrollTop -= 40
+      hold.scrolled()
+      dataset.textSize = '18'
+      resized()
+      expect(topOf(17)).toBe(-100)
+      hold.dispose()
+
+      // A reader at the end stays there.
+      hold = open(sections(), 0, true)
+      expect(toEnd).toBe(0)
+      dataset.textSize = '18'
+      stream(5)
+      resized()
+      expect(toEnd).toBe(1)
+      hold.dispose()
+    })
+
     it('follows the end again only for the scroll the reader makes there (#9491)', async () => {
       const rp = await import('@renderer/features/session/reading-position')
       vi.stubGlobal('HTMLElement', class {})
