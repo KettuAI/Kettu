@@ -108,6 +108,11 @@
   gap: 4px;
   min-width: 0;
 }
+/* Copies of a synced routine differ by their computer alone, so its name is cut last. */
+.k-rk__where[data-host] {
+  flex: none;
+  max-width: 60%;
+}
 .k-rk__where > :last-child {
   overflow: hidden;
   text-overflow: ellipsis;

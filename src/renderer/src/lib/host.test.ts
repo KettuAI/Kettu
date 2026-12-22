@@ -37,12 +37,12 @@ import {
   learnBotHost,
   learnBotRequestHost,
   learnBotWorkspaceHost,
-  learnRoutineHost,
   learnSessionHosts,
   rawBotId,
   retargetSessionSummary,
   routeOf,
   routineHost,
+  routineKey,
   sessionHost,
   toHost,
 } from './host'
@@ -232,28 +232,26 @@ describe('the host a routine request goes to', () => {
   })
 
   it('is the host that keeps the routine, for every request that names it', () => {
-    learnRoutineHost(routine(1), HOST_A)
-    expect(routeOf('routines.runNow', { routineId: routine(1) })).toBe(HOST_A)
-    expect(routeOf('routines.delete', { routineId: routine(1) })).toBe(HOST_A)
-    expect(routeOf('routines.update', { routineId: routine(1), changes: {} })).toBe(HOST_A)
+    const routineId = routineKey(HOST_A, routine(1))
+    expect(routeOf('routines.runNow', { routineId })).toBe(HOST_A)
+    expect(routeOf('routines.delete', { routineId })).toBe(HOST_A)
+    expect(routeOf('routines.update', { routineId, changes: {} })).toBe(HOST_A)
+    expect(toHost('routines.runNow', { routineId }, 0)).toEqual({ routineId: routine(1) })
   })
 
   it('creates a routine on the host of its project', () => {
     expect(routeOf('routines.create', { projectPath: onHost(HOST_A, '/work/app') })).toBe(HOST_A)
   })
 
-  it('never leaves this computer for a routine it keeps, whatever another host claims', () => {
-    learnRoutineHost(routine(2), null)
-    expect(learnRoutineHost(routine(2), HOST_A)).toBe(false)
+  it('never leaves this computer for a routine it keeps, whatever another host lists', () => {
+    const [listed] = (
+      fromHost(HOST_A, 'routines.list', {
+        routines: [{ id: routine(2), prompt: 'Check', projectPath: null }],
+        problem: null,
+      }) as { routines: { id: string }[] }
+    ).routines
+    expect(routineHost(listed!.id)).toBe(HOST_A)
     expect(routeOf('routines.runNow', { routineId: routine(2) })).toBeNull()
-  })
-
-  it('forgets the routines of a host this computer no longer connects to, and no others', () => {
-    learnRoutineHost(routine(3), HOST_A)
-    learnRoutineHost(routine(4), HOST_B)
-    forgetHostSessions(HOST_A)
-    expect(routineHost(routine(3))).toBeNull()
-    expect(routineHost(routine(4))).toBe(HOST_B)
   })
 })
 
@@ -3759,7 +3757,6 @@ describe('remote routine Bot resolution with host qualification and store sync (
         },
         null,
       )
-      learnRoutineHost(localRoutineId, null)
 
       // Remote host sends its routines list before its bots.list finishes.
       const qualifiedList = fromHost(HOST_B, 'routines.list', {
@@ -3768,7 +3765,6 @@ describe('remote routine Bot resolution with host qualification and store sync (
           { id: missingRemoteRoutineId, botId: localOnlyRawBotId, projectPath: '/srv/app' },
         ],
       }) as { routines: Array<{ id: string; botId: string }> }
-      for (const r of qualifiedList.routines) learnRoutineHost(r.id, HOST_B)
 
       const wslRoutine = qualifiedList.routines[0]!
       const missingRoutine = qualifiedList.routines[1]!
