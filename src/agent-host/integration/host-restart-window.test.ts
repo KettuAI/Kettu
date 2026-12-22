@@ -314,12 +314,18 @@ describe.each<[Via, string, boolean]>([
     }
     /** The thread and its state are the host's, with nothing missing or twice. */
     const expectAsHost = async (status: string) => {
-      const live = (await window.request('sessions.snapshot', { sessionId: id })) as SessionSnapshot
-      expect(live.session.status).toBe(status)
+      const snapshot = async () =>
+        (await window.request('sessions.snapshot', { sessionId: id })) as SessionSnapshot
+      let live = await snapshot()
       setHidden(false)
-      runFrames()
+      // The host's last patches may still be on their way, as a paired computer's are paced.
+      await vi.waitFor(async () => {
+        runFrames()
+        if ((replica()?.seq ?? 0) > live.seq) live = await snapshot()
+        expect(replica()?.seq).toBe(live.seq)
+      }, 10_000)
+      expect(live.session.status).toBe(status)
       expect(replica()?.state?.session.status).toBe(status)
-      expect(replica()?.seq).toBe(live.seq)
       expect(replica()?.state?.order).toEqual(live.entries.map((entry) => entry.id))
       for (const entry of live.entries) expect(replica()?.state?.byId[entry.id]).toEqual(entry)
     }
@@ -333,7 +339,7 @@ describe.each<[Via, string, boolean]>([
   }
 
   it('keeps the whole reply, and the turn that ended stays ended', async () => {
-    const { id, window, prompt, expectAsHost, restart } = await shownSession()
+    const { id, window, replica, prompt, expectAsHost, restart } = await shownSession()
     // The turn streams while the page is hidden, so its patches wait for a frame.
     setHidden(true)
     await prompt()
@@ -344,8 +350,10 @@ describe.each<[Via, string, boolean]>([
 
     // Only the epoch tells patches that come even later from the new host's.
     if (strip) return
+    const shown = replica()
     for (const batch of old) window.threads.receiveBatch(batch)
     runFrames()
+    expect(replica()).toEqual(shown)
     await expectAsHost('closed')
   })
 
