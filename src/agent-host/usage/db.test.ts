@@ -1705,6 +1705,74 @@ describe('usage.db incremental freelist reclamation', () => {
 })
 
 describe('usage pricing, incremental import, and aggregation accuracy', () => {
+  it('counts gemini-4-helium and gemini-helium as one priced model, stored rows included (#8571)', () => {
+    const price = priceFor('gemini-helium')
+    expect(price).not.toBeNull()
+    for (const name of ['gemini-4-helium', 'google/gemini-4-helium', 'Gemini-4-Helium (high)']) {
+      expect(normalizeModel(name), name).toBe('gemini-helium')
+      expect(priceFor(name), name).toEqual(price)
+    }
+    expect(priceFor('gemini-4-helium-high')).toEqual(price)
+    expect(normalizeModel('gemini-4-helium-eap')).toBe('gemini-4-helium-eap')
+    expect(normalizeModel('gemini-4-hydrogen')).toBe('gemini-4-hydrogen')
+
+    const dayStart = Date.UTC(2026, 11, 20)
+    const dayEnd = Date.UTC(2026, 11, 21)
+    // Rows as earlier versions stored them, under both names.
+    const row = (model: string, input: number): UsageRow => ({
+      key: `ob:s1:e:1:${model}`,
+      source: 'kettu',
+      agentId: 'omp',
+      sessionId: 'acp-1',
+      project: '/repo',
+      model,
+      at: dayStart + 3_600_000,
+      input,
+      output: 0,
+      reasoning: null,
+      cacheRead: 0,
+      cacheWrite: 0,
+      cacheWrite1h: 0,
+      turn: 0,
+    })
+    const file = tempFile()
+    const writer = UsageDb.open(file, () => {})
+    writer.write([
+      row('gemini-4-helium', 1_000),
+      row('gemini-helium', 200),
+      row('gemini-4-neon', 30),
+    ])
+    writer.close()
+
+    const db = UsageDb.open(file, () => {})
+    try {
+      const summary = (model?: string) =>
+        db.summary(
+          [dayStart, dayEnd],
+          dayStart,
+          dayEnd,
+          { omp: 'kettu' },
+          undefined,
+          model === undefined ? undefined : { model },
+        )
+      const helium = summary().models.filter((m) => m.model.includes('helium'))
+      expect(helium).toHaveLength(1)
+      expect(helium[0]).toMatchObject({ model: 'gemini-helium', input: 1_200, unpricedTokens: 0 })
+      expect(helium[0]!.cost).toBeCloseTo(1_200 * price!.input, 12)
+      for (const name of ['gemini-helium', 'gemini-4-helium']) {
+        expect(summary(name).days[0]?.input, name).toBe(1_200)
+        expect(summary(name).models, name).toHaveLength(1)
+      }
+      const turn = db.sessionTurnUsage('s1')['e:1']
+      expect(turn?.models.map((m) => [m.model, m.input]).sort()).toEqual([
+        ['gemini-4-neon', 30],
+        ['gemini-helium', 1_200],
+      ])
+    } finally {
+      db.close()
+    }
+  })
+
   it('prices suffixed variant models in SQL summary and totals via priceFor (#7246)', () => {
     const file = tempFile()
     const at = Date.UTC(2026, 11, 18, 8, 0, 0)

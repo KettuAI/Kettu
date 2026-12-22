@@ -15,7 +15,14 @@ import type {
 } from '@shared/usage'
 import { isAgyPlaceholderModel, resolveAgyModelName } from '../acp/agy-proto'
 import { transaction } from '../sqlite'
-import { normalizeModel, priceFor, PRICES, type FileCursor, type UsageRow } from './model'
+import {
+  canonicalModel,
+  normalizeModel,
+  priceFor,
+  PRICES,
+  type FileCursor,
+  type UsageRow,
+} from './model'
 import { buildTurnUsage, parseTurnEntryId } from './record'
 import { keepsNewer } from './rows'
 
@@ -537,7 +544,7 @@ export type DbSummary = Omit<UsageSummary, 'sources' | 'first' | 'agents' | 'pro
 
 /** Optional drill-down filters applied by `UsageDb.summary`. */
 export interface DbSummaryFilter {
-  /** Exact model id, or '' for rows without a model. */
+  /** Model id, matching rows stored under its aliases too, or '' for rows without a model. */
   model?: string
   /** Raw `buckets.project` values to include ('' stands for no project). */
   projects?: readonly string[]
@@ -622,7 +629,7 @@ const SUMS = `
 
 const FILTER_WHERE = `
   WHERE b.quarter >= ? AND b.quarter < ?
-    AND (? IS NULL OR b.model = ?)
+    AND (? IS NULL OR b.model IN (SELECT value FROM json_each(?)))
     AND (? IS NULL OR b.project IN (SELECT value FROM json_each(?)))`
 
 // Euclidean modulo into [0, 95] before dividing by 4 so negative quarters or UTC offsets stay in [0, 23].
@@ -900,6 +907,13 @@ export class UsageDb {
     }
   }
 
+  /** Every name `model`'s rows may be stored under; `knownModels` holds all stored names. */
+  private storedNames(model: string): string[] {
+    const canonical = canonicalModel(model)
+    const names = [...this.knownModels].filter((name) => canonicalModel(name) === canonical)
+    return [...new Set([model, canonical, ...names])]
+  }
+
   private ensureModelPrice(sql: Statements, model: string): void {
     if (!model || this.knownModels.has(model)) return
     this.knownModels.add(model)
@@ -1043,24 +1057,26 @@ export class UsageDb {
         }
         const filtered =
           filter !== undefined && (filter.model !== undefined || filter.projects !== undefined)
-        const modelParam = filter?.model ?? null
+        const modelFlag = filter?.model !== undefined ? 1 : null
+        const modelsJson =
+          filter?.model !== undefined ? JSON.stringify(this.storedNames(filter.model)) : null
         const projectsFlag = filter?.projects !== undefined ? 1 : null
         const projectsJson = filter?.projects !== undefined ? JSON.stringify(filter.projects) : null
         const queryDays = (a: number, b: number) =>
           filtered
-            ? sql.filteredDayBuckets.all(a, b, modelParam, modelParam, projectsFlag, projectsJson)
+            ? sql.filteredDayBuckets.all(a, b, modelFlag, modelsJson, projectsFlag, projectsJson)
             : sql.dayBuckets.all(a, b)
         const queryModels = (a: number, b: number) =>
           filtered
-            ? sql.filteredModelBuckets.all(a, b, modelParam, modelParam, projectsFlag, projectsJson)
+            ? sql.filteredModelBuckets.all(a, b, modelFlag, modelsJson, projectsFlag, projectsJson)
             : sql.modelBuckets.all(a, b)
         const queryProjects = (a: number, b: number) =>
           filtered
             ? sql.filteredProjectBuckets.all(
                 a,
                 b,
-                modelParam,
-                modelParam,
+                modelFlag,
+                modelsJson,
                 projectsFlag,
                 projectsJson,
               )
@@ -1071,8 +1087,8 @@ export class UsageDb {
                 offsetQuarters,
                 a,
                 b,
-                modelParam,
-                modelParam,
+                modelFlag,
+                modelsJson,
                 projectsFlag,
                 projectsJson,
               )
@@ -1098,13 +1114,15 @@ export class UsageDb {
             else days.set(key, { day, agentId, ...parts(row) })
           }
         }
-        const models = queryModels(quarterOf(from), quarterOf(to))
-          .filter(counts)
-          .map((row) => ({
-            agentId: String(row.agent_id) as AgentId,
-            model: String(row.model),
-            ...parts(row),
-          }))
+        const models = new Map<string, DbSummary['models'][number]>()
+        for (const row of queryModels(quarterOf(from), quarterOf(to)).filter(counts)) {
+          const agentId = String(row.agent_id) as AgentId
+          const model = canonicalModel(String(row.model))
+          const key = `${agentId}\n${model}`
+          const sum = models.get(key)
+          if (sum) addParts(sum, parts(row))
+          else models.set(key, { agentId, model, ...parts(row) })
+        }
         const projects = new Map<string, Omit<DbSummary['projects'][number], 'scratch'>>()
         for (const row of queryProjects(quarterOf(from), quarterOf(to)).filter(counts)) {
           const agentId = String(row.agent_id) as AgentId
@@ -1136,7 +1154,7 @@ export class UsageDb {
         return {
           days: [...days.values()],
           clock: [...hours.values()],
-          models,
+          models: [...models.values()],
           projects: [...projects.values()],
           pricesAsOf: PRICES.asOf,
         }
