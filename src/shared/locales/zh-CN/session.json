@@ -1037,6 +1037,7 @@
     "copyMessage": "复制消息",
     "label": "消息操作",
     "edit": "从这里重新编辑",
+    "editSteered": "插进去的话不能单独改，请改这一轮开头那条",
     "editShort": "重新编辑"
   },
   "editFrom": {

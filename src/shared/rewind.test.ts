@@ -4,6 +4,7 @@ import {
   hasAgentOutput,
   isEditablePrompt,
   isForkRewindBlockedAt,
+  steeredTurnStart,
   userEditPlacement,
 } from './rewind'
 import type { AgentId, StopReason, ThreadEntry } from './thread'
@@ -202,6 +203,33 @@ describe('Antigravity subagent edit guard (#6243)', () => {
     ])
     expect(canEditAt(afterTakeover, 3, 2, true)).toBe(true)
     expect(canEditAt(afterTakeover, 6, 2, true)).toBe(false)
+  })
+})
+
+describe('steeredTurnStart (#9400)', () => {
+  it("finds the turn's first message for the user's own steered messages only", () => {
+    const steered = (id: string, extra: object = {}): ThreadEntry => ({
+      ...(userEntry(id) as Extract<ThreadEntry, { kind: 'user' }>),
+      steered: true,
+      ...extra,
+    })
+    const entries = [
+      steered('u:0'),
+      userEntry('u:1'),
+      steered('u:2'),
+      steered('u:3'),
+      steered('u:4', { kettu: true }),
+      steered('u:5', { approval: true }),
+      steered('u:6', { from: { sessionId: 's', title: 'Other' } }),
+    ]
+    const thread = {
+      order: entries.map((entry) => entry.id),
+      byId: Object.fromEntries(entries.map((entry) => [entry.id, entry])),
+    }
+    expect(entries.map((_, at) => steeredTurnStart(thread, at))).toEqual([-1, -1, 1, 1, -1, -1, -1])
+    // The first message before a gap in the history may be another turn's.
+    expect(steeredTurnStart(thread, 3, 3)).toBe(-1)
+    expect(steeredTurnStart(thread, 2, 3)).toBe(1)
   })
 })
 

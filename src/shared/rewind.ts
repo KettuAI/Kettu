@@ -34,18 +34,35 @@ function sessionSpanOf(thread: Thread, switchAt: number): SessionSpan {
   return span
 }
 
-/**
- * A message the user sent as a turn of its own: not one steered into a running turn, nor one
- * another session's agent, Kettu or a card's answer wrote.
- */
-export function isOwnPrompt(entry: ThreadEntry | undefined): entry is UserEntry {
+/** A message the user wrote: not one another session's agent, Kettu or a card's answer did. */
+function isOwnMessage(entry: ThreadEntry | undefined): entry is UserEntry {
   return (
     entry?.kind === 'user' &&
-    !entry.steered &&
     entry.from === undefined &&
     entry.approval === undefined &&
     entry.kettu === undefined
   )
+}
+
+/** A message the user sent as a turn of its own, not steered into a running turn. */
+export function isOwnPrompt(entry: ThreadEntry | undefined): entry is UserEntry {
+  return isOwnMessage(entry) && !entry.steered
+}
+
+/**
+ * Where the message that started the turn is, for the user's own message at `at` steered into it;
+ * -1 for any other entry, and when that message is not loaded. `gapAt` is the first entry after a
+ * gap in the loaded history, -1 for none.
+ */
+export function steeredTurnStart(thread: Thread, at: number, gapAt = -1): number {
+  const steered = thread.byId[thread.order[at]!]
+  if (!isOwnMessage(steered) || !steered.steered) return -1
+  const from = at >= gapAt ? Math.max(0, gapAt) : 0
+  for (let i = at - 1; i >= from; i--) {
+    const entry = thread.byId[thread.order[i]!]
+    if (entry?.kind === 'user' && !entry.steered) return i
+  }
+  return -1
 }
 
 /** Where the latest agent switch is in the thread, -1 for none: an edit goes back no further. */
