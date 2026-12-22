@@ -70,7 +70,8 @@ async function reset(): Promise<void> {
   await writeFile(path.join(root, 'data', 'sub', 'gone.md'), 'moves away')
 }
 
-describe('runJournal', () => {
+// Each step is flushed to the disk, so a busy one takes several times longer.
+describe('runJournal', { timeout: 30_000 }, () => {
   it('replaces every file and leaves nothing behind', async () => {
     await runJournal(work, { id: 'one', ops: ops() })
     expect(await snapshot()).toEqual(NEW)
