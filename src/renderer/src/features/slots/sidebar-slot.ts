@@ -1,25 +1,17 @@
 // The sidebar's pages: Kettu's own and those of plugins, one list with the same fields. A plugin
 // that several computers have gives one page, whose view a menu on the page moves between them.
 
-import { useEffect, useMemo } from 'react'
+import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { PluginBadge } from '@shared/plugin-slots'
 import type { SidebarPage } from '@shared/settings'
-import { pluginSidebarPage, type PluginSidebarPage } from '@shared/sidebar-pages'
-import { languageText, surfaceTitle } from '@renderer/features/plugin-views/plugin-text'
+import type { PluginSidebarPage } from '@shared/sidebar-pages'
 import { joinBadges, usePluginBadgesStore } from '@renderer/stores/plugin-badges'
 import { openPluginMain } from '@renderer/stores/plugin-page'
-import {
-  ensurePluginSurfaces,
-  usePluginSurfacesStore,
-  type PluginSlotSource,
-} from '@renderer/stores/plugin-surfaces'
 import type { MainView } from '@renderer/stores/view'
-import { useWindowHosts } from '@renderer/stores/window-host'
-import type { SlotEntry, SlotPlugin } from './entry'
+import { pluginEntry, type SlotEntry } from './entry'
 import { useOwnPages } from './own-slots'
-import { pluginIcon } from './plugin-icon'
-import { useSlotHosts } from './use-slot-hosts'
+import { useWindowSources, type PlacedSource } from './use-entries'
 
 export interface SidebarPageEntry extends SlotEntry {
   key: SidebarPage
@@ -29,29 +21,21 @@ export interface SidebarPageEntry extends SlotEntry {
   badge: PluginBadge | null
 }
 
-type Placed = PluginSlotSource & { hostId: string | null }
-
 /** The page of one entry, which each of `placed` gives on a computer of its own. */
 function pluginPage(
   key: PluginSidebarPage,
-  placed: readonly Placed[],
+  placed: readonly PlacedSource[],
   badge: PluginBadge | null,
   locale: string,
 ): SidebarPageEntry {
-  const { decl, plugin: surface, hostId } = placed[0]!
-  const plugin: SlotPlugin = { hostId, title: surfaceTitle(surface, locale), surface }
-  const { pluginId } = surface
-  const viewId = decl.view!
-  const view = surface.views.find((item) => item.id === viewId)
+  const first = placed[0]!
+  const { hostId } = first
+  const { pluginId } = first.plugin
+  const viewId = first.decl.view!
   return {
+    ...pluginEntry(first, hostId, locale),
     key,
-    id: decl.id,
-    label: languageText(decl.title, locale),
-    icon: pluginIcon(decl.icon ?? view?.icon),
-    ...(decl.description ? { description: languageText(decl.description, locale) } : {}),
     open: () => openPluginMain({ hostId, pluginId, viewId }),
-    group: plugin.title,
-    plugin,
     shows: (main) =>
       main.kind === 'plugin-page' && main.pluginId === pluginId && main.viewId === viewId,
     badge,
@@ -62,23 +46,12 @@ function pluginPage(
 export function useSidebarPages(): SidebarPageEntry[] {
   const { i18n } = useTranslation(['sidebar', 'usage', 'remoteDesktop'])
   const own = useOwnPages()
-  // A computer that went away keeps its pages: opening one says so better than a row that jumps.
-  const hosts = useWindowHosts()
-  const reached = useSlotHosts()
-  const byHost = usePluginSurfacesStore((s) => s.byHost)
+  const sources = useWindowSources('sidebar.page')
   const badges = usePluginBadgesStore((s) => s.byHost)
-  useEffect(() => reached.forEach(ensurePluginSurfaces), [reached])
 
   const locale = i18n.language
   const added = useMemo(() => {
-    const pages = new Map<PluginSidebarPage, Placed[]>()
-    for (const hostId of hosts) {
-      for (const source of byHost[hostId ?? '']?.slots['sidebar.page'] ?? []) {
-        const key = pluginSidebarPage(source.plugin.pluginId, source.decl.id)
-        pages.set(key, [...(pages.get(key) ?? []), { ...source, hostId }])
-      }
-    }
-    return [...pages].map(([key, placed]) => {
+    return [...sources].map(([key, placed]) => {
       const badge = joinBadges(
         placed.map(
           ({ hostId, decl, plugin }) => badges[hostId ?? '']?.[plugin.pluginId]?.[decl.id],
@@ -86,7 +59,7 @@ export function useSidebarPages(): SidebarPageEntry[] {
       )
       return pluginPage(key, placed, badge, locale)
     })
-  }, [hosts, byHost, badges, locale])
+  }, [sources, badges, locale])
 
   return [
     ...own.map((page): SidebarPageEntry => ({

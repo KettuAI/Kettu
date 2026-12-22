@@ -44,7 +44,7 @@ import {
   parseTags,
   parseViews,
 } from './manifest'
-import { parseSlots } from './slots'
+import { parseSlots, type SlotContext } from './slots'
 import { safePackagePath } from './package'
 import { acceptedRecallsOf, heldRecallOf, type HeldRecall } from './recall-match'
 
@@ -243,13 +243,23 @@ function actionsOf(value: unknown): NonNullable<PluginContents['actions']> {
   }
 }
 
+function toolsOf(value: unknown): PluginTool[] {
+  return Array.isArray(value)
+    ? value.filter(
+        (item): item is PluginTool =>
+          isRecord(item) &&
+          typeof item.name === 'string' &&
+          PLUGIN_TOOL_NAME.test(item.name) &&
+          text(item.description) &&
+          isRecord(item.inputSchema),
+      )
+    : []
+}
+
 /** The slot entries a stored package declares; none when they no longer read. */
-function slotsOf(
-  value: unknown,
-  views: PluginContents['views'],
-): NonNullable<PluginContents['slots']> {
+function slotsOf(value: unknown, own: SlotContext): NonNullable<PluginContents['slots']> {
   try {
-    return parseSlots(value ?? undefined, 'slots', views, [], true)
+    return parseSlots(value ?? undefined, 'slots', own, [], true)
   } catch {
     return []
   }
@@ -367,6 +377,8 @@ function contentsOf(value: unknown): PluginContents | null {
     text(value.category, 200) && value.category.trim() !== '' ? value.category.trim() : null
   const tags = tagsOf(value.tags)
   const locales = localesOf(value.locales)
+  const tools = toolsOf(value.tools)
+  const views = viewsOf(value.views)
   return {
     name: value.name,
     title: text(value.title, 200) && value.title !== '' ? value.title : value.name,
@@ -413,19 +425,10 @@ function contentsOf(value: unknown): PluginContents | null {
     settings: Array.isArray(value.settings)
       ? (value.settings.filter(isRecord) as unknown as PluginContents['settings'])
       : [],
-    tools: Array.isArray(value.tools)
-      ? value.tools.filter(
-          (item): item is PluginTool =>
-            isRecord(item) &&
-            typeof item.name === 'string' &&
-            PLUGIN_TOOL_NAME.test(item.name) &&
-            text(item.description) &&
-            isRecord(item.inputSchema),
-        )
-      : [],
-    views: viewsOf(value.views),
+    tools,
+    views,
     actions: actionsOf(value.actions),
-    slots: slotsOf(value.slots, viewsOf(value.views)),
+    slots: slotsOf(value.slots, { views, tools: tools.map((tool) => tool.name), permissions }),
     ...refsOf(value, permissions),
     channels: channelsOf(value.channels),
     botChannels: botChannelsOf(value.botChannels, permissions),

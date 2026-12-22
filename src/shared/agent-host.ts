@@ -413,7 +413,11 @@ import type {
   WebLinkPreviewResult,
 } from './plugin-refs'
 import type { PluginReportCategory, PluginReportInput } from './plugin-recalls'
-import { PLUGIN_CLICK_METHODS, type PluginClickContract, type PluginUiEvent } from './plugin-slots'
+import {
+  PLUGIN_CLICK_METHODS,
+  type PluginClickContract,
+  type PluginUiEvent,
+} from './plugin-slot-content'
 import { PLUGIN_VIEW_METHODS } from './plugin-views'
 import type * as PluginViews from './plugin-views'
 import type {

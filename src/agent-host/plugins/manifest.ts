@@ -1152,7 +1152,8 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
   }
   if (toolList.length > 0 && script === null) throw badField(`${where}.script`)
   const actions = parseActions(raw.actions, `${where}.actions`, warnings)
-  const slots = parseSlots(raw.slots, `${where}.slots`, views, warnings)
+  const own = { views, tools: toolList.map((tool) => tool.name), permissions }
+  const slots = parseSlots(raw.slots, `${where}.slots`, own, warnings)
   if (slots.length > 0 && script === null) {
     throw refusal(t('plugins.slotsNeedScript', { entry: slots[0]!.id }))
   }

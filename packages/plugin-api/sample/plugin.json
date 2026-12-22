@@ -123,6 +123,49 @@
             "zh-CN": "发送这个网页"
           },
           "icon": "link"
+        },
+        {
+          "slot": "composer.action",
+          "id": "insert-digest",
+          "title": {
+            "en": "Insert the digest",
+            "zh-CN": "插入会话摘要"
+          },
+          "icon": "list"
+        },
+        {
+          "slot": "statusbar.item",
+          "id": "waiting",
+          "title": {
+            "en": "Waiting sessions",
+            "zh-CN": "等待中的会话"
+          },
+          "icon": "bell",
+          "view": "states"
+        },
+        {
+          "slot": "search.source",
+          "id": "find-state",
+          "title": {
+            "en": "Session states",
+            "zh-CN": "会话状态"
+          },
+          "icon": "list"
+        },
+        {
+          "slot": "export.format",
+          "id": "outline",
+          "title": {
+            "en": "Outline",
+            "zh-CN": "提纲"
+          },
+          "description": {
+            "en": "Only the headings",
+            "zh-CN": "只保留标题"
+          },
+          "when": {
+            "of": ["conversation"]
+          }
         }
       ]
     }

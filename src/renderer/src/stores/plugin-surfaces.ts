@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
-import type { PluginSlotDecl, PluginSlotId } from '@shared/plugin-slots'
+import { slotOffered, type PluginSlotDecl, type PluginSlotId } from '@shared/plugin-slots'
 import type { PluginActionDecl, PluginViewDecl } from '@shared/plugin-views'
 import {
   missingSettings,
@@ -45,6 +45,8 @@ export interface PluginSettingsSurface {
 export interface PluginSlotSource {
   decl: PluginSlotDecl
   plugin: PluginSurface
+  /** It shows only once the user puts it there. */
+  offered: boolean
 }
 
 interface HostSurfaces {
@@ -110,7 +112,9 @@ function slotsOf(
   const slots: HostSurfaces['slots'] = {}
   for (const plugin of surfaces) {
     const declared = plugins.find((item) => item.id === plugin.pluginId)?.contents.slots ?? []
-    for (const decl of declared) (slots[decl.slot] ??= []).push({ decl, plugin })
+    for (const decl of declared) {
+      ;(slots[decl.slot] ??= []).push({ decl, plugin, offered: slotOffered(decl, declared) })
+    }
   }
   return slots
 }

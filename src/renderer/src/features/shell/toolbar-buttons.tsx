@@ -9,7 +9,13 @@ import {
   ViewOffSlashIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { ToolbarItem, ToolbarSide } from '@shared/settings'
+import {
+  isKettuToolbarItem,
+  type KettuToolbarItem,
+  type ToolbarItem,
+  type ToolbarSide,
+} from '@shared/settings'
+
 import { toggleAlwaysOnTop } from '@renderer/app/always-on-top'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
@@ -30,9 +36,15 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { MenuGlyph } from '@renderer/features/shell/glyph'
 import { TITLE_BUTTON } from '@renderer/features/shell/title-button'
+import type { PluginEntry } from '@renderer/features/slots/entry'
+import { useActions } from '@renderer/features/slots/slot-actions'
+import { PluginHomeItem } from '@renderer/features/slots/slot-menu'
+import { SlotSpot } from '@renderer/features/slots/slot-spot'
+import { TOOLBAR_PLACE, useToolbarEntries } from '@renderer/features/slots/toolbar-slot'
 import { drawnKey } from '@renderer/features/theme-components/hooks'
 import {
   activityButtonTone,
@@ -68,6 +80,7 @@ import { actionMark, useWindowAction } from './window-actions'
 export function ToolbarButtonShell({
   item,
   side,
+  plugin,
   tooltip,
   tooltipClassName,
   tooltipDisabled,
@@ -77,6 +90,8 @@ export function ToolbarButtonShell({
 }: {
   item?: ToolbarItem
   side?: ToolbarSide
+  /** The plugin's entry, for a button of one. */
+  plugin?: PluginEntry
   tooltip: ReactNode
   tooltipClassName?: string
   tooltipDisabled?: boolean
@@ -88,7 +103,7 @@ export function ToolbarButtonShell({
   const { t } = useTranslation('shell')
   const [menuOpen, setMenuOpen] = useState(false)
   const [tipOpen, setTipOpen] = useState(false)
-  const itemName = item ? t(`toolbar.items.${item}`) : null
+  const itemName = plugin?.label ?? (isKettuToolbarItem(item) ? t(`toolbar.items.${item}`) : null)
 
   return (
     <ContextMenu open={menuOpen} onOpenChange={setMenuOpen}>
@@ -132,6 +147,7 @@ export function ToolbarButtonShell({
               <MenuGlyph icon={Settings02Icon} />
               {t('toolbar.customize')}
             </ContextMenuItem>
+            {plugin && <PluginHomeItem plugin={plugin.plugin} />}
           </>
         ) : (
           <ContextMenuItem onClick={() => customizeToolbar('toggle')}>
@@ -150,6 +166,7 @@ export function ToolbarItemButton({ item, side }: { item: ToolbarItem; side: Too
   if (item === 'search') return <SearchToolbarButton side={side} />
   if (item === 'activity') return <ActivityToolbarButton side={side} />
   if (item === 'terminal') return <TerminalToolbarButton side={side} />
+  if (!isKettuToolbarItem(item)) return <PluginToolbarButton item={item} side={side} />
   return <ActionToolbarButton item={item} side={side} />
 }
 
@@ -328,7 +345,7 @@ function ActionToolbarButton({
   item,
   side,
 }: {
-  item: Exclude<ToolbarItem, 'pin' | 'search' | 'activity' | 'terminal'>
+  item: Exclude<KettuToolbarItem, 'pin' | 'search' | 'activity' | 'terminal'>
   side: ToolbarSide
 }) {
   const { t } = useTranslation('shell')
@@ -368,6 +385,47 @@ function ActionToolbarButton({
   )
 }
 
+function PluginToolbarButton({ item, side }: { item: ToolbarItem; side: ToolbarSide }) {
+  const entry = useToolbarEntries().get(item)
+  const [action] = useActions(entry ? [entry] : NO_ENTRIES, TOOLBAR_PLACE)
+  const draw = useWindowAction()
+  if (!action) return null
+  const { label, plugin, icon, live, open } = action
+  const glyph = (size = 16) =>
+    live ? <Spinner className="size-4" /> : <Icon icon={icon} size={size} />
+  return (
+    <SlotSpot entry={action}>
+      <ToolbarButtonShell
+        item={item}
+        side={side}
+        plugin={action}
+        tooltip={
+          <span>
+            {label} <span className="opacity-60">{plugin.title}</span>
+          </span>
+        }
+        {...draw(
+          <button
+            type="button"
+            data-toolbar-item={item}
+            data-toolbar-side={side}
+            aria-label={label}
+            aria-busy={live || undefined}
+            onClick={open}
+            className={TITLE_BUTTON}
+          />,
+          { id: item, place: side, label },
+          glyph,
+        )}
+      >
+        {glyph()}
+      </ToolbarButtonShell>
+    </SlotSpot>
+  )
+}
+
+const NO_ENTRIES: readonly PluginEntry[] = []
+
 /**
  * Overflow menu button rendered at the start of the right toolbar group whenever one or more
  * optional buttons do not fit on one row. Carries Activity's status dot while Activity is folded.
@@ -384,6 +442,11 @@ function ToolbarMoreButtonMenu({ folded }: { folded: readonly ToolbarItem[] }) {
   const overrides = useShortcutOverrides()
   const counts = useActivityCounts()
   const terminalPanel = useFocusedTerminalPanel()
+  const entries = useToolbarEntries()
+  const added = useActions(
+    folded.flatMap((item) => entries.get(item) ?? []),
+    TOOLBAR_PLACE,
+  )
   const [menuOpen, setMenuOpen] = useState(false)
   const [tipOpen, setTipOpen] = useState(false)
 
@@ -469,6 +532,16 @@ function ToolbarMoreButtonMenu({ folded }: { folded: readonly ToolbarItem[] }) {
                     <span className="truncate">{activitySummary}</span>
                   </span>
                 )}
+              </DropdownMenuItem>
+            )
+          }
+          if (!isKettuToolbarItem(item)) {
+            const action = added.find(({ key }) => key === item)
+            if (!action) return null
+            return (
+              <DropdownMenuItem key={item} disabled={action.live} onClick={action.open}>
+                <MenuGlyph icon={action.icon} />
+                <span>{action.label}</span>
               </DropdownMenuItem>
             )
           }

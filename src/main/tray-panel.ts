@@ -97,6 +97,11 @@ export function openTrayTarget(target: OpenTarget): void {
     case 'page':
       sendCommand({ kind: PAGE_COMMANDS[target.page] })
       return
+    case 'plugin': {
+      const { entry, item } = target
+      sendCommand({ kind: 'open-plugin-line', entry, ...(item === undefined ? {} : { item }) })
+      return
+    }
     case 'session':
       sendCommand({
         kind: 'open-session',

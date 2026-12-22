@@ -70,6 +70,8 @@
     "exportConversation": "Export Conversation",
     "exportUsage": "Export Usage",
     "exportBot": "Export Bot",
+    "exportPlugin": "Export",
+    "exportRuns": "{{name}} would run as a program, so it was not saved",
     "chooseAgentFolder": "Choose Agent Folder",
     "chooseMcpbFile": "Choose MCP Bundle (.mcpb)",
     "chooseExtensionFile": "Choose Extension File (.zip, .json, .yaml, .mcpb)",

@@ -220,6 +220,7 @@ import {
   revealThemeFile,
 } from './theme-dialogs'
 import { exportConversationFile } from './conversation-export'
+import { exportPluginFile } from './plugin-export'
 import { exportUsageFile } from './usage-export'
 import { exportBotFile, saveBotWorkspaceFile } from './bot-export'
 import type { ThemeStore } from './themes'
@@ -1378,6 +1379,10 @@ export function registerIpcHandlers({
   )
 
   handle('dialog:export-bot', 2, ({ window }, name, zip) => exportBotFile(window, name, zip))
+
+  handle('dialog:export-file', 2, ({ window }, name, content) =>
+    exportPluginFile(window, name, content),
+  )
   handle('dialog:save-bot-file', 2, ({ window }, botId, relPath) =>
     saveBotWorkspaceFile(window, botId, relPath),
   )

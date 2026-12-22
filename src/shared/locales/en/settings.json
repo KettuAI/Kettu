@@ -770,6 +770,7 @@
       "keywords": "toolbar title bar buttons icons customize order left right show hide more",
       "move": "Move {{name}}",
       "restore": "Restore default",
+      "plugins": "Buttons from plugins",
       "items": {
         "toggle": "Sidebar",
         "history": "Back and Forward",

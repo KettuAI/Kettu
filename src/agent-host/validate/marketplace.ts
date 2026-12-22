@@ -51,10 +51,16 @@ import { PLUGIN_REF_ID } from '@shared/plugin-refs'
 import { PLUGIN_BLOCK_ID } from '@shared/plugin-page'
 import { parseTableAsks } from '../plugin-runtime/page-data'
 import {
-  PLUGIN_SLOT_ENTRY_ID,
-  PLUGIN_SLOT_LIMITS,
+  PLACED_SLOTS,
+  PLUGIN_CODE_CHARS,
+  PLUGIN_EXPORT_LIMITS,
+  PLUGIN_ITEM_LIMITS,
+  PLUGIN_SEARCH_LIMITS,
+  type PluginPlacedSlot,
   type PluginSlotSubject,
-} from '@shared/plugin-slots'
+  type PluginViewAbout,
+} from '@shared/plugin-slot-content'
+import { PLUGIN_SLOT_ENTRY_ID, PLUGIN_SLOT_LIMITS } from '@shared/plugin-slots'
 import {
   parseFormValues,
   parseParams as parseViewParams,
@@ -69,6 +75,7 @@ import {
   type Fields,
   time,
   optionalString,
+  relativePath,
   URL_CHARS,
   absolutePath,
 } from './fields'
@@ -257,9 +264,52 @@ export function pluginView(params: unknown): { pluginId: string; viewId: string 
 }
 
 /** The session in front, or the project of a new one, as a window says it. */
+function slotEntryId(o: Fields, key: string): string {
+  const id = string(o, key, 64)
+  if (!PLUGIN_SLOT_ENTRY_ID.test(id)) throw invalidParams(`${key} is not an id`)
+  return id
+}
+
+/** What a window says a view of a slot is shown for; the host reads the rest itself. */
+function viewAbout(value: unknown, platform: Platform): PluginViewAbout {
+  const o = fields(value)
+  const entry = slotEntryId(o, 'entry')
+  switch (o.kind) {
+    case 'card':
+      return { kind: 'card', entry }
+    case 'file': {
+      const sessionId = optionalString(o, 'sessionId', ID_CHARS)
+      return {
+        kind: 'file',
+        entry,
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: relativePath(o, 'path', platform),
+        ...(sessionId === undefined ? {} : { sessionId }),
+      }
+    }
+    case 'code':
+      return {
+        kind: 'code',
+        entry,
+        language: string(o, 'language', 64),
+        code: string(o, 'code', PLUGIN_CODE_CHARS),
+      }
+    case 'tool':
+      return {
+        kind: 'tool',
+        entry,
+        sessionId: string(o, 'sessionId', ID_CHARS),
+        callId: string(o, 'callId', ID_CHARS),
+      }
+    default:
+      throw invalidParams('about is not a card, a file, a code block or a tool call')
+  }
+}
+
 function viewPlace(o: Fields, platform: Platform): PluginViewPlace {
   const sessionId = optionalString(o, 'sessionId', ID_CHARS)
   return {
+    ...(o.about === undefined ? {} : { about: viewAbout(o.about, platform) }),
     ...(sessionId === undefined ? {} : { sessionId }),
     ...(o.projectPath === undefined
       ? {}
@@ -267,16 +317,34 @@ function viewPlace(o: Fields, platform: Platform): PluginViewPlace {
   }
 }
 
-/** What a click on a slot's action was on: a text, an artifact's id, or a web page's address. */
-function slotSubject(value: unknown): PluginSlotSubject {
+/** What a click on a slot's entry was on: what it holds, or only which one it was. */
+function slotSubject(value: unknown, platform: Platform): PluginSlotSubject {
   const o = fields(value)
   switch (o.kind) {
     case 'text': {
       const text = string(o, 'text', PLUGIN_SLOT_LIMITS.text)
       return { kind: 'text', text, ...(o.cut === true ? { cut: true } : {}) }
     }
+    case 'draft': {
+      const { text } = o
+      if (typeof text !== 'string' || text.length > PLUGIN_SLOT_LIMITS.text) {
+        throw invalidParams(`text must be text of at most ${PLUGIN_SLOT_LIMITS.text} characters`)
+      }
+      return { kind: 'draft', text, ...(o.cut === true ? { cut: true } : {}) }
+    }
     case 'artifact':
-      return { kind: 'artifact', id: string(o, 'id', 200) }
+    case 'session':
+      return { kind: o.kind, id: string(o, 'id', 200) }
+    case 'project':
+      return { kind: 'project', path: absolutePath(o, 'path', platform) }
+    case 'item': {
+      const id = optionalString(o, 'id', PLUGIN_ITEM_LIMITS.id)
+      return { kind: 'item', ...(id === undefined ? {} : { id }) }
+    }
+    case 'result':
+      return { kind: 'result', id: string(o, 'id', PLUGIN_VIEW_LIMITS.rowId) }
+    case 'window':
+      return { kind: 'window' }
     case 'page': {
       const address = string(o, 'url', PLUGIN_SLOT_LIMITS.url)
       const url = URL.canParse(address) ? new URL(address) : null
@@ -294,22 +362,57 @@ function slotSubject(value: unknown): PluginSlotSubject {
       }
     }
     default:
-      throw invalidParams('subject is not a text, an artifact or a page')
+      throw invalidParams('subject is not one a click can be on')
   }
 }
 
-export function pluginSlotRun(params: unknown): HostParams<'plugins.slotRun'> {
+/** A plugin's entry, and the session it shows in. */
+function slotEntry(params: unknown): { pluginId: string; entryId: string; sessionId?: string } {
   const o = fields(params)
-  const { pluginId } = installedPlugin(params)
-  const entryId = string(o, 'entryId', 64)
-  if (!PLUGIN_SLOT_ENTRY_ID.test(entryId)) throw invalidParams('entryId is not an id')
   const sessionId = optionalString(o, 'sessionId', 200)
   return {
-    pluginId,
-    entryId,
-    subject: slotSubject(o.subject),
+    ...installedPlugin(params),
+    entryId: slotEntryId(o, 'entryId'),
     ...(sessionId === undefined ? {} : { sessionId }),
   }
+}
+
+export function pluginSlotRun(params: unknown, platform: Platform): HostParams<'plugins.slotRun'> {
+  return { ...slotEntry(params), subject: slotSubject(fields(params).subject, platform) }
+}
+
+export function pluginSlotItems(params: unknown): HostParams<'plugins.slotItems'> {
+  const fresh = optionalFlag(fields(params), 'fresh')
+  return { ...slotEntry(params), ...(fresh === undefined ? {} : { fresh }) }
+}
+
+export function pluginsPlaced(params: unknown): HostParams<'plugins.placed'> {
+  const { slot } = fields(params)
+  if (!PLACED_SLOTS.includes(slot as PluginPlacedSlot)) {
+    throw invalidParams(`slot must be one of ${PLACED_SLOTS.join(', ')}`)
+  }
+  return { slot: slot as PluginPlacedSlot }
+}
+
+export function pluginSlotSearch(params: unknown): HostParams<'plugins.slotSearch'> {
+  const { pluginId, entryId } = slotEntry(params)
+  return { pluginId, entryId, query: string(fields(params), 'query', PLUGIN_SEARCH_LIMITS.query) }
+}
+
+export function pluginSlotExport(params: unknown): HostParams<'plugins.slotExport'> {
+  const o = fields(params)
+  const { pluginId, entryId } = slotEntry(params)
+  const { of, text } = o
+  if (of !== 'conversation' && of !== 'artifact') {
+    throw invalidParams('of must be conversation or artifact')
+  }
+  const most = PLUGIN_EXPORT_LIMITS.part * PLUGIN_EXPORT_LIMITS.parts
+  if (typeof text !== 'string' || text.length > most) {
+    throw invalidParams(`text must be text of at most ${most} characters`)
+  }
+  const type = optionalString(o, 'type', 64)
+  const title = typeof o.title === 'string' ? o.title.slice(0, PLUGIN_EXPORT_LIMITS.title) : ''
+  return { pluginId, entryId, of, title, ...(type === undefined ? {} : { type }), text }
 }
 
 /** A field a view's own rules read, whose reason is the request's. */

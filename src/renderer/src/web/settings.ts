@@ -36,6 +36,7 @@ import {
   type SettingsFile,
   type SettingsPatch,
 } from '@shared/settings'
+import { readPluginSlotChoices } from '@shared/plugin-slot-key'
 import { readTrayWidgets } from '@shared/tray-widgets'
 import { sanitizeShortcutOverrides, sanitizeToggleWindowShortcut } from '@shared/shortcuts'
 import type { LinkState } from '@shared/remote/link'
@@ -318,6 +319,7 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     projectSort: readProjectSortMode(next.appearance.projectSort),
     sidebarOrder: readSidebarOrder(next.appearance.sidebarOrder),
     sidebarHidden: readSidebarPages(next.appearance.sidebarHidden),
+    pluginSlots: readPluginSlotChoices(next.appearance.pluginSlots),
     ...toolbar,
     trayWidgets: readTrayWidgets(next.appearance.trayWidgets),
   }

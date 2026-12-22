@@ -741,6 +741,48 @@
         },
         "browser": {
           "action_other": "{{count}} 个浏览器操作"
+        },
+        "topbar": {
+          "action_other": "{{count}} 个工具栏按钮"
+        },
+        "statusbar": {
+          "item_other": "{{count}} 行输入框下方的状态"
+        },
+        "board": {
+          "status_other": "{{count}} 项看板状态"
+        },
+        "tray": {
+          "widget_other": "{{count}} 个菜单栏组件"
+        },
+        "island": {
+          "item_other": "{{count}} 行灵动岛内容"
+        },
+        "overview": {
+          "card_other": "{{count}} 张总览卡片"
+        },
+        "usage": {
+          "card_other": "{{count}} 张用量卡片"
+        },
+        "composer": {
+          "action_other": "{{count}} 个输入框操作"
+        },
+        "menu": {
+          "item_other": "{{count}} 个菜单项"
+        },
+        "thread": {
+          "tool-card_other": "{{count}} 张工具调用卡片"
+        },
+        "file": {
+          "preview_other": "{{count}} 种文件预览"
+        },
+        "code": {
+          "fence_other": "{{count}} 种代码块画法"
+        },
+        "export": {
+          "format_other": "{{count}} 种导出格式"
+        },
+        "search": {
+          "source_other": "{{count}} 个搜索来源"
         }
       },
       "slotNote": {
@@ -755,6 +797,48 @@
         },
         "browser": {
           "action": "点按时才拿到网页的地址和标题"
+        },
+        "topbar": {
+          "action": "你添加后才会显示"
+        },
+        "statusbar": {
+          "item": "由 Kettu 绘制，插件只提供文字"
+        },
+        "board": {
+          "status": "由 Kettu 绘制，插件只提供文字"
+        },
+        "tray": {
+          "widget": "你添加后才会显示"
+        },
+        "island": {
+          "item": "你打开后才会显示"
+        },
+        "overview": {
+          "card": "由 Kettu 绘制，插件只提供数据"
+        },
+        "usage": {
+          "card": "由 Kettu 绘制，插件只提供数据"
+        },
+        "composer": {
+          "action": "点按时才拿到你的草稿"
+        },
+        "menu": {
+          "item": "点按时才拿到菜单对应的内容"
+        },
+        "thread": {
+          "tool-card": "只用于它自己的工具"
+        },
+        "file": {
+          "preview": "你用它打开这类文件时，会拿到文件内容"
+        },
+        "code": {
+          "fence": "会拿到它绘制的代码块"
+        },
+        "export": {
+          "format": "会拿到你用这种格式导出的内容"
+        },
+        "search": {
+          "source": "会拿到你在搜索中输入的内容"
         }
       },
       "syncBackend": "云同步存储后端：{{title}}",
@@ -938,6 +1022,48 @@
         },
         "browser": {
           "action": "浏览器"
+        },
+        "topbar": {
+          "action": "工具栏"
+        },
+        "statusbar": {
+          "item": "输入框下方"
+        },
+        "board": {
+          "status": "看板"
+        },
+        "tray": {
+          "widget": "菜单栏面板"
+        },
+        "island": {
+          "item": "灵动岛"
+        },
+        "overview": {
+          "card": "总览"
+        },
+        "usage": {
+          "card": "用量"
+        },
+        "composer": {
+          "action": "输入框"
+        },
+        "menu": {
+          "item": "菜单"
+        },
+        "thread": {
+          "tool-card": "工具调用"
+        },
+        "file": {
+          "preview": "文件"
+        },
+        "code": {
+          "fence": "代码块"
+        },
+        "export": {
+          "format": "导出"
+        },
+        "search": {
+          "source": "搜索"
         }
       },
       "openPage": "打开",
@@ -965,7 +1091,9 @@
       "memory": "设置 › 记忆",
       "memoryProvider": "记忆提供方",
       "memoryProviderNote": "{{title}} · {{layers}}",
-      "openMemory": "打开记忆设置"
+      "openMemory": "打开记忆设置",
+      "switch": "显示“{{title}}”",
+      "macOnly": "仅 Mac 版"
     },
     "secret": {
       "set": "已设置",

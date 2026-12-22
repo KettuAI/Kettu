@@ -1288,6 +1288,7 @@ export class AgentHost {
   private readonly pluginViews = createPluginViews(() => this.pluginParts(), {
     client: this.readyPluginHost,
     images: { resolve: (raw, auth) => this.cardImages.resolve(raw, auth) },
+    inFolder: (folder, sessionId, read) => this.filesReadCall(folder, sessionId, read),
   })
   /** What plugins put into the interface, and the clicks they answer. */
   private readonly pluginInterface = new PluginInterface(() => this.pluginParts(), this.pluginViews)
@@ -5823,6 +5824,7 @@ export class AgentHost {
     if (setLocale(next.locale)) {
       this.broadcast({ type: 'environment.changed', info: this.env.info() })
       this.sessions.localeChanged()
+      this.pluginInterface.localeChanged()
       this.pluginEvent('app.locale', { locale: next.locale })
       this.pushPluginState()
     }
@@ -8216,8 +8218,7 @@ export class AgentHost {
       usage: this.usage,
       workflows: this.workflowLibrary,
       activity: this.pluginActivity,
-      userActions: this.pluginInterface.userActions,
-      badges: this.pluginInterface.badges,
+      ...this.pluginInterface.shown,
       trash: (paths) => this.trash(paths),
       tell: (pluginId, event, payload) => this.tellPlugin(pluginId, event, payload),
       send: (message) => this.options.send(message),
