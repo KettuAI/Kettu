@@ -70,11 +70,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   ALREADY_ANSWERED,
-  DEFAULT_ARCHIVED_LIST_LIMIT,
-  MAX_ARCHIVED_LIST_LIMIT,
   REMOVED_WHILE_STARTING,
   type AgentStatus,
-  type ArchivedSessionItem,
   type ArchivedSessionsPage,
   type ArchivedSessionsStats,
   type AttachmentBytes,
@@ -158,7 +155,7 @@ import {
   turnsFrom,
   usedAtEnd,
 } from '@shared/rewind'
-import { firstLine, OUTLINE_TEXT, outlineText } from '@shared/outline'
+import { firstLine } from '@shared/outline'
 import {
   evaluatePreSendAccountSwitch,
   selectLimitBackupAccount,
@@ -176,9 +173,8 @@ import {
   modelOptionForValue,
 } from '@shared/plan-limits'
 import { reachedLimit } from '@shared/session-groups'
-import { foldBulk, longEnough, queryWords } from '@shared/search-fold'
 import { mentionedSkills } from '@shared/slash'
-import { originLabel, type BrowserOriginAnswer, type BrowserOriginDecision } from '@shared/browser'
+import type { BrowserOriginAnswer, BrowserOriginDecision } from '@shared/browser'
 import { MAX_OUTSIDE_LISTED } from '@shared/workflow'
 import {
   isWorkflowStepSystemPromptTitle,
@@ -217,7 +213,6 @@ import {
   isBotPathEqualOrInside,
   isWorkingSessionStatus,
   resolveArchivedBotWorkRetentionDays,
-  shouldExcludeArchivedBotWorkFromSearch,
   type Bot,
   type BotGrantAsk,
   type BotGrantLevel,
@@ -274,13 +269,7 @@ import type { SshSessionMode } from './ssh/policy'
 import { SERVICE_NAME } from './service-name'
 import { sliceTextAsTaskLog } from './acp/agy-task-log'
 import { SSH_APPROVAL_WAIT_MS, type SshLeaseDurationMinutes } from '@shared/ssh-vault'
-import {
-  buildGenUiFallbackMarkdown,
-  formatGenUiActionNotice,
-  GENUI_FORMAT,
-  type GenUiState,
-  type GenUiSubmission,
-} from '@shared/genui'
+import type { GenUiState } from '@shared/genui'
 import type { DecisionAnswer, DecisionAnswerKind } from '@shared/decision'
 import type {
   DecisionCreateRequest,
@@ -306,8 +295,6 @@ import {
   trailingRetryableNotice,
   trailingSameErrorNotice,
   turnFailedNoticeState,
-  stripLegacyBotContext,
-  stripLegacyBotContextFromEntry,
   stripToolOutputMeta,
   threadEntries,
   threadFromSnapshot,
@@ -346,20 +333,14 @@ import {
   type CommandRun,
   type ContentRef,
   type SlashCommand,
-  type BrowserOriginEntry,
   type ControlAskEntry,
   type ControlNoteEntry,
-  type DeviceAccessEntry,
   type SurfaceAccessBrowserUpload,
-  type SurfaceAccessEntry,
-  type MarketPublishEntry,
   type MarketPublishOutcome,
   type SettingChangeItem,
-  type SettingsChangeEntry,
   type TaskDeliveryEntry,
   type RemoteDelegationEntry,
   type SettingsChangeOutcome,
-  type RoutineChangeEntry,
   type RoutineChangeOutcome,
   type McpChangeEntry,
   type McpChangeOutcome,
@@ -379,11 +360,8 @@ import {
   type BotReceiptJob,
   type BotHandoffEntry,
   type BotWorkRequestEntry,
-  type DecisionEntry,
   type FromKettuEvent,
   type GenUiEntry,
-  type ComputerAppEntry,
-  type ComputerSetupEntry,
   type FileAccessEntry,
   type ComputerUseView,
   type ProjectMcpDecision,
@@ -589,7 +567,6 @@ import { planRevision, reachesApprovedPlan, type PlanRevision } from './plan-rev
 import { watchSettings } from './prepared'
 import { hashPromptPrefixPayload, PromptPrefixStore } from './prompt-prefix-store'
 import { mapLimit } from './map-limit'
-import type { RequestsTarget } from './model-requests/reader'
 import type {
   ModelRequestRaw,
   ModelRequestsOverview,
@@ -705,9 +682,8 @@ import {
   type SessionsFile,
   type WorktreeRecord,
 } from './storage'
-import { SUMMARY_RETRY_MS, writeTitles } from './outline-titles'
+import { SUMMARY_RETRY_MS } from './outline-titles'
 import {
-  HiddenLightExecutionError,
   inspectLightAgent,
   runHiddenLightTask,
   type LightTarget,
@@ -754,31 +730,24 @@ import {
 } from './session-updates'
 import {
   changesStored,
-  imageBlobs,
   LEFT_KINDS,
   opensTurn,
-  PAGE_ENTRIES,
   PAGE_LIMIT,
-  pageStart,
   settled,
   splitLinks,
   storedBlobs,
   storedSession,
-  withImageBytes,
   type ImageMode,
-  type OutlineRow,
   type PageWindowOptions,
   type PositionedEntry,
   type StoredBlob,
   type StoredEntry,
   type StoredHistory,
-  type StoredOutline,
   type StoredSession,
   type StoredThread,
   type StoredWindow,
   type ThreadHead,
   type ThreadPage,
-  type ThreadPageWindow,
   type ThreadWrite,
   WINDOW_TURNS,
 } from './threads/model'
@@ -800,11 +769,7 @@ import {
   type TurnCostSample,
   type TurnUsage,
 } from '@shared/turn-usage'
-import {
-  evaluateArchivedBotWorkRetention,
-  isBotWorkSearchExcluded,
-  RETENTION_DAY_MS,
-} from './sessions/bot-work-retention'
+import { evaluateArchivedBotWorkRetention, RETENTION_DAY_MS } from './sessions/bot-work-retention'
 import { isUncontinuedOneOff, isWrittenMessage } from './sessions/one-off'
 import {
   idleArchiveHold,
@@ -813,7 +778,6 @@ import {
   type IdleArchiveHold,
 } from './sessions/idle-archive'
 import { originOf, originText, restoredOrigins, type StoredOrigin } from './threads/origins'
-import { markPageDigested } from './threads/digest'
 import { ThreadStoreError, type ThreadStore } from './threads/store'
 import type {
   AntigravitySessionUsageSnapshot,
@@ -869,13 +833,10 @@ import {
   WORKING_STATUSES,
   SESSION_LIST_TOMBSTONE_LIMIT,
   ANSWERS_KEPT,
-  ROUTINE_ATTENTION,
   BOT_ATTENTION,
   TRIM_BATCH,
   WHOLE_HOLD_MS,
   MAX_RETRY_MS,
-  SEARCH_SESSIONS,
-  FIND_MESSAGES,
   FOLLOW_MS,
   FOLLOW_UNFOCUSED_MS,
   CREATE_REQUEST_DEDUPE_MAX,
@@ -1038,7 +999,7 @@ import {
   queuedAttachments,
 } from './sessions/prompt-queue'
 import { planProgress } from './sessions/plan-progress'
-import { originKey, joinNeeds, sessionRole, kettuAhead, compacted } from './sessions/session-values'
+import { joinNeeds, sessionRole, kettuAhead, compacted } from './sessions/session-values'
 import { WorktreeWentOnError, BotReportStallError } from './sessions/turn-errors'
 import {
   canSend,
@@ -1056,6 +1017,11 @@ import { SessionTitles } from './sessions/session-titles'
 import { ProjectGate } from './sessions/project-gate'
 import { BotTargetCards } from './sessions/bot-target-cards'
 import { SessionWorktrees } from './sessions/session-worktrees'
+import { RequestCards } from './sessions/request-cards'
+import { GenUiCards } from './sessions/genui-cards'
+import { ThreadPages } from './sessions/thread-pages'
+import { ArchivedList } from './sessions/archived-list'
+import { CommandLists } from './sessions/command-lists'
 
 /** Input shared by `prepareBotMainSession` and `createBotMainSession`. */
 export interface BotMainSessionPrepareParams {
@@ -1168,8 +1134,6 @@ export class SessionManager {
   private readonly extensionWaits = new SessionEntryMap<(answer: ExtensionAnswer) => void>()
   /** Pending Bot create/update/delete confirmation cards, scoped by `(sessionId, entryId)`. */
   private readonly botWaits = new SessionEntryMap<(answer: BotAnswer) => void>()
-  /** 同会话并发 `sessions.outputs` 请求单飞去重表，避免短时间内重复穿透全表扫描。 */
-  private readonly outputsInFlight = new Map<string, Promise<SessionOutputs>>()
   /** 待决的 Bot 目标授权卡片等待者，按 `${sessionId}\n${entryId}` 索引避免跨会话冲突。 */
   private readonly botTargetWaits = new Map<string, BotTargetWait>()
   /** 已排期异步收敛僵尸 `bot_target_access` 卡片的会话集合，避免在 summary 热路径中同步重入。 */
@@ -1283,9 +1247,6 @@ export class SessionManager {
   private readonly unqueuedUndo = new Map<string, HeldUnqueuedPrompt>()
   /** Queued prompts temporarily held while being restored into a session's composer draft. */
   private readonly unqueuedEdits = new Map<string, Map<string, HeldUnqueuedPrompt>>()
-  /** Sessions whose outline titles are being written, and when the last failed for others. */
-  private readonly titling = new Set<string>()
-  private readonly summaryFailedAt = new Map<string, number>()
   /** In-flight manual AI title regenerations, coalesced per session id. */
   private readonly regeneratingTitles = new Map<
     string,
@@ -1458,8 +1419,28 @@ export class SessionManager {
   private readonly projectGate: ProjectGate
   private readonly botTargets: BotTargetCards
   private readonly worktrees: SessionWorktrees
+  private readonly requestCards: RequestCards
+  private readonly genUiCards: GenUiCards
+  private readonly threadPages: ThreadPages
+  private readonly archivedList: ArchivedList
+  private readonly commandLists: CommandLists
 
   constructor(private readonly deps: SessionManagerDeps) {
+    this.archivedList = new ArchivedList({
+      deps: this.deps,
+      records: this.records,
+      live: this.live,
+      missing: this.missing,
+      effectiveRecordTitle: (record, rawTitle) => this.effectiveRecordTitle(record, rawTitle),
+      children: (parentId) => this.children(parentId),
+      summary: (sessionId) => this.summary(sessionId),
+      findProjectByPath: (folderPath) => this.findProjectByPath(folderPath),
+      owningProjectOf: (record) => this.owningProjectOf(record),
+      isListedOrigin: (origin) => this.isListedOrigin(origin),
+      isNonEmptyBotMain: (record) => this.isNonEmptyBotMain(record),
+      isArchived: (record) => this.isArchived(record),
+      isScratchRecord: (record) => this.isScratchRecord(record),
+    })
     this.worktrees = new SessionWorktrees({
       deps: this.deps,
       records: this.records,
@@ -1532,6 +1513,74 @@ export class SessionManager {
     }
     this.timings = baseTimings
     this.now = deps.now ?? Date.now
+    this.commandLists = new CommandLists({
+      deps: this.deps,
+      live: this.live,
+      commandProbeCache: this.commandProbeCache,
+      commandProbes: this.commandProbes,
+      timings: this.timings,
+      now: this.now,
+      stopped: () => this.stopped,
+      closedView: (record) => this.closedView(record),
+      shouldIsolateOfficialClaude: (agentId) => this.shouldIsolateOfficialClaude(agentId),
+      shouldIsolateOfficialCodex: (agentId) => this.shouldIsolateOfficialCodex(agentId),
+      resolveInitialProvider: (agentId, explicit, options) =>
+        this.resolveInitialProvider(agentId, explicit, options),
+      cachedCommandsOf: (agentId, folderKey) => this.cachedCommandsOf(agentId, folderKey),
+      recordCachedCommands: (agentId, commands, folderKey, options) =>
+        this.recordCachedCommands(agentId, commands, folderKey, options),
+      withToolSkillsForRecord: (record, commands) => this.withToolSkillsForRecord(record, commands),
+      skillGenOf: (agentId) => this.skillGenOf(agentId),
+      removeUnlisted: (sessionId, runtime, acpSessionId) =>
+        this.removeUnlisted(sessionId, runtime, acpSessionId),
+    })
+    this.genUiCards = new GenUiCards({
+      deps: this.deps,
+      live: this.live,
+      genuiWaits: this.genuiWaits,
+      now: this.now,
+      recordOf: (sessionId) => this.recordOf(sessionId),
+      touch: (sessionId) => this.touch(sessionId),
+      updateBadge: () => this.updateBadge(),
+      emit: (live, patches, options) => this.emit(live, patches, options),
+      update: (live, changes) => this.update(live, changes),
+      nextId: (live, prefix) => this.nextId(live, prefix),
+      persist: (live) => this.persist(live),
+      revive: (sessionId) => this.revive(sessionId),
+      titleOf: (live) => this.titleOf(live),
+      queue: (...args) => this.queue(...args),
+      stopWaiting: (live) => this.stopWaiting(live),
+    })
+    this.requestCards = new RequestCards({
+      deps: this.deps,
+      records: this.records,
+      live: this.live,
+      originRequests: this.originRequests,
+      deviceWaits: this.deviceWaits,
+      surfaceWaits: this.surfaceWaits,
+      marketWaits: this.marketWaits,
+      marketAnswering: this.marketAnswering,
+      settingsWaits: this.settingsWaits,
+      routineWaits: this.routineWaits,
+      mcpWaits: this.mcpWaits,
+      extensionWaits: this.extensionWaits,
+      appRequests: this.appRequests,
+      setupRequests: this.setupRequests,
+      now: this.now,
+      recordOf: (sessionId) => this.recordOf(sessionId),
+      touch: (sessionId) => this.touch(sessionId),
+      updateBadge: () => this.updateBadge(),
+      emit: (live, patches, options) => this.emit(live, patches, options),
+      waitingCountOf: (live, now) => this.waitingCountOf(live, now),
+      controlNote: (sessionId, surface, note) => this.controlNote(sessionId, surface, note),
+      update: (live, changes) => this.update(live, changes),
+      nextId: (live, prefix) => this.nextId(live, prefix),
+      persist: (live) => this.persist(live),
+      inFrontForUnread: (sessionId, sender) => this.inFrontForUnread(sessionId, sender),
+      revive: (sessionId) => this.revive(sessionId),
+      titleOf: (live) => this.titleOf(live),
+      stopWaiting: (live) => this.stopWaiting(live),
+    })
     this.botTargets = new BotTargetCards({
       deps: this.deps,
       records: this.records,
@@ -1554,6 +1603,36 @@ export class SessionManager {
       persist: (live) => this.persist(live),
       titleOf: (live) => this.titleOf(live),
       stopWaiting: (live) => this.stopWaiting(live),
+    })
+    this.threadPages = new ThreadPages({
+      deps: this.deps,
+      records: this.records,
+      live: this.live,
+      missing: this.missing,
+      seqs: this.seqs,
+      now: this.now,
+      botTargets: this.botTargets,
+      recordOf: (sessionId) => this.recordOf(sessionId),
+      has: (sessionId) => this.has(sessionId),
+      summary: (sessionId) => this.summary(sessionId),
+      activeOriginEntryIds: (live, now) => this.activeOriginEntryIds(live, now),
+      botWorkVisibilityOf: (record) => this.botWorkVisibilityOf(record),
+      flushPatches: (live) => this.flushPatches(live),
+      flushed: (live) => this.flushed(live),
+      leftOut: (live) => this.leftOut(live),
+      readPage: (...args) => this.readPage(...args),
+      readThread: (record, window) => this.readThread(record, window),
+      hydratePage: (...args) => this.hydratePage(...args),
+      isCurrent: (record, head) => this.isCurrent(record, head),
+      refreshLocalizedOmpConfig: (live) => this.refreshLocalizedOmpConfig(live),
+      closedView: (record) => this.closedView(record),
+      saveIndex: (dirtyIds, options) => this.saveIndex(dirtyIds, options),
+      recordCachedCommands: (agentId, commands, folderKey, options) =>
+        this.recordCachedCommands(agentId, commands, folderKey, options),
+      storedBlob: (sessionId, hash) => this.storedBlob(sessionId, hash),
+      runLightTask: (...args) => this.runLightTask(...args),
+      isArchived: (record) => this.isArchived(record),
+      isProjectArchived: (record) => this.isProjectArchived(record),
     })
     this.titles = new SessionTitles({
       deps: this.deps,
@@ -2549,43 +2628,6 @@ export class SessionManager {
     )
   }
 
-  /** Counts non-subagent, non-prepared user sub-sessions archived under `rootId`. */
-  private countArchivedSubSessions(rootId: string): number {
-    const visited = new Set<string>([rootId])
-    const walk = (id: string): number => {
-      let total = 0
-      for (const child of this.children(id)) {
-        if (visited.has(child.id)) continue
-        visited.add(child.id)
-        if (this.live.get(child.id)?.prepared) continue
-        if (
-          child.origin === 'routine' ||
-          child.origin === 'task' ||
-          child.origin === 'bot_main' ||
-          child.origin === 'bot_work'
-        ) {
-          continue
-        }
-        if (child.origin === 'subagent') {
-          total += walk(child.id)
-        } else {
-          total += 1 + walk(child.id)
-        }
-      }
-      return total
-    }
-    return walk(rootId)
-  }
-
-  /** Whether a record's origin is eligible for Settings > Archived and archived search. */
-  private isArchivedListOrigin(record: SessionRecord): boolean {
-    if (record.origin === 'subagent' || record.origin === 'routine' || record.origin === 'task') {
-      return false
-    }
-    if (record.origin === 'bot_main') return this.isNonEmptyBotMain(record)
-    return true
-  }
-
   /**
    * Cursor-paginated archived session listing with filtering and full-corpus facet counts.
    * By default returns top-level archived entries and sub-sessions archived on their own while
@@ -2593,266 +2635,13 @@ export class SessionManager {
    * returns all searchable archived sessions including sub-sessions archived under an archived
    * parent (used by global Cmd+K search).
    */
-  listArchived(params: HostParams<'sessions.listArchived'> = {}): ArchivedSessionsPage {
-    const limit = Math.min(
-      MAX_ARCHIVED_LIST_LIMIT,
-      Math.max(1, params.limit ?? DEFAULT_ARCHIVED_LIST_LIMIT),
-    )
-    const includeDescendants = params.includeDescendants === true
-    const words = params.query ? queryWords(params.query) : []
-    const { platform } = this.deps
-    let projectFilterKey: string | null | undefined = undefined
-    if (params.projectPath === null) {
-      projectFilterKey = null
-    } else if (params.projectPath !== undefined) {
-      const owner = this.findProjectByPath(params.projectPath)
-      projectFilterKey = pathKey(owner?.path ?? params.projectPath, platform)
-    }
-
-    let cursorAt: number | null = null
-    let cursorId: string | null = null
-    if (params.cursor) {
-      const sep = params.cursor.indexOf(':')
-      if (sep > 0) {
-        const parsedAt = Number(params.cursor.slice(0, sep))
-        const parsedId = params.cursor.slice(sep + 1)
-        if (Number.isSafeInteger(parsedAt) && parsedAt >= 0 && parsedId.length > 0) {
-          cursorAt = parsedAt
-          cursorId = parsedId
-        }
-      }
-    }
-
-    interface Candidate {
-      record: SessionRecord
-      projectPath: string | null
-      projectKey: string | null
-      projectLabel: string
-      parentTitle: string | null
-      sortAt: number
-    }
-
-    const ids = new Set<string>([...this.records.keys(), ...this.live.keys()])
-    const candidates: Candidate[] = []
-    for (const id of ids) {
-      const live = this.live.get(id)
-      if (live?.prepared) continue
-      const record = live?.record ?? this.records.get(id)
-      if (!record || !this.isArchivedListOrigin(record)) continue
-      const parentRecord =
-        record.parentId !== null
-          ? (this.live.get(record.parentId)?.record ?? this.records.get(record.parentId))
-          : undefined
-      if (includeDescendants) {
-        if (this.missing.has(id) || !this.isArchived(record)) continue
-      } else {
-        if (record.archivedAt === undefined) continue
-        if (parentRecord && this.isArchived(parentRecord)) continue
-      }
-      const isProjectless = this.isScratchRecord(record) || record.origin === 'bot_main'
-      const owner = isProjectless ? undefined : this.owningProjectOf(record)
-      const resolvedProjectPath = isProjectless ? null : (owner?.path ?? record.projectPath)
-      const resolvedProjectKey =
-        resolvedProjectPath === null ? null : pathKey(resolvedProjectPath, platform)
-      const projectLabel = isProjectless
-        ? ''
-        : (owner?.name ?? path.basename(record.projectPath.replace(/[\\/]+$/, '')))
-      let parentTitle: string | null = null
-      if (parentRecord) {
-        const parentLive = this.live.get(parentRecord.id)
-        const rawTitle =
-          parentRecord.customTitle ??
-          this.effectiveRecordTitle(
-            parentRecord,
-            parentLive ? parentLive.thread.session.title : parentRecord.title,
-          )
-        parentTitle = rawTitle?.trim() || ''
-      }
-      const sortAt = includeDescendants
-        ? (live?.thread.session.updatedAt ?? record.updatedAt)
-        : (record.archivedAt ?? record.updatedAt)
-      candidates.push({
-        record,
-        projectPath: resolvedProjectPath,
-        projectKey: resolvedProjectKey,
-        projectLabel,
-        parentTitle,
-        sortAt,
-      })
-    }
-
-    const totalArchived = candidates.length
-    const matchesQuery = (candidate: Candidate): boolean => {
-      if (words.length === 0) return true
-      const { record } = candidate
-      const live = this.live.get(record.id)
-      const title =
-        record.customTitle ??
-        this.effectiveRecordTitle(record, live ? live.thread.session.title : record.title) ??
-        ''
-      const botText = record.bot
-        ? `${record.bot.botName ?? ''}\n${record.bot.botHandle ? `@${record.bot.botHandle}` : ''}`
-        : ''
-      const branch = record.worktree?.branch ?? record.branch ?? ''
-      const haystack = foldBulk(
-        `${title}\n${candidate.projectLabel}\n${branch}\n${candidate.parentTitle ?? ''}\n${record.description ?? ''}\n${botText}`,
-      )
-      return words.every((word) => haystack.includes(word))
-    }
-
-    const projectFacetCounts = new Map<
-      string | null,
-      { projectPath: string | null; count: number }
-    >()
-    const agentFacetCounts = new Map<AgentId, number>()
-    const matched: Candidate[] = []
-
-    for (const candidate of candidates) {
-      if (!matchesQuery(candidate)) continue
-      const matchesProject =
-        projectFilterKey === undefined
-          ? true
-          : projectFilterKey === null
-            ? candidate.projectKey === null
-            : candidate.projectKey === projectFilterKey
-      const matchesAgent =
-        params.agentId === undefined || candidate.record.agentId === params.agentId
-
-      if (matchesAgent) {
-        const bucketKey = candidate.projectKey
-        const existing = projectFacetCounts.get(bucketKey)
-        if (existing) existing.count += 1
-        else projectFacetCounts.set(bucketKey, { projectPath: candidate.projectPath, count: 1 })
-      }
-      if (matchesProject) {
-        agentFacetCounts.set(
-          candidate.record.agentId,
-          (agentFacetCounts.get(candidate.record.agentId) ?? 0) + 1,
-        )
-      }
-      if (matchesProject && matchesAgent) {
-        matched.push(candidate)
-      }
-    }
-
-    matched.sort((a, b) => {
-      if (b.sortAt !== a.sortAt) return b.sortAt - a.sortAt
-      return b.record.id > a.record.id ? 1 : b.record.id < a.record.id ? -1 : 0
-    })
-
-    const total = matched.length
-    const afterCursor =
-      cursorAt !== null && cursorId !== null
-        ? matched.filter(
-            (item) =>
-              item.sortAt < cursorAt! || (item.sortAt === cursorAt! && item.record.id < cursorId!),
-          )
-        : matched
-
-    const pageCandidates = afterCursor.slice(0, limit)
-    const hasMore = afterCursor.length > limit
-    const last = pageCandidates.at(-1)
-    const nextCursor = hasMore && last ? `${last.sortAt}:${last.record.id}` : null
-
-    const items: ArchivedSessionItem[] = pageCandidates.map((candidate) => ({
-      summary: this.summary(candidate.record.id),
-      parentTitle: candidate.parentTitle,
-      subSessionCount: this.countArchivedSubSessions(candidate.record.id),
-    }))
-
-    const projectFacets = [...projectFacetCounts.values()].sort((a, b) => {
-      if (b.count !== a.count) return b.count - a.count
-      if ((a.projectPath === null) !== (b.projectPath === null)) {
-        return a.projectPath === null ? 1 : -1
-      }
-      return (a.projectPath ?? '').localeCompare(b.projectPath ?? '')
-    })
-    const agentFacets = [...agentFacetCounts.entries()]
-      .map(([id, count]) => ({ agentId: id, count }))
-      .sort((a, b) => b.count - a.count || a.agentId.localeCompare(b.agentId))
-
-    return {
-      items,
-      nextCursor,
-      total,
-      totalArchived,
-      projectFacets,
-      agentFacets,
-    }
+  listArchived(params?: HostParams<'sessions.listArchived'>): ArchivedSessionsPage {
+    return this.archivedList.listArchived(params)
   }
 
   /** Lightweight host-wide aggregate stats over archived sessions for greeting and dialogs. */
   archivedStats(): ArchivedSessionsStats {
-    const ids = new Set<string>([...this.records.keys(), ...this.live.keys()])
-    let total = 0
-    let topLevel = 0
-    let lastUserStartedAt: number | null = null
-    const byProject: Record<string, number> = {}
-    const byProjectTopLevel: Record<string, number> = {}
-    const byBot: Record<string, { mainChats: number; workSessions: number }> = {}
-
-    for (const id of ids) {
-      const live = this.live.get(id)
-      if (live?.prepared) continue
-      const record = live?.record ?? this.records.get(id)
-      if (!record || !this.isListedOrigin(record.origin)) continue
-      if (!this.isArchived(record)) continue
-
-      total += 1
-      if (record.origin === 'user') {
-        if (lastUserStartedAt === null || record.createdAt > lastUserStartedAt) {
-          lastUserStartedAt = record.createdAt
-        }
-      }
-
-      const parentRecord =
-        record.parentId !== null
-          ? (this.live.get(record.parentId)?.record ?? this.records.get(record.parentId))
-          : undefined
-      if (
-        this.isArchivedListOrigin(record) &&
-        record.archivedAt !== undefined &&
-        !(parentRecord && this.isArchived(parentRecord))
-      ) {
-        topLevel += 1
-      }
-
-      if (!this.isScratchRecord(record) && record.origin !== 'subagent') {
-        const owner = this.owningProjectOf(record)
-        if (owner) {
-          byProject[owner.path] = (byProject[owner.path] ?? 0) + 1
-          if (record.origin !== 'bot_main') {
-            const parentOwner =
-              parentRecord && !this.isScratchRecord(parentRecord)
-                ? this.owningProjectOf(parentRecord)
-                : undefined
-            if (parentOwner?.path !== owner.path) {
-              byProjectTopLevel[owner.path] = (byProjectTopLevel[owner.path] ?? 0) + 1
-            }
-          }
-        }
-      }
-
-      const botId = record.bot?.botId
-      if (botId) {
-        if (record.origin === 'bot_main' && this.isNonEmptyBotMain(record)) {
-          const entry = (byBot[botId] ??= { mainChats: 0, workSessions: 0 })
-          entry.mainChats += 1
-        } else if (record.origin === 'bot_work') {
-          const entry = (byBot[botId] ??= { mainChats: 0, workSessions: 0 })
-          entry.workSessions += 1
-        }
-      }
-    }
-
-    return {
-      total,
-      topLevel,
-      lastUserStartedAt,
-      byProject,
-      byProjectTopLevel,
-      byBot,
-    }
+    return this.archivedList.archivedStats()
   }
 
   /**
@@ -4692,33 +4481,8 @@ export class SessionManager {
    * An agent's page wants to open a new origin, which waits for the user in the session's thread
    * and marks the session as waiting, as a permission request does.
    */
-  browserOriginAsked(sessionId: string, requestId: number, origin: string, owner = ''): void {
-    const live = this.live.get(sessionId)
-    const key = originKey(owner, requestId)
-    if (!live || this.originRequests.has(key)) return
-    const entry: BrowserOriginEntry = {
-      kind: 'browser_origin',
-      id: this.nextId(live),
-      requestId,
-      origin,
-      decision: null,
-      after: agentEntryBefore(live.thread),
-    }
-    live.origins.set(key, entry.id)
-    this.originRequests.set(key, { sessionId, entryId: entry.id, owner, requestId, answer: null })
-    this.emit(live, [{ op: 'entry.add', entry }])
-    const status = live.thread.session.status
-    if (status === 'running' || status === 'ready')
-      this.update(live, { status: 'awaiting_permission' })
-    this.touch(live.id)
-    this.updateBadge()
-    this.deps.events.attention(
-      live.id,
-      'permission',
-      this.titleOf(live),
-      t('attention.browserOrigin', { site: originLabel(origin) }),
-      { id: entry.id },
-    )
+  browserOriginAsked(sessionId: string, requestId: number, origin: string, owner?: string): void {
+    this.requestCards.browserOriginAsked(sessionId, requestId, origin, owner)
   }
 
   /**
@@ -4729,41 +4493,10 @@ export class SessionManager {
   browserOriginSettled(
     requestId: number,
     decision: BrowserOriginAnswer,
-    owner = '',
+    owner?: string,
     ownerDevice?: FromDevice,
   ): void {
-    const key = originKey(owner, requestId)
-    const waiting = this.originRequests.get(key)
-    if (!waiting) return
-    this.originRequests.delete(key)
-    const live = this.live.get(waiting.sessionId)
-    if (!live) return
-    live.origins.delete(key)
-    const device =
-      decision === 'timeout'
-        ? null
-        : waiting.answer?.decision === decision
-          ? waiting.answer.device
-          : (ownerDevice ?? null)
-    if (decision !== 'timeout') {
-      live.originsAnswered.set(waiting.entryId, device)
-      if (live.originsAnswered.size > ANSWERS_KEPT) {
-        live.originsAnswered.delete(live.originsAnswered.keys().next().value!)
-      }
-    }
-    const entry = live.thread.byId[waiting.entryId]
-    if (entry?.kind === 'browser_origin') {
-      this.emit(live, [
-        {
-          op: 'entry.update',
-          id: waiting.entryId,
-          changes: { decision, ...(device ? { device } : {}) },
-        },
-      ])
-    }
-    this.stopWaiting(live)
-    this.touch(live.id)
-    this.updateBadge()
+    this.requestCards.browserOriginSettled(requestId, decision, owner, ownerDevice)
   }
 
   /**
@@ -4776,42 +4509,7 @@ export class SessionManager {
     deviceName: string,
     waitMs: number,
   ): Promise<DeviceAccessAnswer> {
-    const live = this.live.get(sessionId)
-    if (!live) return Promise.resolve('timeout')
-    const entry: DeviceAccessEntry = {
-      kind: 'device_access',
-      id: this.nextId(live),
-      deviceId,
-      deviceName,
-      decision: null,
-      expiresAt: Date.now() + waitMs,
-      after: agentEntryBefore(live.thread),
-    }
-    const key = `device:${entry.id}`
-    live.origins.set(key, entry.id)
-    this.emit(live, [{ op: 'entry.add', entry }])
-    const status = live.thread.session.status
-    if (status === 'running' || status === 'ready')
-      this.update(live, { status: 'awaiting_permission' })
-    this.touch(live.id)
-    this.updateBadge()
-    this.deps.events.attention(
-      live.id,
-      'permission',
-      this.titleOf(live),
-      t('attention.deviceAccess', { device: deviceName }),
-      { id: entry.id },
-    )
-    return new Promise((resolve) => {
-      const timer = setTimeout(
-        () => this.settleDeviceAccess(sessionId, entry.id, 'timeout'),
-        waitMs,
-      )
-      this.deviceWaits.set(sessionId, entry.id, (answer) => {
-        clearTimeout(timer)
-        resolve(answer)
-      })
-    })
+    return this.requestCards.deviceAccessAsked(sessionId, deviceId, deviceName, waitMs)
   }
 
   /**
@@ -4830,58 +4528,7 @@ export class SessionManager {
     },
     waitMs: number,
   ): Promise<SurfaceAccessAnswer> {
-    const live = this.live.get(sessionId)
-    if (!live) return Promise.resolve('timeout')
-    const entry: SurfaceAccessEntry = {
-      kind: 'surface_access',
-      id: this.nextId(live),
-      surface: target.surface,
-      targetId: target.id,
-      targetName: target.name,
-      ...(ask.readOnly ? { readOnly: true as const } : {}),
-      ...(ask.passwords ? { passwords: true as const } : {}),
-      ...(ask.rename !== undefined ? { rename: ask.rename } : {}),
-      ...(ask.browserTarget ? { browserTarget: true as const } : {}),
-      ...(ask.browserUpload ? { browserUpload: ask.browserUpload } : {}),
-      decision: null,
-      expiresAt: Date.now() + waitMs,
-      after: agentEntryBefore(live.thread),
-    }
-    live.origins.set(`surface:${entry.id}`, entry.id)
-    this.emit(live, [{ op: 'entry.add', entry }])
-    const status = live.thread.session.status
-    if (status === 'running' || status === 'ready')
-      this.update(live, { status: 'awaiting_permission' })
-    this.touch(live.id)
-    this.updateBadge()
-    this.deps.events.attention(
-      live.id,
-      'permission',
-      this.titleOf(live),
-      target.surface === 'browser'
-        ? ask.browserUpload
-          ? t('attention.browserUploadAccess', {
-              site: target.name,
-              count: ask.browserUpload.files.length,
-            })
-          : ask.browserTarget
-            ? t('attention.browserTargetAccess', { target: target.name })
-            : t('attention.tabAccess', { tab: target.name })
-        : ask.rename !== undefined
-          ? t('attention.terminalRename', { terminal: target.name, name: ask.rename })
-          : t('attention.terminalAccess', { terminal: target.name }),
-      { id: entry.id },
-    )
-    return new Promise((resolve) => {
-      const timer = setTimeout(
-        () => this.settleSurfaceAccess(sessionId, entry.id, 'timeout'),
-        waitMs,
-      )
-      this.surfaceWaits.set(sessionId, entry.id, (answer) => {
-        clearTimeout(timer)
-        resolve(answer)
-      })
-    })
+    return this.requestCards.surfaceAccessAsked(sessionId, target, ask, waitMs)
   }
 
   /** A window's or a device's answer to a terminal card; the first one counts. */
@@ -4891,67 +4538,17 @@ export class SessionManager {
     decision: SurfaceAccessDecision,
     device?: FromDevice,
   ): void {
-    this.recordOf(sessionId)
-    const live = this.live.get(sessionId)
-    const entry = live?.thread.byId[entryId]
-    if (!live || entry?.kind !== 'surface_access')
-      throw notFound(t('session.waiting.terminal.gone'))
-    if (entry.decision !== null || !this.surfaceWaits.has(sessionId, entryId)) {
-      throw new HostError('not_found', t('session.waiting.terminal.answered'), {
-        reason: ALREADY_ANSWERED,
-        device: entry.device ?? null,
-      })
-    }
-    this.settleSurfaceAccess(sessionId, entryId, decision, device)
+    this.requestCards.answerSurfaceAccess(sessionId, entryId, decision, device)
   }
 
   /** Marks the cards that allowed the agent a terminal as taken back. */
   surfaceAccessRevoked(sessionId: string, targetId: string): void {
-    this.recordOf(sessionId)
-    const live = this.live.get(sessionId)
-    if (!live) return
-    const patches = threadEntries(live.thread)
-      .filter(
-        (entry) =>
-          entry.kind === 'surface_access' &&
-          entry.targetId === targetId &&
-          entry.decision === 'allow' &&
-          !entry.revoked,
-      )
-      .map((entry) => ({
-        op: 'entry.update' as const,
-        id: entry.id,
-        changes: { revoked: true as const },
-      }))
-    if (patches.length > 0) this.emit(live, patches)
+    this.requestCards.surfaceAccessRevoked(sessionId, targetId)
   }
 
   /** Full access let the agent use a terminal the user opened without asking: the thread says so. */
   surfaceUsed(sessionId: string, surface: ControlSurface, name: string): void {
-    this.controlNote(sessionId, surface, { event: 'used', name })
-  }
-
-  private settleSurfaceAccess(
-    sessionId: string,
-    entryId: string,
-    decision: SurfaceAccessAnswer,
-    device?: FromDevice,
-  ): void {
-    const resolve = this.surfaceWaits.take(sessionId, entryId)
-    const live = this.live.get(sessionId)
-    if (live) {
-      live.origins.delete(`surface:${entryId}`)
-      const entry = live.thread.byId[entryId]
-      if (entry?.kind === 'surface_access' && entry.decision === null) {
-        this.emit(live, [
-          { op: 'entry.update', id: entryId, changes: { decision, ...(device ? { device } : {}) } },
-        ])
-      }
-      this.stopWaiting(live)
-      this.touch(live.id)
-      this.updateBadge()
-    }
-    resolve?.(decision)
+    this.requestCards.surfaceUsed(sessionId, surface, name)
   }
 
   /** A window's or a device's answer to a device card; the first one counts. */
@@ -4961,61 +4558,12 @@ export class SessionManager {
     decision: DeviceAccessDecision,
     device?: FromDevice,
   ): void {
-    this.recordOf(sessionId)
-    const live = this.live.get(sessionId)
-    const entry = live?.thread.byId[entryId]
-    if (!live || entry?.kind !== 'device_access') throw notFound(t('session.waiting.device.gone'))
-    if (entry.decision !== null || !this.deviceWaits.has(sessionId, entryId)) {
-      throw new HostError('not_found', t('session.waiting.device.answered'), {
-        reason: ALREADY_ANSWERED,
-        device: entry.device ?? null,
-      })
-    }
-    this.settleDeviceAccess(sessionId, entryId, decision, device)
+    this.requestCards.answerDeviceAccess(sessionId, entryId, decision, device)
   }
 
   /** Marks the session's allow for a device as taken back on the cards that gave it. */
   deviceAccessRevoked(sessionId: string, deviceId: string): void {
-    this.recordOf(sessionId)
-    const live = this.live.get(sessionId)
-    if (!live) return
-    const patches = threadEntries(live.thread)
-      .filter(
-        (entry) =>
-          entry.kind === 'device_access' &&
-          entry.deviceId === deviceId &&
-          entry.decision === 'session' &&
-          !entry.revoked,
-      )
-      .map((entry) => ({
-        op: 'entry.update' as const,
-        id: entry.id,
-        changes: { revoked: true as const },
-      }))
-    if (patches.length > 0) this.emit(live, patches)
-  }
-
-  private settleDeviceAccess(
-    sessionId: string,
-    entryId: string,
-    decision: DeviceAccessAnswer,
-    device?: FromDevice,
-  ): void {
-    const resolve = this.deviceWaits.take(sessionId, entryId)
-    const live = this.live.get(sessionId)
-    if (live) {
-      live.origins.delete(`device:${entryId}`)
-      const entry = live.thread.byId[entryId]
-      if (entry?.kind === 'device_access' && entry.decision === null) {
-        this.emit(live, [
-          { op: 'entry.update', id: entryId, changes: { decision, ...(device ? { device } : {}) } },
-        ])
-      }
-      this.stopWaiting(live)
-      this.touch(live.id)
-      this.updateBadge()
-    }
-    resolve?.(decision)
+    this.requestCards.deviceAccessRevoked(sessionId, deviceId)
   }
 
   /**
@@ -5028,43 +4576,7 @@ export class SessionManager {
     ask: MarketAsk,
     waitMs: number,
   ): { entryId: string; answer: Promise<MarketAnswer> } | null {
-    const live = this.live.get(sessionId)
-    if (!live) return null
-    const entry: MarketPublishEntry = {
-      kind: 'market_publish',
-      id: this.nextId(live),
-      ...ask,
-      expiresAt: Date.now() + waitMs,
-      outcome: null,
-      after: agentEntryBefore(live.thread),
-    }
-    live.origins.set(`market:${entry.id}`, entry.id)
-    this.emit(live, [{ op: 'entry.add', entry }])
-    const status = live.thread.session.status
-    if (status === 'running' || status === 'ready')
-      this.update(live, { status: 'awaiting_permission' })
-    this.touch(live.id)
-    this.updateBadge()
-    this.deps.events.attention(
-      live.id,
-      'permission',
-      this.titleOf(live),
-      t(ask.action === 'unlist' ? 'attention.marketUnlist' : 'attention.marketPublish', {
-        name: ask.item.name,
-      }),
-      { id: entry.id },
-    )
-    const answer = new Promise<MarketAnswer>((resolve) => {
-      const timer = setTimeout(
-        () => this.settleMarket(sessionId, entry.id, { decision: 'expired' }),
-        waitMs,
-      )
-      this.marketWaits.set(sessionId, entry.id, (given) => {
-        clearTimeout(timer)
-        resolve(given)
-      })
-    })
-    return { entryId: entry.id, answer }
+    return this.requestCards.marketAsked(sessionId, ask, waitMs)
   }
 
   /**
@@ -5073,27 +4585,7 @@ export class SessionManager {
    * so it neither marks the session as waiting nor raises attention.
    */
   marketRecorded(sessionId: string, ask: MarketAsk): string | null {
-    const live = this.live.get(sessionId)
-    if (!live) return null
-    const entry: MarketPublishEntry = {
-      kind: 'market_publish',
-      id: this.nextId(live),
-      ...ask,
-      expiresAt: Date.now(),
-      auto: true,
-      outcome: {
-        kind:
-          ask.action === 'unlist'
-            ? 'unlisting'
-            : ask.action === 'delete'
-              ? 'deleting'
-              : 'publishing',
-      },
-      after: agentEntryBefore(live.thread),
-    }
-    this.emit(live, [{ op: 'entry.add', entry }])
-    this.touch(live.id)
-    return entry.id
+    return this.requestCards.marketRecorded(sessionId, ask)
   }
 
   /**
@@ -5101,7 +4593,7 @@ export class SessionManager {
    * publish sets the publisher name before anything else, and a name the service refuses keeps the
    * card waiting with the reason.
    */
-  async answerMarket(
+  answerMarket(
     sessionId: string,
     entryId: string,
     given: {
@@ -5114,93 +4606,12 @@ export class SessionManager {
     setPublisher: (handle: string) => Promise<void>,
     device?: FromDevice,
   ): Promise<void> {
-    this.recordOf(sessionId)
-    const live = this.live.get(sessionId)
-    const entry = live?.thread.byId[entryId]
-    if (!live || entry?.kind !== 'market_publish') throw notFound(t('session.waiting.market.gone'))
-    const answered = (): HostError =>
-      new HostError('not_found', t('session.waiting.market.answered'), {
-        reason: ALREADY_ANSWERED,
-        device: entry.device ?? null,
-      })
-    if (
-      entry.outcome !== null ||
-      !this.marketWaits.has(sessionId, entryId) ||
-      this.marketAnswering.has(sessionId, entryId)
-    )
-      throw answered()
-    if (given.decision === 'confirm' && entry.action === 'publish' && entry.publisher) {
-      if (!given.handle) throw invalidParams(t('session.publisherName'))
-      this.marketAnswering.set(sessionId, entryId, true)
-      try {
-        await setPublisher(given.handle)
-      } finally {
-        this.marketAnswering.delete(sessionId, entryId)
-      }
-      if (!this.marketWaits.has(sessionId, entryId)) throw answered()
-    }
-    const notes = given.notes === undefined ? entry.notes : given.notes.trim() || null
-    this.settleMarket(
-      sessionId,
-      entryId,
-      given.decision === 'later'
-        ? { decision: 'later' }
-        : {
-            decision: 'confirm',
-            visibility: given.visibility ?? null,
-            notes,
-            ...(given.listing ? { listing: given.listing } : {}),
-          },
-      device,
-    )
+    return this.requestCards.answerMarket(sessionId, entryId, given, setPublisher, device)
   }
 
   /** What became of a card the user answered: published, unlisted or refused. */
   marketSettled(sessionId: string, entryId: string, outcome: MarketPublishOutcome): void {
-    const live = this.live.get(sessionId)
-    if (live?.thread.byId[entryId]?.kind !== 'market_publish') return
-    this.emit(live, [{ op: 'entry.update', id: entryId, changes: { outcome } }])
-  }
-
-  private settleMarket(
-    sessionId: string,
-    entryId: string,
-    answer: MarketAnswer,
-    device?: FromDevice,
-  ): void {
-    const resolve = this.marketWaits.take(sessionId, entryId)
-    const live = this.live.get(sessionId)
-    if (live) {
-      live.origins.delete(`market:${entryId}`)
-      live.lateCards.delete(entryId)
-      const entry = live.thread.byId[entryId]
-      if (entry?.kind === 'market_publish' && entry.outcome === null) {
-        const outcome: MarketPublishOutcome =
-          answer.decision === 'confirm'
-            ? {
-                kind:
-                  entry.action === 'unlist'
-                    ? 'unlisting'
-                    : entry.action === 'delete'
-                      ? 'deleting'
-                      : 'publishing',
-              }
-            : { kind: answer.decision }
-        const changes = {
-          outcome,
-          ...(answer.decision === 'confirm' ? { notes: answer.notes } : {}),
-          ...(answer.decision === 'confirm' && answer.visibility
-            ? { visibility: answer.visibility }
-            : {}),
-          ...(device ? { device } : {}),
-        }
-        this.emit(live, [{ op: 'entry.update', id: entryId, changes }])
-      }
-      this.stopWaiting(live)
-      this.touch(live.id)
-      this.updateBadge()
-    }
-    resolve?.(answer)
+    this.requestCards.marketSettled(sessionId, entryId, outcome)
   }
 
   /**
@@ -5213,99 +4624,33 @@ export class SessionManager {
     ask: SettingsAsk,
     waitMs: number,
   ): { entryId: string; answer: Promise<SettingsAnswer> } | null {
-    const live = this.live.get(sessionId)
-    if (!live) return null
-    const entry: SettingsChangeEntry = {
-      kind: 'settings_change',
-      id: this.nextId(live),
-      items: ask.items,
-      asked: true,
-      expiresAt: Date.now() + waitMs,
-      outcome: null,
-      after: agentEntryBefore(live.thread),
-    }
-    live.origins.set(`settings:${entry.id}`, entry.id)
-    this.emit(live, [{ op: 'entry.add', entry }])
-    const status = live.thread.session.status
-    if (status === 'running' || status === 'ready')
-      this.update(live, { status: 'awaiting_permission' })
-    this.touch(live.id)
-    this.updateBadge()
-    this.deps.events.attention(
-      live.id,
-      'permission',
-      this.titleOf(live),
-      t('attention.settingsChange', { count: ask.items.length }),
-      { id: entry.id },
-    )
-    const answer = new Promise<SettingsAnswer>((resolve) => {
-      const timer = setTimeout(
-        () => this.settleSettings(sessionId, entry.id, { decision: 'expired' }),
-        waitMs,
-      )
-      this.settingsWaits.set(sessionId, entry.id, (given) => {
-        clearTimeout(timer)
-        resolve(given)
-      })
-    })
-    return { entryId: entry.id, answer }
+    return this.requestCards.settingsAsked(sessionId, ask, waitMs)
   }
 
   /** A non-sensitive setting change made without asking: only the line it leaves, with its undo. */
   settingsRecorded(sessionId: string, items: SettingChangeItem[]): string | null {
-    const live = this.live.get(sessionId)
-    if (!live) return null
-    const entry: SettingsChangeEntry = {
-      kind: 'settings_change',
-      id: this.nextId(live),
-      items,
-      asked: false,
-      expiresAt: null,
-      outcome: { kind: 'changed' },
-      after: agentEntryBefore(live.thread),
-    }
-    this.emit(live, [{ op: 'entry.add', entry }])
-    return entry.id
+    return this.requestCards.settingsRecorded(sessionId, items)
   }
 
   /**
    * A task this session's suggestion card started ended: what it delivered goes at the end of
    * the conversation, which is read back from storage if it is not open, without its agent.
    */
-  async taskDelivered(
+  taskDelivered(
     sessionId: string,
     delivery: Omit<TaskDeliveryEntry, 'kind' | 'id' | 'after'>,
   ): Promise<void> {
-    if (!this.records.has(sessionId)) return
-    const live = await this.revive(sessionId)
-    const entry: TaskDeliveryEntry = {
-      kind: 'task_delivery',
-      id: this.nextId(live),
-      ...delivery,
-      after: agentEntryBefore(live.thread),
-    }
-    this.emit(live, [{ op: 'entry.add', entry }])
-    if (!this.inFrontForUnread(live.id, live.sender)) live.unread = true
-    this.touch(live.id)
-    this.updateBadge()
+    return this.requestCards.taskDelivered(sessionId, delivery)
   }
 
   /** The delivery of a task in the conversation it started from, for Save and Publish. */
-  async taskDelivery(sessionId: string, taskId: string): Promise<TaskDeliveryEntry | null> {
-    if (!this.records.has(sessionId)) return null
-    const live = await this.revive(sessionId)
-    for (let i = live.thread.order.length - 1; i >= 0; i--) {
-      const entry = live.thread.byId[live.thread.order[i]!]
-      if (entry?.kind === 'task_delivery' && entry.taskId === taskId) return entry
-    }
-    return null
+  taskDelivery(sessionId: string, taskId: string): Promise<TaskDeliveryEntry | null> {
+    return this.requestCards.taskDelivery(sessionId, taskId)
   }
 
   /** The user asked the session's agent to publish the workflow a task delivered. */
   taskPublishAsked(sessionId: string, entryId: string): void {
-    const live = this.live.get(sessionId)
-    if (live?.thread.byId[entryId]?.kind !== 'task_delivery') return
-    this.emit(live, [{ op: 'entry.update', id: entryId, changes: { publishAsked: this.now() } }])
+    this.requestCards.taskPublishAsked(sessionId, entryId)
   }
 
   /** A window's or a device's answer to a settings card; the first one counts. */
@@ -5315,25 +4660,12 @@ export class SessionManager {
     decision: 'change' | 'keep',
     device?: FromDevice,
   ): void {
-    this.recordOf(sessionId)
-    const live = this.live.get(sessionId)
-    const entry = live?.thread.byId[entryId]
-    if (!live || entry?.kind !== 'settings_change')
-      throw notFound(t('session.waiting.settings.gone'))
-    if (entry.outcome !== null || !this.settingsWaits.has(sessionId, entryId)) {
-      throw new HostError('not_found', t('session.waiting.settings.answered'), {
-        reason: ALREADY_ANSWERED,
-        device: entry.device ?? null,
-      })
-    }
-    this.settleSettings(sessionId, entryId, { decision }, device)
+    this.requestCards.answerSettings(sessionId, entryId, decision, device)
   }
 
   /** What became of a change the user confirmed, or of one undone later. */
   settingsSettled(sessionId: string, entryId: string, outcome: SettingsChangeOutcome): void {
-    const live = this.live.get(sessionId)
-    if (live?.thread.byId[entryId]?.kind !== 'settings_change') return
-    this.emit(live, [{ op: 'entry.update', id: entryId, changes: { outcome } }])
+    this.requestCards.settingsSettled(sessionId, entryId, outcome)
   }
 
   /** Creates an inline GenUI card in the session thread; arms a wait when `blocking`. */
@@ -5342,32 +4674,7 @@ export class SessionManager {
     req: GenUiCreateRequest,
     waitMs: number,
   ): GenUiCreateResult | null {
-    const live = this.live.get(sessionId)
-    if (!live) return null
-    const entry: GenUiEntry = {
-      kind: 'genui',
-      id: this.nextId(live),
-      format: GENUI_FORMAT,
-      mode: req.mode,
-      title: req.title,
-      interaction: req.interaction,
-      status: req.interaction === 'blocking' ? 'waiting' : 'active',
-      ...(req.spec ? { spec: req.spec } : {}),
-      ...(req.html ? { html: req.html } : {}),
-      ...(req.height !== undefined ? { height: req.height } : {}),
-      state: { ...req.state },
-      initialState: { ...req.state },
-      fallbackMarkdown: req.fallbackMarkdown,
-      after: agentEntryBefore(live.thread),
-      at: this.now(),
-    }
-    this.emit(live, [{ op: 'entry.add', entry }])
-    if (req.interaction === 'blocking') {
-      const answer = this.armGenUiWait(live, entry.id, entry.title, waitMs)
-      return { entryId: entry.id, status: 'waiting', answer }
-    }
-    this.touch(live.id)
-    return { entryId: entry.id, status: 'active' }
+    return this.genUiCards.genuiCreated(sessionId, req, waitMs)
   }
 
   /** Updates an existing inline GenUI card in place (spec, state patch, title, or status). */
@@ -5377,86 +4684,16 @@ export class SessionManager {
     req: GenUiUpdateRequest,
     waitMs: number,
   ): GenUiUpdateResult | null {
-    const live = this.live.get(sessionId)
-    if (!live) return null
-    const entry = live.thread.byId[entryId]
-    if (entry?.kind !== 'genui') return null
-    const nextMode = req.mode ?? (req.html && !req.spec ? 'html' : entry.mode)
-    const nextTitle = req.title ?? entry.title
-    const nextSpec = req.spec ?? entry.spec
-    const nextHtml = req.html ?? entry.html
-    const nextHeight = req.height ?? entry.height
-    const nextState: GenUiState = req.patchState
-      ? { ...entry.state, ...req.patchState }
-      : entry.state
-    const nextInteraction = req.interaction ?? entry.interaction
-    const nextStatus =
-      req.status ??
-      (nextInteraction === 'blocking' && entry.status === 'active'
-        ? 'waiting'
-        : nextInteraction === 'passive' && entry.status === 'waiting'
-          ? 'active'
-          : entry.status)
-    const fallbackMarkdown =
-      req.fallbackMarkdown ??
-      buildGenUiFallbackMarkdown(nextTitle, nextSpec, nextState, entry.submission)
-
-    this.emit(live, [
-      {
-        op: 'entry.update',
-        id: entryId,
-        changes: {
-          mode: nextMode,
-          title: nextTitle,
-          interaction: nextInteraction,
-          status: nextStatus,
-          ...(nextSpec ? { spec: nextSpec } : {}),
-          ...(nextHtml ? { html: nextHtml } : {}),
-          ...(nextHeight !== undefined ? { height: nextHeight } : {}),
-          state: nextState,
-          fallbackMarkdown,
-        },
-      },
-    ])
-
-    let answer: Promise<GenUiAnswer> | undefined
-    if (nextStatus === 'waiting' && !this.genuiWaits.has(sessionId, entryId)) {
-      answer = this.armGenUiWait(live, entryId, nextTitle, waitMs)
-    } else if (nextStatus !== 'waiting' && this.genuiWaits.has(sessionId, entryId)) {
-      const resolve = this.genuiWaits.take(sessionId, entryId)
-      live.origins.delete(`genui:${entryId}`)
-      this.stopWaiting(live)
-      this.updateBadge()
-      resolve?.({ kind: 'dismissed' })
-    }
-    this.touch(live.id)
-    return {
-      entryId,
-      status: nextStatus,
-      state: nextState,
-      ...(answer ? { answer } : {}),
-    }
+    return this.genUiCards.genuiUpdated(sessionId, entryId, req, waitMs)
   }
 
   /** Persists local interactive state changes on an inline GenUI card without waking the agent. */
-  async saveGenUiState(sessionId: string, entryId: string, state: GenUiState): Promise<void> {
-    this.recordOf(sessionId)
-    const live = await this.revive(sessionId)
-    const entry = live.thread.byId[entryId]
-    if (entry?.kind !== 'genui') throw notFound(t('session.waiting.genui.gone'))
-    if (entry.status !== 'active' && entry.status !== 'waiting') return
-    const fallbackMarkdown = buildGenUiFallbackMarkdown(
-      entry.title,
-      entry.spec,
-      state,
-      entry.submission,
-    )
-    this.emit(live, [{ op: 'entry.update', id: entryId, changes: { state, fallbackMarkdown } }])
-    this.persist(live)
+  saveGenUiState(sessionId: string, entryId: string, state: GenUiState): Promise<void> {
+    return this.genUiCards.saveGenUiState(sessionId, entryId, state)
   }
 
   /** Handles a GenUI card submission: resolves blocking waits or starts a passive follow-up turn. */
-  async submitGenUi(
+  submitGenUi(
     params: {
       sessionId: string
       entryId: string
@@ -5469,211 +4706,26 @@ export class SessionManager {
     portId?: string,
     device?: FromDevice,
   ): Promise<void> {
-    this.recordOf(params.sessionId)
-    const live = await this.revive(params.sessionId)
-    const entry = live.thread.byId[params.entryId]
-    if (entry?.kind !== 'genui') throw notFound(t('session.waiting.genui.gone'))
-
-    const summary = params.summary?.trim() || params.label?.trim() || undefined
-    const submission: GenUiSubmission = {
-      action: params.action,
-      state: params.state,
-      ...(params.payload !== undefined ? { payload: params.payload } : {}),
-      ...(summary !== undefined ? { summary } : {}),
-      submittedAt: this.now(),
-    }
-
-    if (entry.status === 'waiting') {
-      if (!this.genuiWaits.has(params.sessionId, params.entryId)) {
-        throw new HostError('not_found', t('session.waiting.genui.answered'), {
-          reason: ALREADY_ANSWERED,
-          device: entry.device ?? null,
-        })
-      }
-      this.settleGenUi(params.sessionId, params.entryId, { kind: 'submitted', submission }, device)
-      return
-    }
-
-    if (entry.interaction === 'blocking') {
-      throw new HostError('not_found', t('session.waiting.genui.answered'), {
-        reason: ALREADY_ANSWERED,
-        device: entry.device ?? null,
-      })
-    }
-
-    const fallbackMarkdown = buildGenUiFallbackMarkdown(
-      entry.title,
-      entry.spec,
-      params.state,
-      submission,
-    )
-    this.emit(live, [
-      {
-        op: 'entry.update',
-        id: params.entryId,
-        changes: {
-          state: params.state,
-          status: 'submitted',
-          submission,
-          fallbackMarkdown,
-          ...(device ? { device } : {}),
-        },
-      },
-    ])
-    this.persist(live)
-    this.touch(live.id)
-
-    const notice = formatGenUiActionNotice({
-      entryId: entry.id,
-      title: entry.title,
-      action: params.action,
-      summary: summary ?? params.action,
-      state: params.state,
-      ...(params.payload !== undefined ? { payload: params.payload } : {}),
-    })
-    await this.queue(params.sessionId, [{ type: 'text', text: notice }], portId, device)
+    return this.genUiCards.submitGenUi(params, portId, device)
   }
 
   /** Dismisses a waiting or active GenUI card without submitting. */
-  async dismissGenUi(sessionId: string, entryId: string, device?: FromDevice): Promise<void> {
-    this.recordOf(sessionId)
-    const live = await this.revive(sessionId)
-    const entry = live.thread.byId[entryId]
-    if (entry?.kind !== 'genui') throw notFound(t('session.waiting.genui.gone'))
-    if (entry.status === 'waiting') {
-      this.settleGenUi(sessionId, entryId, { kind: 'dismissed' }, device)
-      return
-    }
-    if (entry.status === 'active') {
-      this.emit(live, [
-        {
-          op: 'entry.update',
-          id: entryId,
-          changes: { status: 'dismissed', ...(device ? { device } : {}) },
-        },
-      ])
-      this.persist(live)
-      this.touch(live.id)
-    }
+  dismissGenUi(sessionId: string, entryId: string, device?: FromDevice): Promise<void> {
+    return this.genUiCards.dismissGenUi(sessionId, entryId, device)
   }
 
   /** Reads a GenUI card and its session's project path for Artifact promotion, persisting optional latest state first. */
-  async genuiForPromote(
+  genuiForPromote(
     sessionId: string,
     entryId: string,
     state?: GenUiState,
   ): Promise<{ projectPath: string; entry: GenUiEntry }> {
-    const record = this.recordOf(sessionId)
-    const live = await this.revive(sessionId)
-    const entry = live.thread.byId[entryId]
-    if (entry?.kind !== 'genui') throw notFound(t('session.waiting.genui.gone'))
-    if (state !== undefined && (entry.status === 'active' || entry.status === 'waiting')) {
-      const fallbackMarkdown = buildGenUiFallbackMarkdown(
-        entry.title,
-        entry.spec,
-        state,
-        entry.submission,
-      )
-      this.emit(live, [{ op: 'entry.update', id: entryId, changes: { state, fallbackMarkdown } }])
-      this.persist(live)
-      const updated = live.thread.byId[entryId]
-      if (updated?.kind === 'genui') {
-        return { projectPath: record.projectPath, entry: updated }
-      }
-    }
-    return { projectPath: record.projectPath, entry }
+    return this.genUiCards.genuiForPromote(sessionId, entryId, state)
   }
 
   /** Records the Artifact id on a GenUI card after promoting it into the project's Artifacts. */
-  async genuiPromoted(sessionId: string, entryId: string, artifactId: string): Promise<void> {
-    this.recordOf(sessionId)
-    const live = await this.revive(sessionId)
-    const entry = live.thread.byId[entryId]
-    if (entry?.kind !== 'genui') return
-    this.emit(live, [{ op: 'entry.update', id: entryId, changes: { artifactId } }])
-    this.persist(live)
-    this.touch(live.id)
-  }
-
-  private armGenUiWait(
-    live: Live,
-    entryId: string,
-    title: string,
-    waitMs: number,
-  ): Promise<GenUiAnswer> {
-    live.origins.set(`genui:${entryId}`, entryId)
-    const status = live.thread.session.status
-    if (status === 'running' || status === 'ready') {
-      this.update(live, { status: 'awaiting_permission' })
-    }
-    this.touch(live.id)
-    this.updateBadge()
-    this.deps.events.attention(
-      live.id,
-      'permission',
-      this.titleOf(live),
-      t('attention.genui', { title }),
-      { id: entryId },
-    )
-    return new Promise<GenUiAnswer>((resolve) => {
-      const timer = setTimeout(
-        () => this.settleGenUi(live.id, entryId, { kind: 'expired' }),
-        waitMs,
-      )
-      this.genuiWaits.set(live.id, entryId, (given) => {
-        clearTimeout(timer)
-        resolve(given)
-      })
-    })
-  }
-
-  private settleGenUi(
-    sessionId: string,
-    entryId: string,
-    answer: GenUiAnswer,
-    device?: FromDevice,
-  ): void {
-    const resolve = this.genuiWaits.take(sessionId, entryId)
-    const live = this.live.get(sessionId)
-    if (live) {
-      live.origins.delete(`genui:${entryId}`)
-      const entry = live.thread.byId[entryId]
-      if (entry?.kind === 'genui' && entry.status === 'waiting') {
-        if (answer.kind === 'submitted') {
-          const fallbackMarkdown = buildGenUiFallbackMarkdown(
-            entry.title,
-            entry.spec,
-            answer.submission.state,
-            answer.submission,
-          )
-          this.emit(live, [
-            {
-              op: 'entry.update',
-              id: entryId,
-              changes: {
-                state: answer.submission.state,
-                status: 'submitted',
-                submission: answer.submission,
-                fallbackMarkdown,
-                ...(device ? { device } : {}),
-              },
-            },
-          ])
-        } else {
-          this.emit(live, [
-            {
-              op: 'entry.update',
-              id: entryId,
-              changes: { status: 'dismissed', ...(device ? { device } : {}) },
-            },
-          ])
-        }
-      }
-      this.stopWaiting(live)
-      this.touch(live.id)
-      this.updateBadge()
-    }
-    resolve?.(answer)
+  genuiPromoted(sessionId: string, entryId: string, artifactId: string): Promise<void> {
+    return this.genUiCards.genuiPromoted(sessionId, entryId, artifactId)
   }
 
   private settleBlockingGenUi(live: Live, options?: { notify?: boolean }): boolean {
@@ -5681,7 +4733,7 @@ export class SessionManager {
     for (const [requestId, entryId] of [...live.origins]) {
       if (!requestId.startsWith('genui:')) continue
       settled = true
-      this.settleGenUi(live.id, entryId, { kind: 'dismissed' })
+      this.genUiCards.settleGenUi(live.id, entryId, { kind: 'dismissed' })
     }
     if (settled && options?.notify !== false) this.persist(live)
     return settled
@@ -5800,46 +4852,7 @@ export class SessionManager {
     ask: McpAsk,
     waitMs: number,
   ): { entryId: string; answer: Promise<McpAnswer> } | null {
-    const live = this.live.get(sessionId)
-    if (!live) return null
-    const entry: McpChangeEntry = {
-      kind: 'mcp_change',
-      id: this.nextId(live),
-      ...ask,
-      restore: null,
-      expiresAt: Date.now() + waitMs,
-      outcome: null,
-      after: agentEntryBefore(live.thread),
-    }
-    live.origins.set(`mcp:${entry.id}`, entry.id)
-    this.emit(live, [{ op: 'entry.add', entry }])
-    const status = live.thread.session.status
-    if (status === 'running' || status === 'ready')
-      this.update(live, { status: 'awaiting_permission' })
-    this.touch(live.id)
-    this.updateBadge()
-    const titles = [...new Set(ask.items.map((item) => item.title))]
-    const body = ask.server
-      ? t('attention.mcpAdd', { name: ask.server.title })
-      : t(ask.items.every((item) => item.to) ? 'attention.mcpOn' : 'attention.mcpOff', {
-          name: listOf(titles),
-        })
-    if (live.record.origin === 'routine' && !live.routineTurnEnded) {
-      this.deps.routine?.current?.waiting(live.id, true, body)
-    } else {
-      this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
-    }
-    const answer = new Promise<McpAnswer>((resolve) => {
-      const timer = setTimeout(
-        () => this.settleMcp(sessionId, entry.id, { decision: 'expired' }),
-        waitMs,
-      )
-      this.mcpWaits.set(sessionId, entry.id, (given) => {
-        clearTimeout(timer)
-        resolve(given)
-      })
-    })
-    return { entryId: entry.id, answer }
+    return this.requestCards.mcpAsked(sessionId, ask, waitMs)
   }
 
   /** An MCP library switch made without asking: only the line it leaves, with its undo. */
@@ -5848,19 +4861,7 @@ export class SessionManager {
     ask: McpAsk,
     restore: NonNullable<McpChangeEntry['restore']>,
   ): string | null {
-    const live = this.live.get(sessionId)
-    if (!live) return null
-    const entry: McpChangeEntry = {
-      kind: 'mcp_change',
-      id: this.nextId(live),
-      ...ask,
-      restore: restore.length > 0 ? restore : null,
-      expiresAt: 0,
-      outcome: { kind: 'done' },
-      after: agentEntryBefore(live.thread),
-    }
-    this.emit(live, [{ op: 'entry.add', entry }])
-    return entry.id
+    return this.requestCards.mcpRecorded(sessionId, ask, restore)
   }
 
   /** A window's or a device's answer to an MCP library card; the first one counts. */
@@ -5870,17 +4871,7 @@ export class SessionManager {
     decision: 'confirm' | 'decline',
     device?: FromDevice,
   ): void {
-    this.recordOf(sessionId)
-    const live = this.live.get(sessionId)
-    const entry = live?.thread.byId[entryId]
-    if (!live || entry?.kind !== 'mcp_change') throw notFound(t('session.waiting.mcpChange.gone'))
-    if (entry.outcome !== null || !this.mcpWaits.has(sessionId, entryId)) {
-      throw new HostError('not_found', t('session.waiting.mcpChange.answered'), {
-        reason: ALREADY_ANSWERED,
-        device: entry.device ?? null,
-      })
-    }
-    this.settleMcp(sessionId, entryId, { decision }, device)
+    this.requestCards.answerMcp(sessionId, entryId, decision, device)
   }
 
   /** What became of an MCP library card the user approved, with what its switches did. */
@@ -5890,70 +4881,12 @@ export class SessionManager {
     outcome: McpChangeOutcome,
     restore?: McpChangeEntry['restore'],
   ): void {
-    const live = this.live.get(sessionId)
-    if (live?.thread.byId[entryId]?.kind !== 'mcp_change') return
-    this.emit(live, [
-      {
-        op: 'entry.update',
-        id: entryId,
-        changes: { outcome, ...(restore !== undefined ? { restore } : {}) },
-      },
-    ])
+    this.requestCards.mcpSettled(sessionId, entryId, outcome, restore)
   }
 
   /** A switch line's change, for its undo: what it did, once it was made and not undone. */
   mcpChange(sessionId: string, entryId: string): NonNullable<McpChangeEntry['restore']> {
-    this.recordOf(sessionId)
-    const entry = this.live.get(sessionId)?.thread.byId[entryId]
-    if (entry?.kind !== 'mcp_change') throw notFound(t('session.waiting.mcpChange.noChange'))
-    if (
-      entry.action !== 'switch' ||
-      entry.restore === null ||
-      entry.outcome?.kind !== 'done' ||
-      entry.outcome.undone ||
-      entry.outcome.stale
-    ) {
-      throw new HostError('conflict', t('session.waiting.mcpChange.noUndo'))
-    }
-    return entry.restore
-  }
-
-  private settleMcp(
-    sessionId: string,
-    entryId: string,
-    answer: McpAnswer,
-    device?: FromDevice,
-  ): void {
-    const resolve = this.mcpWaits.take(sessionId, entryId)
-    const live = this.live.get(sessionId)
-    if (live) {
-      live.origins.delete(`mcp:${entryId}`)
-      const entry = live.thread.byId[entryId]
-      if (entry?.kind === 'mcp_change' && entry.outcome === null) {
-        // Confirm is settled by what doing it gives; the card holds until then.
-        if (answer.decision !== 'confirm') {
-          const outcome: McpChangeOutcome = {
-            kind: answer.decision === 'decline' ? 'declined' : answer.decision,
-          }
-          this.emit(live, [
-            {
-              op: 'entry.update',
-              id: entryId,
-              changes: { outcome, ...(device ? { device } : {}) },
-            },
-          ])
-        } else if (device) {
-          this.emit(live, [{ op: 'entry.update', id: entryId, changes: { device } }])
-        }
-      }
-      this.stopWaiting(live)
-      if (live.record.origin === 'routine' && this.waitingCountOf(live) === 0) {
-        this.deps.routine?.current?.waiting(live.id, false)
-      }
-      this.touch(live.id)
-      this.updateBadge()
-    }
-    resolve?.(answer)
+    return this.requestCards.mcpChange(sessionId, entryId)
   }
 
   /**
@@ -5965,45 +4898,7 @@ export class SessionManager {
     ask: ExtensionAsk,
     waitMs: number,
   ): { entryId: string; answer: Promise<ExtensionAnswer> } | null {
-    const live = this.live.get(sessionId)
-    if (!live) return null
-    const entry: ExtensionChangeEntry = {
-      kind: 'extension_change',
-      id: this.nextId(live),
-      ...ask,
-      restore: null,
-      expiresAt: Date.now() + waitMs,
-      outcome: null,
-      after: agentEntryBefore(live.thread),
-    }
-    live.origins.set(`extension:${entry.id}`, entry.id)
-    this.emit(live, [{ op: 'entry.add', entry }])
-    const status = live.thread.session.status
-    if (status === 'running' || status === 'ready') {
-      this.update(live, { status: 'awaiting_permission' })
-    }
-    this.touch(live.id)
-    this.updateBadge()
-    const titles = [...new Set(ask.items.map((item) => item.title))]
-    const body = ask.install
-      ? t('attention.extensionInstall', { name: ask.install.title })
-      : t('attention.extensionSwitch', { name: listOf(titles) })
-    if (live.record.origin === 'routine' && !live.routineTurnEnded) {
-      this.deps.routine?.current?.waiting(live.id, true, body)
-    } else {
-      this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
-    }
-    const answer = new Promise<ExtensionAnswer>((resolve) => {
-      const timer = setTimeout(
-        () => this.settleExtension(sessionId, entry.id, { decision: 'expired' }),
-        waitMs,
-      )
-      this.extensionWaits.set(sessionId, entry.id, (given) => {
-        clearTimeout(timer)
-        resolve(given)
-      })
-    })
-    return { entryId: entry.id, answer }
+    return this.requestCards.extensionAsked(sessionId, ask, waitMs)
   }
 
   /** An extension install or switch applied directly without asking: inline receipt with Undo. */
@@ -6013,19 +4908,7 @@ export class SessionManager {
     outcome: ExtensionChangeOutcome,
     restore: NonNullable<ExtensionChangeEntry['restore']>,
   ): string | null {
-    const live = this.live.get(sessionId)
-    if (!live) return null
-    const entry: ExtensionChangeEntry = {
-      kind: 'extension_change',
-      id: this.nextId(live),
-      ...ask,
-      restore: restore.length > 0 ? restore : null,
-      expiresAt: 0,
-      outcome,
-      after: agentEntryBefore(live.thread),
-    }
-    this.emit(live, [{ op: 'entry.add', entry }])
-    return entry.id
+    return this.requestCards.extensionRecorded(sessionId, ask, outcome, restore)
   }
 
   /**
@@ -6033,26 +4916,7 @@ export class SessionManager {
    * the user: one line in the thread naming the version, with a link to the workflow's page.
    */
   workflowApproved(sessionId: string, workflow: ApprovedWorkflowNotice): string | null {
-    const live = this.live.get(sessionId)
-    if (!live) return null
-    const version = workflow.version ?? workflow.hash.slice(0, 8)
-    const id = this.nextId(live)
-    this.emit(live, [
-      {
-        op: 'entry.add',
-        entry: {
-          kind: 'notice',
-          id,
-          severity: 'info',
-          title: t('notice.workflowApproved.title', { name: workflow.name, version }),
-          description: t('notice.workflowApproved.description'),
-          cause: 'workflow_approved',
-          workflow: { ...workflow },
-          after: agentEntryBefore(live.thread),
-        },
-      },
-    ])
-    return id
+    return this.requestCards.workflowApproved(sessionId, workflow)
   }
 
   /** A window's or device's answer to a pending extension card; the first one counts. */
@@ -6062,19 +4926,7 @@ export class SessionManager {
     decision: 'confirm' | 'decline',
     device?: FromDevice,
   ): void {
-    this.recordOf(sessionId)
-    const live = this.live.get(sessionId)
-    const entry = live?.thread.byId[entryId]
-    if (!live || entry?.kind !== 'extension_change') {
-      throw notFound(t('session.waiting.extensionChange.gone'))
-    }
-    if (entry.outcome !== null || !this.extensionWaits.has(sessionId, entryId)) {
-      throw new HostError('not_found', t('session.waiting.extensionChange.answered'), {
-        reason: ALREADY_ANSWERED,
-        device: entry.device ?? null,
-      })
-    }
-    this.settleExtension(sessionId, entryId, { decision }, device)
+    this.requestCards.answerExtension(sessionId, entryId, decision, device)
   }
 
   /** Settles a confirmed extension card with its outcome, Undo snapshot, and optional updated preview. */
@@ -6085,19 +4937,7 @@ export class SessionManager {
     restore?: ExtensionChangeEntry['restore'],
     install?: ExtensionInstallPreview,
   ): void {
-    const live = this.live.get(sessionId)
-    if (live?.thread.byId[entryId]?.kind !== 'extension_change') return
-    this.emit(live, [
-      {
-        op: 'entry.update',
-        id: entryId,
-        changes: {
-          outcome,
-          ...(restore !== undefined ? { restore } : {}),
-          ...(install !== undefined ? { install } : {}),
-        },
-      },
-    ])
+    this.requestCards.extensionSettled(sessionId, entryId, outcome, restore, install)
   }
 
   /** Returns the Undo snapshot for a settled extension entry if it can still be undone. */
@@ -6105,103 +4945,12 @@ export class SessionManager {
     sessionId: string,
     entryId: string,
   ): NonNullable<ExtensionChangeEntry['restore']> {
-    this.recordOf(sessionId)
-    const entry = this.live.get(sessionId)?.thread.byId[entryId]
-    if (entry?.kind !== 'extension_change') {
-      throw notFound(t('session.waiting.extensionChange.noChange'))
-    }
-    if (
-      entry.restore === null ||
-      entry.outcome?.kind !== 'done' ||
-      entry.outcome.undone ||
-      entry.outcome.stale
-    ) {
-      throw new HostError('conflict', t('session.waiting.extensionChange.noUndo'))
-    }
-    return entry.restore
-  }
-
-  private settleExtension(
-    sessionId: string,
-    entryId: string,
-    answer: ExtensionAnswer,
-    device?: FromDevice,
-  ): void {
-    const resolve = this.extensionWaits.take(sessionId, entryId)
-    const live = this.live.get(sessionId)
-    if (live) {
-      live.origins.delete(`extension:${entryId}`)
-      const entry = live.thread.byId[entryId]
-      if (entry?.kind === 'extension_change' && entry.outcome === null) {
-        if (answer.decision !== 'confirm') {
-          const outcome: ExtensionChangeOutcome = {
-            kind: answer.decision === 'decline' ? 'declined' : answer.decision,
-          }
-          this.emit(live, [
-            {
-              op: 'entry.update',
-              id: entryId,
-              changes: { outcome, ...(device ? { device } : {}) },
-            },
-          ])
-        } else if (device) {
-          this.emit(live, [{ op: 'entry.update', id: entryId, changes: { device } }])
-        }
-      }
-      this.stopWaiting(live)
-      if (live.record.origin === 'routine' && this.waitingCountOf(live) === 0) {
-        this.deps.routine?.current?.waiting(live.id, false)
-      }
-      this.touch(live.id)
-      this.updateBadge()
-    }
-    resolve?.(answer)
+    return this.requestCards.extensionChange(sessionId, entryId)
   }
 
   /** A settings line's change, for its undo: the rows it set, once it was made and not undone. */
   settingsChange(sessionId: string, entryId: string): SettingChangeItem[] {
-    this.recordOf(sessionId)
-    const entry = this.live.get(sessionId)?.thread.byId[entryId]
-    if (entry?.kind !== 'settings_change') throw notFound(t('session.waiting.settings.noChange'))
-    if (entry.outcome?.kind !== 'changed' || entry.outcome.undone || entry.outcome.stale) {
-      throw new HostError('conflict', t('session.waiting.settings.noUndo'))
-    }
-    return entry.items
-  }
-
-  private settleSettings(
-    sessionId: string,
-    entryId: string,
-    answer: SettingsAnswer,
-    device?: FromDevice,
-  ): void {
-    const resolve = this.settingsWaits.take(sessionId, entryId)
-    const live = this.live.get(sessionId)
-    if (live) {
-      live.origins.delete(`settings:${entryId}`)
-      const entry = live.thread.byId[entryId]
-      if (entry?.kind === 'settings_change' && entry.outcome === null) {
-        // Change is settled by what applying it gives; the card holds until then.
-        if (answer.decision !== 'change') {
-          const outcome: SettingsChangeOutcome = {
-            kind: answer.decision === 'keep' ? 'declined' : answer.decision,
-          }
-          this.emit(live, [
-            {
-              op: 'entry.update',
-              id: entryId,
-              changes: { outcome, ...(device ? { device } : {}) },
-            },
-          ])
-        } else if (device) {
-          this.emit(live, [{ op: 'entry.update', id: entryId, changes: { device } }])
-        }
-      }
-      this.stopWaiting(live)
-      this.touch(live.id)
-      this.updateBadge()
-    }
-    resolve?.(answer)
+    return this.requestCards.settingsChange(sessionId, entryId)
   }
 
   /**
@@ -6214,40 +4963,7 @@ export class SessionManager {
     ask: RoutineAsk,
     waitMs: number,
   ): { entryId: string; answer: Promise<RoutineAnswer> } | null {
-    const live = this.live.get(sessionId)
-    if (!live) return null
-    const entry: RoutineChangeEntry = {
-      kind: 'routine_change',
-      id: this.nextId(live),
-      ...ask,
-      expiresAt: Date.now() + waitMs,
-      outcome: null,
-      after: agentEntryBefore(live.thread),
-    }
-    live.origins.set(`routine:${entry.id}`, entry.id)
-    this.emit(live, [{ op: 'entry.add', entry }])
-    const status = live.thread.session.status
-    if (status === 'running' || status === 'ready')
-      this.update(live, { status: 'awaiting_permission' })
-    this.touch(live.id)
-    this.updateBadge()
-    const body = t(ROUTINE_ATTENTION[ask.action], { name: ask.routine.name })
-    if (live.record.origin === 'routine' && !live.routineTurnEnded) {
-      this.deps.routine?.current?.waiting(live.id, true, body)
-    } else {
-      this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
-    }
-    const answer = new Promise<RoutineAnswer>((resolve) => {
-      const timer = setTimeout(
-        () => this.settleRoutine(sessionId, entry.id, { decision: 'expired' }),
-        waitMs,
-      )
-      this.routineWaits.set(sessionId, entry.id, (given) => {
-        clearTimeout(timer)
-        resolve(given)
-      })
-    })
-    return { entryId: entry.id, answer }
+    return this.requestCards.routineAsked(sessionId, ask, waitMs)
   }
 
   /** A window's or a device's answer to a Routine card; the first one counts. */
@@ -6257,80 +4973,17 @@ export class SessionManager {
     decision: 'confirm' | 'decline',
     device?: FromDevice,
   ): void {
-    this.recordOf(sessionId)
-    const live = this.live.get(sessionId)
-    const entry = live?.thread.byId[entryId]
-    if (!live || entry?.kind !== 'routine_change') throw notFound(t('session.waiting.routine.gone'))
-    if (entry.outcome !== null || !this.routineWaits.has(sessionId, entryId)) {
-      throw new HostError('not_found', t('session.waiting.routine.answered'), {
-        reason: ALREADY_ANSWERED,
-        device: entry.device ?? null,
-      })
-    }
-    this.settleRoutine(sessionId, entryId, { decision }, device)
+    this.requestCards.answerRoutine(sessionId, entryId, decision, device)
   }
 
   /** Records an immediately-applied Routine action in the thread without a confirmation wait. */
   routineApplied(sessionId: string, ask: RoutineAsk, outcome: RoutineChangeOutcome): string | null {
-    const live = this.live.get(sessionId)
-    if (!live) return null
-    const entry: RoutineChangeEntry = {
-      kind: 'routine_change',
-      id: this.nextId(live),
-      ...ask,
-      expiresAt: this.now(),
-      outcome,
-      after: agentEntryBefore(live.thread),
-    }
-    this.emit(live, [{ op: 'entry.add', entry }])
-    this.touch(live.id)
-    if (live.saved) this.persist(live)
-    return entry.id
+    return this.requestCards.routineApplied(sessionId, ask, outcome)
   }
 
   /** What became of a Routine card the user approved. */
   routineSettled(sessionId: string, entryId: string, outcome: RoutineChangeOutcome): void {
-    const live = this.live.get(sessionId)
-    if (live?.thread.byId[entryId]?.kind !== 'routine_change') return
-    this.emit(live, [{ op: 'entry.update', id: entryId, changes: { outcome } }])
-  }
-
-  private settleRoutine(
-    sessionId: string,
-    entryId: string,
-    answer: RoutineAnswer,
-    device?: FromDevice,
-  ): void {
-    const resolve = this.routineWaits.take(sessionId, entryId)
-    const live = this.live.get(sessionId)
-    if (live) {
-      live.origins.delete(`routine:${entryId}`)
-      const entry = live.thread.byId[entryId]
-      if (entry?.kind === 'routine_change' && entry.outcome === null) {
-        // Confirm is settled by what doing it gives; the card holds until then.
-        if (answer.decision !== 'confirm') {
-          const outcome: RoutineChangeOutcome = {
-            kind: answer.decision === 'decline' ? 'declined' : answer.decision,
-          }
-          this.emit(live, [
-            {
-              op: 'entry.update',
-              id: entryId,
-              changes: { outcome, ...(device ? { device } : {}) },
-            },
-          ])
-        } else if (device) {
-          this.emit(live, [{ op: 'entry.update', id: entryId, changes: { device } }])
-        }
-      }
-      this.stopWaiting(live)
-      if (live.record.origin === 'routine' && this.waitingCountOf(live) === 0) {
-        this.deps.routine?.current?.waiting(live.id, false)
-      }
-      this.touch(live.id)
-      this.updateBadge()
-    }
-    resolve?.(answer)
+    this.requestCards.routineSettled(sessionId, entryId, outcome)
   }
 
   /** Prompts a mandatory confirmation card for Bot create/update/delete/role edits in all modes. */
@@ -6531,26 +5184,6 @@ export class SessionManager {
       live.fileAccessRequests.size +
       (live.ask ? 1 : 0)
     )
-  }
-
-  /** 按线程顺序返回当前真正在等待用户处理的条目列表，与 `waitingCountOf` 口径一致。 */
-  private waitingEntriesOf(live: Live, now = this.now()): ThreadEntry[] {
-    const ids = new Set([
-      ...[...live.permissions.values()].map(({ toolEntryId }) => toolEntryId),
-      ...[...live.workRequests.values()].map(({ entryId }) => entryId),
-      ...this.activeOriginEntryIds(live, now),
-      ...live.apps.values(),
-      ...live.setups.values(),
-      ...live.fileAccessRequests.values(),
-      ...(live.ask ? [live.ask.entryId] : []),
-    ])
-    const at = (id: string): number => live.positions.get(id) ?? Number.MAX_SAFE_INTEGER
-    return [...ids]
-      .sort((a, b) => at(a) - at(b))
-      .flatMap((id) => {
-        const entry = live.thread.byId[id]
-        return entry ? [entry] : []
-      })
   }
 
   /** 当前等待用户直接就地处理的非工具请求数（扣除由 Bot 接管/上报的 `live.permissions` 与镜像到主对话的 Computer Use 卡片）。 */
@@ -9469,7 +8102,7 @@ export class SessionManager {
   detachSession(sessionId: string): boolean {
     const record = this.records.get(sessionId)
     if (!record || record.origin !== 'bot_work') return false
-    const wasSearchExcluded = this.isSearchIndexExcluded(record)
+    const wasSearchExcluded = this.threadPages.isSearchIndexExcluded(record)
     record.origin = 'user'
     delete record.bot
     delete record.botDelivery
@@ -9498,7 +8131,7 @@ export class SessionManager {
     this.saveIndex(record.id)
     if (wasSearchExcluded) {
       const reIncludedIds = [record, ...this.descendants(record.id)]
-        .filter((item) => !this.isSearchIndexExcluded(item))
+        .filter((item) => !this.threadPages.isSearchIndexExcluded(item))
         .map((item) => item.id)
       if (reIncludedIds.length > 0) {
         this.deps.threads?.includeSearchSessions?.(reIncludedIds)?.catch((error: unknown) => {
@@ -9945,133 +8578,32 @@ export class SessionManager {
    * its thread and marks the session as waiting, as a permission request does.
    */
   computerAppAsked(sessionId: string, requestId: number, app: ComputerApp): void {
-    const live = this.live.get(sessionId)
-    if (!live || this.appRequests.has(requestId)) return
-    const entry: ComputerAppEntry = {
-      kind: 'computer_app',
-      id: this.nextId(live),
-      requestId,
-      appId: app.id,
-      appName: app.name,
-      decision: null,
-      after: agentEntryBefore(live.thread),
-    }
-    live.apps.set(requestId, entry.id)
-    this.appRequests.set(requestId, { sessionId, entryId: entry.id, answer: null })
-    this.emit(live, [{ op: 'entry.add', entry }])
-    const status = live.thread.session.status
-    if (status === 'running' || status === 'ready')
-      this.update(live, { status: 'awaiting_permission' })
-    this.touch(live.id)
-    this.updateBadge()
-    if (
-      live.record.origin === 'bot_work' &&
-      live.record.bot &&
-      this.deps.botWorkComputerAppRequested
-    ) {
-      this.deps.botWorkComputerAppRequested({
-        workSessionId: live.id,
-        workSessionTitle: this.titleOf(live),
-        botId: live.record.bot.botId,
-        requestId,
-        app,
-      })
-      return
-    }
-    this.deps.events.attention(
-      live.id,
-      'permission',
-      this.titleOf(live),
-      t('attention.computerApp', { app: app.name }),
-      { id: entry.id },
-    )
+    this.requestCards.computerAppAsked(sessionId, requestId, app)
   }
 
   /**
    * Mirrors a pending local `bot_work` Computer Use app approval card into the Bot's main
    * conversation so the user can approve/deny it directly and wake the work session.
    */
-  async mirrorComputerAppToBotMain(
+  mirrorComputerAppToBotMain(
     mainSessionId: string,
     requestId: number,
     app: ComputerApp,
     workSessionId: string,
     workSessionTitle: string,
   ): Promise<string | null> {
-    const waiting = this.appRequests.get(requestId)
-    if (!waiting || waiting.mirrored || !this.records.has(mainSessionId)) return null
-    const mainLive = await this.revive(mainSessionId)
-    if (this.appRequests.get(requestId) !== waiting || waiting.mirrored) return null
-    const entry: ComputerAppEntry = {
-      kind: 'computer_app',
-      id: this.nextId(mainLive),
+    return this.requestCards.mirrorComputerAppToBotMain(
+      mainSessionId,
       requestId,
-      appId: app.id,
-      appName: app.name,
-      decision: null,
+      app,
       workSessionId,
       workSessionTitle,
-      after: agentEntryBefore(mainLive.thread),
-    }
-    mainLive.apps.set(requestId, entry.id)
-    waiting.mirrored = { sessionId: mainSessionId, entryId: entry.id }
-    this.emit(mainLive, [{ op: 'entry.add', entry }])
-    const status = mainLive.thread.session.status
-    if (status === 'running' || status === 'ready') {
-      this.update(mainLive, { status: 'awaiting_permission' })
-    }
-    this.touch(mainLive.id)
-    this.persist(mainLive)
-    if (this.live.has(workSessionId)) this.touch(workSessionId)
-    this.updateBadge()
-    this.deps.events.attention(
-      mainLive.id,
-      'permission',
-      this.titleOf(mainLive),
-      t('attention.computerApp', { app: app.name }),
-      { id: entry.id },
     )
-    return entry.id
   }
 
   /** The wait ended, so the card takes the answer, labelled with the device that gave it. */
   computerAppSettled(requestId: number, decision: ComputerAppAnswer): void {
-    const waiting = this.appRequests.get(requestId)
-    if (!waiting) return
-    this.appRequests.delete(requestId)
-    const device =
-      decision !== 'timeout' && waiting.answer?.decision === decision ? waiting.answer.device : null
-    const settleOn = (targetSessionId: string, targetEntryId: string) => {
-      const live = this.live.get(targetSessionId)
-      if (!live) return
-      live.apps.delete(requestId)
-      if (decision !== 'timeout') {
-        live.appsAnswered.set(targetEntryId, device)
-        if (live.appsAnswered.size > ANSWERS_KEPT) {
-          live.appsAnswered.delete(live.appsAnswered.keys().next().value!)
-        }
-      }
-      const entry = live.thread.byId[targetEntryId]
-      if (entry?.kind === 'computer_app') {
-        this.emit(live, [
-          {
-            op: 'entry.update',
-            id: targetEntryId,
-            changes: { decision, ...(device ? { device } : {}) },
-          },
-        ])
-      }
-      this.stopWaiting(live)
-      this.touch(live.id)
-    }
-    settleOn(waiting.sessionId, waiting.entryId)
-    if (waiting.mirrored) {
-      settleOn(waiting.mirrored.sessionId, waiting.mirrored.entryId)
-    }
-    this.updateBadge()
-    if (waiting.mirrored) {
-      this.deps.botWorkComputerRequestSettled?.(waiting.sessionId, `computer_app:${requestId}`)
-    }
+    this.requestCards.computerAppSettled(requestId, decision)
   }
 
   /**
@@ -10084,20 +8616,7 @@ export class SessionManager {
     decision: ComputerAppDecision,
     device?: FromDevice,
   ): number {
-    this.recordOf(sessionId)
-    const live = this.live.get(sessionId)
-    const requestId = live && [...live.apps].find(([, id]) => id === entryId)?.[0]
-    const waiting = requestId === undefined ? undefined : this.appRequests.get(requestId)
-    const first = waiting?.answer
-    if (live && (first || live.appsAnswered.has(entryId))) {
-      throw new HostError('not_found', t('session.waiting.app.answered'), {
-        reason: ALREADY_ANSWERED,
-        device: first ? first.device : (live.appsAnswered.get(entryId) ?? null),
-      })
-    }
-    if (!waiting || requestId === undefined) throw notFound(t('session.waiting.app.gone'))
-    waiting.answer = { decision, device: device ?? null }
-    return requestId
+    return this.requestCards.answerComputerApp(sessionId, entryId, decision, device)
   }
 
   /**
@@ -10105,95 +8624,27 @@ export class SessionManager {
    * and marks the session as waiting, as a permission request does.
    */
   computerSetupAsked(sessionId: string, requestId: number, steps: ComputerSetupStep[]): void {
-    const live = this.live.get(sessionId)
-    if (!live || this.setupRequests.has(requestId)) return
-    const entry: ComputerSetupEntry = {
-      kind: 'computer_setup',
-      id: this.nextId(live),
-      requestId,
-      steps,
-      done: [],
-      outcome: null,
-      after: agentEntryBefore(live.thread),
-    }
-    live.setups.set(requestId, entry.id)
-    this.setupRequests.set(requestId, { sessionId, entryId: entry.id, declinedBy: null })
-    this.emit(live, [{ op: 'entry.add', entry }])
-    const status = live.thread.session.status
-    if (status === 'running' || status === 'ready')
-      this.update(live, { status: 'awaiting_permission' })
-    this.touch(live.id)
-    this.updateBadge()
-    if (
-      live.record.origin === 'bot_work' &&
-      live.record.bot &&
-      this.deps.botWorkComputerSetupRequested
-    ) {
-      this.deps.botWorkComputerSetupRequested({
-        workSessionId: live.id,
-        workSessionTitle: this.titleOf(live),
-        botId: live.record.bot.botId,
-        requestId,
-        steps,
-      })
-      return
-    }
-    this.deps.events.attention(
-      live.id,
-      'permission',
-      this.titleOf(live),
-      t('attention.computerSetup'),
-      { id: entry.id },
-    )
+    this.requestCards.computerSetupAsked(sessionId, requestId, steps)
   }
 
   /**
    * Mirrors a pending local `bot_work` Computer Use setup card into the Bot's main conversation
    * so the user can finish setup or decline directly without the work session timing out silently.
    */
-  async mirrorComputerSetupToBotMain(
+  mirrorComputerSetupToBotMain(
     mainSessionId: string,
     requestId: number,
     steps: ComputerSetupStep[],
     workSessionId: string,
     workSessionTitle: string,
   ): Promise<string | null> {
-    const waiting = this.setupRequests.get(requestId)
-    if (!waiting || waiting.mirrored || !this.records.has(mainSessionId)) return null
-    const mainLive = await this.revive(mainSessionId)
-    if (this.setupRequests.get(requestId) !== waiting || waiting.mirrored) return null
-    const sourceEntry = this.live.get(waiting.sessionId)?.thread.byId[waiting.entryId]
-    const done = sourceEntry?.kind === 'computer_setup' ? [...sourceEntry.done] : []
-    const entry: ComputerSetupEntry = {
-      kind: 'computer_setup',
-      id: this.nextId(mainLive),
+    return this.requestCards.mirrorComputerSetupToBotMain(
+      mainSessionId,
       requestId,
       steps,
-      done,
-      outcome: null,
       workSessionId,
       workSessionTitle,
-      after: agentEntryBefore(mainLive.thread),
-    }
-    mainLive.setups.set(requestId, entry.id)
-    waiting.mirrored = { sessionId: mainSessionId, entryId: entry.id }
-    this.emit(mainLive, [{ op: 'entry.add', entry }])
-    const status = mainLive.thread.session.status
-    if (status === 'running' || status === 'ready') {
-      this.update(mainLive, { status: 'awaiting_permission' })
-    }
-    this.touch(mainLive.id)
-    this.persist(mainLive)
-    if (this.live.has(workSessionId)) this.touch(workSessionId)
-    this.updateBadge()
-    this.deps.events.attention(
-      mainLive.id,
-      'permission',
-      this.titleOf(mainLive),
-      t('attention.computerSetup'),
-      { id: entry.id },
     )
-    return entry.id
   }
 
   /** Steps of a waiting setup were done: its card moves on to the next. */
@@ -11008,7 +9459,7 @@ export class SessionManager {
       return
     }
     const { order, byId } = live.thread
-    const held = this.indexAt(live, live.windowFrom)
+    const held = this.threadPages.indexAt(live, live.windowFrom)
     if (order.length - held < PAGE_LIMIT + TRIM_BATCH) return
     // The window opens at a turn, with PAGE_LIMIT entries and WINDOW_TURNS turns from it.
     let opens = -1
@@ -11054,7 +9505,7 @@ export class SessionManager {
 
   /** Puts an entry the window left in the store back in memory, in its place. */
   private holdAgain(live: Live, entry: ThreadEntry): void {
-    const at = this.indexAt(live, live.positions.get(entry.id)!)
+    const at = this.threadPages.indexAt(live, live.positions.get(entry.id)!)
     live.thread.order.splice(at, 0, entry.id)
     live.thread.byId[entry.id] = entry
   }
@@ -11085,7 +9536,7 @@ export class SessionManager {
     }
     const patches = [patch]
     live.lateLoads.set(id, patches)
-    void this.readStoredEntry(live.record, id, 'refs').then((entry) => {
+    void this.threadPages.readStoredEntry(live.record, id, 'refs').then((entry) => {
       // A replay since started the thread over.
       if (live.lateLoads.get(id) !== patches) return
       live.lateLoads.delete(id)
@@ -11633,589 +10084,71 @@ export class SessionManager {
   }
 
   /** `images`: `inline` for a client that reads only the bytes of the images the thread holds. */
-  async snapshot(
+  snapshot(
     sessionId: string,
     from?: number,
-    images: ImageMode = 'refs',
-    digest = false,
+    images?: ImageMode,
+    digest?: boolean,
   ): Promise<SessionSnapshot> {
-    const live = this.live.get(sessionId)
-    if (live) {
-      this.botTargets.reconcileBotTargetAccess(live)
-      this.refreshLocalizedOmpConfig(live)
-      if (this.reachesBack(live, from)) {
-        const page = await this.readBack(live, (store) =>
-          from === undefined
-            ? store.page(sessionId, null, null, images, digest)
-            : store.tail(sessionId, from, images, digest),
-        )
-        if (this.live.get(sessionId) !== live) return this.snapshot(sessionId, from, images, digest)
-        return this.withBytes(live, images, () => {
-          this.flushPatches(live)
-          const entries = this.heldNow(live, page?.entries ?? [], true)
-          const first = entries[0] ? live.positions.get(entries[0].id) : undefined
-          const snapshot: SessionSnapshot = {
-            session: live.thread.session,
-            entries,
-            seq: live.seq,
-            hostNow: this.now(),
-            older: page?.older ?? null,
-            plan: first === undefined ? null : this.planBefore(live, this.indexAt(live, first)),
-          }
-          return page?.digested ? markPageDigested(snapshot) : snapshot
-        })
-      }
-      return this.withBytes(live, images, () => this.liveSnapshot(live, from))
-    }
-    const record = this.recordOf(sessionId)
-    const page = await this.readPage(record, (store) =>
-      from === undefined
-        ? store.page(sessionId, null, null, images, digest)
-        : store.tail(sessionId, from, images, digest),
-    )
-    // It went live, or away, while the page was read.
-    if (this.live.has(sessionId) || !this.has(sessionId)) {
-      return this.snapshot(sessionId, from, images, digest)
-    }
-    const hydrated = await this.hydratePage(sessionId, page)
-    await this.botTargets.persistStaleBotTargetCards(record, hydrated?.entries)
-    if (this.live.has(sessionId) || !this.has(sessionId)) {
-      return this.snapshot(sessionId, from, images, digest)
-    }
-    return this.storedSnapshot(record, hydrated)
-  }
-
-  /**
-   * What `take` reads of a live session: as it is, or with the bytes of the stored images it
-   * holds, which are read first, so `take` still reads it at once, in step with its patches.
-   */
-  private async withBytes<T extends { entries: ThreadEntry[] }>(
-    live: Live,
-    images: ImageMode,
-    take: () => T,
-  ): Promise<T> {
-    if (images === 'refs') return take()
-    const bytes = new Map<string, string | null>()
-    for (;;) {
-      const missing = [...imageBlobs(take().entries)].filter((hash) => !bytes.has(hash))
-      if (missing.length === 0) break
-      await Promise.all(
-        missing.map(async (hash) => {
-          const blob = await this.storedBlob(live.id, hash).catch(() => null)
-          bytes.set(hash, blob ? Buffer.from(blob.data).toString('base64') : null)
-        }),
-      )
-    }
-    const taken = take()
-    return { ...taken, entries: taken.entries.map((entry) => withImageBytes(entry, bytes)) }
-  }
-
-  private liveSnapshot(live: Live, from: number | undefined): SessionSnapshot {
-    this.flushPatches(live)
-    const { order, byId } = live.thread
-    const start =
-      from === undefined ? pageStart(order, byId, order.length) : this.indexAt(live, from)
-    return {
-      session: live.thread.session,
-      entries: order.slice(start).map((id) => stripLegacyBotContextFromEntry(byId[id]!)),
-      seq: live.seq,
-      hostNow: this.now(),
-      older: start > 0 ? this.posAt(live, start) : null,
-      plan: this.planBefore(live, start),
-    }
-  }
-
-  /** The view of a session that is not live, with its stored page; empty without one. */
-  private storedSnapshot(record: SessionRecord, page: ThreadPage | null): SessionSnapshot {
-    const view = this.closedView(record)
-    // Recover a readable fallback title when opening a cached Codex session whose stale `root` title was cleared.
-    if (
-      page &&
-      record.origin !== 'subagent' &&
-      record.origin !== 'task' &&
-      harnessOf(record.agentId) === 'codex' &&
-      record.customTitle === undefined &&
-      record.titleSource === undefined &&
-      view.title === null
-    ) {
-      const firstUser = page.entries.find(
-        (entry): entry is Extract<ThreadEntry, { kind: 'user' }> =>
-          entry.kind === 'user' && !entry.kettu,
-      )
-      const recovered = firstUser ? fallbackTitle(firstUser.content) : null
-      if (recovered && !isIgnoredCodexTitle(record.agentId, recovered)) {
-        view.title = recovered
-        record.title = recovered
-        if (this.records.has(record.id)) this.saveIndex(record.id)
-      }
-    }
-    // 离线只读展示历史子代理时，还原已落盘的结束原因与描述，但禁用取消按钮。
-    const subagent =
-      record.origin === 'subagent' && page?.session.subagent
-        ? { ...page.session.subagent, canCancel: false }
-        : view.subagent
-    const storedUsage =
-      page?.session.usage?.cache &&
-      page.session.usage.cache.ttl === null &&
-      record.cache?.ttl != null &&
-      page.session.usage.cache.lastRequestAt === record.cache.lastRequestAt
-        ? {
-            ...page.session.usage,
-            cache: { ...page.session.usage.cache, ttl: record.cache.ttl },
-          }
-        : page?.session.usage
-    const now = this.now()
-    const snapshot: SessionSnapshot = {
-      session: page
-        ? {
-            ...view,
-            config: page.session.config,
-            commands: page.session.commands,
-            usage: storedUsage ?? null,
-            subagent,
-            ...(page.session.swarm ? { swarm: page.session.swarm } : {}),
-            ...storedContext(page.session.context),
-            ...storedSide(view, page.session.sideChat),
-            ...storedMetrics(page.session.speed, page.session.lastRequest, page.session.turnCache),
-          }
-        : view,
-      entries: page ? page.entries.map((entry) => settled(entry, now)) : [],
-      seq: this.seqs.get(record.id) ?? 0,
-      older: page?.older ?? null,
-      plan: page?.plan ?? null,
-    }
-    if (page && page.session.commands.length > 0 && record.origin !== 'subagent') {
-      const folderKey = record.scratch ? undefined : pathKey(record.projectPath, this.deps.platform)
-      if (!folderKey || !this.deps.projectHooks?.hasSkipped(folderKey)) {
-        this.recordCachedCommands(record.agentId, page.session.commands, folderKey, {
-          onlyIfMissing: true,
-        })
-      }
-    }
-    return page?.digested ? markPageDigested(snapshot) : snapshot
-  }
-
-  /** The index of the first entry at or after a position. */
-  private indexAt(live: Live, pos: number): number {
-    const { order } = live.thread
-    let low = 0
-    let high = order.length
-    while (low < high) {
-      const mid = (low + high) >>> 1
-      if (live.positions.get(order[mid]!)! < pos) low = mid + 1
-      else high = mid
-    }
-    return low
-  }
-
-  private posAt(live: Live, index: number): number {
-    const id = live.thread.order[index]
-    return id === undefined ? live.nextPos : live.positions.get(id)!
-  }
-
-  /** The indexes of the page before the position `before`, as memory holds the thread. */
-  private pageRange(
-    live: Live,
-    before: number,
-    from: number | undefined,
-  ): { start: number; end: number } {
-    const { order, byId } = live.thread
-    const end = this.indexAt(live, before)
-    let start = from === undefined ? pageStart(order, byId, end) : this.indexAt(live, from)
-    if (from !== undefined) {
-      start = Math.min(start, end)
-      while (start > 0 && !opensTurn(byId[order[start]!]!, byId[order[start - 1]!]!)) start--
-      if (end - start > PAGE_LIMIT) start = end - PAGE_LIMIT
-    }
-    return { start, end }
-  }
-
-  /**
-   * The indexes of a bounded window starting at or around `targetPos` and strictly below `before`,
-   * as memory holds the thread; null when no entry in memory lies in `[targetPos, before)`.
-   */
-  private pageWindowRange(
-    live: Live,
-    before: number,
-    targetPos: number,
-    alignTurn: boolean,
-  ): { start: number; end: number; bound: number } | null {
-    const { order, byId } = live.thread
-    const bound = this.indexAt(live, before)
-    const targetIdx = this.indexAt(live, targetPos)
-    if (targetIdx >= bound) return null
-    let start = targetIdx
-    if (alignTurn) {
-      while (start > 0 && !opensTurn(byId[order[start]!]!, byId[order[start - 1]!]!)) start--
-      const maxBeforeTarget = Math.max(1, PAGE_LIMIT - PAGE_ENTRIES)
-      if (targetIdx - start > maxBeforeTarget) start = targetIdx - maxBeforeTarget
-    }
-    const maxEnd = Math.min(bound, start + PAGE_LIMIT)
-    let end = Math.min(maxEnd, Math.max(start + PAGE_ENTRIES, targetIdx + PAGE_ENTRIES))
-    while (end < maxEnd && !opensTurn(byId[order[end]!]!, byId[order[end - 1]!]!)) end++
-    if (bound <= start + PAGE_LIMIT && bound - end <= PAGE_ENTRIES) end = bound
-    return { start, end, bound }
-  }
-
-  /** Whether a snapshot from `from`, or the latest page, reaches before what the window holds. */
-  private reachesBack(live: Live, from: number | undefined): boolean {
-    if (this.leftOut(live) === 0) return false
-    if (from !== undefined) return from < live.windowFrom
-    const { order, byId } = live.thread
-    return this.posAt(live, pageStart(order, byId, order.length)) < live.windowFrom
-  }
-
-  /** A page of a live session read from the store, once what it holds is stored. */
-  private async readBack<T extends ThreadPage>(
-    live: Live,
-    read: (store: ThreadStore) => Promise<T | null>,
-  ): Promise<T | null> {
-    await this.flushed(live)
-    return this.hydratePage(live.id, await this.readPage(live.record, read))
-  }
-
-  /**
-   * Stored entries of a live session as memory holds them now: an entry it holds comes from there,
-   * one it no longer has goes, and with `toEnd` what it added after them follows.
-   */
-  private heldNow(live: Live, stored: readonly ThreadEntry[], toEnd: boolean): ThreadEntry[] {
-    const { order, byId } = live.thread
-    let last = -1
-    const entries: ThreadEntry[] = []
-    for (const entry of stored) {
-      const pos = live.positions.get(entry.id)
-      if (pos === undefined) continue
-      last = Math.max(last, pos)
-      entries.push(stripLegacyBotContextFromEntry(byId[entry.id] ?? entry))
-    }
-    if (toEnd) {
-      for (const id of order.slice(this.indexAt(live, last + 1))) {
-        entries.push(stripLegacyBotContextFromEntry(byId[id]!))
-      }
-    }
-    return entries
-  }
-
-  /** The latest plan, when it lies before the index `start`. */
-  private planBefore(live: Live, start: number): PlanEntry | null {
-    const { order, byId } = live.thread
-    for (let i = order.length - 1; i >= 0; i--) {
-      const entry = byId[order[i]!]
-      if (entry?.kind === 'plan') return i < start ? entry : null
-    }
-    return null
+    return this.threadPages.snapshot(sessionId, from, images, digest)
   }
 
   /**
    * The page before the position `before`, for a renderer scrolling back through the thread; with
    * `from`, reaching back toward the turn holding that position, still bounded by `PAGE_LIMIT`.
    */
-  async page(
+  page(
     sessionId: string,
     before: number,
     from?: number,
-    images: ImageMode = 'refs',
-    digest = false,
+    images?: ImageMode,
+    digest?: boolean,
   ): Promise<OlderPage> {
-    const live = this.live.get(sessionId)
-    if (live) {
-      if (this.leftOut(live) > 0) {
-        const { start, end } = this.pageRange(live, before, from)
-        const startPos = this.posAt(live, start)
-        const needsStore =
-          before <= live.windowFrom ||
-          startPos < live.windowFrom ||
-          (start === 0 && (from === undefined || from < live.windowFrom) && end < PAGE_LIMIT)
-        if (needsStore) {
-          const page = await this.readBack(live, (store) =>
-            store.page(sessionId, before, from ?? null, images, digest),
-          )
-          if (this.live.get(sessionId) !== live) {
-            return this.page(sessionId, before, from, images, digest)
-          }
-          return this.withBytes(live, images, () => {
-            this.flushPatches(live)
-            const result: OlderPage = {
-              entries: this.heldNow(live, page?.entries ?? [], false),
-              older: page?.older ?? null,
-            }
-            return page?.digested ? markPageDigested(result) : result
-          })
-        }
-      }
-      return this.withBytes(live, images, () => {
-        // Patches go out before the page, so the renderer has every change to the entries it holds.
-        this.flushPatches(live)
-        const { order, byId } = live.thread
-        const { start, end } = this.pageRange(live, before, from)
-        return {
-          entries: order.slice(start, end).map((id) => stripLegacyBotContextFromEntry(byId[id]!)),
-          older: start > 0 || this.leftOut(live) > 0 ? this.posAt(live, start) : null,
-        }
-      })
-    }
-    const record = this.recordOf(sessionId)
-    const page = await this.readPage(record, (store) =>
-      store.page(sessionId, before, from ?? null, images, digest),
-    )
-    if (this.live.has(sessionId) || !this.has(sessionId)) {
-      return this.page(sessionId, before, from, images, digest)
-    }
-    const hydrated = await this.hydratePage(sessionId, page)
-    if (!hydrated) return { entries: [], older: null }
-    await this.botTargets.persistStaleBotTargetCards(record, hydrated.entries)
-    if (this.live.has(sessionId) || !this.has(sessionId)) {
-      return this.page(sessionId, before, from, images, digest)
-    }
-    const now = this.now()
-    const result: OlderPage = {
-      entries: hydrated.entries.map((entry) => settled(entry, now)),
-      older: hydrated.older,
-    }
-    return hydrated.digested ? markPageDigested(result) : result
+    return this.threadPages.page(sessionId, before, from, images, digest)
   }
 
   /**
    * A bounded window of entries starting at or around `options.from` / `options.entryId` and
    * strictly below `before`, for direct outline/search jumps and on-demand gap loading.
    */
-  async pageWindow(
+  pageWindow(
     sessionId: string,
     before: number,
     options: PageWindowOptions,
-    images: ImageMode = 'refs',
-    digest = false,
+    images?: ImageMode,
+    digest?: boolean,
   ): Promise<PageWindow> {
-    const alignTurn = options.alignTurn !== false
-    const live = this.live.get(sessionId)
-    if (live) {
-      const targetPos =
-        options.from !== undefined
-          ? options.from
-          : options.entryId !== undefined
-            ? live.positions.get(options.entryId)
-            : undefined
-      if (targetPos === undefined || targetPos >= before) {
-        return this.withBytes(live, images, () => {
-          this.flushPatches(live)
-          return { entries: [], older: null, newer: null }
-        })
-      }
-      if (this.leftOut(live) > 0) {
-        const range =
-          targetPos >= live.windowFrom && before > live.windowFrom
-            ? this.pageWindowRange(live, before, targetPos, alignTurn)
-            : null
-        const needsStore =
-          targetPos < live.windowFrom ||
-          before <= live.windowFrom ||
-          (range !== null && this.posAt(live, range.start) < live.windowFrom) ||
-          (alignTurn && range !== null && range.start === 0)
-        if (needsStore) {
-          const page = await this.readBack<ThreadPageWindow>(live, (store) =>
-            store.pageWindow(sessionId, before, { from: targetPos, alignTurn }, images, digest),
-          )
-          if (this.live.get(sessionId) !== live) {
-            return this.pageWindow(sessionId, before, options, images, digest)
-          }
-          return this.withBytes(live, images, () => {
-            this.flushPatches(live)
-            const result: PageWindow = {
-              entries: this.heldNow(live, page?.entries ?? [], false),
-              older: page?.older ?? null,
-              newer: page?.newer ?? null,
-            }
-            return page?.digested ? markPageDigested(result) : result
-          })
-        }
-      }
-      return this.withBytes(live, images, () => {
-        this.flushPatches(live)
-        const { order, byId } = live.thread
-        const range = this.pageWindowRange(live, before, targetPos, alignTurn)
-        if (!range) return { entries: [], older: null, newer: null }
-        return {
-          entries: order
-            .slice(range.start, range.end)
-            .map((id) => stripLegacyBotContextFromEntry(byId[id]!)),
-          older: range.start > 0 || this.leftOut(live) > 0 ? this.posAt(live, range.start) : null,
-          newer: range.end < range.bound ? this.posAt(live, range.end) : null,
-        }
-      })
-    }
-    const record = this.recordOf(sessionId)
-    const page = await this.readPage<ThreadPageWindow>(record, (store) =>
-      store.pageWindow(sessionId, before, options, images, digest),
-    )
-    if (this.live.has(sessionId) || !this.has(sessionId)) {
-      return this.pageWindow(sessionId, before, options, images, digest)
-    }
-    const hydrated = await this.hydratePage(sessionId, page)
-    if (!hydrated) return { entries: [], older: null, newer: null }
-    await this.botTargets.persistStaleBotTargetCards(record, hydrated.entries)
-    if (this.live.has(sessionId) || !this.has(sessionId)) {
-      return this.pageWindow(sessionId, before, options, images, digest)
-    }
-    const now = this.now()
-    const result: PageWindow = {
-      entries: hydrated.entries.map((entry) => settled(entry, now)),
-      older: hydrated.older,
-      newer: hydrated.newer,
-    }
-    return hydrated.digested ? markPageDigested(result) : result
+    return this.threadPages.pageWindow(sessionId, before, options, images, digest)
   }
 
   /** One entry of the thread whole, as a device opens a step its page held as a digest. */
-  async entry(
-    sessionId: string,
-    entryId: string,
-    images: ImageMode = 'refs',
-  ): Promise<ThreadEntry> {
-    const live = this.live.get(sessionId)
-    if (live && !(entryId in live.thread.byId) && live.positions.has(entryId)) {
-      const stored = await this.readStoredEntry(live.record, entryId, images)
-      if (!stored) throw notFound(t('session.noEntry'))
-      return settled(stored, this.now())
-    }
-    if (live) {
-      this.botTargets.reconcileBotTargetAccess(live)
-      const { entries } = await this.withBytes(live, images, () => {
-        // Patches go out first, so the patches after the entry are the ones it does not hold.
-        this.flushPatches(live)
-        const entry = live.thread.byId[entryId]
-        return { entries: entry ? [stripLegacyBotContextFromEntry(entry)] : [] }
-      })
-      if (!entries[0]) throw notFound(t('session.noEntry'))
-      return entries[0]
-    }
-    const record = this.recordOf(sessionId)
-    const entry = await this.readStoredEntry(record, entryId, images)
-    if (this.live.has(sessionId) || !this.has(sessionId)) {
-      return this.entry(sessionId, entryId, images)
-    }
-    if (!entry) throw notFound(t('session.noEntry'))
-    if (entry.kind === 'bot_target_access' && entry.outcome === null) {
-      await this.botTargets.persistStaleBotTargetCards(record, [entry])
-    }
-    return settled(entry, this.now())
-  }
-
-  /** One entry as the thread store holds it; undefined when it holds none, or cannot be read. */
-  private async readStoredEntry(
-    record: SessionRecord,
-    entryId: string,
-    images: ImageMode,
-  ): Promise<ThreadEntry | undefined> {
-    const store = this.deps.threads
-    if (!store || !hasReadableStoredThread(record)) return undefined
-    let stored: StoredEntry | null = null
-    try {
-      stored = await store.entry(record.id, entryId, images)
-    } catch (error) {
-      this.deps.diagnostics.log(
-        'warn',
-        `Could not read the thread of session ${record.id}: ${(error as Error).message}`,
-      )
-    }
-    if (!stored || !this.isCurrent(record, stored.head)) return undefined
-    // A tool entry stored with an artifact link comes as the page gives it, without the link.
-    return sanitizeEntries(splitLinks([stored.entry]) ?? [stored.entry]).find(
-      ({ id }) => id === entryId,
-    )
+  entry(sessionId: string, entryId: string, images?: ImageMode): Promise<ThreadEntry> {
+    return this.threadPages.entry(sessionId, entryId, images)
   }
 
   /** What waits for the user's answer in a session, for a client that shows only that. */
-  async requests(
+  requests(
     sessionId: string,
-    images: ImageMode = 'refs',
+    images?: ImageMode,
   ): Promise<{ entries: ThreadEntry[]; askedAt?: Record<string, number> }> {
-    const record = this.recordOf(sessionId)
-    const live = this.live.get(sessionId)
-    if (!live) {
-      if (record.archivedAt !== undefined || !record.waitingDecisions?.length) {
-        return { entries: [] }
-      }
-      const stored = await this.readThread(record).catch(() => null)
-      if (!stored) return { entries: [] }
-      const pending = new Set(record.waitingDecisions)
-      const entries = stored.entries
-        .map((item) => item.entry)
-        .filter(
-          (entry): entry is DecisionEntry =>
-            entry.kind === 'decision' && entry.status === 'waiting' && pending.has(entry.id),
-        )
-      const askedAt: Record<string, number> = {}
-      for (const entry of entries) askedAt[entry.id] = entry.at
-      if (images === 'refs' || entries.length === 0) return { entries, askedAt }
-      const bytes = new Map<string, string | null>()
-      await Promise.all(
-        [...imageBlobs(entries)].map(async (hash) => {
-          const blob = await this.storedBlob(sessionId, hash).catch(() => null)
-          bytes.set(hash, blob ? Buffer.from(blob.data).toString('base64') : null)
-        }),
-      )
-      return {
-        entries: entries.map((entry) => withImageBytes(entry, bytes)),
-        askedAt,
-      }
-    }
-    this.botTargets.reconcileBotTargetAccess(live)
-    return this.withBytes(live, images, () => {
-      // Patches go out first, so the patches after the entries are the ones they do not hold.
-      this.flushPatches(live)
-      const entries = this.waitingEntriesOf(live)
-      const askedAt: Record<string, number> = {}
-      for (const entry of entries) {
-        const key =
-          entry.kind === 'tool' || entry.kind === 'bot_work_request'
-            ? entry.permission?.requestId
-            : entry.id
-        const at = key === undefined ? undefined : live.waitingSince.get(key)
-        if (at !== undefined) askedAt[entry.id] = at
-        else if (entry.kind === 'decision') askedAt[entry.id] = entry.at
-      }
-      return { entries, askedAt }
-    })
+    return this.threadPages.requests(sessionId, images)
   }
 
-  // The requests to the model, read from the agent's own record when the Requests pane asks; none
-  // of it is kept or logged.
-
-  private requestsTarget(sessionId: string): RequestsTarget {
-    const record = this.recordOf(sessionId)
-    const parent =
-      record.origin === 'subagent' && record.parentId ? this.recordOf(record.parentId) : null
-    return {
-      agentId: record.agentId,
-      cwd: workDir(record),
-      acpSessionId: record.acpSessionId,
-      configDir: record.configDir ?? null,
-      parentAcpSessionId: parent?.acpSessionId ?? null,
-    }
+  modelRequests(sessionId: string, before: string | null): Promise<ModelRequestsPage | null> {
+    return this.threadPages.modelRequests(sessionId, before)
   }
 
-  async modelRequests(sessionId: string, before: string | null): Promise<ModelRequestsPage | null> {
-    const target = this.requestsTarget(sessionId)
-    return (await this.deps.modelRequests?.page(target, before)) ?? null
+  modelRequestsOverview(sessionId: string): Promise<ModelRequestsOverview | null> {
+    return this.threadPages.modelRequestsOverview(sessionId)
   }
 
-  async modelRequestsOverview(sessionId: string): Promise<ModelRequestsOverview | null> {
-    const target = this.requestsTarget(sessionId)
-    return (await this.deps.modelRequests?.summary(target)) ?? null
+  modelRequestRaw(sessionId: string, raw: string, full: boolean): Promise<ModelRequestRaw> {
+    return this.threadPages.modelRequestRaw(sessionId, raw, full)
   }
-
-  async modelRequestRaw(sessionId: string, raw: string, full: boolean): Promise<ModelRequestRaw> {
-    const reader = this.deps.modelRequests
-    if (!reader) throw notFound(t('session.noRequestRecord'))
-    return reader.raw(this.requestsTarget(sessionId), raw, full)
-  }
-
-  // The message outline.
 
   /** The session's user messages, oldest first: first line, the text a filter reads, time and title. */
-  async outline(sessionId: string): Promise<{ entries: OutlineEntry[] }> {
-    const { rows } = await this.outlineRows(sessionId)
-    return { entries: rows.map((row) => ({ ...row, text: firstLine(row.text), body: row.text })) }
+  outline(sessionId: string): Promise<{ entries: OutlineEntry[] }> {
+    return this.threadPages.outline(sessionId)
   }
 
   /**
@@ -12224,305 +10157,45 @@ export class SessionManager {
    * changed `SEARCH_SESSIONS` are kept. Archived sessions and sessions in archived projects are
    * excluded unless `includeArchived` is true.
    */
-  async search(
+  search(
     query: string,
     options?: { includeArchived?: boolean },
   ): Promise<{ hits: ConversationHit[]; indexing: SearchIndexing | null }> {
-    const words = queryWords(query)
-    const threads = this.deps.threads
-    if (!longEnough(words) || !threads) return { hits: [], indexing: null }
-    const includeArchived = options?.includeArchived === true
-    const { candidates, indexing } = await threads.search(words)
-    const picks = candidates
-      .filter((c) => this.searchable(c.sessionId, includeArchived))
-      .slice(0, SEARCH_SESSIONS)
-    const found = new Map(
-      (await threads.snippets(words, picks)).map((snippet) => [snippet.sessionId, snippet]),
-    )
-    const hits = picks.flatMap((candidate): ConversationHit[] => {
-      const snippet = found.get(candidate.sessionId)
-      if (!snippet) return []
-      const record =
-        this.live.get(candidate.sessionId)?.record ?? this.records.get(candidate.sessionId)
-      const isArchivedHit = record !== undefined && this.isArchived(record)
-      return [
-        {
-          sessionId: candidate.sessionId,
-          pos: candidate.pos,
-          entryId: snippet.entryId,
-          role: snippet.role,
-          snippet: snippet.snippet,
-          matches: candidate.matches,
-          ...(includeArchived && isArchivedHit
-            ? { summary: this.summary(candidate.sessionId), archived: true }
-            : {}),
-        },
-      ]
-    })
-    return { hits, indexing }
+    return this.threadPages.search(query, options)
   }
 
   /**
    * The messages of one session that hold every word of `query`, oldest first. A live session
    * writes its pending entries first, so a reply that has just ended is found.
    */
-  async find(
+  find(
     sessionId: string,
     query: string,
   ): Promise<{ matches: SessionFindMatch[]; capped: boolean; indexing: SearchIndexing | null }> {
-    const words = queryWords(query)
-    const threads = this.deps.threads
-    if (!longEnough(words) || !threads) return { matches: [], capped: false, indexing: null }
-    const live = this.live.get(sessionId)
-    if (!live && !this.records.has(sessionId)) {
-      return { matches: [], capped: false, indexing: null }
-    }
-    if (live) await this.flushed(live)
-    const { matches, capped, indexing } = await threads.find(sessionId, words, FIND_MESSAGES)
-    return { matches, capped, indexing }
-  }
-
-  /**
-   * Whether `record` is excluded from the derived full-text search index (`search-*.db`).
-   * Archived `bot_work` sessions (and their archived subagents) are excluded by default while
-   * user sessions, Bot main/sibling chats, routines, workflow tasks, and active sessions stay indexed.
-   */
-  isSearchIndexExcluded(record: SessionRecord): boolean {
-    return isBotWorkSearchExcluded(record, {
-      excludeArchivedBotWork: shouldExcludeArchivedBotWorkFromSearch(this.deps.settings().bots),
-      isArchived: (item) => this.isArchived(item),
-      parentOf: (parentId) => this.live.get(parentId)?.record ?? this.records.get(parentId),
-    })
+    return this.threadPages.find(sessionId, query)
   }
 
   /** All loaded session IDs that should be excluded from the derived full-text search index. */
   searchExcludedSessionIds(): string[] {
-    const out: string[] = []
-    for (const record of this.records.values()) {
-      if (this.isSearchIndexExcluded(record)) out.push(record.id)
-    }
-    return out
+    return this.threadPages.searchExcludedSessionIds()
   }
 
   /** Syncs the authoritative search-index exclusion set into the thread store's indexer. */
-  async syncSearchIndexExclusions(): Promise<void> {
-    if (!this.deps.threads?.setSearchExcludedSessions) return
-    await this.deps.threads.setSearchExcludedSessions(this.searchExcludedSessionIds())
-  }
-
-  /**
-   * Whether a session list shows the session: not a sub-agent's, not prepared or missing, not
-   * excluded from search indexing, and not archived (itself, under an archived parent, or inside
-   * an archived project) unless requested.
-   */
-  private searchable(sessionId: string, includeArchived = false): boolean {
-    const live = this.live.get(sessionId)
-    const record = live?.record ?? this.records.get(sessionId)
-    return (
-      record !== undefined &&
-      record.origin !== 'subagent' &&
-      !(record.origin === 'bot_work' && this.botWorkVisibilityOf(record) !== 'project') &&
-      !this.isSearchIndexExcluded(record) &&
-      !live?.prepared &&
-      !this.missing.has(sessionId) &&
-      (includeArchived || (!this.isArchived(record) && !this.isProjectArchived(record)))
-    )
-  }
-
-  /**
-   * The user messages with their text and titles, and the session's model: from memory while it
-   * is live, with the titles stored, and from the thread store otherwise.
-   */
-  /** 判断活跃会话是否包含会影响大纲视图的未落盘变更，避免流式工具/回复输出触发无效强刷。 */
-  private hasOutlineChanges(live: Live): boolean {
-    if (live.rewrite || live.cutAt !== null) return true
-    for (const id of live.dirty) {
-      if (live.thread.byId[id]?.kind === 'user') return true
-    }
-    return false
-  }
-
-  /** 判断活跃会话是否包含会影响侧栏产物/链接/末轮回复视图的未落盘变更。 */
-  private hasOutputsChanges(live: Live): boolean {
-    if (live.rewrite || live.cutAt !== null || live.sessionDirty) return true
-    for (const id of live.dirty) {
-      const kind = live.thread.byId[id]?.kind
-      if (kind === 'artifact' || kind === 'agent' || kind === 'plan' || kind === 'turn_end') {
-        return true
-      }
-    }
-    return false
-  }
-
-  private async outlineRows(
-    sessionId: string,
-  ): Promise<{ rows: OutlineRow[]; model: string | null }> {
-    const live = this.live.get(sessionId)
-    const record = live?.record ?? this.recordOf(sessionId)
-    // 仅当存在会影响大纲行的脏变更时先触发落盘，流式工具/回复输出期间不强刷 writer。
-    if (live && this.hasOutlineChanges(live)) await this.flushed(live)
-    const stored = await this.readOutline(record)
-    const current = this.live.get(sessionId)
-    if (!current) {
-      return stored
-        ? { rows: stored.entries, model: modelOf(stored.session.config) }
-        : { rows: [], model: null }
-    }
-    const titles = new Map(stored?.entries.map((row) => [row.pos, row.title]))
-    const rows: OutlineRow[] = []
-    for (const id of current.thread.order) {
-      const entry = current.thread.byId[id]
-      const pos = current.positions.get(id)
-      if (
-        entry?.kind !== 'user' ||
-        entry.from ||
-        entry.approval ||
-        entry.kettu ||
-        pos === undefined
-      ) {
-        continue
-      }
-      rows.push({
-        pos,
-        entryId: id,
-        text: outlineText(entry.content),
-        title: titles.get(pos) ?? null,
-        ...(entry.at !== undefined && { at: entry.at }),
-      })
-    }
-    return { rows, model: modelOf(current.thread.session.config) }
+  syncSearchIndexExclusions(): Promise<void> {
+    return this.threadPages.syncSearchIndexExclusions()
   }
 
   /** What the session made, for its card in the sidebar, a live session's latest entries included. */
-  async outputs(sessionId: string): Promise<SessionOutputs> {
-    const live = this.live.get(sessionId)
-    const record = live?.record ?? this.recordOf(sessionId)
-    const changed = Boolean(live && this.hasOutputsChanges(live))
-    if (live && changed) await this.flushed(live)
-    const store = this.deps.threads
-    const none: SessionOutputs = {
-      artifacts: [],
-      references: [],
-      reply: null,
-      turnMs: null,
-      turnStartedAt: live?.thread.session.turnStartedAt ?? null,
-    }
-    if (!store || !hasReadableStoredThread(record)) return none
-    const accountId = this.deps.artifactAccount?.() ?? null
-    const flightKey = `${record.id}\0${accountId ?? ''}\0${record.acpSessionId}`
-    // 当本次未触发新落盘且同一会话已有相同查询在途时，直接复用并发请求结果。
-    if (!changed) {
-      const existing = this.outputsInFlight.get(flightKey)
-      if (existing) return existing
-    }
-    const run = (async (): Promise<SessionOutputs> => {
-      try {
-        const stored = await store.outputs(record.id, accountId)
-        if (!stored || !this.isCurrent(record, stored.head)) return none
-        const dismissed = dismissedReferenceKeys(record)
-        const references =
-          dismissed.size === 0
-            ? stored.outputs.references
-            : stored.outputs.references.filter((url) => {
-                const key = githubReferenceKey(url)
-                return !key || !dismissed.has(key)
-              })
-        return { ...stored.outputs, references, turnStartedAt: none.turnStartedAt }
-      } catch (error) {
-        this.deps.diagnostics.log(
-          'warn',
-          `Could not read what session ${record.id} made: ${(error as Error).message}`,
-        )
-        return none
-      }
-    })()
-    this.outputsInFlight.set(flightKey, run)
-    const cleanup = (): void => {
-      if (this.outputsInFlight.get(flightKey) === run) this.outputsInFlight.delete(flightKey)
-    }
-    run.then(cleanup, cleanup)
-    return run
-  }
-
-  private async readOutline(record: SessionRecord): Promise<StoredOutline | null> {
-    const store = this.deps.threads
-    if (!store || !hasReadableStoredThread(record)) return null
-    try {
-      const outline = await store.outline(record.id)
-      if (!outline || !this.isCurrent(record, outline.head)) return null
-      return {
-        ...outline,
-        entries: outline.entries.map((row) => ({
-          ...row,
-          text: stripLegacyBotContext(row.text).slice(0, OUTLINE_TEXT),
-          title: sanitizedTitle(row.title),
-        })),
-      }
-    } catch (error) {
-      this.deps.diagnostics.log(
-        'warn',
-        `Could not read the outline of session ${record.id}: ${(error as Error).message}`,
-      )
-      return null
-    }
+  outputs(sessionId: string): Promise<SessionOutputs> {
+    return this.threadPages.outputs(sessionId)
   }
 
   /**
    * Has the agent title the session's untitled messages and stores the titles. One runs at a time
    * for a session, and none for 5 minutes after one failed; either way the answer is empty.
    */
-  async outlineTitles(sessionId: string): Promise<{ titles: OutlineTitle[] }> {
-    const record = this.recordOf(sessionId)
-    const failedAt = this.summaryFailedAt.get(sessionId)
-    if (
-      record.origin === 'subagent' ||
-      this.titling.has(sessionId) ||
-      (failedAt !== undefined && this.now() - failedAt < SUMMARY_RETRY_MS)
-    ) {
-      return { titles: [] }
-    }
-    this.titling.add(sessionId)
-    let writer = record.agentId
-    try {
-      const { rows, model } = await this.outlineRows(sessionId)
-      const untitled = rows.filter((row) => row.title === null && row.text.trim() !== '')
-      if (untitled.length === 0) return { titles: [] }
-      const { value: titles } = await this.runLightTask({
-        preferredAgentId: record.agentId,
-        preferredModel: model,
-        preferredProvider: record.provider ?? null,
-        run: async (runtime, target, providerLaunch) => {
-          writer = target.agentId
-          await mkdir(this.deps.reportsDir, { recursive: true })
-          return writeTitles(runtime, {
-            dir: this.deps.reportsDir,
-            model: target.model,
-            messages: untitled,
-            log: (message) => this.deps.diagnostics.log('warn', message),
-            ...(providerLaunch ? { providerLaunch } : {}),
-          })
-        },
-      })
-      this.summaryFailedAt.delete(sessionId)
-      await this.deps.threads?.setOutlineTitles(sessionId, titles).catch((error: unknown) => {
-        this.deps.diagnostics.log(
-          'warn',
-          `Could not store the outline titles of session ${sessionId}: ${(error as Error).message}`,
-        )
-      })
-      return { titles }
-    } catch (error) {
-      this.summaryFailedAt.set(sessionId, this.now())
-      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : writer
-      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
-      this.deps.diagnostics.log(
-        'warn',
-        `${this.deps.agents.name(failedId)}: could not title the outline of session ${sessionId}: ${logText(cause)}`,
-      )
-      return { titles: [] }
-    } finally {
-      this.titling.delete(sessionId)
-    }
+  outlineTitles(sessionId: string): Promise<{ titles: OutlineTitle[] }> {
+    return this.threadPages.outlineTitles(sessionId)
   }
 
   private closedView(record: SessionRecord): SessionView {
@@ -14485,294 +12158,13 @@ export class SessionManager {
    * session or fresh probe cache first, probes via a temporary unlisted session on cold start or
    * after skill changes, and always merges Kettu's dynamic `read_skill` tool skills.
    */
-  async listCommandsForFolder(params: {
+  listCommandsForFolder(params: {
     agentId: AgentId
     projectPath: string
     model?: string | null
     bot?: BotSessionRef
   }): Promise<SlashCommand[]> {
-    if (!this.deps.agents.has(params.agentId)) {
-      throw invalidParams(t('agent.unknown', { agent: params.agentId }))
-    }
-    const status = this.deps.agents.status(params.agentId)
-    if (status.disabled) return []
-
-    let resolvedProvider: ReturnType<SessionManager['resolveInitialProvider']>
-    try {
-      resolvedProvider = this.resolveInitialProvider(
-        params.agentId,
-        undefined,
-        params.model ? { model: params.model } : undefined,
-      )
-    } catch {
-      resolvedProvider = { provider: null, explicitOfficial: false, options: {} }
-    }
-
-    const now = this.now()
-    const draftRecord: SessionRecord = {
-      id: `probe-${randomUUID()}`,
-      agentId: params.agentId,
-      acpSessionId: '',
-      projectPath: params.projectPath,
-      title: null,
-      createdAt: now,
-      updatedAt: now,
-      lastViewedAt: now,
-      parentId: null,
-      origin: params.bot ? 'bot_main' : 'user',
-      ...(params.bot ? { bot: params.bot } : {}),
-      description: null,
-      branch: null,
-      ...(resolvedProvider.provider ? { provider: resolvedProvider.provider } : {}),
-      ...(resolvedProvider.explicitOfficial ? { explicitOfficial: true as const } : {}),
-    }
-
-    const folderKey = pathKey(params.projectPath, this.deps.platform)
-    const providerKey = resolvedProvider.provider?.providerId ?? ''
-    const probeKey = `${params.agentId}\0${folderKey}\0${providerKey}`
-    const gen = this.skillGenOf(params.agentId)
-
-    for (const live of this.live.values()) {
-      if (
-        !live.closing &&
-        live.connection !== null &&
-        live.record.origin !== 'subagent' &&
-        live.record.agentId === params.agentId &&
-        live.commandsObserved &&
-        live.commandsGeneration === gen &&
-        !live.thread.session.projectConfigSkipped?.settings &&
-        (live.record.provider?.providerId ?? '') === providerKey &&
-        live.thread.session.commands.length > 0 &&
-        samePath(live.record.projectPath, params.projectPath, this.deps.platform)
-      ) {
-        return this.withToolSkillsForRecord(
-          draftRecord,
-          stripKettuToolSkills(live.thread.session.commands),
-        )
-      }
-    }
-
-    const cachedProbe = this.commandProbeCache.get(probeKey)
-    if (
-      cachedProbe &&
-      cachedProbe.generation === gen &&
-      this.now() - cachedProbe.observedAt < this.timings.commandProbeTtlMs
-    ) {
-      return this.withToolSkillsForRecord(draftRecord, cachedProbe.commands)
-    }
-
-    // If a matching prepared session is already opening in this workspace, wait for it so cold
-    // Bot blank-chat warm-up and slash-command loading share one agent subprocess.
-    const openingPrepared = [...this.live.values()].find(
-      (live) =>
-        !live.closing &&
-        live.prepared !== null &&
-        live.record.origin !== 'subagent' &&
-        live.record.agentId === params.agentId &&
-        (live.record.provider?.providerId ?? '') === providerKey &&
-        samePath(live.record.projectPath, params.projectPath, this.deps.platform),
-    )
-    if (openingPrepared?.prepared) {
-      await openingPrepared.prepared.opening.catch(() => {})
-      if (
-        !openingPrepared.closing &&
-        openingPrepared.connection !== null &&
-        openingPrepared.commandsObserved &&
-        openingPrepared.commandsGeneration === gen &&
-        !openingPrepared.thread.session.projectConfigSkipped?.settings &&
-        openingPrepared.thread.session.commands.length > 0
-      ) {
-        return this.withToolSkillsForRecord(
-          draftRecord,
-          stripKettuToolSkills(openingPrepared.thread.session.commands),
-        )
-      }
-      const probeAfterPrepared = this.commandProbeCache.get(probeKey)
-      if (
-        probeAfterPrepared &&
-        probeAfterPrepared.generation === gen &&
-        this.now() - probeAfterPrepared.observedAt < this.timings.commandProbeTtlMs
-      ) {
-        return this.withToolSkillsForRecord(draftRecord, probeAfterPrepared.commands)
-      }
-    }
-
-    const binaryMissing =
-      status.state === 'not-installed' ||
-      status.state === 'node-missing' ||
-      status.state === 'node-outdated'
-    const officialSignInBlocked = !resolvedProvider.provider && status.signIn === 'required'
-    if (binaryMissing || officialSignInBlocked || this.stopped) {
-      const fallback = this.cachedCommandsOf(params.agentId, folderKey) ?? []
-      return this.withToolSkillsForRecord(draftRecord, fallback)
-    }
-
-    let run = this.commandProbes.get(probeKey)
-    if (!run) {
-      const nextRun = this.deps.agents
-        .whileOpening(
-          params.agentId,
-          this.probeCommandsForFolder(draftRecord, folderKey, probeKey, gen),
-        )
-        .finally(() => {
-          if (this.commandProbes.get(probeKey) === nextRun) {
-            this.commandProbes.delete(probeKey)
-          }
-        })
-      this.commandProbes.set(probeKey, nextRun)
-      run = nextRun
-    }
-    const native = await run
-    return this.withToolSkillsForRecord(draftRecord, native)
-  }
-
-  private async probeCommandsForFolder(
-    draftRecord: SessionRecord,
-    folderKey: string,
-    probeKey: string,
-    genBefore: number,
-  ): Promise<SlashCommand[]> {
-    const { agentId, projectPath } = draftRecord
-    const fallback = (): SlashCommand[] => this.cachedCommandsOf(agentId, folderKey) ?? []
-    if (this.stopped) return fallback()
-
-    let providerLaunch: SessionOptions['providerLaunch']
-    let runtime: AgentRuntime | null = null
-    let openedSessionId: string | null = null
-    let target: SessionTarget | null = null
-    try {
-      await this.deps.agentProviders?.ensureAddedAgentConfig?.(agentId)
-      await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(agentId, draftRecord.provider)
-      if (this.stopped) return fallback()
-      runtime = await this.deps.agents.ensureReady(agentId)
-      if (this.stopped || runtime.connection.isClosed) return fallback()
-      if (!runtime.connection.unpromptedSessions && !runtime.init.capabilities.closeSession) {
-        return fallback()
-      }
-
-      const reached = Boolean(this.deps.mcp && runtime.init.capabilities.mcpHttp && runtime.kettu)
-      const skills = (await this.deps.skills?.(draftRecord, reached)) ?? {}
-      const harness = harnessOf(agentId)
-      let officialProviderIsolation: boolean | undefined
-      if (draftRecord.provider && this.deps.agentProviders) {
-        const preparedLaunch = await this.deps.agentProviders.prepareSessionLaunch({
-          agentId,
-          providerId: draftRecord.provider.providerId,
-          model: draftRecord.provider.model,
-          projectTrusted: false,
-        })
-        providerLaunch = preparedLaunch.launch
-      } else if (
-        draftRecord.explicitOfficial === true &&
-        harness === 'claude-code' &&
-        this.shouldIsolateOfficialClaude(agentId)
-      ) {
-        officialProviderIsolation = true
-      } else if (harness === 'codex' && this.shouldIsolateOfficialCodex(agentId)) {
-        officialProviderIsolation = true
-      }
-      if (this.stopped || runtime.connection.isClosed) return fallback()
-
-      const probeAttach: SessionOptions = {
-        ...skills,
-        ...(providerLaunch ? { providerLaunch } : {}),
-        ...(officialProviderIsolation ? { officialProviderIsolation } : {}),
-      }
-      const setup = await runtime.connection.newSession(projectPath, probeAttach)
-      openedSessionId = setup.sessionId
-      this.deps.prepared?.add({ agentId, acpSessionId: openedSessionId, cwd: projectPath })
-
-      const probeThread = threadFromSnapshot({
-        session: { ...this.closedView(draftRecord), status: 'starting' },
-        entries: [],
-        seq: 0,
-      })
-      const probeScope = newTurnScope()
-      let counter = 0
-      let observed: SlashCommand[] | null = null
-      let resolveObserved: (() => void) | null = null
-      const observedPromise = new Promise<void>((resolve) => {
-        resolveObserved = resolve
-      })
-
-      target = {
-        context: () => ({
-          thread: probeThread,
-          hasEntry: () => false,
-          replaying: false,
-          cancelling: false,
-          scope: probeScope,
-          now: this.now(),
-          nextId: () => `probe-${++counter}`,
-          sessionIdFor: () => null,
-        }),
-        apply: (output) => {
-          for (const patch of output.patches) {
-            if (patch.op === 'session.update' && Array.isArray(patch.changes.commands)) {
-              observed = patch.changes.commands
-              if (observed.length > 0) resolveObserved?.()
-            }
-          }
-        },
-        requestPermission: async () => 'cancelled',
-        send: () => {},
-        startMode: () => startModeIn(this.deps.settings(), agentId) ?? null,
-      }
-
-      runtime.connection.register(openedSessionId, target)
-      if (!observed || (observed as SlashCommand[]).length === 0) {
-        let timer: ReturnType<typeof setTimeout> | null = null
-        await Promise.race([
-          observedPromise,
-          new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, this.timings.commandProbeWaitMs)
-            timer.unref?.()
-          }),
-        ]).finally(() => {
-          if (timer) clearTimeout(timer)
-        })
-      }
-
-      const found = observed as SlashCommand[] | null
-      const native = found && found.length > 0 ? stripKettuToolSkills(found) : []
-      if (native.length > 0) {
-        this.recordCachedCommands(agentId, native, folderKey)
-        if (this.skillGenOf(agentId) === genBefore) {
-          this.commandProbeCache.set(probeKey, {
-            agentId,
-            commands: native,
-            generation: genBefore,
-            observedAt: this.now(),
-          })
-        }
-        return native
-      }
-      const cached = fallback()
-      if (this.skillGenOf(agentId) === genBefore) {
-        this.commandProbeCache.set(probeKey, {
-          agentId,
-          commands: cached,
-          generation: genBefore,
-          observedAt: this.now(),
-        })
-      }
-      return cached
-    } catch (error) {
-      if (!this.stopped) {
-        this.deps.diagnostics.log(
-          'warn',
-          `Could not probe slash commands for ${agentId} in ${projectPath}: ${agentError(error).message}`,
-        )
-      }
-      return fallback()
-    } finally {
-      if (runtime && openedSessionId !== null) {
-        if (target) runtime.connection.unregister(openedSessionId, target)
-        await this.removeUnlisted(draftRecord.id, runtime, openedSessionId).catch(() => {})
-        this.deps.prepared?.remove(agentId, openedSessionId)
-      }
-      providerLaunch?.bridgeLease?.release()
-    }
+    return this.commandLists.listCommandsForFolder(params)
   }
 
   private applyOutput(live: Live, output: MapperOutput): void {
@@ -16155,7 +13547,7 @@ export class SessionManager {
     const prefix = `${portId}:`
     for (const key of [...this.originRequests.keys()]) {
       if (key.startsWith(prefix)) {
-        this.browserOriginSettled(Number(key.slice(prefix.length)), 'timeout', portId)
+        this.requestCards.browserOriginSettled(Number(key.slice(prefix.length)), 'timeout', portId)
       }
     }
   }
@@ -20509,7 +17901,8 @@ export class SessionManager {
       ) {
         const synced = await this.syncLiveOutside(sessionId)
         if (synced) existing = synced
-        else if (!this.has(sessionId)) return this.snapshot(sessionId, undefined, images, digest)
+        else if (!this.has(sessionId))
+          return this.threadPages.snapshot(sessionId, undefined, images, digest)
       }
       if (!existing.connection && existing.thread.session.status === 'closed') {
         this.syncDetachedCatalogModels(existing)
@@ -20544,7 +17937,7 @@ export class SessionManager {
         if (this.live.get(sessionId) === existing)
           this.projectGate.setProjectConfigSkipped(existing, skipped)
       }
-      return this.snapshot(sessionId, undefined, images, digest)
+      return this.threadPages.snapshot(sessionId, undefined, images, digest)
     }
     const record = this.recordOf(sessionId)
     const page = await this.readPage(record, (store) =>
@@ -20561,7 +17954,7 @@ export class SessionManager {
           if (this.live.has(sessionId) || !this.has(sessionId)) {
             return this.open(sessionId, images, digest)
           }
-          const snap = this.storedSnapshot(record, hydrated)
+          const snap = this.threadPages.storedSnapshot(record, hydrated)
           if (this.projectGate.hasAnySkippedProjectConfig()) {
             const skipped = await this.projectGate.computeProjectConfigSkipped(record)
             if (skipped) snap.session = { ...snap.session, projectConfigSkipped: skipped }
@@ -20574,7 +17967,7 @@ export class SessionManager {
           if (this.live.get(sessionId) === revived)
             this.projectGate.setProjectConfigSkipped(revived, skipped)
         }
-        return this.snapshot(sessionId, undefined, images, digest)
+        return this.threadPages.snapshot(sessionId, undefined, images, digest)
       }
     }
     // A removed agent cannot replay a session; show what is stored without entering a retryable
@@ -20583,7 +17976,7 @@ export class SessionManager {
     if (!this.deps.agents.has(record.agentId) || record.worktree?.removed === 'branch') {
       const hydrated = await this.hydratePage(sessionId, page)
       await this.botTargets.persistStaleBotTargetCards(record, hydrated?.entries)
-      return this.storedSnapshot(record, hydrated)
+      return this.threadPages.storedSnapshot(record, hydrated)
     }
     if (record.origin === 'subagent' && record.parentId) {
       // Uncached historical subagents whose harness supports standalone lazy loading (agy, Pi)
@@ -20598,7 +17991,7 @@ export class SessionManager {
       }
       // A subagent's thread comes back with its parent's load, which replays the children.
       await this.open(record.parentId, 'refs', digest)
-      return this.snapshot(sessionId, undefined, images, digest)
+      return this.threadPages.snapshot(sessionId, undefined, images, digest)
     }
     const live = this.makeLive(record, true, 'starting')
     if (page && page.session.config.length > 0) {
@@ -20609,7 +18002,7 @@ export class SessionManager {
       )
     }
     await this.runOpening(live)
-    return this.snapshot(sessionId, undefined, images, digest)
+    return this.threadPages.snapshot(sessionId, undefined, images, digest)
   }
 
   /**
@@ -20630,13 +18023,14 @@ export class SessionManager {
       this.loadingSubagents.set(record.id, inflight)
     }
     const captured = await inflight
-    if (this.live.has(record.id)) return this.snapshot(record.id, undefined, images, digest)
+    if (this.live.has(record.id))
+      return this.threadPages.snapshot(record.id, undefined, images, digest)
     if (this.deps.threads) {
       const page = await this.readPage(record, (store) =>
         store.page(record.id, null, null, images, digest),
       )
       if (page && !isEmptyStoredThread(record, page.entries, page.from, page.older)) {
-        return this.storedSnapshot(record, await this.hydratePage(record.id, page))
+        return this.threadPages.storedSnapshot(record, await this.hydratePage(record.id, page))
       }
     }
     return captured
@@ -20725,7 +18119,7 @@ export class SessionManager {
         this.checkpoint(temp, { final: true })
         await temp.lastWrite.catch(() => false)
       }
-      return await this.snapshot(temp.id, undefined, images)
+      return await this.threadPages.snapshot(temp.id, undefined, images)
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
@@ -40344,38 +37738,38 @@ export class SessionManager {
     // A new origin still waiting dies with the session's page: its card says it went unanswered.
     for (const [requestId, entryId] of [...live.origins]) {
       if (requestId.startsWith('device:')) {
-        this.settleDeviceAccess(live.id, entryId, 'timeout')
+        this.requestCards.settleDeviceAccess(live.id, entryId, 'timeout')
         continue
       }
       if (requestId.startsWith('surface:')) {
-        this.settleSurfaceAccess(live.id, entryId, 'timeout')
+        this.requestCards.settleSurfaceAccess(live.id, entryId, 'timeout')
         continue
       }
       // A publish card waits its own time past the turn; put off when the session closes, it is
       // kept as a draft, as by Not now.
       if (requestId.startsWith('market:')) {
         if (keepNonBlocking) live.lateCards.add(entryId)
-        else this.settleMarket(live.id, entryId, { decision: 'ended' })
+        else this.requestCards.settleMarket(live.id, entryId, { decision: 'ended' })
         continue
       }
       // A settings card ends with its turn, changing nothing.
       if (requestId.startsWith('settings:')) {
-        this.settleSettings(live.id, entryId, { decision: 'ended' })
+        this.requestCards.settleSettings(live.id, entryId, { decision: 'ended' })
         continue
       }
       // So does a Routine card.
       if (requestId.startsWith('routine:')) {
-        this.settleRoutine(live.id, entryId, { decision: 'ended' })
+        this.requestCards.settleRoutine(live.id, entryId, { decision: 'ended' })
         continue
       }
       // And an MCP library card.
       if (requestId.startsWith('mcp:')) {
-        this.settleMcp(live.id, entryId, { decision: 'ended' })
+        this.requestCards.settleMcp(live.id, entryId, { decision: 'ended' })
         continue
       }
       // And an extension install/switch card.
       if (requestId.startsWith('extension:')) {
-        this.settleExtension(live.id, entryId, { decision: 'ended' })
+        this.requestCards.settleExtension(live.id, entryId, { decision: 'ended' })
         continue
       }
       // A Bot confirmation card waits its own time past the turn; closing or stopping the
@@ -40412,7 +37806,7 @@ export class SessionManager {
       }
       // End unanswered blocking GenUI cards when the turn finishes.
       if (requestId.startsWith('genui:')) {
-        this.settleGenUi(live.id, entryId, { kind: 'ended' })
+        this.genUiCards.settleGenUi(live.id, entryId, { kind: 'ended' })
         continue
       }
       // Stopping or ending a turn cancels only blocking decisions; non-blocking decisions stay
@@ -42448,7 +39842,7 @@ export class SessionManager {
       this.saveRecord(sessionId)
       if (clearedAnyInterrupted) this.writeIndexNow()
       const excludedIds = all
-        .filter((item) => this.isSearchIndexExcluded(item))
+        .filter((item) => this.threadPages.isSearchIndexExcluded(item))
         .map((item) => item.id)
       if (excludedIds.length > 0) {
         this.deps.threads?.excludeSearchSessions?.(excludedIds)?.catch((error: unknown) => {
@@ -47045,7 +44439,7 @@ export class SessionManager {
       .filter(
         (item) =>
           (item.origin === 'bot_work' || item.origin === 'subagent') &&
-          !this.isSearchIndexExcluded(item),
+          !this.threadPages.isSearchIndexExcluded(item),
       )
       .map((item) => item.id)
     if (reIncludedIds.length > 0) {
