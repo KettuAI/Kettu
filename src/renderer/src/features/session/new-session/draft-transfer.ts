@@ -5,7 +5,11 @@
 //   Prompt Stash（草稿箱）并支持一键互换；若用户只是连续切换顺路经过该目标，离开时自动
 //   将原草稿归位，做到零覆盖、零丢失、零残留。
 
-import { referencedSessionMentions, type SessionMentionRef } from '@shared/bot-session-mentions'
+import {
+  rebaseSessionMentions,
+  referencedSessionMentions,
+  type SessionMentionRef,
+} from '@shared/bot-session-mentions'
 import { browserAnnotationKey } from '@shared/browser'
 import type { Project } from '@shared/agent-host'
 import { resolveBotHomeHost } from '@shared/new-session-targets'
@@ -65,7 +69,7 @@ import {
 } from '../composer/drafts'
 import { normalizeLineBreaks } from '../composer/editor-selection'
 import { setDraftMentions } from '../composer/plugin-mentions'
-import { setDraftSessionMentions } from '../composer/session-mentions'
+import { composerHostPerspective, setDraftSessionMentions } from '../composer/session-mentions'
 
 /** 记录一次因目标冲突被临时移入草稿箱的原目标草稿，用于连续切换顺路离开时自动归位。 */
 export interface DisplacedTargetDraft {
@@ -474,8 +478,18 @@ export function transferNewSessionDraft(
     }
   }
 
+  // 引用里的主机 ID 以输入框所在主机为准，换主机时须重新换算。
+  const moved = sameHost
+    ? { text: from.text, refs: from.sessionMentions }
+    : rebaseSessionMentions(
+        from.text,
+        from.sessionMentions,
+        composerHostPerspective(fromHostId),
+        composerHostPerspective(toHostId),
+      )
+
   const incomingStashView = toStashInput({
-    text: from.text,
+    text: moved.text,
     savedAttachments: moveSavedAttachments,
     mentions: from.mentions,
     quotes: from.quotes,
@@ -523,13 +537,13 @@ export function transferNewSessionDraft(
 
   // 先写入新目标再清理旧目标，保证同主机进行中的附件始终可被 `findAttachmentDraft` 追踪。
   writeFullDraftToKey(toDraftKey, toHostId, {
-    text: from.text,
+    text: moved.text,
     liveAttachments: moveLiveAttachments,
     savedAttachments: moveSavedAttachments,
     artifacts: moveArtifacts,
     mentions: from.mentions,
     quotes: from.quotes,
-    sessionMentions: from.sessionMentions,
+    sessionMentions: moved.refs,
     modelMentions: from.modelMentions,
     browserAnnotations: from.browserAnnotations,
   })

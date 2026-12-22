@@ -37,6 +37,7 @@ import { readDraftModelMentions, writeDraftModelMentions } from './drafts'
 import { dialStops, type SelectOption } from './levels'
 import { modelLists } from './model-list'
 import { isSelect } from './options'
+import { addStoredRefs } from './stored-refs'
 
 interface ModelMentionsStore {
   byDraft: Record<string, readonly ModelMentionRef[]>
@@ -98,17 +99,6 @@ function nextModelTokenId(used: ReadonlySet<string>): string {
   return `m${n}`
 }
 
-function pruneOverflow(items: readonly ModelMentionRef[], text: string): ModelMentionRef[] {
-  if (items.length <= MAX_STORED_MODEL_MENTIONS) return [...items]
-  const referenced = new Set<string>()
-  TOKEN_RE.lastIndex = 0
-  for (const match of text.matchAll(TOKEN_RE)) referenced.add(match[1]!)
-  const kept = items.filter((item) => referenced.has(item.id))
-  const unreferenced = items.filter((item) => !referenced.has(item.id))
-  const budget = Math.max(0, MAX_STORED_MODEL_MENTIONS - kept.length)
-  return [...unreferenced.slice(-budget), ...kept]
-}
-
 export type AddModelMentionInput = Omit<ModelMentionRef, 'kind' | 'id'>
 
 /**
@@ -130,7 +120,10 @@ export function addDraftModelMention(
   for (const match of currentText.matchAll(TOKEN_RE)) used.add(match[1]!)
   const id = nextModelTokenId(used)
   const created: ModelMentionRef = { kind: 'model', id, ...input }
-  setDraftModelMentions(draft, pruneOverflow([...current, created], currentText))
+  setDraftModelMentions(
+    draft,
+    addStoredRefs(current, [created], currentText, TOKEN_RE, MAX_STORED_MODEL_MENTIONS),
+  )
   return modelMentionToken(id)
 }
 

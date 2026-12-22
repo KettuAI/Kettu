@@ -6,7 +6,7 @@ import {
   type SessionSummary,
 } from '@shared/agent-host'
 import {
-  restoreSessionMentionTokens,
+  appendSessionMentionTokens,
   splitSessionMentionsPrompt,
   type SessionMentionRef,
 } from '@shared/bot-session-mentions'
@@ -91,6 +91,7 @@ import {
   draftSessionMentions,
   hydrateDraftSessionMentions,
   restoreDraftSessionMentions,
+  restoreEditableSessionMentions,
   setDraftSessionMentions,
 } from '@renderer/features/session/composer/session-mentions'
 import {
@@ -438,9 +439,11 @@ function splitRestorablePrompt(
   const afterBrowser = parsedBrowser ? parsedBrowser.text : afterArtifacts
   const parsedSessions = splitSessionMentionsPrompt(afterBrowser)
   const restoredSessions = parsedSessions
-    ? restoreSessionMentionTokens(parsedSessions.text, parsedSessions.sessions)
+    ? restoreEditableSessionMentions(parsedSessions.text, parsedSessions.sessions, hostId)
     : null
-  const text = restoredSessions ? restoredSessions.text : afterBrowser
+  const text = restoredSessions
+    ? appendSessionMentionTokens(restoredSessions.text, restoredSessions.unplaced)
+    : afterBrowser
   const artifacts = (parsedArtifacts?.artifacts ?? []).map((artifact) =>
     hostId && !artifact.hostId ? { ...artifact, hostId } : artifact,
   )
@@ -609,6 +612,7 @@ export async function createSession(
   let heldArtifacts: readonly AttachedArtifact[] = []
   let heldMentions: readonly PluginMentionRef[] = []
   let heldQuotes: readonly DraftQuote[] = []
+  let heldSessionMentions: readonly SessionMentionRef[] = []
   let heldModelMentions: readonly ModelMentionRef[] = []
   let heldBrowserAnnotations: readonly BrowserElementAnnotation[] = []
   let heldDelegateTarget: DelegateTarget | null = null
@@ -618,6 +622,7 @@ export async function createSession(
     heldArtifacts = draftArtifactAttachments(draftKey)
     heldMentions = draftMentions(draftKey)
     heldQuotes = draftQuotes(draftKey)
+    heldSessionMentions = draftSessionMentions(draftKey)
     heldModelMentions = draftModelMentions(draftKey)
     heldBrowserAnnotations = draftBrowserAnnotations(draftKey)
     heldDelegateTarget = draftDelegateTarget(draftKey)
@@ -625,6 +630,7 @@ export async function createSession(
     setDraftArtifactAttachments(draftKey, [])
     setDraftMentions(draftKey, [])
     setDraftQuotes(draftKey, [])
+    setDraftSessionMentions(draftKey, [])
     setDraftModelMentions(draftKey, [])
     setDraftBrowserAnnotations(draftKey, [])
     setDraftDelegateTarget(draftKey, null)
@@ -671,6 +677,7 @@ export async function createSession(
         heldText,
         heldMentions,
         heldQuotes,
+        heldSessionMentions,
         heldModelMentions,
         heldArtifacts,
         heldBrowserAnnotations,
@@ -738,6 +745,7 @@ export async function createSession(
     // pixel sizes; a retry that left a draft written since alone puts back only into an empty one.
     if (prompt !== null && held) {
       restoreDraftQuotes(draftKey, heldQuotes)
+      restoreDraftSessionMentions(draftKey, heldSessionMentions)
       restoreDraftModelMentions(draftKey, heldModelMentions)
       putBackDraft(draftKey, heldText, held)
       restoreDraftMentions(draftKey, heldMentions)
@@ -756,6 +764,7 @@ export async function createSession(
       if (parsed.browserAnnotations.length > 0) {
         restoreDraftBrowserAnnotations(draftKey, parsed.browserAnnotations)
       }
+      restoreDraftSessionMentions(draftKey, parsed.sessionMentions)
       restoreAttachments(draftKey, prompt, hostId)
       flushDraft(draftKey)
       emitAppEvent({ kind: 'draft-written', draft: draftKey })
@@ -1152,6 +1161,10 @@ export async function takeReturnedMessages(
     }
     if (parsed.browserAnnotations.length > 0) {
       restoreDraftBrowserAnnotations(draft, parsed.browserAnnotations)
+    }
+    if (parsed.sessionMentions.length > 0) {
+      hydrateDraftSessionMentions(draft)
+      restoreDraftSessionMentions(draft, parsed.sessionMentions)
     }
     restoreAttachments(draft, content, messageHostId)
     flushDraft(draft)
