@@ -186,7 +186,7 @@
         "computer": "智能体用电脑时"
       }
     },
-    "reference": "在对话中引用",
+    "reference": "@ 到当前对话",
     "keep": "保留",
     "uncommitted": "未提交的更改",
     "stopSharing": "收回 {{agent}} 的使用",

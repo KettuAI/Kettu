@@ -193,7 +193,7 @@
     "exportFailed": "无法导出“{{title}}”：{{error}}",
     "deleted": "已把「{{title}}」移到最近删除",
     "undo": "撤销",
-    "reference": "在消息里引用",
+    "reference": "@ 到当前对话",
     "copyReference": "复制引用",
     "referenceCopied": "已复制引用",
     "referenceCopyFailed": "无法复制引用",

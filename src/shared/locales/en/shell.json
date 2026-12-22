@@ -186,7 +186,7 @@
         "computer": "While an agent uses it"
       }
     },
-    "reference": "Reference in conversation",
+    "reference": "Mention in conversation",
     "keep": "Keep",
     "uncommitted": "Uncommitted changes",
     "stopSharing": "Stop {{agent}} using it",

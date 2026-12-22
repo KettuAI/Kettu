@@ -492,8 +492,8 @@
     "archivedWithSubs_other": "Archived “{{title}}” and {{count}} sub-sessions",
     "undo": "Undo",
     "openInSplit": "Open in split view",
-    "referenceCount_one": "Reference {{count}} session in conversation",
-    "referenceCount_other": "Reference {{count}} sessions in conversation",
+    "referenceCount_one": "Mention {{count}} session in conversation",
+    "referenceCount_other": "Mention {{count}} sessions in conversation",
     "splitRight": "To the right",
     "splitBelow": "Below",
     "noRoom": {
