@@ -77,5 +77,9 @@ export interface RoutineSessions {
   cancel(sessionId: string): Promise<void>
   delete(sessionId: string): Promise<void>
   has(sessionId: string): boolean
+  /** What is known right now to keep a run's session from being deleted by itself, or null. */
+  runHold(sessionId: string): string | null
+  /** As `runHold`, after a look at its messages, its worktree and its terminals. */
+  settledRunHold(sessionId: string): Promise<string | null>
   summary(sessionId: string): SessionSummary | null
 }

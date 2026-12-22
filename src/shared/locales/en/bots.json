@@ -967,7 +967,6 @@
     "routineTimeLimit": "Time limit",
     "routineTimeLimitHint": "Stops a run when it reaches this duration (including approval wait).",
     "routineKeptRuns": "Run sessions kept",
-    "routineKeptRunsHint": "Older run sessions are removed; summaries stay in history.",
     "routineCreate": "Create routine",
     "routineCancel": "Cancel",
     "routineRuns": "Recent runs",

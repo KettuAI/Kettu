@@ -28,6 +28,7 @@ import {
   type SyncOptionalDomains,
 } from '@shared/config-sync'
 import type { KettuBuiltinGroup } from '@shared/kettu-builtin'
+import { syncedKeptRuns } from '@shared/kept-runs'
 import { HANDLE, LISTING_ID, VERSION } from '@shared/market-publish'
 import type { MarketServer, MarketSkill, McpRun, McpSpec, McpValue } from '@shared/marketplace'
 import type { McpProjects } from '@shared/mcp-insight'
@@ -571,6 +572,7 @@ export interface PortableRoutineItem {
   reportPolicy?: Routine['reportPolicy']
   timeLimitMinutes: TimeLimitMinutes
   keptRunSessions: Routine['keptRunSessions']
+  keepAllRunSessions?: boolean
   /** 远端模板恒为 false，跨机应用时绝不允许自动激活重复触发。 */
   enabled: false
 }
@@ -1721,7 +1723,7 @@ export function sanitizeRoutineTemplate(routine: Routine): PortableRoutineItem {
       : {}),
     ...(routine.reportPolicy !== undefined ? { reportPolicy: routine.reportPolicy } : {}),
     timeLimitMinutes: routine.timeLimitMinutes,
-    keptRunSessions: routine.keptRunSessions,
+    ...syncedKeptRuns(routine),
     enabled: false,
   }
 }

@@ -482,6 +482,7 @@ import type { PortConnectionState } from './port-rpc'
 import type { PathCompletion, PathPlaces } from './remote/host-admin'
 import type { ReportOrigin } from './report'
 import type {
+  KeptRunSessions,
   PermissionScope,
   RoutineChanges,
   RoutineDraft,
@@ -3064,6 +3065,11 @@ export interface HostContract extends PluginClickContract, PluginViewContract {
   'routines.runs': {
     params: { routineId: string; before?: number }
     result: RunPage
+  }
+  // How many sessions keeping only so many runs would delete now.
+  'routines.countRemoved': {
+    params: { routineId: string; keptRunSessions: KeptRunSessions }
+    result: { count: number }
   }
   // The routine's page is shown: its ended runs count as seen.
   'routines.markSeen': { params: { routineId: string }; result: void }
@@ -5674,6 +5680,7 @@ export const HOST_METHODS = [
   'routines.answerChange',
   'routines.cancelRun',
   'routines.runs',
+  'routines.countRemoved',
   'routines.markSeen',
   'bots.list',
   'bots.get',

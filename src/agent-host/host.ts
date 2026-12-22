@@ -4156,6 +4156,8 @@ export class AgentHost {
         cancel: (sessionId) => this.sessions.cancel(sessionId),
         delete: (sessionId) => this.sessions.delete(sessionId),
         has: (sessionId) => this.sessions.has(sessionId),
+        runHold: (sessionId) => this.sessions.runRetention.hold(sessionId),
+        settledRunHold: (sessionId) => this.sessions.runRetention.settledHold(sessionId),
         summary: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.summary(sessionId) : null,
       },
@@ -12007,6 +12009,7 @@ export class AgentHost {
         this.sessions.answerRoutine(sessionId, entryId, decision, fromDevice(device)),
       'routines.cancelRun': ({ runId }) => routines.cancelRun(runId),
       'routines.runs': ({ routineId, before }) => routines.runsOf(routineId, before),
+      'routines.countRemoved': (params) => routines.countRemoved(params),
       'routines.markSeen': ({ routineId }) => routines.markSeen(routineId),
       'bots.list': () => this.bots.list(),
       'bots.get': ({ botId }) => this.bots.get(botId),

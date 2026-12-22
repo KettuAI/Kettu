@@ -15,6 +15,7 @@ import {
   SYNC_HASHED_ITEM_ID_PREFIX,
   type ConfigSyncDomain,
   type SyncDeleteResult,
+  type SyncOptionalDomains,
   type SyncPeerChangeNotification,
   type SyncPeerNotifier,
   type SyncPutResult,
@@ -30,6 +31,7 @@ import type {
 } from '@shared/config-sync-bridge'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import type { InstalledKettuPlugin } from '@shared/plugins'
+import { receiveKeptRuns } from '@shared/kept-runs'
 import type { ModelProvider } from '@shared/providers'
 import type { Routine } from '@shared/routines'
 import { DEFAULT_SETTINGS } from '@shared/settings'
@@ -465,7 +467,11 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
       } else if (u.domain === 'optional') {
         const val = u.value as { kind: string }
         if (val.kind === 'routine') {
-          this.routines.set(u.itemId, val as unknown as Routine)
+          const next = val as unknown as Routine
+          const { keptRunSessions, keepAllRunSessions, waitingKeptRunSessions } =
+            this.routines.get(u.itemId) ?? next
+          const kept = { keptRunSessions, keepAllRunSessions, waitingKeptRunSessions }
+          this.routines.set(u.itemId, receiveKeptRuns({ ...next, ...kept }, next))
         } else if (val.kind === 'model_provider') {
           const provider = val as unknown as ModelProvider & { providerKind: ModelProvider['kind'] }
           this.modelProviders.set(provider.id, { ...provider, kind: provider.providerKind })
@@ -6625,6 +6631,7 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
     const device = async (
       deviceId: string,
       enabledDomains: ConfigSyncDomain[] = ['commands-roles', 'optional', 'secrets'],
+      optionalDomains: Partial<SyncOptionalDomains> = { modelProviders: true },
     ) => {
       const adapter = new InMemoryHostAdapter()
       const keyStore = new InMemorySyncKeyStore()
@@ -6636,7 +6643,7 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
         backend: vault,
         adapter,
         enabledDomains,
-        optionalDomains: { modelProviders: true },
+        optionalDomains,
         requireExecutableGate: false,
         now: () => (clock += 100),
       })
@@ -6669,6 +6676,44 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
       }
     }
     return { vault, device }
+  }
+
+  /** Another computer's earlier version sends an item back without the fields it does not know. */
+  async function sendBackWithout(
+    from: { keyStore: InMemorySyncKeyStore },
+    vault: RacingVault,
+    domain: ConfigSyncDomain,
+    logicalId: string,
+    unknown: readonly string[],
+  ): Promise<void> {
+    const { masterKey } = (await from.keyStore.loadKey('acc-9136'))!
+    const stored = vault.stored(domain, logicalId)!
+    const { schemaVersion, itemId } = stored
+    const at = { masterKey, accountId: 'acc-9136', domain, schemaVersion, itemId }
+    const payload = decryptSyncJson<{ value: Record<string, unknown>; lamport: number }>({
+      ...at,
+      ciphertext: stored.ciphertext!,
+    })
+    for (const field of unknown) {
+      expect(payload.value).toHaveProperty(field)
+      delete payload.value[field]
+    }
+    const { vaultGeneration } = vault
+    const { ciphertext } = encryptSyncJson({
+      ...at,
+      vaultGeneration,
+      payload: { ...payload, lamport: payload.lamport + 1, deviceId: 'dev_old' },
+    })
+    const put = await vault.put({
+      domain,
+      itemId,
+      schemaVersion,
+      vaultGeneration,
+      ciphertext,
+      deviceId: 'dev_old',
+      ifMatch: stored.etag,
+    })
+    expect(put.ok).toBe(true)
   }
 
   function makeProvider(url: string): ModelProvider {
@@ -6917,39 +6962,8 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
     expect(b.adapter.secretsVault?.providerKeyAddresses).toEqual({ openai: [url] })
 
     // 0.1.94 and earlier send both items back without the fields they do not know.
-    const { masterKey } = (await a.keyStore.loadKey('acc-9136'))!
-    for (const [domain, logicalId, unknown] of [
-      ['optional', PROVIDER, ['endpointsModified', 'routeId']],
-      ['secrets', PROVIDER_KEY, ['addresses']],
-    ] as const) {
-      const stored = vault.stored(domain, logicalId)!
-      const { schemaVersion, itemId } = stored
-      const at = { masterKey, accountId: 'acc-9136', domain, schemaVersion, itemId }
-      const payload = decryptSyncJson<{ value: Record<string, unknown>; lamport: number }>({
-        ...at,
-        ciphertext: stored.ciphertext!,
-      })
-      for (const field of unknown) {
-        expect(payload.value).toHaveProperty(field)
-        delete payload.value[field]
-      }
-      const { vaultGeneration } = vault
-      const { ciphertext } = encryptSyncJson({
-        ...at,
-        vaultGeneration,
-        payload: { ...payload, lamport: payload.lamport + 1, deviceId: 'dev_old' },
-      })
-      const put = await vault.put({
-        domain,
-        itemId,
-        schemaVersion,
-        vaultGeneration,
-        ciphertext,
-        deviceId: 'dev_old',
-        ifMatch: stored.etag,
-      })
-      expect(put.ok).toBe(true)
-    }
+    await sendBackWithout(a, vault, 'optional', PROVIDER, ['endpointsModified', 'routeId'])
+    await sendBackWithout(a, vault, 'secrets', PROVIDER_KEY, ['addresses'])
     for (const each of [a, b, a, b]) {
       expect(await each.sync()).toMatchObject({ conflicts: [], pushed: 0 })
       expect(each.adapter.secretsVault?.providerKeyAddresses).toEqual({ openai: [url] })
@@ -6961,6 +6975,41 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
     c.adapter.secretsVault!.providerKeyAddresses = { openai: [url] }
     expect((await c.sync()).conflicts).toEqual([])
     expect([...c.adapter.modelProviders.keys()]).toEqual(['openai'])
+  })
+
+  it('settles when an earlier version sends a routine that keeps all back (#9640)', async () => {
+    const { vault, device } = setup()
+    const a = await device('dev_a', ['optional'], { routines: true })
+    const b = await device('dev_b', ['optional'], { routines: true })
+    const id = 'routine:r-0123456789ab'
+    a.adapter.routines.set(id, {
+      id: 'r-0123456789ab',
+      name: 'Check',
+      prompt: 'Check the dependencies',
+      agentId: 'claude-code',
+      projectPath: null,
+      options: [],
+      trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
+      scope: { level: 'read', web: false },
+      timeLimitMinutes: 60,
+      keptRunSessions: 200,
+      keepAllRunSessions: true,
+      enabled: true,
+      createdAt: 1,
+      updatedAt: 1,
+      checkedThrough: 1,
+    })
+    await a.sync()
+    await b.sync()
+    expect(b.adapter.routines.get(id)).toMatchObject({
+      keptRunSessions: 200,
+      keepAllRunSessions: true,
+    })
+    await sendBackWithout(a, vault, 'optional', id, ['keepAllRunSessions'])
+    for (const each of [a, b, a, b]) {
+      expect(await each.sync()).toMatchObject({ conflicts: [], pushed: 0 })
+      expect(each.adapter.routines.get(id)?.keepAllRunSessions).toBe(true)
+    }
   })
 
   it('asks about a provider that shares an id when it cannot be moved', async () => {

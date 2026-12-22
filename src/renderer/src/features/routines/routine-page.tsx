@@ -25,6 +25,7 @@ import { useTranslation } from 'react-i18next'
 import type { Project } from '@shared/agent-host'
 import { botRoutineGrantLevel } from '@shared/bot-routine-workspace'
 import { sortBotsByPriority } from '@shared/bot-sidebar-dedupe'
+import { keptRunsFields, type KeptRuns } from '@shared/kept-runs'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import { resolveRoutineBot } from '@shared/routine-bot'
 import {
@@ -42,10 +43,8 @@ import {
   type AgentAvailability,
 } from '@shared/routine-new-draft'
 import {
-  KEPT_RUN_SESSIONS,
   ROUTINE_NAME_CHARS,
   TIME_LIMITS,
-  type KeptRunSessions,
   type PermissionScope,
   type RoutineChanges,
   type RoutineView,
@@ -58,16 +57,6 @@ import { backTo } from '@renderer/app/history'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@renderer/components/ui/alert-dialog'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { isEditable } from '@renderer/features/artifacts/keys'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
@@ -130,6 +119,7 @@ import {
 import { duplicateRoutine, openActiveRun } from './actions'
 import { DeleteRoutineDialog } from './delete-routine-dialog'
 import { routineExample, type RoutineExampleId } from './examples'
+import { parseKeptRuns, useKeptRuns, useKeptRunsOptions, type KeptRunsOptions } from './kept-runs'
 import { Head, Notice, Row, Select, SettingsStyles, Toggle } from './kit'
 import {
   firstRunHint,
@@ -255,8 +245,6 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
   const [initialEditingPrompt] = useState(() => saver.getState().prompt.draft !== null)
   const { name, prompt } = displayedRoutineFields(draftState, routine)
   const error = activeRoutineEditingError(draftState) ?? pageError
-  // A lower number of kept run sessions that would remove some, until it is confirmed.
-  const [trimming, setTrimming] = useState<KeptRunSessions | null>(null)
   const nameCancelled = useRef(false)
 
   // Keep external editingDrafts reconciled with live saved routine fields when the host updates.
@@ -297,10 +285,7 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
     void saver.revertPrompt(previousValue)
   }
 
-  const saveKept = (keptRunSessions: KeptRunSessions) => {
-    if (keptRunSessions < routine.sessions) setTrimming(keptRunSessions)
-    else save({ keptRunSessions })
-  }
+  const keptRuns = useKeptRuns(routine, save, setNonDraftError)
 
   const activeRun = routine.activeRun
   const stopping = !!activeRun && stoppingRunId === activeRun.id
@@ -562,8 +547,7 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
             }}
             timeLimit={routine.timeLimitMinutes}
             onTimeLimit={(timeLimitMinutes) => save({ timeLimitMinutes })}
-            kept={routine.keptRunSessions}
-            onKept={saveKept}
+            kept={keptRuns}
             scope={routine.scope}
             onScope={(scope) => save({ scope })}
             readRoots={routine.readRoots ?? []}
@@ -603,39 +587,7 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
           }}
         />
       )}
-      <AlertDialog
-        protected
-        surface="confirm"
-        open={trimming !== null}
-        onOpenChange={(open) => {
-          if (!open) setTrimming(null)
-        }}
-      >
-        {trimming !== null && (
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>
-                {t('routine.keptConfirmTitle', { count: routine.sessions - trimming })}
-              </AlertDialogTitle>
-              <AlertDialogDescription>
-                {t('routine.keptConfirm', { count: trimming })}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>{t('routine.cancel')}</AlertDialogCancel>
-              <AlertDialogAction
-                variant="destructive"
-                onClick={() => {
-                  save({ keptRunSessions: trimming })
-                  setTrimming(null)
-                }}
-              >
-                {t('routine.keptConfirmAction')}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        )}
-      </AlertDialog>
+      {keptRuns.dialog}
     </RoutineShell>
   )
 }
@@ -768,7 +720,8 @@ function NewRoutineForm({
     setValues(initialValues(resolvedDefaultAgent, hostId))
   }
   const [timeLimit, setTimeLimit] = useState<TimeLimitMinutes>(initial.form.timeLimit)
-  const [kept, setKept] = useState<KeptRunSessions>(initial.form.kept)
+  const [kept, setKept] = useState<KeptRuns>(initial.form.kept)
+  const keptOptions = useKeptRunsOptions(hostId, kept)
   const [scope, setScope] = useState<PermissionScope>(initial.form.scope)
   const [readRoots, setReadRoots] = useState<string[]>(initial.form.readRoots)
   const [permissionMode, setPermissionMode] = useState<WorkflowPermissionMode | null>(
@@ -919,7 +872,7 @@ function NewRoutineForm({
           ...(allowSubsessions ? { allowSubsessions: true } : {}),
           ...(botId ? { botId } : {}),
           timeLimitMinutes: timeLimit,
-          keptRunSessions: kept,
+          ...keptRunsFields(kept),
         },
         targetHostId,
       )
@@ -1069,10 +1022,12 @@ function NewRoutineForm({
               markDirty()
               setTimeLimit(nextTimeLimit)
             }}
-            kept={kept}
-            onKept={(nextKept) => {
-              markDirty()
-              setKept(nextKept)
+            kept={{
+              ...keptOptions,
+              choose: (value) => {
+                markDirty()
+                setKept(parseKeptRuns(value))
+              },
             }}
             scope={scope}
             onScope={(nextScope) => {
@@ -1208,7 +1163,6 @@ function RoutineFields({
   timeLimit,
   onTimeLimit,
   kept,
-  onKept,
   scope,
   onScope,
   readRoots,
@@ -1252,8 +1206,11 @@ function RoutineFields({
   onValues: (optionId: string, value: string | boolean) => void
   timeLimit: TimeLimitMinutes
   onTimeLimit: (timeLimit: TimeLimitMinutes) => void
-  kept: KeptRunSessions
-  onKept: (kept: KeptRunSessions) => void
+  kept: KeptRunsOptions & {
+    choose: (value: `${KeptRuns}`) => void
+    disabled?: boolean
+    review?: ReactNode
+  }
   scope: PermissionScope
   onScope: (scope: PermissionScope) => void
   readRoots: readonly string[]
@@ -1342,10 +1299,6 @@ function RoutineFields({
     value: String(minutes) as `${TimeLimitMinutes}`,
     label: minutesLabel(minutes),
   }))
-  const keptOptions = KEPT_RUN_SESSIONS.map((count) => ({
-    value: String(count) as `${KeptRunSessions}`,
-    label: t('routine.keptRunsOption', { count }),
-  }))
 
   return (
     <div className="k-routine__form">
@@ -1433,12 +1386,14 @@ function RoutineFields({
             onChange={(value) => onTimeLimit(Number(value) as TimeLimitMinutes)}
           />
         </Row>
-        <Row title={t('routine.keptRuns')} note={t('routine.keptRunsDescription')}>
+        <Row title={t('routine.keptRuns')} note={kept.description}>
+          {kept.review}
           <Select
             label={t('routine.keptRuns')}
-            value={String(kept) as `${KeptRunSessions}`}
-            options={keptOptions}
-            onChange={(value) => onKept(Number(value) as KeptRunSessions)}
+            value={kept.value}
+            options={kept.options}
+            disabled={kept.disabled}
+            onChange={kept.choose}
           />
         </Row>
       </div>

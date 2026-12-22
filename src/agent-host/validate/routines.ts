@@ -107,7 +107,7 @@ function routineTimeLimit(value: unknown): import('@shared/routines').TimeLimitM
   return value
 }
 
-function routineKeptRunSessions(value: unknown): import('@shared/routines').KeptRunSessions {
+export function routineKeptRunSessions(value: unknown): import('@shared/routines').KeptRunSessions {
   if (!isKeptRunSessions(value)) throw invalidParams('keptRunSessions is not one of the choices')
   return value
 }
@@ -161,6 +161,7 @@ export function routineDraft(value: unknown, platform: Platform): RoutineDraft {
     }
   }
   const allowSubsessions = optionalFlag(o, 'allowSubsessions')
+  const keepAllRunSessions = optionalFlag(o, 'keepAllRunSessions')
   const reportPolicy =
     o.reportPolicy === undefined ? undefined : routineReportPolicy(o.reportPolicy)
   const inheritBotAgent = optionalFlag(o, 'inheritBotAgent')
@@ -189,6 +190,7 @@ export function routineDraft(value: unknown, platform: Platform): RoutineDraft {
       o.keptRunSessions === undefined
         ? DEFAULT_KEPT_RUN_SESSIONS
         : routineKeptRunSessions(o.keptRunSessions),
+    ...(keepAllRunSessions === undefined ? {} : { keepAllRunSessions }),
   }
 }
 
@@ -211,6 +213,7 @@ export function routineChanges(value: unknown, platform: Platform): RoutineChang
     'reportPolicy',
     'timeLimitMinutes',
     'keptRunSessions',
+    'keepAllRunSessions',
     'enabled',
   ])
   for (const key of Object.keys(o)) {
@@ -260,6 +263,9 @@ export function routineChanges(value: unknown, platform: Platform): RoutineChang
     changes.timeLimitMinutes = routineTimeLimit(o.timeLimitMinutes)
   if (o.keptRunSessions !== undefined)
     changes.keptRunSessions = routineKeptRunSessions(o.keptRunSessions)
+  if (o.keepAllRunSessions !== undefined) {
+    changes.keepAllRunSessions = flag(o, 'keepAllRunSessions')
+  }
   if (o.enabled !== undefined) changes.enabled = flag(o, 'enabled')
   return changes
 }

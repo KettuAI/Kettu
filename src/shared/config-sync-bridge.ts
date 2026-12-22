@@ -189,6 +189,8 @@ export interface HostSyncRoutineItem {
   reportPolicy?: Routine['reportPolicy']
   timeLimitMinutes: TimeLimitMinutes
   keptRunSessions: Routine['keptRunSessions']
+  /** Sent beside 200 only; 0.1.98 and earlier omit it. */
+  keepAllRunSessions?: boolean
   /** 远端模板恒为 false，跨机应用时绝不允许自动激活重复触发。 */
   enabled: boolean
 }

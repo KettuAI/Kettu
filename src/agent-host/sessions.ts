@@ -889,6 +889,7 @@ import {
   githubReferenceKey,
   sessionPullRequests,
 } from './sessions/pull-requests'
+import { RunRetention } from './sessions/run-retention'
 import {
   workDir,
   cloneWorktreeRecord,
@@ -1433,6 +1434,8 @@ export class SessionManager {
   /** Whether a sweep of unreferenced prompt prefix files is waiting to run. */
   private promptPrefixSweepPending = false
   private readonly sideQuestions: SideQuestions
+  /** Which sessions of a routine's old runs stay. */
+  readonly runRetention: RunRetention
   private readonly outsideTurns: OutsideTurns
   private readonly botLevels: BotLevels
   private readonly imports: SessionImports
@@ -1792,6 +1795,19 @@ export class SessionManager {
       pauseQueue: (live) => this.pauseQueue(live),
       drainQueue: (live, chosen) => this.drainQueue(live, chosen),
       drainInterSessionSync: (live) => this.drainInterSessionSync(live),
+    })
+    this.runRetention = new RunRetention({
+      record: (sessionId) =>
+        this.records.has(sessionId)
+          ? (this.live.get(sessionId)?.record ?? this.records.get(sessionId))
+          : undefined,
+      descendants: (sessionId) => this.descendants(sessionId),
+      inUse: (record) => this.heldInUse(record),
+      waitsForUser: (record) =>
+        this.waitingRequestsOf(record, this.live.get(record.id)) > 0 ||
+        this.summary(record.id).permissionCount > 0,
+      userEntries: async (record) => (await this.readKind(record, 'user'))?.entries ?? null,
+      workHold: (family) => this.familyWorkHold(family),
     })
     this.sideQuestions = new SideQuestions({
       deps: this.deps,
@@ -40448,8 +40464,11 @@ export class SessionManager {
   private async inactiveWorkHold(sessionId: string): Promise<IdleArchiveHold | null> {
     const root = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     if (!root) return 'gone'
+    return this.familyWorkHold([root, ...this.inactiveFamily(sessionId)])
+  }
+
+  private async familyWorkHold(family: readonly SessionRecord[]): Promise<IdleArchiveHold | null> {
     const seen = new Set<string>()
-    const family = [root, ...this.inactiveFamily(sessionId)]
     for (const { id, worktree, agentWorktree } of family) {
       if (agentWorktree && (await isFolder(agentWorktree.path))) return 'worktree'
       // One whose record could not be read says nothing of what is on disk.
