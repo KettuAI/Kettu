@@ -868,7 +868,7 @@ function useActionEntries(): SearchEntry[] {
   const remoteDesktopAvailable = useRemoteDesktopAvailability().available
   const hasEnglish = useHasEnglish()
   return useMemo(() => {
-    const english = hasEnglish ? i18n.getFixedT('en', 'sidebar') : () => null
+    const english = i18n.getFixedT('en', 'sidebar')
     const keys = new Map(
       shortcutList('enter', 'queue', !isWeb, overrides).map((shortcut) => [
         shortcut.action,
@@ -893,9 +893,9 @@ function useActionEntries(): SearchEntry[] {
         trailing: null,
         haystack: haystackOf(
           title,
-          english(`search.action.${action}`),
+          hasEnglish ? english(`search.action.${action}`) : null,
           hiddenMeta,
-          isHidden ? english('nav.hiddenMeta') : null,
+          isHidden && hasEnglish ? english('nav.hiddenMeta') : null,
         ),
         at: 0,
         action,
@@ -1042,10 +1042,10 @@ function useSectionEntries(): SearchEntry[] {
   const { t } = useTranslation(['settings', 'usage'])
   const hasEnglish = useHasEnglish()
   return useMemo(() => {
-    const english = hasEnglish ? i18n.getFixedT('en', ['settings', 'usage']) : () => null
+    const english = i18n.getFixedT('en', ['settings', 'usage'])
     return SETTINGS_SECTIONS.filter((id) => !(isWeb && id === 'account')).map((id): SearchEntry => {
       const title = t(`settings:sections.${id}`)
-      const inEnglish = english(`settings:sections.${id}`)
+      const inEnglish = hasEnglish ? english(`settings:sections.${id}`) : null
       const description = t(
         id === 'artifacts' ? 'settings:pages.artifactsSection' : `settings:pages.${id}`,
       )
