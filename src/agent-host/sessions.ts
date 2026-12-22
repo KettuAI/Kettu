@@ -4103,6 +4103,9 @@ export class SessionManager {
   private readonly botTargetWaitIds = new Set<string>()
   /** Set once the host shuts down: the last checkpoints are written and no more follow. */
   private stopped = false
+  /** New sessions whose `session/new` and first options are not settled yet. */
+  private readonly starts = new Set<Promise<void>>()
+  private startsEnded = false
   /** The sessions in the index at launch: the only ones `removeEmpty` may remove. */
   private readonly atLaunch = new Set<string>()
   /** When `removeEmpty` ran, kept in the index; null before that. */
@@ -23104,7 +23107,24 @@ export class SessionManager {
    * start fails with `not_found`.
    */
   private startNew(live: Live): Promise<void> {
-    return this.deps.agents.whileOpening(live.record.agentId, this.openNew(live))
+    const start = this.deps.agents.whileOpening(live.record.agentId, this.openNew(live))
+    this.starts.add(start)
+    const settled = (): void => void this.starts.delete(start)
+    start.then(settled, settled)
+    return start
+  }
+
+  /**
+   * Waits for the new sessions still starting when the host quits, whose first message is stored
+   * once their agent answers. Its caller limits the wait and calls `endStarts` after it.
+   */
+  async startsSettled(): Promise<void> {
+    await Promise.allSettled([...this.starts])
+  }
+
+  /** The thread store closes now: a session that starts later is dropped, not listed empty. */
+  endStarts(): void {
+    this.startsEnded = true
   }
 
   private async openNew(live: Live): Promise<void> {
@@ -23269,6 +23289,7 @@ export class SessionManager {
     }
     if (this.stopped) {
       attach.providerLaunch?.bridgeLease?.release()
+      if (this.startsEnded) return
       // The quit ran while `session/new` was pending: the message waits in its queue and the
       // session goes into the index and the thread store as the quit closes them.
       live.record.acpSessionId = setup.sessionId

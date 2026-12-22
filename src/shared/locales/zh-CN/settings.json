@@ -2624,17 +2624,17 @@
       "restarting": "正在重启以安装更新…"
     },
     "channel": {
-      "name": "更新通道",
-      "description": "提前体验新功能并参与版本稳定确认；仅对本机生效，不跨设备同步。",
-      "keywords": "更新通道 正式更新 测试更新 测试版 beta stable channel preview prerelease 积分",
-      "stable": "正式更新",
-      "beta": "测试更新",
+      "name": "更新模式",
+      "description": "稳定：每天自动检查一次更新。尝鲜：有新版本就推送，包括测试版。只对这台电脑生效。",
+      "keywords": "更新模式 更新通道 更新频率 稳定 尝鲜 每天 正式更新 测试更新 测试版 beta stable early access daily channel preview prerelease 积分",
+      "stable": "稳定",
+      "beta": "尝鲜",
       "pointsTag": "参与测试可获积分",
       "calloutLead": "参与测试贡献可获得积分奖励（按结果延迟结算）：",
-      "calloutBody": "切换「测试更新」并体验满 {{minutes}} 分钟后，可在左下角卡片或本页如实反馈；版本最终定案后自动结算，判断准确可获 {{points}} 积分，定案前可随时修改。提交有效问题报告被采纳后另享分级积分。",
-      "nonDowngradeNote": "已切回正式更新：将保留当前版本 {{version}}（不会自动降级），待正式版高于此版本时自动跟进。",
-      "switchedToBetaToast": "已切换为「测试更新」，后台正在检查最新测试版本",
-      "switchedToStableToast": "已切回正式更新：将保留 {{version}}，不会自动降级"
+      "calloutBody": "切换到「尝鲜」并体验满 {{minutes}} 分钟后，可在左下角卡片或本页如实反馈；版本最终定案后自动结算，判断准确可获 {{points}} 积分，定案前可随时修改。提交有效问题报告被采纳后另享分级积分。",
+      "nonDowngradeNote": "已切回「稳定」：将保留当前版本 {{version}}（不会自动降级），待正式版高于此版本时自动跟进。",
+      "switchedToBetaToast": "已切换为「尝鲜」，正在后台检查最新版本",
+      "switchedToStableToast": "已切回「稳定」：将保留 {{version}}，不会自动降级"
     },
     "automatic": {
       "name": "自动更新",
@@ -4404,6 +4404,7 @@
       },
       "zoneDevices": "设备",
       "more_other": "另有 {{count}} 台",
+      "fold": "收起",
       "relayChip_other": "{{pool}} · 另有 {{count}} 个",
       "relayChipAll_other": "{{pool}} · {{count}} 个",
       "relayChipAllLabel_other": "{{pool}}：{{count}} 个中继，点按查看列表",
@@ -4507,7 +4508,7 @@
       },
       "tip": {
         "in": "连到本机",
-        "out": "本机连过去",
+        "to": "连到 {{name}}",
         "both": "互相连着",
         "e2e": "端到端加密",
         "relayLinks_other": "经它的连接 {{count}} 条",

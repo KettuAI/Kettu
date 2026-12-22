@@ -5,6 +5,7 @@ import { app, autoUpdater as squirrel, BrowserWindow, dialog, shell } from 'elec
 import type { AppUpdater, CancellationToken, ProgressInfo, UpdateFileInfo } from 'electron-updater'
 import { parse as parseYaml } from 'yaml'
 import type { Platform } from '@shared/platform'
+import { localDay } from '@shared/remote/relay-report'
 import type { SettingsFile } from '@shared/settings'
 import {
   GITHUB_RELEASES_LIST_API_URL,
@@ -33,7 +34,7 @@ import {
   type UpdatePhase,
   type UpdateStatus,
 } from '@shared/updates'
-import type { AppStateStore } from './app-state'
+import type { AppStateStore, StableCheck } from './app-state'
 import { loadAutoUpdater } from './auto-updater'
 import { broadcast } from './events'
 import { t } from './i18n'
@@ -166,7 +167,10 @@ function githubUnreachable(error: unknown): boolean {
 }
 
 const FIRST_CHECK_MS = 30_000
-const CHECK_INTERVAL_MS = 60 * 60 * 1000
+// Early access looks this often, as it brings a version as soon as it is out.
+const CHECK_INTERVAL_MS = 10 * 60 * 1000
+// Stable looks once a day; what failed that day, it tries again on every sixth of those.
+const STABLE_TRY_EVERY = 6
 // A restart waiting for sessions looks this often, and goes once two looks in a row find none, so a
 // turn that ends and wakes another session at once is not cut off between the two.
 const WAIT_POLL_MS = 3_000
@@ -602,10 +606,11 @@ export class Updater {
       log,
     })
     this.mode = updateMode(this.platform, import.meta.env.MAIN_VITE_UPDATE_MODE)
+    this.lastCheckedAt = this.stableUpToDateToday()?.at ?? null
     this.status = this.compose({
       state: offReason(app.isPackaged, this.platform, process.env) ?? {
         kind: 'idle',
-        checkedAt: null,
+        checkedAt: this.lastCheckedAt,
       },
       mode: this.mode,
       readOnly: false,
@@ -637,7 +642,10 @@ export class Updater {
     return this.lastAvailable
   }
 
-  /** Schedules the first check 30 s from now and then one every hour. */
+  /**
+   * Schedules the first check 30 s from now, then one every 10 min on Early access or one a day on
+   * Stable. A launch looks again on Stable while the update found that day is not installed.
+   */
   start(): void {
     if (this.started || this.status.state.kind === 'off') return
     this.started = true
@@ -654,8 +662,15 @@ export class Updater {
       )
     if (this.afterMove) void this.continueAfterMove()
     setTimeout(() => {
-      void this.automaticCheck()
-      setInterval(() => void this.automaticCheck(), CHECK_INTERVAL_MS).unref()
+      if (!this.stableUpToDateToday()) void this.automaticCheck()
+      let looks = 0
+      setInterval(() => {
+        looks++
+        const due =
+          this.updateChannel() === 'beta' ||
+          (looks % STABLE_TRY_EVERY === 0 && (!this.stableCheckToday() || this.downloadFailed()))
+        if (due) void this.automaticCheck()
+      }, CHECK_INTERVAL_MS).unref()
     }, FIRST_CHECK_MS).unref()
   }
 
@@ -2692,6 +2707,29 @@ export class Updater {
     return this.deps.settings().updates.channel === 'beta' ? 'beta' : 'stable'
   }
 
+  /** Today's finished check on Stable, the user's own included; null when there was none. */
+  private stableCheckToday(): StableCheck | null {
+    if (this.updateChannel() !== 'stable') return null
+    const check = this.deps.appState.get().stableCheck
+    return check && localDay(check.at) === localDay(this.now()) ? check : null
+  }
+
+  /** Today's check on Stable, unless it found an update that is not installed yet. */
+  private stableUpToDateToday(): StableCheck | null {
+    const check = this.stableCheckToday()
+    return check && compareVersions(check.latest, app.getVersion()) <= 0 ? check : null
+  }
+
+  /** An update that should have downloaded by itself is still only found, as its download failed. */
+  private downloadFailed(): boolean {
+    return this.status.state.kind === 'available' && this.autoDownload(this.deps.settings())
+  }
+
+  private recordCheck(latest: string): void {
+    if ((this.activeCheckChannel ?? this.updateChannel()) !== 'stable') return
+    this.deps.appState.update({ stableCheck: { at: this.now(), latest } })
+  }
+
   /** Machine-local random seed for staged rollout bucketing, never transmitted. */
   private rolloutSeed(): string {
     const existing = this.deps.appState.get().rolloutSeed
@@ -2888,6 +2926,7 @@ export class Updater {
           ) {
             return
           }
+          this.recordCheck(info.version)
           this.cacheUpdaterReleaseNotes(info.version, info.releaseNotes, info.releaseDate)
           if (!this.newerThanReady(info.version)) {
             log.info(`${info.version} is downloaded already and waits for a restart`)
@@ -2920,6 +2959,7 @@ export class Updater {
             autoUpdater.autoInstallOnAppQuit = false
             void this.clearStagedPackage(autoUpdater)
           }
+          this.recordCheck(app.getVersion())
           this.lastAvailable = null
           this.lastCheckedAt = Date.now()
           this.dispatch({ type: 'not-available', at: this.lastCheckedAt, clearReady })

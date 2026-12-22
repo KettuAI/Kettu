@@ -3,8 +3,9 @@
 // user approved, so an agent cannot write itself an unchecked flow. The user's pins and the workflow
 // switches in Settings live beside it in `state/workflows.json`, never in the workflow files.
 // A new version of an approved workflow, from its listing, plugin or GitHub file, waits beside it
-// until the user approves that version; until then tasks keep running the approved file. When the
-// user has edited the file, approving keeps a copy of theirs first, which Undo puts back.
+// until the user approves that version; until then tasks keep running the approved file. One that
+// arrives over a file the user edited waits too, whether or not theirs is approved: they take it,
+// which keeps a copy of theirs first that Undo puts back, or keep their own.
 
 import { createHash } from 'node:crypto'
 import type { Stats } from 'node:fs'
@@ -124,10 +125,13 @@ export interface LibraryRecord {
   /** 为 true 时在新建会话选择器与 Agent 建议列表中隐藏（#2853）。 */
   disabled?: boolean
   /**
-   * A new version that arrived while the file was the approved one: its text waits in the pending
-   * folder, with the origin it came with, until the user approves its hash.
+   * A new version that arrived while the file was the approved one or may hold the user's edits:
+   * its text waits in the pending folder, with the origin it came with, until the user approves
+   * its hash or keeps their own file.
    */
   pending?: PendingRecord
+  /** The version the user last kept their own file over, which is not offered again. */
+  kept?: PendingRecord
   /**
    * The hash of the text its source last wrote as the file, so an edit is told from it even once
    * the user approved the edit; absent on records saved before this was kept.
@@ -172,6 +176,22 @@ const isTime = (value: unknown): value is number =>
 
 const isHashOrEmpty = (value: unknown): value is string =>
   value === '' || (typeof value === 'string' && HASH.test(value))
+
+/** A version of a workflow set aside, of the kind of origin the workflow has. */
+function versionOf(value: unknown, origin: WorkflowOrigin | null): PendingRecord | undefined {
+  if (!isRecord(value)) return undefined
+  const from = originOf(value.origin)
+  if (
+    typeof value.hash !== 'string' ||
+    !HASH.test(value.hash) ||
+    from === undefined ||
+    (from !== null && from.kind !== origin?.kind) ||
+    !isTime(value.at)
+  ) {
+    return undefined
+  }
+  return { hash: value.hash, origin: from, at: value.at }
+}
 
 function originOf(value: unknown): WorkflowOrigin | null | undefined {
   if (value === null) return null
@@ -267,19 +287,10 @@ export function parseWorkflowsFile(data: Record<string, unknown>): WorkflowsFile
     if (typeof raw.installed === 'string' && HASH.test(raw.installed)) {
       record.installed = raw.installed
     }
-    if (raw.approved !== null && isRecord(raw.pending)) {
-      const pendingOrigin = originOf(raw.pending.origin)
-      if (
-        typeof raw.pending.hash === 'string' &&
-        HASH.test(raw.pending.hash) &&
-        raw.pending.hash !== raw.approved &&
-        pendingOrigin !== undefined &&
-        (pendingOrigin === null || pendingOrigin.kind === origin?.kind) &&
-        isTime(raw.pending.at)
-      ) {
-        record.pending = { hash: raw.pending.hash, origin: pendingOrigin, at: raw.pending.at }
-      }
-    }
+    const pending = versionOf(raw.pending, origin)
+    if (pending) record.pending = pending
+    const kept = versionOf(raw.kept, origin)
+    if (kept) record.kept = kept
     entries[id] = record
   }
   const pins: WorkflowsFile['pins'] = {}
@@ -592,6 +603,25 @@ export class WorkflowLibrary {
   }
 
   /**
+   * Keeps the user's own file over the waiting version, named by the hash they were shown: the
+   * version is dropped, and only one with another text is offered again. Their file and its
+   * approval stay as they are.
+   */
+  keepMine(workflowId: string, hash: string): Promise<WorkflowEntry> {
+    return this.queued(async () => {
+      const record = this.data.entries[workflowId]
+      if (record?.pending?.hash !== hash) {
+        throw new HostError('conflict', t('workflow.changedSinceShown'))
+      }
+      record.kept = record.pending
+      await this.dropPending(workflowId, record)
+      this.save()
+      this.deps.changed?.()
+      return (await this.read(workflowId)).entry
+    })
+  }
+
+  /**
    * Takes back an approval that replaced the user's file: the file, its approval and the waiting
    * version are as they were before. Refused once the workflow changed again.
    */
@@ -760,9 +790,9 @@ export class WorkflowLibrary {
   }
 
   /**
-   * Writes a listing's workflow, unapproved: in place of the version of it the library has, which
-   * stays approved only if the text is the same, or as a new workflow. One that does not read is
-   * refused with why and nothing is written.
+   * Writes a listing's workflow, unapproved, as a new workflow, or brings it to the one of it the
+   * library has, beside a file that is approved or may hold the user's edits. One that does not
+   * read is refused with why and nothing is written.
    */
   async installListing(
     text: string,
@@ -794,8 +824,8 @@ export class WorkflowLibrary {
   }
 
   /**
-   * Writes a plugin's workflow: in place of the one it has by that name, which stays approved only
-   * if the text is the same, or as a new workflow, unapproved. Resolves to its id.
+   * Writes a plugin's workflow as a new one, unapproved, or brings it to the one it has by that
+   * name, beside a file that is approved or may hold the user's edits. Resolves to its id.
    */
   async installPlugin(text: string, origin: PluginOrigin): Promise<string> {
     if (Buffer.byteLength(text, 'utf8') > WORKFLOW_FILE_BYTES)
@@ -905,9 +935,8 @@ export class WorkflowLibrary {
     }
     const current = await this.readOne(workflowId)
     if (current.text === text) {
-      if (record.pending || record.installed !== current.hash) {
-        await this.dropPending(workflowId, record)
-        record.installed = current.hash
+      if (record.pending || record.kept || record.installed !== current.hash) {
+        await this.replaceOrStage(workflowId, record, text, record.origin)
         this.save()
         this.deps.changed?.()
       }
@@ -919,7 +948,8 @@ export class WorkflowLibrary {
     const outcome = await this.replaceOrStage(workflowId, record, text, record.origin)
     this.save()
     this.deps.changed?.()
-    const changed = outcome === 'replaced' || record.pending?.hash !== before
+    const changed =
+      outcome === 'replaced' || (outcome === 'staged' && record.pending?.hash !== before)
     return { entry: (await this.read(workflowId)).entry, changed }
   }
 
@@ -1036,9 +1066,10 @@ export class WorkflowLibrary {
   }
 
   /**
-   * Puts an upstream's new text in place of a workflow's. While the file is the approved one, a
-   * different text waits beside it for approval and tasks keep running the approved file; a
-   * workflow never approved, or changed since, is replaced and waits for approval as before.
+   * Takes the text a workflow's source has now, for an update from any source. A new version waits
+   * beside a file that was approved or may hold the user's edits; only a file that is gone, or that
+   * its source wrote and nobody approved or edited, is replaced. A text the source already wrote
+   * or the user kept their file over is nothing new.
    */
   private async replaceOrStage(
     id: string,
@@ -1048,28 +1079,36 @@ export class WorkflowLibrary {
   ): Promise<'same' | 'staged' | 'replaced'> {
     const nextHash = workflowHash(text)
     const current = await this.readOne(id)
-    const live =
-      record.approved !== null && current.text !== null && current.hash === record.approved
-    if (live && nextHash === record.approved) {
+    const gone = current.text === null && current.problems.length === 0
+    const untouched = record.approved === null && current.hash === record.installed
+    if (gone || (untouched && nextHash !== current.hash)) {
+      await mkdir(this.deps.dir, { recursive: true })
+      await this.overwrite(current, text)
       await this.dropPending(id, record)
+      delete record.kept
+      record.origin = origin
+      record.installed = nextHash
+      this.markReplaced(record, text)
+      return 'replaced'
+    }
+    // Without a record of what the source wrote, the approved text stands for it.
+    if (nextHash === current.hash || nextHash === (record.installed ?? record.approved)) {
+      await this.dropPending(id, record)
+      if (nextHash === current.hash) delete record.kept
       record.origin = origin
       record.installed = nextHash
       return 'same'
     }
-    if (live) {
-      await mkdir(this.pendingDir, { recursive: true })
-      await writeFileAtomic(this.pendingFileOf(id), text)
-      const at = record.pending?.hash === nextHash ? record.pending.at : this.now()
-      record.pending = { hash: nextHash, origin, at }
-      return 'staged'
+    if (nextHash === record.kept?.hash) {
+      await this.dropPending(id, record)
+      record.kept = { ...record.kept, origin }
+      return 'same'
     }
-    await this.dropPending(id, record)
-    await mkdir(this.deps.dir, { recursive: true })
-    await this.overwrite(current, text)
-    record.origin = origin
-    record.installed = nextHash
-    this.markReplaced(record, text)
-    return 'replaced'
+    await mkdir(this.pendingDir, { recursive: true })
+    await writeFileAtomic(this.pendingFileOf(id), text)
+    const at = record.pending?.hash === nextHash ? record.pending.at : this.now()
+    record.pending = { hash: nextHash, origin, at }
+    return 'staged'
   }
 
   private async dropPending(id: string, record: LibraryRecord): Promise<void> {
@@ -1116,10 +1155,11 @@ export class WorkflowLibrary {
 
   private pendingOf(record: LibraryRecord | undefined, read: Read): PendingWorkflowVersion | null {
     const pending = record?.pending
-    if (!pending || record.approved === null) return null
+    if (!pending) return null
     const edited = this.editedOf(record, read)
     return {
       ...(edited !== undefined ? { edited } : {}),
+      keepable: true,
       hash: pending.hash,
       version: pending.origin?.kind === 'community' ? pending.origin.version : null,
       at: pending.at,
@@ -1127,13 +1167,14 @@ export class WorkflowLibrary {
   }
 
   /**
-   * Whether the file holds changes of the user's that the waiting version would replace, by its
+   * Whether the file holds changes of the user's that a waiting version would replace, by its
    * content; undefined when an older record does not say what its source wrote.
    */
   private editedOf(record: LibraryRecord, read: Read): boolean | undefined {
     const gone = read.text === null && read.problems.length === 0
     if (gone || read.hash === record.pending?.hash) return false
     if (record.installed !== undefined) return read.hash !== record.installed
+    if (record.approved === null) return undefined
     if (read.hash !== record.approved) return true
     // What was approved after the version arrived is not that version, so it is the user's edit.
     if (record.pending && (record.approvedAt ?? 0) > record.pending.at) return true
@@ -1230,6 +1271,7 @@ export class WorkflowLibrary {
     }
     if (pending.origin) record.origin = pending.origin
     record.installed = pending.hash
+    delete record.kept
     await this.dropPending(id, record)
     this.save()
     if (copyId !== null) await this.replaced.prune(id).catch(() => {})
@@ -1474,6 +1516,8 @@ export class WorkflowLibrary {
         this.save()
       }
     }
+    const edited = record && this.editedOf(record, read)
+    const kept = record?.kept
     return {
       id: read.id,
       source,
@@ -1489,7 +1533,11 @@ export class WorkflowLibrary {
       changedAt,
       pins: this.livePins(read.id, read.workflow, approval === 'approved'),
       enabled: record?.disabled !== true,
+      ...(edited !== undefined ? { edited } : {}),
       pending: this.pendingOf(record, read),
+      ...(kept
+        ? { kept: { version: kept.origin?.kind === 'community' ? kept.origin.version : null } }
+        : {}),
     }
   }
 

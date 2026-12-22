@@ -133,6 +133,8 @@ export class UsageManager {
   /** The one scan that waits to start, which later asks join; null `agents` stands for all. */
   private waitingScan: { agents: Set<AgentId> | null } | null = null
   private stopped = false
+  /** The database is closing: what an agent still reports while the host quits is not recorded. */
+  private closed = false
   /** The environments the locations are shown with, by agent; the readers see the same ones. */
   private envs: Partial<Record<AgentId, Record<string, string | undefined>>> = {}
   /** Deduplicated instances mapped to the earlier instance of the same harness that scans their folder. */
@@ -241,6 +243,7 @@ export class UsageManager {
   /** Stops the timers and any scan, and closes the database. */
   async close(): Promise<void> {
     this.stop()
+    this.closed = true
     await this.deps.store?.close()
   }
 
@@ -463,7 +466,7 @@ export class UsageManager {
 
   /** Adds Kettu's rows for a turn; a failure is logged and the turn goes on. */
   record(rows: UsageRow[]): void {
-    if (rows.length === 0 || !this.deps.store) return
+    if (rows.length === 0 || !this.deps.store || this.closed) return
     this.deps.store
       .write(rows)
       .catch((error: unknown) =>

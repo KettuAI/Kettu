@@ -1,4 +1,5 @@
 import type { MessagePortMain, UtilityProcess, WebContents } from 'electron'
+import { STOP_TIMEOUT_MS } from '@shared/host-stop'
 import type { HostResetEvent } from '@shared/ipc'
 import { isInspectorMessage } from '@shared/log/debug-inspector'
 import { logEnvironment } from '@shared/log/process-log'
@@ -120,7 +121,6 @@ export interface UtilityHostConfig<ToChild, FromChild extends { type: string }> 
 }
 
 const READY_TIMEOUT_MS = 20_000
-const STOP_TIMEOUT_MS = 6000
 const KILL_GRACE_MS = 2000
 const HISTORY_LIMIT = 100
 

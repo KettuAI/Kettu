@@ -286,6 +286,10 @@ class Builder {
     const known = this.ends.get(id)
     if (known) {
       known.online ||= online
+      // Each computer knows only its own sessions with the device: the latest of them all counts.
+      if (device.lastConnectedAt !== null) {
+        known.lastSeen = Math.max(known.lastSeen ?? 0, device.lastConnectedAt)
+      }
       if (computer.self) known.pairedWith?.unshift(computer.hostId)
       else known.pairedWith?.push(computer.hostId)
       return id
@@ -594,6 +598,21 @@ export function linksOf(topology: Topology, id: string): TopoLink[] {
       link.standby?.relay === id ||
       link.signal === id,
   )
+}
+
+/**
+ * Which way `link` runs: to this computer, to another one, or `both` when the two ends are also
+ * connected the other way.
+ */
+export function linkDirection(
+  topology: Topology,
+  link: TopoLink,
+): { kind: 'here' | 'both' } | { kind: 'there'; name: string } {
+  if (topology.links.some((other) => other.from === link.to && other.to === link.from)) {
+    return { kind: 'both' }
+  }
+  const to = topology.ends.find((end) => end.id === link.to)
+  return to?.self ? { kind: 'here' } : { kind: 'there', name: to?.name ?? '' }
 }
 
 /** What moved between two readings of a view: a relay that stopped answering, or a link's path. */

@@ -38,6 +38,7 @@ export function AttachmentTray({
   onError,
   onLeave,
   hidden,
+  selected = null,
   className,
 }: {
   draft: string
@@ -58,6 +59,8 @@ export function AttachmentTray({
   onLeave: () => void
   /** The keys of the attachments a chip in the text stands for, which need no tile. */
   hidden?: ReadonlySet<string>
+  /** The attachment Backspace in the empty box has selected, which another press removes. */
+  selected?: string | null
   className?: string
 }) {
   const { t } = useTranslation('composer')
@@ -93,6 +96,14 @@ export function AttachmentTray({
       if (el && el.scrollHeight > el.clientHeight) el.scrollTop = el.scrollHeight
     })
   }, [items, t])
+
+  // The row scrolls, so the selected tile may be out of view.
+  useEffect(() => {
+    if (selected === null) return
+    row.current
+      ?.querySelector(`[data-key="${CSS.escape(selected)}"]`)
+      ?.scrollIntoView({ block: 'nearest' })
+  }, [selected])
 
   // By key: a removed tile stays in the row while it fades out, so an index could land on it.
   const focusTile = (key: string, i: number) => {
@@ -212,7 +223,8 @@ export function AttachmentTray({
                   role="option"
                   data-key={item.key}
                   data-viewer-key={item.kind === 'image' ? draftKey(draft, item.key) : undefined}
-                  aria-selected={i === index}
+                  selected={item.key === selected}
+                  aria-selected={selected === null ? i === index : item.key === selected}
                   aria-label={`${item.name}, ${view(item).tooltip.split('\n').at(-1)}`}
                   tabIndex={i === index ? 0 : -1}
                   onFocus={() => setActive(i)}

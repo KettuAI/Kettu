@@ -11,7 +11,14 @@ import {
   type CSSProperties,
   type Ref,
 } from 'react'
-import { history, redo, standardKeymap, undo, undoDepth } from '@codemirror/commands'
+import {
+  history,
+  isolateHistory,
+  redo,
+  standardKeymap,
+  undo,
+  undoDepth,
+} from '@codemirror/commands'
 import {
   Annotation,
   Compartment,
@@ -24,6 +31,7 @@ import { EditorView, keymap, placeholder as placeholderText } from '@codemirror/
 import { COMPOSER_PLACEHOLDER_THEME } from '@shared/composer-placeholder-style'
 import { composerBoxHeightStyle, useComposerHeight } from '@renderer/stores/composer-height'
 import { cjkWordKeymap, cjkWordMouseSelection } from './cjk-words'
+import { PICTURE_DRAG_TYPE } from '../media/picture-source'
 import { ARTIFACT_DRAG_TYPE } from './artifact-attachments'
 import { chipHooks, chips, keepLinkAsTextSpec, type ChipHooks } from './editor-chips'
 import { focusOnContextMenu } from './editor-context-menu'
@@ -51,6 +59,11 @@ export interface ComposerEditorHandle {
   setText(text: string, caret?: number): void
   /** Moves the caret to `pos` without changing the document text. */
   setSelection(pos: number): void
+  /**
+   * How many text edits can be undone, closing the last one so a later edit counts on its own.
+   * It dates an undoable change made outside the text.
+   */
+  undoMark(): number
   /** Keeps the link from `from` to `to` as text rather than a chip. */
   keepAsText(from: number, to: number): void
   /** The chip that starts at `pos`, as drawn. */
@@ -223,6 +236,7 @@ export function ComposerEditor({
   onChange,
   onCaret,
   onKeyDown,
+  onUndo,
   onPaste,
   onFocus,
   onBlur,
@@ -247,6 +261,8 @@ export function ComposerEditor({
   onCaret: (caret: number | null) => void
   /** True when the key was handled, which keeps it from the editor. */
   onKeyDown: (event: KeyboardEvent) => boolean
+  /** Undoes a change outside the text that is newer than its last `depth` edits; true if one was. */
+  onUndo: (depth: number) => boolean
   /** True when the paste was handled. */
   onPaste: (event: ClipboardEvent) => boolean
   onFocus: () => void
@@ -285,6 +301,7 @@ export function ComposerEditor({
   const changed = useEffectEvent(onChange)
   const moved = useEffectEvent(onCaret)
   const keyDown = useEffectEvent(onKeyDown)
+  const undone = useEffectEvent(onUndo)
   const pasted = useEffectEvent(onPaste)
   const focused = useEffectEvent(onFocus)
   const blurred = useEffectEvent(onBlur)
@@ -304,11 +321,20 @@ export function ComposerEditor({
             EditorView.domEventHandlers({
               keydown: (event) => keyDown(event),
               paste: (event) => pasted(event),
-              // Files dropped on the box are attachments, which the column's drop handler adds;
+              // Undo from a menu, which presses no key.
+              beforeinput: (event, view) => {
+                if (event.inputType !== 'historyUndo' || !undone(undoDepth(view.state))) {
+                  return false
+                }
+                event.preventDefault()
+                return true
+              },
+              // Files and message pictures dropped on the box are attachments, which the column's drop handler adds;
               // board references are inserted at the active caret by the composer's drop handler,
               // and artifact rows become references through the box's.
               drop: (event) =>
                 !!event.dataTransfer?.types.includes('Files') ||
+                !!event.dataTransfer?.types.includes(PICTURE_DRAG_TYPE) ||
                 !!event.dataTransfer?.types.includes('application/x-kettu-board-ref') ||
                 !!event.dataTransfer?.types.includes(ARTIFACT_DRAG_TYPE),
               focus: () => {
@@ -341,7 +367,7 @@ export function ComposerEditor({
             {
               key: 'Mod-z',
               run: (view) => {
-                if (undo(view)) return true
+                if (undone(undoDepth(view.state)) || undo(view)) return true
                 // After removing the last queued item, focus returns to an empty composer; allow
                 // Mod+Z to undo the queued removal when the editor itself has no undo history.
                 return undoDepth(view.state) === 0 && view.state.doc.length === 0
@@ -479,6 +505,12 @@ export function ComposerEditor({
           selection: { anchor: clamped },
           scrollIntoView: true,
         })
+      },
+      undoMark: () => {
+        const editor = view.current
+        if (!editor) return 0
+        editor.dispatch({ annotations: isolateHistory.of('full') })
+        return undoDepth(editor.state)
       },
       keepAsText: (from, to) => {
         const editor = view.current

@@ -67,6 +67,7 @@ import type { RoutineCall, RoutineCalls, RoutineRunStats } from '../routines/cal
 import { indexedMessage, type IndexedMessage } from '../search/messages'
 import { isDiskFullError } from '../disk-full'
 import { transaction } from '../sqlite'
+import { foldWal, foldWalToClose } from '../wal'
 import { taskRecordOf, type TaskCall, type TaskCalls } from '../workflow/model'
 import type { AutoFixCall, AutoFixCalls } from '../autofix/calls'
 import { sideChatBlobs } from './side-chat'
@@ -4038,13 +4039,19 @@ export class ThreadDb {
     }, undefined)
   }
 
+  /** Folds the WAL into the file once it is over `minBytes`; false when a reader is in the way. */
+  foldWal(minBytes?: number): boolean {
+    if (this.reader) return true
+    return this.guard((_sql, db) => foldWal(db, this.file, minBytes), true)
+  }
+
   close(checkpoint = true): void {
     const db = this.db
     this.db = null
     this.sql = null
     if (!db) return
     try {
-      if (checkpoint && !this.reader) db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+      if (checkpoint && !this.reader) foldWalToClose(db)
     } catch (error) {
       this.log('warn', `Could not fold the thread database's WAL: ${(error as Error).message}`)
     }

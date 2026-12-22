@@ -5,6 +5,8 @@ import { cn } from '@renderer/lib/utils'
 import { CarriedImage } from '../media/carried-image'
 import { FRAME, FrameRing } from '../media/frame'
 import { EntryIdContext, SessionIdContext } from '../media/grants'
+import { MessagePicture } from '../media/message-picture'
+import { useFilePicture } from '../media/use-file-picture'
 import { imageSurface } from '../media/surface'
 import { useMediaFile } from '../media/use-media-file'
 import type { RowPicture } from './row-pictures'
@@ -109,6 +111,7 @@ function GeneratedFileTile({
   const near = useRef<HTMLSpanElement>(null)
   const media = useMediaFile(picture.path, 'tool', near)
   const { shown, name } = media
+  const file = useFilePicture(picture.path, name)
   const [loaded, setLoaded] = useState(false)
   const asking = shown.kind === 'asking' && media.enabled
   const image = shown.kind === 'granted' && !shown.grant.tooLarge && shown.grant.kind === 'image'
@@ -135,33 +138,36 @@ function GeneratedFileTile({
   const { grant } = shown
   const surface = imageSurface({ path: name, mimeType: grant.mimeType })
   return (
-    <button
-      type="button"
-      aria-label={t('media.openImage', { name: order !== null ? `#${order} ${name}` : name })}
-      data-viewer-key={media.viewerKey}
-      onClick={(event) => media.open(event.currentTarget)}
-      className={cn(
-        FRAME,
-        'group/media block cursor-zoom-in focus-ring',
-        single ? 'w-fit max-w-full' : 'aspect-square w-full',
-      )}
-    >
-      <img
-        src={grant.url}
-        alt=""
-        decoding="async"
-        loading="lazy"
-        onLoad={() => setLoaded(true)}
-        onError={() => media.failed(grant, null)}
+    <MessagePicture picture={file} className={single ? 'w-fit max-w-full' : 'aspect-square w-full'}>
+      <button
+        type="button"
+        aria-label={t('media.openImage', { name: order !== null ? `#${order} ${name}` : name })}
+        data-viewer-key={media.viewerKey}
+        onClick={(event) => media.open(event.currentTarget)}
         className={cn(
-          'block transition-opacity duration-(--duration-fast)',
-          single ? 'max-h-72 max-w-full object-contain' : 'size-full object-cover',
-          surface === 'canvas' ? 'bg-canvas' : 'checkerboard',
-          !loaded && 'opacity-0',
+          FRAME,
+          'group/media block cursor-zoom-in focus-ring',
+          single ? 'w-fit max-w-full' : 'size-full',
         )}
-      />
-      {order !== null && <OrderBadge order={order} />}
-      <FrameRing />
-    </button>
+      >
+        <img
+          src={grant.url}
+          alt=""
+          draggable={false}
+          decoding="async"
+          loading="lazy"
+          onLoad={() => setLoaded(true)}
+          onError={() => media.failed(grant, null)}
+          className={cn(
+            'block transition-opacity duration-(--duration-fast)',
+            single ? 'max-h-72 max-w-full object-contain' : 'size-full object-cover',
+            surface === 'canvas' ? 'bg-canvas' : 'checkerboard',
+            !loaded && 'opacity-0',
+          )}
+        />
+        {order !== null && <OrderBadge order={order} />}
+        <FrameRing />
+      </button>
+    </MessagePicture>
   )
 }

@@ -5,6 +5,7 @@
 
 import { fork, type ChildProcess } from 'node:child_process'
 import { rm } from 'node:fs/promises'
+import { STOP_TIMEOUT_MS } from '@shared/host-stop'
 import { isInspectorMessage } from '@shared/log/debug-inspector'
 import { privateSocketPath, type SocketPath } from '@shared/socket-port'
 import type { Logger } from '../main/log'
@@ -30,7 +31,7 @@ export interface HostTimings {
 }
 
 // Main's UtilityHost waits as long.
-const TIMINGS: HostTimings = { readyMs: 20_000, stopMs: 6000, killGraceMs: 2000 }
+const TIMINGS: HostTimings = { readyMs: 20_000, stopMs: STOP_TIMEOUT_MS, killGraceMs: 2000 }
 
 export interface ForkedHostConfig<ToChild, FromChild extends { type: string }> {
   log: Logger
