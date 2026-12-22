@@ -9,6 +9,7 @@ import {
   applySshLoginChange,
   formatSshDialogError,
   parseSshPasteList,
+  remainingSshPasteList,
   rollbackCreatedSshLogin,
   sshServerDisplayName,
   type ManagedSshServer,
@@ -54,7 +55,8 @@ export function SshPasteForm({
   onDeleteSavedLogin: (id: string) => void
   onBack: () => void
   onCancel: () => void
-  onAdded: (added: SshAddedServer[]) => void
+  /** `remaining` is the text of the lines still to fix; empty when all were added. */
+  onAdded: (added: SshAddedServer[], remaining: string) => void
 }) {
   const { t } = useTranslation('settings')
   const scope = useHostScope()
@@ -88,7 +90,7 @@ export function SshPasteForm({
         : { kind: 'keep' }
     let created: string | undefined
     const added: SshAddedServer[] = []
-    const failed: string[] = []
+    const failed = new Map<number, string>()
     try {
       const applied = await applySshLoginChange(api, change)
       created = applied.created
@@ -106,7 +108,7 @@ export function SshPasteForm({
           })
           added.push({ id: server.id, name: line.name || sshServerDisplayName(server) })
         } catch (lineError) {
-          failed.push(`${line.line}: ${formatSshDialogError(lineError)}`)
+          failed.set(line.line, formatSshDialogError(lineError))
         }
       }
     } catch (loginError) {
@@ -117,11 +119,15 @@ export function SshPasteForm({
     if (added.length === 0) {
       await rollbackCreatedSshLogin(api, created)
       setSaving(false)
-      setError(failed.join('\n'))
+      setError([...failed].map(([line, message]) => `${line}: ${message}`).join('\n'))
       return
     }
+    const remaining = remainingSshPasteList(text, lines, failed)
     setSaving(false)
-    onAdded(added)
+    setError(remaining.errors.join('\n') || null)
+    // The login is saved by now, so trying the rest again uses it instead of saving another.
+    if (remaining.text && created) onLoginChange({ ...login, savedId: created })
+    onAdded(added, remaining.text)
   }
 
   return (
@@ -143,7 +149,10 @@ export function SshPasteForm({
             disabled={saving}
             aria-label={t('sshServers.paste.title')}
             placeholder={t('sshServers.paste.placeholder')}
-            onChange={(e) => onTextChange(e.target.value)}
+            onChange={(e) => {
+              setError(null)
+              onTextChange(e.target.value)
+            }}
             className="ss-textarea font-mono"
           />
           <small className="ss-field__hint">{t('sshServers.paste.hint')}</small>
@@ -168,7 +177,9 @@ export function SshPasteForm({
                       ? t('sshServers.paste.missing', { line: line.line })
                       : line.status === 'invalid'
                         ? t('sshServers.paste.invalid', { line: line.line })
-                        : t('sshServers.paste.duplicate', { name: line.duplicateOf })}
+                        : line.status === 'name_taken'
+                          ? t('sshServers.addDialog.nameTaken', { name: line.name })
+                          : t('sshServers.paste.duplicate', { name: line.duplicateOf })}
                 </span>
               </li>
             ))}

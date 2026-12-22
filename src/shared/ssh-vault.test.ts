@@ -14,6 +14,7 @@ import {
   normalizeSshServerName,
   parseSshAddressInput,
   parseSshPasteList,
+  remainingSshPasteList,
   rollbackCreatedSshLogin,
   sshLoginUsage,
   sshServerDisplayName,
@@ -708,6 +709,51 @@ describe('adding servers by address and sharing logins', () => {
       },
       { line: 8, status: 'invalid', name: 'bad' },
     ])
+  })
+
+  it('marks names the vault would refuse in the Add several list', () => {
+    const statuses = (text: string) =>
+      parseSshPasteList(text, [tokyo, sg]).map((l) => [l.line, l.status])
+    // An existing server's name or alias, whatever the case.
+    expect(statuses('东京 vps, root@10.0.0.2\nSG, root@10.0.0.3\ndb, root@10.0.0.4')).toEqual([
+      [1, 'name_taken'],
+      [2, 'name_taken'],
+      [3, 'ready'],
+    ])
+    // A name used earlier in the list, or the alias an earlier line will get from its address.
+    expect(
+      statuses('web, root@10.0.0.2\nWeb, root@10.0.0.3\n10.0.0.2, root@10.0.0.4\nroot@10.0.0.3'),
+    ).toEqual([
+      [1, 'ready'],
+      [2, 'name_taken'],
+      [3, 'name_taken'],
+      [4, 'ready'],
+    ])
+    // A removed server's name is free again, and a name may repeat its own address.
+    expect(parseSshPasteList('sg, root@10.0.0.2', [{ ...sg, deletedAt: 1 }])[0]?.status).toBe(
+      'ready',
+    )
+    expect(statuses('10.0.0.9, root@10.0.0.9')).toEqual([[1, 'ready']])
+  })
+
+  it('keeps only the lines still to fix after a partly saved Add several list', () => {
+    const text = [
+      '# mine',
+      'db, root@10.0.0.3',
+      'again, root@198.51.100.24',
+      'sg, root@10.0.0.2',
+      'web, root@10.0.0.4',
+    ].join('\r\n')
+    const parsed = parseSshPasteList(text, [tokyo, sg])
+    expect(remainingSshPasteList(text, parsed, new Map([[5, 'Disk full.']]))).toEqual({
+      text: 'sg, root@10.0.0.2\nweb, root@10.0.0.4',
+      errors: ['2: Disk full.'],
+    })
+    const done = 'db, root@10.0.0.3\nagain, root@198.51.100.24'
+    expect(remainingSshPasteList(done, parseSshPasteList(done, [tokyo, sg]), new Map())).toEqual({
+      text: '',
+      errors: [],
+    })
   })
 
   it('lets agents find a server by name, alias, id or address', () => {
