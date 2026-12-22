@@ -356,6 +356,7 @@ import {
   ExtensionTools,
 } from './marketplace/extension-tools'
 import { BotManager } from './bots/manager'
+import type { BotRecordStore } from './bots/records/calls'
 import { pinnedConnect } from '../remote-host/relay-net'
 import { WebhookConnector, webhookHostId } from './bots/webhooks'
 import { BotTools } from './bots/tools'
@@ -4152,8 +4153,16 @@ export class AgentHost {
     this.userSends = new BotWorkUserSends(this.sessions, {
       rearmForRework: (...args) => this.bots.rearmForRework(...args),
     })
+    const botRecords = this.threads
     this.bots = new BotManager({
       userDataPath: options.userDataPath,
+      ...(botRecords
+        ? {
+            records: {
+              call: (name, params) => botRecords.bots(name, params),
+            } satisfies BotRecordStore,
+          }
+        : {}),
       platform,
       homeDir: options.homeDir ?? os.homedir(),
       hostName: () => this.localHostName(),
@@ -4340,6 +4349,7 @@ export class AgentHost {
           )
         },
         isSessionRunning: (sessionId) => this.sessions.isSessionWorking(sessionId),
+        isMarkedUnread: (sessionId) => this.sessions.isMarkedUnread(sessionId),
         workActivity: (sessionId) => this.sessions.workActivity(sessionId),
         sessionHoldReason: (sessionId) => this.sessions.sessionHoldReason(sessionId),
         isSessionWaiting: (sessionId) => this.sessions.isSessionWaiting(sessionId),
@@ -11909,6 +11919,11 @@ export class AgentHost {
       'routines.markSeen': ({ routineId }) => routines.markSeen(routineId),
       'bots.list': () => this.bots.list(),
       'bots.get': ({ botId }) => this.bots.get(botId),
+      'bots.chats': (params) => this.bots.pages.chats(params),
+      'bots.requests': (params) => this.bots.pages.requests(params),
+      'bots.keptWork': ({ botId }) => this.bots.pages.keptWork(botId),
+      'bots.webhookCalls': (params) => this.bots.pages.webhookCalls(params),
+      'bots.channelGroups': (params) => this.bots.pages.channelGroups(params),
       'bots.show': ({ botId, chatSessionId, opened }, { portId }) =>
         this.bots.show(botId, portId, chatSessionId ?? null, opened),
       'bots.create': (draft) => this.bots.create(draft),

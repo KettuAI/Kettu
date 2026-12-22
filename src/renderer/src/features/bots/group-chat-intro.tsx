@@ -4,8 +4,9 @@
 import { UserMultiple02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
-import { botChannelConnection, botChatCeiling, botChatOfSession } from '@shared/bots'
+import { botChannelConnection, botChatCeiling } from '@shared/bots'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { useBotChatOfSession } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useChannelView } from './channel-view'
@@ -14,7 +15,7 @@ export function GroupChatIntro({ sessionId }: { sessionId: string }) {
   const { t } = useTranslation('bots')
   const botId = useSessionsStore((s) => s.byId[sessionId]?.bot?.botId)
   const bot = useBotsStore((s) => (botId ? s.byId[botId] : undefined))
-  const chat = bot ? botChatOfSession(bot, sessionId) : null
+  const chat = useBotChatOfSession(bot, sessionId)
   const channelKey = chat?.kind === 'channel' ? chat.channel?.channelKey : undefined
   const channel = useChannelView(botId, channelKey)
   if (!bot || !chat?.channel || chat.kind !== 'channel' || chat.channel.direct) return null

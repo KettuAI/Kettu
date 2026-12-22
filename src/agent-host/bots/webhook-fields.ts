@@ -31,16 +31,6 @@ export function queryToken(query: string | undefined, name: string): string | nu
   return headerToken(new URLSearchParams(query).get(name) ?? undefined)
 }
 
-/** Whether an error is a Bot's full line turning work down. */
-export function isQueueFull(error: unknown): error is HostError {
-  return (
-    error instanceof HostError &&
-    typeof error.data === 'object' &&
-    error.data !== null &&
-    (error.data as { reason?: unknown }).reason === 'queue_full'
-  )
-}
-
 /** The error for a computer whose Kettu is too old to take a message with its origin and level. */
 export function hostOutdated(message: string): HostError {
   return new HostError('unavailable', message, { reason: 'host_outdated' })

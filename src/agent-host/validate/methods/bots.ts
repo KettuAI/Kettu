@@ -26,6 +26,7 @@ import {
   botChatStart,
   grantLevel,
   botMoveBundle,
+  botPage,
   externalMaxLevel,
   botWebhookInput,
   webhookId,
@@ -220,6 +221,37 @@ export function botsValidators(
     },
     'bots.list': none,
     'bots.get': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
+    'bots.chats': (params) => {
+      const o = fields(params)
+      const archived = optionalFlag(o, 'archived')
+      const chatId = optionalString(o, 'chatId', ID_CHARS)
+      const sessionId = optionalString(o, 'sessionId', ID_CHARS)
+      return {
+        ...botPage(o),
+        ...(archived !== undefined ? { archived } : {}),
+        ...(chatId !== undefined ? { chatId } : {}),
+        ...(sessionId !== undefined ? { sessionId } : {}),
+      }
+    },
+    'bots.requests': (params) => {
+      const o = fields(params)
+      const requestId = optionalString(o, 'requestId', ID_CHARS)
+      const sessionId = optionalString(o, 'sessionId', ID_CHARS)
+      return {
+        ...botPage(o),
+        ...(requestId !== undefined ? { requestId } : {}),
+        ...(sessionId !== undefined ? { sessionId } : {}),
+      }
+    },
+    'bots.keptWork': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
+    'bots.webhookCalls': (params) => {
+      const o = fields(params)
+      return { ...botPage(o), webhookId: webhookId(o) }
+    },
+    'bots.channelGroups': (params) => {
+      const o = fields(params)
+      return { ...botPage(o), channelKey: botChannelKeyField(o) }
+    },
     'bots.show': (params) => {
       const o = fields(params)
       const opened = optionalFlag(o, 'opened')

@@ -17,7 +17,6 @@ import { useTranslation } from 'react-i18next'
 import {
   BOT_WEBHOOK_AUTH_HEADER_CHARS,
   BOT_WEBHOOK_AUTH_MODES,
-  BOT_WEBHOOK_DELIVERIES_KEPT,
   BOT_WEBHOOK_HTTP_STATUS,
   BOT_WEBHOOK_IDLE_MINUTES,
   BOT_WEBHOOK_INSTRUCTION_CHARS,
@@ -80,6 +79,7 @@ import { onHost } from '@renderer/lib/host-paths'
 import { relayHostLabel } from '@shared/remote/relay-ui-model'
 import { isWeb } from '@renderer/lib/platform'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
+import { useBotWebhookCalls } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useOverlayStore } from '@renderer/stores/overlays'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -87,6 +87,7 @@ import { openSession, openSettingsRow } from '@renderer/stores/view'
 import { Fact, PlainRow, Section } from './channel-entries'
 import { grantedProjects, projectKey } from './channel-view'
 import { PlaceMark } from './grant-rows'
+import { LoadOlder } from './load-older'
 import { hostKeepsWebhookSessions } from '@shared/project-menu'
 import { useProjectHostVersion } from '@renderer/features/sidebar/project-menu-model'
 
@@ -338,7 +339,7 @@ export function WebhookPage({
   const rotateWebhook = useBotsStore((s) => s.rotateWebhook)
   const removeWebhook = useBotsStore((s) => s.removeWebhook)
   const hook = (bot.webhooks ?? []).find((item) => item.id === hookId)
-  const deliveries = (bot.webhookDeliveries ?? []).filter((item) => item.webhookId === hookId)
+  const { items: deliveries, load: loadOlder } = useBotWebhookCalls(bot, hookId)
   const home = useBotsStore((s) => s.homes[bot.id] ?? null)
   const keepsSessions = hostKeepsWebhookSessions(useProjectHostVersion(home))
   const callTime = useCallTime()
@@ -698,11 +699,9 @@ export function WebhookPage({
 
         <Section
           label={t('manage.webhookDeliveries')}
-          count={deliveries.length || undefined}
-          foot={t('manage.webhookDeliveriesFoot', {
-            home: homeName,
-            count: BOT_WEBHOOK_DELIVERIES_KEPT,
-          })}
+          count={loadOlder ? undefined : deliveries.length || undefined}
+          foot={t('manage.webhookDeliveriesFoot', { home: homeName })}
+          scrolls
         >
           {deliveries.length === 0 && (
             <div className="k-row">
@@ -715,6 +714,7 @@ export function WebhookPage({
           {deliveries.map((delivery) => (
             <DeliveryRow key={delivery.id} delivery={delivery} when={callTime(delivery.at)} />
           ))}
+          {loadOlder && <LoadOlder load={loadOlder} scroller=".ui-sg-card" />}
         </Section>
 
         <Section label={t('manage.webhookDeleteTitle')}>

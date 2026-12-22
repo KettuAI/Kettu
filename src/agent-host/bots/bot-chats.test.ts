@@ -11,6 +11,7 @@ import {
   botRequestChatSession,
   normalizeBotChats,
   parseBotChat,
+  type BotChat,
 } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { UserContent } from '@shared/thread'
@@ -429,6 +430,7 @@ describe('BotManager chats', () => {
     const saved = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>
     delete saved.chats
     await writeFile(file, JSON.stringify(saved))
+    await rm(path.join(tmpDir, 'state', 'bots.db'), { force: true })
     h.sessions.get(topic.sessionId)!.archived = true
     h.sessions.set('empty-topic', {
       botId: bot.id,
@@ -453,6 +455,72 @@ describe('BotManager chats', () => {
     await third.load()
     expect(botChats(await third.get(bot.id))).toHaveLength(2)
     expect(h.restored).toEqual([topic.sessionId])
+  })
+
+  it('keeps thousands of chats, sends the latest and gives the others by page', async () => {
+    const first = h.makeManager()
+    const bot = await first.create({ name: 'Dev', handle: 'dev', agentId: 'claude-code' })
+    await first.dispose()
+
+    // As a version from before the database saved it, which wrote every chat into bot.json.
+    const file = path.join(tmpDir, 'bots', bot.id, 'bot.json')
+    const saved = JSON.parse(await readFile(file, 'utf8')) as { chats: BotChat[] }
+    const older = Array.from({ length: 5_000 }, (_, n): BotChat => ({
+      id: `chat-${n}`,
+      kind: 'user',
+      sessionId: `s-${n}`,
+      title: `Chat ${n}`,
+      archived: n % 2 === 1,
+      createdAt: n + 1,
+      updatedAt: n + 1,
+    }))
+    saved.chats.push(...older)
+    await writeFile(file, JSON.stringify(saved))
+    for (const { sessionId, title, archived, createdAt } of older) {
+      h.sessions.set(sessionId!, { botId: bot.id, nonEmpty: true, archived, title, createdAt })
+    }
+
+    const manager = h.makeManager()
+    await manager.load()
+    const view = await manager.get(bot.id)
+    expect(view.chats!.length).toBeLessThan(100)
+    expect(view.chatPage!.open.total).toBe(2_501)
+    expect(view.chatPage!.archived.total).toBe(2_500)
+
+    const seen = new Set(view.chats!.map((chat) => chat.id))
+    for (const list of ['open', 'archived'] as const) {
+      let before = view.chatPage![list].before
+      while (before) {
+        const page = await manager.pages.chats({
+          botId: bot.id,
+          archived: list === 'archived',
+          before,
+          limit: 100,
+        })
+        for (const chat of page.chats) seen.add(chat.id)
+        before = page.before
+      }
+    }
+    expect(seen.size).toBe(5_001)
+    const byId = { botId: bot.id, chatId: 'chat-10' }
+    expect((await manager.pages.chats({ botId: bot.id, sessionId: 's-10' })).chats[0]!.id).toBe(
+      byId.chatId,
+    )
+
+    // One more is taken, and an old chat that changes comes with the view again.
+    const { chatId } = await manager.newChat(bot.id)
+    const changed = await manager.renameChat(bot.id, byId.chatId, 'Again')
+    expect(changed.chatPage!.open.total).toBe(2_502)
+    expect(changed.chats!.map((chat) => chat.id)).toEqual(
+      expect.arrayContaining([chatId, byId.chatId]),
+    )
+    await manager.dispose()
+
+    const again = h.makeManager()
+    await again.load()
+    expect((await again.get(bot.id)).chatPage!.open.total).toBe(2_502)
+    const [renamed] = (await again.pages.chats(byId)).chats
+    expect(renamed!.title).toBe('Again')
   })
 
   it('opens a new chat on its first message with its own agent and the default level', async () => {

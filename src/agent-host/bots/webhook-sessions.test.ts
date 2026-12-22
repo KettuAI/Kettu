@@ -5,14 +5,10 @@
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
-import {
-  BOT_QUEUE_MAX,
-  BOT_WEBHOOK_SESSIONS_MAX,
-  type BotRemoteCall,
-  type BotWebhookInput,
-} from '@shared/bots'
+import { BOT_WEBHOOK_SESSIONS_MAX, type BotRemoteCall, type BotWebhookInput } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromSession } from '@shared/thread'
 import { BotManager } from './manager'
@@ -515,13 +511,13 @@ describe('webhook calls with a session key', () => {
     expect(sent.map((item) => item.sessionId)).toEqual([created[0]!.sessionId])
   })
 
-  it('answers alike for a new and a known key once the line is full', async () => {
+  it('answers alike for a new and a known key however many calls wait', async () => {
     const { hookId } = await botWith()
     await send(hookId, { sessionKey: 'c1' })
-    for (let n = 0; n < BOT_QUEUE_MAX; n++) await send(hookId, { sessionKey: 'c1', n })
+    for (let n = 0; n < 25; n++) await send(hookId, { sessionKey: 'c1', n })
     const known = await send(hookId, { sessionKey: 'c1', n: 'more' })
     const fresh = await send(hookId, { sessionKey: 'c2' })
-    expect(known.status).toBe('rejected')
+    expect(known).toEqual(ACCEPTED)
     expect(fresh).toEqual(known)
   })
 
@@ -648,6 +644,28 @@ describe('webhook calls with a session key', () => {
     expect(sent.at(-1)?.sessionId).toBe(two)
   })
 
+  it('goes on in the session of a key long after, when much newer work is loaded instead', async () => {
+    const { hookId } = await botWith()
+    await send(hookId, { sessionKey: 'c1', n: 1 })
+    const { sessionId } = created[0]!
+    await finish(sessionId)
+    await manager.dispose()
+    const [ended] = await new BotStorage(dir, () => {}).loadRequests()
+    const newer = Array.from({ length: 150 }, (_, n) => ({
+      ...ended!,
+      id: `req_newer_${n}`,
+      sessionId: `newer-${n}`,
+      createdAt: ended!.createdAt + (n + 1) * MINUTE,
+    }))
+    await new BotStorage(dir, () => {}).saveRequests(newer)
+    clock += 5 * 24 * 60 * MINUTE
+
+    manager = makeManager()
+    await send(hookId, { sessionKey: 'c1', n: 2 })
+    expect(created).toHaveLength(1)
+    expect(sent.at(-1)?.sessionId).toBe(sessionId)
+  })
+
   it('turns an unusable key down and never writes a key to logs, answers or files', async () => {
     const { hookId } = await botWith()
     const key = 'customer-4711-secret'
@@ -662,9 +680,17 @@ describe('webhook calls with a session key', () => {
     // The body itself is the session's prompt; only the index of keys must not hold one.
     const files = await readdir(dir, { recursive: true, withFileTypes: true })
     for (const file of files) {
-      if (!file.isFile() || /requests/.test(file.name)) continue
+      if (!file.isFile() || /requests|^bots\.db/.test(file.name)) continue
       expect(await readFile(path.join(file.parentPath, file.name), 'utf8')).not.toContain(key)
     }
+    const db = new DatabaseSync(path.join(dir, 'state', 'bots.db'), { readOnly: true })
+    const rows = [
+      ...db.prepare('SELECT * FROM webhook_calls').all(),
+      ...db.prepare('SELECT * FROM lists').all(),
+    ]
+    db.close()
+    expect(rows.length).toBeGreaterThan(0)
+    expect(JSON.stringify(rows)).not.toContain(key)
   })
 
   it('checks the signature before it looks at the key', async () => {

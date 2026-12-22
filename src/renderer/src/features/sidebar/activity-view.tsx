@@ -13,7 +13,6 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { formatActivityWorkflowSummary, summarizeActivityWorkflow } from '@shared/activity-workflow'
 import type { SessionSummary } from '@shared/agent-host'
-import { botChatOfSession } from '@shared/bots'
 import { completedKey } from '@shared/completed-selection'
 import type { TaskSummary } from '@shared/workflow'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
@@ -24,6 +23,7 @@ import { setTaskArchived, updateTask } from '@renderer/features/tasks/actions'
 import { deepActiveElement, eventOriginTarget } from '@renderer/lib/affect-popover'
 import { errorMessage } from '@renderer/lib/host'
 import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
+import { useBotChatOfSession } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import {
   endCompletedSelection,
@@ -627,7 +627,7 @@ const BotMainActivityItem = memo(function BotMainActivityItem({
   )
   const bot = useBotsStore((s) => s.byId[botId])
   const channels = useBotChannels(botId)
-  const chat = bot ? botChatOfSession(bot, item.node.summary.id) : null
+  const chat = useBotChatOfSession(bot, item.node.summary.id)
   const channelView = chat?.channel
     ? channels.find((ch) => ch.channelKey === chat.channel!.channelKey)
     : undefined

@@ -218,6 +218,17 @@ import type { ArtifactExportFormat, ArtifactTypeInfo } from './artifact-types'
 import type { SheetResults } from './artifact-sheet'
 import type { BotDeliveryAction } from './bot-delivery'
 import type {
+  BotChannelGroupsQuery,
+  BotChannelGroupsResult,
+  BotChatsQuery,
+  BotChatsResult,
+  BotKeptWork,
+  BotRequestsQuery,
+  BotRequestsResult,
+  BotWebhookCallsQuery,
+  BotWebhookCallsResult,
+} from './bot-paging'
+import type {
   BotAvatarMimeType,
   BotAvatarPalette,
   BotChannelBindingPatch,
@@ -3050,6 +3061,12 @@ export interface HostContract {
   // Bots: persistent coordinators, external channels, and dispatch ledger.
   'bots.list': { params: void; result: BotList }
   'bots.get': { params: { botId: string }; result: BotView }
+  /** What a Bot's view leaves out of lists that grow without end, a page at a time. */
+  'bots.chats': { params: BotChatsQuery; result: BotChatsResult }
+  'bots.requests': { params: BotRequestsQuery; result: BotRequestsResult }
+  'bots.keptWork': { params: { botId: string }; result: BotKeptWork }
+  'bots.webhookCalls': { params: BotWebhookCallsQuery; result: BotWebhookCallsResult }
+  'bots.channelGroups': { params: BotChannelGroupsQuery; result: BotChannelGroupsResult }
   /**
    * Reports which Bot workbench this port currently shows (null when viewing another page), and
    * which of its chats by session ID (the main chat when absent). `opened` says whether the user
@@ -5658,6 +5675,11 @@ export const HOST_METHODS = [
   'routines.markSeen',
   'bots.list',
   'bots.get',
+  'bots.chats',
+  'bots.requests',
+  'bots.keptWork',
+  'bots.webhookCalls',
+  'bots.channelGroups',
   'bots.show',
   'bots.create',
   'bots.update',

@@ -4,6 +4,7 @@
 
 import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
 import type { BotDelivery } from './bot-delivery'
+import type { BotChatPage, BotPageCursor } from './bot-paging'
 import type { HostTargetProject } from './host-dispatch'
 import type { MediaFile, MediaGrant } from './media'
 import {
@@ -702,22 +703,14 @@ export interface BotWebhookDelivery {
   callback?: 'sent' | 'failed'
 }
 
-/** How many calls each entry keeps in its list, the newest first. */
-export const BOT_WEBHOOK_DELIVERIES_KEPT = 20
 const BOT_WEBHOOK_REASON_CHARS = 500
 
 function isWebhookAnswerStatus(value: unknown): value is BotWebhookAnswerStatus {
   return typeof value === 'string' && Object.hasOwn(BOT_WEBHOOK_HTTP_STATUS, value)
 }
 
-/**
- * A Bot's webhook calls read from untrusted input: malformed ones dropped, the newest first, at
- * most `BOT_WEBHOOK_DELIVERIES_KEPT` per entry, and only for `entries` when given.
- */
-export function normalizeBotWebhookDeliveries(
-  raw: unknown,
-  entries?: ReadonlySet<string>,
-): BotWebhookDelivery[] {
+/** Webhook calls read from untrusted input: malformed ones dropped, the newest first. */
+export function normalizeBotWebhookDeliveries(raw: unknown): BotWebhookDelivery[] {
   if (!Array.isArray(raw)) return []
   const out: BotWebhookDelivery[] = []
   const seen = new Set<string>()
@@ -726,7 +719,6 @@ export function normalizeBotWebhookDeliveries(
     const o = item as Record<string, unknown>
     if (typeof o.id !== 'string' || !o.id || o.id.length > 80) continue
     if (typeof o.webhookId !== 'string' || !BOT_WEBHOOK_ID_RE.test(o.webhookId)) continue
-    if (entries && !entries.has(o.webhookId)) continue
     if (typeof o.at !== 'number' || !Number.isFinite(o.at) || o.at < 0) continue
     if (!isWebhookAnswerStatus(o.status)) continue
     const key = `${o.webhookId}\n${o.id}`
@@ -749,17 +741,10 @@ export function normalizeBotWebhookDeliveries(
       ...(o.callback === 'sent' || o.callback === 'failed' ? { callback: o.callback } : {}),
     })
   }
-  out.sort((a, b) => b.at - a.at)
-  const perEntry = new Map<string, number>()
-  return out.filter((delivery) => {
-    const count = (perEntry.get(delivery.webhookId) ?? 0) + 1
-    perEntry.set(delivery.webhookId, count)
-    return count <= BOT_WEBHOOK_DELIVERIES_KEPT
-  })
+  return out.sort((a, b) => b.at - a.at)
 }
 
 export const BOT_WEBHOOK_ID_RE = /^[A-Za-z0-9_-]{16,64}$/
-export const BOT_MAX_WEBHOOKS = 20
 export const BOT_WEBHOOK_NAME_CHARS = 60
 export const BOT_WEBHOOK_INSTRUCTION_CHARS = 1_000
 export const BOT_WEBHOOK_URL_CHARS = 2_048
@@ -818,7 +803,6 @@ export function normalizeBotWebhooks(raw: unknown): BotWebhook[] {
       secretAt:
         typeof o.secretAt === 'number' && Number.isFinite(o.secretAt) ? o.secretAt : createdAt,
     })
-    if (out.length >= BOT_MAX_WEBHOOKS) break
   }
   return out
 }
@@ -1207,8 +1191,6 @@ export interface BotChat {
 }
 
 export const BOT_CHAT_TITLE_CHARS = 120
-/** The most chats a Bot keeps, archived ones included. */
-export const BOT_MAX_CHATS = 500
 /** The level a new chat runs at unless the Bot sets another. */
 /** What a chat's first message picks for its session instead of the Bot's defaults. */
 export interface BotChatStart {
@@ -1303,7 +1285,7 @@ export function botChats(
       },
     ]
   }
-  const list = raw.map((chat) => ({ ...chat }))
+  const list = [...raw]
   const hasOpen = list.some((chat) => !chat.archived)
   if (!hasOpen) {
     return [
@@ -1324,9 +1306,9 @@ export function botChats(
     bot.mainSessionId &&
     !list.some((chat) => !chat.archived && chat.sessionId === bot.mainSessionId)
   ) {
-    const legacyMain = list.find((chat) => !chat.archived && chat.kind === 'main')
-    if (legacyMain) {
-      legacyMain.sessionId = bot.mainSessionId
+    const legacyMain = list.findIndex((chat) => !chat.archived && chat.kind === 'main')
+    if (legacyMain >= 0) {
+      list[legacyMain] = { ...list[legacyMain]!, sessionId: bot.mainSessionId }
     } else {
       list.unshift({
         id: unusedMainChatId(list),
@@ -1347,14 +1329,35 @@ export function botChats(
   return [head!, ...list]
 }
 
+/** The chats of a long list by their session; a list is replaced when it changes, never edited. */
+const chatsBySession = new WeakMap<readonly BotChat[], Map<string, BotChat>>()
+
+function storedChatOfSession(
+  chats: readonly BotChat[] | undefined,
+  sessionId: string,
+): BotChat | undefined {
+  if (!chats || chats.length < 64) return chats?.find((chat) => chat.sessionId === sessionId)
+  let index = chatsBySession.get(chats)
+  if (!index) {
+    index = new Map()
+    for (const chat of chats) {
+      if (chat.sessionId && !index.has(chat.sessionId)) index.set(chat.sessionId, chat)
+    }
+    chatsBySession.set(chats, index)
+  }
+  return index.get(sessionId)
+}
+
 /** The chat whose session is `sessionId`, archived ones included. */
 export function botChatOfSession(
   bot: Pick<Bot, 'chats' | 'mainSessionId' | 'defaultChatId' | 'createdAt'>,
   sessionId: string | null | undefined,
 ): BotChat | null {
   if (!sessionId) return null
-  const stored = bot.chats?.find((chat) => chat.sessionId === sessionId)
+  const stored = storedChatOfSession(bot.chats, sessionId)
   if (stored) return { ...stored }
+  // A default chat the list does not have, or has without its session yet.
+  if (sessionId !== bot.mainSessionId) return null
   return botChats(bot).find((chat) => chat.sessionId === sessionId) ?? null
 }
 
@@ -1363,7 +1366,7 @@ export function botChatOfSession(
  * included). Only falls back to `botRequestChatSession` when the originating chat record is absent.
  */
 export function botRequestSourceChat(
-  bot: Pick<Bot, 'chats' | 'mainSessionId' | 'defaultChatId' | 'createdAt'>,
+  bot: Pick<BotView, 'chats' | 'mainSessionId' | 'defaultChatId' | 'createdAt' | 'chatPage'>,
   request: Pick<BotRequest, 'source'>,
 ): BotChat | null {
   if (request.source.kind === 'handoff') return null
@@ -1392,17 +1395,19 @@ export function resolveShownBotChatSession(
 
 /**
  * The chat session a request reports back to, asks in and delivers to: the open chat that handed
- * it out, or else the main chat (work from elsewhere, and work of a chat since archived).
+ * it out, or else the main chat (work from elsewhere, and work of a chat since archived). A chat
+ * a view leaves out counts as open: a view carries the chats of all work still going on.
  * Cross-session handoff work answers the calling session through its handoff rather than any chat
  * of the target Bot, so it returns `null`.
  */
 export function botRequestChatSession(
-  bot: Pick<Bot, 'chats' | 'mainSessionId' | 'createdAt'>,
+  bot: Pick<BotView, 'chats' | 'mainSessionId' | 'createdAt' | 'chatPage'>,
   request: Pick<BotRequest, 'source'>,
 ): string | null {
   if (request.source.kind === 'handoff') return null
   const from = request.source.kind === 'main' ? request.source.sessionId : undefined
   const chat = botChatOfSession(bot, from)
+  if (!chat && from && bot.chatPage?.open.before) return from
   return chat && !chat.archived ? chat.sessionId : bot.mainSessionId
 }
 
@@ -1598,15 +1603,19 @@ export function botChannelChat(
   bot: Pick<Bot, 'chats' | 'mainSessionId' | 'createdAt'>,
   where: { channelKey: string; chatId: string },
 ): BotChat | null {
-  return (
-    botChats(bot).find(
-      (chat) =>
-        chat.kind === 'channel' &&
-        !chat.archived &&
-        chat.channel?.channelKey === where.channelKey &&
-        chat.channel.chatId === where.chatId,
-    ) ?? null
-  )
+  let found: BotChat | null = null
+  for (const chat of bot.chats ?? []) {
+    if (
+      chat.kind === 'channel' &&
+      !chat.archived &&
+      chat.channel?.channelKey === where.channelKey &&
+      chat.channel.chatId === where.chatId &&
+      (!found || chat.updatedAt > found.updatedAt)
+    ) {
+      found = chat
+    }
+  }
+  return found
 }
 
 function cleanChatText(value: unknown, max: number): string {
@@ -1665,9 +1674,7 @@ export function normalizeBotChats(
   raw: unknown,
   bot: Pick<Bot, 'mainSessionId' | 'defaultChatId' | 'createdAt'>,
 ): BotChat[] {
-  const parsed = Array.isArray(raw)
-    ? raw.slice(0, BOT_MAX_CHATS).map(parseBotChat)
-    : ([] as (BotChat | null)[])
+  const parsed = Array.isArray(raw) ? raw.map(parseBotChat) : []
   const seenIds = new Set<string>()
   const seenSessions = new Set<string>()
   const valid: BotChat[] = []
@@ -1815,6 +1822,8 @@ export interface BotView extends Bot {
   webhookSource?: 'official' | 'own-relay' | null
   /** Set when a self-hosted relay is active without official cloud but does not advertise `webhooks`. */
   webhookUnavailable?: 'own_relay_upgrade_required' | null
+  /** What `chats` leaves out; absent from hosts that send every chat. */
+  chatPage?: BotChatPage
   /** The latest calls of its webhook entries, the newest first; absent from older hosts. */
   webhookDeliveries?: BotWebhookDelivery[]
   /** Group replies kept for the owner to send; absent from hosts that predate them. */
@@ -1977,9 +1986,6 @@ export const BOT_APPROVAL_EXPIRE_MS = 24 * 60 * 60_000
 
 /** How long files stay in the temporary part of a Bot's space. */
 export const BOT_SPACE_TEMP_KEEP_MS = 7 * 24 * 60 * 60_000
-
-/** The most requests one Bot keeps in line; more are not taken. */
-export const BOT_QUEUE_MAX = 20
 
 /** How long a request waits in line before it expires without its turn. */
 export const BOT_QUEUE_EXPIRE_MS = 24 * 60 * 60_000
@@ -2573,7 +2579,10 @@ export type BotChangeOutcome =
 /** Response payload for bots.list. */
 export interface BotList {
   bots: BotView[]
+  /** The open and newest requests of each Bot. */
   requests: BotRequest[]
+  /** Where the older requests of each Bot that has some go on; absent from older hosts. */
+  olderRequests?: Record<string, BotPageCursor>
   channels: BotChannelView[]
 }
 
