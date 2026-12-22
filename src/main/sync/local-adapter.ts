@@ -288,6 +288,19 @@ function mergeSyncedRelayOrder(
   return merged
 }
 
+/**
+ * The name to show that a kept skill has on this device. It is not synced, since a version that
+ * does not know it would send the skill back without it.
+ */
+function localDisplayName(
+  list: readonly MarketSkill[],
+  id: string,
+  name: string,
+): Pick<MarketSkill, 'displayName'> {
+  const displayName = list.find((skill) => skill.id === id && skill.name === name)?.displayName
+  return displayName === undefined ? {} : { displayName }
+}
+
 /** 按稳定 id 更新或新增市场条目，并在出现不同 id 的同名冲突时跳过告警以防整批设置校验失败。 */
 function upsertMarketEntryById<T extends Pick<MarketServer, 'id' | 'name' | 'agents'>>(
   list: T[],
@@ -1106,6 +1119,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           const nextEntry: MarketSkill = {
             id: skillItem.id,
             name: skillItem.name,
+            ...localDisplayName(list, skillItem.id, skillItem.name),
             description: skillItem.description,
             source: skillItem.source,
             origin: skillItem.origin,
@@ -1715,6 +1729,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
               const entry: MarketSkill = {
                 id: applied.id,
                 name: applied.name,
+                ...localDisplayName(list, applied.id, applied.name),
                 description: applied.description,
                 source: 'local',
                 origin: applied.managedDir,

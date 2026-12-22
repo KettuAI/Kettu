@@ -174,6 +174,7 @@ export function ProviderListTable({
             tabIndex={0}
             onClick={() => onOpen(provider.id)}
             onKeyDown={(e) => {
+              if (e.target !== e.currentTarget) return
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault()
                 onOpen(provider.id)

@@ -383,6 +383,24 @@ function parseMineListingText(fields: Record<string, unknown>): Partial<MineList
   return out
 }
 
+const GITHUB_REPOSITORY = /^[\w.-]{1,100}\/[\w.-]{1,100}$/
+
+function parseVersionSource(value: unknown): Pick<MineVersion, 'source'> {
+  const fields = record(value)
+  const commit = text(fields?.commit)
+  if (!fields || commit === null || !/^[0-9a-f]{40}$/.test(commit)) return {}
+  const repository = text(fields.repository)
+  const tag = text(fields.tag)
+  return {
+    source: {
+      ...(repository !== null && GITHUB_REPOSITORY.test(repository) ? { repository } : {}),
+      folder: (text(fields.folder) ?? '').slice(0, 300),
+      ...(tag !== null && tag !== '' ? { tag: tag.slice(0, 200) } : {}),
+      commit,
+    },
+  }
+}
+
 function parseVersion(value: unknown): MineVersion {
   const fields = record(value)
   const version = text(fields?.version)
@@ -405,6 +423,7 @@ function parseVersion(value: unknown): MineVersion {
     ...(status === 'held' ? parseHoldReason(fields.holdReason) : {}),
     ...parseFindings(fields.findings),
     ...(status === 'refused' ? parseRefusal(fields.refusal) : {}),
+    ...parseVersionSource(fields.source),
     publishedAt,
   }
 }

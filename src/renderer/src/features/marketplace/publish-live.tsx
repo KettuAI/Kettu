@@ -28,12 +28,15 @@ export function PublishLiveDialog({
   version,
   onDone,
   onView,
+  more = false,
 }: {
   result: PublishResult
   /** The version that was published, which a held one is not yet. */
   version: string
   onDone: () => void
   onView: () => void
+  /** Another picked item is reviewed next, which Done goes on to. */
+  more?: boolean
 }) {
   const { t } = useTranslation(['marketplace', 'common'])
   const icon = usePublishedIcon(result.id)
@@ -100,12 +103,20 @@ export function PublishLiveDialog({
             </div>
           )}
           <div className="pf-live__acts">
-            <Button size="md" variant="secondary" onClick={onDone}>
-              {t('marketplace:redesign.common.done')}
-            </Button>
-            <Button size="md" variant="primary" onClick={onView}>
-              {t('marketplace:redesign.publish.viewListing')}
-            </Button>
+            {more ? (
+              <Button size="md" variant="primary" onClick={onDone}>
+                {t('marketplace:publishFlow.live.next')}
+              </Button>
+            ) : (
+              <>
+                <Button size="md" variant="secondary" onClick={onDone}>
+                  {t('marketplace:redesign.common.done')}
+                </Button>
+                <Button size="md" variant="primary" onClick={onView}>
+                  {t('marketplace:redesign.publish.viewListing')}
+                </Button>
+              </>
+            )}
           </div>
         </div>
       </SettingsDialogContent>

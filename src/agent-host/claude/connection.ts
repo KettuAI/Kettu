@@ -121,6 +121,7 @@ import {
   REJECTED,
 } from './permissions'
 import { findClaudeTranscript } from '../prompt-cache'
+import { lastRunningTotal } from './running-total'
 import { isOutsideStepAllowedPaths } from '../routines/scope'
 import { readSettings } from '../settings-file'
 import { applyEntrypoint, usesCustomClaudeEndpoint } from './entrypoint'
@@ -526,6 +527,10 @@ interface Session {
   resumed: boolean
   /** The latest running totals by model; undefined until the query's first result. */
   totals: Record<string, ModelUsage> | undefined
+  /** The running totals the history it took up ended with; null while unknown. */
+  inherited: Record<string, ModelUsage> | null
+  /** What a result without a turn reported, which the next turn counts. */
+  unclaimed: Map<string, TokenTotals>
   /** The auto-compact windows and explicit max-context settings of this session. */
   compact: CompactWindows
   /** Raw model context windows reported by `getContextUsage().rawMaxTokens`, keyed by model id. */
@@ -718,6 +723,29 @@ function spentSince(
     if (delta.total > 0) spent.set(model, delta)
   }
   return spent
+}
+
+/**
+ * What the first result after a resume adds. Its running totals go on from the history's, so what
+ * those ended with is taken off, sub-agents and permission checks included. Where the history's
+ * are unknown or do not fit, only the main thread's own usage is sure.
+ */
+function spentSinceResume(
+  totals: Record<string, ModelUsage>,
+  inherited: Record<string, ModelUsage> | null,
+  usage: ResultMessage['usage'] | undefined,
+  model: string | null,
+): Map<string, TokenTotals> {
+  const own = tokenTotals(usage ?? {})
+  if (inherited) {
+    const spent = spentSince(totals, inherited)
+    const follows = Object.entries(inherited).every(
+      ([name, was]) => totals[name] && modelTotals(totals[name]).total >= modelTotals(was).total,
+    )
+    const total = [...spent.values()].reduce((sum, tokens) => sum + tokens.total, 0)
+    if (follows && total >= own.total) return spent
+  }
+  return new Map([[model ?? 'claude', own]])
 }
 
 /** Servers as the SDK's `mcpServers` record, by name. */
@@ -1697,6 +1725,8 @@ export class ClaudeConnection implements AgentConnection {
       turn: null,
       resumed: how.resume,
       totals: undefined,
+      inherited: null,
+      unclaimed: new Map(),
       compact: compactWindows(settings.known ? settings.values : {}, this.env, cliPlatform),
       rawWindows: new Map(),
       states: false,
@@ -1742,6 +1772,8 @@ export class ClaudeConnection implements AgentConnection {
       suggestionsEnabled: false,
       suggestionsPaused: false,
     }
+    // A fork that reads another session's history keeps no log of its own to go on from.
+    if (how.resume && !how.from) void this.inheritTotals(session, previous?.totals ?? null)
     const providerFlagEnv =
       options.providerLaunch?.claudeFlagEnv ??
       (options.officialProviderIsolation
@@ -2760,13 +2792,31 @@ export class ClaudeConnection implements AgentConnection {
     })
   }
 
+  /** Finds the running totals a resumed session goes on from, for its first result. */
+  private async inheritTotals(
+    session: Session,
+    live: Record<string, ModelUsage> | null,
+  ): Promise<void> {
+    session.inherited = live
+    if (live) return
+    try {
+      const root = path.join(this.configFolder(), 'projects')
+      const file = await findClaudeTranscript(root, session.cwd, session.id)
+      if (file) session.inherited = await lastRunningTotal(file, session.id)
+    } catch (error) {
+      this.context.hooks.log(
+        'warn',
+        `Could not read the running totals of ${session.id}: ${errorText(error)}`,
+      )
+    }
+  }
+
   private result(session: Session, result: ResultMessage): void {
     const turn = session.turn
     const totals = result.modelUsage ?? {}
-    // The first result after a resume carries the history's totals, so only its own usage counts.
     const spent =
       session.totals === undefined && session.resumed
-        ? new Map([[session.model ?? 'claude', tokenTotals(result.usage ?? {})]])
+        ? spentSinceResume(totals, session.inherited, result.usage, session.model)
         : spentSince(totals, session.totals ?? {})
     session.totals = totals
     for (const [model, usage] of Object.entries(totals)) {
@@ -2782,11 +2832,16 @@ export class ClaudeConnection implements AgentConnection {
       map: (ctx) => usageOutput(ctx, result.total_cost_usd, resolved),
     })
     for (const delivery of session.mapper.resized()) this.deliver(delivery)
-    if (!turn) return
-    turn.tokens = addTokenTotals(turn.tokens, tokenTotals(result.usage ?? {}))
+    const claimed = turn?.models ?? session.unclaimed
     for (const [model, tokens] of spent) {
+      claimed.set(model, addTokenTotals(claimed.get(model) ?? null, tokens))
+    }
+    if (!turn) return
+    for (const [model, tokens] of session.unclaimed) {
       turn.models.set(model, addTokenTotals(turn.models.get(model) ?? null, tokens))
     }
+    session.unclaimed.clear()
+    turn.tokens = addTokenTotals(turn.tokens, tokenTotals(result.usage ?? {}))
     // A steered turn runs on after the part the steering stopped, so its latest result says.
     const aborted =
       result.terminal_reason === 'aborted_streaming' || result.terminal_reason === 'aborted_tools'

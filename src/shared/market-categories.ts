@@ -13,3 +13,4 @@ export const CATEGORIES = [
   'research',
   'automation',
 ] as const
+export type MarketCategory = (typeof CATEGORIES)[number]

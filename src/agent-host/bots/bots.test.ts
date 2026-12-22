@@ -11810,7 +11810,8 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
           prompt: 'Check build',
           source: { kind: 'webhook', webhookId: hook.webhookId },
         })
-        expect(extWebhook.level).toBe('write')
+        // A level between read and full, as earlier clients send, waits for the owner to confirm it.
+        expect(extWebhook.level).toBe('read')
 
         // External group chat (outside chat) stays capped at channel maxLevel and tags bot_work as sourceKind: 'channel'.
         const tgChannelKey = 'plugin:telegram-plugin:telegram'

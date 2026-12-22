@@ -19,7 +19,7 @@ import {
   DEVICE_LIMIT,
   isRevokedRefreshError,
   retryRefresh,
-  signedOutReason,
+  revokedReason,
   signInFailure,
   WEB_CLIENT,
   type Me,
@@ -39,6 +39,8 @@ export const CALLBACK_PATH = '/signin/callback'
 
 /** What this browser keeps of its sign-in. */
 interface Stored {
+  /** Tells two sign-ins apart, also of one account; missing in a record kept before it was. */
+  signIn?: string
   refreshToken: string
   profile: { id: string; email: string; name: string | null; avatarUrl: string | null }
   subscription: string
@@ -48,6 +50,12 @@ interface Stored {
   points?: number | null
   /** Missing in a record kept before the service reported relay groups, or while unknown. */
   relayGroups?: RelayGroup[]
+}
+
+/** A rotated refresh token the browser could not keep yet, and the token it kept instead. */
+interface Unsaved {
+  expectedStorageToken: string
+  stored: Stored
 }
 
 /** A sign-in under way: what the callback checks and where the page goes after it. */
@@ -74,7 +82,14 @@ export interface HostedAccountOptions {
 export interface AccountEnv {
   api: Pick<AccountApi, 'exchangeCode' | 'refresh' | 'revoke' | 'me'>
   /** The sign-in as this browser keeps it. */
-  record: { get(): Promise<unknown>; put(value: unknown): Promise<void>; remove(): Promise<void> }
+  record: {
+    get(): Promise<unknown>
+    put(value: unknown): Promise<void>
+    /** Puts `value` over the one kept, in one step; false, keeping nothing, when there is none. */
+    replace(value: unknown): Promise<boolean>
+    /** Removes the one kept and returns it, in one step. */
+    remove(): Promise<unknown>
+  }
   /** This tab's, for the sign-in under way. */
   session: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
   /** Runs `work` while no other tab of the page runs its own. */
@@ -98,8 +113,32 @@ function browserEnv(accountUrl: string): AccountEnv {
         const stored = await sealIfLocked(value)
         await run('readwrite', (store) => store.put(stored, RECORD), HOSTED_STORE)
       },
+      replace: async (value) => {
+        const stored = await sealIfLocked(value)
+        const kept = await run(
+          'readwrite',
+          (store) => {
+            const count = store.count(RECORD)
+            count.onsuccess = () => {
+              if (count.result > 0) store.put(stored, RECORD)
+            }
+            return count
+          },
+          HOSTED_STORE,
+        )
+        return kept > 0
+      },
       remove: async () => {
-        await run('readwrite', (store) => store.delete(RECORD), HOSTED_STORE)
+        const raw = await run(
+          'readwrite',
+          (store) => {
+            const kept = store.get(RECORD) as IDBRequest<unknown>
+            store.delete(RECORD)
+            return kept
+          },
+          HOSTED_STORE,
+        )
+        return openIfLocked(raw)
       },
     },
     session: sessionStorage,
@@ -136,6 +175,10 @@ function isStored(value: unknown): value is Stored {
   )
 }
 
+function sameSignIn(a: Stored, b: Stored): boolean {
+  return a.profile.id === b.profile.id && a.signIn === b.signIn
+}
+
 function readPending(session: AccountEnv['session']): Pending | null {
   try {
     const value = JSON.parse(session.getItem(PENDING_KEY) ?? 'null') as Partial<Pending>
@@ -168,17 +211,16 @@ export class HostedAccount {
   private access: { token: string; expiresAt: number } | null = null
   private refreshing: Promise<string | null> | null = null
   private refreshBackoffAbort: AbortController | null = null
-  private pendingPersist: {
-    accountId: string
-    expectedStorageToken: string
-    stored: Stored
-  } | null = null
+  private pendingPersist: Unsaved | null = null
   private flushingPendingPersist: Promise<void> | null = null
   private signedOut: { reason: SignedOutReason | null; failure: SignInFailure | null } = {
     reason: null,
     failure: null,
   }
   private signingIn = false
+  /** Goes up when the sign-in here ends or gives way to another, so late answers are dropped. */
+  private epoch = 0
+  private signingOut: Promise<void> | null = null
   private readonly listeners = new Set<(status: AccountStatus) => void>()
 
   constructor(private readonly options: HostedAccountOptions) {
@@ -187,9 +229,22 @@ export class HostedAccount {
     this.now = options.now ?? Date.now
   }
 
-  /** Another tab signed out or in; it is told once, after `load`. */
+  /**
+   * Another tab signed out or in; it is told once, after `load`. A sign-in that ended there has
+   * ended here by then, and what a refresh still out brought back is revoked.
+   */
   onOtherTab(listener: () => void): void {
-    this.env.changed(listener)
+    this.env.changed(
+      () =>
+        void this.followOtherTab()
+          .catch(() => undefined)
+          .then(listener),
+    )
+  }
+
+  /** Whether `signOut` is still at it: a page left before it is done may cut the revocation off. */
+  get leaving(): boolean {
+    return this.signingOut !== null
   }
 
   get accountId(): string | null {
@@ -263,15 +318,17 @@ export class HostedAccount {
 
   /** Reads the account again; a sign-in the service ended comes back signed out, saying why. */
   async check(): Promise<AccountStatus> {
+    const epoch = this.epoch
     let refused: string | null = null
     for (let tries = 0; tries < 2; tries++) {
       const token = await this.ensureAccessToken(refused)
-      if (!token || !this.stored) return this.status()
+      if (!token || epoch !== this.epoch) return this.status()
       try {
         const me = await this.api.me(token)
-        if (this.stored) await this.updateProfile(me)
+        await this.updateProfile(me, epoch)
         return this.status()
       } catch (error) {
+        if (epoch !== this.epoch) return this.status()
         // An access token the service no longer takes, as once the client was signed out from the
         // account page: a refresh then says why, or gets a new one.
         if (error instanceof AccountServiceError && error.status === 401 && tries === 0) {
@@ -279,7 +336,7 @@ export class HostedAccount {
           this.access = null
           continue
         }
-        await this.failed(error)
+        await this.failed(error, epoch)
         return this.status()
       }
     }
@@ -298,23 +355,15 @@ export class HostedAccount {
   async updateRelayGroups(groups: readonly RelayGroup[]): Promise<void> {
     const normalized = parseAccountRelayGroups(groups)
     if (!normalized || !this.stored) return
-    const accountId = this.stored.profile.id
+    const epoch = this.epoch
     if (sameRelayGroups(this.stored.relayGroups, normalized)) return
     await this.env.lock(async () => {
       const kept = await this.read()
-      if (
-        !kept ||
-        !this.stored ||
-        kept.profile.id !== accountId ||
-        this.stored.profile.id !== accountId
-      ) {
-        return
-      }
+      if (epoch !== this.epoch || !this.stored) return
+      if (!kept || !sameSignIn(kept, this.stored)) return
       const pending = this.pendingPersist
       const effectiveRefreshToken =
-        pending &&
-        kept.profile.id === pending.accountId &&
-        kept.refreshToken === pending.expectedStorageToken
+        pending && kept.refreshToken === pending.expectedStorageToken
           ? pending.stored.refreshToken
           : kept.refreshToken
       if (
@@ -333,7 +382,8 @@ export class HostedAccount {
         !sameRelayGroups(kept.relayGroups, normalized) ||
         effectiveRefreshToken !== kept.refreshToken
       ) {
-        await this.env.record.put(next)
+        const replaced = await this.env.record.replace(next)
+        if (!replaced || epoch !== this.epoch) return
         if (this.pendingPersist === pending) this.pendingPersist = null
       }
       this.stored = next
@@ -343,54 +393,57 @@ export class HostedAccount {
 
   private async ensureAccessToken(refused: string | null): Promise<string | null> {
     if (!this.stored) return null
+    const epoch = this.epoch
     if (!this.refreshing) {
       const access = this.access
       if (access && access.token !== refused && access.expiresAt > this.now()) {
         if (this.pendingPersist) {
           await this.flushPendingPersist()
-          if (!this.stored || this.access?.token !== access.token) return null
+          if (epoch !== this.epoch || this.access?.token !== access.token) return null
         }
         return access.token
       }
-      const run = (async () => {
-        try {
-          return await this.refresh(refused)
-        } finally {
-          this.refreshing = null
-        }
-      })()
+      const run: Promise<string | null> = this.refresh(refused, epoch)
+        .catch(async (error: unknown) => {
+          await this.failed(error, epoch)
+          return null
+        })
+        .finally(() => {
+          if (this.refreshing === run) this.refreshing = null
+        })
       this.refreshing = run
     }
-    try {
-      return await this.refreshing
-    } catch (error) {
-      await this.failed(error)
-      return null
-    }
+    const token = await this.refreshing
+    return epoch === this.epoch ? token : null
   }
 
-  /** Signs out at the service, then forgets the sign-in here, even when the service is away. */
+  /**
+   * Forgets the sign-in here at once, then ends it at the service, even when that is away. Whatever
+   * a request of the sign-in still brings back finds it gone and changes nothing.
+   */
   async signOut(): Promise<AccountStatus> {
-    this.refreshBackoffAbort?.abort()
-    await this.refreshing?.catch(() => undefined)
-    await this.flushingPendingPersist?.catch(() => undefined)
-    const stored = this.stored
-    if (stored) {
-      await this.env.lock(async () => {
-        const kept = await this.read()
-        const pending = this.pendingPersist
-        const refreshToken =
-          pending &&
-          kept &&
-          kept.profile.id === pending.accountId &&
-          kept.refreshToken === pending.expectedStorageToken
-            ? pending.stored.refreshToken
-            : (kept?.refreshToken ?? stored.refreshToken)
-        await this.api.revoke(WEB_CLIENT, refreshToken).catch(() => {})
-      })
-    }
-    await this.forget(null)
+    this.signingOut ??= this.endSignIn().finally(() => {
+      this.signingOut = null
+    })
+    await this.signingOut
     return this.status()
+  }
+
+  private async endSignIn(): Promise<void> {
+    const { stored, pendingPersist: pending, refreshing } = this
+    if (!stored) return
+    const removed = await this.forget(null)
+    const kept = isStored(removed) ? removed : null
+    const newest =
+      pending && (!kept || kept.refreshToken === pending.expectedStorageToken)
+        ? pending.stored
+        : (kept ?? stored)
+    // A refresh still out revokes the token it brings back, which needs the page to stay for it.
+    await Promise.all([this.revoke(newest.refreshToken), refreshing])
+  }
+
+  private async revoke(refreshToken: string): Promise<void> {
+    await this.api.revoke(WEB_CLIENT, refreshToken).catch(() => undefined)
   }
 
   private async finish(url: URL): Promise<string> {
@@ -423,24 +476,27 @@ export class HostedAccount {
 
   private async signedIn(tokens: TokenSet): Promise<void> {
     const me = await this.api.me(tokens.accessToken)
+    this.end(null)
+    const next = this.recordOf(tokens.refreshToken, me, random(16))
+    await this.env.record.put(next)
     this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
-    this.signedOut = { reason: null, failure: null }
-    await this.keep(tokens.refreshToken, me)
+    this.stored = next
+    this.emit()
     this.env.broadcast()
   }
 
-  private async refresh(refused: string | null): Promise<string | null> {
+  private async refresh(refused: string | null, epoch: number): Promise<string | null> {
     return this.env.lock(async () => {
+      if (epoch !== this.epoch || !this.stored) return null
       if (this.access && this.access.token !== refused && this.access.expiresAt > this.now()) {
         if (this.pendingPersist) await this.flushPendingPersistLocked()
-        return this.access.token
+        return this.access?.token ?? null
       }
-      // Another tab may have used the token since this one read it.
+      // Another tab may have used the token since this one read it, or signed out.
       const kept = await this.read()
-      if (!kept) {
-        this.pendingPersist = null
-        this.stored = null
-        this.emit()
+      if (epoch !== this.epoch) return null
+      if (!kept || !sameSignIn(kept, this.stored)) {
+        await this.follow(kept)
         return null
       }
       const abort = new AbortController()
@@ -452,17 +508,10 @@ export class HostedAccount {
         tokens = await retryRefresh(
           async () => {
             const current = await this.read()
-            if (!current) {
-              this.pendingPersist = null
-              return null
-            }
+            if (epoch !== this.epoch || !current || !sameSignIn(current, kept)) return null
             storageTokenAtRead = current.refreshToken
             const pending = this.pendingPersist
-            if (
-              pending &&
-              current.profile.id === pending.accountId &&
-              current.refreshToken === pending.expectedStorageToken
-            ) {
+            if (pending && current.refreshToken === pending.expectedStorageToken) {
               latest = pending.stored
               return this.api.refresh(WEB_CLIENT, pending.stored.refreshToken)
             }
@@ -480,22 +529,19 @@ export class HostedAccount {
       } finally {
         if (this.refreshBackoffAbort === abort) this.refreshBackoffAbort = null
       }
-      if (!tokens) {
-        this.pendingPersist = null
-        this.stored = null
-        this.access = null
-        this.emit()
+      const currentAfterRefresh = epoch === this.epoch ? await this.read() : null
+      if (
+        !tokens ||
+        epoch !== this.epoch ||
+        !currentAfterRefresh ||
+        !sameSignIn(currentAfterRefresh, latest)
+      ) {
+        // Signed out meanwhile, here or in another tab: the new token must not outlive that.
+        if (tokens) await this.revoke(tokens.refreshToken)
+        if (epoch === this.epoch) await this.follow(currentAfterRefresh)
         return null
       }
       const prevRelayGroups = this.stored?.relayGroups
-      const currentAfterRefresh = await this.read()
-      if (!currentAfterRefresh || currentAfterRefresh.profile.id !== latest.profile.id) {
-        this.pendingPersist = null
-        this.stored = null
-        this.access = null
-        this.emit()
-        return null
-      }
       if (
         currentAfterRefresh.refreshToken !== storageTokenAtRead &&
         currentAfterRefresh.refreshToken !== latest.refreshToken &&
@@ -512,20 +558,21 @@ export class HostedAccount {
       // releasing the lock. If storage rejects transiently, retain the rotated pair in memory so
       // subsequent refreshes never resend the already-consumed token.
       const next: Stored = { ...latest, refreshToken: tokens.refreshToken }
-      if (currentAfterRefresh.refreshToken === tokens.refreshToken) {
-        this.pendingPersist = null
-      } else {
+      let unsaved: Unsaved | null = null
+      let saved = true
+      if (currentAfterRefresh.refreshToken !== tokens.refreshToken) {
         try {
-          await this.env.record.put(next)
-          this.pendingPersist = null
+          saved = await this.env.record.replace(next)
         } catch {
-          this.pendingPersist = {
-            accountId: next.profile.id,
-            expectedStorageToken: storageTokenAtRead,
-            stored: next,
-          }
+          unsaved = { expectedStorageToken: storageTokenAtRead, stored: next }
         }
       }
+      if (!saved || epoch !== this.epoch) {
+        await this.revoke(tokens.refreshToken)
+        if (epoch === this.epoch) await this.follow(null)
+        return null
+      }
+      this.pendingPersist = unsaved
       this.stored = next
       this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
       if (!sameRelayGroups(prevRelayGroups, next.relayGroups)) this.emit()
@@ -550,8 +597,8 @@ export class HostedAccount {
     if (!pending) return
     const current = await this.read()
     if (this.pendingPersist !== pending) return
-    if (!current || current.profile.id !== pending.accountId) {
-      this.pendingPersist = null
+    if (!current || !sameSignIn(current, pending.stored)) {
+      await this.follow(current)
       return
     }
     if (current.refreshToken === pending.stored.refreshToken) {
@@ -564,39 +611,50 @@ export class HostedAccount {
       return
     }
     try {
-      await this.env.record.put(pending.stored)
-      if (this.pendingPersist === pending) this.pendingPersist = null
+      const replaced = await this.env.record.replace(pending.stored)
+      if (this.pendingPersist !== pending) return
+      if (replaced) this.pendingPersist = null
+      else await this.follow(null)
     } catch {
       // Retain pending rotated credentials in memory for a later flush attempt.
     }
   }
 
   /** Persists fresh `/api/v1/me` profile fields while preserving any refresh token rotated by another tab. */
-  private async updateProfile(me: Me): Promise<void> {
+  private async updateProfile(me: Me, epoch: number): Promise<void> {
     await this.env.lock(async () => {
+      if (epoch !== this.epoch || !this.stored) return
       const kept = await this.read()
-      if (!kept || !this.stored || kept.profile.id !== me.account.id) return
+      if (epoch !== this.epoch) return
+      if (!kept || !sameSignIn(kept, this.stored)) return this.follow(kept)
+      if (kept.profile.id !== me.account.id) return
       const pending = this.pendingPersist
       const refreshToken =
-        pending &&
-        kept.profile.id === pending.accountId &&
-        kept.refreshToken === pending.expectedStorageToken
+        pending && kept.refreshToken === pending.expectedStorageToken
           ? pending.stored.refreshToken
           : kept.refreshToken
-      await this.keep(refreshToken, me, kept.relayGroups)
+      const next = this.recordOf(refreshToken, me, kept.signIn, kept.relayGroups)
+      const replaced = await this.env.record.replace(next)
+      if (epoch !== this.epoch) return
+      if (!replaced) return this.follow(null)
+      this.pendingPersist = null
+      this.stored = next
+      this.emit()
     })
   }
 
-  private async keep(
+  private recordOf(
     refreshToken: string,
     me: Me,
+    signIn: string | undefined,
     fallbackRelayGroups?: readonly RelayGroup[],
-  ): Promise<void> {
+  ): Stored {
     const avatar = me.account.avatarUrl
     const avatarUrl = avatar ? new URL(avatar, this.options.accountUrl).href : null
     const relayGroups =
       parseAccountRelayGroups(me.relayGroups) ?? parseAccountRelayGroups(fallbackRelayGroups)
-    const next: Stored = {
+    return {
+      ...(signIn ? { signIn } : {}),
       refreshToken,
       profile: { ...me.account, avatarUrl },
       subscription: me.subscription,
@@ -605,30 +663,62 @@ export class HostedAccount {
       points: me.points,
       ...(relayGroups ? { relayGroups } : {}),
     }
-    await this.env.record.put(next)
-    this.pendingPersist = null
-    this.stored = next
-    this.emit()
   }
 
-  /** A refused refresh signs out, with the service's reason; anything else keeps the sign-in. */
-  private async failed(error: unknown): Promise<void> {
-    if (!isRevokedRefreshError(error)) return
-    await this.forget(
-      error.code === 'account_disabled' ? 'disabled' : signedOutReason(error.reason),
-    )
+  /**
+   * A refused refresh signs out, with the service's reason; anything else keeps the sign-in. A
+   * sign-in that ended here or in another tab meanwhile was refused because of that.
+   */
+  private async failed(error: unknown, epoch: number): Promise<void> {
+    if (epoch !== this.epoch || !isRevokedRefreshError(error)) return
+    const kept = await this.read().catch(() => this.stored)
+    if (epoch !== this.epoch || !this.stored) return
+    if (!kept || !sameSignIn(kept, this.stored)) return this.follow(kept)
+    await this.forget(revokedReason(error))
   }
 
-  private async forget(reason: SignedOutReason | null): Promise<void> {
+  /** Ends the sign-in here and in this browser, and returns the record it kept. */
+  private async forget(reason: SignedOutReason | null): Promise<unknown> {
+    this.end(reason)
+    const epoch = this.epoch
+    const removed = await this.env.record.remove().catch(() => undefined)
+    if (epoch === this.epoch) this.emit()
+    this.env.broadcast()
+    return removed
+  }
+
+  /** Takes what another tab left: nothing once it signed out, or the sign-in it made since. */
+  private async follow(kept: Stored | null): Promise<void> {
+    const unsaved = this.pendingPersist
+    this.end(null)
+    this.stored = kept
+    const epoch = this.epoch
+    if (unsaved) await this.revoke(unsaved.stored.refreshToken)
+    if (epoch === this.epoch) this.emit()
+  }
+
+  private async followOtherTab(): Promise<void> {
+    const { stored, refreshing, epoch } = this
+    if (stored) {
+      const kept = await this.read()
+      if (epoch === this.epoch && !(kept && sameSignIn(kept, stored))) {
+        const unsaved = this.pendingPersist
+        this.end(null)
+        await Promise.all([unsaved && this.revoke(unsaved.stored.refreshToken), refreshing])
+      }
+    }
+    await this.signingOut
+  }
+
+  /** Drops the sign-in from memory; the next one never joins a refresh of it. */
+  private end(reason: SignedOutReason | null): void {
+    this.epoch++
     this.refreshBackoffAbort?.abort()
+    this.refreshing = null
     this.pendingPersist = null
-    if (!this.stored && this.signedOut.reason === reason && this.signedOut.failure === null) return
-    await this.env.record.remove().catch(() => undefined)
     this.stored = null
     this.access = null
     this.signedOut = { reason, failure: null }
-    this.emit()
-    this.env.broadcast()
   }
 
   private async read(): Promise<Stored | null> {

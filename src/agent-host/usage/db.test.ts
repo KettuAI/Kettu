@@ -830,7 +830,7 @@ describe('placeholder model overwrite and usage.db v5 migration', () => {
         VALUES (?, ?, 100, 1000, 100, NULL, NULL, 1000)
       `)
       insCursor.run('/path/to/s1.db', 'antigravity')
-      insCursor.run('/path/to/claude.jsonl', 'claude-code')
+      insCursor.run('/path/to/rollout.jsonl', 'codex')
     } finally {
       raw.close()
     }
@@ -839,7 +839,7 @@ describe('placeholder model overwrite and usage.db v5 migration', () => {
     try {
       expect(db.status).toBe('ok')
       expect(db.cursor('/path/to/s1.db')).toBeNull()
-      expect(db.cursor('/path/to/claude.jsonl')).not.toBeNull()
+      expect(db.cursor('/path/to/rollout.jsonl')).not.toBeNull()
 
       const summary = db.summary(
         [Date.parse('2026-11-28T00:00:00.000Z'), Date.parse('2026-11-29T00:00:00.000Z')],
@@ -1595,7 +1595,7 @@ describe('usage.db incremental freelist reclamation', () => {
         state TEXT, seen_at INTEGER NOT NULL
       ) STRICT;
       CREATE INDEX cursors_by_agent ON cursors (agent_id);
-      PRAGMA user_version = ${SCHEMA_VERSION};
+      PRAGMA user_version = 8;
     `)
     raw.close()
 

@@ -105,6 +105,8 @@ export function PairedHostKettuRow({ host }: { host: HostStatus }) {
     description = node?.updatedFrom
       ? t('fleet.nodeUpdatedFrom', { from: node.updatedFrom, to: currentVersion })
       : t('fleet.nodeUpdated', { version: currentVersion })
+  } else if (skipReason === 'version_skipped') {
+    description = `${currentVersion} → ${targetVersion} · ${t('version.skipped')}`
   } else if (skipReason === 'container') {
     description = targetVersion
       ? `${currentVersion} → ${targetVersion} · ${t('fleet.nodeContainer')}`
@@ -146,6 +148,7 @@ export function PairedHostKettuRow({ host }: { host: HostStatus }) {
     (isActionableManualSkipReason(skipReason) && Boolean(targetVersion))
   const needsUpdatesLink =
     hasAttention ||
+    skipReason === 'version_skipped' ||
     phase === 'available' ||
     phase === 'ready' ||
     phase === 'downloading' ||

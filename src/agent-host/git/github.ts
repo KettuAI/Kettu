@@ -37,16 +37,25 @@ export function viewArgs(url?: string): string[] {
   return ['pr', 'view', ...(url ? [url] : []), '--json', PULL_REQUEST_FIELDS]
 }
 
-export const LIST_ARGS = [
-  'pr',
-  'list',
-  '--state',
-  'all',
-  '--limit',
-  '50',
-  '--json',
-  'number,title,state,isDraft,url,headRefName,statusCheckRollup',
-]
+/** Arguments of `gh pr view` for `head` in the repository `repo` names, as `--repo` takes it. */
+export function viewHeadArgs(repo: string, head: string): string[] {
+  return ['pr', 'view', `--repo=${repo}`, '--json', PULL_REQUEST_FIELDS, '--', head]
+}
+
+/** Arguments of `gh pr list` for the repository `repo` names, as `--repo` takes it. */
+export function listArgs(repo: string): string[] {
+  return [
+    'pr',
+    'list',
+    `--repo=${repo}`,
+    '--state',
+    'all',
+    '--limit',
+    '50',
+    '--json',
+    'number,title,state,isDraft,url,headRefName,headRepositoryOwner,statusCheckRollup',
+  ]
+}
 
 export const AUTH_STATUS_ARGS = ['auth', 'status', '--hostname', 'github.com']
 export const AUTH_STATUS_JSON_ARGS = [...AUTH_STATUS_ARGS, '--json', 'hosts']
@@ -528,7 +537,10 @@ export function mapPullRequestStack(raw: unknown, url: string): PullRequestStack
  * Maps the JSON of `gh pr list` to a branch lookup. When several pull requests share a
  * head branch, an open one wins over a closed one, then the first (newest) one.
  */
-export function mapBranchPullRequests(raw: unknown): Map<string, BranchPullRequest> {
+export function mapBranchPullRequests(
+  raw: unknown,
+  headOwner: string | null = null,
+): Map<string, BranchPullRequest> {
   if (!Array.isArray(raw)) throw new LocalizedError({ key: 'git.unexpected.pullRequestList' })
   const byBranch = new Map<string, BranchPullRequest>()
   for (const item of raw) {
@@ -537,6 +549,10 @@ export function mapBranchPullRequests(raw: unknown): Map<string, BranchPullReque
     const url = text(item.url)
     const number = typeof item.number === 'number' ? item.number : NaN
     if (!branch || !url || Number.isNaN(number)) continue
+    if (headOwner !== null) {
+      const owner = isObject(item.headRepositoryOwner) ? text(item.headRepositoryOwner.login) : ''
+      if (owner.toLowerCase() !== headOwner.toLowerCase()) continue
+    }
     const state = pullRequestState(item)
     const failing = state === 'open' && summarizeChecks(item.statusCheckRollup).state === 'failing'
     const entry = { number, state, url, failing }

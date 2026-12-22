@@ -459,6 +459,8 @@ export interface MapMergeRequestOptions {
    * confirmed no-CI.
    */
   pipelineConfirmed?: boolean
+  /** Takes only merge requests from another project, or only those of the project itself. */
+  crossProject?: boolean | null
 }
 
 /** Maps a GitLab REST/glab Merge Request JSON object to Kettu's shared PullRequest model. */
@@ -542,6 +544,15 @@ export function pickBranchMergeRequestEntry(
     if (!isObject(item)) continue
     const sourceBranch = text(item.source_branch)
     if (sourceBranch && sourceBranch !== branch) continue
+    const [source, target] = [item.source_project_id, item.target_project_id]
+    if (
+      typeof options?.crossProject === 'boolean' &&
+      typeof source === 'number' &&
+      typeof target === 'number' &&
+      (source !== target) !== options.crossProject
+    ) {
+      continue
+    }
     let candidate: PullRequest
     try {
       candidate = mapMergeRequest(item, remote, options)

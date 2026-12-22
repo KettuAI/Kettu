@@ -174,7 +174,7 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
   link.onState((state) => {
     if (state.kind === 'connected') {
       const now = state.welcome.host.version
-      if (version !== null && now !== version) void offerReload()
+      if (version !== null && now !== version) void offerReload(options.settings)
       version ??= now
       remember(
         { name: state.welcome.host.name, deviceName: state.welcome.device.name },
@@ -207,6 +207,8 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     import('@renderer/features/artifacts/virtual-frame-host'),
     import('./runtime-relay'),
     import('@renderer/stores/web-lock'),
+    // The strings come beside the code, before anything in it asks for one.
+    showLanguage(options.settings),
   ])
   setVirtualFrameHost(virtualFrames?.host ?? null)
   setRuntimeRelay((url, port) =>
@@ -226,10 +228,17 @@ function withFeatures(said: Hello, features: string[]): Hello {
   return features.length > 0 ? { ...said, features: [...(said.features ?? []), ...features] } : said
 }
 
-async function offerReload(): Promise<void> {
+/** Reads and shows the language this browser's settings choose. */
+async function showLanguage(settings: LaunchOptions['settings']): Promise<void> {
+  const { applyLanguage } = await import('@renderer/lib/i18n')
+  await applyLanguage(settings.current().general.language)
+}
+
+async function offerReload(settings: LaunchOptions['settings']): Promise<void> {
   const [{ toast }, { i18n }] = await Promise.all([
     import('@renderer/components/ui/toast'),
     import('@renderer/lib/i18n'),
+    showLanguage(settings),
   ])
   toast(i18n.t('web:connection.updated'), {
     label: i18n.t('web:connection.reload'),

@@ -26,6 +26,7 @@ import { useHostsStore } from '@renderer/stores/hosts'
 import { refreshHostSessions } from '@renderer/stores/archived-sessions'
 import { hostHarnessCounts, hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useUpdatesStore, type HarnessBatchEntry } from '@renderer/stores/updates'
+import { skipFailed } from './skip-version'
 import { offerRoute, updateOffer, type AgentUpdateRoute } from './agent-updates'
 import { confirmCommands, programCommandsForTargets } from './command-confirm-model'
 
@@ -568,9 +569,7 @@ export function skipHarnessUpdates(agentIds: readonly AgentId[]): void {
 /** Offers a skipped update again on `hostId`. */
 export function unskipFleetHarnessUpdate(hostId: string | null, agentId: AgentId): void {
   if (!isTargetHostOnline(hostId)) return
-  void hostAt(hostId, 'agents.unskipUpdate', { agentId }).catch((error: unknown) =>
-    console.warn(`Could not offer the agent update again: ${errorMessage(error)}`),
-  )
+  void hostAt(hostId, 'agents.unskipUpdate', { agentId }).catch(skipFailed)
 }
 
 /** Offers a skipped local update again. */

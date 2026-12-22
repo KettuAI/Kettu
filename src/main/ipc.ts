@@ -137,6 +137,7 @@ import { sendEvent } from './events'
 import {
   deviceIdArg,
   deviceName,
+  foundProgram,
   pairingCode,
   runnableProgram,
   type AdminStorage,
@@ -1240,6 +1241,14 @@ export function registerIpcHandlers({
     return path
   })
 
+  handle('agents:use-found-binary', 2, async (_context, id, path) => {
+    const harness = harnessId(id)
+    // The page names no program of its own: only the one the agent host found itself is taken.
+    const found = foundProgram(await agentHost.agentStatuses(), harness)
+    if (found === null || found !== path) throw new Error(t('dialogs.foundProgramChanged'))
+    settings.setAgentBinary(harness, await runnableProgram(found, process.platform as Platform))
+  })
+
   handle('dialog:choose-agent-folder', 0, async ({ window }) => {
     const options: Electron.OpenDialogOptions = {
       title: t('dialogs.chooseAgentFolder'),
@@ -1531,6 +1540,12 @@ export function registerIpcHandlers({
   handle('update:restart-when-idle', 0, () => updater.restartWhenIdle())
   handle('update:cancel-restart-when-idle', 0, () => updater.cancelRestartWhenIdle())
   handle('update:dismiss', 0, () => updater.dismiss())
+  handle('update:skip', 1, (_, version) => {
+    if (version !== null && typeof version !== 'string') {
+      throw new Error('"update:skip" takes a version string or null')
+    }
+    return updater.skip(version)
+  })
   handle('update:release-notes', 2, (_, version, options) =>
     updater.releaseNotes(version, releaseNotesOptions(options)),
   )

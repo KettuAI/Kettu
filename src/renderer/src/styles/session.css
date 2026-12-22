@@ -478,6 +478,12 @@
 .ks-user__meta .ui-mac.ks-user__actions--edit {
   width: 58px;
 }
+/* Why a steered message has no edit: a sentence, so it wraps to stay inside a narrow thread. */
+.ks-user__meta .ui-mac__btn--steered + .ui-mac__tip {
+  max-width: min(264px, 100vw - 88px);
+  white-space: normal;
+  text-wrap: balance;
+}
 .ks-user__meta[data-open] {
   opacity: 1;
 }

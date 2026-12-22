@@ -3,6 +3,7 @@
 import type { PlanLimit } from '@shared/agent-host'
 import { formatCompactWindowLabel, windowParts, type WindowKind } from '@shared/plan-limits'
 import type { TokenUnit } from '@shared/settings'
+import { USD_FORMAT } from '@shared/usage-trend-layout'
 import { panelI18n, t } from './i18n'
 
 const MINUTE = 60_000
@@ -80,7 +81,10 @@ export function amountText(amount: number, currency: string): string {
   const upper = trimmed.toUpperCase()
   if (/^[A-Z]{3}$/.test(upper)) {
     try {
-      return new Intl.NumberFormat(loc, { style: 'currency', currency: upper }).format(amount)
+      return new Intl.NumberFormat(
+        loc,
+        upper === 'USD' ? USD_FORMAT : { style: 'currency', currency: upper },
+      ).format(amount)
     } catch {
       return `${formatPlain()} ${upper}`
     }
@@ -107,8 +111,7 @@ export function compactTokens(value: number, unit: TokenUnit = 'locale'): string
 export function usdText(value: number): string {
   if (value > 0 && value < 0.01) return '<$0.01'
   return new Intl.NumberFormat(locale(), {
-    style: 'currency',
-    currency: 'USD',
+    ...USD_FORMAT,
     minimumFractionDigits: value >= 100 ? 0 : 2,
     maximumFractionDigits: value >= 100 ? 1 : 2,
   }).format(value)

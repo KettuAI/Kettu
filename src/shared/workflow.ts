@@ -342,13 +342,21 @@ export interface WorkflowEntry {
   /** 是否启用（缺省为 true）；关闭后新建会话与 Agent 建议列表自动隐藏该工作流。 */
   enabled?: boolean
   /**
-   * A newer version that arrived while this one is approved: kept beside it until the user
-   * approves it, while tasks keep using the approved file. Absent from an older host.
+   * Whether the file differs from what its source last wrote. Absent from an older host, and when
+   * the host cannot tell.
+   */
+  edited?: boolean
+  /**
+   * A newer version that arrived while this one is approved or may hold the user's edits: kept
+   * beside it until the user approves it or keeps their own, while tasks keep using an approved
+   * file. Absent from an older host.
    */
   pending?: PendingWorkflowVersion | null
+  /** The version the user last kept their own file over; `version` is null without a listing. */
+  kept?: { version: string | null }
 }
 
-/** A new version of an approved workflow, waiting for the user's approval. */
+/** A new version of a workflow, waiting for the user's approval. */
 export interface PendingWorkflowVersion {
   /** SHA-256 of the waiting file, hex; what approving it names. */
   hash: string
@@ -361,6 +369,8 @@ export interface PendingWorkflowVersion {
    * older host, and when the host cannot tell.
    */
   edited?: boolean
+  /** The host takes `workflows.keepMine` for it. Absent from an older host. */
+  keepable?: boolean
 }
 
 /** The waiting version as read, for the approval view to draw beside the approved one. */
@@ -1051,6 +1061,8 @@ export interface SessionTaskRef {
   generatedTitle?: string | null
   /** True once the user manually renamed this step session's suffix. */
   titleLocked?: boolean
+  /** The turn that started the workflow was set off by someone else's text, so its steps are too. */
+  outside?: true
 }
 
 // The checks Kettu shows on a report's or a pick's card.

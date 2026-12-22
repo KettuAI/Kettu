@@ -211,7 +211,11 @@ export function useBotFoldStates(
               activeBotSessionsByBot: activeByBot,
             }).runningBots > 0)
         if (running) return 'running'
-        return bot.unread ? 'unread' : null
+        const marked = botChats(bot).some((chat) => {
+          const summary = chat.archived || !chat.sessionId ? undefined : s.byId[chat.sessionId]
+          return summary?.manualUnread === true && summary.attention === 'unread'
+        })
+        return bot.unread || marked ? 'unread' : null
       })
     }),
   )

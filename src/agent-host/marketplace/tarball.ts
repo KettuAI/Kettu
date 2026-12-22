@@ -205,6 +205,15 @@ export async function fetchTarball(
   return { gz: Buffer.concat(chunks), etag: given !== null && ETAG.test(given) ? given : null }
 }
 
+/** Whether a repository was refused because its archive is over a limit. */
+export function archiveTooLarge(error: unknown): boolean {
+  return (
+    error instanceof LocalizedError &&
+    (error.key === 'marketSkills.github.tooLarge' ||
+      error.key === 'marketSkills.github.unpackedTooLarge')
+  )
+}
+
 function mb(bytes: number): number {
   return Math.round(bytes / (1024 * 1024))
 }
@@ -311,18 +320,28 @@ export interface FolderLimits {
  * link or is past the limits.
  */
 export function folderFiles(tarball: Tarball, folder: string, limits: FolderLimits): TarFile[] {
+  return folderEntries(tarball, folder, limits, (file) => file.data.length)
+}
+
+/** As `folderFiles`, for any list of a repository's files that knows how large each is. */
+export function folderEntries<F extends { path: string }>(
+  archive: { files: readonly F[]; links: readonly string[] },
+  folder: string,
+  limits: FolderLimits,
+  size: (file: F) => number,
+): F[] {
   const prefix = folder === '' ? '' : `${folder}/`
-  const link = tarball.links.find((path) => path.startsWith(prefix))
+  const link = archive.links.find((path) => path.startsWith(prefix))
   if (link !== undefined) {
     throw new LocalizedError({ key: 'marketSkills.link', params: { path: link } })
   }
-  const files = tarball.files
+  const files = archive.files
     .filter((file) => file.path.startsWith(prefix))
     .map((file) => ({ ...file, path: file.path.slice(prefix.length) }))
   if (files.length > limits.files) {
     throw new LocalizedError({ key: 'marketSkills.tooManyFiles', params: { count: limits.files } })
   }
-  const bytes = files.reduce((sum, file) => sum + file.data.length, 0)
+  const bytes = files.reduce((sum, file) => sum + size(file), 0)
   if (bytes > limits.bytes) {
     throw new LocalizedError({ key: 'marketSkills.tooLarge', params: { mb: mb(limits.bytes) } })
   }

@@ -20,13 +20,25 @@
   transition: transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-/* A full view lower than its graph scrolls. */
+/* A full view lower than its graph scrolls, and one zoomed in does both ways. It scales from the
+   edges it scrolls from, since nothing scrolls to what is beyond them, and at once, since the
+   scroll position moves with it. */
 .topo-stage[data-scroll] {
   overflow-y: auto;
 }
 
+.topo-stage[data-zoomed] {
+  overflow-x: auto;
+}
+
 .topo-stage[data-scroll] .topo-world {
   min-height: var(--topo-least);
+  transform-origin: 50% 0;
+  transition: none;
+}
+
+.topo-stage[data-zoomed] .topo-world {
+  transform-origin: 0 0;
 }
 
 .topo-cloud {
@@ -73,8 +85,21 @@
   font-size: 10.5px;
   font-weight: 600;
   color: var(--text-tertiary);
+  white-space: pre;
   pointer-events: none;
   animation: topo-fade 0.6s ease both;
+}
+
+/* Only the name gives way, so that what follows it in some languages stays. */
+.topo-zone:has(> .topo-zone__name) {
+  display: flex;
+}
+
+.topo-zone__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: auto;
 }
 
 .topo-svg {
@@ -529,6 +554,7 @@
   font-size: 12px;
   line-height: 1.5;
   color: var(--text-secondary);
+  overflow-wrap: anywhere;
 }
 
 .topo-more {
@@ -800,8 +826,10 @@
 }
 
 /* The settings card */
+/* Its canvas and foot have backgrounds of their own, cut to the settings card's corners. */
 .topo-card {
   overflow: hidden;
+  border-radius: inherit;
   padding: 0;
 }
 
@@ -1007,6 +1035,24 @@
 
 .topo-head__spacer {
   flex: 1;
+}
+
+/* The computer at the center can have a long name, which leaves the controls their room. */
+.topo-head__sub > span {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topo-head .ui-segc__label {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topo-head > :is(.ui-segc, .ui-buttonc) {
+  flex: none;
 }
 
 .topo-check {
@@ -1218,6 +1264,7 @@
   flex-direction: column;
   gap: 18px;
   padding: 18px 18px 24px;
+  overflow-wrap: anywhere;
   animation: topo-fade 0.25s ease both;
 }
 
@@ -1285,7 +1332,17 @@
   color: var(--text-secondary);
 }
 
+.topo-sec > h3 > .topo-link {
+  flex: none;
+}
+
 .topo-sec__aside {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 500;
   color: var(--text-tertiary);
 }

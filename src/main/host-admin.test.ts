@@ -10,6 +10,7 @@ import { MAX_MESSAGE } from '@shared/remote/channel'
 import {
   HostAdmin,
   PRINT_PDF_MAX_BYTES,
+  foundProgram,
   runnableProgram,
   type AdminRemote,
   type AdminStorage,
@@ -1083,6 +1084,45 @@ describe('host-admin-remote', () => {
       expect(Object.keys(zhMain.hostAdmin).sort()).toEqual(Object.keys(enMain.hostAdmin).sort())
     })
 
+    it('skips only a later release, or none, and only where the host can', async () => {
+      const settings = await SettingsStore.load(dir)
+      const status = { current: '0.1.65', skipped: null, state: { kind: 'idle', checkedAt: null } }
+      const skip = vi.fn(() => status as never)
+      const updates = {
+        getStatus: () => status as never,
+        check: async () => status as never,
+        download: async () => {},
+        cancel: () => {},
+        restart: () => {},
+        dismiss: () => {},
+      }
+      const { admin } = createAdmin(settings, {}, { updates: { ...updates, skip } })
+      expect(
+        'result' in (await admin.answer(CALLER_ID, 'updates.skip', { version: 'v0.1.67' })),
+      ).toBe(true)
+      expect('result' in (await admin.answer(CALLER_ID, 'updates.skip', { version: null }))).toBe(
+        true,
+      )
+      expect(skip.mock.calls).toEqual([['0.1.67'], [null]])
+      for (const params of [
+        undefined,
+        {},
+        { version: 7 },
+        { version: '../x' },
+        { version: '0.1.65' },
+      ]) {
+        expect(await admin.answer(CALLER_ID, 'updates.skip', params)).toMatchObject({
+          error: { code: 'invalid_params' },
+        })
+      }
+      expect(skip).toHaveBeenCalledTimes(2)
+
+      const old = createAdmin(settings, {}, { updates })
+      expect(
+        'error' in (await old.admin.answer(CALLER_ID, 'updates.skip', { version: '0.1.67' })),
+      ).toBe(true)
+    })
+
     it('routes updates.releaseNotesRange, validates params, and falls back to single-version notes', async () => {
       const settings = await SettingsStore.load(dir)
       const releaseNotesRange = vi.fn(async () => ({
@@ -1968,6 +2008,20 @@ describe('host-admin-remote', () => {
       })
       expect(rejected).toMatchObject({ error: { code: 'invalid_params' } })
       expect(settings.get().agents.harn).toBeUndefined()
+    })
+
+    it('names only the program the agent host found for a picked one that is gone (#9421)', () => {
+      const path = '/opt/old/codex'
+      const gone = (found: string | null) => [
+        {
+          harnessId: 'codex' as const,
+          reason: { kind: 'cannot-run' as const, why: '', missing: { path, found } },
+        },
+      ]
+      expect(foundProgram(gone('/usr/local/bin/codex'), 'codex')).toBe('/usr/local/bin/codex')
+      expect(foundProgram(gone('/usr/local/bin/codex'), 'pi')).toBeNull()
+      expect(foundProgram(gone(null), 'codex')).toBeNull()
+      expect(foundProgram([{ harnessId: 'codex', reason: null }], 'codex')).toBeNull()
     })
 
     it('accepts .cjs/.js/.mjs agent scripts (including 0644 on POSIX and win32) while keeping shell selection strict (#7495)', async () => {

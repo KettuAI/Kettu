@@ -56,6 +56,8 @@ import {
   normalizeBotChannels,
   normalizeBotGrantHolds,
   settleBotGrantHolds,
+  holdRaisedLevel,
+  sameBotGrantRef,
   normalizeBotCollab,
   normalizeBotCreatedBy,
   normalizeBotLimits,
@@ -106,6 +108,7 @@ import { isPermissionScope, isRoutineReportPolicy } from '@shared/routines'
 import { invalidParams, notFound } from '../errors'
 import { isAbsolutePath, isInside, samePath } from '../paths'
 import { writeFileAtomic, type LogFn } from '../storage'
+import { parseWebhookSessionsState, type WebhookSessionsState } from './webhook-sessions'
 
 /** Bot ID validation pattern preventing path traversal. */
 export const BOT_ID_RE = /^bot-[a-z0-9]{6,24}$/
@@ -283,6 +286,8 @@ export interface BotStoredChannelReply {
 export interface BotTemporarySshGrant {
   serverId: string
   level: BotSshGrantLevel
+  /** Asked for in a turn that someone else's text set off; without it such turns cannot use it. */
+  outside?: true
 }
 
 /** Pre-seeded handoff brief carried into a sibling chat created with `open_bot_chat`. */
@@ -311,6 +316,8 @@ export interface BotRuntimeState {
   memoryProposals: Record<string, BotMemoryProposal[]>
   /** The latest calls of each Bot's webhook entries, the newest first. */
   webhookDeliveries: Record<string, BotWebhookDelivery[]>
+  /** The sessions each Bot's webhook calls go on in by their key, and the calls waiting for them. */
+  webhookSessions: Record<string, WebhookSessionsState>
   /** What came from a channel or a webhook while each Bot was paused, the newest first. */
   pausedCalls: Record<string, BotPausedCall[]>
   /** SSH servers allowed just once, keyed by `${botId}::${sessionId}`. */
@@ -334,6 +341,7 @@ export function emptyBotRuntimeState(): BotRuntimeState {
     mainTurnArmed: [],
     memoryProposals: {},
     webhookDeliveries: {},
+    webhookSessions: {},
     pausedCalls: {},
     temporarySshGrants: {},
     siblingBriefs: {},
@@ -419,7 +427,11 @@ function parsePausedCall(raw: unknown): BotPausedCall | null {
 function parseTemporarySshGrant(raw: unknown): BotTemporarySshGrant | null {
   if (!isRecord(raw) || typeof raw.serverId !== 'string' || !raw.serverId) return null
   if (raw.level !== 'read' && raw.level !== 'exec') return null
-  return { serverId: raw.serverId, level: raw.level }
+  return {
+    serverId: raw.serverId,
+    level: raw.level,
+    ...(raw.outside === true ? { outside: true as const } : {}),
+  }
 }
 
 function parseTemporaryGrant(raw: unknown): BotTemporaryGrant | null {
@@ -461,6 +473,7 @@ function parseRuntime(raw: unknown): BotRuntimeState {
     const kept = normalizeBotWebhookDeliveries(v)
     return kept.length > 0 ? kept : null
   })
+  state.webhookSessions = botKeyed(raw.webhookSessions, parseWebhookSessionsState)
   state.pausedCalls = botKeyed(raw.pausedCalls, (v) => {
     const kept = list(parsePausedCall)(v)?.slice(0, BOT_PAUSED_CALLS_KEPT) ?? []
     return kept.length > 0 ? kept : null
@@ -1226,6 +1239,19 @@ function legacyGrants(o: Record<string, unknown>): BotGrant[] {
   return grantsFromAuthorizedHosts(hosts, grantLevelOfScope(scope.level))
 }
 
+/** Adds a hold for each webhook entry stored at a level that loading it raises. */
+function withRaisedWebhooks(holds: BotGrantHold[], o: Record<string, unknown>): BotGrantHold[] {
+  if (!Array.isArray(o.webhooks)) return holds
+  return (o.webhooks as unknown[]).reduce<BotGrantHold[]>((list, raw) => {
+    if (typeof raw !== 'object' || raw === null) return list
+    const { id, maxLevel } = raw as Record<string, unknown>
+    if (typeof id !== 'string' || !isBotGrantLevel(maxLevel)) return list
+    const ref = { kind: 'webhook' as const, webhookId: id }
+    if (list.some((hold) => sameBotGrantRef(hold, ref))) return list
+    return holdRaisedLevel(list, ref, maxLevel)
+  }, holds)
+}
+
 /**
  * What waits for the user in a stored Bot. Without the mark, every SSH grant and every entry above
  * read does: a level still as it was before is kept as `was`, while `exec` and `full` may be the
@@ -1235,7 +1261,7 @@ function grantHoldsOf(
   o: Record<string, unknown>,
   bot: { grants: BotGrant[]; channels: BotChannelsConfig; webhooks: BotWebhook[] },
 ): BotGrantHold[] {
-  if (hasGrantsVersion(o)) return normalizeBotGrantHolds(o.grantHolds)
+  if (hasGrantsVersion(o)) return withRaisedWebhooks(normalizeBotGrantHolds(o.grantHolds), o)
   const was = (level: unknown): { was?: BotGrantLevel } =>
     level === 'read' || level === 'write' || level === 'commands' ? { was: level } : {}
   const items = (value: unknown): Record<string, unknown>[] =>

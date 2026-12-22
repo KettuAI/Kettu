@@ -450,6 +450,10 @@
     "unpin": "取消置顶",
     "markUnread": "标为未读",
     "markRead": "标为已读",
+    "unreadBlocked": {
+      "offline": "{{host}} 没有连上",
+      "outdated": "更新 {{host}} 上的 Kettu 后，才能把正在看的标为未读"
+    },
     "fork": "复制为新会话",
     "openPullRequest": "打开 PR #{{number}}",
     "pullRequests": "PR",

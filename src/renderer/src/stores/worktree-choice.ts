@@ -25,8 +25,10 @@ interface WorktreeChoiceStore {
   base: Record<string, string>
   /** What the user wrote for the next worktree's `{slug}`; null lets Kettu name it. */
   slug: string | null
-  /** Each project's branch template, as last read from its host. */
+  /** Each project's branch template, as last read from or confirmed by its host. */
   template: Record<string, string>
+  /** A branch template whose save its host has not answered yet; shown, but never sent. */
+  templateEdit: Record<string, string>
   /** Why a project's template couldn't be read, until it is. */
   templateError: Record<string, string>
   /** Each project's full worktree settings as last read or saved from its host. */
@@ -58,6 +60,7 @@ export const useWorktreeChoice = create<WorktreeChoiceStore>(() => ({
   base: {},
   slug: null,
   template: {},
+  templateEdit: {},
   templateError: {},
   settings: {},
   repositories: {},
@@ -201,6 +204,26 @@ export function keepTemplate(projectPath: string, template: string): void {
   })
 }
 
+/** Shows a template being saved for the folders, or their confirmed ones again with null. */
+export function editTemplate(projectPaths: readonly string[], template: string | null): void {
+  useWorktreeChoice.setState((s) => {
+    const templateEdit = { ...s.templateEdit }
+    for (const path of projectPaths) {
+      if (template === null) delete templateEdit[path]
+      else templateEdit[path] = template
+    }
+    return { templateEdit }
+  })
+}
+
+/** The branch template to show for a project: the one being saved, else the confirmed one. */
+export function shownTemplate(
+  s: Pick<WorktreeChoiceStore, 'template' | 'templateEdit'>,
+  projectPath: string,
+): string | undefined {
+  return s.templateEdit[projectPath] ?? s.template[projectPath]
+}
+
 export function templateFailed(projectPath: string, message: string): void {
   useWorktreeChoice.setState((s) => ({
     templateError: { ...s.templateError, [projectPath]: message },
@@ -242,19 +265,22 @@ export function slugFrame(template: string): { before: string; after: (slug: str
   return { before: parts[0]!, after: (slug) => parts.slice(1).join(slug) }
 }
 
-/**
- * The branch the user named for a project's next worktree: null when Kettu names it, undefined
- * while the project's template is unread.
- */
-export function namedBranch(
-  s: Pick<WorktreeChoiceStore, 'slug' | 'template'>,
-  projectPath: string,
-): string | null | undefined {
-  if (!s.slug) return null
-  const template = s.template[projectPath]
+function branchOf(slug: string | null, template: string | undefined): string | null | undefined {
+  if (!slug) return null
   if (template === undefined) return undefined
   const frame = slugFrame(template)
-  return frame.before + s.slug + frame.after(s.slug)
+  return frame.before + slug + frame.after(slug)
+}
+
+/**
+ * The branch to show as the user named it for a project's next worktree: null when Kettu names it,
+ * undefined while the project's template is unread.
+ */
+export function namedBranch(
+  s: Pick<WorktreeChoiceStore, 'slug' | 'template' | 'templateEdit'>,
+  projectPath: string,
+): string | null | undefined {
+  return branchOf(s.slug, shownTemplate(s, projectPath))
 }
 
 /** What holds New session back in the branch the user named for a project, if anything. */
@@ -281,7 +307,8 @@ export function worktreeRequest(
   // becomes the project's folder.
   const baseKey = baseRepoPath ?? projectPath
   const from = state.base[baseKey] ?? currentBranch ?? 'HEAD'
-  const branch = namedBranch(state, projectPath)
+  // Only a template the host confirmed names a branch.
+  const branch = branchOf(state.slug, state.template[projectPath])
   return {
     base: from,
     ...(branch ? { branch } : {}),

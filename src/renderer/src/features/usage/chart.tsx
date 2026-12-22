@@ -14,7 +14,7 @@ export function ChartTip({ at, children }: { at: DOMRect | null; children: React
   const anchor = useMemo(() => shown && { getBoundingClientRect: () => shown }, [shown])
   return (
     <Tooltip open={at !== null}>
-      <TooltipContent anchor={anchor} side="top" sideOffset={6} className="k-u-tip">
+      <TooltipContent anchor={anchor} arrow={false} side="top" sideOffset={8} className="k-u-tip">
         {children}
       </TooltipContent>
     </Tooltip>

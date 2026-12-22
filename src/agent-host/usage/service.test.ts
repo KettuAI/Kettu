@@ -262,7 +262,8 @@ describe('usage log scan error handling (#7697)', () => {
       await manager.sync()
 
       expect(manager.sources('computer')['claude-code']).toBe('log')
-      expect((await manager.total(dayStart, dayEnd)).byAgent['claude-code']).toBe(1000)
+      // The logs hold nothing of the turn Kettu recorded, so it counts beside them.
+      expect((await manager.total(dayStart, dayEnd)).byAgent['claude-code']).toBe(1000 + 1200)
     } finally {
       await manager.close()
     }

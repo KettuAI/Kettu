@@ -65,6 +65,44 @@ describe('askSmallModelWithModel', () => {
     expect(removeHidden).toHaveBeenCalledWith('hidden-1', expect.any(Function))
   })
 
+  it('hands what the answer used to the one who counts it', async () => {
+    const tokens = { total: 12, input: 10, output: 2, thought: null, cacheRead: 0, cacheWrite: 0 }
+    const collect = vi.fn(async () => ['unused'])
+    const connection = {
+      hiddenSessions: true,
+      newSession: vi.fn(async () => ({ sessionId: 'hidden-2', config: [] })),
+      collect,
+      collectWithUsage: vi.fn(async () => ({
+        texts: ['Title'],
+        tokens,
+        model: 'claude-haiku-4-5',
+        durationMs: 5,
+      })),
+      cancel: vi.fn(async () => {}),
+      removeHidden: vi.fn(async () => {}),
+    } as unknown as AgentConnection
+    const used = vi.fn()
+
+    const result = await askSmallModelWithModel(
+      { connection, used },
+      {
+        dir: '/tmp/empty',
+        model: { small: true, model: null },
+        prompt: 'Summarize',
+        name: 'the outline titles',
+        log: () => {},
+      },
+    )
+
+    expect(result?.messages).toEqual(['Title'])
+    expect(collect).not.toHaveBeenCalled()
+    expect(used).toHaveBeenCalledTimes(1)
+    expect(used).toHaveBeenCalledWith(
+      expect.objectContaining({ tokens, model: 'claude-haiku-4-5' }),
+      'hidden-2',
+    )
+  })
+
   it('attaches providerLaunch on newSession, keeps provider model, and releases bridgeLease', async () => {
     const providerConfig: ConfigOption[] = [
       {

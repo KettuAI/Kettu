@@ -12,6 +12,8 @@ import {
   githubReferenceOf,
   gitlabHostKey,
   isRepositoryName,
+  pullRequestTargetOf,
+  sameGithubRepository,
   type BranchGraphPage,
   type BranchList,
   type ChangedFile,
@@ -28,6 +30,7 @@ import {
   type PullRequest,
   type PullRequestStackLookup,
   type PullRequestState,
+  type PullRequestTarget,
   type PushTarget,
   type ReferenceErrorKind,
   type ReferenceLookup,
@@ -84,6 +87,13 @@ import {
 } from './gh'
 import { nextPollDelayMs } from './github'
 import { createKnownGitlabHostsReader, viewCurrentMergeRequest } from './glab'
+import {
+  ghRepository,
+  mergeRequestLookup,
+  pullRequestListings,
+  pullRequestLookups,
+  type PullRequestListing,
+} from './pull-request-target'
 import type { GlabFailureReason } from './gitlab'
 import {
   assertRenameOldPathsSafe,
@@ -93,6 +103,7 @@ import {
   discardFiles,
   logOf,
   publishRepository,
+  pullRequestUrlIn,
   pull,
   push,
   resolveChangeTargets,
@@ -293,6 +304,8 @@ interface ProjectState {
   reportedPullRequests: Set<string>
   /** The current branch's pull request; null while unknown. */
   pullRequest: { branch: string | null; value: PullRequest | null } | null
+  /** By branch, the URL of the pull request opened from Kettu, which a poll may not find yet. */
+  openedPullRequests: Map<string, string>
   announcedPullRequest: PullRequest | null
   branchPullRequests: ReadonlyMap<string, BranchPullRequest>
   poller: Coalescer<void>
@@ -754,6 +767,7 @@ export function createGitService(
       baseline: null,
       reportedPullRequests: new Set(),
       pullRequest: null,
+      openedPullRequests: new Map(),
       announcedPullRequest: null,
       branchPullRequests: EMPTY_BRANCH_PULL_REQUESTS,
       poller: createCoalescer(() => track(runPoll(created))),
@@ -939,6 +953,9 @@ export function createGitService(
       active.calls.clear()
     }
     for (const url of active.reportedPullRequests) canonical.reportedPullRequests.add(url)
+    for (const [branch, url] of active.openedPullRequests) {
+      canonical.openedPullRequests.set(branch, url)
+    }
     canonical.lastStatusDurationMs = Math.max(
       canonical.lastStatusDurationMs,
       active.lastStatusDurationMs,
@@ -1476,7 +1493,9 @@ export function createGitService(
     const remoteHostChanged =
       previous !== null &&
       (!sameJson(previous.remote?.github ?? null, next.remote?.github ?? null) ||
-        !sameJson(previous.remote?.gitlab ?? null, next.remote?.gitlab ?? null))
+        !sameJson(previous.remote?.gitlab ?? null, next.remote?.gitlab ?? null) ||
+        (!branchChanged && !sameJson(pullRequestTargetOf(previous), pullRequestTargetOf(next))))
+    if (remoteHostChanged) state.openedPullRequests.clear()
     if (branchChanged || remoteHostChanged) resetPullRequest(state)
     const pushed =
       next.upstream != null &&
@@ -1496,18 +1515,51 @@ export function createGitService(
     return active.poller.request()
   }
 
-  /** 同源 GitHub 仓库的分支 PR 列表按 30s 缓存与单飞请求复用，消除多 worktree 并发 gh pr list。 */
-  async function loadSharedBranchPullRequests(
-    repoKey: string,
+  /** The entries of git's configuration that say which remotes there are and what tracks them. */
+  async function configEntries(state: ProjectState): Promise<readonly [string, string][]> {
+    if (state.cache.repo === null) return []
+    const { projectPath, cache } = state
+    try {
+      return (await readCachedConfig({ projectPath, exec, cache }, state.cache.repo)).entries
+    } catch {
+      return []
+    }
+  }
+
+  function branchListKey({ repository, headOwner }: PullRequestListing): string {
+    return `${ghRepository(repository)}\0${headOwner ?? ''}`.toLowerCase()
+  }
+
+  async function loadBranchPullRequests(
+    listings: readonly PullRequestListing[],
     projectPath: string,
   ): Promise<Awaited<ReturnType<typeof listBranchPullRequests>>> {
+    const outcomes = await Promise.all(
+      listings.map((listing) => loadSharedBranchPullRequests(listing, projectPath)),
+    )
+    const merged = new Map<string, BranchPullRequest>()
+    for (const outcome of outcomes) {
+      if (!outcome.ok) return outcome
+      for (const [branch, entry] of outcome.value) {
+        if (!merged.has(branch)) merged.set(branch, entry)
+      }
+    }
+    return { ok: true, value: merged }
+  }
+
+  /** 同源 GitHub 仓库的分支 PR 列表按 30s 缓存与单飞请求复用，消除多 worktree 并发 gh pr list。 */
+  async function loadSharedBranchPullRequests(
+    listing: PullRequestListing,
+    projectPath: string,
+  ): Promise<Awaited<ReturnType<typeof listBranchPullRequests>>> {
+    const repoKey = branchListKey(listing)
     const cached = branchListCache.get(repoKey)
     if (cached && now() - cached.at < PULL_REQUEST_MIN_INTERVAL_MS) {
       return { ok: true, value: cached.value }
     }
     const existing = branchListLoads.get(repoKey)
     if (existing) return existing
-    const load = listBranchPullRequests(exec, projectPath)
+    const load = listBranchPullRequests(exec, projectPath, listing)
       .then((outcome) => {
         if (outcome.ok) {
           branchListCache.set(repoKey, { at: now(), value: outcome.value })
@@ -1544,11 +1596,17 @@ export function createGitService(
     if (tools.gh.state !== 'ready' || disposed) return
 
     const branch = status.head.branch
-    const repoKey = `${github.owner.toLowerCase()}/${github.repo.toLowerCase()}`
-    const [view, list] = await Promise.all([
-      branch === null ? null : viewCurrentPullRequest(exec, state.projectPath),
-      loadSharedBranchPullRequests(repoKey, state.projectPath),
+    const entries = await configEntries(state)
+    const [found, list] = await Promise.all([
+      branch === null
+        ? null
+        : viewCurrentPullRequest(exec, state.projectPath, pullRequestLookups(status, entries)),
+      loadBranchPullRequests(pullRequestListings(status, entries), state.projectPath),
     ])
+    const view =
+      found?.ok && branch !== null
+        ? { ...found, value: await keepOpenedPullRequest(state, branch, found.value) }
+        : found
     if (disposed) return
 
     const sameBranch = state.status?.head.branch === branch
@@ -1645,7 +1703,15 @@ export function createGitService(
       return
     }
     const hostKey = gitlabHostKey(gitlab)
-    const outcome = await viewCurrentMergeRequest(exec, state.projectPath, gitlab, branch, env)
+    const target = mergeRequestLookup(status, await configEntries(state))
+    const outcome = await viewCurrentMergeRequest(
+      exec,
+      state.projectPath,
+      gitlab,
+      target?.branch ?? branch,
+      env,
+      target?.crossProject,
+    )
     if (disposed) return
 
     const sameBranch = state.status?.head.branch === branch
@@ -1719,7 +1785,63 @@ export function createGitService(
   function invalidateBranchListFor(state: ProjectState): void {
     const github = state.status?.remote?.github
     if (!github) return
-    branchListCache.delete(`${github.owner.toLowerCase()}/${github.repo.toLowerCase()}`)
+    const prefix = `${ghRepository(github)}\0`.toLowerCase()
+    for (const key of branchListCache.keys()) {
+      if (key.startsWith(prefix)) branchListCache.delete(key)
+    }
+  }
+
+  /**
+   * What a poll found for `branch`, or the pull request opened from Kettu when the poll missed it:
+   * GitHub may not list one that was just created, and a poll may have started before it was.
+   */
+  async function keepOpenedPullRequest(
+    state: ProjectState,
+    branch: string,
+    found: PullRequest | null,
+  ): Promise<PullRequest | null> {
+    const url = state.openedPullRequests.get(branch)
+    if (url === undefined || found?.url === url || (found && isLivePullRequest(found))) return found
+    const opened = await viewPullRequestByUrl(exec, url, homedir())
+    if (opened.ok) return opened.value
+    const shown = state.pullRequest?.branch === branch ? state.pullRequest.value : null
+    return shown ?? pullRequestCache.get(url)?.value ?? found
+  }
+
+  function showOpenedPullRequest(projectPath: string, branch: string, pr: PullRequest): void {
+    const found = lookup(projectPath)
+    if (!found) return
+    const state = resolveState(found)
+    state.openedPullRequests.set(branch, pr.url)
+    invalidateBranchListFor(state)
+    if (state.status?.head.branch === branch) applyCurrentPullRequest(state, branch, pr)
+  }
+
+  /**
+   * The open pull request that kept `gh pr create` from opening `head` into `base`, or null when
+   * the failure has another reason. GitHub is asked, so no wording of the failure is relied on.
+   */
+  async function blockingPullRequest(
+    cwd: string,
+    target: PullRequestTarget,
+    base: string,
+    failure: unknown,
+  ): Promise<PullRequest | null> {
+    const url = pullRequestUrlIn(messageOf(failure))
+    const { repository } = target
+    const outcome = url
+      ? await viewPullRequestByUrl(exec, url, cwd)
+      : await viewCurrentPullRequest(exec, cwd, [
+          { repository, head: { kind: 'branch', name: target.head } },
+        ])
+    const pr = outcome.ok ? outcome.value : null
+    return pr &&
+      isLivePullRequest(pr) &&
+      pr.base === base &&
+      pr.head === target.branch &&
+      sameGithubRepository(pr, repository)
+      ? pr
+      : null
   }
 
   function applyCurrentPullRequest(
@@ -2594,23 +2716,38 @@ export function createGitService(
     async createPullRequest(projectPath, draft) {
       const { value } = await locked(projectPath, async (status) => {
         await requireGh()
-        checkBranch(status)
-        const base = status.remote?.github
+        const branch = checkBranch(status)
         const to = status.push
-        if (!base || to?.kind !== 'remote' || to.setUpstream || !to.github) {
+        const target = pullRequestTargetOf(status)
+        if (!target || to?.kind !== 'remote' || to.setUpstream) {
           throw new Error(t('git.notOnGithub'))
         }
-        const sameRepo = to.github.owner === base.owner && to.github.repo === base.repo
-        if (sameRepo && to.branch === draft.base) throw new Error(t('git.sameBranch'))
-        const created = await createPullRequest(exec, status.repo!.root, {
-          ...draft,
-          repo: `${base.owner}/${base.repo}`,
-          head: sameRepo ? to.branch : `${to.github.owner}:${to.branch}`,
-        })
-        return { url: created.url, head: to.branch }
+        if (!target.crossRepository && target.branch === draft.base) {
+          throw new Error(t('git.sameBranch'))
+        }
+        const cwd = status.repo!.root
+        try {
+          const { url } = await createPullRequest(exec, cwd, {
+            ...draft,
+            repo: ghRepository(target.repository),
+            head: target.head,
+          })
+          return { url, head: target.branch, branch, existing: null }
+        } catch (error) {
+          const existing = await blockingPullRequest(cwd, target, draft.base, error)
+          if (!existing) throw error
+          return { url: existing.url, head: target.branch, branch, existing }
+        }
       })
+      if (value.existing) {
+        recordPullRequest(value.existing)
+        showOpenedPullRequest(projectPath, value.branch, value.existing)
+        return { ...value.existing, existing: true }
+      }
       try {
-        return await api.pullRequest(value.url)
+        const pr = await api.pullRequest(value.url)
+        showOpenedPullRequest(projectPath, value.branch, pr)
+        return pr
       } catch (error) {
         // The pull request exists; only its details are missing until the next poll.
         const current = lookup(projectPath)
@@ -2619,7 +2756,9 @@ export function createGitService(
         } else {
           log('warn', `${projectPath}: gh pr view failed: ${messageOf(error)}`)
         }
-        return createdPullRequest(value.url, value.head, draft, now())
+        const pr = createdPullRequest(value.url, value.head, draft, now())
+        showOpenedPullRequest(projectPath, value.branch, pr)
+        return pr
       }
     },
 

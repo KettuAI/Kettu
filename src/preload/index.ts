@@ -597,6 +597,7 @@ const api: KettuApi = {
     chooseScratchRoot: (defaultPath = null) => invoke('dialog:choose-scratch-root', defaultPath),
     chooseRepository: (defaultPath = null) => invoke('dialog:choose-repository', defaultPath),
     chooseAgentBinary: (harnessId) => invoke('dialog:choose-agent-binary', harnessId),
+    useFoundBinary: (harnessId, path) => invoke('agents:use-found-binary', harnessId, path),
     chooseAgentFolder: () => invoke('dialog:choose-agent-folder'),
     chooseMcpbFile: () => invoke('dialog:choose-mcpb-file'),
     chooseExtensionFile: () => invoke('dialog:choose-extension-file'),
@@ -810,6 +811,7 @@ const api: KettuApi = {
     restartWhenIdle: () => invoke('update:restart-when-idle'),
     cancelRestartWhenIdle: () => invoke('update:cancel-restart-when-idle'),
     dismiss: () => invoke('update:dismiss'),
+    skip: (version) => invoke('update:skip', version),
     releaseNotes: (version, options) => invoke('update:release-notes', version, options),
     releaseNotesRange: (version, options) => invoke('update:release-notes-range', version, options),
     releaseNotesHighlight: (version, options) =>

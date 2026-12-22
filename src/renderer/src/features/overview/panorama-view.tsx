@@ -51,6 +51,7 @@ import { isAway, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
+import { useThreadsStore } from '@renderer/stores/threads'
 import {
   openArtifact,
   openArtifacts,
@@ -63,6 +64,7 @@ import {
   THIS_COMPUTER,
 } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
+import { liveActivityOf } from './inbox-model'
 import { matchesOverviewHostFilter, type LiveJobKind, type PanoramaLiveJob } from './use-overview'
 
 const glideLive = pageGlide('.k-ov-live-row')
@@ -95,6 +97,16 @@ interface DeliveryPrRow {
   sessionId?: string | null
   taskId?: string | null
   botId?: string | null
+}
+
+/** What a running job is on now, followed here so a streamed reply re-renders one line, not the page. */
+function JobActivity({ job }: { job: PanoramaLiveJob }) {
+  const live = useThreadsStore((s) =>
+    job.sessionId && !job.modelWait && (job.kind === 'bot' || job.kind === 'session')
+      ? liveActivityOf(s.replicas[job.sessionId]?.state, job.projectPath)
+      : null,
+  )
+  return live || job.shimmer
 }
 
 export function PanoramaView({
@@ -836,7 +848,7 @@ export function PanoramaView({
                             job.state === 'running' ? 'k-ov-shimmer' : 'k-ov-live-row__state'
                           }
                         >
-                          {job.shimmer}
+                          <JobActivity job={job} />
                         </span>
                         <span aria-hidden="true">·</span>
                         <span className="truncate">{job.projectLabel}</span>

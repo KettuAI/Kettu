@@ -266,9 +266,13 @@ export interface MigrationInspectOfflineParams {
 }
 
 export interface MigrationPreviewSummary {
+  /** Projects in the plan, each counted once however often the plan names it. */
   projectsTotal: number
   projectsNew: number
+  /** Those of the total Kettu already has. */
   projectsAlreadyAdded: number
+  /** Further entries for a project already counted; missing from a host older than this count. */
+  projectsRepeated?: number
   projectNames: string[]
   externalWorktreesCount: number
   sessionsTotal: number
@@ -339,6 +343,8 @@ export interface MigrationApplyResult {
   projectsAdded: number
   /** Projects Kettu already had. */
   projectsSkipped: number
+  /** Entries for a project the plan had already named; an older host counts them as skipped. */
+  projectsRepeated?: number
   /** Projects that could not be added; missing from a host older than this count. */
   projectsFailed?: number
   sessionsImported: number

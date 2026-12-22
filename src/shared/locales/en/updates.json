@@ -183,7 +183,8 @@
     "bodyHost": "You installed these yourself, so Kettu runs their update commands in the background on {{host}} without restarting Kettu or interrupting sessions.",
     "body": "You installed these yourself, so Kettu updates each with the command its install uses. They run in the background, one after another.",
     "bodyFleet": "You installed these yourself, so Kettu updates each on its computer with the command its install uses. They run in the background without restarting Kettu.",
-    "run": "Run"
+    "run": "Run",
+    "copyInUse": "Updates the copy Kettu uses: {{path}}"
   },
   "releaseNotes": {
     "title": "Kettu {{version}}",
@@ -374,7 +375,6 @@
     "taskLinkOnlySelfSub": "Download the installer to update this computer.",
     "viewSteps": "View steps",
     "taskManualHarnessTitle": "Update {{name}} manually on {{host}}",
-    "taskManualHarnessSub": "You installed this CLI yourself and it has no automatic update command.",
     "openSettings": "Open settings",
     "dialogUnsavedBody_one": "{{host}} has 1 unsaved file. Save it on that computer first, skip this computer, or restart without saving.",
     "dialogUnsavedBody_other": "{{host}} has {{count}} unsaved files. Save them on that computer first, skip this computer, or restart without saving.",
@@ -420,7 +420,6 @@
     "nodeContainer": "Running in a container · update image and recreate",
     "nodeLinkOnly": "Manual download required",
     "nodeOffline": "Offline",
-    "harnessManual": "Installed manually · no automatic update command",
     "remoteCardTitle": "Kettu on {{host}}",
     "remoteCardTitleGeneric": "Kettu updates",
     "remoteVersionLine": "Version {{version}}",
@@ -429,6 +428,8 @@
     "attentionGroupTitle": "Needs attention",
     "openUpdatesSettings": "Open Updates",
     "collapseDetails": "Hide",
+    "harnessesSkipped_one": "{{count}} skipped version",
+    "harnessesSkipped_other": "{{count}} skipped versions",
     "allHarnessesUpToDate": "All agent harnesses are up to date",
     "manageHarnesses": "Open Harnesses",
     "dismissedToast": "Update reminder dismissed",
@@ -466,7 +467,8 @@
     "cardSingleLinkOnlyTitle": "Install manually on {{host}}",
     "cardSingleCommandsTitle": "Confirm commands on {{host}}",
     "cardSingleActionResolve": "Resolve",
-    "dialogConfirmTitle": "Restart Kettu on {{host}}?"
+    "dialogConfirmTitle": "Restart Kettu on {{host}}?",
+    "harnessChecksOff": "Kettu does not check for agent updates"
   },
   "browserExtension": {
     "name": "Browser extension",
@@ -594,5 +596,27 @@
     "wellInactiveDesc": "When you run an active Beta build, you can confirm stability or report issues here.",
     "refreshStatus": "Refresh",
     "votingClosed": "Voting has closed for this Beta version."
+  },
+  "manual": {
+    "manager": "{{name}} was installed with {{manager}}, which Kettu cannot run updates for. Update it with {{manager}}.",
+    "notGlobal": "This copy of {{name}} is not in a global {{manager}} folder; it may belong to a project. Update it where it was installed.",
+    "app": "This copy of {{name}} comes with a desktop app, which updates it.",
+    "launcher": "{{name}} starts through a launcher of your own, so Kettu cannot tell what to update.",
+    "unsupported": "Kettu has no update command for the way {{name}} was installed. Update it the way you installed it.",
+    "unknown": "Kettu cannot tell how {{name}} was installed, so it does not guess a command. Update it the way you installed it.",
+    "copyInUse": "Kettu uses the copy at {{path}}"
+  },
+  "version": {
+    "skip": "Skip this version",
+    "skipOn": "Skip on {{hosts}}",
+    "stopSkipping": "Stop skipping",
+    "updateAnyway": "Update anyway",
+    "skipped": "Skipped",
+    "skippedNote": "Skipped · you’ll hear about the next version",
+    "skippedVersion": "{{version}} is skipped",
+    "skippedInstalls": "Skipped, but already prepared: it installs when Kettu quits",
+    "skippedToast": "Skipped Kettu {{version}}",
+    "skippedToastDesc": "You’ll hear about the next version. You can still update in Settings › Updates.",
+    "skipFailed": "Couldn’t change the skipped version"
   }
 }

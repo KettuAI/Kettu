@@ -5,6 +5,7 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { openTopology } from '@renderer/stores/topology'
 import { SetButton } from '../settings/controls'
 import { RowGroup } from '../settings/rows'
+import { remoteOffText } from './labels'
 import { TopologyGraph, TopologyLegend } from './topology-graph'
 import { useLocalTopology } from './use-topology'
 
@@ -33,7 +34,7 @@ export function TopologyCard() {
           topology={topology}
           layout="compact"
           remoteOn={remoteOn}
-          empty={remoteOn ? undefined : t('remote.topology.remoteOff')}
+          empty={remoteOn ? undefined : remoteOffText(t, topology)}
           onPick={(id) =>
             openTopology({ hostId, select: id && id !== topology.center ? id : null })
           }

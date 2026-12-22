@@ -151,24 +151,6 @@ vi.mock('react', async () => {
 // ---- Module mocks ----
 
 let currentLimitView: LimitView = 'used'
-const useLimitViewMock = vi.fn(() => currentLimitView)
-
-const HoverCardStub = ({
-  children,
-}: {
-  open?: boolean
-  onOpenChange?: (v: boolean) => void
-  children?: ReactNode
-}) => children ?? null
-const HoverCardTriggerStub = ({
-  children,
-}: {
-  delay?: number
-  closeDelay?: number
-  render?: ReactElement
-  children?: ReactNode
-}) => children ?? null
-const HoverCardContentStub = ({ children }: { children?: ReactNode }) => children ?? null
 
 vi.mock('@dnd-kit/react', () => ({
   DragDropProvider: ({ children }: { children?: ReactNode }) => children ?? null,
@@ -213,9 +195,9 @@ vi.mock('@renderer/components/plan-limit-view', () => ({
 }))
 
 vi.mock('@renderer/components/ui/hover-card', () => ({
-  HoverCard: HoverCardStub,
-  HoverCardTrigger: HoverCardTriggerStub,
-  HoverCardContent: HoverCardContentStub,
+  HoverCard: () => null,
+  HoverCardTrigger: () => null,
+  HoverCardContent: () => null,
 }))
 
 vi.mock('@renderer/components/ui/spinner', () => ({
@@ -229,7 +211,7 @@ vi.mock('@renderer/features/sidebar/plan-usage', () => ({
 }))
 
 vi.mock('@renderer/hooks/use-limit-view', () => ({
-  useLimitView: () => useLimitViewMock(),
+  useLimitView: () => currentLimitView,
 }))
 
 vi.mock('@renderer/lib/format', () => ({
@@ -287,13 +269,6 @@ vi.mock('@renderer/stores/view', () => ({
 
 vi.mock('@renderer/stores/window-host', () => ({
   useHostName: () => () => 'This computer',
-}))
-
-vi.mock('./plan-cards', () => ({
-  ringStroke: (count: number, size: number) => ({
-    stroke: Math.max(1.5, size / (count * 4)),
-    gap: 1,
-  }),
 }))
 
 vi.mock('./spend-reset', () => ({
@@ -437,7 +412,7 @@ function makeQuotaState(summaryCards: QuotaCardModel[]): PlanQuotaState {
 
 // ---- Test suite ----
 
-describe('QuotaSummaryTile and MiniAccountRing limit view (#8407)', () => {
+describe('QuotaSummaryTile', () => {
   let QuotaSummaryTile: typeof import('./plan-limits').QuotaSummaryTile
 
   beforeAll(async () => {
@@ -446,10 +421,10 @@ describe('QuotaSummaryTile and MiniAccountRing limit view (#8407)', () => {
 
   beforeEach(() => {
     currentLimitView = 'used'
-    useLimitViewMock.mockClear()
   })
 
-  function renderTile(quota: PlanQuotaState) {
+  function renderTile(cards: QuotaCardModel[]) {
+    const quota = makeQuotaState(cards)
     return mountComponent(() =>
       QuotaSummaryTile({
         quota,
@@ -462,231 +437,73 @@ describe('QuotaSummaryTile and MiniAccountRing limit view (#8407)', () => {
     )
   }
 
-  function findMiniRings(tree: ReactNode) {
-    return findElements(
-      tree,
-      (el) => typeof el.type === 'function' && el.type.name === 'MiniAccountRing',
+  /** The elements a component of the tile's renders, each time it is asked. */
+  function rendered(tree: ReactNode, name: string) {
+    return findElements(tree, (el) => typeof el.type === 'function' && el.type.name === name).map(
+      (el) => {
+        const component = el.type as (props: Record<string, unknown>) => ReactNode
+        return mountComponent(() => component(el.props)).current
+      },
     )
   }
 
-  function mountMiniRing(miniEl: ReactElement<Record<string, unknown>>) {
-    const fn = miniEl.type as (props: Record<string, unknown>) => ReactNode
-    return mountComponent(() => fn(miniEl.props))
-  }
+  const rings = (tree: ReactNode) =>
+    rendered(tree, 'AccountRing').map((ring) => ({
+      circles: findElements(ring, (el) => el.type === PlanRings)[0]!.props
+        .rings as readonly PlanRing[],
+      percent: textContent(findElements(ring, (el) => el.type === 'b')),
+    }))
 
-  it('passes active useLimitView() to MiniAccountRing and updates ring progress, elapsed ticks, and hover percentages across used/left views', () => {
-    const accountA = makeCardModel('acc-a', 'Account A', [
-      // 20% used (80% left), 50% of 7-day window elapsed -> non-idle
-      makeLimit({
-        window: 'seven_day',
-        label: 'Weekly',
-        usedPercent: 20,
-        resetsAt: NOW + 3.5 * DAY,
-        state: 'ok',
-      }),
-      // 0% used (100% left), not started -> idle
-      makeLimit({
-        window: 'five_hour',
-        label: '5-hour',
-        usedPercent: 0,
-        resetsAt: null,
-        state: 'ok',
-      }),
+  it('draws the longest windows outside and the shorter ones inside, in the chosen view', () => {
+    const pooled = makeCardModel('a', 'Pooled', [
+      makeLimit({ window: 'seven_day', usedPercent: 20 }),
+      makeLimit({ window: 'five_hour', usedPercent: 85, resetsAt: NOW + 2.5 * HOUR }),
+      makeLimit({ window: 'seven_day_opus', label: 'Weekly Opus', usedPercent: 40 }),
     ])
-    const accountB = makeCardModel('acc-b', 'Account B', [
-      // 100% used (0% left), 5/7 of 7-day window elapsed -> reached / bad
-      makeLimit({
-        window: 'seven_day',
-        label: 'Weekly',
-        usedPercent: 100,
-        resetsAt: NOW + 2 * DAY,
-        state: 'reached',
-      }),
-      // 85% used (15% left), 50% of 5-hour window elapsed -> warn
-      makeLimit({
-        window: 'five_hour',
-        label: '5-hour',
-        usedPercent: 85,
-        resetsAt: NOW + 2.5 * HOUR,
-        state: 'warning',
-      }),
+    const usedUp = makeCardModel('b', 'Used up', [
+      makeLimit({ window: 'seven_day', usedPercent: 100, state: 'reached' }),
     ])
-    const quota = makeQuotaState([accountA, accountB])
+    const tile = renderTile([pooled, usedUp])
+    expect(rings(tile.current)).toMatchObject([
+      {
+        circles: [
+          { id: 'short', percent: 85, level: 'warn' },
+          { id: 'long', percent: 40, level: 'ok' },
+        ],
+        percent: '85%',
+      },
+      { circles: [{ id: 'long', percent: 100, level: 'bad' }], percent: '100%' },
+    ])
 
-    // 1. Used view
-    currentLimitView = 'used'
-    const tile = renderTile(quota)
-    expect(useLimitViewMock).toHaveBeenCalledTimes(1)
-
-    const usedMiniEls = findMiniRings(tile.current)
-    expect(usedMiniEls).toHaveLength(2)
-    expect(usedMiniEls.map((el) => el.props.view)).toEqual(['used', 'used'])
-
-    const miniAUsed = mountMiniRing(usedMiniEls[0]!)
-    const planRingsAUsed = findElements(miniAUsed.current, (el) => el.type === PlanRings)[0]!
-    const ringsAUsed = planRingsAUsed.props.rings as readonly PlanRing[]
-    // Reversed so innermost window (five_hour) comes first and outermost (seven_day) last.
-    expect(ringsAUsed).toHaveLength(2)
-    expect(ringsAUsed[0]).toEqual({
-      id: 'five_hour',
-      percent: 0,
-      level: 'ok',
-      passed: null,
-    })
-    expect(ringsAUsed[1]).toMatchObject({
-      id: 'seven_day',
-      percent: 20,
-      level: 'ok',
-    })
-    expect(ringsAUsed[1]!.passed).toBeCloseTo(0.5, 5)
-
-    // Verify rendered SVG circles in used view:
-    // five_hour (0% used, idle) has base track only; seven_day (20% used, 50% elapsed) has base + elapsed + fill.
-    const svgAUsed = PlanRings(planRingsAUsed.props as Parameters<typeof PlanRings>[0])
-    const groupsAUsed = findElements(svgAUsed, (el) => el.type === 'g')
-    expect(groupsAUsed).toHaveLength(2)
-    const fiveHourCirclesUsed = findElements(groupsAUsed[0]!, (el) => el.type === 'circle')
-    const sevenDayCirclesUsed = findElements(groupsAUsed[1]!, (el) => el.type === 'circle')
-    expect(fiveHourCirclesUsed).toHaveLength(1)
-    expect(sevenDayCirclesUsed).toHaveLength(3)
-    expect(
-      sevenDayCirclesUsed.some(
-        (c) => c.props.className === 'stroke-current opacity-(--ring-passed)',
-      ),
-    ).toBe(true)
-
-    // HoverCard percentages reflect used view.
-    const hoverPctAUsed = findElements(
-      miniAUsed.current,
-      (el) => el.type === 'b' && el.props.className === 'k-u-qtip__mp k-num',
-    ).map(textContent)
-    expect(hoverPctAUsed).toEqual(['20%', '0%'])
-
-    const miniBUsed = mountMiniRing(usedMiniEls[1]!)
-    const planRingsBUsed = findElements(miniBUsed.current, (el) => el.type === PlanRings)[0]!
-    const ringsBUsed = planRingsBUsed.props.rings as readonly PlanRing[]
-    expect(ringsBUsed[0]).toMatchObject({ id: 'five_hour', percent: 85, level: 'warn' })
-    expect(ringsBUsed[0]!.passed).toBeCloseTo(0.5, 5)
-    expect(ringsBUsed[1]).toMatchObject({ id: 'seven_day', percent: 100, level: 'bad' })
-    expect(ringsBUsed[1]!.passed).toBeCloseTo(5 / 7, 5)
-    const hoverPctBUsed = findElements(
-      miniBUsed.current,
-      (el) => el.type === 'b' && el.props.className === 'k-u-qtip__mp k-num',
-    ).map(textContent)
-    expect(hoverPctBUsed).toEqual(['100%', '85%'])
-
-    // 2. Switch to Left view and re-render QuotaSummaryTile
     currentLimitView = 'left'
     tile.rerender()
-    expect(useLimitViewMock).toHaveBeenCalledTimes(2)
-
-    const leftMiniEls = findMiniRings(tile.current)
-    expect(leftMiniEls).toHaveLength(2)
-    expect(leftMiniEls.map((el) => el.props.view)).toEqual(['left', 'left'])
-
-    const miniALeft = mountMiniRing(leftMiniEls[0]!)
-    const planRingsALeft = findElements(miniALeft.current, (el) => el.type === PlanRings)[0]!
-    const ringsALeft = planRingsALeft.props.rings as readonly PlanRing[]
-    expect(ringsALeft).toEqual([
-      { id: 'five_hour', percent: 100, level: 'ok', passed: null },
-      { id: 'seven_day', percent: 80, level: 'ok', passed: null },
+    expect(rings(tile.current)).toMatchObject([
+      {
+        circles: [
+          { id: 'short', percent: 15, level: 'warn' },
+          { id: 'long', percent: 60, level: 'ok' },
+        ],
+        percent: '15%',
+      },
+      { circles: [{ id: 'long', percent: 0, level: 'bad' }], percent: '0%' },
     ])
-
-    // Verify rendered SVG circles in left view:
-    // no elapsed-time track circle, 100%-left five_hour draws a full ring (strokeLinecap='butt'),
-    // and 80%-left seven_day draws an 80% progress arc (strokeLinecap='round').
-    const svgALeft = PlanRings(planRingsALeft.props as Parameters<typeof PlanRings>[0])
-    const groupsALeft = findElements(svgALeft, (el) => el.type === 'g')
-    expect(groupsALeft).toHaveLength(2)
-    const allCirclesALeft = findElements(svgALeft, (el) => el.type === 'circle')
-    expect(
-      allCirclesALeft.some((c) => c.props.className === 'stroke-current opacity-(--ring-passed)'),
-    ).toBe(false)
-    const fiveHourCirclesLeft = findElements(groupsALeft[0]!, (el) => el.type === 'circle')
-    const sevenDayCirclesLeft = findElements(groupsALeft[1]!, (el) => el.type === 'circle')
-    expect(fiveHourCirclesLeft).toHaveLength(2)
-    expect(fiveHourCirclesLeft[1]!.props.strokeLinecap).toBe('butt')
-    expect(sevenDayCirclesLeft).toHaveLength(2)
-    expect(sevenDayCirclesLeft[1]!.props.strokeLinecap).toBe('round')
-
-    const hoverPctALeft = findElements(
-      miniALeft.current,
-      (el) => el.type === 'b' && el.props.className === 'k-u-qtip__mp k-num',
-    ).map(textContent)
-    expect(hoverPctALeft).toEqual(['80%', '100%'])
-
-    const miniBLeft = mountMiniRing(leftMiniEls[1]!)
-    const planRingsBLeft = findElements(miniBLeft.current, (el) => el.type === PlanRings)[0]!
-    const ringsBLeft = planRingsBLeft.props.rings as readonly PlanRing[]
-    expect(ringsBLeft).toEqual([
-      { id: 'five_hour', percent: 15, level: 'warn', passed: null },
-      { id: 'seven_day', percent: 0, level: 'bad', passed: null },
-    ])
-    const hoverPctBLeft = findElements(
-      miniBLeft.current,
-      (el) => el.type === 'b' && el.props.className === 'k-u-qtip__mp k-num',
-    ).map(textContent)
-    expect(hoverPctBLeft).toEqual(['0%', '15%'])
-
-    miniAUsed.unmount()
-    miniBUsed.unmount()
-    miniALeft.unmount()
-    miniBLeft.unmount()
-    tile.unmount()
   })
 
-  it('toggles hover state on MiniAccountRing while keeping left-view hover figures and caps tile rings at 5', () => {
-    const cards = Array.from({ length: 6 }, (_, idx) =>
-      makeCardModel(`acc-${idx}`, `Account ${idx}`, [
-        makeLimit({
-          window: 'seven_day',
-          label: 'Weekly',
-          usedPercent: (idx + 1) * 10,
-          resetsAt: NOW + 3.5 * DAY,
-        }),
-      ]),
+  it('reads the account under the pointer, and counts those past the fifth place', () => {
+    const cards = Array.from({ length: 7 }, (_, i) =>
+      makeCardModel(`acc-${i}`, `Account ${i}`, [makeLimit({ usedPercent: 10 * (i + 1) })]),
     )
-    const quota = makeQuotaState(cards)
-
     currentLimitView = 'left'
-    const tile = renderTile(quota)
-    const miniEls = findMiniRings(tile.current)
-    expect(miniEls).toHaveLength(5)
-    expect(miniEls.every((el) => el.props.view === 'left')).toBe(true)
-
-    const overflowBadge = findElements(
+    const tile = renderTile(cards)
+    const found = findElements(
       tile.current,
-      (el) => el.type === 'span' && el.props.className === 'k-u-clus__more',
+      (el) => typeof el.type === 'function' && el.type.name === 'AccountRing',
     )
-    expect(overflowBadge).toHaveLength(1)
-    expect(textContent(overflowBadge[0]!)).toBe('+1')
+    expect(found).toHaveLength(4)
+    expect(textContent(tile.current)).toContain('+3')
 
-    const mini = mountMiniRing(miniEls[0]!)
-    const hoverCardBefore = findElements(mini.current, (el) => el.type === HoverCardStub)[0]!
-    const triggerBefore = findElements(mini.current, (el) => el.type === HoverCardTriggerStub)[0]!
-    expect(hoverCardBefore.props.open).toBe(false)
-    expect(
-      (triggerBefore.props.render as ReactElement<Record<string, unknown>>).props['data-hover'],
-    ).toBeUndefined()
-
-    const onOpenChange = hoverCardBefore.props.onOpenChange as (open: boolean) => void
-    onOpenChange(true)
-
-    const hoverCardAfter = findElements(mini.current, (el) => el.type === HoverCardStub)[0]!
-    const triggerAfter = findElements(mini.current, (el) => el.type === HoverCardTriggerStub)[0]!
-    expect(hoverCardAfter.props.open).toBe(true)
-    expect(
-      (triggerAfter.props.render as ReactElement<Record<string, unknown>>).props['data-hover'],
-    ).toBe(true)
-
-    // Account 0 has 10% used -> 90% left in HoverCardContent.
-    const hoverPct = findElements(
-      mini.current,
-      (el) => el.type === 'b' && el.props.className === 'k-u-qtip__mp k-num',
-    ).map(textContent)
-    expect(hoverPct).toEqual(['90%'])
-
-    mini.unmount()
-    tile.unmount()
+    ;(found[1]!.props.onRead as () => void)()
+    expect(textContent(tile.current)).toContain('Account 1')
+    expect(textContent(rendered(tile.current, 'AccountWindows'))).toContain('80%')
   })
 })

@@ -22,6 +22,8 @@ export interface ProgramCommand {
   command: string
   /** Optional version transition text shown beside the program name, e.g. "2.1.3 -> 2.1.4". */
   versions?: string
+  /** Where the program the command updates is, since another copy may be installed beside it. */
+  path?: string | null
   /** Target host id (`null` or omitted for this computer). */
   hostId?: string | null
   /** Target host display name, shown when confirming remote or multi-host commands. */
@@ -42,11 +44,11 @@ export const useCommandQuestion = create<{ question: CommandQuestion | null }>((
  * Run; true at once when there are none, as for updates of Kettu's own installs.
  */
 export function confirmCommands(commands: readonly ProgramCommand[]): Promise<boolean> {
-  const versionsByKey = new Map<string, string>()
-  for (const entry of commands) {
-    if (!entry.versions) continue
-    const key = `${fleetHarnessHostKey(entry.hostId ?? null)}\0${entry.command}`
-    if (!versionsByKey.has(key)) versionsByKey.set(key, entry.versions)
+  const detailsByKey = new Map<string, Pick<ProgramCommand, 'versions' | 'path'>>()
+  for (const { hostId, command, versions, path } of commands) {
+    const key = `${fleetHarnessHostKey(hostId ?? null)}\0${command}`
+    const known = detailsByKey.get(key)
+    detailsByKey.set(key, { versions: known?.versions || versions, path: known?.path ?? path })
   }
   const unique: ProgramCommand[] = collectFleetProgramCommands(
     commands.map((entry) => ({
@@ -57,8 +59,12 @@ export function confirmCommands(commands: readonly ProgramCommand[]): Promise<bo
       command: entry.command,
     })),
   ).map((entry) => {
-    const versions = versionsByKey.get(`${fleetHarnessHostKey(entry.hostId)}\0${entry.command}`)
-    return versions ? { ...entry, versions } : entry
+    const details = detailsByKey.get(`${fleetHarnessHostKey(entry.hostId)}\0${entry.command}`)
+    return {
+      ...entry,
+      ...(details?.versions ? { versions: details.versions } : {}),
+      ...(details?.path ? { path: details.path } : {}),
+    }
   })
   if (unique.length === 0) return Promise.resolve(true)
   return new Promise((resolve) => {
@@ -96,6 +102,7 @@ export function programCommandsForTargets(
         name: offer.name,
         command: offer.command,
         versions: fleetHarnessVersionsText(offer.from, offer.to, offer.package),
+        path: offer.path,
       },
     ]
   })
@@ -110,6 +117,7 @@ export async function confirmCliUpdate(status: AgentStatus): Promise<void> {
       name: status.harnessName,
       command: update.command,
       versions: fleetHarnessVersionsText(status.cli?.installed?.version ?? null, update.version),
+      path: status.cli?.installed?.path,
     }
     if (!(await confirmCommands([command]))) return
   }

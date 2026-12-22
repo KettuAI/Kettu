@@ -28,6 +28,7 @@ import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import {
+  changedWorktreeSettings,
   closeWorktreeSettings,
   saveWorktreeSettings,
   useWorktreeSettings,
@@ -76,6 +77,18 @@ function fieldOf(failure: unknown, message: string): Field | null {
   if (message.startsWith('setup')) return 'setup'
   if (message.startsWith('branch') || /branch|ref/i.test(message)) return 'branch'
   return null
+}
+
+/** The paths of the copy field, one a line. */
+function copyPaths(text: string): string[] {
+  return [
+    ...new Set(
+      text
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean),
+    ),
+  ]
 }
 
 function SettingsForm({
@@ -149,24 +162,25 @@ function SettingsForm({
     if (!loaded || saving) return
     setSaving(true)
     setError(null)
-    const settings: ProjectWorktreeSettings = {
-      branchTemplate: template.trim() || DEFAULT_BRANCH_TEMPLATE,
-      copy: [
-        ...new Set(
-          copy
-            .split(/\r?\n/)
-            .map((line) => line.trim())
-            .filter(Boolean),
-        ),
-      ],
-      setup: setup.trim() === '' ? null : setup.trim(),
-      waitForSetup: wait,
-      ...(loaded.repositories !== undefined ? { repositories: loaded.repositories } : {}),
-      ...(defaultWorkspace !== DEFAULT_PROJECT_NEW_SESSION_WORKSPACE ? { defaultWorkspace } : {}),
-      ...(loaded.botsOnCurrentBranch !== undefined ? { botsOnCurrentBranch: botsOnBranch } : {}),
-    }
+    // Only what the user changed is sent, so what another window saved meanwhile stays.
+    const changes = changedWorktreeSettings(
+      {
+        ...loaded,
+        copy: copyPaths(loaded.copy.join('\n')),
+        setup: loaded.setup?.trim() || null,
+        defaultWorkspace: normalizeProjectNewSessionWorkspace(loaded.defaultWorkspace),
+      },
+      {
+        branchTemplate: template.trim() || DEFAULT_BRANCH_TEMPLATE,
+        copy: copyPaths(copy),
+        setup: setup.trim() || null,
+        waitForSetup: wait,
+        defaultWorkspace,
+        ...(loaded.botsOnCurrentBranch !== undefined ? { botsOnCurrentBranch: botsOnBranch } : {}),
+      },
+    )
     try {
-      await saveWorktreeSettings(dialogId, projectPath, settings)
+      await saveWorktreeSettings(dialogId, projectPath, changes)
     } catch (failure) {
       if (!liveRef.current || useWorktreeSettings.getState().shown?.id !== dialogId) return
       const code = errorCode(failure)

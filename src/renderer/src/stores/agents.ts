@@ -407,6 +407,11 @@ export async function readHostAgents(
   setHostAgents(hostId, statuses)
 }
 
+/** Whether the host of these statuses does not look for its agents' newer versions by itself. */
+export function agentChecksOff(byId: Partial<Record<AgentId, AgentStatus>> | undefined): boolean {
+  return Object.values(byId ?? {}).some((status) => status?.updateChecksOff === true)
+}
+
 /** Triggers `agents.checkUpdates` on an online remote host and updates its stored agent list. */
 export async function checkHostAgentUpdates(hostId: string): Promise<AgentStatus[]> {
   const statuses = await hostAt(hostId, 'agents.checkUpdates', undefined)

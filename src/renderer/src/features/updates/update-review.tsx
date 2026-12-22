@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/thread'
-import { RELEASES_URL, resolveAppNoticeReleaseNotesTarget } from '@shared/updates'
+import { RELEASES_URL, resolveAppNoticeReleaseNotesTarget, skippableVersion } from '@shared/updates'
 import { Button } from '@renderer/components/ui/button'
 import { PopoverTitle } from '@renderer/components/ui/popover'
 import { RingSpinner } from '@renderer/components/ui/spinner'
@@ -28,6 +28,7 @@ import {
   skipHarnessUpdates,
   unskipHarnessUpdate,
 } from './harness-updates'
+import { skipVersionOn } from './skip-version'
 import { CARD_BUTTON } from './update-actions'
 import { AppAction, BrowserExtensionMark, UpdateMark } from './update-parts'
 
@@ -39,6 +40,7 @@ export function UpdateReview({ items, batch }: { items: UpdateItem[]; batch: Bat
   const { t } = useTranslation('updates')
   const current = useUpdatesStore((s) => s.status?.current)
   const app = items.find((item) => item.kind === 'app')
+  const canSkip = useUpdatesStore((s) => skippableVersion(s.status) !== null)
   const latest = app?.notice.version ?? current
   const harnesses = items.filter((item): item is HarnessItem => item.kind === 'harness')
   const browserExtension =
@@ -91,7 +93,25 @@ export function UpdateReview({ items, batch }: { items: UpdateItem[]; batch: Bat
             name="Kettu"
             versions={appVersions(app.notice, current)}
             note={appUpdateText(app.notice).rowNote}
-            action={<AppAction notice={app.notice} />}
+            action={
+              <>
+                {canSkip && (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    title={t('version.skip')}
+                    onClick={() => void skipVersionOn([null])}
+                    className={cn(
+                      CARD_BUTTON,
+                      'opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 no-hover:opacity-100',
+                    )}
+                  >
+                    {t('review.skip')}
+                  </Button>
+                )}
+                <AppAction notice={app.notice} />
+              </>
+            }
           />
         )}
         {batch.map((item) => (

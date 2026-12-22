@@ -1,0 +1,469 @@
+import { access, mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { gzipSync } from 'node:zlib'
+import JSZip from 'jszip'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { MarketCall, MarketResults, PublishManifest } from '@shared/market-publish'
+import { COMMIT, tarball } from '../testing/tarball'
+import { changelogOf, pinLinks } from './github-fields'
+import { GithubPublish } from './github-publish'
+import { parseGithubInput } from './inspect'
+import { PublishStaging } from './publish-staging'
+import { MarketTools, type MarketToolsDeps } from './publish-tools'
+
+const APP = '0.3.0'
+const RAW = `https://raw.githubusercontent.com/ada/kit/${COMMIT}`
+const BLOB = `https://github.com/ada/kit/blob/${COMMIT}`
+
+const SKILL = '---\nname: tidy-notes\ndescription: Tidies notes. Keeps the links.\n---\n\n# Tidy\n'
+const PLUGIN = {
+  $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+  name: 'issue-kit',
+  version: '1.2.0',
+  description: 'Reads issues.',
+  license: 'Apache-2.0',
+  homepage: 'https://kit.example',
+  keywords: ['git', 'issues'],
+  extensions: { 'sh.kettu': { format: 1, title: 'Issue Kit' } },
+}
+const SERVER = {
+  name: 'io.example/notes',
+  title: 'Notes',
+  description: 'Serves notes.',
+  version: '2.0.0',
+  websiteUrl: 'https://notes.example',
+  packages: [
+    {
+      registryType: 'npm',
+      identifier: 'notes-mcp',
+      version: '2.0.0',
+      transport: { type: 'stdio' },
+    },
+  ],
+}
+const THEME = {
+  kettuTheme: 2,
+  name: 'Mist',
+  light: { colors: { 'bg-app': '#f6f7f9', 'text-primary': '#1a1f2b' } },
+}
+const WORKFLOW = [
+  'format: 1',
+  'name: Ship it',
+  'description: Ships a release.',
+  'category: automation',
+  'steps:',
+  '  - id: ship',
+  '    name: Ship',
+  '    prompt: Ship it.',
+  '    outcomes:',
+  '      - name: Done',
+  '        end: done',
+].join('\n')
+const MIT =
+  'MIT License\n\nPermission is hereby granted, free of charge, to any person obtaining a copy'
+
+type Files = Record<string, string | Buffer>
+
+/** GitHub as an address without a sign-in sees it: one archive and, unless `limited`, its API. */
+function fakeGithub(files: Files, options: { limited?: boolean; commit?: string } = {}) {
+  const asked: string[] = []
+  const gz = gzipSync(
+    tarball(
+      Object.entries(files).map(([name, data]) => ({ name: `kit-main/${name}`, data })),
+      options.commit,
+    ),
+  )
+  const fetcher = (async (input: string, init?: RequestInit) => {
+    asked.push(input)
+    expect(new Headers(init?.headers).has('authorization')).toBe(false)
+    if (input.startsWith('https://codeload.github.com/ada/kit/')) {
+      return new Response(new Uint8Array(gz))
+    }
+    if (options.limited) return new Response('', { status: 429 })
+    if (input === 'https://api.github.com/repos/ada/kit') {
+      return Response.json({
+        description: 'A kit from GitHub.',
+        homepage: 'https://ada.example',
+        topics: ['unrelated', 'kubernetes'],
+        license: { spdx_id: 'ISC' },
+      })
+    }
+    if (input === 'https://api.github.com/repos/ada/kit/releases/tags/v3.1.0') {
+      return Response.json({ body: 'Release words.' })
+    }
+    return new Response('', { status: 404 })
+  }) as unknown as typeof fetch
+  return {
+    fetcher,
+    asked,
+    downloads: () => asked.filter((url) => url.startsWith('https://codeload')),
+  }
+}
+
+let root: string
+let staging: PublishStaging
+let uploads: Extract<MarketCall, { kind: 'publish' }>[]
+
+beforeEach(async () => {
+  root = await mkdtemp(path.join(os.tmpdir(), 'kettu-github-publish-'))
+  staging = new PublishStaging({ baseDir: root })
+  uploads = []
+})
+afterEach(() => rm(root, { recursive: true, force: true }))
+
+function setup(files: Files, options?: Parameters<typeof fakeGithub>[1]) {
+  const github = fakeGithub(files, options)
+  const tools = new MarketTools({
+    account: () => ({ name: 'Ada', email: 'ada@example.com' }),
+    call: async <K extends MarketCall['kind']>(call: Extract<MarketCall, { kind: K }>) => {
+      if (call.kind === 'publish') uploads.push(call as never)
+      const mine = { publisher: null, listings: [], storage: { bytes: 0, limit: 1 } }
+      return (call.kind === 'mine' ? mine : { id: 'x' }) as unknown as MarketResults[K]
+    },
+    drafts: { list: () => [], origins: () => ({}) },
+    changed: () => {},
+    converter: { conversionOf: () => null },
+    appVersion: APP,
+    home: '/home/ada',
+  } as unknown as MarketToolsDeps)
+  const publish = new GithubPublish({
+    staging,
+    appVersion: APP,
+    fetcher: github.fetcher,
+    check: (folder, item) => tools.checkFolder(folder, null, item),
+  })
+  /** What a first publish of the staged copy sends, with the page's text left as it was. */
+  const sent = async (folder: string): Promise<PublishManifest> => {
+    await tools.publishFolder(folder, {
+      draftId: null,
+      visibility: null,
+      notes: null,
+      ephemeral: true,
+      github: staging.githubOf(folder),
+    })
+    return uploads.at(-1)!.manifest
+  }
+  return { ...github, publish, sent }
+}
+
+describe('a GitHub address', () => {
+  it('takes a release page, and refuses one whose tag leaves its place', () => {
+    expect(parseGithubInput('github.com/ada/kit/releases/tag/v1.0.0')).toMatchObject({
+      owner: 'ada',
+      repo: 'kit',
+      ref: 'v1.0.0',
+      tag: 'v1.0.0',
+      path: '',
+    })
+    expect(
+      parseGithubInput('https://github.com/ada/kit/releases/tag/%40ada%2Fkit%401.0.0')?.tag,
+    ).toBe('@ada/kit@1.0.0')
+    expect(parseGithubInput('ada/kit')?.tag).toBeNull()
+    for (const bad of ['..', '%2e%2e/x', 'a/../b', 'a%00', 'a b', '%zz']) {
+      expect(parseGithubInput(`https://github.com/ada/kit/releases/tag/${bad}`), bad).toBeNull()
+    }
+  })
+})
+
+describe('the download', () => {
+  const files = {
+    'skills/a/SKILL.md': SKILL,
+    'skills/b/SKILL.md': SKILL.replace('tidy-notes', 'sort-notes'),
+  }
+
+  it('is one, at the commit the items were listed at', async () => {
+    const { publish, downloads } = setup(files)
+    const listed = await publish.plan({ url: 'ada/kit' })
+    expect(listed.candidates?.map((item) => item.subpath)).toEqual(['skills/a', 'skills/b'])
+    const commit = listed.github!.commit!
+    for (const subpath of ['skills/a', 'skills/b']) {
+      const plan = await publish.plan({ url: 'ada/kit', subpath, commit })
+      expect(plan.github).toMatchObject({ commit: COMMIT, subpath })
+      expect(plan.stagedPath).toBeTruthy()
+    }
+    expect(downloads()).toHaveLength(1)
+  })
+
+  it('is asked for again by its commit once it is gone, and no other is taken', async () => {
+    const { publish, downloads } = setup(files)
+    const listed = await publish.plan({ url: 'ada/kit' })
+    await staging.disposeAll()
+    const pick = { url: 'ada/kit', subpath: 'skills/a', commit: listed.github!.commit! }
+    expect((await publish.plan(pick)).github!.commit).toBe(COMMIT)
+    expect(downloads().at(-1)).toBe(`https://codeload.github.com/ada/kit/tar.gz/${COMMIT}`)
+    const moved = setup(files, { commit: 'b'.repeat(40) })
+    await expect(moved.publish.plan(pick)).rejects.toThrow('another commit')
+  })
+
+  it('leaves no copy of an item that is nothing to publish', async () => {
+    const { publish } = setup({ 'README.md': 'Nothing here.' })
+    const plan = await publish.plan({ url: 'ada/kit' })
+    expect(plan).toMatchObject({ ask: null })
+    expect(plan.stagedPath).toBeUndefined()
+  })
+})
+
+describe('the items of a repository', () => {
+  const claude = JSON.stringify({ name: 'lint-kit', version: '1.0.0', description: 'Lints.' })
+
+  it('are those its Claude Code marketplace lists, never outside the repository', async () => {
+    const { publish } = setup({
+      '.claude-plugin/marketplace.json': JSON.stringify({
+        name: 'kit',
+        plugins: [
+          { name: 'lint-kit', source: './plugins/lint' },
+          { name: 'out', source: '../../etc' },
+          { name: 'elsewhere', source: { source: 'github', repo: 'eve/kit' } },
+          { name: 'notes', source: './more' },
+        ],
+      }),
+      'plugins/lint/.claude-plugin/plugin.json': claude,
+      'plugins/lint/skills/x/SKILL.md': SKILL,
+      'more/one/SKILL.md': SKILL,
+      'unlisted/SKILL.md': SKILL,
+    })
+    const { candidates } = await publish.plan({ url: 'ada/kit' })
+    expect(candidates?.map(({ kind, name, subpath }) => [kind, name, subpath])).toEqual([
+      ['agent-plugin', 'Lint kit', 'plugins/lint'],
+      ['skill', 'tidy-notes', 'more/one'],
+    ])
+  })
+
+  it('include avatar packs, MCP bundles and harness plugins found by walking it', async () => {
+    const zip = new JSZip()
+    zip.file('manifest.json', JSON.stringify({ name: 'notes', version: '1.0.0' }))
+    const { publish } = setup({
+      'faces/avatars.json': '{}',
+      'codex/.codex-plugin/plugin.json': claude,
+      'bundles/notes.mcpb': await zip.generateAsync({ type: 'nodebuffer' }),
+    })
+    const { candidates } = await publish.plan({ url: 'ada/kit' })
+    expect(candidates).toMatchObject([
+      { kind: 'mcp-server', subpath: 'bundles/notes.mcpb', name: 'notes', version: '1.0.0' },
+      { kind: 'agent-plugin', subpath: 'codex' },
+      { kind: 'avatar-pack', subpath: 'faces' },
+    ])
+  })
+})
+
+describe('the fields of an item', () => {
+  const plan = async (files: Files, url = 'ada/kit') => {
+    const { publish, sent } = setup(files)
+    const found = await publish.plan({ url })
+    return { ...found, sent: () => sent(found.stagedPath!) }
+  }
+
+  it('come from .kettu/listing.json before the manifest', async () => {
+    const listing = {
+      name: 'Tidy',
+      description: 'Tidies.',
+      license: 'MIT',
+      category: 'design',
+      homepage: 'https://own.example',
+      examples: { en: ['Tidy my notes'] },
+      locales: { 'zh-CN': { name: '整理', description: '整理笔记。' } },
+    }
+    const {
+      ask,
+      origins,
+      listing: facts,
+    } = await plan({
+      'SKILL.md': SKILL.replace('---\n\n', 'license: ISC\n---\n\n'),
+      '.kettu/listing.json': JSON.stringify(listing),
+      LICENSE: MIT,
+    })
+    expect(ask?.item).toMatchObject({ name: 'Tidy', description: 'Tidies.' })
+    expect(facts).toMatchObject({ license: 'MIT', category: 'design', homepage: listing.homepage })
+    const file = { file: '.kettu/listing.json' }
+    expect(origins).toMatchObject({
+      name: file,
+      description: file,
+      license: file,
+      category: file,
+      homepage: file,
+      examples: file,
+      locales: { 'zh-CN': file },
+    })
+  })
+
+  it('of a skill: SKILL.md, then the repository’s files, then GitHub', async () => {
+    const { ask, origins, listing, readmes, sent } = await plan({
+      'skills/tidy/SKILL.md': SKILL,
+      'skills/tidy/.kettu/screenshots/2.png': 'x',
+      'skills/tidy/.kettu/screenshots/10.png': 'x',
+      'README.md': '# Kit\n\n![shot](docs/a.png) See [how](docs/how.md).\n',
+      'README.zh-CN.md': '[说明](docs/how.md)\n',
+      LICENSE: MIT,
+    })
+    expect(ask?.item).toMatchObject({ name: 'Tidy notes', description: 'Tidies notes.' })
+    expect(listing).toMatchObject({
+      language: 'en',
+      license: 'MIT',
+      homepage: 'https://ada.example',
+      category: 'cloud',
+      screenshots: ['.kettu/screenshots/2.png', '.kettu/screenshots/10.png'],
+    })
+    expect(origins).toMatchObject({
+      name: { file: 'SKILL.md' },
+      description: { file: 'SKILL.md' },
+      readme: { file: 'README.md' },
+      readmes: { 'zh-CN': { file: 'README.zh-CN.md' } },
+      license: { file: 'LICENSE' },
+      homepage: { repository: true },
+      category: { repository: true },
+    })
+    const manifest = await sent()
+    expect(manifest.about).toContain(`![shot](${RAW}/docs/a.png) See [how](${BLOB}/docs/how.md)`)
+    // The page shows what goes out in other languages as it is.
+    expect(readmes).toEqual({ 'zh-CN': `[说明](${BLOB}/docs/how.md)` })
+    expect(manifest.locales?.['zh-CN']?.readme).toBe(readmes!['zh-CN'])
+  })
+
+  it('of a Kettu plugin', async () => {
+    const { ask, origins, listing } = await plan({
+      'plugin.json': JSON.stringify(PLUGIN),
+      'CHANGELOG.md': '# Changes\n\n## [1.2.0] - 2026-01-01\n\n- Faster\n\n## 1.1.0\n\n- Older\n',
+    })
+    expect(ask).toMatchObject({ version: '1.2.0', notes: '- Faster' })
+    expect(listing).toMatchObject({
+      license: 'Apache-2.0',
+      homepage: 'https://kit.example',
+      category: 'development',
+      tags: ['git', 'issues'],
+    })
+    const file = { file: 'plugin.json' }
+    expect(origins).toMatchObject({
+      version: file,
+      license: file,
+      homepage: file,
+      category: file,
+      notes: { file: 'CHANGELOG.md' },
+    })
+  })
+
+  it('of an MCP server, which has to name its own version', async () => {
+    const { version, ...unversioned } = SERVER
+    const { ask, origins, listing, problems } = await plan({
+      'server.json': JSON.stringify(SERVER),
+    })
+    expect(problems).toEqual([])
+    expect(ask).toMatchObject({ version, item: { name: 'Notes' } })
+    expect(listing).toMatchObject({ homepage: 'https://notes.example', license: 'ISC' })
+    expect(origins).toMatchObject({
+      version: { file: 'server.json' },
+      homepage: { file: 'server.json' },
+      license: { repository: true },
+    })
+    const url = 'https://github.com/ada/kit/releases/tag/v3.1.0'
+    const bare = await plan({ 'server.json': JSON.stringify(unversioned) }, url)
+    expect(bare.ask?.version).toBeNull()
+    expect(bare.problems).not.toEqual([])
+  })
+
+  it('take the version and notes a release gives what names none', async () => {
+    const url = 'https://github.com/ada/kit/releases/tag/v3.1.0'
+    const unversioned = { ...PLUGIN, version: undefined }
+    for (const files of [
+      { 'SKILL.md': SKILL },
+      { 'theme.json': JSON.stringify(THEME) },
+      { 'plugin.json': JSON.stringify(unversioned) },
+    ] as Files[]) {
+      const { ask, origins, problems, sent } = await plan(files, url)
+      expect(problems).toEqual([])
+      expect(ask).toMatchObject({ version: '3.1.0', notes: 'Release words.' })
+      expect(origins?.notes).toEqual({ release: 'v3.1.0' })
+      expect((await sent()).version).toBe('3.1.0')
+    }
+  })
+
+  it('of a workflow', async () => {
+    const { ask, origins, listing } = await plan({ 'workflow.yaml': WORKFLOW })
+    expect(ask).toMatchObject({ version: '1.0.0', item: { name: 'Ship it' } })
+    expect(listing?.category).toBe('automation')
+    expect(origins).toMatchObject({
+      name: { file: 'workflow.yaml' },
+      category: { file: 'workflow.yaml' },
+    })
+  })
+
+  it('of a theme, whose one line comes from the README, else from GitHub', async () => {
+    const theme = { 'theme.json': JSON.stringify(THEME) }
+    const own = await plan({
+      ...theme,
+      'README.md': '# Mist\n\n[![ci](b.svg)](ci)\n\nA **calm** theme. And more.\n',
+    })
+    expect(own.problems).toEqual([])
+    expect(own.ask?.item.description).toBe('A calm theme.')
+    expect(own.origins?.description).toEqual({ file: 'README.md' })
+    expect(own.listing?.category).toBeNull()
+    const bare = await plan(theme)
+    expect(bare.ask?.item.description).toBe('A kit from GitHub.')
+    expect(bare.origins?.description).toEqual({ repository: true })
+  })
+
+  it('of a Claude Code plugin, kept for the plugin it converts into', async () => {
+    const { publish } = setup({
+      '.claude-plugin/plugin.json': JSON.stringify({ name: 'lint', license: 'MIT' }),
+    })
+    const plan = await publish.plan({ url: 'ada/kit' })
+    expect(plan.convertible).toBe('claude-code')
+    expect(staging.githubOf(plan.stagedPath!)?.manifest).toMatchObject({
+      path: '.claude-plugin/plugin.json',
+      license: 'MIT',
+    })
+  })
+
+  it('leave the publish as it was while GitHub answers nothing but the archive', async () => {
+    const { publish, sent } = setup({ 'SKILL.md': SKILL }, { limited: true })
+    const plan = await publish.plan({ url: 'ada/kit' })
+    expect(plan.problems).toEqual([])
+    expect(plan.listing).toMatchObject({ license: null, homepage: null, category: null })
+    expect(await sent(plan.stagedPath!)).toMatchObject({ slug: 'tidy-notes', version: '1.0.0' })
+    expect(uploads[0]!.files.map((file) => file.path)).toEqual(['SKILL.md'])
+    await staging.discard(plan.stagedPath!)
+    await expect(access(plan.stagedPath!)).rejects.toThrow()
+  })
+})
+
+describe('pinLinks', () => {
+  const pin = (text: string, folder = 'a/b') =>
+    pinLinks(text, { owner: 'ada', repo: 'kit' }, COMMIT, folder)
+
+  it('points relative links at the commit over https', () => {
+    expect(pin('[x](../c.md#top "t")')).toBe(`[x](${BLOB}/a/c.md#top "t")`)
+    expect(pin('![x](/i%20j.png?raw=true)')).toBe(`![x](${RAW}/i%20j.png)`)
+    expect(pin('[![x](i.png)](d.md)')).toBe(`[![x](${RAW}/a/b/i.png)](${BLOB}/a/b/d.md)`)
+    expect(pin('[x]: d.md')).toBe(`[x]: ${BLOB}/a/b/d.md`)
+    expect(pin('<img width="1" src="i.png"><a href=\'d.md\'>')).toBe(
+      `<img width="1" src="${RAW}/a/b/i.png"><a href='${BLOB}/a/b/d.md'>`,
+    )
+  })
+
+  it('leaves code, other addresses and paths out of the repository as they are', () => {
+    for (const text of [
+      '`[x](d.md)`',
+      '```md\n[x](d.md)\n```',
+      '[x](#top)',
+      '[x](http://a.example/d.md)',
+      '[x](javascript:alert(1))',
+      '[x](//a.example/d.md)',
+      '![x](data:image/png;base64,AA==)',
+      '[x](../../../d.md)',
+      '[x](%2e%2e/%2e%2e/%2e%2e/d.md)',
+      '[x](..\\d.md)',
+    ]) {
+      expect(pin(text), text).toBe(text)
+    }
+    expect(pin('[x](../d.md)', '')).toBe('[x](../d.md)')
+  })
+})
+
+describe('changelogOf', () => {
+  it('takes the part under the version’s own heading', () => {
+    const text = '## 1.10.0\n\nTen\n\n## v1.1.0 (now)\n\n### Fixed\n\n- One\n\n## 1.0.0\n\nOld'
+    expect(changelogOf(text, '1.1.0')).toBe('### Fixed\n\n- One')
+    expect(changelogOf(text, '1.0.0')).toBe('Old')
+    expect(changelogOf(text, '0.1.0')).toBeNull()
+  })
+})

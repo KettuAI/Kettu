@@ -461,6 +461,8 @@
     "communityMore": "Couldn’t read more of the Kettu Marketplace: {{error}}",
     "skillRepository": "Couldn’t read {{repository}}: {{error}}",
     "skillRepositoryStale": "Couldn’t read {{repository}} again, so these may be out of date: {{error}}",
+    "skillRepositories_one": "Couldn’t read {{count}} skill repository, so some skills may be missing or out of date: {{error}}",
+    "skillRepositories_other": "Couldn’t read {{count}} skill repositories, so some skills may be missing or out of date: {{error}}",
     "harnessPlugins": "Claude Code and Codex plugins are now managed by Claude Code and Codex. The ones you installed keep working there. Kettu plugins work on every agent.",
     "harnessPluginsDismiss": "Got it",
     "plugins": "Couldn’t read the plugins: {{error}}"
@@ -865,6 +867,7 @@
     "howItWorks": "An agent reads a skill when a task calls for it, so it costs little until then.",
     "side": {
       "path": "Folder",
+      "knownAs": "Agents know it as {{name}}",
       "folder": "Copied from",
       "license": "License"
     },
@@ -1006,6 +1009,8 @@
       "check": "Check for update",
       "checking": "Checking…",
       "changed": "A new version of {{name}} is waiting for your approval. The approved one keeps running until then.",
+      "edited": "You edited {{name}}, and its source has a new version. Choose which to use on its page.",
+      "kept": "{{name}} has nothing newer than the version you kept yours over",
       "same": "{{name}} is up to date",
       "failed": "Couldn’t check {{name}} for an update: {{error}}",
       "noListing": "This workflow isn’t linked to a Marketplace listing.",
@@ -1187,6 +1192,17 @@
       "replacesEdits": "You edited this workflow. Approving replaces your changes.",
       "mayReplaceEdits": "If you edited this workflow, approving replaces your changes.",
       "copyKept": "Your version was kept as a copy first.",
+      "editedTitle": "You edited this workflow, and its source has a new version",
+      "mayEditedTitle": "You may have edited this workflow, and its source has a new version",
+      "editedText": "Your file was left as it is, and tasks keep using it. Compare the two, then use the new version or keep yours.",
+      "editedTextUnapproved": "Your file was left as it is. Compare the two, then use the new version or keep yours, which still needs your approval before tasks can use it.",
+      "yours": "Your version",
+      "useNew": "Use the new version",
+      "useNewNote": "A copy of yours is kept first, and you can undo.",
+      "keepMine": "Keep mine",
+      "keptToast": "Kept your version of {{name}}",
+      "keptNote": "This new version won’t be offered again. A newer one will.",
+      "keepFailed": "Couldn’t keep your version: {{error}}",
       "undoneToast": "Your version of {{name}} is back",
       "undoFailed": "Couldn’t undo: {{error}}"
     }
@@ -2179,6 +2195,12 @@
     "localPreview": {
       "title": "Add skill from folder",
       "checking": "Checking folder and SKILL.md…",
+      "installsAs": "Installs as {{name}}",
+      "nameLabel": "Name to install it under",
+      "nameEmpty": "No name could be made from its folder or its SKILL.md. Give it one of lowercase letters, digits and hyphens.",
+      "nameLength": "A name can have at most 64 characters.",
+      "nameCharacters": "Use only lowercase letters, digits and hyphens, with no hyphen at the start or end.",
+      "nameReserved": "Windows reserves this name. Choose another.",
       "files": "Files to copy ({{count}})",
       "batchTitle": "Add {{count}} skills from folders",
       "batchSubtitle": "Review the selected local skills before copying them into Kettu.",
@@ -4182,7 +4204,6 @@
       "fetch": "Fetch and check",
       "foundIn_one": "Found 1 package in {{source}}",
       "foundIn_other": "Found {{count}} packages in {{source}}",
-      "pickOne": "Pick one",
       "manifests": "Kettu reads the kind from its manifest: SKILL.md, plugin.json, theme.json, workflow.yaml or server.json.",
       "formatGuide": "Format guide",
       "noUpload": "Nothing is uploaded until you publish.",
@@ -4191,8 +4212,14 @@
         "zip": "Couldn't read that archive",
         "nothing": "Nothing publishable was found",
         "nothingText": "Check that the repository or folder contains a valid manifest.",
-        "again": "Try again"
-      }
+        "again": "Try again",
+        "item": "{{name}} can't be published"
+      },
+      "pickSome": "Pick what to publish; each opens its own page",
+      "pinned": "Fetched once, pinned to {{commit}}",
+      "review_one": "Continue with {{count}} item",
+      "review_other": "Continue with {{count}} items",
+      "pickOne": "Pick one"
     },
     "review": {
       "back": "Your listings",
@@ -4284,7 +4311,8 @@
       "body": "Version {{version}} is in the Marketplace under {{section}}. Anyone signed in to Kettu can install it.",
       "privateBody": "Version {{version}} is ready on computers signed in to your account.",
       "heldTitle": "{{name}} is in review",
-      "heldBody": "Version {{version}} was flagged by the safety scan and waits for review, usually within a day."
+      "heldBody": "Version {{version}} was flagged by the safety scan and waits for review, usually within a day.",
+      "next": "Next item"
     }
   },
   "appearance": {
@@ -4750,7 +4778,9 @@
       "reason": "Reason: {{reason}}",
       "from": "Read from {{source}}",
       "previewTitle": "Preview: this is what others see",
-      "previewSub": "Without the dashed frames and source tags, with the row Discover shows on top"
+      "previewSub": "Without the dashed frames and source tags, with the row Discover shows on top",
+      "waiting_one": "{{count}} more item after this one",
+      "waiting_other": "{{count}} more items after this one"
     },
     "resubmit": "Submit again",
     "install": "Install",
@@ -4786,7 +4816,10 @@
       "confirmed": "Confirmed by you",
       "computed": "Computed from the files, not editable",
       "computedFrom": "Computed from {{file}}, not editable",
-      "auto": "Generated"
+      "auto": "Generated",
+      "repositoryFile": "Repository · {{file}}",
+      "repositoryInfo": "GitHub · repository info",
+      "release": "GitHub · release {{tag}}"
     },
     "readme": {
       "notAdopted": "Written from the files; not adopted yet",

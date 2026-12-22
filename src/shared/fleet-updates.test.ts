@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { HostInfo } from './remote/host-admin'
-import type { UpdateStatus } from './updates'
+import { skippableVersion, type UpdateStatus } from './updates'
 import {
   canAnswerUpdateConfirmation,
   canOfferSelfVersionToHost,
@@ -258,6 +258,48 @@ describe('deriveFleetNode paired remote version comparison', () => {
     expect(summary.primaryNodes).toHaveLength(2)
     // Only the downloading node (50 * 0.8 = 40) is participating; the untouched available node does not dilute it to 20.
     expect(summary.progressPercent).toBe(40)
+  })
+})
+
+describe('a version skipped on one computer (#7435)', () => {
+  const offered = (overrides: Partial<UpdateStatus> = {}): UpdateStatus =>
+    makeStatus({
+      phase: 'available',
+      state: { kind: 'available', version: '0.1.67', mode: 'install' },
+      skipped: null,
+      ...overrides,
+    })
+
+  it('takes only that computer out of what is offered', () => {
+    const skipped = deriveFleetNode(makeRemoteInput({ status: offered({ skipped: '0.1.67' }) }))
+    const other = deriveFleetNode(makeRemoteInput({ id: 'remote-2', status: offered() }))
+    expect(skipped).toMatchObject({
+      phase: 'skipped',
+      skipReason: 'version_skipped',
+      targetVersion: '0.1.67',
+      inPrimaryList: false,
+      canTrigger: false,
+    })
+    expect(other).toMatchObject({ phase: 'available', inPrimaryList: true })
+    expect(
+      deriveFleetSummary([skipped, other], { checkingAll: false, batchActive: false }).primaryNodes,
+    ).toEqual([other])
+  })
+
+  it('offers a higher version again, and the same one once the skip is gone', () => {
+    const higher = offered({
+      skipped: '0.1.67',
+      state: { kind: 'available', version: '0.1.68', mode: 'install' },
+    })
+    expect(deriveFleetNode(makeRemoteInput({ status: higher })).phase).toBe('available')
+    expect(deriveFleetNode(makeRemoteInput({ status: offered() })).phase).toBe('available')
+  })
+
+  it('offers skipping only to a host that can, and only for what it offers now', () => {
+    expect(skippableVersion(offered())).toBe('0.1.67')
+    expect(skippableVersion(offered({ skipped: undefined }))).toBeNull()
+    expect(skippableVersion(offered({ skipped: '0.1.67' }))).toBeNull()
+    expect(skippableVersion(makeStatus({ skipped: null }))).toBeNull()
   })
 })
 

@@ -351,6 +351,10 @@ export interface UpdateStatus {
   current: string // the running version
   updatedFrom: string | null // set for the first launch after an update
   dismissed: string | null // the version whose notice was dismissed
+  /** The version the user skipped on this computer, null for none; absent only from older hosts. */
+  skipped?: string | null
+  /** Skipped too late: macOS has prepared the update and installs it at the next quit. */
+  skippedInstallsOnQuit?: true
   /** Set while the restart into the update waits for working sessions or running terminal commands to finish. */
   restartWhenIdle: { sessions: number; terminals?: number } | null
   /**
@@ -373,6 +377,56 @@ export interface UpdateStatus {
   channel?: UpdateChannel
   /** Download progress percentage (0-100) while downloading, null otherwise. */
   progress?: number | null
+}
+
+/**
+ * Whether `version` is the one the user skipped on this computer. Only that very version is, by
+ * semver precedence, so a newer one, or another one of the other channel, is offered as usual.
+ */
+export function isUpdateSkipped(
+  status: Pick<UpdateStatus, 'skipped'> | null | undefined,
+  version: string | null | undefined,
+): boolean {
+  return Boolean(
+    status?.skipped && version && compareReleaseVersions(status.skipped, version) === 0,
+  )
+}
+
+/** Whether nothing should remind of `version`: its notice was dismissed, or it was skipped. */
+export function isUpdateSilenced(status: UpdateStatus, version: string): boolean {
+  return status.dismissed === version || isUpdateSkipped(status, version)
+}
+
+/** The version found or downloaded, when it is the one the user skipped. */
+export function skippedVersionOnOffer(status: UpdateStatus | null | undefined): string | null {
+  const state = status?.state
+  if (state?.kind !== 'available' && state?.kind !== 'ready') return null
+  return isUpdateSkipped(status, state.version) ? state.version : null
+}
+
+/**
+ * The skipped version Settings names: the one on offer, or the one kept while no check has found
+ * any. Null once another version is on offer.
+ */
+export function shownSkippedVersion(status: UpdateStatus | null | undefined): string | null {
+  return status?.state.kind === 'idle' ? (status.skipped ?? null) : skippedVersionOnOffer(status)
+}
+
+/** The version this computer can skip now; null when there is none or its Kettu is too old. */
+export function skippableVersion(status: UpdateStatus | null | undefined): string | null {
+  if (!status || status.skipped === undefined || status.restartWhenIdle) return null
+  if (status.phase && !['available', 'ready', 'failed', 'cancelled'].includes(status.phase)) {
+    return null
+  }
+  const { state } = status
+  if (state.kind !== 'available' && state.kind !== 'ready') return null
+  return isUpdateSkipped(status, state.version) ? null : state.version
+}
+
+/** A version a client asks to skip, normalized; null when it is none or not newer than `current`. */
+export function skipTarget(value: unknown, current: string): string | null {
+  const version = normalizeReleaseVersion(value)
+  return version && compareReleaseVersions(version, current) > 0 ? version : null
 }
 
 export const LOCAL_UPDATE_INITIATOR: UpdateInitiator = {
