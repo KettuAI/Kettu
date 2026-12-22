@@ -18995,7 +18995,13 @@ export class SessionManager {
             if (live.record.origin === 'bot_main') {
               this.notifyBotChatTitle(live.id, effect.title, 'auto')
             }
-            this.maybeLocalizeUpstreamTitle(live, effect.title, live.titleLanguage)
+            if (effect.byUser && this.sessionTitleConstraints() !== '') {
+              // The user's own title is never rewritten, nor replaced by a rewrite under way.
+              this.bumpTitleMutation(live.id)
+              live.record.titleConstrained = true
+            } else {
+              this.maybeLocalizeUpstreamTitle(live, effect.title, live.titleLanguage)
+            }
           }
         }
         this.persist(live)
@@ -35052,20 +35058,26 @@ export class SessionManager {
   }
 
   /**
-   * On-demand asynchronous localization for an English upstream title pushed or listed by an
-   * own-titling agent when the target UI language is non-English. Runs at most once per live
-   * session and never overrides user or explicit given titles.
+   * On-demand asynchronous rewrite of a title pushed or listed by an own-titling agent: any title
+   * when naming constraints are set, else an English one when the target UI language is
+   * non-English. Runs at most once per live session, with constraints once per session also across
+   * restarts, and never overrides user or explicit given titles.
    */
   private maybeLocalizeUpstreamTitle(
     live: Live,
     upstreamTitle: string,
     clientLanguage: string | null,
   ): void {
-    if (this.stopped || live.replaying || live.titleLocalizationAttempted) return
+    if (this.stopped || live.replaying) return
+    if (live.titleLocalizationAttempted || live.record.titleConstrained) return
     const settings = this.deps.settings()
     if (!settings.sessionTitles) return
-    if (!(settings.localizeUpstreamTitles ?? DEFAULT_SETTINGS.general.localizeUpstreamTitles))
-      return
+    const constraints = this.sessionTitleConstraints()
+    const uiLanguage = clientLanguage ?? this.hostTitleLanguage()
+    const localize =
+      (settings.localizeUpstreamTitles ?? DEFAULT_SETTINGS.general.localizeUpstreamTitles) &&
+      shouldLocalizeUpstreamTitle(upstreamTitle, uiLanguage)
+    if (!localize && constraints === '') return
     const eligible =
       live.record.origin === 'user'
         ? live.record.customTitle === undefined && live.record.titleSource === 'agent'
@@ -35074,18 +35086,31 @@ export class SessionManager {
     if (!eligible) return
     const runtime = this.deps.agents.runtime(live.record.agentId)
     if (!runtime || runtime.init.capabilities.ownTitles === null) return
-    const language = clientLanguage ?? this.hostTitleLanguage()
-    if (!shouldLocalizeUpstreamTitle(upstreamTitle, language)) return
     live.titleLocalizationAttempted = true
+    if (constraints !== '') {
+      // Saved before the model is asked, so a failed try is not repeated after a restart.
+      live.record.titleConstrained = true
+      this.persist(live)
+    }
     const startSeq = this.titleMutationSeq.get(live.id) ?? 0
-    void this.localizeUpstreamTitle(live, upstreamTitle, language, startSeq)
+    void this.localizeUpstreamTitle(
+      live,
+      upstreamTitle,
+      localize ? uiLanguage : null,
+      constraints,
+      startSeq,
+    )
   }
 
-  /** Asks the configured lightweight model to localize an upstream title, keeping it on failure. */
+  /**
+   * Asks the configured lightweight model to rewrite an upstream title, keeping it on failure. A
+   * null `language` keeps the title's own, unless the constraints ask for another.
+   */
   private async localizeUpstreamTitle(
     live: Live,
     upstreamTitle: string,
-    language: string,
+    language: string | null,
+    constraints: string,
     startSeq: number,
   ): Promise<void> {
     const { agentId } = live.record
@@ -35097,12 +35122,11 @@ export class SessionManager {
         run: async (writer, chosen, providerLaunch) => {
           if (this.stopped) return null
           await mkdir(this.deps.reportsDir, { recursive: true })
-          const constraints = this.sessionTitleConstraints()
           return localizeSessionTitle(writer, {
             dir: this.deps.reportsDir,
             model: chosen.model,
             title: upstreamTitle,
-            language,
+            ...(language !== null ? { language } : {}),
             ...(constraints ? { constraints } : {}),
             log: (line) => this.deps.diagnostics.log('warn', line),
             ...(providerLaunch ? { providerLaunch } : {}),
@@ -35112,8 +35136,12 @@ export class SessionManager {
       if (this.stopped || localized === null) return
       const cleaned = titleWithoutAhead(localized).trim()
       if (!cleaned) return
-      if (cleaned.toLowerCase() === upstreamTitle.trim().toLowerCase()) return
-      if (expectsNonLatinScript(language) && shouldLocalizeUpstreamTitle(cleaned, language)) return
+      // Constraints choose the language, and an unchanged title is one that already follows them.
+      if (constraints === '' && language !== null) {
+        if (cleaned.toLowerCase() === upstreamTitle.trim().toLowerCase()) return
+        if (expectsNonLatinScript(language) && shouldLocalizeUpstreamTitle(cleaned, language))
+          return
+      }
       this.applyLocalizedTitle(live, cleaned, startSeq)
     } catch (error) {
       if (error instanceof HiddenLightTargetError) {

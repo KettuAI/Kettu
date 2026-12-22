@@ -715,6 +715,27 @@ describe('an artifact write whose arguments stream', () => {
 })
 
 describe('system/session_title_changed', () => {
+  it('marks a title the user gave with /rename, and no other (#9025)', () => {
+    const changed = (title: string) => ({
+      type: 'system' as const,
+      subtype: 'session_title_changed',
+      title,
+      session_id: 'claude-1',
+    })
+    const { effects } = run([changed('Automatic title'), changed('My own title')], null, [
+      {
+        kind: 'user',
+        id: 'e:0',
+        content: [{ type: 'text', text: '/rename  My own title' }],
+        at: 1,
+      },
+    ])
+    expect(effects.filter((effect) => effect.kind === 'title')).toEqual([
+      { kind: 'title', title: 'Automatic title' },
+      { kind: 'title', title: 'My own title', byUser: true },
+    ])
+  })
+
   it('maps session_title_changed updates, cleans preambles and whitespace, and ignores empty or duplicate titles', () => {
     const mapper = new ClaudeMapper('claude-1', os.tmpdir())
     expect(

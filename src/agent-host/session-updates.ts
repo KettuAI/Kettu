@@ -118,7 +118,8 @@ export type MapperEffect =
   | { kind: 'limits-allowed' }
   // Extra usage starts or stops letting requests through while the plan's used-up windows refuse them.
   | { kind: 'extra-usage'; inUse: boolean }
-  | { kind: 'title'; title: string | null }
+  // `byUser`: the user named the session in the agent itself, so the title is not the agent's own.
+  | { kind: 'title'; title: string | null; byUser?: true }
   // The adapter's native session title generator failed or cannot run for this session, so the
   // host may fall back to its own lightweight title writer.
   | { kind: 'titleFallback' }
@@ -222,6 +223,20 @@ export function firstUserMessage(thread: ThreadState): string | null {
 }
 
 const collapse = (text: string): string => text.replace(/\s+/g, ' ').trim()
+
+/** Whether the user gave this title with a `/rename <title>` message of the thread. */
+export function renamedByMessage(title: string, thread: ThreadState): boolean {
+  const command = `/rename ${collapse(title)}`
+  return thread.order.some((id) => {
+    const entry = thread.byId[id]
+    return (
+      entry?.kind === 'user' &&
+      collapse(
+        entry.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n'),
+      ) === command
+    )
+  })
+}
 
 /**
  * Whether a title is only the first user message again: the whole of it, whatever its spacing, or
