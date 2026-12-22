@@ -28266,10 +28266,20 @@ export class SessionManager {
     if (inFlightSync) await inFlightSync.catch(() => null)
     const wasLive = this.live.has(sessionId)
     const revived = await this.revive(sessionId)
-    if (wasLive && !inFlightSync) {
-      return (await this.syncLiveOutside(sessionId)) ?? revived
+    if (!wasLive || inFlightSync) return revived
+    const synced = (await this.syncLiveOutside(sessionId)) ?? revived
+    if (
+      this.stopped ||
+      this.isLiveCurrent(sessionId, synced) ||
+      this.isTeardownPending(sessionId) ||
+      !this.has(sessionId) ||
+      this.isArchived(this.recordOf(sessionId))
+    ) {
+      return synced
     }
-    return revived
+    // The transcript check reads files with nothing holding the session yet, so an account change
+    // may have let it go meanwhile: the message waits and goes to the agent's next process.
+    return this.revive(sessionId)
   }
 
   /** Puts a stored thread, settled, into a session that just went live. */
