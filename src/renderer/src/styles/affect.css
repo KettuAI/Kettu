@@ -380,17 +380,47 @@
 }
 /* 侧栏滚动导航区隔离绘制与层叠边界，防止行内微动画与悬停态触发主内容区或整窗重绘。
    The list's scrollbar sits in the sidebar's right padding: the gutter is always kept and the
-   list reaches into the padding by as much, so rows are as wide with or without a bar. */
+   list reaches into the padding by as much, so rows are as wide with or without a bar. The fixed
+   menu over the list keeps the same gutter, so its rows are as wide as the list's. */
 .kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__nav {
   --scrollbar-gutter-size: var(--scrollbar-size-tight);
   margin-right: calc(-1 * var(--scrollbar-size-tight));
+}
+.kettu-frame.ui-as-app
+  > .ui-as-side
+  > .ui-as-side__nav
+  > :is(.ui-as-side__group, .ui-as-side__list) {
   scrollbar-gutter: stable;
   scrollbar-width: var(--scrollbar-width);
   contain: layout paint style;
   isolation: isolate;
 }
-.kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__nav::-webkit-scrollbar {
+.kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__nav > .ui-as-side__group {
+  overflow: hidden;
+}
+.kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__nav::-webkit-scrollbar,
+.kettu-frame.ui-as-app
+  > .ui-as-side
+  > .ui-as-side__nav
+  > :is(.ui-as-side__group, .ui-as-side__list)::-webkit-scrollbar {
   display: block;
+}
+/* In a short window the menu scrolls with the list, and the nav around both keeps the gutter.
+   The height is app-shell.tsx's and SHORT_WINDOW's in features/sidebar/sidebar-glide.ts. */
+@media (max-height: 560px) {
+  .kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__nav {
+    scrollbar-gutter: stable;
+    scrollbar-width: var(--scrollbar-width);
+    contain: layout paint style;
+    isolation: isolate;
+  }
+  .kettu-frame.ui-as-app
+    > .ui-as-side
+    > .ui-as-side__nav
+    > :is(.ui-as-side__group, .ui-as-side__list) {
+    overflow: visible;
+    scrollbar-gutter: auto;
+  }
 }
 /* The sidebar's head keeps the corner controls' room however long the list grows; the list
    scrolls instead of squeezing it. */
@@ -1487,12 +1517,38 @@ li[data-row-exit='dust'] > * {
   display: flex;
   flex-direction: column;
 }
-/* Separate the global top navigation group from the host/session list below with the same hairline
-   and vertical rhythm used between hosts. */
-.ui-as-side__nav > .ui-as-side__group + .kettu-side-list {
-  margin-top: 11px;
-  padding-top: 10px;
-  border-top: var(--hairline) solid var(--border-subtle);
+/* The menu stays over the scrolling list, 10 px apart. A hairline at the list's top edge shows
+   only once rows have scrolled under it. */
+.ui-as-side__nav > .ui-as-side__group:first-child {
+  padding-bottom: 10px;
+}
+.ui-as-side__nav > .ui-as-side__group:first-child::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: var(--hairline);
+  background: transparent;
+  pointer-events: none;
+}
+.ui-as-side__nav[data-scrolled] > .ui-as-side__group:first-child::after {
+  background: var(--border-subtle);
+}
+/* Scrolling together in a short window, the two are separated by the same hairline and vertical
+   rhythm used between hosts. */
+@media (max-height: 560px) {
+  .ui-as-side__nav > .ui-as-side__group:first-child {
+    padding-bottom: 0;
+  }
+  .ui-as-side__nav > .ui-as-side__group:first-child::after {
+    content: none;
+  }
+  .ui-as-side__list > .kettu-side-list {
+    margin-top: 11px;
+    padding-top: 10px;
+    border-top: var(--hairline) solid var(--border-subtle);
+  }
 }
 /* Its groups follow the menu's as App Shell spaces sibling groups. */
 .kettu-side-list .ui-as-side__group.ui-as-side__group {
