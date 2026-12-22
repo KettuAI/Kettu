@@ -1174,6 +1174,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       hide: async () => {},
       close: async () => {},
       newTab: () => unsupported('show the browser'),
+      restoreTab: () => unsupported('show the browser'),
       selectTab: () => unsupported('show the browser'),
       closeTab: () => unsupported('show the browser'),
       revokeTab: () => unsupported('show the browser'),

@@ -1,13 +1,26 @@
 // Read-only URL scheme contract for active theme package assets and strict MIME allowlist.
 
 import { normalizePackageAssetPath, SVG_FILTER_FRAGMENT_ID } from './theme-paths'
-import { BUILTIN_THEME_ID, THEME_ID } from './themes'
+import { BUILTIN_THEME_ID, THEME_ID, type Theme } from './themes'
 
 export const THEME_SCHEME = 'kettu-theme'
 export const THEME_TWEAK_ASSET_PREFIX = 'assets/tweaks/'
 
 export function isThemeTweakAssetPath(assetPath: string): boolean {
   return assetPath.startsWith(THEME_TWEAK_ASSET_PREFIX)
+}
+
+/**
+ * Whether `assetPath` is an image the theme's validated manifest names as its preview: the only
+ * files of a theme that is not in use that may be read, so its card can show its cover.
+ */
+export function isThemePreviewAsset(theme: Theme | null | undefined, assetPath: string): boolean {
+  if (!theme || isThemeTweakAssetPath(assetPath)) return false
+  return (
+    assetPath === theme.preview ||
+    assetPath === theme.previews?.light ||
+    assetPath === theme.previews?.dark
+  )
 }
 
 const MEDIA_MIME_BY_EXT: Readonly<Record<string, string>> = {

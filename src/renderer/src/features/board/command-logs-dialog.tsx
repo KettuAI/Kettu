@@ -30,10 +30,12 @@ import { shortDuration } from '@renderer/lib/format'
 import { formatShortcut } from '@renderer/lib/platform'
 import { revealMessage } from '@renderer/stores/reveal'
 import {
+  countLinesSincePause,
   deriveEarlierBarState,
   findLineMatchRanges,
   projectMatchesToRuns,
   type LogMatchRange,
+  type PausedLogPosition,
 } from '@shared/board-run-log'
 import { createImeCompositionGuard, resolveSearchEnterNavigationDelta } from '@shared/ime-guard'
 import { lastLine } from './board-model'
@@ -257,7 +259,7 @@ export function CommandLogsDialog({
   // 默认开启自动换行，避免长编译报错被右边缘截断（用户可一键切换横向滚动）。
   const [wrapLines, setWrapLines] = useState(true)
   const [followLive, setFollowLive] = useState(true)
-  const [pausedAtLineCount, setPausedAtLineCount] = useState<number | null>(null)
+  const [pausedAt, setPausedAt] = useState<PausedLogPosition | null>(null)
   const [copiedKey, setCopiedKey] = useState<'cmd' | 'log' | 'path' | null>(null)
   const [seenRunId, setSeenRunId] = useState<string | null>(openRunId)
   const [searchIme] = useState(createImeCompositionGuard)
@@ -296,7 +298,7 @@ export function CommandLogsDialog({
     setActiveMatch(0)
     setOnlyIssues(false)
     setFollowLive(true)
-    setPausedAtLineCount(null)
+    setPausedAt(null)
   }
 
   useEffect(() => {
@@ -367,10 +369,14 @@ export function CommandLogsDialog({
   }, [visibleLines, lowerQuery])
 
   const clampedMatch = totalMatches > 0 ? activeMatch % totalMatches : 0
-  const unseenCount =
-    !followLive && selectedRun?.status === 'running' && pausedAtLineCount !== null
-      ? Math.max(0, parsedLines.length - pausedAtLineCount)
-      : 0
+  const { text: logText, startOffset, endOffset, generation } = log
+  const unseenLines = useMemo(
+    () =>
+      pausedAt === null
+        ? 0
+        : countLinesSincePause({ text: logText, startOffset, endOffset, generation }, pausedAt),
+    [pausedAt, logText, startOffset, endOffset, generation],
+  )
 
   // 运行中日志追加时自动跟随滚底。
   useEffect(() => {
@@ -462,10 +468,10 @@ export function CommandLogsDialog({
     const atBottom = scrollHeight - scrollTop - clientHeight < 14
     if (!atBottom && followLive) {
       setFollowLive(false)
-      setPausedAtLineCount(parsedLines.length)
+      setPausedAt({ endOffset: log.endOffset, generation: log.generation })
     } else if (atBottom && !followLive) {
       setFollowLive(true)
-      setPausedAtLineCount(null)
+      setPausedAt(null)
     }
   }
 
@@ -818,12 +824,12 @@ export function CommandLogsDialog({
                             const next = !followLive
                             setFollowLive(next)
                             if (next) {
-                              setPausedAtLineCount(null)
+                              setPausedAt(null)
                               if (viewportRef.current) {
                                 viewportRef.current.scrollTop = viewportRef.current.scrollHeight
                               }
                             } else {
-                              setPausedAtLineCount(parsedLines.length)
+                              setPausedAt({ endOffset: log.endOffset, generation: log.generation })
                             }
                           }}
                         >
@@ -1033,7 +1039,7 @@ export function CommandLogsDialog({
                       className="kl-jump-live"
                       onClick={() => {
                         setFollowLive(true)
-                        setPausedAtLineCount(null)
+                        setPausedAt(null)
                         if (viewportRef.current) {
                           viewportRef.current.scrollTop = viewportRef.current.scrollHeight
                         }
@@ -1041,9 +1047,9 @@ export function CommandLogsDialog({
                     >
                       <PaneIcon icon={ArrowDown02Icon} size={12} />
                       <span>
-                        {unseenCount > 0
-                          ? `${t('logs.jumpToLive')} · +${unseenCount}`
-                          : t('logs.jumpToLive')}
+                        {unseenLines === 0
+                          ? t('logs.jumpToLive')
+                          : `${t('logs.jumpToLive')} · ${unseenLines === null ? t('logs.newOutput') : `+${unseenLines}`}`}
                       </span>
                     </button>
                   )}

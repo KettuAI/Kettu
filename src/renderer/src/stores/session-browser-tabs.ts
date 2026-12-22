@@ -94,10 +94,13 @@ export function loadSessionBrowserTabs(sessionId: string): Promise<SessionBrowse
   const request = host('browser.tabs', { sessionId })
     .then((result) => {
       const tabs = Array.isArray(result?.tabs) ? result.tabs : []
+      // The session was archived or its host reconnected meanwhile: the answer is out of date.
+      if (inFlight.get(sessionId) !== request) return NO_TABS
       receiveSessionBrowserTabs(sessionId, tabs)
       return tabs
     })
     .catch((error: unknown) => {
+      if (inFlight.get(sessionId) !== request) return NO_TABS
       if (errorCode(error) === 'unknown_method') {
         unsupportedHosts.add(hostId)
         receiveSessionBrowserTabs(sessionId, [])

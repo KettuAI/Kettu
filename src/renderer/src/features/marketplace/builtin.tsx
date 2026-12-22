@@ -1,4 +1,4 @@
-// Built into Kettu page: plain-language overview of Kettu's own tools, grouped with per-group
+// Built into Kettu, the last tab of Installed: plain-language overview of Kettu's own tools, grouped with per-group
 // switches, expandable individual tool controls, Preset menu, agent toggles, up-front vs on-demand
 // context readout, and external MCP client access.
 
@@ -15,7 +15,6 @@ import {
   Flowchart01Icon,
   InformationCircleIcon,
   Message01Icon,
-  MoreHorizontalIcon,
   Note01Icon,
   PlugSocketIcon,
   PuzzleIcon,
@@ -48,7 +47,6 @@ import { tokensOf } from '@shared/mcp-insight'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { BrandIcon } from '@renderer/components/brand'
 import {
   Dialog,
   DialogContent,
@@ -62,28 +60,17 @@ import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { tokens } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
-import { useHostName } from '@renderer/stores/window-host'
+import { openMarketplace } from '@renderer/stores/view'
 import {
   applyBuiltinMcpPreset,
   setBuiltinMcpGroupOn,
   setBuiltinMcpToolOn,
-  takePendingBuiltinFocusGroup,
+  useBuiltinFocus,
 } from './actions'
 import { ExternalMcpSection } from './external-mcp'
 import { useKettuSwitches } from './hooks'
-import {
-  InstalledStatePill,
-  ItemFactsStrip,
-  WorksWithValue,
-  type FactItem,
-} from './item-page-parts'
-import { backLabelForTab } from './item-page-model'
-import { MarketRailToggleButton } from './market-rail'
-import { useMarketRailContext } from './market-rail-context'
-import { VerifiedBadge } from './market-card'
 import { builtinSkillItemKey } from './model'
-import { ListingFrame, ListingSkeleton, MarketAway } from './parts'
+import { SkeletonRows } from './rows'
 
 const GROUP_ICONS: Record<McpToolGroup, IconSvgElement> = {
   sessions: Message01Icon,
@@ -120,76 +107,50 @@ function toolBytes(tool: McpToolSummary): number {
   return new TextEncoder().encode(`${tool.name} ${tool.description}`).length + 480
 }
 
-export function BuiltinServerPage({
-  tab,
-  back,
-  standalone = false,
-}: {
-  tab: MarketplaceTab
-  back: () => void
-  standalone?: boolean
-}) {
+export function BuiltinToolsTab() {
   const { t } = useTranslation('marketplace')
-  const tokenUnit = useTokenUnit()
   const scope = useHostScope()
-  const hostName = useHostName()
   const { useMcpStore, useSettingsStore } = scope
   const status = useMcpStore((s) => s.status)
-  const load = useMcpStore((s) => s.load)
   const disabledGroups = useSettingsStore(
     (s) => s.settings.mcp.kettu.disabledGroups ?? EMPTY_GROUPS,
   )
   const disabledTools = useSettingsStore((s) => s.settings.mcp.kettu.disabledTools ?? EMPTY_STRINGS)
   const server = status?.servers.find((s) => s.builtIn) ?? null
-  const [version, setVersion] = useState<string | null>(null)
-  const [initialFocus] = useState<KettuBuiltinGroup | null>(() => takePendingBuiltinFocusGroup())
-  const [expanded, setExpanded] = useState<Set<McpToolGroup>>(() => {
-    const initial = new Set<McpToolGroup>()
-    if (initialFocus) initial.add(initialFocus)
-    return initial
-  })
-  const [focusedGroup, setFocusedGroup] = useState<KettuBuiltinGroup | null>(initialFocus)
-  const [showAll, setShowAll] = useState(() => {
-    if (!initialFocus) return false
-    const idx = BUILTIN_GROUP_DISPLAY_ORDER.indexOf(initialFocus)
-    return idx >= BUILTIN_GROUPS_INITIAL_VISIBLE
-  })
+  // The group a link names, which may arrive while this tab already shows.
+  const focus = useBuiltinFocus((s) => s.request)
+  const [handledFocus, setHandledFocus] = useState<typeof focus>(null)
+  const [expanded, setExpanded] = useState<ReadonlySet<McpToolGroup>>(new Set())
+  const [showAll, setShowAll] = useState(false)
+  if (focus !== handledFocus) {
+    setHandledFocus(focus)
+    if (focus) {
+      setExpanded(new Set(expanded).add(focus.group))
+      if (BUILTIN_GROUP_DISPLAY_ORDER.indexOf(focus.group) >= BUILTIN_GROUPS_INITIAL_VISIBLE) {
+        setShowAll(true)
+      }
+    }
+  }
   const [presetOpen, setPresetOpen] = useState(false)
-  const [moreOpen, setMoreOpen] = useState(false)
   const [extDialogOpen, setExtDialogOpen] = useState(false)
 
   const { agents, off: offAgents, error: agentsError, set: setAgentOn } = useKettuSwitches()
 
-  useEffect(() => {
-    void load()
-  }, [load])
-
   const hasTools = (server?.tools.length ?? 0) > 0
   useEffect(() => {
-    if (!focusedGroup || !hasTools) return
+    if (!focus || !hasTools) return
     const timer = setTimeout(() => {
-      document.getElementById(`k-builtin-group-${focusedGroup}`)?.scrollIntoView({
+      document.getElementById(`k-builtin-group-${focus.group}`)?.scrollIntoView({
         behavior: 'smooth',
         block: 'center',
       })
     }, 80)
-    const clear = setTimeout(() => setFocusedGroup(null), 1600)
+    const clear = setTimeout(() => useBuiltinFocus.setState({ request: null }), 1600)
     return () => {
       clearTimeout(timer)
       clearTimeout(clear)
     }
-  }, [focusedGroup, hasTools])
-
-  useEffect(() => {
-    let live = true
-    scope.api.getInfo().then(
-      (info) => live && setVersion(info.version),
-      () => undefined,
-    )
-    return () => {
-      live = false
-    }
-  }, [scope])
+  }, [focus, hasTools])
 
   const filterConfig = useMemo(
     () => ({ disabledGroups, disabledTools }),
@@ -256,30 +217,7 @@ export function BuiltinServerPage({
     [filterConfig, availableBuiltinGroups],
   )
 
-  const rail = useMarketRailContext()
-  const backLabel = backLabelForTab(tab, t)
-
-  if (!server) {
-    if (standalone) {
-      return (
-        <div className="ui-as-integrations k-mkt-listing mx" data-standalone="">
-          {rail.mode === 'hidden' && (
-            <div className="mx-crumb-row">
-              <MarketRailToggleButton />
-            </div>
-          )}
-          <MarketAway>
-            <ListingSkeleton />
-          </MarketAway>
-        </div>
-      )
-    }
-    return (
-      <ListingFrame back={back} label={backLabel} crumb={t('redesign.installed.builtIntoKettu')}>
-        <ListingSkeleton />
-      </ListingFrame>
-    )
-  }
+  if (!server) return <SkeletonRows rows={6} />
 
   const orderedGroups = BUILTIN_GROUP_DISPLAY_ORDER.filter((id) => {
     const rows = groupBuckets.get(id)
@@ -290,51 +228,6 @@ export function BuiltinServerPage({
     : orderedGroups.slice(0, BUILTIN_GROUPS_INITIAL_VISIBLE)
   const hiddenCount = Math.max(0, orderedGroups.length - visibleGroups.length)
 
-  const enabledAgentCount = agents.filter((agent) => !offAgents.includes(agent.id)).length
-  const allAgentsOff = agents.length > 0 && enabledAgentCount === 0
-  const allAgentsOn = agents.length === 0 || enabledAgentCount === agents.length
-
-  const heroStateLabel = allAgentsOff
-    ? t('builtinPage.offForAllAgents')
-    : allAgentsOn
-      ? t('builtinPage.onForAllAgents')
-      : t('builtinPage.onForSomeAgents', { on: enabledAgentCount, total: agents.length })
-
-  const worksWithLabel = allAgentsOn
-    ? t('itemPage.allAgents')
-    : t('kettu.agentsSome', { on: enabledAgentCount, count: agents.length })
-
-  const runsLabel =
-    scope.hostId === null
-      ? t('builtinPage.facts.insideKettu')
-      : t('builtinPage.facts.insideKettuOn', { host: hostName(scope.hostId) })
-
-  const facts: FactItem[] = [
-    { label: t('listing.facts.worksWith'), value: <WorksWithValue label={worksWithLabel} /> },
-    {
-      label: t('builtinPage.facts.turnedOn'),
-      value: t('builtinPage.facts.groupsOfTotal', {
-        on: contextSummary.groupsOn,
-        total: contextSummary.groupsTotal,
-      }),
-    },
-    {
-      label: t('builtinPage.facts.upFront'),
-      value: t('builtinPage.facts.aboutTokens', {
-        tokens: tokens(contextSummary.upfrontTokens, tokenUnit),
-      }),
-    },
-    { label: t('redesign.item.runs'), value: runsLabel },
-    ...(version
-      ? [
-          {
-            label: t('listing.facts.version'),
-            value: t('builtinPage.facts.kettuVersion', { version }),
-          },
-        ]
-      : []),
-  ]
-
   const toggleExpand = (id: McpToolGroup) => {
     setExpanded((prev) => {
       const next = new Set(prev)
@@ -344,83 +237,13 @@ export function BuiltinServerPage({
     })
   }
 
-  const body = (
-    <>
-      <header className="mx-hero">
-        <BrandIcon size={64} icon="kettu" className="k-mkt-kettu-tile" />
-        <div className="mx-hero__text">
-          <h1>{t('builtinPage.title')}</h1>
-          <div className="mx-hero__by">
-            <span className="mx-hero__pub">
-              Kettu
-              <VerifiedBadge />
-            </span>
-            <span>{t('kettu.builtIn')}</span>
-            <span>{t('builtinPage.updatesWithKettu')}</span>
-          </div>
-          <p className="mx-hero__desc">{t('builtinPage.summary')}</p>
-        </div>
-        <div className="mx-hero__act">
-          <InstalledStatePill label={heroStateLabel} tone={allAgentsOff ? 'off' : 'ok'} />
-          <Popover open={moreOpen} onOpenChange={setMoreOpen}>
-            <PopoverTrigger
-              render={
-                <Button
-                  size="md"
-                  variant="ghost"
-                  aria-label={t('listing.more', { name: t('builtinPage.title') })}
-                  aria-expanded={moreOpen}
-                  icon={<Icon icon={MoreHorizontalIcon} size={16} />}
-                />
-              }
-            />
-            <PopoverContent align="end" sideOffset={6} className="mx-menu">
-              <div role="menu" aria-label={t('listing.more', { name: t('builtinPage.title') })}>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="mx-mi"
-                  onClick={() => {
-                    setMoreOpen(false)
-                    void applyBuiltinMcpPreset(scope, 'full', availableBuiltinGroups)
-                  }}
-                >
-                  <span>{t('builtinPage.turnAllOn')}</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="mx-mi"
-                  onClick={() => {
-                    setMoreOpen(false)
-                    void applyBuiltinMcpPreset(scope, 'coding', availableBuiltinGroups)
-                  }}
-                >
-                  <span>
-                    {t('builtinPage.presetLabel')}: {t('builtinPage.presets.coding')}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="mx-mi"
-                  onClick={() => {
-                    setMoreOpen(false)
-                    void applyBuiltinMcpPreset(scope, 'minimal', availableBuiltinGroups)
-                  }}
-                >
-                  <span>
-                    {t('builtinPage.presetLabel')}: {t('builtinPage.presets.minimal')}
-                  </span>
-                </button>
-              </div>
-            </PopoverContent>
-          </Popover>
-        </div>
-      </header>
-
-      <ItemFactsStrip facts={facts} />
-
+  return (
+    <div className="k-mkt-listing">
+      {!server.running && (
+        <p role="status" className="k-mkt-error">
+          {t('kettu.notRunning')}
+        </p>
+      )}
       <div className="mx-cols">
         <div className="mx-main">
           <section>
@@ -471,7 +294,7 @@ export function BuiltinServerPage({
                     icon={GROUP_ICONS[id]}
                     rows={rows}
                     open={expanded.has(id)}
-                    focused={focusedGroup === id}
+                    focused={focus?.group === id}
                     onToggleOpen={() => toggleExpand(id)}
                   />
                 )
@@ -510,26 +333,7 @@ export function BuiltinServerPage({
           />
         </aside>
       </div>
-    </>
-  )
-
-  if (standalone) {
-    return (
-      <div className="ui-as-integrations k-mkt-listing mx" data-standalone="">
-        {rail.mode === 'hidden' && (
-          <div className="mx-crumb-row">
-            <MarketRailToggleButton />
-          </div>
-        )}
-        <MarketAway>{body}</MarketAway>
-      </div>
-    )
-  }
-
-  return (
-    <ListingFrame back={back} label={backLabel} crumb={t('redesign.installed.builtIntoKettu')} rise>
-      {body}
-    </ListingFrame>
+    </div>
   )
 }
 

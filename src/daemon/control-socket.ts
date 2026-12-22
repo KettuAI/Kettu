@@ -11,7 +11,7 @@ import { constants as fsConstants, type Stats } from 'node:fs'
 import { chmod, link, lstat, open, readFile, rm, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { callControl, NotRunning, type ControlServer } from './control'
+import { callControl, ConnectionLost, NotRunning, type ControlServer } from './control'
 
 const execFileAsync = promisify(execFile)
 
@@ -453,6 +453,12 @@ function isNotListeningError(error: unknown): boolean {
   return typeof code === 'string' && NOT_LISTENING_CODES.has(code)
 }
 
+function isConnectionLost(error: unknown): boolean {
+  if (error instanceof ConnectionLost) return true
+  const code = (error as NodeJS.ErrnoException | null | undefined)?.code
+  return code === 'ECONNRESET' || code === 'EPIPE'
+}
+
 async function assertSafeSocketPath(socketPath: string): Promise<boolean> {
   let info: Stats
   try {
@@ -470,7 +476,11 @@ async function assertSafeSocketPath(socketPath: string): Promise<boolean> {
   return true
 }
 
-async function probeSocketOrThrow(socketPath: string, deps: ResolvedLockDeps): Promise<void> {
+async function probeSocketOrThrow(
+  socketPath: string,
+  deps: ResolvedLockDeps,
+  options: { waitForClosing?: boolean } = {},
+): Promise<void> {
   if (deps.platform !== 'win32' && !socketPath.startsWith('\\\\.\\pipe\\')) {
     await assertSafeSocketPath(socketPath)
   }
@@ -478,6 +488,7 @@ async function probeSocketOrThrow(socketPath: string, deps: ResolvedLockDeps): P
   try {
     pid = await deps.probeStatus(socketPath, deps.statusTimeoutMs)
   } catch (error) {
+    if (options.waitForClosing && isConnectionLost(error)) return
     // Anything else listens but does not answer as a daemon would, so it is left alone.
     if (!isNotListeningError(error)) throw new AlreadyRunning(null)
   }
@@ -598,7 +609,8 @@ async function acquireControlLock(
 
       // Holder appears alive. Probe control.sock: if a daemon answers, fail immediately; if
       // NotRunning, the holder may be mid-startup or mid-release(), so wait briefly and re-check.
-      await probeSocketOrThrow(socketPath, deps)
+      // A holder that drops the request without an answer is closing its socket: wait for it too.
+      await probeSocketOrThrow(socketPath, deps, { waitForClosing: true })
       if (deps.now() >= contentionDeadline) {
         throw new AlreadyRunning(inspected.record.pid)
       }

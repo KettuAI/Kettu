@@ -102,21 +102,25 @@ const silent: Logger = { debug: () => {}, info: () => {}, warn: () => {}, error:
 let dir: string
 let servers: MarketServer[]
 let pushed: MarketKeysPush[]
+let loaded: MarketKeys[]
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'kettu-market-keys-'))
   servers = [github, notes, linear]
   pushed = []
+  loaded = []
 })
 
 afterEach(async () => {
+  // Loading drops the keys of servers that are gone, which writes the file in the background.
+  await Promise.all(loaded.map((keys) => keys.flush()))
   await rm(dir, { recursive: true, force: true })
 })
 
-function load(
+async function load(
   options: { cipher?: IdentityCipher; plainTextAllowed?: boolean; now?: () => number } = {},
 ): Promise<MarketKeys> {
-  return MarketKeys.load({
+  const keys = await MarketKeys.load({
     file: marketKeysFile(dir),
     cipher: options.cipher ?? cipher(),
     plainTextAllowed: options.plainTextAllowed ?? false,
@@ -125,6 +129,8 @@ function load(
     log: silent,
     ...(options.now ? { now: options.now } : {}),
   })
+  loaded.push(keys)
+  return keys
 }
 
 const fileText = (): Promise<string> => readFile(marketKeysFile(dir), 'utf8')

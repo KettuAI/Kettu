@@ -419,6 +419,7 @@ describe('WorkflowLibrary new versions wait for approval beside the approved one
     await library.installPlugin(text, origin)
     const waiting = (await library.read(id)).pending!
     expect(waiting.text).toBe(text)
+    expect(waiting.problems).not.toEqual([])
 
     await expect(library.approve(id, waiting.hash)).rejects.toMatchObject({
       code: 'invalid_params',
@@ -440,7 +441,11 @@ describe('WorkflowLibrary new versions wait for approval beside the approved one
     const again = makeLibrary(root)
     await again.load()
     const read = await again.read(id)
-    expect(read.pending).toMatchObject({ version: null, text: PROMPTED('Next.') })
+    expect(read.pending).toMatchObject({
+      version: null,
+      text: PROMPTED('Next.'),
+      problems: [],
+    })
 
     await again.removePlugin('p0123456789ab')
     expect(existsSync(path.join(root, 'workflows', '.pending', `${id}.yaml`))).toBe(false)

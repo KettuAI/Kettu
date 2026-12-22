@@ -1172,8 +1172,24 @@
         [data-menu],
         [data-badge-open]
       ) {
+      /* The title shortens to nothing first; a badge that still does not fit wraps to a second line
+         below the clipped row, so it hides whole. The strut keeps the first line at full height. */
       .kettu-row-body {
+        flex-wrap: wrap;
+        align-content: flex-start;
+        overflow-y: clip;
         margin-right: var(--kettu-row-tools-reserve);
+      }
+      .kettu-row-body::before {
+        content: '';
+        width: 0;
+        height: 100%;
+        margin-right: -8px;
+      }
+      /* An activity row's height follows its content, so its first line is capped at a badge's height
+         (`h-5`) for the wrapped line to stay clipped and the row not to grow. */
+      .kettu-activity-row__link .kettu-row-body {
+        max-height: max(20px, 1lh);
       }
       .kettu-row-end {
         display: none;
@@ -11661,11 +11677,8 @@ li[data-row-exit='dust'] > * {
 }
 :is(.kettu-settings, .kettu-sd) .k-fleet-hosts {
   flex: none;
-  max-width: 45%;
-  overflow: hidden;
   font-size: var(--text-small);
   color: var(--muted);
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 :is(.kettu-settings, .kettu-sd) .k-fleet-note {
@@ -16591,6 +16604,7 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
 }
 body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-body {
   margin-right: 0 !important;
+  flex-wrap: nowrap !important;
 }
 body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-end:not([data-empty]) {
   display: flex !important;

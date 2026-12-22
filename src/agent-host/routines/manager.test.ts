@@ -1060,6 +1060,18 @@ describe('RoutinesManager', () => {
     })
   })
 
+  it('orders the changes of a routine even when the clock stands still or goes back (#8763)', async () => {
+    const h = setup()
+    await h.manager.load()
+    const first = await h.manager.update(ID, { name: 'First' })
+    const second = await h.manager.update(ID, { name: 'Second' })
+    h.setNow(NOW - 60_000)
+    const third = await h.manager.update(ID, { name: 'Third' })
+    expect(first.updatedAt).toBeGreaterThan(ROUTINE.updatedAt)
+    expect(second.updatedAt).toBeGreaterThan(first.updatedAt)
+    expect(third.updatedAt).toBeGreaterThan(second.updatedAt)
+  })
+
   it('runs a due one-off at once when a refresh replaces its timer (#8760)', async () => {
     const dueAt = NOW + 60_000
     const onceRoutine: Routine = {

@@ -121,7 +121,7 @@ async function syncActivePackageRuntime(
 
   await Promise.all([cssPromise, fontsPromise, codePromise])
   if (generation === syncGeneration) {
-    pruneThemeAssetCache(allowed, revision)
+    pruneThemeAssetCache(allowed, revision, safeMode ? [] : state.installed)
   }
 }
 

@@ -135,23 +135,24 @@ export function mergeProviderToolOptions(
   const baseModelOpt = cached?.config.find(
     (option) => option.category === 'model' && option.type === 'select',
   )
-  const removedManagedValues = new Set<string>()
-  for (const choice of baseModelOpt?.choices ?? []) {
-    if (isKettuManagedModelChoice(choice)) removedManagedValues.add(choice.value)
-  }
+  const baseChoices = baseModelOpt?.choices ?? []
+  const nativeChoices = baseChoices.filter((choice) => !isKettuManagedModelChoice(choice))
+  const removedManagedValues = new Set(
+    baseChoices.filter(isKettuManagedModelChoice).map((choice) => choice.value),
+  )
+  // A native model can share its value with a synthetic one, and its cached data stays.
+  for (const choice of nativeChoices) removedManagedValues.delete(choice.value)
   const isLeakedModel = (value: string): boolean =>
     isKettuManagedModelValue(value) || removedManagedValues.has(value)
   const hasLeakedCachedEntries =
-    removedManagedValues.size > 0 ||
+    nativeChoices.length < baseChoices.length ||
     (typeof baseModelOpt?.value === 'string' && isLeakedModel(baseModelOpt.value)) ||
     Object.keys(cached?.levels ?? {}).some(isLeakedModel) ||
     (cached?.noLevels ?? []).some(isLeakedModel)
 
   if (!excludeOfficial && providerChoices.length === 0 && !hasLeakedCachedEntries) return cached
 
-  const officialChoices = excludeOfficial
-    ? []
-    : (baseModelOpt?.choices ?? []).filter((choice) => !isKettuManagedModelChoice(choice))
+  const officialChoices = excludeOfficial ? [] : nativeChoices
   const allChoices = [...officialChoices, ...providerChoices]
 
   const keptConfig = (cached?.config ?? []).filter((option) =>

@@ -1578,6 +1578,14 @@
     --diffs-dark-bg: var(--ui-tcc-card);
   }
 }
+/* A diff that is all the card holds has no head: it starts right under the hairline, and its tints
+   end clear of the card's rounded corners. */
+.ks-thread .ui-tcc__sections > [data-diff-block]:only-child {
+  margin-block: -10px;
+  & .diff {
+    --diffs-gap-block: 6px;
+  }
+}
 /* Code in a result has no frame of its own either: no ground, ring or header, the section's Copy
    standing in for the header's, and its line numbers from the section's edge. */
 .ks-thread .ui-tcc__sections .block-frame {

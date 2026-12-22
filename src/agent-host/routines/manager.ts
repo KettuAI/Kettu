@@ -20,6 +20,7 @@ import {
   isRoutineReportPolicy,
   isSchedule,
   isTimeLimit,
+  revisedAt,
   ROUTINE_ID,
   RUN_OUTPUT_BYTES,
   RUNS_PAGE,
@@ -450,7 +451,7 @@ export class RoutinesManager {
         // 安全红线：绝不擅自把本机原本暂停的定时任务改为开启
         enabled: existing.enabled,
         checkedThrough: triggerChanged ? now : existing.checkedThrough,
-        updatedAt: now,
+        updatedAt: revisedAt(existing, now),
       }
       if (item.permissionMode !== undefined) {
         if (item.permissionMode === null || !isWorkflowPermissionMode(item.permissionMode)) {
@@ -670,7 +671,7 @@ export class RoutinesManager {
     // Turning on or changing the schedule never catches up the time it was off or different.
     if (turnedOn || changes.trigger !== undefined) next.checkedThrough = now
     if (triggerChanged) this.bumpScheduleGeneration(routineId)
-    next.updatedAt = now
+    next.updatedAt = revisedAt(routine, now)
     this.routines.set(routineId, next)
     this.save()
     if (changes.timeLimitMinutes !== undefined) {
@@ -710,7 +711,11 @@ export class RoutinesManager {
       if (routine.botId !== botId || this.deleting.has(routine.id)) continue
       boundIds.add(routine.id)
       if (!routine.enabled) continue
-      const next: Routine = { ...routine, enabled: false, updatedAt: now }
+      const next: Routine = {
+        ...routine,
+        enabled: false,
+        updatedAt: revisedAt(routine, now),
+      }
       this.routines.set(routine.id, next)
       disabledIds.push(routine.id)
     }
@@ -1033,7 +1038,11 @@ export class RoutinesManager {
   private finishOnce(routineId: string): void {
     const routine = this.routines.get(routineId)
     if (!routine || !routine.enabled || routine.trigger.schedule.kind !== 'once') return
-    const next: Routine = { ...routine, enabled: false, updatedAt: this.now() }
+    const next: Routine = {
+      ...routine,
+      enabled: false,
+      updatedAt: revisedAt(routine, this.now()),
+    }
     this.routines.set(routineId, next)
     this.save()
     void this.publish(routineId)

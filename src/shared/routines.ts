@@ -443,6 +443,19 @@ export function isRoutineRun(value: unknown): value is RoutineRun {
   )
 }
 
+/** The `updatedAt` of a change to `routine`: later than its last even if the clock is not. */
+export function revisedAt(routine: Pick<Routine, 'updatedAt'>, now: number): number {
+  return Math.max(now, routine.updatedAt + 1)
+}
+
+/** Whether `incoming` was read before the change `held` already shows, so it arrived late. */
+export function isOutdatedRoutine(
+  held: Pick<Routine, 'updatedAt'> | undefined,
+  incoming: Pick<Routine, 'updatedAt'>,
+): boolean {
+  return held !== undefined && incoming.updatedAt < held.updatedAt
+}
+
 /** Ownership filter on the global Routines overview page. */
 export type RoutineOwnershipFilter = 'all' | 'standalone' | 'bot'
 

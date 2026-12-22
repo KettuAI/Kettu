@@ -21,6 +21,8 @@ export interface LogChunk {
 
 export interface RemoteLogState {
   readonly key: string | null
+  /** Bumped when the source is cleared, truncated or replaced: offsets do not carry across it. */
+  readonly generation: number
   /** Strictly contiguous, ordered chunks covering `[startOffset, endOffset)`. */
   readonly chunks: readonly LogChunk[]
   /** Byte offset of the start of the contiguous displayed range (`0` when empty). */
@@ -45,6 +47,7 @@ export interface RemoteLogState {
 
 export const EMPTY_REMOTE_LOG: RemoteLogState = {
   key: null,
+  generation: 0,
   chunks: [],
   startOffset: 0,
   endOffset: 0,
@@ -80,6 +83,11 @@ export type MergeEarlierOutcome =
   | { readonly kind: 'merged'; readonly state: RemoteLogState }
   | { readonly kind: 'gap'; readonly gapStart: number; readonly gapEnd: number }
   | { readonly kind: 'mismatch' }
+
+export interface PausedLogPosition {
+  readonly endOffset: number
+  readonly generation: number
+}
 
 export interface LogMatchRange {
   readonly start: number
@@ -125,6 +133,24 @@ export function shownLogBytes(
 ): number {
   if (state.chunks.length === 0) return 0
   return Math.max(0, state.endOffset - state.startOffset)
+}
+
+/**
+ * Counts the lines written after the position where live tail was paused, whatever history was
+ * loaded or dropped in front of it. Returns `null` when there is new output whose line count cannot
+ * be determined.
+ */
+export function countLinesSincePause(
+  log: LogChunk & { readonly generation: number },
+  paused: PausedLogPosition,
+): number | null {
+  if (log.generation !== paused.generation) return log.text === '' ? 0 : null
+  if (log.endOffset <= paused.endOffset) return 0
+  if (paused.endOffset < log.startOffset) return null
+  const appended = splitChunkAtByteOffset(log, paused.endOffset)?.right
+  if (!appended) return null
+  const lines = appended.split('\n').length
+  return appended.endsWith('\n') ? lines - 1 : lines
 }
 
 /**
@@ -269,6 +295,7 @@ function replaceWithTail(
   activeKey: string,
   res: TaskLogResult,
   preserveHasLoadedEarlier: boolean,
+  sourceReplaced = false,
 ): RemoteLogState {
   const same = cur.key === activeKey
   const hasChunk = res.endOffset > res.startOffset || res.output !== ''
@@ -278,12 +305,13 @@ function replaceWithTail(
   const nextStart = hasChunk ? res.startOffset : 0
   const nextEnd = hasChunk ? res.endOffset : 0
   const nextLogPath = res.logPath ?? (same ? cur.logPath : null)
-  const nextLoadingEarlier = same ? cur.loadingEarlier : false
+  const nextLoadingEarlier = same && !sourceReplaced ? cur.loadingEarlier : false
   const nextHasLoadedEarlier = same && preserveHasLoadedEarlier ? cur.hasLoadedEarlier : false
-  const nextEarlierError = same && res.hasEarlier ? cur.earlierError : null
+  const nextEarlierError = same && !sourceReplaced && res.hasEarlier ? cur.earlierError : null
 
   if (
     same &&
+    !sourceReplaced &&
     cur.error === null &&
     cur.chunks.length === nextChunks.length &&
     (nextChunks.length === 0 ||
@@ -304,6 +332,7 @@ function replaceWithTail(
 
   return {
     key: activeKey,
+    generation: sourceReplaced ? cur.generation + 1 : cur.generation,
     chunks: nextChunks,
     startOffset: nextStart,
     endOffset: nextEnd,
@@ -339,7 +368,7 @@ export function mergeTailSlice(
 
   // Host log cleared, truncated, or replaced with a smaller log.
   if (res.totalBytes === 0 || res.totalBytes < cur.endOffset || res.endOffset < cur.startOffset) {
-    return { state: replaceWithTail(cur, activeKey, res, false), backfillRequest: null }
+    return { state: replaceWithTail(cur, activeKey, res, false, true), backfillRequest: null }
   }
 
   // Degenerate empty slice while the log still exists: keep loaded content intact.
@@ -353,6 +382,16 @@ export function mergeTailSlice(
       state: { ...cur, totalBytes: nextTotal, logPath: nextLogPath, error: null },
       backfillRequest: null,
     }
+  }
+
+  // Same start but different bytes: the log was replaced by one at least as long. A trailing U+FFFD
+  // is a character the previous read cut in half.
+  if (
+    res.startOffset === cur.startOffset &&
+    res.endOffset >= cur.endOffset &&
+    !res.output.startsWith(joinLogChunks(cur.chunks).replace(/\uFFFD+$/, ''))
+  ) {
+    return { state: replaceWithTail(cur, activeKey, res, false, true), backfillRequest: null }
   }
 
   const preserveHistory = cur.hasLoadedEarlier || cur.loadingEarlier || cur.chunks.length > 1
@@ -406,7 +445,7 @@ export function mergeTailSlice(
     const overlap = verifyTailOverlap(cur.chunks, res.startOffset, res.output, unchangedEnd)
     if (!overlap.matched) {
       // Content at the same offsets changed (e.g. rolling ring buffer shifted): reset safely.
-      return { state: replaceWithTail(cur, activeKey, res, false), backfillRequest: null }
+      return { state: replaceWithTail(cur, activeKey, res, false, true), backfillRequest: null }
     }
 
     const nextTotal = Math.max(cur.totalBytes, res.totalBytes)
@@ -510,25 +549,9 @@ export function mergeEarlierSlice(
     return { kind: 'mismatch' }
   }
 
+  // Pages are only requested in front of loaded content, so an empty log was cleared meanwhile.
   if (cur.chunks.length === 0) {
-    const hasChunk = res.endOffset > res.startOffset || res.output !== ''
-    return {
-      kind: 'merged',
-      state: {
-        ...cur,
-        chunks: hasChunk
-          ? [{ startOffset: res.startOffset, endOffset: res.endOffset, text: res.output }]
-          : [],
-        startOffset: hasChunk ? res.startOffset : 0,
-        endOffset: hasChunk ? res.endOffset : 0,
-        totalBytes: Math.max(cur.totalBytes, res.totalBytes),
-        hasEarlier: res.hasEarlier,
-        hasLoadedEarlier: hasChunk ? true : cur.hasLoadedEarlier,
-        logPath: res.logPath ?? cur.logPath,
-        loadingEarlier: keepLoadingEarlier,
-        earlierError: null,
-      },
-    }
+    return { kind: 'mismatch' }
   }
 
   // Gap between the fetched history page and the current displayed start.

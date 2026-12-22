@@ -2535,6 +2535,8 @@ class HostLink {
         this.keptUntil = Date.now() + resumeMs
         this.keptTimer = setTimeout(() => {
           this.keptTimer = null
+          // A timer may fire a moment before `Date.now()` gets there, and nothing would try again.
+          this.keptUntil = 0
           this.expireKept()
         }, resumeMs)
       }

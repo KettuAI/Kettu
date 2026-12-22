@@ -7804,6 +7804,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       return { base, routinesMod, updateCalls, mountPage }
     }
 
+    // Slow, not racing: as the first test here to load the settings pages it transforms them all,
+    // which takes seconds, and many times longer on a runner busy with the rest of the suite.
     it('saveName clears draft on success, preserves draft on failure across remount and allows retry, and cancels cleanly on Escape', async () => {
       const { base, routinesMod, updateCalls, mountPage } = await setupBotRoutineTest()
       const view = mountPage()
@@ -7899,7 +7901,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       } finally {
         remounted.unmount()
       }
-    })
+    }, 60_000)
 
     it('savePrompt deduplicates blur + button click, preserves draft and Save button on failure, and clears on retry success', async () => {
       const { base, routinesMod, updateCalls, mountPage } = await setupBotRoutineTest()
@@ -11620,6 +11622,100 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         subQuestion!.answer({ subSessions: true })
         archiveMod.useArchiveQuestion.setState({ question: null })
         expect(await busyParentFlow).toEqual({ subSessions: true })
+        expect(archiveMod.useArchiveQuestion.getState().checkingIds.size).toBe(0)
+      } finally {
+        archiveMod.resetArchiveConfirmState()
+      }
+    })
+
+    it('guards the whole archived tree and checks sessions that join it before confirming', async () => {
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          terminals: { running: vi.fn().mockResolvedValue(false) },
+        },
+      })
+
+      const { useSessionsStore } = await import('./sessions')
+      const archiveMod = await import('@renderer/features/sidebar/archive-confirm-model')
+      const question = () => archiveMod.useArchiveQuestion.getState().question
+      const answer = (value: { subSessions: boolean }) => {
+        question()!.answer(value)
+        archiveMod.useArchiveQuestion.setState({ question: null })
+      }
+      const join = (id: string, parentId: string, overrides: Partial<SessionSummary> = {}) =>
+        useSessionsStore.setState((s) => ({
+          byId: { ...s.byId, [id]: { ...makeSummary(id, parentId), ...overrides } },
+        }))
+      const running = (sessionId: string): import('@shared/agent-host').RunningWork => ({
+        sessionId,
+        agentId: 'claude-code',
+        title: `Session ${sessionId}`,
+        turn: true,
+        waiting: 0,
+        commands: [],
+        tasks: [],
+        subagents: [],
+        scheduled: 0,
+        unnamed: false,
+      })
+      type Work = { sessions: import('@shared/agent-host').RunningWork[] }
+      let checks: ReturnType<typeof deferred<Work>>[] = []
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method !== 'sessions.runningWork') return Promise.resolve(undefined)
+        const check = deferred<Work>()
+        checks.push(check)
+        return check.promise
+      })
+      const reset = () => {
+        checks = []
+        useSessionsStore.setState({ byId: { 's-p': makeSummary('s-p') } })
+      }
+
+      try {
+        // A grandchild goes with the tree, so it cannot start a check of its own.
+        reset()
+        join('s-c', 's-p')
+        join('s-g', 's-c')
+        const tree = archiveMod.confirmArchive(['s-p'], true)
+        expect(archiveMod.isArchiveChecking(['s-g'])).toBe(true)
+        expect(await archiveMod.confirmArchive(['s-g'])).toBeNull()
+        expect(checks).toHaveLength(1)
+        checks[0]!.resolve({ sessions: [] })
+        expect(await tree).toEqual({ subSessions: true })
+        expect(archiveMod.useArchiveQuestion.getState().checkingIds.size).toBe(0)
+
+        // Archiving the parent alone leaves its sub-sessions free.
+        const alone = archiveMod.confirmArchive(['s-p'], false)
+        expect(archiveMod.isArchiveChecking(['s-c', 's-g'])).toBe(false)
+        checks[1]!.resolve({ sessions: [] })
+        expect(await alone).toEqual({ subSessions: false })
+
+        // A sub-session that joins during the check is checked too, and its work asks.
+        reset()
+        const grown = archiveMod.confirmArchive(['s-p'])
+        join('s-new', 's-p')
+        checks[0]!.resolve({ sessions: [] })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(checks).toHaveLength(2)
+        expect(archiveMod.isArchiveChecking(['s-new'])).toBe(true)
+        checks[1]!.resolve({ sessions: [running('s-new')] })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(question()?.kind).toBe('subSessions')
+
+        // One that joins while the question is open is checked after the answer; a subagent is not.
+        join('s-late', 's-p')
+        answer({ subSessions: true })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(checks).toHaveLength(3)
+        checks[2]!.resolve({ sessions: [running('s-late')] })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(question()?.kind).toBe('subSessions')
+        join('s-agent', 's-p', { origin: 'subagent' })
+        answer({ subSessions: true })
+        expect(await grown).toEqual({ subSessions: true })
+        expect(checks).toHaveLength(3)
         expect(archiveMod.useArchiveQuestion.getState().checkingIds.size).toBe(0)
       } finally {
         archiveMod.resetArchiveConfirmState()
@@ -18705,6 +18801,124 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(requestMock).toHaveBeenCalledWith('remote-stable', 'updates.check', undefined)
       expect(requestMock).not.toHaveBeenCalledWith('remote-stable', 'updates.download', undefined)
       expect(toastMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('opens the restart dialog when Retry follows a failed install of a ready update (#8491)', async () => {
+      installKettuBridge(vi.fn())
+      const { useHostsStore } = await import('./hosts')
+      const { useUpdatesStore } = await import('./updates')
+      const { computeFleetSummary, retryFleetNode, useFleetUpdatesStore } =
+        await import('./fleet-updates')
+      useFleetUpdatesStore.setState({
+        batchActive: false,
+        batchMembers: {},
+        batchSkipped: {},
+        localErrors: {},
+      })
+      useHostsStore.setState({
+        status: {
+          self: { deviceId: 'local-mac', name: 'MacBook', platform: 'darwin', version: '0.1.85' },
+          hosts: [],
+        } as never,
+        sshUpdates: {},
+      })
+      useUpdatesStore.setState({
+        dialogOpen: false,
+        status: makeUpdateStatus({
+          phase: 'failed',
+          state: { kind: 'ready', version: '0.1.86' },
+          outcome: { kind: 'failed', code: 'install_failed', message: 'Not started', at: NOW },
+        }),
+      })
+      expect(computeFleetSummary(NOW).nodes.find((n) => n.isSelf)?.phase).toBe('failed')
+
+      await retryFleetNode(null)
+
+      expect(useUpdatesStore.getState().dialogOpen).toBe(true)
+      expect(useFleetUpdatesStore.getState().batchActive).toBe(false)
+      expect(window.kettu.updates.download).not.toHaveBeenCalled()
+    })
+
+    it('lists no update of a turned-off agent unless it is running, queued or waiting (#6022)', async () => {
+      const { deriveFleetHarnessSummary, fleetHarnessKey } =
+        await import('@shared/fleet-harness-updates')
+      const { collectLocalPendingUpdates } = await import('@shared/open-updates')
+      const key = fleetHarnessKey(null, 'codex')
+      const agent = (overrides: Partial<AgentStatus> = {}): AgentStatus =>
+        ({
+          id: 'codex',
+          harnessId: 'codex',
+          harnessName: 'Codex',
+          isDefault: true,
+          registered: true,
+          disabled: true,
+          hidden: false,
+          state: 'ready',
+          version: '0.30.0',
+          package: null,
+          release: null,
+          update: null,
+          updateSkipped: false,
+          task: null,
+          cli: {
+            command: 'codex',
+            installed: { path: '/bin/codex', version: '0.30.0', variable: null, problem: null },
+            method: 'npm',
+            update: { version: '0.31.0', command: 'npm install -g @openai/codex@latest' },
+          },
+          ...overrides,
+        }) as unknown as AgentStatus
+      const summaryOf = (
+        status: AgentStatus,
+        queue: { waiting?: string[]; queued?: string[]; installing?: string[] } = {},
+      ) =>
+        deriveFleetHarnessSummary({
+          hosts: [
+            {
+              hostId: null,
+              hostName: 'Mac',
+              platform: 'darwin',
+              isSelf: true,
+              online: true,
+              statuses: [status],
+            },
+          ],
+          waiting: [],
+          queued: [],
+          installing: [],
+          batch: [],
+          ...queue,
+        })
+      const manual = {
+        cli: {
+          command: 'codex',
+          installed: { path: '/bin/codex', version: '0.30.0', variable: null, problem: null },
+          method: null,
+          update: null,
+          newerVersion: '0.31.0',
+        },
+      } as unknown as Partial<AgentStatus>
+      const task = (state: 'running' | 'failed') =>
+        ({
+          task: { kind: 'update', state, command: 'npm', method: 'npm', progress: [], error: null },
+        }) as unknown as Partial<AgentStatus>
+
+      for (const off of [agent(), agent(manual), agent(task('failed'))]) {
+        const summary = summaryOf(off)
+        expect(summary.items).toEqual([])
+        expect(summary.triggerableItems).toEqual([])
+        expect(summary.counts).toMatchObject({ total: 0, triggerable: 0, manual: 0, failed: 0 })
+        expect(
+          collectLocalPendingUpdates({ status: null, statuses: [off] } as never).activeHarnessIds,
+        ).toEqual([])
+      }
+      expect(summaryOf(agent({ disabled: false })).counts.triggerable).toBe(1)
+      expect(summaryOf(agent({ ...manual, disabled: false })).counts.manual).toBe(1)
+
+      expect(summaryOf(agent(task('running'))).items[0]?.phase).toBe('installing')
+      expect(summaryOf(agent(), { installing: [key] }).items[0]?.phase).toBe('installing')
+      expect(summaryOf(agent(), { queued: [key] }).items[0]?.phase).toBe('queued')
+      expect(summaryOf(agent(), { waiting: [key] }).items[0]?.phase).toBe('waiting')
     })
 
     it('shows a beta remote host as updatable to 0.1.86-beta and triggers remote download cleanly', async () => {
@@ -29842,6 +30056,257 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const afterOrder = useThreadsStore.getState().replicas[session.id]?.state?.order ?? []
       expect(afterOrder.at(-1)).toMatch(/^sending-/)
       cancelSending()
+    })
+  })
+
+  describe('session browser tabs stale answers (#8721)', () => {
+    it.each(['archive', 'reconnect'] as const)(
+      'ignores an answer that arrives after an %s cleared the cache',
+      async (cause) => {
+        const mod = await import('./session-browser-tabs')
+        const answers: ((result: unknown) => void)[] = []
+        hostMock.mockImplementation(() => new Promise((resolve) => answers.push(resolve)))
+        const tab = { id: 't1', url: 'https://old.example/', title: 'Old' }
+
+        const stale = mod.loadSessionBrowserTabs('s')
+        if (cause === 'archive') mod.forgetSessionBrowserTabs('s')
+        else mod.hostBrowserTabsOpened(null)
+        answers[0]!({ tabs: [tab] })
+        await stale
+        expect(mod.useSessionBrowserTabsStore.getState().bySession).toEqual({})
+
+        // The session is still unsynced, so the next read asks the host again.
+        mod.ensureSessionBrowserTabs('s')
+        expect(hostMock).toHaveBeenCalledTimes(2)
+      },
+    )
+
+    it('does not mark a reconnected host unsupported by an answer of the old connection', async () => {
+      const mod = await import('./session-browser-tabs')
+      let reject: (error: unknown) => void = () => {}
+      hostMock.mockImplementationOnce(() => new Promise((_, fail) => (reject = fail)))
+      const stale = mod.loadSessionBrowserTabs('s')
+      mod.hostBrowserTabsOpened(null)
+      reject({ code: 'unknown_method' })
+      await stale
+      hostMock.mockResolvedValue({ tabs: [] })
+      mod.ensureSessionBrowserTabs('s')
+      expect(hostMock).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  describe('saved browser pages restore (#8723, #8724, #8728)', () => {
+    const PAGES_KEY = 'browser-pages:v1'
+    const A = 'https://a.example/'
+    const B = 'https://b.example/'
+
+    /** The store over a fake main that keeps one session's tabs and reports each change. */
+    async function setup() {
+      localStorage.setItem(
+        PAGES_KEY,
+        JSON.stringify({
+          s: {
+            pages: [
+              { id: 't1', url: A },
+              { id: 't2', url: B },
+            ],
+            selected: 1,
+          },
+        }),
+      )
+      // An import an earlier test left running may load the store before the pages are saved, or
+      // mark this run as loaded: start from a fresh store that always takes this for a first load.
+      vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: () => {} })
+      vi.resetModules()
+      const tabs: { id: string; url: string }[] = []
+      let selected: string | null = null
+      let report: (state: unknown) => void = () => {}
+      const emit = (): void =>
+        report({ sessionId: 's', tabs: [...tabs], selected, agentTab: null, url: null })
+      const add = (url: string): string => {
+        const id = `t${tabs.length + 1}`
+        tabs.push({ id, url })
+        selected ??= id
+        emit()
+        return id
+      }
+      const select = (id: string): void => {
+        selected = id
+        emit()
+      }
+      const restoreTab = vi.fn(async (_id: string, url: string): Promise<string | null> => add(url))
+      const listen = (): void => {}
+      Object.assign(window, { addEventListener: listen })
+      Object.assign(window.kettu, {
+        browser: {
+          restoreTab,
+          setActiveSession: listen,
+          selectTab: vi.fn(async (_id: string, tab: string) => select(tab)),
+          setSessions: listen,
+          onState: (callback: typeof report) => (report = callback),
+          onExternalState: listen,
+          onExternalNotice: listen,
+          onAnnotated: listen,
+          onConsoleErrors: listen,
+          onOpened: listen,
+        },
+      })
+      const browser = await import('./browser')
+      const view = await import('./view')
+      browser.initBrowser()
+      return {
+        ...browser,
+        view,
+        restoreTab,
+        tabs,
+        add,
+        select,
+        selected: () => selected,
+        saved: () =>
+          (
+            JSON.parse(localStorage.getItem(PAGES_KEY) ?? '{}') as Record<
+              string,
+              { pages: { url: string }[]; selected: number }
+            >
+          ).s,
+      }
+    }
+
+    it('keeps the pages it could not open and opens only them on the next try', async () => {
+      const { restorePages, restoreTab, tabs, add, selected, saved } = await setup()
+      restoreTab.mockImplementationOnce(async (_, url) => add(url)).mockResolvedValueOnce(null)
+      await restorePages('s')
+      expect(tabs.map((tab) => tab.url)).toEqual([A])
+      expect(saved()?.pages.map((page) => page.url)).toEqual([A, B])
+      expect(saved()?.selected).toBe(1)
+
+      await restorePages('s')
+      expect(restoreTab.mock.calls.map(([, url]) => url)).toEqual([A, B, B])
+      expect(tabs.map((tab) => tab.url)).toEqual([A, B])
+      expect(selected()).toBe('t2')
+      expect(saved()).toEqual({ pages: tabs, selected: 1 })
+
+      await restorePages('s')
+      expect(restoreTab).toHaveBeenCalledTimes(3)
+    })
+
+    it('leaves the tab and the panel the user chose meanwhile', async () => {
+      const { restorePages, restoreTab, view, add, select, selected } = await setup()
+      view.toggleSidePane('s', 'files', true)
+      restoreTab.mockImplementationOnce(async (_, url) => {
+        const id = add(url)
+        select(add('https://user.example/'))
+        view.toggleSidePane('s', 'terminal', true)
+        return id
+      })
+      await restorePages('s')
+      expect(selected()).toBe('t2')
+      expect(view.useViewStore.getState().sidePane.s).toBe('terminal')
+    })
+  })
+
+  describe('project group and move races across hosts (#8768, #8769, #8770)', () => {
+    const REMOTE = '0123456789abcdef0123456789abcdef'
+    const remotePath = (name: string): string => `kettu-host:${REMOTE}:/${name}`
+    const makeProject = (path: string, groupId?: string): Project => ({
+      path,
+      name: path,
+      missing: false,
+      lastOpenedAt: 1,
+      pinnedAt: null,
+      archivedAt: null,
+      ...(groupId === undefined ? {} : { groupId }),
+    })
+    const group = (id: string, order: number, name = id) => ({ id, name, order })
+
+    it('restores only the group a failed delete took away', async () => {
+      const { useProjectsStore } = await import('./projects')
+      useProjectsStore.setState({
+        projects: [makeProject('/a', 'a'), makeProject('/b'), makeProject(remotePath('c'))],
+        projectGroups: { '': [group('a', 0), group('b', 1)], [REMOTE]: [] },
+      })
+      const reply = deferred<void>()
+      hostAtMock.mockReturnValueOnce(reply.promise)
+      const deleting = useProjectsStore.getState().deleteGroup(null, 'a')
+      expect(useProjectsStore.getState().projects[0]?.groupId).toBeUndefined()
+
+      const store = useProjectsStore.getState()
+      store.setAll([makeProject(remotePath('c')), makeProject(remotePath('d'))], REMOTE)
+      store.setProjectGroups(REMOTE, [group('r', 0)])
+      reply.reject(new Error('offline'))
+      await expect(deleting).rejects.toThrow('offline')
+
+      const state = useProjectsStore.getState()
+      expect(state.projects.map((p) => [p.path, p.groupId])).toEqual([
+        ['/a', 'a'],
+        ['/b', undefined],
+        [remotePath('c'), undefined],
+        [remotePath('d'), undefined],
+      ])
+      expect(state.projectGroups).toEqual({
+        '': [group('a', 0), group('b', 1)],
+        [REMOTE]: [group('r', 0)],
+      })
+    })
+
+    it('keeps groups that changed while a reorder was being saved', async () => {
+      const { useProjectsStore } = await import('./projects')
+      useProjectsStore.setState({ projectGroups: { '': [group('a', 0), group('b', 1)] } })
+      const reply = deferred<unknown>()
+      hostAtMock.mockReturnValueOnce(reply.promise)
+      const reordering = useProjectsStore.getState().reorderGroups(null, ['b', 'a'])
+
+      const current = [group('b', 0, 'renamed'), group('a', 1), group('c', 2)]
+      useProjectsStore.getState().setProjectGroups(null, current)
+      reply.resolve([group('b', 0), group('a', 1)])
+      await reordering
+
+      expect(useProjectsStore.getState().projectGroups['']).toEqual(current)
+    })
+
+    it('rereads a host after its failed move even when another host changed', async () => {
+      const { useProjectsStore } = await import('./projects')
+      useProjectsStore.setState({
+        projects: [makeProject('/a'), makeProject('/b'), makeProject(remotePath('c'))],
+      })
+      const reply = deferred<void>()
+      hostMock.mockReturnValueOnce(reply.promise)
+      hostAtMock.mockResolvedValueOnce([makeProject('/a'), makeProject('/b')])
+      const moving = useProjectsStore.getState().move('/b', '/a')
+
+      useProjectsStore
+        .getState()
+        .setAll([makeProject(remotePath('c')), makeProject(remotePath('d'))], REMOTE)
+      reply.reject(new Error('offline'))
+      await expect(moving).rejects.toThrow('offline')
+      await flushMicrotasks()
+
+      expect(hostAtMock).toHaveBeenCalledWith(null, 'projects.list', undefined)
+      expect(useProjectsStore.getState().projects.map((p) => p.path)).toEqual([
+        '/a',
+        '/b',
+        remotePath('c'),
+        remotePath('d'),
+      ])
+    })
+
+    it('leaves a later move on the same host alone when an earlier one fails', async () => {
+      const { useProjectsStore } = await import('./projects')
+      useProjectsStore.setState({
+        projects: [makeProject('/a'), makeProject('/b'), makeProject('/c')],
+      })
+      const first = deferred<void>()
+      const second = deferred<void>()
+      hostMock.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+      const failing = useProjectsStore.getState().move('/b', '/a')
+      const later = useProjectsStore.getState().move('/c', '/a')
+      first.reject(new Error('offline'))
+      await expect(failing).rejects.toThrow('offline')
+      second.resolve()
+      await later
+
+      expect(hostAtMock).not.toHaveBeenCalled()
+      expect(useProjectsStore.getState().projects.map((p) => p.path)).toEqual(['/b', '/c', '/a'])
     })
   })
 })

@@ -667,6 +667,8 @@ process.stdin.on('end', () => process.exit(0));
       { host: '127.0.0.1', port: 43210 },
       new AbortController().signal,
     )
+    // Closing kills the process after a moment, which may be before a slow one wrote its line.
+    await vi.waitFor(() => expect(readInvocations()).toHaveLength(4), { timeout: 5_000 })
     transport.close()
 
     // 4. WslKeepalive (systemd) -> --exec /bin/sleep infinity (no shell `exec` builtin)

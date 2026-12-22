@@ -252,6 +252,7 @@ describe('ThemeStore per-theme tweaks', () => {
           env.store.isSafeMode(),
           env.store.tweakedIds(),
         ),
+      isPreviewAsset: (id: string, asset: string) => env.store.isPreviewAsset(id, asset),
       resolveAssetPath: (id: string, asset: string) => env.store.resolvePackageAssetPath(id, asset),
     }
 

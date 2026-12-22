@@ -2,7 +2,7 @@
 // and per-host serialized / cross-host parallel idle-aware queue orchestration.
 
 import type { AgentStatus, AgentTask } from './agent-host'
-import { updateOffer, type AgentUpdateOffer } from './agent-update-offer'
+import { listsUpdate, updateOffer, type AgentUpdateOffer } from './agent-update-offer'
 import { browserExtensionDismissId } from './browser-extension-updates'
 import type { Platform } from './platform'
 import { harnessOf, isDefaultAgent, type AgentId, type HarnessId } from './thread'
@@ -577,6 +577,11 @@ export function deriveFleetHarnessSummary(input: FleetHarnessSummaryInput): Flee
     for (const status of defaultById.values()) {
       const key = fleetHarnessKey(host.hostId, status.id)
       const batchEntry = batchByKey.get(key) ?? null
+      const requested = installingSet.has(key) || waitingSet.has(key) || queuedSet.has(key)
+      if (!listsUpdate(status, requested)) {
+        handledKeys.add(key)
+        continue
+      }
       const offer = updateOffer(status)
       const manualNewer = !offer ? (status.cli?.newerVersion ?? null) : null
       const task = status.task

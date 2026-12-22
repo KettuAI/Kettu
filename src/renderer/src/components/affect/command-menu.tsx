@@ -794,8 +794,12 @@ const css = /* css */ `
   -webkit-font-smoothing: antialiased;
 }
 .ui-cmc *, .ui-cmc *::before, .ui-cmc *::after { box-sizing: border-box; }
+/* Kettu: the element resets sit in the base layer, under Tailwind's utilities, since the empty state
+   and the alerts hold buttons of Kettu's own. */
+@layer base {
 :where(.ui-cmc) button { margin: 0; padding: 0; border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
 :where(.ui-cmc) svg { display: block; flex: none; }
+}
 
 /* One white panel: search, results and the last row – the edge is a shadow, not a border */
 .ui-cmc__card { overflow: hidden; border-radius: 12px; background: var(--ui-cmc-card); box-shadow: var(--ui-cmc-shadow); }

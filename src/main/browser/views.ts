@@ -894,6 +894,23 @@ export class BrowserViews {
     return tab.id
   }
 
+  /**
+   * Opens a page an earlier run left in a new tab at the end of the strip. It is selected only when
+   * the browser has no other tab, so restoring never moves the user off the page they are on.
+   */
+  restoreTab(sessionId: string, url: string): string | null {
+    if (!isHttp(url)) throw new Error('A browser page opens an http or https address only')
+    if (!this.hasWindow()) return null
+    const browser = this.browser(sessionId)
+    if (browser.strip.size >= MAX_SESSION_TABS) return null
+    const tab = this.addTab(browser, { select: false, agent: false })
+    this.syncThrottling(browser)
+    this.present(browser)
+    this.open(tab, url)
+    this.syncOverlay()
+    return tab.id
+  }
+
   /** The user picked a tab: the pane shows it, and the agent keeps its own. */
   selectTab(sessionId: string, tabId: string): void {
     const browser = this.browsers.get(sessionId)

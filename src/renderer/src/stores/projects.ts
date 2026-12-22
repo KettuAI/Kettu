@@ -404,6 +404,9 @@ export function pinnedSessionOrder(
   return noProjects[noProjectKey(null)]?.pinnedSessionOrder
 }
 
+/** Each host's latest project move by `noProjectKey`; an earlier one's failure leaves it alone. */
+const latestMoves = new Map<string, number>()
+
 export const useProjectsStore = create<ProjectsStore>()((set) => ({
   projects: [],
   noProjects: {},
@@ -537,6 +540,10 @@ export const useProjectsStore = create<ProjectsStore>()((set) => ({
     pruneRemotePinnedOrder(path)
   },
   async move(path, before, groupId) {
+    const hostId = hostOfPath(path)
+    const key = noProjectKey(hostId)
+    const request = (latestMoves.get(key) ?? 0) + 1
+    latestMoves.set(key, request)
     const moved = withProjectMoved(useProjectsStore.getState().projects, path, before, groupId)
     set({ projects: moved })
     try {
@@ -546,11 +553,13 @@ export const useProjectsStore = create<ProjectsStore>()((set) => ({
         ...(groupId !== undefined ? { groupId } : {}),
       })
     } catch (error) {
-      // Its host's list comes again unless another change already replaced this one.
-      if (useProjectsStore.getState().projects === moved) {
-        const hostId = hostOfPath(path)
+      // Its host's list comes again unless a later move on the same host replaced this one.
+      if (latestMoves.get(key) === request) {
         void hostAt(hostId, 'projects.list', undefined)
-          .then((projects) => useProjectsStore.getState().setAll(projects, hostId))
+          .then((projects) => {
+            if (latestMoves.get(key) !== request) return
+            useProjectsStore.getState().setAll(projects, hostId)
+          })
           .catch(() => {})
       }
       throw error
@@ -598,8 +607,19 @@ export const useProjectsStore = create<ProjectsStore>()((set) => ({
     try {
       await hostAt(hostId, 'projects.deleteGroup', { id })
     } catch (error) {
-      if (useProjectsStore.getState().projectGroups === nextGroups) {
-        set({ projects: prevState.projects, projectGroups: prevState.projectGroups })
+      // Only what this request took away comes back; other hosts and newer changes stay.
+      if (useProjectsStore.getState().projectGroups[key] === dissolved.groups) {
+        const members = new Set(
+          hostProjects.filter((project) => project.groupId === id).map((project) => project.path),
+        )
+        set((state) => ({
+          projects: state.projects.map((project) =>
+            members.has(project.path) && project.groupId === undefined
+              ? { ...project, groupId: id }
+              : project,
+          ),
+        }))
+        useProjectsStore.getState().setProjectGroups(hostId, prevState.projectGroups[key])
       }
       throw error
     }
@@ -609,16 +629,16 @@ export const useProjectsStore = create<ProjectsStore>()((set) => ({
     const prevGroups = useProjectsStore.getState().projectGroups
     const current = prevGroups[key] ?? []
     const reordered = normalizeReorderedGroups(current, ids)
-    const optimistic = { ...prevGroups, [key]: reordered }
-    set({ projectGroups: optimistic })
+    set({ projectGroups: { ...prevGroups, [key]: reordered } })
     try {
       const saved = await hostAt(hostId, 'projects.reorderGroups', { ids: [...ids] })
-      set((state) => ({
-        projectGroups: { ...state.projectGroups, [key]: saved },
-      }))
+      // Groups that changed meanwhile are newer than this reply, and the host sends its own list.
+      if (useProjectsStore.getState().projectGroups[key] === reordered) {
+        useProjectsStore.getState().setProjectGroups(hostId, saved)
+      }
     } catch (error) {
-      if (useProjectsStore.getState().projectGroups === optimistic) {
-        set({ projectGroups: prevGroups })
+      if (useProjectsStore.getState().projectGroups[key] === reordered) {
+        useProjectsStore.getState().setProjectGroups(hostId, prevGroups[key])
       }
       throw error
     }

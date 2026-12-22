@@ -39,6 +39,7 @@ import {
   type ThemePackageResult,
 } from '@shared/theme-package'
 import {
+  isThemePreviewAsset,
   isThemeTweakAssetPath,
   themeAssetMimeType,
   THEME_TWEAK_ASSET_PREFIX,
@@ -1920,6 +1921,11 @@ export class ThemeStore {
   /** Looks up a validated installed theme (user or plugin) by id. */
   themeById(id: string): InstalledTheme | null {
     return this.shown(id) ?? null
+  }
+
+  /** Whether installed theme `id` names `assetPath` as a preview image; never in safe mode. */
+  isPreviewAsset(id: string, assetPath: string): boolean {
+    return !this.isSafeMode() && isThemePreviewAsset(this.shown(id)?.theme, assetPath)
   }
 
   /** Theme ids that currently have user tweaks stored (may include built-in `kettu`). */

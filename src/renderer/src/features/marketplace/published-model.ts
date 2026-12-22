@@ -28,7 +28,7 @@ import { homeShort } from './model'
 import type { ItemKind } from './rows'
 import { communitySubject, type TileSubject } from './tile-art'
 
-export { KETTU_ITEM, publishedIdOf, publishedItem } from './published-keys'
+export { publishedIdOf, publishedItem } from './published-keys'
 
 export const VISIBILITY_ICON: Record<ListingVisibility, IconSvgElement> = {
   public: Globe02Icon,

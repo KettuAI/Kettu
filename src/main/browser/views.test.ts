@@ -2240,4 +2240,20 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     expect(trayWindow.childViews.size).toBe(0)
     expect(markedPanelWindow.childViews.size).toBe(0)
   })
+
+  it('restores a page in a tab of its own while another tab is selected (#8724)', async () => {
+    const { views, states } = await setup(new FakeBrowserWindow())
+    const sessionId = 'sess-restore-8724'
+    const other = views.newTab(sessionId)!
+    views.navigate(sessionId, 'https://user.example.com/')
+    const restored = views.restoreTab(sessionId, 'https://saved.example.com/')
+
+    const state = states.at(-1)!
+    expect(state.selected).toBe(other)
+    expect(state.tabs.map((tab) => [tab.id, tab.url])).toEqual([
+      [other, 'https://user.example.com/'],
+      [restored, 'https://saved.example.com/'],
+    ])
+    expect(() => views.restoreTab(sessionId, 'file:///etc/hosts')).toThrow()
+  })
 })
