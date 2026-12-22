@@ -1174,7 +1174,12 @@
       "hideFile": "Hide file changes",
       "unreadable": "The new version can’t be read. Check for updates again to fetch it.",
       "waitingToast": "{{name}} {{version}} is ready to compare. It runs only after you approve it.",
-      "approvedToast": "Approved the new version of {{name}}"
+      "approvedToast": "Approved the new version of {{name}}",
+      "replacesEdits": "You edited this workflow. Approving replaces your changes.",
+      "mayReplaceEdits": "If you edited this workflow, approving replaces your changes.",
+      "copyKept": "Your version was kept as a copy first.",
+      "undoneToast": "Your version of {{name}} is back",
+      "undoFailed": "Couldn’t undo: {{error}}"
     }
   },
   "community": {

@@ -105,17 +105,50 @@ export async function reviewWorkflowVersion(
   return 'needs-review'
 }
 
-/** Approves the new version the user compared, by the hash they were shown; it runs from then on. */
+/**
+ * Approves the new version the user compared, by the hash they were shown; it runs from then on.
+ * Undo puts the user's own version back when the approval replaced one.
+ */
 export async function approveWorkflowVersion(
   scope: HostScope,
   entry: WireWorkflowEntry,
   hash: string,
   name: string,
 ): Promise<void> {
-  await scope.request('workflows.approve', { workflowId: entry.id, hash })
+  const { replacedCopy } = await scope.request('workflows.approve', { workflowId: entry.id, hash })
   await retryWorkflows(scope)
   void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
-  toast(tm('workflow.version.approvedToast', { name }), undefined, { tone: 'success' })
+  toast(
+    tm('workflow.version.approvedToast', { name }),
+    replacedCopy !== undefined
+      ? {
+          label: tm('redesign.toast.undo'),
+          onClick: () => void undoWorkflowVersion(scope, entry.id, replacedCopy, name),
+        }
+      : undefined,
+    {
+      tone: 'success',
+      ...(replacedCopy !== undefined && { description: tm('workflow.version.copyKept') }),
+    },
+  )
+}
+
+async function undoWorkflowVersion(
+  scope: HostScope,
+  workflowId: string,
+  copyId: string,
+  name: string,
+): Promise<void> {
+  try {
+    await scope.request('workflows.undoApprove', { workflowId, copyId })
+    toast(tm('workflow.version.undoneToast', { name }), undefined, { tone: 'success' })
+  } catch (error) {
+    toast(tm('workflow.version.undoFailed', { error: errorMessage(error) }), undefined, {
+      tone: 'warning',
+    })
+  }
+  await retryWorkflows(scope)
+  void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
 }
 
 /**
