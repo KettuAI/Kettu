@@ -510,7 +510,7 @@ function CanvasInner({
               aria-label={t('flow.fit')}
               title={t('flow.fit')}
               onClick={fit}
-              className="h-6.5 min-w-10 rounded-md px-1 text-[11px] font-medium text-secondary tabular-nums hover:bg-hover hover:text-primary"
+              className="h-6.5 min-w-10 rounded-md px-1 text-[calc(11px*var(--ui-scale))] font-medium text-secondary tabular-nums hover:bg-hover hover:text-primary"
             >
               {zoomPct}%
             </button>
@@ -683,7 +683,7 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
       <div className="flex items-center gap-1.5">
         <span
           className={cn(
-            'inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[10.5px] font-semibold tabular-nums',
+            'inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[calc(10.5px*var(--ui-scale))] font-semibold tabular-nums',
             selected ? 'bg-(--control-on-tint) text-(--control-on)' : 'bg-subtle text-secondary',
           )}
         >
@@ -694,7 +694,7 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
         </span>
         <span
           className={cn(
-            'shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium',
+            'shrink-0 rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium',
             step.mode === 'input' || step.mode === 'review'
               ? 'bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] text-(--attention)'
               : step.mode === 'collab'
@@ -738,9 +738,9 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
         )}
       </div>
 
-      <div className="flex flex-wrap items-center gap-1 pl-6 text-[10.5px]">
+      <div className="flex flex-wrap items-center gap-1 pl-6 text-[calc(10.5px*var(--ui-scale))]">
         {step.mode !== 'input' && (
-          <span className="rounded bg-subtle px-1.5 py-0.5 text-[10px] font-medium text-secondary">
+          <span className="rounded bg-subtle px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-secondary">
             {t(outputBadgeKey(step.output))}
           </span>
         )}
@@ -773,7 +773,7 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
           </span>
         )}
         {step.reviewOf.length > 0 && (
-          <span className="rounded bg-[color-mix(in_srgb,var(--agent-violet)_11%,transparent)] px-1.5 py-0.5 text-[10px] font-medium text-(--agent-violet)">
+          <span className="rounded bg-[color-mix(in_srgb,var(--agent-violet)_11%,transparent)] px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-(--agent-violet)">
             {t('editor.badgeCrossReview')}
           </span>
         )}
@@ -799,7 +799,7 @@ const EditorEndNode = memo(function EditorEndNode({ data }: NodeProps) {
       ) : (
         <span className="size-2 rounded-[2px] bg-tertiary" />
       )}
-      <span className="pointer-events-none absolute top-[calc(100%+4px)] text-[10.5px] font-medium whitespace-nowrap text-tertiary">
+      <span className="pointer-events-none absolute top-[calc(100%+4px)] text-[calc(10.5px*var(--ui-scale))] font-medium whitespace-nowrap text-tertiary">
         {end === 'done' ? t('flow.end.done') : t('flow.end.dropped')}
       </span>
     </div>
@@ -840,7 +840,7 @@ const EditorFlowEdge = memo(function EditorFlowEdge({ data }: EdgeProps) {
           <span
             style={{ transform: `translate(${lx}px, ${ly}px) translate(-50%, -50%)` }}
             className={cn(
-              'pointer-events-none absolute rounded-full px-2 py-0.5 text-[10px] font-medium whitespace-nowrap shadow-(--thread-card-shadow)',
+              'pointer-events-none absolute rounded-full px-2 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium whitespace-nowrap shadow-(--thread-card-shadow)',
               back ? 'bg-(--warning-tint) text-warning' : 'bg-surface text-secondary',
             )}
           >

@@ -618,6 +618,11 @@
       "description": "Cast a subtle blue-to-violet depth glow along the bottom of the model picker at higher effort levels.",
       "keywords": "effort ambient glow bottom light model picker blue violet"
     },
+    "uiSize": {
+      "name": "Interface text size",
+      "description": "The sidebar, title bar, Settings, menus, dialogs, tips and buttons. Replies, code and the terminal have sizes of their own.",
+      "keywords": "font text size interface ui bigger smaller sidebar menu button settings px"
+    },
     "textSize": {
       "name": "Text size",
       "description": "Thread messages and the composer.",
@@ -788,9 +793,9 @@
       "text": "Text"
     },
     "zoom": {
-      "name": "Zoom",
+      "name": "Window zoom",
       "description": "How large the whole window draws. {{zoomIn}} and {{zoomOut}} work anywhere; over a conversation, scrolling with {{mod}} held works too.",
-      "keywords": "zoom scale size bigger smaller",
+      "keywords": "zoom scale size bigger smaller interface window",
       "zoomIn": "Zoom in",
       "zoomOut": "Zoom out",
       "reset": "Reset"
@@ -2287,6 +2292,12 @@
       },
       "cacheNote": "Neither waits past a session’s prompt cache, after which its next turn writes the cache again anyway.",
       "never": "Idle sessions keep their agent. Archiving, deleting, switching agent and quitting Kettu still end it.",
+      "compact": {
+        "name": "Compact context while idle",
+        "description": "Compacts an idle session once, shortly before its prompt cache expires, when at least half of its context is in use. It uses some of your quota, and early details become a summary. The full record stays viewable.",
+        "support": "Works with Claude Code. Other agents do not report how long their cache lasts, so they are not supported. Google Antigravity keeps its own automatic compaction as its context fills up, with this on or off.",
+        "keywords": "idle compact context summary prompt cache quota Claude Code"
+      },
       "minutes_one": "{{count}} minute",
       "minutes_other": "{{count}} minutes",
       "hours_one": "{{count}} hour",
@@ -5183,7 +5194,8 @@
       "agentProxy": "This agent’s network traffic will be routed using this proxy setting.",
       "browserProxy": "Kettu’s built-in browser traffic will be routed using this proxy setting.",
       "source": "Changes where Kettu downloads its updates from.",
-      "startedLimits": "Agents will be able to start more sessions and use more of your plan."
+      "startedLimits": "Agents will be able to start more sessions and use more of your plan.",
+      "idleCompact": "Kettu will compact idle sessions on its own, which uses some of your quota and turns early details into a summary."
     }
   },
   "fonts": {
@@ -5770,6 +5782,7 @@
         "refresh": "Refresh balance",
         "refreshKeyQuota": "Refresh key quota",
         "readAt": "Read {{ago}}",
+        "stale": "Read {{ago}}, refresh failed",
         "justNow": "Read just now",
         "notRead": "Not read yet",
         "recharge": "Recharge balance",
@@ -6323,6 +6336,7 @@
         "description": "Concurrent edits to text items keep both copies and never overwrite silently. An automatic local snapshot is created before applying remote updates.",
         "noConflicts": "No concurrent text conflicts need attention.",
         "badgeCommand": "Slash command conflict",
+        "badgeSetting": "Setting conflict",
         "badgeWorkflow": "Workflow conflict",
         "occurredAt": "Detected {{age}}",
         "localVersion": "This computer ({{device}})",

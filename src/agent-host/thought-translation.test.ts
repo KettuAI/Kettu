@@ -9,6 +9,7 @@ import type { HiddenRuntime } from './reports'
 import {
   resolveThoughtTranslationTarget,
   runThoughtTranslationWithFallback,
+  translationFailureLog,
 } from './thought-translation'
 
 const AGENT_NAMES: Record<string, string> = {
@@ -360,5 +361,46 @@ describe('runThoughtTranslationWithFallback', () => {
     expect(error).toBeInstanceOf(HiddenLightExecutionError)
     expect((error as HiddenLightExecutionError).agentId).toBe('codex')
     expect((error as HiddenLightExecutionError).cause).toBe(boom)
+  })
+})
+
+describe('translationFailureLog', () => {
+  const text = 'Drafts the unannounced Lighthouse launch plan.\nThen it mails the board.'
+  const line = (error: unknown): string =>
+    translationFailureLog(error, { what: 'a listing', text, activeAgentId: 'codex', agentName })
+
+  it('names why no agent could translate', () => {
+    expect(line(new HiddenLightTargetError('no-agent'))).toBe(
+      'could not translate a listing: no-agent',
+    )
+    expect(
+      line(
+        new HiddenLightTargetError('pinned-unavailable', {
+          agentId: 'claude-code',
+          skippedAgents: ['pi'],
+          cause: new Error('spawn claude ENOENT'),
+        }),
+      ),
+    ).toBe(
+      'could not translate a listing: pinned-unavailable; chosen agent Claude Code; ' +
+        'cannot run hidden sessions: Pi; spawn claude ENOENT',
+    )
+  })
+
+  it('keeps the reason a run failed', () => {
+    expect(line(new HiddenLightExecutionError('pi', new Error('upstream 503')))).toBe(
+      'Pi: could not translate a listing: upstream 503',
+    )
+    expect(line({ code: 'x' })).not.toContain('undefined')
+  })
+
+  it('leaves out keys and a reason that quotes the text', () => {
+    const key = `sk-${'a1b2c3d4'.repeat(4)}`
+    expect(line(new Error(`401 for ${key}`))).not.toContain(key)
+    const quoted = line(new Error(`Bad request: {"prompt":"Drafts the unannounced Lighth"}`))
+    expect(quoted).toContain('Codex: could not translate a listing')
+    expect(quoted).not.toContain('Lighth')
+    const long = line(new Error(`boom ${'z'.repeat(5_000)}`))
+    expect(long.length).toBeLessThan(300)
   })
 })

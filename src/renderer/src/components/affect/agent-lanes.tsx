@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useUiScale } from "@renderer/lib/ui-scale";
 
 /*
  * Agent Lanes – where every agent is right now, as a live timeline, in a single self-contained file.
@@ -127,7 +128,7 @@ const initials = (name: string) =>
     .toUpperCase();
 /** Tick steps in minutes – the axis gets at most six labels, so they never run into each other */
 const STEPS = [1, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440];
-const ROW = 48;
+const BASE_ROW = 48;
 /** How long the lanes take to morph when agents come and go */
 const MORPH = 420;
 
@@ -168,6 +169,7 @@ export function AgentLanes({
     ...ownLabels,
     state: { ...defaultLabels.state, ...ownLabels?.state },
   };
+  const ROW = BASE_ROW * useUiScale();
   const uid = useId();
   const [tick, setTick] = useState(() => Date.now());
   /** The block whose decision or tooltip is open */
@@ -560,17 +562,17 @@ const css = /* css */ `
   /* Strokes are shadows: a 0.5px hairline plus a soft lift */
   --ui-alc-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.06), 0 1px 1px -1px rgba(0, 0, 0, 0.1), 0 1px 2px 0 rgba(0, 0, 0, 0.05);
   --ui-alc-pop: var(--aui-shadow-popover, 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 12px 28px -10px rgba(0, 0, 0, 0.18), 0 1px 2px rgba(0, 0, 0, 0.05));
-  --ui-alc-row: ${ROW}px;
-  --ui-alc-col: 168px;
+  --ui-alc-row: calc(${BASE_ROW}px * var(--ui-scale));
+  --ui-alc-col: calc(168px * var(--ui-scale));
   position: relative;
   box-sizing: border-box;
   width: 100%;
-  max-width: 760px;
+  max-width: calc(760px * var(--ui-scale));
   container-type: inline-size;
   font-family: var(--aui-font, "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-scale));
   font-weight: 400;
-  line-height: 20px;
+  line-height: calc(20px * var(--ui-scale));
   color: var(--ui-alc-text);
   text-align: left;
   -webkit-font-smoothing: antialiased;
@@ -589,35 +591,35 @@ const css = /* css */ `
 .ui-alc__bar { display: flex; flex: none; align-items: center; gap: 10px; min-width: 0; padding: 14px 16px; border-bottom: 0.5px solid var(--ui-alc-line); }
 .ui-alc__spark { display: grid; flex: none; place-items: center; width: 16px; color: rgba(0, 96, 226, 0.765); }
 .ui-alc__title { font-weight: 500; color: var(--ui-alc-strong); white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.ui-alc__summary { display: flex; flex: 1; gap: 12px; min-width: 0; overflow: hidden; font-size: 12px; line-height: 16px; color: var(--ui-alc-muted); white-space: nowrap; }
+.ui-alc__summary { display: flex; flex: 1; gap: 12px; min-width: 0; overflow: hidden; font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-alc-muted); white-space: nowrap; }
 .ui-alc__summary span { display: inline-flex; align-items: center; gap: 6px; }
 .ui-alc__summary span::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--ui-alc-run-fg); }
 .ui-alc__summary [data-kind="needs"] { color: var(--ui-alc-warn-fg); }
 .ui-alc__summary [data-kind="needs"]::before { background: var(--ui-alc-warn-fg); animation: ui-alc-pulse 1600ms ease-in-out infinite; }
 .ui-alc__summary [data-kind="done"]::before { background: #2e9d5b; }
-.ui-alc__window { flex: none; padding: 2px 8px; border-radius: calc(var(--aui-radius-sm, 5px) + 1px); background: var(--ui-alc-fill); font-size: 12px; font-weight: 500; line-height: 16px; color: var(--ui-alc-text); }
+.ui-alc__window { flex: none; padding: 2px 8px; border-radius: calc(var(--aui-radius-sm, 5px) + 1px); background: var(--ui-alc-fill); font-size: calc(12px * var(--ui-scale)); font-weight: 500; line-height: calc(16px * var(--ui-scale)); color: var(--ui-alc-text); }
 
 /* ----- Lanes ----- */
 .ui-alc__scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.ui-alc__axis { position: sticky; top: 0; z-index: 4; display: grid; grid-template-columns: var(--ui-alc-col, 168px) minmax(0, 1fr); padding: 6px 16px 5px 0; background: var(--aui-surface, var(--ui-alc-card)); border-bottom: 0.5px solid var(--ui-alc-line); pointer-events: none; }
+.ui-alc__axis { position: sticky; top: 0; z-index: 4; display: grid; grid-template-columns: var(--ui-alc-col, calc(168px * var(--ui-scale))) minmax(0, 1fr); padding: 6px 16px 5px 0; background: var(--aui-surface, var(--ui-alc-card)); border-bottom: 0.5px solid var(--ui-alc-line); pointer-events: none; }
 .ui-alc__axis-track { position: relative; height: 15px; }
-.ui-alc__axis-tick { position: absolute; top: 0; left: 0; font-size: 11px; line-height: 15px; color: var(--ui-alc-faint); white-space: nowrap; transform: translateX(-50%); font-variant-numeric: tabular-nums; }
-.ui-alc__body { display: grid; grid-template-columns: var(--ui-alc-col, 168px) minmax(0, 1fr); padding: 0 16px 12px 0; }
+.ui-alc__axis-tick { position: absolute; top: 0; left: 0; font-size: calc(11px * var(--ui-scale)); line-height: calc(15px * var(--ui-scale)); color: var(--ui-alc-faint); white-space: nowrap; transform: translateX(-50%); font-variant-numeric: tabular-nums; }
+.ui-alc__body { display: grid; grid-template-columns: var(--ui-alc-col, calc(168px * var(--ui-scale))) minmax(0, 1fr); padding: 0 16px 12px 0; }
 .ui-alc__agents { display: grid; grid-auto-rows: var(--ui-alc-row); }
 .ui-alc__agent { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 0 12px 0 16px; }
-.ui-alc__avatar { display: grid; flex: none; place-items: center; width: 24px; height: 24px; overflow: hidden; border-radius: 6px; background: var(--ui-alc-fill); font-size: 10px; font-weight: 500; letter-spacing: 0.3px; color: var(--ui-alc-text); }
+.ui-alc__avatar { display: grid; flex: none; place-items: center; width: 24px; height: 24px; overflow: hidden; border-radius: 6px; background: var(--ui-alc-fill); font-size: calc(10px * var(--ui-scale)); font-weight: 500; letter-spacing: 0.3px; color: var(--ui-alc-text); }
 /* A logo sits on a small white tile */
 .ui-alc__avatar[data-logo] { background: var(--ui-alc-card); box-shadow: var(--ui-alc-shadow); }
 .ui-alc__avatar > svg { width: 14px; height: 14px; }
 .ui-alc__who { display: grid; min-width: 0; }
 .ui-alc__name { overflow: hidden; font-weight: 500; color: var(--ui-alc-ink); white-space: nowrap; text-overflow: ellipsis; }
 .ui-alc__name-line { display: flex; align-items: center; min-width: 0; }
-.ui-alc__model { display: flex; align-items: center; min-width: 0; font-size: 12px; line-height: 16px; color: var(--ui-alc-muted); white-space: nowrap; }
+.ui-alc__model { display: flex; align-items: center; min-width: 0; font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-alc-muted); white-space: nowrap; }
 .ui-alc__model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* The state tag: collapses to nothing while the agent works, fades in when it is free or waits */
 .ui-alc__state { display: inline-grid; flex: none; grid-template-columns: 0fr; margin-left: 0; opacity: 0; transition: grid-template-columns 320ms ease, margin-left 320ms ease, opacity 220ms ease; }
 .ui-alc__state[data-show] { grid-template-columns: 1fr; margin-left: 6px; opacity: 1; transition: grid-template-columns 320ms ease, margin-left 320ms ease, opacity 260ms ease 80ms; }
-.ui-alc__state > span { min-width: 0; overflow: hidden; padding: 0 5px; border-radius: calc(var(--aui-radius-sm, 5px) - 1px); background: var(--ui-alc-fill); font-size: 11px; font-weight: 500; line-height: 16px; color: var(--ui-alc-text); white-space: nowrap; }
+.ui-alc__state > span { min-width: 0; overflow: hidden; padding: 0 5px; border-radius: calc(var(--aui-radius-sm, 5px) - 1px); background: var(--ui-alc-fill); font-size: calc(11px * var(--ui-scale)); font-weight: 500; line-height: calc(16px * var(--ui-scale)); color: var(--ui-alc-text); white-space: nowrap; }
 .ui-alc__who[data-state="waiting"] .ui-alc__state > span { background: var(--ui-alc-warn-bg); color: var(--ui-alc-warn-fg); }
 
 .ui-alc__track { position: relative; height: calc(var(--rows) * var(--ui-alc-row)); }
@@ -639,7 +641,7 @@ const css = /* css */ `
 .ui-alc__slot { position: absolute; top: 10px; bottom: 10px; min-width: 6px; }
 /* Running and waiting blocks grow out of "now" from nothing, so they never poke past it */
 .ui-alc__slot:is([data-status="running"], [data-status="waiting"]), .ui-alc__slot:is([data-status="running"], [data-status="waiting"]) .ui-alc__block { min-width: 0; }
-.ui-alc__block { display: flex; align-items: center; width: 100%; height: 100%; min-width: 6px; padding: 0 8px; overflow: hidden; border-radius: 6px; background: var(--ui-alc-done); font-size: 12px; font-weight: 500; line-height: 16px; color: var(--ui-alc-text); white-space: nowrap; transition: background-color 300ms ease, color 300ms ease; }
+.ui-alc__block { display: flex; align-items: center; width: 100%; height: 100%; min-width: 6px; padding: 0 8px; overflow: hidden; border-radius: 6px; background: var(--ui-alc-done); font-size: calc(12px * var(--ui-scale)); font-weight: 500; line-height: calc(16px * var(--ui-scale)); color: var(--ui-alc-text); white-space: nowrap; transition: background-color 300ms ease, color 300ms ease; }
 .ui-alc__label { min-width: 0; overflow: hidden; text-overflow: clip; text-align: start; }
 /* Tools: the plain logos side by side, before the title */
 .ui-alc__tools { display: flex; flex: none; gap: 4px; margin-right: 6px; }
@@ -653,35 +655,35 @@ const css = /* css */ `
 .ui-alc__block[data-open] { filter: brightness(0.97); }
 
 /* Needs you: a small flag inside the block's end, where it meets "now" */
-.ui-alc__flag { position: absolute; top: 50%; right: 4px; display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; border-radius: 4px; background: var(--ui-alc-card); box-shadow: var(--ui-alc-shadow); font-size: 11px; font-weight: 500; line-height: 18px; color: var(--ui-alc-warn-fg); white-space: nowrap; transform: translateY(-50%); pointer-events: none; animation: ui-alc-pulse 1600ms ease-in-out infinite; }
+.ui-alc__flag { position: absolute; top: 50%; right: 4px; display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; border-radius: 4px; background: var(--ui-alc-card); box-shadow: var(--ui-alc-shadow); font-size: calc(11px * var(--ui-scale)); font-weight: 500; line-height: calc(18px * var(--ui-scale)); color: var(--ui-alc-warn-fg); white-space: nowrap; transform: translateY(-50%); pointer-events: none; animation: ui-alc-pulse 1600ms ease-in-out infinite; }
 .ui-alc__slot:has(.ui-alc__block[data-status="waiting"]) { z-index: 2; }
 
 /* Popovers sit under the block – over it in the lower lanes, so they stay inside the card */
 .ui-alc__pop { position: absolute; z-index: 5; animation: ui-alc-in 180ms ease both; }
 .ui-alc__pop[data-up] { transform: translateY(-100%); animation-name: ui-alc-in-up; }
 /* Decide in place */
-.ui-alc__ask { display: grid; gap: 2px; width: 280px; padding: 12px; border-radius: var(--aui-radius-lg, 10px); background: var(--aui-overlay, var(--ui-alc-card)); box-shadow: var(--ui-alc-pop); max-width: calc(100cqw - 24px); overflow-wrap: anywhere; }
+.ui-alc__ask { display: grid; gap: 2px; width: calc(280px * var(--ui-scale)); padding: 12px; border-radius: var(--aui-radius-lg, 10px); background: var(--aui-overlay, var(--ui-alc-card)); box-shadow: var(--ui-alc-pop); max-width: calc(100cqw - 24px); overflow-wrap: anywhere; }
 /* What got done: a small dark tooltip */
-.ui-alc__tip { display: grid; gap: 4px; width: max-content; max-width: min(calc(100cqw - 24px), 220px); padding: 8px 10px; border-radius: 8px; background: rgba(24, 24, 27, 0.92); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); box-shadow: 0 8px 24px -8px rgba(0, 0, 0, 0.35); font-size: 12px; line-height: 16px; color: rgba(255, 255, 255, 0.86); translate: -50% 0; overflow-wrap: anywhere; }
-.ui-alc__tip-head { display: flex; gap: 4px; min-width: 0; font-size: 11px; color: rgba(255, 255, 255, 0.55); white-space: nowrap; }
+.ui-alc__tip { display: grid; gap: 4px; width: max-content; max-width: min(calc(100cqw - 24px), 220px); padding: 8px 10px; border-radius: 8px; background: rgba(24, 24, 27, 0.92); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); box-shadow: 0 8px 24px -8px rgba(0, 0, 0, 0.35); font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: rgba(255, 255, 255, 0.86); translate: -50% 0; overflow-wrap: anywhere; }
+.ui-alc__tip-head { display: flex; gap: 4px; min-width: 0; font-size: calc(11px * var(--ui-scale)); color: rgba(255, 255, 255, 0.55); white-space: nowrap; }
 .ui-alc__tip-title { color: #fff; }
 .ui-alc__tip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ui-alc__tip-head > span:last-child { flex: none; }
 .ui-alc__tip-list { display: grid; gap: 2px; }
 .ui-alc__tip-list li { position: relative; padding-left: 10px; }
 .ui-alc__tip-list li::before { content: ""; position: absolute; top: 7px; left: 1px; width: 3px; height: 3px; border-radius: 50%; background: rgba(255, 255, 255, 0.5); }
-.ui-alc__tip-open { justify-self: start; margin-top: 2px; font-size: 12px; font-weight: 500; color: #fff; text-decoration: underline; text-decoration-color: rgba(255, 255, 255, 0.35); text-underline-offset: 2px; }
+.ui-alc__tip-open { justify-self: start; margin-top: 2px; font-size: calc(12px * var(--ui-scale)); font-weight: 500; color: #fff; text-decoration: underline; text-decoration-color: rgba(255, 255, 255, 0.35); text-underline-offset: 2px; }
 .ui-alc__ask-title { font-weight: 500; color: var(--ui-alc-strong); }
-.ui-alc__ask-text { font-size: 12px; line-height: 16px; color: var(--ui-alc-text); }
+.ui-alc__ask-text { font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-alc-text); }
 .ui-alc__ask-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }
-.ui-alc__btn { display: inline-flex; align-items: center; height: 28px; padding: 0 10px; border-radius: calc(var(--aui-radius, 7px) - 1px); background: var(--aui-surface, var(--ui-alc-card)); box-shadow: var(--ui-alc-shadow); font-size: 13px; font-weight: 500; color: var(--ui-alc-strong); }
+.ui-alc__btn { display: inline-flex; align-items: center; height: calc(28px * var(--ui-scale)); padding: 0 10px; border-radius: calc(var(--aui-radius, 7px) - 1px); background: var(--aui-surface, var(--ui-alc-card)); box-shadow: var(--ui-alc-shadow); font-size: calc(13px * var(--ui-scale)); font-weight: 500; color: var(--ui-alc-strong); }
 .ui-alc__btn:hover { background: var(--ui-alc-wash); }
 .ui-alc__btn--primary { background: var(--ui-alc-solid); box-shadow: none; color: var(--ui-alc-on-solid); }
 .ui-alc__btn--primary:hover { background: #33333a; }
 
 /* Now: a small label over the right edge, where running work meets the clock */
 .ui-alc__now { position: absolute; top: 0; right: 0; pointer-events: none; }
-.ui-alc__now > span { display: inline-block; padding: 0 5px; border-radius: 4px; background: var(--ui-alc-run-bg); font-size: 10px; font-weight: 500; line-height: 15px; color: var(--ui-alc-run-fg); white-space: nowrap; }
+.ui-alc__now > span { display: inline-block; padding: 0 5px; border-radius: 4px; background: var(--ui-alc-run-bg); font-size: calc(10px * var(--ui-scale)); font-weight: 500; line-height: calc(15px * var(--ui-scale)); color: var(--ui-alc-run-fg); white-space: nowrap; }
 
 @keyframes ui-alc-pulse { 50% { opacity: 0.55; } }
 @keyframes ui-alc-shimmer { from { transform: translateX(-100%); } to { transform: translateX(200%); } }
@@ -691,8 +693,8 @@ const css = /* css */ `
 
 /* Narrow containers: the names column shrinks to the avatars */
 @container (max-width: 520px) {
-  .ui-alc__tip { max-width: 200px; }
-  .ui-alc__card { --ui-alc-col: 48px; }
+  .ui-alc__tip { max-width: calc(200px * var(--ui-scale)); }
+  .ui-alc__card { --ui-alc-col: calc(48px * var(--ui-scale)); }
   .ui-alc__who { display: none; }
   .ui-alc__summary [data-kind="running"] { display: none; }
 }

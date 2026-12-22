@@ -312,7 +312,7 @@ const INITIALIZE = {
  * A service with memory, the Marketplace, computer use, workflow suggestions and next-message
  * suggestions on.
  */
-async function everythingOn(sessions: object = {}): Promise<ArtifactService> {
+async function everythingOn(sessions: object = {}, isStep = false): Promise<ArtifactService> {
   const deps = {
     log: () => {},
     plan: {},
@@ -321,7 +321,7 @@ async function everythingOn(sessions: object = {}): Promise<ArtifactService> {
     memory: { service: { enabled: true } },
     market: { on: true },
     computer: { call: () => Promise.reject(new Error('not in this test')) },
-    workflow: { library: { suggest: true }, isStep: () => false },
+    workflow: { library: { suggest: true }, isStep: () => isStep },
     genui: {},
     inbox: {},
     fileAccess: {},
@@ -378,6 +378,27 @@ describe('what an agent reads before it searches its tools', () => {
     const service = await everythingOn()
     const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
     expect(tools.map((tool) => tool.name).filter((name) => /disconnect/i.test(name))).toEqual([])
+  })
+
+  it.each([
+    ['an agent', { origin: 'user', startedBy: null }, false],
+    ['a session an agent started', { origin: 'user', startedBy: 's0' }, false],
+    ['a Bot', { origin: 'bot_main', startedBy: null, botId: 'b1' }, false],
+    ["a Bot's work session", { origin: 'bot_work', startedBy: null, botId: 'b1' }, false],
+    ['a routine', { origin: 'routine', startedBy: null, routineAllowSubsessions: true }, false],
+    ['a workflow step', { origin: 'task', startedBy: null }, true],
+  ])('gives %s no way to merge a pull request', async (_name, role, isStep) => {
+    const info = { id: 's1', title: 's1', agentId: 'codex', projectPath: '/repo', ...role }
+    const service = await everythingOn({ info: () => info }, isStep)
+    const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+    expect(tools.length).toBeGreaterThan(0)
+    expect(tools.map((tool) => tool.name).filter((name) => /merge/i.test(name))).toEqual([])
+    for (const name of ['git.mergePullRequest', 'mergePullRequest', 'merge_pull_request']) {
+      const direct = await answer(service, 'tools/call', { name, arguments: {} })
+      expect(direct.error?.message).toContain(name)
+      const gateway = await viaGateway(service, { tool: name, arguments: {} })
+      expect(gateway.isError).toBe(true)
+    }
   })
 
   // Claude Code 把其余 MCP 工具放在搜索后面按需加载；这里固定每次请求都完整发送的那几个。

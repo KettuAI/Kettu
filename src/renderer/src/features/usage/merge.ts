@@ -1,6 +1,24 @@
 // Usage read from several hosts with the same days and clock, added up as one host's.
 
+import type { AgentId } from '@shared/thread'
 import type { TokenParts, UsageSummary } from '@shared/usage'
+import type { UsagePage } from '@renderer/stores/usage'
+
+/** An agent on one computer, null being this one. */
+export interface UsagePlace {
+  hostId: string | null
+  agentId: AgentId
+}
+
+/** Each computer's answers behind a page, before they are added up. */
+export interface HostSummaries {
+  /** By host; a host that did not answer is absent. */
+  summaries: ReadonlyMap<string | null, UsageSummary>
+  /** The sums the trend is drawn from when they are not the days'. */
+  hours: ReadonlyMap<string | null, UsageSummary>
+  /** Yesterday up to the same time, when today is set against it. */
+  sameTime: ReadonlyMap<string | null, UsageSummary>
+}
 
 const COUNTS = [
   'requests',
@@ -71,5 +89,44 @@ export function mergeSummaries(summaries: readonly UsageSummary[]): UsageSummary
     first: firsts.length > 0 ? Math.min(...firsts) : null,
     agents: [...new Set(summaries.flatMap((s) => s.agents))],
     pricesAsOf: summaries[0]!.pricesAsOf,
+  }
+}
+
+/** The hosts' summaries as one, with the rows of `places` alone. */
+function mergePlaces(
+  summaries: ReadonlyMap<string | null, UsageSummary>,
+  places: readonly UsagePlace[],
+): UsageSummary {
+  return mergeSummaries(
+    [...summaries].map(([hostId, summary]) => {
+      const ids = new Set(places.filter((p) => p.hostId === hostId).map((p) => p.agentId))
+      const kept = <T extends { agentId: AgentId }>(rows: readonly T[]): T[] =>
+        rows.filter((row) => ids.has(row.agentId))
+      return {
+        ...summary,
+        days: kept(summary.days),
+        // A host from before the hours of the day answers without them.
+        clock: kept(summary.clock ?? []),
+        models: kept(summary.models),
+        projects: kept(summary.projects),
+        sources: Object.fromEntries(
+          Object.entries(summary.sources).filter(([agentId]) => ids.has(agentId as AgentId)),
+        ),
+      }
+    }),
+  )
+}
+
+/**
+ * The page with one account's usage: an agent's id alone does not tell its account, since each
+ * computer's default Codex may be signed in to another. The agents listed stay all of the page's.
+ */
+export function pageOfPlaces(page: UsagePage, places: readonly UsagePlace[]): UsagePage {
+  const { summaries, hours, sameTime } = page.byHost
+  return {
+    ...page,
+    summary: mergePlaces(summaries, places),
+    hours: page.hours && { ...page.hours, summary: mergePlaces(hours, places) },
+    sameTime: page.sameTime && mergePlaces(sameTime, places),
   }
 }

@@ -616,6 +616,11 @@
       "description": "随思考强度升高在模型选择器底部投射克制的冷蓝至蓝紫氛围光。",
       "keywords": "氛围光 底光 光效 思考强度 模型选择器 glow"
     },
+    "uiSize": {
+      "name": "界面字号",
+      "description": "侧边栏、标题栏、设置、菜单、弹窗、提示和按钮的文字大小。回复、代码和终端各有自己的字号。",
+      "keywords": "字号 文字大小 字体大小 界面 侧边栏 菜单 按钮 设置 大小 font text size ui"
+    },
     "textSize": {
       "name": "文字大小",
       "description": "对话正文和输入框的文字大小。",
@@ -786,9 +791,9 @@
       "text": "文字"
     },
     "zoom": {
-      "name": "界面缩放",
+      "name": "窗口缩放",
       "description": "整个窗口的显示大小。{{zoomIn}} 和 {{zoomOut}} 在任何地方都可用；指针在对话上时，也可以按住 {{mod}} 滚动滚轮。",
-      "keywords": "缩放 放大 缩小 zoom scale",
+      "keywords": "窗口缩放 界面缩放 缩放 大小 放大 缩小 zoom scale",
       "zoomIn": "放大",
       "zoomOut": "缩小",
       "reset": "重置"
@@ -836,7 +841,7 @@
       "columns": {
         "font": "字体",
         "cjk": "中文字体",
-        "size": "大小"
+        "size": "字号"
       },
       "terminalLabel": "终端",
       "sameAsCode": "跟代码一样"
@@ -2272,6 +2277,12 @@
       },
       "cacheNote": "两个时长都不超过会话的 prompt cache 过期：过期后下一轮本来就要重新写入缓存。",
       "never": "空闲的会话一直留着智能体，只在归档、删除、换智能体和退出时结束。",
+      "compact": {
+        "name": "会话空闲时压缩上下文",
+        "description": "会话空闲、prompt cache 快要过期，而且上下文已用掉一半以上时，自动压缩一次。压缩会用掉一些额度，早期细节会变成摘要；完整记录仍然可以查看。",
+        "support": "支持 Claude Code。其他智能体不提供缓存时长，暂不支持。Google Antigravity 在上下文快满时有自己的自动压缩，不受这个开关影响。",
+        "keywords": "空闲 压缩 上下文 摘要 额度 缓存 prompt cache Claude Code"
+      },
       "minutes_other": "{{count}} 分钟",
       "hours_other": "{{count}} 小时",
       "fallback": {
@@ -5088,7 +5099,8 @@
       "agentProxy": "这个智能体的网络请求会按此代理策略路由。",
       "browserProxy": "Kettu 内置浏览器的网络请求会按此代理策略路由。",
       "source": "会改变 Kettu 下载更新的来源。",
-      "startedLimits": "智能体将能开更多会话，也会多用你的套餐。"
+      "startedLimits": "智能体将能开更多会话，也会多用你的套餐。",
+      "idleCompact": "Kettu 会自动压缩空闲的会话，会用掉一些额度，早期细节会变成摘要。"
     }
   },
   "fonts": {
@@ -5657,6 +5669,7 @@
         "refresh": "重新读取余额",
         "refreshKeyQuota": "重新读取密钥限额",
         "readAt": "{{ago}}读取",
+        "stale": "{{ago}}读取，刷新失败",
         "justNow": "刚刚读取",
         "notRead": "尚未读取",
         "recharge": "充值余额",
@@ -6206,6 +6219,7 @@
         "description": "并发修改同一文本条目时自动保留两份副本，绝不静默覆盖；每次同步落盘前自动创建本地回滚快照。",
         "noConflicts": "当前没有未处理的文本并发冲突。",
         "badgeCommand": "斜杠命令并发修改",
+        "badgeSetting": "设置并发修改",
         "badgeWorkflow": "Workflow 并发修改",
         "occurredAt": "冲突发生于 {{age}}",
         "localVersion": "本机版本（{{device}}）",

@@ -35,7 +35,7 @@ export function HistoryDialog() {
       <DialogContent
         size="wide"
         showCloseButton
-        className="flex max-h-[min(600px,85svh,var(--dialog-room))] flex-col"
+        className="flex max-h-[min(600px*var(--ui-scale),85svh,var(--dialog-room))] flex-col"
       >
         <DialogHeader>
           <DialogTitle>{t('history.title')}</DialogTitle>
@@ -92,7 +92,7 @@ function HistoryList() {
       </ComboboxEmpty>
       <ComboboxList
         aria-label={t('history.title')}
-        className="-mx-1 max-h-[min(440px,60svh)] p-0 data-empty:hidden"
+        className="-mx-1 max-h-[min(440px*var(--ui-scale),60svh)] p-0 data-empty:hidden"
       >
         {(entry: Entry) => (
           <ComboboxItem

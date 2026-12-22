@@ -138,7 +138,7 @@ export function BranchTrayLink({
             popoverKeys(event, branchName(status))
           }}
           onPointerMove={followPointer}
-          className="kettu-pop kettu-branch-pop max-h-[min(47rem,var(--available-height))] w-99 overflow-hidden"
+          className="kettu-pop kettu-branch-pop max-h-[min(47rem*var(--ui-scale),var(--available-height))] w-99 overflow-hidden"
         >
           <LinkSessionContext value={sessionId}>
             <BranchPopover

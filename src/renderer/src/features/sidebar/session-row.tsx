@@ -783,7 +783,7 @@ export const SessionRow = memo(function SessionRow({
             setExpanded(!expanded)
           }}
           onDoubleClick={(event) => event.stopPropagation()}
-          className="kettu-row-fold-toggle inline-flex shrink-0 items-center gap-0.5 rounded px-1 text-[11.5px] font-normal text-(--faint) tabular-nums outline-none hover:bg-(--hover) hover:text-(--ink)"
+          className="kettu-row-fold-toggle inline-flex shrink-0 items-center gap-0.5 rounded px-1 text-[calc(11.5px*var(--ui-scale))] font-normal text-(--faint) tabular-nums outline-none hover:bg-(--hover) hover:text-(--ink)"
         >
           <span>{nestedCount}</span>
           <Glyph icon={expanded ? ArrowDown01Icon : ArrowRight01Icon} size={11} />
@@ -793,7 +793,7 @@ export const SessionRow = memo(function SessionRow({
         !expanded && (
           <span
             aria-label={t('row.subSessions', { count: nestedCount })}
-            className="shrink-0 text-[12px] font-normal text-(--faint) tabular-nums"
+            className="shrink-0 text-[calc(12px*var(--ui-scale))] font-normal text-(--faint) tabular-nums"
           >
             {nestedCount}
           </span>
@@ -909,7 +909,7 @@ export const SessionRow = memo(function SessionRow({
   const contextLine = context ? (
     <span
       className={cn(
-        'kettu-activity-row__context pl-6 text-[11.5px] leading-4 text-(--faint)',
+        'kettu-activity-row__context pl-6 text-[calc(11.5px*var(--ui-scale))] leading-4 text-(--faint)',
         contextIcon ? 'kettu-activity-row__context--rich' : 'truncate',
       )}
       title={context}
@@ -1276,7 +1276,7 @@ export const SessionRow = memo(function SessionRow({
                   alignOffset={-4}
                   onPointerEnter={cancelCardClose}
                   onPointerLeave={scheduleCardClose}
-                  className="w-[340px] p-0"
+                  className="w-[calc(340px*var(--ui-scale))] p-0"
                 >
                   <SessionCard
                     summary={summary}

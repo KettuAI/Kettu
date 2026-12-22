@@ -129,7 +129,7 @@ export function WebLockScreen({
   return (
     <ProtectedSurface surface="secret-entry" elevated>
       <main className="flex min-h-dvh items-center justify-center bg-app px-5 py-10 text-primary">
-        <div className="flex w-full max-w-sm flex-col gap-6">
+        <div className="flex w-full max-w-[calc(24rem*var(--ui-scale))] flex-col gap-6">
           <div className="flex flex-col items-start gap-4">
             <div className="flex items-center gap-3">
               <BrandIcon size={44} />

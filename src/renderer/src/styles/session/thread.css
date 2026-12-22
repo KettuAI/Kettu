@@ -1,0 +1,155 @@
+/* session: the thread and the session header, on affectUI's AI Chat screen (features/session). */
+
+@property --thread-column-drag {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+/* The session view: the thread's column, which the composer under it keeps to. */
+.ks-session {
+  /* The default width for the chosen Appearance preset, scaled with the prose size. */
+  --thread-column-preset: calc(48 * var(--prose-size) + 8px);
+  /* The width the user dragged the column to, else the chosen preset's. */
+  --thread-column: var(--thread-column-set, var(--thread-column-preset));
+}
+:root[data-conversation-width='wide'] .ks-session {
+  --thread-column-preset: calc(72 * var(--prose-size) + 8px);
+}
+/* 会话正文、表格与代码统一使用 --thread-prose-size；会话列宽沿用根级 --prose-size 基数。 */
+.ks-thread {
+  --prose-size: var(--thread-prose-size);
+  --text-prose: var(--thread-prose-size);
+  --ui-tcc-sticky-top: 0px;
+}
+/* Hide the 28 px top scroll fade while a sticky header is pinned at the viewport top edge. */
+.ks-thread[data-sticky-active]::before {
+  visibility: hidden;
+}
+.ks-thread__column {
+  max-width: calc(var(--thread-column) + 64px);
+}
+.ks-thread__column[data-thread-width-dragging] {
+  max-width: calc(var(--thread-column-drag) + 64px);
+}
+[data-thread-column][data-thread-width-dragging] {
+  max-width: var(--thread-column-drag);
+}
+/* Reserve at least the compact outline rail's clearance on the left edge even if rem scales down. */
+.ks-thread .ks-thread__column {
+  padding-left: max(2rem, 26px);
+}
+
+/* Non-floating baseline gutter alignment so thread width grips, composer, and jump button stay
+   centered on the thread before the lazy Board stylesheet loads. */
+.ks-composer-gutter {
+  padding-right: var(--kb-gutter, 0px);
+}
+.ks-width-grips {
+  right: var(--kb-gutter, 0px);
+}
+.ks-session-stage
+  > .ks-session-stage__main
+  > .ks-session-stage__body
+  > .ks-thread
+  > :is([data-slot='message-scroller-button'], .ks-jump) {
+  inset-inline-start: calc((100% - var(--kb-scrollbar-gutter, 0px)) / 2);
+}
+
+/* The handles on the column's side edges, in the room the column's padding leaves: a full-height
+   hairline guide and a pointer-tracking grip pill that rise into view while hovered, focused, or
+   dragged. */
+.ks-width-grip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 10px;
+  cursor: col-resize;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+  &::after {
+    content: '';
+    position: absolute;
+    inset-block: 0;
+    left: 50%;
+    width: var(--hairline);
+    pointer-events: none;
+    background: linear-gradient(
+      to bottom,
+      transparent,
+      var(--border-strong) 20px,
+      var(--border-strong) calc(100% - 20px),
+      transparent
+    );
+    opacity: 0;
+    translate: -50% 0;
+    transition: opacity var(--duration-frame-rise) var(--ease-standard);
+  }
+  &::before {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    z-index: 1;
+    width: 3px;
+    height: 40px;
+    border-radius: var(--radius-xs);
+    background: var(--thread-faint);
+    opacity: 0;
+    pointer-events: none;
+    translate: -50% calc(-50% + var(--ks-grip-offset, 0px));
+    transform: scaleY(0.6);
+    transition:
+      opacity var(--duration-frame-rise) var(--ease-standard),
+      transform var(--duration-card-in) var(--ease-out-quint),
+      background-color var(--duration-fast) var(--ease-standard);
+  }
+  /* A short wait before it shows, so a pointer only crossing the margin leaves no flicker. */
+  &:hover::after {
+    opacity: 0.65;
+    transition-delay: calc(90ms * var(--motion-scale));
+  }
+  &:hover::before {
+    opacity: 0.55;
+    transform: none;
+    transition-delay: calc(90ms * var(--motion-scale));
+  }
+  &:focus-visible::after {
+    opacity: 0.65;
+    transition-delay: 0ms;
+  }
+  &:focus-visible::before {
+    opacity: 0.55;
+    transform: none;
+    transition-delay: 0ms;
+  }
+  &[data-dragging]::after {
+    opacity: 1;
+    transition-delay: 0ms;
+  }
+  &[data-dragging]::before {
+    background: var(--thread-muted);
+    opacity: 0.9;
+    transform: scale(1.33, 1.08);
+    transition-delay: 0ms;
+  }
+}
+.ks-width-grip[data-side='left'] {
+  left: 20px;
+  translate: -50% 0;
+}
+.ks-width-grip[data-side='right'] {
+  right: 20px;
+  translate: 50% 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ks-width-grip::before,
+  .ks-width-grip::after {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] :is(.ks-width-grip::before, .ks-width-grip::after) {
+  transition: none;
+}

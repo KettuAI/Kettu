@@ -14,6 +14,7 @@ import { InputGroupAddon } from '@renderer/components/ui/input-group'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { markParts, type OutlineMatch } from './filter'
 import type { OutlineRow } from './use-outline'
+import { useUiScale } from '@renderer/lib/ui-scale'
 
 // The filter field's height (h-10.5) and the list's top and bottom padding, which the card's
 // maximum height leaves for its rows.
@@ -70,6 +71,7 @@ export function OutlineCard({
   onPointerInside: (inside: boolean) => void
   finalFocus: () => HTMLElement | boolean
 }) {
+  const scale = useUiScale()
   const { t } = useTranslation('session')
   const ids = useMemo(() => rows.map((row) => row.entryId), [rows])
   const indexOf = useMemo(() => new Map(ids.map((id, i) => [id, i])), [ids])
@@ -138,7 +140,7 @@ export function OutlineCard({
         <div className="relative scroll-fade-y-overlay [--scroll-fade-bg:var(--popover)]">
           <ComboboxList
             className="px-1.5 pt-0.5 pb-1.5 [scroll-timeline:--scroll-fade-y_y]"
-            style={{ maxHeight: Math.max(LIST_MIN, maxHeight - CARD_CHROME) }}
+            style={{ maxHeight: Math.max(LIST_MIN, maxHeight - CARD_CHROME * scale) }}
             highlight="rounded-lg"
           >
             {(id: string) => {

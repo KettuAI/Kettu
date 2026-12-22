@@ -403,6 +403,16 @@ export class PortHub {
     return this.ports.has(portId) && !this.takes.has(portId)
   }
 
+  /**
+   * Whether `portId` is a window of the app or a paired device, where a request is the user's own:
+   * not the menu bar panel, main's port, or a program that reached the host's socket unnamed.
+   */
+  isUserPort(portId: string): boolean {
+    return (
+      this.isInteractivePort(portId) && (this.devices.has(portId) || this.windowIds.has(portId))
+    )
+  }
+
   /** The latest open port of `deviceId` that runs browser calls, or null when it has none. */
   browserPort(deviceId: string): string | null {
     let found: string | null = null

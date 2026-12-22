@@ -36,6 +36,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { accountCardKey, accountKey, ownKey } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
 import { usePlanReadings } from '@renderer/stores/agents'
+import { refreshHostProviderBalances } from '@renderer/stores/agent-providers'
 import {
   externalQuotaHostKey,
   externalSourcePrefKey,
@@ -199,6 +200,19 @@ export function usePlanQuota(
   const { byHost: externalByHost, loading: externalLoading } = useHostsExternalQuotas(shownHostIds)
   const ringSources = useExternalQuotasStore((s) => s.ringSources)
   const collapsedSources = useExternalQuotasStore((s) => s.collapsedSources)
+
+  // Opening the page reads the model providers' balances again, on each computer it shows.
+  const balanceHosts = shownHostIds.map((id) => id ?? '').join('\0')
+  useEffect(() => {
+    if (away || shownHostIds.length === 0) return
+    const online = new Set(onlineHosts.split('\0'))
+    for (const id of balanceHosts.split('\0')) {
+      if (id === '') refreshHostProviderBalances(null)
+      else if (online.has(id)) refreshHostProviderBalances(id)
+    }
+    // The ids are compared by value: the list is new whenever an agent's status changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [away, balanceHosts, onlineHosts])
 
   const [scopeState, setScopeState] = useState<{
     hostKey: string

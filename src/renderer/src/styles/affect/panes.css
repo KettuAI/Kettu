@@ -1,0 +1,1214 @@
+/* ---------- the side panel: one row of tabs, the selected tab's context bar and content ---------- */
+
+/* The panel is a sheet of its own: the row on top, what its selected tab shows under it, out to
+   the sheet's edges. */
+.kp-pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  font-size: var(--ui-size);
+  color: var(--text-secondary);
+}
+.kp-tabpane {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+/* Maximized, it leaves its slot and covers the whole area. */
+.kp-pane[data-maximized] {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+}
+/* A pane fades in when it shows, as a transition so that it never runs again on its own. */
+.kp-pane {
+  transition: opacity var(--duration-fast) ease;
+}
+@starting-style {
+  .kp-pane {
+    opacity: 0;
+  }
+}
+/* The glide's sizes are set on the pane area, which holds the whole thread; not inherited, they
+   restyle only the parts that read them. */
+@property --kp-glide-w {
+  syntax: '*';
+  inherits: false;
+}
+@property --kp-glide-open-x {
+  syntax: '*';
+  inherits: false;
+}
+@property --kp-glide-from-x {
+  syntax: '*';
+  inherits: false;
+}
+.kettu-pane-area > *,
+.kp-glide-wing-clip,
+.kp-glide-wing {
+  --kp-glide-w: inherit;
+  --kp-glide-open-x: inherit;
+  --kp-glide-from-x: inherit;
+}
+/* Opening or closing the side panel lays out both columns at their target width once and animates
+   purely on compositor properties (transform, clip-path, opacity). During open, a lightweight wing
+   behind #content bridges the 8px sheet gap as the side panel slides in; during close, #content
+   immediately claims full width while clip-path reveals it in lockstep with the sliding panel. */
+.kettu-pane-area[data-glide][data-glide-ready] {
+  overflow: clip !important;
+}
+.kettu-pane-area[data-glide='open'][data-glide-ready='split'] > #content {
+  position: relative;
+  z-index: 1;
+}
+.kettu-pane-area[data-glide='open'][data-glide-ready='split'] > #content > .kp-main-col {
+  position: relative;
+  z-index: 1;
+}
+.kp-glide-wing-clip {
+  position: absolute;
+  top: var(--title-row);
+  bottom: 0;
+  left: calc(100% - var(--radius-card));
+  z-index: 0;
+  width: calc(var(--kp-glide-w, 0px) + var(--sheet-gap) + var(--radius-card));
+  overflow: clip;
+  pointer-events: none;
+}
+.kp-glide-wing {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: var(--border-width) solid var(--border-subtle);
+  border-left: 0;
+  border-radius: 0 var(--radius-card) var(--radius-card) 0;
+  background: var(--bg-app);
+  will-change: transform;
+}
+.kettu-pane-area[data-glide='open'][data-glide-ready='split'] .kp-glide-wing {
+  animation: kp-glide-open-wing calc(420ms * var(--motion-scale)) var(--ease) both;
+}
+.kettu-pane-area[data-glide='open'][data-glide-ready='split'] > [data-panel]:not(#content) {
+  position: relative;
+  z-index: 2;
+  will-change: transform;
+  animation: kp-glide-open-panel calc(420ms * var(--motion-scale)) var(--ease) both;
+}
+.kettu-pane-area[data-glide='open'][data-glide-ready='split']
+  > [data-panel]:not(#content)
+  .kp-pane {
+  transition: none;
+  will-change: opacity;
+  animation: kp-glide-open-fade var(--duration-lg) ease both;
+}
+.kettu-pane-area[data-glide='close'][data-glide-ready='split'] > #content {
+  flex: 1 1 0% !important;
+  will-change: clip-path;
+  animation: kp-glide-close-content calc(420ms * var(--motion-scale)) var(--ease) both;
+}
+.kettu-pane-area[data-glide='close'][data-glide-ready='split'] > .kp-resizer {
+  position: absolute;
+  inset: 0 var(--kp-glide-w, 0px) 0 auto;
+  opacity: 0;
+  pointer-events: none;
+}
+.kettu-pane-area[data-glide='close'][data-glide-ready='split'] > [data-panel]:not(#content) {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: 2;
+  flex: none !important;
+  /* Override react-resizable-panels' inline width: auto so wide content cannot expand the panel. */
+  width: var(--kp-glide-w, 0px) !important;
+  pointer-events: none;
+  will-change: transform;
+  animation: kp-glide-close-panel calc(420ms * var(--motion-scale)) var(--ease) both;
+}
+.kettu-pane-area[data-glide='close'][data-glide-ready='split']
+  > [data-panel]:not(#content)
+  .kp-pane {
+  transition: none;
+  will-change: opacity;
+  animation: kp-glide-close-fade var(--duration-frame-rise) ease both;
+}
+.kettu-pane-area[data-glide='open'][data-glide-ready='overlay']
+  > [data-panel]:not(#content)
+  .kp-pane {
+  transition: none;
+  will-change: transform, opacity;
+  animation:
+    kp-glide-overlay-in var(--duration-lg) var(--ease) both,
+    kp-glide-open-fade var(--duration-slow) ease both;
+}
+.kettu-pane-area[data-glide='close'][data-glide-ready='overlay'] > #content {
+  flex: 1 1 0% !important;
+}
+.kettu-pane-area[data-glide='close'][data-glide-ready='overlay'] > .kp-resizer {
+  position: absolute;
+  inset: 0 0 0 auto;
+  opacity: 0;
+  pointer-events: none;
+}
+.kettu-pane-area[data-glide='close'][data-glide-ready='overlay'] > [data-panel]:not(#content) {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  flex: none !important;
+  pointer-events: none;
+}
+.kettu-pane-area[data-glide='close'][data-glide-ready='overlay']
+  > [data-panel]:not(#content)
+  .kp-pane {
+  transition: none;
+  will-change: transform, opacity;
+  animation:
+    kp-glide-overlay-out var(--duration-lg) var(--ease) both,
+    kp-glide-close-fade var(--duration-frame-rise) ease both;
+}
+@keyframes kp-glide-open-wing {
+  from {
+    transform: translate3d(
+      calc(var(--kp-glide-open-x, 0px) - var(--kp-glide-w, 0px) - var(--sheet-gap)),
+      0,
+      0
+    );
+  }
+  to {
+    transform: translate3d(calc(-1 * (var(--kp-glide-w, 0px) + var(--sheet-gap))), 0, 0);
+  }
+}
+@keyframes kp-glide-open-panel {
+  from {
+    transform: translate3d(var(--kp-glide-open-x, 0px), 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+@keyframes kp-glide-open-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes kp-glide-close-content {
+  from {
+    clip-path: inset(
+      0 calc(var(--kp-glide-w, 0px) + var(--sheet-gap) - var(--kp-glide-from-x, 0px)) 0 0 round
+        var(--radius-card)
+    );
+  }
+  to {
+    clip-path: inset(0 0 0 0 round var(--radius-card));
+  }
+}
+@keyframes kp-glide-close-panel {
+  from {
+    transform: translate3d(var(--kp-glide-from-x, 0px), 0, 0);
+  }
+  to {
+    transform: translate3d(calc(100% + var(--sheet-gap)), 0, 0);
+  }
+}
+@keyframes kp-glide-close-fade {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+@keyframes kp-glide-overlay-in {
+  from {
+    transform: translate3d(16px, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+@keyframes kp-glide-overlay-out {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(16px, 0, 0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kettu-pane-area[data-glide],
+  .kettu-pane-area[data-glide] > #content,
+  .kettu-pane-area[data-glide] > [data-panel]:not(#content),
+  .kettu-pane-area[data-glide] > [data-panel]:not(#content) .kp-pane,
+  .kettu-pane-area[data-glide] .kp-glide-wing {
+    animation: none !important;
+    transition: none !important;
+    clip-path: none !important;
+    transform: none !important;
+  }
+  .kettu-pane-area[data-glide] .kp-glide-wing-clip {
+    display: none !important;
+  }
+}
+:root[data-reduce-motion='always']
+  :is(
+    .kettu-pane-area[data-glide],
+    .kettu-pane-area[data-glide] > #content,
+    .kettu-pane-area[data-glide] > [data-panel]:not(#content),
+    .kettu-pane-area[data-glide] > [data-panel]:not(#content) .kp-pane,
+    .kettu-pane-area[data-glide] .kp-glide-wing
+  ) {
+  animation: none !important;
+  transition: none !important;
+  clip-path: none !important;
+  transform: none !important;
+}
+:root[data-reduce-motion='always'] .kettu-pane-area[data-glide] .kp-glide-wing-clip {
+  display: none !important;
+}
+/* Panel header: a title or a row of tabs, as tall as the session's top bar. In the title row the
+   card's edge is under it; in a sheet below another it has a hairline of its own. */
+.kp-head {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+  height: var(--head-height);
+  padding: 0 12px 0 8px;
+}
+.kp-head--dock::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: var(--hairline);
+  background: var(--border-subtle);
+  pointer-events: none;
+}
+.kp-head--cornered {
+  padding-left: var(--corner-inset);
+}
+.kp-head--dock {
+  height: calc(38px * var(--ui-scale));
+  padding: 0 8px;
+}
+.kp-head--tabs {
+  gap: var(--space-1);
+  padding: 0 10px;
+}
+.kp-head--tabs.kp-head--cornered {
+  padding-left: var(--corner-inset);
+}
+
+/* Main session column with an optional bottom-docked terminal below the session sheet. */
+.kp-main-col {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+.kp-main-col__body {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.kp-dock-resizer {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: var(--sheet-gap);
+  cursor: row-resize;
+  touch-action: none;
+  outline: none;
+}
+.kp-dock-resizer::after {
+  content: '';
+  position: absolute;
+  inset: -2px 0;
+}
+.kp-dock-resizer__grip {
+  z-index: 1;
+  width: calc(48px * var(--ui-scale));
+  height: 4px;
+  border-radius: 999px;
+  background: var(--text-tertiary);
+  opacity: 0;
+  transition:
+    opacity var(--duration-fast) ease,
+    background-color var(--duration-fast) ease;
+}
+.kp-dock-resizer:hover .kp-dock-resizer__grip,
+.kp-dock-resizer:focus-visible .kp-dock-resizer__grip {
+  opacity: 0.7;
+}
+.kp-dock-resizer[data-separator='active'] .kp-dock-resizer__grip {
+  background: var(--primary);
+  opacity: 1;
+}
+.kp-dock-resizer:focus-visible .kp-dock-resizer__grip {
+  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.kp-bottom-dock {
+  flex: none;
+  width: 100%;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kp-dock-resizer__grip {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] .kp-dock-resizer__grip {
+  transition: none;
+}
+.kp-head__main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+  min-width: 0;
+  height: calc(28px * var(--ui-scale));
+}
+.kp-head__main > * {
+  -webkit-app-region: no-drag;
+}
+.kp-head__tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+  margin-left: auto;
+  padding-left: 6px;
+}
+/* The side panel's button, drawn as the top bar's is while the panel is closed. */
+.kp-head__toggle[aria-pressed='true'] {
+  background: var(--bg-selected);
+}
+.kp-head--tabs .kp-head__main {
+  gap: var(--space-1);
+  height: 100%;
+}
+.kp-head--tabs :is(.kp-head__main, .kp-head__tools) > .kp-tool {
+  flex: none;
+  width: calc(28px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
+  border-radius: calc(var(--radius) * 4 / 3);
+  color: var(--pane-tab-icon);
+}
+.kp-head--tabs :is(.kp-head__main, .kp-head__tools) > .kp-tool > svg {
+  width: 16px;
+  height: 16px;
+}
+.kp-head--tabs :is(.kp-head__main, .kp-head__tools) > .kp-tool:hover:not([aria-disabled='true']) {
+  background: var(--pane-tab-tool-hover);
+  color: var(--pane-tab-ink-active);
+}
+.kp-head--tabs .kp-head__tools > .kp-tabcount {
+  width: auto;
+  height: calc(24px * var(--ui-scale));
+  padding: 0 7px 0 8px;
+  border-radius: calc(var(--radius) * 7 / 6);
+  font-size: var(--text-small);
+  color: var(--pane-tab-ink);
+  background: var(--pane-tab-hover);
+}
+.kp-head--tabs .kp-head__tools > .kp-tabcount > svg {
+  width: 12px;
+  height: 12px;
+}
+.kp-head--tabs .kp-head__toggle[aria-pressed='true'] {
+  background: transparent;
+  color: var(--pane-tab-ink-active);
+}
+.kp-head--tabs .kp-head__toggle[aria-pressed='true']:hover {
+  background: var(--pane-tab-tool-hover);
+}
+
+/* The context bar under the row: where the selected tab is, then the tab's own tools. */
+.kp-ctx {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+  min-width: 0;
+  height: calc(32px * var(--ui-scale));
+  padding: 0 6px 0 8px;
+  border-bottom: var(--hairline) solid var(--border-subtle);
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+.kp-ctx__main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+  min-width: 0;
+  height: 100%;
+}
+.kp-ctx__tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+  margin-left: auto;
+}
+.kp-ctx .kp-tool {
+  width: calc(24px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
+  border-radius: var(--radius);
+}
+.kp-ctx .kp-size-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  width: auto;
+  padding: 0 6px;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+}
+.kp-ctx__place {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  padding: 0 4px;
+  white-space: nowrap;
+}
+.kp-ctx__place > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kp-ctx__place b {
+  flex: none;
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+}
+.kp-body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.kp-tool {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: calc(28px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
+  border-radius: calc(var(--radius) * 4 / 3);
+  color: var(--pane-muted);
+  outline: none;
+  transition:
+    background-color var(--duration-sm) ease,
+    color var(--duration-sm) ease;
+}
+.kp-tool--sm {
+  width: calc(24px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
+  border-radius: calc(var(--radius) * 7 / 6);
+}
+/* Icon + compact counter variant of .kp-tool (overrides the fixed 28px grid cell). */
+.kp-tool--count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  width: auto;
+  padding: 0 6px;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.kp-tool:hover:not([aria-disabled='true']) {
+  background: color-mix(in srgb, var(--bg-hover) 75%, transparent);
+  color: var(--text-primary);
+}
+.kp-tool[aria-pressed='true'],
+.kp-tool[aria-expanded='true'] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kp-tool--annotate[aria-pressed='true'],
+.kp-tool--browser-toggle[aria-pressed='true'] {
+  background: var(--control-on-tint);
+  box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--control-on) 30%, transparent);
+  color: var(--control-on);
+}
+.kp-tool--annotate[aria-pressed='true']:hover,
+.kp-tool--browser-toggle[aria-pressed='true']:hover {
+  background: color-mix(in srgb, var(--control-on) 12%, transparent);
+  color: var(--control-on);
+}
+.kp-tool--browser-toggle {
+  position: relative;
+}
+.kp-tool__dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--danger);
+  pointer-events: none;
+}
+.kp-tool--stop,
+.kp-tool--stop:hover {
+  background: var(--danger-tint);
+  box-shadow: inset 0 0 0 var(--hairline) var(--danger-border);
+  color: var(--danger);
+}
+.kp-tool--stop:hover {
+  background: var(--destructive-tint-hover);
+}
+.kp-tool--done,
+.kp-tool--done:hover {
+  background: color-mix(in srgb, var(--success) 16%, transparent);
+  box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--success) 38%, transparent);
+  color: var(--success);
+}
+.kp-tool--busy,
+.kp-tool--busy:hover {
+  background: var(--bg-selected);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
+  color: var(--text-primary);
+}
+/* The media viewer's tools give clear hover, press-scale and confirmation feedback over the scrim. */
+[data-media-viewer] .kp-tool {
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard),
+    transform var(--duration-instant) var(--ease-standard);
+}
+[data-media-viewer] .kp-tool:hover:not([aria-disabled='true']) {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+[data-media-viewer] .kp-tool:active:not([aria-disabled='true']) {
+  background: color-mix(in srgb, var(--text-primary) 14%, transparent);
+  color: var(--text-primary);
+  transform: scale(0.92);
+}
+[data-media-viewer] .kp-tool.kp-tool--done,
+[data-media-viewer] .kp-tool.kp-tool--done:hover {
+  background: color-mix(in srgb, var(--success) 16%, transparent);
+  box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--success) 38%, transparent);
+  color: var(--success);
+}
+[data-media-viewer] .kp-tool.kp-tool--done:active {
+  background: color-mix(in srgb, var(--success) 24%, transparent);
+  color: var(--success);
+  transform: scale(0.92);
+}
+[data-media-viewer] .kp-tool.kp-tool--busy,
+[data-media-viewer] .kp-tool.kp-tool--busy:hover {
+  background: var(--bg-selected);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
+  color: var(--text-primary);
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-media-viewer] .kp-tool,
+  [data-media-viewer] .kp-tool:active,
+  [data-media-viewer] .kp-tool.kp-tool--done:active {
+    transform: none;
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] [data-media-viewer] .kp-tool,
+:root[data-reduce-motion='always'] [data-media-viewer] .kp-tool:active,
+:root[data-reduce-motion='always'] [data-media-viewer] .kp-tool.kp-tool--done:active {
+  transform: none;
+  transition: none;
+}
+.kp-tool:disabled {
+  opacity: 0.4;
+  pointer-events: none;
+}
+/* Keep pointer events on aria-disabled tools so hover tooltips stay reachable. */
+.kp-tool[aria-disabled='true'] {
+  opacity: 0.4;
+  cursor: default;
+}
+.kp-tool:focus-visible,
+.kp-btn:focus-visible,
+.kp-node:focus-visible {
+  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+
+.kp-tab__icon {
+  flex: none;
+  color: var(--text-disabled);
+}
+.kp-tab__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--pane-live);
+}
+
+/* ---------- the side panel's row of tabs ---------- */
+/* Tabs sit bare on the row; the selected one is a card. The row pads itself by the ring's width
+   so the clip of a scrolling row never cuts a selected tab's edge. */
+.kp-stabs {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: calc(3px * var(--spacing-scale));
+  min-width: 0;
+  height: 100%;
+  margin: 0 -4px;
+  padding: 0 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.kp-stabs::-webkit-scrollbar {
+  display: none;
+}
+.kp-stab {
+  --stab-in: 140ms;
+  --stab-out: 120ms;
+  position: relative;
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  min-width: 0;
+  max-width: calc(180px * var(--ui-scale));
+  height: var(--tab-height);
+  overflow: hidden;
+  border-radius: var(--tab-radius);
+  background: var(--tab-bg);
+  font-size: var(--ui-size);
+  font-weight: var(--weight-normal);
+  color: var(--tab-fg);
+  white-space: nowrap;
+  user-select: none;
+  transition:
+    background-color var(--duration-sm) ease,
+    color var(--duration-sm) ease,
+    box-shadow var(--duration-md) ease;
+  animation: kp-stab-in var(--duration-md) var(--ease-out-quint);
+}
+/* Long names yield first via --stab-cap; the selected or renaming tab keeps its name. */
+.kp-stab:not([data-selected], [data-editing]) {
+  max-width: min(180px * var(--ui-scale), var(--stab-cap, 180px));
+}
+.kp-stabs[data-measuring] .kp-stab {
+  flex: none;
+  max-width: 180px;
+}
+.kp-stab:not([data-selected]):not([data-dragging]):not([data-editing]):hover {
+  background: var(--tab-hover-bg);
+  color: var(--tab-hover-fg);
+}
+.kp-stab[data-selected] {
+  font-weight: var(--weight-medium);
+  color: var(--tab-active-fg);
+  background: var(--tab-active-bg);
+  box-shadow: var(--tab-active-shadow);
+}
+.kp-stab[data-dragging] {
+  z-index: 6;
+  background: var(--tab-active-bg);
+  box-shadow: var(--pane-tab-drag-shadow);
+}
+.kp-stab[data-editing] {
+  background: var(--tab-active-bg);
+  box-shadow: inset 0 0 0 var(--border-width-strong) var(--focus);
+}
+.kp-stab[data-dim] :is(.kp-stab__icon, .kp-stab__name) {
+  opacity: 0.5;
+  filter: grayscale(1);
+}
+.kp-stab__btn {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  height: 100%;
+  padding: 0 10px 0 9px;
+  border-radius: inherit;
+  text-align: left;
+  outline: none;
+}
+/* Reserve the full right-side close slot on all closable and editing tabs so short names never
+   collide with the close button and switching tabs never shifts text horizontally. */
+.kp-stab:is(:has(.kp-stab__x), [data-editing]) .kp-stab__btn {
+  padding: 0 24px 0 9px;
+}
+.kp-stab__btn:focus-visible,
+.kp-stab__x:focus-visible {
+  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+/* The kind's icon stays visible and stable on hover and focus; the close button lives on the right.
+   Icons are drawn at any size and set to the row's 14 px here. */
+.kp-stab__icon {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--pane-tab-icon);
+}
+.kp-stab__icon > :is(svg, img) {
+  width: 14px;
+  height: 14px;
+}
+.kp-stab__icon > [data-turn-dots] {
+  width: 12px;
+  height: 12px;
+  color: inherit;
+}
+.kp-stab:is([data-selected], :hover) .kp-stab__icon {
+  color: var(--pane-tab-icon-active);
+}
+.kp-stab__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* A folder after the name tells two files of one name apart. */
+.kp-stab__note {
+  color: var(--text-tertiary);
+}
+/* The preview tab, which the next single click in a list replaces. */
+.kp-stab[data-preview] .kp-stab__name {
+  padding-right: 2px;
+  font-style: italic;
+}
+.kp-stab__code {
+  flex: none;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.kp-stab__code[data-failed] {
+  color: var(--danger);
+}
+/* How many of the board's sub-agents wait for the user. */
+.kp-stab__needs {
+  flex: none;
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+  color: var(--attention);
+}
+.kp-stab__dot,
+.kp-stab__badge {
+  flex: none;
+  width: var(--status-dot-size);
+  height: var(--status-dot-size);
+  border-radius: var(--status-dot-radius);
+}
+.kp-stab__badge {
+  position: absolute;
+  top: -1px;
+  right: -2px;
+  display: none;
+  box-shadow: 0 0 0 var(--border-width-strong) var(--bg-app);
+}
+:is(.kp-stab__dot, .kp-stab__badge)[data-tone='fox'] {
+  background: var(--status-dot-active);
+}
+:is(.kp-stab__dot, .kp-stab__badge)[data-tone='live'] {
+  background: var(--status-dot-live);
+}
+:is(.kp-stab__dot, .kp-stab__badge)[data-tone='info'] {
+  background: var(--info);
+}
+:is(.kp-stab__dot, .kp-stab__badge)[data-tone='warning'] {
+  background: var(--status-dot-warning);
+}
+:is(.kp-stab__dot, .kp-stab__badge)[data-tone='neutral'] {
+  background: var(--text-tertiary);
+}
+:is(.kp-stab__dot, .kp-stab__badge)[data-tone='danger'] {
+  background: var(--status-dot-error);
+}
+.kp-stab__rename {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 8px 0 31px;
+}
+.kp-stab__rename input {
+  flex: 1;
+  min-width: 0;
+  height: var(--tab-height);
+  border: 0;
+  outline: 0;
+  background: none;
+  font: inherit;
+  line-height: var(--tab-height);
+  color: var(--text-primary);
+}
+
+/* The close button lives on the right edge: softly visible on the active tab (unless a status dot
+   occupies the slot) like a browser tab, and revealed on hover or keyboard focus for all tabs. */
+.kp-stab__x {
+  position: absolute;
+  inset-block: 0;
+  right: 4px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-block: auto;
+  border-radius: calc(var(--radius) * 5 / 6);
+  color: var(--text-tertiary);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  outline: none;
+  transition:
+    opacity var(--stab-out) var(--ease-out-quint),
+    visibility 0s linear var(--stab-out),
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+.kp-stab__x > svg {
+  width: 11px;
+  height: 11px;
+}
+.kp-stab[data-selected]:not([data-editing], [data-dragging]):not(:has(.kp-stab__dot)) .kp-stab__x {
+  opacity: 0.54;
+  visibility: visible;
+  pointer-events: auto;
+}
+.kp-stab:is(:hover, :has(:focus-visible)):not([data-editing], [data-dragging]) .kp-stab__x {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    opacity var(--stab-in) var(--ease-out-quint),
+    visibility 0s linear 0s,
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+/* Status dots share the right-side close slot at rest and cross-fade out when close appears. */
+.kp-stab:has(.kp-stab__x) .kp-stab__dot {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  transform: translateY(-50%);
+  pointer-events: none;
+  transition:
+    opacity var(--stab-out) var(--ease-out-quint),
+    transform var(--stab-out) var(--ease-out-quint);
+}
+.kp-stab:has(.kp-stab__x):is(:hover, :has(:focus-visible)):not([data-editing], [data-dragging])
+  .kp-stab__dot {
+  opacity: 0;
+  transform: translateY(-50%) scale(0.5);
+  transition:
+    opacity var(--stab-in) var(--ease-out-quint),
+    transform var(--stab-in) var(--ease-out-quint);
+}
+.kp-stab__x:hover {
+  background: var(--pane-tab-x-hover);
+  color: var(--pane-tab-ink-active);
+}
+
+/* Only icons fit: the others keep their icon, their mark on its corner and no close button on
+   hover, so a click anywhere on them still chooses them. */
+.kp-stabs[data-tight]:not([data-measuring]) .kp-stab:not([data-selected], [data-editing]) {
+  flex: none;
+  min-width: 28px;
+  max-width: 28px;
+}
+.kp-stabs[data-tight]:not([data-measuring])
+  .kp-stab:not([data-selected], [data-editing])
+  .kp-stab__btn {
+  justify-content: center;
+  padding: 0 6px;
+}
+.kp-stabs[data-tight]:not([data-measuring])
+  .kp-stab:not([data-selected], [data-editing])
+  :is(.kp-stab__name, .kp-stab__code, .kp-stab__needs, .kp-stab__dot, .kp-stab__x) {
+  display: none;
+}
+.kp-stabs[data-tight]:not([data-measuring])
+  .kp-stab:not([data-selected], [data-editing])
+  .kp-stab__badge {
+  display: block;
+}
+/* The selected or renaming tab keeps its name, cut short only when even the icons leave it too
+   little room. */
+.kp-stabs[data-tight]:not([data-measuring]) .kp-stab:is([data-selected], [data-editing]) {
+  flex: 0 1 auto;
+  min-width: 88px;
+}
+
+/* Who uses the tab: its icon and close take the color, a tab in the background a tint with its
+   name in the color's ink, the selected card a colored edge. The running dots that stand in for
+   the icon while the agent acts or asks carry the motion; the tab itself holds still. */
+.kp-stab[data-control='agent'] {
+  --stab-color: var(--pane-agent);
+  --stab-ink: var(--pane-agent-ink);
+}
+.kp-stab[data-control='asks'] {
+  --stab-color: var(--pane-asks);
+  --stab-ink: var(--pane-asks-ink);
+}
+.kp-stab[data-control='you'] {
+  --stab-color: var(--pane-you);
+  --stab-ink: var(--pane-you-ink);
+}
+.kp-stab[data-control] :is(.kp-stab__icon, .kp-stab__x) {
+  color: var(--stab-color);
+}
+.kp-stab[data-control]:not([data-selected]) {
+  color: var(--stab-ink);
+  background: color-mix(in srgb, var(--stab-color) 12%, transparent);
+}
+.kp-stab[data-control]:not([data-selected]):not([data-dragging]):not([data-editing]):hover {
+  color: var(--stab-ink);
+  background: color-mix(in srgb, var(--stab-color) 18%, transparent);
+}
+.kp-stab[data-control][data-selected] {
+  background: color-mix(in srgb, var(--stab-color) 6%, var(--pane-tab-card));
+  box-shadow:
+    0 0 0 1.5px color-mix(in srgb, var(--stab-color) 78%, transparent),
+    0 1px 3px color-mix(in srgb, var(--stab-color) 22%, transparent);
+}
+.kp-stab[data-control] .kp-stab__x:hover {
+  background: color-mix(in srgb, var(--stab-color) 18%, transparent);
+  color: var(--stab-ink);
+}
+@keyframes kp-stab-in {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kp-stab {
+    animation: none !important;
+  }
+  .kp-stab__x,
+  .kp-stab__dot,
+  .kp-ftab__close,
+  .kp-ftab__dirty {
+    transition: none !important;
+  }
+  .kp-stab {
+    transition: none !important;
+  }
+}
+:root[data-reduce-motion='always'] .kp-stab {
+  animation: none;
+}
+:root[data-reduce-motion='always']
+  :is(.kp-stab__x, .kp-stab__dot, .kp-ftab__close, .kp-ftab__dirty) {
+  transition: none;
+}
+:root[data-reduce-motion='always'] .kp-stab {
+  transition: none;
+}
+.kp-tablist__mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+}
+.kp-empty__acts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+  margin-top: 8px;
+}
+
+.kp-spin {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: var(--border-width-strong) solid var(--border-default);
+  border-top-color: var(--text-tertiary);
+  border-radius: 50%;
+  animation: kp-spin calc(800ms * var(--motion-scale)) linear infinite;
+}
+@keyframes kp-spin {
+  to {
+    rotate: 360deg;
+  }
+}
+
+.kp-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(5px * var(--spacing-scale));
+  height: calc(26px * var(--ui-scale));
+  padding: 0 9px;
+  border-radius: calc(var(--radius) * 7 / 6);
+  background: var(--bg-surface);
+  box-shadow:
+    inset 0 0 0 var(--hairline) var(--border-default),
+    var(--elevation-control);
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+  white-space: nowrap;
+  outline: none;
+}
+.kp-btn:hover {
+  background: color-mix(in srgb, var(--bg-hover) 75%, var(--bg-surface));
+}
+.kp-btn:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+.kp-btn--sm {
+  height: calc(24px * var(--ui-scale));
+  padding: 0 8px;
+  font-size: var(--text-small);
+}
+.kp-btn--solid {
+  background: var(--primary-from);
+  box-shadow: none;
+  color: var(--primary-foreground);
+}
+.kp-btn--solid:hover {
+  background: var(--primary-hover-from);
+}
+.kp-btn--danger {
+  background: var(--danger);
+  box-shadow: none;
+  color: var(--on-fill);
+}
+.kp-btn--danger:hover {
+  background: color-mix(in srgb, var(--danger) 90%, var(--fill-ink));
+}
+.kp-link {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(5px * var(--spacing-scale));
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+  outline: none;
+}
+.kp-link:hover {
+  color: var(--text-primary);
+}
+.kp-mono {
+  font-family: var(--font-mono);
+  font-variant-ligatures: none;
+}
+.kp-pane kbd {
+  font: inherit;
+  font-size: var(--text-caption);
+  color: var(--text-disabled);
+}
+
+.kp-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-height: 0;
+  padding: 24px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--text-tertiary);
+  text-align: center;
+}
+.kp-empty__icon {
+  display: grid;
+  place-items: center;
+  height: 24px;
+  margin-bottom: 8px;
+  color: var(--text-disabled);
+}
+.kp-empty b {
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+}
+.kp-empty p {
+  max-width: calc(280px * var(--ui-scale));
+  margin: 0;
+  line-height: calc(19px * var(--ui-scale));
+  text-wrap: balance;
+}
+.kp-empty > .kp-btn {
+  margin-top: 12px;
+}
+.kp-empty .kp-spin {
+  width: 18px;
+  height: 18px;
+  border-width: 2px;
+}
+
+/* A question the pane asks over itself, such as ending a running terminal. */
+.kp-confirm {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  background: color-mix(in srgb, var(--bg-app) 60%, transparent);
+  backdrop-filter: blur(calc(var(--blur-subtle) / 3));
+}
+.kp-confirm__card {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--spacing-scale));
+  width: min(calc(100% - 32px), 300px);
+  padding: 16px;
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  box-shadow:
+    0 0 0 var(--hairline) var(--border-default),
+    var(--elevation-dialog);
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--text-tertiary);
+  translate: -50% -50%;
+  outline: none;
+}
+.kp-confirm__card h2 {
+  margin: 0;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+}
+.kp-confirm__card p {
+  margin: 0;
+  line-height: calc(19px * var(--ui-scale));
+}
+.kp-confirm__acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: calc(6px * var(--spacing-scale));
+  margin-top: 10px;
+}

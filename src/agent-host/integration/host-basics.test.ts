@@ -13,6 +13,7 @@ import { CLINE } from '../agents/cline'
 import { OPENCODE } from '../agents/opencode'
 import type { AgentConnection } from '../connection'
 import { driverOf, preferredProtocol, protocolFor } from '../drivers'
+import type { Diagnostics } from '../diagnostics'
 import type { HostedDriver } from '../driver'
 import type { ConfigOption, Patch, ThreadEntry, ToolEntry } from '@shared/thread'
 import { withFreshModels } from '../agent-options'
@@ -1525,6 +1526,30 @@ describe('the last used agent (#8054, #6874)', () => {
         content,
       })
       expect(used()).toEqual(['pi', 'opencode', 'opencode'])
+    } finally {
+      await host.stop()
+    }
+  })
+})
+
+describe('listing translation', () => {
+  it('says that no agent can translate, and logs it without the text', async () => {
+    // Without deletion no session can be hidden, so nothing may run in the background.
+    const host = await startTestHost({ agentEnv: { FAKE_AGENT_WITHOUT: 'delete,close' } })
+    try {
+      const text = 'Builds the private quarterly numbers page.'
+      await expect(
+        host.connect().request('market.translateListing', { text, language: 'zh-CN' }),
+      ).rejects.toMatchObject({
+        code: 'unavailable',
+        message: expect.stringContaining('lightweight tasks') as string,
+      })
+      const { diagnostics } = host.host as unknown as { diagnostics: Diagnostics }
+      const logged = diagnostics.logEntries().filter((entry) => entry.level === 'warn')
+      expect(logged.map((entry) => entry.message)).toContainEqual(
+        expect.stringMatching(/could not translate a listing: no-(?:hidden-)?agent/),
+      )
+      expect(JSON.stringify(diagnostics.logEntries())).not.toContain('quarterly')
     } finally {
       await host.stop()
     }

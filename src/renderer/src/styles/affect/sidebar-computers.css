@@ -1,0 +1,459 @@
+/* Several computers: Flat's hover line, tag and card; the computer bar at the foot and its menu;
+   the "Only X" bar when one computer is shown. */
+.kettu-host-hover {
+  display: contents;
+}
+/* Flat: every row on the computer under the pointer carries a 2 px accent line at its left edge;
+   blocks next to each other join into one line. */
+.kettu-side-list [data-same-host] {
+  position: relative;
+}
+.kettu-side-list [data-same-host]::before {
+  content: '';
+  position: absolute;
+  top: calc(var(--kettu-side-row-gap) / -2);
+  bottom: calc(var(--kettu-side-row-gap) / -2);
+  /* The list's scroll box starts at the rows' edge and clips anything left of it. */
+  left: 0;
+  z-index: 1;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.kettu-side-list [data-same-host] [data-same-host]::before {
+  display: none;
+}
+.kettu-side-list .kettu-flat-host + .kettu-flat-host[data-same-host]::before {
+  top: -3px;
+}
+@media (hover: none), (pointer: coarse) {
+  .kettu-side-list [data-same-host]::before {
+    display: none;
+  }
+}
+/* Flat: other computers' projects follow this computer's, offline ones last and faded. */
+.kettu-flat-host {
+  display: flex;
+  flex-direction: column;
+}
+.kettu-flat-host + .kettu-flat-host {
+  margin-top: var(--kettu-side-row-gap);
+}
+.kettu-flat-host[data-away] {
+  opacity: 0.55;
+}
+/* Flat: a project whose name another computer's project shares names its computer, faint. */
+.kettu-dup-host {
+  flex: none;
+  margin-left: 6px;
+  font-size: var(--text-small);
+  font-weight: 400;
+  color: var(--faint);
+}
+/* Pins with no heading: a hairline parts them from the projects. */
+.kettu-pins {
+  display: flex;
+  flex-direction: column;
+}
+.kettu-pins:not(:has(li, [data-project-row])) + .kettu-pins-rule {
+  display: none;
+}
+.kettu-pins-rule {
+  flex: none;
+  height: var(--hairline);
+  margin: 6px 6px 6px 8px;
+  background: var(--border-subtle);
+}
+
+/* The tag 8 px outside the sidebar, and the card it grows into after a rest. */
+.kettu-host-tag,
+.kettu-host-card {
+  position: fixed;
+  z-index: var(--layer-menu);
+  visibility: hidden;
+  color: var(--shell-ink);
+  background: var(--popover);
+  box-shadow: var(--shadow-menu), var(--hover-card-drop);
+}
+.kettu-host-tag {
+  display: flex;
+  align-items: center;
+  height: calc(26px * var(--ui-scale));
+  padding: 0 10px;
+  border-radius: var(--radius-card);
+  font-size: var(--text-small);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.kettu-host-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: calc(296px * var(--ui-scale));
+  padding: 0 14px 12px;
+  border-radius: calc(var(--radius-card) * 1.5);
+  font-size: var(--text-small);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .kettu-host-card {
+    animation: kettu-host-card-grow var(--duration-base) var(--ease-standard);
+    transform-origin: top left;
+  }
+}
+@keyframes kettu-host-card-grow {
+  from {
+    clip-path: inset(0 0 calc(100% - 26px) 0 round 8px);
+  }
+  to {
+    clip-path: inset(0 0 0 0 round 12px);
+  }
+}
+.kettu-host-where,
+.kettu-host-tag__where,
+.kettu-host-card__where {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--shell-muted);
+}
+.kettu-host-card__where {
+  height: calc(26px * var(--ui-scale));
+  margin-right: -4px;
+  margin-left: -4px;
+}
+:is(.kettu-host-where, .kettu-host-tag__where, .kettu-host-card__where) > svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+:is(.kettu-host-where, .kettu-host-tag__where, .kettu-host-card__where) > b {
+  overflow: hidden;
+  font-weight: var(--weight-medium);
+  color: var(--shell-ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kettu-host-where__dot {
+  color: var(--shell-faint);
+}
+.kettu-host-where__route {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kettu-host-card__head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.kettu-host-card__folder {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: calc(32px * var(--ui-scale));
+  height: calc(32px * var(--ui-scale));
+  border-radius: var(--radius-card);
+  background: var(--bg-subtle);
+}
+.kettu-host-card__title {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+.kettu-host-card__title > :first-child {
+  overflow: hidden;
+  font-size: calc(13px * var(--type-scale-small) * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kettu-host-card__title > small {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.kettu-host-card__title > small,
+.kettu-host-card__path {
+  overflow: hidden;
+  font-size: var(--text-caption);
+  color: var(--shell-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kettu-host-card__state {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: var(--text-caption);
+  color: var(--shell-muted);
+  background: var(--bg-subtle);
+}
+.kettu-host-card__state[data-tone='wait'] {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--shell-ink);
+}
+/* The accent orange marks waiting as a dot only; it is too light for text. */
+.kettu-host-card__state[data-tone='wait']::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--attention-dot);
+}
+.kettu-host-card__state[data-tone='run'] {
+  color: var(--success);
+  background: var(--success-tint);
+}
+.kettu-host-card__rows {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 12px;
+  margin: 0;
+  padding-top: 10px;
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.kettu-host-card__row {
+  display: contents;
+}
+.kettu-host-card__row > dt {
+  color: var(--shell-faint);
+}
+.kettu-host-card__row > dd {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kettu-host-card__repos {
+  margin: 0 -4px;
+}
+
+/* The computer bar: the switcher at the panel's foot, its menu opening upward. */
+/* What follows, the account row or the panel's end, is 8 px away; the bar sits 2 px from it. */
+.kettu-host-foot {
+  position: relative;
+  flex: none;
+  margin-bottom: -6px;
+  padding: 5px 0 0;
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.kettu-host-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  padding: 0 6px;
+  border-radius: var(--radius-card);
+  font-size: calc(13px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--ink);
+  text-align: left;
+  transition: background-color var(--duration-fast) ease;
+}
+.kettu-host-bar:hover,
+.kettu-host-bar[data-popup-open] {
+  background: var(--shell-hover);
+}
+.kettu-host-bar:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.kettu-host-bar__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+}
+.kettu-host-bar__name {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kettu-host-bar__state {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  font-size: var(--text-small);
+  color: var(--faint);
+  white-space: nowrap;
+}
+.kettu-host-bar__route {
+  display: inherit;
+  align-items: center;
+  min-width: 0;
+}
+/* Beside Show all the route takes only what the name leaves. When it does not fit, it wraps after
+   the empty box to a second line, which is cut off, so it is shown whole or not at all. */
+.kettu-host-bar[data-only-one] .kettu-host-bar__state {
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  justify-content: flex-end;
+  gap: 0;
+  height: 1lh;
+}
+.kettu-host-bar[data-only-one] .kettu-host-bar__state::before {
+  content: '';
+  height: 100%;
+}
+.kettu-host-bar[data-only-one] .kettu-host-bar__route {
+  flex: none;
+}
+.kettu-host-bar__all {
+  display: grid;
+  flex: none;
+  place-items: center;
+  height: calc(20px * var(--ui-scale));
+  padding: 0 6px;
+  border-radius: calc(var(--radius-card) * 0.75);
+  font-size: var(--text-small);
+  color: var(--accent);
+  white-space: nowrap;
+}
+.kettu-host-bar > .kettu-host-bar__all {
+  visibility: hidden;
+}
+/* The button over the place the bar keeps for it: past the bar's padding, arrows and gap, and
+   centered on its 30 px under the foot's own 5. */
+.kettu-host-foot > .kettu-host-bar__all {
+  position: absolute;
+  top: 10px;
+  right: 27px;
+  transition: background-color var(--duration-fast) ease;
+}
+.kettu-host-foot > .kettu-host-bar__all:hover {
+  background: var(--shell-hover);
+}
+.kettu-host-foot > .kettu-host-bar__all:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.kettu-host-bar__chev {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  color: var(--faint);
+}
+.kettu-host-bar__nudge {
+  position: absolute;
+  top: -3px;
+  right: -4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--attention-dot);
+  box-shadow: 0 0 0 2px var(--bg-sidebar-opaque);
+}
+.kettu-host-menu {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  isolation: isolate;
+  padding: 5px;
+  outline: none;
+}
+.kettu-host-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: calc(30px * var(--ui-scale));
+  padding: 0 8px;
+  border-radius: var(--radius-card);
+  font-size: calc(13px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--popover-foreground);
+  text-align: left;
+  outline: none;
+}
+.kettu-host-menu__item:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--ring);
+}
+.kettu-host-menu__item[aria-checked='true'] .kettu-host-menu__name {
+  font-weight: var(--weight-medium);
+}
+.kettu-host-menu__item[data-away] .kettu-host-menu__name,
+.kettu-host-menu__item[data-faint] .kettu-host-menu__name {
+  color: var(--text-tertiary);
+}
+.kettu-host-menu__item[data-away] .kettu-host-menu__icon {
+  opacity: 0.5;
+}
+.kettu-host-menu__item:disabled {
+  opacity: 0.5;
+}
+.kettu-host-menu__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--text-secondary);
+}
+.kettu-host-menu__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kettu-host-menu__end {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  padding-left: 12px;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.kettu-host-menu__route,
+.kettu-host-menu__acts,
+.kettu-host-menu__act {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.kettu-host-menu__acts {
+  gap: 8px;
+}
+.kettu-host-menu__act[data-tone='wait']::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--attention-dot);
+}
+.kettu-host-menu__conn {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+}
+.kettu-host-menu__sep {
+  flex: none;
+  height: var(--hairline);
+  margin: 5px 8px;
+  background: var(--border-subtle);
+}
+.kettu-host-menu__label {
+  padding: 7px 8px 3px;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}

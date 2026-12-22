@@ -255,7 +255,8 @@ export interface SessionMcp {
   directTools?(sessionId: string, record: SessionRecord): Promise<string[] | undefined>
   /**
    * The Marketplace's servers an attach of the agent's session passes beside those, over the
-   * transports it speaks, renamed where `taken` already has a name.
+   * transports it speaks, renamed where `taken` already has a name. They are recorded as what the
+   * session's agent has, unless they are for a query `aside`, beside that agent.
    */
   library(
     sessionId: string,
@@ -264,7 +265,8 @@ export interface SessionMcp {
     transports: McpTransports,
     taken: readonly string[],
     /** The servers of the session's folder the user let start, which Kettu runs as well. */
-    project?: readonly FolderServer[],
+    project: readonly FolderServer[],
+    aside: boolean,
   ): McpServer[] | Promise<McpServer[]>
   /**
    * What the library hands the record's agent now, each server by name with a digest of how it
@@ -502,6 +504,8 @@ export interface SessionManagerDeps {
   events: SessionEvents
   /** Agent-scoped model provider manager (direct upstream or local protocol conversion). */
   agentProviders?: AgentProviderManager
+  /** A turn on this model provider ended. Must return at once. */
+  providerUsed?: (providerId: string) => void
   /** On-demand local protocol conversion sidecar supervisor. */
   protocolBridge?: ProtocolBridgeSupervisor
   /** Each agent's options for New session, kept from its new sessions and the user's choices. */

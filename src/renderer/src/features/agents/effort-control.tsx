@@ -433,6 +433,7 @@ function compactWidthCacheKey(label: string): string {
   const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
   const fonts = typeof document.fonts !== 'undefined' ? document.fonts.status : ''
   return [
+    root.dataset.uiSize ?? '',
     root.dataset.textSize ?? '',
     root.style.getPropertyValue('--zoom'),
     root.hasAttribute('data-installed-theme') ? '1' : '0',

@@ -16,6 +16,7 @@ import {
   type MediaReadParams,
   type MediaReadResult,
 } from '@shared/remote/streams'
+import { formatPortErrorMessage } from '@shared/port-rpc'
 import type { RemoteTransferItem } from '@shared/remote/transfers'
 import type { HostLink } from '@shared/remote/link'
 import { blobOf, holdBlob, releaseBlob } from '@renderer/lib/media-blobs'
@@ -333,7 +334,7 @@ async function readPart(
     }
   } catch (error) {
     if (signal?.aborted) return { kind: 'cancelled' }
-    return { kind: 'failed', error: error instanceof Error ? error.message : String(error) }
+    return { kind: 'failed', error: formatPortErrorMessage(error) }
   }
 }
 
@@ -1067,7 +1068,7 @@ export async function downloadRemoteFileWeb(
         bytesDone: offset,
         bytesTotal: total,
         state: cancel.signal.aborted ? 'cancelled' : 'error',
-        error: error instanceof Error ? error.message : String(error),
+        error: formatPortErrorMessage(error),
         startedAt,
         updatedAt: Date.now(),
       })
@@ -1135,7 +1136,7 @@ export async function downloadRemoteArchiveWeb(
         bytesDone: 0,
         bytesTotal: null,
         state: cancel.signal.aborted ? 'cancelled' : 'error',
-        error: error instanceof Error ? error.message : String(error),
+        error: formatPortErrorMessage(error),
         startedAt,
         updatedAt: Date.now(),
       })

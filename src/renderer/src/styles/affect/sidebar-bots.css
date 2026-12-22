@@ -1,0 +1,518 @@
+/* A Bot heading: name, count and the folded avatars; More and New fade in at the end, where their
+   room is always kept, so nothing moves on hover. */
+.kettu-bots-head {
+  position: relative;
+}
+.kettu-bots-head__count,
+.kettu-projects-label__count {
+  flex: none;
+  margin-left: 4px;
+  color: var(--faint);
+  font-weight: var(--weight-normal);
+  font-variant-numeric: tabular-nums;
+}
+.kettu-bots-head__tools {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin: -4px 4px -4px auto;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast) ease;
+}
+.kettu-bots-head:is(:hover, :has(:focus-visible), [data-menu]) > .kettu-bots-head__tools {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: none), (pointer: coarse), (max-width: 719px) {
+  .kettu-bots-head > .kettu-bots-head__tools {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+.kettu-bots-head[data-folded] > .kettu-host-label.kettu-side-label {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 0;
+}
+.kettu-bots-head > .kettu-bot-fold {
+  margin: -4px 4px -4px 6px;
+}
+.kettu-bots-head > .kettu-bot-fold + .kettu-bots-head__tools {
+  margin-left: 0;
+}
+/* The activity bar's folded Bot view: the avatars take the room after the name, tools follow them. */
+.kettu-ab-view__head:has(> .kettu-bot-fold) > .kettu-ab-view__toggle {
+  flex: 0 1 auto;
+}
+.kettu-ab-view__head > .kettu-bot-fold {
+  margin: 0 4px 0 6px;
+}
+.kettu-ab-view__head:has(> .kettu-bot-fold) > .kettu-ab-view__tools {
+  margin-left: 0;
+}
+/* Folded Bots as a row of small avatars, each with its strongest state in the corner. */
+.kettu-bot-fold {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.kettu-bot-fold[data-fit] {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.kettu-bot-fold:not([data-fit]) {
+  flex: none;
+  gap: 2px;
+}
+.kettu-bot-fold__av {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: calc(var(--bot-fold-size) + 4px);
+  height: calc(var(--bot-fold-size) + 4px);
+  margin: 0 -2px;
+  /* The avatar's own corners (bot-avatar.tsx), 2 px further out. */
+  --bot-fold-radius: max(4px, calc(var(--bot-fold-size) * 0.26));
+  border-radius: calc(var(--bot-fold-radius) + 2px);
+  transition: background-color var(--duration-fast) ease;
+}
+.kettu-bot-fold:not([data-fit]) .kettu-bot-fold__av {
+  margin: 0 -1px;
+}
+.kettu-bot-fold__av[role='button']:hover {
+  background: var(--hover);
+}
+.kettu-bot-fold__av[role='button']:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px var(--shell-accent);
+}
+.kettu-bot-fold__av[data-current] > .kettu-bot-card__avatar {
+  border-radius: var(--bot-fold-radius);
+  box-shadow:
+    0 0 0 1.5px var(--bg-sidebar),
+    0 0 0 3px var(--shell-accent);
+}
+.kettu-bot-fold__av[data-off] {
+  opacity: 0.45;
+}
+.kettu-bot-fold__badge {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--bg-sidebar);
+}
+.kettu-bot-fold__badge[data-tone='waiting'] {
+  background: var(--attention-dot);
+}
+.kettu-bot-fold__badge[data-tone='failed'] {
+  background: var(--status-dot-error);
+}
+.kettu-bot-fold__badge[data-tone='unread'] {
+  background: var(--status-dot-unread);
+}
+.kettu-bot-fold__badge[data-tone='running'] {
+  right: -3px;
+  bottom: -3px;
+  display: grid;
+  place-items: center;
+  width: 13px;
+  height: 13px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--bg-sidebar);
+  box-shadow: none;
+}
+.kettu-bot-fold__badge[data-tone='running'] > * {
+  scale: 0.8;
+}
+.kettu-bot-fold__more {
+  display: grid;
+  flex: none;
+  place-items: center;
+  min-width: calc(var(--bot-fold-size) + 4px);
+  height: var(--bot-fold-size);
+  margin: 0 -2px;
+  padding: 0 4px;
+  border-radius: calc(var(--radius) * 2 / 3);
+  background: var(--chip);
+  color: var(--muted);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+.kettu-bot-fold__more[role='button']:hover {
+  color: var(--ink);
+}
+/*
+ * Bots in the sidebar: flat two-line rows drawn like session rows, in one size. The avatar (sized
+ * in bot-group.tsx) is exactly as tall as the name line, the gap and the status line: 38 = 19 + 2 +
+ * 17.
+ */
+.kettu-bot-list {
+  --bot-pad-y: 8px;
+  --bot-avatar-col: calc(38px * var(--ui-scale));
+  /* The avatar's centre: 6 px row padding and half the avatar, where the chats' tree line hangs. */
+  --bot-tree-x: calc(6px + var(--bot-avatar-col) / 2);
+  --bot-line-gap: 2px;
+  --bot-name-size: calc(13.5px * var(--ui-scale));
+  --bot-name-lh: calc(19px * var(--ui-scale));
+  --bot-msg-size: calc(12px * var(--ui-scale));
+  --bot-msg-lh: calc(17px * var(--ui-scale));
+  --bot-expand-h: calc(17px * var(--ui-scale));
+}
+.kettu-bot-list .kettu-bot-card__avatar {
+  --bot-avatar-size: var(--bot-avatar-col);
+}
+.kettu-bot-rows {
+  gap: calc(2px * var(--spacing-scale));
+}
+.kettu-bot-card-wrap {
+  display: flex;
+  flex-direction: column;
+}
+.kettu-bot-row {
+  position: relative;
+}
+/* The sidebar's own row geometry: 6 px sides put the avatar on the nav icons' column. */
+.ui-as.ui-as .ui-as-side__item.kettu-bot-row__item {
+  height: auto;
+  min-height: calc(44px * var(--ui-scale));
+  align-items: flex-start;
+  gap: calc(10px * var(--spacing-scale));
+  padding: var(--bot-pad-y) 6px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  transition: background-color var(--duration-fast) ease;
+}
+/* Hover and selected match session rows: hover uses --hover, active page uses --select. */
+.ui-as-chat-folder-row.kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu])
+  > .ui-as-chat-folder.kettu-bot-row__item {
+  padding-right: 6px;
+  background: var(--hover);
+  color: var(--ink);
+}
+.ui-as.ui-as .ui-as-side__item.kettu-bot-row__item[aria-current='page'] {
+  padding-right: 6px;
+  background: var(--select);
+  color: var(--ink);
+}
+/* The hover tools sit over the time and status at the top right without moving the text. */
+.kettu-bot-row > .ui-as-chat-row__tools {
+  top: calc(var(--bot-pad-y) - 3px);
+  right: 4px;
+  translate: none;
+}
+.kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__top-end {
+  opacity: 0;
+}
+/* Fade the name line's end under the hover tools on fine-pointer desktops. */
+@media (hover: hover) and (pointer: fine) and (min-width: 720px) {
+  .kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__head {
+    mask-image: linear-gradient(to right, black calc(100% - 66px), transparent calc(100% - 50px));
+  }
+  .kettu-bot-row[data-away]:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__head {
+    mask-image: linear-gradient(to right, black calc(100% - 40px), transparent calc(100% - 24px));
+  }
+  .kettu-bot-row > .ui-as-chat-row__tools {
+    transition: none;
+  }
+  .kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) > .ui-as-chat-row__tools {
+    transition: opacity var(--duration-fast) ease;
+  }
+}
+.kettu-bot-row__avatar-wrap {
+  display: inline-flex;
+  flex: none;
+}
+.kettu-bot-card__avatar {
+  transition:
+    width var(--duration-fast) ease,
+    height var(--duration-fast) ease;
+}
+.kettu-bot-row__text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--bot-line-gap);
+  min-width: 0;
+}
+.kettu-bot-row__head {
+  display: flex;
+  align-items: center;
+  gap: calc(5px * var(--spacing-scale));
+  min-width: 0;
+  height: var(--bot-name-lh);
+}
+.kettu-bot-row__name {
+  flex: 0 1 auto;
+  font-size: var(--bot-name-size);
+  font-weight: var(--weight-semibold);
+  line-height: var(--bot-name-lh);
+  letter-spacing: calc(var(--letter-spacing-heading) * 1em);
+  color: var(--ink);
+}
+.kettu-bot-row__agent,
+.kettu-bot-row__lock {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+.kettu-bot-row__lock {
+  color: var(--faint);
+}
+.kettu-bot-row__top-end {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: auto;
+  transition: opacity var(--duration-fast) ease;
+}
+.kettu-bot-row[data-has-tools] .kettu-bot-row__top-end > .kettu-row-end {
+  min-width: 0;
+  margin-left: 0;
+}
+.kettu-bot-row__top-end > .kettu-row-end[data-empty] {
+  display: none;
+}
+.kettu-bot-row__time {
+  font-size: var(--text-caption);
+  line-height: 1.2;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* Line 2: the status, the latest message or the role's first sentence, always one line. */
+.kettu-bot-row__sub {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--bot-msg-size);
+  line-height: var(--bot-msg-lh);
+  color: var(--muted);
+  word-break: break-word;
+}
+.kettu-bot-row[data-expandable] .kettu-bot-row__sub {
+  padding-right: 60px;
+}
+/* A fixed hint after the handle: what does not fit wraps onto a second line that stays hidden,
+   so it drops as a whole instead of clipping mid-word; only the first part ever truncates. */
+.kettu-bot-row__sub[data-fit] {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.3em;
+  max-height: var(--bot-msg-lh);
+}
+.kettu-bot-row__sub[data-fit] > * {
+  white-space: nowrap;
+}
+.kettu-bot-row__sub[data-fit] > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kettu-bot-row__sub[data-unread] {
+  font-weight: var(--weight-medium);
+  color: var(--shell-row);
+}
+.kettu-bot-row__tag {
+  margin-right: 4px;
+  font-weight: var(--weight-semibold);
+  color: var(--faint);
+}
+.kettu-bot-row__tag[data-tone='strong'] {
+  color: var(--ink);
+}
+.kettu-bot-row__tag[data-tone='attention'] {
+  color: var(--attention);
+}
+.kettu-bot-row__tag[data-tone='warning'] {
+  color: var(--warning);
+}
+.kettu-bot-row__tag[data-tone='danger'] {
+  color: var(--danger);
+}
+.kettu-bot-row__summary {
+  min-width: 0;
+}
+.kettu-bot-row__host-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(3px * var(--spacing-scale));
+  margin-left: 5px;
+  color: var(--faint);
+  vertical-align: -1px;
+}
+/* "N chats >" closes line 2 in its faint text, with a fill only under the pointer. A sibling of
+   the row button, so no button is nested. */
+.kettu-bot-row__expand {
+  position: absolute;
+  right: 6px;
+  bottom: var(--bot-pad-y);
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+  height: var(--bot-expand-h);
+  padding: 0 2px 0 5px;
+  border-radius: calc(var(--radius) * 5 / 6);
+  font-size: var(--text-caption);
+  color: var(--faint);
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kettu-bot-row__expand:hover {
+  background: var(--select);
+  color: var(--ink);
+}
+.kettu-bot-row__expand[aria-expanded='true'] {
+  color: var(--muted);
+}
+.kettu-bot-row__expand svg {
+  transition: transform var(--duration-fast) ease;
+}
+.kettu-bot-row__expand[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+/* A Bot's chats span the row on a tree line from its avatar, as a session's sub-sessions do. */
+.kettu-bot-subchats {
+  display: flex;
+  flex-direction: column;
+  margin: 2px 0 4px;
+}
+.kettu-bot-subchat-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.kettu-bot-subchat {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  width: 100%;
+  min-width: 0;
+  height: var(--sidebar-row-height);
+  /* The content starts 6 px after the tick, which is 9 px wide. */
+  padding: 0 7px 0 calc(var(--bot-tree-x) + 15px);
+  border-radius: calc(var(--radius) * 4 / 3);
+  font-size: var(--ui-size);
+  color: var(--shell-row);
+  text-align: left;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kettu-bot-subchat:hover,
+.kettu-bot-subchat-row:is(:hover, :has(:focus-visible), [data-menu]) > .kettu-bot-subchat {
+  background: var(--hover);
+  color: var(--ink);
+}
+.kettu-bot-subchat[aria-current='page'],
+.kettu-bot-subchat-row > .kettu-bot-subchat[aria-current='page'] {
+  background: var(--select);
+  color: var(--ink);
+}
+.kettu-bot-subchat__tools {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  transform: translateY(-50%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast) ease;
+}
+.kettu-bot-subchat-row:is(:hover, :has(:focus-visible), [data-menu]) > .kettu-bot-subchat__tools {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: hover) and (pointer: fine) and (min-width: 720px) {
+  .kettu-bot-subchat-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-subchat__end {
+    opacity: 0;
+  }
+  .kettu-bot-subchat-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-subchat__title {
+    mask-image: linear-gradient(to right, black calc(100% - 34px), transparent calc(100% - 20px));
+  }
+}
+@media (hover: none), (pointer: coarse), (max-width: 719px) {
+  .kettu-bot-subchat-row > .kettu-bot-subchat {
+    padding-right: 30px;
+  }
+  .kettu-bot-subchat-row > .kettu-bot-subchat__tools {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+.kettu-bot-subchat--more {
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  color: var(--faint);
+}
+.kettu-bot-subchat__icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  color: var(--faint);
+}
+.kettu-bot-subchat[aria-current='page'] .kettu-bot-subchat__icon {
+  color: var(--ink);
+}
+.kettu-bot-subchat__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kettu-bot-subchat__end {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 14px;
+}
+.kettu-bot-subchat__time {
+  font-size: var(--text-caption);
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.kettu-bot-subchat__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+}
+.kettu-bot-subchat__dot--unread {
+  background: var(--status-dot-unread);
+}
+.kettu-bot-subchat__dot--attention {
+  width: 7px;
+  height: 7px;
+  background: var(--attention-dot);
+  box-shadow: 0 0 0 2px var(--attention-halo);
+}
+.kettu-bot-row__avatar--dim {
+  opacity: 0.55;
+  filter: grayscale(1);
+}
+.kettu-bot-row[data-away] :is(.kettu-bot-row__name, .kettu-bot-row__sub) {
+  color: var(--faint);
+}
+/* The collapsed rail keeps only a 28 px avatar per Bot. */
+.ui-as-app[data-collapsed] .ui-as-side__item.kettu-bot-row__item {
+  min-height: calc(36px * var(--ui-scale));
+  padding: 4px;
+}
+.ui-as-app[data-collapsed] .kettu-bot-row__text {
+  display: none;
+}
+.ui-as-app[data-collapsed] .kettu-bot-card__avatar {
+  --bot-avatar-size: calc(28px * var(--ui-scale));
+}

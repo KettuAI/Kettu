@@ -84,11 +84,12 @@ export function useTabRowFit(signature: string): {
   const controllerRef = useRef<TabRowFitController | null>(null)
   const [tight, setTight] = useState(false)
   const { i18n } = useTranslation()
+  const uiSize = useSettingsStore((s) => s.settings.appearance.uiSize)
   const textSize = useSettingsStore((s) => s.settings.appearance.textSize)
   const uiFont = useSettingsStore((s) => s.settings.appearance.fonts.ui)
   const uiCjkFont = useSettingsStore((s) => s.settings.appearance.fonts.uiCjk)
   const zoom = useSettingsStore((s) => s.settings.appearance.zoom)
-  const fullSignature = `${signature}\0${textSize}|${uiFont ?? ''}|${uiCjkFont ?? ''}|${zoom}|${i18n.language}`
+  const fullSignature = `${signature}\0${uiSize}|${textSize}|${uiFont ?? ''}|${uiCjkFont ?? ''}|${zoom}|${i18n.language}`
 
   useLayoutEffect(() => {
     const row = stripRef.current

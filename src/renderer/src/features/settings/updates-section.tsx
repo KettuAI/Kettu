@@ -432,22 +432,22 @@ function InlineTaskDrawer({
                 className="flex items-center gap-2 text-primary"
               >
                 <Glyph icon={ComputerTerminal01Icon} size={12} className="shrink-0 text-tertiary" />
-                <span className="min-w-0 flex-1 truncate font-mono text-[11px]">
+                <span className="min-w-0 flex-1 truncate font-mono text-[calc(11px*var(--ui-scale))]">
                   {detail.title}
                 </span>
                 {project && (
-                  <span className="max-w-24 shrink-0 truncate text-[11px] text-tertiary">
+                  <span className="max-w-24 shrink-0 truncate text-[calc(11px*var(--ui-scale))] text-tertiary">
                     {project}
                   </span>
                 )}
                 {detail.pid && (
-                  <span className="shrink-0 font-mono text-[11px] text-tertiary tabular">
+                  <span className="shrink-0 font-mono text-[calc(11px*var(--ui-scale))] text-tertiary tabular">
                     PID {detail.pid}
                   </span>
                 )}
                 <span
                   className={cn(
-                    'shrink-0 text-[11px]',
+                    'shrink-0 text-[calc(11px*var(--ui-scale))]',
                     detail.background ? 'font-medium text-danger' : 'text-tertiary',
                   )}
                 >
@@ -459,7 +459,7 @@ function InlineTaskDrawer({
             )
           })}
           {remainingTerminals > 0 && (
-            <li className="pl-5 text-[11px] text-tertiary">
+            <li className="pl-5 text-[calc(11px*var(--ui-scale))] text-tertiary">
               {t('updates:fleet.moreTerminals', { count: remainingTerminals })}
             </li>
           )}

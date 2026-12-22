@@ -50,6 +50,14 @@ async function allocateClosedPort(): Promise<number> {
   return port
 }
 
+// The manager's own reads go straight to its limits part, past AgentManager.refreshLimits.
+function limitsSpy(agents: AgentManager) {
+  const { usageLimits } = agents as unknown as {
+    usageLimits: Pick<AgentManager, 'refreshLimits'>
+  }
+  return vi.spyOn(usageLimits, 'refreshLimits').mockResolvedValue(undefined)
+}
+
 function makeHostSettings(overrides: Partial<HostSettings> = {}): HostSettings {
   return {
     locale: 'en',
@@ -1268,7 +1276,7 @@ describe('AgentManager false sign-in suppression during proxy outage', () => {
       proxyHealth: monitor,
     })
     agentsRef = agents
-    const refreshLimitsSpy = vi.spyOn(agents, 'refreshLimits').mockResolvedValue(undefined)
+    const refreshLimitsSpy = limitsSpy(agents)
 
     try {
       agents.signedIn('codex', { verified: true })
@@ -1397,7 +1405,7 @@ describe('AgentManager false sign-in suppression during proxy outage', () => {
       proxyHealth: monitor,
     })
     agentsRef = agents
-    const refreshLimitsSpy = vi.spyOn(agents, 'refreshLimits').mockResolvedValue(undefined)
+    const refreshLimitsSpy = limitsSpy(agents)
 
     try {
       agents.signedIn('codex', { verified: true })

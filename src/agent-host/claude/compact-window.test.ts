@@ -29,20 +29,47 @@ describe('compactWindows and resolveContextWindow', () => {
     expect(autoCompactWindow(windows, 'group/ds-auto[1m]')).toBe(160_000)
 
     // Before result, after result clamped to 160k, or after unrecognized-model 200k fallback:
-    // model max stays 1M (1,048,576) and auto-compact stays 160k.
+    // model max stays 1M and auto-compact stays 160k.
     expect(resolveContextWindow(windows, 'group/ds-auto[1m]', null)).toEqual({
-      size: 1_048_576,
+      size: 1_000_000,
       autoCompactWindow: 160_000,
     })
     expect(resolveContextWindow(windows, 'group/ds-auto[1m]', 160_000)).toEqual({
-      size: 1_048_576,
+      size: 1_000_000,
       autoCompactWindow: 160_000,
     })
     expect(resolveContextWindow(windows, 'group/ds-auto[1m]', 200_000)).toEqual({
-      size: 1_048_576,
+      size: 1_000_000,
       autoCompactWindow: 160_000,
     })
-    expect(contextWindow(windows, 'group/ds-auto[1m]', 160_000)).toBe(1_048_576)
+    expect(contextWindow(windows, 'group/ds-auto[1m]', 160_000)).toBe(1_000_000)
+  })
+
+  it('gives a [1m] model 1M whatever CLAUDE_CODE_MAX_CONTEXT_TOKENS says (#9574)', () => {
+    const env = {
+      ANTHROPIC_BASE_URL: 'http://127.0.0.1:3424',
+      ANTHROPIC_DEFAULT_OPUS_MODEL: 'group/claude-chain[1m]',
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: 'group/fast',
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '192000',
+    }
+    const windows = compactWindows({ model: 'group/claude-chain[1m]', env }, {}, 'win32')
+    for (const reported of [null, 192_000, 1_000_000]) {
+      expect(resolveContextWindow(windows, 'group/claude-chain[1m]', reported)).toEqual({
+        size: 1_000_000,
+        autoCompactWindow: null,
+      })
+      expect(resolveContextWindow(windows, 'group/fast', reported)).toEqual({
+        size: 192_000,
+        autoCompactWindow: null,
+      })
+    }
+
+    // The threshold is still its own, also where it equals the variable.
+    const compact = compactWindows({ env, autoCompactWindow: 192_000 }, {}, 'win32')
+    expect(resolveContextWindow(compact, 'group/claude-chain[1m]', 192_000)).toEqual({
+      size: 1_000_000,
+      autoCompactWindow: 192_000,
+    })
   })
 
   it('follows Claude Code precedence for autoCompactWindow and honors auto override', () => {
@@ -59,7 +86,7 @@ describe('compactWindows and resolveContextWindow', () => {
     expect(autoCompactWindow(base, 'group/ds-other')).toBe(272_000)
     expect(autoCompactWindow(base, 'group/ds-open[1m]')).toBeNull()
     expect(resolveContextWindow(base, 'group/ds-open[1m]', 1_048_576)).toEqual({
-      size: 1_048_576,
+      size: 1_000_000,
       autoCompactWindow: null,
     })
 

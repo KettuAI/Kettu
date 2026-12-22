@@ -1,0 +1,503 @@
+/* A publish to the Kettu Marketplace on Approval Card: the listing's line, who sees it, a table of
+   what it adds, runs and uploads with the checks, a new version's notes and a first publish's
+   publisher name. */
+.ks-thread .ui-apc.ks-pub {
+  max-width: none;
+}
+.ks-pub .ui-apc__desc {
+  white-space: normal;
+}
+/* The card holds fields and a file list of its own, which the card's scroller would cut. */
+.ks-pub .ui-apc__preview {
+  max-height: none;
+  overflow: visible;
+}
+.ks-pub__body {
+  display: flex;
+  flex-direction: column;
+  gap: calc(10px * var(--spacing-scale));
+  font-size: var(--ui-size);
+  line-height: 1.55;
+  color: var(--thread-ink);
+}
+/* An agent's publish, filled in: the card only opens the publish page. */
+.ks-pub-ready {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: 12px 14px;
+  border-radius: var(--radius-code);
+  background: var(--bg-code-block);
+  box-shadow: var(--code-block-ring);
+  font-size: var(--ui-size);
+  line-height: calc(20px * var(--ui-scale));
+}
+.ks-pub-ready__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--thread-ink);
+}
+.ks-pub-ready__title {
+  font-weight: 500;
+}
+.ks-pub-ready__by {
+  margin-left: auto;
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--thread-muted);
+}
+.ks-pub-ready__text {
+  margin: 0;
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--thread-muted);
+}
+.ks-pub-ready__acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.ks-pub-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 10px 12px;
+  border-radius: calc(var(--radius) * 5 / 3);
+  background: var(--thread-card);
+  box-shadow: inset 0 0 0 0.5px var(--thread-line-strong);
+}
+.ks-pub-tile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: calc(30px * var(--ui-scale));
+  height: calc(30px * var(--ui-scale));
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: var(--tile, var(--tile-slate));
+  color: var(--tile-ink);
+}
+.ks-pub-line__text {
+  display: grid;
+  flex: 1;
+  gap: calc(2px * var(--spacing-scale));
+  min-width: 0;
+}
+.ks-pub-line__top {
+  display: flex;
+  align-items: center;
+  gap: calc(7px * var(--spacing-scale));
+  min-width: 0;
+}
+.ks-pub-line__top b {
+  min-width: 0;
+  overflow: hidden;
+  font-size: calc(13.5px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-pub-line__version {
+  flex: none;
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+}
+.ks-pub-line small {
+  overflow: hidden;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--thread-muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-pub-kind {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  height: calc(18px * var(--ui-scale));
+  padding: 0 6px;
+  border-radius: var(--radius);
+  background: var(--chip);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  color: var(--thread-muted);
+}
+.ks-pub-faint {
+  color: var(--thread-faint);
+}
+.ks-pub-mono {
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+}
+.ks-pub-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale)) var(--space-3);
+}
+.ks-pub-label {
+  font-size: var(--text-small);
+  color: var(--thread-muted);
+}
+.ks-pub-row > .ks-pub-label {
+  width: calc(96px * var(--ui-scale));
+}
+.ks-pub-hint {
+  font-size: var(--text-small);
+  color: var(--thread-faint);
+}
+.ks-pub-review-note {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: 9px 11px;
+  border-radius: calc(var(--radius) * 1.5);
+  background: var(--thread-card);
+  box-shadow: inset 0 0 0 0.5px var(--thread-line-strong);
+  font-size: var(--text-small);
+  line-height: 1.45;
+  color: var(--thread-muted);
+}
+.ks-pub-review-note > svg {
+  flex: none;
+  margin-top: 1px;
+}
+.ks-pub-dl {
+  display: grid;
+  grid-template-columns: calc(96px * var(--ui-scale)) minmax(0, 1fr);
+  gap: calc(7px * var(--spacing-scale)) var(--space-3);
+  padding: 10px 12px;
+  border-radius: calc(var(--radius) * 5 / 3);
+  background: var(--thread-card);
+  box-shadow: inset 0 0 0 0.5px var(--thread-line-strong);
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+}
+.ks-pub-dl > div {
+  display: contents;
+}
+.ks-pub-dl dt {
+  color: var(--thread-muted);
+}
+.ks-pub-dl dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+}
+.ks-pub-adds,
+.ks-pub-runs,
+.ks-pub-files {
+  display: grid !important;
+  gap: calc(3px * var(--spacing-scale)) !important;
+}
+.ks-pub-from {
+  display: grid !important;
+  gap: calc(6px * var(--spacing-scale)) !important;
+}
+.ks-pub-files > span {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.ks-pub-agents {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.ks-pub-checks {
+  gap: var(--space-1) calc(14px * var(--spacing-scale)) !important;
+}
+.ks-pub-ok,
+.ks-pub-vis {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.ks-pub-ok svg {
+  color: var(--thread-add);
+}
+.ks-pub-vis svg {
+  color: var(--thread-muted);
+}
+.ks-pub-uploads {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+}
+.ks-pub-link {
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--thread-text);
+}
+.ks-pub-link:hover {
+  text-decoration: underline;
+}
+.ks-pub-filelist {
+  display: grid;
+  gap: calc(2px * var(--spacing-scale));
+  width: 100%;
+  max-height: 180px;
+  margin-top: 4px;
+  overflow-y: auto;
+}
+.ks-pub-filelist li {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.ks-pub-left {
+  display: grid;
+  gap: calc(3px * var(--spacing-scale));
+}
+.ks-pub-left li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-2);
+  overflow-wrap: anywhere;
+}
+.ks-pub-perm {
+  display: grid;
+  gap: calc(1px * var(--spacing-scale));
+}
+.ks-pub-perm b {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  font-weight: var(--weight-medium);
+}
+.ks-pub-perm small {
+  color: var(--thread-muted);
+}
+.ks-pub-perm[data-risk='high'] b {
+  color: var(--danger);
+}
+.ks-pub-high {
+  display: inline-flex;
+  align-items: center;
+  height: calc(17px * var(--ui-scale));
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--danger-tint);
+  box-shadow: inset 0 0 0 0.5px var(--danger-border);
+  font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  color: var(--danger);
+}
+.ks-pub-notes {
+  display: grid;
+  gap: var(--space-1);
+}
+.ks-pub-notes textarea,
+.ks-pub-input {
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: var(--thread-card);
+  box-shadow: inset 0 0 0 1px var(--thread-line-strong);
+  color: var(--thread-ink);
+  transition: box-shadow var(--duration-sm) ease;
+}
+.ks-pub-notes textarea {
+  min-height: calc(64px * var(--ui-scale));
+  padding: 8px 11px;
+  font-size: var(--ui-size);
+  line-height: 1.55;
+  outline: none;
+  resize: vertical;
+}
+.ks-pub-notes textarea::placeholder {
+  color: var(--thread-muted);
+}
+.ks-pub-notes textarea:focus,
+.ks-pub-input:focus-within {
+  box-shadow: inset 0 0 0 1px var(--thread-muted);
+}
+.ks-pub-input {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(1px * var(--spacing-scale));
+  height: calc(30px * var(--ui-scale));
+  padding: 0 10px;
+  font-family: var(--font-mono);
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+}
+.ks-pub-input:has(input[aria-invalid='true']) {
+  box-shadow: inset 0 0 0 1px var(--danger);
+}
+.ks-pub-input input {
+  width: 22ch;
+  min-width: 0;
+  background: transparent;
+  outline: none;
+}
+.ks-pub-handle .ks-pub-hint {
+  flex-basis: 100%;
+}
+
+/* The composer's row after an edit from a message, where History shows while browsing. */
+.kettu-rewound {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  width: 100%;
+  margin: -2px 0 2px;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+.kettu-rewound__back {
+  height: calc(22px * var(--ui-scale));
+  margin-right: -6px;
+  padding: 0 6px;
+  border-radius: calc(var(--radius) * 7 / 6);
+  color: var(--text-secondary);
+  transition:
+    background-color var(--duration-sm) ease,
+    color var(--duration-sm) ease;
+}
+.kettu-rewound__back:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kettu-rewound__back:focus-visible {
+  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.kettu-rewound__back:disabled {
+  opacity: 0.5;
+}
+
+/* Live native extension status chips and text widgets (Pi `setStatus` / `setWidget`). */
+.ks-ext-widgets {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--spacing-scale));
+  width: 100%;
+  max-height: 168px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: var(--scrollbar-width);
+}
+.ks-ext-widget {
+  min-width: 0;
+  border-radius: calc(var(--radius) * 5 / 3);
+  background: color-mix(in srgb, var(--bg-subtle) 58%, var(--card));
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
+}
+.ks-ext-widget__body {
+  max-height: 112px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 7px 11px;
+  font-family: var(--font-mono);
+  font-size: var(--text-code-sm);
+  line-height: 1.45;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  scrollbar-width: var(--scrollbar-width);
+}
+.ks-ext-widget__line {
+  min-height: 1em;
+}
+.ks-ext-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  width: 100%;
+  max-height: calc(56px * var(--ui-scale));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 2px;
+  scrollbar-width: var(--scrollbar-width);
+}
+.ks-ext-status__pill {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+  height: calc(22px * var(--ui-scale));
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-subtle);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  color: var(--text-secondary);
+}
+.ks-ext-status__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-project-config-banner__card.ks-restart-banner {
+  /* The banner's buttons take their ink from the warning they are drawn for. */
+  --warning: var(--info);
+  background: var(--info-tint);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-subtle);
+  color: var(--info);
+}
+.ks-project-config-banner__card {
+  background: var(--warning-tint);
+  box-shadow: inset 0 0 0 var(--hairline) var(--tone-amber-edge);
+  color: var(--warning);
+}
+.ks-project-config-banner__action {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: calc(22px * var(--ui-scale));
+  padding: 0 8px;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+  box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--warning) 28%, transparent);
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  color: var(--warning);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-standard);
+}
+.ks-project-config-banner__action:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--warning) 22%, transparent);
+}
+.ks-project-config-banner__action:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.ks-project-config-banner__action:focus-visible,
+.ks-project-config-banner__close:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: 1px;
+}
+.ks-project-config-banner__close {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: calc(22px * var(--ui-scale));
+  height: calc(22px * var(--ui-scale));
+  border-radius: var(--radius);
+  color: var(--warning);
+  opacity: 0.72;
+  cursor: pointer;
+  transition:
+    background var(--duration-fast) var(--ease-standard),
+    opacity var(--duration-fast) var(--ease-standard);
+}
+.ks-project-config-banner__close:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+  opacity: 1;
+}
+.ks-project-config-banner__close:disabled {
+  opacity: 0.4;
+  cursor: default;
+}

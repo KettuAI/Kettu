@@ -535,7 +535,7 @@ const FlowArrow = memo(function FlowArrow({ data }: EdgeProps) {
         <EdgeLabelRenderer>
           <span
             className={cn(
-              'pointer-events-none absolute max-w-60 truncate rounded-[5px] px-1.5 text-[11px] leading-4 whitespace-nowrap',
+              'pointer-events-none absolute max-w-60 truncate rounded-[5px] px-1.5 text-[calc(11px*var(--ui-scale))] leading-4 whitespace-nowrap',
               on && edge.back
                 ? 'bg-warning-tint text-warning'
                 : 'bg-(--thread-card) text-(--thread-muted)',
@@ -572,7 +572,7 @@ const EndNode = memo(function EndNode({ data }: NodeProps) {
           <span className="size-2 rounded-[2px] bg-current" />
         )}
       </span>
-      <span className="absolute top-[calc(100%+5px)] text-[11px] whitespace-nowrap text-(--thread-muted)">
+      <span className="absolute top-[calc(100%+5px)] text-[calc(11px*var(--ui-scale))] whitespace-nowrap text-(--thread-muted)">
         {t(`flow.end.${end}`)}
       </span>
     </div>
@@ -709,7 +709,7 @@ function StepCard({
         <WhoMark facts={facts} hostId={hostId} />
         <span
           className={cn(
-            'min-w-0 flex-1 truncate text-[13px] leading-5 font-medium',
+            'min-w-0 flex-1 truncate text-[calc(13px*var(--ui-scale))] leading-5 font-medium',
             notReached ? 'text-(--thread-muted)' : 'text-(--thread-ink)',
           )}
         >
@@ -718,7 +718,7 @@ function StepCard({
         {facts.mode !== 'auto' && (
           <span
             className={cn(
-              'shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium',
+              'shrink-0 rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium',
               facts.mode === 'input' || facts.mode === 'review'
                 ? 'bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] text-(--attention)'
                 : 'bg-(--control-on-tint) text-(--control-on)',
@@ -734,7 +734,7 @@ function StepCard({
           </span>
         )}
         {facts.remoteHost && (
-          <span className="inline-flex max-w-24 shrink-0 items-center gap-1 rounded-md bg-(--control-on-tint) px-1.5 py-0.5 text-[10px] font-medium text-(--control-on)">
+          <span className="inline-flex max-w-24 shrink-0 items-center gap-1 rounded-md bg-(--control-on-tint) px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-(--control-on)">
             <Glyph icon={ComputerIcon} size={10} className="shrink-0" />
             <span className="truncate">{facts.remoteHost}</span>
           </span>
@@ -742,7 +742,7 @@ function StepCard({
       </span>
       <span
         className={cn(
-          'truncate pl-8 text-[12px] leading-4',
+          'truncate pl-8 text-[calc(12px*var(--ui-scale))] leading-4',
           facts.by === 'you' ? 'text-warning' : 'text-(--thread-muted)',
         )}
       >
@@ -801,7 +801,7 @@ function StepCard({
         <PopoverTrigger render={<button type="button" title={title} className={className} />}>
           {body}
         </PopoverTrigger>
-        <PopoverContent align="start" className="w-auto max-w-[min(32rem,90vw)]">
+        <PopoverContent align="start" className="w-auto max-w-[min(32rem*var(--ui-scale),90vw)]">
           <span className="px-0.5 text-small font-medium text-(--thread-ink)">{facts.name}</span>
           <PinEditor view={view} stepId={facts.id} onDone={() => setPinning(false)} />
         </PopoverContent>

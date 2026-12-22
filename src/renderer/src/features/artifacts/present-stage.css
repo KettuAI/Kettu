@@ -114,10 +114,10 @@
   pointer-events: none;
 }
 .k-present__where {
-  max-width: 260px;
+  max-width: calc(260px * var(--ui-scale));
   overflow: hidden;
   padding: 0 8px;
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   font-variant-numeric: tabular-nums;
   color: var(--ink);
   white-space: nowrap;
@@ -142,10 +142,10 @@
 }
 .k-present__tab {
   flex: none;
-  height: 28px;
+  height: calc(28px * var(--ui-scale));
   padding: 0 10px;
   border-radius: calc(var(--radius) * 7 / 6);
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--text-tertiary);
   white-space: nowrap;
@@ -181,7 +181,7 @@
   display: grid;
   justify-items: start;
   gap: var(--space-2);
-  max-width: 360px;
+  max-width: calc(360px * var(--ui-scale));
   border-radius: calc(var(--radius) * 2 / 3);
   outline: none;
   animation: k-present-rise var(--duration-frame-rise) var(--ease-out-quint)

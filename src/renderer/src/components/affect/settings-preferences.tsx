@@ -409,7 +409,7 @@ export function SettingsPreferencesScreen({ preferences = sample, providers = pr
 export const css = /* css */ `
 .ui-spf-gap { margin-top: 12px; }
 .ui-spf .ui-sg-label b { display: flex; align-items: center; gap: 6px; }
-.ui-spf-beta { font-size: 11px; line-height: 16px; }
+.ui-spf-beta { font-size: calc(11px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); }
 
 /* The nudge back to Auto: a gray block inside the card */
 .ui-spf-nudge { display: flex; align-items: center; gap: 14px; margin: 0 12px 12px 16px; padding: 14px 14px 14px 16px; border-radius: 10px; background: var(--frame); }
@@ -417,7 +417,7 @@ export const css = /* css */ `
 .ui-spf-nudge__mark { display: grid; flex: none; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: var(--card); box-shadow: var(--card-shadow); color: var(--strong); }
 .ui-spf-nudge + .ui-sg-row { box-shadow: inset 0 0.5px 0 var(--line); }
 
-.ui-spf-lang { width: 160px; justify-content: flex-start; gap: 8px; }
+.ui-spf-lang { width: calc(160px * var(--ui-scale)); justify-content: flex-start; gap: 8px; }
 .ui-spf-lang > span { flex: 1; }
 .ui-spf-lang .ui-as-flag { flex: none; }
 
@@ -427,8 +427,8 @@ export const css = /* css */ `
 .ui-spf-tool:hover { box-shadow: var(--card-shadow-hover, var(--card-shadow)); }
 .ui-spf-tool:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; box-shadow: var(--card-shadow); }
 .ui-spf-tool__top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
-.ui-spf-tool b { font-size: 13px; line-height: 20px; font-weight: 500; color: var(--strong); }
-.ui-spf-tool small { font-size: 12px; line-height: 16px; }
+.ui-spf-tool b { font-size: calc(13px * var(--ui-scale)); line-height: calc(20px * var(--ui-scale)); font-weight: 500; color: var(--strong); }
+.ui-spf-tool small { font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); }
 .ui-spf-check { display: grid; place-items: center; width: 16px; height: 16px; border-radius: 5px; box-shadow: inset 0 0 0 1px var(--line-strong); color: #fff; transition: background-color 160ms ease, box-shadow 160ms ease; }
 .ui-spf-tool[aria-checked="true"] .ui-spf-check { background: var(--switch-on); box-shadow: none; }
 .ui-spf-tool[aria-checked="true"] .ui-spf-tool__top > svg { color: var(--strong); }
@@ -438,14 +438,14 @@ export const css = /* css */ `
 .ui-spf-fields { display: grid; gap: 14px; padding: 12px 12px 14px 16px; box-shadow: inset 0 0.5px 0 var(--line); transition: opacity 200ms ease; }
 .ui-spf-fields[data-off] { opacity: 0.45; }
 .ui-spf-field { display: grid; gap: 8px; }
-.ui-spf-field > span:first-child { font-size: 12.5px; font-weight: 500; color: var(--muted); }
+.ui-spf-field > span:first-child { font-size: calc(12.5px * var(--ui-scale)); font-weight: 500; color: var(--muted); }
 .ui-spf-area { position: relative; display: block; border-radius: 10px; background: var(--card); box-shadow: inset 0 0 0 0.5px var(--line-strong); transition: box-shadow 140ms ease; }
 .ui-spf-area:focus-within { box-shadow: inset 0 0 0 0.5px var(--line-strong), 0 0 0 3px var(--accent-soft); }
-.ui-spf-area .ui-sg-textarea { min-height: 112px; }
+.ui-spf-area .ui-sg-textarea { min-height: calc(112px * var(--ui-scale)); }
 .ui-spf-area .ui-sg-textarea[data-wide] { min-height: 300px; }
 
 /* Memory */
-.ui-spf-note { display: flex; align-items: flex-start; gap: 8px; margin: 12px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--frame); font-size: 12.5px; line-height: 18px; color: var(--muted); }
+.ui-spf-note { display: flex; align-items: flex-start; gap: 8px; margin: 12px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--frame); font-size: calc(12.5px * var(--ui-scale)); line-height: calc(18px * var(--ui-scale)); color: var(--muted); }
 .ui-spf-note svg { flex: none; margin-top: 1.5px; color: var(--faint); }
 .ui-spf-memory .ui-sg-label b { display: block; font-weight: 400; color: var(--ink); }
 .ui-spf-empty { text-align: center; }

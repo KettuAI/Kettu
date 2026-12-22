@@ -775,7 +775,11 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
                 <span className="truncate">{stem}</span>
                 {extension && <span className="shrink-0">{extension}</span>}
               </TooltipTrigger>
-              <TooltipContent side="bottom" align="start" className="max-w-md break-all">
+              <TooltipContent
+                side="bottom"
+                align="start"
+                className="max-w-[calc(28rem*var(--ui-scale))] break-all"
+              >
                 <span className="flex flex-col gap-0.5">
                   {name}
                   {facts && <span className="text-tooltip-fg/60 tabular">{facts}</span>}
@@ -918,7 +922,7 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
                   exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 4, scale: 0.97 }}
                   transition={{ duration: 0.16, ease: [0.2, 0.8, 0.2, 1] }}
                   className={cn(
-                    'max-w-xl rounded-xl bg-popover py-2 pr-3.5 pl-2.5 text-meta font-medium text-popover-foreground shadow-float ring-1',
+                    'max-w-[calc(36rem*var(--ui-scale))] rounded-xl bg-popover py-2 pr-3.5 pl-2.5 text-meta font-medium text-popover-foreground shadow-float ring-1',
                     closing ? 'pointer-events-none' : 'pointer-events-auto',
                     notice.tone === 'failed' ? 'ring-danger/35' : 'ring-success/30',
                     !(several || zoom) && 'mb-2',

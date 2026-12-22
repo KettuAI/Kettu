@@ -3529,7 +3529,8 @@
         "showOriginal": "看原文",
         "showTranslation": "看译文",
         "language": "说明的语言",
-        "translateFailed": "没能翻译：{{reason}}"
+        "translateFailed": "没能翻译：{{reason}}",
+        "chooseModel": "去设置里选择模型"
       }
     }
   },

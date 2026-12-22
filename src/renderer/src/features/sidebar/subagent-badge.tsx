@@ -86,7 +86,7 @@ export function SubagentBadge({
             role="img"
             data-kettu-slot="row-badge"
             data-subagent-badge=""
-            className="inline-flex h-[18px] shrink-0 items-center gap-1 rounded-full bg-subtle pr-[5px] pl-1 text-[11px] font-medium text-secondary tabular-nums shadow-[inset_0_0_0_var(--hairline)_var(--border-subtle)] hover:bg-selected data-popup-open:bg-selected"
+            className="inline-flex h-[calc(18px*var(--ui-scale))] shrink-0 items-center gap-1 rounded-full bg-subtle pr-[5px] pl-1 text-[calc(11px*var(--ui-scale))] font-medium text-secondary tabular-nums shadow-[inset_0_0_0_var(--hairline)_var(--border-subtle)] hover:bg-selected data-popup-open:bg-selected"
           />
         }
       >
@@ -101,7 +101,7 @@ export function SubagentBadge({
           side="bottom"
           align="center"
           sideOffset={12}
-          className="w-[300px] p-[5px]"
+          className="w-[calc(300px*var(--ui-scale))] p-[5px]"
         >
           <div className="flex items-center px-2 pt-1.5 pb-1">
             <span className="flex-1 text-small font-medium text-tertiary">
@@ -124,7 +124,7 @@ export function SubagentBadge({
             ))}
           </ul>
           <div role="separator" className="mx-[3px] my-[5px] h-px bg-(--border-subtle)" />
-          <label className="flex h-[30px] items-center gap-[9px] rounded-tile px-2 text-[13.5px] text-primary">
+          <label className="flex h-[calc(30px*var(--ui-scale))] items-center gap-[9px] rounded-tile px-2 text-[calc(13.5px*var(--ui-scale))] text-primary">
             <span className="min-w-0 flex-1 truncate">{t('subagents.showFinished')}</span>
             <Switch size="sm" checked={showFinished} onCheckedChange={setShowFinishedSubagents} />
           </label>
@@ -165,11 +165,11 @@ function SubagentItem({ parent, child }: { parent: SessionSummary; child: Sessio
           />
         }
       >
-        <span className="grid size-[22px] shrink-0 place-items-center rounded-tile bg-subtle text-secondary">
+        <span className="grid size-[calc(22px*var(--ui-scale))] shrink-0 place-items-center rounded-tile bg-subtle text-secondary">
           <Glyph icon={SUBAGENT_ICON} size={13} />
         </span>
         <span className="flex min-w-0 flex-1 flex-col leading-[1.3]">
-          <span className="truncate text-[13px] text-primary">
+          <span className="truncate text-[calc(13px*var(--ui-scale))] text-primary">
             {sessionTitle(child)}
             {child.description && <span className="text-tertiary"> · {child.description}</span>}
           </span>

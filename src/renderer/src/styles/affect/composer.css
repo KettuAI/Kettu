@@ -1,0 +1,825 @@
+/* composer: affectUI's Chat Composer as the session's and New session's composer, the Model
+   Picker in it, the tray's popovers, the queue behind the composer and New session's list
+   (features/session/composer, features/session/new-session.tsx, features/session/queue-stack.tsx).
+   The tray links take AppShell's variables from the window's frame, as the start screen has them. */
+.kettu-composer {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.kettu-composer > .ui-ccc {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  max-width: none;
+}
+
+/* A failed queue action, above the cards and moving up with them as they fan out. */
+.kettu-queue-error {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  margin: 0 14px var(--space-2);
+  padding: 8px 12px;
+  border-radius: calc(var(--radius) * 5 / 3);
+  background: linear-gradient(var(--danger-tint), var(--danger-tint)), var(--composer-queue);
+  box-shadow: inset 0 0 0 var(--hairline) var(--danger-border);
+  font-size: var(--text-small);
+  line-height: 1.45;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+  transition: transform 340ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+/* Queued messages tucked behind the composer tray: the next one in front, the next two peeking
+   above, fanned out as an upward overlay on hover/focus and scrolled like a periscope past three
+   without shifting layout or covering the tray rows and input. */
+.kettu-queue {
+  position: relative;
+  z-index: 0;
+  height: calc(58px * var(--ui-scale));
+  margin: var(--folded-rise, 0px) 14px -26px;
+  font-size: calc(13px * var(--ui-scale));
+  color: var(--composer-muted);
+}
+.kettu-queue[data-open]::before {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: calc(100% + var(--open-rise, 0px));
+}
+.kettu-queue__card {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  height: calc(58px * var(--ui-scale));
+  padding: 0 10px 26px 12px;
+  border-radius: 14px 14px 0 0;
+  background: color-mix(in srgb, var(--composer-panel) var(--mix, 0%), var(--composer-queue));
+  box-shadow: inset 0 0 0 0.5px var(--composer-line);
+  outline: none;
+  transition:
+    transform 340ms cubic-bezier(0.22, 1, 0.36, 1),
+    left 340ms cubic-bezier(0.22, 1, 0.36, 1),
+    right 340ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 340ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding 340ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-radius 340ms ease,
+    background-color 340ms ease,
+    box-shadow 340ms ease,
+    opacity 220ms ease;
+}
+.kettu-queue[data-open]:not([data-single]) .kettu-queue__card {
+  box-shadow:
+    inset 0 0 0 0.5px var(--composer-line),
+    var(--elevation-card);
+}
+.kettu-queue__card > * {
+  opacity: var(--c);
+  transition: opacity 160ms ease;
+}
+.kettu-queue__card[data-row] > * {
+  transition-delay: 90ms;
+}
+.kettu-queue[data-open]:not([data-scrolling]) .kettu-queue__card:is(:hover, :focus-visible) > * {
+  opacity: 1;
+}
+.kettu-queue[data-scrolling] .kettu-queue__card,
+.kettu-queue[data-scrolling] .kettu-queue__card > * {
+  transition: none;
+}
+.kettu-queue__n {
+  display: grid;
+  flex: none;
+  place-items: center;
+  min-width: 18px;
+  height: calc(18px * var(--ui-scale));
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--composer-card);
+  box-shadow: inset 0 0 0 0.5px var(--composer-line-strong);
+  font-size: calc(11px * var(--ui-scale));
+  font-weight: 500;
+  line-height: 1;
+  color: var(--composer-muted);
+  font-variant-numeric: tabular-nums;
+}
+.kettu-queue__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--composer-text);
+  transition: color 160ms ease;
+}
+.kettu-queue[data-open]:not([data-scrolling])
+  .kettu-queue__card:is(:hover, :focus-visible, :focus-within)
+  .kettu-queue__text {
+  color: var(--composer-ink);
+}
+.kettu-queue__dim,
+.kettu-queue__from {
+  flex: none;
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--composer-faint);
+}
+.kettu-queue__report {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+}
+.kettu-queue__report-sentence {
+  flex: none;
+  color: var(--composer-muted);
+}
+.kettu-queue__report-link,
+.kettu-queue__report-static {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  font-weight: 500;
+  color: var(--composer-text);
+  transition: color 160ms ease;
+}
+.kettu-queue__report-link {
+  border-radius: 4px;
+  outline: none;
+}
+.kettu-queue__report-link:is(:hover, :focus-visible) {
+  color: var(--composer-ink);
+  text-decoration: underline;
+  text-decoration-color: var(--composer-line-strong);
+  text-underline-offset: 2px;
+}
+.kettu-queue[data-open]:not([data-scrolling])
+  .kettu-queue__card:is(:hover, :focus-visible, :focus-within)
+  .kettu-queue__report-link,
+.kettu-queue[data-open]:not([data-scrolling])
+  .kettu-queue__card:is(:hover, :focus-visible, :focus-within)
+  .kettu-queue__report-static {
+  color: var(--composer-ink);
+}
+.kettu-queue__report-round {
+  flex: none;
+  font-weight: 400;
+  color: var(--composer-muted);
+  font-variant-numeric: tabular-nums;
+}
+.kettu-queue__report-arrow {
+  flex: none;
+  color: var(--composer-muted);
+}
+.kettu-queue__report-time {
+  flex: none;
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--composer-faint);
+  font-variant-numeric: tabular-nums;
+}
+.kettu-queue__paused {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--composer-text);
+}
+.kettu-queue__resume {
+  font-weight: 500;
+  color: var(--composer-ink);
+  text-decoration: underline;
+  text-decoration-color: var(--composer-line-strong);
+  text-underline-offset: 2px;
+}
+.kettu-queue__count {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(var(--front) * 100px);
+  margin-left: calc((var(--front) - 1) * 8px);
+  padding-right: calc(var(--front) * 4px);
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: calc(12px * var(--ui-scale));
+  opacity: calc(var(--c) * var(--count));
+}
+.kettu-queue__count svg {
+  transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.kettu-queue[data-open] .kettu-queue__count svg {
+  transform: rotate(180deg);
+}
+.kettu-queue__actions {
+  display: none;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+.kettu-queue__actions button {
+  display: grid;
+  place-items: center;
+  width: calc(26px * var(--ui-scale));
+  height: calc(26px * var(--ui-scale));
+  border-radius: 7px;
+  color: var(--composer-muted);
+}
+.kettu-queue__actions button:hover {
+  background: var(--composer-hover-fill);
+  color: var(--composer-ink);
+}
+/* A single message has no count to show, so its actions are always there. */
+.kettu-queue[data-single] .kettu-queue__actions,
+.kettu-queue[data-open]:not([data-scrolling])
+  .kettu-queue__card:is(:hover, :focus-visible, :focus-within)
+  .kettu-queue__actions {
+  display: flex;
+}
+.kettu-queue[data-single] .kettu-queue__count,
+.kettu-queue[data-open]:not([data-scrolling])
+  .kettu-queue__card:is(:hover, :focus-visible, :focus-within)
+  .kettu-queue__count {
+  display: none;
+}
+@media (hover: none), (pointer: coarse) {
+  .kettu-queue[data-open] .kettu-queue__card .kettu-queue__actions {
+    display: flex;
+  }
+  .kettu-queue[data-open] .kettu-queue__card .kettu-queue__count {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kettu-queue,
+  .kettu-queue-error,
+  .kettu-queue__card,
+  .kettu-queue__card > *,
+  .kettu-queue__count svg,
+  .kettu-queue__report-link,
+  .kettu-queue__report-static {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] {
+  & .kettu-queue,
+  & .kettu-queue-error,
+  & .kettu-queue__card,
+  & .kettu-queue__card > *,
+  & .kettu-queue__count svg,
+  & .kettu-queue__report-link,
+  & .kettu-queue__report-static {
+    transition: none;
+  }
+}
+/* 保持外层 overflow: visible（不裁切上浮菜单/拖拽手柄），仅通过 flex 链把视口高度上限透传给正文区滚动容器，
+   确保底部工具栏（发送按钮）和托盘始终可见。 */
+.kettu-composer > .ui-ccc > .ui-ccc__body,
+.kettu-composer > .ui-ccc > .ui-ccc__body > .ui-ccc__write,
+.kettu-composer > .ui-ccc > .ui-ccc__body > .ui-ccc__write > .ui-ccc__field {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+.kettu-composer > .ui-ccc > .ui-ccc__body > :not(.ui-ccc__write),
+.kettu-composer > .ui-ccc > .ui-ccc__body > .ui-ccc__write > .ui-ccc__tools {
+  flex-shrink: 0;
+}
+/* Editing a workflow suggestion via the composer: highlight the writing surface and pulse once on each Edit click. */
+.kettu-composer[data-editing-workflow] > .ui-ccc .ui-ccc__write {
+  box-shadow:
+    0 0 0 1.5px var(--focus-ring-color),
+    var(--elevation-card);
+  transition: box-shadow var(--duration-fast) var(--ease-standard);
+}
+.kettu-composer[data-attention] > .ui-ccc .ui-ccc__write {
+  animation: kettu-composer-attention calc(650ms * var(--motion-scale)) var(--ease-standard);
+}
+@keyframes kettu-composer-attention {
+  0% {
+    box-shadow:
+      0 0 0 1.5px var(--focus-ring-color),
+      0 0 0 0 var(--focus-ring-color),
+      var(--elevation-card);
+  }
+  40% {
+    box-shadow:
+      0 0 0 1.5px var(--focus-ring-color),
+      0 0 0 5px var(--focus-ring-color),
+      var(--elevation-card);
+  }
+  100% {
+    box-shadow:
+      0 0 0 1.5px var(--focus-ring-color),
+      var(--elevation-card);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kettu-composer[data-attention] > .ui-ccc .ui-ccc__write {
+    animation: none;
+  }
+}
+:root[data-reduce-motion='always'] .kettu-composer[data-attention] > .ui-ccc .ui-ccc__write {
+  animation: none;
+}
+/* The model and permission menus open upward from the composer, under the toast layer, so toasts
+   that fell back to the bottom step aside while one is open; toasts at the top stay. Maintained
+   via a reference-counted attribute on body rather than a body-level :has() selector to avoid
+   full-document style invalidation. */
+body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
+  opacity: 0;
+  visibility: hidden;
+}
+.kettu-toasts {
+  font-family: var(--font-sans);
+  transition:
+    opacity var(--duration-fast) var(--ease-standard),
+    visibility 0s;
+}
+/* A notice that needs an answer before the next message (an unreachable provider, a pending
+   provider switch, an untrusted Gemini folder): a pop over the composer's top edge, at the right,
+   over the end of the thread so nothing moves. */
+.kettu-cache-notice {
+  position: absolute;
+  right: 8px;
+  bottom: calc(100% + 10px);
+  z-index: 2;
+  display: flex;
+  align-items: flex-start;
+  gap: calc(10px * var(--spacing-scale));
+  width: min(330px * var(--ui-scale), calc(100% - 16px));
+  padding: 12px 8px 12px 14px;
+  border-radius: var(--radius-card);
+  background: var(--composer-card);
+  box-shadow: var(--composer-pop-shadow);
+  color: var(--composer-ink);
+  font-size: var(--ui-size);
+  line-height: calc(20px * var(--ui-scale));
+}
+.kettu-cache-notice b {
+  font-weight: var(--weight-semibold);
+}
+.kettu-cache-notice p {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: 1.5;
+  color: var(--composer-muted);
+}
+/* 主输入框正文（含占位提示）与会话正文统一使用 --thread-prose-size，避免发送前后字号跳变。 */
+.kettu-prompt {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  --prose-size: var(--thread-prose-size, 14px);
+  --text-prose: var(--thread-prose-size, 14px);
+}
+.kettu-prompt > :not(.kettu-prompt__editor, .kettu-attachment-tray) {
+  flex-shrink: 0;
+}
+/* 保证正文编辑区在受限视口下仍保留至少一行高度且内部滚动，绝不溢出遮挡下方工具栏与发送按钮。 */
+.kettu-prompt > .kettu-prompt__editor {
+  min-height: calc(var(--thread-prose-size, 14px) * 1.55);
+  overflow: hidden;
+}
+/* Image attachment top-right remove button: unlayered so it overrides ChatComposer's
+   `:where(.ui-ccc__body) button` reset, tucked concentrically inside `rounded-2xl`
+   (6px + 10px = 16px), hidden at rest and revealed on tile hover or keyboard focus. */
+.kettu-attachment-remove {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--viewer-scrim) 72%, transparent);
+  color: color-mix(in srgb, var(--on-fill) 92%, transparent);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--on-fill) 18%, transparent),
+    0 1px 3px color-mix(in srgb, var(--viewer-scrim) 35%, transparent);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  /* Hidden, it drops its blur once faded out so resting thumbnails keep no backdrop layer. */
+  transition:
+    opacity var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-standard),
+    backdrop-filter 0s var(--duration-fast);
+}
+[data-attachment-tile='image']:is(:hover, :focus-visible, :has(:focus-visible))
+  .kettu-attachment-remove,
+.kettu-attachment-remove:is(:focus-visible, :active) {
+  backdrop-filter: blur(var(--blur-subtle));
+  opacity: 1;
+  pointer-events: auto;
+  transition-delay: 0s;
+}
+.kettu-attachment-remove:hover,
+.kettu-attachment-remove:focus-visible {
+  background: color-mix(in srgb, var(--viewer-scrim) 90%, transparent);
+  color: var(--on-fill);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--on-fill) 28%, transparent),
+    0 2px 6px color-mix(in srgb, var(--viewer-scrim) 42%, transparent);
+  transform: scale(1.05);
+}
+.kettu-attachment-remove:active {
+  transform: scale(0.94);
+}
+@media (hover: none), (pointer: coarse) {
+  .kettu-attachment-remove {
+    backdrop-filter: blur(var(--blur-subtle));
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+.kettu-attachment-file-remove {
+  color: var(--text-tertiary);
+  transition: color var(--duration-fast) var(--ease-standard);
+}
+.kettu-attachment-file-remove:hover,
+.kettu-attachment-file-remove:focus-visible {
+  color: var(--text-primary);
+}
+@media (prefers-reduced-motion: reduce) {
+  .kettu-attachment-remove,
+  .kettu-attachment-file-remove {
+    transition: none;
+  }
+  .kettu-attachment-remove:hover,
+  .kettu-attachment-remove:focus-visible,
+  .kettu-attachment-remove:active {
+    transform: none;
+  }
+}
+:root[data-reduce-motion='always'] .kettu-attachment-remove,
+:root[data-reduce-motion='always'] .kettu-attachment-file-remove {
+  transition: none;
+}
+:root[data-reduce-motion='always'] .kettu-attachment-remove:hover,
+:root[data-reduce-motion='always'] .kettu-attachment-remove:focus-visible,
+:root[data-reduce-motion='always'] .kettu-attachment-remove:active {
+  transform: none;
+}
+.kettu-prompt .cm-editor {
+  color: var(--ui-ccc-strong);
+}
+.kettu-prompt .cm-editor .cm-content {
+  font-size: var(--thread-prose-size, 14px);
+  caret-color: var(--ui-ccc-accent);
+}
+.kettu-prompt .cm-editor .cm-placeholder {
+  color: var(--ui-ccc-hint);
+}
+/* 任务页等基于原生 textarea 的主输入框，同步对齐 --thread-prose-size、自适应比例行高与自动撑高。 */
+.kettu-composer .ui-ccc__message {
+  height: auto;
+  font-size: var(--thread-prose-size, 14px);
+  line-height: 1.55;
+}
+/* 加载态与禁用态主输入框占位容器，与主输入框共享同一字号基线，不影响外层会话列宽。 */
+[data-slot='input-group'][data-variant='composer'] {
+  --prose-size: var(--thread-prose-size, 14px);
+  --text-prose: var(--thread-prose-size, 14px);
+}
+.kettu-prompt[data-disabled] {
+  cursor: default;
+}
+/* An artifact row dragged over the composer's card: a dashed blue frame naming the drop. */
+.ui-ccc__write[data-artifact-drop] {
+  position: relative;
+}
+.ui-ccc__write[data-artifact-drop]::after {
+  content: attr(data-artifact-drop);
+  position: absolute;
+  inset: -4px;
+  z-index: 2;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding: 8px 12px;
+  border: 2px dashed color-mix(in srgb, var(--control-on) 70%, transparent);
+  border-radius: calc(var(--radius) * 10 / 3);
+  background: color-mix(in srgb, var(--control-on) 6%, transparent);
+  font: 500 calc(12px * var(--ui-scale))/1 var(--font-sans);
+  color: var(--control-on);
+  pointer-events: none;
+}
+/* The handle on the card's top edge: its padding and 4px above it, clear of the corners. It shows
+   a short bar while hovered, focused or dragged. */
+.kettu-prompt-grip {
+  position: absolute;
+  inset: -18px 10px auto;
+  z-index: 1;
+  height: calc(18px * var(--ui-scale));
+  cursor: ns-resize;
+  touch-action: none;
+  outline: none;
+}
+.kettu-prompt-grip::after {
+  content: '';
+  position: absolute;
+  top: 9px;
+  left: 50%;
+  width: 32px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--composer-faint);
+  opacity: 0;
+  translate: -50% 0;
+  transition: opacity var(--duration-fast);
+}
+.kettu-prompt-grip:hover::after,
+.kettu-prompt-grip:focus-visible::after,
+.kettu-prompt-grip[data-dragging]::after {
+  opacity: 1;
+}
+.kettu-prompt-grip[data-dragging]::after {
+  background: var(--composer-muted);
+}
+.kettu-mode-title {
+  flex: none;
+}
+.kettu-menu-keys {
+  flex: none;
+  font-size: var(--text-caption);
+  color: var(--ui-ccc-faint);
+}
+/* Every mode shows whole at once; only a frame too short for it scrolls the menu */
+.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__menu-panel {
+  max-height: none;
+}
+.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__menu-head {
+  white-space: nowrap;
+}
+/* Keep optional footer notes (such as Bot access guardrails) wrapped to the content-fitted menu width. */
+.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__menu-foot {
+  width: 0;
+  min-width: 100%;
+}
+.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option {
+  align-items: center;
+  gap: calc(var(--spacing) * 2);
+  min-height: var(--row-height);
+  padding-block: calc(var(--spacing) * 1);
+}
+.ui-ccc__menu:has(.kettu-mode-title)
+  :is(.ui-ccc__option-logo, .ui-ccc__option-key, .ui-ccc__option-check) {
+  margin-top: 0;
+}
+.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option-text {
+  flex: 1 1 auto;
+  flex-direction: row;
+  align-items: baseline;
+  gap: calc(var(--spacing) * 1.5);
+}
+.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: var(--text-menu);
+  line-height: var(--text-menu--line-height);
+}
+.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option-note {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-small);
+  line-height: var(--text-meta--line-height);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option[data-checked] {
+  background: var(--ui-ccc-wash);
+}
+.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option[data-checked] .ui-ccc__option-name {
+  font-weight: var(--weight-medium);
+}
+.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option[data-checked] .ui-ccc__option-key,
+.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option:not([data-checked]) .ui-ccc__option-check {
+  display: none;
+}
+.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option[data-tone='alert'] {
+  margin-block-start: calc(var(--spacing) * 2);
+}
+.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option[data-tone='alert']::before {
+  position: absolute;
+  inset: calc(var(--spacing) * -1) 0 auto;
+  height: var(--hairline);
+  background: var(--ui-ccc-line);
+  content: '';
+  pointer-events: none;
+}
+.kettu-option {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: calc(140px * var(--ui-scale));
+  gap: var(--space-1);
+  padding-right: 8px;
+}
+.kettu-option > .kettu-option__icon {
+  display: none;
+  flex: none;
+  color: var(--ui-ccc-icon);
+}
+.kettu-option > .ui-ccc__approval-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kettu-option__chevron {
+  flex: none;
+  color: var(--ui-ccc-faint);
+}
+/* Keep composer controls on a single clean row in narrow windows and split panes: yield on the
+   left first (option menus, then the permission button) while the model picker keeps a readable
+   floor (~118px) for glyph + ~6 characters of model name + effort label. */
+.kettu-composer .ui-ccc__tools {
+  min-width: 0;
+}
+.kettu-composer .ui-ccc__swap {
+  flex: 0 1 auto;
+}
+.kettu-composer .kettu-model-picker {
+  display: inline-flex;
+  flex: 0 1 auto;
+  justify-content: flex-end;
+  min-width: min(118px, 100%);
+  min-width: calc-size(max-content, min(size, 118px));
+  max-width: 100%;
+}
+.kettu-composer .kettu-model-picker .ui-mdpc__trigger {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+@container (max-width: 520px) {
+  .kettu-composer .kettu-option {
+    flex: none;
+    width: auto;
+    max-width: none;
+    gap: calc(2px * var(--spacing-scale));
+    padding: 0 6px 0 8px;
+  }
+  .kettu-composer .kettu-option > .kettu-option__icon {
+    display: block;
+  }
+  .kettu-composer .kettu-option > .ui-ccc__approval-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+@container (max-width: 440px) {
+  .kettu-composer .ui-ccc__approval:not(.kettu-option) {
+    width: 28px;
+    padding: 0;
+    justify-content: center;
+  }
+  .kettu-composer .ui-ccc__approval:not(.kettu-option) .ui-ccc__approval-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+@media (pointer: coarse) {
+  @container (max-width: 440px) {
+    .kettu-composer .ui-ccc__approval:not(.kettu-option) {
+      width: 34px;
+    }
+  }
+}
+/* Composer slot tokens bound onto ChatComposer so themes customize surface, border, radius and send. */
+.ui-ccc.ui-ccc {
+  --ui-ccc-card: var(--composer-bg);
+  --ui-ccc-tray: var(--composer-tray-bg);
+  --ui-ccc-line: var(--composer-border);
+  --ui-ccc-shadow: var(--composer-shadow);
+}
+.ui-ccc.ui-ccc .ui-ccc__body,
+.ui-ccc.ui-ccc .ui-ccc__write {
+  border-radius: var(--composer-radius);
+}
+/* Send in the primary button's tint once there is something to send; Stop stays in ink. */
+.ui-ccc__send.kettu-send:not(:disabled, [data-stop]) {
+  background: var(--composer-send-bg) !important;
+  color: var(--composer-send-fg);
+}
+.ui-ccc__send.kettu-send:not(:disabled, [data-stop]):hover {
+  background: var(--primary-hover-from) !important;
+}
+/* Send outside a composer, as a reply to a passage: the Chat Composer's button on its own. */
+.kettu-send:not(.ui-ccc .kettu-send) {
+  --ui-ccc-fill: var(--composer-chip-hover);
+  --ui-ccc-faint: var(--composer-faint);
+  --ui-ccc-solid: var(--composer-ink);
+  --ui-ccc-on-solid: var(--composer-card);
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: calc(28px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--ui-ccc-solid);
+  color: var(--ui-ccc-on-solid);
+  cursor: pointer;
+}
+.kettu-send:not(.ui-ccc .kettu-send):disabled {
+  background: var(--ui-ccc-fill);
+  color: var(--ui-ccc-faint);
+  cursor: default;
+}
+.kettu-send:not(.ui-ccc .kettu-send) svg {
+  width: 16px;
+  height: 16px;
+}
+.kettu-send-wrap {
+  display: inline-flex;
+  flex: none;
+  margin-left: 2px;
+}
+.kettu-send-wrap > .ui-ccc__send {
+  margin-left: 0;
+}
+/* 工作流模式下的「生成流程图 / 添加并开始 / 开始」主操作按钮，与同位置发送按钮等高。
+   ChatComposer 的非分层 `:where(.ui-ccc__body) button` 会覆盖 Tailwind `@layer utilities` 的
+   background / color / font / padding / cursor，因此在此统一声明默认、悬停、按下、聚焦与禁用态，
+   复用主按钮语义 token 自动适配浅色、深色及外置主题。 */
+.kettu-workflow-send {
+  padding-inline: 12px;
+  background: var(--primary-from);
+  font-size: var(--text-meta);
+  font-weight: var(--weight-medium);
+  line-height: var(--text-meta--line-height);
+  white-space: nowrap;
+  color: var(--primary-foreground);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-standard);
+}
+.kettu-workflow-send:not(:disabled):hover {
+  background: var(--primary-hover-from);
+  color: var(--primary-foreground);
+}
+.kettu-workflow-send:not(:disabled):active {
+  background: var(--primary-hover-from);
+  transform: scale(0.97);
+}
+.ui-ccc__body .kettu-workflow-send:focus-visible,
+.kettu-workflow-send:focus-visible {
+  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.kettu-workflow-send:disabled {
+  background: var(--bg-subtle);
+  color: var(--text-tertiary);
+  opacity: 0.6;
+  cursor: default;
+}
+@media (pointer: coarse) {
+  .kettu-workflow-send {
+    height: calc(34px * var(--ui-scale));
+  }
+}
+:root[data-reduce-motion='always'] .kettu-workflow-send {
+  transition-duration: 1ms;
+}
+:root[data-reduce-motion='always'] .kettu-workflow-send:not(:disabled):active {
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kettu-workflow-send:not(:disabled):active {
+    transform: none;
+  }
+}

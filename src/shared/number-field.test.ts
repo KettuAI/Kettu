@@ -218,6 +218,7 @@ describe('Size defaults, migrations, and zoom stepping', () => {
     expect(DEFAULT_TEXT_SIZE).toBe(15)
     expect(DEFAULT_CODE_SIZE).toBe(12)
     expect(DEFAULT_TERMINAL_FONT_SIZE).toBe(13)
+    expect(DEFAULT_SETTINGS.appearance.uiSize).toBe(13)
     expect(DEFAULT_SETTINGS.appearance.textSize).toBe(15)
     expect(DEFAULT_SETTINGS.appearance.codeSize).toBe(12)
     expect(DEFAULT_SETTINGS.terminal.fontSize).toBe(13)

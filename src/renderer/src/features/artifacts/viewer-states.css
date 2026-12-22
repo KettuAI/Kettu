@@ -61,7 +61,7 @@
 }
 .k-vs-cover[data-look='card'] .k-vs-cover__in {
   width: min(46%, 760px);
-  min-width: min(240px, 80%);
+  min-width: min(240px * var(--ui-scale), 80%);
   aspect-ratio: 16 / 10;
   border-radius: var(--radius-card);
 }
@@ -100,7 +100,7 @@
   display: flex;
   align-items: center;
   gap: calc(10px * var(--spacing-scale));
-  height: 28px;
+  height: calc(28px * var(--ui-scale));
   padding: 0 12px 0 8px;
 }
 .k-vs-skel__row[data-nested] {
@@ -129,7 +129,7 @@
 }
 .k-vs-note__sketch {
   display: block;
-  width: 168px;
+  width: calc(168px * var(--ui-scale));
   aspect-ratio: 16 / 10;
   overflow: hidden;
   border-radius: calc(var(--radius) * 5 / 3);
@@ -145,17 +145,17 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  max-width: 360px;
+  max-width: calc(360px * var(--ui-scale));
 }
 .k-vs-note__words b {
-  font-size: 14px;
+  font-size: calc(14px * var(--ui-scale));
   font-weight: var(--weight-medium);
-  line-height: 20px;
+  line-height: calc(20px * var(--ui-scale));
   color: var(--ink);
 }
 .k-vs-note__words span {
   font-size: var(--ui-size);
-  line-height: 19px;
+  line-height: calc(19px * var(--ui-scale));
   color: var(--muted);
   text-wrap: balance;
 }
@@ -195,12 +195,12 @@
   margin-top: 4px;
   font-size: var(--ui-size);
   font-weight: var(--weight-medium);
-  line-height: 18px;
+  line-height: calc(18px * var(--ui-scale));
   color: var(--ink);
 }
 .k-vs-fault__why {
   font-size: var(--text-small);
-  line-height: 17px;
+  line-height: calc(17px * var(--ui-scale));
   color: var(--muted);
   text-wrap: balance;
   overflow-wrap: anywhere;
@@ -226,15 +226,15 @@
 .k-vs-warn {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: calc(32px * var(--ui-scale));
+  height: calc(32px * var(--ui-scale));
   border-radius: calc(var(--radius) * 1.5);
   background: var(--artifact-fault-tint);
   color: var(--artifact-fault);
 }
 .k-vs-fault__small {
-  width: 24px;
-  height: 24px;
+  width: calc(24px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
   border-radius: calc(var(--radius) * 7 / 6);
 }
 button.k-vs-fault__small {
@@ -255,7 +255,7 @@ button.k-vs-fault__small {
   align-items: center;
   gap: var(--space-1);
   max-width: 100%;
-  height: 22px;
+  height: calc(22px * var(--ui-scale));
   padding: 0 7px 0 5px;
   border-radius: var(--radius);
   background: var(--artifact-writing);
@@ -307,8 +307,8 @@ button.k-vs-fault__small {
   align-items: flex-start;
   gap: calc(6px * var(--spacing-scale));
   padding: 10px 10px 12px;
-  font-size: calc(12.5px * var(--type-scale-small));
-  line-height: 18px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
   color: var(--muted);
 }
 .k-vs-none > button {

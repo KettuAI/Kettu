@@ -304,7 +304,7 @@ export const css = /* css */ `
 /* Integrations – centered column, two-column rows grouped in sections */
 
 .ui-as-integrations {
-  width: min(957px, calc(100% - 64px));
+  width: min(957px * var(--ui-scale), calc(100% - 64px));
   margin: 0 auto;
   padding: 40px 0 64px;
 }
@@ -334,8 +334,8 @@ export const css = /* css */ `
 .ui-as-int-section + .ui-as-int-section { margin-top: 46px; }
 .ui-as-int-section__title {
   margin: 0;
-  font-size: 15px;
-  line-height: 20px;
+  font-size: calc(15px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
   font-weight: 500;
   color: var(--ink);
 }
@@ -351,7 +351,7 @@ export const css = /* css */ `
   display: flex;
   align-items: center;
   gap: 12px;
-  height: 58px;
+  height: calc(58px * var(--ui-scale));
   margin: 0 -8px;
   padding: 0 8px;
   border-radius: 12px;
@@ -372,23 +372,23 @@ export const css = /* css */ `
 }
 .ui-as-int-logo svg { width: 17px; height: 17px; }
 /* No logo: the first letter instead */
-.ui-as-int-logo__letter { font-size: 13px; line-height: 1; font-weight: 500; color: var(--text); }
+.ui-as-int-logo__letter { font-size: calc(13px * var(--ui-scale)); line-height: 1; font-weight: 500; color: var(--text); }
 .ui-as-int-logo__letter[data-tile] { color: #fff; }
-.ui-as-int-more__logos .ui-as-int-logo__letter { font-size: 10px; }
+.ui-as-int-more__logos .ui-as-int-logo__letter { font-size: calc(10px * var(--ui-scale)); }
 
 .ui-as-int-row__text { display: grid; gap: 2px; flex: 1; min-width: 0; }
-.ui-as-int-row__name { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 14px; line-height: 19px; font-weight: 500; color: var(--ink); }
+.ui-as-int-row__name { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: calc(14px * var(--ui-scale)); line-height: calc(19px * var(--ui-scale)); font-weight: 500; color: var(--ink); }
 /* Clip with a little margin, so letters that reach past their box are not cut */
 .ui-as-int-row__label { overflow: clip; overflow-clip-margin: 2px; min-width: 0; white-space: nowrap; text-overflow: ellipsis; }
 .ui-as-int-row__badge { display: grid; flex: none; color: var(--faint); }
-.ui-as-int-row__desc { overflow: hidden; font-size: 13px; line-height: 18px; color: var(--muted); white-space: nowrap; text-overflow: ellipsis; }
+.ui-as-int-row__desc { overflow: hidden; font-size: calc(13px * var(--ui-scale)); line-height: calc(18px * var(--ui-scale)); color: var(--muted); white-space: nowrap; text-overflow: ellipsis; }
 
 .ui-as-int-add {
   display: grid;
   place-items: center;
   flex: none;
-  width: 28px;
-  height: 28px;
+  width: calc(28px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
   border-radius: 8px;
   background: var(--card);
   box-shadow: var(--card-shadow);
@@ -411,16 +411,16 @@ export const css = /* css */ `
 @keyframes ui-as-spin { to { transform: rotate(360deg); } }
 .ui-as-int-empty { margin-top: 24px; }
 
-.ui-as-request { width: 260px; padding: 14px; }
+.ui-as-request { width: calc(260px * var(--ui-scale)); padding: 14px; }
 .ui-as-request form { display: grid; gap: 6px; }
-.ui-as-request b { font-size: 13px; font-weight: 500; color: var(--ink); }
-.ui-as-request form > span { font-size: 12.5px; color: var(--muted); }
+.ui-as-request b { font-size: calc(13px * var(--ui-scale)); font-weight: 500; color: var(--ink); }
+.ui-as-request form > span { font-size: calc(12.5px * var(--ui-scale)); color: var(--muted); }
 /* The tool name: the library's Text Field */
 .ui-as-request__field { margin: 6px 0 4px; }
 
 /* Touch: the connect buttons and Request grow to a comfortable 32px */
 @media (pointer: coarse) {
-  .ui-as-int-add { width: 32px; height: 32px; }
+  .ui-as-int-add { width: calc(32px * var(--ui-scale)); height: calc(32px * var(--ui-scale)); }
 }
 
 /* "… and more" with three logos stacked like a pill */
@@ -432,7 +432,7 @@ export const css = /* css */ `
   margin-top: 8px;
   padding: 4px 8px 4px 4px;
   border-radius: 10px;
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-scale));
   color: var(--text);
   transition: background-color 140ms ease;
 }

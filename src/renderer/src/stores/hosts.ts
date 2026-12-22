@@ -28,6 +28,7 @@ import { MANUAL_UNREAD_FEATURE } from '@shared/remote/protocol'
 import type { HostRelay } from '@shared/remote/relay'
 import { resolveLocalHostNameCommit } from '@shared/settings-draft-input'
 import { hostAdvertisesExistingWorktree } from '@shared/existing-worktree'
+import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
@@ -148,7 +149,7 @@ export async function updateSshHost(id: string, version: string): Promise<void> 
   try {
     result = await window.kettu.hosts.updateSsh(id)
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error)
+    const detail = errorMessage(error)
     result = { ok: false, reason: 'ssh_failed', detail }
   }
   setSshUpdate(id, result.ok ? null : { state: 'failed', version, result })
@@ -170,7 +171,7 @@ export async function updateWslHost(id: string, version: string): Promise<void> 
   try {
     result = await window.kettu.hosts.updateWsl(id)
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error)
+    const detail = errorMessage(error)
     result = { ok: false, reason: 'wsl_failed', detail }
   }
   setWslUpdate(id, result.ok ? null : { state: 'failed', version, result })

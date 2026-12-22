@@ -19,8 +19,8 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: calc(28px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
   border-radius: calc(var(--radius) * 4 / 3);
   background: var(--chip);
   color: var(--text);
@@ -36,14 +36,14 @@
   align-items: center;
   gap: var(--space-1);
   min-width: 0;
-  min-height: 24px;
+  min-height: calc(24px * var(--ui-scale));
 }
 .k-vt-head__title {
   flex: 0 1 auto;
   min-width: 0;
   margin: 0;
   overflow: hidden;
-  font-size: 13.5px;
+  font-size: calc(13.5px * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--strong);
   white-space: nowrap;
@@ -57,7 +57,7 @@
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
-  min-height: 20px;
+  min-height: calc(20px * var(--ui-scale));
 }
 .k-vt-head__subrow > .k-vt-head__sub {
   flex: 1;
@@ -66,7 +66,7 @@
   min-width: 0;
   overflow: hidden;
   font-size: var(--text-small);
-  line-height: 18px;
+  line-height: calc(18px * var(--ui-scale));
   color: var(--muted);
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -92,7 +92,7 @@
 .k-vt-foot__note {
   margin: 0;
   font-size: var(--text-small);
-  line-height: 17px;
+  line-height: calc(17px * var(--ui-scale));
   color: var(--muted);
 }
 .k-vt-pad {
@@ -143,11 +143,11 @@
   display: inline-flex;
   flex: none;
   align-items: center;
-  height: 20px;
+  height: calc(20px * var(--ui-scale));
   padding: 0 7px;
   border-radius: var(--radius);
   background: var(--chip);
-  font-size: calc(11.5px * var(--type-scale-caption));
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--text);
   white-space: nowrap;
@@ -189,8 +189,8 @@
   display: inline-grid;
   flex: none;
   place-items: center;
-  width: 20px;
-  height: 20px;
+  width: calc(20px * var(--ui-scale));
+  height: calc(20px * var(--ui-scale));
   border-radius: 50%;
   /* The pins on every kind's content take the same look: ink, a light number. */
   background: var(--fill-ink);
@@ -280,7 +280,7 @@
   gap: calc(2px * var(--spacing-scale));
 }
 .k-vt-selbar__btn {
-  height: 24px;
+  height: calc(24px * var(--ui-scale));
   padding: 0 7px;
   border-radius: var(--radius);
   font-size: var(--text-small);
@@ -360,7 +360,7 @@
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
   min-width: 0;
-  height: 24px;
+  height: calc(24px * var(--ui-scale));
 }
 .k-vt-row__meta b {
   min-width: 0;
@@ -396,7 +396,7 @@
   margin: 0 0 0 26px;
   overflow: hidden;
   font-size: var(--ui-size);
-  line-height: 19px;
+  line-height: calc(19px * var(--ui-scale));
   color: var(--ink);
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
@@ -411,8 +411,8 @@
   overflow: hidden;
   border-radius: calc(var(--radius) * 7 / 6);
   background: var(--subtle);
-  font-size: calc(12.5px * var(--type-scale-small));
-  line-height: 18px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
   color: var(--ink);
 }
 .k-vt-row__reply > :first-child {
@@ -454,8 +454,8 @@
   gap: calc(6px * var(--spacing-scale));
   margin: auto 0;
   padding: 24px 28px 64px;
-  font-size: calc(12.5px * var(--type-scale-small));
-  line-height: 18px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
   color: var(--muted);
   text-align: center;
 }
@@ -471,7 +471,7 @@
 .k-vt-none {
   margin: 0;
   padding: 24px 14px;
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   color: var(--muted);
   text-align: center;
 }
@@ -487,13 +487,13 @@
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
-  height: 32px;
+  height: calc(32px * var(--ui-scale));
 }
 .k-vt-send__status {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--ink);
   white-space: nowrap;
@@ -502,7 +502,7 @@
 .k-vt-send__fail {
   margin: 0;
   font-size: var(--text-small);
-  line-height: 17px;
+  line-height: calc(17px * var(--ui-scale));
   color: var(--danger);
 }
 .k-vt-send__note {
@@ -526,7 +526,7 @@
   align-items: center;
   gap: calc(5px * var(--spacing-scale));
   padding: 0 6px;
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   color: var(--muted);
 }
 .k-vt-allsent svg {
@@ -543,10 +543,10 @@
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
   min-width: 0;
-  height: 32px;
+  height: calc(32px * var(--ui-scale));
   padding: 0 8px;
   border-radius: calc(var(--radius) * 4 / 3);
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   color: var(--ink);
   text-align: left;
   transition: background-color var(--duration-fast) ease;
@@ -579,7 +579,7 @@
   color: var(--muted);
 }
 .k-vt-to[data-compact] {
-  height: 28px;
+  height: calc(28px * var(--ui-scale));
   margin-left: -6px;
   padding: 0 6px;
   border-radius: var(--radius);
@@ -633,8 +633,8 @@
   align-items: center;
   gap: calc(5px * var(--spacing-scale));
   min-width: 0;
-  font-size: calc(11.5px * var(--type-scale-caption));
-  line-height: 16px;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   color: var(--muted);
 }
 .k-vt-pop__dock-note > svg {
@@ -651,11 +651,11 @@
   flex: none;
   align-items: center;
   gap: var(--space-1);
-  height: 22px;
+  height: calc(22px * var(--ui-scale));
   padding: 0 7px;
   border-radius: var(--radius);
   background: var(--control-on-tint);
-  font-size: calc(11.5px * var(--type-scale-caption));
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--control-on);
   white-space: nowrap;
@@ -684,7 +684,7 @@
   min-width: 0;
   padding: 0 2px;
   font-size: var(--text-small);
-  line-height: 16px;
+  line-height: calc(16px * var(--ui-scale));
   color: var(--muted);
 }
 .k-vt-draft__on > svg {
@@ -752,8 +752,8 @@
   color: var(--muted);
 }
 .k-vt-msg__del {
-  width: 22px;
-  height: 22px;
+  width: calc(22px * var(--ui-scale));
+  height: calc(22px * var(--ui-scale));
   margin: -2px -4px -2px 0;
   opacity: 0.72;
   transition:
@@ -767,7 +767,7 @@
 .k-vt-msg__text {
   margin: 0 0 0 20px;
   font-size: var(--ui-size);
-  line-height: 19px;
+  line-height: calc(19px * var(--ui-scale));
   color: var(--ink);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -783,8 +783,8 @@
 }
 .k-vt-lost p {
   margin: 0;
-  font-size: calc(12.5px * var(--type-scale-small));
-  line-height: 18px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
   color: var(--ink);
 }
 .k-vt-reply {
@@ -796,14 +796,14 @@
 }
 .k-vt-reply__field {
   flex: 1;
-  min-height: 28px;
+  min-height: calc(28px * var(--ui-scale));
   max-height: 120px;
   padding: 4px 0;
   border: 0;
   background: transparent;
   font: inherit;
   font-size: var(--ui-size);
-  line-height: 20px;
+  line-height: calc(20px * var(--ui-scale));
   color: var(--ink);
   resize: none;
   outline: none;
@@ -816,8 +816,8 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: calc(28px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
   border-radius: calc(var(--radius) * 7 / 6);
   background: var(--ink);
   color: var(--card);
@@ -855,10 +855,10 @@
 }
 .k-vt-ask__clear {
   flex: none;
-  height: 22px;
+  height: calc(22px * var(--ui-scale));
   padding: 0 6px;
   border-radius: calc(var(--radius) * 5 / 6);
-  font-size: calc(11.5px * var(--type-scale-caption));
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--muted);
   transition:
@@ -887,8 +887,8 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  max-width: 180px;
-  height: 26px;
+  max-width: calc(180px * var(--ui-scale));
+  height: calc(26px * var(--ui-scale));
   padding: 0 8px;
   border-radius: calc(var(--radius) * 7 / 6);
   background: var(--chip);
@@ -949,7 +949,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  height: 32px;
+  height: calc(32px * var(--ui-scale));
   padding-left: 4px;
 }
 .k-vt-ask__ok {
@@ -987,7 +987,7 @@
 }
 .k-vt-path__tag {
   font-family: var(--font-mono);
-  font-size: calc(11.5px * var(--type-scale-caption));
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
 }
 .k-vt-path__up {
   padding: 0 2px;
@@ -1004,7 +1004,7 @@
   flex: none;
   align-items: center;
   gap: var(--space-1);
-  height: 20px;
+  height: calc(20px * var(--ui-scale));
   font-size: var(--text-small);
   font-weight: var(--weight-medium);
   color: var(--success);
@@ -1051,8 +1051,8 @@
   position: relative;
   display: flex;
   align-items: center;
-  min-width: 72px;
-  min-height: 32px;
+  min-width: calc(72px * var(--ui-scale));
+  min-height: calc(32px * var(--ui-scale));
   font-size: var(--ui-size);
   color: var(--text);
   white-space: nowrap;
@@ -1064,7 +1064,7 @@
   display: flex;
   align-items: center;
   min-width: 0;
-  min-height: 32px;
+  min-height: calc(32px * var(--ui-scale));
 }
 .k-vt-field-row__ctl > * {
   flex: 1;
@@ -1105,7 +1105,7 @@
   position: relative;
   display: flex;
   align-items: center;
-  height: 32px;
+  height: calc(32px * var(--ui-scale));
   border-radius: calc(var(--radius) * 4 / 3);
   background: var(--card);
   box-shadow: inset 0 0 0 0.5px var(--line-strong);
@@ -1151,8 +1151,8 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: calc(26px * var(--ui-scale));
+  height: calc(26px * var(--ui-scale));
   margin-right: 2px;
   border-radius: var(--radius);
   color: var(--muted);
@@ -1201,7 +1201,7 @@
   border: 0;
   background: transparent;
   font-family: var(--font-mono);
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   text-transform: uppercase;
   outline: none;
 }
@@ -1212,11 +1212,11 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  height: 32px;
+  height: calc(32px * var(--ui-scale));
   padding: 0 10px;
   border-radius: calc(var(--radius) * 4 / 3);
   background: var(--chip);
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--ink);
   text-align: left;
@@ -1239,8 +1239,8 @@
 }
 .k-vt-notice p {
   margin: 0;
-  font-size: calc(12.5px * var(--type-scale-small));
-  line-height: 18px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
   color: var(--ink);
   text-wrap: pretty;
 }
@@ -1302,7 +1302,7 @@
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
   min-width: 0;
-  height: 20px;
+  height: calc(20px * var(--ui-scale));
 }
 .k-vt-ver__top b {
   flex: 0 1 auto;
@@ -1321,7 +1321,7 @@
 .k-vt-ver__line {
   overflow: hidden;
   font-size: var(--text-small);
-  line-height: 18px;
+  line-height: calc(18px * var(--ui-scale));
   color: var(--muted);
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -1386,11 +1386,11 @@
   left: 8px;
   display: inline-flex;
   align-items: center;
-  height: 20px;
+  height: calc(20px * var(--ui-scale));
   padding: 0 7px;
   border-radius: var(--radius);
   background: var(--ink);
-  font-size: calc(11.5px * var(--type-scale-caption));
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--card);
   white-space: nowrap;
@@ -1423,7 +1423,7 @@
 .k-vt-kept {
   margin: 0;
   font-size: var(--text-small);
-  line-height: 17px;
+  line-height: calc(17px * var(--ui-scale));
   color: var(--muted);
 }
 
@@ -1431,6 +1431,6 @@
 .k-vt-waiting {
   margin: 0;
   font-size: var(--text-small);
-  line-height: 17px;
+  line-height: calc(17px * var(--ui-scale));
   color: var(--muted);
 }

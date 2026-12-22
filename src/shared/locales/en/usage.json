@@ -68,6 +68,7 @@
   },
   "figures": {
     "label": "Figures",
+    "shared": "{{accounts}} are used through the same agent, so their usage can’t be told apart. These figures are for all of them.",
     "cost": "Est. cost",
     "unpriced": "{{tokens}} tokens of models without a price are not counted",
     "none": "No usage",

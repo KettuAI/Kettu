@@ -179,7 +179,7 @@ export function SwarmWorkerModelControl({
         <DropdownMenuContent side="top" align="end" sideOffset={8} className="w-72">
           <DropdownMenuGroup>
             <DropdownMenuLabel className="truncate">{fullLabel}</DropdownMenuLabel>
-            <p className="px-2 pb-1.5 text-[11.5px] leading-4 text-tertiary">
+            <p className="px-2 pb-1.5 text-[calc(11.5px*var(--ui-scale))] leading-4 text-tertiary">
               {t('swarm.workerBar.modelManagedHint', { name: swarmMember.name })}
             </p>
           </DropdownMenuGroup>

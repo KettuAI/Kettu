@@ -55,7 +55,9 @@ export function ThemeRow() {
             <Icon icon={Alert02Icon} size={14} />
           </span>
         )}
-        <span className="text-[12.5px] text-(--text-secondary)">{currentName}</span>
+        <span className="text-[calc(12.5px*var(--ui-scale))] text-(--text-secondary)">
+          {currentName}
+        </span>
         <span className="k-chevron">
           <Icon icon={ArrowRight01Icon} size={14} />
         </span>

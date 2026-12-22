@@ -40,7 +40,7 @@ export function ProblemCard({
     <div className="pointer-events-none fixed inset-x-0 bottom-0 z-50 flex justify-center p-4">
       <div
         role="status"
-        className="pointer-events-auto flex w-full max-w-md flex-col gap-3 rounded-xl bg-card p-4 text-primary shadow-card"
+        className="pointer-events-auto flex w-full max-w-[calc(28rem*var(--ui-scale))] flex-col gap-3 rounded-xl bg-card p-4 text-primary shadow-card"
       >
         <div className="flex items-start gap-3">
           <HugeiconsIcon

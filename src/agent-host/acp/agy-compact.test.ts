@@ -9,11 +9,11 @@ import {
   createAgyAutoCompactState,
   effectiveAgyContextUsage,
   isAgyContextAboveAutoCompactThreshold,
-  isKnownAgyContextUsage,
   observeAgyAutoCompactUsage,
   sentCompact,
   shouldTriggerAgyAutoCompact,
 } from './agy-compact'
+import { isKnownContextUsage } from '../sessions/idle-compact'
 
 describe('agy-compact helpers', () => {
   it('checks agy version support and /compact prompt prefix', () => {
@@ -30,13 +30,13 @@ describe('agy-compact helpers', () => {
 
   it('evaluates known context usage and the 85% threshold accurately', () => {
     expect(AGY_AUTO_COMPACT_THRESHOLD_PERCENT).toBe(85)
-    expect(isKnownAgyContextUsage(null)).toBe(false)
-    expect(isKnownAgyContextUsage(undefined)).toBe(false)
-    expect(isKnownAgyContextUsage({ used: 0, size: 1_000_000 })).toBe(false)
-    expect(isKnownAgyContextUsage({ used: 900_000, size: 0 })).toBe(false)
-    expect(isKnownAgyContextUsage({ used: 900_000, size: 1_000_000, pending: true })).toBe(false)
-    expect(isKnownAgyContextUsage({ used: Number.NaN, size: 1_000_000 })).toBe(false)
-    expect(isKnownAgyContextUsage({ used: 1, size: 1_000_000 })).toBe(true)
+    expect(isKnownContextUsage(null)).toBe(false)
+    expect(isKnownContextUsage(undefined)).toBe(false)
+    expect(isKnownContextUsage({ used: 0, size: 1_000_000 })).toBe(false)
+    expect(isKnownContextUsage({ used: 900_000, size: 0 })).toBe(false)
+    expect(isKnownContextUsage({ used: 900_000, size: 1_000_000, pending: true })).toBe(false)
+    expect(isKnownContextUsage({ used: Number.NaN, size: 1_000_000 })).toBe(false)
+    expect(isKnownContextUsage({ used: 1, size: 1_000_000 })).toBe(true)
 
     // Exact boundary math without floating-point drift.
     expect(isAgyContextAboveAutoCompactThreshold({ used: 849_999, size: 1_000_000 })).toBe(false)

@@ -7,14 +7,14 @@
     --sheet-inside-radius: 0px;
     /* No window row: a page fills the screen and its head is the page's own top bar. */
     --title-row: 0px;
-    --top-bar: 52px;
-    --head-height: 52px;
+    --top-bar: calc(52px * var(--ui-scale));
+    --head-height: calc(52px * var(--ui-scale));
     --sheet-body: 0px;
     --sheet-head-fill: var(--bg-app);
     /* The corner keeps the sidebar toggle and Back, 8 px in; a head starts its content after
        them (features/shell/top-bar.tsx). */
     --corner-inset: 8px;
-    --corner-controls: calc(2 * 28px + 6px + 10px);
+    --corner-controls: calc(2 * 28px * var(--ui-scale) + 6px + 10px);
     /* An open keyboard already covers the bottom safe area. */
     --safe-bottom: max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset, 0px));
   }
@@ -22,18 +22,18 @@
     top: env(safe-area-inset-top);
     left: env(safe-area-inset-left);
     gap: 0;
-    height: 52px;
+    height: calc(52px * var(--ui-scale));
     padding-left: 8px;
   }
   :root .kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__head[data-chrome='mac'] {
-    height: 33px;
+    height: calc(33px * var(--ui-scale));
     margin-bottom: 6px;
   }
   :root
     .kettu-frame.ui-as-app
     > .ui-as-side
     > .ui-as-side__head[data-chrome='mac'][data-has-actions] {
-    height: 39px;
+    height: calc(39px * var(--ui-scale));
     padding-top: 11px;
     margin-bottom: 0;
   }
@@ -106,7 +106,7 @@
     -webkit-tap-highlight-color: transparent;
   }
   :root .kettu-frame.ui-as-app > .ui-as-side {
-    width: min(360px, calc(100% - 48px));
+    width: min(360px * var(--ui-scale), calc(100% - 48px));
     padding-top: calc(10px + env(safe-area-inset-top));
     padding-bottom: calc(10px + var(--safe-bottom));
     padding-left: calc(12px + env(safe-area-inset-left));
@@ -159,27 +159,27 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    min-height: 44px;
+    min-height: calc(44px * var(--ui-scale));
     margin-bottom: 4px;
   }
   :root .kettu-settings .kettu-settings__title {
     padding: 0 4px;
     font-family: var(--font-display);
-    font-size: calc(24px * var(--type-scale-display));
-    line-height: 30px;
+    font-size: calc(24px * var(--type-scale-display) * var(--ui-scale));
+    line-height: calc(30px * var(--ui-scale));
   }
   :root .kettu-settings .kettu-settings__search {
-    height: 40px;
+    height: calc(40px * var(--ui-scale));
     margin-bottom: 12px;
   }
   :root .kettu-settings .kettu-settings__search kbd {
     display: none;
   }
   :root .kettu-settings .kettu-settings__group .ui-as-side__item {
-    height: 44px;
+    height: calc(44px * var(--ui-scale));
     gap: var(--space-3);
     padding: 0 10px;
-    font-size: calc(16px * var(--type-scale-heading));
+    font-size: calc(16px * var(--type-scale-heading) * var(--ui-scale));
   }
   :root .kettu-settings .kettu-settings__group .ui-as-side__item[aria-current='page'] {
     background: none;
@@ -203,7 +203,7 @@
   }
   :root .kettu-settings .kettu-settings__bar > .k-back {
     margin: 0;
-    font-size: calc(15px * var(--type-scale-heading));
+    font-size: calc(15px * var(--type-scale-heading) * var(--ui-scale));
   }
   :root .kettu-settings .kettu-settings__body {
     padding: 8px 16px 40px;
@@ -283,9 +283,10 @@
 @media (max-width: 719px) {
   :root :is(input:not([type='checkbox'], [type='radio'], [type='range']), textarea, select),
   :root .cm-editor .cm-content {
-    font-size: calc(16px * var(--type-scale-heading));
+    /* A smaller interface text size leaves fields at 16 px. */
+    font-size: calc(16px * var(--type-scale-heading) * max(1, var(--ui-scale)));
   }
   :root .k-time {
-    width: 120px;
+    width: calc(120px * var(--ui-scale));
   }
 }

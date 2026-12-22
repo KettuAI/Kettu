@@ -350,6 +350,28 @@ describe('the fields of an item', () => {
     })
   })
 
+  it('keep a fenced example whole in the notes the changelog gives', async () => {
+    const part =
+      'Upgrade steps\n```sh\n# Install the new CLI\nnpm install example@2\n```\n- Also fixes startup.'
+    const { ask, origins } = await plan({
+      'plugin.json': JSON.stringify(PLUGIN),
+      'CHANGELOG.md': `## 1.2.0\n${part}\n## 1.1.0\n- Older\n`,
+    })
+    expect(ask?.notes).toBe(part)
+    expect(origins?.notes).toEqual({ file: 'CHANGELOG.md' })
+  })
+
+  it('pin the images a README names by reference', async () => {
+    const { sent } = await plan({
+      'SKILL.md': SKILL,
+      'README.md':
+        '# Kit\n\n![demo][shot] ![more][two]\n\n[shot]: <assets/Demo Image.png>\n[two]: assets/demo.png?v=2\n',
+    })
+    const { about } = await sent()
+    expect(about).toContain(`[shot]: ${RAW}/assets/Demo%20Image.png\n`)
+    expect(about).toContain(`[two]: ${RAW}/assets/demo.png?v=2`)
+  })
+
   it('of an MCP server, which has to name its own version', async () => {
     const { version, ...unversioned } = SERVER
     const { ask, origins, listing, problems } = await plan({
@@ -448,6 +470,40 @@ describe('pinLinks', () => {
     )
   })
 
+  it('tells an image definition by its path alone and keeps its query', () => {
+    for (const [target, pinned] of [
+      ['<i j.png>', `${RAW}/a/b/i%20j.png`],
+      ['i.png?v=2', `${RAW}/a/b/i.png?v=2`],
+      ['<i.svg?v=2#dark>', `${RAW}/a/b/i.svg?v=2#dark`],
+      ['d.md?from=i.png', `${BLOB}/a/b/d.md?from=i.png`],
+      ['<d.md#i.png>', `${BLOB}/a/b/d.md#i.png`],
+    ] as const) {
+      expect(pin(`[x]: ${target}`), target).toBe(`[x]: ${pinned}`)
+    }
+  })
+
+  it('points a definition an image uses at the file, whatever its extension', () => {
+    const raw = `[My Shot]: ${RAW}/a/b/shot?v=2 "t"`
+    for (const use of [
+      '![x][my  shot]',
+      '![My Shot][]',
+      '![my shot]',
+      '[![x [y]][my shot]](d.md)',
+      '![x][my shot] and [file][my shot]',
+    ]) {
+      expect(pin(`${use}\n\n[My Shot]: shot?v=2 "t"`), use).toContain(raw)
+    }
+    for (const use of [
+      '[x][my shot]',
+      '`![x][my shot]`',
+      '\\![x][my shot]',
+      '![my shot](i.png)',
+      '![my shot][other]',
+    ]) {
+      expect(pin(`${use}\n\n[My Shot]: shot`), use).toContain(`[My Shot]: ${BLOB}/a/b/shot`)
+    }
+  })
+
   it('leaves code, other addresses and paths out of the repository as they are', () => {
     for (const text of [
       '`[x](d.md)`',
@@ -473,6 +529,36 @@ describe('changelogOf', () => {
     expect(changelogOf(text, '1.1.0')).toBe('### Fixed\n\n- One')
     expect(changelogOf(text, '1.0.0')).toBe('Old')
     expect(changelogOf(text, '0.1.0')).toBeNull()
+  })
+
+  it('takes headings inside fenced code as text', () => {
+    for (const part of [
+      '```sh\n# Install\n```\n- After',
+      '~~~sh\n# Install\n```\n## 1.1.0\n~~~\n- After',
+      '````md\n```\n## 1.1.0\n```\n````\n- After',
+      '```md\n# One\n``` not closed\n## 1.1.0\n`````\n- After',
+      '   ```sh\n# Install\n  ```\n- After',
+      '- ```sh\n  # Install\n  ```\n- After',
+      '1. Run\n\n   ```sh\n   # Install\n   ```\n2. After',
+      '### Fixed\n\n```sh\n# Install\n```',
+    ]) {
+      const text = `# Changes\n\n## 1.2.0\n${part}\n## 1.1.0\n- Older\n`
+      expect(changelogOf(text, '1.2.0'), part).toBe(part.trim())
+      expect(changelogOf(text, '1.1.0'), part).toBe('- Older')
+      expect(changelogOf(text.replace(/\n/g, '\r\n'), '1.2.0'), part).toBe(part.trim())
+    }
+  })
+
+  it('finds the version past a fenced heading that names it', () => {
+    const fake = '# Changes\n\n~~~md\n## 1.2.0\n- Fake\n~~~\n'
+    expect(changelogOf(`${fake}\n## 1.2.0\n- Real\n\n# Older\n- Old`, '1.2.0')).toBe('- Real')
+    expect(changelogOf(fake, '1.2.0')).toBeNull()
+  })
+
+  it('takes a fence that is never closed to the end', () => {
+    const part = '- Note\n```sh\n# Install\n## 1.1.0\n- Older'
+    expect(changelogOf(`## 1.2.0\n${part}\n`, '1.2.0')).toBe(part)
+    expect(changelogOf(`## 1.2.0\n${part}\n`, '1.1.0')).toBeNull()
   })
 })
 

@@ -6,7 +6,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-5);
-  min-height: 58px;
+  min-height: calc(58px * var(--ui-scale));
   padding: 11px 14px 11px 16px;
 }
 
@@ -32,14 +32,14 @@
 
 .kbe-label b {
   font-size: var(--ui-size);
-  line-height: 19px;
+  line-height: calc(19px * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--text-primary);
 }
 
 .kbe-label small {
   font-size: var(--text-small);
-  line-height: 16.5px;
+  line-height: calc(16.5px * var(--ui-scale));
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
@@ -103,7 +103,7 @@
 
 .kbe-origami-btn__name {
   font-size: var(--text-caption);
-  line-height: 14px;
+  line-height: calc(14px * var(--ui-scale));
   font-weight: var(--weight-normal);
   color: var(--text-secondary);
   white-space: nowrap;
@@ -130,8 +130,8 @@
 
 :is(.kettu-settings, .kettu-sd) .k-input.kbe-monogram-input,
 .kbe-monogram-input.ui-sg-input {
-  width: 72px;
-  height: 32px;
+  width: calc(72px * var(--ui-scale));
+  height: calc(32px * var(--ui-scale));
   text-align: center;
   font-size: var(--ui-size);
   font-weight: var(--weight-semibold);
@@ -192,13 +192,13 @@
 }
 
 .kbe-upload-meta b {
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--text-primary);
 }
 
 .kbe-upload-meta small {
-  font-size: calc(11.5px * var(--type-scale-caption));
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
   color: var(--text-secondary);
 }
 

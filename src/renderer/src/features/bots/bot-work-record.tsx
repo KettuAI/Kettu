@@ -564,7 +564,10 @@ function FilterMenu<V extends string>({
       <DropdownMenuTrigger className="ui-ss-select k-select" aria-label={label}>
         <SelectFace value={label} />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-[160px] max-w-[240px]">
+      <DropdownMenuContent
+        align="end"
+        className="min-w-[calc(160px*var(--ui-scale))] max-w-[calc(240px*var(--ui-scale))]"
+      >
         <DropdownMenuRadioGroup value={value} onValueChange={(next: V) => onChange(next)}>
           {options.map((option) => (
             <DropdownMenuRadioItem key={option.value} value={option.value}>

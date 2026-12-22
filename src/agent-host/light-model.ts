@@ -543,6 +543,16 @@ export const THOUGHT_TRANSLATION_ERROR_KEYS: HiddenLightErrorKeys = {
   pinnedUnavailableReason: 'thought.translatePinnedUnavailableReason',
 }
 
+/** Localized error keys for translating a Marketplace listing's description. */
+export const LISTING_TRANSLATION_ERROR_KEYS: HiddenLightErrorKeys = {
+  noAgent: 'thought.listingNoAgent',
+  singleNoHidden: 'thought.listingSingleNoHidden',
+  noHiddenAgent: 'thought.listingNoHiddenAgent',
+  pinnedNoHidden: 'thought.listingPinnedNoHidden',
+  pinnedUnavailable: 'thought.listingPinnedUnavailable',
+  pinnedUnavailableReason: 'thought.listingPinnedUnavailableReason',
+}
+
 /** Localized error keys for manual session title regeneration. */
 export const SESSION_TITLE_ERROR_KEYS: HiddenLightErrorKeys = {
   noAgent: 'session.title.noAgent',

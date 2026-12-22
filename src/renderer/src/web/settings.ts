@@ -23,6 +23,7 @@ import {
   migrateCodeSize,
   normalizeAppIcon,
   normalizeTextSize,
+  normalizeUiSize,
   normalizeTrayIconColor,
   normalizeTrayIconStyle,
   normalizeToolbarSettings,
@@ -292,6 +293,7 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     effortStyle: isEffortStyle(next.appearance.effortStyle)
       ? next.appearance.effortStyle
       : DEFAULT_SETTINGS.appearance.effortStyle,
+    uiSize: normalizeUiSize(next.appearance.uiSize) ?? DEFAULT_SETTINGS.appearance.uiSize,
     textSize:
       normalizeTextSize(
         rawAppearance && 'textSize' in rawAppearance

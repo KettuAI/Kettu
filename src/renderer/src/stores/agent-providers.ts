@@ -675,6 +675,23 @@ export async function refreshHostProviderModels(
   }
 }
 
+/**
+ * Asks the host to read the balances that are due. The host limits how often and tells every client
+ * of a change, so nothing waits for this.
+ */
+export function refreshHostProviderBalances(
+  hostId: string | null,
+  providerIds?: readonly string[],
+): void {
+  hostAt(
+    hostId,
+    'providers.refreshBalances',
+    providerIds ? { providerIds: [...providerIds] } : undefined,
+  ).catch(() => {
+    // An older host does not know the request, and one that is away is asked at the next opening.
+  })
+}
+
 export async function reloadAgentProviderConfig(
   hostId: string | null,
   agentId: AgentId,

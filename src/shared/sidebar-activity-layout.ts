@@ -162,6 +162,8 @@ export interface ActivitySashDragInput {
   deltaY: number
   /** Existing custom heights before this drag. */
   currentCustomHeights: ActivityViewHeightsMap
+  /** Height of a view's header (px), which grows with the interface text size. */
+  headerHeight?: number
 }
 
 export interface ActivitySashDragResult {
@@ -179,6 +181,8 @@ export interface ActivitySashDragResult {
  */
 export function computeActivitySashDrag(input: ActivitySashDragInput): ActivitySashDragResult {
   const { views, sashIndex, startHeights, containerHeight, deltaY, currentCustomHeights } = input
+  const headerHeight = input.headerHeight ?? ACTIVITY_VIEW_HEADER_HEIGHT
+  const minHeight = headerHeight + MIN_ACTIVITY_VIEW_BODY_HEIGHT
   let upperIdx = -1
   for (let i = sashIndex - 1; i >= 0; i--) {
     if (views[i]?.open) {
@@ -200,8 +204,8 @@ export function computeActivitySashDrag(input: ActivitySashDragInput): ActivityS
   const upperId = views[upperIdx]!.id
   const lowerId = views[lowerIdx]!.id
   const lastOpenIdx = views.findLastIndex((v) => v.open)
-  const startUpper = startHeights[upperId] ?? MIN_ACTIVITY_VIEW_HEIGHT
-  const startLower = startHeights[lowerId] ?? MIN_ACTIVITY_VIEW_HEIGHT
+  const startUpper = startHeights[upperId] ?? minHeight
+  const startLower = startHeights[lowerId] ?? minHeight
   const combined = startUpper + startLower
 
   // Sum space occupied by views outside the active pair so the pair stays within the container.
@@ -209,21 +213,16 @@ export function computeActivitySashDrag(input: ActivitySashDragInput): ActivityS
   for (let i = 0; i < views.length; i++) {
     if (i === upperIdx || i === lowerIdx) continue
     const v = views[i]!
-    outsideHeight += v.open
-      ? (startHeights[v.id] ?? MIN_ACTIVITY_VIEW_HEIGHT)
-      : ACTIVITY_VIEW_HEADER_HEIGHT
+    outsideHeight += v.open ? (startHeights[v.id] ?? minHeight) : headerHeight
   }
   const availableForPair = Math.floor(containerHeight - outsideHeight)
   const pairMax = Math.max(
-    MIN_ACTIVITY_VIEW_HEIGHT * 2,
+    minHeight * 2,
     lowerIdx === lastOpenIdx ? availableForPair : Math.min(combined, availableForPair),
   )
-  const maxUpper = Math.max(MIN_ACTIVITY_VIEW_HEIGHT, pairMax - MIN_ACTIVITY_VIEW_HEIGHT)
-  const nextUpper = Math.max(
-    MIN_ACTIVITY_VIEW_HEIGHT,
-    Math.min(maxUpper, Math.round(startUpper + deltaY)),
-  )
-  const nextLower = Math.max(MIN_ACTIVITY_VIEW_HEIGHT, Math.round(pairMax - nextUpper))
+  const maxUpper = Math.max(minHeight, pairMax - minHeight)
+  const nextUpper = Math.max(minHeight, Math.min(maxUpper, Math.round(startUpper + deltaY)))
+  const nextLower = Math.max(minHeight, Math.round(pairMax - nextUpper))
 
   const nextHeights: ActivityViewHeightsMap = { ...currentCustomHeights, [upperId]: nextUpper }
   // The last open view stays flexible (grow when last visible, natural when collapsed views follow).

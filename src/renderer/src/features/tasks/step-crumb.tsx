@@ -77,7 +77,7 @@ export function StepRoundBadge({ summary }: { summary: SessionSummary }) {
   const round = sessionRound(view, summary.id)
   if (!round || round.n < 2) return null
   return (
-    <span className="ks-round-badge h-5 shrink-0 rounded-md bg-(--shell-chip) px-1.5 text-[11.5px] leading-5 text-(--shell-muted)">
+    <span className="ks-round-badge h-5 shrink-0 rounded-md bg-(--shell-chip) px-1.5 text-[calc(11.5px*var(--ui-scale))] leading-5 text-(--shell-muted)">
       <span className="ks-round-badge__full">{t('round', { n: round.n })}</span>
       <span aria-hidden className="ks-round-badge__short tabular">
         R{round.n}

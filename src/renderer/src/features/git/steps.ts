@@ -1,7 +1,13 @@
 // Runs the branch popover's and the Files pane's git writes and tells how each went in a toast,
 // with the next step as its action.
 
-import type { GitOperation, GitStatus, PushTag } from '@shared/git'
+import {
+  pullRequestNumberPrefix,
+  type GitOperation,
+  type GitStatus,
+  type PullRequest,
+  type PushTag,
+} from '@shared/git'
 import { toast } from '@renderer/components/ui/toast'
 import { openSessionLink } from '@renderer/features/session/open-link'
 import { focusedPane } from '@renderer/features/split/layout'
@@ -9,11 +15,13 @@ import { host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import {
+  mergePullRequest,
   openGitDialog,
   runGitOperation,
   setCheckingPush,
   useGitStore,
   type GitOperationRequest,
+  type MergeRequest,
 } from '@renderer/stores/git'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { shownLayoutSessions, useViewStore } from '@renderer/stores/view'
@@ -234,5 +242,24 @@ export function showCreatedPr(
     i18n.t(existing ? 'git:result.prExists' : 'git:result.prCreated', { number }),
     { label: i18n.t(LABEL.openPr), onClick: () => runNext(projectPath, 'openPr', sessionId) },
     { tone: existing ? 'info' : 'success' },
+  )
+}
+
+/** Merges the pull request the user confirmed and toasts how it went; the card keeps a failure. */
+export async function runMerge(
+  projectPath: string,
+  pr: PullRequest,
+  request: MergeRequest,
+): Promise<void> {
+  const problem = await mergePullRequest(projectPath, request)
+  const number = `${pullRequestNumberPrefix(pr)}${pr.number}`
+  toast(
+    problem
+      ? i18n.t('git:merge.failed', { number, reason: problem })
+      : i18n.t('git:merge.done', { number, base: request.base }),
+    problem
+      ? { label: i18n.t(LABEL.openPr), onClick: () => runNext(projectPath, 'openPr') }
+      : undefined,
+    { tone: problem ? 'warning' : 'success' },
   )
 }

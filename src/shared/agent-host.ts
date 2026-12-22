@@ -179,6 +179,7 @@ import type {
   ProviderImportInput,
   ProviderImportResult,
   ProviderPresetsState,
+  ProviderRefreshBalancesInput,
   ProviderRefreshModelsInput,
   ProviderRefreshModelsResult,
   ProviderSyncApplyInput,
@@ -451,6 +452,8 @@ import type {
   GitTools,
   IssueLookup,
   LogCommit,
+  MergeMethod,
+  MergeOptions,
   PullRequest,
   PullRequestStackLookup,
   PullRequestState,
@@ -1785,6 +1788,8 @@ export interface SessionSummary {
   bot?: BotSessionRef | null // Owning Bot metadata for bot_main and bot_work sessions
   /** A webhook's work session whose permissions the owner never changed, so its calls may go on in it. */
   botOutsideOnly?: true
+  /** Webhook calls the session took but never ran, by delivery id, the latest last. */
+  botDroppedCalls?: string[]
   description: string | null // a subagent's purpose, as its parent described it
   missing: boolean // a subagent the parent's replay did not mention
   branch: string | null // the branch checked out when its last turn ended
@@ -4308,6 +4313,14 @@ export interface HostContract {
     /** `existing` when the branch already had this one open, so none was created. */
     result: PullRequest & { existing?: boolean }
   }
+  // How the checked out branch's pull request at `url` can be merged, read from the platform now.
+  'git.mergeOptions': { params: { projectPath: string; url: string }; result: MergeOptions }
+  // Merges it as the user saw it: another head or base refuses with a `MergeFailure`. Only a window
+  // of the app or a paired device may ask.
+  'git.mergePullRequest': {
+    params: { projectPath: string; url: string; headOid: string; base: string; method: MergeMethod }
+    result: PullRequest
+  }
   'git.commit': { params: { projectPath: string; oid: string }; result: CommitDetails }
   'git.changes': { params: { projectPath: string }; result: ChangedFile[] }
   // A commit message for the files' working tree changes, paths as `git.commitChanges` takes them,
@@ -5199,6 +5212,11 @@ export interface HostContract {
     params: { providerId: string }
     result: ProviderBalanceReading | null
   }
+  /** Reads the balances that are due; the host limits how often, so clients ask on every opening. */
+  'providers.refreshBalances': {
+    params: ProviderRefreshBalancesInput | undefined
+    result: void
+  }
   'providers.syncModels': { params: { providerId: string }; result: ProviderSyncModelsResult }
   'providers.applyModelSync': { params: ProviderSyncApplyInput; result: ProviderEntry }
   'providers.refreshModels': {
@@ -5773,6 +5791,8 @@ export const HOST_METHODS = [
   'git.pushTags',
   'git.publish',
   'git.createPullRequest',
+  'git.mergeOptions',
+  'git.mergePullRequest',
   'git.commit',
   'git.changes',
   'git.commitMessage',
@@ -5981,6 +6001,7 @@ export const HOST_METHODS = [
   'providers.remove',
   'providers.test',
   'providers.refreshBalance',
+  'providers.refreshBalances',
   'providers.syncModels',
   'providers.applyModelSync',
   'providers.refreshModels',

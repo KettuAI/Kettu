@@ -1,0 +1,444 @@
+/* An agent's message on AI Answer: the thread's type, its label (nine dots, "Writing") under the
+   text only while it writes, and no row of its own under it, since Stop sits in the composer and
+   the reply's actions follow. The label hangs on the card's bottom edge, so a new line pushes it
+   down. */
+.ks-answer .ui-ansc {
+  max-width: none;
+  font-family: inherit;
+  font-size: var(--prose-size);
+  --ui-ansc-ink: var(--message-agent-fg);
+  --ui-ansc-strong: var(--thread-ink);
+  --ui-ansc-text: var(--thread-muted);
+}
+/* A streaming reply grows at its own height: the height AI Answer writes and glides to would clip
+   its last line and lay out the thread on every frame. */
+.ks-answer .ui-ansc__body {
+  height: auto !important;
+  transition: none;
+}
+.ks-answer .ui-ansc__card {
+  position: relative;
+  border: var(--message-agent-border-width) solid var(--message-agent-border);
+  border-radius: var(--message-agent-radius);
+  background: var(--message-agent-bg);
+  box-shadow: var(--message-agent-shadow);
+  padding-inline: var(--message-agent-padding-x);
+  padding-top: var(--message-agent-padding-y);
+  padding-bottom: calc(30px + var(--message-agent-padding-y));
+  transition: padding-bottom var(--duration-morph) var(--ease-out-quint) var(--duration-xs);
+}
+.ks-answer .ui-ansc__label {
+  position: absolute;
+  left: var(--message-agent-padding-x);
+  bottom: var(--message-agent-padding-y);
+  height: calc(20px * var(--ui-scale));
+  margin: 0;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  transition: opacity var(--duration-fast) ease;
+}
+.ks-answer .ui-ansc:is([data-phase='done'], [data-phase='stopped']) .ui-ansc__card {
+  padding-bottom: var(--message-agent-padding-y);
+}
+/* Hidden, the label lies over the last line, so it must not take a drag's hit test or the
+   selection would jump to its place before the whole message. */
+.ks-answer .ui-ansc:is([data-phase='done'], [data-phase='stopped']) .ui-ansc__label {
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+}
+.ks-answer .ui-ansc__answer {
+  font-size: inherit;
+  line-height: inherit;
+}
+.ks-answer :is(.ui-ansc__card, .ui-ansc__body, .ui-ansc__inner, .ui-ansc__answer) {
+  min-width: 0;
+}
+.ks-answer :is(.ui-ansc__foot, .ui-ansc__reasons) {
+  display: none;
+}
+.ks-answer .markdown {
+  color: var(--message-agent-fg);
+}
+/* 流式输出末尾闪烁光标：按 10fps 步进呼吸，整除 60/100/120Hz 避免连续满帧提交，并在降动效下静止。 */
+.ks-answer
+  .ui-ansc[data-phase='writing']
+  .markdown-chunk[data-chunk-last]
+  > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+.ks-answer
+  .ui-ansc[data-phase='writing']
+  .markdown-chunk[data-chunk-last]
+  > :is(ul, ol):last-child
+  > li:last-child::after {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 4px;
+  border-radius: calc(var(--radius) * 0.25);
+  background: var(--thread-fox);
+  vertical-align: 0.1em;
+  animation: ks-caret calc(1s * var(--motion-scale)) steps(10, end) infinite;
+}
+@keyframes ks-caret {
+  50% {
+    opacity: 0.3;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ks-answer
+    .ui-ansc[data-phase='writing']
+    .markdown-chunk[data-chunk-last]
+    > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+  .ks-answer
+    .ui-ansc[data-phase='writing']
+    .markdown-chunk[data-chunk-last]
+    > :is(ul, ol):last-child
+    > li:last-child::after {
+    animation: none;
+  }
+}
+:root[data-reduce-motion='always']
+  .ks-answer
+  .ui-ansc[data-phase='writing']
+  .markdown-chunk[data-chunk-last]
+  > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+:root[data-reduce-motion='always']
+  .ks-answer
+  .ui-ansc[data-phase='writing']
+  .markdown-chunk[data-chunk-last]
+  > :is(ul, ol):last-child
+  > li:last-child::after {
+  animation: none;
+}
+
+/* A reply's actions, timestamp and turn duration stay quiet at rest and fade in together on hover
+   or focus without shifting layout. */
+.ks-reply-foot {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: calc(28px * var(--ui-scale));
+  margin-left: -6px;
+  font-size: var(--text-small);
+  color: var(--thread-faint);
+}
+.ks-reply-foot__actions {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  opacity: 0;
+  transition: opacity var(--duration-sm) ease;
+}
+.ks-reply-foot[data-shown] .ks-reply-foot__actions,
+.ks-reply-foot:focus-within .ks-reply-foot__actions {
+  opacity: 1;
+}
+.ks-reply-foot__tail {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+}
+.ks-reply-foot__meta {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-reply-foot__sep {
+  flex: none;
+  white-space: pre;
+}
+.ks-reply-foot__cost {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: calc(20px * var(--ui-scale));
+  padding: 0 5px;
+  margin: 0 -5px;
+  border-radius: calc(var(--radius) * 5 / 6);
+  color: var(--thread-faint);
+  font-size: var(--text-small);
+  line-height: calc(16px * var(--ui-scale));
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-sm) ease,
+    color var(--duration-sm) ease;
+}
+.ks-reply-foot__cost:hover,
+.ks-reply-foot__cost[data-open] {
+  background: var(--thread-hover);
+  color: var(--thread-ink);
+}
+.ks-reply-foot__cost:focus-visible {
+  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.ks-turn-usage {
+  display: flex;
+  flex-direction: column;
+}
+.ks-turn-usage__head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 12px 12px 10px;
+  border-bottom: var(--hairline) solid var(--border-subtle);
+}
+.ks-turn-usage__title-row {
+  display: flex;
+  align-items: baseline;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+}
+.ks-turn-usage__title {
+  font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+  color: var(--thread-ink);
+}
+.ks-turn-usage__count {
+  font-size: var(--text-caption);
+  color: var(--thread-muted);
+}
+.ks-turn-usage__total-cost {
+  margin-left: auto;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-semibold);
+  color: var(--thread-ink);
+  white-space: nowrap;
+}
+.ks-turn-usage__unpriced {
+  margin-left: auto;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--thread-muted);
+  white-space: nowrap;
+}
+.ks-turn-usage__summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+.ks-turn-usage__stat {
+  display: flex;
+  flex-direction: column;
+  gap: calc(1px * var(--spacing-scale));
+  padding: 6px 8px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: var(--bg-subtle);
+}
+.ks-turn-usage__stat-label {
+  font-size: var(--text-caption);
+  line-height: calc(15px * var(--ui-scale));
+  color: var(--thread-muted);
+}
+.ks-turn-usage__stat-value {
+  font-size: var(--ui-size);
+  font-weight: var(--weight-semibold);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--thread-ink);
+}
+.ks-turn-usage__models {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 10px 12px;
+}
+.ks-turn-usage__model {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--spacing-scale));
+}
+.ks-turn-usage__model + .ks-turn-usage__model {
+  padding-top: 8px;
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.ks-turn-usage__model-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.ks-turn-usage__model-name {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--thread-ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-turn-usage__model-unknown {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--thread-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-turn-usage__model-cost {
+  flex: none;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--thread-ink);
+  white-space: nowrap;
+}
+.ks-turn-usage__model-unpriced {
+  flex: none;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  color: var(--thread-muted);
+  white-space: nowrap;
+}
+.ks-turn-usage__rows {
+  display: flex;
+  flex-direction: column;
+  gap: calc(3px * var(--spacing-scale));
+  margin: 0;
+}
+.ks-turn-usage__row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  font-size: var(--text-small);
+  line-height: calc(17px * var(--ui-scale));
+}
+.ks-turn-usage__row dt {
+  color: var(--thread-muted);
+}
+.ks-turn-usage__row dd {
+  margin: 0;
+  color: var(--thread-ink);
+  font-weight: var(--weight-medium);
+  text-align: right;
+}
+.ks-turn-usage__foot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: 8px 12px 10px;
+  border-top: var(--hairline) solid var(--border-subtle);
+  background: var(--bg-subtle);
+}
+.ks-turn-usage__note {
+  display: flex;
+  align-items: flex-start;
+  gap: calc(6px * var(--spacing-scale));
+  margin: 0;
+  font-size: var(--text-caption);
+  line-height: calc(15px * var(--ui-scale));
+  color: var(--thread-muted);
+}
+.ks-turn-usage__note > svg {
+  flex: none;
+  margin-top: 1px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ks-reply-foot__actions,
+  .ks-reply-foot__cost {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] .ks-reply-foot__actions,
+:root[data-reduce-motion='always'] .ks-reply-foot__cost {
+  transition: none;
+}
+.ks-reply-foot .ui-mac {
+  flex: 1;
+}
+.ks-reply-foot .ui-mac__after {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--thread-faint);
+}
+.ks-reply-foot .ui-mac__tip {
+  left: 0;
+  translate: 50% 0;
+}
+
+/* The running turn's status: the nine dots or the attention dot, the clock, tokens and phase. */
+.ks-status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: calc(20px * var(--ui-scale));
+  min-width: 0;
+  margin-top: 16px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--thread-muted);
+  white-space: nowrap;
+  animation: ks-fade-in var(--duration-base) ease both;
+}
+.ks-status[data-after-sent] {
+  margin-top: 22px;
+}
+.ks-status i {
+  font-style: normal;
+  color: var(--thread-faint);
+}
+.ks-status__attn {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin: 2px;
+  border-radius: 50%;
+  background: var(--thread-fox);
+  box-shadow: 0 0 0 3px var(--thread-fox-halo);
+}
+.ks-status__label {
+  position: relative;
+}
+.ks-status__label--shimmer {
+  contain: paint style;
+  isolation: isolate;
+}
+/* Status glint stepped by DotLoopScheduler on the 60 ms dot beat (1620 ms = 27 beats). */
+.ks-status__glint {
+  --ks-glint-progress: 0;
+  position: absolute;
+  inset: 0;
+  contain: paint;
+  pointer-events: none;
+  user-select: none;
+  mask: linear-gradient(90deg, transparent 38%, black 50%, transparent 62%) center / 300% 100%
+    no-repeat;
+  transform: translateX(calc(var(--ks-glint-progress) * 200% - 100%));
+}
+.ks-status__glint::after {
+  content: attr(data-text);
+  content: attr(data-text) / '';
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--thread-shimmer);
+  transform: translateX(calc(100% - var(--ks-glint-progress) * 200%));
+}
+@media (prefers-reduced-motion: reduce) {
+  .ks-status__glint {
+    display: none;
+  }
+}
+:root[data-reduce-motion='always'] .ks-status__glint,
+:root[data-motion-none] .ks-status__glint {
+  display: none;
+}
+@keyframes ks-fade-in {
+  from {
+    opacity: 0;
+  }
+}

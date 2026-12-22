@@ -29,7 +29,7 @@ export function RecordingPill() {
           initial={{ opacity: 0, y: -4 }}
           animate={{ opacity: 1, y: 0, transition: { duration: 0.2 } }}
           exit={fadeExit}
-          className="app-region-no-drag pointer-events-auto flex h-[26px] items-center gap-1.5 rounded-full bg-popover pr-1 pl-3 text-xs text-secondary shadow-menu"
+          className="app-region-no-drag pointer-events-auto flex h-[calc(26px*var(--ui-scale))] items-center gap-1.5 rounded-full bg-popover pr-1 pl-3 text-xs text-secondary shadow-menu"
         >
           <span aria-hidden className="size-2 rounded-full bg-danger" />
           <span>{t('recording.label')}</span>
