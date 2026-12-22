@@ -3,7 +3,6 @@
 // keeps how much of the page's bottom the keyboard covers in `--keyboard-inset`, which web.css and
 // phone.css lay the page out by. Where the page itself shrinks, nothing is covered and it stays unset.
 
-const PROPERTY = '--keyboard-inset'
 const ATTRIBUTE = 'data-keyboard-inset'
 /** Set in either kind of browser when what is left, as on a phone on its side, fits little more than
  *  the composer. */
@@ -42,8 +41,8 @@ export function followKeyboard(): void {
     const tight = visible < TIGHT_HEIGHT
     root.toggleAttribute(ATTRIBUTE, inset > 0)
     root.toggleAttribute(TIGHT_ATTRIBUTE, tight)
-    if (inset > 0) root.style.setProperty(PROPERTY, `${inset}px`)
-    else root.style.removeProperty(PROPERTY)
+    if (inset > 0) root.style.setProperty('--keyboard-inset', `${inset}px`)
+    else root.style.removeProperty('--keyboard-inset')
     // The browser brought the field into view before the layout made room, so one in a scrolled
     // page, such as a settings section, may be back under the keyboard.
     if (!shrank || (inset === 0 && !tight)) return
