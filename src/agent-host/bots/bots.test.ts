@@ -4519,6 +4519,32 @@ describe('BotManager & BotTools', () => {
     expect((await manager.get(bot.id)).unread).toBe(true)
   })
 
+  it('does NOT mark a Bot unread when handed-off work reports to another session (#8545)', async () => {
+    const bot = await manager.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'claude-code',
+      authorizedHosts: [{ hostId: null, projectMode: 'all_projects', projects: [] }],
+    })
+    const request = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Handed-off tests',
+      prompt: 'Run unit tests',
+      source: { kind: 'handoff', sessionId: 'user-session' },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: request.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === request.id)?.status).toBe(
+      'delivered',
+    )
+    expect((await manager.get(bot.id)).unread).toBe(false)
+  })
+
   it('does NOT mark a Bot unread when work finishes while the user is already viewing it, and resumes tracking after portClosed (#3473)', async () => {
     const bot = await manager.create({
       name: 'Live Bot',

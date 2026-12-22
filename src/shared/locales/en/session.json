@@ -903,6 +903,8 @@
       "elicitationBare": "waits for an answer",
       "open": "Open {{title}}"
     },
+    "workStall_one": "is still running, with no activity for {{count}} minute",
+    "workStall_other": "is still running, with no activity for {{count}} minutes",
     "resumed": {
       "cut": "The computer was cut off; Kettu asked this work to continue from where it stopped",
       "background": "The computer was cut off while background work ran; Kettu asked this work to check it and continue",
