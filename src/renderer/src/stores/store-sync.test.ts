@@ -31813,5 +31813,85 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(view.useViewStore.getState().bottomTerminalOpen[S]).toBeUndefined()
       expect(shown()).toBe('git')
     })
+
+    // What the panel's effect does each time the terminal pane or its panel changes.
+    const loadPane = (
+      terms: typeof import('./terminals'),
+      before: { panel: string; open: boolean } = { panel: S, open: false },
+      opening = false,
+    ) => {
+      const tracked = terms.trackTerminalOpen(before, { panel: S, open: true }, opening)
+      terms.finishTerminalLoad('/repo', S, {
+        explicitOpen: tracked.explicitOpen,
+        stale: false,
+        loaded: true,
+      })
+      return tracked.opening
+    }
+
+    it.each(['side', 'bottom'] as const)(
+      'leaves the keyboard where it is when an agent opens the %s terminal (#9247)',
+      async (placement) => {
+        const { view, terms, arrive, remove } = await setup(placement)
+        const focusing = () => terms.useTerminalsStore.getState().focusing
+        terms.useTerminalsStore.setState({ focusing: null })
+        terminalsMock.mockClear()
+
+        arrive('a')
+        const opening = loadPane(terms)
+        arrive('b')
+        loadPane(terms, { panel: S, open: true }, opening)
+        expect(terms.useTerminalsStore.getState().active[S]).toBe('b')
+        expect(focusing()).toBeNull()
+
+        // Used by the user, hidden and shown again, or back from another session.
+        view.keepSidePanelOpen(S)
+        loadPane(terms)
+        loadPane(terms, { panel: 's-other', open: true })
+        expect(focusing()).toBeNull()
+
+        // Picking a tab is the user's.
+        terms.showTerminal(S, 'a')
+        expect(focusing()).toBe('a')
+
+        // Over another pane, and gone before the list came back: no terminal starts in its place.
+        terms.useTerminalsStore.setState({ focusing: null })
+        remove('a')
+        remove('b')
+        view.toggleSidePane(S, 'git', true)
+        arrive('c')
+        loadPane(terms)
+        expect(focusing()).toBeNull()
+        terms.useTerminalsStore.setState({ byId: {}, active: {} })
+        loadPane(terms)
+        expect(terminalsMock).not.toHaveBeenCalledWith('terminals.create', expect.anything())
+      },
+    )
+
+    it.each(['side', 'bottom'] as const)(
+      'gives the keyboard to the %s terminal the user opens (#9247)',
+      async (placement) => {
+        const { view, terms, arrive } = await setup(placement)
+        const focusing = () => terms.useTerminalsStore.getState().focusing
+        terms.useTerminalsStore.setState({ focusing: null })
+
+        arrive('a')
+        loadPane(terms)
+        expect(focusing()).toBeNull()
+
+        view.toggleTerminal(S, false)
+        view.toggleTerminal(S, true)
+        loadPane(terms)
+        expect(focusing()).toBe('a')
+
+        // The panel's own button shows the pane without asking for the terminal.
+        if (placement === 'bottom') return
+        terms.useTerminalsStore.setState({ focusing: null })
+        view.closeSidePanel(S)
+        view.toggleSidePane(S, 'terminal', true)
+        loadPane(terms)
+        expect(focusing()).toBe('a')
+      },
+    )
   })
 })

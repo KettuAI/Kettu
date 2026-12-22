@@ -39,6 +39,7 @@ import {
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { foldSurface } from '@renderer/stores/surface-tabs'
 import {
+  agentOpenedTerminals,
   clearTerminalOpenRequest,
   closeAgentOpenedPanel,
   consumeTerminalOpenRequest,
@@ -289,9 +290,10 @@ function agentTerminalArrived(panel: string, id: string, owner: TerminalOwner): 
   useTerminalsStore.setState((s) =>
     s.split[panel] === id ? s : { active: { ...s.active, [panel]: id } },
   )
-  openAgentTerminal(panel)
+  if (!owner.fromReply) return openAgentTerminal(panel)
   // A code block of a reply is the user's to run.
-  if (owner.fromReply) keepSidePanelOpen(panel)
+  keepSidePanelOpen(panel)
+  toggleTerminal(panel, true, { explicit: false })
 }
 
 /**
@@ -369,7 +371,8 @@ export interface TerminalOpenState {
 }
 
 /**
- * Whether this open of the pane was the user's. Consumes any explicit open request bound to
+ * Whether this open of the pane was the user's, which moves the keyboard to it; an agent's terminal
+ * that opened it never does. Consumes any explicit open request bound to
  * `now.panel` (so switching off a retained split side panel preserves the user's open intent),
  * keeps `opening` set for a second run of the same open, and clears when the panel changes
  * passively or the pane closes so a restored or switched session is not taken for one just opened.
@@ -381,7 +384,9 @@ export function trackTerminalOpen(
 ): { opening: boolean; explicitOpen: boolean } {
   if (!now.open) return { opening: false, explicitOpen: false }
   const requested = consumeTerminalOpenRequest(now.panel)
-  const nextOpening = requested || (before.panel === now.panel ? opening || !before.open : false)
+  const nextOpening =
+    requested ||
+    (before.panel === now.panel && !agentOpenedTerminals(now.panel) && (opening || !before.open))
   return { opening: nextOpening, explicitOpen: nextOpening }
 }
 
