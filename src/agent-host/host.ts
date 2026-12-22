@@ -313,7 +313,7 @@ import { Diagnostics } from './diagnostics'
 import { isDiskFullError } from './disk-full'
 import { HostError, invalidParams, notFound } from './errors'
 import { setLocale, t, tSettings, tSettingsEnglish } from './i18n'
-import { FilesService } from './files'
+import { answerFileList, FilesService } from './files'
 import { statOutsidePath } from './outside-path'
 import { FilesWatches } from './files-watch'
 import { HostFsService } from './host-fs'
@@ -12594,11 +12594,11 @@ export class AgentHost {
       'attachments.update': ({ id, thumb, scaled }) => this.attachments.update(id, thumb, scaled),
       'attachments.remove': ({ id }) => this.attachments.remove(id),
       'attachments.held': ({ ids }) => this.attachments.held(ids),
-      'files.list': ({ projectPath }) =>
+      'files.list': ({ projectPath, known }) =>
         this.filesCall(projectPath, async (root) => {
           const list = await this.files.list(root)
           this.fileWatches.listed(root, list)
-          return list
+          return answerFileList(list, known)
         }),
       'files.watch': async ({ projectPath }, { portId }) => {
         const root = await projects.resolveDirectory(projectPath)

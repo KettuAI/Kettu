@@ -7622,7 +7622,14 @@ export function createValidators(platform: Platform): Validators {
         }),
       }
     },
-    'files.list': project,
+    'files.list': (params) => {
+      const o = fields(params)
+      const known = optionalString(o, 'known', ID_CHARS)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        ...(known === undefined ? {} : { known }),
+      }
+    },
     'files.watch': project,
     'files.unwatch': project,
     'files.listFolder': (params) => {
