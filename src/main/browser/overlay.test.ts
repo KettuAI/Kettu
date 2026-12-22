@@ -265,4 +265,43 @@ describe('PageOverlay host focus sync (#6253)', () => {
 
     overlay.destroy()
   })
+
+  it('keeps the light simple for a whole divider drag, whenever the agent starts or stops (#7020)', () => {
+    const { overlay, parent, markReady } = setup(true)
+    const look = {
+      control: { kind: 'agent', acting: true },
+      agent: null,
+      scope: 'tab',
+      layout: 'full',
+      radius: 0,
+    } as const
+    const resizing = (view: FakeWebContentsView) =>
+      overlayEvents(view).flatMap((e) => (e.type === 'state' ? [e.state.resizing] : []))
+
+    // The agent takes the page while a divider is already dragged.
+    overlay.setResizing(true)
+    overlay.show(parent, look)
+    const view = createdOverlays[0]!
+    markReady(view)
+    expect(resizing(view)).toEqual([true])
+
+    // The page still follows every frame, and stays simple.
+    const bounds = { ...parent.bounds, x: 500, width: 680 }
+    overlay.move({ ...parent, bounds })
+    expect(view.bounds).toEqual(bounds)
+    expect(resizing(view)).toEqual([true, true])
+
+    overlay.setResizing(false)
+    overlay.setResizing(false)
+    expect(resizing(view)).toEqual([true, true, false])
+
+    // A drag that ends after the agent let the page go leaves nothing behind for the next turn.
+    overlay.setResizing(true)
+    overlay.hide()
+    overlay.setResizing(false)
+    overlay.show(parent, look)
+    expect(resizing(view)).toEqual([true, true, false, true, false])
+
+    overlay.destroy()
+  })
 })

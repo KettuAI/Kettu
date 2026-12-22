@@ -2220,6 +2220,12 @@ export function registerIpcHandlers({
   handle('browser:bounds', 2, (_, id, bounds) =>
     browserViews.setBounds(sessionId(id), bounds === null ? null : browserBounds(bounds)),
   )
+  handle('browser:resizing', 1, (_, resizing) => {
+    if (typeof resizing !== 'boolean') {
+      throw new Error('"browser:resizing" takes whether the page is being resized')
+    }
+    browserViews.setResizing(resizing)
+  })
   // The pane's own controls act for the user, except while the agent has the page: they are held
   // back as a click on it is, and only Take over takes it.
   handle('browser:navigate', 2, (_, id, url) => {

@@ -698,6 +698,7 @@ const api: KettuApi = {
     closeTab: (id, tab) => invoke('browser:close-tab', id, tab),
     revokeTab: (id, tab) => invoke('browser:revoke-tab', id, tab),
     setBounds: (id, bounds) => invoke('browser:bounds', id, bounds),
+    setResizing: (resizing) => invoke('browser:resizing', resizing),
     navigate: (id, url) => invoke('browser:navigate', id, url),
     openLink: (id, url) => invoke('browser:open-link', id, url),
     back: (id) => invoke('browser:back', id),
