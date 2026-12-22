@@ -4,7 +4,7 @@ A slot is a place in Kettu's interface that holds a list of like things: the pag
 
 An entry holds one of two things:
 
-- **a view** of the plugin, which Kettu draws from the data its script gives ([views](../plugins.md#declarative-views-views));
+- **a view** of the plugin, which Kettu draws from the data its script gives ([views](./views.md));
 - **an action**, which the plugin's script answers when the user clicks it (`slot.run`).
 
 Slots need no permission. Before installing, the user sees how many entries a plugin adds to each slot and what an action there is told. Everything a plugin adds is listed on its page under **Where it shows up**.

@@ -414,12 +414,7 @@ import type {
 } from './plugin-refs'
 import type { PluginReportCategory, PluginReportInput } from './plugin-recalls'
 import { PLUGIN_CLICK_METHODS, type PluginClickContract, type PluginUiEvent } from './plugin-slots'
-import type {
-  PluginViewActionInput,
-  PluginViewActionResult,
-  PluginViewParams,
-  PluginViewResult,
-} from './plugin-views'
+import type { PluginViewChangedEvent, PluginViewContract } from './plugin-views'
 import type {
   InstalledKettuPlugin,
   PluginLogEntry,
@@ -2411,7 +2406,7 @@ export interface RetrySwitchAgentParams {
 export type SessionCreateWorktree =
   { base: string; branch?: string; repositories?: string[] } | { path: string }
 
-export interface HostContract extends PluginClickContract {
+export interface HostContract extends PluginClickContract, PluginViewContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -3480,17 +3475,6 @@ export interface HostContract extends PluginClickContract {
   'plugins.restoreUpdate': { params: { pluginId: string }; result: InstalledKettuPlugin }
   // Goes back to the version before the last update.
   'plugins.rollBack': { params: { pluginId: string }; result: InstalledKettuPlugin }
-  // A view of a plugin that is on, as its script gives it now. A script that fails, hangs or
-  // answers badly gives `ok: false` with why, never an error, so one view alone shows it.
-  'plugins.viewData': {
-    params: { pluginId: string; viewId: string; params?: PluginViewParams }
-    result: PluginViewResult
-  }
-  // Tells a view's script that one of its actions ran, with a form's values, and says what it answered.
-  'plugins.viewAction': {
-    params: { pluginId: string; viewId: string; params?: PluginViewParams } & PluginViewActionInput
-    result: PluginViewActionResult
-  }
   // What the plugins that are on declare for the composer's `@` menu and for links in replies.
   'plugins.refs': { params: void; result: { plugins: PluginRefSource[] } }
   // The items a plugin's mention source offers for what was typed after the `@`. A script that
@@ -6174,6 +6158,7 @@ export type HostEvent =
   | { type: 'settings.open'; section: CatalogSection; item: string | null; row: string }
   | PluginUiEvent
   | { type: 'plugins.changed' } // an installed plugin changed; a page showing them reads again
+  | PluginViewChangedEvent // a plugin has new data for its views; a window showing one reads it again
   | { type: 'plugins.projectAddAsked'; ask: PluginProjectAddAsk }
   | { type: 'plugins.projectAddSettled'; requestId: string }
   | { type: 'memory.changed' } // Kettu's memory or its switch changed; a page showing it reads again

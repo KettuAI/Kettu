@@ -454,6 +454,7 @@ export function StatusSection({ plugin }: { plugin: InstalledKettuPlugin }) {
         <div key={view.id} className="ui-sg-card k-plug-view">
           <PluginView
             request={scope.request}
+            hostId={scope.hostId}
             pluginId={plugin.id}
             viewId={view.id}
             revision={pluginViewRevision(plugin)}

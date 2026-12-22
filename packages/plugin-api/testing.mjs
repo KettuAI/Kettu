@@ -708,10 +708,27 @@ export function loadPluginFromSource(input, options = {}) {
     return value
   }
 
+  /** @type {{ view?: string, params?: Record<string, string> }[]} */
+  const refreshes = []
   /** @type {Record<string, (...args: any[]) => any>} */
   const calls = {
     'api.version': () => 1,
     'app.locale': () => options.locale ?? 'en',
+    'views.refresh': (/** @type {any} */ given = {}) => {
+      const { view, params } = requireOptions(given, ['view', 'params'], 'views.refresh')
+      if (view === undefined && params !== undefined) {
+        throw new Error('params needs the view that has them')
+      }
+      const declared = (entry.views ?? []).some((/** @type {any} */ item) => item.id === view)
+      if (view !== undefined && !declared) {
+        throw new Error(`${view} is not a view the plugin's manifest declares`)
+      }
+      for (const [key, value] of Object.entries(params ?? {})) {
+        if (typeof value !== 'string') throw new Error(`params.${key} must be text`)
+      }
+      refreshes.push(json({ view, params }))
+      return null
+    },
     'app.colorMode': () => (options.colorMode === undefined ? 'light' : options.colorMode),
     'settings.get': (key) => {
       const setting = declared.get(key)
@@ -1347,6 +1364,7 @@ export function loadPluginFromSource(input, options = {}) {
     wsSent,
     remoteSent,
     projectAdditions,
+    refreshes,
     logs,
     statuses,
     quotaInvalidations,

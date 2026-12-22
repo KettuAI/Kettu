@@ -5,7 +5,7 @@
 import { slotHolds, PLUGIN_SLOT_LIMITS, type PluginUiRequest } from '@shared/plugin-slots'
 import { PLUGIN_VIEW_ID, PLUGIN_VIEW_TONES, type PluginViewTone } from '@shared/plugin-views'
 import type { PluginHostParts } from '../../host/plugin-domains'
-import { oneOf, text } from '../args'
+import { oneOf, options, text } from '../args'
 import type { PluginDomain } from '../call'
 import { Paced } from '../paced'
 import { parseParams } from '../view-data'
@@ -119,11 +119,39 @@ export function uiDomain(parts: () => PluginHostParts): PluginDomain {
           return null
         },
       },
+      'views.refresh': {
+        permission: null,
+        run: ({ pluginId }, [given]) => {
+          const { view, params } = options(given, ['view', 'params'])
+          const { plugins, pluginViews } = parts()
+          if (view === undefined) {
+            if (params !== undefined) throw new Error('params needs the view that has them')
+            pluginViews.refreshes.changed(pluginId)
+            return null
+          }
+          if (typeof view !== 'string' || !PLUGIN_VIEW_ID.test(view)) {
+            throw new Error('view must be the id of a view of this plugin')
+          }
+          if (!plugins.views(pluginId).some((item) => item.id === view)) {
+            throw new Error(`${view} is not a view the plugin's manifest declares`)
+          }
+          pluginViews.refreshes.changed(
+            pluginId,
+            view,
+            params === undefined ? undefined : parseParams(params, 'params'),
+          )
+          return null
+        },
+      },
     },
     stopped: (pluginId) => {
       toasts.forget(pluginId)
       parts().badges.clear(pluginId)
+      parts().pluginViews.refreshes.stopped(pluginId)
     },
-    dispose: () => toasts.dispose(),
+    dispose: () => {
+      toasts.dispose()
+      parts().pluginViews.refreshes.dispose()
+    },
   }
 }

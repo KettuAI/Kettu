@@ -790,6 +790,19 @@ describe('createValidators', () => {
     rejects(() => posix['plugins.viewData']({ pluginId, viewId: '../x' }))
     rejects(() => posix['plugins.viewData']({ pluginId: 'x', viewId: 'issues' }))
     rejects(() => posix['plugins.viewData']({ pluginId, viewId: 'issues', params: { id: 3 } }))
+    const asked = {
+      pluginId,
+      viewId: 'issues',
+      params: {},
+      sessionId: 's1',
+      projectPath: '/work/app',
+      tables: { runs: { page: 2 } },
+      known: ['ab12'],
+    }
+    expect(posix['plugins.viewData']({ ...asked, junk: 1 })).toEqual(asked)
+    rejects(() => posix['plugins.viewData']({ ...asked, projectPath: 'app' }))
+    rejects(() => posix['plugins.viewData']({ ...asked, tables: { runs: { page: '2' } } }))
+    rejects(() => posix['plugins.viewData']({ ...asked, known: [1] }))
     expect(
       posix['plugins.viewAction']({
         pluginId,
@@ -810,7 +823,10 @@ describe('createValidators', () => {
     rejects(() => posix['plugins.viewAction']({ pluginId, viewId: 'label' }))
     rejects(() => posix['plugins.viewAction']({ pluginId, viewId: 'label', action: 'a b' }))
     rejects(() =>
-      posix['plugins.viewAction']({ pluginId, viewId: 'label', action: 'save', values: { a: 1 } }),
+      posix['plugins.viewAction']({ pluginId, viewId: 'label', action: 'save', values: { a: {} } }),
+    )
+    rejects(() =>
+      posix['plugins.viewAction']({ pluginId, viewId: 'label', action: 'save', block: 'a b' }),
     )
   })
 

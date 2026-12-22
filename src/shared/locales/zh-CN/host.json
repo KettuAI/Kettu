@@ -2119,6 +2119,7 @@
     "tooLarge": "它超过了 {{files}} 个文件或 {{mb}} MB。",
     "noPlugin": "{{url}} 里没有 plugin.json",
     "noPlan": "这次检查的结果已经不在了，请重新检查这个插件。",
+    "plainPage": "更新这台设备上的 Kettu，就能看到和电脑上一样的页面。",
     "notFound": "没有安装这个插件。",
     "notDevelopment": "只有从文件夹添加的插件能重新加载。",
     "noUpdate": "这个插件没有等着的更新。",

@@ -2,22 +2,20 @@
 // which of them is answering a click right now.
 
 import type { PluginClickContract } from '@shared/plugin-slots'
-import type { PluginViewActionResult } from '@shared/plugin-views'
+import type { PluginViewActionResult, PluginViewContract } from '@shared/plugin-views'
 import { PluginBadgeBoard } from '../plugin-runtime/badges'
 import { PluginSlots, slotArtifact, type PluginSlotClick } from '../plugin-runtime/slots'
 import { UserActions } from '../plugin-runtime/user-actions'
 import type { PluginViews } from '../plugin-runtime/views'
 import type { Handlers } from '../rpc'
 import type { PluginHostParts } from './plugin-domains'
+import { viewReader } from './plugin-views'
 
 export class PluginInterface {
   readonly userActions = new UserActions()
   readonly badges: PluginBadgeBoard
   /** What the windows ask of plugins' views, actions and slots. */
-  readonly handlers: Pick<
-    Handlers,
-    'plugins.viewData' | 'plugins.viewAction' | keyof PluginClickContract
-  >
+  readonly handlers: Pick<Handlers, keyof PluginViewContract | keyof PluginClickContract>
   private readonly slots: PluginSlots
 
   constructor(
@@ -25,12 +23,17 @@ export class PluginInterface {
     views: PluginViews,
   ) {
     this.handlers = {
-      'plugins.viewData': ({ pluginId, viewId, params }) =>
-        views.data(pluginId, viewId, params ?? {}),
-      'plugins.viewAction': ({ pluginId, viewId, params, ...input }, { portId }) =>
-        this.clicked(pluginId, portId, () => views.act(pluginId, viewId, params ?? {}, input)),
-      'plugins.actionRun': ({ pluginId, actionId }, { portId }) =>
-        this.clicked(pluginId, portId, () => views.run(pluginId, actionId)),
+      'plugins.viewData': ({ pluginId, viewId, params, ...input }, { portId }) =>
+        views.data(pluginId, viewId, params ?? {}, input, viewReader(parts().hub, portId)),
+      'plugins.viewAction': (
+        { pluginId, viewId, params, sessionId, projectPath, ...input },
+        { portId },
+      ) =>
+        this.clicked(pluginId, portId, () =>
+          views.act(pluginId, viewId, params ?? {}, input, { sessionId, projectPath }),
+        ),
+      'plugins.actionRun': ({ pluginId, actionId, ...place }, { portId }) =>
+        this.clicked(pluginId, portId, () => views.run(pluginId, actionId, place)),
       'plugins.slotRun': (click, { portId }) => this.run(click, portId),
       'plugins.badges': () => ({ badges: this.badges.all() }),
     }

@@ -10,6 +10,9 @@ exports.digest = async () => {
   return byState
 }
 
+/** @type {number | null} */
+let postedAt = null
+
 /**
  * Posts the digest, or something else, to a webhook on the one domain the manifest names.
  * @param {unknown} [what]
@@ -21,6 +24,9 @@ exports.post = async (what) => {
     headers: { 'content-type': 'application/json' },
     body,
   })
+  postedAt = Date.now()
+  // The page says when it was last posted, so where it is open it is read again.
+  await kettu.call('views.refresh', { view: 'digest' })
   return status
 }
 
@@ -39,6 +45,39 @@ kettu.on('session.permissionRequested', ({ request }) => {
 // Views: `view.data` answers with what a view shows, in the shape of the kind the manifest gives it.
 kettu.on('view.data', async ({ view, params }) => {
   const byState = await exports.digest()
+  if (view === 'digest') {
+    const rows = Object.entries(byState)
+    return {
+      blocks: [
+        {
+          type: 'stats',
+          items: [
+            { label: 'Sessions', value: rows.reduce((sum, [, count]) => sum + count, 0) },
+            postedAt === null
+              ? { label: 'Last posted', value: 'Never' }
+              : { label: 'Last posted', value: postedAt, format: 'ago' },
+          ],
+        },
+        {
+          type: 'table',
+          columns: [
+            { key: 'state', label: 'State', sortable: true },
+            { key: 'count', label: 'Sessions', sortable: true },
+          ],
+          rows: rows.map(([state, count]) => ({
+            id: state,
+            cells: { state, count },
+            actions: [{ id: 'open', label: 'Details', open: { view: 'state', params: { state } } }],
+          })),
+          empty: { title: 'No sessions yet' },
+        },
+        {
+          type: 'buttons',
+          actions: [{ id: 'post', label: 'Post now', icon: 'play', primary: true }],
+        },
+      ],
+    }
+  }
   if (view === 'states') {
     return {
       rows: Object.entries(byState).map(([state, count]) => ({

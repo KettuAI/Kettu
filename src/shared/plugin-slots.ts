@@ -12,6 +12,7 @@ import {
   type PluginViewActionResult,
   type PluginViewIcon,
   type PluginViewParams,
+  type PluginViewPlace,
   type PluginViewTone,
 } from './plugin-views'
 
@@ -160,7 +161,7 @@ export interface PluginClickContract {
   // Runs an action a plugin declares for Search. Its answer may open a pane of the plugin; like a
   // view's, a failure is `ok: false` with why, never an error.
   'plugins.actionRun': {
-    params: { pluginId: string; actionId: string }
+    params: { pluginId: string; actionId: string } & PluginViewPlace
     result: PluginViewActionResult
   }
   // Runs an action a plugin put into a content slot: on a message or selected text, an artifact or

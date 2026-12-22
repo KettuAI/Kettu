@@ -306,6 +306,7 @@
     "ui.toast": null,
     "usage.buckets.list": "usage.read",
     "usage.limits.list": "usage.read",
+    "views.refresh": null,
     "workspace.agents": "workspace.read",
     "workspace.artifacts": "workspace.read",
     "workspace.bots": "workspace.read",

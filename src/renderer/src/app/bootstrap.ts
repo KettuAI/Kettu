@@ -21,6 +21,7 @@ import { launchTarget } from '@renderer/app/restore'
 import { restoreDraftAttachments } from '@renderer/features/session/composer/attachments'
 import { allPanes, focusedPane, readLayout } from '@renderer/features/split/layout'
 import { openCatalogRow } from '@renderer/features/marketplace/plugin-landing'
+import { pluginViewChanged } from '@renderer/features/plugin-views/view-changes'
 import {
   botHost,
   errorMessage,
@@ -489,6 +490,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'ssh.signInEnded':
       receiveSshSignInEnded(hostId, event.askId, event.reason)
+      return
+    case 'plugins.viewChanged':
+      pluginViewChanged(hostId, event.pluginId, event.views)
       return
   }
   receiveArtifactEvent(event, hostId)

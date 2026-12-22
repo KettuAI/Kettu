@@ -50,6 +50,37 @@
   scrollbar-width: var(--scrollbar-width);
 }
 
+/* A refresh of its own that failed: what is shown is from before it */
+.kpv-stale {
+  display: flex;
+  flex: none;
+  gap: calc(6px * var(--spacing-scale));
+  align-items: center;
+  margin: 0;
+  padding: 7px 14px;
+  border-bottom: var(--hairline) solid var(--border-subtle);
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.kpv-stale > span {
+  flex: 1;
+  min-width: 0;
+}
+.kpv-stale > button {
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+}
+.kpv-stale > button:hover {
+  text-decoration: underline;
+}
+
 /* The foot: the view's buttons */
 .kpv-foot {
   display: flex;
@@ -89,9 +120,29 @@
   position: relative;
   isolation: isolate;
   --glide-fill-bg: var(--bg-hover);
+}
+.kpv-chunk {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+.kpv-list .kpv-group__head {
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+  margin: 0;
+  padding: 14px 14px 6px;
+  border-bottom: var(--hairline) solid var(--border-subtle);
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-secondary);
+}
+.kpv-group__head > small {
+  font-size: inherit;
+  font-weight: var(--weight-normal);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
 }
 .kpv-row {
   position: relative;
@@ -168,8 +219,13 @@ button.kpv-row__main:disabled {
   white-space: pre-line;
   overflow-wrap: anywhere;
 }
+.kpv-row .kpv-bar-fill {
+  margin-top: 6px;
+}
 .kpv-row__end {
+  display: flex;
   flex: none;
+  gap: var(--space-2);
   align-self: center;
   font-size: var(--ui-size);
   color: var(--text-tertiary);
@@ -289,12 +345,49 @@ button.kpv-row__main:disabled {
   line-height: calc(17px * var(--ui-scale));
   color: var(--text-tertiary);
 }
+.kpv-field__error {
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--danger);
+}
 .kpv-field__control {
   flex: none;
   min-width: 0;
 }
 .kpv-field__control[data-choice] {
   width: calc(200px * var(--ui-scale));
+}
+.kpv-field__control[data-number] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  width: calc(140px * var(--ui-scale));
+}
+.kpv-number {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+.kpv-number input {
+  font-variant-numeric: tabular-nums;
+}
+.kpv-number__unit {
+  flex: none;
+  font-size: var(--ui-size);
+  color: var(--text-tertiary);
+}
+.kpv-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) calc(18px * var(--spacing-scale));
+}
+.kpv-choices__item {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  font-size: var(--ui-size);
+  line-height: calc(20px * var(--ui-scale));
+  cursor: pointer;
 }
 .kpv-form .kpv-foot {
   padding: 14px 0 0;
@@ -305,7 +398,8 @@ button.kpv-row__main:disabled {
     gap: var(--space-2);
     align-items: stretch;
   }
-  .kpv-field__control[data-choice] {
+  .kpv-field__control[data-choice],
+  .kpv-field__control[data-number] {
     width: 100%;
   }
   .kpv-facts {

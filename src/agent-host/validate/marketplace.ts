@@ -41,9 +41,13 @@ import {
   PLUGIN_VIEW_ID,
   PLUGIN_VIEW_LIMITS,
   type PluginFormValues,
+  type PluginViewDataInput,
   type PluginViewParams,
+  type PluginViewPlace,
 } from '@shared/plugin-views'
 import { PLUGIN_REF_ID } from '@shared/plugin-refs'
+import { PLUGIN_BLOCK_ID } from '@shared/plugin-page'
+import { parseTableAsks } from '../plugin-runtime/page-data'
 import {
   PLUGIN_SLOT_ENTRY_ID,
   PLUGIN_SLOT_LIMITS,
@@ -250,12 +254,15 @@ export function pluginView(params: unknown): { pluginId: string; viewId: string 
   return { pluginId, viewId }
 }
 
-export function pluginActionRun(params: unknown): HostParams<'plugins.actionRun'> {
-  const o = fields(params)
-  const { pluginId } = installedPlugin(params)
-  const actionId = string(o, 'actionId', 64)
-  if (!PLUGIN_ACTION_ID.test(actionId)) throw invalidParams('actionId is not an id')
-  return { pluginId, actionId }
+/** The session in front, or the project of a new one, as a window says it. */
+function viewPlace(o: Fields, platform: Platform): PluginViewPlace {
+  const sessionId = optionalString(o, 'sessionId', ID_CHARS)
+  return {
+    ...(sessionId === undefined ? {} : { sessionId }),
+    ...(o.projectPath === undefined
+      ? {}
+      : { projectPath: absolutePath(o, 'projectPath', platform) }),
+  }
 }
 
 /** What a click on a slot's action was on: a text, an artifact's id, or a web page's address. */
@@ -303,13 +310,49 @@ export function pluginSlotRun(params: unknown): HostParams<'plugins.slotRun'> {
   }
 }
 
-export function viewParams(params: unknown): PluginViewParams {
+/** A field a view's own rules read, whose reason is the request's. */
+function asked<T>(read: () => T): T {
   try {
-    return parseViewParams(fields(params).params, 'params')
+    return read()
   } catch (error) {
     if (error instanceof ViewDataError) throw invalidParams(error.message)
     throw error
   }
+}
+
+export function pluginViewData(
+  params: unknown,
+  platform: Platform,
+): HostParams<'plugins.viewData'> {
+  const o = fields(params)
+  const input: PluginViewDataInput = viewPlace(o, platform)
+  if (o.tables !== undefined) input.tables = asked(() => parseTableAsks(o.tables, 'tables'))
+  if (o.known !== undefined) {
+    const { known } = o
+    if (!Array.isArray(known) || known.length > PLUGIN_VIEW_LIMITS.known) {
+      throw invalidParams('known must be a list of pictures')
+    }
+    if (!known.every((hash) => typeof hash === 'string' && hash.length <= 64)) {
+      throw invalidParams('known takes only the hashes of pictures')
+    }
+    input.known = known as string[]
+  }
+  return { ...pluginView(params), params: viewParams(params), ...input }
+}
+
+export function pluginActionRun(
+  params: unknown,
+  platform: Platform,
+): HostParams<'plugins.actionRun'> {
+  const o = fields(params)
+  const { pluginId } = installedPlugin(params)
+  const actionId = string(o, 'actionId', 64)
+  if (!PLUGIN_ACTION_ID.test(actionId)) throw invalidParams('actionId is not an id')
+  return { pluginId, actionId, ...viewPlace(o, platform) }
+}
+
+export function viewParams(params: unknown): PluginViewParams {
+  return asked(() => parseViewParams(fields(params).params, 'params'))
 }
 
 export function refId(o: Fields, key: string): string {
@@ -318,24 +361,24 @@ export function refId(o: Fields, key: string): string {
   return value
 }
 
-export function pluginViewAction(params: unknown): HostParams<'plugins.viewAction'> {
+export function pluginViewAction(
+  params: unknown,
+  platform: Platform,
+): HostParams<'plugins.viewAction'> {
   const o = fields(params)
   const action = string(o, 'action', 64)
   if (!PLUGIN_ACTION_ID.test(action)) throw invalidParams('action is not an id')
   const row = optionalString(o, 'row', PLUGIN_VIEW_LIMITS.rowId)
+  const block = optionalString(o, 'block', 64)
+  if (block !== undefined && !PLUGIN_BLOCK_ID.test(block)) throw invalidParams('block is not an id')
   let values: PluginFormValues | undefined
-  if (o.values !== undefined) {
-    try {
-      values = parseFormValues(o.values, 'values')
-    } catch (error) {
-      if (error instanceof ViewDataError) throw invalidParams(error.message)
-      throw error
-    }
-  }
+  if (o.values !== undefined) values = asked(() => parseFormValues(o.values, 'values'))
   return {
     ...pluginView(params),
     params: viewParams(params),
+    ...viewPlace(o, platform),
     action,
+    ...(block === undefined ? {} : { block }),
     ...(row === undefined ? {} : { row }),
     ...(values === undefined ? {} : { values }),
   }

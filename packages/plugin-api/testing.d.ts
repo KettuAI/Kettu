@@ -23,6 +23,7 @@ import type {
   UsageBucket,
   UsageLimitsListOptions,
   UsageLimitsListResult,
+  ViewsRefreshOptions,
   WorkspaceAgent,
   WorkspaceArtifact,
   WorkspaceBot,
@@ -230,6 +231,8 @@ export interface PluginTestHarness {
   wsSent: RecordedWsFrame[]
   remoteSent: RemoteStreamSendInput[]
   projectAdditions: ProjectAddInput[]
+  /** What each `views.refresh` named, in the order they were called. */
+  refreshes: ViewsRefreshOptions[]
   logs: Array<{ level: string; text: string }>
   statuses: Array<string | null>
   quotaInvalidations: number[]

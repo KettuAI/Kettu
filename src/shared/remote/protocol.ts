@@ -77,6 +77,12 @@ export const TOOL_OUTPUT_APPEND_FEATURE = 'tool-output-append'
 export const STRUCTURED_DIFF_FEATURE = 'structured-diff'
 
 /**
+ * The hello's feature of a client that draws the pages plugins put together from blocks (the view
+ * kind `page`). One without it gets such a view as a plain `detail`, which every client draws.
+ */
+export const PLUGIN_PAGES_FEATURE = 'plugin-pages'
+
+/**
  * The welcome's feature of a host that reads its load: `host.load.watch` and `host.load.unwatch`.
  * An older host has neither.
  */

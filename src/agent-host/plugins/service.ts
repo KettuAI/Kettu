@@ -563,6 +563,12 @@ export class PluginsService {
     return path.join(this.folderOf(record.id), record.dir)
   }
 
+  /** The folder of an installed plugin's package; null for one that is not installed. */
+  packageDirOf(pluginId: string): string | null {
+    const record = this.data?.plugins[pluginId]
+    return record ? this.packageDir(record) : null
+  }
+
   /** A plugin's own folder for what its servers write, which updates keep. */
   private dataDir(id: string): string {
     return path.join(this.folderOf(id), 'data')
