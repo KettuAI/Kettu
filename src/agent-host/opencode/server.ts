@@ -9,6 +9,8 @@ import { t } from '../i18n'
 import type { ServerEvent, ServerInfo } from './protocol'
 
 const START_TIMEOUT_MS = 20_000
+/** How long a server that failed to start gets to exit by itself before its process is stopped. */
+const FAILED_EXIT_MS = 500
 const REQUEST_TIMEOUT_MS = 60_000
 /** OpenCode sends a heartbeat comment every 15 s; a stream quiet for three has stalled. */
 const QUIET_STREAM_MS = 45_000
@@ -243,20 +245,27 @@ export const startServer: StartServer = async (context, signal) => {
     at > 0 && launchArgs.every((word, index) => spec.args[at + index] === word)
       ? spec.args.slice(0, at)
       : []
+  const abandoned = new AbortController()
   const child = context.spawn({
     command: spec.command,
     args: [...prefix, 'serve', '--stdio', '--hostname', '127.0.0.1', '--port', '0'],
     env: { ...env, ...spec.env, OPENCODE_PASSWORD: password },
-    ...(signal ? { signal } : {}),
+    signal: signal ? AbortSignal.any([signal, abandoned.signal]) : abandoned.signal,
   })
   const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
   const stop = (): void => {
     child.stdin?.end()
   }
+  // An aborted process no longer reports how it exited, so one that crashed gets to do so first.
+  const abandon = (): void => {
+    stop()
+    const timer = setTimeout(() => abandoned.abort(), FAILED_EXIT_MS)
+    void exited.then(() => clearTimeout(timer))
+  }
   const url = await new Promise<string>((resolve, reject) => {
     let buffer = ''
     const timer = setTimeout(
-      () => reject(new Error('OpenCode did not start its server')),
+      () => settle(new Error('OpenCode did not start its server')),
       START_TIMEOUT_MS,
     )
     const settle = (result: string | Error): void => {
@@ -278,7 +287,7 @@ export const startServer: StartServer = async (context, signal) => {
     void exited.then(() => settle(new Error('OpenCode exited before its server listened')))
     child.once('error', (error) => settle(error))
   }).catch((error: unknown) => {
-    stop()
+    abandon()
     throw error
   })
   // Whatever it prints later is not read, and must not fill the pipe.
@@ -289,7 +298,7 @@ export const startServer: StartServer = async (context, signal) => {
     if (typeof info?.version !== 'string') throw new Error('OpenCode did not name its version')
     return { api, version: info.version, exited, stop }
   } catch (error) {
-    stop()
+    abandon()
     throw error
   }
 }
