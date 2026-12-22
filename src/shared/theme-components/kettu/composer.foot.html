@@ -3,6 +3,7 @@
   <k-part name="branch" />
   <span class="error" k-if="error" role="alert" title="{error}">{error}</span>
   <k-space />
+  <k-part name="mode" />
   <button class="link" k-if="speed" k-action="speed" k-fold="2">
     <k-icon name="DashboardSpeed02" size="13" />
     <span>{speed.rate | round}<small> tok/s</small></span>

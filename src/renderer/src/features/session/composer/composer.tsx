@@ -186,6 +186,7 @@ import {
 } from '@shared/provider-switch-policy'
 import { nextChoice } from './modes'
 import { HeldStrip } from './held-strip'
+import { Notice } from './notice'
 import { OutOfCreditStrip } from './out-of-credit-strip'
 import { useAddMenu } from './add-menu'
 import { COMPOSER_EDITOR_SIZE } from './box-height'
@@ -747,29 +748,53 @@ const PromptBoxTop = memo(function PromptBoxTop({
       </AnimatePresence>
       {selection && <SelectionChip selection={selection} onRemove={() => setPaneSelection(null)} />}
       {mentionedBot && (
-        <div className="mb-1.5 flex items-center gap-2 rounded-md border border-border bg-muted/60 py-1 pr-1.5 pl-2.5 text-xs text-foreground">
-          <BotAvatar
-            botId={mentionedBot.id}
-            avatar={mentionedBot.avatar}
-            name={mentionedBot.name}
-            size={20}
-            status={mentionedBot.status}
-          />
-          <span className="min-w-0 flex-1 truncate">
-            {tBots('handoff.banner', {
-              name: mentionedBot.name,
-              handle: mentionedBot.handle,
-            })}
-          </span>
-          <button
-            type="button"
-            aria-label={t('mentions.removeBotHandoff', { name: mentionedBot.name })}
-            onClick={() => onRemoveBotHandoff(mentionedBot.handle)}
-            className="flex size-5 shrink-0 items-center justify-center rounded-md text-tertiary outline-none transition-colors duration-(--duration-fast) hover:bg-hover hover:text-secondary focus-ring"
-          >
-            <HugeiconsIcon aria-hidden icon={Cancel01Icon} strokeWidth={1.9} className="size-3.5" />
-          </button>
-        </div>
+        <Notice
+          kind="bot-handoff"
+          place="box"
+          icon={
+            <BotAvatar
+              botId={mentionedBot.id}
+              avatar={mentionedBot.avatar}
+              name={mentionedBot.name}
+              size={20}
+              status={mentionedBot.status}
+            />
+          }
+          title={tBots('handoff.banner', { name: mentionedBot.name, handle: mentionedBot.handle })}
+          close={{
+            label: t('mentions.removeBotHandoff', { name: mentionedBot.name }),
+            onPress: () => onRemoveBotHandoff(mentionedBot.handle),
+          }}
+        >
+          <div className="mb-1.5 flex items-center gap-2 rounded-md border border-border bg-muted/60 py-1 pr-1.5 pl-2.5 text-xs text-foreground">
+            <BotAvatar
+              botId={mentionedBot.id}
+              avatar={mentionedBot.avatar}
+              name={mentionedBot.name}
+              size={20}
+              status={mentionedBot.status}
+            />
+            <span className="min-w-0 flex-1 truncate">
+              {tBots('handoff.banner', {
+                name: mentionedBot.name,
+                handle: mentionedBot.handle,
+              })}
+            </span>
+            <button
+              type="button"
+              aria-label={t('mentions.removeBotHandoff', { name: mentionedBot.name })}
+              onClick={() => onRemoveBotHandoff(mentionedBot.handle)}
+              className="flex size-5 shrink-0 items-center justify-center rounded-md text-tertiary outline-none transition-colors duration-(--duration-fast) hover:bg-hover hover:text-secondary focus-ring"
+            >
+              <HugeiconsIcon
+                aria-hidden
+                icon={Cancel01Icon}
+                strokeWidth={1.9}
+                className="size-3.5"
+              />
+            </button>
+          </div>
+        </Notice>
       )}
     </>
   )
@@ -3161,16 +3186,24 @@ function ComposerInner({
     () => (
       <>
         {otherWorktreeRunningCount > 0 && (
-          <div
-            role="status"
-            data-slot="worktree-running-warning"
-            className="flex items-start gap-1.75 px-3 py-2 text-meta text-warning"
+          <Notice
+            kind="folder-in-use"
+            place="tray"
+            tone="warning"
+            icon={Alert02Icon}
+            title={tSession('worktree.folderRunningWarning', { count: otherWorktreeRunningCount })}
           >
-            <Glyph icon={Alert02Icon} size={13} className="mt-0.5 shrink-0" />
-            <span className="min-w-0">
-              {tSession('worktree.folderRunningWarning', { count: otherWorktreeRunningCount })}
-            </span>
-          </div>
+            <div
+              role="status"
+              data-slot="worktree-running-warning"
+              className="flex items-start gap-1.75 px-3 py-2 text-meta text-warning"
+            >
+              <Glyph icon={Alert02Icon} size={13} className="mt-0.5 shrink-0" />
+              <span className="min-w-0">
+                {tSession('worktree.folderRunningWarning', { count: otherWorktreeRunningCount })}
+              </span>
+            </div>
+          </Notice>
         )}
         <ComposerTopTray
           sessionId={sessionId}

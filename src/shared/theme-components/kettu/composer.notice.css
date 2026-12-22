@@ -1,0 +1,117 @@
+.line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--composer-text);
+  font-size: var(--ui-size);
+}
+.line[data-place='tray'] {
+  min-height: calc(28px * var(--ui-scale));
+  padding: 0 5px 0 8px;
+  border-radius: 11px;
+}
+.line[data-place='tray'][data-tone='warning'] {
+  background: var(--tone-amber-fill);
+}
+.line[data-place='box'] {
+  flex-wrap: wrap;
+  margin: -4px -6px 10px;
+  padding: 7px 8px 7px 12px;
+  border-radius: 10px;
+  background: var(--composer-chip);
+}
+.line[data-place='above'] {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  width: calc(330px * var(--ui-scale));
+  max-width: 100%;
+  padding: 12px 8px 12px 14px;
+  border-radius: var(--radius-card);
+  background: var(--composer-card);
+  box-shadow: var(--composer-pop-shadow);
+}
+.icon {
+  flex: none;
+  color: var(--composer-muted);
+}
+[data-tone='warning'] > .icon {
+  color: var(--tone-amber);
+}
+[data-tone='danger'] > .icon,
+.error {
+  color: var(--danger);
+}
+.words {
+  flex: 1 1 0;
+  min-width: 0;
+}
+[data-place='tray'] > .words {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-place='box'] > .words {
+  flex-basis: 14rem;
+}
+b {
+  color: var(--composer-ink);
+  font-weight: 500;
+}
+.note,
+.error {
+  font-size: var(--text-small);
+}
+.note {
+  color: var(--composer-muted);
+}
+[data-place='tray'] .note,
+[data-place='tray'] .error {
+  margin-left: 6px;
+}
+[data-place='box'] .note,
+[data-place='box'] .error,
+[data-place='above'] .note {
+  display: block;
+}
+.buttons {
+  display: flex;
+  flex: none;
+  gap: 4px;
+}
+[data-place='above'] > .buttons {
+  grid-column: 2;
+  grid-row: 2;
+  margin-left: -8px;
+}
+button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: calc(22px * var(--ui-scale));
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--composer-text);
+  font: inherit;
+  font-size: var(--text-small);
+  font-weight: 500;
+}
+button:hover {
+  background: var(--composer-chip-hover);
+  color: var(--composer-ink);
+}
+button:disabled {
+  opacity: 0.4;
+}
+[data-main='true'] {
+  background: var(--composer-chip-hover);
+  color: var(--composer-ink);
+}
+.close {
+  flex: none;
+  padding: 0 5px;
+}
+.details {
+  display: block;
+}

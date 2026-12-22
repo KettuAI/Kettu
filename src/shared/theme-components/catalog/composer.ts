@@ -27,7 +27,8 @@ const limit = {
 
 export const COMPOSER_COMPONENTS = {
   'composer.foot': {
-    about: 'The row under the composer: place, branch, speed, cache, limits and context.',
+    about:
+      'The row under the composer: place, branch, speed, cache, limits and context. On the New session page, where the project is chosen in it, it has what is known by then and stays even when a theme hides it.',
     fields: {
       project: optional(text('Name of the project; missing in a session without one')),
       host: optional(text('Name of the computer when it is another one')),
@@ -89,6 +90,7 @@ export const COMPOSER_COMPONENTS = {
       place: 'Computer and project, with their menus',
       branch: 'Branch or worktree, with its menu',
       agent: 'Mark of the agent',
+      mode: 'Chat or workflow, on the New session page. Without a place of its own it follows the branch',
     },
     layout: { at: ['composer', 'window.bottom'], hideable: true },
   },
@@ -96,7 +98,7 @@ export const COMPOSER_COMPONENTS = {
     about:
       'The row of controls under the message: what to add, the permission mode, model and Send.',
     fields: {
-      mode: optional(
+      permission: optional(
         group('Permission mode, for agents that have some', {
           id: text('Its id, as the agent names it'),
           name: text('Its name in the language of the interface'),
@@ -110,10 +112,10 @@ export const COMPOSER_COMPONENTS = {
     },
     actions: {
       add: 'Opens the menu of files, artifacts and other things to add',
-      mode: 'Opens the permission modes',
+      permission: 'Opens the permission modes',
     },
     parts: {
-      mode: 'Icon of the permission mode',
+      permission: 'Icon of the permission mode',
       options: 'Menus for further options of the agent',
       more: 'Stash, and the options that stand by the model',
       model: 'The model button, which `composer.model` draws',
@@ -158,6 +160,73 @@ export const COMPOSER_COMPONENTS = {
       disabled: flag('Whether it can not be changed now'),
     },
     actions: { up: 'Chooses the next stronger level', down: 'Chooses the next weaker level' },
+  },
+  'composer.notice': {
+    about:
+      'A line at the composer that says what is going on or needs you, such as an expired cache, a switch of agent that waits for the next message, or a session that stopped.',
+    fields: {
+      kind: text(
+        'What it is about: `cache-expired`, `cache-drop`, `failed`, `program-gone`, `account-moved`, `sign-in`, `agent-removed`, `agent-off`, `action-error`, `interrupted`, `worktree-preparing`, `worktree-failed`, `worktree-missing`, `worktree-gone`, `folder-in-use`, `switch-agent`, `switch-mode`, `switch-provider`, `provider-down`, `shared-account`, `folder-trust`, `out-of-credit`, `held`, `workflow-edit`, `bot-handoff`, `rewound` or `history`',
+      ),
+      place: text(
+        '`above` over the composer, `tray` in the rows on top of it, or `box` over the message',
+      ),
+      tone: text('`neutral`, `warning` or `danger`'),
+      title: text('What it says'),
+      note: optional(text('More about it')),
+      error: optional(text('What went wrong with the last thing done here')),
+      busy: flag('Whether something started here is under way'),
+      buttons: list('What it offers. `k-action="{button.id}"` on an element does it', {
+        id: text('Its id'),
+        label: text('Its name'),
+        main: flag('Whether it is the one to do first'),
+        disabled: flag('Whether it can not be pressed now'),
+      }),
+      closable: flag('Whether it can be closed'),
+      more: optional(
+        group('Details it can open', {
+          label: text('What Kettu calls opening or hiding them'),
+          open: flag('Whether they are open'),
+        }),
+      ),
+    },
+    actions: { close: 'Closes it', more: 'Opens or closes the details' },
+    parts: {
+      icon: 'Its icon',
+      control: 'A switch or another control it comes with',
+      details: 'The details, while they are open',
+    },
+  },
+  'composer.queue': {
+    about:
+      'A message that waits for the agent to finish, in the stack over the composer. Kettu places it in the stack.',
+    fields: {
+      number: number('Its place in the queue, from 1'),
+      count: number('Messages in the queue'),
+      text: text(
+        'Its text on one line; empty when it is only files or a report of another session',
+      ),
+      from: optional(text('Where it comes from, when not from this window')),
+      paused: flag('Whether the queue is paused, said on its first message'),
+      front: flag('Whether it is the one in front'),
+      shown: number('How much of what it says shows, 0 to 1, as those behind fade'),
+      open: flag('Whether the stack is fanned out'),
+      canSend: flag('Whether it can go to the agent right away'),
+      canEdit: flag('Whether it can be taken back to edit'),
+      words: group('What Kettu calls these things', {
+        attachments: text('The files with it, such as `2 attachments`; empty for none'),
+        count: text('How many wait, such as `3 queued`'),
+        paused: text('That the queue is paused'),
+        resume: text('The name of going on'),
+      }),
+    },
+    actions: {
+      send: 'Sends it now',
+      edit: 'Takes it back into the composer',
+      remove: 'Takes it out of the queue',
+      resume: 'Lets a paused queue go on',
+    },
+    parts: { report: 'The line of a report from another session, in place of the text' },
   },
   'composer.send': {
     about: 'The button that sends the message, stops the agent or lets a stopped one go on.',

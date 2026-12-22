@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
 import en from '../locales/en/components.json'
 import zh from '../locales/zh-CN/components.json'
-import { COMPONENT_IDS } from './catalog'
+import { COMPONENT_IDS, componentSpec } from './catalog'
 import { checkComponent } from './files'
 import { componentReference } from './reference'
 
@@ -16,6 +16,10 @@ it('gives a template to start from for every part, without a mistake', () => {
   for (const id of COMPONENT_IDS) {
     const source = { id, html: read(`${id}.html`), css: read(`${id}.css`) }
     expect(checkComponent(source, new Map())).toEqual([])
+    // Every part has these of its own, over whatever it names so.
+    expect(Object.keys(componentSpec(id).fields)).not.toEqual(
+      expect.arrayContaining([expect.stringMatching(/^(?:lang|mode)$/)]),
+    )
   }
 })
 

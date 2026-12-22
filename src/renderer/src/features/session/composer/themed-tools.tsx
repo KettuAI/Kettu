@@ -37,7 +37,7 @@ export function ThemedTools({
       data={{
         ...(mode
           ? {
-              mode: {
+              permission: {
                 id: mode.id,
                 name: mode.label,
                 full: mode.tone === 'alert',
@@ -49,8 +49,8 @@ export function ThemedTools({
         canAdd: add.disabled === undefined,
         running,
       }}
-      actions={{ add: opensMenu(add, 'menu'), mode: mode && opensMenu(mode, 'listbox') }}
-      parts={{ mode: mode?.icon, options: start, more: extra, model, send }}
+      actions={{ add: opensMenu(add, 'menu'), permission: mode && opensMenu(mode, 'listbox') }}
+      parts={{ permission: mode?.icon, options: start, more: extra, model, send }}
       fallback={row}
     />
   )
