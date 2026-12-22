@@ -1,0 +1,93 @@
+// The parts of Kettu plugins may use beyond the first calls in `plugin-runtime/functions.ts`: each
+// is a module under `plugin-runtime/domains/` and one line of the list below. A part gets the
+// host's managers through `PluginHostParts`, read when a call is made, since most of them are made
+// after the plugin host is.
+
+import type { Platform } from '@shared/platform'
+import type { HostSettings } from '@shared/settings'
+import type { HostToMain } from '@shared/host-control'
+import type { AgentManager } from '../agents'
+import type { ArtifactService } from '../artifacts/service'
+import type { ArtifactStore } from '../artifacts/store'
+import type { BotManager } from '../bots/manager'
+import type { Env } from '../find-command'
+import type { FilesService } from '../files'
+import type { GitServiceApi } from '../git/api'
+import type { HostFsService } from '../host-fs'
+import type { MemoryService } from '../memory/service'
+import type { PluginActivitySink } from '../plugin-runtime/activity'
+import type { PluginDomain } from '../plugin-runtime/call'
+import type { PluginHostClient } from '../plugin-runtime/client'
+import type { PluginsService } from '../plugins/service'
+import type { PortHub } from '../rpc'
+import type { Projects } from '../projects'
+import type { ProviderLibrary } from '../providers/library'
+import type { RoutinesManager } from '../routines/manager'
+import type { SessionManager } from '../sessions'
+import type { TaskEngine } from '../workflow/engine'
+import type { UsageManager } from '../usage/manager'
+import type { WorkflowLibrary } from '../workflow/library'
+
+export interface PluginHostParts {
+  platform: Platform
+  userDataPath: string
+  settings: HostSettings
+  updateSettings(next: HostSettings): Promise<void>
+  agents: AgentManager
+  artifacts: ArtifactStore
+  artifactService: ArtifactService
+  bots: BotManager
+  files: FilesService
+  git: GitServiceApi | null
+  hostFs: HostFsService
+  hub: PortHub
+  memory: MemoryService
+  pluginHost: PluginHostClient
+  plugins: PluginsService
+  projects: Projects
+  providers: ProviderLibrary
+  routines: RoutinesManager
+  sessions: SessionManager
+  tasks: TaskEngine
+  usage: UsageManager
+  workflows: WorkflowLibrary
+  activity: PluginActivitySink
+  /** Moves paths to the system's trash. */
+  trash(paths: string[]): Promise<void>
+  /** Tells a plugin whose script is loaded of something; nothing for one that is not. */
+  tell(pluginId: string, event: string, payload: unknown): void
+  /** Asks the process that runs the host, main or the daemon. */
+  send(message: HostToMain): void
+  /** The user's own environment, as an agent's process gets it: it may hold credentials. */
+  agentEnv(): Env
+  log(level: 'info' | 'warn', message: string): void
+}
+
+/** One part of Kettu that plugins may use. */
+type DomainFactory = (parts: () => PluginHostParts) => PluginDomain
+
+const DOMAINS: readonly DomainFactory[] = []
+
+export interface PluginDomains extends PluginDomain {
+  stopped(pluginId: string): void
+  dispose(): void
+}
+
+export function createPluginDomains(parts: () => PluginHostParts): PluginDomains {
+  const domains = DOMAINS.map((create) => create(parts))
+  const each = (what: string, run: (domain: PluginDomain) => void): void => {
+    for (const domain of domains) {
+      try {
+        run(domain)
+      } catch (error) {
+        parts().log('warn', `Could not ${what}: ${(error as Error).message}`)
+      }
+    }
+  }
+  return {
+    calls: Object.assign({}, ...domains.map((domain) => domain.calls)) as PluginDomain['calls'],
+    stopped: (pluginId) =>
+      each(`clean up after ${pluginId}`, (domain) => domain.stopped?.(pluginId)),
+    dispose: () => each('stop a part of the plugin API', (domain) => domain.dispose?.()),
+  }
+}

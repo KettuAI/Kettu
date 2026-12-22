@@ -1019,7 +1019,7 @@ function toolArgument(raw: unknown, at: string): PluginToolArgument {
 /** The tools a plugin gives agents: a name, a description and the arguments each takes. */
 function tools(value: unknown, field: string): PluginTool[] {
   if (value === undefined) return []
-  if (!Array.isArray(value) || value.length > PLUGIN_TOOL_LIMITS.tools) throw badField(field)
+  if (!Array.isArray(value)) throw badField(field)
   const names = new Set<string>()
   return value.map((raw: unknown, index): PluginTool => {
     const at = `${field}[${index}]`
@@ -1055,7 +1055,7 @@ function tools(value: unknown, field: string): PluginTool[] {
         throw badField(`${at}.inputSchema.additionalProperties`)
       }
       const declared = inputSchema.properties ?? {}
-      if (!isRecord(declared) || Object.keys(declared).length > PLUGIN_TOOL_LIMITS.arguments) {
+      if (!isRecord(declared)) {
         throw badField(`${at}.inputSchema.properties`)
       }
       for (const [key, argument] of Object.entries(declared)) {

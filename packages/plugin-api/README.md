@@ -119,8 +119,7 @@ permission and is kept until the script sets another, the plugin's state that Ke
 needs setup, off or stopped after crashing) never follows it.
 
 Each plugin also has a small storage of its own, read and written with `storage.get`,
-`storage.set`, `storage.delete` and `storage.keys`: at most 256 KB of JSON and 1,000 keys. It is
-removed with the plugin.
+`storage.set`, `storage.delete` and `storage.keys`. It is removed with the plugin.
 
 The sandbox has no source of randomness but `Math.random`, which is no good for a secret.
 `random.bytes(length)` gives 1 to 256 bytes from the system's cryptographic source as lowercase
