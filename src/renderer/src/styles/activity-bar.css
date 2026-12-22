@@ -1,14 +1,15 @@
-/* Activity bar sidebar style: [36 px icon bar | 1 px hairline | collapsible explorer panel].
+/* Activity bar sidebar style, sizes at 13 px interface text: [36 px icon bar | 1 px hairline | collapsible explorer panel].
    All colors come from semantic tokens in tokens.css / theme.css / affect.css. */
 
 /* -- Shell frame & layout in Activity bar mode -- */
 /* The head is the title row's part over the panel; the bar, its rule and the panel start under it. */
 :root {
-  --ab-pad: 8px;
-  --ab-bar: 36px;
+  --ab-pad: calc(8px * var(--ui-scale));
+  --ab-bar: calc(36px * var(--ui-scale));
 }
+/* The right padding is the panel's: its lists' scrollbars lie in it, which do not scale. */
 .kettu-frame.ui-as-app[data-sidebar-style='activity'] > .ui-as-side {
-  padding: 0 var(--ab-pad);
+  padding: 0 8px 0 var(--ab-pad);
 }
 .kettu-frame.ui-as-app[data-sidebar-style='activity']
   > .ui-as-side
@@ -16,7 +17,8 @@
   position: absolute;
   top: 0;
   right: 8px;
-  left: 61px;
+  /* Where the panel starts: after the bar's column, its 1 px rule and the rule's 8 px margin. */
+  left: calc(2 * var(--ab-pad) + var(--ab-bar) + 9px);
   z-index: 2;
   margin-bottom: 0;
   pointer-events: none;
@@ -37,7 +39,7 @@
   margin-top: var(--title-row);
 }
 
-/* -- Activity bar column (36 px, 8 px padding on each side = 52 px total) -- */
+/* -- Activity bar column (36 px, 8 px on each side = 52 px total, all times --ui-scale) -- */
 .kettu-ab-bar {
   display: flex;
   flex: 0 0 var(--ab-bar);
@@ -73,7 +75,7 @@
 .kettu-ab-rule {
   flex: 0 0 1px;
   width: 1px;
-  margin: 0 8px;
+  margin: 0 8px 0 var(--ab-pad);
   /* Fades in under the title row, which it does not cross, instead of ending there bluntly. */
   background: linear-gradient(transparent, var(--line) 12px);
 }
@@ -133,9 +135,9 @@
 /* -- Corner badges on Activity bar buttons -- */
 .kettu-ab-badge {
   position: absolute;
-  top: 2px;
-  right: 1px;
-  min-width: 15px;
+  top: calc(2px * var(--ui-scale));
+  right: calc(1px * var(--ui-scale));
+  min-width: calc(15px * var(--ui-scale));
   height: calc(15px * var(--ui-scale));
   padding: 0 4px;
   border-radius: 999px;
@@ -150,10 +152,11 @@
   box-shadow: 0 0 0 2px var(--bg-sidebar);
   pointer-events: none;
 }
+/* Placed from the button's middle, so it stays on the icon's corner: the icon does not scale. */
 .kettu-ab-dot {
   position: absolute;
-  top: 6px;
-  right: 6px;
+  top: calc(50% - 12px);
+  right: calc(50% - 12px);
   width: 7px;
   height: 7px;
   border-radius: 50%;
@@ -761,7 +764,7 @@
   }
   .kettu-frame.ui-as-app[data-sidebar-style='activity'][data-drawer] > .ui-as-side {
     width: min(324px * var(--ui-scale), calc(100% - 48px));
-    padding: 0 var(--ab-pad);
+    padding: 0 8px 0 var(--ab-pad);
   }
 }
 

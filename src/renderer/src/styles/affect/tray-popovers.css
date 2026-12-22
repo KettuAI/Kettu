@@ -1246,8 +1246,8 @@ button.kettu-ctx__part-row:focus-visible {
 .kettu-ctx__plan-title {
   display: inline-flex;
   align-items: center;
+  flex: none;
   gap: calc(6px * var(--spacing-scale));
-  min-width: 0;
   font-weight: var(--weight-medium);
   color: var(--composer-strong);
 }
@@ -1312,7 +1312,9 @@ button.kettu-ctx__part-row:focus-visible {
   outline-offset: 0;
 }
 .kettu-ctx__tier {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
   height: calc(20px * var(--ui-scale));
   padding: 0 6.5px;
   border-radius: calc(var(--radius) * 5 / 6);
@@ -1322,6 +1324,7 @@ button.kettu-ctx__part-row:focus-visible {
   line-height: calc(20px * var(--ui-scale));
   color: var(--composer-text);
   white-space: nowrap;
+  text-overflow: ellipsis;
 }
 /* 套餐限额 L1 横向柔波液面槽（配色 1：冰川蓝 → 钴靛紫蓝 → 琥珀金 → 朱红） */
 .kettu-plan-groups {
