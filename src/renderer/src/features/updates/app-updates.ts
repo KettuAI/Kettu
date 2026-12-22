@@ -5,8 +5,15 @@ import { i18n } from '@renderer/lib/i18n'
 export type AppUpdateNotice =
   // waiting: the restart waits for this many working sessions to finish.
   | { kind: 'ready'; version: string; waiting: number | null; beta?: boolean }
-  // moves: on a read-only volume, Update moves the app to Applications first.
-  | { kind: 'available'; version: string; moves: boolean; beta?: boolean }
+  // moves: Update moves the app to Applications first, off a read-only volume or, with
+  // offSystemVolume, off a disk other than the startup disk.
+  | {
+      kind: 'available'
+      version: string
+      moves: boolean
+      offSystemVolume?: true
+      beta?: boolean
+    }
   | { kind: 'moving'; version: string; beta?: boolean }
   | { kind: 'link'; version: string; beta?: boolean }
   | { kind: 'downloading'; version: string; percent: number; beta?: boolean }
@@ -50,6 +57,7 @@ export function appUpdateNotice(
           kind: 'available',
           version: state.version,
           moves: status.readOnly,
+          ...(status.offSystemVolume ? { offSystemVolume: true } : {}),
           ...(beta ? { beta: true } : {}),
         }
       : { kind: 'link', version: state.version, ...(beta ? { beta: true } : {}) }
@@ -110,7 +118,13 @@ export function appUpdateText(notice: AppUpdateNotice): AppUpdateText {
       )
     }
     case 'available': {
-      const note = i18n.t(notice.moves ? 'updates:app.moveNote' : 'updates:app.updateNote')
+      const note = i18n.t(
+        notice.offSystemVolume
+          ? 'updates:app.moveDiskNote'
+          : notice.moves
+            ? 'updates:app.moveNote'
+            : 'updates:app.updateNote',
+      )
       return text(
         i18n.t('updates:app.available', { version }),
         note,

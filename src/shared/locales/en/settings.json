@@ -2606,6 +2606,7 @@
       "ready": "{{version}} is ready to install",
       "available": "{{version}} is out",
       "movesFirst": "Kettu can’t update where it is, so Update moves it to Applications first.",
+      "movesFirstDisk": "Kettu isn’t on this Mac’s startup disk, and a failed update there could leave you without the app. Update moves it to Applications first.",
       "moving": "Moving Kettu to Applications…",
       "failed": "Couldn’t check for updates",
       "githubUnreachable": "Couldn’t reach GitHub",
