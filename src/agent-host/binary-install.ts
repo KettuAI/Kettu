@@ -80,6 +80,13 @@ export interface BinaryInstalls {
    * installs the exact detected target version rather than drifting to a different channel.
    */
   selfUpdateVersion?(version: string): string[]
+  /**
+   * The update command only replaces the copy in the script's own folder, so a program found
+   * anywhere else gets no update command rather than a second copy.
+   */
+  selfUpdateScriptOnly?: true
+  /** What the update command prints when it fails, for one that exits with 0 even then; global. */
+  selfUpdateFailure?: RegExp
   /** Official release version endpoint for standalone/script installs. */
   versionCheck?: ProgramVersionCheck
   /** Direct release-manifest download/update spec for standalone single-binary CLIs. */
@@ -814,6 +821,14 @@ export interface UpdatePlan {
   command: string
   run: { program: string; args: string[] } | null
   manifest?: { spec: ManifestBinarySpec; targetPath: string }
+  /** What the run prints when it fails, for a command whose exit code does not tell. */
+  failure?: RegExp
+}
+
+/** The failure a finished update printed although it exited with 0; null when it printed none. */
+export function printedFailure(plan: UpdatePlan, output: string): string | null {
+  // The last match says the most: a summary line comes before the reason.
+  return plan.failure ? (output.match(plan.failure)?.at(-1) ?? null) : null
 }
 
 /**
@@ -822,12 +837,16 @@ export interface UpdatePlan {
  * so a copy-pasted command targets the exact active binary.
  */
 export function selfUpdatePlan(
-  installs: Pick<BinaryInstalls, 'selfUpdate' | 'selfUpdateVersion'>,
+  installs: Pick<
+    BinaryInstalls,
+    'selfUpdate' | 'selfUpdateVersion' | 'selfUpdateScriptOnly' | 'selfUpdateFailure'
+  >,
   program: string,
   platform: Platform,
   fullPath = false,
   version?: string | null,
 ): UpdatePlan | null {
+  if (fullPath && installs.selfUpdateScriptOnly) return null
   const args =
     version && isVersion(version) && installs.selfUpdateVersion
       ? installs.selfUpdateVersion(version)
@@ -840,6 +859,7 @@ export function selfUpdatePlan(
   return {
     command: formatCommand(words, platform),
     run: { program, args },
+    ...(installs.selfUpdateFailure ? { failure: installs.selfUpdateFailure } : {}),
   }
 }
 
