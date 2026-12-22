@@ -972,7 +972,7 @@ export function isTokenUnit(value: unknown): value is TokenUnit {
 }
 
 /** Live usage indicators that can appear on the session composer bar. */
-export const USAGE_INDICATORS = ['context', 'quota', 'reset'] as const
+export const USAGE_INDICATORS = ['context', 'quota', 'reset', 'cacheHit'] as const
 export type UsageIndicator = (typeof USAGE_INDICATORS)[number]
 
 export const DEFAULT_USAGE_INDICATORS: readonly UsageIndicator[] = ['context', 'quota', 'reset']

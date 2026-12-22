@@ -8,6 +8,7 @@ import {
   expiryOf,
   knownExpiry,
   patchTurnCache,
+  shownCacheHitShare,
   turnCacheHitOf,
 } from './prompt-cache'
 import type { AgentId, PromptCache } from './thread'
@@ -203,5 +204,37 @@ describe('patchTurnCache across turns (#7194)', () => {
     expect(patchTurnCache(first, request(5_100, 1_000, null), 5_000)).toBeUndefined()
     expect(patchTurnCache(null, request(5_000, 4_000, null), 5_000)).toBeUndefined()
     expect(turnCacheHitOf(undefined)).toBeNull()
+  })
+})
+
+describe('shownCacheHitShare', () => {
+  const request = (changes: Partial<LastRequest>): LastRequest => ({
+    at: 1_000,
+    input: 1_000,
+    cacheRead: 8_000,
+    cacheWrite: 1_000,
+    output: 200,
+    ms: 900,
+    ...changes,
+  })
+
+  it('counts cache reads against all input, and zero only when it was reported', () => {
+    expect(shownCacheHitShare(request({}), null)).toBe(0.8)
+    expect(shownCacheHitShare(request({ cacheWrite: null, input: 2_000 }), null)).toBe(0.8)
+    expect(shownCacheHitShare(request({ cacheRead: 0 }), 0.8)).toBe(0)
+  })
+
+  it('shows nothing without cache counts', () => {
+    expect(shownCacheHitShare(undefined, 0.8)).toBeNull()
+    expect(shownCacheHitShare(null, 0.8)).toBeNull()
+    expect(shownCacheHitShare(request({ cacheRead: null, cacheWrite: null }), 0.8)).toBeNull()
+    expect(shownCacheHitShare(request({ output: null, cacheRead: null }), null)).toBeNull()
+  })
+
+  it('keeps the share before a running request until its input is counted', () => {
+    const uncounted = { output: null, ms: null, input: 0, cacheRead: 0, cacheWrite: 0 }
+    expect(shownCacheHitShare(request(uncounted), 0.8)).toBe(0.8)
+    expect(shownCacheHitShare(request({ output: null, cacheRead: null }), 0.8)).toBe(0.8)
+    expect(shownCacheHitShare(request({ output: null, cacheRead: 98_000 }), 0.8)).toBe(0.98)
   })
 })
