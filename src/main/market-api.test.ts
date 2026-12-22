@@ -341,6 +341,35 @@ describe('MarketApi versions', () => {
       ['1.5.0', 'live', undefined],
     ])
   })
+  it('reads the commit a version came from, and nothing that is not one', async () => {
+    const commit = 'a'.repeat(40)
+    const sources = [
+      { repository: 'ada/kit', folder: 'skills/tidy', tag: 'v1.0.0', commit },
+      { folder: '', commit },
+      { repository: 'https://evil.example', folder: '', commit },
+      { repository: 'ada/kit', folder: '', commit: 'main' },
+    ]
+    const versions = sources.map((source, i) => ({
+      ...LISTING.versions[0],
+      version: `1.0.${i}`,
+      source,
+    }))
+    const { fetch } = fake(() =>
+      json(200, {
+        publisher: null,
+        listings: [{ ...LISTING, versions }],
+        storage: { bytes: 1, limit: 2 },
+      }),
+    )
+    const read = (await api(fetch).mine()).listings[0]!.versions
+    expect(read.map((version) => version.source)).toEqual([
+      sources[0],
+      { folder: '', commit },
+      { folder: '', commit },
+      undefined,
+    ])
+  })
+
   it('parses version holdReason and findings while dropping malformed entries', async () => {
     const versions = [
       {

@@ -741,6 +741,7 @@ export class MarketTools {
       ...(plan.origins
         ? { origins: { ...plan.origins, ...(notes ? { notes: notes.origin } : {}) } }
         : {}),
+      ...(github ? shownReadmes(plan.check, github) : {}),
       ...(plan.check.about ? { about: plan.check.about } : {}),
       ...(plan.check.listing ? { listing: publishListingFacts(plan.check) } : {}),
       problems,
@@ -2316,6 +2317,16 @@ function withReadmes(
     ...(original && !manifest.about && check.about === null ? { about: original.text } : {}),
     ...(Object.keys(locales).length > 0 ? { locales } : {}),
   }
+}
+
+/** The READMEs a first publish sends beside the one the publish page edits. */
+function shownReadmes(check: FolderCheck, github: GithubItem): Pick<PublishPlan, 'readmes'> {
+  const readmes = Object.fromEntries(
+    Object.entries(github.readmes)
+      .filter(([language]) => language !== '' || check.about === null)
+      .map(([language, { text }]) => [language, text]),
+  )
+  return Object.keys(readmes).length > 0 ? { readmes } : {}
 }
 
 /** A check's listing text as the publish page reads it. */
