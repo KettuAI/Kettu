@@ -7,6 +7,7 @@ import { COMPONENTS_DIR, componentAssets } from '@shared/theme-components/files'
 import { scopeComponentCss } from '@shared/theme-components/scope-css'
 import { parseTemplate } from '@shared/theme-components/template'
 import { rewriteThemeCssUrls } from '@shared/theme-css'
+import { keepTextOffTrust } from '@shared/theme-css-text'
 import { resolveThemeAssetUrl } from '@renderer/lib/theme-assets'
 import { KIT_CSS } from './kit-css'
 import type { ActiveComponent } from './active'
@@ -43,7 +44,7 @@ export async function compileComponents(
           if (file.css.trim()) {
             css.push(
               scopeComponentCss(
-                rewriteThemeCssUrls(file.css, (asset) => urls.get(asset) ?? null),
+                keepTextOffTrust(rewriteThemeCssUrls(file.css, (asset) => urls.get(asset) ?? null)),
                 id,
                 by,
               ),

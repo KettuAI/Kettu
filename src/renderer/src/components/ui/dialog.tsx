@@ -8,11 +8,13 @@ import {
   ProtectedDialogContext,
   ProtectedHostModeContext,
   ProtectedPortalContext,
+  TrustSurface,
   useProtectedContainer,
   useProtectedDialogState,
   useProtectedOverlayContainer,
   type ProtectedDialogProps,
 } from '@renderer/components/ui/protected-surface'
+import { useIsolatesTrust } from '@renderer/components/ui/protected-surface-context'
 import { HostModalLayerContext, useHostModalContainer } from '@renderer/components/ui/top-layer'
 import type { ProtectedSurfaceKind } from '@renderer/lib/protected-surface-core'
 import { Cancel01Icon } from '@hugeicons/core-free-icons'
@@ -66,9 +68,11 @@ function DialogPortal({
 }) {
   const dialogState = useProtectedDialogState()
   const outerProtected = useProtectedContainer()
-  const isolate = Boolean(isProtected ?? dialogState?.protected) && container === undefined
-  const hostTopLayer = !isolate && outerProtected === null && container === undefined
   const resolvedSurface = surface ?? dialogState?.surface ?? 'confirm'
+  const asksForTrust = Boolean(isProtected ?? dialogState?.protected)
+  const isolate = useIsolatesTrust(resolvedSurface) && asksForTrust && container === undefined
+  const trust = asksForTrust && !isolate ? resolvedSurface : null
+  const hostTopLayer = !isolate && outerProtected === null && container === undefined
   const overlay = useProtectedOverlayContainer(
     isolate,
     dialogState?.open ?? true,
@@ -96,7 +100,9 @@ function DialogPortal({
     return (
       <DialogPrimitive.Portal data-slot="dialog-portal" container={hostModal.container} {...props}>
         {hostModal.portalProbe}
-        <HostModalLayerContext value={hostModal.layerId}>{children}</HostModalLayerContext>
+        <HostModalLayerContext value={hostModal.layerId}>
+          <TrustSurface of={trust}>{children}</TrustSurface>
+        </HostModalLayerContext>
       </DialogPrimitive.Portal>
     )
   }
@@ -106,7 +112,7 @@ function DialogPortal({
       container={container ?? outerProtected ?? undefined}
       {...props}
     >
-      {children}
+      <TrustSurface of={trust}>{children}</TrustSurface>
     </DialogPrimitive.Portal>
   )
 }

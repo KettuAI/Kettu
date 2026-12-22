@@ -677,6 +677,11 @@
       "description": "关闭时，切到别的应用后动效会暂停，更省电。窗口最小化或看不见时始终暂停。",
       "keywords": "动画 动效 失焦 后台 暂停 性能 省电 显卡 animation focus blur background performance battery"
     },
+    "trustInKettuLook": {
+      "name": "审批和登录一直用 Kettu 的样子",
+      "description": "关闭时，主题也会改变审批、登录、安装和删除这些界面的样子。上面的文字和按钮始终由 Kettu 给出。",
+      "keywords": "主题 审批 权限 登录 弹窗 安全 信任 默认样式 theme approval sign in dialog"
+    },
     "alwaysOnTop": {
       "name": "窗口置顶",
       "description": "让 Kettu 主窗口始终悬浮在其他应用之上。按 {{shortcut}} 可随时切换。",
