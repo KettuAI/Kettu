@@ -436,7 +436,12 @@
       "newGroup": "New group…",
       "ungroup": "Ungroup"
     },
-    "dissolved": "Ungrouped “{{name}}”"
+    "dissolved": "Ungrouped “{{name}}”",
+    "openIntoFailed": "Opened “{{project}}”, but couldn’t put it into “{{group}}”: {{error}}",
+    "movedInto": "Moved “{{project}}” to “{{group}}”",
+    "alreadyIn": "“{{project}}” is already in “{{group}}”",
+    "openedPinned": "“{{project}}” is in “{{group}}”, and shows under Pinned until you unpin it",
+    "unsupported": "That computer does not support project groups; update Kettu on it"
   },
   "prs": {
     "count_one": "{{count}} pull request",

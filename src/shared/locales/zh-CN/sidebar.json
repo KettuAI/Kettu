@@ -409,7 +409,12 @@
       "newGroup": "新建分组…",
       "ungroup": "解散分组"
     },
-    "dissolved": "已解散分组「{{name}}」"
+    "dissolved": "已解散分组「{{name}}」",
+    "openIntoFailed": "已打开「{{project}}」，但无法放入分组「{{group}}」：{{error}}",
+    "movedInto": "已将「{{project}}」移入分组「{{group}}」",
+    "alreadyIn": "「{{project}}」已在分组「{{group}}」中",
+    "openedPinned": "「{{project}}」已在分组「{{group}}」中，取消置顶前显示在「置顶」里",
+    "unsupported": "那台电脑不支持项目分组，请先更新它的 Kettu"
   },
   "prs": {
     "count_other": "{{count}} 个 PR",
