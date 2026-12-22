@@ -33,8 +33,11 @@ import { openArtifact } from '@renderer/stores/view'
 import { openOverviewDecision } from '@renderer/features/overview/use-overview'
 import { useAnswering } from '../entries/use-answering'
 import { Markdown } from '../markdown'
+import { rowGlide } from '../row-glide'
 import { DecisionCompareStage, DecisionPreviewMedia } from './decision-preview'
 import { optionShortTag } from './helpers'
+
+const glideOptions = rowGlide('.ks-dec__opt', '[data-picked="true"]')
 
 function primaryPickLabel(
   t: ReturnType<typeof useTranslation<'session'>>['t'],
@@ -421,7 +424,12 @@ export function DecisionFullCard({
             />
 
             {showOptionsList && (
-              <div className="ks-dec__opts" role="radiogroup" aria-label={shown.title}>
+              <div
+                ref={glideOptions}
+                className="ks-dec__opts"
+                role="radiogroup"
+                aria-label={shown.title}
+              >
                 {shown.options.map((opt, index) => {
                   const picked = selectedId === opt.id
                   const heading = decisionOptionHeading(opt, shown.options)

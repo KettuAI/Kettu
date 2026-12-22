@@ -16,6 +16,9 @@ import {
   useReplyComments,
   type ReplyComment,
 } from '@renderer/stores/reply-comments'
+import { rowGlide } from '../row-glide'
+
+const glideComments = rowGlide('.ks-comments__row')
 
 /**
  * The comments on passages that go with the next message, on the box's upper edge, numbered in
@@ -39,7 +42,11 @@ export function CommentList({ sessionId }: { sessionId: string }) {
           {t('comments.removeAll')}
         </Button>
       </div>
-      <ol className="ks-comments__list" onPointerLeave={() => hoverComment(null)}>
+      <ol
+        ref={glideComments}
+        className="ks-comments__list"
+        onPointerLeave={() => hoverComment(null)}
+      >
         {comments.map((comment, index) => (
           <CommentRow key={comment.id} sessionId={sessionId} comment={comment} number={index + 1} />
         ))}

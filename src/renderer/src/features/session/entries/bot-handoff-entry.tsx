@@ -15,6 +15,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { openBot, openSession } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { RequestStatusBadge } from './bot-job'
+import { glideJobs } from './bot-row-glide'
 import { HandoffSentCard } from './handoff-cards'
 import './bot-cards.css'
 
@@ -91,7 +92,7 @@ export const BotHandoffEntry = memo(function BotHandoffEntry({
     ((entry.status === 'completed' || entry.status === 'failed') && Boolean(entry.summary))
 
   return (
-    <div data-entry-id={entry.id} className={cn('ks-botcard', animation)}>
+    <div ref={glideJobs} data-entry-id={entry.id} className={cn('ks-botcard', animation)}>
       <div className="ks-botrow">
         <BotAvatar
           avatar={avatar}

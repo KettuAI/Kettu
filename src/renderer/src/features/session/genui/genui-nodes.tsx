@@ -27,6 +27,9 @@ import {
   type GenUiValue,
 } from '@shared/genui'
 import { cn } from '@renderer/lib/utils'
+import { rowGlide } from '../row-glide'
+
+const glideChecks = rowGlide('.ks-genui-check:not(:has(:disabled))')
 
 export interface GenUiRenderContext {
   state: GenUiState
@@ -513,7 +516,7 @@ export function GenUiNodeView({ node, ctx }: { node: GenUiNode; ctx: GenUiRender
       return (
         <div className="ks-genui-field">
           {node.label && <span className="ks-genui-field__label">{node.label}</span>}
-          <div className="ks-genui-checks">
+          <div ref={glideChecks} className="ks-genui-checks">
             {node.options.map((opt) => (
               <label key={opt.value} className="ks-genui-check">
                 <input

@@ -2,6 +2,9 @@
    outside work, the delivery of a code change and a job handed to another Bot. */
 
 .ks-botcard {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
   overflow: hidden;
   border-radius: var(--radius-card);
   background: var(--bg-surface);
@@ -42,10 +45,6 @@
 button.ks-botrow {
   cursor: pointer;
   outline: none;
-  transition: background-color var(--duration-xs) ease;
-}
-button.ks-botrow:hover {
-  background: var(--bg-hover);
 }
 button.ks-botrow:focus-visible {
   box-shadow: inset 0 0 0 2px var(--focus-ring-color);

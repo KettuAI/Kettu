@@ -50,6 +50,10 @@ import {
   type StashedPrompt,
 } from '@renderer/stores/prompt-stash'
 import { browserAnnotationLabel } from './browser-annotations'
+import { rowGlide } from '../row-glide'
+import { glideTrayRows } from '../tray-glide'
+
+const glideStash = rowGlide('.ks-stash-item')
 
 const COPY_FEEDBACK_MS = 1_500
 const MIN_LIST_HEIGHT = 112
@@ -442,6 +446,7 @@ function StashList({
     setFade((prev) => (prev === next ? prev : next))
   }
   useLayoutEffect(measureFade)
+  useLayoutEffect(() => glideStash(scroller.current), [])
 
   const rows = () =>
     Array.from(scroller.current?.querySelectorAll<HTMLElement>('.ks-stash-item') ?? [])
@@ -676,6 +681,7 @@ export function PromptStashTray({
   )
 
   useBackLayer(open, close)
+  useLayoutEffect(() => glideTrayRows(stack.current), [hasItems])
 
   // Listen for targeted Alt+Shift+S toggle or restore-close events scoped to this composer/pane.
   useEffect(

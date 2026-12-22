@@ -747,7 +747,6 @@
   --pane-you-ink: color-mix(in srgb, var(--pane-you) 68%, var(--canvas-ink));
   /* How strongly a control row in the composer tray tints its surface and hairline. */
   --pane-row-tint: 7%;
-  --pane-row-tint-hover: 12%;
   --pane-row-edge: 22%;
   /* The side panel's and the bottom dock's tabs: bare on the row, the selected one a card. */
   --pane-tab-hover: var(--bg-hover);
@@ -1528,7 +1527,6 @@
     --pane-you: #38bdf8;
     --pane-you-ink: color-mix(in srgb, var(--pane-you) 56%, var(--canvas));
     --pane-row-tint: 11%;
-    --pane-row-tint-hover: 16%;
     --pane-row-edge: 30%;
     --pane-tab-hover: var(--bg-hover);
     --pane-tab-ink: var(--tab-fg);
@@ -2256,7 +2254,6 @@
   --pane-you: #38bdf8;
   --pane-you-ink: color-mix(in srgb, var(--pane-you) 56%, var(--canvas));
   --pane-row-tint: 11%;
-  --pane-row-tint-hover: 16%;
   --pane-row-edge: 30%;
   --pane-tab-hover: var(--bg-hover);
   --pane-tab-ink: var(--tab-fg);
