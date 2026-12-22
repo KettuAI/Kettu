@@ -304,12 +304,68 @@ describe('gh reference query auto-retry on transient timeout/connection errors',
     expect(calls).toBe(2)
   })
 
+  const MOVED_URL = 'https://github.com/KettuAI/android/issues/485'
+  const NOT_FOUND =
+    'GraphQL: Could not resolve to an issue or pull request with the number of 5814.'
+
+  /** Answers like GitHub after a transfer: GraphQL knows only the new address, REST redirects. */
+  function transferredExec(location: ExecResult, calls: string[]): Exec {
+    return async (_file, args) => {
+      if (!args.includes('graphql')) {
+        calls.push('rest')
+        return location
+      }
+      const moved = args.includes('repo=android') && args.includes('number=485')
+      calls.push(moved ? 'new' : 'old')
+      return moved ? ok(sampleIssueJson(485)) : exitError(NOT_FOUND)
+    }
+  }
+
+  it('reads a transferred issue where it lives now', async () => {
+    const calls: string[] = []
+    const exec = transferredExec(ok(`${MOVED_URL}\n`), calls)
+    expect(await viewIssueByUrl(exec, ISSUE_URL, '/tmp', { retryDelayMs: 0 })).toMatchObject({
+      ok: true,
+      value: {
+        url: MOVED_URL,
+        owner: 'KettuAI',
+        repo: 'android',
+        number: 485,
+        title: 'Issue #485',
+      },
+    })
+    expect(calls).toEqual(['old', 'rest', 'new'])
+  })
+
+  it('keeps not-found when the issue did not move, and says so when GitHub is unreachable', async () => {
+    const cases: Array<[ExecResult, string]> = [
+      [exitError('gh: Not Found (HTTP 404)'), 'not-found'],
+      [ok(ISSUE_URL), 'not-found'],
+      [ok(PR_URL), 'not-found'],
+      [ok('https://example.com/KettuAI/android/issues/485'), 'not-found'],
+      [exitError('HTTP 502 Bad Gateway'), 'network'],
+    ]
+    for (const [location, kind] of cases) {
+      const calls: string[] = []
+      const exec = transferredExec(location, calls)
+      const outcome = await viewIssueByUrl(exec, ISSUE_URL, '/tmp', { retryDelayMs: 0 })
+      expect(outcome, location.stdout || location.stderr).toMatchObject({ ok: false, kind })
+      expect(calls).toEqual(['old', 'rest'])
+    }
+  })
+
   it('does not retry permanent, auth, killed, HTTP 502, or HTTP 429 failures', async () => {
-    const nonRetryable: Array<{ label: string; result: ExecResult; expectedKind: string }> = [
+    const nonRetryable: Array<{
+      label: string
+      result: ExecResult
+      expectedKind: string
+      expectedCalls?: number
+    }> = [
       {
         label: 'not-found',
         result: exitError('GraphQL: Could not resolve to an Issue with the number of 999999.'),
         expectedKind: 'not-found',
+        expectedCalls: 2, // the second one asks whether the issue moved
       },
       {
         label: 'gh-signed-out',
@@ -345,7 +401,7 @@ describe('gh reference query auto-retry on transient timeout/connection errors',
         return entry.result
       }
       const outcome = await viewIssueByUrl(exec, ISSUE_URL, '/tmp', { retryDelayMs: 0 })
-      expect(calls, entry.label).toBe(1)
+      expect(calls, entry.label).toBe(entry.expectedCalls ?? 1)
       expect(outcome, entry.label).toMatchObject({ ok: false, kind: entry.expectedKind })
     }
   })

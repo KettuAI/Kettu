@@ -343,6 +343,8 @@ function Head({
   pill: ReactNode
   when: string | null
 }) {
+  // A transferred issue is named by where it lives now, not by the link that led to it.
+  const place = data?.kind === 'issue' ? data.issue : reference
   return (
     <div className="flex min-w-0 items-center gap-2">
       {pill ?? (
@@ -353,7 +355,7 @@ function Head({
       <span className="min-w-0 truncate text-xs text-tertiary">
         {reference.kind === 'stack'
           ? `${reference.owner}/${reference.repo} · Stack #${reference.number}`
-          : `${reference.owner}/${reference.repo} #${reference.number}`}
+          : `${place.owner}/${place.repo} #${place.number}`}
       </span>
       {when && (
         <span className="ml-auto shrink-0 text-xs whitespace-nowrap text-tertiary tabular">
