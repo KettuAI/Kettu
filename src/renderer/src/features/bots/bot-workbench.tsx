@@ -1802,7 +1802,7 @@ function ChatChip({
         side="bottom"
         align="start"
         sideOffset={4}
-        className="min-w-[208px] max-w-[280px]"
+        className="min-w-[calc(208px*var(--ui-scale))] max-w-[calc(280px*var(--ui-scale))]"
       >
         <ContextMenuGroup>
           <ContextMenuLabel className="flex h-auto flex-col items-start gap-0.5 py-1.5">
@@ -2012,7 +2012,7 @@ function AllChatsMenu({
       <DropdownMenuContent
         align="end"
         sideOffset={6}
-        className="min-w-[280px] max-w-[min(360px,calc(100vw-16px))]"
+        className="min-w-[calc(280px*var(--ui-scale))] max-w-[min(360px*var(--ui-scale),calc(100vw-16px))]"
       >
         <DropdownMenuGroup>
           <DropdownMenuLabel className="flex items-center gap-1.5">
@@ -2098,7 +2098,7 @@ function AllChatsMenu({
             <span className="min-w-0 flex-1 truncate">{t('chats.archived')}</span>
             <span className="text-caption text-tertiary tabular-nums">{archived.length}</span>
           </DropdownMenuSubTrigger>
-          <DropdownMenuSubContent className="min-w-[240px] max-w-[min(320px,calc(100vw-16px))]">
+          <DropdownMenuSubContent className="min-w-[calc(240px*var(--ui-scale))] max-w-[min(320px*var(--ui-scale),calc(100vw-16px))]">
             {archived.map((chat) => (
               <DropdownMenuItem
                 key={chat.id}

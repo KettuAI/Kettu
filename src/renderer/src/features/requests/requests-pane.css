@@ -67,8 +67,8 @@
 .kr-totals small {
   display: block;
   overflow: hidden;
-  font-size: calc(11.5px * var(--type-scale-caption));
-  line-height: 16px;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   color: var(--text-tertiary);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -78,9 +78,9 @@
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
-  font-size: 14px;
+  font-size: calc(14px * var(--ui-scale));
   font-weight: var(--weight-medium);
-  line-height: 20px;
+  line-height: calc(20px * var(--ui-scale));
   color: var(--text-primary);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -106,7 +106,7 @@
   font-size: var(--text-caption);
   font-style: normal;
   font-weight: var(--weight-normal);
-  line-height: 16px;
+  line-height: calc(16px * var(--ui-scale));
   color: var(--text-tertiary);
   white-space: nowrap;
 }
@@ -140,7 +140,7 @@
   overflow: hidden;
   font-size: var(--ui-size);
   font-weight: var(--weight-medium);
-  line-height: 18px;
+  line-height: calc(18px * var(--ui-scale));
   color: var(--text-primary);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -148,7 +148,7 @@
 .kr-system__text small {
   overflow: hidden;
   font-size: var(--text-small);
-  line-height: 17px;
+  line-height: calc(17px * var(--ui-scale));
   color: var(--text-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -157,8 +157,8 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: calc(26px * var(--ui-scale));
+  height: calc(26px * var(--ui-scale));
   border-radius: var(--radius-tile);
   background: var(--bg-subtle);
   box-shadow: var(--shadow-tile);
@@ -198,7 +198,7 @@
   white-space: nowrap;
 }
 .kr-turn__head b {
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--text-primary);
 }
@@ -220,7 +220,7 @@
   --glide-fill-bg: var(--bg-hover);
   position: relative;
   isolation: isolate;
-  --kr-table-min-width: 436px;
+  --kr-table-min-width: calc(436px * var(--ui-scale));
   width: 100%;
   min-width: 0;
   max-width: 100%;
@@ -230,7 +230,11 @@
 .kr-cols,
 .kr-row {
   display: grid;
-  grid-template-columns: 14px 56px minmax(96px, 1fr) 52px 48px 44px 64px;
+  grid-template-columns:
+    14px calc(56px * var(--ui-scale)) minmax(calc(96px * var(--ui-scale)), 1fr)
+    calc(52px * var(--ui-scale)) calc(48px * var(--ui-scale)) calc(44px * var(--ui-scale)) calc(
+      64px * var(--ui-scale)
+    );
   align-items: center;
   gap: var(--space-2);
   min-width: var(--kr-table-min-width);
@@ -251,9 +255,9 @@
 }
 .kr-row {
   width: 100%;
-  height: 32px;
+  height: calc(32px * var(--ui-scale));
   border-radius: var(--radius-md);
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   text-align: left;
   color: var(--text-secondary);
 }
@@ -358,13 +362,13 @@
   align-items: center;
   gap: var(--space-1);
   max-width: 100%;
-  height: 22px;
+  height: calc(22px * var(--ui-scale));
   padding: 0 7px;
   overflow: hidden;
   border-radius: var(--radius-sm);
   background: var(--bg-subtle);
   box-shadow: inset 0 0 0 0.5px var(--border-strong);
-  font-size: calc(11.5px * var(--type-scale-caption));
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
   color: var(--text-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -426,8 +430,8 @@
   display: flex;
   align-items: center;
   gap: calc(5px * var(--spacing-scale));
-  font-size: calc(11.5px * var(--type-scale-caption));
-  line-height: 16px;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   color: var(--text-tertiary);
 }
 .kr-split dt i {
@@ -468,7 +472,7 @@
   margin-left: auto;
   min-width: 0;
   overflow: hidden;
-  font-size: calc(11.5px * var(--type-scale-caption));
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
   font-weight: var(--weight-normal);
   letter-spacing: 0;
   text-overflow: ellipsis;
@@ -526,7 +530,7 @@
   border-bottom: var(--hairline) solid var(--danger-border);
   background: var(--danger-tint);
   font-size: var(--text-small);
-  line-height: 17px;
+  line-height: calc(17px * var(--ui-scale));
   color: var(--danger);
   overflow-wrap: anywhere;
 }
@@ -546,16 +550,16 @@
 }
 
 .kr-skel-card {
-  height: 58px;
+  height: calc(58px * var(--ui-scale));
   margin: 2px 2px 12px;
   border-radius: var(--radius-card);
 }
 .kr-skel-row {
-  height: 24px;
+  height: calc(24px * var(--ui-scale));
   margin: 8px 6px;
 }
 .kr-skel-raw {
-  height: 120px;
+  height: calc(120px * var(--ui-scale));
   border-radius: var(--radius-card);
 }
 
@@ -569,7 +573,7 @@
   background: var(--bg-subtle);
   box-shadow: inset 0 0 0 0.5px var(--border-subtle);
   font-size: var(--text-small);
-  line-height: 18px;
+  line-height: calc(18px * var(--ui-scale));
   color: var(--text-secondary);
 }
 .kr-note svg {

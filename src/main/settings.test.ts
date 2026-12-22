@@ -2907,6 +2907,25 @@ describe('conversation width preset', () => {
 })
 
 describe('size settings and legacy migrations (#8601)', () => {
+  it('keeps the interface text size on this computer, 13 px unless 12 to 16 is chosen', async () => {
+    expect((await SettingsStore.load(dir)).get().appearance.uiSize).toBe(13)
+    for (const bad of ['13', 11, 17, 13.5, null, {}]) {
+      await save({ version: 1, appearance: { uiSize: bad } })
+      expect((await SettingsStore.load(dir)).get().appearance.uiSize).toBe(13)
+      expect(() => validateSettingsPatch({ appearance: { uiSize: bad } })).toThrow()
+    }
+    for (const size of [12, 16]) {
+      const patch = validateSettingsPatch({ appearance: { uiSize: size } })
+      expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+      const store = await SettingsStore.load(dir)
+      store.update(patch)
+      await store.flush()
+      const reloaded = (await SettingsStore.load(dir)).get().appearance
+      expect(reloaded.uiSize).toBe(size)
+      expect(reloaded.zoom).toBe(1)
+    }
+  })
+
   it('defaults textSize/codeSize/terminal.fontSize/zoom, migrates legacy values without quarantine, and sanitizes invalid values', async () => {
     const fresh = (await SettingsStore.load(dir)).get()
     expect(fresh.appearance.textSize).toBe(15)
@@ -6008,39 +6027,32 @@ describe('notifications.botWork setting (#5503)', () => {
     expect(PORTABLE_SETTINGS_KEYS).not.toContain('general.archiveInactiveConfirmedDays')
   })
 
-  it('validates and forwards optional bots search exclusion and archived work retention settings', () => {
-    const patch = validateSettingsPatch({
-      bots: {
-        excludeArchivedWorkFromSearch: false,
-        archivedWorkRetentionDays: 30,
-      },
-    })
-    const updated = mergeSettings(DEFAULT_SETTINGS, patch)
-    expect(updated.bots.excludeArchivedWorkFromSearch).toBe(false)
-    expect(updated.bots.archivedWorkRetentionDays).toBe(30)
-    expect(hostSettings(updated, 'en').bots).toMatchObject({
-      excludeArchivedWorkFromSearch: false,
-      archivedWorkRetentionDays: 30,
-    })
-    expect(hostSettingsPart(updated).bots).toMatchObject({
-      excludeArchivedWorkFromSearch: false,
-      archivedWorkRetentionDays: 30,
-    })
-
-    // Null disables retention pruning cleanly.
-    const disabled = mergeSettings(
-      updated,
-      validateSettingsPatch({ bots: { archivedWorkRetentionDays: null } }),
+  it('validates and forwards the optional search exclusion of archived Bot work', () => {
+    const updated = mergeSettings(
+      DEFAULT_SETTINGS,
+      validateSettingsPatch({ bots: { excludeArchivedWorkFromSearch: false } }),
     )
-    expect(disabled.bots.archivedWorkRetentionDays).toBeNull()
-
-    // Invalid retention values or non-boolean search exclusion flags are rejected.
-    expect(() => validateSettingsPatch({ bots: { archivedWorkRetentionDays: 0 } })).toThrow()
-    expect(() => validateSettingsPatch({ bots: { archivedWorkRetentionDays: 366 } })).toThrow()
-    expect(() => validateSettingsPatch({ bots: { archivedWorkRetentionDays: 14.5 } })).toThrow()
+    expect(hostSettings(updated, 'en').bots?.excludeArchivedWorkFromSearch).toBe(false)
+    expect(hostSettingsPart(updated).bots?.excludeArchivedWorkFromSearch).toBe(false)
     expect(() =>
       validateSettingsPatch({ bots: { excludeArchivedWorkFromSearch: 'yes' } }),
     ).toThrow()
+  })
+
+  it.each([3, 90, null])('passes on %s days of the removed Bot work cleanup unchanged', (days) => {
+    const { settings, problems } = parseSettingsFile({
+      ...DEFAULT_SETTINGS,
+      bots: { ...DEFAULT_SETTINGS.bots, maxConcurrent: 4, archivedWorkRetentionDays: days },
+    })
+    expect(problems).toEqual([])
+    const bots = { maxConcurrent: 4, archivedWorkRetentionDays: days }
+    expect(settings.bots).toMatchObject(bots)
+    expect(hostSettingsPart(settings).bots).toMatchObject(bots)
+    expect(extractPortableSettings(settings).bots).toMatchObject(bots)
+
+    const patch = validateSettingsPatch({ bots: { archivedWorkRetentionDays: days } })
+    expect(mergeSettings(DEFAULT_SETTINGS, patch).bots).toMatchObject(patch.bots!)
+    expect(DEFAULT_SETTINGS.bots).not.toHaveProperty('archivedWorkRetentionDays')
   })
 })
 

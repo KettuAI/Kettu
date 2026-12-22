@@ -133,7 +133,7 @@ export function PullRequestsBadge({
       aria-label={label}
       data-kettu-slot="row-badge"
       data-pr-badge=""
-      className="relative inline-flex h-5 shrink-0 items-center gap-[3px] rounded-[5px] px-[3px] text-[12px] font-normal text-tertiary tabular-nums hover:bg-selected data-popup-open:bg-selected"
+      className="relative inline-flex h-5 shrink-0 items-center gap-[3px] rounded-[5px] px-[3px] text-[calc(12px*var(--ui-scale))] font-normal text-tertiary tabular-nums hover:bg-selected data-popup-open:bg-selected"
     >
       {content}
     </span>
@@ -174,7 +174,7 @@ export function PullRequestsBadge({
           align="start"
           sideOffset={10}
           anchor={row}
-          className="w-[340px] p-1.5"
+          className="w-[calc(340px*var(--ui-scale))] p-1.5"
         >
           <PrList
             prs={prs}

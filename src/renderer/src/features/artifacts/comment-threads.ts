@@ -6,6 +6,7 @@ import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
 import { ARTIFACT_ENTRY } from '@shared/artifact-files'
 import type { Pin } from '@shared/artifact-runtime/page-messages'
 import type { VersionSummary } from '@shared/artifacts'
+import { errorMessage } from '@renderer/lib/host'
 import type { ShownVersion } from './use-artifact'
 
 /** Where a thread stands, in the order a person reads them. */
@@ -281,8 +282,7 @@ export interface BatchThreadOpResult {
 export async function runBatchThreadOp(
   threads: readonly CommentThread[],
   op: (thread: CommentThread) => Promise<void>,
-  formatError: (reason: unknown) => string = (reason) =>
-    reason instanceof Error ? reason.message : String(reason),
+  formatError: (reason: unknown) => string = errorMessage,
 ): Promise<BatchThreadOpResult> {
   const succeededIds: string[] = []
   const failedIds: string[] = []

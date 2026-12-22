@@ -33,7 +33,7 @@
   flex: none;
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
-  height: 22px;
+  height: calc(22px * var(--ui-scale));
   margin: 1px 0 0 12px;
   padding: 0 8px 0 7px;
   border-radius: 999px;
@@ -144,12 +144,12 @@
   flex: none;
   align-items: center;
   gap: var(--space-1);
-  height: 20px;
+  height: calc(20px * var(--ui-scale));
   padding: 0 7px;
   border-radius: var(--radius);
   background: var(--bg-surface);
   box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
-  font-size: calc(11.5px * var(--type-scale-caption));
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--text-secondary);
   white-space: nowrap;
@@ -157,7 +157,7 @@
 .fa-why {
   margin: 0;
   font-size: var(--ui-size);
-  line-height: 19px;
+  line-height: calc(19px * var(--ui-scale));
   color: var(--text-secondary);
 }
 .fa-why b {
@@ -213,7 +213,7 @@
   white-space: normal;
 }
 .fa-opt .ks-dec__opt-summary {
-  line-height: 18px;
+  line-height: calc(18px * var(--ui-scale));
 }
 .fa-opt__radio {
   width: 16px;
@@ -233,7 +233,7 @@
 .fa-note-line {
   margin: 0;
   font-size: var(--text-small);
-  line-height: 17px;
+  line-height: calc(17px * var(--ui-scale));
   color: var(--text-tertiary);
 }
 
@@ -264,15 +264,15 @@
 }
 .fa-step-title {
   margin: 0;
-  font-size: 14px;
+  font-size: calc(14px * var(--ui-scale));
   font-weight: 550;
-  line-height: 20px;
+  line-height: calc(20px * var(--ui-scale));
   color: var(--text-primary);
 }
 .fa-step-text {
   margin: 0;
   font-size: var(--ui-size);
-  line-height: 19px;
+  line-height: calc(19px * var(--ui-scale));
   color: var(--text-secondary);
 }
 .fa-step-text b {
@@ -282,7 +282,7 @@
 .fa-step-note {
   margin: 2px 0 0;
   font-size: var(--text-small);
-  line-height: 17px;
+  line-height: calc(17px * var(--ui-scale));
   color: var(--text-tertiary);
 }
 .fa-steps .ks-setup__dots {
@@ -355,7 +355,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  height: 20px;
+  height: calc(20px * var(--ui-scale));
   margin-left: 2px;
   padding: 0 7px 0 5px;
   border-radius: var(--radius);
@@ -400,14 +400,14 @@
   color: var(--text-secondary);
 }
 .fa-hint__title {
-  font-size: 13.5px;
+  font-size: calc(13.5px * var(--ui-scale));
   font-weight: 550;
-  line-height: 20px;
+  line-height: calc(20px * var(--ui-scale));
   color: var(--text-primary);
 }
 .fa-hint__text {
   font-size: var(--ui-size);
-  line-height: 19px;
+  line-height: calc(19px * var(--ui-scale));
   color: var(--text-secondary);
 }
 .fa-hint__actions {
@@ -424,8 +424,8 @@
   right: 10px;
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: calc(24px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
   border-radius: var(--radius);
   color: var(--text-tertiary);
   cursor: pointer;
@@ -438,7 +438,7 @@
   display: inline-flex;
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
-  height: 28px;
+  height: calc(28px * var(--ui-scale));
   padding: 0 11px;
   border-radius: calc(var(--radius) * 4 / 3);
   background: var(--bg-surface);

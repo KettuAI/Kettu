@@ -121,12 +121,12 @@ export function SessionHeaderOverflow({
         className={cn(
           'ks-overflow-pop app-region-no-drag gap-0 overflow-hidden p-0',
           subView === 'family' || subView === 'plan'
-            ? 'w-[368px] max-w-[min(400px,calc(100vw-24px))]'
+            ? 'w-[calc(368px*var(--ui-scale))] max-w-[min(400px*var(--ui-scale),calc(100vw-24px))]'
             : subView === 'branch'
-              ? 'w-[360px] max-w-[min(400px,calc(100vw-24px))]'
+              ? 'w-[calc(360px*var(--ui-scale))] max-w-[min(400px*var(--ui-scale),calc(100vw-24px))]'
               : subView === 'workspace'
-                ? 'w-84 max-w-[min(360px,calc(100vw-24px))]'
-                : 'w-[296px] max-w-[min(340px,calc(100vw-24px))]',
+                ? 'w-84 max-w-[min(360px*var(--ui-scale),calc(100vw-24px))]'
+                : 'w-[calc(296px*var(--ui-scale))] max-w-[min(340px*var(--ui-scale),calc(100vw-24px))]',
         )}
         data-testid="session-header-overflow-popover"
       >

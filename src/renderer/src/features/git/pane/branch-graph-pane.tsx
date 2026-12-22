@@ -90,12 +90,12 @@ import { projectRelative } from '../sync'
 import { useCommit, useCommitFileDiff } from '../use-git-data'
 import { prepareInlineDiff, toggleExpandedPath } from './inline-diff-model'
 import { rowGlide, virtualGaps } from '@renderer/lib/row-glide'
+import { uiScale, useUiScale } from '@renderer/lib/ui-scale'
 
 const COMMITS_GLIDE = rowGlide('[data-graph-commit]', '[data-selected]', virtualGaps)
 const FILES_GLIDE = rowGlide('[data-graph-file]', '[data-expanded]')
 
-const ROW_HEIGHT = 36
-const ROW_MID = ROW_HEIGHT / 2
+const BASE_ROW_HEIGHT = 36
 const LIST_PADDING_Y = 4
 const DEFAULT_VIEWPORT_HEIGHT = 540
 const OVERSCAN_ROWS = 16
@@ -106,7 +106,7 @@ const LOAD_MORE_LIMIT = 160
 const LANE_SPACING = 14
 const GRAPH_PAD_X = 10
 const MAX_INLINE_REFS = 3
-const CONTINUATION_HEIGHT = 24
+const BASE_CONTINUATION_HEIGHT = 24
 const KEPT = { fromPanel: true }
 
 interface VirtualRange {
@@ -244,11 +244,12 @@ function computeVirtualRange(
   totalRows: number,
 ): VirtualRange {
   if (totalRows <= 0) return EMPTY_RANGE
-  const effectiveHeight = Math.max(ROW_HEIGHT, viewportHeight)
-  const visibleStart = Math.max(0, Math.floor((scrollTop - LIST_PADDING_Y) / ROW_HEIGHT))
+  const rowHeight = BASE_ROW_HEIGHT * uiScale()
+  const effectiveHeight = Math.max(rowHeight, viewportHeight)
+  const visibleStart = Math.max(0, Math.floor((scrollTop - LIST_PADDING_Y) / rowHeight))
   const visibleEnd = Math.min(
     totalRows,
-    Math.ceil((scrollTop + effectiveHeight - LIST_PADDING_Y) / ROW_HEIGHT),
+    Math.ceil((scrollTop + effectiveHeight - LIST_PADDING_Y) / rowHeight),
   )
   return {
     start: Math.max(0, visibleStart - OVERSCAN_ROWS),
@@ -264,15 +265,16 @@ function shouldUpdateVirtualRange(
 ): boolean {
   if (totalRows <= 0) return current.start !== 0 || current.end !== 0
   if (current.end > totalRows || current.start >= current.end) return true
-  const effectiveHeight = Math.max(ROW_HEIGHT, viewportHeight)
-  const visibleStart = Math.max(0, Math.floor((scrollTop - LIST_PADDING_Y) / ROW_HEIGHT))
+  const rowHeight = BASE_ROW_HEIGHT * uiScale()
+  const effectiveHeight = Math.max(rowHeight, viewportHeight)
+  const visibleStart = Math.max(0, Math.floor((scrollTop - LIST_PADDING_Y) / rowHeight))
   const visibleEnd = Math.min(
     totalRows,
-    Math.ceil((scrollTop + effectiveHeight - LIST_PADDING_Y) / ROW_HEIGHT),
+    Math.ceil((scrollTop + effectiveHeight - LIST_PADDING_Y) / rowHeight),
   )
   const needEarlier = current.start > 0 && visibleStart < current.start + WINDOW_HYSTERESIS_ROWS
   const needLater = current.end < totalRows && visibleEnd > current.end - WINDOW_HYSTERESIS_ROWS
-  const maxDesiredSpan = Math.ceil(effectiveHeight / ROW_HEIGHT) + OVERSCAN_ROWS * 3
+  const maxDesiredSpan = Math.ceil(effectiveHeight / rowHeight) + OVERSCAN_ROWS * 3
   const tooWide = current.end - current.start > maxDesiredSpan
   return needEarlier || needLater || tooWide
 }
@@ -660,6 +662,7 @@ const BranchGraphList = memo(function BranchGraphList({
 }) {
   const { t, i18n } = useTranslation('git')
   const language = i18n.language
+  const rowHeight = BASE_ROW_HEIGHT * useUiScale()
   const listRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => COMMITS_GLIDE(listRef.current), [])
   const sentinelRef = useRef<HTMLDivElement>(null)
@@ -723,6 +726,17 @@ const BranchGraphList = memo(function BranchGraphList({
     if (height > 0) viewportHeightRef.current = height
     syncVirtualRange(0, height, { force: true })
   }, [projectPath, syncVirtualRange])
+
+  // A new row height keeps the commits in view where they were.
+  const drawnRowHeight = useRef(rowHeight)
+  useLayoutEffect(() => {
+    const list = listRef.current
+    const previous = drawnRowHeight.current
+    drawnRowHeight.current = rowHeight
+    if (!list || previous === rowHeight) return
+    list.scrollTop = (list.scrollTop * rowHeight) / previous
+    syncVirtualRange(list.scrollTop, viewportHeightRef.current, { force: true })
+  }, [rowHeight, syncVirtualRange])
 
   // Keep the mounted window aligned whenever commit pages append or refresh.
   useLayoutEffect(() => {
@@ -805,8 +819,8 @@ const BranchGraphList = memo(function BranchGraphList({
     (index: number, focusOid?: string) => {
       const list = listRef.current
       if (!list) return
-      const rowTop = LIST_PADDING_Y + index * ROW_HEIGHT
-      const rowBottom = rowTop + ROW_HEIGHT
+      const rowTop = LIST_PADDING_Y + index * rowHeight
+      const rowBottom = rowTop + rowHeight
       const viewTop = list.scrollTop
       const viewHeight = list.clientHeight || viewportHeightRef.current
       let nextTop = viewTop
@@ -830,7 +844,7 @@ const BranchGraphList = memo(function BranchGraphList({
         }
       }
     },
-    [syncVirtualRange],
+    [rowHeight, syncVirtualRange],
   )
 
   useEffect(() => {
@@ -900,8 +914,8 @@ const BranchGraphList = memo(function BranchGraphList({
 
   const renderStart = effectiveRange.start
   const renderEnd = effectiveRange.end
-  const totalTrackHeight = commits.length * ROW_HEIGHT + LIST_PADDING_Y * 2
-  const sliceTop = LIST_PADDING_Y + renderStart * ROW_HEIGHT
+  const totalTrackHeight = commits.length * rowHeight + LIST_PADDING_Y * 2
+  const sliceTop = LIST_PADDING_Y + renderStart * rowHeight
 
   const visibleRows = []
   for (let index = renderStart; index < renderEnd; index++) {
@@ -1014,6 +1028,7 @@ const GraphViewportSvg = memo(function GraphViewportSvg({
   headOid: string | null
   topOffset: number
 }) {
+  const rowHeight = BASE_ROW_HEIGHT * useUiScale()
   const geometry = useMemo(() => {
     const sliceCount = Math.max(0, endIndex - startIndex)
     if (sliceCount === 0) return null
@@ -1040,9 +1055,9 @@ const GraphViewportSvg = memo(function GraphViewportSvg({
 
     for (let localIndex = 0; localIndex < sliceCount; localIndex++) {
       const rowLayout = rows[startIndex + localIndex]!
-      const yTop = localIndex * ROW_HEIGHT
-      const yMid = yTop + ROW_MID
-      const yBottom = yTop + ROW_HEIGHT
+      const yTop = localIndex * rowHeight
+      const yMid = yTop + rowHeight / 2
+      const yBottom = yTop + rowHeight
 
       for (const rail of rowLayout.passThrough) {
         pushVertical(rail.col, rail.color, yTop, yBottom)
@@ -1088,12 +1103,12 @@ const GraphViewportSvg = memo(function GraphViewportSvg({
     }
 
     return {
-      height: sliceCount * ROW_HEIGHT,
+      height: sliceCount * rowHeight,
       straightPaths,
       curvedPaths,
       nodes,
     }
-  }, [rows, startIndex, endIndex, headOid])
+  }, [rows, startIndex, endIndex, headOid, rowHeight])
 
   if (!geometry) return null
 
@@ -1310,11 +1325,12 @@ const ContinuationRails = memo(function ContinuationRails({
   lanes: readonly GraphLaneLine[]
   width: number
 }) {
+  const continuationHeight = BASE_CONTINUATION_HEIGHT * useUiScale()
   const pathsByColor = useMemo(() => {
     const buckets: string[][] = Array.from({ length: BRANCH_GRAPH_LANE_COUNT }, () => [])
     for (const lane of lanes) {
       const x = xOf(lane.col)
-      buckets[laneColorSlot(lane.color)]!.push(`M ${x} 0 L ${x} ${CONTINUATION_HEIGHT}`)
+      buckets[laneColorSlot(lane.color)]!.push(`M ${x} 0 L ${x} ${continuationHeight}`)
     }
     const result: Array<{ colorIndex: number; d: string }> = []
     for (let colorIndex = 0; colorIndex < BRANCH_GRAPH_LANE_COUNT; colorIndex++) {
@@ -1322,14 +1338,14 @@ const ContinuationRails = memo(function ContinuationRails({
       if (segments.length > 0) result.push({ colorIndex, d: segments.join(' ') })
     }
     return result
-  }, [lanes])
+  }, [lanes, continuationHeight])
 
   return (
     <svg
       aria-hidden
       width={width}
-      height={CONTINUATION_HEIGHT}
-      viewBox={`0 0 ${width} ${CONTINUATION_HEIGHT}`}
+      height={continuationHeight}
+      viewBox={`0 0 ${width} ${continuationHeight}`}
       className="shrink-0"
     >
       {pathsByColor.map((path) => (

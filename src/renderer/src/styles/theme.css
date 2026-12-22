@@ -398,95 +398,103 @@
   --text-prose--line-height: var(--line-height-prose);
   /* The type scale of the design system. Page and dialog titles take the display face through
      font-display, at weight 700. Ratios scale steps while user settings own base text/code sizes. */
-  --text-xs: calc(0.75rem * var(--type-scale-small));
+  --text-xs: calc(0.75rem * var(--type-scale-small) * var(--ui-scale));
   --text-xs--line-height: calc(1 / 0.75);
+  /* Tailwind's own steps, for text no step above names. */
+  --text-sm: calc(0.875rem * var(--ui-scale));
+  --text-base: calc(1rem * var(--ui-scale));
+  --text-lg: calc(1.125rem * var(--ui-scale));
+  --text-xl: calc(1.25rem * var(--ui-scale));
+  --text-3xl: calc(1.875rem * var(--ui-scale));
   --text-greeting: clamp(
-    calc(28px * var(--type-scale-display)),
+    calc(28px * var(--type-scale-display) * var(--ui-scale)),
     5cqi,
-    calc(36px * var(--type-scale-display))
+    calc(36px * var(--type-scale-display) * var(--ui-scale))
   );
   --text-greeting--line-height: var(--line-height-title);
   --text-greeting--letter-spacing: normal;
   /* A figure on the usage page, at weight 500 with tabular figures. */
-  --text-figure: calc(24px * var(--type-scale-display));
-  --text-figure--line-height: calc(30px * var(--type-scale-display));
+  --text-figure: calc(24px * var(--type-scale-display) * var(--ui-scale));
+  --text-figure--line-height: calc(30px * var(--type-scale-display) * var(--ui-scale));
   --text-figure--letter-spacing: -0.01em;
-  --text-title: calc(22px * var(--type-scale-display));
+  --text-title: calc(22px * var(--type-scale-display) * var(--ui-scale));
   --text-title--line-height: var(--line-height-title);
   --text-title--letter-spacing: calc(var(--letter-spacing-title) * 1em);
-  --text-dialog-title: calc(17px * var(--type-scale-heading));
+  --text-dialog-title: calc(17px * var(--type-scale-heading) * var(--ui-scale));
   --text-dialog-title--line-height: var(--line-height-tight);
   --text-dialog-title--letter-spacing: -0.012em;
-  --text-heading: calc(16.5px * var(--type-scale-heading));
+  --text-heading: calc(16.5px * var(--type-scale-heading) * var(--ui-scale));
   --text-heading--line-height: var(--line-height-heading);
   --text-heading--letter-spacing: calc(var(--letter-spacing-heading) * 1em);
   /* The session's title in its top bar, at weight 600. */
-  --text-subheading: calc(15px * var(--type-scale-heading));
-  --text-subheading--line-height: 20px;
+  --text-subheading: calc(15px * var(--type-scale-heading) * var(--ui-scale));
+  --text-subheading--line-height: calc(20px * var(--ui-scale));
   --text-subheading--letter-spacing: -0.006em;
   /* A sidebar row, and a settings row's label. */
   --text-row: var(--ui-size);
-  --text-row--line-height: 20px;
+  --text-row--line-height: calc(20px * var(--ui-scale));
   --text-label: var(--ui-size);
-  --text-label--line-height: 20px;
+  --text-label--line-height: calc(20px * var(--ui-scale));
   --text-group: var(--ui-size);
-  --text-group--line-height: 18px;
-  --text-small: calc(12px * var(--type-scale-small));
+  --text-group--line-height: calc(18px * var(--ui-scale));
+  --text-small: calc(12px * var(--type-scale-small) * var(--ui-scale));
   --text-small--line-height: 1.45;
   /* Hints and a segmented control's segments. */
-  --text-hint: calc(12px * var(--type-scale-small));
-  --text-hint--line-height: 18px;
+  --text-hint: calc(12px * var(--type-scale-small) * var(--ui-scale));
+  --text-hint--line-height: calc(18px * var(--ui-scale));
   --text-control: var(--ui-size);
-  --text-control--line-height: 18px;
+  --text-control--line-height: calc(18px * var(--ui-scale));
   --text-control--letter-spacing: calc(var(--letter-spacing-ui) * 1em);
-  --text-command: calc(12px * var(--type-scale-small));
-  --text-command--line-height: 18px;
+  --text-command: calc(12px * var(--type-scale-small) * var(--ui-scale));
+  --text-command--line-height: calc(18px * var(--ui-scale));
   --text-code: 12px;
   --text-code--line-height: 20px;
-  --text-meta: calc(12px * var(--type-scale-small));
-  --text-meta--line-height: 16px;
+  --text-meta: calc(12px * var(--type-scale-small) * var(--ui-scale));
+  --text-meta--line-height: calc(16px * var(--ui-scale));
   /* Tooltips and a menu item's shortcut. */
-  --text-caption: calc(11px * var(--type-scale-caption));
-  --text-caption--line-height: 16px;
+  --text-caption: calc(11px * var(--type-scale-caption) * var(--ui-scale));
+  --text-caption--line-height: calc(16px * var(--ui-scale));
   /* A file card's name in a reply. */
   --text-file: var(--ui-size);
-  --text-file--line-height: 18px;
+  --text-file--line-height: calc(18px * var(--ui-scale));
   /* A menu item, and rows read like one. */
   --text-menu: var(--ui-size);
-  --text-menu--line-height: 18px;
+  --text-menu--line-height: calc(18px * var(--ui-scale));
   --text-menu--letter-spacing: calc(var(--letter-spacing-ui) * 1em);
   /* A count over a picture, such as a grid's +3. */
-  --text-count: calc(11px * var(--type-scale-caption));
-  --text-count--line-height: 14px;
+  --text-count: calc(11px * var(--type-scale-caption) * var(--ui-scale));
+  --text-count--line-height: calc(14px * var(--ui-scale));
   /* The extension at the foot of a file card's type tile, in bold. */
-  --text-file-type: calc(9px * var(--type-scale-caption));
-  --text-file-type--line-height: 11px;
+  --text-file-type: calc(9px * var(--type-scale-caption) * var(--ui-scale));
+  --text-file-type--line-height: calc(11px * var(--ui-scale));
   /* Mono beside interface text: commit ids, line counts, a worktree's path. */
-  --text-code-sm: calc(11px * var(--type-scale-caption));
-  --text-code-sm--line-height: 16px;
+  --text-code-sm: calc(11px * var(--type-scale-caption) * var(--ui-scale));
+  --text-code-sm--line-height: calc(16px * var(--ui-scale));
   /* The letter in a file's change tile. */
-  --text-badge: calc(9.5px * var(--type-scale-caption));
+  --text-badge: calc(9.5px * var(--type-scale-caption) * var(--ui-scale));
   --text-badge--line-height: 1;
   /* The number on an answer's key cap. */
-  --text-key: calc(11px * var(--type-scale-caption));
-  --text-key--line-height: 16px;
+  --text-key: calc(11px * var(--type-scale-caption) * var(--ui-scale));
+  --text-key--line-height: calc(16px * var(--ui-scale));
   /* A Settings section's title in the display face, and the 13.5 px of its list, its line under
      the title and its choices. */
-  --text-section: calc(19px * var(--type-scale-display));
+  --text-section: calc(19px * var(--type-scale-display) * var(--ui-scale));
   --text-section--line-height: normal;
   --text-section--letter-spacing: -0.012em;
-  --text-lede: 13.5px;
+  --text-lede: calc(13.5px * var(--ui-scale));
   --text-lede--line-height: 1.5;
   /* Kettu's name on the About page. */
-  --text-app-name: calc(20px * var(--type-scale-display));
+  --text-app-name: calc(20px * var(--type-scale-display) * var(--ui-scale));
   --text-app-name--line-height: var(--line-height-title);
   /* A dialog's title over Settings. */
-  --text-sheet-title: calc(18px * var(--type-scale-heading));
+  --text-sheet-title: calc(18px * var(--type-scale-heading) * var(--ui-scale));
   --text-sheet-title--line-height: 1.3;
 }
 
 /* Runtime-overridable Tailwind theme scales (non-inline so utilities emit var(--...)). */
 @theme {
+  /* Tailwind's spacing step, so a box sized by a utility keeps the room its text has at 13 px. */
+  --spacing: calc(0.25rem * var(--ui-scale));
   /* Scale from --radius (6 px): nested corners step down by padding between. */
   --radius-xs: calc(var(--radius) / 3);
   --radius-sm: calc(var(--radius) * 0.7);
@@ -515,6 +523,13 @@
   --border-width-strong: 1.5px;
   --border-width-focus: 1.5px;
 
+  /* Interface text: the sidebar, menus and controls, from the one number Settings > Appearance
+     sets. Every interface step, line and row is its 13 px design value times --ui-scale; replies,
+     code and the terminal have sizes of their own below. */
+  --ui-px: 13;
+  --ui-scale: calc(var(--ui-px) / 13);
+  --ui-size: calc(var(--ui-px) * 1px);
+
   /* Density: heights, base radius, and spacing multiplier. */
   --radius: 6px;
   --spacing-scale: 1;
@@ -524,15 +539,13 @@
   --space-4: calc(16px * var(--spacing-scale));
   --space-5: calc(20px * var(--spacing-scale));
   --space-6: calc(24px * var(--spacing-scale));
-  --control-height: 28px;
-  --control-height-sm: 24px;
-  --control-height-lg: 36px;
-  --button-height: 32px;
-  --row-height: 32px;
-  --sidebar-row-height: 30px;
-  /* Interface text: the sidebar, menus and controls. Prose has its own size below. */
-  --ui-size: 13px;
-  --card-header: 40px;
+  --control-height: round(28px * var(--ui-scale), 1px);
+  --control-height-sm: round(24px * var(--ui-scale), 1px);
+  --control-height-lg: round(36px * var(--ui-scale), 1px);
+  --button-height: round(32px * var(--ui-scale), 1px);
+  --row-height: round(32px * var(--ui-scale), 1px);
+  --sidebar-row-height: round(30px * var(--ui-scale), 1px);
+  --card-header: round(40px * var(--ui-scale), 1px);
   --composer-min: 56px;
   --icon-size: 16px;
   /* The row across the window's top, on the desk: the window's own controls, the corner's buttons
@@ -559,18 +572,20 @@
   --traffic-lights: calc(60px / var(--zoom));
   /* 交通灯与左上角控件之间的间距；没有交通灯时为 0。 */
   --corner-gap: 0px;
+  /* Where the corner's lights and controls start, from the window's left edge. */
+  --corner-start: 20px;
   /* A top bar in the window's top left corner starts where the corner's controls do, from the
      edge of its sheet. Beside the activity bar and without lights they start before the sheet;
      --corner-overlap is by how much. */
   --corner-inset: max(
     0px,
-    calc(20px + var(--traffic-lights) + var(--corner-gap) - var(--sheet-gap))
+    calc(var(--corner-start) + var(--traffic-lights) + var(--corner-gap) - var(--sheet-gap))
   );
   --corner-overlap: 0px;
   /* Windows and Linux: the room the window's own buttons take at the row's right end. */
   --caption-room: 0px;
   /* 侧栏收起时主区顶栏为左上角控件预留的宽度：侧栏开关 28px + 间距 2px + 后退/前进各 24px + 16px 尾留白。 */
-  --corner-controls: calc(28px + 2px + 2 * 24px + 16px);
+  --corner-controls: calc((28px * var(--ui-scale)) + 2px + 2 * (24px * var(--ui-scale)) + 16px);
   /* The corners of a layer over a sheet's whole inside (features/shell/sheet.ts). */
   --sheet-inside-radius: calc(var(--radius-card) - var(--border-width));
   --scroll-fade-size: 28px;
@@ -646,7 +661,7 @@
   --link-icon-radius: calc(var(--radius) * 0.5);
   --code-block-radius: calc(var(--radius) * 1.6);
   --code-block-border-width: 0.5px;
-  --code-block-header-height: 32px;
+  --code-block-header-height: calc(32px * var(--ui-scale));
   --code-block-shadow: none;
   --composer-radius: calc(var(--radius) * 8 / 3);
   --composer-border-width: 0.5px;
@@ -780,7 +795,10 @@
 
 /* 桌面端：前进按钮后增加 2px 间距与 24px 窗口置顶按钮。 */
 :root[data-client='desktop'] {
-  --corner-controls: calc(28px + 2px + 2 * 24px + 2px + 24px + 16px);
+  --corner-controls: calc(
+    (28px * var(--ui-scale)) + 2px + 2 * (24px * var(--ui-scale)) + 2px + (24px * var(--ui-scale)) +
+      16px
+  );
 }
 /* macOS：为红绿灯右侧保留 14px 清晰呼吸间距。 */
 :root[data-client='desktop'][data-platform='darwin'] {
@@ -801,10 +819,16 @@
 }
 /* 调试模式在前进按钮后增加 2px 间距与 24px 调试标记按钮。 */
 :root[data-debug] {
-  --corner-controls: calc(28px + 2px + 2 * 24px + 2px + 24px + 16px);
+  --corner-controls: calc(
+    (28px * var(--ui-scale)) + 2px + 2 * (24px * var(--ui-scale)) + 2px + (24px * var(--ui-scale)) +
+      16px
+  );
 }
 :root[data-client='desktop'][data-debug] {
-  --corner-controls: calc(28px + 2px + 2 * 24px + 2 * (2px + 24px) + 16px);
+  --corner-controls: calc(
+    (28px * var(--ui-scale)) + 2px + 2 * (24px * var(--ui-scale)) + 2 *
+      (2px + (24px * var(--ui-scale))) + 16px
+  );
 }
 :root[data-font-ui='system'] {
   --theme-ui-face: var(--face-system);

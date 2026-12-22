@@ -1425,23 +1425,7 @@ describe('host-admin-remote', () => {
       }
       const scan = vi.fn(async () => scanResult)
       const clean = vi.fn(async () => cleanResult)
-      const pruneResult = {
-        prunedAt: 1_700_000_002_000,
-        retentionDays: 14,
-        prunedSessionIds: ['bw-old'],
-        prunedThreadCount: 2,
-        reclaimedPages: 4,
-        beforeThreadsBytes: 1024,
-        afterThreadsBytes: 512,
-        freedBytes: 512,
-        scan: { ...scanResult, protectedBytes: 512, totalBytes: 1536 },
-      }
-      const pruneArchivedBotWork = vi.fn(async () => pruneResult)
-      const { admin } = createAdmin(
-        settings,
-        {},
-        { storage: { scan, clean, pruneArchivedBotWork } },
-      )
+      const { admin } = createAdmin(settings, {}, { storage: { scan, clean } })
 
       const scanned = await admin.answer(CALLER_ID, 'storage.scan', undefined)
       expect(scanned).toEqual({ result: scanResult })
@@ -1465,27 +1449,12 @@ describe('host-admin-remote', () => {
       }
       expect(clean).toHaveBeenCalledTimes(1)
 
-      expect(await admin.answer(CALLER_ID, 'storage.pruneArchivedBotWork', undefined)).toEqual({
-        result: pruneResult,
-      })
-      expect(pruneArchivedBotWork).toHaveBeenLastCalledWith(undefined)
-      expect(
-        await admin.answer(CALLER_ID, 'storage.pruneArchivedBotWork', { retentionDays: 30 }),
-      ).toEqual({ result: pruneResult })
-      expect(pruneArchivedBotWork).toHaveBeenLastCalledWith({ retentionDays: 30 })
-      for (const bad of [
-        { retentionDays: 0 },
-        { retentionDays: -1 },
-        { retentionDays: 366 },
-        { retentionDays: 14.5 },
-        { retentionDays: '14' },
-        'bad',
-      ]) {
-        expect(await admin.answer(CALLER_ID, 'storage.pruneArchivedBotWork', bad)).toMatchObject({
-          error: { code: 'invalid_params' },
-        })
+      // An older paired computer or client may still ask for what 0.1.96 and earlier offered.
+      for (const params of [undefined, { retentionDays: 1 }]) {
+        expect(
+          await admin.answer(CALLER_ID, 'storage.pruneArchivedBotWork' as never, params),
+        ).toMatchObject({ error: { code: 'unknown_method' } })
       }
-      expect(pruneArchivedBotWork).toHaveBeenCalledTimes(2)
 
       const withoutStorage = createAdmin(settings, {}, { storage: null })
       expect(await withoutStorage.admin.answer(CALLER_ID, 'storage.scan', undefined)).toMatchObject(
@@ -1497,9 +1466,6 @@ describe('host-admin-remote', () => {
         await withoutStorage.admin.answer(CALLER_ID, 'storage.clean', {
           categories: ['rotatedLogs'],
         }),
-      ).toMatchObject({ error: { code: 'unavailable' } })
-      expect(
-        await withoutStorage.admin.answer(CALLER_ID, 'storage.pruneArchivedBotWork', undefined),
       ).toMatchObject({ error: { code: 'unavailable' } })
     })
 

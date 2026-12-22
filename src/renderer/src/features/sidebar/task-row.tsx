@@ -313,7 +313,7 @@ export const TaskRow = memo(function TaskRow({
             setExpanded(!expanded)
           }}
           onDoubleClick={(event) => event.stopPropagation()}
-          className="kettu-row-fold-toggle inline-flex shrink-0 items-center gap-0.5 rounded px-1 text-[11.5px] font-normal text-(--faint) tabular-nums outline-none hover:bg-(--hover) hover:text-(--ink)"
+          className="kettu-row-fold-toggle inline-flex shrink-0 items-center gap-0.5 rounded px-1 text-[calc(11.5px*var(--ui-scale))] font-normal text-(--faint) tabular-nums outline-none hover:bg-(--hover) hover:text-(--ink)"
         >
           <span>{progress ? t('progress', progress) : stepCount}</span>
           <Glyph icon={expanded ? ArrowDown01Icon : ArrowRight01Icon} size={11} />
@@ -322,7 +322,7 @@ export const TaskRow = memo(function TaskRow({
         progress && (
           <span
             aria-label={t('row.stepOf', progress)}
-            className="shrink-0 text-[12px] font-normal text-(--faint) tabular-nums"
+            className="shrink-0 text-[calc(12px*var(--ui-scale))] font-normal text-(--faint) tabular-nums"
           >
             {t('progress', progress)}
           </span>
@@ -349,7 +349,7 @@ export const TaskRow = memo(function TaskRow({
   // The second line of an activity row.
   const contextLine = context ? (
     <span
-      className="kettu-activity-row__context truncate pl-6 text-[11.5px] leading-4 text-(--faint)"
+      className="kettu-activity-row__context truncate pl-6 text-[calc(11.5px*var(--ui-scale))] leading-4 text-(--faint)"
       title={context}
     >
       {context}
@@ -541,7 +541,7 @@ export const TaskRow = memo(function TaskRow({
                     align="start"
                     sideOffset={10}
                     alignOffset={-4}
-                    className="pointer-events-none w-[272px] px-3.5 py-3"
+                    className="pointer-events-none w-[calc(272px*var(--ui-scale))] px-3.5 py-3"
                   >
                     <TaskCard task={task} view={view} />
                   </HoverCardContent>
@@ -948,7 +948,7 @@ const StepRowItem = memo(function StepRowItem({
                   </span>
                 )}
                 {hostName && (
-                  <span className="max-w-20 shrink-0 truncate text-[11px] font-normal text-(--faint)">
+                  <span className="max-w-20 shrink-0 truncate text-[calc(11px*var(--ui-scale))] font-normal text-(--faint)">
                     {hostName}
                   </span>
                 )}
@@ -1193,7 +1193,7 @@ function StepHover({
           align="start"
           sideOffset={10}
           alignOffset={-4}
-          className="w-[340px] p-0"
+          className="w-[calc(340px*var(--ui-scale))] p-0"
         >
           <SessionCard
             summary={summary}

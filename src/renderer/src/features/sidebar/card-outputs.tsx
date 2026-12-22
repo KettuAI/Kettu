@@ -155,7 +155,7 @@ function Made({
             ))}
           </div>
           {artifacts.length > tiles.length && (
-            <span className="flex h-[22px] items-center px-0.5 text-small text-tertiary">
+            <span className="flex h-[calc(22px*var(--ui-scale))] items-center px-0.5 text-small text-tertiary">
               {t('card.moreArtifacts', { count: artifacts.length - tiles.length })}
             </span>
           )}

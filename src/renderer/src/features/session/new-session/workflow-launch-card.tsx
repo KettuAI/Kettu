@@ -227,7 +227,7 @@ export function WorkflowLaunchCard({
                 <span className="truncate text-meta font-medium text-primary">
                   {t('newSession.workflow.aiGenerateLabel')}
                 </span>
-                <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--agent-violet)_11%,transparent)] px-1.5 py-0.5 text-[10.5px] font-medium text-(--agent-violet)">
+                <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--agent-violet)_11%,transparent)] px-1.5 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-(--agent-violet)">
                   AI
                 </span>
               </span>
@@ -265,7 +265,7 @@ export function WorkflowLaunchCard({
                       {workflowName(entry)}
                     </span>
                     {count > 0 && (
-                      <span className="shrink-0 rounded-full bg-subtle px-1.5 py-0.5 text-[10.5px] font-medium text-tertiary tabular-nums">
+                      <span className="shrink-0 rounded-full bg-subtle px-1.5 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-tertiary tabular-nums">
                         {t('newSession.workflow.stepCountShort', { count })}
                       </span>
                     )}
@@ -441,7 +441,7 @@ export function WorkflowLaunchCard({
                   aria-pressed={on}
                   onClick={() => toggleWorkflowAiPref(key)}
                   className={cn(
-                    'inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11px] transition-colors',
+                    'inline-flex h-6 items-center gap-1 rounded-full px-2 text-[calc(11px*var(--ui-scale))] transition-colors',
                     on
                       ? 'bg-surface font-medium text-primary shadow-(--thread-card-shadow)'
                       : 'bg-transparent text-tertiary hover:bg-hover hover:text-primary',

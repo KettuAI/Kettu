@@ -1,0 +1,58 @@
+/* Agent Lanes & Collaboration Stream: follow installed theme packages and Reduce motion setting. */
+[data-installed-theme] .ui-alc.ui-alc {
+  --ui-alc-card: var(--shell-card);
+  --ui-alc-strong: var(--text-primary);
+  --ui-alc-ink: var(--text-primary);
+  --ui-alc-text: var(--text-secondary);
+  --ui-alc-muted: var(--text-tertiary);
+  --ui-alc-faint: var(--text-disabled);
+  --ui-alc-line: var(--border-subtle);
+  --ui-alc-rail: var(--border-strong);
+  --ui-alc-wash: var(--bg-hover);
+  --ui-alc-fill: var(--bg-selected);
+  --ui-alc-done: var(--bg-subtle);
+  --ui-alc-solid: var(--primary-from);
+  --ui-alc-on-solid: var(--primary-foreground);
+  --ui-alc-run-bg: color-mix(in srgb, var(--control-on) 12%, transparent);
+  --ui-alc-run-fg: var(--control-on);
+  --ui-alc-run-edge: color-mix(in srgb, var(--control-on) 55%, transparent);
+  --ui-alc-warn-bg: color-mix(in srgb, var(--attention-dot) 15%, transparent);
+  --ui-alc-warn-fg: var(--attention);
+  --ui-alc-danger-bg: color-mix(in srgb, var(--danger) 12%, transparent);
+  --ui-alc-danger-fg: var(--danger);
+  --ui-alc-focus: var(--focus-ring-color);
+  --ui-alc-shadow: 0 0 0 0.5px var(--border-subtle), var(--elevation-card);
+}
+[data-installed-theme] .ui-crsc.ui-crsc {
+  --ui-crsc-card: var(--shell-card);
+  --ui-crsc-strong: var(--text-primary);
+  --ui-crsc-ink: var(--text-primary);
+  --ui-crsc-text: var(--text-secondary);
+  --ui-crsc-muted: var(--text-tertiary);
+  --ui-crsc-faint: var(--text-disabled);
+  --ui-crsc-fill: var(--bg-selected);
+  --ui-crsc-well: var(--bg-subtle);
+  --ui-crsc-you: var(--bg-subtle);
+  --ui-crsc-you-line: var(--border-subtle);
+  --ui-crsc-line: var(--border-subtle);
+  --ui-crsc-accent: var(--control-on);
+  --ui-crsc-solid: var(--primary-from);
+  --ui-crsc-on-solid: var(--primary-foreground);
+  --ui-crsc-wait-bg: color-mix(in srgb, var(--attention-dot) 15%, transparent);
+  --ui-crsc-wait-fg: var(--attention);
+  --ui-crsc-focus: var(--focus-ring-color);
+  --ui-crsc-shadow: 0 0 0 0.5px var(--border-subtle), var(--elevation-card);
+}
+
+/* Agent Trail keeps the palette, card and dark mode it ships with; only its font hook takes the
+   app's interface face. */
+.ui-atrc {
+  --aui-font: var(--font-sans);
+}
+:root[data-reduce-motion='always'] .ui-atrc .ui-atrc__spark {
+  display: none;
+}
+:root[data-reduce-motion='always'] .ui-atrc .ui-atrc__status {
+  background: none;
+  color: var(--ui-atrc-accent);
+}

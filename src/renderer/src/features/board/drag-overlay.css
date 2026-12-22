@@ -16,7 +16,7 @@ body.kb-drag-active * {
   display: flex;
   align-items: center;
   gap: calc(14px * var(--spacing-scale));
-  max-width: 400px;
+  max-width: calc(400px * var(--ui-scale));
   padding: 14px 22px;
   border: var(--hairline) solid color-mix(in srgb, var(--danger-border) 78%, var(--border-default));
   border-radius: calc(var(--radius) * 10 / 3);
@@ -96,8 +96,8 @@ body.kb-drag-active * {
 }
 
 .kb-mobile-trash[data-dropped] {
-  width: 52px;
-  height: 52px;
+  width: calc(52px * var(--ui-scale));
+  height: calc(52px * var(--ui-scale));
   padding: 7px;
 }
 
@@ -186,13 +186,13 @@ body.kb-drag-active * {
 .kb-trash__copy strong {
   font-size: var(--ui-size);
   font-weight: var(--weight-semibold);
-  line-height: 18px;
+  line-height: calc(18px * var(--ui-scale));
   color: var(--danger);
 }
 
 .kb-trash__copy span {
-  font-size: calc(11.5px * var(--type-scale-caption));
-  line-height: 15px;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: calc(15px * var(--ui-scale));
   color: var(--text-secondary);
 }
 
@@ -205,8 +205,8 @@ body.kb-drag-active * {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
-  width: 272px;
-  height: 44px;
+  width: calc(272px * var(--ui-scale));
+  height: calc(44px * var(--ui-scale));
   padding: 0 10px;
   border: var(--hairline) solid color-mix(in srgb, var(--border-strong) 85%, var(--border-default));
   border-radius: var(--radius-card);
@@ -261,7 +261,7 @@ body.kb-drag-active * {
 .kb-drag-ghost__title {
   min-width: 0;
   overflow: hidden;
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--text-primary);
   text-overflow: ellipsis;
@@ -298,7 +298,7 @@ body.kb-drag-active * {
   display: flex;
   align-items: center;
   gap: calc(10px * var(--spacing-scale));
-  width: min(320px, calc(100vw - 24px));
+  width: min(320px * var(--ui-scale), calc(100vw - 24px));
   padding: 10px 14px;
   border: var(--hairline) solid var(--danger-border);
   border-radius: calc(var(--radius) * 7 / 3);

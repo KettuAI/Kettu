@@ -595,7 +595,7 @@ curl -fsSL https://kettu.sh/relay/install | sudo sh -s -- --domain relay.example
 ## 社区与支持
 
 - **反馈与交流群**：欢迎用任意语言提交 [Issue](https://github.com/KettuAI/Kettu/issues/new/choose)，加入 [Discord](https://kettu.sh/discord) / [Telegram（`@KettuAI`）](https://t.me/KettuAI)，或访问 [kettu.sh/zh-CN/community](https://www.kettu.sh/zh-CN/community/) 获取最新微信群二维码。
-- **参与共建**：欢迎向 `dev` 分支提交社区 PR（需签署 [CLA](https://github.com/KettuAI/.github/blob/main/CLA.md) 并经维护者审核）——参阅 [CONTRIBUTING.zh-CN.md](./CONTRIBUTING.zh-CN.md)（[English](./CONTRIBUTING.md)）、[ROADMAP.zh-CN.md](./ROADMAP.zh-CN.md) 与 [SECURITY.md](./SECURITY.md)。
+- **参与共建**：欢迎用 Issue 反馈问题和建议；暂时还不接受外部 PR，计划从 v0.2 开始开放——参阅 [CONTRIBUTING.zh-CN.md](./CONTRIBUTING.zh-CN.md)（[English](./CONTRIBUTING.md)）、[ROADMAP.zh-CN.md](./ROADMAP.zh-CN.md) 与 [SECURITY.md](./SECURITY.md)。
 - **支持项目**：微信赞赏与支持者墙见 [kettu.sh/zh-CN/sponsor](https://www.kettu.sh/zh-CN/sponsor/)；模型服务商与品牌合作见 [kettu.sh/zh-CN/partners](https://www.kettu.sh/zh-CN/partners/) 或联系 [hello@kettu.sh](mailto:hello@kettu.sh)。
 
 ## Star History

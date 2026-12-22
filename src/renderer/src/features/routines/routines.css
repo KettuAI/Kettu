@@ -19,7 +19,7 @@
 
 .k-rpage {
   position: relative;
-  max-width: 960px;
+  max-width: calc(960px * var(--ui-scale));
   margin: 0 auto;
 }
 .k-rpage__head {
@@ -59,7 +59,7 @@
   color: var(--strong);
 }
 .k-rpage__filter-empty > p {
-  max-width: 420px;
+  max-width: calc(420px * var(--ui-scale));
   font-size: var(--text-small);
   color: var(--muted);
 }
@@ -153,8 +153,8 @@
 }
 .k-rrow__title > b {
   overflow: hidden;
-  font-size: 13.5px;
-  line-height: 20px;
+  font-size: calc(13.5px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--strong);
   white-space: nowrap;
@@ -193,8 +193,8 @@
 }
 .k-rrow__desc {
   overflow: hidden;
-  font-size: calc(12.5px * var(--type-scale-small));
-  line-height: 18px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
   color: var(--muted);
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -206,7 +206,7 @@
   gap: calc(6px * var(--spacing-scale));
   min-width: 0;
   font-size: var(--text-small);
-  line-height: 16px;
+  line-height: calc(16px * var(--ui-scale));
   color: var(--muted);
 }
 .k-rrow__meta-item {
@@ -285,11 +285,11 @@
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
   max-width: 100%;
-  height: 22px;
+  height: calc(22px * var(--ui-scale));
   padding: 0 8px;
   border-radius: 999px;
   font-size: var(--text-small);
-  line-height: 16px;
+  line-height: calc(16px * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--attention);
   background: color-mix(in srgb, var(--attention-dot) 10%, transparent);
@@ -443,15 +443,15 @@
 .k-rempty b {
   margin-top: 14px;
   font-size: var(--ui-size);
-  line-height: 20px;
+  line-height: calc(20px * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--strong);
 }
 .k-rempty p {
-  max-width: 420px;
+  max-width: calc(420px * var(--ui-scale));
   margin: 0 0 14px;
   font-size: var(--ui-size);
-  line-height: 20px;
+  line-height: calc(20px * var(--ui-scale));
   color: var(--muted);
   text-wrap: balance;
 }
@@ -466,7 +466,7 @@
 }
 .k-rex {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(calc(260px * var(--ui-scale)), 1fr));
   gap: var(--space-3);
   margin-top: 12px;
 }
@@ -492,7 +492,7 @@
   max-width: calc(100% - 48px);
   overflow: hidden;
   font-size: var(--ui-size);
-  line-height: 20px;
+  line-height: calc(20px * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--strong);
   white-space: nowrap;
@@ -502,8 +502,8 @@
   display: -webkit-box;
   margin: 0;
   overflow: hidden;
-  font-size: calc(12.5px * var(--type-scale-small));
-  line-height: 18px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
   color: var(--muted);
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -563,24 +563,24 @@
   display: grid;
   flex: 1;
   min-width: 0;
-  min-height: 32px;
+  min-height: calc(32px * var(--ui-scale));
   align-content: center;
 }
 .k-alert b {
   font-size: var(--ui-size);
-  line-height: 20px;
+  line-height: calc(20px * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--strong);
 }
 .k-alert small {
   font-size: var(--text-small);
-  line-height: 16px;
+  line-height: calc(16px * var(--ui-scale));
   color: var(--muted);
   overflow-wrap: anywhere;
 }
 .k-alert__body > small:only-child {
   font-size: var(--ui-size);
-  line-height: 20px;
+  line-height: calc(20px * var(--ui-scale));
   color: var(--ink);
 }
 
@@ -608,7 +608,7 @@
   flex: none;
   align-items: center;
   gap: var(--space-1);
-  height: 28px;
+  height: calc(28px * var(--ui-scale));
   padding: 0 8px 0 4px;
   border-radius: calc(var(--radius) * 4 / 3);
   font-size: var(--ui-size);
@@ -636,9 +636,9 @@
 }
 .k-routine__name {
   field-sizing: content;
-  min-width: 60px;
-  max-width: 320px;
-  height: 28px;
+  min-width: calc(60px * var(--ui-scale));
+  max-width: calc(320px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
   padding: 0 6px;
   margin-left: -6px;
   border: 0;
@@ -669,7 +669,7 @@
   gap: calc(6px * var(--spacing-scale));
   min-width: 0;
   overflow: hidden;
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   color: var(--muted);
   white-space: nowrap;
 }
@@ -703,7 +703,7 @@
 }
 .k-routine__grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
+  grid-template-columns: minmax(0, 1fr) calc(340px * var(--ui-scale));
   gap: var(--space-6);
   align-items: start;
 }
@@ -747,7 +747,7 @@
   align-items: center;
   justify-content: center;
   gap: calc(5px * var(--spacing-scale));
-  height: 26px;
+  height: calc(26px * var(--ui-scale));
   padding: 0 9px;
   border-radius: calc(var(--radius) * 7 / 6);
   background: var(--shell-card);
@@ -826,13 +826,13 @@
 .k-prompt__prose [data-streamdown='heading-1'] {
   margin: 14px 0 6px;
   font-family: var(--font-sans);
-  font-size: 14.5px;
+  font-size: calc(14.5px * var(--ui-scale));
   font-weight: var(--weight-semibold);
   line-height: 1.4;
 }
 .k-prompt__prose [data-streamdown='heading-2'] {
   margin: 14px 0 5px;
-  font-size: 13.5px;
+  font-size: calc(13.5px * var(--ui-scale));
   font-weight: var(--weight-semibold);
   line-height: 1.45;
 }
@@ -860,7 +860,7 @@
 .k-prompt__fade {
   position: absolute;
   inset: auto 0 0;
-  height: 56px;
+  height: calc(56px * var(--ui-scale));
   pointer-events: none;
   background: linear-gradient(to bottom, transparent, var(--card) 88%);
 }
@@ -877,7 +877,7 @@
   display: inline-flex;
   align-items: center;
   gap: calc(5px * var(--spacing-scale));
-  height: 26px;
+  height: calc(26px * var(--ui-scale));
   padding: 0 8px 0 6px;
   margin-left: -6px;
   border-radius: calc(var(--radius) * 7 / 6);
@@ -909,8 +909,8 @@
   display: block;
   box-sizing: border-box;
   width: 100%;
-  min-height: 120px;
-  max-height: min(440px, 52vh);
+  min-height: calc(120px * var(--ui-scale));
+  max-height: min(440px * var(--ui-scale), 52vh);
   padding: 10px 12px;
   border: 0;
   border-radius: calc(var(--radius) * 1.5);
@@ -929,7 +929,7 @@
     box-shadow var(--duration-sm) ease;
 }
 .k-prompt__textarea[data-new] {
-  max-height: min(380px, 45vh);
+  max-height: min(380px * var(--ui-scale), 45vh);
 }
 .k-prompt__textarea::placeholder {
   color: var(--placeholder);
@@ -946,8 +946,8 @@
   justify-content: space-between;
   gap: var(--space-3);
   min-width: 0;
-  font-size: calc(11.5px * var(--type-scale-caption));
-  line-height: 16px;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   color: var(--faint);
 }
 .k-prompt__hint {
@@ -958,8 +958,8 @@
 }
 .k-prompt__meta {
   flex: none;
-  font-size: calc(11.5px * var(--type-scale-caption));
-  line-height: 16px;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   color: var(--faint);
   white-space: nowrap;
 }
@@ -967,7 +967,7 @@
   box-shadow: inset 0 0.5px 0 var(--line);
 }
 .k-select {
-  min-width: 160px;
+  min-width: calc(160px * var(--ui-scale));
   width: auto;
   justify-content: space-between;
 }
@@ -985,8 +985,8 @@
   flex: none;
   align-items: center;
   max-width: 100%;
-  min-width: 160px;
-  height: 32px;
+  min-width: calc(160px * var(--ui-scale));
+  height: calc(32px * var(--ui-scale));
   border-radius: calc(var(--radius) * 4 / 3);
   background: var(--card);
   box-shadow:
@@ -1014,7 +1014,7 @@
   flex-shrink: 0;
 }
 .k-time {
-  width: 96px;
+  width: calc(96px * var(--ui-scale));
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
@@ -1027,7 +1027,7 @@
 }
 .k-days button {
   min-width: 32px;
-  height: 32px;
+  height: calc(32px * var(--ui-scale));
   padding: 0 4px;
   border-radius: calc(var(--radius) * 4 / 3);
   box-shadow: inset 0 0 0 0.5px var(--line-strong);
@@ -1059,7 +1059,7 @@
   gap: var(--space-2);
 }
 .k-cron__field .ui-sg-input {
-  width: 260px;
+  width: calc(260px * var(--ui-scale));
 }
 .k-cron__field .ui-sg-input[aria-invalid='true'] {
   box-shadow:
@@ -1094,9 +1094,9 @@
   color: var(--tone-red);
 }
 .k-cron__syntax {
-  max-width: 260px;
-  font-size: calc(11.5px * var(--type-scale-caption));
-  line-height: 16px;
+  max-width: calc(260px * var(--ui-scale));
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   color: var(--faint);
 }
 .k-mono {
@@ -1112,8 +1112,8 @@
   display: grid;
   justify-items: end;
   gap: calc(2px * var(--spacing-scale));
-  font-size: calc(12.5px * var(--type-scale-small));
-  line-height: 18px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
   color: var(--text);
 }
 .k-next__shift {
@@ -1121,7 +1121,7 @@
   gap: calc(6px * var(--spacing-scale));
   margin-top: 6px;
   font-size: var(--text-small);
-  line-height: 16px;
+  line-height: calc(16px * var(--ui-scale));
   color: var(--tone-amber);
 }
 .k-next__shift > svg {
@@ -1135,8 +1135,8 @@
   box-shadow: inset 0 0.5px 0 var(--line);
   background: var(--tone-red-fill);
   border-radius: 0 0 var(--radius-card) var(--radius-card);
-  font-size: calc(12.5px * var(--type-scale-small));
-  line-height: 18px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
   color: var(--ink);
 }
 .k-problem b {
@@ -1213,7 +1213,7 @@
   padding: 8px;
   border-radius: calc(var(--radius) * 4 / 3);
   background: var(--hover);
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   color: var(--muted);
 }
 .k-runs__next svg {
@@ -1271,7 +1271,7 @@ button.k-run:focus-visible {
   display: grid;
   flex: none;
   place-items: center;
-  height: 20px;
+  height: calc(20px * var(--ui-scale));
   color: var(--faint);
   transition: transform calc(var(--duration-sm) * var(--motion-scale)) ease;
 }
@@ -1283,7 +1283,7 @@ button.k-run:focus-visible {
   gap: calc(10px * var(--spacing-scale));
   padding: 6px 16px 14px 40px;
   font-size: var(--text-small);
-  line-height: 16px;
+  line-height: calc(16px * var(--ui-scale));
   color: var(--muted);
 }
 .k-run-failure__error {
@@ -1324,7 +1324,7 @@ button.k-run:focus-visible {
   gap: var(--space-2);
   min-width: 0;
   font-size: var(--ui-size);
-  line-height: 20px;
+  line-height: calc(20px * var(--ui-scale));
 }
 .k-run__top b {
   flex: none;
@@ -1343,7 +1343,7 @@ button.k-run:focus-visible {
   display: -webkit-box;
   overflow: hidden;
   font-size: var(--text-small);
-  line-height: 16px;
+  line-height: calc(16px * var(--ui-scale));
   color: var(--muted);
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -1377,7 +1377,7 @@ button.k-run:focus-visible {
   gap: calc(2px * var(--spacing-scale));
   padding: 20px 16px 22px;
   text-align: center;
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   color: var(--muted);
 }
 .k-runs__empty b {
@@ -1399,15 +1399,15 @@ button.k-run:focus-visible {
   justify-content: space-between;
   gap: var(--space-2);
   flex: none;
-  min-width: 160px;
-  height: 30px;
+  min-width: calc(160px * var(--ui-scale));
+  height: calc(30px * var(--ui-scale));
   padding: 0 10px 0 11px;
   border-radius: calc(var(--radius) * 4 / 3);
   background: var(--shell-card);
   box-shadow:
     inset 0 0 0 0.5px var(--border-strong),
     var(--elevation-control);
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--strong);
   transition:
@@ -1441,7 +1441,7 @@ button.k-run:focus-visible {
   background: var(--danger-tint);
   box-shadow: inset 0 0.5px 0 var(--danger-border);
   font-size: var(--text-small);
-  line-height: 17px;
+  line-height: calc(17px * var(--ui-scale));
   color: var(--danger);
 }
 .k-perm-danger > svg {
@@ -1460,7 +1460,7 @@ button.k-run:focus-visible {
   background: var(--tone-amber-fill);
   box-shadow: inset 0 0.5px 0 var(--tone-amber-edge);
   font-size: var(--text-small);
-  line-height: 17px;
+  line-height: calc(17px * var(--ui-scale));
   color: var(--tone-amber);
 }
 .k-perm-notice > svg {
@@ -1478,14 +1478,14 @@ button.k-run:focus-visible {
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
   flex: none;
-  height: 30px;
+  height: calc(30px * var(--ui-scale));
   padding: 0 11px;
   border-radius: calc(var(--radius) * 4 / 3);
   background: var(--shell-card);
   box-shadow:
     inset 0 0 0 0.5px var(--border-strong),
     var(--elevation-control);
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--strong);
   transition:
@@ -1551,8 +1551,8 @@ button.k-run:focus-visible {
 }
 .k-roots__text b {
   overflow: hidden;
-  font-size: calc(12.5px * var(--type-scale-small));
-  line-height: 17px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
   font-weight: var(--weight-medium);
   color: var(--strong);
   white-space: nowrap;
@@ -1560,8 +1560,8 @@ button.k-run:focus-visible {
 }
 .k-roots__text small {
   overflow: hidden;
-  font-size: calc(11.5px * var(--type-scale-caption));
-  line-height: 15px;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: calc(15px * var(--ui-scale));
   color: var(--muted);
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -1571,8 +1571,8 @@ button.k-run:focus-visible {
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: calc(24px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
   border-radius: var(--radius);
   color: var(--muted);
   transition:
@@ -1601,7 +1601,7 @@ button.k-run:focus-visible {
     margin-top: 0;
   }
   .k-routine__name {
-    max-width: 200px;
+    max-width: calc(200px * var(--ui-scale));
   }
 }
 @container k-page (max-width: 820px) {
@@ -1627,7 +1627,7 @@ button.k-run:focus-visible {
     padding-inline: 16px;
   }
   .k-routine__name {
-    max-width: 140px;
+    max-width: calc(140px * var(--ui-scale));
   }
   .k-prompt__head {
     flex-wrap: wrap;

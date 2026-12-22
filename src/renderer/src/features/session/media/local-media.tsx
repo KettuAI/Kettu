@@ -159,7 +159,7 @@ export function MediaRows({ paths, near }: { paths: readonly string[]; near: boo
 const LOADING: Record<MediaKind, string> = {
   image: 'inline-block h-24 w-40',
   video: 'block w-full',
-  audio: 'block h-13.5 w-full max-w-[420px]',
+  audio: 'block h-13.5 w-full max-w-[calc(420px*var(--ui-scale))]',
   document: 'block w-full',
 }
 

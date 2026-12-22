@@ -616,6 +616,11 @@
       "description": "随思考强度升高在模型选择器底部投射克制的冷蓝至蓝紫氛围光。",
       "keywords": "氛围光 底光 光效 思考强度 模型选择器 glow"
     },
+    "uiSize": {
+      "name": "界面字号",
+      "description": "侧边栏、标题栏、设置、菜单、弹窗、提示和按钮的文字大小。回复、代码和终端各有自己的字号。",
+      "keywords": "字号 文字大小 字体大小 界面 侧边栏 菜单 按钮 设置 大小 font text size ui"
+    },
     "textSize": {
       "name": "文字大小",
       "description": "对话正文和输入框的文字大小。",
@@ -786,9 +791,9 @@
       "text": "文字"
     },
     "zoom": {
-      "name": "界面缩放",
+      "name": "窗口缩放",
       "description": "整个窗口的显示大小。{{zoomIn}} 和 {{zoomOut}} 在任何地方都可用；指针在对话上时，也可以按住 {{mod}} 滚动滚轮。",
-      "keywords": "缩放 放大 缩小 zoom scale",
+      "keywords": "窗口缩放 界面缩放 缩放 大小 放大 缩小 zoom scale",
       "zoomIn": "放大",
       "zoomOut": "缩小",
       "reset": "重置"
@@ -836,7 +841,7 @@
       "columns": {
         "font": "字体",
         "cjk": "中文字体",
-        "size": "大小"
+        "size": "字号"
       },
       "terminalLabel": "终端",
       "sameAsCode": "跟代码一样"
@@ -6071,7 +6076,7 @@
       "executableGateDesc": "默认关闭（自有配对设备高信任）。开启后，来自其他设备的本地 stdio MCP、插件脚本与 Workflow 需逐项确认后激活。",
       "snapshotsName": "同步前本地快照",
       "snapshotsCatalogDesc": "每次应用远端变更前自动保留本地回滚备份。",
-      "snapshotsDesc": "每次应用远端变更前自动保留最近 {{max}} 份本地备份，误改可一键回滚。",
+      "snapshotsDesc": "同步要覆盖或删除本机内容前先留一份本地备份：手动同步和自动同步各保留最近 {{max}} 份。",
       "manageSnapshots": "管理快照与回滚"
     },
     "backend": {
@@ -6211,7 +6216,7 @@
       },
       "conflict": {
         "title": "冲突处理与本地快照回滚",
-        "description": "并发修改同一文本条目时自动保留两份副本，绝不静默覆盖；每次同步落盘前自动创建本地回滚快照。",
+        "description": "并发修改同一文本条目时自动保留两份副本，绝不静默覆盖；同步要覆盖或删除本机内容前先建本地快照。",
         "noConflicts": "当前没有未处理的文本并发冲突。",
         "badgeCommand": "斜杠命令并发修改",
         "badgeSetting": "设置并发修改",
@@ -6222,14 +6227,26 @@
         "keepLocal": "保留本机",
         "useRemote": "采用远端",
         "keepBoth": "两份都保留",
-        "snapshotsTitle": "同步前本地自动快照（保留最近 {{max}} 份）",
+        "snapshotsTitle": "本地快照（每种保留最近 {{max}} 份）",
         "noSnapshots": "尚未生成本地同步前快照。",
         "snapshotMeta": "涉及：{{domains}} · {{size}}",
         "restoreSnapshot": "还原到此快照",
-        "snapshotCount": "已保留 {{count}} / {{max}} 份本地快照",
+        "snapshotCount": "手动 {{manual}} / {{max}} 份 · 自动 {{automatic}} / {{max}} 份",
+        "entryTitle": "{{setting}}：{{entry}}",
+        "settings": {
+          "modelTiers": "自定义模型档位",
+          "linkSites": "网站链接的打开位置",
+          "trayWidgets": "菜单栏面板小组件",
+          "startModes": "启动模式"
+        },
+        "kind": {
+          "automatic": "自动同步前",
+          "manual": "手动同步前",
+          "approval": "安装已批准的内容前"
+        },
         "close": "关闭",
         "confirmRestoreTitle": "还原这个本地快照？",
-        "confirmRestoreDesc": "本机配置会回到「{{reason}}」前的状态，现在的本地改动会被覆盖。",
+        "confirmRestoreDesc": "本机配置会回到「{{kind}}」快照里的状态，现在的本地改动会被覆盖。",
         "confirmRestoreAction": "还原"
       }
     }

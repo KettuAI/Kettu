@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import type { AgentOptions, SessionSummary } from '@shared/agent-host'
 import { CODEX_COLLABORATION_OPTION_ID, modeOptionIdFor } from '@shared/permission-modes'
 import type { AgentId } from '@shared/thread'
-import { host, hostAt } from '@renderer/lib/host'
+import { errorMessage, host, hostAt } from '@renderer/lib/host'
 
 export type OptionValues = Record<string, string | boolean>
 
@@ -73,7 +73,7 @@ export async function loadAgentOptions(): Promise<void> {
       error: null,
     })
   } catch (error) {
-    useAgentOptionsStore.setState({ loaded: true, error: String(error) })
+    useAgentOptionsStore.setState({ loaded: true, error: errorMessage(error) })
     throw error
   }
 }

@@ -46,15 +46,15 @@
   text-align: center;
 }
 .aps-stopped > b {
-  font-size: 14px;
+  font-size: calc(14px * var(--ui-scale));
   font-weight: var(--weight-medium);
-  line-height: 20px;
+  line-height: calc(20px * var(--ui-scale));
   color: var(--ink);
 }
 .aps-stopped > span {
   margin-bottom: 12px;
-  font-size: calc(12.5px * var(--type-scale-small));
-  line-height: 18px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
   color: var(--muted);
 }
 
@@ -64,11 +64,11 @@
   z-index: 2;
   display: inline-flex;
   align-items: center;
-  height: 20px;
+  height: calc(20px * var(--ui-scale));
   padding: 0 7px;
   border-radius: var(--radius);
   background: var(--ink);
-  font-size: calc(11.5px * var(--type-scale-caption));
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
   font-weight: var(--weight-medium);
   font-variant-numeric: tabular-nums;
   color: var(--card);
@@ -124,7 +124,7 @@
   box-shadow: 0 0 0 2px var(--tone-red-fill);
 }
 .aps-errpop.ui-as-popover {
-  width: min(360px, calc(100vw - 32px));
+  width: min(360px * var(--ui-scale), calc(100vw - 32px));
   padding: 14px;
   border-radius: var(--radius-card);
   background: var(--card);
@@ -140,7 +140,7 @@
 .aps-errpop__in > b {
   font-size: var(--ui-size);
   font-weight: var(--weight-medium);
-  line-height: 18px;
+  line-height: calc(18px * var(--ui-scale));
   color: var(--ink);
 }
 .aps-errpop__list {
@@ -156,8 +156,8 @@
 .aps-errpop__path,
 .aps-errpop__more {
   font-family: var(--font-mono);
-  font-size: calc(11.5px * var(--type-scale-caption));
-  line-height: 16px;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   color: var(--muted);
 }
 .aps-errpop__code {
@@ -171,14 +171,14 @@
   font-family: var(--font-mono);
   font-size: var(--text-small);
   font-variant-ligatures: none;
-  line-height: 17px;
+  line-height: calc(17px * var(--ui-scale));
   color: var(--ink);
   overflow-wrap: anywhere;
 }
 .aps-errpop__code small {
   font-family: var(--font-mono);
-  font-size: calc(11.5px * var(--type-scale-caption));
-  line-height: 16px;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
   color: var(--muted);
   overflow-wrap: anywhere;
 }
@@ -220,7 +220,7 @@
   display: flex;
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
-  height: 36px;
+  height: calc(36px * var(--ui-scale));
   padding: 4px 4px 4px 12px;
 }
 .aps-pill__later {

@@ -13,12 +13,12 @@
   border-radius: 17px;
 }
 .k-native-tile[data-size='row'] {
-  width: 40px;
-  height: 40px;
+  width: calc(40px * var(--ui-scale));
+  height: calc(40px * var(--ui-scale));
   border-radius: calc(var(--radius) * 11 / 6);
 }
 .k-native-tile[data-size='small'] {
-  width: 24px;
-  height: 24px;
+  width: calc(24px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
   border-radius: calc(var(--radius) * 7 / 6);
 }

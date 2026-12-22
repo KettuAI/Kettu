@@ -74,6 +74,7 @@ import {
 } from '@renderer/lib/toolbar-fold'
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { readJson, writeJson } from '@renderer/lib/storage'
+import { uiScale } from '@renderer/lib/ui-scale'
 import { cn } from '@renderer/lib/utils'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useGitStore } from '@renderer/stores/git'
@@ -875,7 +876,7 @@ function MainFrame() {
     let side: number
     if (cached && !cached.customSideCol) {
       if (collapsed || app.hasAttribute('data-peek')) {
-        side = isActivityStyle ? ACTIVITY_BAR_COLUMN_WIDTH : cached.frameGap
+        side = isActivityStyle ? ACTIVITY_BAR_COLUMN_WIDTH * uiScale() : cached.frameGap
       } else {
         const inlineSide = parseFloat(app.style.getPropertyValue('--side-w'))
         side = Number.isFinite(inlineSide)

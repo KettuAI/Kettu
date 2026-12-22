@@ -806,7 +806,7 @@ function InterruptedRowActions({ summary }: { summary: SessionSummary }) {
         </button>
       </div>
       {error && (
-        <p role="alert" className="text-[11px] leading-4 text-danger">
+        <p role="alert" className="text-[calc(11px*var(--ui-scale))] leading-4 text-danger">
           {error}
         </p>
       )}

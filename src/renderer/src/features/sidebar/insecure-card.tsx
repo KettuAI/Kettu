@@ -10,6 +10,7 @@ import {
 } from '@renderer/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { barTipOffset } from '@renderer/lib/ui-scale'
 import { NoticeCard } from '@renderer/features/updates/update-notice'
 import { setInsecureHidden, useInsecureState } from '@renderer/stores/insecure-notice'
 
@@ -77,7 +78,7 @@ export function InsecureMark({
         >
           <Glyph icon={Shield01Icon} size={20} strokeWidth={1.65} className="text-warning" />
         </TooltipTrigger>
-        <TooltipContent side="right" sideOffset={8}>
+        <TooltipContent side="right" sideOffset={barTipOffset}>
           {label}
         </TooltipContent>
       </Tooltip>

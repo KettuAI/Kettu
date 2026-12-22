@@ -34,7 +34,7 @@ import {
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
 import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
-import { PortRequestError } from '@shared/port-rpc'
+import { formatPortErrorMessage, PortRequestError } from '@shared/port-rpc'
 import { DATA_LANE_FEATURE } from '@shared/remote/data-lane'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import type { WebDataLane } from '@shared/remote/web-data-lane'
@@ -1124,7 +1124,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
             typeof error === 'object' && error !== null && 'code' in error
               ? String((error as { code?: unknown }).code)
               : ''
-          const msg = error instanceof Error ? error.message : String(error)
+          const msg = formatPortErrorMessage(error)
           if (code === 'unknown_method' || /unknown method/i.test(msg)) {
             const single = await admin(
               'updates.releaseNotes',

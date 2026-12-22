@@ -308,7 +308,7 @@ const css = /* css */ `
   height: ${ROW}px;
   margin-top: ${-ROW / 2}px;
   backface-visibility: hidden;
-  font-size: 16px;
+  font-size: calc(16px * var(--ui-scale));
   font-weight: 450;
   letter-spacing: -0.01em;
   color: var(--ui-mw-muted);

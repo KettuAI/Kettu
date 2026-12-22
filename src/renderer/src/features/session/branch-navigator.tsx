@@ -107,7 +107,7 @@ export function BranchNavigator({
       <PopoverContent
         align="end"
         sideOffset={8}
-        className="ks-branch-pop w-[360px] max-w-[min(400px,calc(100vw-24px))] gap-0 overflow-hidden p-0"
+        className="ks-branch-pop w-[calc(360px*var(--ui-scale))] max-w-[min(400px*var(--ui-scale),calc(100vw-24px))] gap-0 overflow-hidden p-0"
       >
         {open && (
           <BranchNavigatorPopoverContent

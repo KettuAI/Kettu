@@ -460,7 +460,7 @@ export const SessionHeader = memo(function SessionHeader({
           <span
             data-step-prefix=""
             title={stepTitleParts.full}
-            className="inline-flex h-5 shrink-0 items-center rounded bg-(--shell-chip) px-1.5 text-[11px] font-medium text-(--shell-muted) tabular-nums"
+            className="inline-flex h-5 shrink-0 items-center rounded bg-(--shell-chip) px-1.5 text-[calc(11px*var(--ui-scale))] font-medium text-(--shell-muted) tabular-nums"
           >
             {stepTitleParts.prefix}
           </span>

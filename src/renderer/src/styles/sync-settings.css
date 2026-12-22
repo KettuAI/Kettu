@@ -65,7 +65,7 @@
 .ks-mono-chip {
   font-family: var(--font-mono);
   font-size: var(--text-small);
-  line-height: 18px;
+  line-height: calc(18px * var(--ui-scale));
   padding: 1px 6px;
   border-radius: calc(var(--radius) * 5 / 6);
   background: var(--bg-subtle);
@@ -105,7 +105,7 @@
   background: var(--bg-subtle);
   box-shadow: inset 0 0 0 0.5px var(--border-strong);
   font-size: var(--ui-size);
-  line-height: 19px;
+  line-height: calc(19px * var(--ui-scale));
   color: var(--text-secondary);
 }
 
@@ -170,16 +170,16 @@
 
 .ks-onboard__title {
   margin: 0;
-  font-size: 14px;
+  font-size: calc(14px * var(--ui-scale));
   font-weight: var(--weight-semibold);
-  line-height: 20px;
+  line-height: calc(20px * var(--ui-scale));
   color: var(--text-primary);
 }
 
 .ks-onboard__desc {
   margin: 3px 0 0;
   font-size: var(--ui-size);
-  line-height: 19px;
+  line-height: calc(19px * var(--ui-scale));
   color: var(--text-secondary);
 }
 
@@ -211,7 +211,7 @@
 
 .ks-boundary-box b {
   display: block;
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   font-weight: var(--weight-semibold);
   color: var(--text-primary);
   margin-bottom: 5px;
@@ -221,22 +221,22 @@
   margin: 0;
   padding-left: 17px;
   list-style: disc;
-  font-size: calc(12.5px * var(--type-scale-small));
-  line-height: 20px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
   color: var(--text-secondary);
 }
 
 /* 三大设置弹窗共用宽度与 Kettu 蓝勾选框令牌对齐 */
 .ks-dialog {
   --control-on: var(--switch-on);
-  width: min(560px, calc(100vw - 48px));
-  max-width: 560px;
+  width: min(560px * var(--ui-scale), calc(100vw - 48px));
+  max-width: calc(560px * var(--ui-scale));
 }
 
 .ks-dialog--wide {
   --control-on: var(--switch-on);
-  width: min(610px, calc(100vw - 48px));
-  max-width: 610px;
+  width: min(610px * var(--ui-scale), calc(100vw - 48px));
+  max-width: calc(610px * var(--ui-scale));
 }
 
 /* 弹窗内列表与 S6 可执行资产卡片 */
@@ -291,8 +291,8 @@
   background: var(--bg-surface);
   box-shadow: inset 0 0 0 0.5px var(--border-strong);
   font-family: var(--font-mono);
-  font-size: calc(11.5px * var(--type-scale-caption));
-  line-height: 17px;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
   color: var(--text-primary);
   word-break: break-all;
 }
@@ -310,7 +310,7 @@
 .ks-gate-card__note {
   margin-top: 5px;
   font-size: var(--text-small);
-  line-height: 17px;
+  line-height: calc(17px * var(--ui-scale));
   color: var(--text-secondary);
 }
 
@@ -333,7 +333,7 @@
 }
 
 .ks-key-head__label {
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   font-weight: var(--weight-semibold);
   color: var(--text-primary);
 }
@@ -346,7 +346,7 @@
 
 .ks-key-seg {
   font-family: var(--font-mono);
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   font-weight: var(--weight-semibold);
   letter-spacing: 0.04em;
   text-align: center;
@@ -363,7 +363,7 @@
   align-items: flex-start;
   gap: calc(7px * var(--spacing-scale));
   font-size: var(--text-small);
-  line-height: 18px;
+  line-height: calc(18px * var(--ui-scale));
   color: var(--text-secondary);
 }
 
@@ -375,15 +375,15 @@
 
 .ks-key-input {
   width: 100%;
-  min-height: 76px;
+  min-height: calc(76px * var(--ui-scale));
   padding: 9px 11px;
   border-radius: calc(var(--radius) * 4 / 3);
   background: var(--bg-surface);
   color: var(--text-primary);
   box-shadow: inset 0 0 0 0.5px var(--border-strong);
   font-family: var(--font-mono);
-  font-size: calc(12.5px * var(--type-scale-small));
-  line-height: 18px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
   resize: vertical;
   outline: none;
 }
@@ -431,7 +431,7 @@
 }
 
 .ks-handoff-sas-hint {
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   color: var(--text-secondary);
 }
 
@@ -444,7 +444,7 @@
 
 .ks-sas-code {
   font-family: var(--font-mono);
-  font-size: calc(20px * var(--type-scale-display));
+  font-size: calc(20px * var(--type-scale-display) * var(--ui-scale));
   font-weight: 650;
   letter-spacing: 0.14em;
   color: var(--text-primary);
@@ -509,7 +509,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  font-size: calc(11.5px * var(--type-scale-caption));
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
   color: var(--text-secondary);
   margin-bottom: 5px;
 }
@@ -517,8 +517,8 @@
 .ks-diff-col pre {
   margin: 0;
   font-family: var(--font-mono);
-  font-size: calc(11.5px * var(--type-scale-caption));
-  line-height: 17px;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
   color: var(--text-primary);
   white-space: pre-wrap;
   word-break: break-word;
@@ -551,7 +551,7 @@
   gap: var(--space-3);
   padding: 9px 12px;
   border-top: calc(var(--border-width) * 0.5) solid var(--border-subtle);
-  font-size: calc(12.5px * var(--type-scale-small));
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
 }
 
 .ks-snap-row:first-child {
@@ -581,14 +581,14 @@
   border-radius: calc(var(--radius) * 5 / 3);
   background: var(--bg-subtle);
   box-shadow: inset 0 0 0 0.5px var(--border-strong);
-  font-size: calc(12.5px * var(--type-scale-small));
-  line-height: 18px;
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
   color: var(--text-secondary);
 }
 
 .ks-error-text {
   margin-top: 6px;
   font-size: var(--text-small);
-  line-height: 17px;
+  line-height: calc(17px * var(--ui-scale));
   color: var(--danger);
 }

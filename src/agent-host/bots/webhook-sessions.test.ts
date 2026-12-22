@@ -7,11 +7,17 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
-import { BOT_QUEUE_MAX, BOT_WEBHOOK_SESSIONS_MAX, type BotWebhookInput } from '@shared/bots'
+import {
+  BOT_QUEUE_MAX,
+  BOT_WEBHOOK_SESSIONS_MAX,
+  type BotRemoteCall,
+  type BotWebhookInput,
+} from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromSession } from '@shared/thread'
 import { BotManager } from './manager'
-import type { BotSessionBridge } from './manager-deps'
+import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
+import { BotStorage } from './storage'
 import { signWebhookBody, webhookSessionOf, type WebhookCall } from './webhooks'
 
 const MINUTE = 60_000
@@ -120,7 +126,7 @@ describe('webhook calls with a session key', () => {
   let bridge: BotSessionBridge
   let manager: BotManager
 
-  const makeManager = () =>
+  const makeManager = (overrides: Partial<BotManagerDeps> = {}) =>
     new BotManager({
       userDataPath: dir,
       platform: 'darwin',
@@ -147,6 +153,7 @@ describe('webhook calls with a session key', () => {
         }) as typeof fetch,
         retryMs: [0],
       },
+      ...overrides,
     })
 
   beforeEach(async () => {
@@ -581,6 +588,45 @@ describe('webhook calls with a session key', () => {
     await send(hookId, { sessionKey: 'c0', n: 3 })
     expect(sent.map((item) => item.sessionId)).toEqual(Array(2).fill(created[0]!.sessionId))
   }, 30_000)
+
+  it('keeps every session of more than 100 ended calls, here and on a paired computer', async () => {
+    const { botId, hookId } = await botWith()
+    await send(hookId, { n: 0 })
+    await finish(created[0]!.sessionId)
+    await manager.dispose()
+    const [ended] = await new BotStorage(dir, () => {}).loadRequests()
+    const many = Array.from({ length: 120 }, (_, n) => ({
+      ...ended!,
+      id: `req_hook_${n}`,
+      sessionId: `hook-session-${n}`,
+      targetHostId: n % 2 === 0 ? null : 'paired-host',
+      createdAt: ended!.createdAt - n * MINUTE,
+    }))
+    await new BotStorage(dir, () => {}).saveRequests(many)
+
+    const remote: BotRemoteCall[] = []
+    manager = makeManager({
+      remote: async (call) => {
+        remote.push(call)
+        return { ok: true, data: null }
+      },
+    })
+    await manager.load()
+    await send(hookId, { n: 1 })
+    await finish(created[1]!.sessionId)
+    await vi.waitFor(async () => {
+      const work = await manager.workOf(botId)
+      expect(work.find((r) => r.sessionId === created[1]!.sessionId)?.status).toBe('delivered')
+    })
+    await manager.dispose()
+
+    expect(bridge.deleteSession).not.toHaveBeenCalled()
+    expect(remote.filter((call) => call.kind === 'delete_session')).toEqual([])
+    const kept = await new BotStorage(dir, () => {}).loadRequests()
+    expect(kept.map((r) => r.sessionId)).toEqual(
+      expect.arrayContaining(many.map((r) => r.sessionId)),
+    )
+  })
 
   it('finds the session and the waiting calls again after a restart', async () => {
     const { hookId } = await botWith()

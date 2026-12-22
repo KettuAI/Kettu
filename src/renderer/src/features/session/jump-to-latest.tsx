@@ -173,7 +173,7 @@ export const JumpToLatest = memo(function JumpToLatest({
             onFocus={(event) => setFocused(event.currentTarget.matches(':focus-visible'))}
             onBlur={() => setFocused(false)}
             aria-label={state ? t('thread.jump.labelWith', { state }) : t('thread.jump.label')}
-            className="ks-jump size-[34px] rounded-full data-[direction=end]:bottom-3"
+            className="ks-jump size-[calc(34px*var(--ui-scale))] rounded-full data-[direction=end]:bottom-3"
           />
         }
       >

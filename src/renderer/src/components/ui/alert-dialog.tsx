@@ -254,7 +254,7 @@ function AlertDialogTitle({
     <AlertDialogPrimitive.Title
       data-slot="alert-dialog-title"
       className={cn(
-        'min-w-0 max-w-full text-[calc(16px*var(--type-scale-heading))] leading-6 font-medium tracking-[-0.1px] wrap-anywhere text-(--shell-strong)',
+        'min-w-0 max-w-full text-[calc(16px*var(--type-scale-heading)*var(--ui-scale))] leading-6 font-medium tracking-[-0.1px] wrap-anywhere text-(--shell-strong)',
         className,
       )}
       {...props}
