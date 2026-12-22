@@ -52,7 +52,9 @@ export class FakeVault implements SyncStorageBackend {
     this.beforePut = null
     await race?.()
     const existing = this.store.get(params.itemId)
-    if (existing && existing.etag !== params.ifMatch) {
+    // As in the cloud, an item can be created again after its deletion.
+    const created = existing?.deleted === true && params.ifNoneMatch === '*'
+    if (existing && !created && existing.etag !== params.ifMatch) {
       return { ok: false, reason: 'etag_mismatch', currentEtag: existing.etag }
     }
     this.puts += 1

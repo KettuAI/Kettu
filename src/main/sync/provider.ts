@@ -17,6 +17,7 @@ import {
   normalizePortableRepoId,
   type HostSyncInstalledPlugin,
   type HostSyncMemoryEntry,
+  type HostSyncDeletedMemory,
   type HostSyncProjectMetaItem,
   type SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
@@ -816,6 +817,8 @@ export interface LocalSyncInput {
   }
   /** 结构化全量记忆输入（Global / Project / Bot），导出至 `memory` 域。 */
   memories?: HostSyncMemoryEntry[]
+  /** The memories that are gone because they were deleted. */
+  deletedMemories?: HostSyncDeletedMemory[]
   /** Memory backend routing config (`defaultBackend` + `layerOverrides`), exported under `settings`. */
   memoryProviders?: MemoryProvidersConfig
   /** 结构化 E2EE 凭据库输入，仅导出至独立 HKDF 子密钥加密的 `secrets` 域。 */
@@ -853,6 +856,18 @@ export interface SkippedSensitiveSyncItem {
   itemId: string
 }
 
+export function memoryItemId({
+  layer,
+  id,
+  projectKey,
+  botId,
+}: Pick<HostSyncMemoryEntry, 'layer' | 'id' | 'projectKey' | 'botId'>): string {
+  if (layer === 'global') return `global:${id}`
+  return layer === 'project'
+    ? `project:${projectKey || 'default'}:${id}`
+    : `bot:${botId || 'default'}:${id}`
+}
+
 export interface ExportedSyncItems {
   settings: Record<string, unknown>
   themes: Record<string, PortableThemeItem>
@@ -874,8 +889,8 @@ export interface ExportedSyncItems {
   failedThemeIds?: string[]
   /** Items on disk that cannot be exported (secret-like content or size) so sync never tombstones remote copies. */
   skippedSensitiveItems?: SkippedSensitiveSyncItem[]
-  /** The keys of the projects open here; absent when they could not be read. */
-  projectKeys?: string[]
+  /** The memories that are gone because they were deleted. */
+  deletedMemories?: HostSyncDeletedMemory[]
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -2430,15 +2445,12 @@ export function exportPortableWorkspace(
         )
         const cloned = cloneJson(entry)
         if (resolvedKey !== rawKey) cloned.projectKey = resolvedKey
-        const itemId = `project:${resolvedKey}:${entry.id}`
+        const itemId = memoryItemId(cloned)
         const checked = acceptExportedItem('memory', itemId, cloned, 'memory item')
         if (checked) memory[itemId] = checked
         continue
       }
-      const itemId =
-        entry.layer === 'global'
-          ? `global:${entry.id}`
-          : `bot:${entry.botId || 'default'}:${entry.id}`
+      const itemId = memoryItemId(entry)
       const checked = acceptExportedItem('memory', itemId, cloneJson(entry), 'memory item')
       if (checked) memory[itemId] = checked
     }
@@ -2627,12 +2639,6 @@ export function exportPortableWorkspace(
     }
   }
 
-  const projectKeys = input.tasksBoard?.flatMap((meta) =>
-    meta.key
-      ? [resolveExportedProjectKey(meta.key, meta.folderName, discriminatorOfProjectEntry(meta))]
-      : [],
-  )
-
   // 13. client-prefs 域（跨端轻量 UI 偏好，供 Web/移动端单对象快速解密读取）
   const clientPrefs: Record<string, PortableClientPrefsItem> = {}
   if (enabledDomains.has('client-prefs')) {
@@ -2676,7 +2682,7 @@ export function exportPortableWorkspace(
     ...(unavailableScopes ? { unavailableScopes } : {}),
     ...(failedThemeIds && failedThemeIds.length > 0 ? { failedThemeIds } : {}),
     ...(skippedSensitiveItems.length > 0 ? { skippedSensitiveItems } : {}),
-    ...(projectKeys ? { projectKeys } : {}),
+    ...(input.deletedMemories ? { deletedMemories: input.deletedMemories } : {}),
   }
 
   // Second line of defense: assert zero sensitive leaks only across enabled domains.

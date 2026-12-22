@@ -59,7 +59,7 @@ import {
   withoutLaterFields,
   type CollectionItemRecord,
 } from './merge'
-import { projectIsAway } from './open-projects'
+import { isProjectLeft, mayStillExist, projectsLeft } from './deletions'
 import {
   assertNoSensitiveLeak,
   assertSafeSecretsVaultItem,
@@ -527,8 +527,6 @@ interface PersistedItemState {
   pendingUpload?: boolean
   /** True while an unresolved conflict holds this item from automatic reconcile, upload, or tombstone. */
   conflictHold?: boolean
-  /** Its project left this computer, or has a folder of another name: not deleted, only away. */
-  projectAway?: boolean
   /**
    * AES-256-GCM ciphertext (base64) holding a pending `secrets` item value at rest so `state.json`
    * never persists plaintext secret payloads.
@@ -2346,6 +2344,9 @@ export class ConfigSyncManager {
         }
       }
 
+      const left = projectsLeft(listRes.items, (meta) =>
+        wireToLogical.get(itemKey(meta.domain, meta.itemId)),
+      )
       for (const meta of listRes.items) {
         if (this.disposed) {
           this.runState = 'idle'
@@ -2512,6 +2513,25 @@ export class ConfigSyncManager {
               record: existingState?.record ?? remoteTomb,
             }
             dirtyItemKeys.delete(key)
+            pulledCount += 1
+            continue
+          }
+          if (
+            existingState &&
+            !existingState.record.deleted &&
+            isProjectLeft(meta.domain, logicalItemId, left)
+          ) {
+            // Another computer only lost sight of the project: send back what it took along.
+            draftState.lamport = remoteTomb.lamport + 1
+            draftState.items[key] = {
+              ...existingState,
+              etag: null,
+              revision: remoteDeleteRevision,
+              remoteItemId: meta.itemId,
+              pendingUpload: true,
+              record: { ...existingState.record, lamport: draftState.lamport, baseChecksum: null },
+            }
+            dirtyItemKeys.add(key)
             pulledCount += 1
             continue
           }
@@ -3630,7 +3650,6 @@ export class ConfigSyncManager {
         seenItemIds.add(itemId)
         const key = itemKey(domain, itemId)
         const existing = state.items[key]
-        delete existing?.projectAway
         if (existing?.conflictHold || this.hasUnresolvedConflict(domain, itemId, state)) {
           continue
         }
@@ -3763,9 +3782,7 @@ export class ConfigSyncManager {
           continue
         }
         if (!entry.record.deleted) {
-          // Kept once set, since another project may take the name before this one is back.
-          if (projectIsAway(entry.record, exported.projectKeys)) entry.projectAway = true
-          if (entry.projectAway) continue
+          if (mayStillExist(entry.record, exported, state.items)) continue
           state.lamport += 1
           entry.record = createTombstoneRecord({
             domain,
