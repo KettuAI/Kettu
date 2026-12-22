@@ -304,6 +304,8 @@ export interface ExtensionToolsDeps {
   disabledBuiltinSkills(): readonly string[]
   /** Previews a local skill folder without writing anything to disk. */
   previewLocalSkill(folder: string): Promise<LocalSkillPreview>
+  /** Removes the copy a preview of a .zip left, when its skill is not installed. */
+  releaseLocalSkill(folder: string): Promise<void>
   /** Copies a skill into Kettu's store and returns the MarketSkill entry to persist. */
   addSkill(source: SkillSource): Promise<MarketSkill>
   /** Persists added or updated managed skills in settings and syncs skill links. */
@@ -1521,6 +1523,7 @@ export class ExtensionTools {
     const installed = this.deps.listSkills()
 
     let skillSource: SkillSource
+    let discard: (() => void) | undefined
     let preview: ExtensionInstallPreview
     let alwaysAsk: boolean
 
@@ -1655,7 +1658,11 @@ export class ExtensionTools {
         }
       } else {
         const localPreview = await this.deps.previewLocalSkill(source!)
+        if (localPreview.unpackedFrom !== undefined) {
+          discard = () => void this.deps.releaseLocalSkill(localPreview.path)
+        }
         if (localPreview.needsName) {
+          discard?.()
           throw new Refusal(
             `Nothing was done: neither the name "${localPreview.displayName ?? ''}" in the skill's ` +
               'SKILL.md nor its folder name can be made into a skill name of lowercase letters, ' +
@@ -1664,6 +1671,7 @@ export class ExtensionTools {
           )
         }
         if (localPreview.conflict) {
+          discard?.()
           throw new Refusal(
             `Nothing was done: a skill named "${localPreview.name}" is already installed ` +
               `(id ${localPreview.conflict.id}). Use ${SWITCH_EXTENSION} to manage it.`,
@@ -1680,7 +1688,7 @@ export class ExtensionTools {
           publisher: null,
           trust: 'external',
           sourceKind: 'local',
-          sourceLabel: localPreview.path,
+          sourceLabel: localPreview.unpackedFrom ?? localPreview.path,
           risk: 'caution',
           agents,
           ...(localPreview.allowedTools.length > 0
@@ -1695,6 +1703,7 @@ export class ExtensionTools {
       ask: { action: 'install', install: preview, items: [] },
       what: `install skill "${preview.title}"`,
       canDirect,
+      ...(discard ? { discard } : {}),
       apply: async (asked) => {
         const added = await this.deps.addSkill(skillSource)
         const finalSkill: MarketSkill = {

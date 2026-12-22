@@ -51,6 +51,7 @@ import {
   type SkillUpdateInfo,
   type SkillUpdatesResult,
 } from '@shared/marketplace'
+import type { MarketInspectLocalResult } from '@shared/market-inspect'
 import { RECENT_UPDATE_WINDOW_MS } from '@shared/skill-usage'
 import type { Platform } from '@shared/platform'
 import { harnessOf, type AgentId } from '@shared/thread'
@@ -94,6 +95,7 @@ import {
   type RepositorySkills,
   type SkillRepositorySpec,
 } from './skill-catalog'
+import { SkillCopies, type CopiedSkill, type KeepArchive } from './skill-copies'
 import { GithubLimitError, blobSha, commitAt, filesAt, treeAt, type TreeFile } from './github-tree'
 import {
   DEFAULT_GITHUB_REF,
@@ -598,6 +600,8 @@ export interface SkillsDeps {
   ownSkills?(): GuideFlags
   /** Whether Kettu's server is on for the agent, as a process of it that starts now takes it. */
   kettuOn?(agentId: AgentId): boolean
+  /** Checks a file or folder to add; the skills of an archive are kept with `keep`. */
+  inspect?(target: string, keep: KeepArchive): Promise<MarketInspectLocalResult>
   /** The catalog's repositories; the app's list when not given. */
   repositories?: readonly SkillRepositorySpec[]
   fetch?: typeof fetch
@@ -625,6 +629,17 @@ interface FoundSkill {
 
 /** A copied skill's files, each by its path inside the skill's folder. */
 type SkillFiles = Pick<TarFile, 'path' | 'data' | 'mode'>[]
+
+/** A skill read from a local folder, or from the copy of an archive. */
+interface LocalSkill {
+  folder: string
+  /** What the skill is kept as having come from. */
+  origin: string
+  files: SkillFiles
+  text: string
+  info: ImportedSkillFields
+  copy: CopiedSkill | null
+}
 
 export class MarketSkillsService {
   private kept: SkillsCatalogFile | null = null
@@ -671,8 +686,11 @@ export class MarketSkillsService {
   private readonly held = new Set<string>()
   /** By skill, the failed change that could not be undone yet. */
   private readonly unrestored = new Map<string, UnrestoredChange>()
+  /** The archives whose skills are being added, unpacked. */
+  private readonly copies: SkillCopies
 
   constructor(private readonly deps: SkillsDeps) {
+    this.copies = new SkillCopies(path.join(this.root, 'unpacked'), deps.log)
     this.now = deps.now ?? Date.now
     this.rollbackFile = skillRollbacksFile(deps.userDataPath, deps.log)
   }
@@ -1064,11 +1082,41 @@ export class MarketSkillsService {
     throw new HostError('not_found', t('marketSkills.noSuchSkill', { name: params.id }))
   }
 
-  /**
-   * 预检本地文件夹（修复 #4027）：解析 SKILL.md 元数据、文件清单及同名冲突，绝不提前落盘。
-   */
-  async previewLocalSkill(folderInput: string): Promise<LocalSkillPreview> {
-    const folder = await resolveSkillFolder(folderInput)
+  /** Checks a file or folder to add. An archive's skills are previewed and added from a copy. */
+  inspectLocal(target: string): Promise<MarketInspectLocalResult> {
+    if (!this.deps.inspect) throw new HostError('internal', 'Local files cannot be checked')
+    return this.deps.inspect(target, this.copies.keep)
+  }
+
+  /** Removes the copy of an archive a skill's folder is in, when the user adds none of it. */
+  releaseLocal(folder: string): Promise<void> {
+    return this.copies.release(folder)
+  }
+
+  /** The one skill of an archive, checked and unpacked. */
+  private async unpackSkill(archive: string): Promise<string> {
+    const { items } = await this.inspectLocal(archive)
+    const skills = items.filter((item) => item.kind === 'skill')
+    const valid = skills.filter((item) => item.valid)
+    if (valid.length === 1) return valid[0]!.localPath!
+    if (valid.length > 1) {
+      await this.releaseLocal(valid[0]!.localPath!)
+      throw new HostError(
+        'invalid_params',
+        t('marketSkills.manySkills', { url: archive, count: valid.length }),
+      )
+    }
+    throw new HostError(
+      'invalid_params',
+      skills[0]?.problem ??
+        t('marketSkills.folderNoSkillFile', { folder: archive, file: SKILL_FILE }),
+    )
+  }
+
+  /** The skill in a local folder or an unpacked copy, its files read and checked. */
+  private async readLocalSkill(input: string): Promise<LocalSkill> {
+    const copy = this.copies.find(input)
+    const folder = copy?.folder ?? (await resolveSkillFolder(input))
     await ensureSkillRoot(folder)
     const files = await readFolder(folder)
     if (!files.some((file) => file.path === SKILL_FILE)) {
@@ -1078,7 +1126,30 @@ export class MarketSkillsService {
       )
     }
     const text = skillText(files)
-    const info = importedInfo(text, path.basename(folder))
+    const info = importedInfo(text, copy?.name ?? path.basename(folder))
+    return { folder, origin: copy?.from ?? folder, files, text, info, copy }
+  }
+
+  /**
+   * 预检本地文件夹（修复 #4027）：解析 SKILL.md 元数据、文件清单及同名冲突，绝不提前落盘。
+   * An archive is unpacked first; the answer's `path` is then its copy, to install from.
+   */
+  async previewLocalSkill(input: string): Promise<LocalSkillPreview> {
+    const isArchive =
+      input.toLowerCase().endsWith('.zip') &&
+      (await stat(input).catch(() => null))?.isFile() === true
+    if (!isArchive) return this.previewSkill(input)
+    const folder = await this.unpackSkill(input)
+    try {
+      return await this.previewSkill(folder)
+    } catch (error) {
+      await this.releaseLocal(folder)
+      throw error
+    }
+  }
+
+  private async previewSkill(input: string): Promise<LocalSkillPreview> {
+    const { folder, files, text, info, copy } = await this.readLocalSkill(input)
     const license = skillLicense(text, files, null)
     const tools = allowedTools(text)
     const existing = this.deps.settings().find((skill) => skill.name === info.name) ?? null
@@ -1098,6 +1169,7 @@ export class MarketSkillsService {
     }
     return {
       path: folder,
+      ...(copy ? { unpackedFrom: copy.from } : {}),
       name: info.name ?? '',
       ...shownName(info),
       ...(info.name === null ? { needsName: true } : {}),
@@ -1168,17 +1240,8 @@ export class MarketSkillsService {
     },
     save?: SaveSkill,
   ): Promise<ExternalSkillImportResult> {
-    const folder = await resolveSkillFolder(params.path)
-    await ensureSkillRoot(folder)
-    const files = await readFolder(folder)
-    if (!files.some((file) => file.path === SKILL_FILE)) {
-      throw new HostError(
-        'invalid_params',
-        t('marketSkills.folderNoSkillFile', { folder, file: SKILL_FILE }),
-      )
-    }
-    const rawMd = skillText(files)
-    const info = importedInfo(rawMd, path.basename(folder))
+    const local = await this.readLocalSkill(params.path)
+    const { folder, origin, files, text: rawMd, info, copy } = local
     const { newName } = params
     if (newName !== undefined && skillNameProblem(newName) !== null) {
       throw new HostError('invalid_params', t('marketSkills.badName', { name: newName }))
@@ -1218,7 +1281,7 @@ export class MarketSkillsService {
         ...shownName(info),
         description: incoming.description,
         source: 'local',
-        origin: folder,
+        origin,
         version: null,
         agents: params.agents ?? existing.agents,
         on: true,
@@ -1226,6 +1289,7 @@ export class MarketSkillsService {
       await this.keep(existing.id, incoming.name, filesNamed(files, info, incoming.name), {
         save: () => save?.(skill),
       })
+      if (copy) await this.copies.installed(copy)
       return { status: 'imported', replacedId: existing.id, skill }
     }
 
@@ -1243,12 +1307,13 @@ export class MarketSkillsService {
       ...shownName(info),
       description: incoming.description,
       source: 'local',
-      origin: folder,
+      origin,
       version: null,
       agents: params.agents ?? 'all',
       on: true,
     }
     await this.keep(skill.id, targetName, finalFiles, { save: () => save?.(skill) })
+    if (copy) await this.copies.installed(copy)
     return { status: 'imported', skill }
   }
 
@@ -1618,7 +1683,12 @@ export class MarketSkillsService {
   }
 
   async flush(): Promise<void> {
-    await Promise.all([this.deps.file.flush(), this.rollbackFile.flush()])
+    await Promise.all([
+      this.deps.file.flush(),
+      this.rollbackFile.flush(),
+      // Runs only as the host stops, when nobody is left to install from a copy.
+      this.copies.clear(),
+    ])
   }
 
   /** Recent skill updates within `windowMs` whose rollback backup is still on disk. */
@@ -2088,30 +2158,19 @@ export class MarketSkillsService {
     return skill
   }
 
-  private async addFromFolder(folder: string): Promise<MarketSkill> {
-    const info = await stat(folder).catch(() => null)
-    if (!info?.isDirectory()) {
-      throw new HostError('not_found', t('marketSkills.notFolder', { folder }))
-    }
-    await ensureSkillRoot(folder)
-    const files = await readFolder(folder)
-    if (!files.some((file) => file.path === SKILL_FILE)) {
-      throw new HostError(
-        'invalid_params',
-        t('marketSkills.folderNoSkillFile', { folder, file: SKILL_FILE }),
-      )
-    }
-    const skill = importedInfo(skillText(files), path.basename(folder))
-    const name = skill.name ?? needsName(skill)
+  private async addFromFolder(input: string): Promise<MarketSkill> {
+    const { origin, files, info, copy } = await this.readLocalSkill(input)
+    const name = info.name ?? needsName(info)
     const id = `local:${randomUUID()}`
-    await this.keep(id, name, filesNamed(files, skill, name))
+    await this.keep(id, name, filesNamed(files, info, name))
+    if (copy) await this.copies.installed(copy)
     return {
       id,
       name,
-      ...shownName(skill),
-      description: skill.description,
+      ...shownName(info),
+      description: info.description,
       source: 'local',
-      origin: folder,
+      origin,
       version: null,
       agents: 'all',
       on: true,

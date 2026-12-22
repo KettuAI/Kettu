@@ -2018,6 +2018,7 @@ export class AgentHost {
       builtinSkills: () => this.marketSkills.builtinSkills().skills,
       disabledBuiltinSkills: () => this.settings.marketplace.disabledBuiltinSkills ?? [],
       previewLocalSkill: (folder) => this.marketSkills.previewLocalSkill(folder),
+      releaseLocalSkill: (folder) => this.marketSkills.releaseLocal(folder),
       addSkill: (source) => this.marketSkills.add(source),
       putSkills: async (skills) => {
         await this.settingsCall({
@@ -2437,6 +2438,7 @@ export class AgentHost {
         return result.state === 'listed' ? result.listing.version : null
       },
       ownSkills: () => this.artifactService.guideFlags,
+      inspect: (target, keep) => inspectLocalPath(target, options.appVersion, keep),
       kettuOn: (agentId) => !this.settings.mcp.kettu.off.includes(agentId),
       fetch: net,
     })
@@ -11011,8 +11013,8 @@ export class AgentHost {
         return this.marketTools.checkFolder(folder, draftId ?? null)
       },
       'market.inspectGithub': ({ url }) => inspectGithubToAdd(url, this.options.appVersion),
-      'market.inspectLocal': ({ path: targetPath }) =>
-        inspectLocalPath(targetPath, this.options.appVersion),
+      'market.inspectLocal': ({ path: target }) => this.marketSkills.inspectLocal(target),
+      'market.releaseLocal': ({ path: folder }) => this.marketSkills.releaseLocal(folder),
       'market.installGithubTheme': async ({ url, use }) => {
         const { files, github } = await extractGithubThemeFiles(url)
         const res = await this.themeCall({
