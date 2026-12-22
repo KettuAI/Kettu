@@ -938,6 +938,7 @@ describe('AgentOptionsStore.reorderPinned (#9499)', () => {
     store.reorderPinned('antigravity', ['a'])
     expect(store.get('antigravity')).toBeNull()
 
+    store.started('antigravity', [AGY_MODEL_OPTION], '/repo')
     store.setPinned('antigravity', ['a', 'hidden', 'b', 'c'])
     store.reorderPinned('antigravity', ['b', 'c', 'a'])
     expect(store.get('antigravity')?.pinned).toEqual(['b', 'hidden', 'c', 'a'])
