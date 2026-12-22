@@ -183,14 +183,24 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
     try {
       const list = await hostAt(hostId, 'tasks.list', undefined)
       if (pending.closed) return
+      const listed = new Set(list.map((summary) => summary.id))
+      const current = get()
+      const missing = Object.keys(current.hosts).filter(
+        (id) =>
+          current.hosts[id] === hostId && !listed.has(id) && !arrivedSince(current, pending, id),
+      )
+      // Deleted on the host: a request still in flight must not bring one back.
+      for (const other of pendingRequests) {
+        if (other.hostId === hostId) for (const id of missing) other.removed.add(id)
+      }
       set((state) => {
         const summaries = { ...state.summaries }
+        const views = { ...state.views }
         const hosts = { ...state.hosts }
-        for (const [id, on] of Object.entries(hosts)) {
-          if (on === hostId && !arrivedSince(state, pending, id)) {
-            delete summaries[id]
-            delete hosts[id]
-          }
+        for (const id of missing) {
+          delete summaries[id]
+          delete views[id]
+          delete hosts[id]
         }
         for (const summary of list) {
           if (pending.removed.has(summary.id)) continue
@@ -201,9 +211,10 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
           learnTaskHost(summary.id, hostId)
         }
         return hostId === null
-          ? { summaries, hosts, loaded: true, error: null }
+          ? { summaries, views, hosts, loaded: true, error: null }
           : {
               summaries,
+              views,
               hosts,
               remoteSettled: state.remoteSettled[hostId]
                 ? state.remoteSettled
