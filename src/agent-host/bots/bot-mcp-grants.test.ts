@@ -19,7 +19,8 @@ import { SESSION_TIMINGS, type SessionEvents } from '../sessions/deps'
 import { returnedFile, sessionsFile } from '../storage'
 import { QuietBotManager } from '../testing/bot-manager'
 import { tempFolder } from '../testing/temp'
-import type { BotManager, BotManagerDeps, BotSessionBridge } from './manager'
+import type { BotManager } from './manager'
+import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import {
   BotTools,
   REGISTER_PROJECT,

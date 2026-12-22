@@ -14,7 +14,8 @@ import { parseOpenCodeMessages } from './model-requests/opencode'
 import { parsePiTranscript } from './model-requests/pi'
 import type { RequestsTarget } from './model-requests/reader'
 import { tempFolder } from './testing/temp'
-import { createValidators, promptContent } from './validate'
+import { createValidators } from './validate'
+import { promptContent } from './validate/sessions'
 
 const posix = createValidators('darwin')
 const windows = createValidators('win32')

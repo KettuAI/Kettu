@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import type { PlanLimit } from '@shared/agent-host'
 import { isAgentId, sortAgentIds, type AgentId } from '@shared/agents'
 import type { AgentLimitWindow, AgentLimitWindows } from '@shared/host-dispatch'
-import type { CachedAgentUsageSnapshot } from '../agents'
+import type { CachedAgentUsageSnapshot } from '../agent-manager/deps'
 import type { PluginApiCall } from './call'
 
 /** Dependencies injected by AgentHost to serve cached subscription quota snapshots to plugins. */

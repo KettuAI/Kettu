@@ -20,7 +20,8 @@ import {
   inspectThreadWorkActivity,
   type BotWorkActivitySnapshot,
 } from '../sessions/thread-activity'
-import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
+import { BotManager } from './manager'
+import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 
 function makeHostSettings(): HostSettings {
   return {

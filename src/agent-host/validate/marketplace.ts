@@ -1,0 +1,572 @@
+// Checks the parameters of the Marketplace, MCP and plugin calls.
+
+import type { McpImportChoice } from '@shared/mcp-discovery'
+import type { HostParams } from '@shared/agent-host'
+import { catalogSkillId, type SkillSource } from '@shared/marketplace'
+import {
+  HANDLE,
+  CATEGORY_SLUG,
+  LISTING_ABOUT_CHARS,
+  LISTING_DESCRIPTION_CHARS,
+  LISTING_ID,
+  DRAFT_ABOUT_CHARS,
+  LICENSE_ID,
+  LISTING_CATEGORIES_MAX,
+  LISTING_EXAMPLES_MAX,
+  LISTING_SCREENSHOTS,
+  LISTING_LOCALES_MAX,
+  LOCALE_CODE,
+  LISTING_LINE_CHARS,
+  LISTING_NAME_CHARS,
+  VERSION,
+  lineLength,
+  type ListingChange,
+  type ListingLocales,
+  type ListingTextWrite,
+  type ListingVisibility,
+  type PublishListingText,
+} from '@shared/market-publish'
+import type { Platform } from '@shared/platform'
+import { isAgentId } from '@shared/thread'
+import { invalidParams } from '../errors'
+import { PLUGIN_ID, PLUGIN_SETTING_KEY, PLUGIN_TOKEN, type PluginSource } from '@shared/plugins'
+import {
+  PLUGIN_CHANNEL_ID,
+  PLUGIN_NOTICE_KINDS,
+  isPluginNoticeKind,
+  type PluginNoticeKind,
+} from '@shared/plugin-channels'
+import {
+  PLUGIN_ACTION_ID,
+  PLUGIN_VIEW_ID,
+  PLUGIN_VIEW_LIMITS,
+  type PluginFormValues,
+  type PluginViewParams,
+} from '@shared/plugin-views'
+import { PLUGIN_REF_ID } from '@shared/plugin-refs'
+import {
+  parseFormValues,
+  parseParams as parseViewParams,
+  ViewDataError,
+} from '../plugin-runtime/view-data'
+import {
+  fields,
+  optionalFlag,
+  string,
+  ID_CHARS,
+  agentId,
+  type Fields,
+  time,
+  optionalString,
+  URL_CHARS,
+  absolutePath,
+} from './fields'
+
+/** Params that hold at most a `refresh` flag, which skips a cache. */
+export function marketRead(params: unknown): { refresh?: boolean; cached?: boolean } {
+  const o = params === undefined || params === null ? {} : fields(params)
+  const refresh = optionalFlag(o, 'refresh')
+  const cached = optionalFlag(o, 'cached')
+  return {
+    ...(refresh === undefined ? {} : { refresh }),
+    ...(cached === undefined ? {} : { cached }),
+  }
+}
+
+/** A server Kettu keeps: a registry name, `manual:` and a UUID, or `kettu:` and a listing id. */
+export function mcpChoices(params: unknown): { choices: McpImportChoice[] } {
+  const { choices } = fields(params)
+  if (!Array.isArray(choices) || choices.length === 0 || choices.length > 100) {
+    throw invalidParams('Choose between 1 and 100 MCP servers.')
+  }
+  return {
+    choices: choices.map((value: unknown) => {
+      const row = fields(value)
+      const id = string(row, 'id', ID_CHARS)
+      const name = string(row, 'name', 48)
+      const sourceId = row.sourceId === undefined ? undefined : string(row, 'sourceId', 64)
+      const another = optionalFlag(row, 'another')
+      const { agents } = row
+      if (agents !== 'all' && (!Array.isArray(agents) || agents.length > 250)) {
+        throw invalidParams('Pick all agents or a list of agents.')
+      }
+      return {
+        id,
+        name,
+        sourceId,
+        another,
+        agents:
+          agents === 'all' ? agents : agents.map((agent: unknown) => agentId({ agentId: agent })),
+      }
+    }),
+  }
+}
+
+/** A library server's id of any source; the host looks it up among those it keeps. */
+export function libraryServerId(o: Fields): string {
+  return string(o, 'serverId', ID_CHARS)
+}
+
+/** Which of a server's calls to read: metadata only, so nothing here reaches a server. */
+export function mcpCallQuery(params: unknown): import('@shared/mcp-insight').McpCallQuery {
+  const o = fields(params)
+  const query: import('@shared/mcp-insight').McpCallQuery = { serverId: libraryServerId(o) }
+  const failed = optionalFlag(o, 'failed')
+  if (failed !== undefined) query.failed = failed
+  if (o.since !== undefined) query.since = time(o, 'since')
+  if (o.before !== undefined) query.before = time(o, 'before')
+  const text = optionalString(o, 'query', 200)
+  if (text !== undefined) query.query = text
+  if (o.limit !== undefined) {
+    const limit = o.limit
+    if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 500) {
+      throw invalidParams('limit must be a whole number from 1 to 500')
+    }
+    query.limit = limit
+  }
+  return query
+}
+
+export function marketServerId(o: Fields): string {
+  const id = string(o, 'serverId', ID_CHARS)
+  if (
+    !/^[A-Za-z0-9.-]+\/[A-Za-z0-9._-]+$/.test(id) &&
+    !/^manual:[0-9a-f-]{36}$/.test(id) &&
+    !(id.startsWith('kettu:') && LISTING_ID.test(id.slice('kettu:'.length)))
+  ) {
+    throw invalidParams('serverId is not a server Kettu keeps')
+  }
+  return id
+}
+
+// A token as RFC 9110 defines a field name.
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
+
+const PROBE_HEADERS = 64
+
+const HEADER_VALUE_CHARS = 4_096
+
+/** A URL being added by hand, as the settings would keep it. */
+export function serverUrl(o: Fields): string {
+  const url = string(o, 'url', URL_CHARS)
+  const parsed = URL.parse(url)
+  if (
+    !parsed ||
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    !parsed.hostname ||
+    /\s/.test(url)
+  ) {
+    throw invalidParams('url must be an http or https URL')
+  }
+  return url
+}
+
+/** The headers typed for a server, each named once and on one line, as a request may send them. */
+export function probeHeaders(raw: unknown): { name: string; value: string }[] {
+  if (!Array.isArray(raw) || raw.length > PROBE_HEADERS) {
+    throw invalidParams(`headers must list at most ${PROBE_HEADERS} headers`)
+  }
+  const seen = new Set<string>()
+  return raw.map((entry) => {
+    const o = fields(entry)
+    const name = string(o, 'name', 128)
+    if (!HEADER_NAME.test(name)) throw invalidParams('A header name is not a token')
+    if (seen.has(name.toLowerCase())) throw invalidParams(`The header ${name} is named twice`)
+    seen.add(name.toLowerCase())
+    const { value } = o
+    if (typeof value !== 'string' || value.length > HEADER_VALUE_CHARS || /[\0\r\n]/.test(value)) {
+      throw invalidParams(`The header ${name} must have a value of one line`)
+    }
+    return { name, value }
+  })
+}
+
+/** A listing of the Kettu Marketplace, by its opaque id. */
+export function listingId(o: Fields): string {
+  const id = string(o, 'id', ID_CHARS)
+  if (!LISTING_ID.test(id)) throw invalidParams('id is not a listing of the Kettu Marketplace')
+  return id
+}
+
+export function sourceDraft(params: unknown): { id: string; draft: string } {
+  const o = fields(params)
+  const draft = string(o, 'draft', 64)
+  if (!/^[A-Za-z0-9_-]+$/.test(draft)) throw invalidParams('draft is not a draft id')
+  return { id: listingId(o), draft }
+}
+
+/** Where a skill to add comes from: the catalog, a github.com URL or a folder on the host. */
+export function skillSource(value: unknown, platform: Platform): SkillSource {
+  const o = fields(value)
+  if (o.kind === 'catalog') {
+    const id = string(o, 'id', ID_CHARS)
+    if (!catalogSkillId(id)) throw invalidParams('id is not a skill of the catalog')
+    return { kind: 'catalog', id }
+  }
+  if (o.kind === 'github') {
+    const url = string(o, 'url', URL_CHARS).trim()
+    if (!url.startsWith('https://github.com/') || /\s/.test(url)) {
+      throw invalidParams('url must be a https://github.com/ address')
+    }
+    return { kind: 'github', url }
+  }
+  if (o.kind === 'local') return { kind: 'local', path: absolutePath(o, 'path', platform) }
+  if (o.kind === 'kettu') return { kind: 'kettu', id: listingId(o) }
+  throw invalidParams('source.kind must be catalog, github, local or kettu')
+}
+
+/** Where a plugin comes from: a folder on the host, a github.com URL or a listing. */
+export function pluginSource(value: unknown, platform: Platform): PluginSource {
+  const o = fields(value)
+  if (o.kind === 'local') return { kind: 'local', path: absolutePath(o, 'path', platform) }
+  if (o.kind === 'github') {
+    const url = string(o, 'url', URL_CHARS).trim()
+    if (!url.startsWith('https://github.com/') || /\s/.test(url)) {
+      throw invalidParams('url must be a https://github.com/ address')
+    }
+    return { kind: 'github', url }
+  }
+  if (o.kind === 'kettu') return { kind: 'kettu', id: listingId(o) }
+  throw invalidParams('source.kind must be local, github or kettu')
+}
+
+export function installedPlugin(params: unknown): { pluginId: string } {
+  const id = string(fields(params), 'pluginId', ID_CHARS)
+  if (!PLUGIN_ID.test(id)) throw invalidParams('pluginId is not a plugin')
+  return { pluginId: id }
+}
+
+/** The plugin and view a request names, and the parameters the view is opened with. */
+export function pluginView(params: unknown): { pluginId: string; viewId: string } {
+  const o = fields(params)
+  const { pluginId } = installedPlugin(params)
+  const viewId = string(o, 'viewId', 64)
+  if (!PLUGIN_VIEW_ID.test(viewId)) throw invalidParams('viewId is not a view')
+  return { pluginId, viewId }
+}
+
+export function pluginActionRun(params: unknown): HostParams<'plugins.actionRun'> {
+  const o = fields(params)
+  const { pluginId } = installedPlugin(params)
+  const actionId = string(o, 'actionId', 64)
+  if (!PLUGIN_ACTION_ID.test(actionId)) throw invalidParams('actionId is not an id')
+  return { pluginId, actionId }
+}
+
+export function viewParams(params: unknown): PluginViewParams {
+  try {
+    return parseViewParams(fields(params).params, 'params')
+  } catch (error) {
+    if (error instanceof ViewDataError) throw invalidParams(error.message)
+    throw error
+  }
+}
+
+export function refId(o: Fields, key: string): string {
+  const value = string(o, key, 64)
+  if (!PLUGIN_REF_ID.test(value)) throw invalidParams(`${key} is not an id`)
+  return value
+}
+
+export function pluginViewAction(params: unknown): HostParams<'plugins.viewAction'> {
+  const o = fields(params)
+  const action = string(o, 'action', 64)
+  if (!PLUGIN_ACTION_ID.test(action)) throw invalidParams('action is not an id')
+  const row = optionalString(o, 'row', PLUGIN_VIEW_LIMITS.rowId)
+  let values: PluginFormValues | undefined
+  if (o.values !== undefined) {
+    try {
+      values = parseFormValues(o.values, 'values')
+    } catch (error) {
+      if (error instanceof ViewDataError) throw invalidParams(error.message)
+      throw error
+    }
+  }
+  return {
+    ...pluginView(params),
+    params: viewParams(params),
+    action,
+    ...(row === undefined ? {} : { row }),
+    ...(values === undefined ? {} : { values }),
+  }
+}
+
+export function pluginSettingKey(o: Fields): string {
+  const key = string(o, 'key', 64)
+  if (!PLUGIN_SETTING_KEY.test(key)) throw invalidParams('key is not a setting key')
+  return key
+}
+
+export function pluginChannelKinds(params: unknown): HostParams<'plugins.setChannelKinds'> {
+  const o = fields(params)
+  const channel = string(o, 'channel', 64)
+  if (!PLUGIN_CHANNEL_ID.test(channel)) throw invalidParams('channel is not a channel id')
+  const { kinds } = o
+  if (!Array.isArray(kinds) || kinds.length > PLUGIN_NOTICE_KINDS.length) {
+    throw invalidParams('kinds must be a list of notice kinds')
+  }
+  for (const kind of kinds as unknown[]) {
+    if (!isPluginNoticeKind(kind)) {
+      throw invalidParams(`kinds takes only ${PLUGIN_NOTICE_KINDS.join(', ')}`)
+    }
+  }
+  return { ...installedPlugin(params), channel, kinds: kinds as PluginNoticeKind[] }
+}
+
+/** The agents a plugin's tools go to: "all", or a list of agent ids. */
+export function pluginToolAgents(params: unknown): HostParams<'plugins.setToolAgents'> {
+  const { agents } = fields(params)
+  if (agents === 'all') return { ...installedPlugin(params), agents }
+  if (!Array.isArray(agents) || agents.length > 64 || !agents.every(isAgentId)) {
+    throw invalidParams('agents must be "all" or a list of agents')
+  }
+  return { ...installedPlugin(params), agents: [...new Set(agents)] }
+}
+
+export function pluginToken(params: unknown): { token: string } {
+  const token = string(fields(params), 'token', ID_CHARS)
+  if (!PLUGIN_TOKEN.test(token)) throw invalidParams('token must name an inspected plugin')
+  return { token }
+}
+
+export function listingVersion(o: Fields): string {
+  const version = string(o, 'version', 64)
+  if (!VERSION.test(version)) throw invalidParams('version is not a version such as 1.2.0')
+  return version
+}
+
+/** One language's text a publisher writes to their listing: only the parts given, each checked. */
+export function listingTextWrite(value: unknown): ListingTextWrite {
+  const o = fields(value)
+  const text: ListingTextWrite = {}
+  const name = optionalString(o, 'name', LISTING_NAME_CHARS)
+  if (name !== undefined) text.name = name
+  const description = optionalString(o, 'description', LISTING_DESCRIPTION_CHARS)
+  if (description !== undefined) text.description = description
+  if (o.readme === null) text.readme = null
+  else {
+    const readme = optionalString(o, 'readme', DRAFT_ABOUT_CHARS)
+    if (readme !== undefined) text.readme = readme
+  }
+  if (o.examples === null) text.examples = null
+  else if (o.examples !== undefined) {
+    if (
+      !Array.isArray(o.examples) ||
+      o.examples.length > 6 ||
+      !o.examples.every((item) => typeof item === 'string' && item.length <= 240)
+    ) {
+      throw invalidParams('examples must be at most 6 short lines')
+    }
+    text.examples = o.examples as string[]
+  }
+  if (o.confirm !== undefined) {
+    if (o.confirm !== true) throw invalidParams('confirm must be true when given')
+    text.confirm = true
+  }
+  if (Object.keys(text).length === 0) throw invalidParams('text must change something')
+  return text
+}
+
+export function publisherHandle(o: Fields, key: string): string | undefined {
+  const handle = optionalString(o, key, 32)
+  if (handle !== undefined && !HANDLE.test(handle)) {
+    throw invalidParams(`${key} must be lowercase letters, digits and hyphens`)
+  }
+  return handle
+}
+
+/** One line of a listing, such as its name: not empty, without a line break. */
+function listingLine(o: Fields, key: string, max: number): string | undefined {
+  const value = optionalString(o, key, max)
+  if (value !== undefined && (value.trim() === '' || /[\r\n]/.test(value))) {
+    throw invalidParams(`${key} must be one line of text`)
+  }
+  return value
+}
+
+/** A listing's name and one line in other languages, each that fits as the original's must. */
+function listingLocales(value: unknown, key: string): ListingLocales {
+  const o = fields(value)
+  const entries = Object.entries(o)
+  if (entries.length > LISTING_LOCALES_MAX) {
+    throw invalidParams(`${key} may name at most ${LISTING_LOCALES_MAX} languages`)
+  }
+  const out: ListingLocales = {}
+  for (const [code, raw] of entries) {
+    if (!LOCALE_CODE.test(code)) throw invalidParams(`${key} names a language code that is not one`)
+    const text = fields(raw)
+    const name = listingLine(text, 'name', LISTING_NAME_CHARS)
+    const description = listingLine(text, 'description', LISTING_DESCRIPTION_CHARS)
+    if (description !== undefined && lineLength(description.trim()) > LISTING_LINE_CHARS) {
+      throw invalidParams(
+        `${key}.${code}.description must be at most ${LISTING_LINE_CHARS} characters`,
+      )
+    }
+    if (name === undefined && description === undefined) continue
+    out[code] = {
+      ...(name !== undefined ? { name: name.trim() } : {}),
+      ...(description !== undefined ? { description: description.trim() } : {}),
+    }
+  }
+  return out
+}
+
+function listingCategory(o: Fields, key: string): string | undefined {
+  const value = optionalString(o, key, 40)
+  if (value !== undefined && !CATEGORY_SLUG.test(value)) {
+    throw invalidParams(`${key} must be lowercase letters, digits and hyphens`)
+  }
+  return value
+}
+
+/** The rest of a listing's text, as a first publish or a change gives it; each part optional. */
+function listingExtras(o: Fields): {
+  categories?: string[]
+  language?: string
+  examples?: string[]
+  homepage?: string | null
+  license?: string | null
+} {
+  const out: ReturnType<typeof listingExtras> = {}
+  if (o.categories !== undefined) {
+    if (
+      !Array.isArray(o.categories) ||
+      o.categories.length > LISTING_CATEGORIES_MAX ||
+      !o.categories.every((item) => typeof item === 'string' && CATEGORY_SLUG.test(item))
+    ) {
+      throw invalidParams(`categories must be at most ${LISTING_CATEGORIES_MAX} category slugs`)
+    }
+    out.categories = o.categories as string[]
+  }
+  if (o.language !== undefined) {
+    if (typeof o.language !== 'string' || !LOCALE_CODE.test(o.language)) {
+      throw invalidParams('language must be a language code')
+    }
+    out.language = o.language
+  }
+  if (o.examples !== undefined) {
+    if (
+      !Array.isArray(o.examples) ||
+      o.examples.length > LISTING_EXAMPLES_MAX ||
+      !o.examples.every(
+        (item) => typeof item === 'string' && item.length <= 240 && !/[\r\n]/.test(item),
+      )
+    ) {
+      throw invalidParams(`examples must be at most ${LISTING_EXAMPLES_MAX} short lines`)
+    }
+    out.examples = o.examples as string[]
+  }
+  if (o.homepage === null) out.homepage = null
+  else if (o.homepage !== undefined) {
+    if (
+      typeof o.homepage !== 'string' ||
+      o.homepage.length > 2048 ||
+      !/^https:\/\/[^\s]+$/.test(o.homepage)
+    ) {
+      throw invalidParams('homepage must be an https address')
+    }
+    out.homepage = o.homepage
+  }
+  if (o.license === null) out.license = null
+  else if (o.license !== undefined) {
+    if (typeof o.license !== 'string' || !LICENSE_ID.test(o.license)) {
+      throw invalidParams('license must be an SPDX identifier such as MIT')
+    }
+    out.license = o.license
+  }
+  return out
+}
+
+/**
+ * The text a first publish lists the item with: a name, a one line that fits, an about, its
+ * category and its text in other languages.
+ */
+export function publishListingText(value: unknown): PublishListingText {
+  const o = fields(value)
+  const name = listingLine(o, 'name', LISTING_NAME_CHARS)
+  const description = listingLine(o, 'description', LISTING_DESCRIPTION_CHARS)
+  if (name !== undefined && lineLength(name.trim()) > LISTING_LINE_CHARS) {
+    throw invalidParams(
+      `listing.name must be at most ${LISTING_LINE_CHARS} characters wide (CJK counts as 2)`,
+    )
+  }
+  if (description !== undefined && lineLength(description.trim()) > LISTING_LINE_CHARS) {
+    throw invalidParams(
+      `listing.description must be at most ${LISTING_LINE_CHARS} characters wide (CJK counts as 2)`,
+    )
+  }
+  const category = listingCategory(o, 'category')
+  const locales = o.locales === undefined ? undefined : listingLocales(o.locales, 'locales')
+  if (
+    o.about !== undefined &&
+    (typeof o.about !== 'string' || o.about.length > LISTING_ABOUT_CHARS)
+  ) {
+    throw invalidParams(
+      `listing.about must be a string of at most ${LISTING_ABOUT_CHARS} characters`,
+    )
+  }
+  return {
+    ...(name !== undefined ? { name: name.trim() } : {}),
+    ...(description !== undefined ? { description: description.trim() } : {}),
+    ...(o.about !== undefined ? { about: o.about as string } : {}),
+    ...(category !== undefined ? { category } : {}),
+    ...(locales !== undefined ? { locales } : {}),
+    ...withoutNull(listingExtras(o)),
+  }
+}
+
+/** A first publish's extras, which leave a part out rather than clear it. */
+function withoutNull<T extends object>(value: T): { [K in keyof T]: Exclude<T[K], null> } {
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== null)) as {
+    [K in keyof T]: Exclude<T[K], null>
+  }
+}
+
+function screenshotHashes(value: unknown): string[] {
+  if (
+    !Array.isArray(value) ||
+    value.length > LISTING_SCREENSHOTS.max ||
+    !value.every((item) => typeof item === 'string' && /^[0-9a-f]{64}$/.test(item))
+  ) {
+    throw invalidParams(`screenshots must be at most ${LISTING_SCREENSHOTS.max} SHA-256 hashes`)
+  }
+  return value as string[]
+}
+
+const LISTING_VISIBILITIES: readonly unknown[] = ['public', 'link', 'private', 'unlisted']
+
+export function listingChange(value: unknown): ListingChange {
+  const o = fields(value)
+  const name = listingLine(o, 'name', LISTING_NAME_CHARS)
+  const description = listingLine(o, 'description', LISTING_DESCRIPTION_CHARS)
+  // A line already listed may be longer, but one that is changed has to fit.
+  if (description !== undefined && lineLength(description.trim()) > LISTING_LINE_CHARS) {
+    throw invalidParams(
+      `description must be at most ${LISTING_LINE_CHARS} characters wide (CJK counts as 2)`,
+    )
+  }
+  if (
+    o.about !== undefined &&
+    (typeof o.about !== 'string' || o.about.length > LISTING_ABOUT_CHARS)
+  ) {
+    throw invalidParams(`about must be a string of at most ${LISTING_ABOUT_CHARS} characters`)
+  }
+  if (o.visibility !== undefined && !LISTING_VISIBILITIES.includes(o.visibility)) {
+    throw invalidParams('visibility must be public, link, private or unlisted')
+  }
+  const category = o.category === null ? null : listingCategory(o, 'category')
+  const locales =
+    o.locales === undefined || o.locales === null ? o.locales : listingLocales(o.locales, 'locales')
+  const change: ListingChange = {
+    ...(name !== undefined ? { name } : {}),
+    ...(description !== undefined ? { description } : {}),
+    ...(o.about !== undefined ? { about: o.about as string } : {}),
+    ...(o.visibility !== undefined ? { visibility: o.visibility as ListingVisibility } : {}),
+    ...(category !== undefined ? { category } : {}),
+    ...(locales !== undefined ? { locales } : {}),
+    ...listingExtras(o),
+    ...(o.screenshots !== undefined ? { screenshots: screenshotHashes(o.screenshots) } : {}),
+  }
+  if (Object.keys(change).length === 0) throw invalidParams('change names nothing to change')
+  return change
+}
