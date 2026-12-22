@@ -2969,6 +2969,9 @@ export interface HostContract {
       from?: FromSession
       // 跨主机派生来源标识，用于在目标机限制最大跳数为 1，避免跨机环路套娃。
       remoteStartedBy?: RemoteStarterRef
+      // Optional client-generated id of the start; a retry with the same one gets the session an
+      // earlier request made or is making, as when its answer was lost, instead of a second one.
+      requestId?: string
     }
     result: SessionSummary
   }

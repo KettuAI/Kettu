@@ -1116,6 +1116,9 @@ const WHOLE_HOLD_MS = 10 * 60_000
 const QUEUE_REQUEST_DEDUPE_TTL_MS = 10 * 60_000
 const QUEUE_REQUEST_DEDUPE_MAX = 512
 
+/** How many created sessions are kept by their `sessions.create` requestId for a late retry. */
+const CREATE_REQUEST_DEDUPE_MAX = 512
+
 /**
  * Sentinel `PendingCarry.entryId` used when a same-agent session lost its backing transcript and
  * was renewed automatically; carries all entries before the next prompt without a takeover card.
@@ -3861,6 +3864,9 @@ export class SessionManager {
   private readonly commandProbes = new Map<string, Promise<SlashCommand[]>>()
   /** In-flight remote Bot work session creates deduplicated by `(homeHostId, botId, requestId)`. */
   private readonly inFlightBotWorkCreates = new Map<string, Promise<SessionSummary>>()
+  /** In-flight `sessions.create` calls, and the ids of the sessions made, by requestId. */
+  private readonly createRequestsInFlight = new Map<string, Promise<SessionSummary>>()
+  private readonly createRequestsCompleted = new Map<string, string>()
   /** Monotonic per-host turn sequence for unique `Turn.turnId` generation. */
   private turnSeq = 0
   /** 按 parentId 维护的增量反向索引，将 children()/descendants() 从 O(N) 全表扫描降为 O(子节点数)。 */
@@ -20587,9 +20593,30 @@ export class SessionManager {
        * ceiling of a detached top-level session without persisting `startedBy`.
        */
       modeStarterId?: string
+      /** The client's id of this start: a retry with it gets the same session. */
+      requestId?: string
     },
     portId?: string,
   ): Promise<SessionSummary> {
+    const { requestId } = params
+    if (requestId !== undefined) {
+      const made = this.createRequestsCompleted.get(requestId)
+      if (made !== undefined && this.records.has(made)) return this.summary(made)
+      const inFlight = this.createRequestsInFlight.get(requestId)
+      if (inFlight) return inFlight
+      const run = this.createInner(params, portId)
+        .then((summary) => {
+          this.createRequestsCompleted.set(requestId, summary.id)
+          if (this.createRequestsCompleted.size > CREATE_REQUEST_DEDUPE_MAX) {
+            const [oldest] = this.createRequestsCompleted.keys()
+            if (oldest !== undefined) this.createRequestsCompleted.delete(oldest)
+          }
+          return summary
+        })
+        .finally(() => this.createRequestsInFlight.delete(requestId))
+      this.createRequestsInFlight.set(requestId, run)
+      return run
+    }
     const botCreateKey =
       params.bot?.role === 'work' && params.bot.requestId
         ? `${params.bot.homeHostId ?? ''}\0${params.bot.botId}\0${params.bot.requestId}`

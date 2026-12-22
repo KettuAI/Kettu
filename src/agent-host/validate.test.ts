@@ -3868,6 +3868,14 @@ describe('worktree requests', () => {
       sessionId: 's',
       content,
     })
+    const start = { agentId: 'codex', projectPath: null }
+    expect(posix['sessions.create']({ ...start, requestId: 'm-1' })).toEqual({
+      ...start,
+      requestId: 'm-1',
+    })
+    for (const requestId of ['', '   ', 42]) {
+      rejects(() => posix['sessions.create']({ ...start, requestId }))
+    }
     expect(posix['sessions.queue']({ sessionId: 's', content, requestId: 'op-1' })).toEqual({
       sessionId: 's',
       content,
