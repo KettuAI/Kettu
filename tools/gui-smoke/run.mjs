@@ -69,7 +69,10 @@ const data = join(root, 'data')
 mkdirSync(home, { recursive: true })
 mkdirSync(data, { recursive: true })
 // The first run's walk needs onboarding on, and a fixed language and sidebar make each run
-// deterministic whatever the machine's own settings are. Every other setting keeps its default.
+// deterministic whatever the machine's own settings are. Updates are off: a build older than the
+// latest release would otherwise download it and, on quit, have Squirrel.Mac replace the app under
+// test through a launchd job that this HOME does not contain and that outlives the run. Every other
+// setting keeps its default.
 writeFileSync(
   join(data, 'settings.json'),
   JSON.stringify({
@@ -77,6 +80,7 @@ writeFileSync(
     general: { language: locale },
     appearance: { sidebarStyle: sidebar },
     onboarding: { done: false, step: 'welcome' },
+    updates: { automatic: 'off' },
   }),
 )
 
