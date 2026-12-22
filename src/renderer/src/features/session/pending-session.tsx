@@ -37,6 +37,7 @@ import {
   ThreadSkeleton,
 } from './session-states'
 import { SignIn } from './sign-in'
+import { useStartAccessFix } from './use-start-access-fix'
 
 /** A session being created: the agent starts, asks you to sign in, or fails. */
 export function PendingSessionView({ pending }: { pending: PendingSession }) {
@@ -62,6 +63,7 @@ export function PendingSessionView({ pending }: { pending: PendingSession }) {
   const composerGutterRef = useRef<HTMLDivElement>(null)
   const error = pending.error
   const missing = useMissingCopy(pending.agentId, hostId)
+  const accessFix = useStartAccessFix(error?.message ?? null, hostId)
   const panel =
     pending.projectPath !== null
       ? newSessionPanel(pending.projectPath)
@@ -105,9 +107,14 @@ export function PendingSessionView({ pending }: { pending: PendingSession }) {
           <FailedState
             title={t('pending.couldntStart', { agent: name })}
             message={error.message}
+            note={accessFix?.note}
             onRetry={retry}
             action={
-              missing ? (
+              accessFix ? (
+                <Button size="compact" onClick={accessFix.run}>
+                  {accessFix.label}
+                </Button>
+              ) : missing ? (
                 <InstallCopyButton missing={missing} />
               ) : (
                 fromHarness && <HarnessPageButton status={fromHarness} hostId={hostId} />
