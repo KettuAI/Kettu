@@ -6,7 +6,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeRelays } from '@shared/remote/fake-relay'
 import type { HostAdminEvent } from '@shared/remote/host-admin'
 import type { HostConnection } from '@shared/remote/hosts'
@@ -33,8 +33,39 @@ const LAN: DirectAddress = { host: '192.168.1.8', port: 47821 }
 const log = (): void => {}
 const cleanups: (() => Promise<void> | void)[] = []
 
+// The links go by measured round trips and by silences, so on a busy machine real time would make a
+// fast route look slow and a live connection silent. The clock here is fake and moves on by itself,
+// 1 ms at a time and no faster than real time, once the work under way had its turn: what a test
+// makes late is all the lateness the links see. `expect.poll` still waits in real time.
+const realTimeout = globalThis.setTimeout
+let stopClock = async (): Promise<void> => {}
+
+beforeEach(() => {
+  vi.useFakeTimers({
+    toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+  })
+  let running = true
+  const ticking = (async () => {
+    while (running) {
+      await new Promise<void>((resolve) => realTimeout(resolve, 1))
+      // The channels' encryption runs on the thread pool in turn, so this ends after what they began.
+      await crypto.subtle.digest('SHA-256', new Uint8Array(1))
+      await vi.advanceTimersByTimeAsync(1)
+    }
+  })()
+  stopClock = async () => {
+    running = false
+    await ticking
+    vi.useRealTimers()
+  }
+})
+
 afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+  try {
+    for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+  } finally {
+    await stopClock()
+  }
 })
 
 function tempDir(): string {
@@ -692,12 +723,14 @@ describe("the web client's link moving between relay regions", () => {
           return deviceEnd
         },
       })
+      let on: string | null = null
       const link = new HostLink({
         dial: route('slow').dial,
         routes: () => [route('slow'), route('fast')],
         hostKey: hostKey.publicKey,
         key: browserKey,
         hello: hello({ kind: 'web', version: '1.0.0', platform: 'Chrome' }),
+        onRoute: (current) => (on = current?.key ?? null),
       })
       cleanups.push(() => link.stop())
       const states: LinkState['kind'][] = []
@@ -720,14 +753,17 @@ describe("the web client's link moving between relay regions", () => {
       // The fast region comes up and the network changed: the link moves there.
       fastUp = true
       link.wake()
-      await expect.poll(() => dials.fast, { timeout: 15_000 }).toBe(1)
+      // Its dial only times the route; the session is on it once the host welcomed it there.
+      await expect.poll(() => on, { timeout: 15_000 }).toBe('relay fast')
+      expect(dials).toEqual({ slow: 1, fast: 1 })
       const moved = sent
       await expect.poll(() => events.length, { timeout: 15_000 }).toBeGreaterThan(moved + 5)
 
       // It drains: the link moves back to the slow one instead of leaving and reconnecting.
       let left = false
       link.drained('relay fast', () => (left = true))
-      await expect.poll(() => dials.slow, { timeout: 15_000 }).toBe(2)
+      await expect.poll(() => on, { timeout: 15_000 }).toBe('relay slow')
+      expect(dials).toEqual({ slow: 2, fast: 1 })
       const back = sent
       await expect.poll(() => events.length, { timeout: 15_000 }).toBeGreaterThan(back + 5)
 
