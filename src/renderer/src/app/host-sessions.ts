@@ -17,6 +17,7 @@ import {
   hostAt,
   learnSessionHosts,
   qualifySessionBot,
+  qualifySessionRoutine,
 } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { readJson, removeKey, writeRaw } from '@renderer/lib/storage'
@@ -604,7 +605,10 @@ export function initHostSessions(handlers: HostSessionHandlers): void {
   for (const [hostId, lists] of Object.entries(kept)) {
     if (!Array.isArray(lists?.sessions) || !Array.isArray(lists.projects)) continue
     cachedHostIds.add(hostId)
-    for (const summary of lists.sessions) qualifySessionBot(hostId, summary)
+    for (const summary of lists.sessions) {
+      qualifySessionBot(hostId, summary)
+      qualifySessionRoutine(hostId, summary)
+    }
     learnSessionHosts(
       hostId,
       lists.sessions.map((summary) => summary.id),

@@ -43,12 +43,13 @@ import {
   type SettledMarkdownSlice,
 } from '@shared/thought-disclosure'
 import { Kbd } from '@renderer/components/ui/kbd'
-import { AgentFileLink, FileLink } from '@renderer/features/files/file-link'
+import { AgentFileLink, FileLink, OutsideFileLink } from '@renderer/features/files/file-link'
 import {
   PreviewFileContext,
   ProjectPathContext,
   useAgentFileRef,
   useFileRef,
+  useOutsideFile,
 } from '@renderer/features/files/file-refs'
 import { PreviewImage } from '@renderer/features/files/preview-image'
 import { useProjectRepository } from '@renderer/features/git/gh-reference-data'
@@ -186,6 +187,7 @@ export function Link(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
   const href = local ?? raw
   const file = useFileRef(href, true)
   const own = useAgentFileRef(local)
+  const outside = useOutsideFile(file || own ? null : local, true)
   const labelText = textOf(props.children)
   if (file) {
     const customLabel = shouldPreserveFileLinkLabel(labelText, {
@@ -204,6 +206,15 @@ export function Link(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
       <InsideLink value>{props.children}</InsideLink>
     ) : undefined
     return <AgentFileLink file={own} label={customLabel} {...gap} />
+  }
+  if (outside) {
+    const customLabel = shouldPreserveFileLinkLabel(labelText, {
+      path: outside.path,
+      rawHref: href,
+    }) ? (
+      <InsideLink value>{props.children}</InsideLink>
+    ) : undefined
+    return <OutsideFileLink file={outside} label={customLabel} {...gap} />
   }
   // Any other local path has nowhere to go, and main opens nothing but web links.
   if (local !== null) {
@@ -316,6 +327,9 @@ function MarkdownImage(props: ComponentProps<'img'> & ExtraProps) {
   return <span title={src}>{props.alt}</span>
 }
 
+// An explicit path on one line, the only inline code with spaces that can name a file.
+const SPACED_PATH = /^(?:\/|~[\\/]|[a-z]:[\\/]|file:)[^\r\n]*$/i
+
 function canBeInlineCodeRef(text: string): boolean {
   const trimmed = text.trim()
   if (
@@ -326,12 +340,14 @@ function canBeInlineCodeRef(text: string): boolean {
   ) {
     return false
   }
-  return !/\s/.test(trimmed)
+  return !/\s/.test(trimmed) || SPACED_PATH.test(trimmed)
 }
 
 function InlineCodeRef({ raw, className }: { raw: string; className?: string }) {
   const file = useFileRef(raw)
+  const outside = useOutsideFile(file ? null : raw)
   if (file) return <FileLink file={file} />
+  if (outside) return <OutsideFileLink file={outside} />
   const webUrl = parseInlineCodeWebUrl(raw)
   if (webUrl !== null) {
     return (

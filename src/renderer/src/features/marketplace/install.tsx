@@ -1,17 +1,25 @@
 // Install form controls: agent selection cards ("Who can use it") and input labels.
 
-import { useState, type FormEvent } from 'react'
+import { useState, type FormEvent, type ReactNode } from 'react'
+import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { specInputs, type CatalogServer } from '@shared/marketplace'
+import type { CatalogServer } from '@shared/marketplace'
 import {
   describeAgentSelection,
   formatServiceInputLabel,
+  groupMcpInputs,
   isAgentCardPicked,
   toggleAgentCardChoice,
 } from '@shared/marketplace-item'
+import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { TextField } from '@renderer/components/affect/text-field'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@renderer/components/ui/collapsible'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useTextFieldLabels } from '@renderer/lib/text-field-labels'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -100,6 +108,26 @@ export function AgentPicker({
   )
 }
 
+/** The values of a server few people set, folded away under those it needs. */
+export function MoreOptions({
+  defaultOpen = false,
+  children,
+}: {
+  defaultOpen?: boolean
+  children: ReactNode
+}) {
+  const { t } = useTranslation('marketplace')
+  return (
+    <Collapsible className="mx-moreopts" defaultOpen={defaultOpen}>
+      <CollapsibleTrigger className="mx-moreopts__toggle">
+        <Icon icon={ArrowDown01Icon} size={14} />
+        {t('installSheet.moreOptions')}
+      </CollapsibleTrigger>
+      <CollapsibleContent className="mx-moreopts__body">{children}</CollapsibleContent>
+    </Collapsible>
+  )
+}
+
 /** Input label: service-named when given `service`, with a quiet "· optional" marker when optional. */
 export function InputLabel({
   name,
@@ -136,11 +164,11 @@ export function InstallForm({
 }) {
   const { t } = useTranslation('marketplace')
   const fieldLabels = useTextFieldLabels()
-  const inputs = specInputs(server.spec)
+  const { main, more } = groupMcpInputs(server.id, server.spec)
   const [agents, setAgents] = useState<AgentChoice>('all')
   const [values, setValues] = useState<Record<string, string>>({})
   const [submitted, setSubmitted] = useState(false)
-  const missing = inputs.some((input) => input.required && !values[input.name]?.trim())
+  const missing = main.some((input) => input.required && !values[input.name]?.trim())
   const submit = (event: FormEvent) => {
     event.preventDefault()
     setSubmitted(true)
@@ -149,6 +177,44 @@ export function InstallForm({
       Object.entries(values).map(([name, value]) => [name, value.trim()]),
     )
     onDone(agents, trimmed)
+  }
+  const field = (input: (typeof main)[number], autoFocus: boolean) => {
+    const label = formatServiceInputLabel(server.title, input)
+    const hasError = submitted && input.required && !values[input.name]?.trim()
+    return (
+      <TextField
+        key={input.name}
+        size="sm"
+        type={input.secret ? 'password' : 'text'}
+        labels={fieldLabels}
+        autoFocus={autoFocus}
+        autoComplete="off"
+        spellCheck={false}
+        prefix={input.prefix}
+        placeholder={t(
+          input.secret ? 'installSheet.placeholderSecret' : 'installSheet.placeholderValue',
+          { label },
+        )}
+        label={
+          <InputLabel
+            name={input.name}
+            title={input.title}
+            required={input.required}
+            service={server.title}
+            secret={input.secret}
+          />
+        }
+        error={
+          hasError ? t('installSheet.requiredError', { label, service: server.title }) : undefined
+        }
+        hint={
+          input.description ||
+          (input.secret ? t('installSheet.keysGoToKeychain') : t('install.valueHint'))
+        }
+        value={values[input.name] ?? ''}
+        onChange={(event) => setValues((v) => ({ ...v, [input.name]: event.target.value }))}
+      />
+    )
   }
   return (
     <form className="k-mkt-install" onSubmit={submit}>
@@ -159,46 +225,8 @@ export function InstallForm({
         label={t('redesign.install.whoCanUse')}
         showHeader
       />
-      {inputs.map((input, i) => {
-        const label = formatServiceInputLabel(server.title, input)
-        const hasError = submitted && input.required && !values[input.name]?.trim()
-        return (
-          <TextField
-            key={input.name}
-            size="sm"
-            type={input.secret ? 'password' : 'text'}
-            labels={fieldLabels}
-            autoFocus={i === 0}
-            autoComplete="off"
-            spellCheck={false}
-            prefix={input.prefix}
-            placeholder={t(
-              input.secret ? 'installSheet.placeholderSecret' : 'installSheet.placeholderValue',
-              { label },
-            )}
-            label={
-              <InputLabel
-                name={input.name}
-                title={input.title}
-                required={input.required}
-                service={server.title}
-                secret={input.secret}
-              />
-            }
-            error={
-              hasError
-                ? t('installSheet.requiredError', { label, service: server.title })
-                : undefined
-            }
-            hint={
-              input.description ||
-              (input.secret ? t('installSheet.keysGoToKeychain') : t('install.valueHint'))
-            }
-            value={values[input.name] ?? ''}
-            onChange={(event) => setValues((v) => ({ ...v, [input.name]: event.target.value }))}
-          />
-        )
-      })}
+      {main.map((input, i) => field(input, i === 0))}
+      {more.length > 0 && <MoreOptions>{more.map((input) => field(input, false))}</MoreOptions>}
       <Button size="sm" type="submit">
         {t('get.verb.install')}
       </Button>

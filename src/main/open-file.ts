@@ -10,6 +10,7 @@ import type { Platform } from '@shared/platform'
 import { normalizeWindowsUrlPathname } from '@shared/windows-path'
 import { normalizeWslUncPath, stripWindowsExtendedPrefix } from '@shared/wsl-path'
 import type { Env } from '../agent-host/find-command'
+import { statOutsidePath } from '../agent-host/outside-path'
 import { isInside, samePath } from '../agent-host/paths'
 import { isBlockedExecutablePath, isLocalAbsolutePath } from './executable-path'
 import { t } from './i18n'
@@ -244,4 +245,20 @@ export async function showLocalItem(
     throw new Error(t('shell.notFile', { name }))
   }
   showFn(resolved)
+}
+
+/**
+ * Selects a file or folder outside any project in the system file manager. The path comes from a
+ * reply, so it is checked again here. `showItemInFolder` selects the item in its parent folder on
+ * every platform, for folders, app bundles, executables and shortcuts alike; `openPath` would run
+ * or enter them.
+ */
+export async function locateOutsideItem(target: unknown): Promise<void> {
+  if (typeof target !== 'string') throw new Error('A path must be a string')
+  const found = await statOutsidePath(target, process.platform as Platform)
+  if (found === null) {
+    const name = pathApiFor(process.platform as Platform).basename(target) || target
+    throw new Error(t('shell.gone', { name }))
+  }
+  shell.showItemInFolder(found.path)
 }

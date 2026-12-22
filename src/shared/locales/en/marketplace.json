@@ -45,7 +45,9 @@
   "sections": {
     "featured": "Featured",
     "development": "Developer tools",
+    "cloud": "Cloud and monitoring",
     "data": "Data",
+    "search": "Search and web",
     "productivity": "Productivity",
     "design": "Design",
     "other": "More servers",
@@ -98,6 +100,9 @@
   "search": {
     "noneTitle": "Nothing found",
     "none": "Nothing matches “{{query}}”.",
+    "searchedRegistry": "Nothing matches “{{query}}”. Searched the Marketplace and the MCP Registry.",
+    "searchedShort": "Nothing matches “{{query}}”. Searched the Marketplace only. The MCP Registry takes at least 3 characters.",
+    "searchedFailed": "Nothing matches “{{query}}”. Searched the Marketplace only. The MCP Registry did not answer.",
     "noneLoadedYetTitle": "None in loaded results yet",
     "noneLoadedYet": "No {{kind}} matched “{{query}}” in the results loaded so far. Load more to check the rest.",
     "noneLoadedYetAll": "No items matched “{{query}}” in the results loaded so far. Load more to check the rest.",
@@ -432,11 +437,15 @@
     "categoriesLabel": "Filter MCP servers by category",
     "categories": {
       "development": "Development",
+      "cloud": "Cloud and monitoring",
       "design": "Design",
       "data": "Docs and data",
+      "search": "Search and web",
       "productivity": "Productivity",
       "bots": "Bots and alerts"
-    }
+    },
+    "searchRegistry": "Not here? Search every server in the MCP Registry",
+    "searchRegistryAction": "Search"
   },
   "kindIntro": {
     "plugins": "Extensions that add channels, tools, and integrations across all your agents.",
@@ -1174,7 +1183,12 @@
       "hideFile": "Hide file changes",
       "unreadable": "The new version can’t be read. Check for updates again to fetch it.",
       "waitingToast": "{{name}} {{version}} is ready to compare. It runs only after you approve it.",
-      "approvedToast": "Approved the new version of {{name}}"
+      "approvedToast": "Approved the new version of {{name}}",
+      "replacesEdits": "You edited this workflow. Approving replaces your changes.",
+      "mayReplaceEdits": "If you edited this workflow, approving replaces your changes.",
+      "copyKept": "Your version was kept as a copy first.",
+      "undoneToast": "Your version of {{name}} is back",
+      "undoFailed": "Couldn’t undo: {{error}}"
     }
   },
   "community": {
@@ -3592,6 +3606,7 @@
     "kettuKeepsSignIn": "Kettu keeps the sign-in; agents never see the token.",
     "keysGoToKeychain": "Keys go to the Keychain, never to agents.",
     "optionalTag": "optional",
+    "moreOptions": "More options",
     "placeholderSecret": "Paste your {{label}}",
     "placeholderValue": "Enter your {{label}}",
     "requiredError": "Enter {{label}} to install. {{service}} needs it to reach your account.",

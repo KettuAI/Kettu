@@ -102,7 +102,10 @@
     "showAll": "显示全部",
     "showFullDiff": "显示完整差异",
     "mcp": "{{server}}：{{tool}}",
-    "hookFailed": "Hook 失败"
+    "hookFailed": "Hook 失败",
+    "hookName": "{{event}} Hook",
+    "hookNameMatcher": "{{event}} Hook（{{matcher}}）",
+    "hookOrigin": "这个 Hook 来自智能体自己的设置，不是 Kettu 的。"
   },
   "kettuTool": {
     "read_kettu_guide": "读取 Kettu 指南",
@@ -1814,6 +1817,8 @@
       "working": "处理中"
     },
     "modelWait": {
+      "preparing": "正在准备下一步",
+      "silentFor": "已 <time/>没有新输出",
       "retrying": "等待模型响应 · 第 {{attempt}} 次重试",
       "retryingOf": "等待模型响应 · 第 {{attempt}}/{{max}} 次重试",
       "waitedPrefix": "已等待 ",
@@ -3272,7 +3277,12 @@
       "settledAbortedCanary": "试跑后已中止全量执行",
       "settledDenied": "已取消 SSH 命令执行",
       "settledTimeout": "SSH 命令审批已超时",
-      "settledCancelled": "SSH 命令执行已中断"
+      "settledCancelled": "SSH 命令执行已中断",
+      "rowOk_other": "{{count}} 台全部成功",
+      "rowPartial": "成功 {{succeeded}} 台，失败 {{failed}} 台",
+      "rowSkipped": "成功 {{succeeded}} 台，失败 {{failed}} 台，跳过 {{skipped}} 台",
+      "ran_other": "在 {{servers}}上执行了 {{count}} 条 SSH 命令",
+      "servers_other": "{{count}} 台服务器"
     },
     "canary": {
       "cardLabel": "SSH 试跑结果确认",

@@ -40,6 +40,11 @@ export function placeTitle(place: HistoryPlace): string {
       return useRoutinesStore.getState().byId[place.routineId]?.name ?? t('history.places.routines')
     case 'bot':
       return useBotsStore.getState().byId[place.botId]?.name ?? i18n.t('bots:title')
+    case 'bot-settings':
+      return t('history.places.botSettings', {
+        name: useBotsStore.getState().byId[place.botId]?.name ?? i18n.t('bots:title'),
+        page: i18n.t(`bots:manage.pages.${place.page}`),
+      })
     case 'bot-edit':
       return place.botId
         ? (useBotsStore.getState().byId[place.botId]?.name ?? i18n.t('bots:editBot'))
@@ -88,7 +93,9 @@ export function usePlaceTitle(place: HistoryPlace): string {
     place.kind === 'routine' && place.routineId ? s.byId[place.routineId]?.name : null,
   )
   useBotsStore((s) =>
-    place.kind === 'bot' || (place.kind === 'bot-edit' && place.botId)
+    place.kind === 'bot' ||
+    place.kind === 'bot-settings' ||
+    (place.kind === 'bot-edit' && place.botId)
       ? s.byId[place.botId!]?.name
       : null,
   )

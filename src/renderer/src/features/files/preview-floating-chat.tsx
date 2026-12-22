@@ -25,6 +25,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { UserContent } from '@shared/thread'
+import { modelWaitKind } from '@shared/turn-phase'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { eventOriginTarget } from '@renderer/lib/affect-popover'
 import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
@@ -177,7 +178,10 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
   const lastFeedItem = feedItems[feedItems.length - 1]
   const lastAgentLength = lastFeedItem?.kind === 'agent' ? lastFeedItem.markdown.length : 0
 
-  const phaseLabel = t(`session:thread.phase.${phaseInfo.phase}`, { count: phaseInfo.count })
+  const phaseLabel =
+    phaseInfo.phase === 'waiting_model' && modelWaitKind(sessionView?.modelWait) === 'preparing'
+      ? t('session:thread.modelWait.preparing')
+      : t(`session:thread.phase.${phaseInfo.phase}`, { count: phaseInfo.count })
   const dotPhase: RunningPhase =
     phaseInfo.phase === 'approval' ||
     phaseInfo.phase === 'question' ||

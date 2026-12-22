@@ -174,9 +174,25 @@ function MarketplaceShell({
     setFocusSearchOnMount(false)
   }, [])
 
+  const searchFocus = useRef<(() => void) | null>(null)
+  const focusSearch = useCallback(() => searchFocus.current?.(), [])
+  const onFocusSearch = useCallback((focus: () => void) => {
+    searchFocus.current = focus
+    return () => {
+      if (searchFocus.current === focus) searchFocus.current = null
+    }
+  }, [])
+
   const railContextValue = useMemo<MarketRailContextValue>(
-    () => ({ mode: railMode, drawerOpen: effectiveDrawerOpen, openDrawer, closeDrawer }),
-    [railMode, effectiveDrawerOpen, openDrawer, closeDrawer],
+    () => ({
+      mode: railMode,
+      drawerOpen: effectiveDrawerOpen,
+      openDrawer,
+      closeDrawer,
+      focusSearch,
+      onFocusSearch,
+    }),
+    [railMode, effectiveDrawerOpen, openDrawer, closeDrawer, focusSearch, onFocusSearch],
   )
 
   // Hydrate Marketplace stores for online computers so the chosen computer, an item page's

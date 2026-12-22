@@ -6,6 +6,7 @@ import { eventOriginTarget } from '@renderer/lib/affect-popover'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { isMac } from '@renderer/lib/platform'
+import { settleQueuedRequest } from './queue-request'
 
 export const QUEUE_UNDO_WINDOW_MS = 8_000
 const QUEUE_UNDO_SECONDS = QUEUE_UNDO_WINDOW_MS / 1000
@@ -205,14 +206,20 @@ function onToastDismiss(token: number): void {
 
 /**
  * Removes one queued message while holding its content and attachments for an 8-second undo window.
- * Superseding an earlier pending removal commits its attachment cleanup immediately.
+ * Superseding an earlier pending removal commits its attachment cleanup immediately. A message that
+ * already left the queue leaves nothing to undo.
  */
 export async function removeQueuedWithUndo(
   sessionId: string,
   item: QueuedPrompt,
   hostId: string | null,
 ): Promise<void> {
-  await host('sessions.unqueue', { sessionId, itemId: item.id, holdForUndo: true })
+  const removed = await settleQueuedRequest(
+    sessionId,
+    item.id,
+    host('sessions.unqueue', { sessionId, itemId: item.id, holdForUndo: true }),
+  )
+  if (!removed) return
   if (pending && !pending.settled) finalizeEntry(pending)
   const entry: PendingQueueUndo = {
     token: nextToken++,

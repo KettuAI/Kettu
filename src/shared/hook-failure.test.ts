@@ -7,6 +7,7 @@ import {
   formatHookFailureMarkdown,
   formatHookFailureTitle,
   formatRawToolFailureOutput,
+  hookFailureSummary,
   parseHookFailureEntry,
   parseHookFailureTitle,
   summarizeHookCommand,
@@ -169,8 +170,8 @@ describe('parseHookFailureEntry and expandability', () => {
         'Cannot load C:\\Users\\alice\\.claude\\hooks\\check-workflow.ps1 because running scripts is disabled on this system.',
       hasExpandableDetail: true,
     })
-    expect(parsed!.summary).toBe(
-      'PreToolUse · powershell.exe · check-workflow.ps1 · exit 1 · Cannot load C:\\Users\\alice\\.claude\\hooks\\check-workflow.ps1 because running scripts is disabled on this system.',
+    expect(hookFailureSummary(parsed!, 'PreToolUse hook')).toBe(
+      'PreToolUse hook · powershell.exe · check-workflow.ps1 · exit 1 · Cannot load C:\\Users\\alice\\.claude\\hooks\\check-workflow.ps1 because running scripts is disabled on this system.',
     )
     expect(toolHasExpandableFailureDetail(entry)).toBe(true)
     expect(failedToolFallbackDetails(entry)).toEqual({

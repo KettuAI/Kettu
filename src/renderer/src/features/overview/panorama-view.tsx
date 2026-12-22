@@ -1177,6 +1177,8 @@ export function PanoramaView({
                     const projectLabel = rt.projectPath
                       ? basename(hostPath(rt.projectPath))
                       : ts('project.noProject')
+                    const remoteLabel =
+                      namesHosts && hostFilter === null ? hostName(routineHost(rt.id)) : null
                     const runningNow =
                       runningRoutineIds.has(rt.id) ||
                       Boolean(rt.activeRun && isActiveRun(rt.activeRun.status))
@@ -1203,6 +1205,12 @@ export function PanoramaView({
                             )}
                             <span aria-hidden="true">·</span>
                             <span className="truncate">{projectLabel}</span>
+                            {remoteLabel && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>{remoteLabel}</span>
+                              </>
+                            )}
                           </div>
                         </button>
                         <Button

@@ -220,6 +220,18 @@ describe('SessionManager unqueue undo revival recovery (#6018)', () => {
     })
   })
 
+  it('gives a reason when a message already left the queue, unlike a missing session', async () => {
+    const h = await createUndoHarness()
+    const queued = await h.sessions.queue(h.sessionId, [{ type: 'text', text: 'Once' }], 'win-1')
+    await h.sessions.unqueue(h.sessionId, queued.itemId!)
+    const gone = { code: 'not_found', data: { reason: 'not_queued' } }
+    await expect(h.sessions.unqueue(h.sessionId, queued.itemId!)).rejects.toMatchObject(gone)
+    await expect(h.sessions.sendNow(h.sessionId, queued.itemId!)).rejects.toMatchObject(gone)
+    await expect(h.sessions.unqueue('no-such-session', queued.itemId!)).rejects.not.toMatchObject({
+      data: { reason: 'not_queued' },
+    })
+  })
+
   it('coalesces concurrent restoreUnqueued calls without duplicating or prematurely consuming the hold', async () => {
     const h = await createUndoHarness()
     const queued = await h.sessions.queue(

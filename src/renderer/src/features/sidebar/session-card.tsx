@@ -8,6 +8,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { SessionOutputs, SessionSummary } from '@shared/agent-host'
 import type { KnownExpiry } from '@shared/prompt-cache'
+import { modelWaitKind } from '@shared/turn-phase'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { useThisComputerName } from '@renderer/features/account/use-account'
 import { useCacheLeft } from '@renderer/features/prompt-cache/cache-phase'
@@ -208,7 +209,11 @@ function State({
     const label = waitingModel
       ? attempt !== undefined
         ? t('indicator.retryingModel', { attempt })
-        : t('indicator.waitingModel')
+        : t(
+            modelWaitKind(summary.modelWait) === 'preparing'
+              ? 'indicator.preparingNext'
+              : 'indicator.waitingModel',
+          )
       : t(status.running ? 'indicator.running' : 'indicator.starting')
     return (
       <span

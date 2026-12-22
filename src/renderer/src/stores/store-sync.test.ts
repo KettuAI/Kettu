@@ -37,8 +37,6 @@ const toastMock = vi.fn()
 const attachmentHosts = new Map<string, string>()
 const terminalHosts = new Map<string, string>()
 const sessionHosts = new Map<string, string>()
-const routineHosts = new Map<string, string>()
-const ownRoutines = new Set<string>()
 const taskHosts = new Map<string, string>()
 const ownBots = new Set<string>()
 const remoteBotHosts = new Map<string, Set<string>>()
@@ -107,17 +105,7 @@ vi.mock('@renderer/lib/host', () => ({
   learnArtifactHost: () => {},
   sessionHost: (id: string) => sessionHosts.get(id) ?? null,
   learnSessionHosts: () => {},
-  routineHost: (id: string) => routineHosts.get(id) ?? null,
-  learnRoutineHost: (id: string, hostId: string | null) => {
-    if (hostId === null) {
-      ownRoutines.add(id)
-      routineHosts.delete(id)
-      return true
-    }
-    if (ownRoutines.has(id)) return false
-    routineHosts.set(id, hostId)
-    return true
-  },
+  routineHost: (id: string) => mockHostOfBotKey(id),
   learnAgentInboxHost: () => {},
   botHost: (id: string) => mockBotHost(id),
   botWorkspaceHost: () => null,
@@ -316,8 +304,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     attachmentHosts.clear()
     terminalHosts.clear()
     sessionHosts.clear()
-    routineHosts.clear()
-    ownRoutines.clear()
     taskHosts.clear()
     ownBots.clear()
     remoteBotHosts.clear()
@@ -11655,6 +11641,146 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
 
+    it('checks media again only after a tool that may have written it (#9367)', async () => {
+      const filesMod = await import('./files')
+      const grantsMod = await import('@renderer/features/session/media/grants')
+      const namedMod = await import('@renderer/features/session/media/named')
+      const sessionsMod = await import('./sessions')
+      const threadsMod = await import('./threads')
+
+      const id = 'S-media'
+      const opened: string[] = []
+      const onDisk = new Set<string>()
+      hostMock.mockImplementation(async (method: string, params: { path: string }) => {
+        if (method === 'sessions.open' || method === 'sessions.snapshot') {
+          return {
+            session: { id, projectPath: '/project', status: 'running', title: 'T' },
+            entries: [],
+            seq: 1,
+            older: null,
+            plan: null,
+          }
+        }
+        if (method !== 'media.open') return undefined
+        opened.push(params.path)
+        return onDisk.has(params.path)
+          ? {
+              kind: 'granted',
+              grant: {
+                url: `kettu-media://tok/${params.path}?v=1`,
+                kind: 'image',
+                mimeType: 'image/png',
+                size: 1,
+                version: '1',
+              },
+            }
+          : { kind: 'not_found' }
+      })
+      const takeOpened = async () => {
+        await vi.advanceTimersByTimeAsync(400)
+        return opened.splice(0).sort()
+      }
+
+      const running = { ...makeSummary(id), status: 'running' as const }
+      sessionsMod.useSessionsStore.setState({ byId: { [id]: running } })
+      threadsMod.keepWatched([id])
+      await threadsMod.focusSession(id)
+
+      let seq = 1
+      const send = (...patches: import('@shared/thread').Patch[]) =>
+        threadsMod.receiveBatch({ sessionId: id, seq: ++seq, patches })
+      const say = (markdown: string) =>
+        send({
+          op: 'entry.add',
+          entry: { kind: 'agent', id: `a-${seq}`, markdown, attachments: [], streaming: false },
+        })
+      const run = (toolKind: ToolEntry['toolKind'], title: string, path?: string) => {
+        const toolId = `t-${seq}`
+        send({
+          op: 'entry.add',
+          entry: {
+            kind: 'tool',
+            id: toolId,
+            title,
+            toolKind,
+            status: 'in_progress',
+            content: [],
+            locations: path ? [{ path }] : [],
+            permission: null,
+            permissionResult: null,
+          },
+        })
+        send({ op: 'entry.update', id: toolId, changes: { status: 'completed' } })
+      }
+      const setStatus = (status: 'running' | 'ready') =>
+        send({ op: 'session.update', changes: { status } })
+
+      const shown = new Map<string, string>()
+      const names = ['dark.png', 'light.mp4', 'late.png']
+      const unsubs = names.map((name) =>
+        grantsMod.subscribeMedia('/project', name, id, (result) => shown.set(name, result.kind)),
+      )
+      try {
+        say('See `dark.png`, `light.mp4` and `late.png`')
+        for (const name of names) void grantsMod.openMedia('/project', name, id)
+        expect(await takeOpened()).toEqual([...names].sort())
+
+        // Replies, read-only tools and the end of such a turn ask for nothing.
+        const perRound: number[] = []
+        for (let round = 0; round < 4; round++) {
+          say('Only text')
+          run('read', 'Read notes.md', '/project/notes.md')
+          run('search', 'grep png')
+          run('execute', 'git log --oneline | head -5 2>/dev/null')
+          run('edit', 'Edit main.ts', '/project/main.ts')
+          perRound.push((await takeOpened()).length)
+        }
+        expect(perRound).toEqual([0, 0, 0, 0])
+        setStatus('ready')
+        filesMod.sessionTurnEnded(id, ['/project'], true)
+        expect(await takeOpened()).toEqual([])
+
+        // An edit checks its own file alone.
+        setStatus('running')
+        onDisk.add('dark.png')
+        run('edit', 'Write dark.png', '/project/dark.png')
+        expect(await takeOpened()).toEqual(['dark.png'])
+        expect(shown.get('dark.png')).toBe('granted')
+
+        // Commands that may write anything check what they name, and the rest once, at the end.
+        run('execute', 'python make.py light.mp4')
+        expect(await takeOpened()).toEqual(['light.mp4'])
+        onDisk.add('late.png')
+        for (let i = 0; i < 5; i++) run('execute', 'python make.py')
+        filesMod.filesChanged('/project')
+        expect(await takeOpened()).toEqual([])
+
+        // A reply that names the file again sees it at once, in every block that names it.
+        const again = await grantsMod.openMedia('/project', 'late.png', id)
+        expect(again.kind).toBe('granted')
+        expect(shown.get('late.png')).toBe('granted')
+        expect(await takeOpened()).toEqual(['late.png'])
+
+        setStatus('ready')
+        filesMod.sessionTurnEnded(id, ['/project'], true)
+        expect(await takeOpened()).toEqual(['dark.png', 'light.mp4'])
+        filesMod.sessionTurnEnded(id, ['/project'], true)
+        expect(await takeOpened()).toEqual([])
+
+        // An extension alone names no file.
+        expect(['.png', '.mp4', '.mp3', '/tmp/.png'].map(namedMod.mediaReference)).toEqual([
+          null,
+          null,
+          null,
+          null,
+        ])
+        expect(namedMod.mediaReference('shots/a.png')).toBe('shots/a.png')
+      } finally {
+        for (const unsub of unsubs) unsub()
+        grantsMod.clearMediaGrantCache()
+      }
+    })
+
     it('guards in-flight confirmArchive calls against duplicate RPCs, overlapping batches, and stacked dialogs', async () => {
       const terminalsRunning = vi.fn().mockResolvedValue(false)
       vi.stubGlobal('window', {
@@ -15416,10 +15542,114 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     it('ignores a queue error that settles after another session is shown', async () => {
       const { reportQueueError } = await import('@renderer/features/session/queue-stack-state')
 
-      const shown = { sessionId: 'b', message: 'error of b' }
-      expect(reportQueueError(shown, 'a', 'late error of a')).toBe(shown)
-      expect(reportQueueError(shown, 'a', null)).toBe(shown)
-      expect(reportQueueError(shown, 'b', null)).toEqual({ sessionId: 'b', message: null })
+      const shown = { sessionId: 'b', shape: '1:q1', message: 'error of b' }
+      expect(reportQueueError(shown, 'a', '1:q1', 'late error of a')).toBe(shown)
+      expect(reportQueueError(shown, 'a', '1:q1', null)).toBe(shown)
+      expect(reportQueueError(shown, 'b', '1:q1', null)).toEqual({
+        sessionId: 'b',
+        shape: '1:q1',
+        message: null,
+      })
+    })
+  })
+
+  describe('queue actions on a message that left the queue (#9314)', () => {
+    const queued = (id: string) => ({
+      id,
+      content: [{ type: 'text' as const, text: `text of ${id}` }],
+      at: 1,
+    })
+    const snapshotWith = (sessionId: string, seq: number, ids: string[]): SessionSnapshot => {
+      const snapshot = makeSnapshot(sessionId, seq)
+      return { ...snapshot, session: { ...snapshot.session, queue: ids.map(queued) } }
+    }
+    const portError = (code: string, data?: unknown) =>
+      Object.assign(new Error('worded by the host'), { code, data })
+
+    /** Opens a session holding `before`; the action then fails and the host's queue is `after`. */
+    async function failing(
+      sessionId: string,
+      error: Error,
+      before: string[],
+      after: string[] | null,
+    ) {
+      const threads = await import('./threads')
+      const { settleQueuedRequest } = await import('@renderer/features/session/queue-request')
+      hostMock.mockImplementation((method: string) =>
+        Promise.resolve(
+          method === 'sessions.open' ? snapshotWith(sessionId, 1, before) : undefined,
+        ),
+      )
+      await threads.focusSession(sessionId)
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'sessions.unqueue') return Promise.reject(error)
+        if (method !== 'sessions.snapshot') return Promise.resolve(undefined)
+        return after === null
+          ? Promise.reject(portError('not_found'))
+          : Promise.resolve(snapshotWith(sessionId, 2, after))
+      })
+      return {
+        settle: () => settleQueuedRequest(sessionId, before[0]!, Promise.reject(error)),
+        replica: () => threads.useThreadsStore.getState().replicas[sessionId],
+        ids: () =>
+          threads.useThreadsStore
+            .getState()
+            .replicas[sessionId]?.state?.session.queue.map((item) => item.id),
+      }
+    }
+
+    it('refreshes the queue without an error when the host says it left', async () => {
+      const gone = portError('not_found', { reason: 'not_queued' })
+      const h = await failing('gone', gone, ['q1', 'q2'], ['q2'])
+      await expect(h.settle()).resolves.toBe(false)
+      expect(h.ids()).toEqual(['q2'])
+
+      // Being sent, it is still listed until the agent takes it.
+      const sending = await failing('sending', gone, ['q1'], ['q1'])
+      await expect(sending.settle()).resolves.toBe(false)
+    })
+
+    it('tells a sent message from other failures on a host that gives no reason', async () => {
+      const bare = portError('not_found')
+      const gone = await failing('old-gone', bare, ['q1', 'q2'], ['q2'])
+      await expect(gone.settle()).resolves.toBe(false)
+
+      const listed = await failing('old-listed', bare, ['q1'], ['q1'])
+      await expect(listed.settle()).rejects.toBe(bare)
+    })
+
+    it('keeps a missing session and other failures as errors', async () => {
+      const bare = portError('not_found')
+      const missing = await failing('missing', bare, ['q1'], null)
+      await expect(missing.settle()).rejects.toBe(bare)
+      expect(missing.replica()?.status).toBe('ready')
+
+      // The host moved the message to the front before it failed: shown over the queue as it is.
+      const failed = portError('agent_error')
+      const moved = await failing('moved', failed, ['q1', 'q2'], ['q2', 'q1'])
+      await expect(moved.settle()).rejects.toBe(failed)
+      expect(moved.ids()).toEqual(['q2', 'q1'])
+    })
+
+    it('leaves the draft alone when the edited message was sent', async () => {
+      const { editQueuedMessage } = await import('@renderer/app/actions')
+      const { readDraft, writeDraft } = await import('@renderer/features/session/composer/drafts')
+      const gone = portError('not_found', { reason: 'not_queued' })
+      await failing('edit-gone', gone, ['q1'], [])
+      writeDraft('edit-gone', 'my draft')
+      await expect(editQueuedMessage('edit-gone', queued('q1'), null)).resolves.toBe(0)
+      expect(readDraft('edit-gone')).toBe('my draft')
+    })
+
+    it('drops an error once the queue or the session changes', async () => {
+      const { currentQueueError, queueShape } =
+        await import('@renderer/features/session/queue-stack-state')
+      const shape = queueShape([queued('q1'), queued('q2')])
+      const shown = { sessionId: 'a', shape, message: 'failed' }
+      expect(currentQueueError(shown, 'a', shape)).toBe(shown)
+      const shapes = [[queued('q2'), queued('q1')], [queued('q1')], []].map(queueShape)
+      for (const next of shapes) expect(currentQueueError(shown, 'a', next).message).toBeNull()
+      expect(currentQueueError(shown, 'b', shape).message).toBeNull()
     })
   })
 
@@ -24649,6 +24879,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const { PanoramaView } = await import('@renderer/features/overview/panorama-view')
 
       const remoteHostId = 'b'.repeat(32)
+      const remoteProjId = mockBotKey(remoteHostId, 'r-remote-proj')
+      const remoteScratchId = mockBotKey(remoteHostId, 'r-remote-scratch')
       hostsMod.useHostsStore.setState({
         status: {
           self: {
@@ -24687,14 +24919,14 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
 
       const remoteRoutine = makeRunningRoutine(
-        'r-remote-proj',
+        remoteProjId,
         'Remote Nightly Check',
         'run-remote-starting',
         onHost(remoteHostId, '/work/remote-repo'),
         'starting',
       )
       const remoteScratchRoutine = makeRunningRoutine(
-        'r-remote-scratch',
+        remoteScratchId,
         'Remote Scratch Job',
         'run-remote-scratch',
         null,
@@ -24715,16 +24947,16 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const jobsHook = mountComponent(() => usePanoramaLiveJobs(null))
       const liveJobs = jobsHook.current
       const jobByRoutine = new Map(liveJobs.map((j) => [j.targetId, j]))
-      expect(jobByRoutine.get('r-remote-proj')).toMatchObject({
+      expect(jobByRoutine.get(remoteProjId)).toMatchObject({
         kind: 'routine',
-        targetId: 'r-remote-proj',
+        targetId: remoteProjId,
         runId: 'run-remote-starting',
         hostId: remoteHostId,
         canStop: true,
       })
-      expect(jobByRoutine.get('r-remote-scratch')).toMatchObject({
+      expect(jobByRoutine.get(remoteScratchId)).toMatchObject({
         kind: 'routine',
-        targetId: 'r-remote-scratch',
+        targetId: remoteScratchId,
         runId: 'run-remote-scratch',
         hostId: remoteHostId,
         canStop: true,
@@ -24766,7 +24998,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         hostAtMock.mockClear()
 
         // 1. Stopping a remote project routine routes routines.cancelRun to remoteHostId.
-        const remoteStopBtn = findStopButtonFor(jobByRoutine.get('r-remote-proj')!.id)
+        const remoteStopBtn = findStopButtonFor(jobByRoutine.get(remoteProjId)!.id)
         ;(remoteStopBtn.props.onClick as () => void)()
         await flushMicrotasks()
 
@@ -24782,7 +25014,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
         // 2. Stopping a remote scratch routine (projectPath: null) also routes to remoteHostId.
         hostAtMock.mockClear()
-        const remoteScratchStopBtn = findStopButtonFor(jobByRoutine.get('r-remote-scratch')!.id)
+        const remoteScratchStopBtn = findStopButtonFor(jobByRoutine.get(remoteScratchId)!.id)
         ;(remoteScratchStopBtn.props.onClick as () => void)()
         await flushMicrotasks()
 
@@ -24816,7 +25048,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         })
         toastMock.mockClear()
         hostAtMock.mockClear()
-        ;(findStopButtonFor(jobByRoutine.get('r-remote-proj')!.id).props.onClick as () => void)()
+        ;(findStopButtonFor(jobByRoutine.get(remoteProjId)!.id).props.onClick as () => void)()
         await flushMicrotasks()
 
         expect(toastMock).toHaveBeenCalledWith('Remote host busy')
@@ -24825,7 +25057,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         ])
 
         hostAtMock.mockClear()
-        ;(findStopButtonFor(jobByRoutine.get('r-remote-proj')!.id).props.onClick as () => void)()
+        ;(findStopButtonFor(jobByRoutine.get(remoteProjId)!.id).props.onClick as () => void)()
         await flushMicrotasks()
 
         expect(hostAtMock.mock.calls.filter((call) => call[1] === 'routines.cancelRun')).toEqual([
@@ -26843,6 +27075,102 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const afterClosedBack = viewMod.useViewStore.getState()
       expect(layoutMod.allPanes(afterClosedBack.layout)).toHaveLength(1)
       expect(afterClosedBack.main).toEqual({ kind: 'session', sessionId: 'A' })
+    })
+
+    it("steps back and forward through the pages of a Bot's settings (#9096)", async () => {
+      stubWideWindow()
+      const [viewMod, panelMod, botsMod, historyMod, layoutMod] = await Promise.all([
+        import('./view'),
+        import('./bot-panel'),
+        import('./bots'),
+        import('@renderer/app/history'),
+        import('@renderer/features/split/layout'),
+      ])
+      const { useViewStore, openBot, openBotManage, closeBotManage, openSession } = viewMod
+      const botId = 'bot-history'
+      const place = () => viewMod.placeOf(useViewStore.getState())
+      const settingsAt = (page: string) => ({ kind: 'bot-settings', botId, page })
+      const chat = { kind: 'bot', botId }
+      const session = { kind: 'session', sessionId: 'A' }
+      const backPlaces = () => useViewStore.getState().history.back.map((step) => step.place)
+      const alwaysShow = () => true
+      const reset = () => {
+        viewMod.restoreLayout(
+          layoutMod.createLayout({ kind: 'session', sessionId: 'A', projectPath: PROJECT }),
+        )
+        useViewStore.setState({ history: { back: [], forward: [] }, botManage: null })
+      }
+
+      // View files leaves the settings: Back returns to their page, Forward to the chat.
+      reset()
+      openBot(botId)
+      openBotManage(botId, 'role')
+      openBotManage(botId, 'space')
+      openBotManage(botId, 'space')
+      panelMod.openBotColumn(botId, 'space')
+      expect(place()).toEqual(chat)
+      expect(backPlaces()).toEqual([session, chat, settingsAt('role'), settingsAt('space')])
+      const shown = [settingsAt('space'), settingsAt('role'), chat, session]
+      for (const expected of shown) {
+        viewMod.goBack(alwaysShow)
+        expect(place()).toEqual(expected)
+      }
+      for (const expected of [...shown.slice(0, -1).reverse(), chat]) {
+        viewMod.goForward(alwaysShow)
+        expect(place()).toEqual(expected)
+      }
+      expect(useViewStore.getState().history.forward).toEqual([])
+
+      // Opened from elsewhere, closed, and left for a session: one step each.
+      reset()
+      openBotManage(botId, 'limits')
+      expect(backPlaces()).toEqual([session])
+      openSession('B', PROJECT)
+      expect(backPlaces()).toEqual([session, settingsAt('limits')])
+      // A page's own Back to the Bot's chat does not land on its settings.
+      expect(viewMod.stepBackTo({ kind: 'bot', botId }, alwaysShow)).toBe(false)
+      viewMod.goBack(alwaysShow)
+      expect(place()).toEqual(settingsAt('limits'))
+      closeBotManage()
+      expect(place()).toEqual(chat)
+
+      // Settings over a Bot's settings closes back onto them.
+      reset()
+      openBotManage(botId, 'limits')
+      viewMod.openSettings('general')
+      openBotManage(botId, 'space')
+      expect(backPlaces()).toEqual([
+        session,
+        settingsAt('limits'),
+        { kind: 'settings', section: 'general', item: null },
+      ])
+      viewMod.goBack(alwaysShow)
+      viewMod.closeSettings()
+      expect(place()).toEqual(settingsAt('limits'))
+
+      // A memory document opened since does not stay over the settings Back shows.
+      reset()
+      openBotManage(botId, 'space')
+      panelMod.openBotColumn(botId, 'memory')
+      panelMod.openBotMemoryDoc({ botId, mode: 'create', from: 'chat' })
+      viewMod.goBack(alwaysShow)
+      expect(place()).toEqual(settingsAt('space'))
+      expect(panelMod.useBotPanelStore.getState().memoryDoc).toBeNull()
+
+      // The steps of a deleted Bot are skipped and not listed.
+      reset()
+      const before = botsMod.useBotsStore.getState()
+      botsMod.useBotsStore.setState({ byId: {}, loaded: true })
+      useViewStore.setState((s) => ({ layout: s.layout, main: { kind: 'usage' } }))
+      openBotManage(botId, 'space')
+      closeBotManage()
+      viewMod.openOverview()
+      expect(historyMod.historyPlaces(useViewStore.getState().history, 'back')).toEqual([
+        expect.objectContaining({ place: { kind: 'usage' } }),
+      ])
+      historyMod.back()
+      expect(place()).toEqual({ kind: 'usage' })
+      botsMod.useBotsStore.setState(before, true)
     })
 
     it('creates a terminal on first explicit open for split session B while session A retains a side panel (#7165)', async () => {

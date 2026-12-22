@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   RAW_FOLDED,
   resolveRequestRawView,
@@ -194,7 +194,7 @@ vi.mock('@renderer/lib/host', () => ({
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }))
 
-import { useModelRequests, useRequestRaw } from './use-model-requests'
+import { useModelRequests, useOlderInView, useRequestRaw } from './use-model-requests'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -538,5 +538,157 @@ describe('useModelRequests paging (#6668)', () => {
     expect(hook.current).toMatchObject({ olderFailed: false, error: 'newest', more: false })
     expect(hook.current.turns.map((t) => t.id)).toEqual(['t1', 't2'])
     hook.unmount()
+  })
+})
+
+describe('useOlderInView (#9130)', () => {
+  const TURNS_PER_PAGE = 3
+  const page = (n: number, before: string | null): ModelRequestsPage => ({
+    source: 'pi',
+    turns: Array.from({ length: TURNS_PER_PAGE }, (_, i) => ({
+      id: `${n}-${i}`,
+      index: null,
+      prompt: '',
+      startedAt: null,
+      requests: [],
+    })),
+    before,
+  })
+
+  /** Whether the end of the list is in view, as the observers see it. */
+  let inView = (): boolean => true
+  const observers = new Set<FakeIntersectionObserver>()
+
+  /** Reports where a target is once it is observed, then only when that changes. */
+  class FakeIntersectionObserver {
+    private seen: boolean | null = null
+    constructor(private readonly callback: (entries: { isIntersecting: boolean }[]) => void) {}
+    observe(): void {
+      observers.add(this)
+    }
+    disconnect(): void {
+      observers.delete(this)
+    }
+    frame(): void {
+      const now = inView()
+      if (now === this.seen) return
+      this.seen = now
+      this.callback([{ isIntersecting: now }])
+    }
+  }
+
+  async function frames(count = 20): Promise<void> {
+    for (let i = 0; i < count; i++) {
+      for (const observer of [...observers]) observer.frame()
+      await flushMicrotasks()
+    }
+  }
+
+  /** Serves the newest page, then `older` by its cursor; returns the cursors asked for. */
+  function serve(older: (before: string) => Promise<ModelRequestsPage | null>): string[] {
+    const asked: string[] = []
+    hostMock.mockImplementation((method: string, params: { before?: string }) => {
+      if (method !== 'sessions.modelRequests') return Promise.resolve(null)
+      if (params.before === undefined) return Promise.resolve(page(9, '8'))
+      asked.push(params.before)
+      return older(params.before)
+    })
+    return asked
+  }
+
+  const element = { current: {} as Element }
+  const mountList = () =>
+    mountHook(() => {
+      const data = useModelRequests('s-1')
+      useOlderInView(element, element, data)
+      return data
+    })
+
+  beforeEach(() => {
+    hostMock.mockReset()
+    observers.clear()
+    inView = () => true
+    vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver)
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+  it('reads a short list on, one page at a time, until none remain', async () => {
+    let reading = 0
+    const asked = serve(async (before) => {
+      expect(++reading).toBe(1)
+      await Promise.resolve()
+      reading--
+      const n = Number(before)
+      return page(n, n > 1 ? String(n - 1) : null)
+    })
+    const hook = mountList()
+    await flushMicrotasks()
+    await frames()
+    expect(asked).toEqual(['8', '7', '6', '5', '4', '3', '2', '1'])
+    expect(hook.current).toMatchObject({ more: false, loadingOlder: false, olderFailed: false })
+    expect(hook.current.turns).toHaveLength(9 * TURNS_PER_PAGE)
+    expect(observers.size).toBe(0)
+    hook.unmount()
+  })
+
+  it('stops once the list is full, and reads on when its end shows again', async () => {
+    const asked = serve((before) => Promise.resolve(page(Number(before), String(+before - 1))))
+    let room = 3 * TURNS_PER_PAGE
+    const hook = mountList()
+    inView = () => hook.current.turns.length < room
+    await flushMicrotasks()
+    await frames()
+    expect(asked).toEqual(['8', '7'])
+    expect(hook.current).toMatchObject({ more: true, loadingOlder: false })
+
+    room += 1
+    await frames()
+    expect(asked).toEqual(['8', '7', '6'])
+    hook.unmount()
+  })
+
+  it('stops at a failed page until it is retried', async () => {
+    let failing = true
+    const asked = serve((before) =>
+      failing ? Promise.reject(new Error('older')) : Promise.resolve(page(+before, null)),
+    )
+    const hook = mountList()
+    await flushMicrotasks()
+    await frames()
+    expect(asked).toEqual(['8'])
+    expect(hook.current).toMatchObject({ olderFailed: true, more: true })
+
+    failing = false
+    hook.current.loadOlder()
+    await frames()
+    expect(asked).toEqual(['8', '8'])
+    expect(hook.current).toMatchObject({ olderFailed: false, more: false })
+    hook.unmount()
+  })
+
+  it('stops at a page that adds nothing', async () => {
+    const asked = serve(() => Promise.resolve(page(9, '8')))
+    const hook = mountList()
+    await flushMicrotasks()
+    await frames()
+    expect(asked).toEqual(['8'])
+    expect(hook.current).toMatchObject({ olderFailed: true, more: true, loadingOlder: false })
+    expect(hook.current.turns).toHaveLength(TURNS_PER_PAGE)
+    hook.unmount()
+  })
+
+  it('reads no more once the pane has gone', async () => {
+    const slow = deferred<ModelRequestsPage>()
+    const asked = serve(() => slow.promise)
+    const hook = mountList()
+    await flushMicrotasks()
+    await frames(1)
+    hook.unmount()
+    slow.resolve(page(8, '7'))
+    await frames()
+    expect(asked).toEqual(['8'])
+    expect(observers.size).toBe(0)
+    expect(hook.current.turns).toHaveLength(TURNS_PER_PAGE)
   })
 })

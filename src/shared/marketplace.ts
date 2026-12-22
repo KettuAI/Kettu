@@ -158,7 +158,7 @@ export interface CatalogServer {
 
 /** A group of the catalog; its title comes from the app's copy by id. */
 export interface CatalogSection {
-  id: string // featured, development, data, productivity, design
+  id: string // featured, development, cloud, data, search, productivity, design
   items: CatalogServer[]
 }
 

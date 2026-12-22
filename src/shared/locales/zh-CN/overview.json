@@ -15,6 +15,7 @@
     "waitingBackground": "等待后台任务",
     "subSessionsRunning_other": "{{count}} 个子会话运行中",
     "waitingModel": "等待模型响应",
+    "preparingNext": "正在准备下一步",
     "retryingModel": "等待模型响应 · 第 {{attempt}} 次重试",
     "interrupted": "已中断",
     "finished": "已完成"

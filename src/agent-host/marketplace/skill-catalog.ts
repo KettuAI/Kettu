@@ -30,8 +30,7 @@ export interface SkillRepositorySpec {
 
 /**
  * 2026-12 Marketplace v2 统一技能目录源：
- * 8 大官方品牌（Anthropic / OpenAI / Vercel Labs / Cloudflare / Supabase / Prisma / Expo，加云端 @kettu-labs）
- * 统一标记为 `trust: 'official'`，去除物种分裂，同时赋予默认场景分类以便前端按场景浏览。
+ * 厂商自己的仓库统一标记为 `trust: 'official'`，去除物种分裂，同时赋予默认场景分类以便前端按场景浏览。
  */
 export const SKILL_REPOSITORIES: readonly SkillRepositorySpec[] = [
   repo('anthropics/skills', 'Anthropic', 'official', 'documents', ['skills']),
@@ -54,6 +53,47 @@ export const SKILL_REPOSITORIES: readonly SkillRepositorySpec[] = [
   repo('supabase/agent-skills', 'Supabase', 'official', 'backend', ['skills']),
   repo('prisma/skills', 'Prisma', 'official', 'backend', ['']),
   repo('expo/skills', 'Expo', 'official', 'frontend', ['plugins/*/skills']),
+  repo('google-gemini/gemini-skills', 'Google Gemini', 'official', 'development', ['skills']),
+  repo('firebase/agent-skills', 'Firebase', 'official', 'backend', ['skills']),
+  repo('google-labs-code/stitch-skills', 'Google Labs', 'official', 'design', ['plugins/*/skills']),
+  repo('flutter/agent-plugins', 'Flutter', 'official', 'frontend', ['skills']),
+  repo('angular/skills', 'Angular', 'official', 'frontend', ['']),
+  repo('sveltejs/ai-tools', 'Svelte', 'official', 'frontend', ['tools/skills']),
+  repo('dotnet/skills', '.NET', 'official', 'development', ['plugins/*/skills']),
+  repo('microsoft/playwright-cli', 'Microsoft', 'official', 'automation', ['skills']),
+  repo('browserbase/skills', 'Browserbase', 'official', 'automation', ['skills']),
+  repo('browser-use/browser-use', 'Browser Use', 'official', 'automation', ['skills']),
+  repo('huggingface/skills', 'Hugging Face', 'official', 'research', ['skills']),
+  repo('tavily-ai/skills', 'Tavily', 'official', 'research', ['skills']),
+  repo('langchain-ai/langchain-skills', 'LangChain', 'official', 'development', ['skills']),
+  repo('stripe/ai', 'Stripe', 'official', 'backend', ['skills']),
+  repo('clerk/skills', 'Clerk', 'official', 'backend', ['skills']),
+  repo('resend/resend-skills', 'Resend', 'official', 'backend', ['skills']),
+  repo('sanity-io/agent-toolkit', 'Sanity', 'official', 'backend', ['skills']),
+  repo('apollographql/skills', 'Apollo GraphQL', 'official', 'backend', ['skills']),
+  repo('neondatabase/agent-skills', 'Neon', 'official', 'backend', ['skills']),
+  repo('mongodb/agent-skills', 'MongoDB', 'official', 'backend', ['skills']),
+  repo('redis/agent-skills', 'Redis', 'official', 'backend', ['skills']),
+  repo('ClickHouse/agent-skills', 'ClickHouse', 'official', 'backend', ['skills']),
+  repo('WordPress/agent-skills', 'WordPress', 'official', 'development', ['skills'], {
+    branch: 'trunk',
+  }),
+  repo('getsentry/sentry-for-ai', 'Sentry', 'official', 'development', ['src/skills']),
+  repo('grafana/skills', 'Grafana Labs', 'official', 'cloud', ['skills']),
+  repo('hashicorp/agent-skills', 'HashiCorp', 'official', 'cloud', ['plugins/*/skills']),
+  repo('pulumi/agent-skills', 'Pulumi', 'official', 'cloud', ['pulumi/skills', 'migration/skills']),
+  repo('netlify/context-and-tools', 'Netlify', 'official', 'cloud', ['skills']),
+  repo('cloudflare/security-audit-skill', 'Cloudflare', 'official', 'security', ['skills']),
+  repo('obsidianmd/obsidian-skills', 'Obsidian', 'official', 'documents', [
+    'plugins/obsidian/skills',
+  ]),
+  repo('larksuite/cli', 'Lark', 'official', 'documents', ['skills']),
+  // Its README says it is not an officially supported Google product.
+  repo('googleworkspace/cli', 'Google Workspace', 'verified', 'documents', ['skills/gws-*']),
+  repo('antfu/skills', 'Anthony Fu', 'community', 'frontend', ['skills']),
+  repo('jakubkrehel/skills', 'Jakub Krehel', 'community', 'design', ['skills']),
+  repo('blader/humanizer', 'Siqi Chen', 'community', 'documents', ['']),
+  repo('coreyhaines31/marketingskills', 'Corey Haines', 'community', 'documents', ['skills']),
 ]
 
 function repo(
@@ -62,7 +102,7 @@ function repo(
   trust: SkillTrust,
   category: SkillCategory,
   read: string[],
-  more: Pick<SkillRepositorySpec, 'skip' | 'license'> = {},
+  more: Partial<Pick<SkillRepositorySpec, 'branch' | 'skip' | 'license'>> = {},
 ): SkillRepositorySpec {
   const [owner, name] = id.split('/') as [string, string]
   return { owner, repo: name, branch: 'main', publisher, trust, category, read, ...more }
@@ -249,6 +289,14 @@ export function licenseOfText(text: string): string | null {
   if (/Attribution-ShareAlike 4\.0 International/i.test(head)) return 'CC-BY-SA-4.0'
   if (/Attribution 4\.0 International/i.test(head)) return 'CC-BY-4.0'
   if (/Mozilla Public License,?\s+(Version|v\.?)\s*2\.0/i.test(head)) return 'MPL-2.0'
+  // The notice says which versions apply; the license's own text, alone, does not.
+  const grant =
+    /GNU General Public License as published by\s+the Free Software Foundation[;,] either version ([23]) of the License,? or\s+\(at your option\) any later version/i.exec(
+      head,
+    )
+  if (grant) return `GPL-${grant[1]}.0-or-later`
+  const gpl = /GNU General Public License\s+Version ([23]),/i.exec(head)
+  if (gpl) return `GPL-${gpl[1]}.0`
   if (/\bMIT License\b|Permission is hereby granted, free of charge/i.test(head)) return 'MIT'
   if (/\bISC License\b/i.test(head)) return 'ISC'
   if (/This is free and unencumbered software released into the public domain/i.test(head)) {

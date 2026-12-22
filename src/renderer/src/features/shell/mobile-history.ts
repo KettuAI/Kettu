@@ -19,6 +19,8 @@ export interface MobileLayer {
 export interface MobileLayerStackInput {
   narrow: boolean
   phone: boolean
+  botSettingsOpen: boolean
+  closeBotSettings: () => void
   sidePanelOpen: boolean
   closeSidePanel: () => void
   sidebarDrawer: boolean
@@ -44,6 +46,9 @@ export function resolveMobileLayerStack(input: MobileLayerStackInput): MobileLay
   if (!input.narrow) return []
 
   const stack: MobileLayer[] = []
+  if (input.botSettingsOpen) {
+    stack.push({ key: 'bot-settings', dismiss: input.closeBotSettings })
+  }
   if (input.sidePanelOpen) {
     stack.push({ key: 'side-panel', dismiss: input.closeSidePanel })
   }

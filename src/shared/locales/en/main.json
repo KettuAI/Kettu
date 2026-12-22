@@ -306,6 +306,7 @@
     "openFailed": "Could not open it in {{editor}}: {{reason}}"
   },
   "shell": {
+    "gone": "“{{name}}” is no longer there. It may have been moved or deleted.",
     "notFound": "Could not open “{{name}}”: the file no longer exists",
     "notFile": "Could not open “{{name}}”: only files can be opened with the default app",
     "executable": "Could not open “{{name}}”: executable files and scripts can’t be opened directly",

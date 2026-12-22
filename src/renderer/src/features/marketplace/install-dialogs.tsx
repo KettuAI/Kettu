@@ -24,13 +24,14 @@ import {
   ViewOffSlashIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { specInputs, type CatalogServer, type MarketServer } from '@shared/marketplace'
+import type { CatalogServer, MarketServer } from '@shared/marketplace'
 import { formatCatalogPublisher } from '@shared/marketplace-discover'
 import {
   cleanItemCopy,
   extractHelpLink,
   formatCountdown,
   formatServiceInputLabel,
+  groupMcpInputs,
   stripUrlScheme,
   urlHost,
 } from '@shared/marketplace-item'
@@ -65,7 +66,7 @@ import {
 } from './actions'
 import { AgentsDialog, SkillAgentsDialog } from './dialogs'
 import { useConnection } from './hooks'
-import { AgentPicker } from './install'
+import { AgentPicker, MoreOptions } from './install'
 import {
   resolveMcpInstallEffectiveStage,
   resolveMcpInstallOAuthView,
@@ -408,7 +409,7 @@ function McpInstallBody({
   const [reopening, setReopening] = useState(false)
 
   const oauth = oauthFlow(server.spec)
-  const inputs = specInputs(server.spec)
+  const { main, more } = groupMcpInputs(server.id, server.spec)
   const flow = targetScope.useMarketplaceStore((s) => s.connecting[server.id] ?? null)
   const connection = targetScope.useMarketplaceStore((s) => s.connections?.[server.id] ?? null)
   const installing = targetScope.useMarketplaceStore((s) => s.busy.includes(`mcp:${server.id}`))
@@ -430,7 +431,7 @@ function McpInstallBody({
     event.preventDefault()
     const nextErrors: Record<string, string> = {}
     let firstMissing: string | null = null
-    for (const input of inputs) {
+    for (const input of main) {
       if (input.required && !values[input.name]?.trim()) {
         const label = formatServiceInputLabel(server.title, input)
         nextErrors[input.name] = t('installSheet.requiredError', {
@@ -617,6 +618,92 @@ function McpInstallBody({
   const deviceVerifyHint =
     server.id === 'io.github.github/github-mcp-server' ? 'github.com/login/device' : null
 
+  const field = (input: (typeof main)[number], autoFocus: boolean) => {
+    const inputId = `${idPrefix}-${input.name}`
+    const label = formatServiceInputLabel(server.title, input)
+    const errorText = fieldErrors[input.name] ?? null
+    const isShown = Boolean(revealed[input.name])
+    const helpLink = extractHelpLink(input.description, input.secret ? server.website : null)
+    const cleanedDesc = cleanItemCopy(
+      input.description?.replace(/https:\/\/[^\s<>)"'`]+/gi, '').trim(),
+    )
+    const linkText = helpLink
+      ? t(/token/i.test(label) ? 'installSheet.createTokenAt' : 'installSheet.getKeyAt', {
+          host: helpLink.host,
+        })
+      : null
+
+    return (
+      <div key={input.name} className="mx-sheet-sec">
+        <label className="mx-sheet-lbl" htmlFor={inputId}>
+          <span>
+            {label}
+            {!input.required && (
+              <span className="mx-sheet-lbl__opt"> · {t('installSheet.optionalTag')}</span>
+            )}
+          </span>
+        </label>
+        <div className="mx-key-input" data-error={errorText ? '' : undefined}>
+          {input.prefix && <span className="mx-key-input__prefix">{input.prefix}</span>}
+          <input
+            ref={(el) => {
+              inputRefs.current[input.name] = el
+            }}
+            id={inputId}
+            type={input.secret && !isShown ? 'password' : 'text'}
+            autoFocus={autoFocus}
+            autoComplete="off"
+            spellCheck={false}
+            aria-invalid={errorText ? true : undefined}
+            placeholder={t(
+              input.secret ? 'installSheet.placeholderSecret' : 'installSheet.placeholderValue',
+              { label },
+            )}
+            value={values[input.name] ?? ''}
+            onChange={(event) => {
+              const nextVal = event.target.value
+              setValues((prev) => ({ ...prev, [input.name]: nextVal }))
+              if (fieldErrors[input.name] && nextVal.trim()) {
+                setFieldErrors((prev) => {
+                  const rest = { ...prev }
+                  delete rest[input.name]
+                  return rest
+                })
+              }
+            }}
+          />
+          {input.secret && (
+            <button
+              type="button"
+              className="mx-key-input__eye"
+              aria-label={isShown ? fieldLabels.hidePassword : fieldLabels.showPassword}
+              onClick={() => setRevealed((prev) => ({ ...prev, [input.name]: !prev[input.name] }))}
+            >
+              <Icon icon={isShown ? ViewOffSlashIcon : ViewIcon} size={15} />
+            </button>
+          )}
+        </div>
+        {errorText && (
+          <p className="mx-field-err" role="alert">
+            <Icon icon={Alert02Icon} size={13} />
+            <span>{errorText}</span>
+          </p>
+        )}
+        {(cleanedDesc || helpLink) && (
+          <p className="mx-field-help">
+            {cleanedDesc && <span>{cleanedDesc} </span>}
+            {helpLink && linkText && (
+              <a href={helpLink.url} target="_blank" rel="noreferrer">
+                <span>{linkText}</span>
+                <Icon icon={ArrowUpRight01Icon} size={12} />
+              </a>
+            )}
+          </p>
+        )}
+      </div>
+    )
+  }
+
   return (
     <form onSubmit={(event) => void submit(event)} noValidate>
       <SheetHeader server={server} hostLabel={headerHostLabel} onClose={handleClose} />
@@ -694,95 +781,8 @@ function McpInstallBody({
           </div>
         )}
 
-        {inputs.map((input, idx) => {
-          const inputId = `${idPrefix}-${input.name}`
-          const label = formatServiceInputLabel(server.title, input)
-          const errorText = fieldErrors[input.name] ?? null
-          const isShown = Boolean(revealed[input.name])
-          const helpLink = extractHelpLink(input.description, input.secret ? server.website : null)
-          const cleanedDesc = cleanItemCopy(
-            input.description?.replace(/https:\/\/[^\s<>)"'`]+/gi, '').trim(),
-          )
-          const linkText = helpLink
-            ? t(/token/i.test(label) ? 'installSheet.createTokenAt' : 'installSheet.getKeyAt', {
-                host: helpLink.host,
-              })
-            : null
-
-          return (
-            <div key={input.name} className="mx-sheet-sec">
-              <label className="mx-sheet-lbl" htmlFor={inputId}>
-                <span>
-                  {label}
-                  {!input.required && (
-                    <span className="mx-sheet-lbl__opt"> · {t('installSheet.optionalTag')}</span>
-                  )}
-                </span>
-              </label>
-              <div className="mx-key-input" data-error={errorText ? '' : undefined}>
-                {input.prefix && <span className="mx-key-input__prefix">{input.prefix}</span>}
-                <input
-                  ref={(el) => {
-                    inputRefs.current[input.name] = el
-                  }}
-                  id={inputId}
-                  type={input.secret && !isShown ? 'password' : 'text'}
-                  autoFocus={idx === 0}
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-invalid={errorText ? true : undefined}
-                  placeholder={t(
-                    input.secret
-                      ? 'installSheet.placeholderSecret'
-                      : 'installSheet.placeholderValue',
-                    { label },
-                  )}
-                  value={values[input.name] ?? ''}
-                  onChange={(event) => {
-                    const nextVal = event.target.value
-                    setValues((prev) => ({ ...prev, [input.name]: nextVal }))
-                    if (fieldErrors[input.name] && nextVal.trim()) {
-                      setFieldErrors((prev) => {
-                        const rest = { ...prev }
-                        delete rest[input.name]
-                        return rest
-                      })
-                    }
-                  }}
-                />
-                {input.secret && (
-                  <button
-                    type="button"
-                    className="mx-key-input__eye"
-                    aria-label={isShown ? fieldLabels.hidePassword : fieldLabels.showPassword}
-                    onClick={() =>
-                      setRevealed((prev) => ({ ...prev, [input.name]: !prev[input.name] }))
-                    }
-                  >
-                    <Icon icon={isShown ? ViewOffSlashIcon : ViewIcon} size={15} />
-                  </button>
-                )}
-              </div>
-              {errorText && (
-                <p className="mx-field-err" role="alert">
-                  <Icon icon={Alert02Icon} size={13} />
-                  <span>{errorText}</span>
-                </p>
-              )}
-              {(cleanedDesc || helpLink) && (
-                <p className="mx-field-help">
-                  {cleanedDesc && <span>{cleanedDesc} </span>}
-                  {helpLink && linkText && (
-                    <a href={helpLink.url} target="_blank" rel="noreferrer">
-                      <span>{linkText}</span>
-                      <Icon icon={ArrowUpRight01Icon} size={12} />
-                    </a>
-                  )}
-                </p>
-              )}
-            </div>
-          )
-        })}
+        {main.map((input, idx) => field(input, idx === 0))}
+        {more.length > 0 && <MoreOptions>{more.map((input) => field(input, false))}</MoreOptions>}
 
         <HostScopeContext.Provider value={targetScope}>
           <AgentPicker

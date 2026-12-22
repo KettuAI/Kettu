@@ -136,7 +136,11 @@ export function historyPlaces(
   direction: 'back' | 'forward',
 ): Step[] {
   return history[direction]
-    .filter(({ place }) => place.kind === 'settings' || (place.kind !== 'launch' && canShow(place)))
+    .filter(({ place }) => {
+      if (place.kind === 'settings') return true
+      if (place.kind === 'bot-settings') return canShow({ kind: 'bot', botId: place.botId })
+      return place.kind !== 'launch' && canShow(place)
+    })
     .filter((step) => stepShows(step, canShow))
     .reverse()
 }

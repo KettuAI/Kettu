@@ -116,7 +116,13 @@ import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { ComposerTray, type ComposerTrayStashProps } from '../composer-tray'
 import { QueueStack } from '../queue-stack'
-import { reportQueueError, type QueueError } from '../queue-stack-state'
+import { settleQueuedRequest } from '../queue-request'
+import {
+  currentQueueError,
+  queueShape,
+  reportQueueError,
+  type QueueError,
+} from '../queue-stack-state'
 import { useSessionView } from '../use-thread'
 import { WORKTREE_ICON } from '../worktree/worktree-icon'
 import { WorktreeTrayTag } from '../worktree/worktree-tag'
@@ -289,11 +295,12 @@ const ComposerQueueSlot = memo(function ComposerQueueSlot({
   onBeforeOpen?: () => void
   closeRef?: RefObject<(() => void) | null>
 }) {
-  const [queueError, setQueueError] = useState<QueueError>({ sessionId, message: null })
-  if (queueError.sessionId !== sessionId) setQueueError({ sessionId, message: null })
+  const [queueError, setQueueError] = useState<QueueError>({ sessionId, shape: '', message: null })
   const onQueueError = useCallback(
-    (message: string | null) =>
-      setQueueError((shown) => reportQueueError(shown, sessionId, message)),
+    (message: string | null) => {
+      const queue = useThreadsStore.getState().replicas[sessionId]?.state?.session.queue ?? []
+      setQueueError((shown) => reportQueueError(shown, sessionId, queueShape(queue), message))
+    },
     [sessionId],
   )
   const queueData = useThreadsStore(
@@ -313,13 +320,15 @@ const ComposerQueueSlot = memo(function ComposerQueueSlot({
       }
     }),
   )
+  const error = currentQueueError(queueError, sessionId, queueShape(queueData?.queue ?? []))
+  if (error !== queueError) setQueueError(error)
   const session = useThreadsStore.getState().replicas[sessionId]?.state?.session
   if (!queueData || !session || session.queue.length === 0) return null
   return (
     <QueueStack
       key={sessionId}
       session={session}
-      error={queueError.message}
+      error={error.message}
       onError={onQueueError}
       onBeforeOpen={onBeforeOpen}
       closeRef={closeRef}
@@ -2700,7 +2709,11 @@ function ComposerInner({
 
   const sendQueuedNow = (item: QueuedPrompt) => {
     const request = runQueuedSendNow(sessionId, item.id, () =>
-      host('sessions.sendNow', { sessionId, itemId: item.id }),
+      settleQueuedRequest(
+        sessionId,
+        item.id,
+        host('sessions.sendNow', { sessionId, itemId: item.id }),
+      ),
     )
     if (!request) return
     setError(null)

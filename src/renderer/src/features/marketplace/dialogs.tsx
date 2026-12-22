@@ -5,6 +5,7 @@ import { Key01Icon } from '@hugeicons/core-free-icons'
 import { useId, useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { displayTitle, specInputs, type MarketServer, type MarketSkill } from '@shared/marketplace'
+import { groupMcpInputs } from '@shared/marketplace-item'
 import type { InstalledKettuPlugin } from '@shared/plugins'
 import { TextField } from '@renderer/components/affect/text-field'
 import {
@@ -41,7 +42,7 @@ import {
   uninstallServer,
   type AgentChoice,
 } from './actions'
-import { AgentPicker, InputLabel } from './install'
+import { AgentPicker, InputLabel, MoreOptions } from './install'
 import { setPluginToolAgents } from './plugin-actions'
 import { RemovesList, type RemovedRow } from './uninstall-parts'
 
@@ -67,7 +68,7 @@ export function KeysDialog({
 function KeysForm({ server, onDone }: { server: MarketServer; onDone: () => void }) {
   const { t } = useTranslation(['marketplace', 'common'])
   const fieldLabels = useTextFieldLabels()
-  const inputs = specInputs(server.spec)
+  const { main, more } = groupMcpInputs(server.id, server.spec)
   const { useMarketplaceStore } = useHostScope()
   const set = useMarketplaceStore((s) => s.keys?.[server.id] ?? null)
   const [values, setValues] = useState<Record<string, string | null>>({})
@@ -98,53 +99,62 @@ function KeysForm({ server, onDone }: { server: MarketServer; onDone: () => void
       setBusy(false)
     }
   }
+  const field = (input: (typeof main)[number], autoFocus: boolean) => (
+    <TextField
+      key={input.name}
+      type={input.secret ? 'password' : 'text'}
+      labels={fieldLabels}
+      autoComplete="off"
+      spellCheck={false}
+      autoFocus={autoFocus}
+      prefix={input.prefix}
+      label={
+        <InputLabel
+          name={input.name}
+          title={input.title}
+          required={input.required}
+          service={server.title}
+          secret={input.secret}
+        />
+      }
+      hint={input.description}
+      placeholder={
+        values[input.name] === null
+          ? t('dialogs.keys.cleared')
+          : isSet(input.name)
+            ? t('dialogs.keys.replace')
+            : t('dialogs.keys.notSet')
+      }
+      value={values[input.name] ?? ''}
+      onChange={(event) => setValues((v) => ({ ...v, [input.name]: event.target.value }))}
+      suffix={
+        isSet(input.name) && !values[input.name] ? (
+          <button
+            type="button"
+            className="k-mkt-clear"
+            onClick={() => setValues((v) => ({ ...v, [input.name]: null }))}
+          >
+            {t('dialogs.keys.clear')}
+          </button>
+        ) : undefined
+      }
+    />
+  )
   return (
     <form onSubmit={(event) => void submit(event)}>
       <SettingsDialogHeader title={t('dialogs.keys.title', { name: server.title })}>
         {t('dialogs.keys.description')}
       </SettingsDialogHeader>
       <SettingsDialogBody>
-        {inputs.map((input, i) => (
-          <TextField
-            key={input.name}
-            type={input.secret ? 'password' : 'text'}
-            labels={fieldLabels}
-            autoComplete="off"
-            spellCheck={false}
-            autoFocus={i === 0}
-            prefix={input.prefix}
-            label={
-              <InputLabel
-                name={input.name}
-                title={input.title}
-                required={input.required}
-                service={server.title}
-                secret={input.secret}
-              />
-            }
-            hint={input.description}
-            placeholder={
-              values[input.name] === null
-                ? t('dialogs.keys.cleared')
-                : isSet(input.name)
-                  ? t('dialogs.keys.replace')
-                  : t('dialogs.keys.notSet')
-            }
-            value={values[input.name] ?? ''}
-            onChange={(event) => setValues((v) => ({ ...v, [input.name]: event.target.value }))}
-            suffix={
-              isSet(input.name) && !values[input.name] ? (
-                <button
-                  type="button"
-                  className="k-mkt-clear"
-                  onClick={() => setValues((v) => ({ ...v, [input.name]: null }))}
-                >
-                  {t('dialogs.keys.clear')}
-                </button>
-              ) : undefined
-            }
-          />
-        ))}
+        {main.map((input, i) => field(input, i === 0))}
+        {more.length > 0 && (
+          <MoreOptions
+            key={String(set !== null)}
+            defaultOpen={more.some((input) => isSet(input.name))}
+          >
+            {more.map((input) => field(input, false))}
+          </MoreOptions>
+        )}
         {error && (
           <p role="alert" className="kettu-sd__error" data-selectable="">
             {t('dialogs.keys.failed', { error })}

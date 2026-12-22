@@ -1,5 +1,6 @@
 // Request-to-row model, batch eligibility, and badge counting for the Overview Inbox.
 
+import type { TFunction } from 'i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import {
   countBlockingHomeBadge,
@@ -14,6 +15,7 @@ import type {
   ToolEntry,
   ToolKind,
 } from '@shared/thread'
+import { modelWaitKind } from '@shared/turn-phase'
 import type { TaskSummary, WorkflowSuggestion } from '@shared/workflow'
 import { relativePath } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -803,6 +805,20 @@ export function settledOutcomeOf(entry: ThreadEntry): SettledOutcome | null {
     default:
       return { kind: 'answered', deviceName: null }
   }
+}
+
+/** What a session quiet on the model's side says, in the words the sidebar uses; null otherwise. */
+export function modelWaitText(
+  t: TFunction<'overview'>,
+  summary: Pick<SessionSummary, 'phase' | 'modelWait'> | undefined,
+): string | null {
+  if (summary?.phase !== 'waiting_model') return null
+  if (summary.modelWait?.attempt !== undefined) {
+    return t('now.retryingModel', { attempt: summary.modelWait.attempt })
+  }
+  return t(
+    modelWaitKind(summary.modelWait) === 'preparing' ? 'now.preparingNext' : 'now.waitingModel',
+  )
 }
 
 /** Extracts a concise live status line for a session that just resumed after an answer. */

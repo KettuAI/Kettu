@@ -2943,7 +2943,6 @@
   --primary: var(--fill-ink);
   --secondary: var(--bg-subtle);
   --secondary-foreground: var(--text-primary);
-  --muted: var(--bg-subtle);
   --muted-foreground: var(--text-tertiary);
   --accent: var(--bg-hover);
   --accent-foreground: var(--text-primary);
@@ -2963,6 +2962,15 @@
   --sidebar-accent-foreground: var(--text-primary);
   --sidebar-border: var(--border-subtle);
   --sidebar-ring: var(--focus-ring-color);
+
+  /* App Shell's names for its text and hairlines, with the values .ui-as gives them (affect.css):
+     dialogs, menus and popovers open in a portal outside it and read them here. --muted is its text
+     gray, not shadcn's pale fill: bg-muted takes that from --bg-subtle (theme.css). */
+  --line: var(--border-subtle);
+  --line-strong: var(--shell-line-strong);
+  --strong: var(--shell-strong);
+  --ink: var(--shell-ink);
+  --muted: var(--shell-muted);
   --chart-1: var(--text-disabled);
   --chart-2: var(--text-tertiary);
   --chart-3: var(--text-secondary);
