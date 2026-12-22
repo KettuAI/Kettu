@@ -2,7 +2,10 @@ import { act, cleanup, fireEvent, render, renderHook } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Project, SessionSummary } from '@shared/agent-host'
 import { workspaceFilterOf } from '@shared/host-workspaces'
-import { useHeadingSortScope } from '@renderer/features/sidebar/heading-sort-scope'
+import {
+  useHasPinnedRows,
+  useHeadingSortScope,
+} from '@renderer/features/sidebar/heading-sort-scope'
 import {
   activityOf,
   useHostActivity,
@@ -137,7 +140,7 @@ describe('useHostActivity', () => {
         run: session('run', '/gone', { status: 'running' }),
       },
     })
-    const task = { status: 'running', needsYou: true, archivedAt: null }
+    const task = { status: 'running', needsYou: true, archivedAt: null, steps: [] }
     useTasksStore.setState({
       summaries: {
         t1: { ...task, id: 't1', projectPath: '/kept' },
@@ -146,6 +149,45 @@ describe('useHostActivity', () => {
     })
     const hook = renderHook(() => useHostActivity())
     expect(activityOf(hook.result.current, null)).toEqual({ waiting: 2, running: 0 })
+  })
+
+  it('counts a running task once on its computer, and its steps elsewhere (#9146)', () => {
+    useProjectsStore.setState({ projects: [] })
+    const task = { taskId: 't' } as SessionSummary['task']
+    useSessionsStore.setState({
+      byId: {
+        step: session('step', '/p', { status: 'running', origin: 'task', task }),
+        sub: session('sub', '/p', { status: 'running', origin: 'subagent', parentId: 'step' }),
+        away: session('away', onHost(HOST_A, '/p'), { status: 'running', origin: 'task', task }),
+        other: session('other', '/p', { status: 'running', origin: 'user' }),
+      },
+    })
+    const summary = { id: 't', projectPath: '/p', status: 'running', archivedAt: null, steps: [] }
+    useTasksStore.setState({ summaries: { t: summary } as never })
+    const hook = renderHook(() => useHostActivity())
+    expect(activityOf(hook.result.current, null)).toEqual({ waiting: 0, running: 2 })
+    expect(activityOf(hook.result.current, HOST_A)).toEqual({ waiting: 0, running: 1 })
+
+    act(() => useTasksStore.setState({ summaries: {} }))
+    expect(activityOf(hook.result.current, null)).toEqual({ waiting: 0, running: 3 })
+  })
+
+  it('waits only for what the user answers (#9146)', () => {
+    const asking = { status: 'awaiting_permission', attention: 'permission' } as const
+    const work = { ...asking, origin: 'bot_work', permissionCount: 1 } as const
+    const countOf = (rest: Partial<SessionSummary>) => {
+      useProjectsStore.setState({ projects: [] })
+      useTasksStore.setState({ summaries: {} })
+      useSessionsStore.setState({ byId: { s: session('s', '/p', rest) } })
+      const hook = renderHook(() => useHostActivity())
+      const count = activityOf(hook.result.current, null)
+      hook.unmount()
+      return count
+    }
+    expect(countOf(work)).toEqual({ waiting: 0, running: 1 })
+    expect(countOf({ ...work, directPermissionCount: 1 })).toEqual({ waiting: 1, running: 0 })
+    expect(countOf({ origin: 'bot_work', attention: 'error' })).toEqual({ waiting: 1, running: 0 })
+    expect(countOf({ ...asking, origin: 'user' })).toEqual({ waiting: 1, running: 0 })
   })
 
   it('has no waiting dot for an offline computer (#8849)', () => {
@@ -173,6 +215,46 @@ describe('useHeadingSortScope', () => {
     )
     expect(hook.result.current.projects.map((project) => project.path)).toEqual(paths.slice(0, 2))
     expect(hook.result.current.noProjectHosts).toEqual([HOST_A])
+  })
+
+  it('leaves out the projects the status filters hide (#9147)', () => {
+    const projects = ['/a', '/b'].map((path) => ({ path, name: path, archivedAt: null }) as Project)
+    const hosts = [null]
+    const statusMatches = { projectPaths: new Set(['/a']), scratchHosts: new Set<string | null>() }
+    const hook = renderHook(() =>
+      useHeadingSortScope({ hosts, projects, statusMatches, pinned: false }),
+    )
+    expect(hook.result.current.projects.map((project) => project.path)).toEqual(['/a'])
+  })
+})
+
+describe('useHasPinnedRows', () => {
+  it('sees listed pinned sessions and tasks, none of an archived project (#9147)', () => {
+    const projects = [
+      { path: '/kept', name: 'kept', archivedAt: null } as Project,
+      { path: '/gone', name: 'gone', archivedAt: 1 } as Project,
+    ]
+    const hosts = [null]
+    const pinned = (kind: 'session' | 'task' | null, path: string) => {
+      const pin = { pinnedAt: 1, archivedAt: null }
+      const row = session('s', path, { ...pin, origin: 'user' })
+      const task = { ...pin, id: 't', projectPath: path, status: 'running', steps: [] }
+      useSessionsStore.setState({ byId: kind === 'session' ? { s: row } : {} })
+      useTasksStore.setState({ summaries: (kind === 'task' ? { t: task } : {}) as never })
+      const hook = renderHook(() => useHasPinnedRows(hosts, projects))
+      const has = hook.result.current
+      hook.unmount()
+      return has
+    }
+    useViewStore.setState({ sessionStatusFilters: [] })
+    expect(pinned(null, '/kept')).toBe(false)
+    expect(pinned('session', '/kept')).toBe(true)
+    expect(pinned('task', '/kept')).toBe(true)
+    expect(pinned('session', '/gone')).toBe(false)
+    expect(pinned('task', '/gone')).toBe(false)
+    useViewStore.setState({ sessionStatusFilters: ['waiting'] })
+    expect(pinned('session', '/kept')).toBe(false)
+    useViewStore.setState({ sessionStatusFilters: [] })
   })
 })
 

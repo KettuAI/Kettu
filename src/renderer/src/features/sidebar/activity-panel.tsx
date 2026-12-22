@@ -25,7 +25,6 @@ import {
   type ActivityViewSizingMode,
 } from '@shared/sidebar-activity-layout'
 import { isGloballyPinned } from '@shared/session-pin'
-import { filterSidebarRowsByStatus } from '@shared/sidebar-view'
 import { retryHostState } from '@renderer/app/bootstrap'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -55,10 +54,7 @@ import {
   activeProjects,
   canManageProjectGroups,
   canSortPinnedSessions,
-  findProjectForPath,
   hostProjectGroups,
-  isProjectArchived,
-  isSessionInArchivedProject,
   noProjectKey,
   noProjectPinned,
   useProjectsStore,
@@ -67,13 +63,10 @@ import {
   hostGroup,
   hostOfSession,
   noProjectGroup,
-  pinnedSummaries,
-  pinnedTree,
-  type SidebarRow,
   useSessionsStore,
 } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { pinnedTasks, useTasksStore } from '@renderer/stores/tasks'
+import { useTasksStore } from '@renderer/stores/tasks'
 import {
   isBotsGroupOpen,
   isGlobalBotsGroupOpen,
@@ -96,7 +89,7 @@ import {
 } from './app-sidebar'
 import { CompletedSelectionBar } from './completed-pick'
 import { useFlatCollapsibleScope } from './flat-scope'
-import { useHeadingSortScope } from './heading-sort-scope'
+import { useHasPinnedRows, useHeadingSortScope } from './heading-sort-scope'
 import { ArchiveProjectDialog } from './archive-project'
 import { archiveProjectWithCheck, type ProjectArchiveWorkState } from './archive-project-actions'
 import { BotList, GlobalBotList } from './bot-group'
@@ -480,7 +473,6 @@ export function ActivityPanel() {
     away,
     shownBotIds,
   })
-  const sessionStatusFilters = useViewStore((s) => s.sessionStatusFilters)
   const awaySet = useMemo(() => new Set(away), [away])
   const botsSummary = useBotsSectionSummary(shownHostList, away)
   const showBots = botsSummary.loaded && !byHost
@@ -628,14 +620,7 @@ export function ActivityPanel() {
     : null
 
   const canSortPinned = canSortPinnedSessions(noProjects[noProjectKey(null)])
-  const hasPinnedRows = useSessionsStore((s) =>
-    pinnedSummaries(s.byId).some(
-      (summary) =>
-        summary.archivedAt == null &&
-        isGloballyPinned(summary) &&
-        shownHostList.includes(hostOfSession(summary)),
-    ),
-  )
+  const hasPinnedRows = useHasPinnedRows(shownHostList, projects)
   const showPinnedSortControl = canSortPinned && hasPinnedRows
 
   // Ordered visible views for flex distribution & sash dragging. By computer has one view, the
@@ -765,53 +750,11 @@ export function ActivityPanel() {
   )
   const showSingleHostState =
     !isAllComputers && singleRemoteHost !== null && singleRemoteHost.connection.state !== 'online'
-  const hasMatchingByHostPinnedRow = useSessionsStore((s) => {
-    if (!isAllComputers || sessionStatusFilters.length === 0) return false
-    const nodes = pinnedTree(s.byId).filter(
-      (node) =>
-        shownHostList.includes(hostOfSession(node.summary)) &&
-        !isSessionInArchivedProject(node.summary, projects),
-    )
-    return (
-      filterSidebarRowsByStatus(
-        nodes.map((node): SidebarRow => ({ kind: 'session', id: node.summary.id, node })),
-        sessionStatusFilters,
-        {
-          away: (row) => {
-            const h = row.kind === 'session' ? hostOfSession(row.node.summary) : null
-            return h !== null && awaySet.has(h)
-          },
-        },
-      ).length > 0
-    )
-  })
-  const hasMatchingByHostPinnedTask = useTasksStore((s) => {
-    if (!isAllComputers || sessionStatusFilters.length === 0) return false
-    const list = pinnedTasks(s.summaries).filter((task) => {
-      if (!shownHostList.includes(hostOfPath(task.projectPath))) return false
-      const owner = findProjectForPath(projects, task.projectPath)
-      return !(owner && isProjectArchived(owner))
-    })
-    return (
-      filterSidebarRowsByStatus(
-        list.map((task): SidebarRow => ({ kind: 'task', id: task.id, task })),
-        sessionStatusFilters,
-        {
-          away: (row) => {
-            const h = row.kind === 'task' ? hostOfPath(row.task.projectPath) : null
-            return h !== null && awaySet.has(h)
-          },
-        },
-      ).length > 0
-    )
-  })
   const hasProjectsViewMatches =
     statusMatches === null ||
     shownProjects.length > 0 ||
     (isAllComputers
-      ? shownHostList.some((h) => statusMatches.scratchHosts.has(h)) ||
-        hasMatchingByHostPinnedRow ||
-        hasMatchingByHostPinnedTask
+      ? shownHostList.some((h) => statusMatches.scratchHosts.has(h)) || hasPinnedRows
       : !singleNoProjPinned && singleScratch && statusMatches.scratchHosts.has(singleHostId))
 
   const projectsOpenHosts = flatHosts
