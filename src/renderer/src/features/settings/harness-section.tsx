@@ -270,7 +270,7 @@ function HarnessState({ status }: { status: AgentStatus }) {
         <Icon icon={ArrowRight01Icon} size={12} />
       </button>
     ) : (
-      <span className="ui-ss-badge k-badge-error">
+      <Pill tone="error" className="k-badge-error">
         <button
           type="button"
           title={task.error ?? undefined}
@@ -285,12 +285,12 @@ function HarnessState({ status }: { status: AgentStatus }) {
           tone="error"
           onClick={() => cancelTask(useAgentsStore, harness)}
         />
-      </span>
+      </Pill>
     )
   }
   if (taskError) {
     return (
-      <span className="ui-ss-badge k-badge-error" title={taskError.message}>
+      <Pill tone="error" className="k-badge-error" title={taskError.message}>
         <span className="k-badge-action">
           <Icon icon={AlertCircleIcon} size={12} />
           {t(
@@ -304,7 +304,7 @@ function HarnessState({ status }: { status: AgentStatus }) {
           tone="error"
           onClick={() => cancelTask(useAgentsStore, harness)}
         />
-      </span>
+      </Pill>
     )
   }
   if (status.uninstalled) {
@@ -364,11 +364,7 @@ function HarnessState({ status }: { status: AgentStatus }) {
 
 /** A state in the success color's dot, such as Up to date. */
 function StateDot({ label }: { label: string }) {
-  return (
-    <span className="ui-ss-badge" data-tone="ok">
-      {label}
-    </span>
-  )
+  return <Pill tone="success">{label}</Pill>
 }
 
 /** Subscribes to a single harness status only while the Harnesses list row is mounted. */

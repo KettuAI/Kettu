@@ -403,9 +403,9 @@ export function BetaVerificationWell() {
                 <span className="k-dot" data-tone="new" aria-hidden="true" />
                 <span>{t('updates:beta.wellTitle', { version })}</span>
                 {maxPoints > 0 && (
-                  <span className="ui-ss-badge k-beta-points-pill">
+                  <Pill className="k-beta-points-pill">
                     {t('updates:beta.maxPointsPill', { points: maxPoints })}
-                  </span>
+                  </Pill>
                 )}
               </div>
               <div className="k-beta-well__meta">
@@ -436,10 +436,10 @@ export function BetaVerificationWell() {
         <div className="k-beta-well__actions">
           {myVote?.verdict === 'approve' ? (
             <>
-              <span className="ui-ss-badge k-beta-confirmed-pill">
+              <Pill className="k-beta-confirmed-pill">
                 <Icon icon={Tick02Icon} size={12} />
                 {t('updates:beta.confirmedPill')}
-              </span>
+              </Pill>
               {canVote && (
                 <SetButton
                   variant="ghost"

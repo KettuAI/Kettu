@@ -15,6 +15,7 @@ import {
 import { relayHostLabel } from '@shared/remote/relay-ui-model'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog } from '@renderer/components/ui/dialog'
+import { SheetTextarea } from '@renderer/components/ui/themed-field'
 import { ControlError, Pill, SetButton, SetInput } from '@renderer/features/settings/controls'
 import {
   EmptyRow,
@@ -211,9 +212,9 @@ export function NewWebhookPage({
                 </div>
                 <div className="kbh-field">
                   <label htmlFor={ids.instruction}>{t('manage.webhookInstruction')}</label>
-                  <textarea
+                  <SheetTextarea
                     id={ids.instruction}
-                    className="ui-sg-input k-input k-input--full kbh-textarea"
+                    className="k-input k-input--full kbh-textarea"
                     value={instruction}
                     maxLength={BOT_WEBHOOK_INSTRUCTION_CHARS}
                     placeholder={t('manage.webhookInstructionPlaceholder')}

@@ -41,6 +41,7 @@ import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose, DialogDescription, DialogTitle } from '@renderer/components/ui/dialog'
 import { RadioGroup, RadioGroupItem } from '@renderer/components/ui/radio-group'
+import { SheetInput } from '@renderer/components/ui/themed-field'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { errorMessage } from '@renderer/lib/host'
 import { clearFirstRead } from '@renderer/features/session/new-session/prepared'
@@ -625,7 +626,7 @@ export function AddAgentDialog({
                   <span className="k-agy-field-head__aux">{t('agents.add.nameAndColorHint')}</span>
                 </div>
                 <div className="k-agy-name-row">
-                  <input
+                  <SheetInput
                     id="agent-name"
                     value={lockedIdentity ? lockedIdentity.name : name}
                     autoFocus
@@ -634,7 +635,7 @@ export function AddAgentDialog({
                     disabled={identityDisabled}
                     placeholder={t('agents.add.namePlaceholder')}
                     aria-invalid={tooLong || undefined}
-                    className="ui-sg-input k-agy-input"
+                    className="k-agy-input"
                     onChange={(event) => {
                       if (!creationLocked) setName(event.target.value)
                     }}

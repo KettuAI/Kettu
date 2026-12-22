@@ -1,7 +1,34 @@
 import * as React from 'react'
 import { cn } from 'cn'
+import { BARE_FIELD, isFramed, ThemedField } from './themed-field'
+import { useUiPart } from './ui-part'
 
-function Textarea({ className, ...props }: React.ComponentProps<'textarea'>) {
+function Textarea(props: React.ComponentProps<'textarea'>) {
+  const of = useUiPart('ui.input')
+  if (!of || !isFramed(props.className)) return <KettuTextarea {...props} />
+  const { className, ...rest } = props
+  return (
+    <ThemedField
+      of={of}
+      field={{
+        lines: true,
+        disabled: props.disabled,
+        readOnly: props.readOnly,
+        invalid: props['aria-invalid'],
+      }}
+      className={cn('min-h-16 w-full', className)}
+      fallback={<KettuTextarea {...props} />}
+    >
+      <textarea
+        data-slot="textarea"
+        {...rest}
+        className={cn(BARE_FIELD, 'field-sizing-content resize-none')}
+      />
+    </ThemedField>
+  )
+}
+
+function KettuTextarea({ className, ...props }: React.ComponentProps<'textarea'>) {
   return (
     <textarea
       data-slot="textarea"

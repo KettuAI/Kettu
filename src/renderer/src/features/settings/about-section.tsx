@@ -50,6 +50,7 @@ import {
   CopyAction,
   LinkButton,
   LoadingDots,
+  Pill,
   Segmented,
   SetButton,
   SettingSelect,
@@ -455,9 +456,7 @@ export function ReleaseChannelRow() {
             <b className="k-row-title">
               <span>{t('about.channel.name')}</span>
               {!cloudOff && (
-                <span className="ui-ss-badge k-beta-points-pill">
-                  {t('about.channel.pointsTag')}
-                </span>
+                <Pill className="k-beta-points-pill">{t('about.channel.pointsTag')}</Pill>
               )}
             </b>
             <small>{t('about.channel.description')}</small>

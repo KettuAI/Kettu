@@ -26,7 +26,7 @@
   gap: calc(2px * var(--spacing-scale)) calc(6px * var(--spacing-scale));
   min-width: 0;
 }
-:is(.kettu-settings, .kettu-sd) .k-host-title:not(:has(.ui-ss-badge)) {
+:is(.kettu-settings, .kettu-sd) .k-host-title:not(:has([data-kettu-slot='badge'])) {
   flex-wrap: nowrap;
 }
 :is(.kettu-settings, .kettu-sd) .k-host-title > .k-name {
@@ -41,15 +41,16 @@
   max-width: 100%;
 }
 /* A badge wider than the name column ends in an ellipsis rather than run into the row's end. */
-:is(.kettu-settings, .kettu-sd) .k-host-title__tail:not(:has(> .ui-ss-badge ~ .ui-ss-badge)) {
+:is(.kettu-settings, .kettu-sd)
+  .k-host-title__tail:not(:has(> [data-kettu-slot='badge'] ~ [data-kettu-slot='badge'])) {
   flex-wrap: nowrap;
 }
-:is(.kettu-settings, .kettu-sd) .k-host-title__tail > .ui-ss-badge {
+:is(.kettu-settings, .kettu-sd) .k-host-title__tail > [data-kettu-slot='badge'] {
   flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
 }
-:is(.kettu-settings, .kettu-sd) .k-host-title__tail > .ui-ss-badge > span {
+:is(.kettu-settings, .kettu-sd) .k-host-title__tail > [data-kettu-slot='badge'] > span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -80,7 +81,9 @@
 :is(.kettu-settings, .kettu-sd) .k-host-title__tail:empty {
   display: none;
 }
-:is(.kettu-settings, .kettu-sd) .k-host-title:not(:has(.ui-ss-badge)) > .k-host-title__tail {
+:is(.kettu-settings, .kettu-sd)
+  .k-host-title:not(:has([data-kettu-slot='badge']))
+  > .k-host-title__tail {
   flex: none;
 }
 /* Compact list-row rename trigger: keeps the 20px title rhythm and stays hidden until row hover/focus. */

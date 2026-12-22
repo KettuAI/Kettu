@@ -1,7 +1,11 @@
+import { cloneElement, isValidElement, type ReactElement, type ReactNode } from 'react'
 import { mergeProps } from '@base-ui/react/merge-props'
 import { useRender } from '@base-ui/react/use-render'
 import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from 'cn'
+import type { ActiveComponent } from '@renderer/features/theme-components/active'
+import { Themed } from '@renderer/features/theme-components/themed'
+import { useUiPart, wordsOf } from './ui-part'
 
 const badgeVariants = cva(
   'group/badge inline-flex h-5 w-fit shrink-0 items-center justify-center gap-1 overflow-hidden rounded-md border border-transparent px-1.75 py-0.5 text-caption font-semibold whitespace-nowrap transition-[color,background-color,border-color,text-decoration-color,box-shadow,opacity] focus-ring focus-visible:border-strong has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&>svg]:pointer-events-none [&>svg]:size-3!',
@@ -33,12 +37,80 @@ const badgeVariants = cva(
   },
 )
 
-function Badge({
+type BadgeProps = useRender.ComponentProps<'span'> & VariantProps<typeof badgeVariants>
+
+const TONE = { default: 'primary', secondary: 'neutral', destructive: 'error' } as const
+
+function Badge(props: BadgeProps) {
+  const of = useUiPart('ui.badge')
+  if (!of || typeof props.render === 'function') return <KettuBadge {...props} />
+  const { variant, render, children, className, ...rest } = props
+  const look = variant ?? 'default'
+  return (
+    <ThemedBadge
+      of={of}
+      tone={look in TONE ? TONE[look as keyof typeof TONE] : look}
+      className={className}
+      fallback={<KettuBadge {...props} />}
+      render={isValidElement(render) ? render : undefined}
+      props={rest}
+    >
+      {children}
+    </ThemedBadge>
+  )
+}
+
+/** A badge as the theme draws it, for every badge of Kettu's whatever draws it otherwise. */
+function ThemedBadge({
+  of,
+  tone,
   className,
-  variant = 'default',
-  render,
-  ...props
-}: useRender.ComponentProps<'span'> & VariantProps<typeof badgeVariants>) {
+  children,
+  fallback,
+  render = <span />,
+  props,
+}: {
+  of: ActiveComponent<'ui.badge'>
+  tone: string
+  className?: string
+  children: ReactNode
+  fallback: ReactNode
+  render?: ReactElement
+  props?: React.ComponentProps<'span'>
+}) {
+  return (
+    <Themed
+      of={of}
+      data={{ tone, label: wordsOf(children) }}
+      parts={{
+        content: (
+          <span className="contents [&_svg]:pointer-events-none [&_svg]:size-3">{children}</span>
+        ),
+      }}
+      fallback={fallback}
+      root={{
+        render: cloneElement(
+          render,
+          mergeProps<'span'>(
+            {
+              className: cn(
+                'inline-flex w-fit shrink-0 items-center justify-center whitespace-nowrap focus-ring',
+                className,
+              ),
+              'data-slot': 'badge',
+              'data-kettu-slot': 'badge',
+              'data-tone': tone,
+            } as React.ComponentProps<'span'>,
+            render.props as React.ComponentProps<'span'>,
+            props ?? {},
+          ),
+        ),
+      }}
+    />
+  )
+}
+
+function KettuBadge({ className, variant = 'default', render, ...props }: BadgeProps) {
   return useRender({
     defaultTagName: 'span',
     props: mergeProps<'span'>(
@@ -56,4 +128,4 @@ function Badge({
   })
 }
 
-export { Badge, badgeVariants }
+export { Badge, ThemedBadge, badgeVariants }

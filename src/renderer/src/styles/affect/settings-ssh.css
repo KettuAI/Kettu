@@ -159,7 +159,7 @@
   gap: calc(6px * var(--spacing-scale));
   min-width: 0;
 }
-:is(.kettu-settings, .kettu-sd) .k-title-edit > .ui-ss-badge {
+:is(.kettu-settings, .kettu-sd) .k-title-edit > [data-kettu-slot='badge'] {
   font-family: var(--font-sans, inherit);
 }
 :is(.kettu-settings, .kettu-sd) .k-title-input {

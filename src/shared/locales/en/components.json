@@ -35,7 +35,19 @@
     "sidebar-host": "Computer heading",
     "sidebar-account": "Account row",
     "window-toast": "Notification",
-    "search-result": "Search result"
+    "search-result": "Search result",
+    "ui-button": "Buttons",
+    "ui-switch": "Switches",
+    "ui-checkbox": "Checkboxes",
+    "ui-segmented": "Segmented controls",
+    "ui-input": "Text fields",
+    "ui-badge": "Badges",
+    "ui-avatar": "Avatars",
+    "ui-empty": "Empty states",
+    "ui-ring": "Rings",
+    "ui-steps": "Step rings",
+    "ui-bar": "Bars",
+    "ui-spinner": "Spinners"
   },
   "choose": {
     "title": "Components",

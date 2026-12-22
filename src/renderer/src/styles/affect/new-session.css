@@ -306,7 +306,7 @@
 .ui-mdpc.ui-mdpc,
 .ui-ccc.ui-ccc,
 .ui-segc.ui-segc,
-.ui-buttonc.ui-buttonc,
+.ui-buttonc.ui-buttonc:where(:not([data-kc])),
 .ui-apc.ui-apc,
 .ui-prc.ui-prc,
 .ui-xcc.ui-xcc,
