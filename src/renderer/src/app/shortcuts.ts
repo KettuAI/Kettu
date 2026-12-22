@@ -250,7 +250,7 @@ function compiledShortcutsFor(
 export function useKeyboardShortcuts(): void {
   useEffect(() => {
     const client = window.kettu.client
-    const onKeyDown = (event: KeyboardEvent) => {
+    const onKeyDown = (event: KeyboardEvent, fromBrowserPage = false) => {
       if (event.defaultPrevented) return
       if (event.isComposing || event.keyCode === 229) {
         // The input method has had the key by now, so preventing it leaves the composition be.
@@ -259,7 +259,9 @@ export function useKeyboardShortcuts(): void {
       }
       const { focus, terminalHost } = collectFocusContext(
         eventOriginTarget(event),
-        deepActiveElement(),
+        // While a browser page has the keyboard, the window's active element is only where the
+        // focus was before, such as a terminal. macOS lets the menu's keys through a terminal.
+        fromBrowserPage && !isMac ? null : deepActiveElement(),
       )
       // 快捷键录制态期间绝不触发任何应用快捷键。
       if (focus.recording) return
@@ -759,19 +761,7 @@ export function useKeyboardShortcuts(): void {
         emitAppEvent({ kind: 'find-in-browser', sessionId: key.browserSession })
         return
       }
-      // 内置浏览器聚焦时主窗口的 activeElement 可能仍停留在终端上，这里直接响应 Windows/Linux 的 Ctrl+Q。
-      if (
-        key.browserSession &&
-        pageHandlesQuitKey(platform, client) &&
-        isQuitKey(event, platform)
-      ) {
-        if (!key.repeat && !isShortcutRecordingActive()) {
-          recordAction('shortcut', { key: 'q', mod: true, shift: false, alt: false })
-          window.kettu.app.quitByShortcut()
-        }
-        return
-      }
-      onKeyDown(event)
+      onKeyDown(event, key.browserSession !== undefined)
     })
     return () => {
       window.removeEventListener('keydown', onKeyDown, true)
