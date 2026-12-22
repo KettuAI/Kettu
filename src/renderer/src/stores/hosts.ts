@@ -597,7 +597,7 @@ export function hostKeepsUnreadMarks(hostId: string | null): boolean {
   const connection =
     hostId === null
       ? useWebHostStore.getState().host?.connection
-      : useHostsStore.getState().status?.hosts.find((host) => host.id === hostId)?.connection
+      : useHostsStore.getState().status?.hosts?.find((host) => host.id === hostId)?.connection
   return (
     connection?.state === 'online' && connection.features?.includes(MANUAL_UNREAD_FEATURE) === true
   )
