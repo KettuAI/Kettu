@@ -891,6 +891,10 @@ describe('unified child session and delegation nesting rules (#6826)', () => {
         },
       }),
     )
+    const findRemote = async (ref: string) => {
+      if (ref === remoteHost.hostId || ref === remoteHost.name) return remoteHost
+      throw new Error(`Unknown host ${ref}`)
+    }
     const dispatcher = {
       listTargets: async () => [
         {
@@ -905,10 +909,8 @@ describe('unified child session and delegation nesting rules (#6826)', () => {
         },
         remoteHost,
       ],
-      resolveHost: async (ref: string) => {
-        if (ref === remoteHost.hostId || ref === remoteHost.name) return remoteHost
-        throw new Error(`Unknown host ${ref}`)
-      },
+      resolveHost: findRemote,
+      resolveTarget: findRemote,
       resolveProject: (_host: HostBridgeTarget, target: string | null | undefined) => ({
         path: target === undefined ? projectDir : target,
         name: target ? 'repo' : null,

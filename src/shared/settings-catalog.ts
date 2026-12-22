@@ -2,6 +2,7 @@
 // reads and changes, and what agents may do with it. The page draws its rows' words from here, and
 // Kettu's settings tools read the same entries, so a row added to the page is one agents see.
 
+import { defaultAgentChoice, defaultAgentPatch } from './agent-availability'
 import { isFullAccessMode, isUnrestrictedSandboxMode, takesOptionalPermissionModes } from './agents'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
 import { takesAutoCompact } from './auto-compact'
@@ -55,6 +56,7 @@ import {
   type ToolbarHideableItem,
   type SettingsFile,
   type SettingsPatch,
+  type DefaultAgentUnset,
 } from './settings'
 import {
   CUSTOMIZABLE_SHORTCUT_MAP,
@@ -589,13 +591,19 @@ const ENTRIES = {
     access: 'change',
     kind: 'choice',
     options: (ctx) => [
+      { value: 'last', label: { key: 'general.defaultAgent.lastUsed' } },
       { value: null, label: { key: 'general.defaultAgent.askEachTime' } },
       ...ctx.agents
         .filter((agent) => agent.id !== 'fake-agent')
         .map((agent) => ({ value: agent.id, label: { text: agent.name } })),
     ],
-    get: (file) => file.general.defaultAgent,
-    patch: (value) => ({ general: { defaultAgent: value as AgentId | null } }),
+    get: (file) => {
+      const choice = defaultAgentChoice(file.general)
+      return choice === 'ask' ? null : choice
+    },
+    patch: (value, file) => ({
+      general: defaultAgentPatch((value ?? 'ask') as AgentId | DefaultAgentUnset, file.general),
+    }),
   },
   'general.new-session-list': {
     section: 'conversation',
@@ -1224,8 +1232,8 @@ const ENTRIES = {
     description: 'appearance.zoom.description',
     params: (platform) =>
       platform === 'darwin'
-        ? { zoomIn: '⌘=', zoomOut: '⌘-' }
-        : { zoomIn: 'Ctrl+=', zoomOut: 'Ctrl+-' },
+        ? { zoomIn: '⌘=', zoomOut: '⌘-', mod: '⌘' }
+        : { zoomIn: 'Ctrl+=', zoomOut: 'Ctrl+-', mod: 'Ctrl' },
     keywords: 'appearance.zoom.keywords',
     part: 'desktop',
     access: 'change',
@@ -1455,6 +1463,17 @@ const ENTRIES = {
       (file) => file.appearance.reduceMotion,
       choices(['system', 'always'], (mode) => `appearance.reduceMotion.${mode}`),
     ),
+  },
+  'appearance.background-motion': {
+    section: 'appearance',
+    row: 'background-motion',
+    group: 'appearance.groups.theme',
+    name: 'appearance.backgroundMotion.name',
+    description: 'appearance.backgroundMotion.description',
+    keywords: 'appearance.backgroundMotion.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('appearance', 'backgroundMotion', (file) => file.appearance.backgroundMotion),
   },
 
   // ---- Notifications
@@ -2903,6 +2922,17 @@ const ENTRIES = {
     keywords: 'harnesses.keywords',
     part: 'host',
     kind: 'list',
+  },
+  'harnesses.check-updates': {
+    section: 'harnesses',
+    row: 'check-updates',
+    group: 'harnesses.checkUpdates.group',
+    name: 'harnesses.checkUpdates.name',
+    description: 'harnesses.checkUpdates.description',
+    keywords: 'harnesses.checkUpdates.keywords',
+    part: 'host',
+    access: 'change',
+    ...flag('updates', 'checkAgents', (file) => file.updates.checkAgents !== false),
   },
   'harnesses.environment': {
     section: 'harnesses',

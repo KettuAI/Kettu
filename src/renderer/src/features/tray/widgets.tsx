@@ -298,6 +298,7 @@ function SwitchTile({
       tabIndex={editing ? -1 : 0}
       onClick={handleTileClick}
       onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return
         if (!editing && (e.key === 'Enter' || e.key === ' ')) {
           e.preventDefault()
           handleTileClick()

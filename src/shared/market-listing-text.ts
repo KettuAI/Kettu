@@ -11,11 +11,14 @@ import {
   UNKNOWN_LANGUAGE,
   type ListingTextIssue,
 } from './listing-locale'
+import type { PublishPlan } from './agent-host'
+import type { ListingOrigins } from './market-inspect'
 import {
   CATEGORY_SLUG,
   LISTING_LOCALES_MAX,
   type ListingLocales,
   type MarketLocaleText,
+  type MineListing,
   type UnsavedListing,
 } from './market-publish'
 
@@ -267,4 +270,74 @@ export function publishLeft(input: LeftInput): { blocking: LeftItem[]; suggested
     suggested.push({ id: 'readme-original', language: listing.original })
   }
   return { blocking, suggested }
+}
+
+/**
+ * An existing listing as it will read once a version of its repository is out: every field its
+ * publisher has not changed takes what the repository gives, field by field and language by
+ * language, and what the repository leaves out stays.
+ */
+export function followedListing(
+  listing: MineListing,
+  item: { name: string; description: string },
+  given: Pick<PublishPlan, 'about' | 'listing' | 'readmes'>,
+): MineListing {
+  const follows = (path: string) => !listing.pins?.includes(path)
+  const facts = given.listing
+  const next: MineListing = { ...listing }
+  if (follows('name')) next.name = item.name
+  if (follows('description') && item.description) next.description = item.description
+  if (follows('readme') && given.about) next.about = given.about
+  if (follows('category') && facts?.category) {
+    next.category = facts.category
+    next.categories = [facts.category]
+  }
+  if (follows('homepage') && facts?.homepage) next.homepage = facts.homepage
+  if (follows('license') && facts?.license) next.license = facts.license
+  const examples = facts?.examples?.[listing.language ?? facts.language ?? 'en']
+  if (follows('examples') && examples) next.examples = examples
+  const locales = { ...listing.locales }
+  const languages = new Set([
+    ...Object.keys(facts?.locales ?? {}),
+    ...Object.keys(given.readmes ?? {}).filter((language) => language !== ''),
+  ])
+  for (const language of languages) {
+    const own = facts?.locales?.[language]
+    const readme = given.readmes?.[language]
+    const name = follows(`locales.${language}.name`) ? own?.name : undefined
+    const line = follows(`locales.${language}.description`) ? own?.description : undefined
+    const { origin, ...was } = locales[language] ?? {}
+    locales[language] = {
+      ...was,
+      ...(name ? { name, title: name } : {}),
+      ...(line ? { description: line } : {}),
+      ...(readme && follows(`locales.${language}.readme`) ? { readme } : {}),
+      ...(name || line ? { origin: 'author' as const } : origin ? { origin } : {}),
+    }
+  }
+  if (languages.size > 0) next.locales = locales
+  return next
+}
+
+/** Where the repository gave each block of such a listing, without the ones that are pinned. */
+export function followedOrigins(origins: ListingOrigins, pins: readonly string[]): ListingOrigins {
+  const follows = (path: string) => !pins.includes(path)
+  const { locales, readmes, ...rest } = origins
+  return {
+    ...Object.fromEntries(Object.entries(rest).filter(([field]) => follows(field))),
+    ...(locales
+      ? {
+          locales: Object.fromEntries(
+            Object.entries(locales).filter(([code]) => follows(`locales.${code}.description`)),
+          ),
+        }
+      : {}),
+    ...(readmes
+      ? {
+          readmes: Object.fromEntries(
+            Object.entries(readmes).filter(([code]) => follows(`locales.${code}.readme`)),
+          ),
+        }
+      : {}),
+  }
 }

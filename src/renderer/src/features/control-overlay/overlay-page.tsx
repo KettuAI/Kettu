@@ -14,7 +14,7 @@ import { SurfaceLight } from '@renderer/components/control/surface-light'
 import { SurfacePill } from '@renderer/components/control/surface-pill'
 import { useHeldBubble } from '@renderer/components/control/use-held-bubble'
 import { useOverlaySettings } from '@renderer/components/control/overlay-runtime'
-import { setWindowBlurred } from '@renderer/lib/page-visibility'
+import { setBackgroundMotion, setWindowBlurred } from '@renderer/lib/page-visibility'
 import { useSurfacePill } from '@renderer/stores/surface-pill'
 
 const overlay = (window.kettu as unknown as ControlOverlayApi).overlay
@@ -47,6 +47,7 @@ function OverlayPage() {
   const { t } = useTranslation('control')
   const [state, setState] = useState<ControlOverlayState | null>(null)
   const [hostFocused, setHostFocused] = useState(true)
+  const backgroundMotion = useOverlaySettings((s) => s.appearance.backgroundMotion)
   const [act, setAct] = useState<{ count: number; at: ControlPoint | null }>({
     count: 0,
     at: null,
@@ -80,6 +81,8 @@ function OverlayPage() {
     lastScrollHeldAt.current = now
     held(null)
   }, [held])
+
+  useEffect(() => setBackgroundMotion(backgroundMotion), [backgroundMotion])
 
   useEffect(() => {
     const off = overlay.onEvent((event) => {
@@ -270,7 +273,7 @@ function OverlayPage() {
             act={act.count}
             at={act.at}
             radius={state.radius > 0 ? `0 0 ${state.radius}px ${state.radius}px` : 0}
-            paused={!hostFocused}
+            paused={!hostFocused && !backgroundMotion}
             resizing={state.resizing}
           />
         )}

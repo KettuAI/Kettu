@@ -25,13 +25,16 @@ import { DeviceIcon, HostIcon } from '../settings/remote-parts'
 import { kindLabel } from '../settings/remote-text'
 import {
   bytesText,
+  directionText,
   LEGEND_ORDER,
+  otherCenter,
   pathColor,
   relayName,
   rttText,
   sinceText,
   viaName,
 } from './labels'
+import { DisconnectEnd, DisconnectedNote } from './topology-disconnect'
 
 const glideRelays = rowGlide('.topo-row--pick')
 
@@ -102,10 +105,11 @@ function Swatch({ kind, dashed }: { kind: PathKind; dashed?: boolean }) {
 
 function Overview({ topology, fleet, onRelaySettings }: InspectorProps) {
   const { t, i18n } = useTranslation('settings')
+  const center = otherCenter(topology)
   const links = topology.links
   const devices = topology.ends.filter((e) => e.kind === 'device' && e.online).length
   const computers = topology.ends.filter(
-    (e) => e.kind === 'computer' && e.online && !e.account && (fleet || !e.self),
+    (e) => e.kind === 'computer' && e.online && !e.account && (fleet || e.id !== topology.center),
   ).length
   const counts = new Map<PathKind, number>()
   for (const link of links) counts.set(link.path, (counts.get(link.path) ?? 0) + 1)
@@ -149,9 +153,13 @@ function Overview({ topology, fleet, onRelaySettings }: InspectorProps) {
         )}
       </Section>
       <Section
-        title={t(
-          fleet ? 'remote.topology.inspector.relaysFleet' : 'remote.topology.inspector.relays',
-        )}
+        title={
+          fleet
+            ? t('remote.topology.inspector.relaysFleet')
+            : center === null
+              ? t('remote.topology.inspector.relays')
+              : t('remote.topology.inspector.relaysOther', { name: center })
+        }
         action={
           <button type="button" className="topo-link" onClick={onRelaySettings}>
             {t('remote.topology.inspector.relaySettings')}
@@ -185,7 +193,11 @@ function Overview({ topology, fleet, onRelaySettings }: InspectorProps) {
           })
         )}
         {relays.length > 1 && (
-          <p className="topo-note">{t('remote.topology.inspector.relayNote')}</p>
+          <p className="topo-note">
+            {center === null
+              ? t('remote.topology.inspector.relayNote')
+              : t('remote.topology.inspector.relayNoteOther', { name: center })}
+          </p>
         )}
       </Section>
       <Section title={t('remote.topology.inspector.howTo')}>
@@ -230,8 +242,6 @@ function EndInspector({
   const now = useNow()
   const links = topology.links.filter((l) => l.from === end.id || l.to === end.id)
   const link = links[0]
-  const both =
-    links.length > 1 && links.some((l) => l.from === end.id) && links.some((l) => l.to === end.id)
   const name = (id: string): string => {
     const node = topology.ends.find((e) => e.id === id)
     if (!node) return ''
@@ -283,6 +293,7 @@ function EndInspector({
           )}
         </SetButton>
       )}
+      <DisconnectEnd topology={topology} end={end} />
     </div>
   )
   const reportNote =
@@ -315,6 +326,7 @@ function EndInspector({
               ? t('remote.topology.inspector.lastSeenAgo', { time: seen })
               : t('remote.topology.inspector.notConnected')}
           </p>
+          <DisconnectedNote end={end} />
           {reportNote}
         </Section>
         {details}
@@ -359,14 +371,8 @@ function EndInspector({
       <Section
         title={t('remote.topology.inspector.how')}
         action={
-          <span className="topo-sec__aside">
-            {t(
-              both
-                ? 'remote.topology.tip.both'
-                : link.to === end.id
-                  ? 'remote.topology.tip.out'
-                  : 'remote.topology.tip.in',
-            )}
+          <span className="topo-sec__aside" title={directionText(t, topology, link)}>
+            {directionText(t, topology, link)}
           </span>
         }
       >
@@ -576,6 +582,7 @@ function RelayInspector({
   onRelaySettings,
 }: InspectorProps & { relay: TopoRelay }) {
   const { t, i18n } = useTranslation('settings')
+  const center = otherCenter(topology)
   const name = (id: string): string => topology.ends.find((e) => e.id === id)?.name ?? ''
   const through = topology.links.filter((l) => l.relay === relay.id)
   const standby = topology.links.filter((l) => l.standby?.relay === relay.id)
@@ -601,7 +608,11 @@ function RelayInspector({
       </div>
       <dl className="topo-kv">
         <div>
-          <dt>{t('remote.topology.inspector.fromHere')}</dt>
+          <dt>
+            {center === null
+              ? t('remote.topology.inspector.fromHere')
+              : t('remote.topology.inspector.fromOther', { name: center })}
+          </dt>
           <dd style={{ color: pathColor(relay.pool) }}>
             {relay.rtt !== null ? t('remote.topology.ms', { ms: relay.rtt }) : '—'}
           </dd>
@@ -621,7 +632,11 @@ function RelayInspector({
       </dl>
       <Section title={t('remote.topology.inspector.throughIt')}>
         {through.length + standby.length + signals.length === 0 ? (
-          <p className="topo-note">{t('remote.topology.inspector.relayIdle')}</p>
+          <p className="topo-note">
+            {center === null
+              ? t('remote.topology.inspector.relayIdle')
+              : t('remote.topology.inspector.relayIdleOther', { name: center })}
+          </p>
         ) : (
           <>
             {through.map((link) => (

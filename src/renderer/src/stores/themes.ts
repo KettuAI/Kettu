@@ -1,6 +1,5 @@
 import { create } from 'zustand'
 import { pluginOfTheme } from '@shared/plugin-themes'
-import { collectThemeCssAssetRefs, rewriteThemeCssUrls } from '@shared/theme-css'
 import { collectAllowedThemeIds, readThemeMix } from '@shared/theme-mix'
 import { hasThemeTweaks, resolveEffectiveTheme } from '@shared/theme-tweaks'
 import { BUILTIN_THEME_ID, type Theme, type ThemesState } from '@shared/themes'
@@ -58,6 +57,17 @@ let themesPushVersion = 0
 let localThemesInFlight: { promise: Promise<ThemesState>; force: boolean } | null = null
 let localThemesPendingForce: Promise<ThemesState> | null = null
 
+let cssParser: Promise<typeof import('@shared/theme-css')> | null = null
+
+/** Reads the parser of themes' own CSS, once, for the first theme that has some. */
+function loadCssParser(): Promise<typeof import('@shared/theme-css')> {
+  cssParser ??= import('@shared/theme-css').catch((error: unknown) => {
+    cssParser = null
+    throw error
+  })
+  return cssParser
+}
+
 async function syncActivePackageRuntime(
   state: ThemesState,
   shownId: string | null,
@@ -79,6 +89,11 @@ async function syncActivePackageRuntime(
       return
     }
     try {
+      const hasCss =
+        state.installed.some((entry) => entry.id === shownId && entry.hasCss === true) ||
+        state.tweaks?.[shownId]?.hasCss === true
+      // Beside the CSS, not after it, so such a theme shows no later.
+      if (hasCss) loadCssParser().catch(() => {})
       const rawCss = await window.kettu?.themes?.readCss?.(shownId)
       if (generation !== syncGeneration) return
       if (!rawCss) {
@@ -86,6 +101,7 @@ async function syncActivePackageRuntime(
         applyCustomThemeStyle('')
         return
       }
+      const { collectThemeCssAssetRefs, rewriteThemeCssUrls } = await loadCssParser()
       const refs = collectThemeCssAssetRefs(rawCss)
       const resolvedMap = new Map<string, string>()
       await Promise.all(
@@ -339,6 +355,8 @@ export async function initThemes(): Promise<void> {
     receiveThemes(next)
   })
   await loadLocalThemes({ force: false })
+  // Read while the first render runs, it would let the theme's CSS show only after that.
+  await cssParser?.catch(() => {})
 }
 
 /**

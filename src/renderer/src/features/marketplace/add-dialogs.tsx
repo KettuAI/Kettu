@@ -2,7 +2,7 @@
 // 4 source tabs (GitHub Repository, Local Folder/File, MCP Server, Import from Agents)
 // with automatic single/multi-package detection across plugins, themes, Skills, workflows, and MCPs.
 
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   Alert02Icon,
   Folder01Icon,
@@ -31,6 +31,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { releaseLocalItems } from './actions'
 import { homeShort } from './model'
 import { kettuPluginSubject, skillSubject, themeSubject, workflowSubject } from './tile-art'
 import { ItemTile } from './tiles'
@@ -118,7 +119,11 @@ function InspectRow({
 
   const summaryBits: string[] = []
   if (item.subpath) summaryBits.push(item.subpath)
-  else if (item.localPath) summaryBits.push(homeShort(item.localPath))
+  else if (item.localPath) summaryBits.push(homeShort(item.unpackedFrom ?? item.localPath))
+
+  if (item.valid && item.installName) {
+    summaryBits.push(t('skills.localPreview.installsAs', { name: item.installName }))
+  }
 
   const problem = item.valid ? null : item.problem
   if (problem) {
@@ -246,6 +251,18 @@ function SmartAddBody({
   const [localError, setLocalError] = useState<string | null>(null)
   const [localResult, setLocalResult] = useState<MarketInspectLocalResult | null>(null)
   const [localSelected, setLocalSelected] = useState<Set<string>>(() => new Set())
+  // What the last check unpacked, until it is handed on to be installed.
+  const unpacked = useRef<readonly MarketInspectItem[]>([])
+  const live = useRef(true)
+
+  useEffect(() => {
+    live.current = true
+    return () => {
+      live.current = false
+      releaseLocalItems(scope, unpacked.current)
+      unpacked.current = []
+    }
+  }, [scope])
 
   // MCP paste state
   const [mcpText, setMcpText] = useState('')
@@ -281,8 +298,15 @@ function SmartAddBody({
     setLocalError(null)
     setLocalResult(null)
     setLocalSelected(new Set())
+    releaseLocalItems(scope, unpacked.current)
+    unpacked.current = []
     try {
       const inspected = await scope.request('market.inspectLocal', { path: targetPath })
+      if (!live.current) {
+        releaseLocalItems(scope, inspected.items)
+        return
+      }
+      unpacked.current = inspected.items
       setLocalResult(inspected)
       const validKeys = inspected.items.filter((item) => item.valid).map((item) => item.key)
       setLocalSelected(new Set(validKeys))
@@ -349,6 +373,7 @@ function SmartAddBody({
       return
     }
     if (tab === 'local') {
+      unpacked.current = []
       close()
       onInstallLocalItems(localChosenItems)
       return

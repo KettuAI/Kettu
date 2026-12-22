@@ -7,7 +7,9 @@ import type { RemoteStatus } from './status'
 import {
   computerNodeId,
   deviceNodeId,
+  disconnectPlan,
   fleetTopology,
+  linkDirection,
   localTopology,
   pathChange,
   pathKindOf,
@@ -511,6 +513,108 @@ describe('paired desktops that share a name', () => {
       view.ends.find((end) => end.id === deviceNodeId(id))?.pairedWith
     expect(pairedWith('p')).toEqual([null, 'h1'])
     expect(pairedWith('t')).toEqual(['h1'])
+  })
+
+  describe('disconnecting an end', () => {
+    const plans = (topology: Topology) =>
+      Object.fromEntries(topology.ends.map((end) => [end.id, disconnectPlan(topology, end)]))
+
+    it('drops here only what this computer serves or connected to itself', () => {
+      const view = fleetTopology({
+        computers: [
+          self({
+            status: reporting([device('p', 'Phone'), device('d1', 'Studio', 'desktop')]),
+          }),
+          other('h1', 'Studio', {
+            status: reporting([device('me', 'Mac', 'desktop'), device('t', 'Tablet')]),
+          }),
+        ],
+        selfDeviceId: 'me',
+      })
+      expect(plans(view)).toEqual({
+        [computerNodeId(null)]: { kind: 'self' },
+        [computerNodeId('h1')]: { kind: 'drop', device: 'd1', hostId: 'h1' },
+        [deviceNodeId('p')]: { kind: 'drop', device: 'p' },
+        [deviceNodeId('t')]: { kind: 'elsewhere', at: computerNodeId('h1') },
+      })
+    })
+
+    it('has nothing to drop once a computer is disconnected, and says it is', () => {
+      const view = localTopology({
+        computers: [
+          self({ status: reporting([]) }),
+          other('h1', 'Studio', {
+            online: false,
+            connection: { state: 'offline', disconnected: true },
+          }),
+        ],
+      })
+      const end = view.ends.find((entry) => entry.id === computerNodeId('h1'))!
+      expect(end.disconnected).toBe(true)
+      expect(disconnectPlan(view, end)).toBeNull()
+    })
+  })
+})
+
+describe('a device paired with several computers', () => {
+  const seen = (...times: (number | null)[]) => {
+    const view = fleetTopology({
+      computers: times.map((lastConnectedAt, i) => {
+        const report = status({ devices: [{ ...device('p', 'Phone'), lastConnectedAt }] })
+        return i === 0
+          ? self({ status: report })
+          : self({ hostId: `h${i}`, name: `Host ${i}`, self: false, status: report })
+      }),
+    })
+    return view.ends.find((end) => end.id === deviceNodeId('p'))?.lastSeen
+  }
+
+  it('was last seen when the latest of them says, whatever their order', () => {
+    expect(seen(50, 2, 90)).toBe(90)
+    expect(seen(90, 50, 2)).toBe(90)
+    expect(seen(null, 50)).toBe(50)
+    expect(seen(50, null)).toBe(50)
+    expect(seen(null, null)).toBeNull()
+  })
+
+  it('is said to connect to the computer its session is with', () => {
+    const session = {
+      device: 'p',
+      via: 'lan-direct' as const,
+      rtt: 2,
+      since: 1,
+      bytesIn: 0,
+      bytesOut: 0,
+    }
+    const directions = (on: 'self' | 'h1') => {
+      const report = (here: boolean) =>
+        status({ devices: [device('p', 'Phone')], sessions: here ? [session] : [] })
+      const view = fleetTopology({
+        computers: [
+          self({ status: report(on === 'self') }),
+          self({ hostId: 'h1', name: 'Studio', self: false, status: report(on === 'h1') }),
+        ],
+      })
+      return view.links.map((link) => linkDirection(view, link))
+    }
+    expect(directions('self')).toEqual([{ kind: 'here' }])
+    expect(directions('h1')).toEqual([{ kind: 'there', name: 'Studio' }])
+  })
+
+  it('makes no connection both ways out of links with two computers', () => {
+    const [phone, local, studio] = [deviceNodeId('p'), computerNodeId(null), computerNodeId('h1')]
+    const link = (from: string, to: string) =>
+      ({ id: `${from}>${to}`, from, to }) as Topology['links'][number]
+    const view = (...links: Topology['links']): Topology => ({
+      center: null,
+      ends: [{ id: local, kind: 'computer', name: 'Mac', type: '', online: true, self: true }],
+      relays: [],
+      links,
+    })
+    const chain = view(link(phone, local), link(local, studio))
+    expect(linkDirection(chain, chain.links[0]!)).toEqual({ kind: 'here' })
+    const mutual = view(link(studio, local), link(local, studio))
+    expect(linkDirection(mutual, mutual.links[0]!)).toEqual({ kind: 'both' })
   })
 })
 

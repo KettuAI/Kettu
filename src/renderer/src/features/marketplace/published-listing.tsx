@@ -57,6 +57,7 @@ import {
   VISIBILITY_ICON,
 } from './published-model'
 import { ListingFrame, ListingSkeleton } from './parts'
+import { RevokedNote, SourceBox, SourceDraftRows } from './source-drafts'
 import { ItemTile } from './tiles'
 
 function kindLabelFor(
@@ -256,6 +257,8 @@ function ListingDetail({
         </div>
       )}
 
+      <RevokedNote listing={listing} />
+
       {closed && !listing.takenDown && (
         <div className="mx-note" data-tone="warn" role="status">
           <Icon icon={Alert02Icon} size={15} />
@@ -287,6 +290,7 @@ function ListingDetail({
           <section>
             <h2>{t('published.listing.versions')}</h2>
             <div ref={glideListRows} className="mx-list">
+              <SourceDraftRows listing={listing} />
               {refused && (
                 <div className="mx-row" data-plain="">
                   <div className="mx-row__text">
@@ -328,6 +332,8 @@ function ListingDetail({
               <ChecksBox listing={listing} version={checksVersion} />
             </div>
           )}
+
+          <SourceBox listing={listing} />
 
           <div className="mx-box">
             <h3>{t('redesign.listing.whoCanFind')}</h3>
@@ -518,6 +524,16 @@ function ListingVersionRow({
     detailParts.push(version.notes)
   } else if (!isCurrent && live && replacedBy) {
     detailParts.push(t('redesign.listing.replacedBy', { version: replacedBy }))
+  }
+  if (version.source) {
+    // A private repository's name stays off the page, which can be on a shared screen.
+    const { repository, folder, tag, commit } = version.source
+    const named = listing.source?.private ? undefined : repository
+    detailParts.push(
+      [named && folder ? `${named}/${folder}` : named, tag, commit.slice(0, 7)]
+        .filter(Boolean)
+        .join(' · '),
+    )
   }
 
   const showPrivateFindings =

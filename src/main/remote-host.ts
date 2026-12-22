@@ -360,6 +360,8 @@ export class RemoteHost {
   private launchRead: Promise<void> | null = null
   private known = false
   private hostList: HostStatus[] | null = null
+  /** The hosts the user disconnected, told to the process when it starts again. */
+  private disconnectedHosts: string[] = []
   private relayNodesState: ClientRelayNodes | undefined = undefined
   /**
    * True after a fresh process starts while a retained relay snapshot exists, until that process
@@ -525,6 +527,14 @@ export class RemoteHost {
       () => this.toServer({ type: 'remote-host:remove-device', id }),
       (stored) => stored.remove(id),
     )
+  }
+
+  /**
+   * Ends a device's connections without unpairing it; false while the host serves none. Only this
+   * app's own window asks for it: `HostAdmin` refuses it to every device.
+   */
+  disconnectDevice(id: string): boolean {
+    return this.toServer({ type: 'remote-host:disconnect-device', id })
   }
 
   /** Passes the direct connections' settings on when they changed; each start reads them anew. */
@@ -1482,6 +1492,12 @@ export class RemoteHost {
     return this.host?.post({ type: 'remote-host:remove-host', id }) ?? false
   }
 
+  /** Disconnects from a host until the user reconnects it; false when it is not known. */
+  disconnectHost(id: string): boolean {
+    if (!this.hostList?.some((entry) => entry.id === id)) return false
+    return this.host?.post({ type: 'remote-host:disconnect-host', id }) ?? false
+  }
+
   /** A device's activity, newest first; none when it cannot be read. */
   async activity(id: string): Promise<DeviceActivity[]> {
     if (!this.serving) return this.stored?.activity(id) ?? []
@@ -1763,6 +1779,7 @@ export class RemoteHost {
       account: this.initAccount(),
       reverseHosts: true,
       directWindowEvents: true,
+      ...(this.disconnectedHosts.length > 0 ? { disconnectedHosts: this.disconnectedHosts } : {}),
       ...(this.clientPaceMs > 0 ? { clientPaceMs: this.clientPaceMs } : {}),
       ...(this.device
         ? { device: { privateKey: this.device.privateKey, platform: this.platform } }
@@ -2201,6 +2218,9 @@ export class RemoteHost {
           if (parsedNodes) this.applyRelayNodes(parsedNodes)
         }
         this.hostList = hosts as HostStatus[]
+        this.disconnectedHosts = this.hostList
+          .filter((host) => host.connection.state === 'offline' && host.connection.disconnected)
+          .map((host) => host.id)
         const known = this.hostList.length > 0
         const forgotten = this.known && !known
         this.known = known

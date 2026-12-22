@@ -344,7 +344,8 @@
     },
     "lastRequest": {
       "title": "Last request",
-      "running": "running"
+      "running": "running",
+      "cacheHit": "Last request: {{percent}} cache hit"
     },
     "everyRequest": "Every request",
     "mcp": {
@@ -401,6 +402,8 @@
     "tooLarge": "These attachments are over 20 MB in all. Remove some to send.",
     "announceAdded": "{{name}} attached",
     "announceRemoved": "{{name}} removed",
+    "announceSelected": "{{name}} selected. Press Backspace again to remove it.",
+    "announceRemovedUndo": "{{name}} removed. Press {{keys}} to undo.",
     "add": "Add files, photos or a folder",
     "addTextOnly": "Add to prompt",
     "addFiles": "Add files or photos…",

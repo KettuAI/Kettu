@@ -945,11 +945,19 @@ export function quietestHour(values: readonly number[]): number | null {
   return best
 }
 
+/** What the Usage summary tile says of one day. */
+export interface UsageTileDay {
+  day: number
+  tokens: number
+  requests: number
+  cost: number | null
+}
+
 /** Today's tokens and last-30-day totals/sparkline for the Usage summary tile. */
 export interface UsageTileStats {
   todayTokens: number
-  /** 30 daily token totals ending at `today` (oldest first, today last). */
-  bars: number[]
+  /** The 30 days ending at `today` (oldest first, today last). */
+  days: UsageTileDay[]
   last30Tokens: number
   last30Cost: number | null
 }
@@ -962,19 +970,24 @@ export function usageTileStats(days: readonly DayTotal[], today: number): UsageT
   for (const day of days) {
     if (day.day >= firstDay && day.day <= today) byDay.set(day.day, day)
   }
-  const bars: number[] = []
+  const tileDays: UsageTileDay[] = []
   let last30Tokens = 0
   let last30Cost: number | null = null
   for (let i = 0; i < TILE_SPARK_DAYS; i++) {
     const start = addDays(firstDay, i)
     const entry = byDay.get(start)
     const total = entry?.total ?? 0
-    bars.push(total)
+    tileDays.push({
+      day: start,
+      tokens: total,
+      requests: entry?.parts.requests ?? 0,
+      cost: entry?.parts.cost ?? null,
+    })
     last30Tokens += total
     if (entry?.parts.cost !== null && entry?.parts.cost !== undefined) {
       last30Cost = (last30Cost ?? 0) + entry.parts.cost
     }
   }
   const todayTokens = byDay.get(today)?.total ?? 0
-  return { todayTokens, bars, last30Tokens, last30Cost }
+  return { todayTokens, days: tileDays, last30Tokens, last30Cost }
 }

@@ -23,7 +23,7 @@ import type {
   ArchivedBotWorkPruneSummary,
 } from '@shared/storage-cleanup'
 import type { HostBridgeAnswer, HostBridgeCall, HostBridgeEvent } from '@shared/host-dispatch'
-import { formatPortErrorMessage } from '@shared/port-rpc'
+import { formatPortErrorMessage, type PortError } from '@shared/port-rpc'
 import {
   isOriginDecision,
   type BrowserCallAnswer,
@@ -105,6 +105,8 @@ import { GrantRequests } from './grant-requests'
 import type { MarketKeysPush } from './market-keys'
 import { marketCallOf } from './market-api'
 import { t } from './i18n'
+import { IslandHostPort } from './island/host-port'
+import type { AgentStatus } from '@shared/agent-host'
 import { createLogger } from './log'
 import { protocolBridgeFailure } from './native-plugins/protocol-bridge'
 import { updaterUserAgent } from './update-sources'
@@ -234,6 +236,8 @@ export interface AgentHostDeps {
   providerKey?: (providerId: unknown, value: unknown, addresses: unknown) => Promise<string | null>
   /** The host's first start found the programs of these harnesses; main adds their agents. */
   onFirstStart?(harnesses: unknown): void
+  /** The user started a session with this agent, or switched one to it. */
+  onAgentUsed?(agentId: unknown): void
   /** The themes plugins bring changed, so main reads them again. */
   onPluginThemes?(): void
   /** 已启用插件的同步后端列表或动态权限快照变化时通知主进程。 */
@@ -740,6 +744,24 @@ export class AgentHost {
     port1.close()
     port2.close()
     return null
+  }
+
+  /** The agents' statuses as the host has them now, asked over a port of main's own. */
+  async agentStatuses(): Promise<AgentStatus[]> {
+    const port = this.connectMain([])
+    if (!port) throw new Error(t('island.hostNotConnected'))
+    const client = new IslandHostPort(
+      port,
+      () => {},
+      () => {},
+    )
+    try {
+      return await client.request('agents.list', undefined)
+    } catch (error) {
+      throw new Error((error as PortError).message, { cause: error })
+    } finally {
+      client.close()
+    }
   }
 
   restart(): void {
@@ -1801,6 +1823,9 @@ export class AgentHost {
         break
       case 'host:first-start':
         this.deps.onFirstStart?.(message.harnesses)
+        break
+      case 'host:agent-used':
+        this.deps.onAgentUsed?.(message.agentId)
         break
       case 'host:artifacts-changed':
         this.contents.clear()

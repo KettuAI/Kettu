@@ -1343,6 +1343,15 @@ export class Projects {
     this.changed()
   }
 
+  /** Changes only the settings given, and gives them all as they are then. */
+  updateWorktreeSettings(
+    value: string,
+    changes: Partial<ProjectWorktreeSettings>,
+  ): ProjectWorktreeSettings {
+    this.setWorktreeSettings(value, { ...this.worktreeSettings(value), ...changes })
+    return this.worktreeSettings(value)
+  }
+
   /** Scans common logo and favicon paths inside the project's primary folder. */
   detectIcons(record: ProjectRecord): Promise<DetectedProjectIcon[]> {
     return detectProjectIcons(record.path, this.deps.platform, { realpath: this.realpath })

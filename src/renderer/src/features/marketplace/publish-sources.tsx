@@ -6,7 +6,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { LocalThemePublishCandidate } from '@shared/agent-host'
 import { toHandle, type MineListing, type PublishKind } from '@shared/market-publish'
-import { displayTitle } from '@shared/marketplace'
+import { skillTitle } from '@shared/marketplace'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { parentPath } from './model'
@@ -116,7 +116,7 @@ export function useLocalPublishables(): LocalPublishable[] {
       if (skill.source !== 'local' || !skill.origin) continue
       list.push({
         key: `skill:${skill.id}`,
-        name: displayTitle(skill.name),
+        name: skillTitle(skill),
         kind: 'skill',
         path: skill.origin,
         listed: listedOf('skill', toHandle(skill.name), skill.origin),

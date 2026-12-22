@@ -18,6 +18,7 @@ import { nativePluginLocaleText, type NativePluginRecord } from '@shared/native-
 import type { WireWorkflowEntry } from '@shared/workflow'
 import { canRunOn } from '@shared/marketplace-computers'
 import { platformName } from '@shared/platform'
+import { settledVersion } from '@shared/marketplace-updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
@@ -610,8 +611,7 @@ function CommunityWorkflowAction({
   const busy = useBusy(busyKey('community', item.id))
 
   if (added) {
-    const installedVer = added.origin?.kind === 'community' ? added.origin.version : null
-    const nextVer = updateFor(standing, installedVer)
+    const nextVer = updateFor(standing, settledVersion(added))
     if (nextVer) {
       return <WorkflowUpdateButton entry={added} name={name} tab={tab} size="sm" />
     }

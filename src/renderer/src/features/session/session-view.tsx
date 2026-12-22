@@ -25,6 +25,7 @@ import {
   useBotGrantedFileRoots,
 } from '@renderer/features/files/file-refs'
 import { sessionWorkspaceRoots } from '@renderer/features/files/multi-root'
+import { missingProgram } from '@renderer/features/agents/harness-problem'
 import { harnessAtFault } from '@renderer/features/agents/problem-fix'
 import { openHostSettings } from '@renderer/features/settings/host-sections'
 import { FloatingBoardStage } from '@renderer/features/board/floating-board-stage'
@@ -82,6 +83,7 @@ import {
   ActionErrorRow,
   AgentGoneRow,
   FailedRow,
+  ProgramGoneRow,
   SignInRow,
 } from './session-state-row'
 import { ComposerTray } from './composer-tray'
@@ -428,6 +430,7 @@ function SessionBody({
     onError: fail,
     containerRef: sessionRootRef,
   })
+  const programGone = missingProgram(agentStatus)
   // One state at a time, the one that most stands in the way first.
   const stateRow =
     session && status === 'failed' && movedTo && agentStatus?.movedAccounts?.refused ? (
@@ -441,6 +444,14 @@ function SessionBody({
           openHostSettings(hostId)
           openHarnessSettings(movedTo)
         }}
+      />
+    ) : session && status === 'failed' && !agentRemoved && agentStatus && programGone ? (
+      <ProgramGoneRow
+        status={agentStatus}
+        hostId={hostId}
+        missing={programGone}
+        error={actionError}
+        onRetry={isSubagent || isBotWork ? undefined : retry}
       />
     ) : session && status === 'failed' ? (
       <FailedRow
@@ -560,6 +571,8 @@ function SessionBody({
             !!session && !away && !archived && (!isSubagent || swarmDirect) && !unreadableWorktree
           }
           locked={Boolean(lockedBar)}
+          continuable={takesMessages && !lockedBar}
+          mustSwitch={agentRemoved || agentOff}
         />
         {!embedded && <ThreadWidthGrips gutter={gutter} />}
       </>

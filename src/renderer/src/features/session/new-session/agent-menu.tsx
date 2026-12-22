@@ -82,7 +82,7 @@ import { useOptionNames } from '@renderer/features/session/composer/option-names
 import { SwitchRows } from '@renderer/features/session/composer/switch-rows'
 import { harnessProblem } from '@renderer/features/agents/harness-problem'
 import { FixButton } from '@renderer/features/agents/fix-button'
-import { fixAction } from '@renderer/features/agents/problem-fix'
+import { fixAction, foundBinaryAction } from '@renderer/features/agents/problem-fix'
 import { listedInstalled } from '@renderer/features/agents/readiness'
 import { Ring } from '@renderer/features/session/composer/usage'
 import { planReset } from '@renderer/features/sidebar/plan-usage'
@@ -1509,8 +1509,10 @@ function Pane({
       )
     } else if (need === 'blocked') {
       const problem = harnessProblem(status)
+      const useFound = foundBinaryAction(status, hostId)
       notice = problem && (
         <Notice text={problem.text} tone="danger">
+          {useFound && <FixButton action={useFound} />}
           {hostId === null && problem.fix && (
             <FixButton action={fixAction(status, problem.fix, hostId, onLeave)} />
           )}

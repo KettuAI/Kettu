@@ -285,7 +285,9 @@ describe('Bot webhook entries', () => {
   it('holds a session to the entry ceiling, supports full access when configured, and rejects invalid levels', async () => {
     const { bot, webhookId, secret } = await botWithEntry({ maxLevel: 'commands' })
     await manager.handleWebhookCall(signedCall(webhookId, secret, { run: 1 }))
-    expect(sessions.created[0]?.level).toBe('commands')
+    // A level between read and full waits for the user, as one an update raised does.
+    expect(sessions.created[0]?.level).toBe('read')
+    await manager.confirmGrant(bot.id, { kind: 'webhook', webhookId })
 
     // 允许用户将 Webhook 级别上限放开到 full，并在触发时以 full 运行。
     await manager.updateWebhook(bot.id, webhookId, { maxLevel: 'full' })
@@ -405,6 +407,7 @@ describe('Bot webhook entries', () => {
     await manager.handleWebhookCall(signedCall(webhookId, secret, { run: 1 }))
     const work = sessions.created[0]!.sessionId
     expect(manager.handoffTrailOf(work).origin).toBe('outside')
+    expect(manager.sessionStart(work).channel).toBe(true)
     await expect(
       manager.handoff({ botId: other.id, sessionId: work, text: 'Look at it for me' }),
     ).rejects.toThrow(
@@ -661,13 +664,13 @@ describe('Bot webhook entries', () => {
   })
 
   it("runs a call's work in the entry's project, and in the Bot's folder once it is cleared", async () => {
-    const { bot, webhookId, secret } = await botWithEntry({ maxLevel: 'commands' })
+    const { bot, webhookId, secret } = await botWithEntry({ maxLevel: 'full' })
     const project = { hostId: null, path: '/Users/dev/app', name: 'app' }
     const view = await manager.updateWebhook(bot.id, webhookId, { project })
     expect(view.webhooks?.[0]?.project).toEqual(project)
     await manager.handleWebhookCall(signedCall(webhookId, secret, { run: 1 }))
     expect(sessions.created[0]?.projectPath).toBe('/Users/dev/app')
-    expect(sessions.created[0]?.level).toBe('commands')
+    expect(sessions.created[0]?.level).toBe('full')
 
     const cleared = await manager.updateWebhook(bot.id, webhookId, { project: null })
     expect(cleared.webhooks?.[0]?.project).toBeUndefined()

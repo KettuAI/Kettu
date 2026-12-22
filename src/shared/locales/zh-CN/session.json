@@ -1037,6 +1037,7 @@
     "copyMessage": "复制消息",
     "label": "消息操作",
     "edit": "从这里重新编辑",
+    "editSteered": "插进去的话不能单独改，请改这一轮开头那条",
     "editShort": "重新编辑"
   },
   "editFrom": {
@@ -1668,7 +1669,27 @@
         "collab": "协作",
         "review": "审阅"
       },
-      "approveOnPage": "去批准"
+      "approveOnPage": "去批准",
+      "roles": {
+        "title": "缺少角色",
+        "ready": "缺少的角色都处理好了，点「启动」继续。",
+        "hint": "角色提供指令，智能体负责执行。可以改选已有的角色，也可以不用角色、直接指定智能体。只改这次运行，不改工作流本身。",
+        "edit": "编辑工作流",
+        "choose": "选择角色",
+        "chooseFor": "替换角色 {{role}}",
+        "none": "不用角色，直接指定智能体",
+        "noneChosen": "不用角色",
+        "chooseAgent": "选择智能体",
+        "chooseAgentPerStep": "点每一步分别选择智能体",
+        "sameName": "有一个叫 {{agent}} 的智能体。如果工作流本来想用它，请选择不用角色，再指定它。",
+        "unchecked": "无法确认 {{host}} 上的角色",
+        "why": {
+          "offline": "这台电脑离线。",
+          "unsupported": "这台电脑上的 Kettu 版本太旧，不支持检查。",
+          "failed": "没有连上这台电脑。"
+        },
+        "startAnyway": "仍然可以启动：再点一次「启动」。"
+      }
     }
   },
   "signIn": {
@@ -1777,6 +1798,13 @@
     "coldCacheDetailNoTokens": "当前上下文较大，届时提示词缓存已过期，将跳过自动继续以避免高额冷缓存重写。可在重置后手动继续，或现在切换智能体、压缩上下文、开启新会话。",
     "coldCacheDetailReset": "当前上下文约 {{tokens}} tokens，等待期间提示词缓存已过期，已跳过自动继续以避免高额冷缓存重写。现在可手动继续，或切换智能体、压缩上下文、开启新会话。",
     "coldCacheDetailResetNoTokens": "当前上下文较大，等待期间提示词缓存已过期，已跳过自动继续以避免高额冷缓存重写。现在可手动继续，或切换智能体、压缩上下文、开启新会话。"
+  },
+  "continueTurn": {
+    "continue": "继续",
+    "now": "立即继续",
+    "planned": "将在 {{time}} 自动继续",
+    "nowPlanned": "立即继续 · 将在 {{time}} 自动继续",
+    "message": "继续"
   },
   "protocolConversion": {
     "useAnotherProvider": "换一个 API"
@@ -2021,6 +2049,11 @@
     "openImage": "打开图片 {{name}}",
     "openImageMore_other": "打开图片 {{name}}，另有 {{count}} 张",
     "moreBadge": "+{{count}}",
+    "addToComposer": "添加到输入框",
+    "addFailed": "没能添加这张图片。{{message}}",
+    "pictureGone": "图片文件已经不在了。",
+    "pictureUnread": "图片文件读取失败。",
+    "noComposer": "这个会话现在不能添加图片。",
     "pixels": "{{width}} × {{height}}",
     "retryFile": "重试 {{name}}",
     "notFound": "在 {{path}} 找不到。",
@@ -3100,6 +3133,7 @@
     "undoLabel": "撤销对 {{name}} 的修改"
   },
   "extensionChange": {
+    "installsAs": "安装标识",
     "title_install_plugin": "安装插件",
     "title_install_skill": "安装 Skill",
     "title_install_theme": "安装主题",

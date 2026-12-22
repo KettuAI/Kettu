@@ -41,6 +41,8 @@
     "zoomIn": "Zoom in",
     "zoomOut": "Zoom out",
     "resetZoom": "Actual size",
+    "wheelZoom": "Zoom over a conversation",
+    "wheel": "Scroll",
     "showShortcuts": "This list",
     "close": "Close tab or leave session",
     "quit": "Quit Kettu",

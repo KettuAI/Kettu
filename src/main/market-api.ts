@@ -22,13 +22,17 @@ import {
   LICENSE_ID,
   LISTING_CATEGORIES_MAX,
   LISTING_ID,
+  LISTING_NOTES_CHARS,
   LISTING_SCREENSHOTS,
   LOCALE_CODE,
   MARKET_ICON_LIMITS,
   MARKET_ICON_TYPES,
   MARKET_PREVIEW_LIMITS,
   MARKET_THEME_PARTS,
+  PIN_PATH,
   VERSION,
+  type GithubAccess,
+  type GithubSource,
   type ListingChange,
   type ListingTextWrite,
   type ListingVisibility,
@@ -57,6 +61,7 @@ import {
   type PublishManifest,
   type PublishResult,
   type PublishableKind,
+  type SourceDraft,
   type VersionCheck,
   type VersionFile,
   type VersionFinding,
@@ -371,9 +376,17 @@ function parseMineListingText(fields: Record<string, unknown>): Partial<MineList
           ...(typeof source.repository === 'string' ? { repository: source.repository } : {}),
           ...(typeof source.folder === 'string' ? { folder: source.folder } : {}),
           ...(source.private === true ? { private: true as const } : {}),
+          ...(source.follow === 'release' || source.follow === 'branch'
+            ? { follow: source.follow }
+            : {}),
+          ...(source.authorization === 'revoked' ? { authorization: 'revoked' as const } : {}),
         }
       : null
   }
+  if (Array.isArray(fields.pins)) {
+    out.pins = fields.pins.filter((pin): pin is string => typeof pin === 'string')
+  }
+  if (Array.isArray(fields.drafts)) out.drafts = parseDrafts(fields.drafts)
   if (Array.isArray(fields.screenshots)) {
     out.screenshots = fields.screenshots
       .map(parseIcon)
@@ -381,6 +394,50 @@ function parseMineListingText(fields: Record<string, unknown>): Partial<MineList
       .slice(0, LISTING_SCREENSHOTS.max)
   }
   return out
+}
+
+const COMMIT = /^[0-9a-f]{40}$/
+const DRAFT_ID = /^[A-Za-z0-9_-]{1,64}$/
+const MAX_DRAFTS = 50
+
+function parseDrafts(value: unknown): SourceDraft[] {
+  if (!Array.isArray(value)) throw unexpected('listing')
+  return value.slice(0, MAX_DRAFTS).flatMap((item: unknown) => {
+    const fields = record(item)
+    const id = text(fields?.id)
+    if (!fields || id === null || !DRAFT_ID.test(id)) return []
+    const commit = text(fields.commit)
+    const tag = nonEmpty(fields.tag, 200)
+    const notes = nonEmpty(fields.notes, 100_000)
+    return [
+      {
+        id,
+        reason: fields.reason === 'release' ? ('release' as const) : ('request' as const),
+        ...(tag !== null ? { tag } : {}),
+        ...(commit !== null && COMMIT.test(commit) ? { commit } : {}),
+        ...(notes !== null ? { notes: notes.slice(0, LISTING_NOTES_CHARS) } : {}),
+        createdAt: text(fields.createdAt) ?? '',
+      },
+    ]
+  })
+}
+
+const GITHUB_REPOSITORY = /^[\w.-]{1,100}\/[\w.-]{1,100}$/
+
+function parseVersionSource(value: unknown): Pick<MineVersion, 'source'> {
+  const fields = record(value)
+  const commit = text(fields?.commit)
+  if (!fields || commit === null || !COMMIT.test(commit)) return {}
+  const repository = text(fields.repository)
+  const tag = text(fields.tag)
+  return {
+    source: {
+      ...(repository !== null && GITHUB_REPOSITORY.test(repository) ? { repository } : {}),
+      folder: (text(fields.folder) ?? '').slice(0, 300),
+      ...(tag !== null && tag !== '' ? { tag: tag.slice(0, 200) } : {}),
+      commit,
+    },
+  }
 }
 
 function parseVersion(value: unknown): MineVersion {
@@ -405,6 +462,7 @@ function parseVersion(value: unknown): MineVersion {
     ...(status === 'held' ? parseHoldReason(fields.holdReason) : {}),
     ...parseFindings(fields.findings),
     ...(status === 'refused' ? parseRefusal(fields.refusal) : {}),
+    ...parseVersionSource(fields.source),
     publishedAt,
   }
 }
@@ -872,6 +930,26 @@ function failureText(
       return t('market.failure.scriptNotAllowed')
     case 'kind_closed':
       return t('market.failure.kindClosed')
+    case 'github_unavailable':
+      return t('market.failure.githubUnavailable')
+    case 'github_app_not_installed':
+      return t('market.failure.githubApp')
+    case 'github_not_linked':
+      return t('market.failure.githubNotLinked')
+    case 'github_permission':
+      return t('market.failure.githubPermission')
+    case 'github_revoked':
+      return t('market.failure.githubRevoked')
+    case 'github_ref':
+      return t('market.failure.githubRef')
+    case 'source_taken':
+      return t('market.failure.sourceTaken')
+    case 'source_changed':
+      return t('market.failure.sourceChanged')
+    case 'slug_taken':
+      return t('market.failure.slugTaken')
+    case 'already_yours':
+      return t('market.failure.alreadyYours')
     default:
       return null
   }
@@ -898,6 +976,32 @@ function failureOf(status: number, body: Fields | null, sent: Sent = {}): Market
     ...(problems ? { problems } : {}),
     ...(bytes !== undefined ? { bytes } : {}),
     ...(limit !== undefined ? { limit } : {}),
+    ...parseGithubFailure(body),
+  }
+}
+
+/** Where the App is installed: GitHub's own pages alone, since the interface opens it. */
+const INSTALL_URL = /^https:\/\/github\.com\/apps\/[A-Za-z0-9-]+\/installations\/[\w/?=&-]{1,200}$/
+
+/** What a refused publish from GitHub says of the way on. */
+function parseGithubFailure(body: Fields | null): Partial<MarketFailure> {
+  const installUrl = text(body?.installUrl)
+  const role = text(body?.role)
+  const own = text(body?.listing)
+  const other = record(body?.claim)
+  const [listing, handle, slug] = [text(other?.listing), text(other?.handle), text(other?.slug)]
+  return {
+    ...(installUrl !== null && INSTALL_URL.test(installUrl) ? { installUrl } : {}),
+    ...(role !== null && /^[a-z]{1,20}$/.test(role) ? { role } : {}),
+    ...(own !== null && LISTING_ID.test(own) ? { listing: own } : {}),
+    ...(listing !== null &&
+    LISTING_ID.test(listing) &&
+    handle !== null &&
+    HANDLE.test(handle) &&
+    slug !== null &&
+    HANDLE.test(slug)
+      ? { claim: { listing, handle, slug } }
+      : {}),
   }
 }
 
@@ -920,6 +1024,22 @@ function version(value: string): string {
     throw new MarketApiError({ code: 'invalid', status: null, message: 'Not a version.' })
   }
   return value
+}
+
+function draft(id: string): string {
+  if (!DRAFT_ID.test(id)) {
+    throw new MarketApiError({ code: 'invalid', status: null, message: 'Not a draft id.' })
+  }
+  return id
+}
+
+/** The listing a publish answers, and the version it holds for review when it does. */
+function publishedOf(status: number, body: Fields | null): PublishResult {
+  const listing = parseMineListing(body?.listing)
+  if (status !== 202) return listing
+  const held = text(body?.held)
+  if (held === null || !VERSION.test(held)) throw unexpected('listing')
+  return { ...listing, held, ...parseHoldReason(body?.holdReason) }
 }
 
 export interface MarketApiDeps {
@@ -971,11 +1091,74 @@ export class MarketApi {
       },
       { version: manifest.version },
     )
-    const listing = parseMineListing(body?.listing)
-    if (status !== 202) return listing
-    const held = text(body?.held)
-    if (held === null || !VERSION.test(held)) throw unexpected('listing')
-    return { ...listing, held, ...parseHoldReason(body?.holdReason) }
+    return publishedOf(status, body)
+  }
+
+  /** The same, of a repository folder the service reads by itself at the commit `source` names. */
+  async publishGithub(manifest: PublishManifest, source: GithubSource): Promise<PublishResult> {
+    const { status, body } = await this.answer(
+      '/versions/github',
+      { method: 'POST', json: { manifest, source } },
+      { version: manifest.version },
+    )
+    return publishedOf(status, body)
+  }
+
+  /**
+   * Whether the account may publish `repository`. The service has no call that only says so, so
+   * this sends a version with no number, which it refuses after every check of the repository.
+   */
+  async githubAccess(repository: string): Promise<GithubAccess> {
+    try {
+      const source: GithubSource = { repository, ref: 'HEAD' }
+      await this.answer('/versions/github', { method: 'POST', json: { manifest: {}, source } })
+    } catch (error) {
+      if (!(error instanceof MarketApiError) || error instanceof MarketUnauthorized) throw error
+      const { code, status, installUrl } = error.failure
+      if (status === 503 || status === 404) return { state: 'unsupported' }
+      if (code === 'check_failed') return { state: 'ok' }
+      if (code === 'github_app_not_installed') {
+        return { state: 'install', ...(installUrl ? { installUrl } : {}) }
+      }
+      if (code === 'github_not_linked') return { state: 'connect' }
+      if (code === 'github_permission') return { state: 'only-you' }
+    }
+    return { state: 'unknown' }
+  }
+
+  /** Takes over a listing of a repository the account manages, with its versions and installs. */
+  async claim(id: string): Promise<MineListing> {
+    const body = await this.json(`/listings/${listing(id)}/claim`, { method: 'POST' })
+    return parseMineListing(body?.listing)
+  }
+
+  /** Makes a draft of the branch a listing follows as it is now; answers every one waiting. */
+  async createDraft(id: string): Promise<SourceDraft[]> {
+    const body = await this.json(`/listings/${listing(id)}/drafts`, { method: 'POST' })
+    return parseDrafts(body?.drafts)
+  }
+
+  async publishDraft(id: string, of: string, manifest: PublishManifest): Promise<PublishResult> {
+    const { status, body } = await this.answer(
+      `/listings/${listing(id)}/drafts/${draft(of)}/publish`,
+      { method: 'POST', json: { manifest } },
+      { version: manifest.version },
+    )
+    return publishedOf(status, body)
+  }
+
+  async dismissDraft(id: string, of: string): Promise<SourceDraft[]> {
+    const path = `/listings/${listing(id)}/drafts/${draft(of)}`
+    return parseDrafts((await this.json(path, { method: 'DELETE' }))?.drafts)
+  }
+
+  /** Has a field its publisher changed follow the repository again, from its current version on. */
+  async unpin(id: string, path: string): Promise<MineListing> {
+    if (!PIN_PATH.test(path)) {
+      throw new MarketApiError({ code: 'invalid', status: null, message: 'Not a field.' })
+    }
+    const at = `/listings/${listing(id)}/pins/${encodeURIComponent(path)}`
+    return parseMineListing((await this.json(at, { method: 'DELETE' }))?.listing)
   }
 
   async update(id: string, change: ListingChange): Promise<MineListing> {
@@ -1290,6 +1473,24 @@ const SORTS: readonly MarketDirectorySort[] = ['popular', 'recent', 'official']
 const isText = (value: unknown, max: number): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= max
 
+/** A repository or a release of one, always at a full commit, so what was checked is published. */
+function isGithubSource(value: unknown): boolean {
+  const source = record(value)
+  const optional = (item: unknown, max: number) => item === undefined || isText(item, max)
+  return (
+    source !== null &&
+    isText(source.repository, 512) &&
+    /^(?:https:\/\/github\.com\/)?[\w.-]{1,100}\/[\w.-]{1,100}(?:\/releases\/tag\/\S+)?$/.test(
+      source.repository,
+    ) &&
+    typeof source.ref === 'string' &&
+    COMMIT.test(source.ref) &&
+    optional(source.folder, 512) &&
+    optional(source.branch, 255) &&
+    (source.follow === undefined || source.follow === 'release' || source.follow === 'branch')
+  )
+}
+
 /**
  * A call as the agent host sent it, with each argument of the type its kind takes; null for any
  * other. Ids, versions and paths are checked again where they go into a URL.
@@ -1313,6 +1514,21 @@ export function marketCallOf(value: unknown): MarketCall | null {
         )
         ? (call as MarketCall)
         : null
+    case 'publish-github':
+      return record(call.manifest) && isGithubSource(call.source) ? (call as MarketCall) : null
+    case 'github-access':
+      return typeof call.repository === 'string' && GITHUB_REPOSITORY.test(call.repository)
+        ? (call as MarketCall)
+        : null
+    case 'claim':
+    case 'create-draft':
+      return id() ? (call as MarketCall) : null
+    case 'publish-draft':
+      return id() && isText(call.draft, 64) && record(call.manifest) ? (call as MarketCall) : null
+    case 'dismiss-draft':
+      return id() && isText(call.draft, 64) ? (call as MarketCall) : null
+    case 'unpin':
+      return id() && isText(call.path, 64) ? (call as MarketCall) : null
     case 'update':
       return id() && record(call.change) ? (call as MarketCall) : null
     case 'text':
@@ -1445,6 +1661,20 @@ async function perform(api: MarketApi, call: MarketCall): Promise<unknown> {
         call.manifest,
         call.files.map((file) => ({ path: file.path, bytes: bytesOf(file.data) })),
       )
+    case 'publish-github':
+      return api.publishGithub(call.manifest, call.source)
+    case 'github-access':
+      return api.githubAccess(call.repository)
+    case 'claim':
+      return api.claim(call.id)
+    case 'create-draft':
+      return api.createDraft(call.id)
+    case 'publish-draft':
+      return api.publishDraft(call.id, call.draft, call.manifest)
+    case 'dismiss-draft':
+      return api.dismissDraft(call.id, call.draft)
+    case 'unpin':
+      return api.unpin(call.id, call.path)
     case 'update':
       return api.update(call.id, call.change)
     case 'text':

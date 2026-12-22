@@ -27,6 +27,8 @@ export type MessageActionsProps = {
   leadingActions?: { key: string; tip: string; label: string; icon: ReactNode; onClick?: () => void; disabled?: boolean }[];
   /** Copy's words, for a translation */
   labels?: { copy?: string; copied?: string; copyMessage?: string };
+  /** Copy's icon and its copied state, instead of the built-in glyphs */
+  copyIcon?: { copy: ReactNode; copied: ReactNode };
   /** Quiet text at the end of the bar, e.g. when the message was sent */
   after?: ReactNode;
   /** The message text – copied to the clipboard by Copy and used to time Read aloud */
@@ -182,6 +184,7 @@ export function MessageActions({
   leadingActions = [],
   after,
   labels,
+  copyIcon,
 }: MessageActionsProps) {
   const uid = useId();
   const actions = cleanActions(actionsProp);
@@ -362,10 +365,10 @@ export function MessageActions({
         children: (
           <span className="ui-mac__icon ui-mac__morph">
             <span className="ui-mac__layer" data-on={copied ? undefined : ""}>
-              <Glyph d={icons.copy} solid />
+              {copyIcon?.copy ?? <Glyph d={icons.copy} solid />}
             </span>
             <span className="ui-mac__layer ui-mac__layer--check" data-on={copied ? "" : undefined}>
-              <Glyph d={icons.check} solid />
+              {copyIcon?.copied ?? <Glyph d={icons.check} solid />}
             </span>
           </span>
         ),

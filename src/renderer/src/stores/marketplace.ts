@@ -298,6 +298,9 @@ function withRepository(skills: MarketSkills, read: MarketSkillRepository): Mark
   }
 }
 
+/** The least wait before repositories GitHub's limit refused are read again. */
+const RETRY_AT_LEAST_MS = 60_000
+
 /** The key of an install or change under way: an MCP server's, a skill's or a plugin's. */
 export const busyKey = (kind: 'mcp' | 'skill' | 'community' | 'plugin', id: string): string =>
   `${kind}:${id}`
@@ -334,6 +337,24 @@ export function createMarketplaceStore(
   let pluginsRead = 0
   let skillsRead = 0
   const skillRepoReads = new Map<string, number>()
+  let skillsRetry: ReturnType<typeof setTimeout> | undefined
+  /** Reads the repositories GitHub's limit refused again once it resets. */
+  const retrySkillsLater = (get: () => MarketplaceStore) => {
+    clearTimeout(skillsRetry)
+    const limited = () => (get().skills?.repositories ?? []).filter((r) => r.retryAt !== undefined)
+    const first = Math.min(...limited().map((r) => r.retryAt!))
+    if (first === Infinity) return
+    // A computer whose clock is behind refuses once more, so never ask in quick succession.
+    skillsRetry = setTimeout(
+      () => {
+        void (async () => {
+          for (const r of limited()) await get().loadSkillRepository(r.id)
+          retrySkillsLater(get)
+        })()
+      },
+      Math.max(first - Date.now(), RETRY_AT_LEAST_MS),
+    )
+  }
   const listingReads = new Map<string, number>()
   // By scope key; a first page read voids any read of the same scope still on its way.
   const communityReads = new Map<string, number>()
@@ -1016,6 +1037,7 @@ export function createMarketplaceStore(
         if (id !== skillsRead) return
         const again = refresh && !!skills.repositories
         set({ skills, skillsLoading: again || !!skills.stale })
+        retrySkillsLater(get)
         if (!again && !skills.stale) {
           readAt.skills = Date.now()
           return
@@ -1062,7 +1084,9 @@ export function createMarketplaceStore(
       }
       if (skillRepoReads.get(repositoryId) !== read || skillsVersion !== skillsRead) return
       const skills = get().skills
-      if (skills) set({ skills: withRepository(skills, result) })
+      if (!skills) return
+      set({ skills: withRepository(skills, result) })
+      if (result.repository.retryAt !== undefined) retrySkillsLater(get)
     },
     async checkSkillUpdates(ids) {
       const read = ++skillUpdatesRead

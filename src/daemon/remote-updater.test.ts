@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { UpdateChannel, UpdateStatus } from '@shared/updates'
+import { isUpdateSkipped, type UpdateChannel, type UpdateStatus } from '@shared/updates'
 import type { SettingsSection } from '../main/settings-schema'
 import {
   DaemonUpdater,
@@ -283,6 +283,46 @@ describe('DaemonUpdater channel switching and staged artifact cleanup (#6411)', 
       outcome: null,
       progress: null,
     })
+  })
+
+  it('keeps the version it was told to skip, and marks only that one as skipped', async () => {
+    const bundleDir = await makeInstalledBundle('0.1.77')
+    const key = keyPair()
+    const { fetch } = releasesFetch({
+      [BASE]: { latest: '0.1.78', files: signedFiles('0.1.78', {}, key.privateKey) },
+    })
+    const saveSkipped = vi.fn()
+    const make = (skipped: string | null): DaemonUpdater => {
+      const updater = new DaemonUpdater({
+        version: '0.1.77',
+        bundleDir,
+        service: true,
+        platform: 'linux',
+        arch: 'x64',
+        env: { [RELEASES_ENV]: BASE },
+        keys: [key.raw],
+        releaseOptions: () => ({ cloudEnabled: true, source: 'auto', channel: 'stable' }),
+        fetch,
+        busyWork: async () => ({ sessions: [], terminals: [] }),
+        onChanged: () => {},
+        skipped,
+        saveSkipped,
+      })
+      activeUpdaters.push(updater)
+      return updater
+    }
+
+    const updater = make(null)
+    const found = await updater.check()
+    expect(found.state).toMatchObject({ kind: 'available', version: '0.1.78' })
+    expect(isUpdateSkipped(updater.skip('0.1.78'), '0.1.78')).toBe(true)
+    expect(saveSkipped).toHaveBeenLastCalledWith('0.1.78')
+    expect(updater.skip(null).skipped).toBeNull()
+    expect(saveSkipped).toHaveBeenLastCalledWith(null)
+
+    // After a restart it still skips that version, and no other.
+    expect(isUpdateSkipped(await make('0.1.78').check(), '0.1.78')).toBe(true)
+    expect(isUpdateSkipped(await make('0.1.79').check(), '0.1.78')).toBe(false)
   })
 
   it('drops stale in-flight beta check results when switching beta -> stable mid-check (#7384)', async () => {

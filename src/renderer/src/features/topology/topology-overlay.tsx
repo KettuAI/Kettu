@@ -24,7 +24,7 @@ import { openSettings, openSettingsItem } from '@renderer/stores/view'
 import { Segmented, SetButton, SettingSwitch } from '../settings/controls'
 import { openHostSettingsItem, openHostSettingsRow } from '../settings/host-sections'
 import { useDiscoveredHosts, useRereadDiscovered } from '../settings/use-discovered'
-import { pathColor, relayName, viaName, type T } from './labels'
+import { otherCenter, pathColor, relayName, remoteOffText, viaName, type T } from './labels'
 import { TopologyGraph, TopologyLegend } from './topology-graph'
 import { TopologyInspector } from './topology-inspector'
 import { useFleetTopology, useLocalTopology } from './use-topology'
@@ -117,7 +117,7 @@ function Sheet() {
         t('remote.topology.summary.computersOut', { count: computersOut }),
       ]
   const scopes: { value: TopologyScope; label: string }[] = [
-    { value: 'local', label: t('remote.topology.scope.local') },
+    { value: 'local', label: otherCenter(local) ?? t('remote.topology.scope.local') },
     { value: 'fleet', label: t('remote.topology.scope.fleet') },
   ]
   return (
@@ -176,7 +176,7 @@ function Sheet() {
           onPick={select}
           onChips={setChips}
           remoteOn={remoteOn}
-          empty={remoteOn ? undefined : t('remote.topology.remoteOff')}
+          empty={remoteOn ? undefined : remoteOffText(t, topology)}
         />
         {toast && (
           <div

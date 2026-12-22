@@ -21,9 +21,11 @@ import {
   isInAutoModelPool,
   normalizeAutoModelPool,
   stepIndex,
+  stepName,
   stepModeOf,
   stepPermissionCapMode,
   stepPrefixOf,
+  withStepRoles,
   workflowShortName,
   type AutoModelCandidate,
   type AutoPoolSource,
@@ -35,6 +37,7 @@ import {
   type PickCheck,
   type PickedBy,
   type ReportCheck,
+  type RoleCheck,
   type SentBack,
   type SessionTaskRef,
   type StepDeliverable,
@@ -43,6 +46,7 @@ import {
   type StepUserInput,
   type TaskCircuitBreaker,
   type TaskStepModelPolicy,
+  type Workflow,
   type WorkflowDefaultStepAgent,
   type WorkflowOutcome,
   type WorkflowStep,
@@ -57,9 +61,10 @@ import {
   isWorkflowStepSystemPromptTitle,
   workflowStepFallbackTitle,
 } from '@shared/workflow-step-title'
-import type { SessionSummary } from '@shared/agent-host'
+import type { HostParams, KettuRole, SessionSummary } from '@shared/agent-host'
 import { moveProviderRefs } from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
+import type { FromSession } from '@shared/thread'
 import { carriedEffort } from '@shared/effort'
 import {
   ACTIVE_DISPATCH_STATUSES,
@@ -91,6 +96,7 @@ import { isInside, pathKey, samePath } from '../paths'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
 import type { LogFn, WorktreeRecord } from '../storage'
 import type { MergeResult, TaskGit } from './git'
+import { parseWorkflow } from './format'
 import { arrowKey, forwardReach, outcomeOf, stepOf } from './graph'
 import { mergeWorkflowOptions } from './host-agents'
 import type { ResolvedWorkflow, WorkflowLibrary } from './library'
@@ -149,6 +155,7 @@ import {
   resolveRemoteProject,
   stepTargetSpecs,
 } from './remote'
+import { checkRoleUses, missingRolesText, type RoleHost, type RoleUse } from './role-check'
 import {
   isMultiRepoWorktree,
   pathPlatformFor,
@@ -248,7 +255,9 @@ export interface TaskSessions {
   /** Updates structured workflow step metadata (dynamic title, task title, round) on the session. */
   updateTaskMeta?(
     sessionId: string,
-    patch: Partial<Pick<SessionTaskRef, 'taskTitle' | 'generatedTitle' | 'titleLocked' | 'round'>>,
+    patch: Partial<
+      Pick<SessionTaskRef, 'taskTitle' | 'generatedTitle' | 'titleLocked' | 'round' | 'outside'>
+    >,
   ): void
 }
 
@@ -368,6 +377,8 @@ export interface TaskEngineDeps {
   resolveProject(projectPath: string): Promise<string>
   /** The host's agents as picks are checked against them. */
   agents(): WorkflowAgent[]
+  /** Whether someone else's text set off a session's last turn, for a task stored without it. */
+  fromOutside?(sessionId: string): boolean
   /** Probes an agent's options on demand when a pick names a model before its cache is populated. */
   readAgentOptions?(agentId: AgentId): Promise<void>
   /** The option values that start an agent's session with a pick's model and effort. */
@@ -394,6 +405,8 @@ export interface TaskEngineDeps {
   ): Promise<TaskPermissionPolicy | null> | TaskPermissionPolicy | null
   /** What a role, by its reference, suggests; null when no role has it. */
   roleHint?(ref: string): Promise<RoleHint | null>
+  /** This computer's roles, to tell before a start which ones its steps name are missing. */
+  roles?(): Promise<KettuRole[]>
   events: TaskEvents
   /** Optional non-blocking Agent inbox callbacks to resolve or clean up task/step cards. */
   agentInbox?: {
@@ -1006,8 +1019,11 @@ export class TaskEngine implements TaskSessionHooks {
     const toReconcile: { taskId: string; roundId: string }[] = []
     await this.locked(async () => {
       for (const task of this.tasks.values()) {
-        if (task.status !== 'running') continue
-        let changed = false
+        let changed = task.outside === undefined && this.settleOrigin(task)
+        if (task.status !== 'running') {
+          if (changed) this.save(task)
+          continue
+        }
         for (const round of task.rounds) {
           if (round.asking) {
             // Pending permission/question cards live in memory and do not survive a restart.
@@ -1088,6 +1104,21 @@ export class TaskEngine implements TaskSessionHooks {
     if (!this.remoteDeferred) {
       this.startRemote()
     }
+  }
+
+  /**
+   * Marks a task stored before 0.1.97 from the session it started from, which tells as well as
+   * anything still can; a task that ended may be opened again. True when the record is to be saved.
+   */
+  private settleOrigin(task: TaskRecord): boolean {
+    task.outside = task.from !== null && this.deps.fromOutside?.(task.from.sessionId) === true
+    if (!task.outside) return task.status === 'running'
+    for (const round of task.rounds) {
+      if (round.sessionId && !round.hostId) {
+        this.deps.sessions.updateTaskMeta?.(round.sessionId, { outside: true })
+      }
+    }
+    return true
   }
 
   /**
@@ -1341,7 +1372,13 @@ export class TaskEngine implements TaskSessionHooks {
       ...(step ? { stepMode: stepModeOf(step) } : {}),
       generatedTitle: round.generatedTitle ?? null,
       ...(round.titleLocked ? { titleLocked: true } : {}),
+      ...(task.outside ? { outside: true as const } : {}),
     }
+  }
+
+  /** Whether the turn that started the task was set off by someone else's text. */
+  fromOutside(taskId: string): boolean {
+    return this.tasks.get(taskId)?.outside === true
   }
 
   /** Human-readable fallback title for a workflow step session from task/workflow and step name. */
@@ -1383,16 +1420,92 @@ export class TaskEngine implements TaskSessionHooks {
 
   // Starting.
 
+  /** What `tasks.checkRoles` answers, for a library workflow or the text of one not saved yet. */
+  async checkRoles(params: HostParams<'tasks.checkRoles'>): Promise<RoleCheck> {
+    const pins = { ...(params.pins ?? {}), ...(params.stepOverrides ?? {}) }
+    if ('workflowId' in params) {
+      const { id, workflow } = await this.deps.library.resolve(params.workflowId)
+      return this.rolesMissing(
+        withStepRoles(workflow, params.stepRoles),
+        pins,
+        this.deps.library.pins(id),
+      )
+    }
+    // Text that does not read has no steps to check; saving it says what is wrong with it.
+    const { workflow } = parseWorkflow(params.text)
+    if (!workflow) return { missing: [], unchecked: [] }
+    return this.rolesMissing(withStepRoles(workflow, params.stepRoles), pins, {})
+  }
+
+  private async rolesMissing(
+    workflow: Workflow,
+    pins: Record<string, StepPick>,
+    workflowPins: Record<string, StepPick>,
+  ): Promise<RoleCheck> {
+    const localRoles = this.deps.roles
+    const naming = workflow.steps.flatMap((step) =>
+      step.by === 'agent' && step.role !== undefined
+        ? [{ step, role: step.role, spec: stepTargetSpecs({ pins }, step, workflowPins).host }]
+        : [],
+    )
+    if (!localRoles || naming.length === 0) return { missing: [], unchecked: [] }
+    const selfId = this.deps.remote?.selfHostId() ?? ''
+    const selfName = this.deps.remote?.selfHostName() ?? ''
+    const remote = naming.some(({ spec }) => !isSelfHostRef(spec, selfId, selfName))
+    const refreshed = remote && (await this.refreshRemoteTargets(true))
+    const hosts = new Map<string, Promise<RoleHost>>()
+    const uses = await Promise.all(
+      naming.map(async ({ step, role, spec }): Promise<RoleUse> => {
+        const local = isSelfHostRef(spec, selfId, selfName)
+        const target = local || !refreshed ? null : findRemoteTarget(this.remoteTargets, spec!)
+        const key = local ? '' : (target?.hostId ?? spec!.toLowerCase())
+        const host =
+          hosts.get(key) ??
+          (local
+            ? localRoles().then((roles) => ({
+                hostId: null,
+                name: null,
+                roles,
+                agents: this.deps.agents().filter((agent) => !agent.disabled && !agent.missing),
+              }))
+            : this.remoteRoles(spec!, target))
+        hosts.set(key, host)
+        return { stepId: step.id, role, host: await host }
+      }),
+    )
+    return checkRoleUses(uses)
+  }
+
+  private async remoteRoles(spec: string, target: HostBridgeTarget | null): Promise<RoleHost> {
+    const hostId = target?.hostId ?? null
+    const ready = (target?.agents ?? []).filter((agent) => agent.ready)
+    const host = { hostId, name: target?.name ?? spec, agents: ready }
+    if (!target) return { ...host, roles: 'failed' }
+    if (!target.online || hostId === null) return { ...host, roles: 'offline' }
+    const answer = await this.callRemote(
+      { kind: 'list_roles', hostId },
+      this.remoteTargetsTimeoutMs(),
+    )
+    if (!answer.ok) return { ...host, roles: answer.code === 'offline' ? 'offline' : 'failed' }
+    if (answer.data === null) return { ...host, roles: 'unsupported' }
+    return { ...host, roles: Array.isArray(answer.data) ? (answer.data as KettuRole[]) : 'failed' }
+  }
+
   /**
    * Starts a task through a library workflow, or through `resolved`, one the user approved on a
-   * card, such as a session's agent wrote for this requirement alone.
+   * card, such as a session's agent wrote for this requirement alone. `from.outside` when someone
+   * else's text set off the turn that asked for it, which every step then keeps.
    */
   async start(
     params: TaskStart,
-    from?: { sessionId: string },
+    from?: { sessionId: string; outside?: boolean },
     given?: ResolvedWorkflow,
   ): Promise<TaskView> {
-    const resolved = given ?? (await this.deps.library.resolve(params.workflowId))
+    const approved = given ?? (await this.deps.library.resolve(params.workflowId))
+    const resolved: ResolvedWorkflow = {
+      ...approved,
+      workflow: withStepRoles(approved.workflow, params.stepRoles),
+    }
     const projectPath = await this.deps.resolveProject(params.projectPath)
     const first = resolved.workflow.steps[0]!
     const initialPins: Record<string, StepPick> = {
@@ -1400,6 +1513,17 @@ export class TaskEngine implements TaskSessionHooks {
       ...(params.stepOverrides ?? {}),
     }
     const workflowPins = this.deps.library.pins(resolved.id)
+    // A start from a session, a routine's or a Bot's among them, has nobody to choose another role.
+    // One deleted after the client's own check fails its step, as one deleted mid-task does.
+    if (params.rolesChecked !== true) {
+      const { missing } = await this.rolesMissing(resolved.workflow, initialPins, workflowPins)
+      if (missing.length > 0) {
+        throw new HostError(
+          'restricted',
+          missingRolesText(missing, (id) => stepName(resolved.workflow, id)),
+        )
+      }
+    }
     const firstHostSpec =
       initialPins[first.id]?.host ?? workflowPins[first.id]?.host ?? first.host ?? null
     const firstIsRemote =
@@ -1748,6 +1872,7 @@ export class TaskEngine implements TaskSessionHooks {
       ending: null,
       needing: false,
       from: from ? { sessionId: from.sessionId } : null,
+      outside: from?.outside === true,
       pinnedAt: null,
       archivedAt: null,
       unread: false,
@@ -2850,6 +2975,7 @@ export class TaskEngine implements TaskSessionHooks {
             this.deps.sessions.updateTaskMeta?.(existingSessionId, {
               round: round.n,
               taskTitle: task.title,
+              ...(task.outside ? { outside: true as const } : {}),
             })
             this.deps.events.sessionBound?.(existingSessionId)
             // A session made for this round before a restart may never have had its first message.
@@ -4783,13 +4909,7 @@ export class TaskEngine implements TaskSessionHooks {
               text: own
                 ? remoteStepPrompt(task, round, where, remotePromptOptions)
                 : remoteAgainPrompt(task, round, where, remotePromptOptions),
-              from: {
-                sessionId: task.from?.sessionId ?? task.id,
-                title: task.title,
-                hostId: remote.selfHostId(),
-                hostName: coordinatorName,
-                report: false as const,
-              },
+              from: this.remoteStepFrom(task),
             }
           })
           if (!sendPayload) return
@@ -4875,6 +4995,7 @@ export class TaskEngine implements TaskSessionHooks {
               hostName: coordinatorName,
               sessionId: task.from?.sessionId ?? task.id,
             },
+            ...(task.outside ? { from: this.remoteStepFrom(task) } : {}),
           }
         })
         if (!createParams) return
@@ -5345,6 +5466,19 @@ export class TaskEngine implements TaskSessionHooks {
     return sendToken
   }
 
+  /** The task as the sender of what its steps on a paired computer are sent. */
+  private remoteStepFrom(task: TaskRecord): FromSession {
+    const hostId = this.deps.remote?.selfHostId() ?? ''
+    return {
+      sessionId: task.from?.sessionId ?? task.id,
+      title: task.title,
+      hostId,
+      hostName: this.deps.remote?.selfHostName() || hostId || 'Kettu',
+      report: false,
+      ...(task.outside ? { outside: true as const } : {}),
+    }
+  }
+
   private async sendRemoteMessage(
     hostId: string,
     sessionId: string,
@@ -5357,8 +5491,11 @@ export class TaskEngine implements TaskSessionHooks {
         message: 'Task engine is closed.',
       }
     }
+    const ref = this.byRemoteSession.get(remoteSessionKey(hostId, sessionId))
+    const task = ref && this.tasks.get(ref.taskId)
+    const from = task?.outside ? { from: this.remoteStepFrom(task) } : {}
     const answer = await this.callRemote(
-      { kind: 'send_session', hostId, sessionId, text },
+      { kind: 'send_session', hostId, sessionId, text, ...from },
       this.remoteCallTimeoutMs(),
     )
     if (!answer.ok && !this.closed) {

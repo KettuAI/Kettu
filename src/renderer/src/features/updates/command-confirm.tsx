@@ -99,6 +99,11 @@ export function CommandConfirmDialog() {
                   </span>
                 )}
                 <CommandLine command={entry.command} wrap />
+                {entry.path && (
+                  <span className="text-caption break-all text-tertiary" data-selectable="">
+                    {t('command.copyInUse', { path: entry.path })}
+                  </span>
+                )}
               </li>
             )
           })}

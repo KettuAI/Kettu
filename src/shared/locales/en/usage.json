@@ -73,7 +73,6 @@
     "none": "No usage",
     "tokens": "Tokens",
     "cache": "From cache",
-    "mix": "Token mix",
     "since": "Since {{date}}",
     "noneYesterday": "None by this time yesterday",
     "noneBefore_one": "None the day before",
@@ -104,17 +103,17 @@
     },
     "unpricedShort": "{{tokens}} not priced",
     "noPrice": "No model used had a price",
-    "saved": "<ok>{{cost}} saved</ok> at API prices",
+    "saved": "{{cost}} saved",
     "savedNone": "Nothing saved at API prices",
     "cacheNone": "Nothing was read from the cache",
     "cacheParts": "<b>{{read}}</b> read · <b>{{written}}</b> written",
-    "bars": {
-      "day_one": "{{count}} day",
-      "day_other": "{{count}} days",
-      "week_one": "{{count}} week",
-      "week_other": "{{count}} weeks",
-      "month_one": "{{count}} month",
-      "month_other": "{{count}} months"
+    "savedAt": "At API prices",
+    "parts": {
+      "cacheRead": "Read",
+      "cacheWrite": "Write",
+      "input": "Input",
+      "output": "Output",
+      "reasoning": "Reasoning"
     }
   },
   "cache": {
@@ -249,7 +248,11 @@
     "todayTokens": "today’s tokens",
     "last30": "Last 30d <b>{{tokens}}</b>",
     "last30Cost": "Last 30d <b>{{tokens}}</b> · est. <b>{{cost}}</b>",
-    "noRecentUsage": "No usage in last 30 days"
+    "noRecentUsage": "No usage in last 30 days",
+    "day_one": "<b>{{requests}}</b> request",
+    "day_other": "<b>{{requests}}</b> requests",
+    "dayCost_one": "<b>{{requests}}</b> request · est. <b>{{cost}}</b>",
+    "dayCost_other": "<b>{{requests}}</b> requests · est. <b>{{cost}}</b>"
   },
   "quota": {
     "title": "Plan quota",
@@ -281,7 +284,11 @@
       "outShort_other": "<b>{{count}}</b> running out early",
       "nextReset": "Resets in <b>{{time}}</b>",
       "ok": "All good",
-      "tightest": "Tightest window <b>{{percent}}%</b>"
+      "tightest": "Tightest window <b>{{percent}}%</b>",
+      "outIn": "Runs out in {{time}}",
+      "more": "More",
+      "moreWindows_one": "{{count}} more window",
+      "moreWindows_other": "{{count}} more windows"
     },
     "sort": {
       "label": "Sort",
@@ -554,10 +561,11 @@
     "indicators": {
       "name": "Composer usage indicators",
       "description": "Choose which live indicators appear on the session composer bar.",
-      "keywords": "usage indicators composer bar context window model quota reset time status bar",
+      "keywords": "usage indicators composer bar context window model quota reset time cache hit rate status bar",
       "context": "Context window",
       "quota": "Model quota",
-      "reset": "Quota reset"
+      "reset": "Quota reset",
+      "cacheHit": "Cache hit rate"
     },
     "tokenUnit": {
       "name": "Token unit",

@@ -278,6 +278,8 @@ export interface HostsOptions {
   providerKey?(providerId: unknown, value: unknown, addresses: unknown): Promise<string | null>
   /** The agent host's first start found the programs of these harnesses; the daemon adds their agents. */
   firstStart?(harnesses: unknown): void
+  /** The user started a session with this agent, or switched one to it. */
+  agentUsed?(agentId: unknown): void
   /** The themes plugins bring changed, so the daemon reads them again. */
   pluginThemes?(): void
   /** The host's X25519 private key, in base64, for the remote host alone. */
@@ -2731,6 +2733,9 @@ export class Hosts {
         break
       case 'host:first-start':
         this.options.firstStart?.(message.harnesses)
+        break
+      case 'host:agent-used':
+        this.options.agentUsed?.(message.agentId)
         break
       case 'host:sessions-ended':
         if (isStringList(message.sessionIds)) {

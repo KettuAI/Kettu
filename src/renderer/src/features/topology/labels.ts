@@ -3,7 +3,13 @@ import { localizedRegionName } from '@shared/remote/relay-regions'
 import { relayOrigin } from '@shared/remote/relay'
 import type { DeviceSessionReport, SessionVia } from '@shared/remote/sessions'
 import type { RemoteStatus } from '@shared/remote/status'
-import type { PathKind, TopoLink, TopoRelay, Topology } from '@shared/remote/topology'
+import {
+  linkDirection,
+  type PathKind,
+  type TopoLink,
+  type TopoRelay,
+  type Topology,
+} from '@shared/remote/topology'
 import { relayHostName } from '../settings/relay-text'
 
 export type T = TFunction<'settings'>
@@ -66,6 +72,27 @@ export function rttText(t: T, link: TopoLink): string | null {
   return link.rttScope === 'relay'
     ? t('remote.topology.relayMs', { ms: link.rtt })
     : t('remote.topology.ms', { ms: link.rtt })
+}
+
+/** Which way a link runs: "Connects to this computer", or to the one it names. */
+export function directionText(t: T, topology: Topology, link: TopoLink): string {
+  const direction = linkDirection(topology, link)
+  if (direction.kind === 'there') return t('remote.topology.tip.to', { name: direction.name })
+  return t(direction.kind === 'both' ? 'remote.topology.tip.both' : 'remote.topology.tip.in')
+}
+
+/** The name of the computer at the center when that is another one than this. */
+export function otherCenter(topology: Topology): string | null {
+  const center = topology.ends.find((end) => end.id === topology.center)
+  return center && !center.self ? center.name : null
+}
+
+/** What the left column says while the computer at the center has remote access off. */
+export function remoteOffText(t: T, topology: Topology): string {
+  const name = otherCenter(topology)
+  return name === null
+    ? t('remote.topology.remoteOff')
+    : t('remote.topology.remoteOffOther', { name })
 }
 
 /** A link's path in a line: "Premium pool · Hangzhou 3 · 18 ms". */

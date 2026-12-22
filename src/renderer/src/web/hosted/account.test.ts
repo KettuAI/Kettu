@@ -23,6 +23,29 @@ interface Shared {
   record: unknown
   /** The tabs' one lock, a chain of what holds it. */
   held: Promise<unknown>
+  /** What each tab does when another one says the sign-in changed. */
+  told?: Map<object, () => void>
+}
+
+/** The kept record, as every tab of the browser sees it. */
+function recordOf(shared: Shared): AccountEnv['record'] {
+  const put = async (value: unknown): Promise<void> => {
+    shared.record = structuredClone(value)
+  }
+  return {
+    get: async () => shared.record,
+    put,
+    replace: async (value) => {
+      if (shared.record === undefined) return false
+      await put(value)
+      return true
+    },
+    remove: async () => {
+      const kept = shared.record
+      shared.record = undefined
+      return kept
+    },
+  }
 }
 
 function tab(
@@ -35,15 +58,7 @@ function tab(
   const url = new URL(at, ORIGIN)
   const env: AccountEnv = {
     api,
-    record: {
-      get: async () => shared.record,
-      put: async (value) => {
-        shared.record = structuredClone(value)
-      },
-      remove: async () => {
-        shared.record = undefined
-      },
-    },
+    record: recordOf(shared),
     session: {
       getItem: (key) => session.get(key) ?? null,
       setItem: (key, value) => void session.set(key, value),
@@ -60,8 +75,10 @@ function tab(
       href: url.href,
       assign: (to) => assigned.push(to),
     },
-    broadcast: () => {},
-    changed: () => {},
+    broadcast: () => {
+      for (const [other, listener] of shared.told ?? []) if (other !== env) listener()
+    },
+    changed: (listener) => void shared.told?.set(env, listener),
   }
   const account = new HostedAccount({
     accountUrl: SITE,
@@ -265,15 +282,7 @@ describe('HostedAccount refresh', () => {
       locale: () => 'en',
       env: {
         api: api({ refresh }),
-        record: {
-          get: async () => shared.record,
-          put: async (value) => {
-            shared.record = structuredClone(value)
-          },
-          remove: async () => {
-            shared.record = undefined
-          },
-        },
+        record: recordOf(shared),
         session: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
         // Simulate an environment without navigator.locks.
         lock: (work) => work(),
@@ -306,14 +315,11 @@ describe('HostedAccount refresh', () => {
       env: {
         api: api({ refresh }),
         record: {
-          get: async () => shared.record,
-          put: async (value) => {
+          ...recordOf(shared),
+          replace: async (value) => {
             putStarted = true
             await putGate
-            shared.record = structuredClone(value)
-          },
-          remove: async () => {
-            shared.record = undefined
+            return recordOf(shared).replace(value)
           },
         },
         session: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
@@ -440,13 +446,10 @@ describe('HostedAccount refresh', () => {
       env: {
         api: api({ refresh }),
         record: {
-          get: async () => shared.record,
-          put: async (value) => {
+          ...recordOf(shared),
+          replace: async (value) => {
             if (failPut) throw new Error('QuotaExceededError')
-            shared.record = structuredClone(value)
-          },
-          remove: async () => {
-            shared.record = undefined
+            return recordOf(shared).replace(value)
           },
         },
         session: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
@@ -658,6 +661,221 @@ describe('HostedAccount relayGroups hydration and persistence', () => {
     }
     await account.updateRelayGroups(['community'])
     expect(shared.record).not.toHaveProperty('relayGroups')
+  })
+})
+
+describe('HostedAccount sign-out', () => {
+  const SIGNED_OUT = { state: 'signed-out', reason: null, failure: null }
+
+  function deferred<T>(): {
+    promise: Promise<T>
+    resolve(value: T): void
+    reject(error: unknown): void
+  } {
+    let resolve!: (value: T) => void
+    let reject!: (error: unknown) => void
+    const promise = new Promise<T>((yes, no) => {
+      resolve = yes
+      reject = no
+    })
+    return { promise, resolve, reject }
+  }
+
+  const refusal = (): AccountServiceError =>
+    new AccountServiceError('invalid_grant', 'ended', 400, 'signed_out_from_account_page')
+
+  function kept(): Shared {
+    return { record: structuredClone(SIGNED_IN), held: Promise.resolve(), told: new Map() }
+  }
+
+  function revokedBy(service: AccountEnv['api']): string[] {
+    return vi.mocked(service.revoke).mock.calls.map(([, token]) => token)
+  }
+
+  /** Comes back from the website signed in, on a page of its own. */
+  async function signInAgain(
+    shared: Shared,
+    service: AccountEnv['api'],
+    on?: HostedAccount,
+  ): Promise<void> {
+    const from = tab(shared, service, '/')
+    await from.account.signIn('/')
+    const pending = JSON.parse([...from.session.values()][0]!) as Record<string, string>
+    const at = `${CALLBACK_PATH}?code=c1&state=${pending.state}`
+    const back = tab(shared, service, at)
+    for (const [key, value] of from.session) back.session.set(key, value)
+    if (!on) return void (await back.account.load())
+    // The same page's account, should one ever sign in without a new page.
+    const env = (on as unknown as { env: AccountEnv }).env
+    env.page = { ...env.page, pathname: CALLBACK_PATH, href: new URL(at, ORIGIN).href }
+    env.session = {
+      getItem: (key) => from.session.get(key) ?? null,
+      setItem: () => {},
+      removeItem: () => {},
+    }
+    await on.load()
+  }
+
+  it('is signed out before the service answers, and nothing asks with the revoked token (#9340)', async () => {
+    const shared = kept()
+    const revoke = deferred<void>()
+    const service = api({
+      revoke: vi.fn(() => revoke.promise),
+      refresh: vi.fn(async () => {
+        throw refusal()
+      }),
+    })
+    const { account } = tab(shared, service, '/')
+    await account.load()
+    const emitted: unknown[] = []
+    account.onChanged((status) => emitted.push(status))
+
+    const signingOut = account.signOut()
+    const late = Promise.all([account.check(), account.accessToken()])
+    await vi.waitFor(() => expect(revokedBy(service)).toEqual(['r1']))
+    expect(account.status()).toEqual(SIGNED_OUT)
+    expect(shared.record).toBeUndefined()
+    expect(account.leaving).toBe(true)
+
+    revoke.resolve()
+    expect(await signingOut).toEqual(SIGNED_OUT)
+    expect(await late).toEqual([SIGNED_OUT, null])
+    expect(account.leaving).toBe(false)
+    expect(service.refresh).not.toHaveBeenCalled()
+    expect(emitted).toEqual([SIGNED_OUT])
+  })
+
+  it.each([
+    ['refused', false],
+    ['successful', true],
+  ])('drops a late %s refresh, revoking what it brought back (#9340)', async (_, succeeds) => {
+    const shared = kept()
+    const refresh = deferred<TokenSet>()
+    const service = api({ refresh: vi.fn(() => refresh.promise) })
+    const { account } = tab(shared, service, '/')
+    await account.load()
+    const requests = Promise.all([account.check(), account.accessToken()])
+    await vi.waitFor(() => expect(service.refresh).toHaveBeenCalledTimes(1))
+
+    const signingOut = account.signOut()
+    expect(account.status()).toEqual(SIGNED_OUT)
+    await vi.waitFor(() => expect(revokedBy(service)).toEqual(['r1']))
+    if (succeeds) refresh.resolve(tokens(2))
+    else refresh.reject(refusal())
+
+    expect(await requests).toEqual([SIGNED_OUT, null])
+    expect(await signingOut).toEqual(SIGNED_OUT)
+    expect(shared.record).toBeUndefined()
+    expect(revokedBy(service)).toEqual(succeeds ? ['r1', 'r2'] : ['r1'])
+    expect(service.me).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['answered', false],
+    ['refused', true],
+  ])('drops an account check %s after signing out (#9340)', async (_, refused) => {
+    const shared = kept()
+    const me = deferred<Me>()
+    const service = api({ me: vi.fn(() => me.promise) })
+    const { account } = tab(shared, service, '/')
+    await account.load()
+    expect(await account.accessToken()).toBe('a2')
+    const checking = account.check()
+    await vi.waitFor(() => expect(service.me).toHaveBeenCalledTimes(1))
+    await account.signOut()
+    if (refused) me.reject(new AccountServiceError('account_disabled', 'disabled', 403))
+    else me.resolve(ME)
+    expect(await checking).toEqual(SIGNED_OUT)
+    expect(account.status()).toEqual(SIGNED_OUT)
+    expect(shared.record).toBeUndefined()
+  })
+
+  it('keeps a new sign-in apart from a refresh of the last one (#9340)', async () => {
+    const shared = kept()
+    const refresh = deferred<TokenSet>()
+    const service = api({
+      refresh: vi.fn(() => refresh.promise),
+      exchangeCode: vi.fn(async () => tokens(7)),
+    })
+    const { account } = tab(shared, service, '/')
+    await account.load()
+    const old = account.accessToken()
+    await vi.waitFor(() => expect(service.refresh).toHaveBeenCalledTimes(1))
+    const signingOut = account.signOut()
+    await signInAgain(shared, service, account)
+    expect(await account.accessToken()).toBe('a7')
+
+    refresh.resolve(tokens(2))
+    expect(await old).toBeNull()
+    expect((await signingOut).state).toBe('signed-in')
+    expect(await account.accessToken()).toBe('a7')
+    expect(shared.record).toMatchObject({ refreshToken: 'r7' })
+    expect(revokedBy(service)).toEqual(['r1', 'r2'])
+  })
+
+  it.each([
+    ['refused', false],
+    ['successful', true],
+  ])('signs out the other tabs too, over a late %s refresh there (#9340)', async (_, succeeds) => {
+    const shared = kept()
+    const refresh = deferred<TokenSet>()
+    const service = api({ refresh: vi.fn(() => refresh.promise) })
+    const one = tab(shared, api({ revoke: service.revoke }), '/')
+    const two = tab(shared, service, '/')
+    await Promise.all([one.account.load(), two.account.load()])
+    const reload = vi.fn()
+    two.account.onOtherTab(reload)
+    const token = two.account.accessToken()
+    await vi.waitFor(() => expect(service.refresh).toHaveBeenCalledTimes(1))
+
+    expect(await one.account.signOut()).toEqual(SIGNED_OUT)
+    await vi.waitFor(() => expect(two.account.status()).toEqual(SIGNED_OUT))
+    if (succeeds) refresh.resolve(tokens(2))
+    else refresh.reject(refusal())
+    expect(await token).toBeNull()
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1))
+    expect(two.account.status()).toEqual(SIGNED_OUT)
+    expect(shared.record).toBeUndefined()
+    expect(revokedBy(service)).toEqual(succeeds ? ['r1', 'r2'] : ['r1'])
+  })
+
+  it('leaves the sign-in another tab made since alone, without hearing of it (#9340)', async () => {
+    for (const succeeds of [false, true]) {
+      const shared = kept()
+      delete shared.told
+      const refresh = deferred<TokenSet>()
+      const service = api({ refresh: vi.fn(() => refresh.promise) })
+      const other = api({ exchangeCode: vi.fn(async () => tokens(7)) })
+      const one = tab(shared, other, '/')
+      const two = tab(shared, service, '/')
+      await Promise.all([one.account.load(), two.account.load()])
+      const token = two.account.accessToken()
+      await vi.waitFor(() => expect(service.refresh).toHaveBeenCalledTimes(1))
+      await one.account.signOut()
+      await signInAgain(shared, other)
+
+      if (succeeds) refresh.resolve(tokens(2))
+      else refresh.reject(refusal())
+      expect(await token).toBeNull()
+      expect(two.account.status()).toMatchObject({ state: 'signed-in' })
+      expect(shared.record).toMatchObject({ refreshToken: 'r7' })
+      expect(revokedBy(service)).toEqual(succeeds ? ['r2'] : [])
+    }
+  })
+
+  it('says why to every request waiting when the service ended the sign-in itself', async () => {
+    const shared = kept()
+    const refresh = vi.fn(async () => {
+      throw refusal()
+    })
+    const service = api({ refresh })
+    const { account } = tab(shared, service, '/')
+    await account.load()
+    const ended = { state: 'signed-out', reason: 'account-page', failure: null }
+    expect(await Promise.all([account.check(), account.accessToken()])).toEqual([ended, null])
+    // Signing out of what is over already keeps the reason.
+    expect(await account.signOut()).toEqual(ended)
+    expect(service.revoke).not.toHaveBeenCalled()
   })
 })
 

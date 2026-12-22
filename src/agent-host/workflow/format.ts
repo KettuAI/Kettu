@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto'
 import { isAlias, parseDocument, visit } from 'yaml'
 import {
+  TOOL_NAME,
   DEFAULT_SEND_BACK_LIMIT,
   MAX_OUTCOMES,
   MAX_SEND_BACK_LIMIT,
@@ -76,7 +77,6 @@ export function problemText(problem: WorkflowProblem): string {
 const ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/
 const ID_CHARS = 40
 const OUTCOME_CHARS = 60
-const TOOL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/
 const LOCALE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/
 const MAX_LOCALES = 20
 const CATEGORY = /^[a-z0-9][a-z0-9-]{0,31}$/

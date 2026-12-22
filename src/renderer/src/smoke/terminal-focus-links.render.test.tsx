@@ -9,6 +9,7 @@ import {
 } from '@renderer/features/session/open-link'
 import { openTerminalLink, terminalLinkHandler } from '@renderer/features/terminal/xterm-registry'
 import { focusedPane } from '@renderer/features/split/layout'
+import { loadSiteDomains } from '@renderer/lib/site-domain'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useTerminalsStore, type TerminalState } from '@renderer/stores/terminals'
 import { openSession, useViewStore } from '@renderer/stores/view'
@@ -95,7 +96,9 @@ describe('Links a program marks in a terminal (OSC 8)', () => {
   const activate = (uri: string) => terminalLinkHandler('t1').activate(click, uri, range)
   const asked = () => useLinkConfirmStore.getState().request
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    // A click before the list of domains is here opens once it is.
+    await loadSiteDomains()
     useTerminalsStore.setState({
       byId: { t1: { id: 't1', sessionId: 'running', owner: null } as TerminalState },
     })

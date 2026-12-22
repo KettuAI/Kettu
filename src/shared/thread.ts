@@ -3642,7 +3642,7 @@ export function isLatestLimitContinueNotice(
 }
 
 /** Whether `entry` represents real agent output or work (excluding empty streaming placeholders). */
-function isAgentOutputEntry(entry: ThreadEntry): boolean {
+export function isAgentOutputEntry(entry: ThreadEntry): boolean {
   switch (entry.kind) {
     case 'agent':
       return entry.markdown.trim() !== '' || entry.attachments.length > 0
