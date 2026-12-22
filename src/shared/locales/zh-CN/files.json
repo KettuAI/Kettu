@@ -312,6 +312,22 @@
     "discardFile": "丢弃 {{name}} 的更改",
     "discardPick": "选择一个文件来丢弃它的更改"
   },
+  "folderLink": {
+    "title": "“{{name}}”指向项目之外",
+    "description": "这是一个链接，指向这个文件夹：",
+    "descriptionHost": "这是一个链接，指向 {{host}} 上的这个文件夹：",
+    "changed": "链接刚刚变了，现在指向另一个文件夹。添加前请核对：",
+    "addHint": "添加之前，Kettu 不会读取其中的内容。添加后，在这个项目里工作的智能体也能使用它。",
+    "added": "这个文件夹已经在项目里。",
+    "otherProject": "这个文件夹已经属于项目“{{name}}”。",
+    "restricted": "磁盘根目录、主目录、系统目录和存放凭据的文件夹不能通过链接添加。",
+    "noProject": "这个会话的文件夹不属于任何项目，不能在这里添加。",
+    "unavailable": "不能把这个文件夹添加到项目。",
+    "missing": "{{path}} 指向的位置已经不存在。",
+    "loop": "{{path}} 是一个循环链接，最终指回了自己。",
+    "add": "把这个文件夹添加到项目",
+    "show": "在文件面板中查看"
+  },
   "tree": {
     "newFile": "新建文件",
     "newFolder": "新建文件夹",
@@ -343,9 +359,9 @@
     "truncatedHint": "筛选和 @ 提及仅覆盖已加载文件。展开被截断的文件夹可按需加载，也建议检查 .gitignore 排除构建产物、依赖或数据集目录。",
     "truncatedRoots": "已截断目录：{{roots}}",
     "externalSymlinkBadge": "外链",
-    "externalSymlinkTooltip": "指向工作区外的符号链接目录，按安全策略不展开。可将其作为独立项目打开，或在项目设置中添加为附加目录。",
+    "externalSymlinkTooltip": "指向工作区外的链接目录。点开可查看它指向哪里，并把那个文件夹添加到项目。",
     "externalSymlinkCount_other": "{{count, number}} 个外部链接目录未展开",
-    "externalSymlinkHint": "指向工作区外的符号链接目录按安全策略不展开。可将其作为独立项目打开，或在项目设置中添加为附加目录。",
+    "externalSymlinkHint": "指向工作区外的链接目录按安全策略不展开。点开可查看它指向哪里并添加到项目，也可将其作为独立项目打开。",
     "externalSymlinkMore_other": "另有 {{count, number}} 项",
     "trash": {
       "mac": "废纸篓",

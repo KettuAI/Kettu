@@ -267,6 +267,8 @@ import type {
   HostFsListDirResult,
   HostFsRootsResult,
   HostFsStatResult,
+  ProjectFolderLink,
+  ProjectLinkTarget,
   ProjectPathStat,
 } from './files'
 import type { ArtifactContentFile, BackgroundWork } from './host-control'
@@ -2738,6 +2740,9 @@ export interface HostContract {
       scripts?: ProjectScript[]
       // Optional sidebar project group ID on this host; null ungroups the project.
       groupId?: string | null
+      // The link the one new folder of `folders` was found through. It is resolved again before the
+      // folder is added, which fails with `conflict` when it no longer leads to `target`.
+      folderLink?: ProjectFolderLink
     }
     result: Project
   }
@@ -4301,6 +4306,11 @@ export interface HostContract {
     params: { projectPath: string; path: string; sessionId?: string }
     result: ProjectPathStat | null
   }
+  // Where a link the user opened leads, when that is a folder outside the project.
+  'files.linkTarget': {
+    params: { projectPath: string; path: string }
+    result: ProjectLinkTarget
+  }
   // `asText` reads a media file as any other file, as an SVG's source.
   'files.read': {
     params: { projectPath: string; path: string; asText?: boolean; sessionId?: string }
@@ -5615,6 +5625,7 @@ export const HOST_METHODS = [
   'files.unwatch',
   'files.listFolder',
   'files.stat',
+  'files.linkTarget',
   'files.read',
   'files.search',
   'files.agentFolder',
