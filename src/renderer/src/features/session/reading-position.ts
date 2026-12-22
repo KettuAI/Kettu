@@ -390,6 +390,30 @@ function topSpot(viewport: HTMLElement, content: HTMLElement): TopSpot | null {
   return { line: null, item: top.item, offset: top.offset, height, scrollTop }
 }
 
+/**
+ * Before an element cut off by the thread's top is rendered anew at another height: what puts the
+ * same part of it back at the top afterwards. Null when nothing the reader sees would move, with
+ * the element's top in view or past the top altogether, and for a thread at its end, which stays
+ * there.
+ */
+export function holdCutOffElement(element: HTMLElement): (() => void) | null {
+  const viewport = element.closest<HTMLElement>('[data-slot="message-scroller-viewport"]')
+  const content = element.closest<HTMLElement>('[data-slot="message-scroller-content"]')
+  if (!viewport || !content) return null
+  const distance = distanceFromEnd(viewport, content)
+  if (distance === null || distance <= STICK_TO_BOTTOM_THRESHOLD) return null
+  const place = () => {
+    const box = element.getBoundingClientRect()
+    return { top: box.top - viewport.getBoundingClientRect().top, height: box.height }
+  }
+  const was = place()
+  if (was.top >= 0 || was.top + was.height <= 0) return null
+  return () => {
+    const shift = shiftToSpot({ offset: was.top, height: was.height }, place())
+    if (Math.abs(shift) > ALIGN_EPSILON_PX) jumpViewportTop(viewport, viewport.scrollTop + shift)
+  }
+}
+
 export interface ScaleHoldOptions {
   viewport: HTMLElement
   content: HTMLElement

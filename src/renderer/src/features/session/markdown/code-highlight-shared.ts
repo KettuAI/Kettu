@@ -9,10 +9,6 @@ import type {
 } from 'shiki/core'
 import type { HighlightResult, ThemeInput } from '@streamdown/code'
 
-// 跳过超大粘贴块的 TextMate 正则分词，避免阻塞主线程与堆内存膨胀。
-export const MAX_HIGHLIGHT_CHARS = 60_000
-export const MAX_HIGHLIGHT_LINES = 1_500
-
 // 达到该规模且未命中缓存的静态大代码块下沉 Web Worker 异步分词，避免主线程掉帧；
 // 更小的代码块保留在主线程同步完成以保证零闪烁。
 export const WORKER_MIN_CHARS = 4_000
@@ -61,15 +57,6 @@ export function plainResult(code: string): HighlightResult {
     offset += line.length + 1
   }
   return { tokens, fg: undefined, bg: undefined }
-}
-
-export function tooLargeForHighlight(code: string): boolean {
-  if (code.length > MAX_HIGHLIGHT_CHARS) return true
-  let lines = 1
-  for (let i = code.indexOf('\n'); i !== -1; i = code.indexOf('\n', i + 1)) {
-    if (++lines > MAX_HIGHLIGHT_LINES) return true
-  }
-  return false
 }
 
 /** 判断静态代码块是否大到适合下沉至 Web Worker 异步高亮。 */
