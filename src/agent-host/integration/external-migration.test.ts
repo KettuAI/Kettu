@@ -101,6 +101,12 @@ process.stdout.write(JSON.stringify(plan));
     const host = await startTestHost({
       fakeAs: ['claude-code'],
       migratorReleaseBaseUrl: 'https://migrate.test/releases',
+      migratorPinned: {
+        tag: 'v0.1.0',
+        version: '0.1.0',
+        sizeBytes: Buffer.byteLength(migratorScript, 'utf8'),
+        sha256: sha256(migratorScript),
+      },
       migratorFetch: mockFetch,
     })
     hosts.push(host)

@@ -5617,6 +5617,8 @@ describe('Work in the Bot own folder reaches granted projects (#3711)', () => {
     expect(folder.level).toBe('read')
     expect(manager.isFolderWorkSession(folder.sessionId!)).toBe(true)
     expect(manager.folderDispatchLevel(folder.sessionId!)).toBe('read')
+    expect(manager.folderWorkLevel(folder.sessionId!, bot.id)).toBe('read')
+    expect(manager.folderWorkLevel(folder.sessionId!, 'another-bot')).toBeNull()
 
     const local = await manager.dispatch({
       botId: bot.id,

@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import type { Rectangle } from 'electron'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { COMPUTER_OVERLAY_CHANNELS as CHANNELS } from '@shared/computer-overlay'
 import type { ComputerHold } from '@shared/computer-use'
 import { DEFAULT_SETTINGS } from '@shared/settings'
@@ -30,6 +30,7 @@ class FakeBrowserWindow extends EventEmitter {
     this.visible = false
     this.emit('closed')
   })
+  getBounds = (): Rectangle => ({ ...this.bounds })
   isDestroyed = (): boolean => this.destroyed
   isVisible = (): boolean => this.visible
   setIgnoreMouseEvents = vi.fn()
@@ -109,7 +110,10 @@ const mocks = vi.hoisted(() => {
       }),
     },
     screen: {
-      getPrimaryDisplay: vi.fn(() => ({ workArea })),
+      getPrimaryDisplay: vi.fn(() => ({
+        workArea,
+        bounds: { x: workArea.x, y: 0, width: workArea.width, height: 900 },
+      })),
       getDisplayMatching: vi.fn(() => ({ workArea })),
       getDisplayNearestPoint: vi.fn(() => ({ workArea })),
       getCursorScreenPoint: vi.fn(() => ({ x: workArea.x + 100, y: workArea.y + 100 })),
@@ -155,7 +159,7 @@ vi.mock('./window', () => ({
   createOverlayWindow: (...args: unknown[]) => mocks.createOverlayWindow(...args),
 }))
 
-const { ComputerOverlay, LABEL_TOP } = await import('./computer-overlay')
+const { ComputerOverlay, LABEL_TOP, REMOTE_POINTER_PASS_MS } = await import('./computer-overlay')
 
 function makeHold(): ComputerHold {
   return {
@@ -472,5 +476,89 @@ describe('ComputerOverlay', () => {
     })
 
     overlay.setRemoteDesktop(null)
+  })
+
+  describe('remote pointer input over the label (#6119)', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    // The display is 1440x900 at x = 100, and the label 480x62 at (580, 31).
+    const over = { x: 0.5, y: 0.05 }
+    const away = { x: 0.5, y: 0.5 }
+
+    function shownLabel() {
+      const remoteDesktopControl = vi.fn()
+      const { overlay } = createOverlay({ remoteDesktopControl })
+      overlay.setRemoteDesktop({
+        mode: 'control',
+        deviceId: 'dev-1',
+        deviceName: 'MacBook Air',
+        viewerCount: 1,
+      })
+      const win = mocks.createdWindows[0]!
+      win.webContents.emit('did-finish-load')
+      mocks.ipcEmitter.emit(CHANNELS.resize, makeEvent(win), 480, 62, false)
+      return { overlay, win, remoteDesktopControl }
+    }
+
+    it('lets clicks through at once and takes them again after the timeout', () => {
+      const { overlay, win, remoteDesktopControl } = shownLabel()
+      overlay.remotePointerInput({ kind: 'mouseMove', ...over }, true)
+      expect(win.setIgnoreMouseEvents.mock.calls).toEqual([[true]])
+
+      // The local ways to disconnect work meanwhile.
+      mocks.shortcuts.get('CommandOrControl+Alt+Shift+.')!()
+      expect(remoteDesktopControl).toHaveBeenCalledWith('rd-disconnect')
+
+      // More input over the label starts the timeout again; input elsewhere does not.
+      vi.advanceTimersByTime(REMOTE_POINTER_PASS_MS - 1)
+      overlay.remotePointerInput(
+        { kind: 'mouseButton', button: 'left', action: 'down', ...over },
+        true,
+      )
+      vi.advanceTimersByTime(REMOTE_POINTER_PASS_MS - 1)
+      overlay.remotePointerInput({ kind: 'mouseMove', ...away }, true)
+      expect(win.setIgnoreMouseEvents.mock.calls).toEqual([[true]])
+      vi.advanceTimersByTime(1)
+      expect(win.setIgnoreMouseEvents.mock.calls).toEqual([[true], [false]])
+      expect(vi.getTimerCount()).toBe(0)
+      overlay.setRemoteDesktop(null)
+    })
+
+    it('stays clickable for input elsewhere or on another display', () => {
+      const { overlay, win } = shownLabel()
+      overlay.remotePointerInput({ kind: 'mouseMove', ...away }, true)
+      overlay.remotePointerInput({ kind: 'mouseMove', ...over }, false)
+      overlay.remotePointerInput({ kind: 'mouseMoveRel', dx: 5, dy: 5 }, true)
+      expect(win.setIgnoreMouseEvents).not.toHaveBeenCalled()
+      overlay.setRemoteDesktop(null)
+    })
+
+    it('places input without a position at the pointer', () => {
+      const { overlay, win } = shownLabel()
+      // The pointer is at (200, 125).
+      overlay.remotePointerInput({ kind: 'mouseMoveRel', dx: 500, dy: -80 }, true)
+      expect(win.setIgnoreMouseEvents.mock.calls).toEqual([[true]])
+      vi.advanceTimersByTime(REMOTE_POINTER_PASS_MS)
+
+      mocks.screen.getCursorScreenPoint.mockReturnValueOnce({ x: 700, y: 45 })
+      overlay.remotePointerInput({ kind: 'mouseButton', button: 'left', action: 'down' }, true)
+      expect(win.setIgnoreMouseEvents.mock.calls).toEqual([[true], [false], [true]])
+      overlay.setRemoteDesktop(null)
+    })
+
+    it('takes clicks again as soon as Remote Desktop ends', () => {
+      const { overlay, win } = shownLabel()
+      overlay.setHold(makeHold())
+      overlay.remotePointerInput({ kind: 'mouseMove', ...over }, true)
+      overlay.setRemoteDesktop(null)
+      expect(win.isDestroyed()).toBe(false)
+      expect(win.setIgnoreMouseEvents).toHaveBeenLastCalledWith(false)
+      overlay.setHold(null)
+    })
   })
 })

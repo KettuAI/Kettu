@@ -1612,20 +1612,38 @@ span[data-slot='spinner'] {
   & [data-subrow-table] [data-subrow-main]:last-child > [data-streamdown='table-cell'] {
     padding-bottom: 10px;
   }
+  /* The folded columns are named on a second header line, above the header's rule. */
+  & [data-subrow-table] > [data-streamdown='table-header'] > [data-streamdown='table-row'] {
+    border-bottom: 0;
+  }
+  & [data-subrow-table] > [data-streamdown='table-header'] > [data-subrow-detail] {
+    border-bottom: var(--border-width) solid var(--border-default);
+  }
   & [data-subrow-cell] {
+    --subrow-indent: 16px;
     border: 0;
-    padding: 2px 0 11px;
+    padding: 2px 0 11px var(--subrow-indent);
     text-align: left;
     vertical-align: top;
   }
-  & [data-subrow-stack] {
+  & :is([data-subrow-stack], [data-subrow-legend]) {
     position: sticky;
-    left: 0;
+    left: var(--subrow-indent);
     display: flex;
+    margin: 0;
+    max-width: calc(var(--table-subrow-max, 100%) - var(--subrow-indent));
+  }
+  & [data-subrow-stack] {
     flex-direction: column;
     gap: 4px;
-    margin: 0;
-    max-width: var(--table-subrow-max, 100%);
+  }
+  & [data-subrow-legend] {
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 8px;
+    color: var(--text-tertiary);
+    font-size: calc(var(--prose-size) - 3px);
+    line-height: 18px;
   }
   & [data-subrow-note] {
     display: flex;

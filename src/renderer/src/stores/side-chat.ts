@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
-import { SIDE_IMAGE_LIMIT } from '@shared/attachments'
+import { SIDE_IMAGE_LIMIT, SIDE_QUOTE_CHARS } from '@shared/attachments'
 import type { AgentId, SideChatImage, SideChatQueuedItem, SideChatView } from '@shared/thread'
 import type { SideChatAskResult, SideChatImageInput } from '@shared/agent-host'
 import { prepareImage } from '@renderer/features/session/composer/image-work'
@@ -477,13 +477,34 @@ export function removeSideImage(sessionId: string, key: string): void {
   setSideDraft(sessionId, { images: draft.images.filter((img) => img.key !== key) })
 }
 
+/** The queued question's quote ahead of the draft's, a blank line between; equal ones once. */
+function joinSideQuotes(queued: string | null, draft: string | null): string | null {
+  if (!queued || !draft || queued === draft) return queued || draft
+  return `${queued}\n\n${draft}`
+}
+
+/** Why a queued question does not fit the draft as it is now; null when it does. */
+export function queuedSideBlock(
+  sessionId: string,
+  item: SideChatQueuedItem,
+): 'full' | 'quoteTooLong' | null {
+  if ((item.images?.length ?? 0) > sideImageRoom(sessionId)) return 'full'
+  const { quote } = sideDraft(sessionId)
+  const joined = joinSideQuotes(item.quote, quote)
+  // A quote left as it was is not this restore's to refuse.
+  if (joined !== quote && joined !== item.quote && joined!.length > SIDE_QUOTE_CHARS) {
+    return 'quoteTooLong'
+  }
+  return null
+}
+
 /**
  * Puts a question taken off the side queue back into the draft, ahead of what is written there.
- * Leaves the draft untouched and returns false when its images do not all fit.
+ * Leaves the draft untouched and returns false when its images or the joined quotes do not fit.
  */
 export function restoreQueuedSide(sessionId: string, item: SideChatQueuedItem): boolean {
+  if (queuedSideBlock(sessionId, item) !== null) return false
   const images = item.images ?? []
-  if (images.length > sideImageRoom(sessionId)) return false
   const current = sideDraft(sessionId)
   const restored: SideDraftImage[] = images.map((img) => ({
     key: `si${nextSideImageKey++}`,
@@ -503,24 +524,27 @@ export function restoreQueuedSide(sessionId: string, item: SideChatQueuedItem): 
       item.question && current.text.trim()
         ? `${item.question}\n${current.text}`
         : item.question || current.text,
-    quote: item.quote ?? current.quote,
+    quote: joinSideQuotes(item.quote, current.quote),
     ...(restored.length > 0 ? { images: [...current.images, ...restored] } : {}),
   })
   return true
 }
 
 /**
- * Takes a queued question back into the draft for editing. Its images' slots are checked before it
- * leaves the queue and held while it does, so it stays queued when the draft has no room for them.
+ * Takes a queued question back into the draft for editing. Its images' slots and the joined quotes'
+ * length are checked before it leaves the queue, so it stays queued when the draft has no room. The
+ * slots are held meanwhile; a passage quoted meanwhile can still leave no room, and then `displaced`
+ * tells the caller to offer the question back, since it is in neither place.
  */
 export async function editQueuedSide(
   sessionId: string,
   item: SideChatQueuedItem,
-): Promise<'restored' | 'full' | 'gone'> {
+): Promise<'restored' | 'full' | 'quoteTooLong' | 'displaced' | 'gone'> {
   const editKey = `${sessionId}\0${item.id}`
   if (sideEditsInFlight.has(editKey)) return 'gone'
   const count = item.images?.length ?? 0
-  if (count > sideImageRoom(sessionId)) return 'full'
+  const blocked = queuedSideBlock(sessionId, item)
+  if (blocked !== null) return blocked
   sideEditsInFlight.add(editKey)
   reservedSideImages.set(sessionId, (reservedSideImages.get(sessionId) ?? 0) + count)
   let removed: boolean
@@ -533,7 +557,7 @@ export async function editQueuedSide(
     else reservedSideImages.delete(sessionId)
   }
   if (!removed) return 'gone'
-  return restoreQueuedSide(sessionId, item) ? 'restored' : 'full'
+  return restoreQueuedSide(sessionId, item) ? 'restored' : 'displaced'
 }
 
 /** Converts ready draft images into wire `SideChatImageInput` payloads. */

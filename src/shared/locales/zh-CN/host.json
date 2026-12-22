@@ -1452,7 +1452,7 @@
       "max": "最高"
     },
     "noModel": "DeepSeek Harness 没有可用的模型",
-    "didNotStart": "DeepSeek Harness 没有启动",
+    "initializeTimeout": "DeepSeek Harness 已启动，但没有在 {{seconds}} 秒内完成初始化",
     "emptyReply": "DeepSeek Harness 结束了这一轮，但没有返回内容。",
     "emptyReplyAfterReasoning": "DeepSeek Harness 完成思考后没有返回回复内容。",
     "emptyReplyWithDetail": "DeepSeek Harness 结束了这一轮，但没有返回内容：{{detail}}",
@@ -2629,6 +2629,8 @@
     "setupCommand": "初始化命令最多 {{max}} 个字符"
   },
   "migration": {
+    "helperNotTrusted": "当前版本的 Kettu 没有内置可信的迁移脚本（kettu-migrate.mjs）校验值，因此不会下载或运行它。你仍可以导入标准迁移文件夹或 Bot 导出包（.zip）。",
+    "helperAddressNotHttps": "迁移脚本只能从 https 地址下载。请检查 KETTU_MIGRATE_BASE_URL。",
     "packageGone": "Kettu 已无法读取所选的包。请重新选择文件或文件夹，再导入。",
     "isolatedHistoryMissing": "无法从 {{path}} 读取历史记录，Kettu 中没有智能体使用这个目录。请先把该目录添加为智能体，再重新迁移。"
   },

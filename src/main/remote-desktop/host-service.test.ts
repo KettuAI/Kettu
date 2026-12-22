@@ -368,6 +368,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       window: null,
     }
     const pausedSessions: string[] = []
+    const onPointerInput = vi.fn()
 
     const service = new RemoteDesktopHostService({
       supported: true,
@@ -382,6 +383,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
         }
       },
       onIndicatorChange: (ind) => indicators.push(ind),
+      onPointerInput,
       bridge,
     })
 
@@ -451,6 +453,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       event: { kind: 'mouseMove', x: 0.4, y: 0.6 },
     })
     expect(h2.sentControls.filter((m) => m.type === 'input')).toHaveLength(0)
+    expect(onPointerInput).not.toHaveBeenCalled()
 
     // Input from controlling Viewer 1 is forwarded.
     await p1.rpc('remoteDesktop.input', {
@@ -458,6 +461,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       event: { kind: 'mouseMove', x: 0.25, y: 0.75 },
     })
     expect(h1.sentControls.filter((m) => m.type === 'input')).toHaveLength(1)
+    expect(onPointerInput.mock.calls).toEqual([[{ kind: 'mouseMove', x: 0.25, y: 0.75 }, true]])
 
     // Viewer 2 calls takeOver -> atomic promotion + demotion of Viewer 1 + modeChanged events.
     const takeOver = (await p2.rpc('remoteDesktop.takeOver', { viewerId: open2.viewerId })) as {
@@ -502,6 +506,8 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       event: { kind: 'key', code: 'KeyB', action: 'press' },
     })
     expect(h2.sentControls.filter((m) => m.type === 'input')).toHaveLength(1)
+    // Keys say nothing of the pointer.
+    expect(onPointerInput).toHaveBeenCalledTimes(1)
 
     // Host top indicator "Read-only" button demotes Viewer 2 to view-only.
     await service.demoteActiveControllerToReadOnly()

@@ -57,6 +57,7 @@ import {
   useAgentsStore,
 } from '@renderer/stores/agents'
 import { withOfficialDisabledAgents } from '@renderer/stores/agent-providers'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import {
   accountAgents,
   focusUnidentifiedAccounts,
@@ -1854,6 +1855,69 @@ describe('synced Bots sharing botId across hosts', () => {
     } finally {
       followRemoteHosts(() => true)
       forgetBotHost(sharedId, null)
+      forgetHostSessions(HOST_A)
+      forgetHostSessions(HOST_B)
+    }
+  })
+
+  it('points local work at the Bot of the host behind the sending device (#8634)', () => {
+    const DEVICE_B = 'd'.repeat(32)
+    const DEVICE_X = 'e'.repeat(32)
+    const botId = 'bot-device-home'
+    const work = (id: string, requestId: string, device = DEVICE_B): SessionSummary =>
+      ({
+        id,
+        agentId: 'codex',
+        projectPath: '/local/repo',
+        origin: 'bot_work',
+        archivedAt: null,
+        bot: { botId, role: 'work', requestId, homeHostId: device },
+      }) as unknown as SessionSummary
+    const arrive = (summary: SessionSummary): SessionSummary =>
+      (fromLocalHost('sessions.list', [summary]) as SessionSummary[])[0]!
+    const botOf = (id: string) => useSessionsStore.getState().byId[id]?.bot
+    const connects = (id: string): boolean => id === HOST_A || id === HOST_B
+    followRemoteHosts(connects)
+    followBotHosts(connects)
+    try {
+      // The sessions arrive first: only the device that sent them is known.
+      useSessionsStore
+        .getState()
+        .upsertMany([
+          arrive(work('sent-1', 'req-sent-1')),
+          arrive(work('sent-old', 'req-pruned')),
+          arrive(work('sent-other', 'req-unknown', DEVICE_X)),
+        ])
+      expect(botOf('sent-1')?.botId).toBe(botKey(DEVICE_B, botId))
+
+      // Another host with the same synced Bot, but not the request, proves nothing.
+      const bots = [makeBotView({ id: botId, name: 'Dev', handle: 'dev' })]
+      useBotsStore.getState().receiveBotList({ bots, requests: [], channels: [] }, HOST_A)
+      expect(botOf('sent-1')?.botId).toBe(botKey(DEVICE_B, botId))
+
+      useBotsStore
+        .getState()
+        .receiveBotList(
+          { bots, requests: [makeBotRequest({ id: 'req-sent-1', botId })], channels: [] },
+          HOST_B,
+        )
+      const key = botKey(HOST_B, botId)
+      expect(useBotsStore.getState().byId[key]).toBeDefined()
+      // Delivery is authorized by the device ID, which stays as the session's host stored it.
+      expect(botOf('sent-1')).toMatchObject({ botId: key, homeHostId: DEVICE_B })
+      expect(botOf('sent-old')).toMatchObject({ botId: key, homeHostId: DEVICE_B })
+      expect(botOf('sent-other')?.botId).toBe(botKey(DEVICE_X, botId))
+
+      // A session that arrives after the list resolves at once.
+      expect(arrive(work('sent-2', 'req-sent-2')).bot?.botId).toBe(key)
+    } finally {
+      for (const id of ['sent-1', 'sent-old', 'sent-other']) {
+        useSessionsStore.getState().remove(id)
+        forgetSessionHost(id)
+      }
+      forgetSessionHost('sent-2')
+      followRemoteHosts(() => true)
+      followBotHosts(() => true)
       forgetHostSessions(HOST_A)
       forgetHostSessions(HOST_B)
     }

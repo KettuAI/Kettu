@@ -456,6 +456,7 @@ export function ImportBotDialog({
                   <div className="k-bi-rail__status">
                     <div className="k-bi-rail__status-col">
                       <span>{t('bots:importDialog.scanUnavailable')}</span>
+                      <span>{activeScanError}</span>
                       <button
                         type="button"
                         className="k-bi-rail__retry"

@@ -4443,6 +4443,10 @@
       "zoneDevices": "Devices",
       "more_one": "{{count}} more",
       "more_other": "{{count}} more",
+      "relayChip_one": "{{pool}} · {{count}} more",
+      "relayChip_other": "{{pool}} · {{count}} more",
+      "relayChipLabel_one": "{{pool}}: {{count}} more relay. Show it in a list.",
+      "relayChipLabel_other": "{{pool}}: {{count}} more relays. Show them in a list.",
       "empty": "No device is connected right now.",
       "remoteOff": "Remote access is off, so no device connects here; only the connections this computer makes are drawn.",
       "ms": "{{ms}} ms",
@@ -4630,6 +4634,7 @@
         "throughIt": "Connections through it",
         "relayIdle": "No connection goes through it right now. This computer stays signed in to it on standby, ready if the main path drops.",
         "signalOf": "P2P signaling of {{name}}",
+        "fastestFirst": "Fastest first",
         "openRelay": "Open in relay settings",
         "rules": "Rules",
         "report": {

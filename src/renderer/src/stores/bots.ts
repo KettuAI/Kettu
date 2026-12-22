@@ -72,6 +72,7 @@ import {
   hostOfBotKey,
   learnBotHost,
   learnBotRequestHost,
+  relinkBotWork,
 } from '@renderer/lib/host'
 import { avatarPackHostKey, useAvatarPacksStore } from './avatar-packs'
 import {
@@ -598,6 +599,13 @@ function seenFrom(home: string | null, request: BotRequest): BotRequest {
   return connectsTo(target) ? request : { ...request, targetHostId: null }
 }
 
+/** Points the work another host sent here at that host's Bot, once its requests are known. */
+function relinkSentWork(hostId: string | null): void {
+  if (hostId === null) return
+  const sessions = useSessionsStore.getState()
+  sessions.upsertMany(relinkBotWork(Object.values(sessions.byId)), { hydrated: true })
+}
+
 /** Ensures a `BotView` and its same-host Bot ID references carry `hostId`'s renderer scope. */
 function scopeBotView(hostId: string | null, bot: BotView): BotView {
   const scopedId = botKey(hostId, bot.id)
@@ -1093,6 +1101,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     )
     if (hostId === null) applyChannelsUpdate(set, () => nextChannels)
     else set((state) => ({ remoteChannels: { ...state.remoteChannels, [hostId]: nextChannels } }))
+    relinkSentWork(hostId)
   },
 
   async refreshTargets(home = null, options) {
@@ -1981,6 +1990,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       requestsById: { ...state.requestsById, [seen.id]: seen },
       syncedAt: { ...state.syncedAt, [resolvedHost ?? '']: Date.now() },
     }))
+    relinkSentWork(resolvedHost)
   },
 
   receiveRequestsRemoved(botId, requestIds, hostId = botHost(botId)) {

@@ -1878,6 +1878,8 @@ export class BotManager {
     { failures: number; nextRetryAt: number; stopped: boolean }
   >()
   private deliverySweepInFlight = false
+  /** Projects whose deliveries are being rechecked; true when asked again meanwhile. */
+  private readonly deliveryRechecks = new Map<string, boolean>()
   private readonly lastWorkTurnEndedAt = new Map<string, number>()
   /** Answers given to work that gave its slot up, held until it has a slot again, by request ID. */
   private readonly heldAnswers = new Map<
@@ -12613,6 +12615,12 @@ export class BotManager {
     return this.folderRequestOf(sessionId) !== undefined
   }
 
+  /** The level work in the Bot's own folder was given; null for any other session. */
+  folderWorkLevel(sessionId: string, botId: string): BotGrantLevel | null {
+    const folder = this.folderRequestOf(sessionId, botId)
+    return folder ? effectiveBotRequestLevel(folder) : null
+  }
+
   /**
    * The level a grant card from work in the Bot's own folder asks for: no wider than that work.
    * Owner-initiated folder work (including owner-origin `handoff_to_bot`) preserves its caller cap
@@ -21201,13 +21209,38 @@ export class BotManager {
     return true
   }
 
-  /** Lightweight local recheck of other uncleaned delivered cards in the same project. */
+  /**
+   * Local recheck of other uncleaned delivered cards in the same project. It inspects each of
+   * their worktrees, so work that ends meanwhile gets one more pass instead of one beside it.
+   */
   private async recheckProjectDeliveries(
     projectPath: string,
     targetHostId: string | null,
     excludeRequestId?: string,
   ): Promise<void> {
     if (this.disposed || !projectPath) return
+    const key = `${targetHostId ?? ''}\0${pathKey(projectPath, this.deps.platform)}`
+    if (this.deliveryRechecks.has(key)) {
+      this.deliveryRechecks.set(key, true)
+      return
+    }
+    this.deliveryRechecks.set(key, false)
+    try {
+      await this.recheckProjectDeliveriesOnce(projectPath, targetHostId, excludeRequestId)
+      while (this.deliveryRechecks.get(key) && !this.disposed) {
+        this.deliveryRechecks.set(key, false)
+        await this.recheckProjectDeliveriesOnce(projectPath, targetHostId)
+      }
+    } finally {
+      this.deliveryRechecks.delete(key)
+    }
+  }
+
+  private async recheckProjectDeliveriesOnce(
+    projectPath: string,
+    targetHostId: string | null,
+    excludeRequestId?: string,
+  ): Promise<void> {
     const now = this.now()
     const candidates = [...this.requests.values()].filter(
       (request) =>

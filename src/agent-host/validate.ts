@@ -308,6 +308,7 @@ import {
   MODEL_IMAGE_TYPES,
   PROMPT_BYTES,
   SIDE_IMAGE_LIMIT,
+  SIDE_QUOTE_CHARS,
   THUMB_CHARS,
   sentBytes,
 } from '@shared/attachments'
@@ -519,9 +520,8 @@ const TEXT_CHARS = 4_096
 const BOT_CONTEXT_CHARS = 24_000
 // A terminal tab's name as a message carries it: its process title or the name the user gave.
 const TERMINAL_NAME_CHARS = 256
-// A side question and the passage it quotes, which a hidden session gets with carried context.
+// A side question, which a hidden session gets with carried context.
 const SIDE_QUESTION_CHARS = 32_000
-const SIDE_QUOTE_CHARS = 16_000
 const SIDE_IMAGE_NAME_CHARS = 256
 const SIDE_IMAGE_MAX_BASE64 = sentBytes(IMAGE_BYTES)
 const URL_CHARS = 2_048

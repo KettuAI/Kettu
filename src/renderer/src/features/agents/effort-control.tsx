@@ -194,7 +194,12 @@ function useHorizontalScrub({
       } catch {
         // Ignore capture release errors on detached targets.
       }
-      onCommit(sampleAt(el, e.clientX))
+      const sample = sampleAt(el, e.clientX)
+      onCommit(sample)
+      // A touch drag never focused a level, and focusing one would hold the morph capsule open.
+      if (e.pointerType !== 'touch' || el.contains(document.activeElement)) {
+        el.querySelector<HTMLButtonElement>(`[data-ef-idx="${sample.snapIdx}"]`)?.focus()
+      }
     },
     [trackRef, sampleAt, onCommit],
   )

@@ -1462,7 +1462,7 @@
       "max": "Max"
     },
     "noModel": "DeepSeek Harness has no model to run on",
-    "didNotStart": "DeepSeek Harness did not start",
+    "initializeTimeout": "DeepSeek Harness started but did not finish initializing within {{seconds}} seconds",
     "emptyReply": "DeepSeek Harness ended the turn without a response.",
     "emptyReplyAfterReasoning": "DeepSeek Harness finished reasoning without returning a response.",
     "emptyReplyWithDetail": "DeepSeek Harness ended the turn without a response: {{detail}}",
@@ -2643,6 +2643,8 @@
     "setupCommand": "setup must be null or a command of at most {{max}} characters"
   },
   "migration": {
+    "helperNotTrusted": "This version of Kettu carries no trusted checksum for the migration helper (kettu-migrate.mjs), so it does not download or run it. You can still import a migration folder or a Bot export (.zip).",
+    "helperAddressNotHttps": "The migration helper can only be downloaded from an https address. Check KETTU_MIGRATE_BASE_URL.",
     "packageGone": "Kettu can no longer read the package you chose. Choose the file or folder again, then import it.",
     "isolatedHistoryMissing": "Its history could not be read from {{path}}, a folder no agent in Kettu uses. Add that folder as an agent, then run the migration again."
   },

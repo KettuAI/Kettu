@@ -21,7 +21,7 @@ import { ChannelMark } from '@renderer/features/bots/channel-mark'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { updateTask } from '@renderer/features/tasks/actions'
 import { deepActiveElement, eventOriginTarget } from '@renderer/lib/affect-popover'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage, host, taskHost } from '@renderer/lib/host'
 import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useOverlayStore } from '@renderer/stores/overlays'
@@ -77,8 +77,9 @@ function isEditableOrInteractiveTarget(target: EventTarget | null): boolean {
 }
 
 async function setTaskArchived(taskId: string, archived: boolean): Promise<void> {
-  const view = await host('tasks.update', { taskId, archived })
-  useTasksStore.getState().receive(view, useTasksStore.getState().hosts[taskId] ?? null)
+  await useTasksStore
+    .getState()
+    .request(taskHost(taskId), () => host('tasks.update', { taskId, archived }))
 }
 
 function useStableSlice<T>(next: T[]): T[] {

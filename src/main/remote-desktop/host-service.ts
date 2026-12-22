@@ -61,6 +61,7 @@ import {
   type RemoteDesktopNoticeCode,
   type RemoteDesktopOpenParams,
   type RemoteDesktopOpenResult,
+  type RemoteDesktopPointerEvent,
   type RemoteDesktopQuality,
   type RemoteDesktopSettings,
   type RemoteDesktopTransportHint,
@@ -133,6 +134,8 @@ export interface RemoteDesktopHostServiceDeps {
   pauseComputerUse?: (sessionId: string) => void | Promise<void>
   /** Notified whenever the top-of-screen indicator pill should show, update, or hide. */
   onIndicatorChange?: (indicator: RemoteDesktopIndicatorState | null) => void
+  /** Notified right before a remote pointer event is injected into this computer. */
+  onPointerInput?: (event: RemoteDesktopPointerEvent, onPrimaryDisplay: boolean) => void
   /** Injectable OS screen lock callback used when `autoLockOnDisconnect` is enabled. */
   lockScreen?: ScreenLocker
   /** Injectable macOS display wake callback used when 0 active displays are reported. */
@@ -948,6 +951,7 @@ export class RemoteDesktopHostService {
         y: parsed.actPoint?.y ?? null,
       }
       for (const event of parsed.events) {
+        this.announcePointerInput(viewer, event)
         await viewer.pluginStreams.sendControl({ type: 'input', event })
       }
 
@@ -1578,6 +1582,7 @@ export class RemoteDesktopHostService {
         this.assertDesktopControlPermission()
         this.trackViewerInput(viewer, sanitized)
         await this.pauseAgentComputerUseIfNeeded()
+        this.announcePointerInput(viewer, sanitized)
         await viewer.pluginStreams.sendControl({ type: 'input', event: sanitized })
         return { ok: true }
       }
@@ -1960,6 +1965,7 @@ export class RemoteDesktopHostService {
         if (viewer.mode !== 'control' || !this.hasDesktopControlPermission()) return
         this.trackViewerInput(viewer, parsed.event)
         await this.pauseAgentComputerUseIfNeeded()
+        this.announcePointerInput(viewer, parsed.event)
         await viewer.pluginStreams
           .sendControl({ type: 'input', event: parsed.event })
           .catch(() => {})
@@ -3572,6 +3578,12 @@ export class RemoteDesktopHostService {
     } else if (event.action === 'up') {
       viewer.pressedKeys.delete(event.code)
     }
+  }
+
+  private announcePointerInput(viewer: ViewerRecord, event: RemoteDesktopInputEvent): void {
+    if (event.kind === 'key' || event.kind === 'text') return
+    const display = this.pluginState.displays.find((d) => d.index === viewer.displayIndex)
+    this.deps.onPointerInput?.(event, display?.primary ?? viewer.displayIndex === 0)
   }
 
   private async releaseViewerInputs(viewer: ViewerRecord): Promise<void> {

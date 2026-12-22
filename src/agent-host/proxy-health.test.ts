@@ -951,6 +951,120 @@ describe('ProxyHealthMonitor & proxy.test RPC semantics', () => {
       affectedAgents: ['codex'],
     })
   })
+
+  it('discards in-flight probes of a system proxy the user switched or turned off', async () => {
+    let systemProxy: string | null = 'http://127.0.0.1:7001'
+    const pending: Array<() => void> = []
+    const monitor = new ProxyHealthMonitor({
+      settings: () => makeHostSettings({ proxy: { mode: 'environment' } }),
+      env: () => ({}),
+      platform: 'darwin',
+      agentIds: () => ['codex'],
+      resolveSystemProxy: async () => systemProxy,
+      probeTcp: (url) =>
+        new Promise((resolve) => {
+          pending.push(() =>
+            resolve({
+              reachable: false,
+              proxyUrl: url,
+              latencyMs: 2,
+              errorCode: 'ECONNREFUSED',
+              error: 'connect ECONNREFUSED',
+            }),
+          )
+        }),
+      onChange: () => {},
+      timings: { recoveryPollMs: 0, cacheTtlMs: 0 },
+    })
+    monitors.push(monitor)
+
+    const runs = [
+      () => monitor.checkForAgent('codex', { force: true }),
+      () => monitor.checkActiveProxies({ force: true }),
+      () => monitor.testProxy({}),
+    ]
+    for (const next of ['http://127.0.0.1:7002', null]) {
+      for (const run of runs) {
+        systemProxy = 'http://127.0.0.1:7001'
+        const check = run()
+        await vi.waitFor(() => expect(pending).toHaveLength(1))
+        systemProxy = next
+        pending.shift()!()
+        await check
+        expect(monitor.status().state).toBe('ok')
+        expect(monitor.isKnownUnreachableFor('codex')).toBe(false)
+      }
+    }
+
+    systemProxy = 'http://127.0.0.1:7001'
+    const unchanged = monitor.checkForAgent('codex', { force: true })
+    await vi.waitFor(() => expect(pending).toHaveLength(1))
+    pending.shift()!()
+    expect((await unchanged).unreachable).toBe(true)
+    expect(monitor.status()).toMatchObject({ scope: 'global', source: 'system' })
+  })
+
+  it('keeps an outage of one agent env proxy apart from the global proxy', async () => {
+    const down = new Set(['http://127.0.0.1:8001'])
+    const recovered: Array<{ scope: 'global' | 'agent'; affectedAgents: string[] }> = []
+    const monitor = new ProxyHealthMonitor({
+      settings: () => makeHostSettings({ proxy: { mode: 'environment' } }),
+      env: (agentId) => {
+        if (agentId === 'copilot') return {}
+        return { HTTPS_PROXY: `http://127.0.0.1:${agentId === 'codex' ? 8001 : 7001}` }
+      },
+      platform: 'darwin',
+      agentIds: () => ['codex', 'grok', 'copilot'],
+      probeTcp: async (url) => ({
+        reachable: !down.has(url),
+        proxyUrl: url,
+        latencyMs: 2,
+        errorCode: down.has(url) ? 'ECONNREFUSED' : null,
+        error: null,
+      }),
+      onChange: () => {},
+      onRecovered: (info) => recovered.push(info),
+      timings: { recoveryPollMs: 0, cacheTtlMs: 0 },
+    })
+    monitors.push(monitor)
+    const agentOutage = {
+      state: 'unreachable',
+      scope: 'agent',
+      source: 'env',
+      proxyUrl: 'http://127.0.0.1:8001',
+      affectedAgents: ['codex'],
+    }
+
+    expect((await monitor.checkForAgent('codex')).unreachable).toBe(true)
+    expect(monitor.status()).toMatchObject(agentOutage)
+    expect(monitor.isKnownUnreachableFor('codex')).toBe(true)
+    expect(monitor.isKnownUnreachableFor('grok')).toBe(false)
+
+    // A recovery poll and an explicit test keep it while the agent's proxy is down.
+    await monitor.checkActiveProxies({ force: true })
+    expect(monitor.status()).toMatchObject(agentOutage)
+    await monitor.testProxy({ agentId: 'codex' })
+    expect(monitor.status()).toMatchObject(agentOutage)
+    expect(recovered).toEqual([])
+
+    // The global proxy fails too: an agent that does not use it neither inherits nor clears that.
+    down.add('http://127.0.0.1:7001')
+    await monitor.checkActiveProxies({ force: true })
+    down.delete('http://127.0.0.1:8001')
+    await monitor.checkActiveProxies({ force: true })
+    expect(recovered).toEqual([{ scope: 'agent', affectedAgents: ['codex'] }])
+    expect((await monitor.checkForAgent('codex')).unreachable).toBe(false)
+    expect((await monitor.checkForAgent('copilot')).unreachable).toBe(false)
+    await monitor.testProxy({ agentId: 'copilot' })
+    expect(monitor.status()).toMatchObject({
+      scope: 'global',
+      proxyUrl: 'http://127.0.0.1:7001',
+      affectedAgents: [],
+    })
+    expect(monitor.isKnownUnreachableFor('codex')).toBe(false)
+    expect(monitor.isKnownUnreachableFor('copilot')).toBe(false)
+    expect(monitor.isKnownUnreachableFor('grok')).toBe(true)
+  })
 })
 
 describe('AgentManager false sign-in suppression during proxy outage', () => {

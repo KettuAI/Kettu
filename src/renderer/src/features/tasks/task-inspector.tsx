@@ -48,7 +48,7 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { NoDrag } from '@renderer/features/shell/top-bar'
 import { runningFor } from '@renderer/lib/format'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage, host, taskHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -335,14 +335,15 @@ function CollabCompleteBar({
     setBusy(true)
     setError(null)
     try {
-      const next = await host('tasks.completeStep', {
-        taskId: view.id,
-        stepId: step.id,
-        roundId: round.id,
-        ...(outcome ? { outcome } : {}),
-        ...(note.trim() ? { note: note.trim() } : {}),
-      })
-      useTasksStore.getState().receive(next, useTasksStore.getState().hosts[view.id] ?? null)
+      await useTasksStore.getState().request(taskHost(view.id), () =>
+        host('tasks.completeStep', {
+          taskId: view.id,
+          stepId: step.id,
+          roundId: round.id,
+          ...(outcome ? { outcome } : {}),
+          ...(note.trim() ? { note: note.trim() } : {}),
+        }),
+      )
       setNote('')
     } catch (reason) {
       setError(errorMessage(reason))
@@ -779,13 +780,12 @@ function StepDetailBody({
                         disabled={poolBusy}
                         onClick={() => {
                           setPoolBusy(true)
-                          void host('tasks.setAutoPool', { taskId: view.id, pool: draftPool })
-                            .then((nextView) => {
-                              useTasksStore
-                                .getState()
-                                .receive(nextView, useTasksStore.getState().hosts[view.id] ?? null)
-                              setPoolOpen(false)
-                            })
+                          void useTasksStore
+                            .getState()
+                            .request(taskHost(view.id), () =>
+                              host('tasks.setAutoPool', { taskId: view.id, pool: draftPool }),
+                            )
+                            .then(() => setPoolOpen(false))
                             .finally(() => setPoolBusy(false))
                         }}
                       >

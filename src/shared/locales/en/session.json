@@ -2002,6 +2002,7 @@
     "copyMarkdown": "Copy as Markdown",
     "downloadCsv": "Download CSV",
     "expandTable": "Expand table",
+    "foldedColumns": "Folded below each row",
     "tableDialogTitle": "Table",
     "filterTable": "Filter rows…",
     "tableFilteredCount": "{{shown}} / {{total}}",
@@ -2891,7 +2892,7 @@
       "keys": "{{send}} asks · Esc back to the conversation",
       "runningQueue": "{{queue}} queues · Esc back to the conversation",
       "runningSteer": "{{queue}} queues · {{steer}} guides",
-      "close": "{{keys}} hides"
+      "close": "{{keys}} focuses, or hides if focused"
     },
     "queue": {
       "label": "Queued side questions: {{count}}",
@@ -2908,6 +2909,7 @@
     "send": "Ask",
     "quoted": "Quoted passage",
     "removeQuote": "Remove the quote",
+    "quoteTooLong": "The two quotes together are over {{max}} characters. Remove the one in the draft first.",
     "images": {
       "add": "Add image",
       "list": "Attached images",

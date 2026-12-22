@@ -39,6 +39,7 @@ import {
   messageEntryId,
   rawInputText,
   repeatsFirstMessage,
+  sanitizeModelRetryError,
   titleWithoutAhead,
   toLf,
   toolEffects,
@@ -70,6 +71,7 @@ import type {
   ImageGenerationFailure,
   ThreadItem,
   ThreadTokenUsage,
+  TurnError,
   TurnPlanStep,
   UserInput,
 } from './protocol'
@@ -1386,6 +1388,19 @@ function replayedInput(
     }
     default:
       return [{ type: 'ref', ref: { kind: 'unsupported', label: input.type } }]
+  }
+}
+
+/** Codex's notice that it lost the model's stream and asks again, as "Reconnecting... 2/5". */
+export function streamRetryEffect(error: TurnError | null | undefined, now: number): MapperEffect {
+  const notice = error?.message ?? ''
+  const count = /^Reconnecting\.\.\. (\d+)\/(\d+)$/.exec(notice.trim())
+  const cleaned = sanitizeModelRetryError(error?.additionalDetails || (count ? '' : notice))
+  return {
+    kind: 'modelRetry',
+    ...(count ? { attempt: Number(count[1]), maxAttempts: Number(count[2]) } : {}),
+    ...(cleaned ? { error: cleaned } : {}),
+    observedAt: now,
   }
 }
 

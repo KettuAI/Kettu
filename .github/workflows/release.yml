@@ -13,7 +13,7 @@ on:
         type: string
         default: ''
       notes:
-        description: Release notes, needed with a version
+        description: Release notes, needed with a version; tools/workflow/check-release-notes.mjs has the format
         type: string
         default: ''
       channel:
@@ -63,6 +63,18 @@ jobs:
             echo "v$VERSION is already tagged, or the tags could not be read" >&2
             exit 1
           fi
+      - uses: actions/checkout@v7
+        if: inputs.version != ''
+      - uses: actions/setup-node@v7
+        if: inputs.version != ''
+        with:
+          node-version: 24
+      # The signed update files carry the notes, so wrong ones cannot be corrected later.
+      - name: Check the release notes
+        if: inputs.version != ''
+        env:
+          NOTES: ${{ inputs.notes }}
+        run: node --no-warnings --experimental-transform-types tools/workflow/check-release-notes.mjs
 
   # Decides once per run: macOS is signed with the Developer ID when every signing secret is set,
   # and stays ad-hoc signed when none is; a half-configured set fails the run here.
@@ -130,7 +142,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: pnpm
+          # A self-hosted Mac keeps pnpm's store on its disk, so saving it again only holds the runner.
+          cache: ${{ !(matrix.target == '--mac --arm64' && vars.MACOS_RUNNER) && 'pnpm' || '' }}
       - run: pnpm install --frozen-lockfile
       # main keeps 0.0.0, so a release needs no version commit; installers and update files take it
       # from package.json.
@@ -329,11 +342,13 @@ jobs:
   # The protocol bridge is no part of the installers or the daemon's package: the app and the
   # daemon download it the first time a provider needs it. Every target builds here from one
   # macOS runner, which signs and notarizes the macOS builds like the other native components;
-  # each asset is named by the bridge's own version, which the release's manifest pins.
+  # each asset is named by the bridge's own version, which the release's manifest pins. It never
+  # takes MACOS_RUNNER: the Apple silicon build would wait for it there, and both change the user's
+  # keychain search list, so they must not share a Mac.
   protocol-bridge:
     name: Protocol bridge
     needs: [version, mac-signing]
-    runs-on: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
+    runs-on: macos-latest
     permissions:
       contents: read
     env:

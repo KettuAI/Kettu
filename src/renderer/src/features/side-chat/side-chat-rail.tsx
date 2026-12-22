@@ -31,7 +31,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { resolveSideChatEffort } from '@shared/agent-providers'
-import { PROMPT_BYTES, SIDE_IMAGE_LIMIT, sentBytes } from '@shared/attachments'
+import { PROMPT_BYTES, SIDE_IMAGE_LIMIT, SIDE_QUOTE_CHARS, sentBytes } from '@shared/attachments'
 import type {
   AgentId,
   ConfigOption,
@@ -89,6 +89,7 @@ import {
   editQueuedSide,
   FOLLOW_SESSION_OVERRIDE,
   removeSideImage,
+  queuedSideBlock,
   restoreQueuedSide,
   setSideDraft,
   steerSide,
@@ -511,12 +512,19 @@ const SideChat = memo(function SideChat({
       .finally(() => setSteeringId((current) => (current === item.id ? null : current)))
   }
 
+  const blockMessage = (block: 'full' | 'quoteTooLong') =>
+    block === 'full'
+      ? t('sideChat.images.limit', { max: SIDE_IMAGE_LIMIT })
+      : t('sideChat.quoteTooLong', { max: SIDE_QUOTE_CHARS })
+
   const editQueued = (item: SideChatQueuedItem) => {
     setError(null)
     editQueuedSide(sessionId, item)
       .then((outcome) => {
-        if (outcome === 'full') setError(t('sideChat.images.limit', { max: SIDE_IMAGE_LIMIT }))
-        else if (outcome === 'restored') input.current?.focus()
+        if (outcome === 'full' || outcome === 'quoteTooLong') setError(blockMessage(outcome))
+        else if (outcome === 'displaced') {
+          offerUndo(item, blockMessage(queuedSideBlock(sessionId, item) ?? 'quoteTooLong'))
+        } else if (outcome === 'restored') input.current?.focus()
       })
       .catch((reason: unknown) => setError(errorMessage(reason)))
   }
@@ -542,10 +550,13 @@ const SideChat = memo(function SideChat({
         storedImageInputs(item.images),
         itemOverrides,
       ).catch((reason: unknown) => offerUndo(item, errorMessage(reason)))
-    } else if (restoreQueuedSide(sessionId, item)) {
-      input.current?.focus()
     } else {
-      offerUndo(item, t('sideChat.images.limit', { max: SIDE_IMAGE_LIMIT }))
+      const block = queuedSideBlock(sessionId, item)
+      if (block !== null) {
+        offerUndo(item, blockMessage(block))
+      } else if (restoreQueuedSide(sessionId, item)) {
+        input.current?.focus()
+      }
     }
   }
 

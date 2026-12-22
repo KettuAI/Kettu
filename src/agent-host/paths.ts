@@ -10,7 +10,7 @@ function api(platform: Platform): path.PlatformPath {
 
 // realpath on Windows can return the extended-length forms; the rest of the app uses plain paths.
 function stripWindowsPrefix(value: string): string {
-  if (value.startsWith('\\\\?\\UNC\\')) return `\\\\${value.slice(8)}`
+  if (/^\\\\\?\\UNC\\/i.test(value)) return `\\\\${value.slice(8)}`
   if (value.startsWith('\\\\?\\')) return value.slice(4)
   return value
 }

@@ -14816,8 +14816,10 @@ button.kettu-ctx__part-row:focus-visible {
 .kettu-agent-picker .ui-mdpc__trigger .ui-mdpc__name[data-accent] {
   color: var(--ui-mdpc-accent);
 }
-/* The Model Picker 40px wider than its own, so a model's name fits beside the bars. */
+/* The Model Picker 40px wider than its own, so a model's name fits beside the bars. Its cursor is
+   reset, since the composer's writing area around it sets the text one. */
 .kettu-model-picker .ui-mdpc__pop {
+  cursor: default;
   width: min(360px, calc(100vw - 32px));
 }
 /* Outgoing swap items yield at once on both the trigger and footer caption so the trigger never

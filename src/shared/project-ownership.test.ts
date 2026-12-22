@@ -52,6 +52,44 @@ describe('normalizeProjectPathKey & sameProjectPath', () => {
     ).toBe(true)
   })
 
+  it('keeps the keys of ordinary POSIX and Windows paths unchanged', () => {
+    for (const [path, key] of [
+      ['/Users/me/Dev/Repo', '/Users/me/Dev/Repo'],
+      ['/home/me/my repo/', '/home/me/my repo'],
+      ['C:\\Dev\\Repo', 'c:/dev/repo'],
+      ['C:/Dev/Repo/', 'c:/dev/repo'],
+      ['C:\\', 'c:/'],
+      ['\\\\?\\C:\\Dev\\Repo', 'c:/dev/repo'],
+      ['\\\\Server\\Share\\Repo', '//server/share/repo'],
+      ['\\\\?\\UNC\\Server\\Share\\Repo', '//server/share/repo'],
+    ] as const) {
+      expect(normalizeProjectPathKey(path)).toBe(`\0${key}`)
+      expect(normalizeProjectPathKey(onRemote(path))).toBe(`${REMOTE_HOST_A}\0${key}`)
+    }
+  })
+
+  it('keeps backslashes and case in POSIX paths', () => {
+    expect(normalizeProjectPathKey('/tmp/a\\b/Repo/')).toBe('\0/tmp/a\\b/Repo')
+    expect(sameProjectPath('/tmp/a\\b/Repo', '/tmp/a/b/repo')).toBe(false)
+    expect(sameProjectPath('/tmp/a\\b/Repo', '/tmp/a\\b/repo')).toBe(false)
+  })
+
+  it('strips extended-length prefixes in any case', () => {
+    expect(sameProjectPath('\\\\?\\unc\\server\\share\\repo', '\\\\server\\share\\repo')).toBe(true)
+    expect(sameProjectPath('\\\\?\\Unc\\server\\share\\repo', '\\\\server\\share\\repo')).toBe(true)
+    expect(sameProjectPath('\\\\?\\c:\\dev\\repo', 'C:\\Dev\\Repo')).toBe(true)
+  })
+
+  it('matches UNC paths written with forward slashes', () => {
+    expect(sameProjectPath('//server/share/Repo', '\\\\server\\share\\repo')).toBe(true)
+    expect(sameProjectPath('//Server/Share/Repo/', '\\\\server\\share\\repo')).toBe(true)
+  })
+
+  it('gives a bare drive the key of its root', () => {
+    expect(normalizeProjectPathKey('C:')).toBe('\0c:/')
+    expect(sameProjectPath('C:', 'c:\\')).toBe(true)
+  })
+
   it('isolates identical paths across local and remote hosts', () => {
     const localPath = '/data/dev/hdsp-ops'
     const remoteA = onRemote('/data/dev/hdsp-ops', REMOTE_HOST_A)

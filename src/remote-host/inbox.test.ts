@@ -473,6 +473,65 @@ describe('主机内置流式文件收件箱原语 (core:inbox)', () => {
     ).rejects.toMatchObject({ name: 'InboxTransferError', code: 'declined' })
   })
 
+  it('frees the transfer lock and device slot as soon as a pending confirmation is cancelled', async () => {
+    const answers: ((allowed: boolean) => void)[] = []
+    const env = await setupInboxEnv({
+      inboxConfig: { requireConfirm: true },
+      serviceOptions: {
+        maxConcurrentPerDevice: 1,
+        requestConfirmation: () => new Promise((resolve) => answers.push(resolve)),
+      },
+    })
+    const payload = Buffer.from('confirmed-bytes')
+    const offer = {
+      transferId: 'cancel-while-confirming',
+      filename: 'note.txt',
+      sizeBytes: payload.length,
+      sha256: sha256Hex(payload),
+    }
+    const open = () =>
+      env.openDataStream(env.knownHost.id, { kind: 'core', service: 'inbox' }, offer)
+
+    const cancelled = await open()
+    await vi.waitFor(() => expect(answers).toHaveLength(1))
+    expect(env.service.activeCount).toBe(1)
+    await cancelled.cancel()
+    await vi.waitFor(() => expect(env.service.activeCount).toBe(0))
+
+    // The same transfer from the same device, whose only slot the cancelled one held.
+    const retried = await open()
+    const reply = new Promise<string>((resolve) => {
+      retried.onData((chunk) => resolve(new TextDecoder().decode(chunk)))
+    })
+    await vi.waitFor(() => expect(answers).toHaveLength(2))
+
+    // A late approval of the cancelled transfer neither writes a file nor frees the retry's lock.
+    answers[0]!(true)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(env.service.activeCount).toBe(1)
+    expect(await readdir(env.inboxDir)).toEqual([])
+
+    answers[1]!(true)
+    expect(JSON.parse(await reply)).toEqual({ ok: true, resumeOffset: 0 })
+    await retried.write(payload)
+    await retried.end()
+    await vi.waitFor(() => expect(env.receivedEvents).toHaveLength(1))
+    expect(await readFile(path.join(env.inboxDir, 'note.txt'), 'utf8')).toBe('confirmed-bytes')
+  })
+
+  it('declines an unanswered confirmation when it times out', async () => {
+    const env = await setupInboxEnv({
+      inboxConfig: { requireConfirm: true },
+      serviceOptions: { confirmTimeoutMs: 20, requestConfirmation: () => new Promise(() => {}) },
+    })
+    await expect(
+      sendBytesToInbox(env.openDataStream, env.knownHost.id, new Uint8Array(4), {
+        filename: 'unanswered.bin',
+      }),
+    ).rejects.toMatchObject({ name: 'InboxTransferError', code: 'declined' })
+    expect(await readdir(env.inboxDir)).toEqual([])
+  })
+
   it('streams bounded in-memory bytes via sendBytesToInbox and honors abort cancellation', async () => {
     const env = await setupInboxEnv()
     const payload = new Uint8Array(150 * 1024)
