@@ -487,6 +487,8 @@
     "backLimitTimes": "最多 {{count}} 次",
     "moveUp": "上移",
     "moveDown": "下移",
+    "moveBlockedParallel": "“{{name}}”会并行启动多个步骤，必须排在这些步骤前面",
+    "moveBlockedLinks": "移到这里会破坏步骤之间的连线",
     "removeStep": "删除步骤",
     "minStepsToast": "工作流至少需要保留 1 个步骤",
     "savedToast": "已保存并批准「{{name}}」",
