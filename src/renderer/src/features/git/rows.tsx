@@ -8,11 +8,11 @@ import { openChangeDiff } from './open-change-diff'
 import { kidKeys } from './popover-keys'
 
 /**
- * A row of the popover, bleeding into its padding. The highlight is focus, which follows the
- * pointer too, so the pointer and the arrow keys share one.
+ * A row of the popover, bleeding into its padding. The popover's glide fill finds it by
+ * `data-git-line`, and follows the pointer and the arrow keys alike.
  */
 export const ROW =
-  '-mx-1.5 flex w-[calc(100%+--spacing(3))] min-w-0 items-center rounded-tile px-1.5 text-left outline-none transition-colors duration-(--duration-fast) focus:bg-hover data-[popup-open]:bg-hover in-data-[popup-open]:bg-hover'
+  '-mx-1.5 flex w-[calc(100%+--spacing(3))] min-w-0 items-center rounded-tile px-1.5 text-left outline-none transition-colors duration-(--duration-fast) focus-visible:bg-hover data-[popup-open]:bg-hover in-data-[popup-open]:bg-hover'
 
 /** A part's label row: its name and count, and an action at the end. */
 export function PartHead({ children }: { children: ReactNode }) {
@@ -116,7 +116,8 @@ export function ChangeRow({
       tabIndex={-1}
       data-kettu-slot="git-change-row"
       data-git-row=""
-      className={cn(ROW, 'h-7.5 gap-2.25', nested && 'pl-8')}
+      data-git-line=""
+      className={cn(ROW, 'h-7.5 gap-2.25', nested && 'pl-8', fromPanel && 'focus:bg-hover')}
       title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
       aria-label={t('timeline.openDiff', { name })}
       onKeyDown={nested ? kidKeys : undefined}

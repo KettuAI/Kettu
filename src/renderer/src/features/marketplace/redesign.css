@@ -1657,58 +1657,6 @@
   color: var(--muted);
 }
 
-/* Streamlined Add chooser dialogs */
-.mx-chooser-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-.mx-chooser-item {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  width: 100%;
-  padding: 10px 12px;
-  border: 0;
-  border-radius: calc(var(--radius) * 5 / 3);
-  background: var(--bg-subtle);
-  font: inherit;
-  color: var(--muted);
-  text-align: left;
-  cursor: pointer;
-}
-.mx-chooser-item:hover {
-  background: var(--bg-hover);
-  color: var(--ink);
-}
-.mx-chooser-item__icon {
-  display: inline-grid;
-  flex: none;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  border-radius: calc(var(--radius) * 4 / 3);
-  background: var(--card);
-  color: var(--ink);
-  box-shadow: var(--card-shadow);
-}
-.mx-chooser-item__text {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-}
-.mx-chooser-item__text b {
-  font-size: var(--ui-size);
-  line-height: 19px;
-  color: var(--ink);
-}
-.mx-chooser-item__text small {
-  font-size: var(--text-small);
-  line-height: 17px;
-  color: var(--muted);
-}
-
 /* Your page, Listing management page, Publisher page, Signed-out showcase, and Publish wizard */
 .mx-you {
   padding-top: 4px;
@@ -4410,28 +4358,6 @@
   font-family: var(--code-face, ui-monospace, monospace);
   font-size: 11px;
   color: var(--muted);
-}
-.mx-chooser-group {
-  display: flex;
-  flex-direction: column;
-  border-bottom: 1px solid var(--hairline);
-}
-.mx-chooser-group:last-child {
-  border-bottom: 0;
-}
-.mx-chooser-group > .mx-chooser-item {
-  border-bottom: 0;
-}
-.mx-chooser-item__head {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.mx-chooser-item__go {
-  font-size: 12px;
-  color: var(--muted);
-  flex: none;
 }
 .mx-gh-inline {
   display: flex;

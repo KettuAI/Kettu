@@ -12,6 +12,7 @@ import type { GitStatus, PullRequest } from '@shared/git'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
 import { useNow } from '@renderer/lib/use-now'
 import { ghStateOf, glabStateOf, useGitStore } from '@renderer/stores/git'
 import { BranchTree } from './branch-tree'
@@ -28,6 +29,20 @@ export { CopyButton } from './copy-button'
 
 /** Uncommitted files shown before "N more", which opens them in the Git pane. */
 const CHANGES_SHOWN = 4
+
+const ROWS_GLIDE: GlideFillOptions = {
+  resolve: (target) => {
+    const row = target.closest('[data-git-line]')
+    if (!row) return null
+    // While the arrow keys lead, rows scrolling under a resting pointer do not take the fill.
+    return target.closest('[data-git-lines]')?.querySelector('[data-git-line]:focus-visible') ?? row
+  },
+  followFocus: true,
+}
+
+function attachRowsGlide(el: HTMLDivElement | null): (() => void) | undefined {
+  return el && supportsFineHover() ? attachGlideFill(el, ROWS_GLIDE) : undefined
+}
 
 /**
  * The branch, how far it is from a merge, the one step to take next, then below, scrolling on
@@ -82,7 +97,11 @@ export function BranchPopover({
           onOpenPane={onOpenPane}
         />
       </div>
-      <div className="-mx-3.5 -mb-3.5 min-h-0 flex-1 overflow-y-auto px-3.5 pb-3.5">
+      <div
+        ref={attachRowsGlide}
+        data-git-lines=""
+        className="relative isolate -mx-3.5 -mb-3.5 min-h-0 flex-1 overflow-y-auto px-3.5 pb-3.5 [--glide-fill-bg:var(--bg-hover)]"
+      >
         <ChangesPart
           status={status}
           files={changes}
@@ -287,6 +306,7 @@ function ChangesPart({
             type="button"
             tabIndex={-1}
             data-git-row=""
+            data-git-line=""
             className={`${ROW} h-6.5 text-small text-tertiary`}
             onClick={onViewAll}
           >

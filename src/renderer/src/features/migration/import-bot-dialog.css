@@ -67,6 +67,9 @@
 }
 
 .k-bi-rail {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -122,10 +125,6 @@
   text-align: left;
   cursor: pointer;
   transition: background-color var(--duration-fast) ease;
-}
-
-.k-bi-bot-row:hover {
-  background: var(--bg-hover);
 }
 
 .k-bi-bot-row[data-active='true'],

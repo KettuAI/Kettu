@@ -2104,6 +2104,9 @@
 }
 
 .mk4-hostmenu__list {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -2140,9 +2143,12 @@
 
 .mk4-hostmenu__item:hover:not(:disabled),
 .mk4-hostmenu__item:focus-visible:not(:disabled) {
-  background: var(--bg-hover);
   color: var(--fill-ink);
   outline: none;
+}
+
+.mk4-hostmenu__item:focus-visible:not(:disabled) {
+  background: var(--bg-hover);
 }
 
 .mk4-hostmenu__item[aria-checked='true'] {
