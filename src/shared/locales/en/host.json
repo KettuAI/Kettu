@@ -2243,6 +2243,7 @@
     "sameName": "{{path}} has its name, {{name}}",
     "notInCatalog": "{{id}} is not in the skills catalog",
     "noRestore": "The copy of this skill is gone, so it cannot be restored.",
+    "notPutBack": "Changing the skill {{name}} failed: {{error}} Its previous files could not be put back either: {{reason}}. Try again to put them back.",
     "noSuchSkill": "The catalog has no skill {{name}}",
     "needsGithub": "Give a github.com repository, or a folder in one",
     "noSkillFile": "There is no {{file}} in {{url}}",
