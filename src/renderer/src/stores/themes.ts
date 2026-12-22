@@ -62,14 +62,18 @@ let localThemesInFlight: { promise: Promise<ThemesState>; force: boolean } | nul
 let localThemesPendingForce: Promise<ThemesState> | null = null
 
 let componentsReady: Promise<void> | null = null
-let cssParser: Promise<typeof import('@shared/theme-css')> | null = null
+type CssParser = typeof import('@shared/theme-css') & typeof import('@shared/theme-css-text')
+let cssParser: Promise<CssParser> | null = null
 
 /** Reads the parser of themes' own CSS, once, for the first theme that has some. */
-function loadCssParser(): Promise<typeof import('@shared/theme-css')> {
-  cssParser ??= import('@shared/theme-css').catch((error: unknown) => {
-    cssParser = null
-    throw error
-  })
+function loadCssParser(): Promise<CssParser> {
+  cssParser ??= Promise.all([import('@shared/theme-css'), import('@shared/theme-css-text')]).then(
+    ([css, text]) => ({ ...css, ...text }),
+    (error: unknown) => {
+      cssParser = null
+      throw error
+    },
+  )
   return cssParser
 }
 
@@ -106,7 +110,8 @@ async function syncActivePackageRuntime(
         applyCustomThemeStyle('')
         return
       }
-      const { collectThemeCssAssetRefs, rewriteThemeCssUrls } = await loadCssParser()
+      const { collectThemeCssAssetRefs, keepTextOffTrust, rewriteThemeCssUrls } =
+        await loadCssParser()
       const refs = collectThemeCssAssetRefs(rawCss)
       const resolvedMap = new Map<string, string>()
       await Promise.all(
@@ -118,7 +123,7 @@ async function syncActivePackageRuntime(
       if (generation !== syncGeneration) return
       const rewritten = rewriteThemeCssUrls(rawCss, (asset) => resolvedMap.get(asset) ?? null)
       appliedCssThemeId = shownId
-      applyCustomThemeStyle(rewritten)
+      applyCustomThemeStyle(keepTextOffTrust(rewritten))
     } catch {
       // Keep already-applied CSS intact on a transient read error for the same active theme.
       if (generation === syncGeneration && appliedCssThemeId !== shownId) {

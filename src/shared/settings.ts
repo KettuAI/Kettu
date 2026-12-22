@@ -354,6 +354,8 @@ export interface SettingsFile {
     themeMix: ThemeMix // replaced whole; absent part follows the chosen theme
     // By part of the interface: the installed theme it is drawn by, or BUILTIN_THEME_ID. Replaced whole.
     themeComponents: Record<string, string>
+    /** Draws approvals, sign-in and the like in Kettu's own look, out of the reach of themes. */
+    trustInKettuLook: boolean
     appIcon: AppIcon // the app's icon in the Dock, taskbar, windows and in-app brand marks
     /** macOS opt-in: also write custom app icon metadata to the signed .app bundle (off by default). */
     macSyncAppBundleIcon: boolean
@@ -1353,6 +1355,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     colorTheme: BUILTIN_THEME_ID,
     themeMix: {},
     themeComponents: {},
+    trustInKettuLook: false,
     appIcon: 'kettu',
     macSyncAppBundleIcon: false,
     trayIconStyle: null,
