@@ -2234,6 +2234,7 @@
     "sameName": "技能名 {{name}} 已被 {{path}} 使用",
     "notInCatalog": "{{id}} 不在技能目录里",
     "noRestore": "这个技能留着的那一份已经没了，恢复不了。",
+    "notPutBack": "更改技能 {{name}} 失败：{{error}} 原来的文件也没能放回去：{{reason}}。请重试，以便把它们放回去。",
     "noSuchSkill": "目录里没有技能 {{name}}",
     "needsGithub": "请提供 github.com 上的仓库，或仓库里的某个文件夹",
     "noSkillFile": "{{url}} 里没有 {{file}}",

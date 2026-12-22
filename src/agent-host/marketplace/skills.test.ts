@@ -3,6 +3,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  rename,
   rm,
   symlink,
   truncate,
@@ -778,6 +779,126 @@ describe('skill update rollback', () => {
     const v1Text = await readFile(path.join(service.managedSkillDir(restored), 'SKILL.md'), 'utf8')
     expect(v1Text).toContain('# v1 instructions')
     expect(await service.recentUpdates()).toEqual([])
+  })
+})
+
+describe('a refused or failed skill change', () => {
+  const ID = 'kettu:lst-fd'
+
+  /** A skill at v2 with its v1 to roll back to; `next` is what the Marketplace then lists. */
+  async function updatedSkill() {
+    const kept: MarketSkill[] = []
+    const next = { name: 'alpha', version: '1.0.0' }
+    const log = () => {}
+    const service = new MarketSkillsService({
+      userDataPath,
+      file: skillsCatalogFile(userDataPath, log),
+      log,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      home: root,
+      settings: () => kept,
+      agents: () => [],
+      configFolder: () => null,
+      codexSkills: () => Promise.resolve(null),
+      kettu: async (id) => ({
+        listing: { id, kind: 'skill', slug: 'fd', handle: 'kettu', version: next.version } as never,
+        files: [
+          {
+            path: 'SKILL.md',
+            data: Buffer.from(SKILL_MD(next.name, `Version ${next.version}`)),
+            sha256: '',
+          },
+        ],
+      }),
+    })
+    const save = async (skill: MarketSkill) => {
+      kept.splice(0, 1, skill)
+    }
+    kept.push({ ...(await service.add({ kind: 'kettu', id: 'lst-fd' })), agents: ['codex'] })
+    expect(kept[0]!.id).toBe(ID)
+    kept[0]!.on = false
+    Object.assign(next, { name: 'beta', version: '2.0.0' })
+    await service.add({ kind: 'kettu', id: 'lst-fd' }, save)
+    expect(kept[0]).toMatchObject({ name: 'beta', version: '2.0.0', agents: ['codex'], on: false })
+    return { service, kept, next, save }
+  }
+
+  /** Every file under the skills and their backups, with its text, and the backups' entries. */
+  async function state(service: MarketSkillsService) {
+    await service.flush()
+    const market = path.join(userDataPath, 'marketplace')
+    const files = await Promise.all(
+      (await listRelativeFiles(market)).map(async (file) => [
+        file,
+        await readFile(path.join(market, file), 'utf8'),
+      ]),
+    )
+    const entries = await readFile(
+      path.join(userDataPath, 'state', 'market-skill-rollbacks.json'),
+      'utf8',
+    )
+    return { files, entries }
+  }
+
+  it('refuses a rollback to a taken name before touching anything', async () => {
+    const { service, kept, save } = await updatedSkill()
+    kept.push({ ...kept[0]!, id: 'local:other', name: 'alpha', origin: '/elsewhere' })
+    const settings = structuredClone(kept)
+    const before = await state(service)
+    expect(before.files).toHaveLength(2)
+
+    await expect(service.rollBackSkill(ID, save)).rejects.toMatchObject({ code: 'conflict' })
+    expect(await state(service)).toEqual(before)
+    expect(kept).toEqual(settings)
+  })
+
+  it('puts everything back when the settings refuse a rollback, update or replacement', async () => {
+    const { service, kept, next, save } = await updatedSkill()
+    const settings = structuredClone(kept)
+    const before = await state(service)
+    const refuse = async () => {
+      // A sync while the folders are aside leaves them alone.
+      await service.sync()
+      throw new Error('settings refused')
+    }
+
+    await expect(service.rollBackSkill(ID, refuse)).rejects.toThrow('settings refused')
+    expect(await state(service)).toEqual(before)
+
+    next.version = '3.0.0'
+    await expect(service.add({ kind: 'kettu', id: 'lst-fd' }, refuse)).rejects.toThrow(
+      'settings refused',
+    )
+    expect(await state(service)).toEqual(before)
+
+    const folder = await putFiles(path.join(root, 'from', 'beta'), { 'SKILL.md': SKILL_MD('beta') })
+    await expect(
+      service.importExternalSkill({ path: folder, conflict: 'replace' }, refuse),
+    ).rejects.toThrow('settings refused')
+    expect(await state(service)).toEqual(before)
+    await expect(service.reloadSkill(ID, refuse)).rejects.toThrow('settings refused')
+    expect(await state(service)).toEqual(before)
+    expect(kept).toEqual(settings)
+
+    await service.rollBackSkill(ID, save)
+    expect(kept[0]).toMatchObject({ name: 'alpha', version: '1.0.0', agents: ['codex'], on: false })
+    expect((await state(service)).files).toHaveLength(1)
+  })
+
+  it('says when the folders could not go back, and puts them back on a retry', async () => {
+    const { service, kept, save } = await updatedSkill()
+    const target = path.dirname(service.managedSkillDir(kept[0]!))
+    const away = path.join(root, 'away')
+    await expect(
+      service.rollBackSkill(ID, async () => {
+        await rename(target, away)
+        throw new Error('settings refused')
+      }),
+    ).rejects.toMatchObject({ code: 'internal', message: expect.stringContaining('put back') })
+
+    await rename(away, target)
+    await service.rollBackSkill(ID, save)
+    expect(kept[0]).toMatchObject({ name: 'alpha', version: '1.0.0' })
   })
 })
 

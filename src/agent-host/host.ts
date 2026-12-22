@@ -6764,6 +6764,12 @@ export class AgentHost {
     })
   }
 
+  private readonly saveSkill = (skill: MarketSkill): Promise<SettingsSnapshot> =>
+    this.settingsCall({
+      kind: 'change',
+      patch: { marketplace: { skillsEdit: { put: [skill] } } },
+    })
+
   /**
    * Registers an isolated CLI config directory on disk as an independent Kettu Agent without
    * reading, decrypting, or copying any credentials. Idempotent if the directory is already owned.
@@ -10804,27 +10810,12 @@ export class AgentHost {
         this.marketSkills.skills(refresh === true, cached === true),
       'market.skillRepository': ({ id, refresh }) =>
         this.marketSkills.repository(id, refresh === true),
-      'market.addSkill': ({ source }) => this.marketSkills.add(source),
+      'market.addSkill': ({ source }) => this.marketSkills.add(source, this.saveSkill),
       'market.skillFiles': (params) => this.marketSkills.skillFiles(params),
-      'market.reloadSkill': async ({ id }) => {
-        const updated = await this.marketSkills.reloadSkill(id)
-        await this.settingsCall({
-          kind: 'change',
-          patch: { marketplace: { skillsEdit: { put: [updated] } } },
-        })
-        return updated
-      },
+      'market.reloadSkill': ({ id }) => this.marketSkills.reloadSkill(id, this.saveSkill),
       'market.previewLocalSkill': ({ path: folder }) => this.marketSkills.previewLocalSkill(folder),
-      'market.importExternalSkill': async (params) => {
-        const result = await this.marketSkills.importExternalSkill(params)
-        if (result.status === 'imported') {
-          await this.settingsCall({
-            kind: 'change',
-            patch: { marketplace: { skillsEdit: { put: [result.skill] } } },
-          })
-        }
-        return result
-      },
+      'market.importExternalSkill': (params) =>
+        this.marketSkills.importExternalSkill(params, this.saveSkill),
       'market.checkSkillUpdates': ({ ids }) => this.marketSkills.checkSkillUpdates(ids),
       'market.skillUsage': async () => {
         const [usage, recentUpdates] = await Promise.all([
@@ -10841,14 +10832,7 @@ export class AgentHost {
         })
         return restored
       },
-      'market.rollBackSkill': async ({ id }) => {
-        const restored = await this.marketSkills.rollBackSkill(id)
-        await this.settingsCall({
-          kind: 'change',
-          patch: { marketplace: { skillsEdit: { put: [restored] } } },
-        })
-        return restored
-      },
+      'market.rollBackSkill': ({ id }) => this.marketSkills.rollBackSkill(id, this.saveSkill),
       'market.builtinSkills': () => this.marketSkills.builtinSkills(),
       'market.skillTerminal': () => this.skillTerminal.rows(),
       'market.setSkillTerminal': async ({ agentId, on }) => {
