@@ -118,13 +118,6 @@ function codeVerdict(call: acp.ToolCallUpdate): Verdict {
   return endedRowless(call) ? 'none' : 'row'
 }
 
-/** A row's call: agy's call of Kettu's tool under Claude Code's name for it, not "Run <name>". */
-function titled<T extends acp.ToolCallUpdate>(call: T, naming: McpNaming): T {
-  if (naming !== 'agy') return call
-  const tool = ownTool(call, naming)
-  return tool !== null ? { ...call, title: `${CLAUDE_PREFIX}${tool}` } : call
-}
-
 /** Calls that may show no row, held from their first update to their end, per turn. */
 const heldCalls = new WeakMap<TurnScope, Map<string, acp.ToolCallUpdate>>()
 
@@ -151,7 +144,7 @@ export function ownCall<T extends acp.ToolCallUpdate>(
   if (naming === null) return update
   const call = release(ctx, update)
   // A call whose row the thread has, such as one that asked for permission, keeps it.
-  if (findActiveToolEntryId(ctx, call.toolCallId) !== null) return titled(call, naming)
+  if (findActiveToolEntryId(ctx, call.toolCallId) !== null) return call
   const verdict = naming === 'code' ? codeVerdict(call) : directVerdict(call, naming)
   if (verdict === 'wait') {
     let calls = heldCalls.get(ctx.scope)
@@ -162,7 +155,7 @@ export function ownCall<T extends acp.ToolCallUpdate>(
     calls.set(call.toolCallId, call)
     return null
   }
-  return verdict === 'row' ? titled(call, naming) : null
+  return verdict === 'row' ? call : null
 }
 
 /** A call that asks for permission, which keeps its row whatever it runs. */
@@ -171,7 +164,7 @@ export function askedCall<T extends acp.ToolCallUpdate>(
   naming: McpNaming | null,
   ctx: MapperContext,
 ): T {
-  return naming === null ? update : titled(release(ctx, update), naming)
+  return naming === null ? update : release(ctx, update)
 }
 
 /** The `_meta` key fake-agent sends a write's arguments in while they stream. */
