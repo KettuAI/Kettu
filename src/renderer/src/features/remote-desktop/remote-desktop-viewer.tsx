@@ -26,6 +26,7 @@ import {
   EyeIcon,
   InformationCircleIcon,
   KeyboardIcon,
+  MoreHorizontalIcon,
   StopCircleIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -43,6 +44,17 @@ import { isLocalHost } from '@shared/remote/address'
 import { backTo } from '@renderer/app/history'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
 import { LoadingDots, Segmented } from '@renderer/features/settings/controls'
 import { useCaptioned, useCornered } from '@renderer/features/shell/corner'
 import { SHEET_HEAD } from '@renderer/features/shell/sheet'
@@ -68,6 +80,7 @@ import {
 } from '@renderer/stores/remote-desktop-sessions'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { openRemoteDesktopHub } from '@renderer/stores/view'
+import { useViewerBarFold } from './viewer-bar-fold'
 import './remote-desktop-viewer.css'
 
 export interface RemoteDesktopViewerProps {
@@ -262,6 +275,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
   const [stageSize, setStageSize] = useState<RemoteDesktopSize | null>(null)
   const [captureShortcuts, setCaptureShortcuts] = useState(false)
   const [hudOpen, setHudOpen] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(false)
   const [switching, setSwitching] = useState(false)
   const [localCursorVisible, setLocalCursorVisible] = useState(false)
 
@@ -293,6 +307,8 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
   const cursor = session?.cursor ?? { x: 0.5, y: 0.5, visible: false, shape: 'arrow' as const }
   const notice = session?.notice ?? null
   const noActiveDisplay = phase === 'live' && notice?.code === 'no_active_display'
+  const displayAsleep = phase === 'live' && notice?.code === 'display_asleep'
+  const wakesOnInput = displayAsleep && mode === 'control'
   const closedReason = session?.closedReason ?? null
   const viewerError = session?.viewerError ?? null
   const viewerId = session?.viewerId ?? null
@@ -470,6 +486,11 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
   const focusInputSink = useCallback(() => {
     imeRef.current?.focus({ preventScroll: true })
   }, [])
+
+  // Any key wakes the display, so keys go to the computer unless something else here has the focus.
+  useEffect(() => {
+    if (wakesOnInput && document.activeElement === document.body) focusInputSink()
+  }, [wakesOnInput, focusInputSink])
 
   const updateLocalCursorPos = useCallback((x: number, y: number) => {
     const el = cursorElRef.current
@@ -810,6 +831,19 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
   const effectiveIdrPerMin = Math.max(session?.idrPerMin ?? 0, hostStats?.keyframesLastMinute ?? 0)
   const effectiveDroppedFrames = (session?.droppedFrames ?? 0) + (hostStats?.droppedFrames ?? 0)
 
+  const displayOptions = displays.map((d) => ({
+    value: String(d.index),
+    label: t('viewer.displayIndex', { index: d.index + 1 }),
+  }))
+  const qualityOptions: { value: RemoteDesktopQuality; label: string }[] = [
+    { value: 'smooth', label: t('viewer.quality.smooth') },
+    { value: 'auto', label: t('viewer.quality.auto') },
+    { value: 'crisp', label: t('viewer.quality.crisp') },
+    { value: 'native', label: t('viewer.quality.native') },
+  ]
+  const { barRef, folded } = useViewerBarFold(
+    [displayName, statsLabel, displays.length, cornered, captioned].join('|'),
+  )
   const showLocalCursor =
     phase === 'live' && hasFirstFrame && !cursorIncluded && (cursor.visible || localCursorVisible)
   const isRestrictedError =
@@ -827,6 +861,8 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
   return (
     <div data-kettu-region="remote-desktop" className="k-rd-page">
       <header
+        ref={barRef}
+        data-fold={folded.join(' ')}
         data-kettu-region="topbar"
         className={cn('k-rd-header app-region-drag', SHEET_HEAD)}
         data-cornered={cornered || undefined}
@@ -921,10 +957,8 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
               label={t('viewer.display')}
               value={String(activeDisplayIndex)}
               disabled={phase !== 'live'}
-              options={displays.map((d) => ({
-                value: String(d.index),
-                label: t('viewer.displayIndex', { index: d.index + 1 }),
-              }))}
+              className="k-rd-bar-display"
+              options={displayOptions}
               onChange={(val) => void handleSelectDisplay(Number(val))}
             />
           )}
@@ -934,18 +968,14 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
             label={t('viewer.quality.label')}
             value={quality}
             disabled={phase !== 'live'}
-            options={[
-              { value: 'smooth', label: t('viewer.quality.smooth') },
-              { value: 'auto', label: t('viewer.quality.auto') },
-              { value: 'crisp', label: t('viewer.quality.crisp') },
-              { value: 'native', label: t('viewer.quality.native') },
-            ]}
+            className="k-rd-bar-quality"
+            options={qualityOptions}
             onChange={(next) => void handleChangeQuality(next)}
           />
 
           <button
             type="button"
-            className="k-rd-toggle-btn"
+            className="k-rd-toggle-btn k-rd-bar-shortcuts"
             data-active={captureShortcuts}
             disabled={phase !== 'live' || mode !== 'control'}
             title={t('viewer.captureShortcutsHint')}
@@ -959,6 +989,8 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
             type="button"
             className="k-rd-toggle-btn"
             data-active={mode === 'view'}
+            aria-label={t('viewer.readOnly')}
+            title={folded.includes('words') ? t('viewer.readOnly') : undefined}
             disabled={phase !== 'live' || switching}
             onClick={() => void handleToggleReadOnly()}
           >
@@ -969,12 +1001,78 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
           <button
             type="button"
             className="k-rd-disconnect"
+            aria-label={t('viewer.disconnect')}
+            title={folded.includes('words') ? t('viewer.disconnect') : undefined}
             disabled={phase === 'closed'}
             onClick={handleDisconnect}
           >
             <Icon icon={StopCircleIcon} size={13} />
             <span>{t('viewer.disconnect')}</span>
           </button>
+
+          <DropdownMenu open={moreOpen && folded.length > 0} onOpenChange={setMoreOpen}>
+            <DropdownMenuTrigger
+              className="k-rd-toggle-btn k-rd-bar-more"
+              aria-label={t('viewer.more')}
+              title={t('viewer.more')}
+            >
+              <Icon icon={MoreHorizontalIcon} size={14} />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {folded.includes('display') && displays.length > 1 && (
+                <>
+                  <DropdownMenuGroup>
+                    <DropdownMenuLabel>{t('viewer.display')}</DropdownMenuLabel>
+                    <DropdownMenuRadioGroup
+                      value={String(activeDisplayIndex)}
+                      disabled={phase !== 'live'}
+                      onValueChange={(val) => {
+                        if (Number(val) !== activeDisplayIndex)
+                          void handleSelectDisplay(Number(val))
+                      }}
+                    >
+                      {displayOptions.map((o) => (
+                        <DropdownMenuRadioItem key={o.value} value={o.value}>
+                          {o.label}
+                        </DropdownMenuRadioItem>
+                      ))}
+                    </DropdownMenuRadioGroup>
+                  </DropdownMenuGroup>
+                  <DropdownMenuSeparator />
+                </>
+              )}
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>{t('viewer.quality.label')}</DropdownMenuLabel>
+                <DropdownMenuRadioGroup
+                  value={quality}
+                  disabled={phase !== 'live'}
+                  onValueChange={(next) => {
+                    if (next !== quality) void handleChangeQuality(next as RemoteDesktopQuality)
+                  }}
+                >
+                  {qualityOptions.map((o) => (
+                    <DropdownMenuRadioItem key={o.value} value={o.value}>
+                      {o.label}
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuGroup>
+              {folded.includes('shortcuts') && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuCheckboxItem
+                    checked={captureShortcuts}
+                    disabled={phase !== 'live' || mode !== 'control'}
+                    title={t('viewer.captureShortcutsHint')}
+                    onCheckedChange={handleToggleCaptureShortcuts}
+                  >
+                    <Icon icon={KeyboardIcon} size={15} />
+                    {t('viewer.captureShortcuts')}
+                  </DropdownMenuCheckboxItem>
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
         {captioned && <CaptionSpace />}
       </header>
@@ -1090,7 +1188,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
         {(phase === 'connecting' ||
           phase === 'p2p' ||
           phase === 'reconnecting-p2p' ||
-          (phase === 'live' && !hasFirstFrame && !noActiveDisplay)) && (
+          (phase === 'live' && !hasFirstFrame && !noActiveDisplay && !displayAsleep)) && (
           <div className="k-rd-overlay" role="status" aria-live="polite">
             <div className="k-rd-empty">
               <LoadingDots decorative className="size-4 text-(--accent)" />
@@ -1107,6 +1205,18 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
               </span>
               <h2>{t('viewer.noActiveDisplay.title')}</h2>
               <p>{t('viewer.noActiveDisplay.summary')}</p>
+            </div>
+          </div>
+        )}
+
+        {displayAsleep && (
+          <div className="k-rd-overlay" data-passthrough={wakesOnInput || undefined} role="status">
+            <div className="k-rd-empty">
+              <span className="k-rd-empty__icon" aria-hidden>
+                <Icon icon={ComputerIcon} size={18} />
+              </span>
+              <h2>{t('viewer.displayAsleep.title')}</h2>
+              {wakesOnInput && <p>{t('viewer.displayAsleep.wakeHint')}</p>}
             </div>
           </div>
         )}

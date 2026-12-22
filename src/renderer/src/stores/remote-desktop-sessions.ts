@@ -120,6 +120,13 @@ interface DeferredVideoAck {
   bytes: number
 }
 
+/** A `display_asleep` notice on screen, until a picture captured after it is drawn. */
+interface DisplayAsleep {
+  atUs: number
+  /** The notice's time on the host's capture clock, or null when no picture came before it. */
+  captureUs: number | null
+}
+
 interface ManagedSession {
   key: string
   hostId: string | null
@@ -133,7 +140,7 @@ interface ManagedSession {
   openBuffer: RemoteDesktopOpenEventBuffer | null
   decoder: VideoDecoder | null
   decoderNeedsKey: boolean
-  decodeStartByTs: Map<number, { seq: number; startedAt: number }>
+  decodeStartByTs: Map<number, { seq: number; startedAt: number; wakes: DisplayAsleep | null }>
   deferredAcks: DeferredVideoAck[]
   frameTimestamps: number[]
   byteSamples: { at: number; bytes: number }[]
@@ -141,6 +148,10 @@ interface ManagedSession {
   droppedFrames: number
   jpegBusy: boolean
   lastKeyframeReqAt: number
+  asleep: DisplayAsleep | null
+  /** The smallest gap seen between a picture's capture and its arrival, each on its own clock. */
+  captureOffsetUs: number | null
+  lastCaptureUs: number
   pingSeq: number
   pingTimer: ReturnType<typeof setInterval> | null
   connectTimer: ReturnType<typeof setTimeout> | null
@@ -160,6 +171,8 @@ export interface RemoteDesktopSessionsState {
 }
 
 const KEYFRAME_REQUEST_THROTTLE_MS = 300
+/** By then, pictures sent before a `display_asleep` notice have arrived. */
+const ASLEEP_STALE_PICTURE_US = 3_000_000
 const RTT_PING_INTERVAL_MS = 2_000
 const CONNECT_TIMEOUT_MS = 30_000
 const P2P_AUTO_RECONNECT_DELAYS_MS = [1_500, 3_000, 6_000] as const
@@ -537,8 +550,47 @@ function recordPacketStats(entry: ManagedSession, bytes: number, isKey: boolean)
   }
 }
 
+function applyNotice(entry: ManagedSession, code: RemoteDesktopNoticeCode, message: string): void {
+  const atUs = nowMonotonicUs()
+  entry.asleep =
+    code === 'display_asleep'
+      ? {
+          atUs,
+          captureUs: entry.captureOffsetUs === null ? null : atUs - entry.captureOffsetUs,
+        }
+      : null
+  commitSnapshot(entry, { notice: { code, message } })
+}
+
+/**
+ * The sleep that an arriving picture ends, if any. Notices and video come over separate lanes, so
+ * a picture from before the sleep can still arrive, or finish decoding, after the notice.
+ */
+function sleepEndedBy(
+  entry: ManagedSession,
+  captureUs: number,
+  recvAtUs: number,
+): DisplayAsleep | null {
+  const previousUs = entry.lastCaptureUs
+  if (captureUs > 0) {
+    entry.lastCaptureUs = captureUs
+    const offset = recvAtUs - captureUs
+    entry.captureOffsetUs = Math.min(entry.captureOffsetUs ?? offset, offset)
+  }
+  const { asleep } = entry
+  if (!asleep) return null
+  const fresh =
+    asleep.captureUs === null ||
+    captureUs > asleep.captureUs ||
+    // Video arrives in order, so the clock only goes back when capture started anew.
+    (captureUs > 0 && captureUs < previousUs) ||
+    recvAtUs - asleep.atUs > ASLEEP_STALE_PICTURE_US
+  return fresh ? asleep : null
+}
+
 function recordFrameMetrics(
   entry: ManagedSession,
+  wakes: DisplayAsleep | null,
   nextDecodeMs?: number,
   width?: number,
   height?: number,
@@ -568,9 +620,13 @@ function recordFrameMetrics(
   }
   const idrPerMin = entry.idrTimestamps.length
 
+  const awake = wakes !== null && wakes === entry.asleep
+  if (awake) entry.asleep = null
+
   clearWatchdogs(entry)
   commitSnapshot(entry, {
     hasFirstFrame: true,
+    ...(awake ? { notice: null } : {}),
     fps,
     decodeMs,
     resolution,
@@ -586,6 +642,7 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
   const packetBytes = bytes.byteLength + REMOTE_DESKTOP_VIDEO_HEADER_BYTES
   const recvAtUs = nowMonotonicUs()
   recordPacketStats(entry, packetBytes, packet.kind === 'key')
+  const wakes = packet.kind === 'config' ? null : sleepEndedBy(entry, packet.timestampUs, recvAtUs)
 
   if (packet.kind === 'jpeg') {
     if (entry.jpegBusy) {
@@ -621,7 +678,7 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
           bitmap.close()
         }
         const elapsed = transport.monotonicMs() - startedAt
-        recordFrameMetrics(entry, elapsed, width, height)
+        recordFrameMetrics(entry, wakes, elapsed, width, height)
         sendAck(entry, { seq: packet.seq, decodeMs: elapsed })
       })
       .catch(() => {})
@@ -659,7 +716,7 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
           const height = frame.displayHeight || frame.codedHeight
           entry.sink?.drawFrame(frame, width, height)
           frame.close()
-          recordFrameMetrics(entry, elapsed, width, height)
+          recordFrameMetrics(entry, meta?.wakes ?? null, elapsed, width, height)
           if (meta && elapsed !== undefined) sendAck(entry, { seq: meta.seq, decodeMs: elapsed })
           flushDeferredAcks(entry)
         },
@@ -706,7 +763,11 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
     const chunkData = new Uint8Array(bytes.byteLength)
     chunkData.set(bytes)
     const ts = packet.timestampUs || packet.seq * 16_667
-    entry.decodeStartByTs.set(ts, { seq: packet.seq, startedAt: transport.monotonicMs() })
+    entry.decodeStartByTs.set(ts, {
+      seq: packet.seq,
+      startedAt: transport.monotonicMs(),
+      wakes,
+    })
     if (entry.decodeStartByTs.size > 24) {
       const oldestKey = entry.decodeStartByTs.keys().next().value
       if (oldestKey !== undefined) entry.decodeStartByTs.delete(oldestKey)
@@ -780,6 +841,9 @@ function startConnection(
   entry.droppedFrames = 0
   entry.jpegBusy = false
   entry.lastKeyframeReqAt = 0
+  entry.asleep = null
+  entry.captureOffsetUs = null
+  entry.lastCaptureUs = 0
 
   const requestedCodec: RemoteDesktopCodec = transport.supportsWebCodecs() ? 'h264' : 'jpeg'
   commitSnapshot(
@@ -871,7 +935,7 @@ function startConnection(
           break
         case 'remoteDesktop.notice':
           if (event.viewerId !== entry.snapshot.viewerId) return
-          commitSnapshot(entry, { notice: { code: event.code, message: event.message } })
+          applyNotice(entry, event.code, event.message)
           break
         case 'remoteDesktop.stats':
           if (event.viewerId !== entry.snapshot.viewerId) return
@@ -1004,7 +1068,7 @@ function startConnection(
         })
         break
       case 'notice':
-        commitSnapshot(entry, { notice: { code: msg.code, message: msg.message } })
+        applyNotice(entry, msg.code, msg.message)
         break
       case 'session.stats':
         commitSnapshot(entry, {
@@ -1225,6 +1289,9 @@ function getOrCreateEntry(hostId: string | null, hostName: string): ManagedSessi
     droppedFrames: 0,
     jpegBusy: false,
     lastKeyframeReqAt: 0,
+    asleep: null,
+    captureOffsetUs: null,
+    lastCaptureUs: 0,
     pingSeq: 1,
     pingTimer: null,
     connectTimer: null,

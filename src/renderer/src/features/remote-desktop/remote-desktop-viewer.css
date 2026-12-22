@@ -62,6 +62,7 @@
 }
 
 .k-rd-back-pill {
+  flex: none;
   gap: 4px;
   padding: 0 8px 0 5px;
   font-size: var(--text-small);
@@ -242,6 +243,45 @@
   cursor: default;
 }
 
+/* What useViewerBarFold folds away, a step at a time */
+.k-rd-bar-more {
+  display: none;
+  justify-content: center;
+  width: 28px;
+  padding: 0;
+}
+
+.k-rd-header[data-fold~='quality'] .k-rd-bar-more {
+  display: inline-flex;
+}
+
+.k-rd-bar-more[data-popup-open] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+/* Out of the row but still laid out: a segmented control sizes its options from their text, which
+   has no width under `display: none`, and would come back too narrow. */
+.k-rd-header[data-fold~='quality'] .k-rd-bar-quality,
+.k-rd-header[data-fold~='display'] .k-rd-bar-display {
+  position: absolute;
+  max-width: none;
+  visibility: hidden;
+}
+
+.k-rd-header[data-fold~='words'],
+.k-rd-header[data-fold~='words'] :is(.k-rd-header__left, .k-rd-header__right) {
+  gap: var(--space-1);
+}
+
+.k-rd-header[data-fold~='shortcuts'] .k-rd-bar-shortcuts,
+.k-rd-header[data-fold~='status'] .k-rd-back-pill > span,
+.k-rd-header[data-fold~='status'] .k-rd-stats > span:not(.k-rd-stats__dot),
+.k-rd-header[data-fold~='words'] .k-rd-crumb-sep,
+.k-rd-header[data-fold~='words'] :is(.k-rd-toggle-btn, .k-rd-disconnect) > span {
+  display: none;
+}
+
 /* Contextual info/warning banners (no left vertical colored bars) */
 .k-rd-banners {
   display: flex;
@@ -366,6 +406,11 @@
   justify-content: center;
   padding: 24px;
   background: color-mix(in srgb, var(--bg-app) 88%, transparent);
+}
+
+/* Moving the mouse over the message still reaches the computer. */
+.k-rd-overlay[data-passthrough] {
+  pointer-events: none;
 }
 
 .k-rd-empty {
