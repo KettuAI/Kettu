@@ -4,10 +4,11 @@
 // the fallback order, the length limit and the issues are the shared listing language rules.
 
 import {
-  guessLanguage,
+  guessListingLanguage,
   listingLanguages,
   listingTextIssues,
   listingTextOverflow,
+  UNKNOWN_LANGUAGE,
   type ListingTextIssue,
 } from './listing-locale'
 import {
@@ -32,7 +33,7 @@ export interface LanguageText {
 
 /** The text of a listing being published: its original language and each language's text. */
 export interface ListingText {
-  /** The BCP 47 code of the language the publisher wrote it in. */
+  /** The BCP 47 code of the language the publisher wrote it in, `und` when unknown. */
   original: string
   /** By language code; the original's is always there. */
   texts: Record<string, LanguageText>
@@ -112,7 +113,7 @@ export function listingTextOf(
   original: string | null | undefined,
   kept: Readonly<Record<string, MarketLocaleText>> | null | undefined,
 ): ListingText {
-  const code = original ?? guessLanguage(`${name} ${description}`)
+  const code = original ?? guessListingLanguage(`${name} ${description}`) ?? UNKNOWN_LANGUAGE
   const texts: Record<string, LanguageText> = {
     [code]: { name, description, origin: 'original' },
   }

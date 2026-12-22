@@ -311,16 +311,52 @@ export function isWideText(text: string): boolean {
   return wide > 0 && wide * 2 >= other
 }
 
+/** The BCP 47 tag of a text whose language is not known, for where a tag must stand. */
+export const UNKNOWN_LANGUAGE = 'und'
+
+/** A letter of a script other than Latin; letters all scripts share, such as math ones, are none. */
+const NON_LATIN = /(?![\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}])\p{L}/u
+/** Two such letters in a row, with the marks on them: a word, not a lone symbol such as Ω. */
+const NON_LATIN_WORD =
+  /(?:(?![\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}])\p{L}\p{M}*){2}/u
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
+
+/** Whether a text is mostly in letters other than Latin ones, weighed as `isWideText` does. */
+function isNonLatinText(text: string): boolean {
+  let nonLatin = 0
+  let other = 0
+  for (const char of text) {
+    if (NON_LATIN.test(char)) nonLatin += 1
+    else if (/\p{L}/u.test(char)) other += 1
+  }
+  return nonLatin > 0 && nonLatin * 2 >= other
+}
+
 /**
  * The language a text with no declared language is most likely written in, from its script:
  * kana is Japanese, Hangul Korean, other Han Simplified Chinese (the interface's Chinese), and
- * anything else English.
+ * Latin letters English. Null for any other script, which several languages share.
  */
-export function guessLanguage(text: string): string {
+export function guessLanguage(text: string): string | null {
   if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text)) return 'ja'
   if (/\p{Script=Hangul}/u.test(text)) return 'ko'
   if (/\p{Script=Han}/u.test(text) && isWideText(text)) return 'zh-CN'
-  return 'en'
+  return isNonLatinText(text) ? null : 'en'
+}
+
+/** Whether a name or one line is in Latin letters alone, so it reads in English as it is. */
+function readsInEnglish(text: string): boolean {
+  return !CJK.test(text) && !NON_LATIN_WORD.test(text)
+}
+
+/**
+ * `guessLanguage` for a listing's name and one line, which are short: a few Chinese characters
+ * among Latin words make them Chinese, and a word in another script leaves them unknown.
+ */
+export function guessListingLanguage(text: string): string | null {
+  const guess = guessLanguage(text)
+  if (guess !== 'en' || readsInEnglish(text)) return guess
+  return /\p{Script=Han}/u.test(text) ? 'zh-CN' : null
 }
 
 /**
@@ -367,7 +403,7 @@ export interface ListingTextIssue {
    */
   path: string
   field: 'name' | 'description'
-  /** The language of the text, or `en` for one missing. */
+  /** The language of the text, `und` when unknown, or `en` for one missing. */
   language: string
   problem: 'long' | 'missing'
   /** For `long`: how far over, in characters, CJK ones when `wide`. */
@@ -396,7 +432,10 @@ export function listingTextIssues(listing: {
   locales?: Readonly<Record<string, ListingLocaleText>> | null
 }): ListingTextIssue[] {
   const issues: ListingTextIssue[] = []
-  const original = languageTag(listing.language) ?? 'en'
+  const original =
+    languageTag(listing.language) ??
+    guessListingLanguage(`${listing.name ?? ''} ${listing.description ?? ''}`) ??
+    UNKNOWN_LANGUAGE
   const long = (
     field: 'name' | 'description',
     language: string | null,
@@ -422,8 +461,7 @@ export function listingTextIssues(listing: {
     const english = (texts: Record<string, string>) =>
       Object.keys(texts).some((key) => partsOf(languageTag(key) ?? '')?.language === 'en')
     // An original in Latin letters, such as a skill's name or a brand, reads in English already.
-    const latin = (text: string | null | undefined) =>
-      Boolean(text) && guessLanguage(text!) === 'en'
+    const latin = (text: string | null | undefined) => Boolean(text) && readsInEnglish(text!)
     if (!english(names) && !latin(listing.name)) {
       issues.push({ path: 'locales.en.name', field: 'name', language: 'en', problem: 'missing' })
     }
