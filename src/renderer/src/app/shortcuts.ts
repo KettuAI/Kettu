@@ -289,6 +289,11 @@ export function useKeyboardShortcuts(): void {
         return
       }
 
+      // The folder dialog is over everything else Mod+L goes to, and has a path to type into.
+      if (isFolderPathKey(event)) {
+        return run(event, () => emitAppEvent({ kind: 'edit-folder-path' }))
+      }
+
       const view = useViewStore.getState()
       const overrides = useSettingsStore.getState().settings.shortcuts?.overrides
       const compiled = compiledShortcutsFor(overrides, client)
@@ -748,7 +753,7 @@ export function useKeyboardShortcuts(): void {
       const event = new KeyboardEvent('keydown', { ...key, cancelable: true })
       // Mod+L in a browser page goes to that page's address, as in a browser.
       const address = key.key.toLowerCase() === 'l' && isMod(event) && !key.shiftKey
-      if (key.browserSession && address && !key.altKey) {
+      if (key.browserSession && address && !key.altKey && !isFolderPathKey(event)) {
         emitAppEvent({ kind: 'focus-browser-address', sessionId: key.browserSession })
         return
       }
@@ -839,6 +844,13 @@ function historyKeys(event: HistoryKeyEvent, platform: string): 'back' | 'forwar
   const held = mac ? event.metaKey && !event.altKey : event.altKey && !event.metaKey
   if (!held || event.ctrlKey || event.shiftKey) return null
   return (mac ? BRACKETS : ARROWS)[event.code] ?? null
+}
+
+/** Whether the key is Mod+L with the folder dialog open, which edits the path it shows. */
+function isFolderPathKey(event: KeyboardEvent): boolean {
+  return (
+    matchesShortcutEvent(event, 'Mod+L', platform) && hasVisibleOverlay('[data-folder-path-bar]')
+  )
 }
 
 function run(event: KeyboardEvent, action: () => void): void {
