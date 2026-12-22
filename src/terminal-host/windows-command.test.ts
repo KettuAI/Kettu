@@ -45,7 +45,6 @@ function windowsHost(shellPath: string | null = null) {
     env: { SystemRoot: 'C:\\Windows' },
     projects,
     findOnPath: async (program) => (program === 'pwsh.exe' ? 'C:\\pwsh\\pwsh.exe' : null),
-    resolveShellOptions: { stat: async () => ({ isFile: () => true, size: 1 }) as never },
     loadPty: async () => () => pty,
     sink: {
       data: () => undefined,
