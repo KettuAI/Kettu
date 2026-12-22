@@ -333,6 +333,7 @@ import type {
   SkillUpdatesResult,
 } from './marketplace'
 import type {
+  ListingOrigins,
   LocalThemePublishCandidate,
   MarketInspectGithubResult,
   MarketInspectItem,
@@ -1467,7 +1468,11 @@ export interface PublishPlan {
     commit: string | null
     canonicalUrl: string
     subpath: string
+    /** The release's tag, when the address was one's page. */
+    tag?: string
   }
+  /** Where the repository gave each field. */
+  origins?: ListingOrigins
 }
 
 /** For Marketplace › Installed: Kettu's own server, and where each agent keeps its own servers. */
@@ -2722,8 +2727,9 @@ export interface HostContract {
   // Lists local user-installed themes on this host with their publishable paths.
   'market.localThemes': { params: void; result: { themes: LocalThemePublishCandidate[] } }
   // Downloads a public GitHub repo/ref/subpath snapshot into managed temp staging and checks it for publish.
+  // `commit`, from the answer that listed several items, has the picked one read from the same commit.
   'market.checkGithubPublish': {
-    params: { url: string; subpath?: string }
+    params: { url: string; subpath?: string; commit?: string }
     result: PublishPlan
   }
   // Safely unpacks an uploaded .zip archive into managed temp staging and checks it for publish.

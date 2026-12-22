@@ -124,3 +124,27 @@ export interface PublishThemeCheckSummary {
   modes: ThemeMode[]
   swatch?: { bg?: string; fg?: string }
 }
+
+/**
+ * Where a field of a listing published from a GitHub repository came from: a file, by its path in
+ * the item's folder or else in the repository, or GitHub itself, by its release or its page.
+ */
+export type ListingOrigin = { file: string } | { release: string } | { repository: true }
+
+/** By field; a field nothing gave has none. */
+export interface ListingOrigins {
+  name?: ListingOrigin
+  description?: ListingOrigin
+  readme?: ListingOrigin
+  category?: ListingOrigin
+  tags?: ListingOrigin
+  version?: ListingOrigin
+  license?: ListingOrigin
+  homepage?: ListingOrigin
+  examples?: ListingOrigin
+  screenshots?: ListingOrigin
+  notes?: ListingOrigin
+  /** The name and one line, and the README, by language. */
+  locales?: Record<string, ListingOrigin>
+  readmes?: Record<string, ListingOrigin>
+}
