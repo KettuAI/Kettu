@@ -116,6 +116,20 @@ export function resumeFolderChange(): void {
   void ask()
 }
 
+/**
+ * This computer's host stopped for good. A change of folder may be in its way that this window did
+ * not start, as when another device asked for it, and nothing else would say why.
+ */
+export async function explainStoppedHost(): Promise<void> {
+  if (readJson<Started | null>(STARTED_KEY, null)) return // Its own polling tells.
+  const message = await hostAt(null, 'projects.folderChange', undefined).then(
+    () => null,
+    (error: unknown) => hostDownReason(error),
+  )
+  if (message !== null)
+    show({ open: true, hostId: null, name: '', path: '', step: 'stuck', message })
+}
+
 async function pickFolder(project: Pick<Project, 'path'>): Promise<string | null> {
   const hostId = hostOfPath(project.path)
   if (hostId === null) return window.kettu.dialogs.openProject()
@@ -190,8 +204,11 @@ export async function cancelFolderChange(): Promise<void> {
 export async function retryStuckFolder(): Promise<void> {
   const { dialog } = useProjectFolderStore.getState()
   if (dialog?.step !== 'stuck') return
-  // The next answer, or the next reason, takes this one's place.
-  show({ ...dialog, step: 'waiting', to: '', cancelFailed: false })
+  // The next answer, or the next reason, takes this one's place. Nobody asks for a change that
+  // another window started, so its dialog closes.
+  if (readJson<Started | null>(STARTED_KEY, null)) {
+    show({ ...dialog, step: 'waiting', to: '', cancelFailed: false })
+  } else show({ ...dialog, open: false })
   await window.kettu.agents.restart().catch(() => {})
 }
 
