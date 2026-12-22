@@ -40,7 +40,13 @@ import {
 import type { AgentId } from '@shared/thread'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
-import { JsonFile, writeFileAtomic, type LogFn, type Migration } from '../storage'
+import {
+  JsonFile,
+  writeFileAtomic,
+  writeFileAtomicExclusive,
+  type LogFn,
+  type Migration,
+} from '../storage'
 import { fileProblem, parseWorkflow, problemText, workflowHash, toolProblems } from './format'
 import { ReplacedCopies } from './replaced'
 
@@ -455,7 +461,11 @@ export class WorkflowLibrary {
     )
   }
 
-  /** Runs the changes that write a workflow's file for the user one at a time. */
+  /**
+   * Runs the changes that write or remove workflow files one at a time, so each sees the ids and
+   * records the one before it left. Never call it from inside a queued change, which would wait for
+   * itself, and download before it, so a slow server holds nothing up.
+   */
   private queued<T>(run: () => Promise<T>): Promise<T> {
     const next = this.queue.then(run, run)
     this.queue = next.catch(() => {})
@@ -619,7 +629,11 @@ export class WorkflowLibrary {
     return this.entryOf(read, record.source)
   }
 
-  async remove(workflowId: string): Promise<void> {
+  remove(workflowId: string): Promise<void> {
+    return this.queued(() => this.removeNow(workflowId))
+  }
+
+  private async removeNow(workflowId: string): Promise<void> {
     if (!ID.test(workflowId)) throw notFound(t('workflow.notFound'))
     const origin = this.data.entries[workflowId]?.origin
     if (origin?.kind === 'plugin') {
@@ -678,9 +692,9 @@ export class WorkflowLibrary {
       const raw = githubRawUrl(source.url)
       if (raw === null) throw invalidParams(t('workflow.notGithub'))
       const text = await this.download(raw)
-      return this.write(text, 'github', { kind: 'github', url: source.url })
+      return this.queued(() => this.write(text, 'github', { kind: 'github', url: source.url }))
     }
-    return this.write(source.text, 'file', { kind: 'file', name: source.name })
+    return this.queued(() => this.write(source.text, 'file', { kind: 'file', name: source.name }))
   }
 
   /**
@@ -707,7 +721,7 @@ export class WorkflowLibrary {
         throw new HostError('restricted', t('plugins.fromPlugin', { plugin: record.origin.plugin }))
       }
       await mkdir(this.deps.dir, { recursive: true })
-      await writeFileAtomic(existing.file, text)
+      await this.overwrite(existing, text)
       const nextRecord: LibraryRecord = record ?? {
         source: 'user',
         origin: null,
@@ -717,20 +731,7 @@ export class WorkflowLibrary {
       this.markReplaced(nextRecord, text)
       this.data.entries[id] = nextRecord
     } else {
-      const existing = await this.readLibrary()
-      if (existing.length >= MAX_LIBRARY) {
-        throw new HostError('restricted', t('workflow.libraryFull'))
-      }
-      const parsed = parseWorkflow(text)
-      const taken = new Set(existing.map((r) => r.id))
-      const base = workflowSlug(parsed.workflow?.name ?? 'workflow')
-      let nextId = base
-      for (let n = 2; taken.has(nextId); n++) {
-        nextId = `${base}-${n}`.slice(0, WORKFLOW_ID_CHARS)
-      }
-      id = nextId
-      await mkdir(this.deps.dir, { recursive: true })
-      await writeFileAtomic(this.fileOf(id), text)
+      id = await this.publishNew(parseWorkflow(text).workflow?.name ?? 'workflow', text)
       this.data.entries[id] = { source: 'user', origin: null, addedAt: now, approved: null }
     }
 
@@ -778,16 +779,18 @@ export class WorkflowLibrary {
         }),
       )
     }
-    const id = Object.entries(this.data.entries).find(
-      ([, record]) =>
-        record.origin?.kind === 'community' && record.origin.listingId === origin.listingId,
-    )?.[0]
-    if (id === undefined)
-      return { entry: await this.write(text, 'community', origin), updated: false }
-    await this.replaceOrStage(id, this.data.entries[id]!, text, { ...origin })
-    this.save()
-    this.deps.changed?.()
-    return { entry: (await this.read(id)).entry, updated: true }
+    return this.queued(async () => {
+      const id = Object.entries(this.data.entries).find(
+        ([, record]) =>
+          record.origin?.kind === 'community' && record.origin.listingId === origin.listingId,
+      )?.[0]
+      if (id === undefined)
+        return { entry: await this.write(text, 'community', origin), updated: false }
+      await this.replaceOrStage(id, this.data.entries[id]!, text, { ...origin })
+      this.save()
+      this.deps.changed?.()
+      return { entry: (await this.read(id)).entry, updated: true }
+    })
   }
 
   /**
@@ -797,21 +800,27 @@ export class WorkflowLibrary {
   async installPlugin(text: string, origin: PluginOrigin): Promise<string> {
     if (Buffer.byteLength(text, 'utf8') > WORKFLOW_FILE_BYTES)
       throw invalidParams(t('workflow.tooLarge'))
-    const id = Object.entries(this.data.entries).find(
-      ([, record]) =>
-        record.origin?.kind === 'plugin' &&
-        record.origin.pluginId === origin.pluginId &&
-        record.origin.name === origin.name,
-    )?.[0]
-    if (id === undefined) return (await this.write(text, 'plugin', origin)).id
-    await this.replaceOrStage(id, this.data.entries[id]!, text, { ...origin })
-    this.save()
-    this.deps.changed?.()
-    return id
+    return this.queued(async () => {
+      const id = Object.entries(this.data.entries).find(
+        ([, record]) =>
+          record.origin?.kind === 'plugin' &&
+          record.origin.pluginId === origin.pluginId &&
+          record.origin.name === origin.name,
+      )?.[0]
+      if (id === undefined) return (await this.write(text, 'plugin', origin)).id
+      await this.replaceOrStage(id, this.data.entries[id]!, text, { ...origin })
+      this.save()
+      this.deps.changed?.()
+      return id
+    })
   }
 
   /** Removes a plugin's workflows, but for those it names in `keep`. */
-  async removePlugin(pluginId: string, keep: readonly string[] = []): Promise<void> {
+  removePlugin(pluginId: string, keep: readonly string[] = []): Promise<void> {
+    return this.queued(() => this.removePluginNow(pluginId, keep))
+  }
+
+  private async removePluginNow(pluginId: string, keep: readonly string[]): Promise<void> {
     let removed = false
     for (const [id, record] of Object.entries(this.data.entries)) {
       const { origin } = record
@@ -876,11 +885,24 @@ export class WorkflowLibrary {
    * there is one. Resolves to whether it changed.
    */
   async update(workflowId: string): Promise<{ entry: WorkflowEntry; changed: boolean }> {
-    const record = this.data.entries[workflowId]
-    if (record?.origin?.kind !== 'github') throw invalidParams(t('workflow.notFromGithub'))
-    const raw = githubRawUrl(record.origin.url)
+    const origin = this.data.entries[workflowId]?.origin
+    if (origin?.kind !== 'github') throw invalidParams(t('workflow.notFromGithub'))
+    const raw = githubRawUrl(origin.url)
     if (raw === null) throw invalidParams(t('workflow.notGithub'))
     const text = await this.download(raw)
+    return this.queued(() => this.updateTo(workflowId, origin.url, text))
+  }
+
+  private async updateTo(
+    workflowId: string,
+    url: string,
+    text: string,
+  ): Promise<{ entry: WorkflowEntry; changed: boolean }> {
+    // The workflow may have been removed, or its id taken by another, during the download.
+    const record = this.data.entries[workflowId]
+    if (record?.origin?.kind !== 'github' || record.origin.url !== url) {
+      throw notFound(t('workflow.notFound'))
+    }
     const current = await this.readOne(workflowId)
     if (current.text === text) {
       if (record.pending || record.installed !== current.hash) {
@@ -913,9 +935,46 @@ export class WorkflowLibrary {
     if (!read.workflow) return { problems: read.problems }
     const tools = toolProblems(read.workflow, this.deps.knownTools())
     if (tools.length > 0) return { problems: tools }
-    return this.write(text, 'agent', { kind: 'agent', ...by })
+    return this.queued(() => this.write(text, 'agent', { kind: 'agent', ...by }))
   }
 
+  /**
+   * Writes a new workflow's file under the first free id for its name and resolves to the id. A
+   * file something else put there since the library was read is never replaced: the next id is tried.
+   */
+  private async publishNew(name: string, text: string): Promise<string> {
+    const existing = await this.readLibrary()
+    if (existing.length >= MAX_LIBRARY) throw new HostError('restricted', t('workflow.libraryFull'))
+    const taken = new Set(existing.map((r) => r.id))
+    const base = workflowSlug(name)
+    await mkdir(this.deps.dir, { recursive: true })
+    let id = base
+    for (let n = 2; ; n++) {
+      if (!taken.has(id)) {
+        try {
+          await writeFileAtomicExclusive(this.fileOf(id), text)
+          return id
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        }
+      }
+      id = `${base}-${n}`.slice(0, WORKFLOW_ID_CHARS)
+    }
+  }
+
+  /** Writes a workflow's file in place of what was read, refused when a file appeared since. */
+  private async overwrite(read: Read, text: string): Promise<void> {
+    const gone = read.text === null && read.problems.length === 0
+    if (!gone) return writeFileAtomic(read.file, text)
+    try {
+      await writeFileAtomicExclusive(read.file, text)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      throw new HostError('conflict', t('workflow.changedSinceShown'))
+    }
+  }
+
+  /** Adds a workflow; call it only inside the queue. */
   private async write(
     text: string,
     source: WorkflowSource,
@@ -924,16 +983,10 @@ export class WorkflowLibrary {
     if (Buffer.byteLength(text, 'utf8') > WORKFLOW_FILE_BYTES)
       throw invalidParams(t('workflow.tooLarge'))
     const read = parseWorkflow(text)
-    const existing = await this.readLibrary()
-    if (existing.length >= MAX_LIBRARY) throw new HostError('restricted', t('workflow.libraryFull'))
-    const taken = new Set(existing.map((r) => r.id))
-    const base = workflowSlug(
+    const id = await this.publishNew(
       read.workflow?.name ?? path.parse(origin.kind === 'file' ? origin.name : '').name,
+      text,
     )
-    let id = base
-    for (let n = 2; taken.has(id); n++) id = `${base}-${n}`.slice(0, WORKFLOW_ID_CHARS)
-    await mkdir(this.deps.dir, { recursive: true })
-    await writeFileAtomic(this.fileOf(id), text)
     this.data.entries[id] = {
       source,
       origin,
@@ -1012,7 +1065,7 @@ export class WorkflowLibrary {
     }
     await this.dropPending(id, record)
     await mkdir(this.deps.dir, { recursive: true })
-    await writeFileAtomic(current.text !== null ? current.file : await this.targetFileOf(id), text)
+    await this.overwrite(current, text)
     record.origin = origin
     record.installed = nextHash
     this.markReplaced(record, text)
