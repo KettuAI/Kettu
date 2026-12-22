@@ -74,8 +74,8 @@ import { isQueueSendNowShortcut } from '@renderer/features/session/queue-send'
 import {
   attachReturnAnchor,
   attachScaleHold,
-  itemAtTop,
   leaveThread,
+  placeAtTop,
   readingPosition,
   sideChatPlace,
 } from '@renderer/features/session/reading-position'
@@ -395,6 +395,7 @@ const SideChat = memo(function SideChat({
         content: column,
         itemKey: place.item,
         offset: place.offset,
+        block: place.block,
         onPositioned: () => {},
         onFallbackEnd: () => {},
         onDone: () => {},
@@ -416,7 +417,7 @@ const SideChat = memo(function SideChat({
       stopReturn.current = null
       // A deleted session leaves the list before its pane closes, and keeps no place.
       if (!useSessionsStore.getState().byId[sessionId]) return
-      const top = itemAtTop(box, column, { edgeThreshold: FOLLOW_PX, detached: true })
+      const top = placeAtTop(box, column, { edgeThreshold: FOLLOW_PX, detached: true })
       leaveThread(key, top && { ...top, entry: top.item, from: null, older: null })
     }
   }, [sessionId, listed])
