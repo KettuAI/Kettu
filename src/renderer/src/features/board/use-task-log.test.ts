@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TaskLogResult } from '@shared/agent-host'
-import { LOG_PAGE_BYTES } from '@shared/board-run-log'
+import { LOG_PAGE_BYTES, countLinesSincePause } from '@shared/board-run-log'
 import type { SessionCommandRun } from './command-runs-model'
 
 /** Pure UTF-8 slicer mirroring `sliceTextAsTaskLog` / `decodeAlignedBuffer` without crossing into `agent-host`. */
@@ -346,6 +346,78 @@ describe('useCommandLog regressions (#7152, #7153, #7155)', () => {
     const downloaded = await blob.text()
     expect(extractLineNumbers(downloaded)).toEqual(nums)
 
+    hook.unmount()
+  })
+
+  it.each([
+    ['cleared', ''],
+    ['replaced at the same size', makeNumberedLog(256).replaceAll('LINE-', 'NEXT-')],
+  ])('drops an in-flight earlier page once the log is %s (#8764)', async (_case, next) => {
+    let source = makeNumberedLog(256)
+    const delayedEarlier = deferred<TaskLogResult>()
+    let earlierCalls = 0
+    hostMock.mockImplementation(
+      (_method: string, params: { maxBytes?: number; beforeOffset?: number }) => {
+        if (params.beforeOffset !== undefined && ++earlierCalls === 1) return delayedEarlier.promise
+        return Promise.resolve(sliceTextAsTaskLog(source, params))
+      },
+    )
+    const hook = mountHook(() => useCommandLog('s-1', makeRun(), true))
+    await flushMicrotasks()
+    hook.current.loadEarlier()
+    const stalePage = sliceTextAsTaskLog(source, { beforeOffset: hook.current.startOffset })
+
+    source = next
+    await vi.advanceTimersByTimeAsync(2_000)
+    await flushMicrotasks()
+    expect(hook.current.loadingEarlier).toBe(false)
+
+    delayedEarlier.resolve(stalePage)
+    await flushMicrotasks()
+    const tail = sliceTextAsTaskLog(next)
+    expect(hook.current.text).toBe(tail.output)
+    expect(hook.current.totalBytes).toBe(tail.totalBytes)
+
+    // The dropped request does not block loading history of the new content.
+    hook.current.loadEarlier()
+    await flushMicrotasks()
+    expect(hook.current.text).toBe(next === '' ? '' : next.slice(130 * 1024))
+    hook.unmount()
+  })
+
+  it('counts only output appended after the pause, not loaded history (#8765)', async () => {
+    let source = 'a\n'.repeat(LOG_PAGE_BYTES)
+    hostMock.mockImplementation(
+      (_method: string, params: { maxBytes?: number; beforeOffset?: number }) =>
+        Promise.resolve(sliceTextAsTaskLog(source, params)),
+    )
+    const hook = mountHook(() => useCommandLog('s-1', makeRun(), true))
+    await flushMicrotasks()
+    const paused = { endOffset: hook.current.endOffset, generation: hook.current.generation }
+    const poll = async () => {
+      await vi.advanceTimersByTimeAsync(2_000)
+      await flushMicrotasks()
+    }
+
+    // The tail window slides: one line enters as another leaves.
+    source += 'Z\n'
+    await poll()
+    expect(countLinesSincePause(hook.current, paused)).toBe(1)
+
+    const before = hook.current.startOffset
+    hook.current.loadEarlier()
+    await flushMicrotasks()
+    expect(hook.current.startOffset).toBeLessThan(before)
+    expect(countLinesSincePause(hook.current, paused)).toBe(1)
+
+    source += 'Y\nX'
+    await poll()
+    expect(countLinesSincePause(hook.current, paused)).toBe(3)
+
+    // Replaced content is new output, but its lines cannot be counted from the old position.
+    source = 'fresh\n'
+    await poll()
+    expect(countLinesSincePause(hook.current, paused)).toBeNull()
     hook.unmount()
   })
 

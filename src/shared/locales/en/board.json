@@ -217,6 +217,7 @@
     "liveTail": "Live tail",
     "liveTailHint": "Auto-scroll to latest output",
     "jumpToLive": "Jump to live",
+    "newOutput": "new output",
     "copyLog": "Copy",
     "downloadLog": "Download .log file",
     "loadEarlier": "Load earlier lines",
