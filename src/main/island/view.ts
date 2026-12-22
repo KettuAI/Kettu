@@ -28,7 +28,7 @@ import {
   sessionModel,
 } from '@shared/session-groups'
 import type { AgentId, PermissionKind, ToolKind } from '@shared/thread'
-import type { TurnPhase } from '@shared/turn-phase'
+import { modelWaitKind, type TurnPhase } from '@shared/turn-phase'
 import type { StepState } from '@shared/workflow'
 import { KETTU_SERVER, mcpCallOf } from '@shared/mcp-call'
 import type { UpdateStatus } from '@shared/updates'
@@ -509,7 +509,11 @@ function runningLine(summary: SessionSummary): string {
   if (summary.phase === 'waiting_model') {
     return summary.modelWait?.attempt !== undefined
       ? islandT('line.retryingModel', { attempt: summary.modelWait.attempt })
-      : islandT('line.waitingModel')
+      : islandT(
+          modelWaitKind(summary.modelWait) === 'preparing'
+            ? 'line.preparingNext'
+            : 'line.waitingModel',
+        )
   }
   if (summary.activity) return activityLine(summary.activity, summary.projectPath)
   if (phase === 'think') return islandT('line.thinking')

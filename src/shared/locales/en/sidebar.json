@@ -790,6 +790,7 @@
     "interrupted": "Interrupted by restart",
     "running": "Running",
     "waitingModel": "Waiting for model response",
+    "preparingNext": "Preparing the next step",
     "retryingModel": "Waiting for model · retry {{attempt}}",
     "starting": "Starting",
     "background": "Still running in background: {{work}}",

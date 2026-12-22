@@ -3,6 +3,7 @@ import { memo, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { StopReason, ThreadState } from '@shared/thread'
+import { modelWaitKind } from '@shared/turn-phase'
 import {
   MessageScrollerButton,
   useMessageScrollerScrollable,
@@ -120,6 +121,9 @@ export const JumpToLatest = memo(function JumpToLatest({
   const { phase, count } = useThreadsStore(
     useShallow((s) => replicaTurnPhase(s.replicas[sessionId])),
   )
+  const preparing = useThreadsStore(
+    (s) => modelWaitKind(s.replicas[sessionId]?.state?.session.modelWait) === 'preparing',
+  )
   const ending = useThreadsStore(useShallow((s) => turnEnding(s.replicas[sessionId]?.state)))
 
   const [wasWorking, setWasWorking] = useState(working)
@@ -136,7 +140,11 @@ export const JumpToLatest = memo(function JumpToLatest({
   else if (unseen && ending.kind) mark = ending.kind
 
   let state: string | null = null
-  if (working) state = t(`thread.phase.${phase}`, { count })
+  if (working)
+    state =
+      phase === 'waiting_model' && preparing
+        ? t('thread.modelWait.preparing')
+        : t(`thread.phase.${phase}`, { count })
   else if (mark === 'ended' && ending.stopReason)
     state = stopReasonText(ending.stopReason, ending.durationMs)
   else if (mark === 'failed') state = t('thread.jump.failed')

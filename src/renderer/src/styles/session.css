@@ -1344,14 +1344,13 @@
   opacity: 1;
 }
 
-/* A step on its own leads with its chevron, as the runs around it do: the chevron always shows,
-   even before the step has details to open, its tile starts under a run's tiles and its time
-   follows its words. */
+/* A step on its own leads with its chevron, as the runs around it do: the chevron shows
+   without hover, and keeps its place while the step has nothing to open. Its tile starts under a
+   run's tiles and its time follows its words. */
 .ks-thread .ui-tcc__head[data-chevron='before'] {
   & .ui-tcc__chevron {
     margin-right: 2px;
     opacity: 1;
-    visibility: visible;
   }
   & :is(.ui-tcc__main, .ui-tcc__summary) {
     flex: 0 1 auto;

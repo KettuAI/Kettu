@@ -38,6 +38,7 @@ import {
   usesInlineChildToggle,
   type SidebarTreeBranch,
 } from '@shared/sidebar-tree'
+import { modelWaitKind } from '@shared/turn-phase'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
@@ -888,7 +889,11 @@ export const SessionRow = memo(function SessionRow({
               status.running && node.summary.phase === 'waiting_model'
                 ? node.summary.modelWait?.attempt !== undefined
                   ? t('indicator.retryingModel', { attempt: node.summary.modelWait.attempt })
-                  : t('indicator.waitingModel')
+                  : t(
+                      modelWaitKind(node.summary.modelWait) === 'preparing'
+                        ? 'indicator.preparingNext'
+                        : 'indicator.waitingModel',
+                    )
                 : undefined
             }
             collapseEmpty

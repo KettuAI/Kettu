@@ -249,10 +249,9 @@ export function ToolCallCard({
   useEffect(() => () => cancelAnchorRef.current?.(), []);
   const L = { ...LABELS, ...labels };
   const bodyless = children === false;
-  const { inert, showChevron } = resolveToolCallCardHeadState({
+  const { inert, chevronSlot } = resolveToolCallCardHeadState({
     bodyless,
     hasActivate: Boolean(onActivate),
-    status,
     chevron,
   });
   const [openState, setOpenState] = useState(defaultOpen);
@@ -373,7 +372,7 @@ export function ToolCallCard({
         tabIndex={inert ? -1 : undefined}
         onClick={toggleHead}
       >
-        {showChevron && chevron === "before" && <Chevron />}
+        {chevronSlot !== "none" && chevron === "before" && <Chevron reserved={chevronSlot === "reserved"} />}
         <span className="ui-tcc__icon" aria-hidden="true">
           {icon ?? <WrenchIcon />}
         </span>
@@ -390,7 +389,7 @@ export function ToolCallCard({
           )}
         </span>
         {!splitEnd && statusNode}
-        {showChevron && !splitEnd && chevron === "after" && <Chevron />}
+        {chevronSlot !== "none" && !splitEnd && chevron === "after" && <Chevron reserved={chevronSlot === "reserved"} />}
       </button>
       {headerActions != null && headerActions !== false && (
         <span className="ui-tcc__actions">{headerActions}</span>
@@ -406,7 +405,7 @@ export function ToolCallCard({
           onClick={toggleHead}
         >
           {statusNode}
-          {showChevron && <Chevron />}
+          {chevronSlot !== "none" && <Chevron reserved={chevronSlot === "reserved"} />}
         </button>
       )}
       {trail != null && <span className="ui-tcc__trail">{trail}</span>}
@@ -821,9 +820,9 @@ function CancelIcon() {
   );
 }
 
-function Chevron() {
+function Chevron({ reserved = false }: { reserved?: boolean }) {
   return (
-    <svg className="ui-tcc__chevron" viewBox="0 0 12 12" aria-hidden="true">
+    <svg className="ui-tcc__chevron" viewBox="0 0 12 12" aria-hidden="true" data-reserved={reserved || undefined}>
       <path d="M3.5 5.25 6 7.75l2.5-2.5" />
     </svg>
   );
@@ -1166,8 +1165,7 @@ const css = /* css */ `
 }
 .ui-tcc__head[data-bodyless],
 .ui-tcc__head-end[data-bodyless] { cursor: default; }
-.ui-tcc__head[data-bodyless] .ui-tcc__chevron,
-.ui-tcc__head-end[data-bodyless] .ui-tcc__chevron { visibility: hidden; }
+.ui-tcc__chevron[data-reserved] { visibility: hidden; }
 @media (hover: hover) { .ui-tcc__head[data-bodyless]:hover { background: none; } }
 
 /* Header row: icon, name + summary, status, chevron – everything truncates before it overflows */
