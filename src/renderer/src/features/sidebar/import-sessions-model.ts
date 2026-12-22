@@ -401,23 +401,70 @@ export function selectRowRange(
   return next
 }
 
-/** Drops selected keys that no longer exist or are no longer pickable in `sessions`. */
-export function pruneSelectedKeys(
-  selected: ReadonlySet<string>,
-  sessions: readonly DiscoveredImportSession[],
-): ReadonlySet<string> {
-  if (selected.size === 0) return selected
-  const pickable = new Set<string>()
-  for (const s of sessions) {
-    if (isSessionPickable(s)) pickable.add(s.dedupeKey)
+/** A picked session, kept whole since its row may leave the lists, and the scopes that showed it. */
+export interface SessionPick {
+  session: DiscoveredImportSession
+  scopes: ReadonlySet<ImportScope>
+}
+
+/** The picks, by `dedupeKey`, in the order they were made. */
+export type SessionPicks = ReadonlyMap<string, SessionPick>
+
+/** Applies a change of the selected keys, taking the sessions it adds from the `rows` of `scope`. */
+export function changePicks(
+  picks: SessionPicks,
+  scope: ImportScope,
+  rows: readonly DiscoveredImportSession[],
+  change: (selected: ReadonlySet<string>) => ReadonlySet<string>,
+): SessionPicks {
+  const selected = change(new Set(picks.keys()))
+  const next = new Map<string, SessionPick>()
+  for (const [key, pick] of picks) if (selected.has(key)) next.set(key, pick)
+  for (const session of rows) {
+    const key = session.dedupeKey
+    if (selected.has(key) && !next.has(key)) next.set(key, { session, scopes: new Set([scope]) })
   }
-  let changed = false
-  const next = new Set<string>()
-  for (const key of selected) {
-    if (pickable.has(key)) next.add(key)
-    else changed = true
+  return next
+}
+
+/**
+ * Brings the picks up to date with the `rows` the host just listed for `scope`: one that can no
+ * longer be picked goes, and one not among them stays unless `isGone` says otherwise.
+ */
+export function refreshPicks(
+  picks: SessionPicks,
+  scope: ImportScope,
+  rows: readonly DiscoveredImportSession[],
+  isGone: (pick: SessionPick) => boolean,
+): SessionPicks {
+  if (picks.size === 0) return picks
+  const listed = new Map(rows.map((session) => [session.dedupeKey, session]))
+  const next = new Map<string, SessionPick>()
+  for (const [key, pick] of picks) {
+    const session = listed.get(key)
+    if (!session) {
+      if (!isGone(pick)) next.set(key, pick)
+    } else if (isSessionPickable(session)) {
+      next.set(key, { session, scopes: new Set([...pick.scopes, scope]) })
+    }
   }
-  return changed ? next : selected
+  return next
+}
+
+/** Counts the picks made in another scope in `scope` too, where its loaded `rows` have them. */
+export function sharePicks(
+  picks: SessionPicks,
+  scope: ImportScope,
+  rows: readonly DiscoveredImportSession[],
+): SessionPicks {
+  if (picks.size === 0) return picks
+  const next = new Map(picks)
+  for (const session of rows) {
+    const pick = picks.get(session.dedupeKey)
+    if (!pick || !isSessionPickable(session)) continue
+    next.set(session.dedupeKey, { ...pick, scopes: new Set([...pick.scopes, scope]) })
+  }
+  return next
 }
 
 /** Classifies the top-level view state of the dialog body. */
