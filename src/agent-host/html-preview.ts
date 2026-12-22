@@ -27,6 +27,8 @@ export interface HtmlPreviewsDeps {
 }
 
 const HOST = '127.0.0.1'
+/** Any port: a port tunnel to a remote host's preview passes on the Host of its own local port. */
+const HOST_HEADER = /^127\.0\.0\.1:\d{1,5}$/
 const TOKEN_BYTES = 24
 
 // No CORS header, so another site's page reads nothing; the token stays out of Referer headers.
@@ -166,7 +168,7 @@ export class HtmlPreviews {
       return
     }
     // A domain rebound to this address sends its own name; only the address itself is served.
-    if (this.port === null || req.headers.host !== `${HOST}:${this.port}`) return answer(res, 403)
+    if (this.port === null || !HOST_HEADER.test(req.headers.host ?? '')) return answer(res, 403)
     const target = (req.url ?? '').split('?')[0]!
     if (!target.startsWith('/')) return answer(res, 404)
     const [token = '', ...rest] = target.slice(1).split('/')
