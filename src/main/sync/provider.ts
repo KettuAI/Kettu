@@ -606,6 +606,10 @@ export interface PortableModelProviderItem {
   providerKind: ProviderKind
   presetId: string | null
   followPresetUpdates: boolean
+  /** Whether the addresses are the user's own and not the preset's; 0.1.94 and earlier omit it. */
+  endpointsModified?: boolean
+  /** The preset's route the user chose. */
+  routeId?: string
   endpoints: ProviderEndpoints
   authKind: ProviderAuthKind
   headers: Record<string, string>
@@ -646,8 +650,16 @@ export const CLIENT_PREFS_KEYS = [
 
 export type PortableMemoryItem = HostSyncMemoryEntry
 
+export interface PortableProviderKeyItem {
+  kind: 'provider_key'
+  providerId: string
+  apiKey: string
+  /** The addresses the key was entered for; absent when unknown, as from 0.1.94 and earlier. */
+  addresses?: string[]
+}
+
 export type PortableSecretItem =
-  | { kind: 'provider_key'; providerId: string; apiKey: string }
+  | PortableProviderKeyItem
   | { kind: 'mcp_values'; serverId: string; values: Record<string, string> }
   | { kind: 'mcp_oauth'; serverId: string; state: string }
   | { kind: 'agent_env'; agentId: string; env: Record<string, string> }
@@ -696,6 +708,8 @@ export interface PortableClientPrefsItem {
 /** 仅允许经显式 `secrets` 域端到端加密（HKDF 独立子密钥）的凭据库输入。 */
 export interface LocalSecretsVaultInput {
   providerKeys?: Record<string, string>
+  /** The addresses each provider key was entered for, where known. */
+  providerKeyAddresses?: Record<string, string[]>
   mcpValues?: Record<string, Record<string, string>>
   mcpOauth?: Record<string, string>
   agentEnv?: Record<string, Record<string, string>>
@@ -1744,6 +1758,20 @@ export function sanitizeOwnRelay(entry: OwnRelayConfig): PortableOwnRelayItem | 
 }
 
 /** 导出模型服务商结构（仅在用户显式开启可选开关时调用；仅保留端点/模型/价格，绝不携带 API Key）。 */
+export function portableProviderKey(
+  vault: LocalSecretsVaultInput,
+  providerId: string,
+  apiKey: string,
+): PortableProviderKeyItem {
+  const addresses = vault.providerKeyAddresses?.[providerId] ?? []
+  return {
+    kind: 'provider_key',
+    providerId,
+    apiKey,
+    ...(addresses.length > 0 ? { addresses: [...addresses] } : {}),
+  }
+}
+
 export function sanitizeModelProviderStructure(provider: ModelProvider): PortableModelProviderItem {
   const endpoints: ProviderEndpoints = {}
   for (const protocol of PROVIDER_PROTOCOLS) {
@@ -1781,6 +1809,8 @@ export function sanitizeModelProviderStructure(provider: ModelProvider): Portabl
     providerKind: provider.kind,
     presetId: provider.presetId,
     followPresetUpdates: Boolean(provider.followPresetUpdates),
+    ...(provider.presetId ? { endpointsModified: provider.endpointsModified === true } : {}),
+    ...(provider.presetId && provider.routeId ? { routeId: provider.routeId } : {}),
     endpoints,
     authKind: provider.authKind,
     headers,
@@ -2345,7 +2375,7 @@ export function exportPortableWorkspace(
     const vault = input.secretsVault
     for (const [providerId, apiKey] of Object.entries(vault.providerKeys ?? {})) {
       if (providerId && apiKey) {
-        secrets[`provider-key:${providerId}`] = { kind: 'provider_key', providerId, apiKey }
+        secrets[`provider-key:${providerId}`] = portableProviderKey(vault, providerId, apiKey)
       }
     }
     for (const [serverId, values] of Object.entries(vault.mcpValues ?? {})) {

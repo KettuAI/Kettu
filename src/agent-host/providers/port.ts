@@ -10,6 +10,7 @@ import type {
   ProviderPreset,
 } from '@shared/providers'
 import type { ProviderLibraryService } from './index'
+import { withoutSensitiveHeaders } from './library'
 
 export interface ImportProviderPayload {
   name: string
@@ -67,6 +68,13 @@ function toCreateInput(input: ImportProviderPayload): ProviderCreateInput {
   }
 }
 
+/** Leaves out headers that hold a key while they were entered for another address. */
+function usableView(provider: ModelProvider): ModelProvider {
+  return provider.key.unconfirmed
+    ? { ...provider, headers: withoutSensitiveHeaders(provider.headers) }
+    : provider
+}
+
 /** 将智能体侧服务商管理器连接到 Host 的 ProviderLibraryService。 */
 export function createHostProviderLibraryPort(
   library: ProviderLibraryService,
@@ -74,13 +82,15 @@ export function createHostProviderLibraryPort(
 ): ProviderLibraryPort {
   return {
     async listProviders() {
-      return library.list()
+      return library.list().map(usableView)
     },
     async getProvider(providerId) {
-      return library.get(providerId)
+      const provider = library.get(providerId)
+      return provider && usableView(provider)
     },
     getProviderSync(providerId) {
-      return library.get(providerId)
+      const provider = library.get(providerId)
+      return provider && usableView(provider)
     },
     async listPresets() {
       const state = await library.presets()

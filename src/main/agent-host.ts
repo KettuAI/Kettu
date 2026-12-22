@@ -231,7 +231,7 @@ export interface AgentHostDeps {
   botWebhookSecret?: (entryId: unknown, value: unknown) => Promise<string | null>
   botChannelSecret?: (connectionId: unknown, values: unknown) => Promise<string | null>
   /** 保存或清除（null）模型服务商 API Key；成功落盘后返回 null。 */
-  providerKey?: (providerId: unknown, value: unknown) => Promise<string | null>
+  providerKey?: (providerId: unknown, value: unknown, addresses: unknown) => Promise<string | null>
   /** The host's first start found the programs of these harnesses; main adds their agents. */
   onFirstStart?(harnesses: unknown): void
   /** The themes plugins bring changed, so main reads them again. */
@@ -1707,7 +1707,7 @@ export class AgentHost {
         const run = this.deps.providerKey
         void (
           run
-            ? run(message.providerId, message.value)
+            ? run(message.providerId, message.value, message.addresses)
             : Promise.resolve('This build keeps no API keys for model providers.')
         ).then((error) => this.host.post({ type: 'provider-key-result', callId, error }))
         break

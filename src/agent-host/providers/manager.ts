@@ -55,6 +55,7 @@ import {
 import type { ProviderUserContext } from './acp-launch'
 import { managedProviderKey, validateModelId } from './backup'
 import { geminiProviderHome } from './gemini-home'
+import { unconfirmedKeyError } from './library'
 import type { ProviderLibraryPort } from './port'
 
 export interface AgentContextResolver {
@@ -1592,6 +1593,7 @@ export class AgentProviderManager {
     }
     const provider = await this.port.getProvider(params.providerId)
     if (!provider) throw new Error(`Provider ${params.providerId} not found`)
+    if (provider.key?.unconfirmed) throw unconfirmedKeyError(provider.name)
 
     if (!params.model && providerModelsCleared(provider)) {
       throw new Error(
@@ -2075,6 +2077,7 @@ export class AgentProviderManager {
     if (!endpoint) {
       throw new Error(`${provider.name} has no ${protocol} endpoint`)
     }
+    if (provider.key?.unconfirmed) throw unconfirmedKeyError(provider.name)
     // 始终读取真实密钥，绝不对本机反代强行清空令牌；仅远程且需要鉴权时强制要求存在密钥。
     const directKey = await this.port.readProviderKey(provider.id)
     if (!provider.isLocal && provider.authKind !== 'none' && !directKey) {

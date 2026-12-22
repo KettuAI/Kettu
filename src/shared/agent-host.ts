@@ -172,6 +172,7 @@ import type {
   ModelProvider as ProviderEntry,
   ProviderBalance as ProviderBalanceReading,
   ProviderCreateInput,
+  ProviderEndpoints,
   ProviderDiscoverInput,
   ProviderImportInput,
   ProviderImportResult,
@@ -4951,6 +4952,11 @@ export interface HostContract {
     params: { providerId: string; apiKey: string }
     result: ProviderEntry
   }
+  /** Uses the saved key with `endpoints`, which have to be the provider's current ones. */
+  'providers.confirmKey': {
+    params: { providerId: string; endpoints: ProviderEndpoints }
+    result: ProviderEntry
+  }
   'providers.clearKey': { params: { providerId: string }; result: ProviderEntry }
   'providers.remove': { params: { providerId: string }; result: void }
   'providers.test': { params: ProviderTestInput; result: ProviderTestResult }
@@ -5710,6 +5716,7 @@ export const HOST_METHODS = [
   'providers.create',
   'providers.update',
   'providers.setKey',
+  'providers.confirmKey',
   'providers.clearKey',
   'providers.remove',
   'providers.test',
@@ -5887,7 +5894,8 @@ export type HostEvent =
   | { type: 'browser.askAnswered'; sessionId: string; outcome: ControlOutcome }
   // To ports watching or showing a session: the session's reported browser tabs changed.
   | { type: 'browser.tabs'; sessionId: string; tabs: SessionBrowserTab[] }
-  | { type: 'providers.changed' }
+  /** `moved` when a provider got another id, for what a client keeps by id itself. */
+  | { type: 'providers.changed'; moved?: { fromId: string; toId: string } }
   | { type: 'agentProviders.changed'; agentId: AgentId }
   // The protocol converter's download started, moved on, finished or failed.
   | { type: 'protocolBridge.changed'; status: ProtocolBridgeStatus }

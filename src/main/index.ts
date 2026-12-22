@@ -1549,8 +1549,8 @@ async function start(): Promise<void> {
         () => null,
         (error: unknown) => (error as Error).message,
       ),
-    providerKey: (providerId, value) =>
-      marketKeys.setProviderKey(providerId, value).then(
+    providerKey: (providerId, value, addresses) =>
+      marketKeys.setProviderKey(providerId, value, addresses).then(
         () => null,
         (error: unknown) => (error as Error).message,
       ),

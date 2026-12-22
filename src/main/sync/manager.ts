@@ -55,6 +55,7 @@ import {
   mergeScalarFields,
   pruneExpiredTombstones,
   SyncBackupStore,
+  withoutLaterFields,
   type CollectionItemRecord,
   type ScalarFieldMap,
   type ScalarFieldRecord,
@@ -73,6 +74,7 @@ import {
   type ExportedSyncItems,
   type LocalBotOwnerIdentity,
   type LocalSyncInput,
+  portableProviderKey,
   type PortableBotPersonaItem,
   type PortableCommandRoleItem,
   type PortableRoutineItem,
@@ -3414,7 +3416,8 @@ export class ConfigSyncManager {
       const currentMap = exported[domain] as Record<string, unknown>
       const seenItemIds = new Set<string>()
 
-      for (const [itemId, value] of Object.entries(currentMap)) {
+      for (const [itemId, exportedValue] of Object.entries(currentMap)) {
+        let value = exportedValue
         if (!this.isItemEnabled(domain, itemId, value)) continue
         if (isScopeUnavailable(domain, itemId, unavailableScopes)) continue
         seenItemIds.add(itemId)
@@ -3423,7 +3426,21 @@ export class ConfigSyncManager {
         if (existing?.conflictHold || this.hasUnresolvedConflict(domain, itemId, state)) {
           continue
         }
-        const checksum = computeSyncChecksum(value)
+        let checksum = computeSyncChecksum(value)
+        if (
+          existing &&
+          !existing.record.deleted &&
+          existing.record.checksum !== checksum &&
+          existing.record.deviceId !== this.options.deviceId
+        ) {
+          // Another computer's earlier version sent it without these: sending them back would only
+          // have it answer again.
+          const reduced = withoutLaterFields(value)
+          if (computeSyncChecksum(reduced) === existing.record.checksum) {
+            value = reduced
+            checksum = existing.record.checksum
+          }
+        }
 
         if (!existing) {
           state.lamport += 1
@@ -3647,7 +3664,8 @@ export class ConfigSyncManager {
     const owners = new Set<string>()
     const check = (secretId: string, secret: PortableSecretItem, owner: string): void => {
       const synced = state.items[itemKey('secrets', secretId)]?.record
-      if (!synced || synced.baseChecksum !== computeSyncChecksum(secret)) owners.add(owner)
+      const held = [secret, withoutLaterFields(secret)].map(computeSyncChecksum)
+      if (!synced?.baseChecksum || !held.includes(synced.baseChecksum)) owners.add(owner)
     }
     // Read from the vault itself: exporting it throws on an unsafe entry, even with keys not synced.
     const vault = raw.secretsVault
@@ -3655,7 +3673,7 @@ export class ConfigSyncManager {
       if (!providerId || !apiKey) continue
       check(
         PROVIDER_KEY_PREFIX + providerId,
-        { kind: 'provider_key', providerId, apiKey },
+        portableProviderKey(vault ?? {}, providerId, apiKey),
         itemKey('optional', MODEL_PROVIDER_PREFIX + providerId),
       )
     }
@@ -3729,7 +3747,13 @@ export class ConfigSyncManager {
       })
       if (payload.itemId !== itemId) continue
       const remote = this.sanitizeIncomingItem('optional', payload.value, payload.deviceId)
-      if (remote === null || computeSyncChecksum(remote) === computeSyncChecksum(local)) continue
+      if (
+        remote === null ||
+        computeSyncChecksum(withoutLaterFields(remote)) ===
+          computeSyncChecksum(withoutLaterFields(local))
+      ) {
+        continue
+      }
       if (this.disposed) return tried
       tried = true
       const movedId = `${providerId.slice(0, 50)}-${randomUUID().slice(0, 8)}`

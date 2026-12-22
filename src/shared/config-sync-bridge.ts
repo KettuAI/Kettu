@@ -178,6 +178,10 @@ export interface HostSyncModelProviderItem {
   providerKind: ProviderKind
   presetId: string | null
   followPresetUpdates: boolean
+  /** Whether the addresses are the user's own and not the preset's; 0.1.94 and earlier omit it. */
+  endpointsModified?: boolean
+  /** The preset's route the user chose. */
+  routeId?: string
   endpoints: ProviderEndpoints
   authKind: ProviderAuthKind
   headers: Record<string, string>

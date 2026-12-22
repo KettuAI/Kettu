@@ -2180,7 +2180,8 @@ export class AgentHost {
     this.harnessManifest = harnessManifestFile(options.userDataPath, log)
     this.providerLibrary = new ProviderLibrary({
       userDataPath: options.userDataPath,
-      saveSecretKey: (providerId, apiKey) => this.askProviderKey(providerId, apiKey),
+      saveSecretKey: (providerId, apiKey, addresses) =>
+        this.askProviderKey(providerId, apiKey, addresses),
       fetch: net,
       userAgent: options.userAgent,
       canUseDownloadService: () => this.settings.downloadService,
@@ -5100,6 +5101,9 @@ export class AgentHost {
           () => this.agentOptions.moveProvider(fromId, toId),
           () => this.bots.moveProvider(fromId, toId),
           () => this.routines.moveProvider(fromId, toId),
+          () => this.tasks.moveProvider(fromId, toId),
+          // Clients keep a list of recent models themselves.
+          () => this.hub.broadcast({ type: 'providers.changed', moved: { fromId, toId } }),
         ]
         for (const step of steps) {
           try {
@@ -7575,6 +7579,7 @@ export class AgentHost {
     channelSecrets?: unknown,
     providerKeys?: unknown,
     providerKeysPlainText?: unknown,
+    providerKeyAddresses?: unknown,
   ): void {
     if (sealKey !== undefined) this.backupKey = backupKey(sealKey)
     if (providerKeys !== undefined) {
@@ -7586,7 +7591,16 @@ export class AgentHost {
               ),
             )
           : {}
-      this.providerLibrary.setSecretKeys(clean, providerKeysPlainText === true)
+      const addresses =
+        typeof providerKeyAddresses === 'object' && providerKeyAddresses !== null
+          ? Object.fromEntries(
+              Object.entries(providerKeyAddresses).filter(
+                (entry): entry is [string, string[]] =>
+                  Array.isArray(entry[1]) && entry[1].every((each) => typeof each === 'string'),
+              ),
+            )
+          : {}
+      this.providerLibrary.setSecretKeys(clean, providerKeysPlainText === true, addresses)
     } else {
       this.providerLibrary.setSecretKeys({}, false)
     }
@@ -8315,11 +8329,21 @@ export class AgentHost {
   }
 
   /** 将模型服务商 API Key 持久化到主进程或 daemon 的加密密钥库，传 null 时清除。 */
-  private async askProviderKey(providerId: string, value: string | null): Promise<void> {
+  private async askProviderKey(
+    providerId: string,
+    value: string | null,
+    addresses?: readonly string[],
+  ): Promise<void> {
     const callId = this.nextProviderKeyCall++
     const error = await new Promise<string | null>((resolve) => {
       this.providerKeyCalls.set(callId, resolve)
-      this.options.send({ type: 'host:provider-key', callId, providerId, value })
+      this.options.send({
+        type: 'host:provider-key',
+        callId,
+        providerId,
+        value,
+        ...(addresses ? { addresses: [...addresses] } : {}),
+      })
     })
     if (error !== null) throw new HostError('unavailable', error)
   }
@@ -13142,6 +13166,8 @@ export class AgentHost {
       'providers.create': (input) => this.providers.create(input),
       'providers.update': ({ providerId, patch }) => this.providers.update(providerId, patch),
       'providers.setKey': ({ providerId, apiKey }) => this.providers.setKey(providerId, apiKey),
+      'providers.confirmKey': ({ providerId, endpoints }) =>
+        this.providers.confirmKey(providerId, endpoints),
       'providers.clearKey': ({ providerId }) => this.providers.clearKey(providerId),
       'providers.remove': async ({ providerId }) => {
         await this.providers.remove(providerId)

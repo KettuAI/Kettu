@@ -93,7 +93,7 @@ function validateHttpUrl(value: unknown, key: string): string {
   return trimmed
 }
 
-function validateEndpoints(value: unknown, requireAtLeastOne: boolean): ProviderEndpoints {
+export function validateEndpoints(value: unknown, requireAtLeastOne: boolean): ProviderEndpoints {
   const o = fields(value, 'endpoints')
   const out: ProviderEndpoints = {}
   let count = 0
