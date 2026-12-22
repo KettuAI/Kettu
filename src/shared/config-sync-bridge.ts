@@ -246,6 +246,8 @@ export interface HostSyncSnapshot {
 
 /** 主进程下发给 agent-host 执行的同步应用请求。 */
 export interface HostSyncApplyRequest {
+  /** Local model providers to give another id, before anything else in the request is applied. */
+  providerMoves?: Array<{ fromId: string; toId: string }>
   customSkillUpserts?: HostSyncCustomSkillItem[]
   customSkillDeletes?: string[]
   /** 是否在本次调用结束时强制刷新托管技能索引与软链。 */
@@ -296,6 +298,7 @@ export interface HostSyncApplyItemOutcome {
 
 /** Per-category apply outcomes aligned 1:1 with the corresponding `HostSyncApplyRequest` arrays. */
 export interface HostSyncApplyOutcomes {
+  providerMoves?: HostSyncApplyItemOutcome[]
   customSkillUpserts?: HostSyncApplyItemOutcome[]
   customSkillDeletes?: HostSyncApplyItemOutcome[]
   pluginUpserts?: HostSyncApplyItemOutcome[]

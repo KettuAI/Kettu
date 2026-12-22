@@ -8,6 +8,7 @@ import {
   classifyProviderSwitch,
   decodeProviderModelChoice,
   encodeProviderModelChoice,
+  moveProviderRefs,
   resolveProviderRoute,
   routeUpstreamProtocol,
   sameSessionProvider,
@@ -18158,6 +18159,32 @@ export class SessionManager {
         ? ''
         : `,"emptySessionsRemovedAt":${JSON.stringify(data.emptySessionsRemovedAt)}`
     return `{"version":${data.version},"sessions":[${parts.join(',')}]${tail}}`
+  }
+
+  /** Points sessions, their queued prompts and earlier agents at a provider's new id. */
+  moveProvider(fromId: string, toId: string): void {
+    const moved: string[] = []
+    const lives = new Map([...this.live.values()].map((live) => [live.record, live]))
+    for (const record of new Set([...this.records.values(), ...lives.keys()])) {
+      const { provider, earlier, queue, pendingInterSession, config, carry, model } = record
+      const refs = { provider, earlier, queue, pendingInterSession, config, carry, model }
+      const next = moveProviderRefs(refs, fromId, toId)
+      const live = lives.get(record)
+      const waiting = live?.thread.session.queue
+      const nextWaiting = waiting && moveProviderRefs(waiting, fromId, toId)
+      if (next === refs && nextWaiting === waiting) continue
+      for (const [key, value] of Object.entries(next)) {
+        if (value !== undefined) Object.assign(record, { [key]: value })
+      }
+      if (live && nextWaiting) {
+        this.update(live, {
+          provider: record.provider ? { ...record.provider } : null,
+          ...(nextWaiting !== waiting ? { queue: nextWaiting } : {}),
+        })
+      }
+      if (this.records.has(record.id)) moved.push(record.id)
+    }
+    if (moved.length > 0) this.saveIndex(moved)
   }
 
   private saveIndex(dirtyIds?: string | readonly string[], options?: JsonFileSaveOptions): void {

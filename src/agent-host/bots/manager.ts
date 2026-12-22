@@ -237,7 +237,11 @@ import {
   type ModeRank,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
-import { decodeProviderModelChoice, providerEffortOptionId } from '@shared/agent-providers'
+import {
+  decodeProviderModelChoice,
+  moveProviderRefs,
+  providerEffortOptionId,
+} from '@shared/agent-providers'
 import { resolveToolAgentStatus, toHostTargetProject } from '@shared/host-dispatch'
 import type { PortErrorCode } from '@shared/port-rpc'
 import { holdingLimit, modelOptionForValue } from '@shared/plan-limits'
@@ -6578,6 +6582,18 @@ export class BotManager {
     if (syncedRole.snapshot) this.roles.set(created.id, syncedRole.snapshot)
     await this.emitBotChanged(created)
     return { status: 'created' }
+  }
+
+  /** Points Bots and the starts of their chats at a provider's new id. */
+  async moveProvider(fromId: string, toId: string): Promise<void> {
+    await this.load()
+    for (const bot of [...this.bots.values()]) {
+      const next = moveProviderRefs(bot, fromId, toId)
+      if (next === bot) continue
+      this.bots.set(bot.id, next)
+      await this.persistBot(bot.id)
+      await this.emitBotChanged(this.bots.get(bot.id) ?? next)
+    }
   }
 
   /** Safely deletes a Bot removed via remote sync, protecting active single-host Bots owned locally. */

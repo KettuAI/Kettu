@@ -268,13 +268,13 @@ export function mergeCollectionItem<T = unknown>(
     const tombActive = isActiveTombstone(tomb, now)
 
     if (tombActive) {
-      // 若存活侧相对公共祖先并未修改，或墓碑时钟更新且存活侧不是明确的新建/并发改动，则墓碑胜出防止复活
+      // The deletion only wins over the very content it deleted. A live item without a common
+      // ancestor was never part of that deletion, whatever the clocks say.
       const liveUnchangedSinceBase =
         live.checksum !== null &&
         (live.checksum === tomb.baseChecksum || live.checksum === live.baseChecksum)
-      const tombIsNewer = compareLwwClock(tomb, live) > 0
 
-      if (liveUnchangedSinceBase || (tombIsNewer && live.baseChecksum === null)) {
+      if (liveUnchangedSinceBase) {
         return {
           winner: tomb === r ? 'remote' : 'local',
           record: {

@@ -32,6 +32,7 @@ import {
 } from '@shared/config-sync-bridge'
 import type { HostRelayRoute } from '@shared/remote/hosts'
 import { isRelayRoutingMode } from '@shared/remote/relay'
+import { encodeProviderModelChoice, moveProviderRefs } from '@shared/agent-providers'
 import { normalizeMemoryProvidersConfig } from '@shared/plugin-memory'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import type { OwnRelayConfig, SettingsPatch } from '@shared/settings'
@@ -584,6 +585,60 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
   private isBackupOnly(): boolean {
     if (this.deps.isBotPersonasBackupOnly) return this.deps.isBotPersonasBackupOnly()
     return this.botSyncContext?.isBackupOnly() ?? false
+  }
+
+  async moveModelProvider(fromId: string, toId: string): Promise<void> {
+    // With the key store unreadable, the key would stay behind for whichever provider comes next.
+    if (!this.deps.marketKeys || this.deps.marketKeys.isReadOnly()) {
+      throw new Error('market_keys_unavailable')
+    }
+    const result = await this.deps.agentHost?.applyChanges({ providerMoves: [{ fromId, toId }] })
+    const outcome = result?.outcomes?.providerMoves?.[0]
+    if (outcome?.status !== 'applied') {
+      throw new Error(outcome?.reason ?? 'agent_host_unavailable')
+    }
+    this.moveSettingsProvider(fromId, toId)
+    if (await this.moveWorkflowsProvider(fromId, toId)) {
+      await this.deps.agentHost?.applyChanges({ refreshWorkflows: true })
+    }
+  }
+
+  private moveSettingsProvider(fromId: string, toId: string): void {
+    for (const [section, value] of Object.entries(this.deps.settings.get())) {
+      if (!isRecord(value)) continue
+      for (const [key, before] of Object.entries(value)) {
+        const after = moveProviderRefs(before, fromId, toId)
+        if (after === before) continue
+        try {
+          this.deps.settings.update({ [section]: { [key]: after } })
+        } catch (error) {
+          this.deps.log?.warn(
+            `Could not point ${section}.${key} at the moved provider: ${errorMessage(error)}`,
+          )
+        }
+      }
+    }
+  }
+
+  private async moveWorkflowsProvider(fromId: string, toId: string): Promise<boolean> {
+    const from = encodeProviderModelChoice(fromId, '')
+    let moved = false
+    for (const name of await readdir(this.workflowsDir).catch((): string[] => [])) {
+      if (!/\.(?:ya?ml|md)$/.test(name) || !SAFE_NAME_RE.test(name)) continue
+      const file = join(this.workflowsDir, name)
+      try {
+        const content = await readFile(file, 'utf8')
+        if (!content.includes(from)) continue
+        const next = content.replaceAll(from, encodeProviderModelChoice(toId, ''))
+        await writeFileAtomic(file, next, FILE_MODE)
+        moved = true
+      } catch (error) {
+        this.deps.log?.warn(
+          `Could not point workflow "${name}" at the moved provider: ${errorMessage(error)}`,
+        )
+      }
+    }
+    return moved
   }
 
   async readLocalInput(): Promise<LocalSyncInput> {

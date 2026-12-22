@@ -426,6 +426,43 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     expect(redactLogText(`leak ${own}`)).not.toContain(own)
   })
 
+  it('moves a provider with its key to a new id, or leaves both as they were (#9136)', async () => {
+    const secret = 'sk-provider-move-5d6e'
+    const persistedKeys = new Map<string, string>()
+    let failClearing = false
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async (id, key) => {
+        if (key !== null) persistedKeys.set(id, key)
+        else if (failClearing && id === 'openai') throw new Error('keychain unavailable')
+        else persistedKeys.delete(id)
+      },
+    })
+    await library.load()
+    library.setSecretKeys({})
+    await library.create({
+      id: 'openai',
+      name: 'OpenAI',
+      endpoints: { chat: 'https://api.example.com/v1' },
+      apiKey: secret,
+    })
+
+    failClearing = true
+    await expect(library.move('openai', 'openai-moved')).rejects.toThrow('keychain unavailable')
+    expect(library.list().map((p) => p.id)).toEqual(['openai'])
+    expect(library.getSecretKey('openai')).toBe(secret)
+    expect([...persistedKeys]).toEqual([['openai', secret]])
+
+    failClearing = false
+    await library.move('openai', 'openai-moved')
+    expect(library.list().map((p) => p.id)).toEqual(['openai-moved'])
+    expect(library.get('openai-moved')?.endpoints.chat).toBe('https://api.example.com/v1')
+    expect(library.getSecretKey('openai')).toBeNull()
+    expect(library.getSecretKey('openai-moved')).toBe(secret)
+    expect([...persistedKeys]).toEqual([['openai-moved', secret]])
+    expect(redactLogText(`leak ${secret}`)).not.toContain(secret)
+  })
+
   it('retains state on persist or secret-store failure in update(), setKey(), clearKey(), and syncUpsertStructure() (#7123)', async () => {
     const dir = await makeTempDir()
     const oldSecret = 'sk-provider-persist-old-7a1b'
