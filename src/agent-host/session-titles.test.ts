@@ -1,8 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
+import { MAX_SESSION_TITLE_CONSTRAINTS_CHARS } from '@shared/settings'
 import type { ThreadEntry } from '@shared/thread'
 import type { AgentConnection } from './connection'
 import {
+  fillSessionTitleConstraints,
+  localizeSessionTitleInstruction,
   postTurnTitleContext,
+  regenerateSessionTitleInstruction,
+  sessionTitleInstruction,
+  stepTitleInstruction,
   titleConversationContext,
   writeSessionTitleFromContext,
 } from './session-titles'
@@ -224,5 +230,70 @@ describe('session-titles media and post-turn context', () => {
     expect(prompt).toContain('User: [attached Image 1]')
     expect(prompt).toContain('expired OAuth token error')
     expect(removeHidden).toHaveBeenCalledWith('hidden-ctx-1', expect.any(Function))
+  })
+})
+
+/** A clock at a UTC instant on a computer `offsetHours` from UTC, whatever zone the test runs in. */
+function clockAt(utc: string, offsetHours: number): Date {
+  const now = new Date(utc)
+  const local = new Date(now.getTime() + offsetHours * 3_600_000)
+  now.getFullYear = () => local.getUTCFullYear()
+  now.getMonth = () => local.getUTCMonth()
+  now.getDate = () => local.getUTCDate()
+  return now
+}
+
+describe('session title constraint dates', () => {
+  const fill = (constraints: string, now = new Date(2026, 2, 5, 12)) =>
+    fillSessionTitleConstraints(constraints, now)
+
+  it('fills in every part and combination', () => {
+    expect(fill('{{YYYY}} {{MM}} {{DD}}')).toBe('2026 03 05')
+    expect(fill('{{YYYY-MM-DD}} {{YYYYMMDD}} {{MMDD}}')).toBe('2026-03-05 20260305 0305')
+    expect(fill('{{DD.MM.YYYY}} {{YYYY/MM}} {{MM-DD}}')).toBe('05.03.2026 2026/03 03-05')
+    expect(fill('Start with [{{MMDD}}], then {{MMDD}}')).toBe('Start with [0305], then 0305')
+  })
+
+  it('leaves unknown placeholders as typed', () => {
+    const unknown =
+      '{{HH}} {{yyyy}} {{YY}} {{MMMM}} {{YYYY-MM-DD HH}} {{ DD }} {{}} {YYYY} YYYY {{YYYY-}}'
+    expect(fill(unknown)).toBe(unknown)
+    expect(fill('{{branch}} {{DD}}')).toBe('{{branch}} 05')
+  })
+
+  it('uses the last day of a month and of a year', () => {
+    expect(fill('{{YYYYMMDD}}', new Date(2028, 1, 29, 23, 59, 59))).toBe('20280229')
+    expect(fill('{{YYYYMMDD}}', new Date(2028, 2, 1))).toBe('20280301')
+    expect(fill('{{YYYY-MM-DD}}', new Date(2026, 11, 31, 23, 59, 59))).toBe('2026-12-31')
+    expect(fill('{{YYYY-MM-DD}}', new Date(2027, 0, 1))).toBe('2027-01-01')
+  })
+
+  it("uses the computer's own date instead of the UTC one", () => {
+    expect(fill('{{YYYY-MM-DD}}', clockAt('2026-12-31T20:00:00Z', 8))).toBe('2027-01-01')
+    expect(fill('{{YYYY-MM-DD}}', clockAt('2027-01-01T03:00:00Z', -8))).toBe('2026-12-31')
+  })
+
+  it('keeps within the maximum length', () => {
+    const long = '{{MMDD}} '.repeat(200)
+    const filled = fill(long)
+    expect(filled.length).toBeLessThanOrEqual(MAX_SESSION_TITLE_CONSTRAINTS_CHARS)
+    expect(filled.startsWith('0305 0305')).toBe(true)
+  })
+
+  it('fills in the dates when each title instruction is written', () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 31, 23, 59, 59) })
+    try {
+      const write = () => [
+        sessionTitleInstruction('en', 'Start with {{MMDD}}'),
+        localizeSessionTitleInstruction('zh-CN', 'Start with {{MMDD}}'),
+        regenerateSessionTitleInstruction('en', 'Start with {{MMDD}}'),
+        stepTitleInstruction('Build', 'en', 'Start with {{MMDD}}'),
+      ]
+      for (const text of write()) expect(text).toContain('Start with 1231')
+      vi.setSystemTime(new Date(2027, 0, 1))
+      for (const text of write()) expect(text).toContain('Start with 0101')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

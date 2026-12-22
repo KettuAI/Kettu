@@ -25,6 +25,7 @@ import {
   DEFAULT_BROWSER_PROXY,
   DEFAULT_SETTINGS,
   MAX_SESSION_TITLE_CONSTRAINTS_CHARS,
+  SESSION_TITLE_DATE_PLACEHOLDERS,
   NEW_SESSION_LISTS,
   NEW_SESSION_WORKSPACES,
   normalizeNewSessionWorkspace,
@@ -663,6 +664,11 @@ export function SessionTitleConstraintsField({ text, label }: { text: ReactNode;
         className="k-input--full"
         {...inputProps}
       />
+      <p className="k-block-note">
+        {t('general.sessionTitleConstraints.dateHint', {
+          formats: SESSION_TITLE_DATE_PLACEHOLDERS.join(t('harnesses.listSeparator')),
+        })}
+      </p>
     </>
   )
 }
