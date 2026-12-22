@@ -1,5 +1,8 @@
 // @ts-check
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { loadPlugin, loadPluginFromSource } from './testing.mjs'
@@ -343,4 +346,28 @@ test('files of a Bot message reach a channel plugin as handles that end with the
   plain.extensions['sh.kettu'].botChannels[0].capabilities.outboundFiles = false
   const old = loadPluginFromSource({ manifest: plain, source })
   assert.deepEqual(await old.emit('botChannel.reply', event), [null])
+})
+
+test('create.mjs starts a plugin whose own test passes', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'kettu-create-'))
+  try {
+    const plugin = path.join(root, 'my-first')
+    execFileSync(process.execPath, [path.resolve(import.meta.dirname, 'create.mjs'), plugin])
+    assert.equal(
+      JSON.parse(readFileSync(path.join(plugin, 'plugin.json'), 'utf8')).name,
+      'my-first',
+    )
+    mkdirSync(path.join(plugin, 'node_modules', '@kettuai'), { recursive: true })
+    symlinkSync(
+      import.meta.dirname,
+      path.join(plugin, 'node_modules', '@kettuai', 'plugin-api'),
+      'junction',
+    )
+    const env = { ...process.env }
+    // Set for the tests of this run; a run of its own must not report into it.
+    delete env.NODE_TEST_CONTEXT
+    execFileSync(process.execPath, ['--test'], { cwd: plugin, env })
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })

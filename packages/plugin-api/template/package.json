@@ -1,0 +1,13 @@
+{
+  "name": "my-plugin",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc -p jsconfig.json",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "@kettuai/plugin-api": "^1.0.0",
+    "typescript": "^6.0.0"
+  }
+}

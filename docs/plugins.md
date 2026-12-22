@@ -470,7 +470,19 @@ A Tier 2 plugin can supply read-only plan quota cards to **Usage › Plan quota*
 
 ## 11. Local Development and Verification
 
-1. Create a folder with `plugin.json` (and `sh.kettu/main.js` for Tier 2).
-2. Copy [`packages/plugin-api/index.d.ts`](../packages/plugin-api/index.d.ts) and [`files.d.ts`](../packages/plugin-api/files.d.ts) beside it into your project or reference them via `/// <reference path="..." />` for full TypeScript checking of `kettu.call`, `kettu.on`, and manifest shapes.
-3. In Kettu, open **Marketplace > Installed** and add the local plugin folder. Local plugins are marked as **Dev**.
-4. After editing files in the folder, click **Reload** on the plugin's page (which re-reads the manifest/script and resets any crash circuit breaker) and inspect plugin logs in Kettu's logs under `plugin:<pluginId>`.
+### With an agent
+
+Ask an agent in Kettu for the plugin. Its `kettu-plugins` skill has it read this guide first and gives it three tools:
+
+| Tool            | What it does                                                                                                                                                                                                                                                                                                                           |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `create_plugin` | Writes a plugin that already works into a new folder inside the session's: manifest, script, test, `AGENTS.md`, and the types and test harness of this version of Kettu under `node_modules/@kettuai/plugin-api`. In a folder that holds a plugin it only writes the types and harness again                                           |
+| `reload_plugin` | Loads an installed plugin from its folder again, starts its script and returns its state and what it logged. When the folder now asks for more permissions, has a new script or MCP server, or holds a high-risk permission, the user agrees first in the card of `install_extension`, unless the session's mode lets installs through |
+| `check_plugin`  | Returns a plugin's state, what it still needs and its log. For one loaded from a folder, `view` returns what that view shows and `action` runs a Search action                                                                                                                                                                         |
+
+### By hand
+
+1. Start from the template: `node packages/plugin-api/create.mjs my-plugin` in a checkout of this repository, or make a folder with `plugin.json` (and `sh.kettu/main.js` for Tier 2).
+2. For completion and type checks of `kettu.call`, `kettu.on` and the hooks, add [`@kettuai/plugin-api`](../packages/plugin-api) as a development dependency, or copy its `index.d.ts` and `files.d.ts` and name them with `/// <reference path="..." />`.
+3. In Kettu, open **Marketplace > Installed** and add the local plugin folder. Local plugins are marked as **Dev**. `node_modules`, version control and caches in the folder are left out, as they are when it is published; a link anywhere else refuses the folder.
+4. After editing files in the folder, click **Reload** on the plugin's page (which re-reads the manifest/script and resets any crash circuit breaker). The page shows the plugin's recent output, which is also in Kettu's logs under `plugin:<pluginId>`.

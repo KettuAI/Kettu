@@ -42,7 +42,8 @@ import { frontmatter } from './frontmatter'
 import { SKILL_FILE, SKILL_MD_BYTES, importedSkillFields } from './skill-catalog'
 import { commitAt, filesAt, treeAt } from './github-tree'
 import type { KeepArchive } from './skill-copies'
-import { isIgnoredSkillEntry, skillDirs } from './skills'
+import { isIgnoredSkillEntry } from './ignored-entries'
+import { skillDirs } from './skills'
 import {
   DEFAULT_GITHUB_REF,
   archiveTooLarge,

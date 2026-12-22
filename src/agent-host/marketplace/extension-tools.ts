@@ -25,7 +25,6 @@ import {
   permissionRisk,
   pluginState,
   type InstalledKettuPlugin,
-  type PluginPlan,
   type PluginSource,
 } from '@shared/plugins'
 import type { ThemeMarketplaceInstallResult } from '@shared/themes'
@@ -42,6 +41,14 @@ import type {
 import type { Caller } from '../artifacts/tools'
 import type { GateAction, GateDecision } from '../permission-gates'
 import type { AgentApproval, AgentCall } from '../workflow/agent-approval'
+import {
+  AUTHORING_TOOL_NAMES,
+  AUTHORING_TOOLS,
+  AuthoringRefusal,
+  PluginAuthoring,
+  RELOAD_PLUGIN,
+  type PluginAuthoringDeps,
+} from './plugin-authoring'
 import { githubSource } from './tarball'
 
 export const SEARCH_MARKETPLACE = 'search_marketplace'
@@ -54,6 +61,7 @@ export const EXTENSION_TOOL_NAMES: readonly string[] = [
   LIST_EXTENSIONS,
   INSTALL_EXTENSION,
   SWITCH_EXTENSION,
+  ...AUTHORING_TOOL_NAMES,
 ]
 
 export const EXTENSION_ASKING_TOOLS: readonly string[] = [INSTALL_EXTENSION, SWITCH_EXTENSION]
@@ -254,6 +262,7 @@ export const EXTENSION_TOOLS: Tool[] = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   },
+  ...AUTHORING_TOOLS,
 ]
 
 const NAMES = new Set(EXTENSION_TOOL_NAMES)
@@ -269,7 +278,7 @@ export type ExtensionAsk = Pick<ExtensionChangeEntry, 'action' | 'install' | 'it
 export type ExtensionAnswer =
   { decision: 'confirm' } | { decision: 'decline' | 'expired' | 'ended' }
 
-export interface ExtensionToolsDeps {
+export interface ExtensionToolsDeps extends PluginAuthoringDeps {
   /** Queries the Kettu Marketplace community directory (public + user's private listings). */
   searchCommunity(query: { q?: string; kind?: PublishableKind }): Promise<CommunityDirectory>
   /** Reads a single Marketplace listing metadata page without downloading files. */
@@ -281,14 +290,6 @@ export interface ExtensionToolsDeps {
   /** Installed MCP servers (used only for marking `installed` in `search_marketplace`). */
   mcpServers(): readonly MarketServer[]
 
-  /** Installed Kettu plugins. */
-  listPlugins(): Promise<InstalledKettuPlugin[]>
-  /** Pre-inspects a plugin package without writing to disk or running code. */
-  inspectPlugin(source: PluginSource): Promise<PluginPlan>
-  /** Installs a previously inspected plugin plan token. */
-  installPlugin(token: string): Promise<InstalledKettuPlugin>
-  /** Discards a pending plugin plan token (on decline, timeout, or error). */
-  discardPlugin(token: string): void
   /** Removes a plugin (used only by Undo of a newly installed plugin). */
   uninstallPlugin(id: string): Promise<void>
   /** Enables or disables an installed plugin (never applies held updates). */
@@ -571,8 +572,11 @@ function formatThemeInstallError(code: string): string {
 
 export class ExtensionTools {
   private readonly jobs = new Map<string, CardJob[]>()
+  private readonly authoring: PluginAuthoring
 
-  constructor(private readonly deps: ExtensionToolsDeps) {}
+  constructor(private readonly deps: ExtensionToolsDeps) {
+    this.authoring = new PluginAuthoring(deps)
+  }
 
   /** Whether Kettu's shared gate installs or switches extensions without a card in `sessionId`. */
   private passes(sessionId: string): boolean {
@@ -593,13 +597,17 @@ export class ExtensionTools {
         case LIST_EXTENSIONS:
           return await this.list(input)
       }
-      if (!EXTENSION_ASKING_TOOLS.includes(name)) throw new Error(`Unknown tool ${name}`)
+      const authors = AUTHORING_TOOL_NAMES.includes(name)
+      if (!authors && !EXTENSION_ASKING_TOOLS.includes(name)) {
+        throw new Error(`Unknown tool ${name}`)
+      }
       if (this.deps.isBotWork?.(caller.sessionId) && !this.passes(caller.sessionId)) {
         throw new Refusal(
           'Bot work sessions cannot install or change Marketplace extensions. Report this ' +
             "request to the Bot's main conversation so the user can approve it.",
         )
       }
+      if (authors) return await this.authoring.call(caller, name, input)
       const key = `${name}:${stable(input ?? {})}`
       const waiting = this.jobs.get(caller.sessionId)?.find((job) => job.key === key)
       if (waiting) return await this.follow(caller.sessionId, waiting, deadline)
@@ -635,7 +643,9 @@ export class ExtensionTools {
 
       return await this.open(caller.sessionId, key, plan)
     } catch (error) {
-      if (error instanceof Refusal) return failed(error.message)
+      if (error instanceof Refusal || error instanceof AuthoringRefusal) {
+        return failed(error.message)
+      }
       throw error
     }
   }
@@ -1346,7 +1356,9 @@ export class ExtensionTools {
     }
 
     const plan = await this.deps.inspectPlugin(pluginSource)
-    if (plan.replaces !== null) {
+    // A folder is loaded again this way when what it asks for has grown, so the user sees it.
+    const again = plan.replaces !== null && pluginSource.kind === 'local'
+    if (plan.replaces !== null && !again) {
       this.deps.discardPlugin(plan.token)
       throw new Refusal(
         `Nothing was done: plugin "${plan.contents.title}" is already installed (id ${plan.replaces}). ` +
@@ -1490,9 +1502,11 @@ export class ExtensionTools {
             ? ` Required settings still empty: ${needsSetup.join(', ')}. Direct the user to the plugin's page in Marketplace (or open_settings) to fill them in; never pass secrets through chat.`
             : ''
         const text =
-          (asked
-            ? `Installed plugin "${installed.contents.title}" (id ${installed.id}).`
-            : `Installed plugin "${installed.contents.title}" (id ${installed.id}); the user can undo this from the thread.`) +
+          (again
+            ? `Loaded plugin "${installed.contents.title}" (id ${installed.id}) from its folder again. ${RELOAD_PLUGIN} does so without a card while it asks for nothing more.`
+            : asked
+              ? `Installed plugin "${installed.contents.title}" (id ${installed.id}).`
+              : `Installed plugin "${installed.contents.title}" (id ${installed.id}); the user can undo this from the thread.`) +
           workflowNote +
           heldNote +
           setupNote
@@ -1507,13 +1521,16 @@ export class ExtensionTools {
             needsSetup,
           },
           outcome: { kind: 'done', ...(needsSetup.length > 0 ? { needsSetup } : {}) },
-          restore: [
-            {
-              kind: 'uninstall_plugin',
-              pluginId: installed.id,
-              installedAt: installed.updatedAt,
-            },
-          ],
+          // Undo takes away what an install brought; a plugin that was here before stays.
+          restore: again
+            ? []
+            : [
+                {
+                  kind: 'uninstall_plugin',
+                  pluginId: installed.id,
+                  installedAt: installed.updatedAt,
+                },
+              ],
           install: settledPreview,
         }
       },

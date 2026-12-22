@@ -26,6 +26,7 @@ import {
 import { MARKET_ICON_LIMITS } from '@shared/market-publish'
 import { t } from '../i18n'
 import { frontmatter } from '../marketplace/frontmatter'
+import { isIgnoredSkillEntry } from '../marketplace/ignored-entries'
 import { SKILL_FILE, SKILL_MD_BYTES, skillFields } from '../marketplace/skill-catalog'
 import { parseWorkflow, problemText } from '../workflow/format'
 import { ICON_FILES, iconDataUrl, iconType } from './icon'
@@ -409,17 +410,20 @@ export function readPackage(files: readonly PackageFile[], appVersion: string): 
 
 /**
  * A folder's files for a package. A link anywhere in it refuses the folder, so nothing is read
- * from outside it; `.git` is passed over.
+ * from outside it; `.git` is passed over. Of a folder its author works in, the dependencies and
+ * other entries a publish leaves out are passed over too.
  */
 export async function readPackageFolder(
   root: string,
   limits: PackageLimits = PACKAGE_LIMITS,
+  authored = false,
 ): Promise<PackageFile[]> {
   const files: PackageFile[] = []
   let bytes = 0
   const walk = async (dir: string, prefix: string): Promise<void> => {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       if (prefix === '' && entry.name === '.git') continue
+      if (authored && isIgnoredSkillEntry(entry)) continue
       const full = path.join(dir, entry.name)
       const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`
       if (entry.isSymbolicLink()) throw refusal(t('plugins.link', { path: relative }))

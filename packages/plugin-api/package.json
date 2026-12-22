@@ -5,6 +5,9 @@
   "license": "MIT",
   "type": "module",
   "types": "./index.d.ts",
+  "bin": {
+    "create-kettu-plugin": "./create.mjs"
+  },
   "exports": {
     ".": {
       "types": "./index.d.ts"
@@ -22,6 +25,8 @@
     "files.d.ts",
     "testing.mjs",
     "testing.d.ts",
+    "create.mjs",
+    "template",
     "README.md",
     "LICENSE"
   ],

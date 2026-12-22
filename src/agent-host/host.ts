@@ -1802,7 +1802,24 @@ export class AgentHost {
       mcpServers: () => this.settings.marketplace.mcp,
       listPlugins: () => this.plugins.list(),
       inspectPlugin: (source) => this.plugins.inspect(source),
-      installPlugin: (token) => this.plugins.install(token),
+      installPlugin: async (token) => {
+        const plugin = await this.plugins.install(token)
+        await this.pluginScripts.whenReady()
+        // A script stopped for crashing runs again once its folder is loaded again.
+        if (plugin.contents.script) await this.pluginHost.enable(plugin.id)
+        return this.plugins.view(plugin.id)
+      },
+      startPlugin: async (id) => {
+        const script = this.plugins.scripts().find((item) => item.id === id)
+        if (!script) return 'no-script'
+        const trigger = script.activation[0]
+        if (trigger === undefined) return 'no-trigger'
+        await this.pluginHost.activate(id, trigger)
+        return 'started'
+      },
+      pluginLogs: (id) => this.pluginHost.logs(id),
+      pluginView: (id, view, params) => this.pluginViews.data(id, view, params),
+      pluginAction: (id, action) => this.pluginViews.run(id, action),
       discardPlugin: (token) => this.plugins.discard(token),
       uninstallPlugin: (id) => this.plugins.uninstall(id),
       setPluginEnabled: async (id, enabled) => {

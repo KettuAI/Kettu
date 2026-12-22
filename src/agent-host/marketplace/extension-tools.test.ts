@@ -202,6 +202,10 @@ function createHarness(
       plugins.push(installed)
       return installed
     },
+    startPlugin: async () => 'started',
+    pluginLogs: () => [],
+    pluginView: async () => ({ ok: false, error: { code: 'not_found' } }),
+    pluginAction: async () => ({ ok: false, error: { code: 'not_found' } }),
     discardPlugin: (token) => {
       discarded.push(token)
       plans.delete(token)
@@ -1072,6 +1076,28 @@ describe('ExtensionTools: install_extension security matrix', () => {
     expect(h.discarded).toContain('tok-dup')
     expect(h.asked).toHaveLength(0)
     expect(h.recorded).toHaveLength(0)
+  })
+
+  it('asks before it loads a folder again, with nothing to undo', async () => {
+    const h = createHarness({
+      directAccess: true,
+      decision: 'confirm',
+      inspectPlan: (source) => ({
+        token: 'tok-again',
+        source,
+        contents: makeContents(),
+        replaces: 'p111111111111',
+        blocked: null,
+        skipped: [],
+      }),
+    })
+    const res = await h.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'plugin',
+      source: '/plugins/demo',
+    })
+    expect(res.isError).toBeFalsy()
+    expect(h.asked).toHaveLength(1)
+    expect(h.asked[0]?.settled?.restore ?? []).toEqual([])
   })
 })
 
