@@ -94,6 +94,8 @@ interface SessionState {
   mode: ZCodeMode
   activeTurn: AbortController | null
   activeMapper: ZCodeTurnMapper | null
+  /** The `collect()` runs in flight, each removed as it ends. */
+  readonly collects: Set<AbortController>
   hidden: boolean
   /** True once `deleteSession` or `removeHidden` ran so an in-flight turn never re-persists it. */
   deleted: boolean
@@ -343,7 +345,7 @@ export class ZCodeConnection implements AgentConnection {
     if (this._isClosed) return
     this._isClosed = true
     for (const session of this.sessions.values()) {
-      session.activeTurn?.abort()
+      this.abortRuns(session)
       session.activeTurn = null
       session.activeMapper = null
       void this.teardownSessionResources(session)
@@ -351,6 +353,12 @@ export class ZCodeConnection implements AgentConnection {
     this.sessions.clear()
     this.targets.clear()
     this.resolveClosed()
+  }
+
+  /** Stops every process that runs for the session: its turn's and its `collect()` runs'. */
+  private abortRuns(session: SessionState): void {
+    session.activeTurn?.abort()
+    for (const collect of session.collects) collect.abort()
   }
 
   private get supportsMcp(): boolean {
@@ -697,6 +705,7 @@ export class ZCodeConnection implements AgentConnection {
       mode,
       activeTurn: null,
       activeMapper: null,
+      collects: new Set(),
       hidden: options?.hidden !== undefined,
       deleted: false,
       provider: null,
@@ -756,6 +765,7 @@ export class ZCodeConnection implements AgentConnection {
       mode,
       activeTurn: null,
       activeMapper: null,
+      collects: new Set(),
       hidden: options?.hidden !== undefined,
       deleted: false,
       provider: null,
@@ -811,7 +821,7 @@ export class ZCodeConnection implements AgentConnection {
   async closeSession(sessionId: string): Promise<void> {
     const session = this.sessions.get(sessionId)
     if (session) {
-      session.activeTurn?.abort()
+      this.abortRuns(session)
       session.activeTurn = null
       session.activeMapper = null
       this.sessions.delete(sessionId)
@@ -1162,10 +1172,15 @@ export class ZCodeConnection implements AgentConnection {
     if (!session) return []
     const blocks: readonly PromptBlock[] =
       typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt
-    const materialized = await materializePrompt(blocks)
+    const abort = new AbortController()
+    session.collects.add(abort)
+    let materialized: Awaited<ReturnType<typeof materializePrompt>> | null = null
     try {
+      materialized = await materializePrompt(blocks)
       if (!materialized.text) return []
       const { command, baseArgs } = await this.resolveProgram()
+      this.assertOpen()
+      if (abort.signal.aborted) return []
       const env = this.launchEnv(session)
       const args = [
         ...baseArgs,
@@ -1196,7 +1211,7 @@ export class ZCodeConnection implements AgentConnection {
           args,
           cwd: session.cwd,
           env,
-          signal: childAbort.signal,
+          signal: AbortSignal.any([abort.signal, childAbort.signal]),
         })
 
         const resolveOnce = (): void => {
@@ -1258,7 +1273,8 @@ export class ZCodeConnection implements AgentConnection {
           if (settled) return
           stdout += stdoutDecoder.end()
           stderr += stderrDecoder.end()
-          if (code === 0) {
+          // What a stopped child printed last says nothing of the sign-in or the model API.
+          if (code === 0 || abort.signal.aborted) {
             resolveOnce()
             return
           }
@@ -1278,6 +1294,9 @@ export class ZCodeConnection implements AgentConnection {
           failOnce(new AgentRequestError('agent_error', formatZCodeError(detail)))
         })
       })
+      // The session may be gone, or open again as another one, whose mapping this must not write.
+      this.assertOpen()
+      if (abort.signal.aborted || this.sessions.get(sessionId) !== session) return []
       let parsed: { response?: unknown; sessionId?: unknown }
       try {
         parsed = JSON.parse(stdout.trim()) as { response?: unknown; sessionId?: unknown }
@@ -1296,8 +1315,12 @@ export class ZCodeConnection implements AgentConnection {
       return typeof parsed.response === 'string' && parsed.response.trim()
         ? [parsed.response.trim()]
         : []
+    } catch (error) {
+      if (abort.signal.aborted && !this._isClosed) return []
+      throw error
     } finally {
-      await materialized.cleanup()
+      session.collects.delete(abort)
+      await materialized?.cleanup()
     }
   }
 
@@ -1306,7 +1329,8 @@ export class ZCodeConnection implements AgentConnection {
   }
 
   async cancel(sessionId: string): Promise<void> {
-    this.sessions.get(sessionId)?.activeTurn?.abort()
+    const session = this.sessions.get(sessionId)
+    if (session) this.abortRuns(session)
   }
 
   async setMode(sessionId: string, modeId: string): Promise<void> {
