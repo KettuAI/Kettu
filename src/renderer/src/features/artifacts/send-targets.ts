@@ -14,8 +14,18 @@ import {
   readDraft,
   writeDraft,
 } from '@renderer/features/session/composer/drafts'
-import { host } from '@renderer/lib/host'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { newSessionPaneDraft } from '@renderer/features/split/new-session-project'
+import { botKey, host } from '@renderer/lib/host'
+import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { useArtifactsStore } from '@renderer/stores/artifacts'
+import { useBotsStore } from '@renderer/stores/bots'
+import {
+  activeProjects,
+  findProjectForPath,
+  projectOwnsPath,
+  useProjectsStore,
+} from '@renderer/stores/projects'
+import { isScratchFolder, useSessionsStore } from '@renderer/stores/sessions'
 import { openNewSession } from '@renderer/stores/view'
 import type { Presence } from './use-artifact'
 
@@ -67,6 +77,57 @@ export function useSendTargets(input: {
   return useMemo(() => ({ sessions, writing, beside }), [sessions, writing, beside])
 }
 
+/** The Bot whose own space the folder is, `bots/<id>/workspace` in its host's data; null for none. */
+function botOfFolder(folder: string): string | null {
+  const id = /[\\/]bots[\\/]([^\\/]+)[\\/]workspace$/.exec(hostPath(folder))?.[1]
+  if (!id) return null
+  const key = botKey(hostOfPath(folder), id)
+  return key in useBotsStore.getState().byId ? key : null
+}
+
+function isNoProjectFolder(folder: string): boolean {
+  return (
+    !!useArtifactsStore.getState().list?.some((a) => a.scratch && a.project === folder) ||
+    isScratchFolder(useSessionsStore.getState().byId, folder)
+  )
+}
+
+/**
+ * Opens New session where `folder` belongs, with `text` added to the draft it shows: in its Bot,
+ * with No project in that scratch folder, or in its project, which is listed again when it was
+ * archived or removed. A session only reaches the artifacts of its own folder.
+ */
+async function draftInNewSession(folder: string, text: string): Promise<void> {
+  const botId = botOfFolder(folder)
+  let draftKey: string
+  let open: () => void
+  if (botId) {
+    draftKey = newSessionDraftId({ botId })
+    open = () => openNewSession(null, null, false, undefined, { botId })
+  } else if (isNoProjectFolder(folder)) {
+    const hostId = hostOfPath(folder)
+    draftKey = newSessionDraftId({ noProject: true, hostId, scratchFolder: folder })
+    open = () => openNewSession(null, null, true, hostId, { scratchFolder: folder })
+  } else {
+    let path = folder
+    if (!findProjectForPath(activeProjects(useProjectsStore.getState().projects), folder)) {
+      const project = await useProjectsStore.getState().add(folder)
+      if (!projectOwnsPath(project, folder)) path = project.path
+    }
+    draftKey = newSessionPaneDraft(
+      { kind: 'new', agentId: null, projectPath: path, noProject: false },
+      null,
+      useProjectsStore.getState().projects,
+    )
+    open = () => openNewSession(path, null)
+  }
+  const draft = readDraft(draftKey)
+  writeDraft(draftKey, draft.trim() ? `${draft}\n\n${text}` : text)
+  flushDraft(draftKey)
+  open()
+  emitAppEvent({ kind: 'draft-written', draft: draftKey })
+}
+
 /** Sends a message to a session, or drafts it in New session when the target is a new one. */
 export async function sendToSession(
   project: string,
@@ -76,12 +137,7 @@ export async function sendToSession(
   options?: { requestId?: string },
 ): Promise<'sent' | 'drafted'> {
   if (target === NEW_SESSION) {
-    const draftKey = newSessionDraftId({ projectPath: project })
-    const draft = readDraft(draftKey)
-    writeDraft(draftKey, draft.trim() ? `${draft}\n\n${text}` : text)
-    flushDraft(draftKey)
-    openNewSession(project, null)
-    emitAppEvent({ kind: 'draft-written', draft: draftKey })
+    await draftInNewSession(project, text)
     return 'drafted'
   }
   await host('sessions.queue', {

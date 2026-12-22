@@ -126,6 +126,7 @@ export function resolveComposerTarget(
       pane?.view.kind === 'new'
         ? pane.view.noProject || parentScratch
         : isNewSessionNoProjectPanel(panel)
+    const scratchFolder = pane?.view.kind === 'new' ? pane.view.scratchFolder : undefined
     const hostId = newSessionPanelHost(panel)
     return snapshot.hostAway
       ? null
@@ -133,6 +134,7 @@ export function resolveComposerTarget(
           draft: newSessionDraftId({
             projectPath: newSessionPanelPath(panel),
             noProject,
+            scratchFolder,
             hostId,
             parentId,
           }),
@@ -200,6 +202,11 @@ export function useComposerTarget(panel: string): ComposerTarget | null {
     const view = findPane(s.layout, paneId)?.view
     return view?.kind === 'new' ? view.noProject : false
   })
+  const newPaneScratchFolder = useViewStore((s) => {
+    if (!isNew || !paneId) return undefined
+    const view = findPane(s.layout, paneId)?.view
+    return view?.kind === 'new' ? view.scratchFolder : undefined
+  })
   const parentScratch = useSessionsStore((s) =>
     newPaneParentId ? !!s.byId[newPaneParentId]?.scratch : false,
   )
@@ -224,6 +231,7 @@ export function useComposerTarget(panel: string): ComposerTarget | null {
             draft: newSessionDraftId({
               projectPath: newPath,
               noProject: newPaneNoProject || parentScratch,
+              scratchFolder: newPaneScratchFolder,
               hostId,
               parentId: newPaneParentId,
             }),
@@ -245,6 +253,7 @@ export function useComposerTarget(panel: string): ComposerTarget | null {
     isNew,
     newPath,
     newPaneNoProject,
+    newPaneScratchFolder,
     parentScratch,
     hostId,
     newPaneParentId,
