@@ -186,8 +186,9 @@ export interface ConnectionHooks {
   /**
    * Called when a shared agent process is confirmed unresponsive (for example, a liveness probe
    * timed out while a control-plane RPC stayed wedged) and should be terminated and replaced.
+   * Returns whether that was done; a report nothing acted on is made again.
    */
-  unresponsive?(reason: string): void
+  unresponsive?(reason: string): boolean
   log(level: 'info' | 'warn' | 'error', message: string, data?: Record<string, unknown>): void
 }
 

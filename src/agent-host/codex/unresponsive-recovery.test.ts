@@ -7,7 +7,7 @@ import type { AgentAccount } from '@shared/agent-host'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import type { ExitInfo, SpawnedAgent } from '../agent-process'
-import { AgentManager, type AgentSessionHooks } from '../agents'
+import { AGENT_TIMINGS, AgentManager, type AgentSessionHooks } from '../agents'
 import { CODEX } from '../agents/codex'
 import type { Detection } from '../catalog'
 import type { AgentConnection, AgentInit, ConnectionHooks } from '../connection'
@@ -69,7 +69,10 @@ function connectionHooks() {
     traffic: () => {},
     account: (account) => accounts.push(account),
     ignored: () => {},
-    unresponsive: (reason) => unresponsive.push(reason),
+    unresponsive: (reason) => {
+      unresponsive.push(reason)
+      return true
+    },
     log: (_level, message) => logs.push(message),
   }
   return { hooks, accounts, logs, unresponsive }
@@ -186,6 +189,32 @@ describe('CodexConnection liveness probing on stalled control-plane RPCs', () =>
     await expect(opening).rejects.toThrow(/closed/i)
   })
 
+  it('reports again after a report nothing acted on', async () => {
+    const server = new FakeAppServer()
+    const h = connectionHooks()
+    const answers = [false, true]
+    const reports: string[] = []
+    h.hooks.unresponsive = (reason) => {
+      reports.push(reason)
+      return answers.shift() ?? true
+    }
+    const connection = new CodexConnection(server.transport, h.hooks, null, {
+      rpcStallProbeMs: 10,
+      livenessTimeoutMs: 10,
+    })
+    server.on('account/read', () => new Promise(() => {}))
+    await connection.initialize('1.0.0')
+    const reading = connection.readAuthStatus()
+
+    await vi.waitFor(() => expect(reports).toHaveLength(2))
+    // The second one was acted on, so it is the last.
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(reports).toHaveLength(2)
+
+    connection.close()
+    await reading
+  })
+
   it('treats an RpcError answer to account/read as alive and deduplicates concurrent probes', async () => {
     const server = new FakeAppServer()
     const h = connectionHooks()
@@ -219,7 +248,9 @@ describe('CodexConnection liveness probing on stalled control-plane RPCs', () =>
 })
 
 describe('AgentManager Codex unresponsive and fatal panic recovery', () => {
-  async function createCodexManagerHarness() {
+  async function createCodexManagerHarness(
+    options: { readAccount?: (launch: number) => Promise<void>; probes?: boolean } = {},
+  ) {
     const root = await tempFolder('kettu-agents-codex-recovery-')
     const program = path.join(root, process.platform === 'win32' ? 'codex.cmd' : 'codex')
     await writeFile(program, '')
@@ -341,11 +372,11 @@ describe('AgentManager Codex unresponsive and fatal panic recovery', () => {
                   prompt: { image: true, audio: false, embeddedContext: true },
                 },
               }),
-              readAuthStatus: async () => {},
+              readAuthStatus: () => options.readAccount?.(rec.id) ?? Promise.resolve(),
               newSession: async () => ({ sessionId: `thr-${rec.id}`, config: [] }),
               closeSession: async () => {},
               removeHidden: async () => {},
-              probeLiveness: async () => rec.probeAlive,
+              ...(options.probes === false ? {} : { probeLiveness: async () => rec.probeAlive }),
               close: () => {
                 rec.closed = true
               },
@@ -381,6 +412,138 @@ describe('AgentManager Codex unresponsive and fatal panic recovery', () => {
 
     return { agents, launches, exited, setLiveCount: (n: number) => (liveCount = n) }
   }
+
+  /** A start whose account read, on the first launch, is answered only by `answer`. */
+  async function startReadingAccount(options: { probes?: boolean } = {}) {
+    let answer!: () => void
+    let reading!: () => void
+    const answered = new Promise<void>((resolve) => (answer = resolve))
+    const isReading = new Promise<void>((resolve) => (reading = resolve))
+    const harness = await createCodexManagerHarness({
+      ...options,
+      readAccount: (launch) => {
+        if (launch > 1) return Promise.resolve()
+        reading()
+        return answered
+      },
+    })
+    harness.setLiveCount(0)
+    await harness.agents.detectAll()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let settled = false
+    const start = harness.agents.ensureReady('codex')
+    const outcome = start
+      .then(
+        () => null,
+        (error: Error) => error.message,
+      )
+      .finally(() => (settled = true))
+    await isReading
+    return { ...harness, answer, outcome, settled: () => settled }
+  }
+
+  async function expectFreshStart(harness: Awaited<ReturnType<typeof startReadingAccount>>) {
+    const { agents, launches } = harness
+    expect(launches).toHaveLength(1)
+    expect(launches[0]!.stopped).toBe(true)
+    expect(launches[0]!.closed).toBe(true)
+    await agents.retry('codex')
+    const runtime = await agents.ensureReady('codex')
+    expect(launches).toHaveLength(2)
+    expect(launches[1]!.stopped).toBe(false)
+    expect(runtime.connection.isClosed).toBe(false)
+  }
+
+  it.each([{ probes: true }, { probes: false }])(
+    'ends an agent that never answers the account read of its start (probe: $probes)',
+    async (options) => {
+      const harness = await startReadingAccount(options)
+      try {
+        harness.launches[0]!.probeAlive = false
+        await vi.advanceTimersByTimeAsync(AGENT_TIMINGS.accountReadMs - 1)
+        expect(harness.settled()).toBe(false)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(await harness.outcome).toContain('did not answer while its account was read')
+        await expectFreshStart(harness)
+      } finally {
+        vi.useRealTimers()
+        await harness.agents.stopAll()
+      }
+    },
+  )
+
+  it('fails the start at once on a fatal panic while the account is read', async () => {
+    const harness = await startReadingAccount()
+    try {
+      harness.launches[0]!.emitStderr(
+        'unexpected error when polling the I/O driver: Os { code: 1450 }\n',
+      )
+      expect(await harness.outcome).toContain('Tokio I/O driver panicked')
+      await expectFreshStart(harness)
+    } finally {
+      vi.useRealTimers()
+      await harness.agents.stopAll()
+    }
+  })
+
+  it('acts on an unresponsive report made during the start', async () => {
+    const harness = await startReadingAccount()
+    try {
+      const { hooks } = harness.launches[0]!
+      expect(hooks!.unresponsive!('no answer to the probe')).toBe(true)
+      expect(await harness.outcome).toContain('no answer to the probe')
+      expect(hooks!.unresponsive!('late')).toBe(false)
+      await expectFreshStart(harness)
+    } finally {
+      vi.useRealTimers()
+      await harness.agents.stopAll()
+    }
+  })
+
+  it('tells the sessions that took the agent before its start failed', async () => {
+    const harness = await startReadingAccount()
+    try {
+      await harness.agents.ensureReady('codex')
+      harness.setLiveCount(1)
+      harness.launches[0]!.hooks!.unresponsive!('no answer to the probe')
+      await harness.outcome
+      expect(harness.exited).toHaveLength(1)
+      expect(harness.exited[0]!.info.error).toContain('no answer to the probe')
+    } finally {
+      vi.useRealTimers()
+      await harness.agents.stopAll()
+    }
+  })
+
+  it('keeps a slow agent whose probe is answered, and starts without waiting on', async () => {
+    const harness = await startReadingAccount()
+    try {
+      await vi.advanceTimersByTimeAsync(AGENT_TIMINGS.accountReadMs)
+      expect(await harness.outcome).toBeNull()
+      harness.answer()
+      expect(harness.launches[0]!.stopped).toBe(false)
+      await harness.agents.ensureReady('codex')
+      expect(harness.launches).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+      await harness.agents.stopAll()
+    }
+  })
+
+  it('waits on for a slow agent without a probe that still sends messages', async () => {
+    const harness = await startReadingAccount({ probes: false })
+    try {
+      harness.launches[0]!.hooks!.traffic('in', { method: 'still/here' })
+      await vi.advanceTimersByTimeAsync(AGENT_TIMINGS.accountReadMs + 5_000)
+      expect(harness.settled()).toBe(false)
+      harness.answer()
+      expect(await harness.outcome).toBeNull()
+      expect(harness.launches[0]!.stopped).toBe(false)
+    } finally {
+      vi.useRealTimers()
+      await harness.agents.stopAll()
+    }
+  })
 
   it('immediately terminates a panicked codex app-server even with busy sessions and respawns cleanly', async () => {
     const { agents, launches, exited } = await createCodexManagerHarness()
