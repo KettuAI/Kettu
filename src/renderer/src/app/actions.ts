@@ -90,6 +90,7 @@ import {
 import {
   draftSessionMentions,
   hydrateDraftSessionMentions,
+  noteSessionMentionDeleted,
   restoreDraftSessionMentions,
   restoreEditableSessionMentions,
   setDraftSessionMentions,
@@ -1651,6 +1652,7 @@ function cleanupArchivedSession(sessionId: string): void {
 
 /** Releases all renderer caches, drafts, attachments, and split panes for a deleted/removed session. */
 function cleanupDeletedSession(sessionId: string): void {
+  noteSessionMentionDeleted(sessionId)
   forgetSession(sessionId)
   clearSideChatSession(sessionId)
   clearFileReviewsSession(sessionId)
