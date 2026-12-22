@@ -610,6 +610,8 @@ export type LimitsReason =
   | 'not-yet-supported'
   // Signed in with an API key or a cloud project, whose use the provider's console shows.
   | 'console-managed'
+  // The vendor refuses the account because it does not serve its region.
+  | 'region-unavailable'
 
 /** Why a harness cannot run on a model API of the user's own, for the line on its page. */
 export type ModelApiReason =
