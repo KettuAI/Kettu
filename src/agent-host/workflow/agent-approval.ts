@@ -6,7 +6,8 @@
 import type { ApprovedWorkflowNotice } from '@shared/thread'
 import type { AgentId } from '@shared/thread'
 import type { WorkflowEntry, WorkflowProblem } from '@shared/workflow'
-import type { WorkflowLibrary } from './library'
+import { HostError } from '../errors'
+import { unusableText, type WorkflowLibrary } from './library'
 
 export interface AgentApprovalDeps {
   library: Pick<WorkflowLibrary, 'list' | 'approve' | 'create'>
@@ -20,10 +21,17 @@ export interface AgentCall {
   direct: boolean
 }
 
+export interface AgentApproval {
+  approved: ApprovedWorkflowNotice[]
+  /** Why each workflow with problems was left as it was, for the agent to read. */
+  held: string[]
+}
+
 /**
  * Approves the version waiting in each workflow `brought` picks, or the workflow itself when it
  * was never approved, if Kettu's gate let the call approve workflows; otherwise nothing is approved.
- * A workflow that does not read or has problems is left for the user. `version` names the version
+ * A workflow that does not read or has problems is left for the user, beside the version approved
+ * before when there is one, and `held` says why. `version` names the version
  * in the thread when the library does not know it, such as a plugin's; `saved` marks one the call
  * saved, which the thread's Undo removes from the library again.
  */
@@ -32,18 +40,28 @@ export async function approveForAgent(
   call: AgentCall,
   brought: (entry: WorkflowEntry) => boolean,
   how: { version?: string | null; saved?: boolean } = {},
-): Promise<ApprovedWorkflowNotice[]> {
-  if (!call.direct) return []
+): Promise<AgentApproval> {
   const approved: ApprovedWorkflowNotice[] = []
+  const held: string[] = []
+  if (!call.direct) return { approved, held }
   for (const entry of await deps.library.list()) {
     if (!brought(entry)) continue
-    const hash =
-      entry.pending?.hash ??
-      (entry.approval !== 'approved' && entry.workflow && entry.problems.length === 0
-        ? entry.hash
-        : null)
-    if (!hash) continue
-    const done = await deps.library.approve(entry.id, hash)
+    if (!entry.pending) {
+      if (entry.approval === 'approved') continue
+      if (!entry.workflow || entry.problems.length > 0) {
+        held.push(unusableText(entry.name, entry.problems))
+        continue
+      }
+    }
+    let done: WorkflowEntry
+    try {
+      done = await deps.library.approve(entry.id, entry.pending?.hash ?? entry.hash)
+    } catch (error) {
+      // The library refuses a waiting version with problems; the other workflows still go on.
+      if (!(error instanceof HostError) || error.code !== 'invalid_params') throw error
+      held.push(error.message)
+      continue
+    }
     const notice: ApprovedWorkflowNotice = {
       id: done.id,
       name: done.name,
@@ -57,7 +75,7 @@ export async function approveForAgent(
     deps.record(call.sessionId, notice)
     approved.push(notice)
   }
-  return approved
+  return { approved, held }
 }
 
 /**
@@ -75,8 +93,8 @@ export async function saveForAgent(
   if (!call.direct) return null
   const created = await deps.library.create(text, { sessionId: call.sessionId, agentId })
   if (!('id' in created)) return created
-  const [approved] = await approveForAgent(deps, call, (entry) => entry.id === created.id, {
+  const { approved } = await approveForAgent(deps, call, (entry) => entry.id === created.id, {
     saved: true,
   })
-  return approved ?? { problems: created.problems }
+  return approved[0] ?? { problems: created.problems }
 }

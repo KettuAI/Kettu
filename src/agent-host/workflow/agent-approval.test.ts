@@ -23,6 +23,11 @@ steps:
         end: done
 `
 
+const NEEDS_TOOL = FLOW('Look it up.').replace(
+  '    outcomes:',
+  '    tools:\n      mcp: [missing-server]\n    outcomes:',
+)
+
 const ORIGIN = { kind: 'plugin', pluginId: 'p0123456789ab', name: 'flow', plugin: 'P' } as const
 
 async function setUp() {
@@ -49,7 +54,7 @@ describe('workflows an agent brought in', () => {
     const { library, deps, recorded } = await setUp()
     const id = await library.installPlugin(FLOW('Do the work.'), ORIGIN)
 
-    const first = await approveForAgent(
+    const { approved: first } = await approveForAgent(
       deps,
       { sessionId: 's1', direct: true },
       (e) => e.id === id,
@@ -79,7 +84,7 @@ describe('workflows an agent brought in', () => {
 
     expect(
       await approveForAgent(deps, { sessionId: 's1', direct: false }, (e) => e.id === id),
-    ).toEqual([])
+    ).toEqual({ approved: [], held: [] })
     await expect(library.resolve(id)).rejects.toMatchObject({ code: 'restricted' })
 
     await library.approve(id, (await library.read(id)).entry.hash)
@@ -89,6 +94,32 @@ describe('workflows an agent brought in', () => {
     expect((await library.resolve(id)).workflow.steps[0]!.prompt).toBe('Do the work.')
     expect((await library.read(id)).entry.pending).not.toBeNull()
     expect(recorded).toEqual([])
+  })
+
+  it.each([
+    ['has problems', FLOW('Push to main.').replace('end: done', 'end: nowhere'), 'steps[0]'],
+    ['names a missing tool', NEEDS_TOOL, 'missing-server'],
+    ['does not parse', 'steps: [', 'cannot be used'],
+  ])('keeps a waiting version that %s waiting, and says why', async (_what, text, why) => {
+    const { library, deps, recorded } = await setUp()
+    const id = await library.installPlugin(FLOW('Do the work.'), ORIGIN)
+    const other = await library.installPlugin(FLOW('Other work.'), { ...ORIGIN, name: 'other' })
+    const before = (await library.read(id)).entry
+    await library.approve(id, before.hash)
+    await library.installPlugin(text, ORIGIN)
+    const waiting = (await library.read(id)).entry.pending!
+
+    const { approved, held } = await approveForAgent(
+      deps,
+      { sessionId: 's1', direct: true },
+      (e) => e.id === id || e.id === other,
+    )
+
+    expect(approved.map((notice) => notice.id)).toEqual([other])
+    expect(recorded.map((line) => line.approved.id)).toEqual([other])
+    expect(held).toEqual([expect.stringContaining(why)])
+    expect((await library.resolve(id)).hash).toBe(before.hash)
+    expect((await library.read(id)).entry.pending).toEqual(waiting)
   })
 
   it('approves only the workflows the call brought in', async () => {
