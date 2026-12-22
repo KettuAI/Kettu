@@ -177,3 +177,14 @@ it('names the file that keeps it from starting, and starts once that can be put 
   await start(again)
   expect(await readFile(file, 'utf8')).toBe('as it was')
 })
+
+it('starts with an empty list when the one of earlier changes is damaged', async () => {
+  const dir = await tempFolder('kettu-damaged-')
+  const state = path.join(dir, 'state')
+  await mkdir(state, { recursive: true })
+  await writeFile(path.join(state, 'project-moves.json'), '')
+  const { window } = await start({ userDataPath: dir })
+  expect((await window.request('projects.noProject', undefined)).folderMoves ?? []).toEqual([])
+  const names = await readdir(state)
+  expect(names.filter((name) => name.startsWith('project-moves.json.corrupt-'))).toHaveLength(1)
+})

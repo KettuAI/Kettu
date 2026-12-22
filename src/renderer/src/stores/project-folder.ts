@@ -5,7 +5,8 @@ import type {
   ProjectFolderChangeResult,
   ProjectFolderCheck,
 } from '@shared/project-move'
-import { errorMessage, hostAt, hostDownReason } from '@renderer/lib/host'
+import { errorMessage, hostAt } from '@renderer/lib/host'
+import { hostDownReason } from '@renderer/lib/host-folder-change'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { readJson, removeKey, writeJson } from '@renderer/lib/storage'
 import { askHostPath } from '@renderer/web/host-path-request'

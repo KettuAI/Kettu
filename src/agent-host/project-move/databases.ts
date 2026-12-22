@@ -1,9 +1,15 @@
 // The parts of Kettu's databases stored by a project's path. What was said in a thread stays as it
 // is; only the records that say where a session, task, artifact or cost belongs move.
+//
+// A database can have many gigabytes and the rows that move a few megabytes, so they are changed in
+// place. Each database notes the change in the same transaction that makes it. SQLite cannot commit
+// two databases in WAL mode as one, attached or not, so a process that dies between them leaves one
+// changed; the note says which, and the change goes on with the other.
 
-import { rm, stat } from 'node:fs/promises'
+import { existsSync, statSync } from 'node:fs'
+import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { transaction } from '../sqlite'
+import { FileError, Interrupted, StuckError } from './journal'
 import { moveJson, movePath, type PathMove } from './rule'
 
 /** Columns that hold a project's path, by database and table. */
@@ -19,6 +25,9 @@ const PATHS: Record<string, readonly (readonly [table: string, column: string])[
   ],
 }
 
+/** Keyed by the path, so its rows are merged instead of updated. */
+const BUCKETS = ['buckets', 'project'] as const
+
 /** Columns that hold a record as JSON with paths in it, with the table's key. */
 const RECORDS: Record<string, readonly (readonly [table: string, key: string, column: string])[]> =
   {
@@ -28,7 +37,29 @@ const RECORDS: Record<string, readonly (readonly [table: string, key: string, co
     ],
   }
 
-export const DATABASES = Object.keys(PATHS)
+const DATABASES = Object.keys(PATHS)
+
+/** The changes made to this database. Versions that do not know the table never look at it. */
+const MADE = 'project_moves'
+
+/** Longer than another program's short write; a database that stays in use fails the change. */
+const BUSY_MS = 5000
+
+/** A changed row may touch its own page, one it grows into, and two of its indexes. */
+const PAGES_PER_ROW = 4
+
+export interface DatabaseOptions {
+  /** Called before each step that touches a database; the tests fail there. */
+  step?(name: string): void
+  /** How long to wait for a database another connection writes to. */
+  busyMs?: number
+}
+
+/** The databases of the state folder that are there, in the order they are changed. */
+const databasesIn = (state: string): { name: string; file: string }[] =>
+  DATABASES.map((name) => ({ name, file: path.join(state, name) })).filter(({ file }) =>
+    existsSync(file),
+  )
 
 function columnsOf(db: DatabaseSync, table: string): string[] {
   return db
@@ -76,33 +107,124 @@ function moveBuckets(db: DatabaseSync, move: PathMove): void {
   }
 }
 
-/** Moves the paths in the database at `file`, a copy named `name` in the state folder. */
-export function moveDatabase(file: string, name: string, move: PathMove): void {
-  const db = new DatabaseSync(file)
+/** Moves the paths in the database `name`, inside the caller's transaction. */
+function moveRows(db: DatabaseSync, name: string, move: PathMove): void {
+  for (const [table, column] of PATHS[name] ?? []) {
+    const update = movesIn(db, table, column, move)
+    if (update.length === 0) continue
+    const set = db.prepare(`UPDATE ${table} SET ${column} = ? WHERE ${column} = ?`)
+    for (const { from, to } of update) set.run(to, from)
+  }
+  for (const [table, key, column] of RECORDS[name] ?? []) {
+    if (!columnsOf(db, table).includes(column)) continue
+    // One record at a time, since all of them together may take a lot of memory.
+    const keys: string[] = []
+    for (const row of db
+      .prepare(`SELECT ${key} AS key, ${column} AS json FROM ${table}`)
+      .iterate()) {
+      const value = parsed(row.json)
+      if (moveJson(value, move) !== value) keys.push(String(row.key))
+    }
+    const get = db.prepare(`SELECT ${column} AS json FROM ${table} WHERE ${key} = ?`)
+    const set = db.prepare(`UPDATE ${table} SET ${column} = ? WHERE ${key} = ?`)
+    for (const id of keys) {
+      set.run(JSON.stringify(moveJson(parsed(get.get(id)?.json), move)), id)
+    }
+  }
+  if (name === 'usage.db') moveBuckets(db, move)
+}
+
+function isMade(db: DatabaseSync, id: string): boolean {
+  if (columnsOf(db, MADE).length === 0) return false
+  return db.prepare(`SELECT 1 FROM ${MADE} WHERE id = ?`).get(id) !== undefined
+}
+
+function close(db: DatabaseSync): void {
   try {
-    transaction(db, () => {
-      for (const [table, column] of PATHS[name] ?? []) {
-        const update = movesIn(db, table, column, move)
-        if (update.length === 0) continue
-        const set = db.prepare(`UPDATE ${table} SET ${column} = ? WHERE ${column} = ?`)
-        for (const { from, to } of update) set.run(to, from)
-      }
-      for (const [table, key, column] of RECORDS[name] ?? []) {
-        if (!columnsOf(db, table).includes(column)) continue
-        const set = db.prepare(`UPDATE ${table} SET ${column} = ? WHERE ${key} = ?`)
-        for (const row of db
-          .prepare(`SELECT ${key} AS key, ${column} AS json FROM ${table}`)
-          .all()) {
-          const value = parsed(row.json)
-          const moved = moveJson(value, move)
-          if (moved !== value) set.run(JSON.stringify(moved), row.key as string)
-        }
-      }
-      if (name === 'usage.db') moveBuckets(db, move)
-    })
-    db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
-  } finally {
     db.close()
+  } catch {
+    // What was committed is in its log, and what was not is gone either way.
+  }
+}
+
+/**
+ * Whether any database in `state` has the change `id`. Then it can only be finished, as a
+ * committed database does not go back. Throws when one cannot be read.
+ */
+export function anyMade(state: string, id: string): boolean {
+  return databasesIn(state).some(({ file }) => {
+    const db = new DatabaseSync(file)
+    try {
+      db.exec(`PRAGMA busy_timeout = ${BUSY_MS}`)
+      return isMade(db, id)
+    } finally {
+      close(db)
+    }
+  })
+}
+
+/**
+ * Makes the change `id` in every database of `state` that does not have it yet. Everything that
+ * can fail comes before the first commit, and then none is changed. When one was committed and
+ * another cannot be, it throws a `StuckError`.
+ */
+export function moveDatabases(
+  state: string,
+  id: string,
+  move: PathMove,
+  { step, busyMs = BUSY_MS }: DatabaseOptions = {},
+): void {
+  const open: { name: string; file: string; db: DatabaseSync }[] = []
+  let at = state
+  let begun = false
+  let committing = false
+  try {
+    for (const { name, file } of databasesIn(state)) {
+      at = file
+      step?.(`database change ${name}`)
+      const db = new DatabaseSync(file)
+      open.push({ name, file, db })
+      // A commit has to be on the disk itself before the journal says that the change is made.
+      db.exec(
+        `PRAGMA busy_timeout = ${busyMs}; PRAGMA synchronous = FULL; PRAGMA fullfsync = 1;
+         BEGIN IMMEDIATE`,
+      )
+      if (isMade(db, id)) {
+        begun = true
+        db.exec('ROLLBACK')
+        open.pop()
+        close(db)
+        continue
+      }
+      moveRows(db, name, move)
+      db.exec(`CREATE TABLE IF NOT EXISTS ${MADE} (id TEXT PRIMARY KEY NOT NULL)`)
+      db.prepare(`INSERT INTO ${MADE} (id) VALUES (?)`).run(id)
+    }
+    for (const { name, file, db } of open) {
+      at = file
+      step?.(`database commit ${name}`)
+      committing = true
+      db.exec('COMMIT')
+      begun = true
+      committing = false
+    }
+  } catch (error) {
+    // Closing a connection rolls back what it did not commit.
+    for (const { db } of open.splice(0)) close(db)
+    if (error instanceof Interrupted) throw error
+    if (committing && !begun) begun = madeAfterAll(state, id)
+    throw begun ? new StuckError(at, error, 'forward') : new FileError(at, error)
+  } finally {
+    for (const { db } of open) close(db)
+  }
+}
+
+/** After a commit that failed: the database itself says whether it counts, and no answer is a yes. */
+function madeAfterAll(state: string, id: string): boolean {
+  try {
+    return anyMade(state, id)
+  } catch {
+    return true
   }
 }
 
@@ -115,27 +237,51 @@ function parsed(json: unknown): unknown {
   }
 }
 
+const sizeOf = (file: string): number => statSync(file, { throwIfNoEntry: false })?.size ?? 0
+
 /**
- * Writes what a host that ended early left in the write-ahead log into the database itself, so
- * the file alone is the whole database and can be copied and replaced.
+ * How much room the change takes in the databases of `state`, at most: the pages of the rows that
+ * may change, once in the log and once where the database grows. It does not grow
+ * with what else a database holds. Reads only, and no record's content.
  */
-export async function settleDatabase(file: string): Promise<void> {
-  const waiting = await stat(`${file}-wal`).then(
-    (info) => info.size,
-    () => 0,
-  )
-  if (waiting > 0) {
-    const db = new DatabaseSync(file)
+export function databaseRoom(state: string, move: PathMove): number {
+  let room = 0
+  for (const { name, file } of databasesIn(state)) {
+    const db = new DatabaseSync(file, { readOnly: true })
     try {
-      db.exec('PRAGMA busy_timeout = 5000')
-      const row = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()
-      if (Number(row?.busy ?? 0) !== 0) throw new Error(`${file} is in use`)
+      db.exec('PRAGMA busy_timeout = 2000')
+      const page = Number(db.prepare('PRAGMA page_size').get()?.page_size ?? 4096)
+      let rows = 0
+      let bytes = 0
+      const paths = [...(PATHS[name] ?? []), ...(name === 'usage.db' ? [BUCKETS] : [])]
+      for (const [table, column] of paths) rows += rowsThatMove(db, table, column, move)
+      for (const [table, , column] of RECORDS[name] ?? []) {
+        if (!columnsOf(db, table).includes(column)) continue
+        const all = db
+          .prepare(`SELECT COUNT(*) AS n, TOTAL(octet_length(${column})) AS size FROM ${table}`)
+          .get()
+        rows += Number(all?.n ?? 0)
+        bytes += Number(all?.size ?? 0)
+      }
+      // What is in the log already goes into the database when it is closed.
+      room += 2 * Math.min(rows * PAGES_PER_ROW * page + bytes, sizeOf(file))
+      room += sizeOf(`${file}-wal`)
+    } catch (error) {
+      throw new FileError(file, error)
     } finally {
-      db.close()
+      close(db)
     }
   }
-  // Emptied, they belong to nothing, and the database that takes the place must not meet them.
-  for (const side of ['-wal', '-shm']) await rm(`${file}${side}`, { force: true })
+  return room
+}
+
+function rowsThatMove(db: DatabaseSync, table: string, column: string, move: PathMove): number {
+  let count = 0
+  for (const { from } of movesIn(db, table, column, move)) {
+    const row = db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${column} = ?`).get(from)
+    count += Number(row?.n ?? 0)
+  }
+  return count
 }
 
 /** How many rows of `table` in the thread database belong to a path that moves. */
@@ -147,14 +293,7 @@ export function countRows(
   const db = new DatabaseSync(file, { readOnly: true })
   try {
     db.exec('PRAGMA busy_timeout = 2000')
-    return tables.map(([table, column]) => {
-      let count = 0
-      for (const { from } of movesIn(db, table, column, move)) {
-        const row = db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${column} = ?`).get(from)
-        count += Number(row?.n ?? 0)
-      }
-      return count
-    })
+    return tables.map(([table, column]) => rowsThatMove(db, table, column, move))
   } finally {
     db.close()
   }

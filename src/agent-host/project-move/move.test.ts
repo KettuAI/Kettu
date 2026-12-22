@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Platform } from '@shared/platform'
+import { t } from '../i18n'
 import { canonicalPath } from '../paths'
 import { projectDirName } from '../memory/builtin-driver'
 import { Interrupted, StuckError } from './journal'
@@ -274,13 +275,20 @@ describe('resumeMove', () => {
     expect(await readFile(path.join(target, 'MEMORY.md'), 'utf8')).toContain('[One](one-2.md)')
   })
 
-  it('leaves every byte as it was when any step fails, and says so', async () => {
-    const before = await snapshot()
+  /** Every step of the change in order; from the second on, a database has it for good. */
+  async function stepsOf(): Promise<{ steps: string[]; committed: number }> {
     const steps: string[] = []
     await request()
     await resumeMove(data, { platform, step: (name) => void steps.push(name) })
-    for (let at = 0; at < steps.length; at++) {
-      if (steps[at]!.startsWith('clean')) continue
+    const committed = steps.indexOf('database commit usage.db')
+    expect(committed).toBeGreaterThan(steps.indexOf('database commit threads.db'))
+    return { steps, committed }
+  }
+
+  it('leaves every byte as it was when any step fails, and says so', async () => {
+    const before = await snapshot()
+    const { steps, committed } = await stepsOf()
+    for (let at = 0; at < committed; at++) {
       await again()
       await request()
       let seen = 0
@@ -290,14 +298,39 @@ describe('resumeMove', () => {
         step: () => {
           if (failed || seen++ !== at) return
           failed = true
-          throw new Error('disk full')
+          throw new Error('bad sector')
         },
       })
       expect(result, steps[at]).toMatchObject({ ok: false })
-      expect(result!.error, steps[at]).toContain('disk full')
+      expect(result!.error, steps[at]).toContain('bad sector')
       expect(await snapshot(), `step ${at} ${steps[at]}`).toEqual(before)
     }
   }, 120_000)
+
+  it('finishes the change when a step fails after one database has it', async () => {
+    const { steps, committed } = await stepsOf()
+    for (let at = committed; !steps[at]!.startsWith('clean'); at++) {
+      await again()
+      await request()
+      let locked = true
+      const step = (name: string): void => {
+        if (locked && name === steps[at]) throw new Error('disk error')
+      }
+      for (let start = 0; start < 2; start++) {
+        const stuck = await resumeMove(data, { platform, step }).catch((error: unknown) => error)
+        expect(stuck, steps[at]).toBeInstanceOf(StuckError)
+        expect(stuck, steps[at]).toMatchObject({ state: 'forward' })
+        expect(stuckMessage(stuck as StuckError)).toContain((stuck as StuckError).file)
+        expect((await readJson(state('projects.json'))).projects[0].path).toBe(to)
+      }
+      locked = false
+      expect(await resumeMove(data, { platform, step })).toMatchObject({ id: 'move-1', ok: true })
+      expect(rows('usage.db', 'SELECT project, rows FROM buckets')).toEqual([
+        { project: to, rows: 5 },
+      ])
+      expect(await storedMoves(data)).toHaveLength(1)
+    }
+  })
 
   it('is all new or all old at the next start, wherever the process died', async () => {
     const before = await snapshot()
@@ -323,7 +356,9 @@ describe('resumeMove', () => {
       const { projects } = await readJson(state('projects.json'))
       if (result!.ok) {
         expect(projects[0].path).toBe(to)
-        expect(rows('usage.db', 'SELECT project FROM buckets')).toEqual([{ project: to }])
+        expect(rows('usage.db', 'SELECT project, rows FROM buckets')).toEqual([
+          { project: to, rows: 5 },
+        ])
         expect(rows('threads.db', 'SELECT project_path FROM autofix_watches')).toEqual([
           { project_path: to },
         ])
@@ -341,7 +376,9 @@ describe('resumeMove', () => {
       const result = await resumeMove(data, {
         platform,
         step: (at) => {
-          if (/^(apply|restore) /.test(at) && at.endsWith(` ${name}`)) throw new Error('EPERM')
+          if (/^(apply|restore|database) /.test(at) && at.endsWith(` ${name}`)) {
+            if (at !== 'database commit usage.db') throw new Error('EPERM')
+          }
         },
       })
       expect(result, name).toMatchObject({ ok: false })
@@ -355,7 +392,7 @@ describe('resumeMove', () => {
     await request()
     let locked = true
     const step = (at: string): void => {
-      if (at === 'apply write threads.db') throw new Error('disk error')
+      if (at === 'database change threads.db') throw new Error('disk error')
       if (locked && at === 'restore projects.json') throw new Error('EBUSY')
     }
     for (let start = 0; start < 2; start++) {
@@ -427,6 +464,56 @@ describe('resumeMove', () => {
     })
     expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/\d+(\.\d+)? MB/) })
     expect(steps.filter((name) => !name.startsWith('clean'))).toEqual([])
+    expect(await snapshot()).toEqual(before)
+  })
+
+  it('says that the disk is full, whether it went back or cannot end', async () => {
+    const full = () => Object.assign(new Error('ENOSPC: no space left'), { code: 'ENOSPC' })
+    for (const at of [
+      'stage sessions.json',
+      'apply write sessions.json',
+      'database commit threads.db',
+    ]) {
+      await again()
+      await request()
+      const step = (name: string): void => {
+        if (name === at) throw full()
+      }
+      const result = await resumeMove(data, { platform, step })
+      expect(result, at).toMatchObject({ ok: false, error: t('project.folderDiskFull') })
+    }
+    const sqlite = Object.assign(new Error('database or disk is full'), { errcode: 13 })
+    for (const state of ['back', 'forward'] as const) {
+      for (const cause of [full(), sqlite]) {
+        expect(stuckMessage(new StuckError('/x', cause, state))).toBe(t('project.folderStuckFull'))
+      }
+    }
+  })
+
+  it.each(['', '{"version":1,"mov', '{"version":1,"moves":[{"id":1}]}'])(
+    'goes on with an empty list when the list of changes is %j',
+    async (text) => {
+      await writeFile(state('project-moves.json'), text)
+      const log: string[] = []
+      await request()
+      const options = { platform, log: (_: string, message: string) => void log.push(message) }
+      expect(await resumeMove(data, options)).toMatchObject({ ok: true })
+      expect(await storedMoves(data)).toEqual([{ id: 'move-1', from, to, at: 7 }])
+      const kept = (await readdir(path.join(data, 'state'))).filter((name) =>
+        name.startsWith('project-moves.json.corrupt-'),
+      )
+      expect(kept).toHaveLength(1)
+      expect(await readFile(state(kept[0]!), 'utf8')).toBe(text)
+      expect(log).toHaveLength(1)
+    },
+  )
+
+  it('changes nothing when a database cannot be read', async () => {
+    await writeFile(state('usage.db'), 'not a database, though it is long enough to be read as one')
+    const before = await snapshot()
+    await request()
+    const result = await resumeMove(data, { platform })
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining(state('usage.db')) })
     expect(await snapshot()).toEqual(before)
   })
 

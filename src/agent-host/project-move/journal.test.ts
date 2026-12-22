@@ -4,7 +4,14 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { Interrupted, recoverJournal, runJournal, StuckError, type JournalOp } from './journal'
+import {
+  Interrupted,
+  recoverJournal,
+  runJournal,
+  StuckError,
+  type JournalOp,
+  type LastStep,
+} from './journal'
 
 let root: string
 let work: string
@@ -49,7 +56,7 @@ const NEW = {
 
 async function stepsOf(): Promise<string[]> {
   const steps: string[] = []
-  await runJournal(work, 'one', ops(), { step: (name) => void steps.push(name) })
+  await runJournal(work, { id: 'one', ops: ops() }, { step: (name) => void steps.push(name) })
   return steps
 }
 
@@ -65,7 +72,7 @@ async function reset(): Promise<void> {
 
 describe('runJournal', () => {
   it('replaces every file and leaves nothing behind', async () => {
-    await runJournal(work, 'one', ops())
+    await runJournal(work, { id: 'one', ops: ops() })
     expect(await snapshot()).toEqual(NEW)
   })
 
@@ -82,7 +89,7 @@ describe('runJournal', () => {
         failed = true
         throw new Error('disk full')
       }
-      const outcome = await runJournal(work, 'one', ops(), { step }).then(
+      const outcome = await runJournal(work, { id: 'one', ops: ops() }, { step }).then(
         () => 'done',
         () => 'failed',
       )
@@ -105,7 +112,9 @@ describe('runJournal', () => {
       const step = (): void => {
         if (seen++ === at) throw new Interrupted()
       }
-      await expect(runJournal(work, 'one', ops(), { step })).rejects.toBeInstanceOf(Interrupted)
+      await expect(runJournal(work, { id: 'one', ops: ops() }, { step })).rejects.toBeInstanceOf(
+        Interrupted,
+      )
       const { outcome } = await recoverJournal(work)
       outcomes.add(outcome)
       expect(await snapshot(), `step ${at} ${steps[at]}`).toEqual(
@@ -123,11 +132,15 @@ describe('runJournal', () => {
       for (let again = 0; again < 40; again++) {
         await reset()
         let seen = 0
-        await runJournal(work, 'one', ops(), {
-          step: () => {
-            if (seen++ === middle) throw new Interrupted()
+        await runJournal(
+          work,
+          { id: 'one', ops: ops() },
+          {
+            step: () => {
+              if (seen++ === middle) throw new Interrupted()
+            },
           },
-        }).catch(() => {})
+        ).catch(() => {})
         let count = 0
         let failed = !broken
         const died = await recoverJournal(work, {
@@ -159,7 +172,9 @@ describe('runJournal', () => {
       const step = (at: string): void => {
         if (/^(apply|restore) /.test(at) && at.endsWith(` ${name}`)) throw new Error('locked')
       }
-      const failed = await runJournal(work, 'one', ops(), { step }).catch((error: unknown) => error)
+      const failed = await runJournal(work, { id: 'one', ops: ops() }, { step }).catch(
+        (error: unknown) => error,
+      )
       expect(failed, name).not.toBeInstanceOf(StuckError)
       expect((failed as { file?: string }).file, name).toMatch(new RegExp(`${name}$`))
       expect(await snapshot(), name).toEqual(old)
@@ -172,7 +187,9 @@ describe('runJournal', () => {
     const flags = (flag: string) => promisify(execFile)('/usr/bin/chflags', [flag, locked])
     await flags('uchg')
     try {
-      await expect(runJournal(work, 'one', ops())).rejects.toMatchObject({ file: locked })
+      await expect(runJournal(work, { id: 'one', ops: ops() })).rejects.toMatchObject({
+        file: locked,
+      })
       expect(await snapshot()).toEqual(old)
     } finally {
       await flags('nouchg')
@@ -187,7 +204,9 @@ describe('runJournal', () => {
       if (at === 'apply write two.json') throw new Error('locked')
       if (locked && at === 'restore one.json') throw new Error('in use')
     }
-    const stuck = await runJournal(work, 'one', ops(), { step }).catch((error: unknown) => error)
+    const stuck = await runJournal(work, { id: 'one', ops: ops() }, { step }).catch(
+      (error: unknown) => error,
+    )
     expect(stuck).toBeInstanceOf(StuckError)
     expect(stuck).toMatchObject({ file: first })
     await expect(recoverJournal(work, { step })).rejects.toMatchObject({ file: first })
@@ -200,7 +219,7 @@ describe('runJournal', () => {
     const step = (at: string): void => {
       if (at.startsWith('clean')) throw new Error('in use')
     }
-    await runJournal(work, 'one', ops(), { step })
+    await runJournal(work, { id: 'one', ops: ops() }, { step })
     expect(await recoverJournal(work, { step })).toEqual({ outcome: 'finished', id: 'one' })
     const again: JournalOp[] = [
       {
@@ -210,15 +229,83 @@ describe('runJournal', () => {
       },
     ]
     let seen = false
-    await runJournal(work, 'two', again, {
-      step: (at) => {
-        if (at !== 'apply write one.json') return
-        seen = true
-        throw new Interrupted()
+    await runJournal(
+      work,
+      { id: 'two', ops: again },
+      {
+        step: (at) => {
+          if (at !== 'apply write one.json') return
+          seen = true
+          throw new Interrupted()
+        },
       },
-    }).catch(() => {})
+    ).catch(() => {})
     expect(seen).toBe(true)
     expect(await recoverJournal(work)).toEqual({ outcome: 'finished', id: 'two' })
     expect((await snapshot())[path.join('data', 'one.json')]).toBe(hex('one newer\n'))
+  })
+
+  it.each(['plan', 'undo'])('never takes a damaged %s for no change', async (marker) => {
+    const step = (at: string): void => {
+      if (at === 'apply write two.json') throw new (marker === 'plan' ? Interrupted : Error)('dies')
+      if (at === 'restore one.json') throw new Interrupted()
+    }
+    await runJournal(work, { id: 'one', ops: ops() }, { step }).catch(() => {})
+    const file = path.join(work, `${marker}.json`)
+    const whole = await readFile(file)
+    for (const text of ['', whole.toString().slice(0, 40), 'null', '{}']) {
+      await writeFile(file, text)
+      const before = await snapshot()
+      await expect(recoverJournal(work)).rejects.toMatchObject({ file, state: 'damaged' })
+      expect(await snapshot()).toEqual(before)
+    }
+    await writeFile(file, whole)
+    expect((await recoverJournal(work)).id).toBe('one')
+  })
+
+  describe('with a part made in place', () => {
+    /** Two parts, the first of which cannot be taken back. */
+    function last(fail: () => boolean) {
+      const made: string[] = []
+      const step: LastStep = {
+        run: async ({ id, data }) => {
+          if (!made.includes('a')) {
+            if (fail()) throw new Error('disk full')
+            made.push('a')
+          }
+          if (fail()) throw new StuckError('b', new Error('in use'), 'forward')
+          made.push(`b ${id} ${String(data)}`)
+        },
+        begun: async () => made.length > 0,
+      }
+      return { made, step }
+    }
+    const change = () => ({ id: 'one', ops: ops(), data: 'kept' })
+
+    it('puts the files back when none of it was made', async () => {
+      const old = await snapshot()
+      const { made, step } = last(() => true)
+      await expect(runJournal(work, change(), { last: step })).rejects.toThrow('disk full')
+      expect(made).toEqual([])
+      expect(await snapshot()).toEqual(old)
+    })
+
+    it('only goes forward once a part was made, whatever fails then', async () => {
+      let calls = 0
+      const { made, step } = last(() => calls++ > 0)
+      const stuck = { file: 'b', state: 'forward' }
+      await expect(runJournal(work, change(), { last: step })).rejects.toMatchObject(stuck)
+      await expect(recoverJournal(work, { last: step })).rejects.toMatchObject(stuck)
+      const broken = (at: string): void => {
+        if (at === 'apply sync') throw new Error('disk error')
+      }
+      await expect(recoverJournal(work, { last: step, step: broken })).rejects.toMatchObject({
+        state: 'forward',
+      })
+      calls = -9
+      expect(await recoverJournal(work, { last: step })).toEqual({ outcome: 'finished', id: 'one' })
+      expect(made).toEqual(['a', 'b one kept'])
+      expect(await snapshot()).toEqual(NEW)
+    })
   })
 })

@@ -4,13 +4,13 @@
 //
 // No file outside Kettu's own data folder is touched, and nothing in the project's folders is.
 
-import { constants } from 'node:fs'
 import {
   copyFile,
   mkdir,
   readFile,
   readdir,
   realpath,
+  rename,
   rm,
   stat,
   statfs,
@@ -27,20 +27,21 @@ import {
   type ProjectMoveCounts,
   type ProjectMoveRefusal,
 } from '@shared/project-move'
+import { isDiskFullError } from '../disk-full'
 import { t } from '../i18n'
 import { projectDirName } from '../memory/builtin-driver'
 import { isMemoryIndexFile, MEMORY_INDEX_FILE } from '../memory/entry-file'
 import { canonicalPath, folderName, isAbsolutePath, isInside, pathKey } from '../paths'
-import { writeFileAtomic } from '../storage'
-import { countRows, DATABASES, moveDatabase, settleDatabase } from './databases'
+import { corruptName, writeFileAtomic } from '../storage'
+import { anyMade, countRows, databaseRoom, moveDatabases, type DatabaseOptions } from './databases'
 import {
   FileError,
   Interrupted,
   recoverJournal,
   runJournal,
   StuckError,
-  type JournalHooks,
   type JournalOp,
+  type LastStep,
 } from './journal'
 import { moveJson, movePath, type PathMove } from './rule'
 
@@ -65,9 +66,12 @@ const freeSpace: FreeSpace = async (folder) => {
   return bavail * bsize
 }
 
-export interface MoveOptions extends JournalHooks {
+export type MoveLog = (level: 'error', message: string) => void
+
+export interface MoveOptions extends DatabaseOptions {
   platform: Platform
   free?: FreeSpace
+  log?: MoveLog
 }
 
 /** Files of the state folder that hold no path of this computer's projects, and why. */
@@ -320,14 +324,14 @@ async function memoryOps(folder: MemoryFolder, move: PathMove): Promise<JournalO
   return ops
 }
 
-/** Everything a move replaces, worked out before anything is written. */
+/** Every file a move replaces, worked out before anything is written; the databases come last. */
 async function opsFor(
   userDataPath: string,
   { id, from, to, at }: MoveRequest,
-  platform: Platform,
+  { platform, log }: MoveOptions,
 ): Promise<JournalOp[]> {
   const move: PathMove = { from, to, platform }
-  const moves = [...(await storedMoves(userDataPath)), { id, from, to, at }]
+  const moves = [...(await storedMoves(userDataPath, log)), { id, from, to, at }]
   const ops: JournalOp[] = [
     writeOp(movesFile(userDataPath), `${JSON.stringify({ version: 1, moves })}\n`),
   ]
@@ -340,26 +344,32 @@ async function opsFor(
   for (const folder of await memoryFolders(userDataPath, move)) {
     ops.push(...(await memoryOps(folder, move)))
   }
-  for (const name of DATABASES) {
-    const file = path.join(userDataPath, 'state', name)
-    if (!(await exists(file))) continue
-    await settleDatabase(file)
-    ops.push({
-      kind: 'write',
-      file,
-      stage: async (staged) => {
-        await copyFile(file, staged, constants.COPYFILE_FICLONE)
-        moveDatabase(staged, name, move)
-      },
-    })
-  }
   return ops
 }
 
+/** The databases, changed in place once every file is, by what the plan kept of the request. */
+function databasesStep(userDataPath: string, options: MoveOptions): LastStep {
+  const state = path.join(userDataPath, 'state')
+  return {
+    run: async ({ id, data }) => {
+      const { from, to } = (data ?? {}) as Partial<PathMove>
+      if (typeof from !== 'string' || typeof to !== 'string') {
+        throw new StuckError(
+          path.join(workFolder(userDataPath), 'plan.json'),
+          new Error('it is damaged'),
+          'damaged',
+        )
+      }
+      moveDatabases(state, id, { from, to, platform: options.platform }, options)
+    },
+    begun: async ({ id }) => anyMade(state, id),
+  }
+}
+
 /**
- * How much more free space the move needs than the disk has, 0 when it has enough. Every file has
- * its old and its new copy for a while, and a database the log of its change too. Counted from
- * whole files, so it may ask for more than the change turns out to take. Reads only.
+ * How much more free space the move needs than the disk has, 0 when it has enough: every file it
+ * may replace has its old and its new copy for a while, and the rows that change in a database are
+ * written twice. An upper bound, so it may ask for more than the change takes. Reads only.
  */
 export async function missingSpace(
   userDataPath: string,
@@ -376,10 +386,7 @@ export async function missingSpace(
   for (const { dir } of await memoryFolders(userDataPath, move)) {
     for (const name of await namesIn(dir)) needed += 2 * (await size(path.join(dir, name)))
   }
-  for (const name of DATABASES) {
-    const file = path.join(userDataPath, 'state', name)
-    needed += 3 * ((await size(file)) + (await size(`${file}-wal`)))
-  }
+  needed += databaseRoom(path.join(userDataPath, 'state'), move)
   return Math.max(0, needed - (await free(userDataPath)))
 }
 
@@ -455,13 +462,40 @@ export async function moveRefusal(
  * Every move made here, oldest first, with both folders as they were then. What is stored by a
  * project's folder outside the host, as on a device that is away for long, follows by making each
  * once in this order, so none is ever changed or dropped, whatever has the folders now.
+ *
+ * It only records what was done, so a damaged file is moved aside and the list starts empty.
  */
-export async function storedMoves(userDataPath: string): Promise<ProjectFolderMove[]> {
-  const read = await readJson(movesFile(userDataPath))
-  if (!read) return []
-  const moves = isJson(read.value) ? read.value.moves : null
-  if (!isProjectMoves(moves)) throw new Error(`${movesFile(userDataPath)} cannot be read`)
-  return moves
+export async function storedMoves(
+  userDataPath: string,
+  log?: MoveLog,
+): Promise<ProjectFolderMove[]> {
+  const file = movesFile(userDataPath)
+  let text: string
+  try {
+    text = await readFile(file, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw error
+  }
+  const moves = movesOf(text)
+  if (moves) return moves
+  const backup = corruptName(file, Date.now())
+  await rename(file, backup)
+  log?.(
+    'error',
+    `${path.basename(file)} could not be read; it was moved to ${path.basename(backup)} and the list of changed project folders starts empty`,
+  )
+  return []
+}
+
+function movesOf(text: string): ProjectFolderMove[] | null {
+  try {
+    const value = JSON.parse(text) as unknown
+    const moves = isJson(value) ? value.moves : null
+    return isProjectMoves(moves) ? moves : null
+  } catch {
+    return null
+  }
 }
 
 async function storedProjects(userDataPath: string): Promise<KnownProject[]> {
@@ -572,8 +606,8 @@ export async function lastMove(userDataPath: string): Promise<MoveResult | null>
 
 /**
  * Makes the move that was asked for, or ends one the last process died in. Call it before any
- * file of the state folder is read. Null when there was nothing to do. It throws only when files
- * could be put neither way, and then no host may start on them; the next start tries again.
+ * file of the state folder is read. Null when there was nothing to do. It throws only when the
+ * change could be ended neither way, and then no host may start; the next start tries again.
  */
 export async function resumeMove(
   userDataPath: string,
@@ -590,7 +624,8 @@ export async function resumeMove(
     return result
   }
 
-  const { outcome, id: whose } = await recoverJournal(work, options)
+  const journal = { step: options.step, last: databasesStep(userDataPath, options) }
+  const { outcome, id: whose } = await recoverJournal(work, journal)
   const read = await readJson(file).catch(() => null)
   const request = requestOf(read?.value)
   if (!request) {
@@ -613,7 +648,7 @@ export async function resumeMove(
   const move: PathMove = { from: request.from, to: request.to, platform: options.platform }
   try {
     // The process died after the change was made and before it was noted here.
-    if ((await storedMoves(userDataPath)).some(({ id }) => id === request.id)) {
+    if ((await storedMoves(userDataPath, options.log)).some(({ id }) => id === request.id)) {
       return settle(request)
     }
     const projects = await storedProjects(userDataPath)
@@ -625,8 +660,9 @@ export async function resumeMove(
     if (refusal) throw new Error(`${t('project.folderRefused')} (${refusal.reason})`)
     const missing = await missingSpace(userDataPath, move, options.free)
     if (missing > 0) throw new Error(t('project.folderSpace', { size: megabytes(missing) }))
-    const ops = await opsFor(userDataPath, request, move.platform)
-    await runJournal(work, request.id, ops, options)
+    const ops = await opsFor(userDataPath, request, options)
+    const { id, from, to } = request
+    await runJournal(work, { id, ops, data: { from, to } }, journal)
   } catch (error) {
     if (error instanceof Interrupted || error instanceof StuckError) throw error
     return settle(request, reasonOf(error))
@@ -636,16 +672,23 @@ export async function resumeMove(
 
 /** The system's code where there is one, as its message repeats the file's path. */
 function causeOf({ cause }: FileError): string {
-  return (cause as NodeJS.ErrnoException).code ?? (cause as Error).message
+  const { code, message } = cause as NodeJS.ErrnoException
+  // SQLite has one code for everything and says what is wrong in the message.
+  return code === undefined || code === 'ERR_SQLITE_ERROR' ? message : code
 }
 
 /** What to tell the user, with the file that was in the way and what to do about it. */
 function reasonOf(error: unknown): string {
+  if (isDiskFullError(error)) return t('project.folderDiskFull')
   if (!(error instanceof FileError)) return (error as Error).message
   return t('project.folderFile', { file: error.file, reason: causeOf(error) })
 }
 
-/** The same for one that keeps the host from starting until the file can be written again. */
+/** The same for one that keeps the host from starting until the change can be ended. */
 export function stuckMessage(error: StuckError): string {
-  return t('project.folderStuck', { file: error.file, reason: causeOf(error) })
+  const { file, state } = error
+  if (state === 'damaged') return t('project.folderDamaged', { file })
+  if (isDiskFullError(error)) return t('project.folderStuckFull')
+  const key = state === 'forward' ? 'project.folderHalf' : 'project.folderStuck'
+  return t(key, { file, reason: causeOf(error) })
 }

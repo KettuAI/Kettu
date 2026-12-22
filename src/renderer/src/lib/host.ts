@@ -21,6 +21,7 @@ import type {
   TerminalParams,
   TerminalResult,
 } from '@shared/terminal-host'
+import { hostDownReason, qualifyFolderChange } from './host-folder-change'
 import { hostOfPath, hostPath, onHost } from './host-paths'
 import { i18n } from './i18n'
 import { readJson, writeJson } from './storage'
@@ -1294,20 +1295,6 @@ function qualifyProjects(hostId: string, value: unknown): void {
   }
 }
 
-function qualifyFolderChange(hostId: string, value: unknown): void {
-  const { current, last } = (value ?? {}) as { current?: unknown; last?: unknown }
-  for (const change of [current, last]) {
-    const record = change as { path?: unknown; to?: unknown } | null | undefined
-    if (!record) continue
-    if (typeof record.path === 'string' && hostOfPath(record.path) === null) {
-      record.path = onHost(hostId, record.path)
-    }
-    if (typeof record.to === 'string' && hostOfPath(record.to) === null) {
-      record.to = onHost(hostId, record.to)
-    }
-  }
-}
-
 function qualifyRepositorySummaries(hostId: string, value: unknown): void {
   if (!Array.isArray(value)) return
   for (const summary of value) {
@@ -1950,12 +1937,6 @@ export function reloadAppWindow(): void {
     }
   }
   window.location.reload()
-}
-
-/** What this computer's host said on why it stays down; null when it could not say. */
-export function hostDownReason(error: unknown): string | null {
-  const data = (error as { data?: { reason?: unknown } } | null)?.data
-  return typeof data?.reason === 'string' ? data.reason : null
 }
 
 /** What to show for a failed request: the host's own words, or the port's in the user's language. */

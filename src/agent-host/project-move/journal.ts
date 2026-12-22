@@ -3,6 +3,8 @@
 // Every new file is written beside its target and every old one copied first; `plan.json` then
 // makes the change count. From there it is only renames, which the next start repeats. When one
 // cannot be done, `undo.json` takes the plan's place and the copies go back over their files.
+// What cannot be staged, as it is too large to copy, is made last, once every file is in place. As
+// soon as any of it is made, the change is only ever finished.
 
 import { constants } from 'node:fs'
 import { copyFile, mkdir, open, readFile, rename, rm, rmdir, stat, utimes } from 'node:fs/promises'
@@ -18,9 +20,34 @@ export type JournalOp =
     }
   | { kind: 'remove'; file: string }
 
-export interface JournalHooks {
+export interface JournalChange {
+  /** The request the change is made for. */
+  id: string
+  ops: readonly JournalOp[]
+  /** What the last step needs to know, kept with the plan. */
+  data?: unknown
+}
+
+/** The part made in place after every file is. */
+export interface LastStep {
+  /**
+   * Makes what is not made yet. When it throws, nothing of it is made, unless it is a `StuckError`:
+   * then a part is, and the rest is left to the next start.
+   */
+  run(change: PlannedChange): Promise<void>
+  /** Whether any of it is made. Throws when that cannot be told. */
+  begun(change: PlannedChange): Promise<boolean>
+}
+
+export interface PlannedChange {
+  id: string
+  data: unknown
+}
+
+export interface JournalOptions {
   /** Called before each step that touches the disk; the tests fail there. */
   step?(name: string): void
+  last?: LastStep
 }
 
 /** Stands in for the process dying: nothing is put back, as nothing could be. */
@@ -36,8 +63,22 @@ export class FileError extends Error {
   }
 }
 
-/** Neither the new files nor the old ones could be put in place; the next start tries again. */
-export class StuckError extends FileError {}
+/**
+ * Why a change could not end: a file cannot go `back`, or a part made in place has to go `forward`,
+ * and the next start tries again; or the journal itself is `damaged`, and nothing says what to do.
+ */
+export type StuckState = 'back' | 'forward' | 'damaged'
+
+/** The change has not ended either way, so nothing may be opened. */
+export class StuckError extends FileError {
+  constructor(
+    file: string,
+    cause: unknown,
+    readonly state: StuckState = 'back',
+  ) {
+    super(file, cause)
+  }
+}
 
 export interface JournalRecovery {
   /** `none`: there was nothing to recover, or it had not begun to count. */
@@ -59,13 +100,12 @@ interface Plan {
   /** The request the change is made for, so what one leaves behind never answers for the next. */
   id: string
   ops: PlannedOp[]
+  data?: unknown
 }
 
 // Until the change ended either way, a staged file that is there says that its target was not
 // replaced, so nothing else has this name and none is removed before.
 const STAGED = '.kettu-move'
-/** What SQLite may leave beside a database that was staged. */
-const SIDE_FILES = ['', '-wal', '-shm', '-journal']
 
 async function exists(file: string): Promise<boolean> {
   try {
@@ -122,8 +162,24 @@ async function onFile<T>(file: string, run: () => Promise<T>): Promise<T> {
   }
 }
 
-const readPlan = async (file: string): Promise<Plan> =>
-  JSON.parse(await readFile(file, 'utf8')) as Plan
+async function readPlan(file: string): Promise<Plan> {
+  const plan = JSON.parse(await readFile(file, 'utf8')) as Partial<Plan> | null
+  if (typeof plan?.id !== 'string' || !Array.isArray(plan.ops)) throw new Error('it is damaged')
+  return plan as Plan
+}
+
+/**
+ * Reads what a change under way depends on. One that does not read never counts as no change: some
+ * files may be the new ones already, and some the old.
+ */
+async function readCurrent(work: string, marker: 'plan' | 'undo'): Promise<Plan> {
+  const file = at(work, marker)
+  try {
+    return await readPlan(file)
+  } catch (error) {
+    throw new StuckError(file, error, 'damaged')
+  }
+}
 
 /**
  * How far the change got: `intent` before it counts, `plan` while it is made, `done` after it,
@@ -137,8 +193,7 @@ const at = (work: string, name: Marker): string => path.join(work, `${name}.json
 
 async function removeStaged(ops: readonly PlannedOp[]): Promise<void> {
   for (const { staged } of ops) {
-    if (!staged) continue
-    for (const side of SIDE_FILES) await rm(`${staged}${side}`, { force: true })
+    if (staged) await rm(staged, { force: true })
   }
 }
 
@@ -150,18 +205,18 @@ async function removeEmptyFolders(ops: readonly PlannedOp[]): Promise<void> {
 }
 
 /** Removes what the journal keeps, the marker last. A failure is left to the next start. */
-async function clean(work: string, last: Marker, hooks: JournalHooks): Promise<void> {
+async function clean(work: string, last: Marker, options: JournalOptions): Promise<void> {
   try {
     if (last === 'undone') {
-      hooks.step?.('clean staged')
+      options.step?.('clean staged')
       const { ops } = await readPlan(at(work, 'undone'))
       await removeStaged(ops)
       await removeEmptyFolders(ops)
     }
-    hooks.step?.('clean copies')
+    options.step?.('clean copies')
     await rm(path.join(work, 'old'), { recursive: true, force: true })
     if (last !== 'intent') await rm(at(work, 'intent'), { force: true })
-    hooks.step?.('clean journal')
+    options.step?.('clean journal')
     await rm(at(work, last), { force: true })
     // Only when empty: its owner may keep a file of its own there.
     await rmdir(work)
@@ -170,17 +225,17 @@ async function clean(work: string, last: Marker, hooks: JournalHooks): Promise<v
   }
 }
 
-async function apply(ops: readonly PlannedOp[], hooks: JournalHooks): Promise<void> {
+async function apply(ops: readonly PlannedOp[], options: JournalOptions): Promise<void> {
   for (const op of ops) {
     await onFile(op.file, async () => {
-      hooks.step?.(`apply ${op.kind} ${path.basename(op.file)}`)
+      options.step?.(`apply ${op.kind} ${path.basename(op.file)}`)
       if (op.kind === 'remove') await rm(op.file, { force: true })
       // A staged file that is gone was put in place before the process ended.
       else if (op.staged && (await exists(op.staged))) await renameWithRetry(op.staged, op.file)
       else if (!(await exists(op.file))) throw new Error('it is missing')
     })
   }
-  hooks.step?.('apply sync')
+  options.step?.('apply sync')
   for (const folder of new Set(ops.map((op) => path.dirname(op.file)))) await syncFolder(folder)
 }
 
@@ -195,12 +250,12 @@ async function untouched(op: PlannedOp): Promise<boolean> {
 async function restore(
   work: string,
   ops: readonly PlannedOp[],
-  hooks: JournalHooks,
+  options: JournalOptions,
 ): Promise<void> {
   for (const op of [...ops].reverse()) {
     if (await untouched(op)) continue
     await onFile(op.file, async () => {
-      hooks.step?.(`restore ${path.basename(op.file)}`)
+      options.step?.(`restore ${path.basename(op.file)}`)
       if (op.backup === null) {
         await rm(op.file, { force: true })
         return
@@ -222,18 +277,18 @@ async function restore(
 }
 
 /** Puts every old file back; `undo.json` holds until all of them are. */
-async function revert(work: string, hooks: JournalHooks): Promise<void> {
+async function revert(work: string, options: JournalOptions): Promise<void> {
   if (await exists(at(work, 'plan'))) {
-    hooks.step?.('restore begin')
+    options.step?.('restore begin')
     await rename(at(work, 'plan'), at(work, 'undo'))
     await syncFolder(work)
   }
-  const { ops } = await readPlan(at(work, 'undo'))
-  await restore(work, ops, hooks)
-  hooks.step?.('restore finish')
+  const { ops } = await readCurrent(work, 'undo')
+  await restore(work, ops, options)
+  options.step?.('restore finish')
   await rename(at(work, 'undo'), at(work, 'undone'))
   await syncFolder(work)
-  await clean(work, 'undone', hooks)
+  await clean(work, 'undone', options)
 }
 
 /** Drops what was written before the change counted. */
@@ -248,13 +303,7 @@ async function discard(work: string): Promise<void> {
   await clean(work, 'intent', {})
 }
 
-async function forward(
-  work: string,
-  ops: readonly PlannedOp[],
-  hooks: JournalHooks,
-): Promise<void> {
-  await apply(ops, hooks)
-  hooks.step?.('finish')
+async function finish(work: string, ops: readonly PlannedOp[]): Promise<void> {
   await rename(at(work, 'plan'), at(work, 'done'))
   await syncFolder(work)
   for (const op of ops) {
@@ -262,24 +311,37 @@ async function forward(
   }
 }
 
-function stuck(error: unknown, work: string): StuckError {
-  if (error instanceof FileError) return new StuckError(error.file, error.cause)
-  return new StuckError(work, error)
+function stuck(error: unknown, work: string, state: StuckState = 'back'): StuckError {
+  if (error instanceof StuckError) return error
+  if (error instanceof FileError) return new StuckError(error.file, error.cause, state)
+  return new StuckError(work, error, state)
 }
 
+/** `resumed`: an earlier process may have made a part of the last step already. */
 async function finishOrRevert(
   work: string,
-  ops: readonly PlannedOp[],
-  hooks: JournalHooks,
+  { id, ops, data }: Plan,
+  options: JournalOptions,
+  resumed: boolean,
 ): Promise<void> {
+  const change = { id, data }
+  let begun = async (): Promise<boolean> => resumed && !!(await options.last?.begun(change))
   try {
-    await forward(work, ops, hooks)
+    await apply(ops, options)
+    if (options.last) {
+      await options.last.run(change)
+      begun = async () => true
+    }
+    options.step?.('finish')
+    await finish(work, ops)
   } catch (error) {
-    if (error instanceof Interrupted) throw error
+    if (error instanceof Interrupted || error instanceof StuckError) throw error
     // The rename to done.json landed and only its flush failed.
     if (await exists(at(work, 'done'))) return
+    // Where it cannot be told, going back could leave the files and the last step apart.
+    if (await begun().catch(() => true)) throw stuck(error, work, 'forward')
     try {
-      await revert(work, hooks)
+      await revert(work, options)
     } catch (second) {
       if (second instanceof Interrupted) throw second
       throw stuck(second, work)
@@ -288,12 +350,14 @@ async function finishOrRevert(
   }
 }
 
-/** Makes the change `id` asked for in `work`, a folder of its own. When it throws, every file is as it was. */
+/**
+ * Makes the change in `work`, a folder of its own. When it throws anything but a `StuckError`,
+ * everything is as it was.
+ */
 export async function runJournal(
   work: string,
-  id: string,
-  ops: readonly JournalOp[],
-  hooks: JournalHooks = {},
+  { id, ops, data }: JournalChange,
+  options: JournalOptions = {},
 ): Promise<void> {
   const planned = ops.map((op, index): PlannedOp => ({
     kind: op.kind,
@@ -301,8 +365,9 @@ export async function runJournal(
     staged: op.kind === 'write' ? `${op.file}${STAGED}` : null,
     backup: path.join('old', String(index)),
   }))
+  const plan: Plan = { version: 1, id, ops: planned, data }
   try {
-    hooks.step?.('prepare folder')
+    options.step?.('prepare folder')
     // A marker the last change could not remove would end this one as if it were that.
     for (const marker of MARKERS) {
       const file = at(work, marker)
@@ -310,48 +375,48 @@ export async function runJournal(
     }
     await rm(path.join(work, 'old'), { recursive: true, force: true })
     await mkdir(path.join(work, 'old'), { recursive: true })
-    hooks.step?.('prepare intent')
-    await writeWhole(at(work, 'intent'), { version: 1, id, ops: planned } satisfies Plan)
+    options.step?.('prepare intent')
+    await writeWhole(at(work, 'intent'), plan)
     for (const [index, op] of ops.entries()) {
-      const plan = planned[index]!
+      const target = planned[index]!
       const name = path.basename(op.file)
       await onFile(op.file, async () => {
-        hooks.step?.(`copy ${name}`)
+        options.step?.(`copy ${name}`)
         if (await exists(op.file)) {
-          const copy = path.join(work, plan.backup!)
+          const copy = path.join(work, target.backup!)
           await copyFile(op.file, copy, constants.COPYFILE_FICLONE)
           const { atime, mtime } = await stat(op.file)
           await syncFile(copy)
           await utimes(copy, atime, mtime)
-        } else plan.backup = null
+        } else target.backup = null
         if (op.kind !== 'write') return
         await mkdir(path.dirname(op.file), { recursive: true })
-        await removeStaged([plan])
-        hooks.step?.(`stage ${name}`)
-        await op.stage(plan.staged!)
-        hooks.step?.(`flush ${name}`)
-        await syncFile(plan.staged!)
+        await removeStaged([target])
+        options.step?.(`stage ${name}`)
+        await op.stage(target.staged!)
+        options.step?.(`flush ${name}`)
+        await syncFile(target.staged!)
       })
     }
     for (const folder of new Set(planned.map((op) => path.dirname(op.file)))) {
       if (await exists(folder)) await syncFolder(folder)
     }
     await syncFolder(path.join(work, 'old'))
-    hooks.step?.('commit')
-    await writeWhole(at(work, 'plan'), { version: 1, id, ops: planned } satisfies Plan)
+    options.step?.('commit')
+    await writeWhole(at(work, 'plan'), plan)
   } catch (error) {
     if (error instanceof Interrupted) throw error
     if (!(await exists(at(work, 'plan')))) {
       await discard(work)
       throw error
     }
-    await revert(work, hooks).catch((second: unknown) => {
+    await revert(work, options).catch((second: unknown) => {
       throw second instanceof Interrupted ? second : stuck(second, work)
     })
     throw error
   }
-  await finishOrRevert(work, planned, hooks)
-  await clean(work, 'done', hooks)
+  await finishOrRevert(work, plan, options, false)
+  await clean(work, 'done', options)
 }
 
 /** Whose change the marker tells of; null for one that does not read. */
@@ -364,7 +429,7 @@ const idOf = (work: string, marker: Marker): Promise<string | null> =>
 /** Brings a change the process died in to an end, all of it or none. */
 export async function recoverJournal(
   work: string,
-  hooks: JournalHooks = {},
+  options: JournalOptions = {},
 ): Promise<JournalRecovery> {
   let found: Marker | null = null
   for (const marker of MARKERS) {
@@ -374,21 +439,21 @@ export async function recoverJournal(
   switch (found) {
     case 'done':
     case 'undone':
-      await clean(work, found, hooks)
+      await clean(work, found, options)
       return { outcome: found === 'done' ? 'finished' : 'reverted', id }
     case 'undo':
-      await revert(work, hooks).catch((error: unknown) => {
+      await revert(work, options).catch((error: unknown) => {
         throw error instanceof Interrupted ? error : stuck(error, work)
       })
       return { outcome: 'reverted', id }
     case 'plan':
       try {
-        await finishOrRevert(work, (await readPlan(at(work, 'plan'))).ops, hooks)
+        await finishOrRevert(work, await readCurrent(work, 'plan'), options, true)
       } catch (error) {
         if (error instanceof Interrupted || error instanceof StuckError) throw error
         return { outcome: 'reverted', id }
       }
-      await clean(work, 'done', hooks)
+      await clean(work, 'done', options)
       return { outcome: 'finished', id }
     default:
       if (await exists(work)) await discard(work)

@@ -402,7 +402,7 @@ import { GitRetains } from './git/retains'
 import type { SkillsListResponse } from './codex/protocol'
 import { completePath, createDirectory, listDrives } from './path-completion'
 import { listPlaces } from './host-places'
-import { canonicalPath, folderName, pathKey, samePath } from './paths'
+import { folderName, pathKey, samePath } from './paths'
 import { NO_CHOICE, type EncodingChoice } from './text-encoding/decode'
 import { FileEncodingStore } from './text-encoding/store'
 import { isInRepository } from './project-repositories'
@@ -454,28 +454,9 @@ import {
   type FolderServer,
 } from './project-settings'
 import { ProjectMcpAnswers } from './project-mcp'
-import { FolderChange } from './project-move/controller'
-import {
-  countMove,
-  lastMove,
-  movePending,
-  moveRefusal,
-  requestMove,
-  resumeMove,
-  missingSpace,
-  storedMoves,
-  stuckMessage,
-} from './project-move/move'
-import { StuckError } from './project-move/journal'
-import { marketplaceAfter } from './project-move/settings'
-import { movePath } from './project-move/rule'
+import { beginFolderChange, HostFolderChange } from './host/folder-change'
 import { Projects } from './projects'
-import type {
-  ProjectFolderChangeResult,
-  ProjectFolderMove,
-  ProjectFolderCheck,
-  ProjectMoveWait,
-} from '@shared/project-move'
+import type { ProjectFolderChangeResult, ProjectFolderMove } from '@shared/project-move'
 import { stopAgyWorker } from './acp/agy-worker-client'
 import { claudeOutside } from './outside-sessions'
 import { claudeCacheTtl, createClaudeTranscriptPathCache } from './prompt-cache'
@@ -682,7 +663,7 @@ export class AgentHost {
   private devicesFound: boolean | null = null
   readonly projects: Projects
   /** The change of a project's folder under way, which holds every new run. */
-  private readonly folderChange: FolderChange
+  private readonly folderChange: HostFolderChange
   readonly scratch: ScratchFolders
   private readonly worktrees: WorktreeManager
   readonly agents: AgentManager
@@ -1312,13 +1293,18 @@ export class AgentHost {
     lastFolderChange: ProjectFolderChangeResult | null = null,
   ) {
     const { platform } = options
-    this.folderChange = new FolderChange(
+    this.folderChange = new HostFolderChange(
       {
-        waiting: () => this.runningWork(),
-        hold: (held) => this.holdRuns(held),
-        restart: (request) => this.restartForMove(request),
+        options,
+        projects: () => this.projects,
+        sessions: () => this.sessions,
+        routines: () => this.routines,
+        tasks: () => this.tasks,
+        bots: () => this.bots,
+        agents: () => this.agents,
+        terminalCall: (call) => this.terminalCall(call),
         changed: (change) => this.broadcast({ type: 'projects.folderChangeChanged', change }),
-        log: (level, message) => writeLog(level, 'host', message),
+        shutdown: () => this.shutdown(),
       },
       lastFolderChange,
     )
@@ -5010,34 +4996,7 @@ export class AgentHost {
 
   /** Loads the state, answers `host:ready`, and resolves the environment in the background. */
   static async start(given: HostOptions): Promise<AgentHost> {
-    let options = given
-    // Before anything reads the state folder: a project's change of folder replaces its files.
-    if (await movePending(options.userDataPath)) options.send({ type: 'host:slow-start' })
-    setLocale(options.settings.locale)
-    const moved = await resumeMove(options.userDataPath, { platform: options.platform }).catch(
-      (error: unknown) => {
-        if (error instanceof StuckError) {
-          options.send({ type: 'host:stuck', message: stuckMessage(error) })
-        }
-        throw error
-      },
-    )
-    const folderMoves = await storedMoves(options.userDataPath)
-    if (folderMoves.length > 0) {
-      // First of all, so they are followed before this host asks for anything stored outside it.
-      options.send({ type: 'host:project-moves', moves: folderMoves })
-      const made = moved?.ok ? folderMoves.filter(({ id }) => id === moved.id) : []
-      const { settings } = options
-      const marketplace = marketplaceAfter(settings.marketplace, made, options.platform)
-      options = { ...options, settings: { ...settings, marketplace } }
-    }
-    if (moved) {
-      writeLog(
-        moved.ok ? 'info' : 'warn',
-        'host',
-        moved.ok ? 'Changed a project folder' : `Kept a project folder: ${moved.error ?? ''}`,
-      )
-    }
+    const { options, moves, last } = await beginFolderChange(given)
     await moveHarnessInstalls(
       path.join(options.userDataPath, 'agents'),
       harnessesFolder(options),
@@ -5067,18 +5026,7 @@ export class AgentHost {
         `Could not clear the files of sessions on model providers: ${String(error)}`,
       ),
     )
-    const lastMoved = await lastMove(options.userDataPath)
-    const host = new AgentHost(
-      options,
-      folderMoves,
-      lastMoved && {
-        id: lastMoved.id,
-        path: lastMoved.from,
-        to: lastMoved.to,
-        ok: lastMoved.ok,
-        ...(lastMoved.error !== undefined ? { error: lastMoved.error } : {}),
-      },
-    )
+    const host = new AgentHost(options, moves, last)
     options.onCreated?.(host)
     const [
       ,
@@ -8453,93 +8401,6 @@ export class AgentHost {
     if (reason !== null) throw new HostError('busy', reason)
   }
 
-  /** Whether `to` can take the project's place, and what would follow it there. */
-  private async checkFolderChange(value: string, to: string): Promise<ProjectFolderCheck> {
-    const { platform, userDataPath } = this.options
-    const record = this.projects.matchPrimary(value)
-    const refusal = await moveRefusal(record.path, to, this.projects.known(), platform)
-    if (refusal) return { to, refusal, counts: null }
-    const target = await canonicalPath(to)
-    try {
-      this.projects.assertAllowed(target)
-    } catch {
-      return { to: target, refusal: { reason: 'restricted' }, counts: null }
-    }
-    const move = { from: record.path, to: target, platform }
-    const missing = await missingSpace(userDataPath, move)
-    if (missing > 0) return { to: target, refusal: { reason: 'space', missing }, counts: null }
-    // The counts are read from the files the change is made to.
-    await Promise.all([this.projects.flush(), this.sessions.flush()])
-    const counts = await countMove(userDataPath, move)
-    return {
-      to: target,
-      refusal: null,
-      counts: {
-        ...counts,
-        agents: counts.agents.map((id) => this.agents.name(id as AgentId)),
-        agentsUnsure: counts.agentsUnsure.map((id) => this.agents.name(id as AgentId)),
-      },
-    }
-  }
-
-  /** What still runs here. The host starts again for the change, so all of it has to end. */
-  private async runningWork(): Promise<ProjectMoveWait[]> {
-    const routines = this.routines.activeRuns()
-    const ofRoutines = new Set(routines.map((run) => run.sessionId))
-    const tasks = this.tasks.startingTasks()
-    const change = this.folderChange.state().current
-    const out: ProjectMoveWait[] = [
-      ...this.sessions
-        .busy()
-        .filter((session) => !ofRoutines.has(session.sessionId))
-        .map(({ sessionId, title }) => ({
-          kind: 'session' as const,
-          id: sessionId,
-          title: title ?? '',
-        })),
-      ...routines.map(({ runId, name }) => ({ kind: 'routine' as const, id: runId, title: name })),
-      ...tasks.map(({ id, title }) => ({ kind: 'task' as const, id, title })),
-    ]
-    const answer = await this.terminalCall({ kind: 'running', sessionId: '' })
-    if ('error' in answer) {
-      // No terminal host runs, so no terminal does.
-      if (answer.error.code === 'unavailable') return out
-      throw new Error(answer.error.message)
-    }
-    if (answer.result.kind !== 'running' || !change) return out
-    // Terminals outlive the host; only what runs in this project's folder is in the way.
-    const move = { from: change.path, to: change.to, platform: this.options.platform }
-    for (const { id, title, projectPath, sessionId } of answer.result.terminals) {
-      const folder = sessionId ? this.sessions.sessionProject(sessionId) : null
-      if (movePath(projectPath, move) === null && movePath(folder ?? '', move) === null) continue
-      out.push({ kind: 'terminal', id, title })
-    }
-    return out
-  }
-
-  private holdRuns(held: boolean): void {
-    if (held) {
-      this.routines.power('suspend')
-      return
-    }
-    this.routines.power('resume')
-    this.sessions.runsReleased()
-    this.tasks.limitChanged()
-    this.bots.runsReleased()
-  }
-
-  /** Leaves the change to the next start of the host, and ends this one in order. */
-  private async restartForMove(request: { id: string; from: string; to: string }): Promise<void> {
-    const { exit, userDataPath, send } = this.options
-    if (!exit) throw new Error('This host cannot start itself again.')
-    await requestMove(userDataPath, { ...request, at: Date.now() })
-    send({ type: 'host:renewing' })
-    await this.shutdown().catch((error: unknown) => {
-      writeLog('warn', 'host', `Did not stop in order: ${String(error)}`)
-    })
-    exit()
-  }
-
   busy(requestId: number): void {
     try {
       this.options.send({ type: 'host:busy', requestId, sessions: this.sessions.busy() })
@@ -11348,15 +11209,8 @@ export class AgentHost {
         projects.cancelDeepScan(projects.matchPrimary(path), scanId),
       'projects.addRepository': ({ path, repositoryPath }) =>
         projects.addRepository(projects.matchPrimary(path), repositoryPath),
-      'projects.checkFolder': ({ path, to }) => this.checkFolderChange(path, to),
-      'projects.changeFolder': async ({ path, to }) => {
-        const record = projects.matchPrimary(path)
-        const check = await this.checkFolderChange(record.path, to)
-        if (check.refusal) {
-          throw new HostError('conflict', t('project.folderRefused'), { refusal: check.refusal })
-        }
-        return this.folderChange.start(mcpId(), record.path, check.to)
-      },
+      'projects.checkFolder': ({ path, to }) => this.folderChange.check(path, to),
+      'projects.changeFolder': ({ path, to }) => this.folderChange.start(mcpId(), path, to),
       'projects.folderChange': () => this.folderChange.state(),
       'projects.cancelFolderChange': () => ({ cancelled: this.folderChange.cancel() }),
       'projects.remove': async ({ path }) => {
