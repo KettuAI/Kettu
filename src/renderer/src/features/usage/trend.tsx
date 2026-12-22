@@ -10,6 +10,10 @@ import {
   placePeakLabel,
   placeTrendLabels,
 } from '@shared/usage-trend-layout'
+import type { ActiveComponent } from '@renderer/features/theme-components/active'
+import { known } from '@renderer/features/theme-components/data'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
+import { Themed } from '@renderer/features/theme-components/themed'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { useClock } from '@renderer/lib/use-now'
 import { tokens, usd, usdAxis } from '@renderer/lib/format'
@@ -69,26 +73,7 @@ const LABEL_GAP = 52
 /** How far apart the segments of a stacked bar sit. */
 const SEGMENT_GAP = 1.5
 
-/**
- * The range over time, stacked by agent: by hour for one day, else by day, week or month. Over it
- * an average: for today each hour's daily average over the last 30 days, else a dashed line at the
- * average of the periods with any. Days are shaded on weekends; today's hours still to come are
- * empty after a line at now. The legend's agents show their totals and hide or show their part.
- */
-export function TrendCard({
-  unit,
-  bars,
-  begun,
-  zoned,
-  kind,
-  hourAverage,
-  tokensUsed,
-  today,
-  firstDay,
-  legend: controlledLegend,
-  onLegendChange,
-  className,
-}: {
+interface TrendProps {
   unit: TrendUnit
   bars: TrendBar[]
   /** The end of the period under way when some are still to come; null for a range of days. */
@@ -104,7 +89,28 @@ export function TrendCard({
   legend?: { drawn: string; hidden: readonly AgentId[] }
   onLegendChange?: (next: { drawn: string; hidden: readonly AgentId[] }) => void
   className?: string
-}) {
+}
+
+/**
+ * The range over time, stacked by agent: by hour for one day, else by day, week or month. Over it
+ * an average: for today each hour's daily average over the last 30 days, else a dashed line at the
+ * average of the periods with any. Days are shaded on weekends; today's hours still to come are
+ * empty after a line at now. The legend's agents show their totals and hide or show their part.
+ */
+function TrendDrawing({
+  unit,
+  bars,
+  begun,
+  zoned,
+  kind,
+  hourAverage,
+  tokensUsed,
+  today,
+  firstDay,
+  legend: controlledLegend,
+  onLegendChange,
+  className,
+}: TrendProps) {
   const { t } = useTranslation('usage')
   const tokenUnit = useTokenUnit()
   const color = useAgentColor()
@@ -613,6 +619,120 @@ export function TrendCard({
         </footer>
       )}
     </section>
+  )
+}
+
+/** The chart over time: Kettu's own, or as a theme draws it from the numbers. */
+export function TrendCard(props: TrendProps) {
+  const themed = useThemeComponent('usage.chart')
+  return themed ? <ThemedTrend of={themed} {...props} /> : <TrendDrawing {...props} />
+}
+
+/** How wide a period counts for the axis's dates while a theme lays the chart out. */
+const THEMED_WIDTH = 640
+
+function ThemedTrend({ of, ...props }: TrendProps & { of: ActiveComponent<'usage.chart'> }) {
+  const { unit, bars, begun, kind, legend: controlledLegend, onLegendChange } = props
+  const { t } = useTranslation('usage')
+  const tokenUnit = useTokenUnit()
+  const color = useAgentColor()
+  const labels = usePeriodText(unit, bars, props.zoned)
+  const { useSettingsStore } = useHostScope()
+  const agentOrder = useSettingsStore((s) => s.settings.agentOrder)
+  const now = useClock((at) => Math.floor(at / 300_000) * 300_000)
+  const format = kind === 'cost' ? usd : (value: number) => tokens(value, tokenUnit)
+  const found = new Set(bars.flatMap((bar) => Object.keys(bar.byAgent))) as Set<AgentId>
+  const series = seriesOf(bars, sortAgentIds(found, agentOrder))
+  const drawn = series.join(' ')
+  const [innerLegend, setInnerLegend] = useState<{ drawn: string; hidden: readonly AgentId[] }>({
+    drawn,
+    hidden: [],
+  })
+  const legend = controlledLegend ?? innerLegend
+  const setLegend = onLegendChange ?? setInnerLegend
+  const hidden = legend.drawn === drawn ? legend.hidden : []
+  const shown = shownSeries(series, hidden)
+
+  const later = (bar: TrendBar) => begun !== null && bar.from >= begun
+  const past = bars.filter((bar) => !later(bar))
+  const sum = (bar: TrendBar) => shown.reduce((all, id) => all + (bar.byAgent[id] ?? 0), 0)
+  const sums = bars.map(sum)
+  const top = Math.max(...bars.map((bar) => bar.total), 0)
+  const share = (value: number) => (top > 0 ? value / top : 0)
+  const highest = Math.max(...sums, 0)
+  const average = activeAverage(past.map(sum))
+  const empty = !past.some((bar) => bar.total > 0)
+  const axis = new Map(
+    axisLabels(
+      unit,
+      bars,
+      labels.short,
+      THEMED_WIDTH / Math.max(1, bars.length),
+      props.today,
+      props.firstDay,
+    ).map(({ index, text }) => [index, text]),
+  )
+  const agent = (id: AgentId) => ({ id, name: usageAgentName(id, series), color: color(id) })
+  const toggle = (id: AgentId) =>
+    setLegend({
+      drawn,
+      hidden: legendHidden(
+        series,
+        shown.includes(id) ? shown.filter((other) => other !== id) : [...shown, id],
+        hidden,
+      ),
+    })
+  const title = t(TITLE[kind][unit])
+
+  return (
+    <Themed
+      of={of}
+      data={{
+        title,
+        unit,
+        metric: kind,
+        empty,
+        ...known({
+          note: empty ? t(kind === 'cost' && props.tokensUsed ? 'noCost' : 'noUsage') : null,
+          average,
+          averageText: average === null ? null : format(average),
+        }),
+        top,
+        topText: format(top),
+        totals: bars.flatMap((bar, i) => (later(bar) ? [] : [sums[i]!])),
+        bars: bars.map((bar, i) => ({
+          label: labels.long[i]!,
+          short: labels.short[i]!,
+          ...known({ axis: axis.get(i) }),
+          total: sums[i]!,
+          value: format(sums[i]!),
+          share: share(sums[i]!),
+          later: later(bar),
+          now: begun !== null && bar.from <= now && now < bar.to,
+          peak: highest > 0 && sums[i] === highest,
+          weekend: unit === 'day' && [0, 6].includes(new Date(bar.from).getDay()),
+          agents: shown.flatMap((id) => {
+            const value = bar.byAgent[id] ?? 0
+            return value > 0 ? [{ ...agent(id), value: format(value), share: share(value) }] : []
+          }),
+        })),
+        agents: series.map((id) => ({
+          ...agent(id),
+          value: format(bars.reduce((all, bar) => all + (bar.byAgent[id] ?? 0), 0)),
+          hidden: !shown.includes(id),
+        })),
+      }}
+      actionOf={(id) => {
+        const one = series.find((other) => other === id)
+        return one && series.length > 1 ? () => toggle(one) : null
+      }}
+      root={{
+        render: (
+          <section data-kettu-slot="usage-chart" className={props.className} aria-label={title} />
+        ),
+      }}
+      fallback={<TrendDrawing {...props} />}
+    />
   )
 }
 

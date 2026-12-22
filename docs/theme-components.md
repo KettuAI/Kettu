@@ -1572,6 +1572,333 @@ To start from:
 
 ## Pages
 
+### `usage.limits`
+
+The plan limits of one account. The usage page, the account card and its details, and the usage popover under the composer all draw them with this.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `place` | text | `usage`, `account`, `details` or `composer` |
+| `name` | text | Name of the account or its agent |
+| `agent` | text | Agent, such as `claude-code` (may be missing) |
+| `plan` | text | Plan, such as `Max` (may be missing) |
+| `host` | text | Computers it is on, when there are several (may be missing) |
+| `title` | text | The heading “Plan limits” in the language of the interface |
+| `view` | text | `left` or `used`: what the user wants the percents to say |
+| `state` | text | `ready`, `reading`, `notYet` or `failed` |
+| `status` | text | What to say while there is nothing to show, or that reading failed (may be missing) |
+| `error` | text | Why reading failed (may be missing) |
+| `age` | text | How old the reading is, once it is old (may be missing) |
+| `tags` | texts | What else to know of the account, such as that it is in use |
+| `windows` | list | Its limits, the longest first |
+| `windows[].id` | text | Window, such as `five_hour`; as an action it opens the usage in that window |
+| `windows[].label` | text | Its name in full, in the language of the interface |
+| `windows[].short` | text | Its name in short, such as `5h` |
+| `windows[].used` | number | Percent used, 0 to 100 |
+| `windows[].left` | number | Percent left, 0 to 100 |
+| `windows[].shown` | number | Percent in the view the user chose, used or left |
+| `windows[].level` | text | `ok`, `mid`, `high` or `full` |
+| `windows[].reached` | flag | Whether nothing is left |
+| `windows[].resetsIn` | number | Seconds until it resets (may be missing) |
+| `windows[].resetsAt` | number | When it resets, in milliseconds (may be missing) |
+| `windows[].status` | text | How it stands in words, such as when it resets (may be missing) |
+| `windows[].amount` | text | The amount behind the percent, such as `120 / 500 credits` (may be missing) |
+| `windows[].passed` | number | Percent of the window that is over (may be missing) |
+| `windows[].forecast` | text | How it goes on at this pace, such as when it runs out (may be missing) |
+| `groups` | list | The same limits by the models they hold for |
+| `groups[].id` | text | Its name for Kettu |
+| `groups[].name` | text | What they hold for; missing when it is every model (may be missing) |
+| `groups[].current` | flag | Whether the session’s model is one of them |
+| `groups[].windows` | list | Its limits |
+| `groups[].windows[].id` | text | Window, such as `five_hour`; as an action it opens the usage in that window |
+| `groups[].windows[].label` | text | Its name in full, in the language of the interface |
+| `groups[].windows[].short` | text | Its name in short, such as `5h` |
+| `groups[].windows[].used` | number | Percent used, 0 to 100 |
+| `groups[].windows[].left` | number | Percent left, 0 to 100 |
+| `groups[].windows[].shown` | number | Percent in the view the user chose, used or left |
+| `groups[].windows[].level` | text | `ok`, `mid`, `high` or `full` |
+| `groups[].windows[].reached` | flag | Whether nothing is left |
+| `groups[].windows[].resetsIn` | number | Seconds until it resets (may be missing) |
+| `groups[].windows[].resetsAt` | number | When it resets, in milliseconds (may be missing) |
+| `groups[].windows[].status` | text | How it stands in words, such as when it resets (may be missing) |
+| `groups[].windows[].amount` | text | The amount behind the percent, such as `120 / 500 credits` (may be missing) |
+| `groups[].windows[].passed` | number | Percent of the window that is over (may be missing) |
+| `groups[].windows[].forecast` | text | How it goes on at this pace, such as when it runs out (may be missing) |
+| `tightest` | group | The limit with the least left (may be missing) |
+| `tightest.id` | text | Window, such as `five_hour`; as an action it opens the usage in that window |
+| `tightest.label` | text | Its name in full, in the language of the interface |
+| `tightest.short` | text | Its name in short, such as `5h` |
+| `tightest.used` | number | Percent used, 0 to 100 |
+| `tightest.left` | number | Percent left, 0 to 100 |
+| `tightest.shown` | number | Percent in the view the user chose, used or left |
+| `tightest.level` | text | `ok`, `mid`, `high` or `full` |
+| `tightest.reached` | flag | Whether nothing is left |
+| `tightest.resetsIn` | number | Seconds until it resets (may be missing) |
+| `tightest.resetsAt` | number | When it resets, in milliseconds (may be missing) |
+| `tightest.status` | text | How it stands in words, such as when it resets (may be missing) |
+| `tightest.amount` | text | The amount behind the percent, such as `120 / 500 credits` (may be missing) |
+| `tightest.passed` | number | Percent of the window that is over (may be missing) |
+| `tightest.forecast` | text | How it goes on at this pace, such as when it runs out (may be missing) |
+| `balances` | list | Credits and money left |
+| `balances[].label` | text | What it is |
+| `balances[].value` | text | How much, with its unit |
+| `balances[].note` | text | Until when, or what it is used for (may be missing) |
+| `balances[].empty` | flag | Whether nothing is left |
+| `resets` | group | Resets saved up, for accounts that have some (may be missing) |
+| `resets.count` | number | How many |
+| `resets.label` | text | How many, in words |
+| `resets.until` | texts | Until when each can be used |
+| `buttons` | list | What it offers, in order; the `id` is the action of its button |
+| `buttons[].id` | text | Its action |
+| `buttons[].label` | text | Its words |
+| `buttons[].main` | flag | Whether it is the one to press first |
+| `buttons[].danger` | flag | Whether it stops, cancels or removes something |
+| `buttons[].off` | flag | Whether it cannot be pressed now |
+
+| Action | What a press does |
+| --- | --- |
+| `open` | Opens the usage page, at this account where it can |
+| `retry` | Reads the limits again |
+| `reset` | Asks whether to use a saved reset now |
+| `view` | Switches between percent used and percent left |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `mark` | Mark of the agent or the provider |
+| `view` | Switch between percent used and percent left |
+| `help` | What to do about a failed reading, with its links |
+
+To start from:
+
+```html
+<div class="{place}" data-state="{state}">
+  <div class="head">
+    <k-part k-if="place != 'composer'" name="mark" size="16" />
+    <b class="name">{place == 'composer' ? title : name}</b>
+    <k-part name="view" />
+    <span class="plan" k-if="plan">{plan}</span>
+    <k-each of="tags" as="tag"><span class="plan">{tag}</span></k-each>
+    <k-space k-if="place != 'account'" />
+    <span class="quiet" k-if="host">{host}</span>
+    <span class="quiet" k-if="age">{age}</span>
+  </div>
+  <p k-if="status && windows.length == 0">{status}</p>
+  <div class="small" k-if="place == 'account'">
+    <k-ring
+      k-if="tightest"
+      value="{tightest.shown / 100}"
+      size="30"
+      width="3.5"
+      level="{tightest.level}"
+    />
+    <div class="figures">
+      <k-each of="windows" as="window">
+        <span>{window.short}<b data-level="{window.level}">{window.shown | percent}</b></span>
+      </k-each>
+    </div>
+  </div>
+  <k-each of="groups" as="group">
+    <div class="group" k-if="place != 'account'" data-current="{group.current}">
+      <span class="quiet" k-if="group.name">{group.name}</span>
+      <k-each of="group.windows" as="window">
+        <div class="limit" k-if="place == 'usage'" k-action="{window.id}" title="{window.forecast}">
+          <span>{window.label}</span>
+          <span class="bar">
+            <k-bar value="{window.shown / 100}" height="6" level="{window.level}" />
+            <i
+              class="gone"
+              k-if="window.passed"
+              style="left: {view == 'left' ? 100 - window.passed : window.passed}%"
+            ></i>
+          </span>
+          <b data-level="{window.level}">{window.shown | percent}</b>
+          <span class="when">{window.status}</span>
+        </div>
+        <div class="limit" k-if="place != 'usage'">
+          <span>{window.label}</span>
+          <k-bar value="{window.shown / 100}" height="6" level="{window.level}" />
+          <b data-level="{window.level}">{window.shown | percent}</b>
+          <span class="when">{window.amount ? window.amount : window.status}</span>
+        </div>
+      </k-each>
+    </div>
+  </k-each>
+  <div class="foot" k-if="balances.length > 0 || resets">
+    <k-each of="balances" as="balance">
+      <span title="{balance.note}"
+        >{balance.label}<b data-empty="{balance.empty}">{balance.value}</b></span
+      >
+    </k-each>
+    <span k-if="resets" title="{resets.until | join(' · ')}">{resets.label}</span>
+  </div>
+  <div class="foot" k-if="error">
+    <span class="error">{error}</span>
+    <k-part name="help" />
+  </div>
+  <div class="buttons" k-if="place == 'usage' && buttons.length > 0">
+    <k-each of="buttons" as="button">
+      <button k-action="{button.id}">{button.label}</button>
+    </k-each>
+  </div>
+</div>
+```
+
+### `usage.totals`
+
+The four figures of the usage page: tokens, requests, cost and what came from the prompt cache.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `metric` | text | What the page counts by: `tokens`, `requests` or `cost` |
+| `figures` | list | The figures |
+| `figures[].id` | text | `tokens`, `requests`, `cost` or `cache`; as an action it counts the page by it |
+| `figures[].label` | text | Its name |
+| `figures[].value` | text | Its amount; missing when there is none (may be missing) |
+| `figures[].change` | text | Change from the period before, such as `+12%` (may be missing) |
+| `figures[].against` | text | The same as a sentence (may be missing) |
+| `figures[].detail` | text | A line about it, such as the average of a day |
+| `figures[].selected` | flag | Whether the page counts by it |
+| `figures[].choice` | flag | Whether the page can count by it |
+| `figures[].series` | numbers | Its amount in each period, oldest first |
+| `figures[].bars` | numbers | The same against the highest of them, 0 to 1 |
+| `kinds` | list | What the tokens are made of |
+| `kinds[].id` | text | `cacheRead`, `cacheWrite`, `input` or `output` |
+| `kinds[].label` | text | Its name |
+| `kinds[].value` | text | How many, in words |
+| `kinds[].percent` | number | Percent of all, 0 to 100 |
+| `kinds[].color` | text | Its color in Kettu’s charts |
+
+| Action | What a press does |
+| --- | --- |
+| `tokens` | Counts the page by tokens |
+| `requests` | Counts the page by requests |
+| `cost` | Counts the page by cost |
+
+To start from:
+
+```html
+<k-each of="figures" as="figure">
+  <div class="figure" k-if="figure.choice" k-action="{figure.id}" aria-pressed="{figure.selected}">
+    <div class="top">
+      <span class="name">{figure.label}</span>
+      <span class="against" k-if="figure.against" title="{figure.against}">{figure.against}</span>
+    </div>
+    <strong data-none="{!figure.value}">{figure.value ? figure.value : '—'}</strong>
+    <div class="bars">
+      <k-each of="figure.bars" as="bar"><i style="height: {bar * 100}%"></i></k-each>
+    </div>
+    <span class="detail">{figure.detail}</span>
+  </div>
+  <div class="figure" k-if="!figure.choice">
+    <div class="top">
+      <span class="name">{figure.label}</span>
+      <span class="against" k-if="figure.against" title="{figure.against}">{figure.against}</span>
+    </div>
+    <strong data-none="{!figure.value}">{figure.value ? figure.value : '—'}</strong>
+    <div class="made">
+      <div class="key">
+        <k-each of="kinds" as="kind">
+          <span title="{kind.value}"><i style="background: {kind.color}"></i>{kind.label}</span>
+        </k-each>
+      </div>
+      <div class="mix">
+        <k-each of="kinds" as="kind">
+          <i style="flex-grow: {kind.percent}; background: {kind.color}"></i>
+        </k-each>
+      </div>
+    </div>
+    <span class="detail">{figure.detail}</span>
+  </div>
+</k-each>
+```
+
+### `usage.chart`
+
+The chart over time on the usage page. The numbers come as they are, so a template can draw bars, lines or anything else.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `title` | text | What it shows, such as “Tokens a day” |
+| `unit` | text | `hour`, `day`, `week` or `month`: how long a period is |
+| `metric` | text | `tokens`, `requests`, `turns` or `cost` |
+| `empty` | flag | Whether nothing was used |
+| `note` | text | What to say then (may be missing) |
+| `top` | number | The highest total, to measure the others by |
+| `topText` | text | The same in words |
+| `average` | number | Average of the periods with any (may be missing) |
+| `averageText` | text | The same in words (may be missing) |
+| `totals` | numbers | Total of each period up to now, for a line |
+| `bars` | list | The periods, oldest first |
+| `bars[].label` | text | Its date in full |
+| `bars[].short` | text | Its date in short |
+| `bars[].axis` | text | What the axis says under it, where there is room (may be missing) |
+| `bars[].total` | number | Its total |
+| `bars[].value` | text | Its total in words |
+| `bars[].share` | number | Its total against the highest, 0 to 1 |
+| `bars[].later` | flag | Whether it is still to come |
+| `bars[].now` | flag | Whether it is under way |
+| `bars[].peak` | flag | Whether it is the highest |
+| `bars[].weekend` | flag | Whether it is a day of the weekend |
+| `bars[].agents` | list | What each agent shown adds to it |
+| `bars[].agents[].id` | text | Agent |
+| `bars[].agents[].name` | text | Its name |
+| `bars[].agents[].value` | text | Its part in words |
+| `bars[].agents[].share` | number | Its part against the highest total, 0 to 1 |
+| `bars[].agents[].color` | text | Its color |
+| `agents` | list | The agents, for a legend |
+| `agents[].id` | text | Agent; as an action it shows or hides it |
+| `agents[].name` | text | Its name |
+| `agents[].value` | text | Its total in words |
+| `agents[].color` | text | Its color |
+| `agents[].hidden` | flag | Whether the user hid it |
+
+To start from:
+
+```html
+<div class="head">
+  <h3>{title}</h3>
+  <div class="legend">
+    <k-each of="agents" as="agent">
+      <span k-if="agents.length > 1" k-action="{agent.id}" aria-pressed="{!agent.hidden}"
+        ><i style="background: {agent.color}"></i>{agent.name} <b>{agent.value}</b></span
+      >
+      <span k-if="agents.length == 1"
+        ><i style="background: {agent.color}"></i>{agent.name} <b>{agent.value}</b></span
+      >
+    </k-each>
+  </div>
+</div>
+<p k-if="empty">{note}</p>
+<div class="plot" k-if="!empty">
+  <div class="line" style="bottom: 100%"><span>{topText}</span></div>
+  <div
+    class="line"
+    k-if="average && average < top * 0.9"
+    data-average=""
+    style="bottom: {(average / top) * 100}%"
+  >
+    <span>{averageText}</span>
+  </div>
+  <k-each of="bars" as="bar">
+    <div
+      class="slot"
+      data-weekend="{bar.weekend}"
+      data-now="{bar.now}"
+      data-later="{bar.later}"
+      title="{bar.label}: {bar.value}"
+    >
+      <div class="stack">
+        <k-each of="bar.agents" as="agent">
+          <i style="height: {agent.share * 100}%; background: {agent.color}"></i>
+        </k-each>
+      </div>
+      <b class="peak" k-if="bar.peak" style="bottom: {bar.share * 100}%">{bar.value}</b>
+      <span class="axis" k-if="bar.axis">{bar.axis}</span>
+    </div>
+  </k-each>
+</div>
+```
+
 ### `overview.card`
 
 One of the cards at the top of the overview. A press on a card opens what it sums up.

@@ -106,6 +106,7 @@ import { loadContext, refreshLimits } from '@renderer/stores/usage'
 import {
   isBotBoardPanel,
   openMarketplace,
+  openUsage,
   toggleSidePane,
   useViewStore,
 } from '@renderer/stores/view'
@@ -113,6 +114,8 @@ import { itemKey } from '@renderer/features/marketplace/model'
 import { ItemTile } from '@renderer/features/marketplace/tiles'
 import { contextTone, METER, useContextReading, useShownCacheHit } from './context-reading'
 import type { ThemedTrigger } from '@renderer/features/theme-components/active'
+import { LimitsPart } from '@renderer/features/usage/limits-part'
+import { agentName } from '@renderer/stores/agents'
 import { REQUESTS_ICON } from '@renderer/features/requests/icon'
 import { readsModelRequests } from '@renderer/features/requests/support'
 import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
@@ -608,6 +611,10 @@ export function ContextButton({
                 limits={limits}
                 holding={holding}
                 account={account}
+                onOpen={() => {
+                  setOpen(false)
+                  openUsage()
+                }}
               />
             )}
           </div>
@@ -1844,32 +1851,47 @@ function PlanLimits({
   limits,
   holding,
   account,
+  onOpen,
 }: {
   agentId?: AgentId | null
   limits: PlanLimit[]
   holding: PlanLimit[]
   account: AgentAccount | null
+  onOpen: () => void
 }) {
   const { t } = useTranslation('composer')
   const agentDot = useAgentDot(agentId ?? null, undefined)
   if (limits.length === 0) return null
   const plan = account?.label ? joinPlanTier(account.label, account.tier) : null
   return (
-    <div className="kettu-ctx__plan">
-      <div className="kettu-ctx__plan-head">
-        <span className="kettu-ctx__plan-title">
-          {agentDot && <AgentColorDot color={agentDot} size={6} />}
-          <span className="whitespace-nowrap">{t('usage.limits.title')}</span>
-          <PlanViewToggle />
-        </span>
-        {plan && (
-          <span className="kettu-ctx__tier" title={plan}>
-            {plan}
+    <LimitsPart
+      place="composer"
+      name={agentId ? agentName(agentId) : (account?.label ?? '')}
+      agent={agentId}
+      plan={plan}
+      limits={limits}
+      holding={holding}
+      mark={agentId && <AgentMark agent={agentId} size={16} />}
+      view={<PlanViewToggle />}
+      onOpen={onOpen}
+      root={<div />}
+    >
+      <div className="kettu-ctx__plan">
+        <div className="kettu-ctx__plan-head">
+          <span className="kettu-ctx__plan-title">
+            {agentDot && <AgentColorDot color={agentDot} size={6} />}
+            <span className="whitespace-nowrap">{t('usage.limits.title')}</span>
+            <PlanViewToggle />
           </span>
-        )}
+          {plan && (
+            <span className="kettu-ctx__tier" title={plan}>
+              {plan}
+            </span>
+          )}
+        </div>
+        <PlanLimitGroups limits={limits} holding={holding} />
       </div>
-      <PlanLimitGroups limits={limits} holding={holding} />
-    </div>
+    </LimitsPart>
   )
 }
 

@@ -57,7 +57,10 @@
     "settings-item": "设置列表项",
     "settings-nav": "设置侧边栏",
     "settings-row": "设置行",
-    "tooltip-frame": "提示气泡"
+    "tooltip-frame": "提示气泡",
+    "usage-limits": "套餐额度",
+    "usage-totals": "用量数字",
+    "usage-chart": "用量图表"
   },
   "choose": {
     "title": "组件",
