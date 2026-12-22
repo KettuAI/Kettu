@@ -188,7 +188,7 @@ async function startHost(dir: string, repo: string) {
     createWorkSession: (params) => sessions.createBotWorkSession(params),
     sendMessage: async (id, content, options) => {
       if (sessions.has(id)) {
-        await sessions.queue(id, content, null, undefined, undefined, { from: options?.from })
+        await sessions.queue(id, content, undefined, undefined, undefined, { from: options?.from })
       } else reports.push(JSON.stringify(content))
     },
     addNotice: () => {},
@@ -230,6 +230,7 @@ async function startHost(dir: string, repo: string) {
       },
       baseUrl: () => 'https://hooks.example.test/',
       changed: () => {},
+      fetch: () => Promise.reject(new Error('No network in tests')),
     },
     remote: async (call: BotRemoteCall) => {
       remoteCalls.push(call)
@@ -272,10 +273,11 @@ async function startHost(dir: string, repo: string) {
     sends.run(sessionId, () => sessions.queue(sessionId, [{ type: 'text', text }], 'port'))
   let calls = 0
   const call = (hookId: string, body: object) => {
-    const raw = Buffer.from(JSON.stringify(body))
+    // Two alike within a second have one signature, which counts as one call sent twice.
+    const raw = Buffer.from(JSON.stringify({ ...body, n: ++calls }))
     const at = Math.floor(Date.now() / 1000)
     return bots.handleWebhookCall({
-      deliveryId: `wh_${++calls}`,
+      deliveryId: `wh_${calls}`,
       entryId: hookId,
       method: 'POST',
       headers: {
