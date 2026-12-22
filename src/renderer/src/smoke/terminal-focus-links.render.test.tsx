@@ -1,7 +1,6 @@
 import { cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ForwardedKey } from '@shared/ipc'
-import type { TerminalInfo } from '@shared/terminal-host'
 import { useKeyboardShortcuts } from '@renderer/app/shortcuts'
 import {
   closeLinkConfirm,
@@ -11,7 +10,7 @@ import {
 import { openTerminalLink, terminalLinkHandler } from '@renderer/features/terminal/xterm-registry'
 import { focusedPane } from '@renderer/features/split/layout'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { useTerminalsStore } from '@renderer/stores/terminals'
+import { useTerminalsStore, type TerminalState } from '@renderer/stores/terminals'
 import { openSession, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
@@ -98,12 +97,7 @@ describe('Links a program marks in a terminal (OSC 8)', () => {
 
   beforeEach(() => {
     useTerminalsStore.setState({
-      byId: {
-        t1: { id: 't1', sessionId: 'running', owner: null } as TerminalInfo & {
-          activity: boolean
-          stale: boolean
-        },
-      },
+      byId: { t1: { id: 't1', sessionId: 'running', owner: null } as TerminalState },
     })
   })
 
