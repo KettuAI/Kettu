@@ -70,7 +70,8 @@
   flex: 0 0 1px;
   width: 1px;
   margin: 0 8px;
-  background: var(--line);
+  /* Fades in under the title row, which it does not cross, instead of ending there bluntly. */
+  background: linear-gradient(transparent, var(--line) 12px);
 }
 .kettu-ab-panel {
   display: flex;
