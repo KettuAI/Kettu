@@ -37,6 +37,7 @@ import { botWorkExecutionLevel, findBotWorkRequest } from '@renderer/lib/bot-ui-
 import { basename } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
+import { useBotChatOfSession, useBotWorkRequest } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { sessionTitle } from '@renderer/stores/sessions'
@@ -58,7 +59,9 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
   const { t, i18n } = useTranslation('bots')
   const botRef = summary.bot
   const knownBot = useBotsStore((s) => (botRef ? s.byId[botRef.botId] : undefined))
-  const request = useBotsStore((s) => findBotWorkRequest(s.requestsById, summary))
+  const request = useBotWorkRequest(summary)
+  // Here before a button needs to know whether that chat is still open.
+  useBotChatOfSession(knownBot, request?.source.sessionId)
   const canShowInProject = useProjectsStore((s) =>
     Boolean(!summary.scratch && findProjectForSession(s.projects, summary)),
   )

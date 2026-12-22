@@ -1040,9 +1040,9 @@ describe('BotManager & BotTools', () => {
     })
 
     // Fresh Bot with no main thread or untouched empty main thread counts as 0 sessions.
-    expect(manager.countSessions(bot.id)).toBe(0)
+    expect(await manager.countSessions(bot.id)).toBe(0)
     const emptyMainId = await manager.ensureMainSession(bot.id)
-    expect(manager.countSessions(bot.id)).toBe(0)
+    expect(await manager.countSessions(bot.id)).toBe(0)
 
     // Resetting an untouched empty main thread deletes it rather than archiving an empty orphan.
     await manager.resetMain(bot.id)
@@ -1058,12 +1058,12 @@ describe('BotManager & BotTools', () => {
       sessionId: first.sessionId,
       title: 'Prepare release checklist',
     })
-    expect(manager.countSessions(bot.id)).toBe(1)
+    expect(await manager.countSessions(bot.id)).toBe(1)
 
     // Resetting a non-empty main thread keeps it as a chat to carry on, still counted.
     await manager.resetMain(bot.id)
     expect(sessions.archived).not.toContain(first.sessionId)
-    expect(manager.countSessions(bot.id)).toBe(1)
+    expect(await manager.countSessions(bot.id)).toBe(1)
 
     // Starting a second main thread + dispatching a local work session counts all 3.
     const second = await manager.sendMain({ botId: bot.id, text: 'Audit CI failures' })
@@ -1075,7 +1075,7 @@ describe('BotManager & BotTools', () => {
       title: 'Check flaky tests',
       prompt: 'Inspect CI logs',
     })
-    expect(manager.countSessions(bot.id)).toBe(3)
+    expect(await manager.countSessions(bot.id)).toBe(3)
 
     await manager.delete(bot.id)
     expect(sessions.releasedBots).toContain(bot.id)
@@ -5478,13 +5478,15 @@ describe('Bot work finishes, reports and times out reliably (#3692)', () => {
     })
     expect(queued.status).toBe('queued')
     // The first is cancelled behind the host's back: its slot is free at the next start.
+    await first.dispose()
     const ledger = path.join(tmpDir, 'state', 'bots-requests.json')
     const stored = JSON.parse(await readFile(ledger, 'utf8')) as {
-      requests: { id: string; status: string }[]
+      requests: { id: string; status: string; updatedAt: number }[]
     }
-    for (const r of stored.requests) if (r.id === running.id) r.status = 'cancelled'
+    for (const r of stored.requests) {
+      if (r.id === running.id) Object.assign(r, { status: 'cancelled', updatedAt: r.updatedAt + 1 })
+    }
     await writeFile(ledger, JSON.stringify(stored))
-    await first.dispose()
 
     const second = makeManager()
     await second.load()
@@ -13896,12 +13898,10 @@ describe('Concurrent handoff_to_bot scope and lifecycle race (#6783)', () => {
         expect(req.status).toBe('running')
       }
 
-      // Persisted state/bots-requests.json matches full level and commands scope for every job.
-      const persistedLedger = JSON.parse(
-        await readFile(path.join(tmp, 'state', 'bots-requests.json'), 'utf8'),
-      ) as { requests: BotRequest[] }
-      expect(persistedLedger.requests).toHaveLength(4)
-      for (const persisted of persistedLedger.requests) {
+      // What is saved matches full level and commands scope for every job.
+      const persistedRequests = await new BotStorage(tmp, () => {}).loadRequests()
+      expect(persistedRequests).toHaveLength(4)
+      for (const persisted of persistedRequests) {
         expect(persisted.level).toBe('full')
         expect(persisted.scope).toEqual({ level: 'commands', web: true })
       }

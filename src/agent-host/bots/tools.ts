@@ -1158,7 +1158,7 @@ export interface BotToolsDeps {
   }>
   /** Whether a session may find a Bot at all; a private Bot hides from all but a few. */
   canSeeBot?(sessionId: string, botId: string): boolean
-  countSessions(botId: string): number
+  countSessions(botId: string): number | Promise<number>
   allowAgentHandoff(): boolean
   /**
    * Whether `sessionId` is currently running a turn started by the user's own message in a
@@ -3595,7 +3595,7 @@ export class BotTools {
 
   private async proposeDelete(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
     const existing = await this.resolveBot(o.bot, caller)
-    const sessions = this.deps.countSessions(existing.id)
+    const sessions = await this.deps.countSessions(existing.id)
     const fields = toCardFields(existing)
     const proposer = await this.proposerOf(caller)
     const ask: BotAsk = {

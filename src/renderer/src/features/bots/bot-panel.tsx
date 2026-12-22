@@ -113,6 +113,7 @@ import {
   type BotSpaceFileFocus,
   type BotTaskFocus,
 } from '@renderer/stores/bot-panel'
+import { ensureBotChat, useBotChatOfSession, useBotRequest } from '@renderer/stores/bot-pages'
 import { requestsOfBot, useBotsStore, useBotWorkVisibility } from '@renderer/stores/bots'
 import { useResolvedHostLabel, useResolveHostLabel } from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
@@ -361,6 +362,8 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   const chatSummaries = useBotOpenChatSummaries(bot)
   const workflowTasks = useBotRunningWorkflowTasks(bot, requests)
   const avatarStatus = useBotAvatarStatus(bot, workflowTasks, Boolean(offlineHost))
+  // A task opened from an old card may be of a request this window has not loaded.
+  useBotRequest(bot.id, tasksPage.kind === 'task' ? tasksPage.id : null)
   const now = useNow()
   const extras = useBotTaskExtras(bot)
   const lists = useMemo(() => botTaskLists(requests, now), [requests, now])
@@ -954,10 +957,14 @@ function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): T
     },
     openChat: (request) => {
       const sessionId = request.escalatedSessionId ?? botRequestChatSession(bot, request)
-      const chat = botChats(bot).find((item) => item.sessionId === sessionId)
-      if (!chat || !sessionId) return
-      void revealBotRequest(sessionId, request)
-      showChat(bot.id, chat.id)
+      if (!sessionId) return
+      const open = () => {
+        const chat = botChatOfSession(useBotsStore.getState().byId[bot.id] ?? bot, sessionId)
+        if (!chat) return
+        void revealBotRequest(sessionId, request)
+        showChat(bot.id, chat.id)
+      }
+      void ensureBotChat(bot.id, { sessionId }).then(open, open)
     },
     copy: setCopy,
   }
@@ -2417,7 +2424,7 @@ function TaskDetail({
   const approvalWaiting = status === 'waiting_user' && !interruptedWaiting
   const sessionLost = isMissingSessionFailure(request)
   const reportSessionId = botRequestChatSession(bot, request)
-  const reportChat = botChatOfSession(bot, reportSessionId)
+  const reportChat = useBotChatOfSession(bot, reportSessionId)
   const resolvedSource = useBotRequestSource(bot, request, 'detail')
   const level = levelLabel(request, t)
   const agent = agentName(request.agentId, request.targetHostId)
@@ -3004,6 +3011,8 @@ function WorkflowDetail({
   const taskHost = useTasksStore((s) => s.hosts[taskId] ?? null)
   const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
   const [stopping, setStopping] = useState(false)
+  const fromId = task?.from?.sessionId ?? null
+  const chat = useBotChatOfSession(bot, fromId)
   if (!task) {
     return (
       <div className="kbp-td-shell">
@@ -3021,8 +3030,6 @@ function WorkflowDetail({
   }
   const running = task.status === 'running'
   const current = task.at !== null ? task.steps[task.at - 1] : undefined
-  const fromId = task.from?.sessionId ?? null
-  const chat = fromId ? botChats(bot).find((item) => item.sessionId === fromId) : undefined
   const fromRequest = fromId ? requests.find((item) => item.sessionId === fromId) : undefined
   const from = chat ? chatName(chat, t) : (fromRequest?.title ?? t('chats.main'))
 

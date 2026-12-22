@@ -28,6 +28,7 @@ import {
   isBotPrivate,
   type BotChannelBindingPatch,
   type BotChannelConnectionView,
+  type BotChannelGroupView,
   type BotChat,
   type BotChannelView,
   type BotPairingCode,
@@ -90,6 +91,7 @@ import { botHost, errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
+import { useBotChannelGroups } from '@renderer/stores/bot-pages'
 import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { useOverlayStore } from '@renderer/stores/overlays'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -98,6 +100,7 @@ import { AgentModelPicker } from './agent-model-picker'
 import { useBotChannels } from './bot-page-model'
 import { botChannelTodayCount } from './bot-tasks'
 import { PlaceMark } from './grant-rows'
+import { LoadOlder } from './load-older'
 import {
   grantedProjects,
   isPrivateEntry,
@@ -206,6 +209,7 @@ export function Section({
   description,
   actions,
   foot,
+  scrolls = false,
   children,
 }: {
   label: string
@@ -213,10 +217,12 @@ export function Section({
   description?: ReactNode
   actions?: ReactNode
   foot?: ReactNode
+  /** For a list without an end: it scrolls in its card, so what is below it stays in reach. */
+  scrolls?: boolean
   children: ReactNode
 }) {
   return (
-    <section aria-label={label} className="k-group">
+    <section aria-label={label} className="k-group" data-scrolls={scrolls || undefined}>
       <GroupLabel group={{ id: label, label, count, description, actions }} />
       <RowGroup>{children}</RowGroup>
       {foot && <GroupNote>{foot}</GroupNote>}
@@ -1446,12 +1452,19 @@ function GroupsSection({ bot, channel }: { bot: BotView; channel: BotChannelView
   const home = useBotsStore((s) => s.homes[bot.id] ?? null)
   const summaries = useSessionsStore((s) => s.byId)
   const now = useNow()
-  const groups = [...(botChannelConnection(channel, bot.id)?.groups ?? [])].sort(
-    (a, b) => (b.lastAt ?? b.at) - (a.lastAt ?? a.at),
+  const { items, load, drop } = useBotChannelGroups(
+    bot,
+    channel.channelKey,
+    botChannelConnection(channel, bot.id)?.groups ?? NO_GROUPS,
   )
+  const groups = [...items].sort((a, b) => (b.lastAt ?? b.at) - (a.lastAt ?? a.at))
   const act = (run: () => Promise<unknown>) => void run().catch(warn)
   return (
-    <Section label={t('channel.groupsTitle')} foot={t('channel.groupsFoot', { name: bot.name })}>
+    <Section
+      label={t('channel.groupsTitle')}
+      foot={t('channel.groupsFoot', { name: bot.name })}
+      scrolls
+    >
       {groups.length === 0 && (
         <div className="k-row">
           <EmptyRow
@@ -1479,7 +1492,12 @@ function GroupsSection({ bot, channel }: { bot: BotView; channel: BotChannelView
             label={t('channel.remove', { group: group.title })}
             icon={Cancel01Icon}
             danger
-            onClick={() => act(() => remove(bot.id, channel.channelKey, group.chatId))}
+            onClick={() =>
+              act(async () => {
+                await remove(bot.id, channel.channelKey, group.chatId)
+                drop(group.chatId)
+              })
+            }
           />
         )
         return (
@@ -1544,9 +1562,12 @@ function GroupsSection({ bot, channel }: { bot: BotView; channel: BotChannelView
           </LeadRow>
         )
       })}
+      {load && <LoadOlder load={load} scroller=".ui-sg-card" />}
     </Section>
   )
 }
+
+const NO_GROUPS: readonly BotChannelGroupView[] = []
 
 function botChannelChatOf(bot: BotView, channelKey: string, chatId: string): BotChat | undefined {
   return botChats(bot).find(

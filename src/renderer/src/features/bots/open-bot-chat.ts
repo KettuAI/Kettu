@@ -1,17 +1,32 @@
 import type { SessionSummary } from '@shared/agent-host'
+import { botHasMoreChats } from '@shared/bot-paging'
 import { botChatOfSession, botChats } from '@shared/bots'
 import { emitAppEvent } from '@renderer/app/events'
 import { backTo } from '@renderer/app/history'
+import { ensureBotChat } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import { revealMessage } from '@renderer/stores/reveal'
 import { openBot, openSession } from '@renderer/stores/view'
 
-/** Selects the unarchived chat owning `sessionId` inside `botId` when present. */
+/**
+ * Selects the unarchived chat owning `sessionId` inside `botId` when present. A chat the Bot's view
+ * leaves out is selected once it is loaded, unless another one was picked meanwhile.
+ */
 export function selectBotChatSession(botId: string, sessionId: string | null): void {
   const state = useBotsStore.getState()
   const bot = state.byId[botId]
   if (!bot) return
   const chat = botChatOfSession(bot, sessionId)
+  if (!chat && sessionId && botHasMoreChats(bot)) {
+    const picked = state.chatShown[botId]
+    const select = () => {
+      const now = useBotsStore.getState()
+      const found = now.byId[botId] && botChatOfSession(now.byId[botId], sessionId)
+      if (found && !found.archived && now.chatShown[botId] === picked) now.showChat(botId, found.id)
+    }
+    void ensureBotChat(botId, { sessionId }).then(select, () => {})
+    return
+  }
   const shown = chat && !chat.archived ? chat : null
   state.showChat(botId, (shown ?? botChats(bot)[0]!).id)
 }
@@ -32,7 +47,8 @@ export function openBotChat(
   const shown = chat && !chat.archived ? chat : null
   selectBotChatSession(botId, sessionId)
   openBot(botId, options)
-  const target = shown?.sessionId ?? bot?.mainSessionId ?? sessionId ?? null
+  const loading = !chat && bot && botHasMoreChats(bot) ? sessionId : null
+  const target = shown?.sessionId ?? loading ?? bot?.mainSessionId ?? sessionId ?? null
   if (target && entryId) {
     revealMessage({ sessionId: target, entryId, pos: null })
     requestAnimationFrame(() => emitAppEvent({ kind: 'reveal-entry', sessionId: target, entryId }))

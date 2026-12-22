@@ -5456,6 +5456,31 @@ describe('worktree requests', () => {
     )
   })
 
+  it('takes pages of a Bot only with a bounded size and a whole cursor', () => {
+    const botId = 'bot-aabbcc112233'
+    const before = { at: 5, id: 'chat-1' }
+    expect(posix['bots.chats']({ botId, archived: true, before, limit: 100 })).toEqual({
+      botId,
+      archived: true,
+      before,
+      limit: 100,
+    })
+    expect(posix['bots.requests']({ botId, sessionId: 's-1' })).toEqual({ botId, sessionId: 's-1' })
+    expect(
+      posix['bots.channelGroups']({ botId, channelKey: 'plugin:p1:telegram', before: null }),
+    ).toEqual({
+      botId,
+      channelKey: 'plugin:p1:telegram',
+      before: null,
+    })
+    for (const limit of [0, 101, 1.5, '5']) rejects(() => posix['bots.chats']({ botId, limit }))
+    for (const cursor of [{ at: 5 }, { at: 'x', id: 'a' }, 'chat-1']) {
+      rejects(() => posix['bots.requests']({ botId, before: cursor }))
+    }
+    rejects(() => posix['bots.webhookCalls']({ botId }))
+    rejects(() => posix['bots.chats']({ before }))
+  })
+
   it('校验 bots.workspaceList / workspaceRead / workspaceClean / workspaceReveal 参数并拒绝越界路径', () => {
     expect(posix['bots.workspaceList']({ botId: 'bot-aabbcc112233' })).toEqual({
       botId: 'bot-aabbcc112233',

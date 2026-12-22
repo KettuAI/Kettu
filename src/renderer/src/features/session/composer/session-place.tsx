@@ -6,7 +6,6 @@ import {
   botAccessOfLevel,
   botChatCeiling,
   botChatLevel,
-  botChatOfSession,
   botLevelOfAccess,
   isBotPlaceGrant,
   type BotAccess,
@@ -32,6 +31,7 @@ import { isProjectRepository } from '@renderer/stores/project-repos'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
+import { useBotChatOfSession } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useResolveHostLabel } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -219,7 +219,7 @@ export function BotChatLevelMenu({
 export function BotSessionLevelMenu({ sessionId }: { sessionId: string }) {
   const botId = useSessionsStore((s) => s.byId[sessionId]?.bot?.botId)
   const bot = useBotsStore((s) => (botId ? s.byId[botId] : undefined))
-  const chat = bot ? botChatOfSession(bot, sessionId) : null
+  const chat = useBotChatOfSession(bot, sessionId)
   if (!bot || !chat) return null
   return (
     <BotChatLevelMenu

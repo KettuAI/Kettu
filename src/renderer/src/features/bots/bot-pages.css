@@ -2641,6 +2641,12 @@
   width: auto;
   min-width: 38px;
 }
+/* A list without an end scrolls in its card, so what is below it stays in reach */
+.kettu-settings .k-group[data-scrolls] > .ui-sg-card {
+  position: relative;
+  max-height: min(460px * var(--ui-scale), 70vh);
+  overflow-y: auto;
+}
 /* The HTTP status a caller got, before what came of its call */
 .kbh-code {
   display: inline-grid;

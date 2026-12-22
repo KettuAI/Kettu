@@ -37,10 +37,41 @@ import {
   type BotMoveFile,
   type BotWebhookInput,
 } from '@shared/bots'
+import { BOT_PAGE_MAX, type BotPageCursor } from '@shared/bot-paging'
 import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/permission-modes'
 import { isPermissionScope } from '@shared/routines'
 import { invalidParams } from '../errors'
 import { type Fields, string, fields, boundedText, flag, agentId, ID_CHARS } from './fields'
+
+/** Which Bot's list a page is of, where it starts and how long it is. */
+export function botPage(o: Fields): {
+  botId: string
+  before?: BotPageCursor | null
+  limit?: number
+} {
+  const botId = string(o, 'botId', ID_CHARS)
+  const { limit } = o
+  if (
+    limit !== undefined &&
+    (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > BOT_PAGE_MAX)
+  ) {
+    throw invalidParams(`limit must be a whole number from 1 to ${BOT_PAGE_MAX}`)
+  }
+  let before: BotPageCursor | null | undefined
+  if (o.before === null) before = null
+  else if (o.before !== undefined) {
+    const cursor = fields(o.before)
+    if (typeof cursor.at !== 'number' || !Number.isFinite(cursor.at)) {
+      throw invalidParams('before.at must be a time')
+    }
+    before = { at: cursor.at, id: string(cursor, 'id', ID_CHARS) }
+  }
+  return {
+    botId,
+    ...(before !== undefined ? { before } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+  }
+}
 
 export function webhookId(o: Fields): string {
   const value = string(o, 'webhookId', 64)
@@ -417,7 +448,7 @@ export function botMoveBundle(params: unknown): BotMoveBundle {
   if (typeof bot !== 'object' || bot === null || Array.isArray(bot)) {
     throw invalidParams('bot must be an object')
   }
-  if (!Array.isArray(o.requests) || o.requests.length > 10_000) {
+  if (!Array.isArray(o.requests)) {
     throw invalidParams('requests must be a list')
   }
   let avatar: BotMoveBundle['avatar'] = null

@@ -28,7 +28,7 @@ function NoticeCard({ entry, className }: { entry: Notice; className?: string })
   const botName = useBotsStore((s) => s.byId[entry.botId]?.name ?? '')
   const channel = useChannelView(entry.botId, entry.channelKey)
   const channelName = useChannelName(channel, entry.sourceLabel)
-  const { job } = useLiveJob(entry.job)
+  const { job } = useLiveJob(entry.botId, entry.job)
   const outside = entry.sourceKind === 'channel' || entry.sourceKind === 'webhook'
   const title =
     entry.sourceKind === 'webhook'
