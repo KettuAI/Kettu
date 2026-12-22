@@ -1003,6 +1003,8 @@ export class HostAdmin {
         }
         return (await remote.removeDevice(targetId)) ? null : 'not_removed'
       }
+      case 'remote.disconnectDevice':
+        throw new AdminError('forbidden', t('hostAdmin.disconnectHostOnly'))
       case 'remote.activity':
         return remote.activity(deviceIdArg(fields(params).id))
       case 'remote.reset':

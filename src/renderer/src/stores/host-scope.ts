@@ -925,6 +925,7 @@ function createScope(hostId: string): OtherScope {
       return failed
     },
     removeDevice: (id) => admin('remote.removeDevice', { id }),
+    disconnectDevice: (id) => admin('remote.disconnectDevice', { id }),
     activity: (id) => admin('remote.activity', { id }),
     reset: () => done(admin('remote.reset')),
     retryDirect: () => done(admin('remote.retryDirect')),

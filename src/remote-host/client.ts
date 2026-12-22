@@ -502,6 +502,8 @@ export interface HostClientOptions {
    * the checksums of its packages as verified against the release key. Rejects when none could be.
    */
   installScript?: (version: string, signal: AbortSignal) => Promise<string>
+  /** The hosts the user disconnected before this process restarted, which stay so. */
+  disconnected?: readonly string[]
   /**
    * Optional override for the local-download + SSH-pipe fallback used when remote `install.sh`
    * cannot reach download sources directly.
@@ -894,6 +896,8 @@ class HostLink {
   private readonly stoppingWslKeepalives = new Set<WslKeepalive>()
   /** Non-null when a local WSL 2 host is intentionally idle, manually disconnected, or tripped. */
   private wslPause: WslPauseReason | null = null
+  /** The user disconnected the host: nothing but the user connects it again. */
+  private paused = false
   /** Active maintenance tokens (update/uninstall); non-empty suspends auto-reconnect and keepalive respawn. */
   private readonly wslMaintenance = new Set<symbol>()
 
@@ -973,7 +977,7 @@ class HostLink {
    * connected, and one of this account is tried again.
    */
   accountChanged(): void {
-    if (this.closed || this.host?.removed) return
+    if (this.closed || this.host?.removed || this.paused) return
     // 账号切换后重置存量 daemon 补登退避状态，以便新登录账号立即执行静默补登。
     this.resetDaemonAttachBackoff()
     if (this.folded()) {
@@ -1013,7 +1017,7 @@ class HostLink {
 
   /** Tries now, as after the computer woke, unless the host said not to. */
   retry(): void {
-    if (this.closed || this.session || this.trying) return
+    if (this.closed || this.session || this.trying || this.paused) return
     if (this.host?.wsl && (this.wslPause !== null || this.wslMaintaining)) return
     if (this.stoppedFor('removed', 'update_client', 'other_account')) return
     this.failures = 0
@@ -1031,11 +1035,44 @@ class HostLink {
     if (this.host?.wsl) {
       return this.wakeWslNow()
     }
-    if (this.closed || this.session) return
+    if (this.closed || this.session || this.paused) return
     if (this.stoppedFor('removed', 'update_client', 'other_account')) return
     this.failures = 0
     this.cancel()
     await this.connect()
+  }
+
+  /** The user asked for the host again, which also ends their own disconnect. */
+  async reconnectByUser(): Promise<void> {
+    if (this.paused) {
+      this.paused = false
+      this.set({ state: 'connecting' })
+    }
+    await this.reconnectNow()
+  }
+
+  /** Whether the user disconnected the host and did not ask for it again. */
+  get disconnected(): boolean {
+    return this.paused || this.wslPause === 'disconnected'
+  }
+
+  /**
+   * The user disconnects this computer from the host, which stays known: its session ends and it
+   * is not tried again until they reconnect it. False for a host that is not connected to anyway.
+   */
+  disconnect(): boolean {
+    const host = this.host
+    if (this.closed || !host || host.removed || this.folded()) return false
+    if (host.wsl) {
+      this.disconnectWslNow()
+      return true
+    }
+    this.paused = true
+    this.cancel()
+    this.drop()
+    this.lose()
+    this.set({ state: 'offline', disconnected: true })
+    return true
   }
 
   /**
@@ -1194,6 +1231,7 @@ class HostLink {
     this.cancel()
     this.drop()
     this.wslPause = null
+    this.paused = false
     if (this.host?.wsl) {
       this.ensureWslKeepalive(this.host.wsl, wslKeepalive)
     } else if (wslKeepalive) {
@@ -1337,7 +1375,7 @@ class HostLink {
 
   private async connect(): Promise<void> {
     const host = this.host
-    if (this.closed || this.session || this.trying || !host || host.removed) return
+    if (this.closed || this.session || this.trying || !host || host.removed || this.paused) return
     if (host.wsl && this.wslMaintaining) return
     if (host.wsl && this.wslPause !== null) {
       this.set({ state: 'offline', wslPaused: this.wslPause })
@@ -2502,7 +2540,7 @@ class HostLink {
 
   private ended(session: HostSession, { welcomed, reason }: SessionEnd): void {
     this.forwards.dropConnections()
-    if (this.closed) return
+    if (this.closed || this.paused) return
     this.acks.pause()
     this.requests.detach()
     // A move or a promotion that failed before its welcome leaves the session the host kept.
@@ -2764,7 +2802,7 @@ class HostLink {
   }
 
   private schedule(delay: number): void {
-    if (this.closed) return
+    if (this.closed || this.paused) return
     if (this.host?.wsl && this.wslMaintaining) return
     if (this.timer) clearTimeout(this.timer)
     this.timer = setTimeout(() => {
@@ -5791,7 +5829,10 @@ export class HostClient {
 
   /** Starts a connection to each known host, and watches the network for a change. */
   start(): void {
-    for (const host of this.options.hosts.list()) this.linkFor(host.id).start()
+    for (const host of this.options.hosts.list()) {
+      const link = this.linkFor(host.id)
+      if (!this.options.disconnected?.includes(host.id) || !link.disconnect()) link.start()
+    }
     const ownRelays = this.knownOwnRelays()
     if (ownRelays.length > 0) {
       void this.options.relay?.regions?.measureOwnRelays?.(ownRelays)
@@ -6600,9 +6641,17 @@ export class HostClient {
     this.links.get(id)?.wslStartupChanged(startup)
   }
 
-  /** Tries a host not connected at once; settles once the try did. */
+  /** Tries a host not connected at once, as the user asked; settles once the try did. */
   reconnect(id: string): Promise<void> {
-    return this.links.get(id)?.reconnectNow() ?? Promise.resolve()
+    return this.links.get(id)?.reconnectByUser() ?? Promise.resolve()
+  }
+
+  /** Disconnects from a host until the user reconnects it; it stays known and is told nothing. */
+  disconnect(id: string): boolean {
+    const link = this.links.get(id)
+    if (!link?.disconnect()) return false
+    this.dataLanes.closeHost(id)
+    return true
   }
 
   online(id: string): boolean {
@@ -7008,6 +7057,12 @@ export class HostClient {
       throw new PortRequestError({
         code: 'forbidden',
         message: `Host ${hostId} belongs to another account`,
+      })
+    }
+    if (this.links.get(hostId)?.disconnected) {
+      throw new PortRequestError({
+        code: 'unavailable',
+        message: `The user disconnected host ${hostId}`,
       })
     }
     const hostKey = publicKeyBytes(host.publicKey)

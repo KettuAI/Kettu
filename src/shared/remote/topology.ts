@@ -6,7 +6,7 @@
 
 import type { PairedDevice } from './device'
 import type { DiscoveredHosts } from './discovery'
-import type { ClientRelayNodes, HostConnection } from './hosts'
+import { isHostDisconnected, type ClientRelayNodes, type HostConnection } from './hosts'
 import { relayOrigin } from './relay'
 import { isRelayVia, privateAddress, type DeviceSessionReport, type SessionVia } from './sessions'
 import type { RemoteStatus } from './status'
@@ -100,6 +100,8 @@ export interface TopoEnd {
   account?: 'available' | 'remote_off' | 'offline'
   /** An `available` one's id on the relay, to connect to it by. */
   relayId?: string
+  /** A computer the user disconnected this one from, until they reconnect it. */
+  disconnected?: true
 }
 
 export interface TopoStandby {
@@ -133,6 +135,8 @@ export interface TopoLink {
   signal?: string
   /** Who told: the host of an inbound session, or this computer of its own connection. */
   source: 'host' | 'client'
+  /** The connected end's id among the devices paired with `to`, for a session `to` reported. */
+  device?: string
 }
 
 export interface Topology {
@@ -320,6 +324,7 @@ class Builder {
         ...(computer.lastOnlineAt !== undefined ? { lastSeen: computer.lastOnlineAt } : {}),
         ...(computer.self ? { self: true as const } : {}),
         hostId: computer.hostId,
+        ...(isHostDisconnected(computer.connection) ? { disconnected: true as const } : {}),
       })
     }
     return id
@@ -404,6 +409,7 @@ class Builder {
       ...(standby ? { standby } : {}),
       ...(report.via === 'p2p' && standby?.relay ? { signal: standby.relay } : {}),
       source: 'host',
+      device: report.device,
     }
   }
 
@@ -598,6 +604,30 @@ export function linksOf(topology: Topology, id: string): TopoLink[] {
       link.standby?.relay === id ||
       link.signal === id,
   )
+}
+
+/** What disconnecting an end does from this computer, or why it cannot be done from here. */
+export type DisconnectPlan =
+  /** Drop the session of the paired `device`, this computer's connection to `hostId`, or both. */
+  | { kind: 'drop'; device?: string; hostId?: string }
+  /** The end is the one the user is on. */
+  | { kind: 'self' }
+  /** Only the computer it is connected to can drop it. */
+  | { kind: 'elsewhere'; at: string }
+
+/** How to disconnect `end` from this computer; null when nothing here connects it. */
+export function disconnectPlan(topology: Topology, end: TopoEnd): DisconnectPlan | null {
+  const here = topology.ends.find((entry) => entry.self)?.id
+  const out = topology.links.filter((link) => link.from === end.id)
+  if (end.self) return out.length > 0 ? { kind: 'self' } : null
+  const device = out.find((link) => link.to === here)?.device
+  const added = topology.links.some((link) => link.from === here && link.to === end.id)
+  const hostId = added ? end.hostId : null
+  if (device || hostId) {
+    return { kind: 'drop', ...(device ? { device } : {}), ...(hostId ? { hostId } : {}) }
+  }
+  const other = out[0]
+  return other ? { kind: 'elsewhere', at: other.to } : null
 }
 
 /**

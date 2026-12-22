@@ -797,6 +797,8 @@ export interface IpcInvokeContract {
   // Null once done, else a code the page words in the user's language.
   'remote:rename-device': { args: [id: string, name: string]; result: 'not_renamed' | null }
   'remote:remove-device': { args: [id: string]; result: 'not_removed' | null }
+  // Ends the device's connections; it stays paired and may connect again a little later.
+  'remote:disconnect-device': { args: [id: string]; result: 'not_disconnected' | null }
   'remote:activity': { args: [id: string]; result: DeviceActivity[] }
   'remote:reset': { args: []; result: void }
   // Listens for direct connections again on the same port, as after the port was in use.
@@ -936,6 +938,8 @@ export interface IpcInvokeContract {
   }
   // Forgets the host here; nothing changes on it.
   'hosts:remove': { args: [id: string]; result: 'unknown_host' | null }
+  // Disconnects this computer from the host, and keeps it so until the user reconnects it.
+  'hosts:disconnect': { args: [id: string]; result: 'unknown_host' | null }
   // Tries the hosts not connected now, without waiting for the next try.
   'hosts:retry': { args: []; result: void }
   // Measures latency to all official relay regions and known hosts' own relays on demand.
@@ -1632,6 +1636,11 @@ export interface KettuApi {
     renameDevice(id: string, name: string): Promise<'not_renamed' | null>
     /** Removes the device and ends its sessions at once; null once removed, else why not. */
     removeDevice(id: string): Promise<'not_removed' | null>
+    /**
+     * Ends the device's connections without unpairing it; null once asked, else why not. Only the
+     * app on the host itself may: another computer or the web client is refused.
+     */
+    disconnectDevice(id: string): Promise<'not_disconnected' | null>
     /** The device's activity of the last 30 days, newest first. */
     activity(id: string): Promise<DeviceActivity[]>
     /** Removes every device and gives this computer a new identity. */
@@ -1729,6 +1738,8 @@ export interface KettuApi {
     setRelayRoute(id: string, route: HostRelayRoute): Promise<'unknown_host' | null>
     /** Forgets the host here; nothing changes on it. Null once forgotten, else why not. */
     remove(id: string): Promise<'unknown_host' | null>
+    /** Disconnects from the host until `reconnect` or a restart; null once asked, else why not. */
+    disconnect(id: string): Promise<'unknown_host' | null>
     /** Tries the hosts not connected now, without waiting for the next try. */
     retry(): Promise<void>
     /** Measures latency to all official relay regions and known hosts' own relays. */
@@ -1737,7 +1748,7 @@ export interface KettuApi {
     updateSsh(id: string): Promise<SshManageResult>
     /** Reaches a host added over SSH at another address, once it reaches the same daemon there. */
     changeSsh(id: string, address: SshAddress): Promise<SshManageResult>
-    /** Tries a host added over SSH now; settles once the try did. */
+    /** Tries a host now, one the user disconnected too; settles once the try did. */
     reconnect(id: string): Promise<SshManageResult>
     /** Uninstalls Kettu from a host added over SSH, its data too with `data`, then forgets it. */
     uninstall(id: string, data: boolean): Promise<SshManageResult>

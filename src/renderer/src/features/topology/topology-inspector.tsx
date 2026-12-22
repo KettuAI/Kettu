@@ -34,6 +34,7 @@ import {
   sinceText,
   viaName,
 } from './labels'
+import { DisconnectEnd, DisconnectedNote } from './topology-disconnect'
 
 const glideRelays = rowGlide('.topo-row--pick')
 
@@ -292,6 +293,7 @@ function EndInspector({
           )}
         </SetButton>
       )}
+      <DisconnectEnd topology={topology} end={end} />
     </div>
   )
   const reportNote =
@@ -324,6 +326,7 @@ function EndInspector({
               ? t('remote.topology.inspector.lastSeenAgo', { time: seen })
               : t('remote.topology.inspector.notConnected')}
           </p>
+          <DisconnectedNote end={end} />
           {reportNote}
         </Section>
         {details}
