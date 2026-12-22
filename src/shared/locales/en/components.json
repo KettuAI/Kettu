@@ -11,7 +11,11 @@
     "window-activity": "Activity bar button",
     "window-actions": "Title bar button",
     "panel-launcher": "Side panel list row",
-    "panel-tab": "Side panel tab"
+    "panel-tab": "Side panel tab",
+    "overview-card": "Cards at the top of the overview",
+    "overview-row": "Rows of the overview",
+    "market-card": "Marketplace items",
+    "plugins-item": "Installed items"
   },
   "choose": {
     "title": "Components",

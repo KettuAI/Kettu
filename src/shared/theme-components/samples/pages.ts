@@ -1,1 +1,55 @@
-export const PAGES_SAMPLES = {}
+import type { ComponentData } from '../catalog'
+
+export const PAGES_SAMPLES = {
+  'overview.card': {
+    id: 'live',
+    title: 'Running in parallel',
+    value: '3',
+    unit: 'running',
+    detail: '1 workflow · 2 sessions',
+    tone: 'running',
+    meters: [],
+  } satisfies ComponentData<'overview.card'>,
+  'overview.row': {
+    place: 'live',
+    kind: 'workflow',
+    title: 'Water the garden twice a day',
+    code: false,
+    tone: 'running',
+    status: 'Running',
+    project: 'garden',
+    time: '4m 12s',
+    badge: '2/5',
+    selected: false,
+    choice: false,
+    chosen: false,
+    busy: false,
+    buttons: [
+      { id: 'stop', label: 'Stop', main: false, danger: true, off: false },
+      { id: 'open', label: 'Open', main: false, danger: false, off: false },
+    ],
+  } satisfies ComponentData<'overview.row'>,
+  'market.card': {
+    place: 'card',
+    kind: 'skill',
+    kindName: 'Skill',
+    name: 'Garden notes',
+    publisher: 'Kettu',
+    verified: true,
+    used: false,
+    description: 'Keeps a diary of what was planted, and when to water it.',
+  } satisfies ComponentData<'market.card'>,
+  'plugins.item': {
+    place: 'list',
+    kind: 'plugin',
+    kindName: 'Plugin',
+    name: 'Weather',
+    publisher: 'Kettu',
+    verified: true,
+    description: 'Tells the agent when it rains.',
+    version: '1.2.0',
+    on: true,
+    status: 'Works',
+    tone: 'ok',
+  } satisfies ComponentData<'plugins.item'>,
+}

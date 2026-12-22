@@ -13,6 +13,7 @@ import { ThemePreview } from '@renderer/features/settings/theme-preview'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { formatPublisherLabel } from './discover-model'
+import { MarketCardPart } from './item-parts'
 import { PublisherField } from './market-card'
 import { itemKey } from './model'
 import { themePartsOf, useMarketplaceThemeAction } from './theme-hooks'
@@ -119,135 +120,148 @@ export function ThemeDiscoverCard({
     }
   }
 
+  const icon = (
+    <span aria-hidden className="mx-theme-tile">
+      {item.themeImage ? (
+        <img
+          src={item.themeImage}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          className="mx-theme-tile__img"
+        />
+      ) : (
+        <ThemePreview
+          light={lightPreview}
+          dark={darkPreview}
+          compact
+          className="mx-theme-tile__swatch"
+        />
+      )}
+    </span>
+  )
+  const picture = item.themeImage ? (
+    <img
+      src={item.themeImage}
+      alt=""
+      loading="lazy"
+      decoding="async"
+      className="mx-theme-card__img"
+    />
+  ) : (
+    <ThemePreview light={lightPreview} dark={darkPreview} className="mx-theme-card__swatch" />
+  )
+  const button = action.inUse ? (
+    <span className="mx-done">
+      <Icon icon={Tick02Icon} size={14} />
+      {t('themes.inUse')}
+    </span>
+  ) : action.updateVersion ? (
+    <Button
+      size="sm"
+      variant="secondary"
+      loading={action.busy === 'update'}
+      aria-label={t('row.action', { action: t('themes.update'), name })}
+      onClick={() => void action.install({ update: true })}
+    >
+      {t('themes.update')}
+    </Button>
+  ) : action.installed ? (
+    scope.hostId === null ? (
+      <Button
+        size="sm"
+        variant="secondary"
+        loading={action.busy === 'use'}
+        aria-label={t('row.action', { action: t('themes.use'), name })}
+        onClick={() => void action.useTheme()}
+      >
+        {t('themes.use')}
+      </Button>
+    ) : (
+      <span className="mx-done">
+        <Icon icon={Tick02Icon} size={14} />
+        {t('listing.installed')}
+      </span>
+    )
+  ) : (
+    <Button
+      size="sm"
+      variant="secondary"
+      disabled={action.cloudOff}
+      loading={action.busy === 'install'}
+      aria-label={t('row.action', { action: t('get.verb.use'), name })}
+      onClick={() => void action.install()}
+    >
+      {t('get.verb.use')}
+    </Button>
+  )
+
   return (
     <>
-      <article
-        data-kettu-slot="marketplace-card"
-        className={rich ? 'mx-card mx-theme-card' : 'mx-card'}
-        tabIndex={0}
-        role="link"
-        onClick={open}
-        onKeyDown={onKeyDown}
+      <MarketCardPart
+        kind="theme"
+        kindName={hideKind ? null : t('kind.theme')}
+        name={name}
+        publisher={publisher}
+        verified={item.official}
+        description={description}
+        icon={icon}
+        picture={rich && picture}
+        action={button}
+        onOpen={open}
       >
-        {rich && (
-          <div className="mx-theme-card__stage">
-            {item.themeImage ? (
-              <img
-                src={item.themeImage}
-                alt=""
-                loading="lazy"
-                decoding="async"
-                className="mx-theme-card__img"
-              />
-            ) : (
-              <ThemePreview
-                light={lightPreview}
-                dark={darkPreview}
-                className="mx-theme-card__swatch"
-              />
-            )}
-            {singleMode && (
-              <span className="mx-theme-card__mode">{t(`themes.modeOnly.${singleMode}`)}</span>
-            )}
-          </div>
-        )}
-
-        <div className="mx-card__top">
-          {!rich && (
-            <span aria-hidden className="mx-theme-tile">
-              {item.themeImage ? (
-                <img
-                  src={item.themeImage}
-                  alt=""
-                  loading="lazy"
-                  decoding="async"
-                  className="mx-theme-tile__img"
-                />
-              ) : (
-                <ThemePreview
-                  light={lightPreview}
-                  dark={darkPreview}
-                  compact
-                  className="mx-theme-tile__swatch"
-                />
+        <article
+          data-kettu-slot="marketplace-card"
+          className={rich ? 'mx-card mx-theme-card' : 'mx-card'}
+          tabIndex={0}
+          role="link"
+          onClick={open}
+          onKeyDown={onKeyDown}
+        >
+          {rich && (
+            <div className="mx-theme-card__stage">
+              {picture}
+              {singleMode && (
+                <span className="mx-theme-card__mode">{t(`themes.modeOnly.${singleMode}`)}</span>
               )}
-            </span>
+            </div>
           )}
-          <div className="mx-id">
-            <span className="mx-id__name">
-              <span title={name}>{name}</span>
-              <SummaryContrastBadge contrast={summary?.contrast} />
-            </span>
-            <span className="mx-id__by">
-              <PublisherField name={publisher} verified={item.official} size={12} />
-              {!hideKind && <span>{t('kind.theme')}</span>}
-            </span>
-          </div>
-          <div
-            className="mx-card__act"
-            onClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => event.stopPropagation()}
-          >
-            {action.inUse ? (
-              <span className="mx-done">
-                <Icon icon={Tick02Icon} size={14} />
-                {t('themes.inUse')}
+
+          <div className="mx-card__top">
+            {!rich && icon}
+            <div className="mx-id">
+              <span className="mx-id__name">
+                <span title={name}>{name}</span>
+                <SummaryContrastBadge contrast={summary?.contrast} />
               </span>
-            ) : action.updateVersion ? (
-              <Button
-                size="sm"
-                variant="secondary"
-                loading={action.busy === 'update'}
-                aria-label={t('row.action', { action: t('themes.update'), name })}
-                onClick={() => void action.install({ update: true })}
-              >
-                {t('themes.update')}
-              </Button>
-            ) : action.installed ? (
-              scope.hostId === null ? (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  loading={action.busy === 'use'}
-                  aria-label={t('row.action', { action: t('themes.use'), name })}
-                  onClick={() => void action.useTheme()}
-                >
-                  {t('themes.use')}
-                </Button>
-              ) : (
-                <span className="mx-done">
-                  <Icon icon={Tick02Icon} size={14} />
-                  {t('listing.installed')}
+              <span className="mx-id__by">
+                <PublisherField name={publisher} verified={item.official} size={12} />
+                {!hideKind && <span>{t('kind.theme')}</span>}
+              </span>
+            </div>
+            <div
+              className="mx-card__act"
+              onClick={(event) => event.stopPropagation()}
+              onKeyDown={(event) => event.stopPropagation()}
+            >
+              {button}
+            </div>
+          </div>
+
+          {description && <p className="mx-card__desc">{description}</p>}
+
+          {rich && shownParts.length > 0 && (
+            <div className="mx-theme-parts-row">
+              {shownParts.map((part) => (
+                <span key={part} className="mx-pill">
+                  {t(`themes.parts.${part}`)}
                 </span>
-              )
-            ) : (
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={action.cloudOff}
-                loading={action.busy === 'install'}
-                aria-label={t('row.action', { action: t('get.verb.use'), name })}
-                onClick={() => void action.install()}
-              >
-                {t('get.verb.use')}
-              </Button>
-            )}
-          </div>
-        </div>
-
-        {description && <p className="mx-card__desc">{description}</p>}
-
-        {rich && shownParts.length > 0 && (
-          <div className="mx-theme-parts-row">
-            {shownParts.map((part) => (
-              <span key={part} className="mx-pill">
-                {t(`themes.parts.${part}`)}
-              </span>
-            ))}
-            {moreParts > 0 && <span className="mx-pill">+{moreParts}</span>}
-          </div>
-        )}
-      </article>
+              ))}
+              {moreParts > 0 && <span className="mx-pill">+{moreParts}</span>}
+            </div>
+          )}
+        </article>
+      </MarketCardPart>
       {action.conflictDialog}
     </>
   )

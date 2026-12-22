@@ -1163,6 +1163,7 @@ function HostInstalledView({
                 {mcpDriftAttention.map((entry) => (
                   <InstalledRow
                     key={entry.itemKey}
+                    item={{ kind: 'mcp', name: entry.meta.title }}
                     onOpen={entry.meta.onOpen}
                     tile={entry.meta.tile}
                     name={entry.meta.title}
@@ -1499,6 +1500,14 @@ function InstalledPluginRow({
 
   return (
     <InstalledRow
+      item={{
+        kind: 'plugin',
+        name: title,
+        publisher,
+        description: desc,
+        version: plugin.contents.version,
+        tag: plugin.development ? t('plugin.install.dev') : null,
+      }}
       onOpen={open}
       off={!plugin.enabled}
       tile={
@@ -1602,6 +1611,14 @@ function InstalledNativePluginRow({
 
   return (
     <InstalledRow
+      item={{
+        kind: 'plugin',
+        name: texts.title,
+        publisher: plugin.manifest.publisher,
+        verified: plugin.manifest.official,
+        description: does,
+        version: plugin.installedVersion ?? plugin.manifest.version,
+      }}
       onOpen={open}
       off={isOff}
       tile={<NativePluginIcon id={plugin.id} size="row" />}
@@ -1701,6 +1718,12 @@ function InstalledMcpRow({
 
   return (
     <InstalledRow
+      item={{
+        kind: 'mcp',
+        name: server.title,
+        publisher: listing.publisher,
+        verified: listing.official,
+      }}
       onOpen={open}
       off={!server.on}
       tile={<ItemTile subject={serverSubject({ ...listing, spec: server.spec })} />}
@@ -1784,22 +1807,29 @@ function InstalledWorkflowRow({
     </Button>
   ) : null
 
+  const does =
+    steps.length > 0
+      ? waits > 0
+        ? t('v5.installed.flowWaits', { count: steps.length, waits })
+        : t('installedView.workflowSteps', { count: steps.length })
+      : t('redesign.installed.workflowMenu')
+
   return (
     <InstalledRow
+      item={{
+        kind: 'workflow',
+        name,
+        publisher,
+        verified: origin?.official === true,
+        description: does,
+        version: origin?.version,
+      }}
       onOpen={open}
       off={isOff}
       tile={<ItemTile subject={workflowSubject(entry)} />}
       name={name}
       author={publisher}
-      middle={
-        <span className="mk5-mid">
-          {steps.length > 0
-            ? waits > 0
-              ? t('v5.installed.flowWaits', { count: steps.length, waits })
-              : t('installedView.workflowSteps', { count: steps.length })
-            : t('redesign.installed.workflowMenu')}
-        </span>
-      }
+      middle={<span className="mk5-mid">{does}</span>}
       status={status}
       step={step}
       end={

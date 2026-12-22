@@ -2143,6 +2143,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
         <div className="pp-pvrow">
           <small>{t('marketplace:publishPage.inDiscover')}</small>
           <DiscoverRowPreview
+            kind={ask.item.kind}
             tile={tile('row')}
             name={shownName}
             publisher={authorName}
