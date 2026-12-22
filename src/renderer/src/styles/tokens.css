@@ -3047,7 +3047,6 @@
     color-mix(in srgb, var(--bg-subtle) 55%, var(--bg-surface)),
     var(--shell-card)
   );
-  --usage-ghost: color-mix(in srgb, var(--fill-ink) 10%, var(--bg-surface));
   --usage-weekend: color-mix(in srgb, var(--fill-ink) 2.5%, transparent);
   --usage-band: color-mix(in srgb, var(--heat-hue) 7%, transparent);
   --usage-hour: color-mix(in srgb, var(--heat-hue) 48%, var(--bg-surface));

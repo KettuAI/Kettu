@@ -120,10 +120,9 @@
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  align-items: end;
   column-gap: 16px;
   min-width: 0;
-  min-height: 104px;
+  height: 120px;
   padding: 14px 18px 15px;
   border-radius: 14px;
   text-align: left;
@@ -147,6 +146,8 @@
   outline: none;
   box-shadow: 0 0 0 2px var(--focus-ring-color);
 }
+/* The title at the top and the figure at the bottom, so neither moves when a ring's account takes
+   their place */
 .k-u-tile__txt {
   display: flex;
   flex-direction: column;
@@ -176,7 +177,7 @@
   display: flex;
   align-items: baseline;
   gap: 0;
-  margin-top: 10px;
+  margin-top: auto;
   min-width: 0;
   overflow: hidden;
   font-size: 28px;
@@ -191,6 +192,7 @@
 }
 .k-u-tile__num small {
   font-size: 17px;
+  line-height: 1;
   font-weight: var(--weight-semibold);
   letter-spacing: 0;
   margin-left: 1px;
@@ -242,30 +244,17 @@
   display: flex;
   align-items: flex-end;
   padding-bottom: 2px;
-  transition: opacity 120ms ease;
-}
-.k-u-tile:not([aria-selected='true']) .k-u-tile__viz {
-  opacity: 0.62;
 }
 .k-u-tile__go {
-  position: absolute;
-  top: 13px;
-  right: 14px;
   display: inline-grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  color: var(--thread-faint);
+  margin-left: -3px;
+  transition: translate var(--duration-fast) ease;
 }
-.k-u-tile:hover .k-u-tile__go {
+.k-u-tile:hover .k-u-tile__go svg {
   color: var(--text-secondary);
 }
-.k-u-tile__ghost {
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  border: 1.5px dashed var(--border-default);
+.k-u-tile:hover .k-u-tile__go {
+  translate: 2px 0;
 }
 .k-u-tile__sknum {
   display: block;
@@ -283,51 +272,203 @@
   border-radius: 4px;
   background: var(--bg-selected);
 }
-.k-u-tile__skmini {
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  box-shadow: inset 0 0 0 4px var(--bg-selected);
-}
+/* A period's amount a bar, in slots of one width; the last one and the one being read are blue */
 .k-u-spark {
-  display: flex;
-  align-items: flex-end;
-  gap: 2px;
-  width: 172px;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(var(--n), minmax(0, 1fr));
+  align-items: end;
+  width: 216px;
   height: 44px;
 }
+/* The room around the bars reads them too, up to the tile's edges */
+.k-u-spark::after {
+  content: '';
+  position: absolute;
+  inset: -59px -18px -17px -8px;
+}
 .k-u-spark i {
-  flex: 1;
+  justify-self: center;
+  width: min(100% - var(--gap), 24px);
   border-radius: 1.5px;
   background: color-mix(in srgb, var(--fill-ink) 15%, transparent);
+  transition: background-color 80ms ease;
 }
-.k-u-spark i[data-today] {
-  background: var(--fill-ink);
+.k-u-spark i[data-none] {
+  height: 2px;
+  background: color-mix(in srgb, var(--fill-ink) 8%, transparent);
+}
+.k-u-spark i[data-last] {
+  background: var(--series-1);
+}
+.k-u-spark[data-reading] i[data-last] {
+  background: color-mix(in srgb, var(--series-1) 38%, transparent);
+}
+.k-u-spark[data-reading] i[data-on] {
+  background: var(--series-1);
+}
+.k-u-spark__guide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--series-1) 11%, transparent);
+  pointer-events: none;
 }
 .k-u-spark[data-skeleton] i {
   background: var(--bg-selected);
 }
-.k-u-clus {
-  display: flex;
+
+/* The Quota tile: a ring an account around its agent's icon, and the account under the pointer on
+   the left, whose lines need a width of their own */
+.k-u-tile--quota {
+  --ring: 44px;
+  --ring-slot: 52px;
+  grid-template-columns: minmax(196px, 1fr) auto;
+  column-gap: 10px;
+}
+.k-u-tile--quota[data-alone] {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+.k-u-tile--quota .k-u-tile__viz {
   align-items: center;
-  gap: 7px;
+  margin: -4px -8px -4px 0;
+  padding: 0;
 }
-.k-u-clus__i {
-  display: inline-grid;
+.k-u-rings {
+  display: flex;
+}
+.k-u-ring {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: var(--ring-slot);
+  padding: 7px 0 5px;
+  transition: opacity var(--duration-fast) ease;
+}
+.k-u-rings[data-reading] > .k-u-ring:not([data-on]) {
+  opacity: 0.32;
+}
+.k-u-ring__dial {
+  display: grid;
+  place-items: center;
+  width: var(--ring);
+  height: var(--ring);
   border-radius: 50%;
-  transition: box-shadow 120ms ease;
 }
-.k-u-clus__i[data-hover] {
-  box-shadow:
-    0 0 0 3px var(--bg-subtle),
-    0 0 0 4px var(--border-default);
+.k-u-ring__dial > * {
+  grid-area: 1 / 1;
 }
-.k-u-clus__more {
-  align-self: center;
-  margin-left: 2px;
-  font-size: 12px;
+.k-u-ring__dial > svg:first-child:not(:last-child) {
+  width: 100%;
+  height: 100%;
+}
+.k-u-ring__dial[data-skeleton] {
+  box-shadow: inset 0 0 0 4px var(--bg-selected);
+}
+.k-u-ring__dial[data-empty] {
+  border: 1.5px dashed var(--border-default);
+}
+.k-u-ring__dial[data-more] {
+  box-shadow: inset 0 0 0 1px var(--border-default);
+  font-size: 13px;
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+}
+.k-u-ring > b {
+  font-size: 11px;
+  line-height: 14px;
   font-weight: var(--weight-medium);
   color: var(--thread-muted);
+}
+.k-u-ring[data-on] > b {
+  color: var(--fill-ink);
+}
+.k-u-who > :is(svg, img, span) {
+  flex: none;
+}
+.k-u-who > b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--weight-medium);
+}
+.k-u-tile .k-u-who > b {
+  color: var(--fill-ink);
+}
+.k-u-who > span:last-child {
+  font-size: 12px;
+  color: var(--thread-faint);
+}
+.k-u-tile__alone {
+  align-self: center;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 16px;
+}
+.k-u-tile__alone > .k-u-who {
+  display: flex;
+  gap: 6px;
+}
+.k-u-wins {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) max-content max-content;
+  gap: 1px 8px;
+  margin-top: 5px;
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  color: var(--thread-muted);
+}
+.k-u-tile__alone > .k-u-wins {
+  margin-top: 3px;
+}
+.k-u-wins > em,
+.k-u-wins__line,
+.k-u-wins__name > i {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Only the model's name is cut: two of its windows differ in the length after it */
+.k-u-wins__name {
+  display: flex;
+  gap: 4px;
+}
+.k-u-wins__name > i {
+  min-width: 0;
+  font-style: normal;
+}
+.k-u-wins > b {
+  text-align: right;
+  font-weight: var(--weight-medium);
+  color: var(--fill-ink);
+}
+.k-u-wins > em {
+  max-width: 150px;
+  font-style: normal;
+}
+.k-u-wins > .k-u-wins__line {
+  grid-column: 1 / -1;
+}
+.k-u-wins__note {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  max-width: 260px;
+  margin-top: 5px;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--thread-muted);
+}
+.k-u-wins > em[data-tone='warn'] {
+  color: var(--plan-warn-text);
+}
+:is(.k-u-wins > *, .k-u-wins__note)[data-tone='bad'] {
+  color: var(--plan-bad-text);
 }
 
 /* Sticky view-specific toolbar under the summary tiles */
@@ -1627,117 +1768,157 @@
   }
 }
 
-/* Figures: one card, four cells; the first three choose the metric the charts count */
+/* Figures: four cards drawn as the tiles over them; the first three choose the metric the charts
+   count */
 .k-u-figs {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  padding: 4px;
-  border-radius: 12px;
-  background: var(--card);
-  box-shadow: var(--card-shadow);
+  gap: var(--space-3);
 }
 .k-u-fig {
-  position: relative;
   container: k-fig / inline-size;
   display: flex;
   flex-direction: column;
-  align-items: stretch;
-  justify-content: flex-start;
   min-width: 0;
-  padding: 11px 14px 12px;
-  border-radius: 9px;
+  padding: 13px 14px;
+  border-radius: 14px;
   text-align: left;
-  transition: background-color var(--duration-fast);
-}
-.k-u-fig + .k-u-fig::before {
-  content: '';
-  position: absolute;
-  left: -0.5px;
-  top: 14px;
-  bottom: 14px;
-  width: 1px;
-  background: var(--border-subtle);
-  transition: opacity var(--duration-fast);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  transition:
+    background-color var(--duration-fast) ease,
+    box-shadow var(--duration-fast) ease;
 }
 button.k-u-fig {
   cursor: pointer;
 }
 button.k-u-fig:hover {
-  background: var(--bg-hover);
+  box-shadow: inset 0 0 0 1px var(--border-default);
 }
-.k-u-fig[aria-pressed='true'] {
+button.k-u-fig[aria-pressed='true'] {
   background: var(--bg-subtle);
-}
-button.k-u-fig:hover::before,
-button.k-u-fig:hover + .k-u-fig::before,
-.k-u-fig[aria-pressed='true']::before,
-.k-u-fig[aria-pressed='true'] + .k-u-fig::before {
-  opacity: 0;
+  box-shadow: none;
 }
 button.k-u-fig:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px var(--focus-ring-color);
-  z-index: 1;
 }
 .k-u-fig__top {
   display: flex;
   align-items: center;
-  gap: calc(6px * var(--spacing-scale));
+  gap: calc(8px * var(--spacing-scale));
   height: 18px;
   min-width: 0;
 }
 .k-u-fig__name {
   display: flex;
+  flex: none;
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
-  min-width: 0;
   font-size: var(--text-small);
   white-space: nowrap;
   color: var(--muted);
 }
-.k-u-fig[aria-pressed='true'] .k-u-fig__name {
+.k-u-fig__name svg {
+  color: var(--faint);
+}
+.k-u-fig[aria-pressed='true'] .k-u-fig__name,
+.k-u-fig[aria-pressed='true'] .k-u-fig__name svg {
   color: var(--fill-ink);
 }
+/* What is being read takes the comparison's place */
 .k-u-fig__cap {
+  display: grid;
+  justify-items: end;
+  min-width: 0;
   margin-left: auto;
   font-size: var(--text-caption);
+  line-height: 18px;
   white-space: nowrap;
   color: var(--faint);
 }
-.k-u-fig__mid {
-  display: grid;
-  grid-template-columns: minmax(0, max-content) minmax(40px, 1fr);
-  align-items: end;
-  gap: var(--space-2);
-  margin-top: 5px;
-}
-.k-u-fig__mid strong {
+.k-u-fig__cap > * {
+  grid-area: 1 / 1;
   min-width: 0;
+  max-width: 100%;
+}
+.k-u-fig__cap[data-reading] > .k-u-fig__vs {
+  visibility: hidden;
+}
+.k-u-fig__vs {
+  position: relative;
+  z-index: 1;
   overflow: hidden;
-  font-size: calc(clamp(19px, 11cqi, 24px) * var(--type-scale-display));
-  line-height: max(30px, 1.25em);
+  text-overflow: ellipsis;
+}
+.k-u-fig__vs b {
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+}
+.k-u-fig__read {
+  display: flex;
+  align-items: baseline;
+  gap: calc(6px * var(--spacing-scale));
+  color: var(--muted);
+}
+.k-u-fig__read > i {
+  flex: none;
+  align-self: center;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+}
+.k-u-fig__read > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.k-u-fig__read > b {
+  flex: none;
+  font-weight: var(--weight-medium);
+  color: var(--fill-ink);
+}
+.k-u-fig [data-short] {
+  display: none;
+}
+.k-u-fig__value {
+  margin-top: 5px;
+  overflow: hidden;
+  font-size: calc(25px * var(--type-scale-display));
+  line-height: max(32px, 1.25em);
   font-weight: var(--weight-semibold);
   letter-spacing: -0.02em;
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--strong);
 }
-.k-u-fig__mid strong[data-none] {
+.k-u-fig__value[data-none] {
   color: var(--faint);
 }
-.k-u-fig__line {
+/* The value's own tooltip stays reachable over the room that reads the bars */
+.k-u-fig__value > * {
+  position: relative;
+  z-index: 1;
+}
+.k-u-fig__chart {
   display: block;
-  min-width: 0;
-  margin-top: 4px;
+  height: 36px;
+  margin-top: 9px;
+}
+.k-u-fig__chart > .k-u-spark {
+  width: 100%;
+  height: 100%;
+}
+.k-u-fig__chart > .k-u-spark::after,
+.k-u-mixbox::after {
+  inset: -66px -14px -8px;
+}
+.k-u-fig__line {
+  margin-top: 10px;
   overflow: hidden;
   font-size: var(--text-small);
   line-height: 16px;
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--muted);
-}
-.k-u-fig__line + .k-u-fig__line {
-  margin-top: 1px;
 }
 .k-u-fig__line b {
   font-weight: var(--weight-medium);
@@ -1752,47 +1933,73 @@ button.k-u-fig:focus-visible {
   text-underline-offset: 2px;
   cursor: default;
 }
-.k-u-minibars {
-  display: block;
-  justify-self: end;
-  min-width: 0;
-  width: 100%;
-  max-width: 96px;
-  height: 30px;
+.k-u-mixbox {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 8px;
+  height: 100%;
 }
-.k-u-minibars path {
-  fill: var(--usage-ghost);
+.k-u-mixbox::after {
+  content: '';
+  position: absolute;
 }
-.k-u-minibars path[data-on] {
-  fill: var(--line-strong);
+/* One line of names: those without room wrap out of sight, and the pointer tells them */
+.k-u-mix__key {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 6px;
+  height: 14px;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--muted);
 }
-.k-u-minibars path[data-last] {
-  fill: var(--series-1);
+.k-u-mix__key > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  transition: opacity 80ms ease;
+}
+.k-u-mix__key i {
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
 }
 .k-u-mix {
   display: flex;
-  justify-self: end;
-  gap: calc(1.5px * var(--spacing-scale));
-  min-width: 0;
-  width: 100%;
-  max-width: 96px;
-  height: 6px;
-  margin-bottom: 11px;
+  gap: 1.5px;
+  height: 8px;
   overflow: hidden;
-  border-radius: var(--radius-xs);
+  border-radius: 3px;
 }
 .k-u-mix > i {
-  display: block;
   min-width: 2px;
-  height: 100%;
+  transition: opacity 80ms ease;
 }
-@container k-fig (max-width: 179px) {
-  .k-u-fig__mid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .k-u-minibars,
-  .k-u-mix {
+.k-u-mixbox[data-reading] :is(.k-u-mix__key > span, .k-u-mix > i):not([data-on]) {
+  opacity: 0.32;
+}
+@container k-fig (width < 194px) {
+  .k-u-fig [data-long] {
     display: none;
+  }
+  .k-u-fig [data-short] {
+    display: inline;
+  }
+  /* Whole or not at all: what does not fit wraps out of sight */
+  .k-u-fig__vs {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    height: 18px;
+  }
+  .k-u-fig__vs::before {
+    content: '';
+    height: 18px;
   }
 }
 
@@ -2509,16 +2716,93 @@ button.k-u-legend__item:hover {
   transition: transform var(--duration-morph) var(--ease);
 }
 
-/* Narrow container (< 860px): hide tile visuals and quota hover hint, stack quota cards */
+/* Smaller rings, then the two tiles stacked, before the lines beside the rings are cut */
+@container k-usage (width < 1086px) {
+  .k-u-tile--quota {
+    --ring: 40px;
+    --ring-slot: 47px;
+  }
+}
+@container k-usage (width < 1034px) {
+  .k-u-tile--quota {
+    --ring: 35px;
+    --ring-slot: 40px;
+  }
+}
+@container k-usage (width < 1000px) {
+  .k-u-tile .k-u-spark {
+    width: 172px;
+  }
+}
+@container k-usage (width < 966px) {
+  .k-u-tiles {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .k-u-tile .k-u-spark {
+    width: 268px;
+  }
+  .k-u-tile--quota {
+    --ring: 44px;
+    --ring-slot: 54px;
+  }
+}
+@container k-usage (width < 570px) {
+  .k-u-tile .k-u-spark {
+    width: 172px;
+  }
+  .k-u-tile--quota {
+    --ring: 35px;
+    --ring-slot: 40px;
+  }
+}
+/* A phone, where nothing points: the text first */
+@container k-usage (width < 490px) {
+  .k-u-tile__alone {
+    display: none;
+  }
+  /* Still laid out, or a day being read as the page narrows would never see the pointer leave */
+  .k-u-tile:not(.k-u-tile--quota) .k-u-tile__viz {
+    position: absolute;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .k-u-tile--quota,
+  .k-u-tile--quota[data-alone] {
+    --ring: 28px;
+    --ring-slot: 31px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 4px;
+  }
+  .k-u-wins {
+    column-gap: 5px;
+  }
+}
+/* Its text and the rings no longer fit one line */
+@container k-usage (width < 428px) {
+  .k-u-tile--quota,
+  .k-u-tile--quota[data-alone] {
+    --ring: 36px;
+    --ring-slot: 46px;
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 6px;
+    height: auto;
+  }
+  .k-u-tile--quota .k-u-tile__txt {
+    min-height: 88px;
+  }
+  .k-u-tile--quota .k-u-tile__viz {
+    justify-content: flex-start;
+    margin: 0 -5px;
+  }
+}
+
+/* Narrow container (< 860px): hide the quota hover hint, stack quota cards */
 @container k-usage (width < 860px) {
   .k-u__top,
   .k-u-tiles,
   .k-u-bar,
   .k-u__content {
     --k-u-side: 24px;
-  }
-  .k-u-tile__viz {
-    display: none;
   }
   .k-u-bar .k-u-key {
     display: none;
@@ -2528,9 +2812,6 @@ button.k-u-legend__item:hover {
   }
   .k-u-figs {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .k-u-fig:nth-child(3)::before {
-    opacity: 0;
   }
   .k-u__body > :is(.k-u-span-3, .k-u-span-4, .k-u-span-8) {
     grid-column: span 12;
@@ -2546,9 +2827,6 @@ button.k-u-legend__item:hover {
   .k-u-figs {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .k-u-fig:nth-child(3)::before {
-    opacity: 0;
-  }
   .k-u__body > :is(.k-u-span-3, .k-u-span-4, .k-u-span-8) {
     grid-column: span 12;
   }
@@ -2560,9 +2838,6 @@ button.k-u-legend__item:hover {
   }
 }
 @container k-usage (width < 600px) {
-  .k-u-tiles {
-    grid-template-columns: minmax(0, 1fr);
-  }
   .k-u-bar__span {
     display: none;
   }
@@ -2579,8 +2854,9 @@ button.k-u-legend__item:hover {
   .k-u__body,
   .k-u__fresh,
   .k-u-tile,
-  .k-u-tile__viz,
-  .k-u-clus__i,
+  .k-u-tile__go,
+  .k-u-spark i,
+  .k-u-ring,
   .k-u-bar,
   .k-u-bar__inner,
   .k-u-qpick,
@@ -2589,7 +2865,8 @@ button.k-u-legend__item:hover {
   .k-u-qcard__go,
   .k-u-qbtn,
   .k-u-fig,
-  .k-u-fig + .k-u-fig::before,
+  .k-u-mix__key > span,
+  .k-u-mix > i,
   .k-u__drill,
   .k-u-chip,
   .k-u-drill__clear,
@@ -2600,8 +2877,9 @@ button.k-u-legend__item:hover {
   }
 }
 :root[data-reduce-motion='always'] .k-u-tile,
-:root[data-reduce-motion='always'] .k-u-tile__viz,
-:root[data-reduce-motion='always'] .k-u-clus__i,
+:root[data-reduce-motion='always'] .k-u-tile__go,
+:root[data-reduce-motion='always'] .k-u-spark i,
+:root[data-reduce-motion='always'] .k-u-ring,
 :root[data-reduce-motion='always'] .k-u-bar,
 :root[data-reduce-motion='always'] .k-u-bar__inner,
 :root[data-reduce-motion='always'] .k-u-qpick,
@@ -2610,7 +2888,8 @@ button.k-u-legend__item:hover {
 :root[data-reduce-motion='always'] .k-u-qcard__go,
 :root[data-reduce-motion='always'] .k-u-qbtn,
 :root[data-reduce-motion='always'] .k-u-fig,
-:root[data-reduce-motion='always'] .k-u-fig + .k-u-fig::before,
+:root[data-reduce-motion='always'] .k-u-mix__key > span,
+:root[data-reduce-motion='always'] .k-u-mix > i,
 :root[data-reduce-motion='always'] .k-u-bd__toggle,
 :root[data-reduce-motion='always'] .k-u-bd__toggle-icon,
 :root[data-reduce-motion='always'] .k-u-bd__table tbody tr,
