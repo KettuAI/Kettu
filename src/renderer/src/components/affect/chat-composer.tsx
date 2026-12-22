@@ -156,6 +156,8 @@ export type ChatComposerProps = {
   foot?: ReactNode;
   /** Your own message field in place of the text area, such as a rich editor; it sets its own height */
   field?: ReactNode;
+  /** Kettu: draws the row of controls under the message, from the controls it is handed */
+  tools?: ((row: ComposerToolRow) => ReactNode) | null;
   /** A press on the writing area outside your field: put the caret in it */
   onFieldFocus?: () => void;
   /** Your own send control in place of the built-in send and stop buttons */
@@ -167,6 +169,27 @@ export type ChatComposerProps = {
   /** A new value opens the plus menu, e.g. a counter a shortcut adds one to; closing it returns the focus to your field */
   addRequest?: number;
   labels?: Partial<ComposerLabels>;
+};
+
+/** Kettu: a control of the row under the message that opens a menu, whose menu hangs from `ref` */
+export type ComposerToolControl = {
+  label: string;
+  /** Why it can't be used right now */
+  disabled?: string;
+  open: boolean;
+  ref: RefObject<HTMLButtonElement | null>;
+  onToggle: () => void;
+  onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
+};
+/** Kettu: the row's controls, and the row as it is drawn here */
+export type ComposerToolRow = {
+  add: ComposerToolControl;
+  mode: (ComposerToolControl & Pick<ComposerMode, "id" | "icon" | "tone">) | null;
+  start: ReactNode;
+  extra: ReactNode;
+  model: ReactNode;
+  send: ReactNode;
+  row: ReactNode;
 };
 
 export const defaultFolders = ["Q3 Campaign", "Brand assets", "Hiring", "Research"];
@@ -258,6 +281,7 @@ export function ChatComposer({
   foot,
   field,
   onFieldFocus,
+  tools,
   send: ownSend,
   start,
   addDisabled,
@@ -317,7 +341,7 @@ export function ChatComposer({
     }
   }
   // Arrow Down or Up on a menu's button opens it, like Enter and Space
-  const openOnArrow = (which: Menu) => (e: KeyboardEvent<HTMLButtonElement>) => {
+  const openOnArrow = (which: Menu) => (e: KeyboardEvent<HTMLElement>) => {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
     setAddByRequest(false);
@@ -522,6 +546,127 @@ export function ChatComposer({
     else button.current?.focus();
   };
 
+  const toolControls: Omit<ComposerToolRow, "row"> = {
+    add: { label: labels.add, disabled: addDisabled, open: menu === "add", ref: addButton, onToggle: () => toggleMenu("add"), onKeyDown: openOnArrow("add") },
+    mode: mode ? { ...mode, disabled: undefined, open: menu === "approval", ref: approvalButton, onToggle: () => toggleMenu("approval"), onKeyDown: openOnArrow("approval") } : null,
+    start,
+    extra,
+    model: modelSlot,
+    send: ownSend,
+  };
+  const toolRow = (
+    <div className="ui-ccc__tools">
+      <div className="ui-ccc__group">
+        <button
+          ref={addButton}
+          type="button"
+          className="ui-ccc__icon-btn"
+          aria-label={labels.add}
+          title={addDisabled}
+          disabled={!!addDisabled}
+          aria-haspopup="menu"
+          aria-expanded={menu === "add"}
+          onClick={() => toggleMenu("add")}
+          onKeyDown={openOnArrow("add")}
+        >
+          <PlusIcon />
+        </button>
+        {mode && (
+        <button
+          ref={approvalButton}
+          type="button"
+          className="ui-ccc__approval"
+          data-tone={mode.tone}
+          title={mode.label}
+          aria-haspopup="listbox"
+          aria-expanded={menu === "approval"}
+          onClick={() => toggleMenu("approval")}
+          onKeyDown={openOnArrow("approval")}
+        >
+          {/* A new key per mode replays the morph-in of icon and label */}
+          <span className="ui-ccc__approval-face" key={mode.id} data-morph={approvalMorph || undefined}>
+            <span className="ui-ccc__approval-icon" aria-hidden="true">
+              {mode.icon}
+            </span>
+            <span className="ui-ccc__approval-text">{mode.label}</span>
+          </span>
+        </button>
+        )}
+        {start}
+      </div>
+
+      <div className="ui-ccc__swap">
+        <div className="ui-ccc__group ui-ccc__group--end" inert={recording}>
+          {extra}
+          {modelSlot}
+          {!modelSlot && model && (
+          <button
+            ref={modelButton}
+            type="button"
+            className="ui-ccc__model"
+            aria-haspopup="listbox"
+            aria-expanded={menu === "model"}
+            onClick={() => toggleMenu("model")}
+            onKeyDown={openOnArrow("model")}
+          >
+            {/* A new key per model replays the morph-in of logo and name */}
+            <span className="ui-ccc__model-face" key={model.id} data-morph={modelMorph || undefined}>
+              {model.Logo && model.id !== "auto" && (
+                <span className="ui-ccc__model-logo" aria-hidden="true">
+                  <model.Logo />
+                </span>
+              )}
+              {/* A long model name shortens – the full name is in the tooltip and the menu */}
+              <span className="ui-ccc__model-name" title={model.name} dir="auto">
+                {model.name}
+              </span>
+              {modelDetail && <span className="ui-ccc__model-detail">{modelDetail}</span>}
+            </span>
+            <span className="ui-ccc__chevron" aria-hidden="true">
+              <ChevronIcon />
+            </span>
+          </button>
+          )}
+          {voice && (
+            <button type="button" className="ui-ccc__icon-btn" aria-label={labels.voiceInput} onClick={startRecording}>
+              <MicIcon />
+            </button>
+          )}
+          {ownSend ?? (running && !canSend ? (
+            <button type="button" className="ui-ccc__send" data-stop="" aria-label="Stop" title="Stop  Esc" onClick={onStop}>
+              <StopIcon />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="ui-ccc__send"
+              aria-label={running ? "Queue message" : "Send message"}
+              title={running ? "Queue it · ⌘↵ sends it into this turn" : undefined}
+              disabled={!canSend}
+              onClick={send}
+            >
+              <ArrowUpIcon />
+            </button>
+          ))}
+        </div>
+
+        <div className="ui-ccc__group ui-ccc__group--end ui-ccc__group--voice" inert={!recording}>
+          <span className="ui-ccc__trace" aria-hidden="true">
+            {trace.map((level, i) => (
+              <span key={i} style={{ height: Math.max(2, level * 16) }} />
+            ))}
+          </span>
+          <button type="button" className="ui-ccc__button" aria-label={labels.discardRecording} onClick={() => stopRecording(false)}>
+            <CancelIcon />
+          </button>
+          <button type="button" className="ui-ccc__send" aria-label={labels.useRecording} onClick={() => stopRecording(true)}>
+            <TickIcon />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
   return (
     <div className="ui-ccc">
       {/* React 19 hoists this into <head> once, no matter how many composers render */}
@@ -562,116 +707,7 @@ export function ChatComposer({
             </>)}
           </div>
 
-          <div className="ui-ccc__tools">
-            <div className="ui-ccc__group">
-              <button
-                ref={addButton}
-                type="button"
-                className="ui-ccc__icon-btn"
-                aria-label={labels.add}
-                title={addDisabled}
-                disabled={!!addDisabled}
-                aria-haspopup="menu"
-                aria-expanded={menu === "add"}
-                onClick={() => toggleMenu("add")}
-                onKeyDown={openOnArrow("add")}
-              >
-                <PlusIcon />
-              </button>
-              {mode && (
-              <button
-                ref={approvalButton}
-                type="button"
-                className="ui-ccc__approval"
-                data-tone={mode.tone}
-                title={mode.label}
-                aria-haspopup="listbox"
-                aria-expanded={menu === "approval"}
-                onClick={() => toggleMenu("approval")}
-                onKeyDown={openOnArrow("approval")}
-              >
-                {/* A new key per mode replays the morph-in of icon and label */}
-                <span className="ui-ccc__approval-face" key={mode.id} data-morph={approvalMorph || undefined}>
-                  <span className="ui-ccc__approval-icon" aria-hidden="true">
-                    {mode.icon}
-                  </span>
-                  <span className="ui-ccc__approval-text">{mode.label}</span>
-                </span>
-              </button>
-              )}
-              {start}
-            </div>
-
-            <div className="ui-ccc__swap">
-              <div className="ui-ccc__group ui-ccc__group--end" inert={recording}>
-                {extra}
-                {modelSlot}
-                {!modelSlot && model && (
-                <button
-                  ref={modelButton}
-                  type="button"
-                  className="ui-ccc__model"
-                  aria-haspopup="listbox"
-                  aria-expanded={menu === "model"}
-                  onClick={() => toggleMenu("model")}
-                  onKeyDown={openOnArrow("model")}
-                >
-                  {/* A new key per model replays the morph-in of logo and name */}
-                  <span className="ui-ccc__model-face" key={model.id} data-morph={modelMorph || undefined}>
-                    {model.Logo && model.id !== "auto" && (
-                      <span className="ui-ccc__model-logo" aria-hidden="true">
-                        <model.Logo />
-                      </span>
-                    )}
-                    {/* A long model name shortens – the full name is in the tooltip and the menu */}
-                    <span className="ui-ccc__model-name" title={model.name} dir="auto">
-                      {model.name}
-                    </span>
-                    {modelDetail && <span className="ui-ccc__model-detail">{modelDetail}</span>}
-                  </span>
-                  <span className="ui-ccc__chevron" aria-hidden="true">
-                    <ChevronIcon />
-                  </span>
-                </button>
-                )}
-                {voice && (
-                  <button type="button" className="ui-ccc__icon-btn" aria-label={labels.voiceInput} onClick={startRecording}>
-                    <MicIcon />
-                  </button>
-                )}
-                {ownSend ?? (running && !canSend ? (
-                  <button type="button" className="ui-ccc__send" data-stop="" aria-label="Stop" title="Stop  Esc" onClick={onStop}>
-                    <StopIcon />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="ui-ccc__send"
-                    aria-label={running ? "Queue message" : "Send message"}
-                    title={running ? "Queue it · ⌘↵ sends it into this turn" : undefined}
-                    disabled={!canSend}
-                    onClick={send}
-                  >
-                    <ArrowUpIcon />
-                  </button>
-                ))}
-              </div>
-
-              <div className="ui-ccc__group ui-ccc__group--end ui-ccc__group--voice" inert={!recording}>
-                <span className="ui-ccc__trace" aria-hidden="true">
-                  {trace.map((level, i) => (
-                    <span key={i} style={{ height: Math.max(2, level * 16) }} />
-                  ))}
-                </span>
-                <button type="button" className="ui-ccc__button" aria-label={labels.discardRecording} onClick={() => stopRecording(false)}>
-                  <CancelIcon />
-                </button>
-                <button type="button" className="ui-ccc__send" aria-label={labels.useRecording} onClick={() => stopRecording(true)}>
-                  <TickIcon />
-                </button>
-              </div>
-            </div>
-          </div>
+          {tools ? tools({ ...toolControls, row: toolRow }) : toolRow}
         </div>
 
         {/* The last row on the gray layer: your own, null to omit the tray, or the folder to work in on the left and the apps on the right */}

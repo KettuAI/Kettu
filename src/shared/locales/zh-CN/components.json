@@ -1,6 +1,12 @@
 {
   "names": {
     "composer-foot": "输入框下方那一行",
+    "composer-tools": "消息下方的控件行",
+    "composer-model": "模型按钮",
+    "composer-effort": "思考强度控件",
+    "composer-notice": "输入框旁的提示",
+    "composer-queue": "排队的消息",
+    "composer-send": "发送按钮",
     "sidebar-pages": "页面行",
     "window-activity": "活动栏按钮",
     "window-actions": "顶栏按钮",

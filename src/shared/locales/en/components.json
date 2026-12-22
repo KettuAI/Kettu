@@ -1,6 +1,12 @@
 {
   "names": {
     "composer-foot": "Row under the composer",
+    "composer-tools": "Row of controls under the message",
+    "composer-model": "Model button",
+    "composer-effort": "Effort control",
+    "composer-notice": "Notices at the composer",
+    "composer-queue": "Queued message",
+    "composer-send": "Send button",
     "sidebar-pages": "Page row",
     "window-activity": "Activity bar button",
     "window-actions": "Title bar button",

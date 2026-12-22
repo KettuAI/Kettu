@@ -1,7 +1,7 @@
 .row {
   display: flex;
   align-items: center;
-  height: calc(37px * var(--ui-scale));
+  height: calc(36px * var(--ui-scale));
   padding: 0 8px 0 6px;
   color: var(--muted);
   font-size: var(--text-small);

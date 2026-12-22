@@ -118,6 +118,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMod } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { cn } from '@renderer/lib/utils'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { useAccountStore } from '@renderer/stores/account'
@@ -210,12 +211,15 @@ import {
   readDraftBrowserAnnotations,
 } from './composer/drafts'
 import { useAddMenu } from './composer/add-menu'
-import { StartStyles, TrayStyles } from './composer/affect-styles'
+import { StartStyles } from './composer/affect-styles'
 import { COMPOSER_EDITOR_SIZE } from './composer/box-height'
 import { PromptBox, type SlashNote } from './composer/prompt-box'
 import { draftModelMentions } from './composer/model-mentions'
 import { draftSessionMentions, toastRemovedMentions } from './composer/session-mentions'
+import { Notice } from './composer/notice'
 import { PromptStashTray } from './composer/prompt-stash-tray'
+import { StartFoot } from './composer/start-foot'
+import { ThemedTools } from './composer/themed-tools'
 import { PromptStashTrigger } from './composer/prompt-stash-trigger'
 import { usePromptStash } from './composer/use-prompt-stash'
 import { useAgentNewestLimits } from './composer/use-agent-plan-limits'
@@ -1239,6 +1243,7 @@ function DraftComposer({
     },
     [],
   )
+  const toolsTheme = useThemeComponent('composer.tools')
   const add = useAddMenu({
     box,
     agentName: inBotMode ? selectedBot.name : (name ?? tc('attachments.theAgent')),
@@ -2144,16 +2149,24 @@ function DraftComposer({
             existingRunningCount > 0 ? (
               <>
                 {existingRunningCount > 0 && (
-                  <div
-                    role="status"
-                    data-slot="worktree-running-warning"
-                    className="flex items-start gap-1.75 px-3 py-2 text-meta text-warning"
+                  <Notice
+                    kind="folder-in-use"
+                    place="tray"
+                    tone="warning"
+                    icon={Alert02Icon}
+                    title={t('worktree.folderRunningWarning', { count: existingRunningCount })}
                   >
-                    <Glyph icon={Alert02Icon} size={13} className="mt-0.5 shrink-0" />
-                    <span className="min-w-0">
-                      {t('worktree.folderRunningWarning', { count: existingRunningCount })}
-                    </span>
-                  </div>
+                    <div
+                      role="status"
+                      data-slot="worktree-running-warning"
+                      className="flex items-start gap-1.75 px-3 py-2 text-meta text-warning"
+                    >
+                      <Glyph icon={Alert02Icon} size={13} className="mt-0.5 shrink-0" />
+                      <span className="min-w-0">
+                        {t('worktree.folderRunningWarning', { count: existingRunningCount })}
+                      </span>
+                    </div>
+                  </Notice>
                 )}
                 {workflowMode && taskPath && selection && (
                   <WorkflowComposerCap
@@ -2300,6 +2313,7 @@ function DraftComposer({
             )
           }
           voice={false}
+          tools={toolsTheme && ((controls) => <ThemedTools of={toolsTheme} controls={controls} />)}
           send={
             workflowMode ? (
               <div className="inline-flex items-center gap-2">
@@ -2360,10 +2374,13 @@ function DraftComposer({
             useRecording: tc('controls.useRecording'),
           }}
           foot={
-            <div className="ui-as-composer__tray kettu-tray">
-              <TrayStyles />
-              <span className="kettu-tray__group">
-                {parent ? (
+            <StartFoot
+              hostId={hostId}
+              agentId={agentId}
+              project={inBotMode ? undefined : project?.name}
+              git={inBotMode || inScratch ? undefined : gitStatus}
+              place={
+                parent ? (
                   <>
                     <HostChip hostId={hostId} />
                     <ParentProject
@@ -2394,51 +2411,57 @@ function DraftComposer({
                       />
                     )}
                   </>
-                )}
-                {!inBotMode &&
-                  (startingTask && taskWorktreeEligible && workingPath ? (
-                    <WorktreeMenu
-                      projectPath={workingPath}
-                      status={gitStatus}
-                      where={taskWhere}
-                      onChangeWhere={handleChangeTaskWhere}
-                      ownerProjectPath={project?.path}
-                      multiRepo={multiRepoWorktree}
-                      plainRoot={plainProjectRoot}
-                      repoCandidates={repoCandidates}
-                    />
-                  ) : showWorktreeMenu && workingPath ? (
-                    <WorktreeMenu
-                      projectPath={workingPath}
-                      status={gitStatus}
-                      where={effectiveWhere}
-                      onChangeWhere={handleChangeWhere}
-                      existingWorktree={listedExistingWorktree}
-                      onSelectExistingWorktree={handleSelectExistingWorktree}
-                      onPickExistingWorktree={handlePickExistingWorktree}
-                      ownerProjectPath={project?.path}
-                      multiRepo={multiRepoWorktree}
-                      plainRoot={plainProjectRoot}
-                      repoCandidates={repoCandidates}
-                    />
-                  ) : parent?.worktree ? (
-                    <WorktreeTrayTag worktree={parent.worktree} />
-                  ) : (
-                    !inScratch && workingPath && <BranchLabel projectPath={workingPath} />
-                  ))}
-              </span>
-              {!parent && !inBotMode && workflowEnabled && (
-                <ModeSwitch
-                  taskPath={taskPath}
-                  mode={sessionMode}
-                  blocked={
-                    folderMissing
-                      ? t('newSession.missingLine')
-                      : t('newSession.workflow.needsProject')
-                  }
-                />
-              )}
-            </div>
+                )
+              }
+              branch={
+                !inBotMode &&
+                (startingTask && taskWorktreeEligible && workingPath ? (
+                  <WorktreeMenu
+                    projectPath={workingPath}
+                    status={gitStatus}
+                    where={taskWhere}
+                    onChangeWhere={handleChangeTaskWhere}
+                    ownerProjectPath={project?.path}
+                    multiRepo={multiRepoWorktree}
+                    plainRoot={plainProjectRoot}
+                    repoCandidates={repoCandidates}
+                  />
+                ) : showWorktreeMenu && workingPath ? (
+                  <WorktreeMenu
+                    projectPath={workingPath}
+                    status={gitStatus}
+                    where={effectiveWhere}
+                    onChangeWhere={handleChangeWhere}
+                    existingWorktree={listedExistingWorktree}
+                    onSelectExistingWorktree={handleSelectExistingWorktree}
+                    onPickExistingWorktree={handlePickExistingWorktree}
+                    ownerProjectPath={project?.path}
+                    multiRepo={multiRepoWorktree}
+                    plainRoot={plainProjectRoot}
+                    repoCandidates={repoCandidates}
+                  />
+                ) : parent?.worktree ? (
+                  <WorktreeTrayTag worktree={parent.worktree} />
+                ) : (
+                  !inScratch && workingPath && <BranchLabel projectPath={workingPath} />
+                ))
+              }
+              mode={
+                !parent &&
+                !inBotMode &&
+                workflowEnabled && (
+                  <ModeSwitch
+                    taskPath={taskPath}
+                    mode={sessionMode}
+                    blocked={
+                      folderMissing
+                        ? t('newSession.missingLine')
+                        : t('newSession.workflow.needsProject')
+                    }
+                  />
+                )
+              }
+            />
           }
         />
       </div>

@@ -73,7 +73,7 @@ A format 2 theme can draw parts of the interface itself. For each part it holds 
 
 ### `composer.foot`
 
-The row under the composer: place, branch, speed, cache, limits and context.
+The row under the composer: place, branch, speed, cache, limits and context. On the New session page, where the project is chosen in it, it has what is known by then and stays even when a theme hides it.
 
 | Field | Type | What it is |
 | --- | --- | --- |
@@ -142,6 +142,7 @@ The row under the composer: place, branch, speed, cache, limits and context.
 | `place` | Computer and project, with their menus |
 | `branch` | Branch or worktree, with its menu |
 | `agent` | Mark of the agent |
+| `mode` | Chat or workflow, on the New session page. Without a place of its own it follows the branch |
 
 | Layout | Values |
 | --- | --- |
@@ -156,6 +157,7 @@ To start from:
   <k-part name="branch" />
   <span class="error" k-if="error" role="alert" title="{error}">{error}</span>
   <k-space />
+  <k-part name="mode" />
   <button class="link" k-if="speed" k-action="speed" k-fold="2">
     <k-icon name="DashboardSpeed02" size="13" />
     <span>{speed.rate | round}<small> tok/s</small></span>
@@ -179,6 +181,274 @@ To start from:
     </span>
   </button>
 </div>
+```
+
+### `composer.tools`
+
+The row of controls under the message: what to add, the permission mode, model and Send.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `permission` | group | Permission mode, for agents that have some (may be missing) |
+| `permission.id` | text | Its id, as the agent names it |
+| `permission.name` | text | Its name in the language of the interface |
+| `permission.full` | flag | Whether the agent acts without asking |
+| `permission.open` | flag | Whether its menu is open |
+| `adding` | flag | Whether the menu of things to add is open |
+| `canAdd` | flag | Whether something can be added now |
+| `running` | flag | Whether the agent is working |
+
+| Action | What a press does |
+| --- | --- |
+| `add` | Opens the menu of files, artifacts and other things to add |
+| `permission` | Opens the permission modes |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `permission` | Icon of the permission mode |
+| `options` | Menus for further options of the agent |
+| `more` | Stash, and the options that stand by the model |
+| `model` | The model button, which `composer.model` draws |
+| `send` | Send, Stop or Continue, which `composer.send` draws |
+
+To start from:
+
+```html
+<button class="add" k-action="add"><k-icon name="PlusSign" size="16" /></button>
+<button
+  class="mode"
+  k-if="permission"
+  k-action="permission"
+  title="{permission.name}"
+  data-full="{permission.full}"
+>
+  <k-part name="permission" />
+  <span k-fold="2">{permission.name}</span>
+</button>
+<k-part name="options" />
+<k-space />
+<k-part name="more" />
+<k-part name="model" class="model" />
+<k-part name="send" />
+```
+
+### `composer.model`
+
+The button that names the agent, model and effort, and opens the menu to change them.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `agent` | text | Agent, such as `claude-code`; missing until one is chosen (may be missing) |
+| `agentName` | text | Name of the agent (may be missing) |
+| `model` | text | Name of the model, or a call to choose an agent |
+| `provider` | text | Name of the model provider, when it is not the agent’s own (may be missing) |
+| `role` | text | Role the agent has taken (may be missing) |
+| `effort` | text | Reasoning effort, when it is not the usual one (may be missing) |
+| `fast` | flag | Whether the faster mode is on |
+| `badges` | list | Other choices that are not the usual ones, such as a larger context |
+| `badges[].id` | text | Its id |
+| `badges[].label` | text | Its name |
+| `badges[].strong` | flag | Whether it stands out, such as the fastest speed |
+| `extras` | texts | Names of the switches that are on |
+| `warning` | flag | Whether the model is out of credit |
+| `label` | text | What the button is called for screen readers |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `agent` | Mark of the agent, with the color of its account |
+
+To start from:
+
+```html
+<k-part name="agent" size="14" class="agent" data-warning="{warning}" />
+<span class="role" k-if="role">{role}</span>
+<span class="name">{model}</span>
+<k-icon class="on" name="Flash" size="12" k-if="fast" />
+<k-each of="badges" as="badge">
+  <span class="on">{badge.label}</span>
+</k-each>
+<span class="more" k-if="effort">{effort}</span>
+<k-each of="extras" as="extra">
+  <span class="more">· {extra}</span>
+</k-each>
+<k-icon class="arrow" name="ArrowDown01" size="12" />
+```
+
+### `composer.effort`
+
+The control for the reasoning effort in the model menu. It can be dragged across, and the arrow keys move it.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `label` | text | What it is called |
+| `level` | text | Name of the chosen level |
+| `index` | number | Place of the chosen level, from 0 |
+| `count` | number | Number of levels |
+| `levels` | list | The levels, weakest first. `k-action="{level.id}"` on an element chooses one |
+| `levels[].id` | text | Its id |
+| `levels[].name` | text | Its name |
+| `levels[].chosen` | flag | Whether it is the chosen one |
+| `levels[].passed` | flag | Whether it is the chosen one or a weaker one |
+| `disabled` | flag | Whether it can not be changed now |
+
+| Action | What a press does |
+| --- | --- |
+| `up` | Chooses the next stronger level |
+| `down` | Chooses the next weaker level |
+
+To start from:
+
+```html
+<div class="label">{label}</div>
+<div class="track" style="--count: {count}; --index: {index}">
+  <span class="thumb"></span>
+  <k-each of="levels" as="level">
+    <button class="level" k-action="{level.id}" data-chosen="{level.chosen}">{level.name}</button>
+  </k-each>
+</div>
+```
+
+### `composer.notice`
+
+A line at the composer that says what is going on or needs you, such as an expired cache, a switch of agent that waits for the next message, or a session that stopped.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `kind` | text | What it is about: `cache-expired`, `cache-drop`, `failed`, `program-gone`, `account-moved`, `sign-in`, `agent-removed`, `agent-off`, `action-error`, `interrupted`, `worktree-preparing`, `worktree-failed`, `worktree-missing`, `worktree-gone`, `folder-in-use`, `switch-agent`, `switch-mode`, `switch-provider`, `provider-down`, `shared-account`, `folder-trust`, `out-of-credit`, `held`, `workflow-edit`, `bot-handoff`, `rewound` or `history` |
+| `place` | text | `above` over the composer, `tray` in the rows on top of it, or `box` over the message |
+| `tone` | text | `neutral`, `warning` or `danger` |
+| `title` | text | What it says |
+| `note` | text | More about it (may be missing) |
+| `error` | text | What went wrong with the last thing done here (may be missing) |
+| `busy` | flag | Whether something started here is under way |
+| `buttons` | list | What it offers. `k-action="{button.id}"` on an element does it |
+| `buttons[].id` | text | Its id |
+| `buttons[].label` | text | Its name |
+| `buttons[].main` | flag | Whether it is the one to do first |
+| `buttons[].disabled` | flag | Whether it can not be pressed now |
+| `closable` | flag | Whether it can be closed |
+| `more` | group | Details it can open (may be missing) |
+| `more.label` | text | What Kettu calls opening or hiding them |
+| `more.open` | flag | Whether they are open |
+
+| Action | What a press does |
+| --- | --- |
+| `close` | Closes it |
+| `more` | Opens or closes the details |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Its icon |
+| `control` | A switch or another control it comes with |
+| `details` | The details, while they are open |
+
+To start from:
+
+```html
+<div class="line" data-place="{place}" data-tone="{tone}">
+  <k-part class="icon" name="icon" size="15" />
+  <div class="words">
+    <b>{title}</b>
+    <span class="error" k-if="error">{error}</span>
+    <span class="note" k-if="note && !error">{note}</span>
+  </div>
+  <k-part name="control" />
+  <div class="buttons" k-if="buttons">
+    <k-each of="buttons" as="button">
+      <button k-action="{button.id}" data-main="{button.main}">{button.label}</button>
+    </k-each>
+    <button k-if="more" k-action="more">
+      {more.label} <k-icon name="{more.open ? 'ArrowDown01' : 'ArrowUp01'}" size="12" />
+    </button>
+  </div>
+  <button class="close" k-if="closable" k-action="close">
+    <k-icon name="Cancel01" size="13" />
+  </button>
+</div>
+<k-part class="details" name="details" />
+```
+
+### `composer.queue`
+
+A message that waits for the agent to finish, in the stack over the composer. Kettu places it in the stack.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `number` | number | Its place in the queue, from 1 |
+| `count` | number | Messages in the queue |
+| `text` | text | Its text on one line; empty when it is only files or a report of another session |
+| `from` | text | Where it comes from, when not from this window (may be missing) |
+| `paused` | flag | Whether the queue is paused, said on its first message |
+| `front` | flag | Whether it is the one in front |
+| `shown` | number | How much of what it says shows, 0 to 1, as those behind fade |
+| `open` | flag | Whether the stack is fanned out |
+| `canSend` | flag | Whether it can go to the agent right away |
+| `canEdit` | flag | Whether it can be taken back to edit |
+| `words` | group | What Kettu calls these things |
+| `words.attachments` | text | The files with it, such as `2 attachments`; empty for none |
+| `words.count` | text | How many wait, such as `3 queued` |
+| `words.paused` | text | That the queue is paused |
+| `words.resume` | text | The name of going on |
+
+| Action | What a press does |
+| --- | --- |
+| `send` | Sends it now |
+| `edit` | Takes it back into the composer |
+| `remove` | Takes it out of the queue |
+| `resume` | Lets a paused queue go on |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `report` | The line of a report from another session, in place of the text |
+
+To start from:
+
+```html
+<div class="line" style="opacity: {shown}">
+  <span class="number">{number}</span>
+  <k-part class="text" name="report" />
+  <span class="text" k-if="text">{text}</span>
+  <span class="dim" k-if="words.attachments">{words.attachments}</span>
+  <span class="dim" k-if="from">{from}</span>
+  <span k-if="paused"
+    >{words.paused} <button class="resume" k-action="resume">{words.resume}</button></span
+  >
+  <span class="count" k-if="front && count > 1">
+    {words.count} <k-icon name="{open ? 'ArrowDown01' : 'ArrowUp01'}" size="12" />
+  </span>
+  <span class="actions" data-single="{count == 1}">
+    <button k-if="canSend" k-action="send"><k-icon name="ArrowTurnBackward" size="14" /></button>
+    <button k-if="canEdit" k-action="edit"><k-icon name="Undo03" size="14" /></button>
+    <button k-action="remove"><k-icon name="Cancel01" size="14" /></button>
+  </span>
+</div>
+```
+
+### `composer.send`
+
+The button that sends the message, stops the agent or lets a stopped one go on.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `state` | text | `send`, `sending`, `queue`, `stop`, `stopping`, `continue` or `continuing` |
+| `enabled` | flag | Whether it can be pressed |
+| `label` | text | What a press does, for screen readers |
+
+To start from:
+
+```html
+<span class="face" data-state="{state}" data-enabled="{enabled}">
+  <span class="dots" k-if="state == 'sending' || state == 'stopping' || state == 'continuing'"
+    ><i></i><i></i><i></i
+  ></span>
+  <svg viewBox="0 0 16 16" k-if="state == 'stop'">
+    <rect x="4" y="4" width="8" height="8" rx="1.6" />
+  </svg>
+  <svg viewBox="0 0 16 16" k-if="state == 'continue'">
+    <path d="M5.5 4.2v7.6l7-4.4z" />
+  </svg>
+  <k-icon name="ArrowUp02" size="16" width="1.8" k-if="state == 'send' || state == 'queue'" />
+</span>
 ```
 
 ## Sidebar

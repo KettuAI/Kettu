@@ -66,6 +66,7 @@ import { onAppEvent } from '@renderer/app/events'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { GlideList } from '@renderer/components/glide-list'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { Button } from '@renderer/components/ui/button'
 import {
   ContextMenu,
@@ -96,7 +97,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { DropOverlay } from '@renderer/features/session/attachments/drop-overlay'
 import { useFileDrop } from '@renderer/features/session/attachments/use-file-drop'
 import { useAddMenu } from '@renderer/features/session/composer/add-menu'
-import { TrayStyles } from '@renderer/features/session/composer/affect-styles'
 import { attachmentsBlock } from '@renderer/features/session/composer/attachments'
 import { COMPOSER_EDITOR_SIZE } from '@renderer/features/session/composer/box-height'
 import { hasMessage } from '@renderer/features/session/composer/drafts'
@@ -113,6 +113,8 @@ import {
 } from '@renderer/features/session/composer/use-prompt-stash'
 import { SendButton } from '@renderer/features/session/composer/send-button'
 import { dropUngrantedDraftMentions } from '@renderer/features/session/composer/session-mentions'
+import { StartFoot } from '@renderer/features/session/composer/start-foot'
+import { ThemedTools } from '@renderer/features/session/composer/themed-tools'
 import { useBlockedEnter } from '@renderer/features/session/composer/use-blocked-enter'
 import { useBoxText, usePromptBox } from '@renderer/features/session/composer/use-prompt-box'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
@@ -2424,6 +2426,7 @@ export function BotEmptyComposer({
         ? 'loading'
         : null
   const stash = usePromptStash({ box, hostId, disabled })
+  const toolsTheme = useThemeComponent('composer.tools')
   const add = useAddMenu({
     box,
     agentName: botAgentName,
@@ -2660,6 +2663,7 @@ export function BotEmptyComposer({
           />
         }
         voice={false}
+        tools={toolsTheme && ((controls) => <ThemedTools of={toolsTheme} controls={controls} />)}
         send={
           blocked && holdsMessage ? (
             <Tooltip>
@@ -2688,21 +2692,20 @@ export function BotEmptyComposer({
           useRecording: tc('controls.useRecording'),
         }}
         foot={
-          <div className="ui-as-composer__tray kettu-tray">
-            <TrayStyles />
-            <span className="kettu-tray__group">
-              <HostChip hostId={hostId} />
-              <span className="ui-as-tray-link kettu-tray-link--project" data-static="">
-                <ProjectMark open folderSize={17} />
-                <span className="kettu-tray-link__text">{t('workbench.space')}</span>
-              </span>
-            </span>
-            {shownError && (
-              <p className="kettu-tray__error" role="alert" title={shownError}>
-                {shownError}
-              </p>
-            )}
-          </div>
+          <StartFoot
+            hostId={hostId}
+            agentId={start.agentId}
+            error={shownError}
+            place={
+              <>
+                <HostChip hostId={hostId} />
+                <span className="ui-as-tray-link kettu-tray-link--project" data-static="">
+                  <ProjectMark open folderSize={17} />
+                  <span className="kettu-tray-link__text">{t('workbench.space')}</span>
+                </span>
+              </>
+            }
+          />
         }
       />
     </div>

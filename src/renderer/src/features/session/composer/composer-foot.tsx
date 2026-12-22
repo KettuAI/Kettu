@@ -6,9 +6,8 @@ import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentAccount, PlanLimit, SessionSummary } from '@shared/agent-host'
-import { changedFileCount } from '@shared/git'
 import { displaySpeed } from '@shared/output-speed'
-import { limitsForModel, selectActiveModelLimit } from '@shared/plan-limits'
+import { limitsForModel } from '@shared/plan-limits'
 import { authoritativeExpiry, cacheExpiry } from '@shared/prompt-cache'
 import type { SwarmMemberInfo } from '@shared/swarm'
 import type { ComponentData } from '@shared/theme-components/catalog'
@@ -20,22 +19,17 @@ import { BranchTrayLink } from '@renderer/features/git/git-status'
 import { useCacheLeft, useCachePhase } from '@renderer/features/prompt-cache/cache-phase'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useHostLabel } from '@renderer/features/sidebar/host-label'
-import { usageTone } from '@renderer/features/sidebar/plan-usage'
 import { usePaneFocused } from '@renderer/features/split/pane-context'
 import { opens, type ActiveComponent } from '@renderer/features/theme-components/active'
 import { useThemeComponent, useThemeLayout } from '@renderer/features/theme-components/hooks'
 import { useWindowBottom } from '@renderer/features/theme-components/window-bottom-slot'
 import { Themed } from '@renderer/features/theme-components/themed'
-import { limitShort } from '@renderer/lib/format'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
-import { accountAgents, accountKey } from '@renderer/lib/plan-readings'
-import { planTier } from '@renderer/lib/plan-tier'
 import { useNow } from '@renderer/lib/use-now'
-import { agentsOn, useAgentsStore, usePlanReadings } from '@renderer/stores/agents'
+import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { useGitStore } from '@renderer/stores/git'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openUsage } from '@renderer/stores/view'
-import { useShownHostAgents } from '@renderer/stores/window-host'
 import { WORKTREE_ICON } from '../worktree/worktree-icon'
 import { WorktreeTrayTag } from '../worktree/worktree-tag'
 import { TrayStyles } from './affect-styles'
@@ -46,6 +40,7 @@ import { useSessionPlace } from './use-session-place'
 import { useAgentNewestLimits, useComposerProviderLimits } from './use-agent-plan-limits'
 import { CacheButton, ContextButton } from './usage'
 import { contextTone, METER, useContextReading, useShownCacheHit } from './context-reading'
+import { branchData, limitsData, useAccountsData } from './foot-data'
 
 export interface ComposerFootProps {
   sessionId: string
@@ -231,23 +226,6 @@ function KettuFoot(foot: ComposerFootProps) {
   )
 }
 
-const secondsUntil = (at: number | null | undefined, now: number): { resetsIn?: number } =>
-  at && at > now ? { resetsIn: Math.round((at - now) / 1000) } : {}
-
-const limitData = (limit: PlanLimit, now: number) => {
-  const used = Math.min(100, Math.max(0, limit.usedPercent ?? 0))
-  return {
-    id: limit.window,
-    label: limitShort(limit),
-    used,
-    left: 100 - used,
-    level: METER[usageTone(limit)],
-    reached: limit.state === 'reached',
-    ...secondsUntil(limit.resetsAt, now),
-    ...(limit.resetsAt ? { resetsAt: limit.resetsAt } : {}),
-  }
-}
-
 function useFootData(foot: ComposerFootProps, read: Readings): ComponentData<'composer.foot'> {
   const { sessionId, agentId, hostId } = foot
   const now = useNow()
@@ -260,31 +238,15 @@ function useFootData(foot: ComposerFootProps, read: Readings): ComponentData<'co
   const context = useContextReading(sessionId, foot.closed, read.usage, read.context)
   const hit = useShownCacheHit(sessionId, read.lastRequest)
   const own = useAgentsStore((s) => agentsOn(s, hostId).byId[foot.limitAgentId ?? agentId])
-  const accounts = accountAgents(useShownHostAgents(), usePlanReadings())
-  const ownKey = own ? accountKey(own) : null
+  const accounts = useAccountsData(own, now)
 
   const speed = read.speed && displaySpeed(read.speed)
-  const known = read.holding.filter((limit) => limit.usedPercent !== null)
-  const tightest =
-    selectActiveModelLimit(read.holding, now) ??
-    known.toSorted((a, b) => b.usedPercent! - a.usedPercent!)[0]
   const window = context.shown && !context.pending && context.shown.size > 0 ? context.shown : null
   const share = window ? window.used / window.size : 0
   return {
     ...(place.scratch ? {} : { project: place.label }),
     ...(hostOfPath(foot.projectPath) === null ? {} : { host: hostName }),
-    ...(git?.head.branch
-      ? {
-          branch: {
-            name: git.head.branch,
-            changed: changedFileCount(git.changes),
-            added: git.changes.insertions,
-            removed: git.changes.deletions,
-            ahead: git.upstream?.ahead ?? 0,
-            behind: git.upstream?.behind ?? 0,
-          },
-        }
-      : {}),
+    ...branchData(git),
     ...(foot.shownError ? { error: foot.shownError } : {}),
     running: foot.activeRunning,
     ...(speed
@@ -300,8 +262,7 @@ function useFootData(foot: ComposerFootProps, read: Readings): ComponentData<'co
           },
         }
       : {}),
-    limits: known.map((limit) => limitData(limit, now)),
-    ...(tightest ? { tightest: limitData(tightest, now) } : {}),
+    ...limitsData(read.holding, now),
     ...(window
       ? {
           context: {
@@ -313,26 +274,7 @@ function useFootData(foot: ComposerFootProps, read: Readings): ComponentData<'co
         }
       : {}),
     ...(hit === null ? {} : { hit: Math.round(hit * 100) }),
-    accounts: accounts
-      .flatMap(({ agent, name, limits }) => {
-        const limit = selectActiveModelLimit(limits, now) ?? limits[0]
-        if (!limit || limit.usedPercent === null) return []
-        const { used, left: rest, level, resetsIn } = limitData(limit, now)
-        const plan = planTier(agent.account)
-        return {
-          name,
-          agent: agent.harnessId,
-          ...(plan ? { plan } : {}),
-          current: own
-            ? agent.id === own.id || (ownKey !== null && accountKey(agent) === ownKey)
-            : false,
-          used,
-          left: rest,
-          level,
-          ...(resetsIn === undefined ? {} : { resetsIn }),
-        }
-      })
-      .sort((a, b) => Number(b.current) - Number(a.current)),
+    accounts,
   }
 }
 

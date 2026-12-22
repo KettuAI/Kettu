@@ -19,7 +19,9 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentProps,
   type KeyboardEvent,
+  type ReactElement,
   type ReactNode,
   type RefObject,
 } from 'react'
@@ -98,6 +100,7 @@ import { EffortAmbientGlow, EffortControl } from '@renderer/features/agents/effo
 import { effortGlowRank } from '@renderer/features/agents/effort-rank'
 import { openHarnessPage } from '@renderer/features/agents/problem-fix'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
+import { ThemedModelButton } from '@renderer/features/agents/themed-model-button'
 import { dialStops, type SelectOption } from '@renderer/features/session/composer/levels'
 import {
   MAIN_MODELS,
@@ -154,6 +157,7 @@ import {
   roleTemplateItem,
 } from '@renderer/features/settings/roles/role-templates'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { confirmCliUpdate } from '@renderer/features/updates/command-confirm-model'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import {
@@ -2331,6 +2335,38 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     return triggerModelName
   })()
 
+  const buttonTheme = useThemeComponent('composer.model')
+  const drawTrigger =
+    buttonTheme && !isBotMode && surface !== 'assign'
+      ? (button: ReactElement<ComponentProps<'button'>>) => (
+          <ThemedModelButton
+            of={buttonTheme}
+            button={button}
+            agentId={activeAgentId}
+            dot={activeDot}
+            hostId={hostId}
+            data={{
+              ...(activeAgentId
+                ? { agent: activeHarnessId!, agentName: nameOf(activeAgentId) }
+                : {}),
+              model: triggerModelName,
+              ...(effectiveActiveProvider
+                ? { provider: activeProviderRecord?.name ?? effectiveActiveProvider.providerId }
+                : {}),
+              ...(shownRole ? { role: shownRole.title } : {}),
+              ...(triggerEffortLabel ? { effort: triggerEffortLabel } : {}),
+              fast: triggerFlags.some((flag) => flag.on),
+              badges: triggerBadges
+                .filter((badge) => badge.active)
+                .map(({ id, label, tone }) => ({ id, label, strong: tone === 'intense' })),
+              extras: triggerIndicators.filter((one) => one.on).map((one) => one.label),
+              warning: outOfCredit,
+              label: triggerAriaLabel,
+            }}
+          />
+        )
+      : undefined
+
   const focusRail = useCallback(() => {
     railRef.current
       ?.querySelector<HTMLElement>(`[data-slot-id="${CSS.escape(viewed)}"]`)
@@ -2470,6 +2506,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
             )
           }
           triggerLabel={triggerAriaLabel}
+          drawTrigger={drawTrigger}
           triggerTitle={triggerTitle}
           rail={
             <UnifiedRail
