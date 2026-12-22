@@ -22,6 +22,7 @@ import { createLogger } from '../log'
 import { encodeNativeImageToPng } from '../browser/png-encoder'
 import { limitBroadcasts } from '../events'
 import { restrictPermissions } from '../permissions'
+import { assertPdfPrintable } from './files'
 import { filterArtifactRequests, frameArtifact, mayNavigate } from './guards'
 import { artifactHost } from './origins'
 import { WINDOW_PROXY } from './policy'
@@ -598,21 +599,9 @@ export class Thumbnails {
           log: 'Artifact print session is not initialized',
         })
       }
-      const found = await this.deps.content(id, version)
-      if (found.kind === 'failed') {
-        throw new PortRequestError({
-          code: 'unavailable',
-          message: t('artifacts.hostSilent'),
-          log: 'Agent host did not answer artifact content request',
-        })
-      }
-      if (found.kind !== 'found') {
-        throw new PortRequestError({
-          code: 'not_found',
-          message: t('artifacts.notFound'),
-          log: 'Artifact version not found',
-        })
-      }
+      const found = assertPdfPrintable(await this.deps.content(id, version), (file) =>
+        isStored(this.deps.source, id, file),
+      )
       return read(
         this.session,
         `${this.deps.serve(id).replace(/\/$/, '')}${versionUrlPath(version)}`,

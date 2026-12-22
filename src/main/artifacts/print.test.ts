@@ -16,6 +16,7 @@ interface FakeWindowState {
   setAudioMuted: ReturnType<typeof vi.fn<(muted: boolean) => void>>
   setWebRTCIPHandlingPolicy: ReturnType<typeof vi.fn<(policy: string) => void>>
   setWindowOpenHandler: ReturnType<typeof vi.fn<(handler: unknown) => void>>
+  stop: ReturnType<typeof vi.fn<() => void>>
   destroy: ReturnType<typeof vi.fn<() => void>>
 }
 
@@ -30,6 +31,7 @@ class MockBrowserWindow {
     loadURL: FakeWindowState['loadURL']
     executeJavaScript: FakeWindowState['executeJavaScript']
     printToPDF: FakeWindowState['printToPDF']
+    stop: FakeWindowState['stop']
   }
 
   constructor() {
@@ -45,6 +47,7 @@ class MockBrowserWindow {
       loadURL: currentWindow.loadURL,
       executeJavaScript: currentWindow.executeJavaScript,
       printToPDF: currentWindow.printToPDF,
+      stop: currentWindow.stop,
     }
   }
 
@@ -66,7 +69,7 @@ vi.mock('../events', () => ({
   limitBroadcasts: vi.fn(),
 }))
 
-const { printViewer } = await import('./print')
+const { printViewer, viewerResults } = await import('./print')
 
 function makeFakeWindow(): FakeWindowState {
   return {
@@ -78,6 +81,7 @@ function makeFakeWindow(): FakeWindowState {
     setAudioMuted: vi.fn(),
     setWebRTCIPHandlingPolicy: vi.fn(),
     setWindowOpenHandler: vi.fn(),
+    stop: vi.fn(),
     destroy: vi.fn(),
   }
 }
@@ -164,6 +168,57 @@ describe('printViewer HTML vs typed viewer modes', () => {
     expect(currentWindow.loadURL).toHaveBeenCalledWith(`${pageUrl}?view=print`)
     expect(calls).toBe(2)
     expect(currentWindow.destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops a page that never finishes loading and prints what it shows', async () => {
+    vi.useFakeTimers()
+    currentWindow.loadURL.mockImplementation(() => new Promise(() => {}))
+
+    const promise = printViewer({} as never, pageUrl, { waitForViewer: false })
+    await vi.advanceTimersByTimeAsync(20_000)
+
+    expect((await promise).toString('utf8')).toBe('%PDF-1.4\n')
+    expect(currentWindow.stop).toHaveBeenCalledTimes(1)
+    expect(currentWindow.stop.mock.invocationCallOrder[0]).toBeLessThan(
+      currentWindow.printToPDF.mock.invocationCallOrder[0]!,
+    )
+    expect(currentWindow.destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it('destroys the window and rejects with a timeout when printing or reading results hangs', async () => {
+    vi.useFakeTimers()
+    const hang = () => new Promise<never>(() => {})
+    const cases = [
+      () => {
+        currentWindow.printToPDF.mockImplementation(hang)
+        return printViewer({} as never, pageUrl, { waitForViewer: false })
+      },
+      () => {
+        currentWindow.executeJavaScript.mockImplementation((script) =>
+          script.includes('dataset.results') ? hang() : Promise.resolve(true),
+        )
+        return viewerResults({} as never, pageUrl)
+      },
+    ]
+    for (const start of cases) {
+      currentWindow = makeFakeWindow()
+      let caught: unknown
+      void start().catch((error: unknown) => {
+        caught = error
+      })
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(caught).toBeInstanceOf(PortRequestError)
+      expect(caught).toMatchObject({ code: 'timeout', message: t('artifacts.printTimedOut') })
+      expect(currentWindow.destroy).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('runs the media script of an untrusted page without a user gesture', async () => {
+    vi.useFakeTimers()
+    const promise = printViewer({} as never, pageUrl, { waitForViewer: false })
+    await vi.advanceTimersByTimeAsync(450)
+    await promise
+    expect(currentWindow.executeJavaScript).toHaveBeenCalledWith(expect.any(String), false)
   })
 
   it('rejects with classified unavailable error when the print window is destroyed mid-load', async () => {
