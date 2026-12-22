@@ -1571,15 +1571,14 @@ function ComposerInner({
           foot:
             botOutside && botCeiling !== 'full' ? (
               <span className="mt-1 block border-t border-(--border-subtle) pt-1.5">
-                {tBots('chats.modeNoteGroup', { level: tBots(`grants.levels.${botCeiling}`) })}{' '}
+                {tBots('chats.modeNoteHeld')}{' '}
                 <button
                   type="button"
                   className="ui-ccc__menu-link underline decoration-(--border-strong) underline-offset-2"
-                  onClick={() => openBotManage(ownBot.id, 'triggers')}
+                  onClick={() => openBotManage(ownBot.id, 'channels')}
                 >
-                  {tBots('chats.modeNoteGroupLink')}
+                  {tBots('chats.modeNoteHeldLink')}
                 </button>
-                {tBots('chats.modeNoteEnd')}
               </span>
             ) : (
               <span className="mt-1 block border-t border-(--border-subtle) pt-1.5">

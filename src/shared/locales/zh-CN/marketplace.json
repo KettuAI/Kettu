@@ -513,8 +513,8 @@
         "description": "开会话并给它们发消息，智能体最多在 Auto 模式下工作。"
       },
       "botsBridge": {
-        "name": "桥接 Bot 外部渠道",
-        "description": "把外部消息路由给你的 Bot 并将 Bot 的回复发回对应平台；权限审批仍在 Kettu 客户端内完成。"
+        "name": "能代表你给 Bot 下指令",
+        "description": "把聊天软件里的消息交给你的 Bot，再把回答发回去。哪些话算你说的，由这个插件认。要你批准的事只在 Kettu 里批。"
       },
       "networkCustom": {
         "name": "访问自定义或内网地址",

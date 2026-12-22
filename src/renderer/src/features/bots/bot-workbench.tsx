@@ -57,7 +57,6 @@ import {
 import { saveBotChatRename } from '@shared/bot-chat-rename'
 import { activeBrowserControl } from '@shared/browser'
 import { botModeAllowedByCeiling } from '@shared/permission-modes'
-import { pluginText } from '@shared/plugins'
 import { resolveBotChatSessionId } from '@shared/prompt-stash'
 import { resolveBotEmptyComposerTarget } from '@shared/sidebar-drafts'
 import { botDraftSlashCommands } from '@shared/slash'
@@ -234,13 +233,13 @@ import { BotSwarmDrawer } from './bot-swarm-drawer'
 import { SwarmHeaderChip } from '@renderer/features/swarm/swarm-header-chip'
 import { buildBotFirstPromptContent } from './bot-first-prompt'
 import { BotMemoryDocPage } from './bot-memory-doc'
-import { useBotChannels } from './bot-page-model'
 import { BotProfileColumn } from './bot-panel'
 import { BotColumnResizer } from './bot-panel-resizer'
 import { useBotColumnCounts, useBotOpenChatSummaries } from './bot-task-extras'
 import { BotWorkRecord } from './bot-work-record'
 import { BotLockedComposer, BotStateBanner } from './bot-state-banner'
 import { ChannelMark } from './channel-mark'
+import { useChannelChatHint } from './channel-roles'
 import { useChannelView } from './channel-view'
 import './bot-pages.css'
 
@@ -1925,8 +1924,8 @@ function AllChatsMenu({
   onArchive: (chat: BotChat) => void
   onRequestDelete: (chat: BotChat) => void
 }) {
-  const { t, i18n } = useTranslation('bots')
-  const channels = useBotChannels(bot.id)
+  const { t } = useTranslation('bots')
+  const channelHint = useChannelChatHint(bot)
   const showChat = useBotsStore((s) => s.showChat)
   const restoreChat = useBotsStore((s) => s.restoreChat)
   const archived = useMemo(
@@ -1954,13 +1953,7 @@ function AllChatsMenu({
       return t('chats.mainHint', { handle: bot.handle })
     }
     if (chat.channel && !busy) {
-      if (chat.channel.direct) return t('chats.channelDirectHint')
-      const channel = channels.find((item) => item.channelKey === chat.channel!.channelKey)
-      const ceiling = botChatCeiling(bot, chat)
-      return t('chats.channelGroupHint', {
-        channel: channel ? pluginText(channel.title, channel.pluginTitle, i18n.language) : '',
-        level: ceiling === 'full' ? t('grants.levels.full') : t(`manage.channelMax.${ceiling}`),
-      })
+      return chat.channel.direct ? t('chats.channelDirectHint') : channelHint(chat.channel)
     }
     if (!state) return t('chats.idle')
     if (state.waitingTitle) return t('chats.waiting', { title: state.waitingTitle })
@@ -2293,15 +2286,14 @@ export function BotEmptyComposer({
       foot:
         chatOutside && chatCeiling !== 'full' ? (
           <span className="mt-1 block border-t border-(--border-subtle) pt-1.5">
-            {t('chats.modeNoteGroup', { level: t(`grants.levels.${chatCeiling}`) })}{' '}
+            {t('chats.modeNoteHeld')}{' '}
             <button
               type="button"
               className="ui-ccc__menu-link underline decoration-(--border-strong) underline-offset-2"
-              onClick={() => openBotManage(bot.id, 'triggers')}
+              onClick={() => openBotManage(bot.id, 'channels')}
             >
-              {t('chats.modeNoteGroupLink')}
+              {t('chats.modeNoteHeldLink')}
             </button>
-            {t('chats.modeNoteEnd')}
           </span>
         ) : (
           <span className="mt-1 block border-t border-(--border-subtle) pt-1.5">

@@ -116,13 +116,24 @@ export interface PluginHarnessOptions {
   }) =>
     | { id: string; delivered: 'sent' | 'queued' | 'steered' | 'interrupted' }
     | Promise<{ id: string; delivered: 'sent' | 'queued' | 'steered' | 'interrupted' }>
-  /** Handler answering `bots.list`. */
+  /**
+   * Acts as a Kettu from before roles: `bots.list` answers without `roles: true`, and a message's
+   * `key`, `keyTitle`, `role` and `fromBot` are left out of `inbounds`, as nothing reads them.
+   */
+  olderKettu?: boolean
+  /** Handler answering `bots.list`; the harness adds `roles: true` unless `olderKettu` is set. */
   botsList?: (options: { channel: string; connection?: string }) => {
     bots: BotChannelBotSummary[]
     defaultBotId: string | null
   }
-  /** Handler answering `bots.inbound`. */
-  botsInbound?: (message: BotInboundInput) => BotInboundResult | Promise<BotInboundResult>
+  /**
+   * Handler answering `bots.inbound`. Without it, or when it returns nothing, a message is answered
+   * as on a new connection: one from a bot is ignored, and so is one whose role the channel does not
+   * list or suggests to ignore.
+   */
+  botsInbound?: (
+    message: BotInboundInput,
+  ) => BotInboundResult | undefined | Promise<BotInboundResult | undefined>
   /** Handler answering `connector.session`. */
   connectorSession?: () => ConnectorSessionResult | Promise<ConnectorSessionResult>
   /** Handler invoked on `requests.answer`. */
@@ -196,6 +207,10 @@ export interface PluginTestHarness {
    * until it settles, and no files at all when the channel does not declare `outboundFiles`.
    */
   emit: (event: string, payload?: unknown) => Promise<unknown[]>
+  /**
+   * The first answer to a hook. The `roles` one gives to `botChannel.test` are checked and kept for
+   * its connection, like those reported with `bots.channelStatus`.
+   */
   hook: (event: string, payload?: unknown) => Promise<unknown>
   tool: (toolName: string, args?: unknown) => Promise<unknown>
   advance: (ms: number) => Promise<void>

@@ -1,22 +1,24 @@
-// The fields a webhook's caller may set, and its token.
+// The fields a webhook's owner may set, its caller's tokens, and why a call was turned down.
 
 import {
-  BOT_WEBHOOK_CAUSES,
+  BOT_WEBHOOK_CALLS_PER_MINUTE_MAX,
   BOT_WEBHOOK_INSTRUCTION_CHARS,
   BOT_WEBHOOK_NAME_CHARS,
   isBotGrantLevel,
   cleanBotWebhookAuthHeader,
   cleanBotWebhookUrl,
   isBotWebhookAuthMode,
+  isBotWebhookCallsPerMinute,
   isBotWebhookIdleMinutes,
   parseBotChannelProject,
+  parseBotChatStart,
   type BotGrantLevel,
   type BotRequest,
   type BotWebhook,
-  type BotWebhookCause,
   type BotWebhookDelivery,
   type BotWebhookInput,
 } from '@shared/bots'
+import { BOT_WEBHOOK_CAUSES, type BotWebhookCause } from '@shared/bot-webhook-answers'
 import { HostError, invalidParams } from '../errors'
 import type { WebhookAnswer } from './webhooks'
 
@@ -45,6 +47,23 @@ export function webhookRefusal(error: unknown): BotWebhookCause | undefined {
   if (!(error instanceof HostError) || typeof error.data !== 'object') return undefined
   const { reason } = (error.data ?? {}) as { reason?: unknown }
   return BOT_WEBHOOK_CAUSES.find((cause) => cause === reason)
+}
+
+/** Runs `work` once what runs under the same key is over; without a key, at once. */
+export async function inTurn<T>(
+  turns: Map<string, Promise<unknown>>,
+  key: string | null,
+  work: () => Promise<T>,
+): Promise<T> {
+  if (key === null) return work()
+  const turn = (turns.get(key) ?? Promise.resolve()).then(work)
+  const over = turn.catch(() => {})
+  turns.set(key, over)
+  try {
+    return await turn
+  } finally {
+    if (turns.get(key) === over) turns.delete(key)
+  }
 }
 
 /** What decides whether work changes files in a folder without a worktree. */
@@ -88,10 +107,6 @@ export function webhookFields(
       `What to do when it fires must be 1 to ${BOT_WEBHOOK_INSTRUCTION_CHARS} characters.`,
     )
   }
-  const maxLevel = input.maxLevel ?? current?.maxLevel ?? 'read'
-  if (!isBotGrantLevel(maxLevel)) {
-    throw invalidParams('Webhook maxLevel must be read, write, commands or full.')
-  }
   let callbackUrl = current?.callbackUrl ?? null
   if (input.callbackUrl !== undefined) {
     const text = input.callbackUrl?.trim() ?? ''
@@ -109,6 +124,13 @@ export function webhookFields(
   if (!isBotWebhookAuthMode(authMode)) {
     throw invalidParams('Webhook authMode must be signature, token or none.')
   }
+  // Without a check anyone who learns the address can call it, so its work asks unless the owner
+  // says otherwise in the same change.
+  const unchecked = authMode === 'none' && authMode !== current?.authMode
+  const maxLevel = input.maxLevel ?? (unchecked ? 'read' : (current?.maxLevel ?? 'full'))
+  if (!isBotGrantLevel(maxLevel)) {
+    throw invalidParams('Webhook maxLevel must be read, write, commands or full.')
+  }
   let authHeader = current?.authHeader ?? null
   if (input.authHeader !== undefined) {
     const text = input.authHeader?.trim() ?? ''
@@ -120,6 +142,18 @@ export function webhookFields(
     }
   }
   const enabled = input.enabled ?? current?.enabled ?? true
+  let start = current?.start ?? null
+  if (input.start !== undefined) {
+    start = input.start === null ? null : parseBotChatStart(input.start)
+    if (input.start !== null && !start) throw invalidParams('Webhook start must name an agent.')
+  }
+  const callsPerMinute =
+    input.callsPerMinute !== undefined ? input.callsPerMinute : (current?.callsPerMinute ?? null)
+  if (callsPerMinute !== null && !isBotWebhookCallsPerMinute(callsPerMinute)) {
+    throw invalidParams(
+      `Webhook callsPerMinute must be null or 1 to ${BOT_WEBHOOK_CALLS_PER_MINUTE_MAX}.`,
+    )
+  }
   const sessionIdleMinutes =
     input.sessionIdleMinutes !== undefined
       ? input.sessionIdleMinutes
@@ -136,6 +170,8 @@ export function webhookFields(
     authMode,
     authHeader,
     project,
+    start,
+    callsPerMinute,
     sessionIdleMinutes,
   }
 }
@@ -146,6 +182,8 @@ type WebhookFields = Pick<
 > & {
   project: BotWebhook['project'] | null
   authHeader: string | null
+  start: BotWebhook['start'] | null
+  callsPerMinute: number | null
   sessionIdleMinutes: number | null
 }
 
@@ -154,12 +192,16 @@ export function withWebhookFields(
   hook: Pick<BotWebhook, 'id' | 'createdAt' | 'secretAt'> & Partial<BotWebhook>,
   fields: WebhookFields,
 ): BotWebhook {
-  const { project, authHeader, sessionIdleMinutes, ...rest } = fields
+  const { project, authHeader, start, callsPerMinute, sessionIdleMinutes, ...rest } = fields
   const next: BotWebhook = { ...hook, ...rest }
   if (project) next.project = project
   else delete next.project
   if (authHeader) next.authHeader = authHeader
   else delete next.authHeader
+  if (start) next.start = start
+  else delete next.start
+  if (callsPerMinute !== null) next.callsPerMinute = callsPerMinute
+  else delete next.callsPerMinute
   if (sessionIdleMinutes !== null) next.sessionIdleMinutes = sessionIdleMinutes
   else delete next.sessionIdleMinutes
   return next

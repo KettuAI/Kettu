@@ -20,7 +20,12 @@ const MODES = ['default', 'plan', 'acceptEdits', 'auto', 'bypassPermissions']
 const FULL = 'bypassPermissions'
 const AUTO = 'auto'
 
-const GROUP: FromChannel = { channelKey: 'plugin:chat:main', title: 'Chat', chatTitle: 'Team' }
+const GROUP: FromChannel = {
+  channelKey: 'plugin:chat:main',
+  title: 'Chat',
+  chatTitle: 'Team',
+  access: 'act',
+}
 const OWN_CHAT: FromChannel = { channelKey: 'plugin:chat:main', title: 'Chat', direct: true }
 
 /** What someone else's text always waits for, even in Full access. */
@@ -404,7 +409,7 @@ describe("Kettu's own setup in Auto (#8694)", () => {
       record('bot', AUTO, { origin: 'bot_main', botModeChosen: true, bot: botRef('main') }),
     ])
     const tier = () => h.sessions.accessTier('bot')
-    for (const channel of [OWN_CHAT, GROUP]) {
+    for (const channel of [OWN_CHAT, { ...GROUP, access: 'ask' as const }]) {
       expect(await h.during('bot', () => h.say('bot', { channel }), tier)).toBe('ask')
     }
   })

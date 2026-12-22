@@ -3572,7 +3572,8 @@
   "channelSource": {
     "direct": "From {{channel}} · {{time}}",
     "group": "From {{channel}} · {{chat}} · {{time}}",
-    "quoted": "Replying to {{author}}: {{text}}"
+    "quoted": "Replying to {{author}}: {{text}}",
+    "asks": "Asks you first"
   },
   "headerOverflow": {
     "trigger_one": "1 more session detail",

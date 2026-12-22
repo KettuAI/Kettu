@@ -172,6 +172,19 @@ until the listener settles, so await every upload in it. A message with files gi
 seconds. A channel that does not declare `outboundFiles` gets the text as before, with one line
 added that says how many files could not be sent.
 
+## Bot channels
+
+A plugin with `bots.bridge` connects a chat service to the user's Bots. It passes messages on with
+`bots.inbound` and sends the answers of `botChannel.reply`. Two things are optional: a `key`, which
+gives each topic or issue a session of its own, and `roles`, which say who may do what and leave the
+last word to the Bot's owner. The [developer guide](../../docs/plugins.md) explains both, and
+[`sample-channel/`](https://github.com/KettuAI/Kettu/tree/main/packages/plugin-api/sample-channel)
+is a complete channel.
+
+The test harness reads messages and roles as Kettu does and keeps them in `plugin.inbounds`. It
+answers as a new connection would, with each role at what the plugin suggests. Load the plugin with
+`{ olderKettu: true }` to see what it passes on to a Kettu that knows neither keys nor roles.
+
 ## When a script runs
 
 The first thing that wakes a plugin loads its script into a sandbox: an event, view, Search action,

@@ -525,6 +525,11 @@
   max-height: 176px;
   overflow-y: auto;
 }
+/* All of a job another Bot would be given: a long one scrolls. */
+.ks-bot-access__job {
+  max-height: 176px;
+  overflow-y: auto;
+}
 .ks-bot-access__pick {
   display: flex;
   align-items: center;

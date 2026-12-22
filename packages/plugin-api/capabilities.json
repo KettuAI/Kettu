@@ -125,12 +125,12 @@
       "permission": "bots.bridge",
       "risk": "high",
       "title": {
-        "en": "Bridge external Bot channels",
-        "zh-CN": "桥接 Bot 外部渠道"
+        "en": "Can instruct your Bots in your name",
+        "zh-CN": "能代表你给 Bot 下指令"
       },
       "description": {
-        "en": "Route external messages to your Bots and send Bot replies back to the originating platform. Permission approvals stay inside Kettu.",
-        "zh-CN": "把外部消息路由给你的 Bot 并将 Bot 的回复发回对应平台；权限审批仍在 Kettu 客户端内完成。"
+        "en": "Hands messages from a chat app to your Bots and sends the answers back. This plugin decides which messages count as yours. Approvals stay in Kettu.",
+        "zh-CN": "把聊天软件里的消息交给你的 Bot，再把回答发回去。哪些话算你说的，由这个插件认。要你批准的事只在 Kettu 里批。"
       }
     },
     {

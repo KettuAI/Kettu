@@ -85,6 +85,8 @@ describe('the requests in memory', () => {
     const hook = request(1, { source: { kind: 'webhook', webhookId: 'hook-1' } })
     const sub = request(2, { source: { kind: 'main', sessionId: 'w-1' }, parentRequestId: hook.id })
     const own = request(3, { source: { kind: 'main', sessionId: 'chat' } })
+    const handedOn = request(4, { source: { kind: 'handoff' }, handoffOrigin: 'outside' })
+    expect(requestStart(handedOn).outside).toBe(true)
     const { ledger } = ledgerOf([hook, sub, own])
     ledger.restore([], {}, [requestStart(own)])
     for (const item of [hook, sub]) ledger.set(item.id, item)

@@ -72,7 +72,7 @@ import {
 import type { BotReplyFile } from '@shared/bot-reply-files'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import { isTimeLimit, TIME_LIMITS } from '@shared/routines'
-import type { BotChangeEntry, BotTargetAccessEntry, QuestionAnswer } from '@shared/thread'
+import type { BotChangeEntry, QuestionAnswer } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
 import { MAX_REPLY_LIMIT } from '../session-tools/limits'
 import { sliceReply } from '../session-tools/reply'
@@ -84,6 +84,7 @@ import {
 } from './channels/manager'
 import type { ChannelPairedTarget, ChannelSendResult } from './channels/types'
 import { parseDeliveryReport, REPORT_DELIVERY, type BotDeliveryReport } from './delivery'
+import type { BotTargetAccessCardDraft } from './manager-deps'
 import {
   ATTACH_REPLY_FILES,
   ATTACH_REPLY_FILES_TOOL,
@@ -709,10 +710,11 @@ export const BOT_TOOLS: Tool[] = [
       'session. The Bot works on each job in a session of its own; send follow-ups for a job ' +
       'with send_message to that session while it works, and hand a new job off again. ' +
       'Work the user started (in person or in their own Routine) may be passed on ' +
-      'again, but never back to a Bot already on its chain; work from outside (group chats, ' +
-      'comments, email, webhooks) is never handed to any Bot. A Bot can turn off taking work ' +
-      'from other Bots, and a private Bot is not found. Requires Settings › Bots › ' +
-      'allowAgentHandoff to be enabled.',
+      'again, but never back to a Bot already on its chain. Work from outside (group chats, ' +
+      'comments, email, webhooks) may be passed on too: when it may only read, the user first ' +
+      'answers a card; if this call returns while the card waits, call it again with the same ' +
+      'arguments to keep waiting. A Bot can turn off taking work from other Bots, and a private ' +
+      'Bot is not found. Requires Settings › Bots › allowAgentHandoff to be enabled.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1010,27 +1012,7 @@ export type BotAnswer =
   | { decision: 'confirm'; keepSessions?: boolean; createdBotId?: string }
   | { decision: 'decline' | 'expired' | 'ended' }
 
-export type BotTargetAccessAsk = Pick<
-  BotTargetAccessEntry,
-  | 'botId'
-  | 'botName'
-  | 'botHandle'
-  | 'hostId'
-  | 'hostName'
-  | 'platform'
-  | 'online'
-  | 'alreadyAuthorizedHost'
-  | 'requestedProjectPath'
-  | 'requestedProjectName'
-  | 'requestedFolder'
-  | 'registerProjectOnly'
-  | 'unregisterProjectOnly'
-  | 'existingFolderGrantLevel'
-  | 'availableProjects'
-  | 'existingProjects'
-  | 'reason'
-  | 'level'
->
+export type BotTargetAccessAsk = BotTargetAccessCardDraft
 
 export type BotTargetAccessAnswer =
   | {
@@ -1132,6 +1114,7 @@ export interface BotToolsDeps {
   readWorkReply?(botId: string, requestId: string): Promise<string | null>
   answerWorkRequest?(params: {
     botId: string
+    callerSessionId?: string
     workSessionId: string
     requestId: string
     answer: BotWorkPermissionAnswer
@@ -1150,12 +1133,21 @@ export interface BotToolsDeps {
     contextSummary?: string
     title?: string
     mode?: string
+    allowedByOwner?: true
   }): Promise<{
     botSessionId: string | null
     entryId: string
     requestId?: string
     status?: BotRequestStatus
   }>
+  /** The card the owner answers before a hand-off starts; null when it needs none. */
+  handoffAsk?(params: {
+    botId: string
+    sessionId: string
+    text: string
+    contextSummary?: string
+    mode?: string
+  }): Promise<BotTargetAccessAsk | null>
   /** Whether a session may find a Bot at all; a private Bot hides from all but a few. */
   canSeeBot?(sessionId: string, botId: string): boolean
   countSessions(botId: string): number | Promise<number>
@@ -2891,6 +2883,7 @@ export class BotTools {
     }
     const res = await this.deps.answerWorkRequest({
       botId,
+      callerSessionId: caller.sessionId,
       workSessionId: o.sessionId.trim(),
       requestId: o.requestId.trim(),
       answer,
@@ -2968,14 +2961,38 @@ export class BotTools {
       }
       mode = o.mode.trim()
     }
-    const res = await this.deps.handoff({
+    const job = {
       botId: target.id,
       sessionId: caller.sessionId,
       text: o.text.trim(),
       contextSummary: typeof o.contextSummary === 'string' ? o.contextSummary.trim() : undefined,
       ...(typeof o.title === 'string' && o.title.trim() ? { title: o.title.trim() } : {}),
       ...(mode ? { mode } : {}),
+    }
+    const key = `handoff:${JSON.stringify(job)}`
+    // The card this call already opened answers it, whatever has changed since.
+    const open = this.targetJobs.get(caller.sessionId)
+    if (open?.key === key && !open.ended) return this.followTargetJob(caller.sessionId, open)
+    const ask = (await this.deps.handoffAsk?.(job)) ?? null
+    if (!ask) return this.startHandoff(target, job)
+    const waitMs = this.deps.accessWaitMs?.(caller.sessionId) ?? BOT_CHANGE_WAIT_MS
+    return this.runTargetAccessCard(caller, key, ask, waitMs, {
+      onApproved: () => this.startHandoff(target, { ...job, allowedByOwner: true }),
+      onRejected: (decision) =>
+        errResult(
+          decision === 'decline'
+            ? `The user does not want this handed to ${target.name}. Do it here or leave it, and ` +
+                'do not ask again unless they do.'
+            : `The user did not answer whether ${target.name} may take this, so it was not handed on.`,
+        ),
     })
+  }
+
+  private async startHandoff(
+    target: Pick<BotView, 'name' | 'handle'>,
+    job: Parameters<BotToolsDeps['handoff']>[0],
+  ): Promise<CallToolResult> {
+    const res = await this.deps.handoff(job)
     const where = res.botSessionId
       ? `It works on this job in a session of its own (${res.botSessionId}).`
       : 'The job waits in its queue and starts in a session of its own.'
@@ -3817,7 +3834,7 @@ export class BotTools {
     }
     this.deps.tell(
       sessionId,
-      `What became of the target access request for "${job.name}", which an earlier turn of yours opened: ${job.came}`,
+      `What became of the ${job.key.startsWith('handoff:') ? 'hand-off' : 'target access request'} for "${job.name}", which an earlier turn of yours opened: ${job.came}`,
     )
   }
 

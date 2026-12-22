@@ -73,6 +73,7 @@
     "archived": "This session is archived",
     "projectArchived": "This session's project is archived",
     "worktreeGone": "This session's worktree and its branch were removed, so it can't continue.",
+    "levelNotHeld": "The agent could not be set to ask you first, so this message was not run. Pick another agent for the Bot, or let this sender's messages run directly.",
     "worktreeInterrupted": "The worktree's preparation was interrupted. Run it again or go on without it.",
     "externalWorktreeProtected": "This session uses an external Git worktree that Kettu did not create, so it cannot be removed or modified automatically.",
     "importCwdMissing": "The original folder {{path}} no longer exists on disk. Choose a replacement folder or import as a transcript replica.",
@@ -504,6 +505,7 @@
     "botDelete": "Wants to delete the Bot {{name}}",
     "botRoleEdit": "Wants to update the role of Bot {{name}}",
     "botTargetAccess": "{{bot}} wants access to {{host}}",
+    "botHandoffAsk": "{{bot}} wants to hand work to {{to}}",
     "botSshAccess": "{{bot}} wants access to the server {{server}}"
   },
   "routines": {
@@ -2774,6 +2776,19 @@
       "queueExpiredError": "Waited in line for 24 hours without its turn.",
       "startAsk": "Start “{{title}}”"
     },
+    "webhook": {
+      "failedTitle": "“{{name}}” was not done",
+      "waitingTitle": "“{{name}}” needs you",
+      "changeWaits": "“{{title}}” made a change. Decide whether to merge it.",
+      "lost": {
+        "agent_unusable": "The agent chosen for it cannot be used right now.",
+        "start_failed": "It could not start.",
+        "grant_gone": "{{bot}} may no longer use {{project}}.",
+        "host_outdated": "Kettu on the computer of its session is too old. Update it there.",
+        "expired": "A call waited 24 hours without its turn, so it was not worked on.",
+        "no_mode": "The session’s agent cannot ask you first, so a call was not worked on."
+      }
+    },
     "channel": {
       "notInstalled": "This channel plugin is not installed or is turned off.",
       "needsUpdate": "This version of the plugin cannot give each Bot its own bot. Update the plugin, then connect.",
@@ -2803,12 +2818,16 @@
         "paused": "{{name}} is paused.",
         "privateOnly": "{{name}} only takes private chats.",
         "unreachable": "Could not reach {{name}} right now. Look in Kettu.",
+        "unavailable": "{{name}} is not available right now. The owner has been told.",
+        "unansweredTitle": "Messages on {{channel}} go unanswered",
         "hostOutdated": "Kettu on the other computer is too old, so the message was not delivered.",
         "hostOffline": "The other computer is offline.",
         "grantGone": "This work may no longer go on where it was.",
         "waitingOwner": "Waiting for my owner to decide in Kettu.",
         "more": "This is cut short; the rest is in Kettu.",
         "failed": "This did not finish. Look in Kettu.",
+        "failedOutside": "This did not finish. The owner has been told.",
+        "failedTitle": "An answer in {{chat}} did not finish",
         "done": "Done.",
         "notSent": "Could not send it to the chat.",
         "answered": "This reply was already answered.",
@@ -2833,7 +2852,6 @@
       },
       "groupGone": "This group is no longer on the list.",
       "levelAboveCeiling": "A group’s chat goes no higher than its entry allows.",
-      "noHandoffFromGroup": "Work from a group chat cannot be handed to another Bot.",
       "chat": {
         "direct": "{{channel}} private chat",
         "group": "{{channel}} group"

@@ -3413,7 +3413,8 @@
   "channelSource": {
     "direct": "从 {{channel}} 发来 · {{time}}",
     "group": "从 {{channel}} · {{chat}} 发来 · {{time}}",
-    "quoted": "回复 {{author}}：{{text}}"
+    "quoted": "回复 {{author}}：{{text}}",
+    "asks": "先问你"
   },
   "headerOverflow": {
     "trigger_other": "其余 {{count}} 项会话上下文",

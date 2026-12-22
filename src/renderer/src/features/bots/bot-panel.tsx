@@ -877,6 +877,11 @@ interface TaskActions {
   copy(request: BotRequest): void
 }
 
+/** Whether work asks and reports in its own session, as a webhook's does, rather than in a chat. */
+function inOwnSession(request: BotRequest): boolean {
+  return request.source.kind === 'webhook' && !request.escalatedSessionId
+}
+
 function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): TaskActions {
   const { t } = useTranslation('bots')
   const retryPending = useBotsStore((s) => s.retryPending)
@@ -957,10 +962,16 @@ function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): T
     },
     openChat: (request) => {
       const sessionId = request.escalatedSessionId ?? botRequestChatSession(bot, request)
-      if (!sessionId) return
+      // A webhook's work is in no chat: its own session asks and answers.
+      const openWork = () => {
+        if (hasUsableBotSession(request)) {
+          openSession(request.sessionId!, onHost(request.targetHostId, request.projectPath))
+        }
+      }
+      if (!sessionId) return openWork()
       const open = () => {
         const chat = botChatOfSession(useBotsStore.getState().byId[bot.id] ?? bot, sessionId)
-        if (!chat) return
+        if (!chat) return openWork()
         void revealBotRequest(sessionId, request)
         showChat(bot.id, chat.id)
       }
@@ -1863,7 +1874,7 @@ function TaskRow({
                   disabled={busy}
                   onClick={() => actions.openChat(request)}
                 >
-                  {t('tasks.handleInChat')}
+                  {t(inOwnSession(request) ? 'tasks.openSession' : 'tasks.handleInChat')}
                 </Button>
               ))}
             <Button type="button" variant="ghost" size="xs" onClick={onOpen}>
@@ -2583,9 +2594,11 @@ function TaskDetail({
               ? sender
                 ? t('tasks.steps.handBackTo', { name: sender })
                 : t('tasks.steps.handBack')
-              : t('tasks.steps.deliverTo', {
-                  chat: reportChat ? chatName(reportChat, t) : t('chats.main'),
-                }),
+              : request.source.kind === 'webhook'
+                ? ''
+                : t('tasks.steps.deliverTo', {
+                    chat: reportChat ? chatName(reportChat, t) : t('chats.main'),
+                  }),
     })
   }
 
@@ -2750,7 +2763,13 @@ function TaskDetail({
             onClick={() => actions.openChat(request)}
           >
             {busy ? busyIcon : <Glyph icon={BubbleChatIcon} size={14} data-icon="inline-start" />}
-            <span>{choosing ? t('tasks.seeInChat') : t('tasks.handleInChat')}</span>
+            <span>
+              {inOwnSession(request)
+                ? t('tasks.openSession')
+                : choosing
+                  ? t('tasks.seeInChat')
+                  : t('tasks.handleInChat')}
+            </span>
           </Button>
           <Button
             type="button"

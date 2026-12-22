@@ -73,6 +73,7 @@
     "archived": "这个会话已归档",
     "projectArchived": "这个会话所属的项目已归档",
     "worktreeGone": "这个会话的工作树和分支都已删除，不能再继续对话。",
+    "levelNotHeld": "这个智能体没能切到「先问你」，所以这条消息没有运行。可以给 Bot 换一个智能体，或让这类人的消息直接做。",
     "worktreeInterrupted": "工作树的准备被中断了。可以重新运行，或者跳过直接继续。",
     "externalWorktreeProtected": "这个会话使用的是外部 Git 工作树，并非由 Kettu 创建，因此不会被自动清理、移除或修改。",
     "importCwdMissing": "原工作目录 {{path}} 在磁盘上已不存在。请指定替代目录，或以对话副本方式导入。",
@@ -494,6 +495,7 @@
     "botDelete": "想删除 Bot「{{name}}」",
     "botRoleEdit": "想修改 Bot「{{name}}」的职责",
     "botTargetAccess": "「{{bot}}」请求访问电脑「{{host}}」",
+    "botHandoffAsk": "「{{bot}}」想把一件事交给「{{to}}」",
     "botSshAccess": "「{{bot}}」请求访问服务器「{{server}}」"
   },
   "routines": {
@@ -2756,6 +2758,19 @@
       "queueExpiredError": "排了 24 小时还没轮到",
       "startAsk": "开始「{{title}}」"
     },
+    "webhook": {
+      "failedTitle": "「{{name}}」没做成",
+      "waitingTitle": "「{{name}}」等你决定",
+      "changeWaits": "「{{title}}」改好了，要不要合并等你决定。",
+      "lost": {
+        "agent_unusable": "给它选的智能体现在用不了。",
+        "start_failed": "没能开始。",
+        "grant_gone": "{{bot}} 已经不能用 {{project}} 了。",
+        "host_outdated": "会话所在电脑上的 Kettu 太旧，要先更新。",
+        "expired": "有一次等了 24 小时还没轮到，没有做。",
+        "no_mode": "会话现在的智能体没法先问你，这次没有做。"
+      }
+    },
     "channel": {
       "notInstalled": "这个渠道插件没装，或者关着。",
       "needsUpdate": "这个版本的插件还不能给每个 Bot 连自己的机器人。更新插件后再连。",
@@ -2785,12 +2800,16 @@
         "paused": "{{name}} 停着",
         "privateOnly": "{{name}} 只接私聊",
         "unreachable": "现在叫不到 {{name}}，到 Kettu 里看看。",
+        "unavailable": "{{name}} 暂时用不了，已经告诉主人了。",
+        "unansweredTitle": "{{channel}} 上的消息没人回",
         "hostOutdated": "对方电脑上的 Kettu 版本太旧，消息没有送达",
         "hostOffline": "对方电脑不在线",
         "grantGone": "这项工作不能再在原来的地方继续了",
         "waitingOwner": "在等主人在 Kettu 里决定",
         "more": "放不下的部分在 Kettu 里看全文。",
         "failed": "没做完，到 Kettu 里看看。",
+        "failedOutside": "这次没做完，已经告诉主人了。",
+        "failedTitle": "{{chat}} 里有一条没做完",
         "done": "做完了。",
         "notSent": "没发出去。",
         "answered": "这条回帖已经处理过了。",
@@ -2814,7 +2833,6 @@
       },
       "groupGone": "这个群已经不在名单上了。",
       "levelAboveCeiling": "群的对话不能高过入口给的级别上限。",
-      "noHandoffFromGroup": "群里来的活不能交给别的 Bot。",
       "chat": {
         "direct": "{{channel}} 私聊",
         "group": "{{channel}} 群聊"

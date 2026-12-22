@@ -107,6 +107,31 @@ export interface BotChannelIdentity {
   label: string
 }
 
+/**
+ * What someone on a channel may do: get no answer (`ignore`), ask, with every change waiting for the
+ * owner (`ask`), or have it done without asking (`act`).
+ */
+export type BotRoleAccess = 'ignore' | 'ask' | 'act'
+
+/**
+ * A role people have on the channel's platform. The plugin suggests what each may do and says with
+ * every message which one its sender has; the Bot's owner has the last word. A new connection starts
+ * at the suggestions. A role added later, as by an update, gets no answer until the owner agrees.
+ */
+export interface PluginManifestBotChannelRole {
+  /**
+   * Lower-case letters, digits and hyphens. `owner` is reserved for the Bot's owner: list it only
+   * to change its suggestion, `act`.
+   */
+  id: string
+  /** What the owner reads, such as "Same company"; may be left out for `owner` only. */
+  title?: string | PluginLocaleTexts
+  description?: string | PluginLocaleTexts
+  default: BotRoleAccess
+  /** What the owner may choose, `default` included; all three when absent. */
+  choices?: BotRoleAccess[]
+}
+
 /** 插件 API 支持的界面语言标签（随语言包扩展，不限于内建英文与简体中文）。 */
 export type PluginLocale = 'en' | 'zh-CN' | (string & {})
 
@@ -159,6 +184,29 @@ export interface BotInboundInput {
   deliveryId?: string | null
   /** Optional scope identifier (such as `owner/repo`) matched against Bot channel scopes. */
   scope?: string | null
+  /**
+   * What the message is about, such as a topic, a thread or `owner/repo#12`: messages with the same
+   * key go on in one session, also from different chats. At most 200 characters; a longer one fails
+   * the call. Without it, each private chat has one session and so has each group. The owner's own
+   * private chat always has its own, whatever its key.
+   */
+  key?: string | null
+  /**
+   * What `key` is called, such as the topic's name or `#12 Login fails`: names its session, and
+   * renames it when it changes, unless the user named the session. Cut at 120 characters. Without
+   * it, the session is named after the group and its first message.
+   */
+  keyTitle?: string | null
+  /**
+   * Which of the channel's roles the sender has. One the channel does not list, or the owner has not
+   * agreed to, gets no answer. With pairing, only a paired account is the `owner`, whatever is said
+   * here, and anyone else without a role is `other`. With `pairing: false`, Kettu believes the
+   * plugin: say `owner` for the owner's messages. One without a role is `other`, and the owner's
+   * only where the channel lists no roles.
+   */
+  role?: string | null
+  /** The sender is a bot: Kettu drops the message, so two bots never answer each other. */
+  fromBot?: boolean
 }
 
 export interface BotInboundResult {
@@ -234,6 +282,12 @@ export interface BotChannelTestResult {
   error?: string
   /** The platform says another place takes this bot's messages too. */
   conflict?: boolean
+  /**
+   * The roles this connection has, when only the platform or the user's server knows them: kept with
+   * the connection, in place of the manifest's. An empty list goes back to the manifest's; a list
+   * that is not valid fails the test.
+   */
+  roles?: PluginManifestBotChannelRole[]
 }
 
 export interface ConnectorSessionResult {
@@ -849,7 +903,15 @@ export interface KettuCalls {
   /** Needs `bots.bridge`: lists Bots currently enabled for one of this plugin's Bot channels. */
   'bots.list': {
     args: [options: { channel: string; connection?: string }]
-    result: { bots: BotChannelBotSummary[]; defaultBotId: string | null }
+    result: {
+      bots: BotChannelBotSummary[]
+      defaultBotId: string | null
+      /**
+       * This Kettu reads the `key`, `keyTitle`, `role` and `fromBot` of a message. An older one lacks
+       * it and answers without looking at them, so pass on there only what you did before.
+       */
+      roles?: true
+    }
   }
   /**
    * Needs `bots.bridge`: delivers a normalized external message to Kettu's Bot router. Kettu
@@ -872,6 +934,12 @@ export interface KettuCalls {
         identity?: BotChannelIdentity
         /** With `error` or `reconnecting`: another place takes this bot's messages too. */
         conflict?: boolean
+        /**
+         * The roles this connection has, when they changed: kept with it, in place of the manifest's.
+         * Without this field the kept ones stay; an empty list goes back to the manifest's. A new
+         * one gets no answer until the owner agrees to it.
+         */
+        roles?: PluginManifestBotChannelRole[]
       },
     ]
     result: null
@@ -1836,6 +1904,13 @@ export interface PluginManifestBotChannel {
   howToAsk?: string
   /** 按 Bot 独立绑定机器人/应用的连接声明。 */
   connection?: PluginManifestBotChannelConnection
+  /**
+   * The roles people have there and what each may do at first. Without any, the owner is known by
+   * pairing and everyone else is `other`, who gets no answer unless the owner allows it.
+   */
+  roles?: PluginManifestBotChannelRole[]
+  /** Whether the owner sees an answer to someone at `ask` before it is sent; true when absent. */
+  replyReview?: boolean
 }
 
 /** 插件在清单 `syncBackend` 中声明的可插拔 E2EE 云同步存储后端（需同时声明 `script`）。 */

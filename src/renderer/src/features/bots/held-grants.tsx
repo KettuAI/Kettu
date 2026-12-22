@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { BOT_OWNER_ROLE } from '@shared/bot-channel-roles'
 import { botGrantHoldPage } from '@shared/bot-settings-sections'
 import type { BotGrantHold, BotView } from '@shared/bots'
 import { pluginText } from '@shared/plugins'
@@ -10,7 +11,7 @@ import { SetButton } from '@renderer/features/settings/controls'
 import { errorMessage } from '@renderer/lib/host'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useBotChannels, useSshServers } from './bot-page-model'
-import { PlainRow, Section } from './channel-entries'
+import { PlainRow, Section } from './entry-rows'
 
 const holdKey = (hold: BotGrantHold) =>
   hold.kind === 'ssh'
@@ -20,9 +21,22 @@ const holdKey = (hold: BotGrantHold) =>
       : `webhook:${hold.webhookId}`
 
 /** The authorizations of one page on hold, before what the page lists; nothing when none is. */
-export function HeldGrants({ bot, page }: { bot: BotView; page: 'ssh' | 'channels' | 'webhooks' }) {
+export function HeldGrants({
+  bot,
+  page,
+  channelKey,
+}: {
+  bot: BotView
+  page: 'ssh' | 'channels' | 'webhooks'
+  /** Only this channel's, on its own page. */
+  channelKey?: string
+}) {
   const { t } = useTranslation('bots')
-  const holds = (bot.grantHolds ?? []).filter((hold) => botGrantHoldPage(hold) === page)
+  const holds = (bot.grantHolds ?? []).filter(
+    (hold) =>
+      botGrantHoldPage(hold) === page &&
+      (channelKey === undefined || (hold.kind === 'channel' && hold.channelKey === channelKey)),
+  )
   if (holds.length === 0) return null
   return (
     <Section label={t('held.title')} count={holds.length}>
@@ -52,6 +66,8 @@ function HeldGrantRow({ bot, hold }: { bot: BotView; hold: BotGrantHold }) {
   }
 
   let name: string
+  // What a channel's roles may do has words of its own, on a host that knows roles.
+  let roles = false
   if (hold.kind === 'ssh') {
     const grant = bot.grants.find((g) => g.kind === 'ssh' && g.serverId === hold.serverId)
     name =
@@ -61,6 +77,7 @@ function HeldGrantRow({ bot, hold }: { bot: BotView; hold: BotGrantHold }) {
   } else if (hold.kind === 'channel') {
     const channel = channels.find((item) => item.channelKey === hold.channelKey)
     name = channel ? pluginText(channel.title, channel.pluginTitle, i18n.language) : hold.channelKey
+    roles = channel?.roles !== undefined
   } else {
     name = bot.webhooks?.find((hook) => hook.id === hold.webhookId)?.name ?? hold.webhookId
   }
@@ -70,22 +87,33 @@ function HeldGrantRow({ bot, hold }: { bot: BotView; hold: BotGrantHold }) {
       const kept = bot.grants.filter((g) => g.kind !== 'ssh' || g.serverId !== hold.serverId)
       return update(bot.id, { grants: kept })
     }
-    if (hold.kind === 'channel') return bindChannel(bot.id, hold.channelKey, { maxLevel: 'read' })
+    if (hold.kind === 'channel') {
+      const chosen = bot.channels?.[hold.channelKey]?.access?.[BOT_OWNER_ROLE] !== undefined
+      return bindChannel(
+        bot.id,
+        hold.channelKey,
+        chosen ? { access: { [BOT_OWNER_ROLE]: 'ask' } } : { maxLevel: 'read' },
+      )
+    }
     return updateWebhook(bot.id, hold.webhookId, { maxLevel: 'read' })
   }
   const line =
     hold.kind === 'ssh'
       ? t(hold.was ? 'held.ssh' : 'held.sshUnknown', { name: bot.name })
-      : t(hold.was ? 'held.entry' : 'held.entryUnknown', { name: bot.name })
+      : roles
+        ? t(hold.was ? 'held.channel' : 'held.channelUnknown')
+        : t(hold.was ? 'held.entry' : 'held.entryUnknown', { name: bot.name })
 
   return (
     <PlainRow name={name} line={line}>
       <div className="kbs-space-acts">
         <SetButton disabled={busy} onClick={() => run(confirmGrant(bot.id, hold))}>
-          {t(hold.kind === 'ssh' ? 'held.allowSsh' : 'held.allowEntry')}
+          {t(
+            hold.kind === 'ssh' ? 'held.allowSsh' : roles ? 'held.allowChannel' : 'held.allowEntry',
+          )}
         </SetButton>
         <SetButton variant="ghost" disabled={busy} onClick={() => run(lower())}>
-          {t(hold.kind === 'ssh' ? 'held.remove' : 'held.keepRead')}
+          {t(hold.kind === 'ssh' ? 'held.remove' : roles ? 'held.keepAsking' : 'held.keepRead')}
         </SetButton>
       </div>
     </PlainRow>

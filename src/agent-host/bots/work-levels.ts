@@ -9,18 +9,23 @@ import {
   type BotGrantTarget,
 } from '@shared/bot-grants'
 import {
+  BOT_TERMINAL_STATUSES,
   botChannelCeiling,
   botChatCeiling,
   botWebhookCeiling,
+  levelOfTurnAccess,
   type Bot,
   type BotChat,
   type BotGrantLevel,
   type BotHostTarget,
   type BotRequest,
+  type BotRequestSource,
   type BotTemporaryGrant,
 } from '@shared/bots'
 import { HostError } from '../errors'
+import type { TurnSender } from '../sessions/outside-turns'
 import type { BotTargets } from './bot-targets'
+import type { BotChannelManager } from './channels/manager'
 import type { BotManagerDeps } from './manager-deps'
 
 /** What it needs of the Bot manager. */
@@ -29,6 +34,7 @@ export interface WorkLevelsHost {
   readonly bots: Map<string, Bot>
   readonly requests: Map<string, BotRequest>
   readonly targets: BotTargets
+  readonly channels: BotChannelManager
   outsideChatOf(bot: Bot, sessionId: string | null | undefined): BotChat | null
   isRequestFromOutside(request: BotRequest): boolean
   findLatestRequestForSession(hostId: string | null, sessionId: string): BotRequest | undefined
@@ -47,12 +53,60 @@ export interface WorkLevelsHost {
   ): BotGrantLevel | null
 }
 
+/** Opened to ask before each change, so right in the project; work that acts needs its own copy. */
+export function lacksOwnCopy(request: BotRequest, level: BotGrantLevel): boolean {
+  return (
+    level !== 'read' &&
+    effectiveBotRequestLevel(request) === 'read' &&
+    !request.workspace &&
+    !request.extraFolder &&
+    !request.worktree &&
+    !request.inPlace
+  )
+}
+
 export class WorkLevels {
   constructor(private readonly host: WorkLevelsHost) {}
 
+  /** How far whoever asked for `source` on a channel may go there now; null when it does not say. */
+  private askerCeiling(
+    bot: Bot,
+    source: BotRequestSource,
+    channel: { channelKey: string; chatId: string },
+  ): BotGrantLevel | null {
+    if (!source.access) return null
+    const asked = levelOfTurnAccess(source.access)
+    if (!source.role) return asked
+    const { channelKey } = channel
+    const chatId = source.askedIn?.chatId ?? source.chatId ?? channel.chatId
+    const now = this.host.channels.roleLevel(bot, channelKey, chatId, source.role)
+    return minGrantLevel(asked, now)
+  }
+
+  /** How far the turn `sender` starts in one of the Bot's chats may go now; null for any level. */
+  chatCeiling(bot: Bot, chat: BotChat, sender: TurnSender | null): BotGrantLevel | null {
+    if (!chat.channel) return null
+    const { channelKey, chatId } = chat.channel
+    const ceiling = botChatCeiling(bot, chat)
+    if (!sender?.role) return ceiling
+    const role = this.host.channels.roleLevel(bot, channelKey, sender.chatId ?? chatId, sender.role)
+    return minGrantLevel(ceiling, role)
+  }
+
+  /** How far the group's chat of one of `bots` that asked for `source` lets it go; null for none. */
+  private chatOf(bots: Iterable<Bot>, source: BotRequestSource): BotGrantLevel | null {
+    for (const bot of bots) {
+      const chat = this.host.outsideChatOf(bot, source.sessionId)
+      if (!chat) continue
+      const asker = chat.channel && this.askerCeiling(bot, source, chat.channel)
+      return minGrantLevel(botChatCeiling(bot, chat), asker ?? null)
+    }
+    return null
+  }
+
   /**
    * What the entries `request` came in through allow now, its own and those of the work it is part
-   * of: a webhook's, a channel's or a group chat's, read once it is gone. Null when it came in
+   * of or was handed on from: a webhook's, a channel's or a group chat's, read once it is gone. Null when it came in
    * through none.
    */
   private entryCeilingNow(request: BotRequest): BotGrantLevel | null {
@@ -70,13 +124,42 @@ export class WorkLevels {
         const hook = bot?.webhooks?.find((item) => item.id === source.webhookId)
         lower(bot && hook ? botWebhookCeiling(bot, hook) : 'read')
       } else if (source.kind === 'channel') {
-        lower(bot && source.channelKey ? botChannelCeiling(bot, source.channelKey) : 'read')
+        const { channelKey, chatId = '' } = source
+        const asker = bot && channelKey && this.askerCeiling(bot, source, { channelKey, chatId })
+        lower(asker || (bot && channelKey ? botChannelCeiling(bot, channelKey) : 'read'))
       }
-      const chat = bot && this.host.outsideChatOf(bot, source.sessionId)
-      if (chat) lower(botChatCeiling(bot, chat))
-      cur = cur.parentRequestId ? this.host.requests.get(cur.parentRequestId) : undefined
+      const handedOn: boolean = source.kind === 'handoff' && cur.handoffOrigin === 'outside'
+      // Another Bot's chat or work handed it on.
+      const chat = this.chatOf(handedOn ? this.host.bots.values() : bot ? [bot] : [], source)
+      if (chat !== null) lower(chat)
+      let next: BotRequest | undefined = cur.parentRequestId
+        ? this.host.requests.get(cur.parentRequestId)
+        : undefined
+      if (handedOn && chat === null) {
+        next = this.host.findLatestRequestForSession(null, source.sessionId ?? '')
+        if (!next) lower('read')
+      }
+      cur = next
     }
     return ceiling
+  }
+
+  /** Holds work that runs for people outside to what the owner lets them do now. */
+  async lowerRunning(): Promise<void> {
+    const { sessions } = this.host.deps
+    for (const request of [...this.host.requests.values()]) {
+      const { sessionId, status, targetHostId } = request
+      if (!sessionId || targetHostId !== null || BOT_TERMINAL_STATUSES.has(status)) continue
+      const level = this.ceilingOf(sessionId)
+      if (level === null) continue
+      if (grantLevelRank(level) < grantLevelRank(effectiveBotRequestLevel(request))) {
+        this.capToEntry(request)
+        if (!(await sessions.lowerBotWork?.(sessionId, level))) {
+          this.host.deps.log('warn', `Work ${request.id} goes on above its entry until it ends.`)
+        }
+      }
+      await sessions.capBotChat?.(sessionId)
+    }
   }
 
   /** Lowers work from outside that is about to start to what its entry allows now. */
@@ -131,15 +214,11 @@ export class WorkLevels {
     return { now: inside, granted: inherited !== null }
   }
 
-  /**
-   * How far local work from a channel may go now, and with `webhooks` also a webhook's; null for
-   * the user's own work.
-   */
-  ceilingOf(sessionId: string, options?: { webhooks?: boolean }): BotGrantLevel | null {
+  /** How far local work from outside may go now; null for the user's own work. */
+  ceilingOf(sessionId: string): BotGrantLevel | null {
     const request = this.host.findLatestRequestForSession(null, sessionId)
     const bot = request && this.host.bots.get(request.botId)
     if (!request || !bot) return null
-    if (request.source.kind === 'webhook' && !options?.webhooks) return null
     if (!this.host.isRequestFromOutside(request)) return null
     const { now, granted } = this.leveledNow(bot, request)
     return granted ? effectiveBotRequestLevel(now) : 'read'
@@ -185,10 +264,13 @@ export class WorkLevels {
     request.prompt = now.prompt
   }
 
-  /** Whether `request` was started no higher than it could be now, where a grant still covers it. */
-  isWithin(bot: Bot, request: BotRequest): boolean {
-    const { now, granted } = this.leveledNow(bot, request)
-    const level = grantLevelRank(effectiveBotRequestLevel(request))
-    return granted && level <= grantLevelRank(effectiveBotRequestLevel(now))
+  /** How far `request` could go now if `source` asked for it at `level`; null without a grant. */
+  levelAs(
+    bot: Bot,
+    request: BotRequest,
+    asked: { source: BotRequestSource; level: BotGrantLevel },
+  ): BotGrantLevel | null {
+    const { now, granted } = this.leveledNow(bot, { ...request, ...asked })
+    return granted ? effectiveBotRequestLevel(now) : null
   }
 }

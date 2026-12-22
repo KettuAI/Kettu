@@ -1,5 +1,5 @@
 {
-  // The sample plugin's script, checked against the API's types.
+  // The sample plugins' scripts, checked against the API's types.
   "compilerOptions": {
     "target": "ES2022",
     "lib": ["ES2022"],
@@ -12,5 +12,5 @@
     "skipLibCheck": false
   },
   "files": ["index.d.ts"],
-  "include": ["sample/**/*.js"]
+  "include": ["sample/**/*.js", "sample-channel/**/*.js"]
 }
