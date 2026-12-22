@@ -5,7 +5,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent,
   type RefObject,
   type ReactNode,
 } from 'react'
@@ -40,6 +39,7 @@ import {
   type WorktreeBranchResolution,
 } from '@shared/existing-worktree'
 import type { BranchInfo, BranchList, GitStatus, ProjectWorktreeSettings } from '@shared/git'
+import { createImeCompositionGuard } from '@shared/ime-guard'
 import type { WorkspaceWhere } from '@shared/worktree-workspace'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Button } from '@renderer/components/ui/button'
@@ -1665,10 +1665,6 @@ function BasePage({
   )
 }
 
-function isComposingEvent(event: KeyboardEvent<HTMLInputElement>): boolean {
-  return event.nativeEvent.isComposing || event.keyCode === 229
-}
-
 function NamePage({
   projectPath,
   settingsPath,
@@ -1701,6 +1697,7 @@ function NamePage({
   const canEditPrefix = Boolean(parts?.editable && !failed && allowed)
   const [prefixDraft, setPrefixDraft] = useState(() => parts?.prefix ?? '')
   const [prefixDirty, setPrefixDirty] = useState(false)
+  const [ime] = useState(createImeCompositionGuard)
   const mountedRef = useRef(true)
   const displayedPrefix = prefixDirty ? prefixDraft : (parts?.prefix ?? '')
 
@@ -1852,9 +1849,14 @@ function NamePage({
                     setPrefixDirty(true)
                     setPrefixDraft(event.target.value.trim())
                   }}
-                  onBlur={() => commitPrefix()}
+                  onBlur={() => {
+                    ime.reset()
+                    commitPrefix()
+                  }}
+                  onCompositionStart={() => ime.onCompositionStart()}
+                  onCompositionEnd={() => ime.onCompositionEnd()}
                   onKeyDown={(event) => {
-                    if (isComposingEvent(event)) return
+                    if (ime.isComposingKeyDown(event)) return
                     if (event.key === '/') {
                       event.preventDefault()
                       commitPrefix()
@@ -1923,8 +1925,11 @@ function NamePage({
             aria-invalid={slugInvalid || undefined}
             placeholder={t('worktree.namedForYou')}
             onChange={(event) => writeSlug(event.target.value.trim())}
+            onBlur={() => ime.reset()}
+            onCompositionStart={() => ime.onCompositionStart()}
+            onCompositionEnd={() => ime.onCompositionEnd()}
             onKeyDown={(event) => {
-              if (isComposingEvent(event)) return
+              if (ime.isComposingKeyDown(event)) return
               if (
                 canEditPrefix &&
                 (event.key === 'Backspace' || event.key === 'ArrowLeft') &&
