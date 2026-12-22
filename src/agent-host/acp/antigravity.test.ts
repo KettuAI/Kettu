@@ -5362,7 +5362,7 @@ describe('hidden reply-tail next-message marker stripping (#3185)', () => {
     ].join('\n')
     const reply = `All done.\n\n${madeUp}\n${madeUp}`
 
-    for (const agentId of ['antigravity~work', 'gemini']) {
+    for (const agentId of ['antigravity~work', 'gemini'] as const) {
       const expected = agentId === 'gemini' ? reply : 'All done.'
       const run = markerAgy({
         agentId,
