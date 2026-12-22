@@ -61,7 +61,7 @@ import {
 } from './model'
 import { GroupLabel, PageHeader, RowFrame, RowGroup, RowText, SectionBody } from './rows'
 import { SettingsDialogFrame } from './settings-dialog'
-import { useSettingsNavGlide } from './settings-glide'
+import { attachCardGlide, useSettingsNavGlide } from './settings-glide'
 import { SETTINGS_CORE_STYLES } from './settings-styles'
 import { webClusters } from './web-sections'
 import { useClientParts, useSettingsSections, type ClientParts } from './pages'
@@ -716,7 +716,7 @@ function SearchResults({
                   <GroupLabel
                     group={{ id: section.id, label: section.title, count: section.rows.length }}
                   />
-                  <div className="ui-sg-card">
+                  <div ref={attachCardGlide} className="ui-sg-card">
                     {section.rows.map((row) => (
                       <div key={row.id} className="k-row">
                         <button
@@ -724,6 +724,7 @@ function SearchResults({
                           onClick={() => onGo(section, row)}
                           className="ui-sg-row k-item k-result"
                         >
+                          <span className="k-hit" aria-hidden />
                           <ResultText row={row} query={query} />
                           <span className="k-chevron">
                             <Icon icon={ArrowRight01Icon} size={14} />

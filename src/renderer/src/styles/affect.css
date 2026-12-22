@@ -7904,9 +7904,26 @@ li[data-row-exit='dust'] > * {
   position: absolute;
   inset: 3px 4px;
   border-radius: calc(var(--radius) * 1.5);
+}
+/* One fill glides between a card's rows (settings-glide.ts); it hides while a row is dragged. */
+:is(.kettu-settings, .kettu-sd) .ui-sg-card[data-glide-fill] {
+  isolation: isolate;
+  --glide-fill-bg: var(--hover);
+}
+:is(.kettu-settings, .kettu-sd)
+  .ui-sg-card:has([data-dragging], [data-dnd-dragging])
+  > .kettu-glide-fill {
+  visibility: hidden;
+}
+/* The fill can come first once the rows before it are gone; it is no row to draw a hairline under. */
+:is(.kettu-settings, .kettu-sd) .ui-sg-card > .kettu-glide-fill:first-child + .k-row {
+  box-shadow: none;
+}
+/* The harnesses are cards in a grid, so each keeps a hover of its own. */
+.kettu-settings [data-section='harnesses'] .k-item > .k-hit {
   transition: background-color var(--duration-sm) ease;
 }
-:is(.kettu-settings, .kettu-sd) .k-item > .k-hit:hover {
+.kettu-settings [data-section='harnesses'] .k-item > .k-hit:hover {
   background: var(--hover);
 }
 :is(.kettu-settings, .kettu-sd) .k-item > :not(.k-hit) {
@@ -8179,12 +8196,14 @@ li[data-row-exit='dust'] > * {
   user-select: none;
 }
 .k-numfield-menu__list {
+  position: relative;
   display: flex;
   flex-direction: column;
   max-height: none;
   overflow: visible;
 }
 .k-numfield-menu__item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -8203,11 +8222,14 @@ li[data-row-exit='dust'] > * {
   text-align: left;
   cursor: pointer;
   outline: none;
-  transition: background-color var(--duration-fast) var(--ease-standard);
 }
-.k-numfield-menu__item:hover,
-.k-numfield-menu__item[data-highlighted='true'] {
+.k-numfield-menu__glide {
+  border-radius: 7px;
   background: var(--shell-hover);
+}
+/* The chosen preset has a fill of its own. */
+.k-numfield-menu__list:has([aria-selected='true'][data-highlighted]) > .k-numfield-menu__glide {
+  visibility: hidden;
 }
 .k-numfield-menu__item[aria-selected='true'] {
   background: var(--shell-select);
@@ -8433,19 +8455,6 @@ li[data-row-exit='dust'] > * {
   position: relative;
   width: 100%;
   text-align: left;
-}
-:is(.kettu-settings, .kettu-sd) .k-result::before {
-  content: '';
-  position: absolute;
-  inset: 3px 4px;
-  border-radius: calc(var(--radius) * 1.5);
-  transition: background-color var(--duration-sm) ease;
-}
-:is(.kettu-settings, .kettu-sd) .k-result:hover::before {
-  background: var(--hover);
-}
-:is(.kettu-settings, .kettu-sd) .k-result > * {
-  position: relative;
 }
 :is(.kettu-settings, .kettu-sd) .k-hl {
   border-radius: calc(var(--radius) * 0.5);
@@ -10037,21 +10046,8 @@ li[data-row-exit='dust'] > * {
   color: var(--text);
   text-align: left;
 }
-:is(.kettu-settings, .kettu-sd) .k-add-row::before {
-  content: '';
-  position: absolute;
-  inset: 3px 4px;
-  border-radius: calc(var(--radius) * 1.5);
-  transition: background-color var(--duration-sm) ease;
-}
 :is(.kettu-settings, .kettu-sd) .k-add-row:hover {
   color: var(--ink);
-}
-:is(.kettu-settings, .kettu-sd) .k-add-row:hover::before {
-  background: var(--hover);
-}
-:is(.kettu-settings, .kettu-sd) .k-add-row > * {
-  position: relative;
 }
 :is(.kettu-settings, .kettu-sd) .k-empty-actions {
   margin-top: 18px;
@@ -10113,6 +10109,9 @@ li[data-row-exit='dust'] > * {
   margin: 0 6px 1px 0;
 }
 :is(.kettu-settings, .kettu-sd) .k-relay-nodes {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--hover);
   gap: 0;
   padding: 4px;
 }
@@ -10360,7 +10359,8 @@ li[data-row-exit='dust'] > * {
 :is(.kettu-settings, .kettu-sd) .k-relay-node-item {
   list-style: none;
 }
-:is(.kettu-settings, .kettu-sd) .k-relay-node-item + .k-relay-node-item {
+:is(.kettu-settings, .kettu-sd) .k-relay-node-item + .k-relay-node-item,
+:is(.kettu-settings, .kettu-sd) .k-relay-node-item + .kettu-glide-fill + .k-relay-node-item {
   box-shadow: inset 0 0.5px 0 var(--line);
 }
 :is(.kettu-settings, .kettu-sd) .k-relay-node__wrap {
@@ -10379,10 +10379,6 @@ li[data-row-exit='dust'] > * {
 }
 :is(.kettu-settings, .kettu-sd) button.k-relay-node {
   cursor: pointer;
-  transition: background var(--duration-fast) ease;
-}
-:is(.kettu-settings, .kettu-sd) button.k-relay-node:hover:not(:disabled) {
-  background: var(--hover);
 }
 :is(.kettu-settings, .kettu-sd) button.k-relay-node:focus-visible {
   outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
@@ -16414,10 +16410,6 @@ button.kettu-ctx__part-row:focus-visible {
   text-align: left;
   font: inherit;
   cursor: pointer;
-  transition: background-color var(--duration-xs) ease;
-}
-:is(.kettu-settings, .kettu-sd) .k-mem-disclosure__trigger:hover {
-  background: var(--hover);
 }
 :is(.kettu-settings, .kettu-sd) .k-mem-disclosure__trigger:focus-visible {
   outline: none;
@@ -17041,6 +17033,11 @@ body[data-sidebar-sorting]
 :is(.kettu-settings, .kettu-sd) .k-ws-members-toggle[data-open] svg {
   transform: rotate(180deg);
 }
+:is(.kettu-settings, .kettu-sd) :is(.k-ws-members, .k-ws-checklist) {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--hover);
+}
 :is(.kettu-settings, .kettu-sd) .k-ws-members {
   display: flex;
   flex-direction: column;
@@ -17059,6 +17056,7 @@ body[data-sidebar-sorting]
   box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
 }
 :is(.kettu-settings, .kettu-sd) .k-ws-check-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: calc(8px * var(--spacing-scale));
@@ -17069,10 +17067,13 @@ body[data-sidebar-sorting]
   color: var(--ink);
   cursor: pointer;
   user-select: none;
-  transition: background-color var(--duration-fast) ease;
 }
-:is(.kettu-settings, .kettu-sd) .k-ws-check-row:hover {
-  background: var(--hover);
+/* Reaches over the gap to the next row, so the gliding fill does not blink there. */
+:is(.kettu-settings, .kettu-sd) .k-ws-check-row::before {
+  content: '';
+  position: absolute;
+  inset: calc(-1px * var(--spacing-scale)) 0;
+  z-index: -1;
 }
 :is(.kettu-settings, .kettu-sd) .k-ws-check-row[data-away] .k-ws-check-row__icon,
 :is(.kettu-settings, .kettu-sd) .k-ws-check-row[data-away] .k-ws-check-row__name {
@@ -17426,6 +17427,11 @@ body[data-sidebar-sorting]
   flex-direction: column;
   gap: var(--space-2);
 }
+:is(.kettu-settings, .kettu-sd) :is(.k-ar-proj, .k-ar-rows) {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
+}
 :is(.kettu-settings, .kettu-sd) .k-ar-proj {
   padding: 4px;
   border-radius: var(--radius-card);
@@ -17440,11 +17446,6 @@ body[data-sidebar-sorting]
   min-height: 44px;
   padding: 6px 10px;
   border-radius: calc(var(--radius) * 4 / 3);
-  transition: background calc(100ms * var(--motion-scale)) ease;
-}
-:is(.kettu-settings, .kettu-sd) .k-ar-proj__head:hover,
-:is(.kettu-settings, .kettu-sd) .k-ar-proj__head:focus-within {
-  background: var(--bg-hover);
 }
 :is(.kettu-settings, .kettu-sd) .k-ar-proj__toggle {
   position: relative;
@@ -17842,10 +17843,6 @@ body[data-sidebar-sorting]
   border-radius: calc(var(--radius) * 4 / 3);
   transition: background calc(100ms * var(--motion-scale)) ease;
 }
-:is(.kettu-settings, .kettu-sd) .k-ar-row:hover,
-:is(.kettu-settings, .kettu-sd) .k-ar-row:focus-within {
-  background: var(--bg-hover);
-}
 :is(.kettu-settings, .kettu-sd) .k-ar-row.is-sel {
   background: var(--control-on-tint);
 }
@@ -18143,6 +18140,9 @@ body[data-sidebar-sorting]
   max-width: none;
 }
 .k-ar-dlg-bots {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
   display: flex;
   flex-direction: column;
   gap: calc(2px * var(--spacing-scale));
@@ -18167,10 +18167,6 @@ body[data-sidebar-sorting]
   font-size: calc(12.5px * var(--type-scale-small));
   color: var(--text-primary);
   text-align: left;
-  transition: background-color var(--duration-sm) ease;
-}
-.k-ar-dlg-bot:hover {
-  background: var(--bg-hover);
 }
 .k-ar-dlg-bot:focus-visible {
   outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
@@ -18206,8 +18202,7 @@ body[data-sidebar-sorting]
   }
 }
 
-:root[data-reduce-motion='always']
-  :is(.k-ar-search, .k-ar-fb, .k-ar-row, .k-ar-proj__head, .k-ar-dlg-bot) {
+:root[data-reduce-motion='always'] :is(.k-ar-search, .k-ar-fb, .k-ar-row) {
   transition: none;
 }
 

@@ -133,6 +133,7 @@ import {
 import { DialogLedger, DialogNote } from '@renderer/components/ui/dialog-parts'
 import { ControlError, IconAction, LoadingDots, Segmented, SetButton } from './controls'
 import { EmptyCard } from './rows'
+import { attachArchivedBotsGlide, attachArchivedGlide } from './settings-glide'
 
 /** Rows drawn in full on first paint; the rest upgrade as they near the viewport or when idle. */
 const ARCHIVED_EAGER = 30
@@ -1072,7 +1073,7 @@ export function ArchivedSection() {
                       </div>
 
                       {!isCollapsed && (
-                        <div className="k-ar-rows">
+                        <div ref={attachArchivedGlide} className="k-ar-rows">
                           {group.entries.map((entry, idx) => (
                             <ArchivedRow
                               key={entry.summary.id}
@@ -1314,7 +1315,7 @@ function ArchivedProjectCard({
     })
 
   return (
-    <div className="k-ar-proj" data-archived-project={project.path}>
+    <div ref={attachArchivedGlide} className="k-ar-proj" data-archived-project={project.path}>
       <div className="k-ar-proj__head">
         <button
           type="button"
@@ -2124,7 +2125,7 @@ function DeleteArchivedDialog({
           </DialogNote>
         )}
         {liveOwningBots.length > 0 && (
-          <div className="k-ar-dlg-bots">
+          <div ref={attachArchivedBotsGlide} className="k-ar-dlg-bots">
             {liveOwningBots.map((item) => (
               <button
                 key={item.botId}
