@@ -288,7 +288,10 @@ export function UpdateRow({
     }
     case 'available':
       title = t('about.updates.available', { version: state.version })
-      if (state.mode === 'install' && status.readOnly) detail = t('about.updates.movesFirst')
+      if (state.mode === 'install' && status.readOnly)
+        detail = status.offSystemVolume
+          ? t('about.updates.movesFirstDisk')
+          : t('about.updates.movesFirst')
       if (state.mode === 'link') detail = t('about.updates.downloadDetail')
       action = (
         <>

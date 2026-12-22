@@ -319,6 +319,7 @@
     "nothingToDownload": "没有可下载的更新",
     "nothingReady": "没有可以安装的更新",
     "readOnlyVolume": "应用在只读磁盘上的“应用程序”文件夹里",
+    "moveByHand": "Kettu 在另一块磁盘的“应用程序”文件夹里。请先退出，在访达中把它移到这台 Mac 启动磁盘的“应用程序”文件夹，再更新。",
     "stalled": "下载已经 {{seconds}} 秒没有进展",
     "noDiskImage": "这个更新没有适用于这台 Mac 的安装程序",
     "diskImageMismatch": "下载的安装程序与发布版的校验和不一致",

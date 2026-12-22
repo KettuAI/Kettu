@@ -2585,6 +2585,7 @@
       "ready": "{{version}} 已下载，可以安装",
       "available": "{{version}} 已发布",
       "movesFirst": "Kettu 无法在当前位置更新，「更新」会先把它移到“应用程序”文件夹。",
+      "movesFirstDisk": "Kettu 不在这台 Mac 的启动磁盘上，直接更新一旦失败，应用可能会丢失。「更新」会先把它移到“应用程序”文件夹。",
       "moving": "正在把 Kettu 移到“应用程序”…",
       "failed": "无法检查更新",
       "githubUnreachable": "连不上 GitHub",
