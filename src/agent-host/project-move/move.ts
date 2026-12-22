@@ -29,7 +29,13 @@ import {
 } from '@shared/project-move'
 import { isDiskFullError } from '../disk-full'
 import { t } from '../i18n'
-import { projectDirName } from '../memory/builtin-driver'
+import {
+  DELETIONS_FILE,
+  deletionsText,
+  parseDeletions,
+  projectDirName,
+  type Deletions,
+} from '../memory/builtin-driver'
 import { isMemoryIndexFile, MEMORY_INDEX_FILE } from '../memory/entry-file'
 import { canonicalPath, folderName, isAbsolutePath, isInside, pathKey } from '../paths'
 import { corruptName, writeFileAtomic } from '../storage'
@@ -267,13 +273,34 @@ async function memoryFolders(userDataPath: string, move: PathMove): Promise<Memo
   return out
 }
 
-/** A free name for an entry in a folder that already has one of that name. */
-function freeName(name: string, taken: ReadonlySet<string>): string {
+/**
+ * A free name for an entry in a folder that already has one of that name. A deleted entry's name
+ * is not free: on other computers the entry may still have it.
+ */
+function freeName(name: string, taken: ReadonlySet<string>, deleted: ReadonlySet<string>): string {
   const stem = name.slice(0, -3)
   for (let n = 2; ; n++) {
     const next = `${stem.slice(0, 70)}-${n}.md`
-    if (!taken.has(next.toLowerCase())) return next
+    if (!taken.has(next.toLowerCase()) && !deleted.has(next.toLowerCase())) return next
   }
+}
+
+async function deletionsIn(folder: string): Promise<Deletions> {
+  try {
+    return parseDeletions(await readFile(path.join(folder, DELETIONS_FILE), 'utf8'))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
+    throw error
+  }
+}
+
+/** What was deleted in either folder, the later deletion of an id winning. */
+function mergedDeletions(one: Deletions, other: Deletions): Deletions {
+  const merged = { ...one }
+  for (const [id, deletion] of Object.entries(other)) {
+    if (!merged[id] || merged[id].at < deletion.at) merged[id] = deletion
+  }
+  return merged
 }
 
 const indexLines = (text: string): string[] =>
@@ -287,6 +314,8 @@ async function memoryOps(folder: MemoryFolder, move: PathMove): Promise<JournalO
   const taken = new Set(there.map((name) => name.toLowerCase()))
   const ops: JournalOp[] = []
   const renamed = new Map<string, string>()
+  const deleted = mergedDeletions(await deletionsIn(target), await deletionsIn(folder.dir))
+  const gone = new Set(Object.keys(deleted).map((id) => `${id}.md`.toLowerCase()))
   let index: string | null = null
   for (const name of await namesIn(folder.dir)) {
     const file = path.join(folder.dir, name)
@@ -297,13 +326,18 @@ async function memoryOps(folder: MemoryFolder, move: PathMove): Promise<JournalO
         const read = (await readJson(file))!
         ops.push(writeOp(path.join(target, name), formatted(moveJson(read.value, move), read.text)))
       }
-    } else {
-      const next = taken.has(name.toLowerCase()) ? freeName(name, taken) : name
+    } else if (name !== DELETIONS_FILE || there.length === 0) {
+      const next = taken.has(name.toLowerCase()) ? freeName(name, taken, gone) : name
       taken.add(next.toLowerCase())
       if (next !== name) renamed.set(name, next)
       ops.push(copyOp(file, path.join(target, next)))
     }
     ops.push({ kind: 'remove', file })
+  }
+  if (there.length > 0 && gone.size > 0) {
+    // An entry that one of the folders still has is not deleted.
+    const left = Object.entries(deleted).filter(([id]) => !taken.has(`${id}.md`.toLowerCase()))
+    ops.push(writeOp(path.join(target, DELETIONS_FILE), deletionsText(Object.fromEntries(left))))
   }
   if (index !== null) {
     const old = folderName(folder.project, move.platform)

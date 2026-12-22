@@ -5,6 +5,7 @@ import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promise
 import path from 'node:path'
 import type { HostToMain } from '@shared/host-control'
 import { afterEach, expect, it, vi } from 'vitest'
+import { DATABASES } from '../project-move/rows'
 import { startTestHost, type TestHost, type TestHostOptions } from '../testing/harness'
 import { tempFolder } from '../testing/temp'
 
@@ -88,6 +89,13 @@ it('waits, moves everything and goes on with the session in the new folder', asy
   await window.request('sessions.prompt', { sessionId: id, content: text('again') })
   await window.until(() => window.summary(id)?.status === 'ready')
   expect(await readdir(from)).toEqual([])
+
+  // A new database here that holds a project's folder belongs in `project-move/rows.ts`.
+  const databases = (await readdir(path.join(host.dir, 'state'))).filter((n) => n.endsWith('.db'))
+  expect(databases).toEqual(expect.arrayContaining(['threads.db', 'usage.db']))
+  // The search index has no folder in it.
+  const others = databases.filter((name) => !name.startsWith('search-'))
+  expect(others.filter((name) => !DATABASES.includes(name))).toEqual([])
 })
 
 it('starts a new agent session where the agent has no history at the new folder', async () => {

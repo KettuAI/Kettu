@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Platform } from '@shared/platform'
 import { t } from '../i18n'
 import { canonicalPath } from '../paths'
-import { projectDirName } from '../memory/builtin-driver'
+import { DELETIONS_FILE, projectDirName } from '../memory/builtin-driver'
+import { MemoryService } from '../memory/service'
 import { Interrupted, StuckError } from './journal'
 import {
   countMove,
@@ -137,6 +138,11 @@ async function seed(): Promise<void> {
   bucket.run(from, 2, 1.5)
   bucket.run(to, 3, 0.5)
   usage.close()
+
+  const bots = new DatabaseSync(state('bots.db'))
+  bots.exec('CREATE TABLE requests (id TEXT PRIMARY KEY, json TEXT NOT NULL)')
+  bots.prepare('INSERT INTO requests VALUES (?, ?)').run('q', JSON.stringify({ projectPath: from }))
+  bots.close()
   await cp(data, `${data}-first`, { recursive: true })
 }
 
@@ -163,6 +169,11 @@ const rows = (file: string, sql: string) => {
     db.close()
   }
 }
+
+const botRequests = () =>
+  rows('bots.db', 'SELECT json FROM requests').map(
+    ({ json }) => JSON.parse(String(json)) as unknown,
+  )
 
 describe('resumeMove', () => {
   it('does nothing without a request', async () => {
@@ -251,6 +262,7 @@ describe('resumeMove', () => {
     expect(rows('usage.db', 'SELECT project, rows, cost FROM buckets')).toEqual([
       { project: to, rows: 5, cost: 2 },
     ])
+    expect(botRequests()).toEqual([{ projectPath: to }])
     expect(await readdir(workFolder(data)).catch(() => 'gone')).toBe('gone')
   })
 
@@ -275,7 +287,110 @@ describe('resumeMove', () => {
     expect(await readFile(path.join(target, 'MEMORY.md'), 'utf8')).toContain('[One](one-2.md)')
   })
 
-  /** Every step of the change in order; from the second on, a database has it for good. */
+  describe('the list of deleted memories', () => {
+    const folderOf = (project: string) =>
+      path.join(data, 'memory', 'projects', projectDirName(project))
+    const listOf = (project: string) => path.join(folderOf(project), DELETIONS_FILE)
+    const gone = (at: number, content = 'x') => ({ at, content })
+    const write = (project: string, deleted: Record<string, unknown>) =>
+      writeJson(listOf(project), { version: 1, deleted })
+    const memory = (project: string, id: string, text: string) =>
+      writeFile(path.join(folderOf(project), `${id}.md`), text)
+    const change = async () => {
+      await request()
+      expect(await resumeMove(data, { platform })).toMatchObject({ ok: true })
+      expect(await readdir(path.join(data, 'memory', 'projects'))).toEqual([projectDirName(to)])
+    }
+
+    it('goes along as it is', async () => {
+      await write(from, { old: gone(5) })
+      const before = await readFile(listOf(from), 'utf8')
+      await change()
+      expect(await readFile(listOf(to), 'utf8')).toBe(before)
+    })
+
+    it('becomes one of both, without what either folder still has', async () => {
+      await write(from, { a: gone(5, 'new'), b: gone(1, 'old'), kept: gone(9), mine: gone(2) })
+      await write(to, { a: gone(1, 'old'), b: gone(5, 'new'), one: gone(9), theirs: gone(3) })
+      await memory(to, 'kept', 'still here')
+      await change()
+      // `one` comes from the old folder and `kept` was in the new one.
+      expect((await readJson(listOf(to))).deleted).toEqual({
+        a: gone(5, 'new'),
+        b: gone(5, 'new'),
+        mine: gone(2),
+        theirs: gone(3),
+      })
+      expect((await readdir(folderOf(to))).sort()).toEqual(
+        ['MEMORY.md', DELETIONS_FILE, 'kept.md', 'one.md', 'project.json'].sort(),
+      )
+    })
+
+    it.each(['from', 'to'])(
+      'counts only for the other folder when only %s has one',
+      async (has) => {
+        await memory(from, 'two', 'the second')
+        await mkdir(folderOf(to), { recursive: true })
+        await memory(to, 'three', 'the third')
+        const deleted = { two: gone(1), three: gone(1), four: gone(1) }
+        await write(has === 'from' ? from : to, deleted)
+        await change()
+        expect((await readJson(listOf(to))).deleted).toEqual({ four: gone(1) })
+      },
+    )
+
+    it('keeps its names from a memory that needs another one', async () => {
+      await mkdir(folderOf(to), { recursive: true })
+      await memory(to, 'one', 'another fact')
+      await write(to, { 'one-2': gone(1) })
+      await write(from, { 'one-3': gone(1) })
+      await change()
+      expect(await readFile(path.join(folderOf(to), 'one-4.md'), 'utf8')).toBe('the fact')
+      expect(Object.keys((await readJson(listOf(to))).deleted).sort()).toEqual(['one-2', 'one-3'])
+    })
+
+    it.each(['from', 'to'])('never fails the change when the one in %s is damaged', async (bad) => {
+      await write(from, { mine: gone(1) })
+      await write(to, { theirs: gone(1) })
+      await writeFile(listOf(bad === 'from' ? from : to), '{"version":1,"del')
+      await change()
+      const left = bad === 'from' ? 'theirs' : 'mine'
+      expect((await readJson(listOf(to))).deleted).toEqual({ [left]: gone(1) })
+    })
+
+    it('says afterwards what was deleted in both, and nothing that is there', async () => {
+      const service = (project: string) =>
+        new MemoryService({
+          root: path.join(data, 'memory'),
+          log: () => {},
+          projects: () => [{ path: project, name: 'proj' }],
+          claudeAgents: () => [],
+        })
+      const by = { agentId: null, sessionId: null }
+      const deletedIds: string[] = []
+      for (const project of [from, to]) {
+        const scope = { layer: 'project' as const, project }
+        const memories = service(project)
+        for (const title of ['Same', `Only ${path.basename(project)}`]) {
+          await memories.save(scope, null, { title, description: '', body: project }, by)
+        }
+        await memories.save(scope, null, { title: 'Gone', description: '', body: project }, by)
+        const entry = (await memories.list(scope)).find(({ title }) => title === 'Gone')!
+        await memories.remove(scope, entry.id, by)
+        deletedIds.push(entry.id)
+      }
+      await change()
+      const scope = { layer: 'project' as const, project: to }
+      const memories = service(to)
+      expect((await memories.list(scope)).map(({ title }) => title).sort()).toEqual(
+        ['Only proj', 'Only proj new', 'Same', 'Same', 'One'].sort(),
+      )
+      const deleted = (await memories.deletions(scope)).map(({ id }) => id)
+      expect(deleted.sort()).toEqual([...new Set(deletedIds)].sort())
+    })
+  })
+
+  /** Every step of the change in order; from `committed` on, a database has it for good. */
   async function stepsOf(): Promise<{ steps: string[]; committed: number }> {
     const steps: string[] = []
     await request()
@@ -328,6 +443,7 @@ describe('resumeMove', () => {
       expect(rows('usage.db', 'SELECT project, rows FROM buckets')).toEqual([
         { project: to, rows: 5 },
       ])
+      expect(botRequests()).toEqual([{ projectPath: to }])
       expect(await storedMoves(data)).toHaveLength(1)
     }
   })
@@ -362,6 +478,7 @@ describe('resumeMove', () => {
         expect(rows('threads.db', 'SELECT project_path FROM autofix_watches')).toEqual([
           { project_path: to },
         ])
+        expect(botRequests()).toEqual([{ projectPath: to }])
       } else expect(await snapshot(), `step ${at} ${steps[at]}`).toEqual(before)
       expect(await resumeMove(data, { platform })).toBeNull()
     }
@@ -370,7 +487,7 @@ describe('resumeMove', () => {
 
   it('leaves every byte as it was when one file can never be replaced, and names it', async () => {
     const before = await snapshot()
-    for (const name of ['projects.json', 'sessions.json', 'threads.db', 'usage.db']) {
+    for (const name of ['projects.json', 'sessions.json', 'threads.db', 'usage.db', 'bots.db']) {
       await again()
       await request()
       const result = await resumeMove(data, {

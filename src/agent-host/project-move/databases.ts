@@ -3,8 +3,8 @@
 //
 // A database can have many gigabytes and the rows that move a few megabytes, so they are changed in
 // place. Each database notes the change in the same transaction that makes it. SQLite cannot commit
-// two databases in WAL mode as one, attached or not, so a process that dies between them leaves one
-// changed; the note says which, and the change goes on with the other.
+// several databases in WAL mode as one, attached or not, so a process that dies between them leaves
+// some changed; the note says which, and the change goes on with the others.
 
 import { existsSync, statSync } from 'node:fs'
 import path from 'node:path'

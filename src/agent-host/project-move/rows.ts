@@ -19,6 +19,7 @@ const PATHS: Record<string, readonly Column[]> = {
     ['usage', 'project'],
     ['totals', 'project'],
   ],
+  'bots.db': [],
 }
 
 /** Keyed by the path, so its rows are merged instead of updated. */
@@ -39,6 +40,7 @@ const RECORDS: Record<string, readonly (readonly [table: string, key: string, co
       ['threads', 'session_id', 'session_json'],
       ['workflow_tasks', 'task_id', 'json'],
     ],
+    'bots.db': [['requests', 'id', 'json']],
   }
 
 export const DATABASES = Object.keys(PATHS)

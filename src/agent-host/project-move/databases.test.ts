@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { BotRecordsDb } from '../bots/records/db'
 import { ThreadDb } from '../threads/db'
 import { UsageDb } from '../usage/db'
 import { anyMade, databaseRoom, moveDatabases } from './databases'
@@ -97,6 +98,62 @@ describe('the databases of a project that gets another folder', () => {
       'workflow_tasks.project_path',
     ])
     expect(columnsLikePaths(usage)).toEqual(['buckets.project', 'totals.project', 'usage.project'])
+    const bots = path.join(dir, 'bots.db')
+    BotRecordsDb.open(bots, () => {}).close()
+    expect(columnsLikePaths(bots)).toEqual([])
+  })
+
+  it('moves the requests of Bots on this computer, as Kettu reads them afterwards', () => {
+    const file = path.join(dir, 'bots.db')
+    const saved = [
+      { id: 'here', targetHostId: null, projectPath: '/a/proj', prompt: '/a/proj' },
+      {
+        id: 'inside',
+        targetHostId: null,
+        projectPath: '/a/proj/web',
+        authorizedRoots: ['/a/proj'],
+      },
+      { id: 'beside', targetHostId: null, projectPath: '/a/proj-2' },
+      { id: 'there', targetHostId: 'other', projectPath: '/a/proj' },
+    ]
+    const log: string[] = []
+    const open = () => BotRecordsDb.open(file, (_, message) => void log.push(message))
+    const before = open()
+    before.run({
+      name: 'saveRequests',
+      params: {
+        remove: [],
+        put: saved.map((request, at) => ({
+          id: request.id,
+          botId: 'bot',
+          hostId: request.targetHostId,
+          sessionId: null,
+          parentId: null,
+          sourceSessionId: null,
+          outside: false,
+          threadId: null,
+          taskId: request.id,
+          open: false,
+          archived: false,
+          createdAt: at,
+          updatedAt: at,
+          json: JSON.stringify(request),
+        })),
+      },
+    })
+    before.close()
+    moveDatabases(dir, 'one', move)
+    const after = open()
+    const ids = saved.map(({ id }) => id)
+    const rows = after.run({ name: 'requests', params: { ids } })
+    after.close()
+    expect(rows.map((row) => JSON.parse(row) as unknown)).toEqual([
+      { ...saved[0], projectPath: '/b/new' },
+      { ...saved[1], projectPath: '/b/new/web', authorizedRoots: ['/b/new'] },
+      saved[2],
+      saved[3],
+    ])
+    expect(log).toEqual([])
   })
 
   const OLD = ['/a/proj', '/a/proj/web', '/a/proj-2']
