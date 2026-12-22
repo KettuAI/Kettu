@@ -3739,7 +3739,7 @@ export class AgentHost {
         this.bots?.mainSessionScope(botId, agentId, sessionId) ?? null,
       botChatLevel: (botId, sessionId) => this.bots?.chatLevel(botId, sessionId) ?? null,
       botChatCeiling: (botId, sessionId) => this.bots?.chatCeiling(botId, sessionId) ?? 'full',
-      botWorkCeiling: (sessionId) => this.bots?.workCeiling(sessionId) ?? null,
+      botWorkCeiling: (sessionId, options) => this.bots?.workCeiling(sessionId, options) ?? null,
       botChatName: (botId, sessionId) => this.bots?.chatName(botId, sessionId) ?? null,
       botChatAutoTitleEligible: (sessionId, botId) =>
         this.bots?.canAutoTitleChatSession(sessionId, botId) ?? false,

@@ -413,6 +413,14 @@ import {
 } from './webhook-fields'
 import { BotTargets } from './bot-targets'
 import { WorkLevels } from './work-levels'
+import {
+  namedCause,
+  outsideReason,
+  outsideWorkError,
+  remoteError,
+  setWorkError,
+  workErrorCause,
+} from './outside-reasons'
 import { BotRoutineRuns } from './routine-runs'
 import { DeliveryActions } from './delivery-actions'
 import { WorkStall } from './work-stall'
@@ -2821,9 +2829,9 @@ export class BotManager {
     }
   }
 
-  /** How far local work from a channel may go now; null for the user's own work and a webhook's. */
-  workCeiling(sessionId: string): BotGrantLevel | null {
-    return this.workLevels.ceilingOf(sessionId)
+  /** How far local work from outside may go now; a webhook's only with `webhooks`. */
+  workCeiling(sessionId: string, options?: { webhooks?: boolean }): BotGrantLevel | null {
+    return this.workLevels.ceilingOf(sessionId, options)
   }
 
   /** Cancels planned limit continuations on local work sessions already superseded before startup. */
@@ -3681,7 +3689,7 @@ export class BotManager {
           text: RESUME_PROMPT,
           from,
         })
-        if (!res.ok) throw new Error(res.message)
+        if (!res.ok) throw remoteError(res)
       }
     } catch (error) {
       this.wakeBoundaries.delete(request.id)
@@ -3697,7 +3705,7 @@ export class BotManager {
   private async failResumed(bot: Bot, request: BotRequest, error: unknown): Promise<void> {
     const prevStatus = request.status
     request.status = 'failed'
-    request.error = error instanceof Error ? error.message : String(error)
+    setWorkError(request, error)
     request.summary = null
     request.endedAt = this.now()
     request.updatedAt = this.now()
@@ -11250,8 +11258,7 @@ export class BotManager {
           text: RESUME_PROMPT,
           from,
         })
-        if (!res.ok && res.code === 'outdated') throw hostOutdated(res.message)
-        if (!res.ok) throw new Error(res.message)
+        if (!res.ok) throw remoteError(res)
       }
     } catch (error) {
       if (isHostOutdated(error)) {
@@ -13110,6 +13117,9 @@ export class BotManager {
         at,
         status: answer.status,
         ...(routed?.cause && (answer.status !== 'accepted' || late) ? { cause: routed.cause } : {}),
+        ...(routed?.detail && (answer.status !== 'accepted' || late)
+          ? { reason: routed.detail }
+          : {}),
         ...(routed?.outcome ? { outcome: routed.outcome } : {}),
         ...(routed?.requestId ? { requestId: routed.requestId } : {}),
       })
@@ -13181,16 +13191,17 @@ export class BotManager {
         const why = webhookRefusal(error)
         if (why === 'host_offline') {
           // Asks the caller to try again: 429 with `Retry-After`, where `rejected` would be final.
-          const reason = (error as Error).message
-          return { answer: { status: 'rate_limited' }, cause: why, reason }
+          return { answer: { status: 'rate_limited' }, cause: why, reason: outsideReason(error) }
         }
         if (error instanceof HostError && error.code === 'conflict') {
           return { answer: { status: 'rate_limited' }, ...(why ? { cause: why } : {}) }
         }
+        const reason = outsideReason(error)
         return {
-          answer: { status: 'rejected', reason: (error as Error).message },
-          reason: (error as Error).message,
+          answer: { status: 'rejected', reason },
+          reason,
           cause: why ?? 'start_failed',
+          ...(why === 'host_outdated' ? { detail: (error as Error).message } : {}),
         }
       })
       .then((routed) => {
@@ -13464,8 +13475,17 @@ export class BotManager {
         })
         if (changed) this.emitDeliveries(bot.id)
       },
-      dropped: (bot, webhookId, call, status, reason) => {
+      dropped: (bot, webhookId, call, status, reason, error) => {
         this.deps.log('warn', `Webhook ${webhookId}: call ${call.deliveryId} was not worked on`)
+        if (isHostOutdated(error)) {
+          const why = { cause: 'host_outdated' as const, reason: (error as Error).message }
+          const changed = this.changeDeliveries(bot.id, (list) =>
+            list.some((item) => item.id === call.deliveryId)
+              ? list.map((item) => (item.id === call.deliveryId ? { ...item, ...why } : item))
+              : list,
+          )
+          if (changed) this.emitDeliveries(bot.id)
+        }
         void this.sendWebhookResult(bot, {
           id: null,
           source: { kind: 'webhook', webhookId, deliveryId: call.deliveryId },
@@ -13687,7 +13707,10 @@ export class BotManager {
     if (request.status === 'failed') {
       void this.sendWebhookResult(bot, request)
       return {
-        answer: { status: 'rejected', reason: request.error ?? 'The work could not start.' },
+        answer: {
+          status: 'rejected',
+          reason: outsideWorkError(request) ?? 'The work could not start.',
+        },
         outcome: 'opened',
         requestId: request.id,
         cause: 'start_failed',
@@ -13724,7 +13747,10 @@ export class BotManager {
    */
   private async sendWebhookResult(
     bot: Bot,
-    request: Pick<BotRequest, 'source' | 'summary' | 'status' | 'error' | 'endedAt'> & {
+    request: Pick<
+      BotRequest,
+      'source' | 'summary' | 'status' | 'error' | 'errorCause' | 'endedAt'
+    > & {
       id: string | null
     },
   ): Promise<void> {
@@ -13743,7 +13769,7 @@ export class BotManager {
         key: src.webhookKey ?? null,
         status: request.status === 'delivered' ? 'done' : request.status,
         result,
-        error: request.error,
+        error: outsideWorkError(request),
         finishedAt: request.endedAt ?? this.now(),
       }),
       'utf8',
@@ -14132,14 +14158,16 @@ export class BotManager {
         })
         return { accepted: true }
       } catch (error) {
+        const cause = namedCause(error)
+        if (isHostOutdated(error)) {
+          // Said even where answers wait for a review: the message reached no one.
+          await this.noteChannelMessageNotSent(bot, existing, error as Error)
+          return { accepted: false, reply: outsideReason(error), reason: cause }
+        }
         return {
           accepted: false,
-          // Said even where answers wait for a review: the message reached no one.
-          reply:
-            silentAck && !isHostOutdated(error)
-              ? undefined
-              : `Could not continue task: ${(error as Error).message}`,
-          reason: (error as Error).message,
+          reply: silentAck ? undefined : `Could not continue task: ${outsideReason(error)}`,
+          reason: cause ?? (error as Error).message,
         }
       }
     }
@@ -14204,6 +14232,31 @@ export class BotManager {
         reply: silentAck ? undefined : `Could not start task: ${(error as Error).message}`,
         reason: (error as Error).message,
       }
+    }
+  }
+
+  /** Tells the owner in the Bot's chat which computer a channel's message did not reach, and why. */
+  private async noteChannelMessageNotSent(
+    bot: Bot,
+    request: BotRequest,
+    error: Error,
+  ): Promise<void> {
+    this.deps.log(
+      'warn',
+      `A channel's message to work ${request.id} was not sent: ${error.message}`,
+    )
+    const sessionId =
+      this.chatSessionOfRequest(bot, request) ??
+      (await this.ensureMainSession(bot.id).catch(() => null))
+    if (!sessionId) return
+    try {
+      await this.deps.sessions.addNotice?.(sessionId, {
+        severity: 'warning',
+        title: t('notice.channelMessageNotSent.title'),
+        description: error.message,
+      })
+    } catch (failure) {
+      this.deps.log('warn', `Could not note it in chat ${sessionId}: ${String(failure)}`)
     }
   }
 
@@ -14304,7 +14357,8 @@ export class BotManager {
 
     const body =
       request.status === 'failed'
-        ? `Task failed: ${request.error ?? 'Unknown error'}`
+        ? (workErrorCause(request) === 'host_outdated' && outsideWorkError(request)) ||
+          `Task failed: ${outsideWorkError(request) ?? 'Unknown error'}`
         : formatExternalReply(request.summary, replyMode)
 
     const sent = await this.channels.sendReply(
@@ -14321,7 +14375,11 @@ export class BotManager {
         title: `${request.title} · ${request.projectName}`,
         body,
         status: request.status === 'failed' ? 'failed' : 'done',
-        meta: `${request.targetHostName}${request.branch ? ` · ${request.branch}` : ''}`,
+        ...(workErrorCause(request)
+          ? {}
+          : {
+              meta: `${request.targetHostName}${request.branch ? ` · ${request.branch}` : ''}`,
+            }),
       },
     )
     if (sent && !this.disposed) {
@@ -16158,7 +16216,7 @@ export class BotManager {
           }
           request.cutAt = this.now()
         } else if (!res.ok) {
-          throw new Error(res.message)
+          throw remoteError(res)
         }
       }
       this.deps.log('info', `Bot work ${request.id} was cut off and resumed`)
@@ -16168,7 +16226,7 @@ export class BotManager {
       this.wakeBoundaries.delete(request.id)
       this.releaseStartupAutoResumeSlot(request.id)
       request.status = 'failed'
-      request.error = error instanceof Error ? error.message : String(error)
+      setWorkError(request, error)
       request.summary = null
       request.endedAt = now
       request.updatedAt = now
@@ -16561,7 +16619,11 @@ export class BotManager {
         continue
       }
       request.status = 'expired'
-      request.error = `${request.targetHostName} did not come back online within 24 hours.`
+      setWorkError(
+        request,
+        `${request.targetHostName} did not come back online within 24 hours.`,
+        'host_offline',
+      )
       request.summary = null
       request.endedAt = now
       request.updatedAt = now
@@ -18590,6 +18652,11 @@ export class BotManager {
     return { status, summary: lines.join('\n') }
   }
 
+  /** Why handed-off work failed; what began outside may end up in the answer that goes there. */
+  private handoffErrorOf(request: BotRequest): string | null {
+    return this.isRequestFromOutside(request) ? outsideWorkError(request) : request.error
+  }
+
   private synthesizeHandoffOutcome(handoff: BotHandoffRecord): {
     status: 'completed' | 'failed'
     summary: string
@@ -18623,7 +18690,10 @@ export class BotManager {
       }
       return {
         status,
-        summary: cleanText(req.error) ?? cleanText(req.summary) ?? `Task "${req.title}" failed.`,
+        summary:
+          cleanText(this.handoffErrorOf(req)) ??
+          cleanText(req.summary) ??
+          `Task "${req.title}" failed.`,
       }
     }
 
@@ -18652,7 +18722,7 @@ export class BotManager {
         if (req.status === 'expired') {
           return `- ${req.title} (expired)`
         }
-        return `- ${req.title} (failed): ${cleanText(req.error) ?? cleanText(req.summary) ?? 'Failed.'}`
+        return `- ${req.title} (failed): ${cleanText(this.handoffErrorOf(req)) ?? cleanText(req.summary) ?? 'Failed.'}`
       }),
       ...childHandoffs.map((child) => {
         if (child.status === 'completed') {

@@ -670,6 +670,12 @@ export const BOT_WEBHOOK_CAUSES = [
 ] as const
 export type BotWebhookCause = (typeof BOT_WEBHOOK_CAUSES)[number]
 
+/** The causes of failed work whose text names a computer. */
+export type BotRequestCause = Extract<
+  BotWebhookCause,
+  'host_outdated' | 'host_offline' | 'grant_gone'
+>
+
 function isWebhookCause(value: unknown): value is BotWebhookCause {
   return typeof value === 'string' && (BOT_WEBHOOK_CAUSES as readonly string[]).includes(value)
 }
@@ -683,7 +689,10 @@ export interface BotWebhookDelivery {
   status: BotWebhookAnswerStatus
   /** Why it was turned down, or never run although it was accepted. */
   cause?: BotWebhookCause
-  /** The caller's text of why it was turned down, kept only by calls logged before `cause`. */
+  /**
+   * Which computer to update and to what, with the cause `host_outdated`; otherwise the caller's
+   * text of why it was turned down, kept only by calls logged before `cause`.
+   */
   reason?: string
   /** What an accepted call did: started work, joined open work, or repeated one already taken. */
   outcome?: 'opened' | 'joined' | 'repeat'
@@ -695,7 +704,7 @@ export interface BotWebhookDelivery {
 
 /** How many calls each entry keeps in its list, the newest first. */
 export const BOT_WEBHOOK_DELIVERIES_KEPT = 20
-const BOT_WEBHOOK_REASON_CHARS = 200
+const BOT_WEBHOOK_REASON_CHARS = 500
 
 function isWebhookAnswerStatus(value: unknown): value is BotWebhookAnswerStatus {
   return typeof value === 'string' && Object.hasOwn(BOT_WEBHOOK_HTTP_STATUS, value)
@@ -2172,6 +2181,8 @@ export interface BotRequest {
   /** Latest outcome summary or completion snippet. */
   summary: string | null
   error: string | null
+  /** Why `error`, which names a computer, came about: those outside are told only this. */
+  errorCause?: { cause: BotRequestCause; error: string }
   /** Idempotency deduplication key (e.g. external channel delivery or issue key). */
   dedupKey: string | null
   createdAt: number

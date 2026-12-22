@@ -38,10 +38,14 @@ const PLATFORM = process.platform as Platform
 const MODES: Partial<Record<AgentId, string[]>> = {
   codex: ['read-only', 'agent', 'agent-full-access'],
   opencode: ['plan', 'build', 'yolo'],
+  cursor: ['ask', 'agent', 'yolo'],
   antigravity: ['default', 'accept-edits', 'auto', 'plan', ANTIGRAVITY_FULL_ACCESS],
 }
 const CHANNEL = 'plugin:chat:main'
 const OUTDATED = 'Nothing was sent. Update Kettu on Far to 0.1.43 or later.'
+const TOLD_OUTDATED = 'Kettu on the other computer is too old, so the message was not delivered.'
+/** What only Kettu shows: the computer's name, its version and its folders. */
+const PRIVATE = /\bFar\b|0\.1\.\d+|\/srv/
 const KEY = { 'x-kettu-key': 'deploy-7' }
 
 let dir: string
@@ -197,7 +201,7 @@ async function startHost(agentId: AgentId = 'codex', steering = false) {
     botWorkHasActiveRequest: (sessionId) => bots.hasActiveRequestForWorkSession(sessionId),
     botChatLevel: (botId, sessionId) => bots.chatLevel(botId, sessionId),
     botChatCeiling: (botId, sessionId) => bots.chatCeiling(botId, sessionId),
-    botWorkCeiling: (sessionId) => bots.workCeiling(sessionId),
+    botWorkCeiling: (sessionId, options) => bots.workCeiling(sessionId, options),
   } as ConstructorParameters<typeof SessionManager>[0])
 
   const secrets = new Map<string, string>()
@@ -216,6 +220,8 @@ async function startHost(agentId: AgentId = 'codex', steering = false) {
   }
   /** What reached the callback address. */
   const posts: { deliveryId: string; key: string | null; status: string; error: string }[] = []
+  /** Kettu's own lines in the chats. */
+  const notices: { sessionId: string; description?: string }[] = []
   const bridge = {
     createMainSession: (params) => sessions.createBotMainSession(params),
     setBotChatLevel: (id, level) => sessions.setBotChatLevel(id, level),
@@ -229,7 +235,7 @@ async function startHost(agentId: AgentId = 'codex', steering = false) {
         await sessions.queue(id, content, portId, device, undefined, rest)
       }
     },
-    addNotice: () => {},
+    addNotice: (sessionId, notice) => void notices.push({ sessionId, ...notice }),
     readLatestReply: async () => 'Done.',
     archiveSession: (id) => sessions.archive(id),
     stopSession: (id) => sessions.cancel(id),
@@ -385,6 +391,7 @@ async function startHost(agentId: AgentId = 'codex', steering = false) {
     calls: async (botId: string) => (await bots.get(botId)).webhookDeliveries ?? [],
     modes,
     posts,
+    notices,
     remoteCalls,
     far,
     stop,
@@ -973,7 +980,7 @@ describe('a call that is not run', { timeout: 30_000 }, () => {
       }),
     )
     expect(h.posts).toEqual([
-      expect.objectContaining({ status: 'failed', error: 'Far is offline.' }),
+      expect.objectContaining({ status: 'failed', error: 'The other computer is offline.' }),
     ])
   })
 })
@@ -1220,6 +1227,230 @@ describe('a later message in a thread', { timeout: 30_000 }, () => {
   })
 })
 
+describe('a later message in a thread whose session the owner changed', { timeout: 30_000 }, () => {
+  /** A thread at read-only whose work the owner then gave another mode. */
+  async function widened(
+    h: Host,
+    { hidden = false, idle = false, mode = CODEX_FULL, agentId = 'codex' as AgentId } = {},
+  ) {
+    const botId = await botOnChannel(h, 'read', { agentId })
+    await h.say(botId, 'first', 'thread')
+    await h.reached('first')
+    const sessionId = (await h.work(botId))[0]!.sessionId!
+    if (idle) {
+      h.endTurn('first')
+      await vi.waitFor(() => expect(h.sessions.summary(sessionId).status).toBe('ready'))
+    }
+    await widen(h, sessionId, mode)
+    if (hidden) h.sessions.setBotWorkVisibility(sessionId, 'bot_private')
+    return { botId, sessionId }
+  }
+  const mine = async (h: Host, sessionId: string, text = 'my own message') => {
+    h.sessions.setBotWorkVisibility(sessionId, 'project')
+    await h.sessions.queue(sessionId, [{ type: 'text', text }], 'port')
+    await h.reached(text)
+    return h.modesFor(text)
+  }
+  const modeNow = async (h: Host, sessionId: string) => (await h.sessions.toolMode(sessionId))?.id
+  const shown = [
+    ['shown in its project', false],
+    ['hidden again', true],
+  ] as const
+
+  for (const [where, hidden] of shown) {
+    for (const idle of [false, true]) {
+      it(`keeps its own level, ${where}, ${idle ? 'idle' : 'working'}`, async () => {
+        const h = await startHost()
+        const { botId, sessionId } = await widened(h, { hidden, idle })
+        await h.say(botId, 'second', 'thread')
+        if (!idle) h.endTurn('first')
+        await h.reached('second')
+        expect(h.modesFor('second')).toEqual(['read-only'])
+        expect(await h.work(botId)).toHaveLength(1)
+        h.endTurn('second')
+        await vi.waitFor(async () => expect(await modeNow(h, sessionId)).toBe(CODEX_FULL))
+        expect(await mine(h, sessionId)).toEqual([CODEX_FULL])
+      })
+    }
+
+    it(`keeps its own level when a paired computer sends it, ${where}`, async () => {
+      const h = await startHost()
+      const { botId, sessionId } = await widened(h, { hidden })
+      const bot = { id: botId, name: 'Ops', level: 'read' as const }
+      const from = { sessionId: '', title: 'Ops', report: false as const, outside: true as const }
+      await h.sessions.sendFromTool(sessionId, 'second', { ...from, bot }, false)
+      h.endTurn('first')
+      await h.reached('second')
+      expect(h.modesFor('second')).toEqual(['read-only'])
+    })
+  }
+
+  it('never joins the turn of the owner', async () => {
+    const h = await startHost('codex', true)
+    const { botId, sessionId } = await widened(h, { idle: true })
+    expect(await mine(h, sessionId)).toEqual([CODEX_FULL])
+    await h.say(botId, 'second', 'thread')
+    const { live } = h.sessions as unknown as { live: Map<string, { thread: LiveThread }> }
+    live.get(sessionId)!.thread.session.waitingBackground = true
+    await h.say(botId, 'third', 'thread')
+    await (
+      h.sessions as unknown as { drainWaitingQueue(live: unknown): Promise<void> }
+    ).drainWaitingQueue(live.get(sessionId))
+    expect(h.modesFor('second')).toEqual([])
+    h.endTurn('my own message')
+    await h.reached('second')
+    h.endTurn('second')
+    await h.reached('third')
+    expect([h.modesFor('second'), h.modesFor('third')]).toEqual([['read-only'], ['read-only']])
+  })
+
+  it('gives the owner their mode back when its turn is stopped', async () => {
+    const h = await startHost()
+    const { botId, sessionId } = await widened(h, { idle: true })
+    await h.say(botId, 'second', 'thread')
+    await h.reached('second')
+    await h.sessions.cancel(sessionId)
+    await vi.waitFor(async () => expect(await modeNow(h, sessionId)).toBe(CODEX_FULL))
+    expect(await mine(h, sessionId)).toEqual([CODEX_FULL])
+  })
+
+  it.each(['goes on', 'was stopped'])(
+    'keeps its level and the mode of the owner over a restart, when its work %s',
+    async (how) => {
+      const before = await startHost()
+      const { botId, sessionId } = await widened(before, { idle: true })
+      await before.say(botId, 'second', 'thread')
+      await before.reached('second')
+      if (how === 'was stopped') {
+        const manager = before.bots as unknown as Resumes
+        const { id } = (await before.work(botId))[0]!
+        manager.requests.get(id)!.status = 'delivered'
+        await manager.persistRequests()
+      }
+      await before.stop()
+      const h = await startHost()
+      if (how === 'goes on') {
+        await vi.waitFor(() => expect(h.turns).toHaveLength(1), { timeout: 8000 })
+        expect(h.turns[0]!.mode).toBe('read-only')
+        h.turns[0]!.end()
+        await vi.waitFor(async () => expect(await modeNow(h, sessionId)).toBe(CODEX_FULL))
+      }
+      expect(await mine(h, sessionId)).toEqual([CODEX_FULL])
+      await h.say(botId, 'third', 'thread')
+      h.endTurn('my own message')
+      await h.reached('third')
+      expect(h.modesFor('third')).toEqual(['read-only'])
+    },
+  )
+
+  it('goes on at its level after a restart, once the owner changed its running turn', async () => {
+    const before = await startHost()
+    const { sessionId } = await widened(before, { hidden: true })
+    await before.stop()
+    const h = await startHost()
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1), { timeout: 8000 })
+    expect(h.turns[0]!.mode).toBe('read-only')
+    h.turns[0]!.end()
+    await vi.waitFor(async () => expect(await modeNow(h, sessionId)).toBe(CODEX_FULL))
+  })
+
+  it('goes on as the owner left it after a restart in their own turn', async () => {
+    const before = await startHost()
+    const { botId, sessionId } = await widened(before, { idle: true })
+    expect(await mine(before, sessionId)).toEqual([CODEX_FULL])
+    const manager = before.bots as unknown as Resumes
+    const { id } = (await before.work(botId))[0]!
+    manager.requests.get(id)!.status = 'running'
+    await manager.persistRequests()
+    await before.stop()
+    const h = await startHost()
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1), { timeout: 8000 })
+    expect(h.turns[0]!.mode).toBe(CODEX_FULL)
+  })
+
+  it('runs in the usual mode of an agent that has none for its level', async () => {
+    const h = await startHost('cursor')
+    const botId = await botOnChannel(h, 'read', { agentId: 'cursor' })
+    await h.say(botId, 'first', 'thread')
+    await h.reached('first')
+    const usual = h.modesFor('first')
+    h.endTurn('first')
+    const sessionId = (await h.work(botId))[0]!.sessionId!
+    await vi.waitFor(() => expect(h.sessions.summary(sessionId).status).toBe('ready'))
+    expect(await h.say(botId, 'second', 'thread')).toEqual({ accepted: true })
+    await h.reached('second')
+    expect(h.modesFor('second')).toEqual(usual)
+    h.endTurn('second')
+    // Full access the owner gave it is never what someone else's message runs with.
+    await vi.waitFor(() => expect(h.sessions.summary(sessionId).status).toBe('ready'))
+    await widen(h, sessionId, 'yolo')
+    expect(await h.say(botId, 'third', 'thread')).toMatchObject({ accepted: false })
+    expect(h.modesFor('third')).toEqual([])
+  })
+
+  it('stays in a narrower mode the owner chose', async () => {
+    const h = await startHost()
+    const botId = await botOnChannel(h, 'full')
+    await h.say(botId, 'first', 'thread')
+    await h.reached('first')
+    const sessionId = (await h.work(botId))[0]!.sessionId!
+    await widen(h, sessionId, 'read-only')
+    await h.say(botId, 'second', 'thread')
+    h.endTurn('first')
+    await h.reached('second')
+    expect(h.modesFor('second')).toEqual(['read-only'])
+  })
+})
+
+describe('lowering work that goes on in its session', { timeout: 30_000 }, () => {
+  interface Held {
+    routineScope: { level: string } | null
+    record: { botModeChosen?: true }
+  }
+  async function working(h: Host, mode?: string) {
+    const botId = await botOnChannel(h, 'full')
+    await h.say(botId, 'first', 'thread')
+    await h.reached('first')
+    const sessionId = (await h.work(botId))[0]!.sessionId!
+    h.endTurn('first')
+    await vi.waitFor(() => expect(h.sessions.summary(sessionId).status).toBe('ready'))
+    if (mode) await widen(h, sessionId, mode)
+    const { live } = h.sessions as unknown as { live: Map<string, Held> }
+    return { sessionId, held: live.get(sessionId)! }
+  }
+  const modeOf = async (h: Host, id: string) => (await h.sessions.toolMode(id))?.id
+
+  it('keeps a narrower mode the owner chose, which still asks them', async () => {
+    const h = await startHost()
+    const { sessionId, held } = await working(h, 'read-only')
+    expect(await h.sessions.lowerBotWork(sessionId, 'commands')).toBe(true)
+    expect(await modeOf(h, sessionId)).toBe('read-only')
+    expect(held.routineScope).toBeNull()
+    expect(held.record.botModeChosen).toBe(true)
+    await h.sessions.queue(sessionId, [{ type: 'text', text: 'more' }], 'port')
+    await h.reached('more')
+    ask(h, 'more')
+    await vi.waitFor(() => expect(h.sessions.summary(sessionId).status).toBe('awaiting_permission'))
+  })
+
+  it('lowers a wider mode the owner chose', async () => {
+    const h = await startHost()
+    const { sessionId, held } = await working(h, 'agent')
+    expect(await h.sessions.lowerBotWork(sessionId, 'read')).toBe(true)
+    expect(await modeOf(h, sessionId)).toBe('read-only')
+    expect(held.routineScope).toMatchObject({ level: 'read' })
+    expect(held.record.botModeChosen).toBeUndefined()
+  })
+
+  it('keeps a scope that is narrower already', async () => {
+    const h = await startHost()
+    const { sessionId, held } = await working(h)
+    await h.sessions.lowerBotWork(sessionId, 'read')
+    expect(await h.sessions.lowerBotWork(sessionId, 'commands')).toBe(true)
+    expect(held.routineScope).toMatchObject({ level: 'read' })
+  })
+})
+
 describe('channel work waiting for its turn', { timeout: 30_000 }, () => {
   /** Work of a channel at Full access behind the owner's other work. */
   async function waiting(h: Host, grants: BotGrant[]) {
@@ -1439,9 +1670,13 @@ describe('a message to a computer whose Kettu is too old for it', { timeout: 30_
   const CHANNEL_SOURCE = { kind: 'channel', channelKey: CHANNEL, threadId: 'topic-1' } as Source
 
   /** Work that runs on that computer. */
-  async function onFar(source: Source, replyMode?: 'kettu_only' | 'review_first') {
-    const h = await startHost()
-    const botId = await botOnChannel(h, 'full', { grants: [grant('full', 'far')] })
+  async function onFar(
+    source: Source,
+    replyMode?: 'kettu_only' | 'review_first',
+    agentId: AgentId = 'codex',
+  ) {
+    const h = await startHost(agentId)
+    const botId = await botOnChannel(h, 'full', { grants: [grant('full', 'far')], agentId })
     if (replyMode) await h.bots.bindChannel(botId, CHANNEL, { replyMode })
     const work = await h.bots.dispatch({
       botId,
@@ -1468,12 +1703,18 @@ describe('a message to a computer whose Kettu is too old for it', { timeout: 30_
   it.each([undefined, 'kettu_only', 'review_first'] as const)(
     'is answered in the thread it came from, with replies %s',
     async (replyMode) => {
-      const { h, botId } = await onFar(CHANNEL_SOURCE, replyMode)
+      // An agent with a mode for the Bot's chat, which opens to hold the notice.
+      const { h, botId } = await onFar(CHANNEL_SOURCE, replyMode, 'opencode')
       expect(await h.say(botId, 'second', 'thread')).toEqual({
         accepted: false,
-        reply: expect.stringContaining(OUTDATED),
-        reason: OUTDATED,
+        reply: TOLD_OUTDATED,
+        reason: 'host_outdated',
       })
+      await vi.waitFor(() =>
+        expect(h.notices).toEqual([expect.objectContaining({ description: OUTDATED })]),
+      )
+      const { mainSessionId } = (await h.bots.get(botId))!
+      expect(h.notices[0]!.sessionId).toBe(mainSessionId)
       expect(sent(h)).toHaveLength(1)
       expect(h.far.dispatched).toBe(1)
     },
@@ -1501,11 +1742,13 @@ describe('a message to a computer whose Kettu is too old for it', { timeout: 30_
     }
     h.far.outdated = true
     const answer = await h.call(webhookId, { step: 'two', ...key }, headers)
-    expect(answer).toEqual({ status: 'rejected', reason: OUTDATED })
+    expect(answer).toEqual({ status: 'rejected', reason: TOLD_OUTDATED })
+    expect(webhookAckFrame('wh_1', answer)).not.toMatch(PRIVATE)
     await vi.waitFor(async () =>
       expect((await h.calls(botId))[0]).toMatchObject({
         status: 'rejected',
         cause: 'host_outdated',
+        reason: OUTDATED,
       }),
     )
     expect(sent(h)).toHaveLength(1)
@@ -1547,6 +1790,81 @@ describe('a message to a computer whose Kettu is too old for it', { timeout: 30_
       ])
       expect(sent(h)).toHaveLength(1)
       expect(h.far.dispatched).toBe(1)
+    })
+  })
+
+  /** Every answer that leaves for a channel. */
+  const leaving = (h: Host) => {
+    const { channels } = h.bots as unknown as {
+      channels: { sendReply(target: object, reply: object): Promise<boolean> }
+    }
+    return vi.spyOn(channels, 'sendReply').mockResolvedValue(true)
+  }
+
+  it.each([
+    ['auto', 1],
+    ['kettu_only', 0],
+    ['review_first', 0],
+  ] as const)('names no computer to a channel whose work fails, %s', async (mode, count) => {
+    const source = { ...CHANNEL_SOURCE, chatId: 'room-1' } as Source
+    const { h, botId, manager, request } = await onFar(source, mode === 'auto' ? undefined : mode)
+    const replies = leaving(h)
+    await manager.resumeReleased(await h.bots.get(botId), request)
+    expect((await h.work(botId))[0]).toMatchObject({ status: 'failed', error: OUTDATED })
+    await vi.waitFor(() => expect(replies).toHaveBeenCalledTimes(count))
+    for (const [, reply] of replies.mock.calls) {
+      expect(reply).toMatchObject({ body: TOLD_OUTDATED, status: 'failed' })
+      expect(JSON.stringify(reply)).not.toMatch(PRIVATE)
+    }
+  })
+
+  /** A webhook with a callback address whose work runs on that computer. */
+  async function hooked(h: Host) {
+    const callbackUrl = 'https://ci.example.test/done'
+    const project = { hostId: 'far', path: '/srv/api', name: 'api' }
+    const grants = [grant('full', 'far')]
+    return botWithHook(h, { project, callbackUrl }, { grants })
+  }
+
+  it('names no computer at the callback address when the work fails', async () => {
+    const h = await startHost()
+    const { botId, webhookId } = await hooked(h)
+    await h.call(webhookId, { step: 'one' })
+    h.far.outdated = true
+    const manager = h.bots as unknown as Resumes
+    const { id } = (await h.work(botId))[0]!
+    await manager.resumeReleased(await h.bots.get(botId), manager.requests.get(id)!)
+    await vi.waitFor(() => expect(h.posts).toHaveLength(1))
+    expect(h.posts[0]).toMatchObject({ status: 'failed', error: TOLD_OUTDATED })
+    expect(JSON.stringify(h.posts)).not.toMatch(PRIVATE)
+    expect((await h.work(botId))[0]!.error).toBe(OUTDATED)
+  })
+
+  it('names no computer at the callback address of a call that waited', async () => {
+    const h = await startHost()
+    const { botId, webhookId } = await hooked(h)
+    await h.call(webhookId, { step: 'one', sessionKey: 'k1' })
+    expect(await h.call(webhookId, { step: 'two', sessionKey: 'k1' })).toEqual({
+      status: 'accepted',
+    })
+    await h.stop()
+    const after = await startHost()
+    after.far.outdated = true
+    after.far.idle = true
+    const manager = after.bots as unknown as Resumes
+    const { id } = (await after.work(botId))[0]!
+    const request = manager.requests.get(id)!
+    request.status = 'delivered'
+    request.endedAt = Date.now()
+    ;(
+      after.bots as unknown as { webhookSessions: { wake(request: BotRequest): void } }
+    ).webhookSessions.wake(request)
+    await vi.waitFor(() => expect(after.posts.some((post) => post.status === 'failed')).toBe(true))
+    expect(after.posts.find((post) => post.status === 'failed')!.error).toBe(TOLD_OUTDATED)
+    expect(JSON.stringify(after.posts)).not.toMatch(PRIVATE)
+    expect((await after.calls(botId))[0]).toMatchObject({
+      cause: 'host_outdated',
+      reason: OUTDATED,
     })
   })
 })

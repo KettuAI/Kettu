@@ -595,8 +595,11 @@ export interface SessionManagerDeps {
   botChatLevel?(botId: string, sessionId: string): BotGrantLevel | null
   /** 返回 Bot 对话的入口权限上限，用于群聊对话原生模式切换的安全校验。 */
   botChatCeiling?(botId: string, sessionId: string): BotGrantLevel
-  /** How far a Bot's local work from a channel may go now; null for the user's own and webhooks'. */
-  botWorkCeiling?(sessionId: string): BotGrantLevel | null
+  /**
+   * How far a Bot's local work from a channel may go now, and with `webhooks` also a webhook's;
+   * null for the user's own.
+   */
+  botWorkCeiling?(sessionId: string, options?: { webhooks?: boolean }): BotGrantLevel | null
   /** The name the chat strip gives one of a Bot's chats; null for a work session. */
   botChatName?(
     botId: string,

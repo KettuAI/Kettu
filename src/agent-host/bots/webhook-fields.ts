@@ -76,8 +76,10 @@ export interface RoutedWebhookCall {
   requestId?: string
   /** Why the call was turned down, kept in the list in place of the answer's text. */
   cause?: BotWebhookCause
-  /** The text of a cause whose answer carries none. */
+  /** The text of a cause whose answer carries none, as the callback address gets it. */
   reason?: string
+  /** What only the list in Kettu says of the cause. */
+  detail?: string
 }
 
 /** A webhook entry's fields with `input` applied over `current`, checked. */

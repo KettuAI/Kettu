@@ -337,6 +337,9 @@
       "title": "Reports from started sessions are paused",
       "description": "{{count}} reports woke this session since your last message. Send a message to let them through again."
     },
+    "channelMessageNotSent": {
+      "title": "A message from a channel was not delivered"
+    },
     "botReportsPaused": {
       "title": "Automatic work reports are paused",
       "description": "{{count}} consecutive work reports woke this Bot since your last message. Send a message to resume automatic reports."
@@ -2799,6 +2802,9 @@
         "paused": "{{name}} is paused.",
         "privateOnly": "{{name}} only takes private chats.",
         "unreachable": "Could not reach {{name}} right now. Look in Kettu.",
+        "hostOutdated": "Kettu on the other computer is too old, so the message was not delivered.",
+        "hostOffline": "The other computer is offline.",
+        "grantGone": "This work may no longer go on where it was.",
         "waitingOwner": "Waiting for my owner to decide in Kettu.",
         "more": "This is cut short; the rest is in Kettu.",
         "failed": "This did not finish. Look in Kettu.",

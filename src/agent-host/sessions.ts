@@ -8225,8 +8225,8 @@ export class SessionManager {
     if (level !== 'full') live.routineScope = scopeOfLevel(level)
   }
 
-  private promptFrom(content: UserContent[], from: FromSession): QueuedPrompt {
-    return { id: randomUUID(), content, at: this.now(), from }
+  private promptFrom(content: UserContent[], from: FromSession, kettu?: true): QueuedPrompt {
+    return { id: randomUUID(), content, at: this.now(), from, ...(kettu ? { kettu } : {}) }
   }
 
   /**
@@ -27453,6 +27453,7 @@ export class SessionManager {
         heldLive.promptSubmitHolds += 1
       }
       if (canSend(live.thread.session.status)) await this.botLevels.capChat(sessionId)
+      if (!from && !kettu && live.record.botTurnRestore) await this.restoreBotMode(live)
       if (live.applyingPendingSwitch) {
         await live.applyingPendingSwitch.catch(() => {})
       }
@@ -27481,7 +27482,8 @@ export class SessionManager {
           ? live.pendingInterSession.length === 0 && !this.hasRunnableUserQueue(live)
           : queue.length === 0 || queuePaused)
       ) {
-        if (from && this.startCallAtItsLevel(live, this.promptFrom(content, from), true)) {
+        const call = from && this.promptFrom(content, from, kettu)
+        if (call && this.startCallAtItsLevel(live, call, true)) {
           return { itemId: null }
         }
         // At once: another prompt waiting on the same revive must see this turn running.
@@ -28121,7 +28123,8 @@ export class SessionManager {
       live.turn.promptDispatched === false ||
       live.turn.autoCompact !== undefined ||
       this.hasActiveCompaction(live) ||
-      this.hasUnsteerableBlockingWait(live)
+      this.hasUnsteerableBlockingWait(live) ||
+      this.botLevels.isCallHeldLower(live, item.from)
     ) {
       const { queue } = live.thread.session
       this.update(live, { queue: [item, ...queue.filter((i) => i.id !== itemId)] })
@@ -28413,6 +28416,7 @@ export class SessionManager {
     if (live.applyingPendingSwitch) {
       await live.applyingPendingSwitch.catch(() => {})
     }
+    if (live.record.botTurnRestore) await this.restoreBotMode(live)
     this.update(live, { queuePaused: false })
     this.drainNextAfterTurn(live)
     if (
@@ -42969,7 +42973,7 @@ export class SessionManager {
       // Something else took the session first; the message waits for its next idle moment.
       this.enqueueInterSession(live, item, true)
       if (!ok) {
-        this.restoreBotMode(live)
+        void this.restoreBotMode(live)
         // The user's own queue is not held up by a Bot's message that could not start.
         if (canSend(live.thread.session.status)) this.drainQueue(live)
       }
@@ -43008,13 +43012,16 @@ export class SessionManager {
     // After the caller marks the session idle; a closing session keeps it for its next turn's end.
     if (live.record.botTurnRestore && !live.closing && !live.removing) {
       queueMicrotask(() => {
-        if (this.live.get(live.id) === live && !live.closing) this.restoreBotMode(live)
+        if (this.live.get(live.id) === live && !live.closing) void this.restoreBotMode(live)
       })
     }
   }
 
-  /** Puts back the user's mode a Bot's turn lowered, unless the user changed it since. */
-  private restoreBotMode(live: Live): void {
+  /**
+   * Puts back the user's mode a Bot's turn lowered, unless the user changed it since: at that
+   * turn's end, or before the user's next prompt when a restart cut the turn off.
+   */
+  private async restoreBotMode(live: Live): Promise<void> {
     const restore = live.record.botTurnRestore
     // Another Bot turn is being set up or runs: its own end puts the mode back.
     if (!restore || live.botTurn || live.deliveringInterSession) return
@@ -43028,7 +43035,9 @@ export class SessionManager {
       forget()
       return
     }
-    void this.setConfigOptionInternal(live.id, restore.optionId, restore.value, { remember: false })
+    await this.setConfigOptionInternal(live.id, restore.optionId, restore.value, {
+      remember: false,
+    })
       .then(forget)
       .catch((error: unknown) => {
         // Kept for the next turn's end; until then the session stays in the narrower mode.

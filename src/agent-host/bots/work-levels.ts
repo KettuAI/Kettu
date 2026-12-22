@@ -131,11 +131,15 @@ export class WorkLevels {
     return { now: inside, granted: inherited !== null }
   }
 
-  /** How far local work from a channel may go now; null for the user's own work and a webhook's. */
-  ceilingOf(sessionId: string): BotGrantLevel | null {
+  /**
+   * How far local work from a channel may go now, and with `webhooks` also a webhook's; null for
+   * the user's own work.
+   */
+  ceilingOf(sessionId: string, options?: { webhooks?: boolean }): BotGrantLevel | null {
     const request = this.host.findLatestRequestForSession(null, sessionId)
     const bot = request && this.host.bots.get(request.botId)
-    if (!request || !bot || request.source.kind === 'webhook') return null
+    if (!request || !bot) return null
+    if (request.source.kind === 'webhook' && !options?.webhooks) return null
     if (!this.host.isRequestFromOutside(request)) return null
     const { now, granted } = this.leveledNow(bot, request)
     return granted ? effectiveBotRequestLevel(now) : 'read'
@@ -160,7 +164,9 @@ export class WorkLevels {
         targets,
         this.host.requestTemporaryGrants(current, request),
       )
-      if (!verdict.ok) throw new HostError('forbidden', verdict.reason)
+      if (!verdict.ok) {
+        throw new HostError('forbidden', verdict.reason, { reason: 'grant_gone' })
+      }
     }
     const level = effectiveBotRequestLevel(now)
     if (grantLevelRank(level) >= grantLevelRank(effectiveBotRequestLevel(request))) return
