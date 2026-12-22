@@ -1,6 +1,7 @@
 // What a plugin's script may call on the agent host, and the one check every call goes through.
 
 import { networkDomain } from '@shared/plugins'
+import type { PluginActivityFact } from './activity'
 
 /**
  * The permission a call needs: null for none, `network` for any `network:<domain>` permission
@@ -14,6 +15,8 @@ export interface PluginCallContext {
   permissions: readonly string[]
   /** Whether the installed plugin declares `syncBackend`. */
   syncBackend?: boolean
+  /** Keeps what the call reached, for the plugin's page. */
+  record?(fact: PluginActivityFact): void
 }
 
 export interface PluginApiCall {
@@ -29,7 +32,9 @@ export function missingPermission(
 ): string | null {
   if (permission === null) return null
   if (permission === 'network') {
-    return granted.some((item) => item === 'network.custom' || networkDomain(item) !== null)
+    return granted.some(
+      (item) => item === 'network.custom' || item === 'network:*' || networkDomain(item) !== null,
+    )
       ? null
       : 'network:<domain>'
   }
@@ -42,4 +47,16 @@ export function grantedDomains(granted: readonly string[]): string[] {
     const domain = networkDomain(item)
     return domain === null ? [] : [domain]
   })
+}
+
+/**
+ * The calls of one part of Kettu, with what it must clean up. A part lives in a module of its own
+ * under `domains/`, and `host/plugin-domains.ts` lists them all.
+ */
+export interface PluginDomain {
+  calls: Readonly<Record<string, PluginApiCall>>
+  /** The plugin's script is no longer loaded: what it opened, started or listens on ends here. */
+  stopped?(pluginId: string): void
+  /** The host is going away. */
+  dispose?(): void
 }

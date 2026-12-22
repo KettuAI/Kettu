@@ -337,6 +337,9 @@
       "title": "Reports from started sessions are paused",
       "description": "{{count}} reports woke this session since your last message. Send a message to let them through again."
     },
+    "channelMessageNotSent": {
+      "title": "A message from a channel was not delivered"
+    },
     "botReportsPaused": {
       "title": "Automatic work reports are paused",
       "description": "{{count}} consecutive work reports woke this Bot since your last message. Send a message to resume automatic reports."
@@ -2146,6 +2149,8 @@
       "timeoutDirect": "Timed out reaching {{host}} directly (no proxy active). Enable your system proxy or configure one in Settings › Advanced.",
       "timeoutProxy": "Timed out reaching {{host}} via proxy {{proxy}}. Check that the proxy is running or update Settings › Advanced.",
       "proxyFailed": "Proxy {{proxy}} could not reach {{host}} ({{detail}}). Check that the proxy is running or update Settings › Advanced.",
+      "tooManySockets_one": "This plugin already has {{count}} connection open, the most it may have. Turn it off and on again; if this comes back, tell its author.",
+      "tooManySockets_other": "This plugin already has {{count}} connections open, the most it may have. Turn it off and on again; if this comes back, tell its author.",
       "unreachable": "Could not reach {{host}} ({{detail}}). Check your network or configure a proxy in Settings › Advanced."
     },
     "updateChanged": "The update asks for more than it did when it was shown. Look at what it adds again.",
@@ -2799,12 +2804,18 @@
         "paused": "{{name}} is paused.",
         "privateOnly": "{{name}} only takes private chats.",
         "unreachable": "Could not reach {{name}} right now. Look in Kettu.",
+        "hostOutdated": "Kettu on the other computer is too old, so the message was not delivered.",
+        "hostOffline": "The other computer is offline.",
+        "grantGone": "This work may no longer go on where it was.",
         "waitingOwner": "Waiting for my owner to decide in Kettu.",
         "more": "This is cut short; the rest is in Kettu.",
         "failed": "This did not finish. Look in Kettu.",
         "done": "Done.",
         "notSent": "Could not send it to the chat.",
         "answered": "This reply was already answered.",
+        "filesUnsent_one": "{{count}} file could not be sent.",
+        "filesUnsent_other": "{{count}} files could not be sent.",
+        "filesChanged": "Gone or changed since: {{names}}. Send again to send the reply without them.",
         "waitingTitle": "Reply waiting for you to send · {{chat}}",
         "statusTitle": "{{name}}’s status",
         "stopped": "{{name}} stopped what this chat was doing.",

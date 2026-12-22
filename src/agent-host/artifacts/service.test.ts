@@ -101,6 +101,7 @@ describe('the servers a session attaches with', () => {
       'get_session',
       'rename_session',
       'archive_session',
+      'attach_reply_files',
       'archive_completed_subsessions',
       'unarchive_session',
       'mark_session_read',

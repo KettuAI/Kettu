@@ -911,3 +911,45 @@
     opacity: 0.7;
   }
 }
+
+/* A round of questions in one card: each question over its own answers. */
+.ks-question-round {
+  display: grid;
+  gap: calc(16px * var(--spacing-scale));
+}
+.ks-question-round__item {
+  min-width: 0;
+}
+.ks-question-round__head {
+  display: grid;
+  gap: calc(2px * var(--spacing-scale));
+}
+.ks-question-round__question {
+  font-weight: var(--weight-medium);
+  color: var(--ui-xcc-strong);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ks-question-round__hint {
+  font-size: var(--text-small);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--ui-xcc-muted);
+}
+.ks-question-round .ui-xcc__row {
+  --ui-xcc-color: var(--ui-xcc-c1);
+}
+.ks-thread .ks-question .ks-question-round__item[data-several] .ui-xcc__badge {
+  border-radius: calc(var(--radius) * 5 / 6);
+}
+.ks-question-round__recommended {
+  display: inline-block;
+  margin-inline-start: calc(8px * var(--spacing-scale));
+  padding: 0 6px;
+  border-radius: calc(var(--radius) * 5 / 6);
+  background: color-mix(in srgb, var(--success) 10%, transparent);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--success);
+  white-space: nowrap;
+}

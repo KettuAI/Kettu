@@ -244,6 +244,7 @@ import { probeFullDiskAccess } from './file-access/probe'
 import { consumeFileAccessReopen, saveFileAccessReopen } from './file-access/reopen'
 import { FileAccessTools } from './file-access/service'
 import { SshTools } from './ssh/tools'
+import { SshSignIns } from './ssh/sign-in'
 import { probeSshDraft } from './ssh/draft-probe'
 import { listLocalSshKeyFiles, listSshAgentKeys } from './ssh/local-keys'
 import type { SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
@@ -410,9 +411,13 @@ import { InstalledScripts } from './plugin-runtime/installed'
 import { PluginRefs } from './plugin-runtime/refs'
 import { PluginViews } from './plugin-runtime/views'
 import { PluginFiles } from './plugin-runtime/files'
+import { OutboundFiles } from './plugin-runtime/outbound-files'
 import { PluginProjectAddService } from './plugin-runtime/projects-api'
 import { agentLimitWindows } from './plugin-runtime/usage-api'
-import { createPluginApi, type ColorMode, type PLUGIN_EVENTS } from './plugin-runtime/functions'
+import { createPluginApi, type ColorMode } from './plugin-runtime/functions'
+import type { PLUGIN_EVENTS } from '@shared/plugin-events'
+import { PluginActivity } from './plugin-runtime/activity'
+import { createPluginDomains, type PluginHostParts } from './host/plugin-domains'
 import {
   createBinaryHttpsTransport,
   createCustomBinaryTransport,
@@ -427,6 +432,7 @@ import { PluginQuotaSourceDispatcher } from './plugin-runtime/quota-source'
 import { ExternalQuotaRegistry } from './external-quotas'
 import { PluginSyncBackendDispatcher } from './plugin-runtime/sync-backend'
 import { AgentHostSyncBridge } from './sync-bridge'
+import { watchSyncedChanges } from './sync-changes'
 import { PluginTools } from './plugin-runtime/tools'
 import { PluginWebSockets } from './plugin-runtime/ws'
 import { WebPreviewService } from './web-preview'
@@ -537,8 +543,10 @@ import {
   type ProtocolBridgeAnswer,
 } from './bridge'
 import type { SessionProviderLaunchSpec } from './providers/adapters'
+import { ProviderAutoBind } from './providers/auto-bind'
 import { AgentProviderManager } from './providers/manager'
 import { migrateLegacyAgentApiKeys, type LegacyApiKeyAgent } from './providers/migration'
+import { ProviderModelWatch } from './providers/model-watch'
 import { createHostProviderLibraryPort } from './providers/port'
 import { stopLeftoverGateways } from './providers/hermes-gateway'
 import { privateRunsFolder, sweepPrivateRuns } from './providers/private-run'
@@ -999,6 +1007,7 @@ export class AgentHost {
   private readonly fileAccessTools: FileAccessTools
   /** Managed SSH Servers tool group, pool, and lease manager. */
   private readonly sshTools: SshTools
+  private readonly sshSignIns: SshSignIns
   /** 本机静态模型服务商库（不含自建运行时网关）。 */
   readonly providers: ProviderLibraryService
   private readonly providerLibrary: ProviderLibrary
@@ -1007,6 +1016,8 @@ export class AgentHost {
   private agentProvidersData: AgentProvidersFile = { version: 1, legacyMigrated: false, agents: {} }
   /** 协调智能体服务商绑定、加密终端直写、只读发现与 OpenCode 进程级配置注入。 */
   readonly agentProviders: AgentProviderManager
+  private readonly providerAutoBind: ProviderAutoBind
+  private readonly providerModelWatch: ProviderModelWatch
   readonly protocolBridge: ProtocolBridgeSupervisor
   private sshVault: SshVaultSnapshot = {
     enabled: false,
@@ -1041,6 +1052,8 @@ export class AgentHost {
   private readonly pluginCustomBinaryTransport: BinaryHttpTransport
   /** What plugins downloaded with `network.download`, until they hand it to Kettu. */
   private readonly pluginFiles = new PluginFiles()
+  /** The files of the messages plugins are sending now, which `network.upload` reads. */
+  private readonly outboundFiles = new OutboundFiles()
   /** User-confirmed project additions requested by plugins via `projects.add`. */
   private readonly pluginProjectAdds = new PluginProjectAddService({
     platform: () => this.options.platform,
@@ -1060,8 +1073,12 @@ export class AgentHost {
   private readonly webPreviews: WebPreviewService
   /** Host-managed WebSockets opened by plugins via `network.ws.*`. */
   private readonly pluginWebSockets: PluginWebSockets
+  /** What each plugin did, as its calls report it. */
+  private readonly pluginActivity = new PluginActivity()
+  /** The parts of Kettu plugins may use, each with what it cleans up when a plugin stops. */
+  private readonly pluginDomains = createPluginDomains(() => this.pluginParts())
   /** The plugin host, which runs the scripts of the installed plugins that are on. */
-  private readonly pluginHost = new PluginHostClient({
+  private readonly pluginHost: PluginHostClient = new PluginHostClient({
     want: (run) => this.options.send({ type: 'host:plugin-host', run }),
     functions: createPluginApi({
       locale: () => this.settings.locale,
@@ -1103,6 +1120,7 @@ export class AgentHost {
       customTransport: (request) => this.pluginCustomTransport(request),
       isSyncBackend: (pluginId) => this.plugins.syncBackendOf(pluginId) !== null,
       files: this.pluginFiles,
+      outboundFiles: this.outboundFiles,
       binaryTransport: (request) => this.pluginBinaryTransport(request),
       customBinaryTransport: (request) => this.pluginCustomBinaryTransport(request),
       ws: new Proxy({} as PluginWebSockets, {
@@ -1148,7 +1166,9 @@ export class AgentHost {
         onInvalidate: (pluginId) => this.externalQuotas.invalidatePlugin(pluginId),
       },
       projects: this.pluginProjectAdds,
+      domains: this.pluginDomains.calls,
     }),
+    activity: { record: (pluginId, fact) => this.pluginActivity.record(pluginId, fact) },
     onStatus: (statuses, dropped = []) => {
       const active = new Set<string>()
       for (const st of statuses) {
@@ -1158,6 +1178,7 @@ export class AgentHost {
           this.pluginWebSockets.closeAll(st.id)
           this.pluginFiles.clear(st.id)
           this.pluginProjectAdds.pluginStopped(st.id)
+          this.pluginDomains.stopped(st.id)
         }
       }
       for (const id of dropped) {
@@ -1165,6 +1186,7 @@ export class AgentHost {
         this.pluginWebSockets.closeAll(id)
         this.pluginFiles.clear(id)
         this.pluginProjectAdds.pluginStopped(id)
+        this.pluginDomains.stopped(id)
       }
       // Wait for an in-flight script reload pass to finish before broadcasting so windows never
       // read during the unregister -> register window.
@@ -1379,17 +1401,10 @@ export class AgentHost {
       log: (level, message) => writeLog(level, 'host', message),
     })
     this.pluginWebSockets = new PluginWebSockets({
-      deliver: (pluginId, event, payload) => {
-        if (this.pluginHost.status().find((p) => p.id === pluginId)?.state !== 'active') return
-        this.pluginHost.deliverEvent(pluginId, event, payload).catch((error: unknown) => {
-          writeLog(
-            'warn',
-            'plugins',
-            `Could not deliver ${event} to ${pluginId}: ${(error as Error).message}`,
-          )
-        })
-      },
+      deliver: (pluginId, event, payload) => this.tellPlugin(pluginId, event, payload),
       customOrigins: (pluginId) => this.pluginNetworkOrigins(pluginId),
+      connections: (pluginId) => this.bots.channels.runningConnectionCount(pluginId),
+      refusalChanged: () => this.hub.broadcast({ type: 'plugins.changed' }),
       env: () => this.env.agentEnv(),
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       platform,
@@ -1638,14 +1653,32 @@ export class AgentHost {
           log('warn', `Could not tell a session about its SSH card: ${(error as Error).message}`)
         }),
       outcomeSettled: (sessionId) => this.sessions.sshOutcomeSettled(sessionId),
+      signIn: (sessionId) => this.sshSignIns.forSession(sessionId),
       systemTransport: { dataPath: options.userDataPath },
+    })
+    this.sshSignIns = new SshSignIns({
+      send: (portIds, event) => this.hub.send(portIds, event),
+      attended: (sessionId) => this.sessions.turnOrigin(sessionId) === 'owner',
+      ports: (sessionId) => {
+        // Windows of this computer, and the desktop app of paired ones; a phone shows no dialog.
+        const able = this.hub.interactivePorts().filter((id) => {
+          const device = this.hub.deviceOf(id)
+          return this.hub.isUserPort(id) && (device === null || device.browser === true)
+        })
+        const showing = new Set(this.sessions.showing(sessionId))
+        return {
+          first: able.filter((id) => showing.has(id)),
+          others: able.filter((id) => !showing.has(id)),
+        }
+      },
     })
     this.routineTools = new RoutineTools({
       list: () => this.routines.list(),
-      create: (draft) => this.routines.create(draft),
-      update: (routineId, changes) => this.routines.update(routineId, changes),
+      create: (draft, by) => this.routines.create(draft, by),
+      update: (routineId, changes, by) => this.routines.update(routineId, changes, by),
       delete: (routineId) => this.routines.delete(routineId),
-      runNow: (routineId) => this.routines.runNow(routineId),
+      runNow: (routineId, by) => this.routines.runNow(routineId, by),
+      cameThroughChannel: (sessionId) => this.sessions.cameThroughChannel(sessionId),
       agents: () => this.agents.statuses(),
       agentOptions: (agentId) => this.toolAgentOptions(agentId),
       hasRawOptions: (agentId) => this.agentOptions.withConfig(agentId) !== null,
@@ -1887,6 +1920,8 @@ export class AgentHost {
         this.bots.canSendProactiveChannelMessage(sessionId),
       listBotChannelTargets: (botId) => this.bots.listPairedChannelTargets(botId),
       sendBotChannelMessage: (params) => this.bots.sendProactiveChannelMessage(params),
+      answersChannel: (sessionId) => this.bots.answersChannel(sessionId),
+      attachReplyFiles: (sessionId, paths) => this.bots.attachReplyFiles(sessionId, paths),
       createProposer: (sessionId, grants) =>
         this.bots.enrichCreateProposal({
           sessionId,
@@ -1977,7 +2012,10 @@ export class AgentHost {
       this.agents?.refreshProviderStates()
       this.externalQuotas?.reconcileSources()
       this.hub.broadcast({ type: 'providers.changed' })
+      void this.providerAutoBind?.reconcile()
     })
+    this.providerLibrary.onModelsChecked(() => this.hub.broadcast({ type: 'providers.changed' }))
+    this.providerModelWatch = new ProviderModelWatch(this.providerLibrary)
     this.star = new GitHubStar({
       file: gitHubStarFile(options.userDataPath, log),
       git: () => this.git,
@@ -2425,6 +2463,7 @@ export class AgentHost {
       count: (id, version, reason) => void this.marketCommunity.count(id, version, reason),
       scriptState: (pluginId) =>
         this.pluginHost.status().find((plugin) => plugin.id === pluginId)?.state ?? 'idle',
+      heldBack: (pluginId) => this.pluginWebSockets.refusal(pluginId),
       secretsSet: (pluginId) => Object.keys(this.pluginSecrets[pluginId] ?? {}),
       removed: (pluginId, options) => this.pluginRemoved(pluginId, options?.keepSecrets === true),
       purged: (pluginId) => {
@@ -2836,8 +2875,7 @@ export class AgentHost {
         agentLabel: (agentId) => this.agents.name(agentId),
         agents: () => this.agents.statuses(),
         planLimits: (agentId) => agentLimitWindows(this.agents.cachedUsageLimits(agentId)),
-        cameThroughChannel: (sessionId) =>
-          this.sessions.cameThroughChannel(sessionId, (id) => this.sessionStart(id)),
+        cameThroughChannel: (sessionId) => this.sessions.cameThroughChannel(sessionId),
         defaultAgent: () => this.settings.defaultAgent,
         roles: () => this.roles.list(),
         role: (ref) => this.roles.get(ref),
@@ -3191,6 +3229,22 @@ export class AgentHost {
       onTerminalConfigChanged: (agentId, cleared) =>
         this.agents.terminalConfigChanged(agentId, cleared).catch(() => {}),
     })
+    this.providerAutoBind = new ProviderAutoBind({
+      agentIds: () => this.agents.ids(),
+      harnessOf: (agentId) => (this.agents.has(agentId) ? harnessOf(agentId) : null),
+      keysLoaded: () => this.providerLibrary.keysLoaded,
+      providers: () => this.providerLibrary.list(),
+      boundTo: (agentId) =>
+        this.agentProviders.getConfig(agentId).bindings.map((binding) => binding.providerId),
+      bind: (agentId, providerIds) => this.agentProviders.bindByDefault(agentId, providerIds),
+      decided: () => this.agentProvidersData.decided ?? null,
+      saveDecided: (decided) => {
+        this.agentProvidersData = { ...this.agentProvidersData, decided }
+        this.agentProvidersStore.save(this.agentProvidersData)
+      },
+      turnedOn: (providerIds) => this.providerLibrary.markTurnedOn(providerIds),
+      log: (message) => this.diagnostics.log('warn', message),
+    })
     const claudeTranscriptCache = createClaudeTranscriptPathCache()
     this.importDiscovery = new SessionImportDiscoveryService({
       platform,
@@ -3223,6 +3277,7 @@ export class AgentHost {
       appVersion: options.appVersion,
       userDataPath: options.userDataPath,
       agents: this.agents,
+      sessionStart: (sessionId) => this.sessionStart(sessionId),
       importDiscovery: this.importDiscovery,
       computerUseEnabled: () => this.settings.computerUse.enabled,
       agentProviders: this.agentProviders,
@@ -3738,6 +3793,7 @@ export class AgentHost {
         this.bots?.mainSessionScope(botId, agentId, sessionId) ?? null,
       botChatLevel: (botId, sessionId) => this.bots?.chatLevel(botId, sessionId) ?? null,
       botChatCeiling: (botId, sessionId) => this.bots?.chatCeiling(botId, sessionId) ?? 'full',
+      botWorkCeiling: (sessionId, options) => this.bots?.workCeiling(sessionId, options) ?? null,
       botChatName: (botId, sessionId) => this.bots?.chatName(botId, sessionId) ?? null,
       botChatAutoTitleEligible: (sessionId, botId) =>
         this.bots?.canAutoTitleChatSession(sessionId, botId) ?? false,
@@ -3768,6 +3824,7 @@ export class AgentHost {
       botMentionTargets: (sessionId, handles) =>
         this.bots?.mentionTargetsForSession(sessionId, handles) ?? Promise.resolve([]),
       sshOutcomeOwed: (sessionId) => this.sshTools.owesOutcome(sessionId),
+      turnStopped: (sessionId) => this.sshTools.turnStopped(sessionId),
       botMainHasActiveWork: (sessionId) =>
         this.bots?.hasActiveWorkForMainSession(sessionId) ?? false,
       botMainServingHandoff: (sessionId) => this.bots?.isMainServingHandoff(sessionId) ?? false,
@@ -4137,6 +4194,8 @@ export class AgentHost {
         chatSessionState: (sessionId, botId) => this.sessions.botChatState(sessionId, botId),
         restoreBotChat: (sessionId) => this.sessions.restoreBotChat(sessionId),
         setBotChatLevel: (sessionId, level) => this.sessions.setBotChatLevel(sessionId, level),
+        capBotChat: (sessionId) => this.sessions.capBotChat(sessionId),
+        lowerBotWork: (sessionId, level) => this.sessions.lowerBotWork(sessionId, level),
         sessionTitle: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.summary(sessionId).title : null,
         renameSession: (sessionId, title) => this.sessions.rename(sessionId, title),
@@ -4172,6 +4231,8 @@ export class AgentHost {
           this.sessions.addBotChannelReplyEntry(sessionId, draft),
         updateChannelReplyEntry: (sessionId, entryId, changes) =>
           this.sessions.updateBotChannelReplyEntry(sessionId, entryId, changes),
+        botChatIdOf: (sessionId) => this.sessions.botChatIdOf(sessionId),
+        folderOf: (sessionId) => this.sessions.folderOf(sessionId),
         archiveSession: (sessionId) => this.sessions.archive(sessionId, true),
         resolveWorkAutoInbox: (sessionIds, options) => {
           this.agentInbox.resolveOpenForSessions(sessionIds, {
@@ -4228,6 +4289,7 @@ export class AgentHost {
         },
         botChatTurns: (botId) => this.sessions.botChatTurns(botId),
         detachSession: (sessionId) => this.sessions.detachSession(sessionId),
+        cameThroughChannel: (sessionId) => this.sessions.cameThroughChannel(sessionId),
         copyBotWorkSession: (sessionId) => this.sessions.copyBotWorkSession(sessionId),
         addBotWorkRequestEntry: (mainSessionId, entry) =>
           this.sessions.addBotWorkRequestEntry(mainSessionId, entry),
@@ -4330,10 +4392,11 @@ export class AgentHost {
           await this.readyPluginHost.activate(pluginId, trigger)
           return this.pluginHost.hook(pluginId, event, payload, 'call')
         },
-        hookReply: async (pluginId, trigger, event, payload) => {
+        hookReply: async (pluginId, trigger, event, payload, deadline = 'call') => {
           await this.readyPluginHost.activate(pluginId, trigger)
-          return this.pluginHost.hookReply(pluginId, event, payload, 'call')
+          return this.pluginHost.hookReply(pluginId, event, payload, deadline)
         },
+        lendFiles: (pluginId, files, use) => this.outboundFiles.lend(pluginId, files, use),
       },
       remote: (call) => this.botRemoteCall(call),
       onRemoteEventsNeeded: (needed) =>
@@ -4787,6 +4850,7 @@ export class AgentHost {
         agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
         projectOf: (sessionId) => this.sessions.sessionProject(sessionId),
         fromOutside: (sessionId) => this.sessions.turnOrigin(sessionId) === 'outside',
+        cameThroughChannel: (sessionId) => this.sessions.cameThroughChannel(sessionId),
         optionsOf: (sessionId, agentId) => this.sessions.workflowOptions(sessionId, agentId),
         tell: (sessionId, text) => this.sessions.sendCardAnswer(sessionId, text),
       },
@@ -4831,6 +4895,7 @@ export class AgentHost {
       handlers: this.handlers(),
       validators: createValidators(platform),
       closed: (portId) => this.portClosed(portId),
+      broadcasted: watchSyncedChanges(() => options.send({ type: 'host:sync-local-changed' })),
       log,
     })
     this.projects.setActivityLookup(() => {
@@ -4915,6 +4980,7 @@ export class AgentHost {
         await this.providerLibrary.move(fromId, toId)
         // The provider and its key are safe now; a reference that fails is logged, not undone.
         const steps: Array<() => Promise<void> | void> = [
+          () => this.providerAutoBind.moved(fromId, toId),
           () => this.agentProviders.handleProviderMoved(fromId, toId),
           () => this.sessions.moveProvider(fromId, toId),
           () => this.agentOptions.moveProvider(fromId, toId),
@@ -4935,7 +5001,7 @@ export class AgentHost {
           }
         }
       },
-      onProviderRemoved: (providerId) => this.agentProviders.handleProviderRemoved(providerId),
+      onProviderRemoved: (providerId) => this.providerRemoved(providerId),
       onCustomSkillsChanged: async () => {
         await this.skillTerminal.sync()
         this.hub.broadcast({ type: 'market.skillTerminalChanged' })
@@ -5089,6 +5155,7 @@ export class AgentHost {
     await host.migrateLegacyApiKeys(remembered).catch((error: unknown) => {
       writeLog('warn', 'providers', `旧版 API Key 迁移失败: ${(error as Error).message}`)
     })
+    await host.providerAutoBind.start()
     host.agents.refreshProviderStates()
     await host.agentProviders.refreshOpenCodeCache(false).catch((error: unknown) => {
       writeLog(
@@ -5169,6 +5236,7 @@ export class AgentHost {
       host.agents.scheduleUpdateChecks()
       host.agents.scheduleRegistryReads()
       host.providerLibrary.scheduleManifestRefresh()
+      host.providerModelWatch.start()
       host.agents.startOpenCodeConfigWatch()
       host.firstStart()
     })
@@ -5177,6 +5245,11 @@ export class AgentHost {
     }
     void worktreesChecked.catch(() => {}).then(() => host.idleArchiver.start())
     return host
+  }
+
+  private async providerRemoved(providerId: string): Promise<void> {
+    this.providerAutoBind.removed(providerId)
+    await this.agentProviders.handleProviderRemoved(providerId)
   }
 
   /** 将曾使用旧版 API Key 表单的 Claude Code / Codex 平滑迁移至统一静态模型服务商库。 */
@@ -5632,6 +5705,7 @@ export class AgentHost {
     this.consents.portClosed(portId)
     this.pluginProjectAdds.portClosed()
     this.deviceBrowser.portClosed(portId)
+    this.sshSignIns.portClosed(portId)
     this.browserTurns.portClosed(portId)
     for (const { sessionId, tabs } of this.browserTabs.clearSource(portId, (id) =>
       this.browserTabSource(id),
@@ -5861,6 +5935,7 @@ export class AgentHost {
       })
     }
     const removed = await this.agents.settingsChanged(previous, next)
+    void this.providerAutoBind.reconcile()
     if (addedChanged || foldersChanged) {
       void this.agentProviders.refreshAddedCodexConfigs().catch(() => {})
     }
@@ -7461,6 +7536,7 @@ export class AgentHost {
     } else {
       this.providerLibrary.setSecretKeys({}, false)
     }
+    void this.providerAutoBind.reconcile()
     void this.agentProviders.refreshOpenCodeCache(true).catch(() => {})
     void this.agentProviders.refreshAddedCodexConfigs().catch(() => {})
     // Left out when there are none.
@@ -8028,6 +8104,52 @@ export class AgentHost {
     }
   }
 
+  /** What the parts of the plugin API reach of the host. */
+  private pluginParts(): PluginHostParts {
+    return {
+      platform: this.options.platform,
+      userDataPath: this.options.userDataPath,
+      settings: this.settings,
+      updateSettings: (next) => this.updateSettings(next),
+      agents: this.agents,
+      artifacts: this.artifacts,
+      artifactService: this.artifactService,
+      bots: this.bots,
+      files: this.files,
+      git: this.git,
+      hostFs: this.hostFs,
+      hub: this.hub,
+      memory: this.memory,
+      pluginHost: this.pluginHost,
+      plugins: this.plugins,
+      projects: this.projects,
+      providers: this.providerLibrary,
+      routines: this.routines,
+      sessions: this.sessions,
+      tasks: this.tasks,
+      usage: this.usage,
+      workflows: this.workflowLibrary,
+      activity: this.pluginActivity,
+      trash: (paths) => this.trash(paths),
+      tell: (pluginId, event, payload) => this.tellPlugin(pluginId, event, payload),
+      send: (message) => this.options.send(message),
+      agentEnv: () => this.env.agentEnv(),
+      log: (level, message) => writeLog(level, 'plugins', message),
+    }
+  }
+
+  /** Delivers an event to a plugin whose script is loaded, and drops it for one that is not. */
+  private tellPlugin(pluginId: string, event: string, payload: unknown): void {
+    if (this.pluginHost.status().find((p) => p.id === pluginId)?.state !== 'active') return
+    this.pluginHost.deliverEvent(pluginId, event, payload).catch((error: unknown) => {
+      writeLog(
+        'warn',
+        'plugins',
+        `Could not deliver ${event} to ${pluginId}: ${(error as Error).message}`,
+      )
+    })
+  }
+
   /** A secret a plugin's script reads; null while it is not set. */
   private pluginSecret(pluginId: string, key: string): string | null {
     if (!this.plugins.declaresSecret(pluginId, key)) {
@@ -8239,10 +8361,10 @@ export class AgentHost {
     const start = this.bots.sessionStart(sessionId)
     const step = this.sessions.sessionTask(sessionId)
     if (!step) return start
-    const starter = this.tasks.startedFrom(step.taskId)
+    const task = this.tasks.startOf(step.taskId)
     // A step whose task is gone no longer tells which session started it.
-    if (starter === undefined) return { ...start, channel: true }
-    return starter === null ? start : { ...start, from: [...start.from, starter] }
+    if (!task) return { ...start, channel: true }
+    return { channel: start.channel || task.channel, from: [...start.from, ...task.from] }
   }
 
   /** `bot-channel-secret-result`: main's or the daemon's answer to a credentials change. */
@@ -10252,10 +10374,12 @@ export class AgentHost {
       this.sshTools.disconnectAll()
       this.externalQuotas.dispose()
       this.providerLibrary.stop()
+      this.providerModelWatch.stop()
       this.agentProviders.dispose()
       this.idleRelease.stop()
       this.plugins.stop()
       this.pluginHost.stop()
+      this.pluginDomains.dispose()
       this.load.stop()
       this.usage.stop()
       this.artifacts.stop()
@@ -12898,7 +13022,7 @@ export class AgentHost {
       'ssh.stopForward': ({ id, sessionId, all }) => ({
         stopped: this.sshTools.stopForwardsFromUi({ id, sessionId, all }),
       }),
-      'ssh.probeServers': async ({ serverIds }) => {
+      'ssh.probeServers': async ({ serverIds, signIn }, ctx) => {
         const snap = this.sshVault
         const targets = serverIds
           .map((id) => snap.servers.find((s) => s.id === id))
@@ -12908,13 +13032,14 @@ export class AgentHost {
           snap.servers,
           snap.credentials,
           this.sshSecrets,
+          signIn ? this.sshSignIns.forPort(ctx.portId) : undefined,
         )
         if (results.length > 0) {
           this.options.send({ type: 'host:ssh-probe-results', results })
         }
         return results
       },
-      'ssh.probeDraft': async (params) => {
+      'ssh.probeDraft': async (params, ctx) => {
         this.sshDraftProbes.get(params.requestId)?.abort()
         const controller = new AbortController()
         this.sshDraftProbes.set(params.requestId, controller)
@@ -12925,6 +13050,7 @@ export class AgentHost {
             credentials: snap.credentials,
             secrets: this.sshSecrets,
             signal: controller.signal,
+            signIn: params.signIn ? this.sshSignIns.forPort(ctx.portId) : undefined,
             dataPath: this.options.userDataPath,
           })
         } finally {
@@ -12937,6 +13063,12 @@ export class AgentHost {
         this.sshDraftProbes.get(requestId)?.abort()
         this.sshDraftProbes.delete(requestId)
       },
+      'ssh.claimSignIn': ({ askId }, { portId }) => ({
+        taken: this.hub.isUserPort(portId) && this.sshSignIns.claim(portId, askId),
+      }),
+      'ssh.answerSignIn': ({ askId, round, answers }, { portId }) => ({
+        accepted: this.sshSignIns.answer(portId, askId, round, answers),
+      }),
       'ssh.listKeyFiles': () => listLocalSshKeyFiles(),
       'ssh.listAgentKeys': (params) => listSshAgentKeys(params),
       'memory.overview': () => memoryCall(() => memory.overview()),
@@ -13168,7 +13300,12 @@ export class AgentHost {
       'providers.list': () => this.providers.list(),
       'providers.get': ({ providerId }) => this.providers.get(providerId),
       'providers.presets': (params) => this.providers.presets(params ?? undefined),
-      'providers.create': (input) => this.providers.create(input),
+      'providers.create': async (input) => {
+        const provider = await this.providers.create(input)
+        // The agents have it by the time the client says it was added.
+        await this.providerAutoBind.reconcile()
+        return provider
+      },
       'providers.update': ({ providerId, patch }) => this.providers.update(providerId, patch),
       'providers.setKey': ({ providerId, apiKey }) => this.providers.setKey(providerId, apiKey),
       'providers.confirmKey': ({ providerId, endpoints }) =>
@@ -13176,7 +13313,7 @@ export class AgentHost {
       'providers.clearKey': ({ providerId }) => this.providers.clearKey(providerId),
       'providers.remove': async ({ providerId }) => {
         await this.providers.remove(providerId)
-        await this.agentProviders.handleProviderRemoved(providerId)
+        await this.providerRemoved(providerId)
       },
       'providers.test': (input) => this.providers.test(input),
       'providers.refreshBalance': ({ providerId }) => this.providers.refreshBalance(providerId),
@@ -13198,8 +13335,10 @@ export class AgentHost {
       },
       'agentProviders.listAll': () => ({ ...this.agentProvidersData.agents }),
       'agentProviders.get': ({ agentId }) => this.agentProviders.getConfig(agentId),
-      'agentProviders.setSelected': ({ agentId, selections }) =>
-        this.agentProviders.setSelectedProviders(agentId, selections),
+      'agentProviders.setSelected': async ({ agentId, selections }) => {
+        await this.providerAutoBind.decide(agentId)
+        return this.agentProviders.setSelectedProviders(agentId, selections)
+      },
       'agentProviders.updateBinding': ({ agentId, binding }) =>
         this.agentProviders.updateBinding(agentId, binding),
       'protocolBridge.ensure': () =>
@@ -13207,8 +13346,10 @@ export class AgentHost {
           () => this.protocolBridgeStatus,
           () => this.protocolBridgeStatus,
         ),
-      'agentProviders.disconnect': ({ agentId, providerId }) =>
-        this.agentProviders.disconnectProvider(agentId, providerId),
+      'agentProviders.disconnect': async ({ agentId, providerId }) => {
+        await this.providerAutoBind.decide(agentId)
+        return this.agentProviders.disconnectProvider(agentId, providerId)
+      },
       'agentProviders.setDefault': ({ agentId, choice }) =>
         this.agentProviders.setDefaultSelection(agentId, choice),
       'agentProviders.setOfficialDisabled': ({ agentId, disabled }) =>

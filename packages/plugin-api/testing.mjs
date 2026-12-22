@@ -16,8 +16,6 @@ const HEX_PATTERN = /^[0-9a-fA-F]*$/
 const BASE64_STANDARD_CHARS = /^[A-Za-z0-9+/]*={0,2}$/
 const BASE64_URL_CHARS = /^[A-Za-z0-9_-]*={0,2}$/
 const MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
-const MAX_STORAGE_BYTES = 256 * 1024
-const MAX_STORAGE_KEYS = 1000
 const MAX_STORAGE_KEY_CHARS = 128
 
 /**
@@ -212,6 +210,23 @@ const json = (value) => (value === undefined ? value : JSON.parse(JSON.stringify
 const macrotask = () => new Promise((resolve) => setImmediate(resolve))
 
 /**
+ * A fake answer as `network.fetch` gives it.
+ * @param {import('./testing.d.ts').FakeFetchResponse} reply
+ */
+const fetchReply = (reply) => ({
+  status: reply.status ?? 200,
+  headers: Object.fromEntries(
+    Object.entries(reply.headers ?? {}).map(([key, value]) => [key.toLowerCase(), String(value)]),
+  ),
+  body:
+    reply.body === undefined
+      ? ''
+      : typeof reply.body === 'string'
+        ? reply.body
+        : JSON.stringify(reply.body),
+})
+
+/**
  * @param {string} domain
  * @param {string} host
  */
@@ -291,6 +306,9 @@ export function loadPluginFromSource(input, options = {}) {
   /** @type {Map<string, { url: string, bytes: Buffer }>} */
   const used = new Map()
   let nextDownload = 1
+  /** @type {Map<string, { name: string, mimeType: string, bytes: Buffer }>} */
+  const outbound = new Map()
+  let nextOutbound = 1
   /** @type {any[]} */
   const channelStatuses = []
   /** @type {Map<string, any>} */
@@ -383,19 +401,9 @@ export function loadPluginFromSource(input, options = {}) {
   }
 
   /** @param {string} key */
-  const checkStorageLimit = (key) => {
+  const checkStorageKey = (key) => {
     if (typeof key !== 'string' || key.length === 0 || key.length > MAX_STORAGE_KEY_CHARS) {
       throw new Error(`storage key must be 1..${MAX_STORAGE_KEY_CHARS} characters`)
-    }
-    if (!storage.has(key) && storage.size >= MAX_STORAGE_KEYS) {
-      throw new Error(`storage exceeds the ${MAX_STORAGE_KEYS}-key limit`)
-    }
-  }
-
-  const checkStorageBytes = () => {
-    const serialized = JSON.stringify(Object.fromEntries(storage.entries()))
-    if (Buffer.byteLength(serialized, 'utf8') > MAX_STORAGE_BYTES) {
-      throw new Error(`storage exceeds the ${MAX_STORAGE_BYTES}-byte limit`)
     }
   }
 
@@ -432,16 +440,8 @@ export function loadPluginFromSource(input, options = {}) {
     },
     'storage.get': (key) => (storage.has(key) ? json(storage.get(key)) : null),
     'storage.set': (key, value) => {
-      checkStorageLimit(key)
-      const prev = storage.has(key) ? storage.get(key) : undefined
+      checkStorageKey(key)
       storage.set(key, json(value ?? null))
-      try {
-        checkStorageBytes()
-      } catch (err) {
-        if (prev === undefined) storage.delete(key)
-        else storage.set(key, prev)
-        throw err
-      }
       return null
     },
     'storage.delete': (key) => (storage.delete(key), null),
@@ -467,23 +467,7 @@ export function loadPluginFromSource(input, options = {}) {
       }
       requests.push(sent)
       if (!options.fetch) throw new Error(`No fetch handler for ${sent.method} ${target}`)
-      const reply = await options.fetch(sent)
-      const rawBody =
-        reply.body === undefined
-          ? ''
-          : typeof reply.body === 'string'
-            ? reply.body
-            : JSON.stringify(reply.body)
-      return {
-        status: reply.status ?? 200,
-        headers: Object.fromEntries(
-          Object.entries(reply.headers ?? {}).map(([key, value]) => [
-            key.toLowerCase(),
-            String(value),
-          ]),
-        ),
-        body: rawBody,
-      }
+      return fetchReply(await options.fetch(sent))
     },
     'network.download': async (target, init = {}) => {
       assertAllowedUrl(target, false)
@@ -522,9 +506,54 @@ export function loadPluginFromSource(input, options = {}) {
       downloads.set(handle, { url: target, bytes })
       return { status, headers: replyHeaders, file: { handle, size: bytes.byteLength } }
     },
+    'network.upload': async (input) => {
+      const opts = requireOptions(
+        input,
+        ['url', 'method', 'headers', 'timeoutMs', 'file', 'fields'],
+        'network.upload input',
+      )
+      assertAllowedUrl(opts.url, false)
+      const method = opts.method ?? 'POST'
+      if (method !== 'POST' && method !== 'PUT') {
+        throw new Error('The method must be one of POST, PUT')
+      }
+      const file = requireOptions(opts.file, ['handle', 'field', 'name', 'contentType'], 'file')
+      const headers = Object.fromEntries(
+        Object.entries(opts.headers ?? {}).map(([key, value]) => [key.toLowerCase(), value]),
+      )
+      if (file.field === undefined && opts.fields !== undefined) {
+        throw new Error('fields go only with a form, which file.field names the file in')
+      }
+      if (file.field !== undefined && headers['content-type'] !== undefined) {
+        throw new Error('The header "content-type" of a form is set by Kettu')
+      }
+      const saved = outbound.get(file.handle)
+      if (!saved) {
+        throw new Error('The file handle is unknown, or the event it came with is already done')
+      }
+      const sent = {
+        url: opts.url,
+        method,
+        headers,
+        timeoutMs: opts.timeoutMs,
+        upload: {
+          field: file.field,
+          name: file.name ?? saved.name,
+          contentType: file.contentType ?? headers['content-type'] ?? saved.mimeType,
+          fields: { ...opts.fields },
+          bytes: saved.bytes,
+        },
+      }
+      requests.push(sent)
+      if (!options.fetch) throw new Error(`No fetch handler for upload ${opts.url}`)
+      return fetchReply(await options.fetch(sent))
+    },
     'network.ws.open': async (opts = {}) => {
       assertAllowedUrl(opts.url, true)
-      if (wsSockets.size >= 4) throw new Error('At most 4 WebSocket connections can be open')
+      const allowed = 4 + Object.keys(credentials).length
+      if (wsSockets.size >= allowed) {
+        throw new Error(`At most ${allowed} WebSocket connections can be open`)
+      }
       const id = `ws-${nextSocketId++}`
       const record = { id, url: opts.url, headers: opts.headers ?? {}, open: true }
       wsSockets.set(id, record)
@@ -810,6 +839,37 @@ export function loadPluginFromSource(input, options = {}) {
   vm.runInContext('(function (now) { Date.now = now })', sandbox)(() => clock.now)
   vm.runInContext(source, sandbox, { filename })
 
+  /**
+   * The payload with handles in place of its files' bytes, and those handles.
+   * @param {string} event
+   * @param {any} payload
+   */
+  const lendFiles = (event, payload) => {
+    const files = payload?.payload?.files
+    if ((event !== 'botChannel.reply' && event !== 'botChannel.send') || !files) {
+      return { payload, handles: [] }
+    }
+    const channel = (entry.botChannels ?? []).find(
+      (/** @type {any} */ item) => item.id === payload.channel,
+    )
+    const message = { ...payload.payload }
+    delete message.files
+    if (channel?.capabilities?.outboundFiles !== true) {
+      return { payload: { ...payload, payload: message }, handles: [] }
+    }
+    const lent = files.map((/** @type {any} */ file) => {
+      const { name, mimeType = 'application/octet-stream', kind = 'file' } = file
+      const bytes = Buffer.from(file.bytes ?? '')
+      const handle = `out-${nextOutbound++}`
+      outbound.set(handle, { name, mimeType, bytes })
+      return { handle, name, size: bytes.byteLength, mimeType, kind }
+    })
+    return {
+      payload: { ...payload, payload: { ...message, files: lent } },
+      handles: lent.map((/** @type {any} */ file) => file.handle),
+    }
+  }
+
   const plugin = {
     manifest,
     entry,
@@ -841,8 +901,13 @@ export function loadPluginFromSource(input, options = {}) {
     /** The listeners' answers for an event, in the order they were added. */
     async emit(/** @type {string} */ event, /** @type {any} */ payload) {
       const out = []
-      for (const listener of [...(listeners.get(event) ?? [])]) {
-        out.push(json(await listener(json(payload))))
+      const given = lendFiles(event, payload)
+      try {
+        for (const listener of [...(listeners.get(event) ?? [])]) {
+          out.push(json(await listener(json(given.payload))))
+        }
+      } finally {
+        for (const handle of given.handles) outbound.delete(handle)
       }
       return out
     },

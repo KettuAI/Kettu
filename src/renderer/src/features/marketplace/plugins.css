@@ -308,7 +308,10 @@
 .k-plug-status[data-state='error'] {
   color: var(--danger);
 }
-.k-plug-status[data-state='error'] > svg {
+.k-plug-status[data-state='warn'] {
+  color: var(--warning);
+}
+.k-plug-status:is([data-state='error'], [data-state='warn']) > svg {
   color: currentColor;
 }
 

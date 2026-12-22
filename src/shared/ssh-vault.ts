@@ -43,6 +43,10 @@ export type SshProbeErrorCode =
   | 'connection_closed'
   | 'ssh_config_missing'
   | 'ssh_client_missing'
+  /** The server asked the user to sign in, which was not completed. */
+  | 'sign_in_needed'
+  /** The server did not accept what the user filled in. */
+  | 'sign_in_rejected'
   | 'unknown'
 export type SshKeyFileValidationStatus =
   | 'valid'
@@ -1561,6 +1565,8 @@ export interface SshDraftProbeParams {
    * or Kettu's known_hosts, the probe stops before authentication and sends no secret.
    */
   trustedKey?: { algorithm: string; fingerprint: string }
+  /** Shows what the server asks only the user, like a one-time code, in the window that asks. */
+  signIn?: boolean
 }
 
 export interface SshDraftProbeResult {
