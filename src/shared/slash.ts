@@ -1,6 +1,7 @@
 import type { KettuCommand } from './agent-host'
 import {
   isSkillCommand,
+  isStackableCommand,
   qualifiedCommandName,
   type CommandSource,
   type SlashCommand,
@@ -154,6 +155,8 @@ export function slashPopoverAt(
   if (!activeTyping && caret === end && end < text.length && /\s/.test(text[end]!)) {
     const exact = commands.find((command) => command.name === found.query)
     if (exact && (isSkillCommand(exact) || found.start === 0)) return null
+    const { names, stackable } = leadingNames(commands)
+    if (leadingCommands(text, names, stackable).some((led) => led.from === found.start)) return null
   }
   return found
 }
@@ -317,28 +320,67 @@ export function leadingCommand(text: string, names: readonly string[]): number {
   return match && names.includes(match[1]) ? match[0].length : 0
 }
 
+/** The names that can lead a text, skills left out, and which of them stack on each other. */
+export function leadingNames(commands: readonly SlashCommand[]): {
+  names: string[]
+  stackable: string[]
+} {
+  return {
+    names: commands.filter((command) => !isSkillCommand(command)).map((command) => command.name),
+    stackable: commands.filter(isStackableCommand).map((command) => command.name),
+  }
+}
+
+/**
+ * The commands the text starts with, in order: one of `names`, and when that one stacks, each
+ * command in `stackable` that follows it on the line with only spaces between. One typed twice is
+ * listed twice, since the text is sent as it stands.
+ */
+export function leadingCommands(
+  text: string,
+  names: readonly string[],
+  stackable: readonly string[] = [],
+): SkillToken[] {
+  const led = leadingCommand(text, names)
+  if (led === 0) return []
+  const tokens: SkillToken[] = [{ from: 0, to: led, name: text.slice(1, led) }]
+  if (!stackable.includes(tokens[0]!.name)) return tokens
+  const next = / +\/(\S+)(?=[ \n]|$)/y
+  next.lastIndex = led
+  for (let match = next.exec(text); match; match = next.exec(text)) {
+    const name = match[1]!
+    if (!stackable.includes(name)) break
+    tokens.push({ from: next.lastIndex - name.length - 1, to: next.lastIndex, name })
+  }
+  return tokens
+}
+
 /**
  * The text with an exclusive command at its start in place of the word `slash` was typing, and
  * where the caret goes: after the command when the word led the text, else where the word was.
- * Only a leading command whose name is in `names` is replaced, so stacked skills stay intact.
+ * Only a leading command whose name is in `names` is replaced, with those stacked on it, so
+ * skills stay intact.
  */
 export function placeCommand(
   text: string,
   slash: Slash,
   name: string,
   names: readonly string[],
+  stackable: readonly string[] = [],
 ): { text: string; caret: number } {
   const end = slash.start + 1 + slash.query.length
   const head = `/${name} `
   if (slash.start === 0) {
-    const after = text.slice(end)
-    return { text: `${head}${after.startsWith(' ') ? after.slice(1) : after}`, caret: head.length }
+    const rest = text.slice(end).replace(/^ /, '')
+    const stacked = leadingCommands(rest, stackable, stackable).at(-1)?.to ?? 0
+    const after = stacked ? rest.slice(stacked).replace(/^ /, '') : rest
+    return { text: `${head}${after}`, caret: head.length }
   }
   const before = text.slice(0, slash.start)
   const after = text.slice(end)
   let rest = before + (before.endsWith(' ') && after.startsWith(' ') ? after.slice(1) : after)
   let caret = before.length
-  const led = leadingCommand(rest, names)
+  const led = leadingCommands(rest, names, stackable).at(-1)?.to ?? 0
   if (led) {
     const drop = rest[led] === ' ' ? led + 1 : led
     rest = rest.slice(drop)
@@ -365,6 +407,46 @@ export function insertSkill(
 }
 
 /**
+ * The text with a stackable command among those it starts with, in place of the word `slash` was
+ * typing: where the word was when it is one of them, else after the last. A command already there
+ * is not added again, and a leading command that does not stack is replaced.
+ */
+export function stackCommand(
+  text: string,
+  slash: Slash,
+  name: string,
+  names: readonly string[],
+  stackable: readonly string[],
+): { text: string; caret: number; start: number } {
+  const before = text.slice(0, slash.start)
+  const after = text.slice(slash.start + 1 + slash.query.length)
+  const joined = (before === '' || before.endsWith(' ')) && after.startsWith(' ')
+  const rest = before + (joined ? after.slice(1) : after)
+  const stack = leadingCommands(rest, names, stackable)
+  const last = stack.at(-1)
+  if (!last || !stackable.includes(last.name)) {
+    if (!last || before !== '') return { ...placeCommand(text, slash, name, names), start: 0 }
+    const kept = rest.slice(last.to).replace(/^ /, '')
+    return { text: `/${name} ${kept}`, caret: name.length + 2, start: 0 }
+  }
+  const ahead = leadingCommands(before, names, stackable).at(-1)?.to ?? 0
+  const inStack = /^ *$/.test(before.slice(ahead))
+  const twin = stack.find((command) => command.name === name)
+  if (twin) {
+    if (!inStack) return { text: rest, caret: before.length, start: twin.from }
+    const spaced = last.to === rest.length ? `${rest} ` : rest
+    return { text: spaced, caret: last.to + (spaced[last.to] === ' ' ? 1 : 0), start: twin.from }
+  }
+  if (inStack) return { ...insertSkill(text, slash, name), start: slash.start }
+  const added = ` /${name}`
+  return {
+    text: rest.slice(0, last.to) + added + rest.slice(last.to),
+    caret: before.length + added.length,
+    start: last.to + 1,
+  }
+}
+
+/**
  * Builds the slash list for an uncreated Bot draft composer (main or sibling chat before the first
  * turn), merging host Kettu commands with the Bot agent's commands/skills while omitting `/btw`.
  */
@@ -382,16 +464,21 @@ export function botDraftSlashCommands({
 }
 
 /**
- * Applies a chosen slash entry: stackable skills insert inline at `slash`, while exclusive
- * commands move to position 0 and replace only another leading exclusive command.
+ * Applies a chosen slash entry: skills insert inline at `slash`, stackable commands join those the
+ * text starts with, and any other command moves to position 0 and replaces the leading commands.
+ * `start` is where the entry now stands.
  */
 export function applySlashChoice(
   text: string,
   slash: Slash,
   chosen: SlashCommand,
   commands: readonly SlashCommand[],
-): { text: string; caret: number } {
-  if (isSkillCommand(chosen)) return insertSkill(text, slash, chosen.name)
-  const exclusive = commands.filter((c) => !isSkillCommand(c)).map((c) => c.name)
-  return placeCommand(text, slash, chosen.name, exclusive)
+): { text: string; caret: number; start: number } {
+  if (isSkillCommand(chosen)) {
+    return { ...insertSkill(text, slash, chosen.name), start: slash.start }
+  }
+  const { names, stackable } = leadingNames(commands)
+  return isStackableCommand(chosen)
+    ? stackCommand(text, slash, chosen.name, names, stackable)
+    : { ...placeCommand(text, slash, chosen.name, names, stackable), start: 0 }
 }

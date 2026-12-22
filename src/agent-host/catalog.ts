@@ -303,6 +303,12 @@ export interface AgentDefinition {
    * declare, offered first, each with the agent's folder.
    */
   terminalLogins?: readonly TerminalLogin[]
+  /**
+   * Its own commands that only add instructions to the prompt and that it takes together at the
+   * start of one message, so the composer stacks them. List one only when the harness's own
+   * documents or files show both; every other command stays one at a time.
+   */
+  stackableCommands?: readonly string[]
   /** 是否支持从本地会话存储直接读取精确上下文分类构成（无需中断当前回合）。 */
   readsContext?: boolean
   /** 是否在上下文弹窗中展示可加载 Skills 与 MCP 工具定义的 token 估算。 */

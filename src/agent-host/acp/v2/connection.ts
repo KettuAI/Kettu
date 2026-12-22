@@ -1293,6 +1293,7 @@ export class AcpV2Connection implements AgentConnection {
       terminals: this.terminals,
       echoedUserMessages: run.echoedUserMessages,
       ...(skills ? { skills } : {}),
+      ...(this.hooks.stackableCommands ? { stackable: this.hooks.stackableCommands } : {}),
     })
     if (
       this.agy &&
@@ -2754,7 +2755,10 @@ export class AcpV2Connection implements AgentConnection {
       if (sameSkillNameSet(entry.skills, names)) continue
       if (this.agySkillCwdOf(id) !== cwd) continue
       entry.skills = names
-      this.applySetupCommands(id, mapV2Commands(entry.commands, names))
+      this.applySetupCommands(
+        id,
+        mapV2Commands(entry.commands, names, this.hooks.stackableCommands),
+      )
     }
   }
 
@@ -2823,7 +2827,10 @@ export class AcpV2Connection implements AgentConnection {
         this.agyRawCommands.delete(sessionId)
       }
     }
-    this.applySetupCommands(sessionId, mapV2Commands(availableCommands, skills))
+    this.applySetupCommands(
+      sessionId,
+      mapV2Commands(availableCommands, skills, this.hooks.stackableCommands),
+    )
   }
 
   private applySetupCommands(sessionId: string, commands: SlashCommand[]): void {

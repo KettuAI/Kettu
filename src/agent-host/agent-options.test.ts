@@ -8,6 +8,7 @@ import {
   AgentOptionsStore,
   mergeStartValues,
   parseAgentOptionsFile,
+  stripKettuToolSkills,
   preValidateStartValues,
   sanitizeAgentOptionsEntry,
   wantedStartOptions,
@@ -682,6 +683,19 @@ describe('start option normalization, wanted deduplication, and pre-start valida
     await reloaded.load()
     const loadedModels = reloaded.get('pi')?.config.find((o) => o.id === 'model')
     expect(loadedModels?.choices).toEqual(piModels.choices)
+  })
+
+  it('keeps which cached commands stack', () => {
+    const plan = { name: 'plan', description: 'Plan', stackable: true }
+    const compact = { name: 'compact', description: 'Compact' }
+    expect(stripKettuToolSkills([plan, compact])).toEqual([plan, compact])
+    const parsed = parseAgentOptionsFile({
+      version: 1,
+      agents: {},
+      commands: { antigravity: { latest: [plan, { ...compact, stackable: 'yes' }] } },
+    })
+    expect(parsed).toMatchObject({ commands: { antigravity: { latest: [plan, compact] } } })
+    expect(JSON.stringify(parsed)).not.toContain('yes')
   })
 
   it('sanitizes legacy custom:kettu:* and group: "kettu" entries on load and blocks synthetic writes (#8383)', async () => {
