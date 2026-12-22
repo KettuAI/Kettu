@@ -1,0 +1,161 @@
+/* Beside the thread it is a card of its own; in the side panel a section with a line above it. */
+:scope {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 8px 0;
+  border-radius: var(--radius-card);
+  background: var(--shell-card);
+  box-shadow: var(--shell-card-shadow);
+  transition: box-shadow var(--duration-fast) ease;
+}
+:scope:hover {
+  box-shadow: var(--shell-card-shadow-hover);
+}
+:scope:not([data-open]) {
+  padding: 6px 0;
+}
+:scope:has(> [data-place='over']),
+:scope:has(> [data-place='over']):hover {
+  box-shadow: var(--thread-float-shadow);
+}
+:scope:has(> [data-place='panel']),
+:scope:has(> [data-place='panel']):hover {
+  overflow: visible;
+  padding: 9px 0 8px;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+:scope:not([data-open]):has(> [data-place='panel']) {
+  padding-bottom: 9px;
+}
+:scope:not([data-first]):has(> [data-place='panel'])::before {
+  position: absolute;
+  top: 0;
+  right: 14px;
+  left: 14px;
+  height: var(--hairline);
+  background: var(--border-subtle);
+  content: '';
+}
+.top {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  min-height: calc(26px * var(--ui-scale));
+  padding: 0 10px 0 14px;
+}
+.grip {
+  position: absolute;
+  top: 50%;
+  left: 1px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: calc(22px * var(--ui-scale));
+  border-radius: 4px;
+  color: var(--text-tertiary);
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity var(--duration-fast) ease;
+}
+.top:hover .grip,
+.top:has(:focus-visible) .grip {
+  opacity: 1;
+}
+.grip:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.head {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  min-height: calc(26px * var(--ui-scale));
+  padding: 0 6px 0 0;
+  border-radius: var(--radius);
+  text-align: left;
+}
+.head:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+.title {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+  line-height: calc(16px * var(--ui-scale));
+  letter-spacing: 0.01em;
+}
+:scope[data-open] .title {
+  color: var(--text-secondary);
+}
+.caret {
+  flex: none;
+  color: var(--text-tertiary);
+  transition: transform var(--duration-lg) var(--ease);
+}
+:scope[data-open] .caret {
+  opacity: 0.58;
+  transform: rotate(90deg);
+}
+.top:hover .caret {
+  opacity: 1;
+}
+.summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  margin-left: auto;
+  padding-left: 8px;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition:
+    opacity var(--duration-base) ease,
+    transform var(--duration-base) ease;
+}
+:scope[data-open] .summary {
+  opacity: 0;
+  transform: translateX(6px);
+}
+.head:is(:hover, :focus-visible) :is(.title) {
+  color: var(--text-primary);
+}
+.head:is(:hover, :focus-visible) :is(.caret, .summary) {
+  color: var(--text-secondary);
+}
+.words {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--code-success);
+}
+.dot[data-tone='live'] {
+  background: var(--attention-dot);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--attention-dot) 20%, transparent);
+}
+.dot[data-tone='danger'] {
+  background: var(--danger);
+}
+.body {
+  display: block;
+}
