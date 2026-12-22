@@ -12228,6 +12228,8 @@ export class AgentHost {
       'workflows.cancelPlan': ({ planId }) => this.cancelWorkflowPlan(planId),
       'workflows.update': ({ workflowId }) => this.workflowLibrary.update(workflowId),
       'workflows.approve': ({ workflowId, hash }) => this.workflowLibrary.approve(workflowId, hash),
+      'workflows.keepMine': ({ workflowId, hash }) =>
+        this.workflowLibrary.keepMine(workflowId, hash),
       'workflows.undoApprove': ({ workflowId, copyId }) =>
         this.workflowLibrary.undoApprove(workflowId, copyId),
       'workflows.remove': ({ workflowId }) => this.workflowLibrary.remove(workflowId),

@@ -436,6 +436,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'workflows.cancelPlan': HOST_MS,
   'workflows.update': AGENT_MS,
   'workflows.approve': HOST_MS,
+  'workflows.keepMine': HOST_MS,
   'workflows.undoApprove': HOST_MS,
   'workflows.remove': HOST_MS,
   'workflows.pin': HOST_MS,

@@ -58,6 +58,14 @@ export function awaitsApproval(entry: WireWorkflowEntry): boolean {
 }
 
 /**
+ * Whether a new version waits beside a file the user may have edited, and they choose which to use.
+ * Never on an older host, which cannot keep theirs.
+ */
+export function choosesVersion(entry: WireWorkflowEntry): boolean {
+  return entry.pending?.keepable === true && entry.pending.edited !== false
+}
+
+/**
  * The directory's groups: the Kettu Marketplace's, with those an older host shipped with, the files
  * the user added, and theirs or an agent's.
  */
