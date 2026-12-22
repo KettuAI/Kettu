@@ -415,6 +415,11 @@ export class PluginHostClient {
     return this.statuses.get(pluginId)?.state === 'active'
   }
 
+  /** Whether the plugin's script is being loaded, and already makes calls. */
+  loading(pluginId: string): boolean {
+    return (this.inFlightActivations.get(pluginId) ?? 0) > 0
+  }
+
   /** The plugins whose script is loaded and that hold the permission. */
   holders(permission: string): string[] {
     return [...this.statuses.values()]

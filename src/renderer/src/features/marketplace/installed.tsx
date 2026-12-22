@@ -60,7 +60,7 @@ import { publisherAuthor } from './author-tile-model'
 import { InstalledAvatarPacksSection } from './avatar-packs-ui'
 import { BuiltinToolsTab } from './builtin'
 import { CompareComputersView } from './compare-computers'
-import { recallAttention } from './computer-attention'
+import { programAttention, recallAttention } from './computer-attention'
 import { useComputerModelLine, useComputerStateLine } from './computer-text'
 import { kindLabel, openThing, sourceRead, type ThingRead } from './computer-things'
 import { formatPublisherLabel } from './discover-model'
@@ -94,7 +94,14 @@ import { NativePluginIcon } from './native-plugin-icon'
 import { useInstalledPlugins, usePluginItemOff, usePluginPublisher } from './plugin-hooks'
 import { PluginUpdateDialog } from './plugin-install'
 import { openPluginPage } from './plugin-landing'
-import { missingWords, pluginDescription, pluginTitle } from './plugin-model'
+import {
+  heldWords,
+  holdsProgramOnly,
+  missingWords,
+  pluginDescription,
+  pluginTitle,
+  programDown,
+} from './plugin-model'
 import { TurnOnRecalledDialog } from './plugin-recall'
 import { usePluginSwitch } from './plugin-recall-hooks'
 import { SkeletonRows } from './rows'
@@ -657,6 +664,22 @@ function HostInstalledView({
             searchFields,
           },
         })
+      } else if (programDown(plugin)) {
+        candidates.push({
+          itemKey: `plugin:${plugin.id}`,
+          kind: 'plugins',
+          entityId: plugin.id,
+          entitySubkind: 'plugin',
+          priority: 2,
+          meta: {
+            ...programAttention(t, plugin, scope),
+            tile,
+            title,
+            onOpen: openPlugin,
+            shortKind: 'other',
+            searchFields,
+          },
+        })
       }
 
       if (plugin.held) {
@@ -670,11 +693,13 @@ function HostInstalledView({
             tile,
             title,
             marker: t('marketplace:redesign.installed.updateNeedsReview'),
-            note: plugin.held.version
-              ? t('marketplace:installedView.pluginAsksNewPermissions', {
-                  version: plugin.held.version,
-                })
-              : t('marketplace:plugin.row.asksNote'),
+            note: holdsProgramOnly(plugin)
+              ? heldWords(plugin).title
+              : plugin.held.version
+                ? t('marketplace:installedView.pluginAsksNewPermissions', {
+                    version: plugin.held.version,
+                  })
+                : t('marketplace:plugin.row.asksNote'),
             action: (
               <Button size="sm" variant="primary" onClick={() => setUpdatePluginId(plugin.id)}>
                 {t('marketplace:v5.installed.steps.reviewUpdate')}

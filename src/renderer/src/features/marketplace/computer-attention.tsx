@@ -4,11 +4,11 @@
 import type { ReactNode } from 'react'
 import type { AttentionState, ComputerFacts } from '@shared/marketplace-computers'
 import { recallText, type PluginRecallState } from '@shared/plugin-recalls'
-import { missingSettings } from '@shared/plugins'
+import { missingSettings, type InstalledKettuPlugin } from '@shared/plugins'
 import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
 import { currentLocale } from '@renderer/lib/i18n'
-import { HostScopeContext, scopeOfHost } from '@renderer/stores/host-scope'
+import { HostScopeContext, scopeOfHost, type HostScope } from '@renderer/stores/host-scope'
 import { openMarketplace } from '@renderer/stores/view'
 import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
 import { retryInstallFailure, type InstallFailure } from './computer-failures'
@@ -17,8 +17,9 @@ import type { MarketplaceT } from './installed-common'
 import { McpSignIn } from './mcp-sign-in'
 import { itemKey } from './model'
 import { useNativePluginsStore } from './native-plugin-hooks'
+import { startPluginProgram } from './plugin-actions'
 import { openPluginPage } from './plugin-landing'
-import { missingWords } from './plugin-model'
+import { heldWords, holdsProgramOnly, missingWords, programDown } from './plugin-model'
 import { workflowState } from './workflow-model'
 
 /** What is wrong with a thing on a computer. */
@@ -34,6 +35,23 @@ export interface Attention {
   marker: string
   note: string
   action: ReactNode
+}
+
+/** A plugin whose own program stays down: why, and a way to start it again. */
+export function programAttention(
+  t: MarketplaceT,
+  plugin: InstalledKettuPlugin,
+  scope: HostScope,
+): Attention {
+  return {
+    marker: t('marketplace:plugin.state.program'),
+    note: plugin.program?.problem ?? '',
+    action: (
+      <Button size="sm" variant="primary" onClick={() => void startPluginProgram(scope, plugin)}>
+        {t('marketplace:plugin.program.startAgain')}
+      </Button>
+    ),
+  }
 }
 
 /** A plugin a recall keeps off: why, and its page, which says what to do about it. */
@@ -109,9 +127,11 @@ export function describeAttention(
       const version = source.plugin.held?.version
       return {
         marker: t('marketplace:redesign.installed.updateNeedsReview'),
-        note: version
-          ? t('marketplace:installedView.pluginAsksNewPermissions', { version })
-          : t('marketplace:plugin.row.asksNote'),
+        note: holdsProgramOnly(source.plugin)
+          ? heldWords(source.plugin).title
+          : version
+            ? t('marketplace:installedView.pluginAsksNewPermissions', { version })
+            : t('marketplace:plugin.row.asksNote'),
         action: open(() => openPluginPage(source.plugin.id, { hostId: computer.id })),
       }
     }
@@ -209,6 +229,9 @@ export function describeAttention(
           </Button>
         ),
       }
+    }
+    if (programDown(source.plugin)) {
+      return programAttention(t, source.plugin, scopeOfHost(computer.id))
     }
     return {
       marker: t('marketplace:redesign.installed.stopped'),
