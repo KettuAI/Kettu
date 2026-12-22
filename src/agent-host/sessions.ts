@@ -44,6 +44,7 @@ import {
   reconcileThoughtLevelForModelSwitch,
 } from '@shared/effort'
 import { isSpeedOption, modelHasNoSpeeds } from '@shared/speed-option'
+import { isBotRoutineTitle, stripPromptHeaders } from '@shared/prompt-headers'
 import { decideForkSuggestion, FORK_SUGGESTION_CONTEXT_LIMIT } from '@shared/prompt-suggestions'
 import {
   autoArchiveRefusalMessage,
@@ -87,6 +88,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   ALREADY_ANSWERED,
+  NOT_QUEUED,
   DEFAULT_ARCHIVED_LIST_LIMIT,
   MAX_ARCHIVED_LIST_LIMIT,
   REMOVED_WHILE_STARTING,
@@ -602,6 +604,7 @@ import {
   OPTION_IDS as CLAUDE_OPTION_IDS,
 } from './claude/config'
 import { isCodexLimitRejectionError } from './codex/account'
+import { cursorTurnOutcome } from './vendor-usage/cursor'
 import { MODE_ID as CODEX_MODE_ID, peerSpeedOptionId } from './codex/config'
 import { isReservedCodexTitle } from './codex/mapper'
 import { CONFIG as DSH_CONFIG } from './dsh/options'
@@ -779,9 +782,12 @@ import {
 } from './started-mode'
 import { gateFor, type AccessTier, type GateAction, type GateDecision } from './permission-gates'
 import {
+  cameThroughChannel,
+  holdsOutsideText,
   joinedOrigin,
   originOfPrompt,
   turnOriginOf,
+  type SessionStart,
   type TurnOrigin,
   type TurnPrompt,
 } from './turn-origin'
@@ -980,7 +986,7 @@ import {
   type CacheSample,
   type TurnCacheTotals,
 } from '@shared/prompt-cache'
-import { turnPhase } from '@shared/turn-phase'
+import { latestResponseStep, turnPhase, type ResponseStep } from '@shared/turn-phase'
 import {
   estimateSessionCostFromTurns,
   hasKnownSessionTokens,
@@ -1826,6 +1832,11 @@ interface Turn {
   silentStall: SilentStallState | null
   /** Epoch ms of the latest substantive turn activity (prompt dispatch, output chunk, or tool end). */
   lastActivityAt: number
+  /**
+   * Epoch ms of the latest reply or thought text of the response under way, or null when the agent
+   * has yet to write since the prompt, a steered message or its latest tool call.
+   */
+  lastOutputAt: number | null
   /** Lazy timer that surfaces `modelWait` when a running turn goes silent without active tools. */
   modelWaitTimer: ReturnType<typeof setTimeout> | null
   /** Wall-clock ms when `modelWaitTimer` is scheduled to fire, avoiding churn during streaming. */
@@ -2977,7 +2988,8 @@ async function isFolder(value: string): Promise<boolean> {
 export function fallbackTitle(content: readonly UserContent[]): string | null {
   for (const item of content) {
     if (item.type !== 'text') continue
-    const line = stripLegacyBotContext(item.text).trim().split('\n')[0]?.trim() ?? ''
+    const text = stripPromptHeaders(stripLegacyBotContext(item.text))
+    const line = text.trim().split('\n')[0]?.trim() ?? ''
     if (line === '') continue
     const chars = Array.from(line)
     return chars.length > TITLE_LENGTH ? chars.slice(0, TITLE_LENGTH).join('').trimEnd() : line
@@ -2990,26 +3002,6 @@ function sanitizedTitle(title: string | null): string | null {
   if (title === null) return null
   const cleaned = titleWithoutAhead(title)
   return cleaned === '' ? null : cleaned
-}
-
-/**
- * Resolves a session's stored or live title while protecting workflow step sessions from ever
- * exposing raw internal system prompt text or an empty title when a task/step fallback exists.
- */
-function effectiveRecordTitle(
-  record: Pick<SessionRecord, 'origin' | 'task' | 'title'>,
-  rawTitle: string | null = record.title,
-): string | null {
-  const cleaned = sanitizedTitle(rawTitle)
-  if (
-    record.origin === 'task' &&
-    record.task &&
-    !record.task.titleLocked &&
-    (cleaned === null || isWorkflowStepSystemPromptTitle(cleaned))
-  ) {
-    return record.task.generatedTitle?.trim() || workflowStepFallbackTitle(record.task)
-  }
-  return cleaned
 }
 
 /** Whether `title` is Codex's internal `/root` multi-agent node name and must never title a session. */
@@ -3178,6 +3170,7 @@ function sameTurnWait(
   if (!a || !b) return false
   return (
     a.since === b.since &&
+    a.responded === b.responded &&
     a.attempt === b.attempt &&
     a.maxAttempts === b.maxAttempts &&
     a.error === b.error &&
@@ -3439,6 +3432,11 @@ function agentAddedNothing(
     const kind = thread.byId[id]?.kind
     return kind !== 'agent' && kind !== 'thought' && kind !== 'tool' && kind !== 'plan'
   })
+}
+
+/** The error for a queued message that was sent or taken out already. */
+function notQueued(): HostError {
+  return new HostError('not_found', t('session.noQueued'), { reason: NOT_QUEUED })
 }
 
 /** Attachments referenced by one queued prompt. */
@@ -4108,6 +4106,9 @@ export class SessionManager {
   private readonly botTargetWaitIds = new Set<string>()
   /** Set once the host shuts down: the last checkpoints are written and no more follow. */
   private stopped = false
+  /** New sessions whose `session/new` and first options are not settled yet. */
+  private readonly starts = new Set<Promise<void>>()
+  private startsEnded = false
   /** The sessions in the index at launch: the only ones `removeEmpty` may remove. */
   private readonly atLaunch = new Set<string>()
   /** When `removeEmpty` ran, kept in the index; null before that. */
@@ -4376,6 +4377,46 @@ export class SessionManager {
     return titles
   }
 
+  /**
+   * Resolves a session's stored or live title while protecting workflow step sessions from ever
+   * exposing raw internal system prompt text or an empty title when a task/step fallback exists.
+   * A Bot Routine run whose title earlier versions cut from the prompt reads as its Routine's
+   * name; a title the user gave is `customTitle` and never comes here.
+   */
+  private effectiveRecordTitle(
+    record: Pick<SessionRecord, 'origin' | 'task' | 'title' | 'routine'>,
+    rawTitle: string | null = record.title,
+  ): string | null {
+    if (record.origin === 'routine' && record.routine && isBotRoutineTitle(rawTitle)) {
+      const name = this.deps.routine?.current?.routineName?.(record.routine.routineId)?.trim()
+      if (name) return name
+    }
+    const cleaned = sanitizedTitle(rawTitle)
+    if (
+      record.origin === 'task' &&
+      record.task &&
+      !record.task.titleLocked &&
+      (cleaned === null || isWorkflowStepSystemPromptTitle(cleaned))
+    ) {
+      return record.task.generatedTitle?.trim() || workflowStepFallbackTitle(record.task)
+    }
+    return cleaned
+  }
+
+  /** Sends the runs again whose title is read from their Routine, after it was renamed or deleted. */
+  refreshRoutineTitles(routineId: string): void {
+    for (const record of this.records.values()) {
+      if (
+        record.origin === 'routine' &&
+        record.routine?.routineId === routineId &&
+        record.customTitle === undefined &&
+        isBotRoutineTitle(record.title)
+      ) {
+        this.touch(record.id)
+      }
+    }
+  }
+
   /** The session's title, null for one without a title yet, undefined for one not in the index. */
   title(sessionId: string): string | null | undefined {
     const live = this.live.get(sessionId)
@@ -4383,7 +4424,7 @@ export class SessionManager {
     if (!record) return undefined
     return (
       record.customTitle ??
-      effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
+      this.effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
     )
   }
 
@@ -4789,7 +4830,8 @@ export class SessionManager {
       ...(record.folders && record.folders.length > 1 ? { folders: [...record.folders] } : {}),
       scratch: this.isScratchRecord(record),
       title:
-        record.customTitle ?? effectiveRecordTitle(record, session ? session.title : record.title),
+        record.customTitle ??
+        this.effectiveRecordTitle(record, session ? session.title : record.title),
       status,
       ...(formatSessionError(session?.error) ? { error: formatSessionError(session?.error)! } : {}),
       attention,
@@ -5132,7 +5174,7 @@ export class SessionManager {
         const parentLive = this.live.get(parentRecord.id)
         const rawTitle =
           parentRecord.customTitle ??
-          effectiveRecordTitle(
+          this.effectiveRecordTitle(
             parentRecord,
             parentLive ? parentLive.thread.session.title : parentRecord.title,
           )
@@ -5158,7 +5200,7 @@ export class SessionManager {
       const live = this.live.get(record.id)
       const title =
         record.customTitle ??
-        effectiveRecordTitle(record, live ? live.thread.session.title : record.title) ??
+        this.effectiveRecordTitle(record, live ? live.thread.session.title : record.title) ??
         ''
       const botText = record.bot
         ? `${record.bot.botName ?? ''}\n${record.bot.botHandle ? `@${record.bot.botHandle}` : ''}`
@@ -6309,6 +6351,7 @@ export class SessionManager {
       ) {
         this.noteTurnStreamActivity(live.turn)
         live.turn.lastActivityAt = this.now()
+        live.turn.lastOutputAt = null
         if (live.record.origin === 'bot_work') {
           this.deps.onBotWorkActivity?.(live.id, 'activity')
         }
@@ -8283,9 +8326,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
     if (!record) return null
-    const taskTitle = live
-      ? this.titleOf(live)
-      : (record.customTitle ?? record.title ?? t('session.untitled'))
+    const taskTitle = live ? this.titleOf(live) : (this.title(record.id) ?? t('session.untitled'))
     const turnId = live?.turn && !live.turn.ended ? live.turn.turnId : undefined
     return {
       sessionId: record.id,
@@ -12990,6 +13031,15 @@ export class SessionManager {
     const added = prompts
       .map((prompt) => originOfPrompt(record, prompt, (from) => this.isFromOutside(from)))
       .reduce(joinedOrigin)
+    if (
+      added === 'outside' &&
+      record.turnOrigin === undefined &&
+      (record.parentId !== null ||
+        record.startedBy !== undefined ||
+        record.remoteStartedBy !== undefined)
+    ) {
+      record.startedOutside = true
+    }
     record.turnOrigin = options?.joins ? joinedOrigin(turnOriginOf(record), added) : added
   }
 
@@ -13018,6 +13068,29 @@ export class SessionManager {
   isExternalBotSession(sessionId: string): boolean {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     return isExternalBotSource(record?.bot?.sourceKind)
+  }
+
+  /**
+   * Whether the session came through a channel, itself or through the sessions that started it.
+   * `botStart` adds what the Bots know. One another computer started counts too, since only that
+   * computer knows where it began.
+   */
+  cameThroughChannel(sessionId: string, botStart: (sessionId: string) => SessionStart): boolean {
+    if (this.isChannelTurn(sessionId)) return true
+    return cameThroughChannel(sessionId, (id) => {
+      const record = this.live.get(id)?.record ?? this.records.get(id)
+      if (!record) return null
+      const bot = botStart(id)
+      return {
+        channel:
+          bot.channel ||
+          holdsOutsideText(record) ||
+          record.startedOutside === true ||
+          record.remoteStartedBy !== undefined ||
+          record.bot?.homeHostId != null,
+        from: [record.parentId, record.startedBy, ...bot.from].filter((from) => from != null),
+      }
+    })
   }
 
   /** Returns the owning Bot ID for either a Bot main session or a Bot work session. */
@@ -13109,7 +13182,8 @@ export class SessionManager {
 
   /** Display title of a session if recorded, or null. */
   sessionTitle(sessionId: string): string | null {
-    const title = this.records.get(sessionId)?.title?.trim()
+    const record = this.records.get(sessionId)
+    const title = record && this.effectiveRecordTitle(record)?.trim()
     return title ? title : null
   }
 
@@ -14646,8 +14720,7 @@ export class SessionManager {
       const fallback = this.diskFullFallbackRecord(sessionId)
       if (fallback) {
         this.diskFullAttentionAt = now
-        const label =
-          fallback.customTitle ?? fallback.title ?? this.deps.agents.name(fallback.agentId)
+        const label = this.title(fallback.id) ?? this.deps.agents.name(fallback.agentId)
         this.deps.events.attention(fallback.id, 'error', label, title)
       }
     }
@@ -15052,6 +15125,7 @@ export class SessionManager {
             session: live.thread.session,
             entries,
             seq: live.seq,
+            hostNow: this.now(),
             older: page?.older ?? null,
             plan: first === undefined ? null : this.planBefore(live, this.indexAt(live, first)),
           }
@@ -15112,6 +15186,7 @@ export class SessionManager {
       session: live.thread.session,
       entries: order.slice(start).map((id) => stripLegacyBotContextFromEntry(byId[id]!)),
       seq: live.seq,
+      hostNow: this.now(),
       older: start > 0 ? this.posAt(live, start) : null,
       plan: this.planBefore(live, start),
     }
@@ -15925,7 +16000,7 @@ export class SessionManager {
       projectPath: record.projectPath,
       acpSessionId: record.acpSessionId || null,
       status: 'closed',
-      title: effectiveRecordTitle(record),
+      title: this.effectiveRecordTitle(record),
       role: record.role ? { name: record.role.name, title: record.role.title } : null,
       provider: record.provider ? { ...record.provider } : null,
       config: [],
@@ -18861,7 +18936,12 @@ export class SessionManager {
         (hadUsagePatch && usageProgressed(usageBefore, live.thread.session.usage)))
     if (hadStreamOrUsageActivity && live.turn) {
       this.noteTurnStreamActivity(live.turn)
-      if (this.noteModelActivity(live, live.turn, { deferTouch: true, skipBotWorkNotify: true })) {
+      const cleared = this.noteModelActivity(live, live.turn, {
+        deferTouch: true,
+        skipBotWorkNotify: true,
+        step: latestResponseStep(live.thread, patches),
+      })
+      if (cleared) {
         summaryRelevant = true
       }
     }
@@ -21237,6 +21317,7 @@ export class SessionManager {
       }
     }
     const now = this.now()
+    const givenTitle = params.title?.trim().replace(/\s+/g, ' ') || null
     const projectOwner =
       params.registerProject === false ? undefined : this.projectOwnerOf(projectPath)
     const resolvedProvider = this.resolveInitialProvider(
@@ -21251,7 +21332,8 @@ export class SessionManager {
       projectPath,
       ...(projectOwner ? { projectOwner } : {}),
       ...(worktree ? { worktree } : {}),
-      title: null,
+      title: givenTitle,
+      ...(givenTitle === null ? {} : { titleSource: 'written' as const }),
       createdAt: now,
       updatedAt: now,
       lastViewedAt: now,
@@ -23060,7 +23142,24 @@ export class SessionManager {
    * start fails with `not_found`.
    */
   private startNew(live: Live): Promise<void> {
-    return this.deps.agents.whileOpening(live.record.agentId, this.openNew(live))
+    const start = this.deps.agents.whileOpening(live.record.agentId, this.openNew(live))
+    this.starts.add(start)
+    const settled = (): void => void this.starts.delete(start)
+    start.then(settled, settled)
+    return start
+  }
+
+  /**
+   * Waits for the new sessions still starting when the host quits, whose first message is stored
+   * once their agent answers. Its caller limits the wait and calls `endStarts` after it.
+   */
+  async startsSettled(): Promise<void> {
+    await Promise.allSettled([...this.starts])
+  }
+
+  /** The thread store closes now: a session that starts later is dropped, not listed empty. */
+  endStarts(): void {
+    this.startsEnded = true
   }
 
   private async openNew(live: Live): Promise<void> {
@@ -23225,6 +23324,7 @@ export class SessionManager {
     }
     if (this.stopped) {
       attach.providerLaunch?.bridgeLease?.release()
+      if (this.startsEnded) return
       // The quit ran while `session/new` was pending: the message waits in its queue and the
       // session goes into the index and the thread store as the quit closes them.
       live.record.acpSessionId = setup.sessionId
@@ -27641,7 +27741,7 @@ export class SessionManager {
       agentId: live.record.agentId,
       title:
         live.record.customTitle ??
-        effectiveRecordTitle(live.record, live.thread.session.title ?? live.record.title),
+        this.effectiveRecordTitle(live.record, live.thread.session.title ?? live.record.title),
       turn,
       waiting,
       commands: background?.commands ?? [],
@@ -33828,9 +33928,9 @@ export class SessionManager {
     const live = await this.revive(sessionId)
     const { queue } = live.thread.session
     const index = queue.findIndex((item) => item.id === itemId)
-    if (index === -1) throw notFound(t('session.noQueued'))
+    if (index === -1) throw notQueued()
     const inFlight = this.steeringInFlightOf(live).get(itemId)
-    if (inFlight?.phase === 'sending') throw notFound(t('session.noQueued'))
+    if (inFlight?.phase === 'sending') throw notQueued()
     if (inFlight) {
       inFlight.cancelled = true
       this.steeringInFlightOf(live).delete(itemId)
@@ -34112,7 +34212,7 @@ export class SessionManager {
     if (existing && !existing.cancelled) return existing.promise
 
     const item = live.thread.session.queue.find((i) => i.id === itemId)
-    if (!item) throw notFound(t('session.noQueued'))
+    if (!item) throw notQueued()
     const queuedMeta = live.kettuQueued.get(itemId)
     if (queuedMeta?.due && !queuedMeta.due()) {
       this.removeQueuedItem(live, itemId, true)
@@ -34400,7 +34500,7 @@ export class SessionManager {
     }
     const { queue } = live.thread.session
     const item = queue.find((i) => i.id === itemId)
-    if (!item) throw notFound(t('session.noQueued'))
+    if (!item) throw notQueued()
     if (!live.turn || live.turn.ended) throw new HostError('busy', t('session.noTurn'))
     this.update(live, { queue: [item, ...queue.filter((i) => i.id !== itemId)] })
     this.persist(live)
@@ -34621,6 +34721,7 @@ export class SessionManager {
       fallback: null,
       silentStall: null,
       lastActivityAt: now,
+      lastOutputAt: null,
       modelWaitTimer: null,
       modelWaitDueAt: 0,
       requested: false,
@@ -35400,7 +35501,7 @@ export class SessionManager {
     }
     const fallbackTitle =
       record.customTitle ??
-      effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
+      this.effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
     const context = titleConversationContext(entries, {
       title: fallbackTitle,
       description: record.description,
@@ -36515,7 +36616,9 @@ export class SessionManager {
       const existing = live.thread.session.modelWait ?? null
       const next: TurnWaitState = existing
         ? { ...existing, since: existing.since || turn.lastActivityAt }
-        : { since: turn.lastActivityAt }
+        : turn.lastOutputAt !== null
+          ? { since: turn.lastOutputAt, responded: true }
+          : { since: turn.lastActivityAt }
       this.setModelWait(live, next)
     }, remaining)
     timer.unref?.()
@@ -36526,10 +36629,17 @@ export class SessionManager {
   private noteModelActivity(
     live: Live,
     turn: Turn | null,
-    options?: { deferTouch?: boolean; skipBotWorkNotify?: boolean },
+    options?: {
+      deferTouch?: boolean
+      skipBotWorkNotify?: boolean
+      /** What the activity was; without it, the next response has yet to start. */
+      step?: ResponseStep | null
+    },
   ): boolean {
     if (!turn || turn.ended || live.turn !== turn) return false
     turn.lastActivityAt = this.now()
+    if (options?.step === 'output') turn.lastOutputAt = turn.lastActivityAt
+    else if (options?.step !== null) turn.lastOutputAt = null
     const cleared = this.setModelWait(live, null, options)
     if (this.isBlockedFromModelWait(live)) {
       this.disarmModelWait(turn)
@@ -36987,6 +37097,7 @@ export class SessionManager {
           turn.codexModel = this.activeCodexModelOf(live)
         }
         turn.lastActivityAt = this.now()
+        turn.lastOutputAt = null
         this.armModelWait(live, turn)
         if (live.record.origin === 'bot_work') {
           this.deps.onBotWorkActivity?.(live.id, 'activity')
@@ -39717,7 +39828,11 @@ export class SessionManager {
       if (live.turn) return
     }
     try {
-      await this.sendFromKettu(sessionId, CONTINUE_PROMPT)
+      // Dropped when the user carried the session on meanwhile, so it does not go twice.
+      await this.sendFromKettu(sessionId, CONTINUE_PROMPT, () => {
+        const last = this.records.get(sessionId)?.lastTurn
+        return last?.reason === 'limit' && last.endedAt === current.endedAt
+      })
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
@@ -39918,6 +40033,24 @@ export class SessionManager {
         turnStartedAt: turn.startedAt,
         now,
       })
+    }
+    if (
+      stopReason === 'end_turn' &&
+      harnessOf(live.record.agentId) === 'cursor' &&
+      !live.record.provider &&
+      turn.hadOutput
+    ) {
+      this.flushPatches(live)
+      const outcome = cursorTurnOutcome(latestTurnReply(threadEntries(live.thread)))
+      if (outcome === 'limited') {
+        this.deps.agents.noteCursorLimitRejected?.(live.record.agentId, now)
+      } else if (outcome === 'answered') {
+        this.deps.agents.noteCursorTurnSucceeded?.(live.record.agentId, {
+          model: this.modelOptionOf(live.thread.session.config, live.record.model),
+          turnStartedAt: turn.startedAt,
+          now,
+        })
+      }
     }
     if (turnTokens) {
       const usage = live.thread.session.usage
@@ -40746,13 +40879,13 @@ export class SessionManager {
       errorClass.kind !== 'account_disabled_or_revoked' &&
       !isNonLimitTurnError(failureText) &&
       !(rawError !== undefined && isNonLimitTurnError(rawError))
-    if (
-      allowLimit &&
-      harnessOf(live.record.agentId) === 'codex' &&
-      !live.record.provider &&
-      isCodexLimitRejectionError(error, mapped)
-    ) {
-      this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, now)
+    if (allowLimit && !live.record.provider && isCodexLimitRejectionError(error, mapped)) {
+      const harness = harnessOf(live.record.agentId)
+      if (harness === 'codex') {
+        this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, now)
+      } else if (harness === 'cursor') {
+        this.deps.agents.noteCursorLimitRejected?.(live.record.agentId, now)
+      }
     }
     const rawLastTurn = this.failedTurn(live, failureText, now, { allowLimit })
     const classifiedFailure = classifySessionFailure({
@@ -41254,13 +41387,13 @@ export class SessionManager {
       !isNonLimitTurnError(mappedConnect.message) &&
       !(rawConnectError !== undefined && isNonLimitTurnError(rawConnectError))
     const failedAt = this.now()
-    if (
-      allowLimit &&
-      harnessOf(live.record.agentId) === 'codex' &&
-      !live.record.provider &&
-      isCodexLimitRejectionError(error, mappedConnect)
-    ) {
-      this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, failedAt)
+    if (allowLimit && !live.record.provider && isCodexLimitRejectionError(error, mappedConnect)) {
+      const harness = harnessOf(live.record.agentId)
+      if (harness === 'codex') {
+        this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, failedAt)
+      } else if (harness === 'cursor') {
+        this.deps.agents.noteCursorLimitRejected?.(live.record.agentId, failedAt)
+      }
     }
     const rawConnectLastTurn = this.failedTurn(live, mappedConnect.message, failedAt, {
       allowLimit,
@@ -44185,7 +44318,7 @@ export class SessionManager {
       throw new HostError('restricted', t('session.side.archived'))
     }
     const item = this.sideQueues.find(sessionId, itemId)
-    if (!item) throw notFound(t('session.noQueued'))
+    if (!item) throw notQueued()
     const live = await this.revive(sessionId)
     const run = this.sideRuns.get(sessionId)
     const itemAgent =
@@ -47421,7 +47554,10 @@ export class SessionManager {
     if (value !== null) {
       this.syncUpstreamTitle(sessionId, value)
     } else if (hadCustomTitle || (record.origin === 'task' && record.title !== previousTaskTitle)) {
-      const restored = effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
+      const restored = this.effectiveRecordTitle(
+        record,
+        live ? live.thread.session.title : record.title,
+      )
       if (restored) this.syncUpstreamTitle(sessionId, restored)
     }
   }
@@ -47665,7 +47801,7 @@ export class SessionManager {
       ...(record.acpSessionId ? { acpSessionId: record.acpSessionId } : {}),
       title:
         record.customTitle ??
-        effectiveRecordTitle(record, live?.thread.session.title ?? record.title),
+        this.effectiveRecordTitle(record, live?.thread.session.title ?? record.title),
       agentId: record.agentId,
       status: live?.thread.session.status ?? 'closed',
       ...(live?.thread.session.status === 'running' &&
@@ -48428,7 +48564,7 @@ export class SessionManager {
     if (!record) return t('session.untitled')
     return (
       record.customTitle ??
-      effectiveRecordTitle(
+      this.effectiveRecordTitle(
         record,
         this.live.get(sessionId)?.thread.session.title ?? record.title,
       ) ??
@@ -50773,7 +50909,7 @@ export class SessionManager {
             id: childLive.id,
             title:
               childLive.record.customTitle ??
-              effectiveRecordTitle(
+              this.effectiveRecordTitle(
                 childLive.record,
                 childLive.thread.session.title ?? childLive.record.title,
               ) ??
@@ -51867,11 +52003,7 @@ export class SessionManager {
       throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
     }
     const text =
-      (hintText && hintText.trim() !== '' ? hintText : null) ??
-      record.customTitle ??
-      live.thread.session.title ??
-      record.title ??
-      ''
+      (hintText && hintText.trim() !== '' ? hintText : null) ?? this.title(record.id) ?? ''
     const isTaskFolder = Boolean(previous.repositories && previous.repositories.length > 0)
     // 省略 base，让 Git 层为单仓或多仓中的每个子仓解析各自的最新默认分支基线。
     const request: Parameters<WorktreeManager['create']>[1] = isTaskFolder
@@ -51973,7 +52105,7 @@ export class SessionManager {
             ...(source.projectOwner ? { projectRoot: source.projectOwner } : {}),
           }
         : { singleRepository: true }),
-      text: source.customTitle ?? source.title ?? '',
+      text: source.customTitle ?? this.effectiveRecordTitle(source) ?? '',
     })
   }
 
@@ -53084,7 +53216,7 @@ export class SessionManager {
       record.titleSource === 'given' ||
       (options?.includeAgent === true && record.titleSource === 'agent')
     if (!hasOwnedTitle) return null
-    return effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
+    return this.effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
   }
 
   private syncInitialUpstreamTitle(live: Live, options?: { includeAgent?: boolean }): void {

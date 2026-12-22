@@ -874,6 +874,7 @@ steps:
         },
         addedAt: expect.any(Number) as number,
         approved: null,
+        installed: createHash('sha256').update(WORKFLOW, 'utf8').digest('hex'),
       })
       expect(await readFile(path.join(root, 'workflows', 'release-notes.yaml'), 'utf8')).toBe(
         WORKFLOW,
@@ -946,6 +947,19 @@ steps:
       const updated = await community.installWorkflow('abcdefgh23', { approve: true })
       expect(updated).toMatchObject({ hash: first.hash, pending: { version: '1.0.1' } })
       expect((await lib.resolve(first.id)).hash).toBe(first.hash)
+    })
+
+    it('never approves the edits of a file the listing did not replace', async () => {
+      const f = published()
+      const lib = await workflowLibrary()
+      const community = service(f, { workflows: lib })
+      const first = await community.installWorkflow('abcdefgh23')
+      const file = path.join(root, 'workflows', `${first.id}.yaml`)
+      const mine = WORKFLOW.replace('Draft the notes.', 'My own words.')
+      await writeFile(file, mine)
+      const again = await community.installWorkflow('abcdefgh23', { approve: true })
+      expect(again).toMatchObject({ approval: 'pending', edited: true })
+      expect(await readFile(file, 'utf8')).toBe(mine)
     })
 
     it('refuses a file whose SHA-256 does not match, and writes nothing', async () => {

@@ -256,7 +256,7 @@ describe('ActivityBar Sessions button', () => {
 
       const sessionsBtn = container.querySelector<HTMLButtonElement>('[data-ab-item="sessions"]')!
       // Panel open -> no dot, zh-CN hide tooltip label.
-      expect(sessionsBtn.querySelector('.kettu-ab-dot, .kettu-ab-run')).toBeNull()
+      expect(sessionsBtn.querySelector('.kettu-ab-dot')).toBeNull()
       expect(sessionsBtn.getAttribute('aria-label')).toContain('收起会话列表')
 
       // Panel collapsed -> fox dot + zh-CN waiting label (no numeric pill).
@@ -281,7 +281,7 @@ describe('ActivityBar Sessions button', () => {
       await settle()
       expect(sessionsBtn.querySelector('.kettu-ab-dot')?.getAttribute('data-tone')).toBe('danger')
 
-      // Clear error, keep running + unread -> nine-dot TurnDots wins.
+      // Clear error, keep running + unread -> blue dot; a run alone shows no mark.
       act(() => {
         useSessionsStore.setState((s) => ({
           byId: {
@@ -291,19 +291,17 @@ describe('ActivityBar Sessions button', () => {
         }))
       })
       await settle()
-      expect(sessionsBtn.querySelector('.kettu-ab-run')).not.toBeNull()
+      expect(sessionsBtn.querySelector('.kettu-ab-dot')?.getAttribute('data-tone')).toBe('blue')
+      expect(sessionsBtn.querySelector('[data-turn-dots]')).toBeNull()
 
-      // Clear running, keep unread -> blue dot wins.
+      // Clear unread, keep running -> no mark.
       act(() => {
         useSessionsStore.setState((s) => ({
-          byId: {
-            ...s.byId,
-            ['running']: { ...s.byId['running']!, status: 'ready', phase: null },
-          },
+          byId: { ...s.byId, ['finished']: { ...s.byId['finished']!, attention: 'none' } },
         }))
       })
       await settle()
-      expect(sessionsBtn.querySelector('.kettu-ab-dot')?.getAttribute('data-tone')).toBe('blue')
+      expect(sessionsBtn.querySelector('.kettu-ab-dot, [data-turn-dots]')).toBeNull()
 
       // Arrow keys move from New session -> Sessions -> first page, and back.
       const newBtn = container.querySelector<HTMLButtonElement>('[data-ab-item="newSession"]')!

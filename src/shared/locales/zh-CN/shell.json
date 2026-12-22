@@ -41,6 +41,8 @@
     "zoomIn": "放大",
     "zoomOut": "缩小",
     "resetZoom": "实际大小",
+    "wheelZoom": "在对话上缩放",
+    "wheel": "滚轮",
     "showShortcuts": "本列表",
     "close": "关闭标签或离开会话",
     "quit": "退出 Kettu",
@@ -122,7 +124,8 @@
       "marketplace": "市场",
       "marketplaceItem": "市场 › {{item}}",
       "settings": "设置 › {{section}}",
-      "settingsItem": "设置 › {{section}} › {{item}}"
+      "settingsItem": "设置 › {{section}} › {{item}}",
+      "botSettings": "{{name}} › 设置 › {{page}}"
     }
   },
   "debugMode": {
@@ -186,7 +189,7 @@
         "computer": "智能体用电脑时"
       }
     },
-    "reference": "在对话中引用",
+    "reference": "@ 到当前对话",
     "keep": "保留",
     "uncommitted": "未提交的更改",
     "stopSharing": "收回 {{agent}} 的使用",

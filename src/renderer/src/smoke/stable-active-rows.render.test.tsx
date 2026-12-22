@@ -21,7 +21,7 @@ function row(id: string, running = false): SidebarRow {
   return {
     kind: 'session',
     id,
-    node: { summary, children: [], subagents: [], permissionCount: 0, running, own },
+    node: { summary, children: [], subagents: [], permissionCount: 0, running, own, latestAt: 0 },
   }
 }
 

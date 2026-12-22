@@ -117,10 +117,11 @@ export interface GitServiceApi {
   stashPop(projectPath: string, ref: string, oid?: string): Promise<GitOperation>
   /** Permanently removes a stash entry from the stack. */
   stashDrop(projectPath: string, ref: string, oid?: string): Promise<GitOperation>
+  /** Opens a pull request, or finds the open one that stands in its way, with `existing` set. */
   createPullRequest(
     projectPath: string,
     draft: { title: string; body: string; base: string; draft: boolean },
-  ): Promise<PullRequest>
+  ): Promise<PullRequest & { existing?: boolean }>
   commit(projectPath: string, oid: string): Promise<CommitDetails>
   changes(projectPath: string): Promise<ChangedFile[]>
   /**

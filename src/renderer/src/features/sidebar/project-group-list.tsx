@@ -64,11 +64,10 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
-import { addProjectFromDialog, newSession } from '@renderer/app/actions'
-import { HostFolderDialog } from '@renderer/features/session/new-session/host-folder-dialog'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { errorMessage } from '@renderer/lib/host'
+import { placeCaret } from '@renderer/lib/rename-caret'
 import { isProjectRepository } from '@renderer/stores/project-repos'
 import { ownedProjectFolders, useProjectsStore } from '@renderer/stores/projects'
 import {
@@ -79,7 +78,7 @@ import {
 import { listedTasks, useTasksStore } from '@renderer/stores/tasks'
 import { useViewStore } from '@renderer/stores/view'
 import { folderStatusCounts, folderStatusText } from './folder-status'
-import { dissolveGroupAndCleanup } from './project-group-actions'
+import { dissolveGroupAndCleanup, openProjectIntoGroup } from './project-group-actions'
 import { SessionIndicator } from './session-indicator'
 import { MenuWhat } from './sidebar-menu-parts'
 import { useIsGroupTabStop } from './tab-stop-store'
@@ -785,45 +784,6 @@ function DraggableProjectSlot({
   )
 }
 
-/**
- * Open project into a group: asks for a folder as Open project does (this computer's system
- * dialog, another host's folder browser), files the project under `groupId` and opens it in a new
- * session. `dialog` mounts where the opener lives.
- */
-function useOpenProjectIntoGroup(
-  hostId: string | null,
-  groupId: string,
-): { open: () => void; dialog: ReactNode } {
-  // Null until the host's folders are first asked for, so the dialog mounts only then.
-  const [browsing, setBrowsing] = useState<boolean | null>(null)
-  const warn = (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' })
-  const opened = async (path: string) => {
-    await useProjectsStore.getState().update(path, { groupId }).catch(warn)
-    newSession(path)
-  }
-  return {
-    open: () => {
-      if (hostId !== null) {
-        setBrowsing(true)
-        return
-      }
-      void addProjectFromDialog().then((path) => (path ? opened(path) : undefined), warn)
-    },
-    dialog:
-      hostId !== null && browsing !== null ? (
-        <HostFolderDialog
-          hostId={hostId}
-          open={browsing}
-          onOpenChange={setBrowsing}
-          onOpened={(path) => {
-            setBrowsing(false)
-            return opened(path)
-          }}
-        />
-      ) : null,
-  }
-}
-
 const ProjectGroupSection = memo(function ProjectGroupSection({
   hostId,
   group,
@@ -892,8 +852,10 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
     if (!rename.renaming) return
     renameCommittedRef.current = false
     const frame = requestAnimationFrame(() => {
-      renameInputRef.current?.focus()
-      renameInputRef.current?.select()
+      const input = renameInputRef.current
+      if (!input) return
+      input.focus()
+      placeCaret(input)
     })
     return () => cancelAnimationFrame(frame)
   }, [rename.renaming])
@@ -941,12 +903,8 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
   const handleDissolve = () => {
     void dissolveGroupAndCleanup(hostId, group)
   }
-  const openInto = useOpenProjectIntoGroup(hostId, group.id)
-  // The group's + starts a session in its first project that is on disk, or, with none, opens one.
-  const startIn = projects.find((project) => !project.missing) ?? null
-  const startLabel = startIn
-    ? t('project.newSessionIn', { name: startIn.name })
-    : t('projectGroup.menu.openProjectInto')
+  const openInto = () => openProjectIntoGroup(hostId, group)
+  const openIntoLabel = t('projectGroup.menu.openProjectInto')
 
   const toggle = () => onToggleCollapse(collapseKey)
   const isTabStop = useIsGroupTabStop(collapseKey)
@@ -990,9 +948,9 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
-          <DropdownMenuItem disabled={away} onClick={openInto.open}>
+          <DropdownMenuItem disabled={away} onClick={openInto}>
             <MenuGlyph icon={FolderAddIcon} />
-            {t('projectGroup.menu.openProjectInto')}
+            {openIntoLabel}
           </DropdownMenuItem>
           <DropdownMenuItem disabled={away} onClick={onCreateGroup}>
             <MenuGlyph icon={FolderLibraryIcon} />
@@ -1063,7 +1021,7 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
         data-drop={emptyState.dropState}
       >
         {rename.renaming ? (
-          <div className="kettu-pg-rename">
+          <div className="kettu-pg-rename" data-open={open || undefined}>
             <span className="kettu-pg-head__arrow" aria-hidden>
               <Glyph icon={ArrowRight01Icon} size={12} />
             </span>
@@ -1136,9 +1094,9 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
                 <button
                   type="button"
                   tabIndex={-1}
-                  aria-label={startLabel}
-                  title={startLabel}
-                  onClick={() => (startIn ? newSession(startIn.path) : openInto.open())}
+                  aria-label={openIntoLabel}
+                  title={openIntoLabel}
+                  onClick={openInto}
                   className="ui-as-chat-row__tool"
                 >
                   <Glyph icon={Add01Icon} size={14} />
@@ -1175,7 +1133,6 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
           )}
         </div>
       )}
-      {openInto.dialog}
     </section>
   )
 })

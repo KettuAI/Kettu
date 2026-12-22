@@ -177,27 +177,6 @@
     inset 0 0 0 1.6px var(--success),
     0 0 0 2px var(--bg-sidebar);
 }
-.kettu-ab-run {
-  position: absolute;
-  top: 2px;
-  right: 1px;
-  display: grid;
-  place-items: center;
-  width: 15px;
-  height: 15px;
-  border-radius: 5px;
-  background: var(--bg-sidebar);
-  pointer-events: none;
-}
-.kettu-ab-run > * {
-  transform: scale(0.86);
-  transform-origin: center;
-}
-.kettu-ab-btn:hover .kettu-ab-run,
-.kettu-ab-btn[aria-current='page'] .kettu-ab-run,
-.kettu-ab-btn[data-open] .kettu-ab-run {
-  background: transparent;
-}
 
 /* -- Tooltips & right-click context menu on Activity bar -- */
 .kettu-ab-tip {

@@ -1,9 +1,4 @@
-import {
-  hasActiveBackgroundWork,
-  isActivelyRunning,
-  showsFailure,
-  type SessionSummary,
-} from './agent-host'
+import { showsFailure, type SessionSummary } from './agent-host'
 import { botChatOfSession, type BotView } from './bots'
 import type { SidebarMarketplaceSignal } from './marketplace-updates'
 import { userWaitingCount } from './session-groups'
@@ -11,18 +6,17 @@ import type { SidebarPage } from './settings'
 
 /**
  * Visual corner badge rendered on an Activity bar icon button.
- * At most one badge is shown per button, chosen by priority: waiting > error > running > update.
+ * At most one badge is shown per button, chosen by priority: waiting > error > update. Work that is
+ * only running shows no badge; the button's tooltip says so.
  */
 export type ActivityBarBadge =
   | { kind: 'count'; count: number; label: string }
   | { kind: 'dot'; tone: 'blue' | 'fox' | 'green' | 'danger' | 'quiet' | 'ring' }
-  | { kind: 'running' }
 
-/** Numeric priority rank (higher wins): waiting > error > running > update > passive. */
+/** Numeric priority rank (higher wins): waiting > error > update > passive. */
 const SIGNAL_PRIORITY = {
   waiting: 5,
   error: 4,
-  running: 3,
   live: 2.5,
   held: 2.2,
   update: 2,
@@ -98,12 +92,6 @@ export function resolveActivityPageSignal(
           badge: { kind: 'dot', tone: 'danger' },
         }
       }
-      if (sig?.kind === 'running' || input.routineRunningCount > 0) {
-        return {
-          priority: SIGNAL_PRIORITY.running,
-          badge: { kind: 'running' },
-        }
-      }
       if (sig?.kind === 'unread') {
         return {
           priority: SIGNAL_PRIORITY.quiet,
@@ -137,13 +125,7 @@ export function resolveActivityPageSignal(
     }
 
     case 'remoteDesktop': {
-      const { agentCount, liveCount, pausedCount } = input.remoteDesktop
-      if (agentCount > 0) {
-        return {
-          priority: SIGNAL_PRIORITY.running,
-          badge: { kind: 'running' },
-        }
-      }
+      const { liveCount, pausedCount } = input.remoteDesktop
       if (liveCount > 0) {
         return {
           priority: SIGNAL_PRIORITY.live,
@@ -232,7 +214,6 @@ export function isActivitySessionsMainView(params: {
 export interface ActivitySessionsSignalInput {
   waitingCount: number
   hasError: boolean
-  hasRunning: boolean
   hasUnread: boolean
 }
 
@@ -244,6 +225,7 @@ export type ActivitySessionSignalSummary = Pick<
   | 'status'
   | 'phase'
   | 'attention'
+  | 'manualUnread'
   | 'permissionCount'
   | 'directPermissionCount'
   | 'stillRunning'
@@ -267,44 +249,44 @@ export type ActivityBotSignalView = Pick<
 >
 
 /**
- * Aggregates waiting, error, running, and unread signals across non-archived sessions and Bots
+ * Aggregates waiting, error, and unread signals across non-archived sessions and Bots
  * visible in the Activity bar explorer panel, excluding routine runs and avoiding double-counting
- * Bot waiting/unread state with `bot_main` or `bot_work` sessions.
+ * Bot waiting/unread state with `bot_main` or `bot_work` sessions. A Bot's own unread state does not
+ * know the user's mark on one of its sessions, so that one counts by itself.
  */
 export function aggregateActivitySessionsSignal<
   TSession extends ActivitySessionSignalSummary,
 >(params: {
   sessions: Iterable<TSession>
   bots: Iterable<ActivityBotSignalView>
-  hasPendingBotStart?: boolean
   isSessionExcluded?: (session: TSession) => boolean
 }): ActivitySessionsSignalInput {
   let waitingCount = 0
   let hasError = false
-  let hasRunning = params.hasPendingBotStart === true
   let hasUnread = false
 
   const visibleBotsById = new Map<string, ActivityBotSignalView>()
   for (const bot of params.bots) {
     visibleBotsById.set(bot.id, bot)
     if (bot.needsYouCount > 0) waitingCount += bot.needsYouCount
-    if (!bot.paused && (bot.status === 'running' || bot.activeCount > 0)) hasRunning = true
     if (bot.unread) hasUnread = true
   }
 
   for (const session of params.sessions) {
     if (session.archivedAt !== null) continue
     if (session.origin === 'routine' || session.origin === 'task') continue
-    if (session.origin === 'bot_work') continue
+    const marked = session.manualUnread === true && session.attention === 'unread'
+    if (session.origin === 'bot_work') {
+      if (marked && !params.isSessionExcluded?.(session)) hasUnread = true
+      continue
+    }
     if (session.origin === 'bot_main') {
       const botId = session.bot?.botId
       const bot = botId ? visibleBotsById.get(botId) : undefined
       if (!bot) continue
       if (botChatOfSession(bot, session.id)?.archived) continue
-      if (session.status === 'failed' || session.attention === 'error') hasError = true
-      if (!bot.paused && (isActivelyRunning(session) || session.status === 'starting')) {
-        hasRunning = true
-      }
+      if (showsFailure(session)) hasError = true
+      if (marked) hasUnread = true
       continue
     }
     if (params.isSessionExcluded?.(session)) continue
@@ -318,20 +300,12 @@ export function aggregateActivitySessionsSignal<
     if (showsFailure(session)) {
       hasError = true
     }
-    if (
-      isActivelyRunning(session) ||
-      session.status === 'starting' ||
-      session.workPending === true ||
-      hasActiveBackgroundWork(session)
-    ) {
-      hasRunning = true
-    }
     if (session.attention === 'unread') {
       hasUnread = true
     }
   }
 
-  return { waitingCount, hasError, hasRunning, hasUnread }
+  return { waitingCount, hasError, hasUnread }
 }
 
 /**
@@ -339,8 +313,7 @@ export function aggregateActivitySessionsSignal<
  * Shown ONLY while the explorer panel is collapsed; strongest priority wins:
  *   1. Needs you -> fox dot
  *   2. Error     -> danger dot
- *   3. Running   -> nine dots (same as Routines)
- *   4. Unread    -> blue dot
+ *   3. Unread    -> blue dot
  * Dots only (no numeric count), matching the 2 px sidebar ring of other bar badges.
  */
 export function resolveSessionsButtonBadge(
@@ -350,7 +323,6 @@ export function resolveSessionsButtonBadge(
   if (!options.collapsed) return null
   if (input.waitingCount > 0) return { kind: 'dot', tone: 'fox' }
   if (input.hasError) return { kind: 'dot', tone: 'danger' }
-  if (input.hasRunning) return { kind: 'running' }
   if (input.hasUnread) return { kind: 'dot', tone: 'blue' }
   return null
 }

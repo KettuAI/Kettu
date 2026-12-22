@@ -11,6 +11,7 @@ import {
   readdir,
   readFile,
   realpath,
+  rmdir,
   stat,
   unlink,
 } from 'node:fs/promises'
@@ -53,6 +54,7 @@ import {
   cleanSlug,
   folderNameFor,
   insideRoot,
+  nameWithSuffix,
   slugOf,
 } from './names'
 import { runSetup } from './setup'
@@ -76,6 +78,13 @@ import {
 export const WORKTREE_ADD_TIMEOUT_MS = 300_000
 export const WORKTREE_REMOVE_TIMEOUT_MS = 120_000
 const MAX_SUFFIX = 100
+/** Names tried with random hex once every numbered one is taken. */
+const RANDOM_SUFFIXES = 5
+/** How often a create goes on with another name after Git found the one it chose taken. */
+const MAX_LOST_NAMES = 20
+/** What `git worktree add -b` says, in the C locale, when the branch was made meanwhile. */
+const BRANCH_MADE_MEANWHILE_RE =
+  /a branch named .* already exists|cannot lock ref .*(?:File exists|reference already exists)/i
 /** Room for the pairs of several hundred worktrees with a few targets and two checks each. */
 const MERGE_CHECK_CACHE_SIZE = 4096
 const DEFAULT_REMOVE_RETRY_DELAYS_MS = [100, 200, 400, 800] as const
@@ -923,6 +932,34 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     )
   }
 
+  /** The names to try for a new branch, in order: as wanted, numbered, then with random hex. */
+  function* branchCandidates(wanted: string): Generator<string> {
+    yield wanted
+    for (let n = 2; n <= MAX_SUFFIX; n++) yield nameWithSuffix(wanted, String(n))
+    for (let n = 0; n < RANDOM_SUFFIXES; n++) yield nameWithSuffix(wanted, random().slice(0, 6))
+  }
+
+  /**
+   * Makes the folder, or returns false when something is there. Only one caller can make it, so
+   * creates that run at the same time, in this process or another, never share a folder and
+   * undoing a failed one never removes another's worktree.
+   */
+  async function claimFolder(folder: string): Promise<boolean> {
+    try {
+      await mkdir(folder)
+      return true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false
+      throw error
+    }
+  }
+
+  /** Folders Git lists as worktrees, which it refuses to reuse even once they are gone from disk. */
+  async function registeredFolders(repo: string): Promise<string[]> {
+    const listed = await listWorktrees(repo).catch(() => [])
+    return listed.slice(1).map((entry) => entry.path)
+  }
+
   interface WorktreePreAddState {
     branchExistedBefore: boolean
     worktreeRegisteredBefore: boolean
@@ -1130,21 +1167,23 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     const wanted = wantedBranch(request)
     const root = await rootFor(repoRoot, request.root)
     const taken = await takenNames(repoRoot)
+    const registered = await registeredFolders(repoRoot)
+    let lost = 0
 
-    for (let n = 1; n <= MAX_SUFFIX; n++) {
-      const branch = n === 1 ? wanted : `${wanted}-${n}`
-      // The suffix may push the name past the limit.
+    for (const branch of branchCandidates(wanted)) {
       checkWorktreeBranch(branch)
       if (isTaken(taken, branch, request.takenByPullRequest)) continue
       const folder = p.join(root, folderNameFor(branch, platform))
       if (!insideRoot(root, folder, platform)) throw invalidParams(t('worktree.outsideRoot'))
-      if (await exists(folder)) continue
+      if (registered.some((entry) => samePath(entry, folder, platform))) continue
+      if (!(await claimFolder(folder))) continue
       const preAdd = await captureWorktreePreAddState(repoRoot, branch, folder)
       const attempt: RollbackWorktreeTarget = {
         repo: repoRoot,
         path: folder,
         baseOid,
         ...preAdd,
+        dirExistedBefore: false,
         worktreeAddSucceeded: false,
       }
       const result = await git(
@@ -1154,6 +1193,9 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       )
       if (!ok(result)) {
         await rollbackAttemptedWorktree(attempt, branch, { ownedRoot: root })
+        // Only an empty folder goes, so nothing written there is lost.
+        await rmdir(folder).catch(() => {})
+        if (BRANCH_MADE_MEANWHILE_RE.test(result.stderr) && ++lost <= MAX_LOST_NAMES) continue
         throw gitError('git worktree add', result)
       }
       attempt.worktreeAddSucceeded = true
@@ -1203,6 +1245,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     allProjectRepos: readonly string[],
     validRepos: readonly string[],
     requestedCanonical: readonly string[] | undefined,
+    lost = 0,
   ): Promise<WorktreeRecord> {
     const selection = selectWorktreeRepositories({
       available: validRepos,
@@ -1249,16 +1292,25 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     const root = await rootFor(ownerRoot, request.root)
     const projectName = folderName(ownerRoot, platform)
     const takenList = await mapLimit(selected, TASK_FOLDER_CONCURRENCY, (repo) => takenNames(repo))
+    const registered = (
+      await mapLimit(selected, TASK_FOLDER_CONCURRENCY, (repo) => registeredFolders(repo))
+    ).flat()
 
     let chosenBranch: string | null = null
     let container: string | null = null
-    for (let n = 1; n <= MAX_SUFFIX; n++) {
-      const branch = n === 1 ? wanted : `${wanted}-${n}`
+    for (const branch of branchCandidates(wanted)) {
       checkWorktreeBranch(branch)
       if (takenList.some((taken) => isTaken(taken, branch, request.takenByPullRequest))) continue
       const candidate = p.join(root, taskFolderNameFor(projectName, branch, platform))
       if (!insideRoot(root, candidate, platform)) throw invalidParams(t('worktree.outsideRoot'))
-      if (await exists(candidate)) continue
+      if (
+        registered.some(
+          (entry) => samePath(entry, candidate, platform) || isInside(entry, candidate, platform),
+        )
+      ) {
+        continue
+      }
+      if (!(await claimFolder(candidate))) continue
       chosenBranch = branch
       container = candidate
       break
@@ -1270,7 +1322,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       )
     }
 
-    await mkdir(container, { recursive: true })
     const canonicalContainer = await canonical(container)
     const layout = computeTaskFolderLayout({
       containerRoot: canonicalContainer,
@@ -1284,6 +1335,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     const attempted: RollbackWorktreeTarget[] = []
     const layers = groupByNestingLayers(layout.repositories, (entry) => entry.path, platform)
     let firstError: unknown = null
+    let madeMeanwhile = false
     try {
       for (const layer of layers) {
         if (firstError !== null) break
@@ -1320,7 +1372,10 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
               ],
               WORKTREE_ADD_TIMEOUT_MS,
             )
-            if (!ok(result)) throw gitError('git worktree add', result)
+            if (!ok(result)) {
+              if (BRANCH_MADE_MEANWHILE_RE.test(result.stderr)) madeMeanwhile = true
+              throw gitError('git worktree add', result)
+            }
             attempt.worktreeAddSucceeded = true
             const canonicalEntryPath = await canonical(entry.path)
             attempt.path = canonicalEntryPath
@@ -1386,6 +1441,16 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       }
     } catch (error) {
       await rollbackTaskFolder(canonicalContainer, chosenBranch, attempted)
+      if (madeMeanwhile && lost < MAX_LOST_NAMES) {
+        return createTaskFolder(
+          request,
+          ownerRoot,
+          allProjectRepos,
+          validRepos,
+          requestedCanonical,
+          lost + 1,
+        )
+      }
       throw error
     }
   }

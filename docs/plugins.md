@@ -299,6 +299,7 @@ Declare one or more chat integrations under `botChannels` with capabilities (`di
 
 - Handle `botChannel.start`, `botChannel.stop`, `botChannel.reply`, `botChannel.send` (optional hook returning `{ ok, messageId?, error?, code? }` for host-initiated proactive outbound push to paired targets), and `botChannel.test`.
 - Call `bots.inbound` to deliver normalized external messages (including optional `network.download` file handles), `bots.list` to inspect routed Bots, `bots.channelStatus` to report connection status, and `bots.credentials` to fetch a Bot connection's keychain credentials.
+- A private message (`isDirect: true`) may carry `chatTitle`, such as the sender's name: Kettu cleans it and uses it as the title of the chat it opens, instead of the default one. It never renames an open chat, and changes neither pairing nor permissions.
 - `bots.inbound` uses Kettu's Bot router and guardrails independently of `sessions.start`'s daily rate limit.
 
 ## 9. Tier 3 Native Plugins

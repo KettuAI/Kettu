@@ -5,6 +5,7 @@
 import { harnessOf } from '@shared/agents'
 import type { AgentId } from '@shared/thread'
 import type { ScanProgress } from '@shared/usage'
+import { startWalFolding, type WalFoldingOptions } from '../wal'
 import { UsageDb } from './db'
 import { releasePeerLogs } from './log-owners'
 import type { LogReader, ScanContext } from './model'
@@ -68,6 +69,7 @@ export function startUsageService(
   reply: (message: UsageReply) => void,
   now?: () => number,
   reclaimOptions?: UsageReclaimOptions,
+  walFolding?: WalFoldingOptions,
 ): (request: UsageRequest) => void {
   const log = (level: 'info' | 'warn' | 'error', message: string): void =>
     reply({ type: 'log', level, message })
@@ -126,6 +128,10 @@ export function startUsageService(
   }
 
   if (db?.open) scheduleReclaim(reclaimStartDelayMs)
+  const opened = db
+  const stopWalFolding = opened?.open
+    ? startWalFolding({ 'usage database': (minBytes) => opened.foldWal(minBytes) }, log, walFolding)
+    : null
 
   function resolveReader(agentId: AgentId): LogReader | null {
     const cached = readerCache.get(agentId)
@@ -302,6 +308,7 @@ export function startUsageService(
         return
       case 'close':
         closed = true
+        stopWalFolding?.()
         if (reclaimTimer) {
           clearTimeout(reclaimTimer)
           reclaimTimer = null

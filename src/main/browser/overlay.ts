@@ -16,6 +16,7 @@ import {
 } from '@shared/control'
 import type { SettingsFile } from '@shared/settings'
 import type { ThemesState } from '@shared/themes'
+import { liveContents } from '../live-contents'
 import { createLogger } from '../log'
 import { overlayEntry } from '../renderer'
 import { markOverlay } from '../window'
@@ -385,7 +386,7 @@ export class PageOverlay {
   private syncHostWatch(): void {
     const watching = this.state?.layout === 'full' && this.state.control.kind === 'agent'
     const window = watching ? this.deps.window() : null
-    if (!window || window.isDestroyed()) {
+    if (!window || !liveContents(window)) {
       this.clearHostWatch()
       return
     }
@@ -497,22 +498,16 @@ export class PageOverlay {
   private isHostWindowFocused(window: BrowserWindow | null): window is BrowserWindow {
     if (!window || window.isDestroyed()) return false
     if (typeof window.isFocused === 'function' && !window.isFocused()) return false
-    if (typeof window.webContents.isDestroyed === 'function' && window.webContents.isDestroyed()) {
-      return false
-    }
-    return true
+    return liveContents(window) !== null
   }
 
   private isHostRendererFocused(window: BrowserWindow | null): boolean {
     if (!this.isHostWindowFocused(window)) return false
-    return typeof window.webContents.isFocused === 'function' && window.webContents.isFocused()
+    return liveContents(window)?.isFocused?.() === true
   }
 
   private restoreHostFocus(window: BrowserWindow | null): void {
-    if (!this.isHostWindowFocused(window)) return
-    if (typeof window.webContents.isFocused === 'function' && window.webContents.isFocused()) {
-      return
-    }
-    if (typeof window.webContents.focus === 'function') window.webContents.focus()
+    if (!this.isHostWindowFocused(window) || this.isHostRendererFocused(window)) return
+    liveContents(window)?.focus?.()
   }
 }

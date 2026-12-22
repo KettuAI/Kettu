@@ -25,14 +25,13 @@ import {
   SlidersHorizontalIcon,
   SparklesIcon,
   StopCircleIcon,
-  ViewIcon,
   ViewOffSlashIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
-import { isActiveBotRequest } from '@shared/bots'
+import { botWorkVisibility, isActiveBotRequest, resolveShownBotChatSession } from '@shared/bots'
 import { canStartNewSessionInWorktree } from '@shared/existing-worktree'
 import { sessionPinScope } from '@shared/session-pin'
 import type { SessionView } from '@shared/thread'
@@ -100,6 +99,7 @@ import { basename, tokens } from '@renderer/lib/format'
 import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { fileManagerName, formatShortcut, isMac, isWeb } from '@renderer/lib/platform'
+import { useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
 import { cn } from '@renderer/lib/utils'
 import {
   agentName,
@@ -110,12 +110,7 @@ import {
 } from '@renderer/stores/agents'
 import { useBotsStore, useBotWorkVisibility } from '@renderer/stores/bots'
 import { pullRequestOf, useGitStore } from '@renderer/stores/git'
-import {
-  hostKeepsUnreadMarks,
-  useHostKeepsUnreadMarks,
-  useHostSupportsExistingWorktree,
-  useTerminalAllowed,
-} from '@renderer/stores/hosts'
+import { useHostSupportsExistingWorktree, useTerminalAllowed } from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { clearSelection } from '@renderer/stores/session-selection'
 import {
@@ -139,6 +134,8 @@ import {
   openInSplit,
   openNewSubSession,
   openSession,
+  shownBotId,
+  shownLayoutSessions,
   toggleTerminal,
   useViewStore,
 } from '@renderer/stores/view'
@@ -179,6 +176,7 @@ import { markReturning } from './row-exit'
 import { sessionPullRequests } from './session-prs'
 import { MenuWhat } from './sidebar-menu-parts'
 import { SubagentsMenu } from './subagents-menu'
+import { UnreadMenuItem } from './unread-menu-item'
 import { listedSubagents } from './subagents'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import {
@@ -211,6 +209,16 @@ function useInFront(sessionId: string): boolean {
           pane.view.sessionId === sessionId,
       ),
   )
+}
+
+/** The sessions the host counts as in view: those of the panes, and the chat a Bot's page shows. */
+function useShownSessions(): readonly string[] {
+  const panes = useViewStore(useShallow(shownLayoutSessions))
+  const botId = useViewStore(shownBotId)
+  const chat = useBotsStore((s) =>
+    botId === null ? null : resolveShownBotChatSession(s.byId[botId], s.chatShown),
+  )
+  return chat === null ? panes : [...panes, chat]
 }
 
 /** How many unselected sub-sessions in the list these sessions have, which archiving alone leaves there. */
@@ -291,8 +299,7 @@ export function SessionMenuItems({
   const terminal = useTerminalAllowed(summary.projectPath)
   const hostSupportsExistingWorktree = useHostSupportsExistingWorktree(hostId)
   const unread = isMarkedUnread(summary)
-  // An older host drops the mark of a session in view at once.
-  const canMarkShown = useHostKeepsUnreadMarks(hostId)
+  const shownSessions = useShownSessions()
   const running = isRunning(summary)
   const botWorkActive = useBotsStore((s) =>
     summary.origin === 'bot_work'
@@ -441,16 +448,18 @@ export function SessionMenuItems({
         )
       case 'unread':
         return (
-          <DropdownMenuItem
+          <UnreadMenuItem
             key={name}
-            {...props}
-            disabled={inFront && !canMarkShown}
-            onClick={() => void markSessionUnread(id, !unread)}
-          >
-            <MenuGlyph icon={ViewIcon} />
-            {unread ? t('row.markRead') : t('row.markUnread')}
-            {shortcut}
-          </DropdownMenuItem>
+            targets={[{ hostId, shown: shownSessions.includes(id) }]}
+            unread={!unread}
+            accelerator={accelerator}
+            shortcut={shortcut}
+            onMark={() =>
+              void markSessionUnread(id, !unread).catch((error: unknown) =>
+                toast(errorMessage(error)),
+              )
+            }
+          />
         )
       case 'rename':
         return (
@@ -1066,20 +1075,7 @@ export function MultiSessionMenuItems({
   const referenceEval = evaluateSessionsForComposer(summaries, frontComposer, (key, options) =>
     String(t(key as never, options as never)),
   )
-  const front = useViewStore(
-    useShallow((s) =>
-      summaries.map(
-        (summary) =>
-          !s.settings.open &&
-          allPanes(s.layout).some(
-            (pane) =>
-              s.visiblePanes.includes(pane.id) &&
-              pane.view.kind === 'session' &&
-              pane.view.sessionId === summary.id,
-          ),
-      ),
-    ),
-  )
+  const shownSessions = useShownSessions()
   const openedAtRef = useRef<number | null>(null)
   useEffect(() => {
     openedAtRef.current = performance.now()
@@ -1101,13 +1097,22 @@ export function MultiSessionMenuItems({
       ),
     ),
   )
+  const projectBotWork = useBotsStore(
+    useShallow((s) =>
+      summaries.map(
+        (summary) =>
+          summary.origin === 'bot_work' &&
+          botWorkVisibility(summary, s.byId[summary.bot?.botId ?? '']) === 'project',
+      ),
+    ),
+  )
   const listed = summaries.map((s) => s.id)
   const subSessions = useListedSubSessions(listed)
   const archiveChecking = useAnyArchiveChecking(listed)
   const archivePending = useAnyArchivePending(listed)
   const groups = multiSessionMenuGroups(
     summaries,
-    (index) => (front[index] ?? false) && !hostKeepsUnreadMarks(sessionHost(listed[index]!)),
+    (index) => projectBotWork[index] ?? false,
     (index) => activeBotWork[index] ?? false,
   )
   const shortcut = (accelerator: string | undefined) =>
@@ -1187,14 +1192,17 @@ export function MultiSessionMenuItems({
               case 'read':
               case 'unread':
                 return (
-                  <DropdownMenuItem
+                  <UnreadMenuItem
                     key={name}
-                    {...props}
-                    onClick={each((s) => markSessionUnread(s.id, name === 'unread'))}
-                  >
-                    <MenuGlyph icon={ViewIcon} />
-                    {name === 'read' ? t('row.markRead') : t('row.markUnread')}
-                  </DropdownMenuItem>
+                    targets={listed.map((id) => ({
+                      hostId: sessionHost(id),
+                      shown: shownSessions.includes(id),
+                    }))}
+                    unread={name === 'unread'}
+                    accelerator={accelerator}
+                    shortcut={shortcut(accelerator)}
+                    onMark={each((s) => markSessionUnread(s.id, name === 'unread'))}
+                  />
                 )
               case 'pin':
               case 'pinProject':
@@ -1382,11 +1390,14 @@ function OpenInSplitItem({
  */
 export function SessionTitleField({
   summary,
+  caretAt,
   onDone,
   className,
   style,
 }: {
   summary: SessionSummary
+  /** Where the title was pressed to rename it. */
+  caretAt: CaretPoint | null
   onDone: (restoreFocus: boolean) => void
   className?: string
   style?: CSSProperties
@@ -1395,6 +1406,7 @@ export function SessionTitleField({
   const current = summary.task ? extractEditableStepSuffix(summary) : sessionTitle(summary)
   const [error, setError] = useState<string | null>(null)
   const field = useRef<HTMLInputElement>(null)
+  useRenameCaret(field, caretAt)
   // Enter, Esc and the blur that follows can all land on one edit; only the first counts.
   const settled = useRef(false)
 
@@ -1427,7 +1439,6 @@ export function SessionTitleField({
       spellCheck={false}
       className={cn('min-w-0 outline-none', className)}
       style={style}
-      onFocus={(event) => event.currentTarget.select()}
       onChange={() => setError(null)}
       // Leaving a field that failed to save gives up instead of trying again.
       onBlur={(event) => void finish(error ? null : event.currentTarget.value, false)}

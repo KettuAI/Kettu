@@ -17,7 +17,10 @@ import {
   type SyncOptionalDomains,
 } from '@shared/config-sync'
 import {
+  isPortableAgent,
   normalizeLocalCustomSkillId,
+  withLocalAgentIds,
+  withLocalAgents,
   type HostConfigSyncBridge,
   type HostSyncApplyRequest,
   type HostSyncBotPersonaItem,
@@ -57,6 +60,7 @@ import { computeSyncChecksum } from './merge'
 import {
   applyPortableSettings,
   exportPortableWorkspace,
+  isAddedAgentEnv,
   PORTABLE_SETTINGS_KEYS,
   THEME_TWEAK_SYNC_PREFIX,
   type ExportedSyncItems,
@@ -285,7 +289,7 @@ function mergeSyncedRelayOrder(
 }
 
 /** 按稳定 id 更新或新增市场条目，并在出现不同 id 的同名冲突时跳过告警以防整批设置校验失败。 */
-function upsertMarketEntryById<T extends { id: string; name: string }>(
+function upsertMarketEntryById<T extends Pick<MarketServer, 'id' | 'name' | 'agents'>>(
   list: T[],
   entry: T,
   kind: 'mcp' | 'skill',
@@ -299,8 +303,12 @@ function upsertMarketEntryById<T extends { id: string; name: string }>(
     )
     return
   }
-  if (existingIdx >= 0) list[existingIdx] = entry
-  else list.push(entry)
+  const existing = list[existingIdx]
+  if (existing) {
+    list[existingIdx] = { ...entry, agents: withLocalAgents(entry.agents, existing.agents) }
+  } else {
+    list.push(entry)
+  }
 }
 
 /** 读取指定目录下的纯文本 Markdown 文件作为命令或角色条目。 */
@@ -1054,7 +1062,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         if (mcpItem.kind === 'kettu_builtin') {
           nextKettuMcp = {
             kettu: {
-              off: [...mcpItem.off],
+              off: withLocalAgentIds(mcpItem.off, current.mcp.kettu.off),
               disabledGroups: [...mcpItem.disabledGroups],
               disabledTools: [...mcpItem.disabledTools],
             },
@@ -1257,6 +1265,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           marketSecretsUpsertIds.push(upsert.itemId)
           hasMarketSecretsChange = true
         } else if (sec.kind === 'agent_env') {
+          if (!isPortableAgent(sec.agentId)) continue
           marketSecretsPatch.agentEnv[sec.agentId] = { ...sec.env }
           marketSecretsUpsertIds.push(upsert.itemId)
           hasMarketSecretsChange = true
@@ -1587,6 +1596,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           marketSecretsDeleteIds.push(del.itemId)
           hasMarketSecretsChange = true
         } else if (itemId.startsWith('agent-env:')) {
+          if (isAddedAgentEnv(itemId)) continue
           marketSecretsPatch.agentEnv[itemId.slice('agent-env:'.length)] = null
           marketSecretsDeleteIds.push(del.itemId)
           hasMarketSecretsChange = true

@@ -124,9 +124,18 @@ class FakePeerConnection implements RtcPeerConnection {
     this.onicecandidate?.({ candidate: { candidate, sdpMid } })
   }
 
+  /** Moves to `state` and says so, as the backend does when ICE, DTLS or SCTP settles. */
+  become(state: string): void {
+    this.connectionState = state
+    this.onconnectionstatechange?.(null)
+  }
+
   close(): void {
+    if (this.closed) return
     this.closed = true
     this.connectionState = 'closed'
+    // A closing connection takes its channels with it, also those not open yet.
+    for (const channel of this.channels) channel.close()
   }
 }
 
@@ -347,6 +356,90 @@ describe('Device PeerOffer NAT diagnosis and exponential backoff', () => {
     expect(backoff.recordFailure('symmetric_nat')).toBe(8_000)
     backoff.reset()
     expect(backoff.canAttempt()).toBe(true)
+  })
+})
+
+describe('Who closes a data channel that is still opening (#9218)', () => {
+  /** An offer whose first channel is open. */
+  async function openedOffer(): Promise<{
+    offer: PeerOffer
+    pc: FakePeerConnection
+    first: Transport
+  }> {
+    const sys = fakeSystem()
+    const offer = new PeerOffer({ system: sys, label: P2P_DATA_LABEL, send: () => {} })
+    await flush()
+    const pc = sys.peers[0]!
+    pc.connectionState = 'connected'
+    pc.channels[0]!.open()
+    return { offer, pc, first: await offer.opened }
+  }
+
+  it('keeps the connection while a second channel opens and the only open one closes', async () => {
+    const { offer, pc, first } = await openedOffer()
+    const opening = offer.openChannel(P2P_DATA_LABEL)
+    opening.catch(() => {})
+
+    first.close()
+    expect(pc.closed).toBe(false)
+
+    pc.channels[1]!.open()
+    const second = await opening
+    expect(offer.isReusable).toBe(true)
+
+    second.close()
+    expect(pc.closed).toBe(true)
+  })
+
+  it('closes the connection when the channel it was kept for does not open', async () => {
+    const { offer, pc, first } = await openedOffer()
+    const opening = offer.openChannel(P2P_DATA_LABEL)
+
+    first.close()
+    pc.channels[1]!.close()
+
+    await expect(opening).rejects.toMatchObject({ reason: 'closed' })
+    expect(pc.closed).toBe(true)
+  })
+
+  it('refuses the dial with the reason the host gave up, not as closed', async () => {
+    const hostSys = fakeSystem()
+    const toDevice: P2pMessage[] = []
+    const host = new PeerAnswers({
+      system: hostSys,
+      send: (message) => toDevice.push(message),
+      accept: () => {},
+    })
+    const deviceSys = fakeSystem()
+    const offer = new PeerOffer({
+      system: deviceSys,
+      label: P2P_DATA_LABEL,
+      send: (message) => host.signal(message),
+    })
+    await flush()
+    await flush()
+    // The device's side is still connecting when the host's fails.
+    hostSys.peers[0]!.become('failed')
+    for (const message of toDevice) offer.signal(message)
+
+    expect(toDevice.at(-1)).toEqual({ type: 'p2p.close', id: offer.id, reason: 'ice_failed' })
+    await expect(offer.opened).rejects.toMatchObject({ reason: 'ice_failed' })
+    host.close()
+  })
+
+  it('says a host attempt that never opened timed out', async () => {
+    vi.useFakeTimers()
+    const sent: P2pMessage[] = []
+    const host = new PeerAnswers({
+      system: fakeSystem(),
+      send: (message) => sent.push(message),
+      accept: () => {},
+      timeoutMs: 1_000,
+    })
+    host.signal({ type: 'p2p.offer', id: 'slow_1', sdp: DATA_SDP })
+    vi.advanceTimersByTime(1_000)
+    expect(sent.at(-1)).toEqual({ type: 'p2p.close', id: 'slow_1', reason: 'timeout' })
+    host.close()
   })
 })
 

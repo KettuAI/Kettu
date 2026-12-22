@@ -8,7 +8,10 @@ import {
   ROLE_SUGGESTION_CHARS,
   ROLE_TITLE_CHARS,
   buildRolePreviewMarkdown,
+  countRoleChars,
+  roleCopyDraft,
   roleMarkdownBytes,
+  roleSaveParams,
 } from '@shared/role-editor-draft'
 import { HostError } from '../errors'
 import { ROLE_FILE_BYTES } from './format'
@@ -382,5 +385,110 @@ describe('RolesService CRUD & validation', () => {
     const colonDisk = await readFile(path.join(service.userDir, 'review-colon.md'), 'utf8')
     expect(colonDisk).toBe(colonPreview)
     expect(Buffer.byteLength(colonDisk, 'utf8')).toBe(32767)
+  })
+
+  describe('copies of a role (#8707)', () => {
+    const copyName = (name: string, n: number): string =>
+      n === 1 ? `${name} (Copy)` : `${name} (Copy ${n})`
+
+    async function draftOf(service: RolesService, ref: string) {
+      const roles = await service.listEditable()
+      const role = roles.find((entry) => entry.ref === ref)!
+      return roleCopyDraft(role, roles, await service.listOccupiedUserSlugs(), copyName)
+    }
+
+    const CONFIG = {
+      description: 'Strict PR reviewer',
+      suggests: { agent: 'gone-agent', model: 'gone-model', effort: 'high' },
+      needs: { skills: ['review-skill', 'gone-skill'], mcp: ['github', 'gone-server'] },
+      body: '# Review\n\nFocus on edge cases.',
+    }
+
+    it('takes every setting along, creates nothing before saving and leaves the original alone', async () => {
+      const service = makeService()
+      await service.save({ slug: 'reviewer', title: 'Reviewer', ...CONFIG })
+      const file = path.join(service.userDir, 'reviewer.md')
+      const original = await readFile(file, 'utf8')
+
+      const draft = await draftOf(service, 'reviewer')
+      expect(draft).toMatchObject({ title: 'Reviewer (Copy)', slug: 'reviewer-copy' })
+      expect(await readdir(service.userDir)).toEqual(['reviewer.md'])
+
+      const {
+        ref,
+        slug,
+        title,
+        origin,
+        file: copyFile,
+        ...copied
+      } = await service.save(roleSaveParams(draft, null))
+      expect({ ref, slug, title, origin, copyFile }).toEqual({
+        ref: 'reviewer-copy',
+        slug: 'reviewer-copy',
+        title: 'Reviewer (Copy)',
+        origin: { kind: 'user' },
+        copyFile: path.join(service.userDir, 'reviewer-copy.md'),
+      })
+      expect(copied).toEqual(CONFIG)
+
+      await service.save({ slug, previousSlug: slug, title, body: 'Changed in the copy.' })
+      expect(await readFile(file, 'utf8')).toBe(original)
+      // Needs that are not installed do not stop the copy; starting it names them as before.
+      await expect(service.resolve('reviewer')).rejects.toThrow('gone-skill')
+    })
+
+    it("copies a plugin's role into one of the user's own that outlives the plugin", async () => {
+      const service = makeService()
+      await mkdir(pluginDir, { recursive: true })
+      const file = path.join(pluginDir, 'auditor.md')
+      await writeFile(file, '---\nname: Auditor\nskills: [audit]\n---\nAudit it.\n')
+      pluginResources = [
+        {
+          plugin: 'Security Kit',
+          pluginId: 'kit-1',
+          pluginName: 'security-kit',
+          name: 'auditor',
+          description: '',
+          path: 'roles/auditor.md',
+          file,
+        },
+      ]
+
+      await service.save(roleSaveParams(await draftOf(service, 'auditor'), null))
+      // The plugin's role is still what its plain name starts.
+      expect(await service.get('auditor')).toMatchObject({ origin: { kind: 'plugin' } })
+
+      pluginResources = []
+      expect(await service.listEditable()).toMatchObject([
+        {
+          slug: 'auditor-copy',
+          title: 'Auditor (Copy)',
+          needs: { skills: ['audit'], mcp: [] },
+          body: 'Audit it.',
+          origin: { kind: 'user' },
+        },
+      ])
+    })
+
+    it('numbers a copy whose name or file is taken and keeps it within the limits', async () => {
+      const service = makeService()
+      await service.save({ slug: 'reviewer', title: 'Reviewer', body: 'BODY' })
+      await service.save(roleSaveParams(await draftOf(service, 'reviewer'), null))
+      // An unreadable file is no role, but its name is taken all the same.
+      await writeFile(path.join(service.userDir, 'Reviewer-copy-2.md'), '---\nname: [\n---\n')
+      expect(await draftOf(service, 'reviewer')).toMatchObject({
+        title: 'Reviewer (Copy 2)',
+        slug: 'reviewer-copy-3',
+      })
+
+      const slug = 'r'.repeat(64)
+      await service.save({ slug, title: 'T'.repeat(ROLE_TITLE_CHARS), body: 'BODY' })
+      for (let i = 0; i < 2; i += 1) {
+        const long = await draftOf(service, slug)
+        expect(countRoleChars(long.title)).toBe(ROLE_TITLE_CHARS)
+        expect(long.slug).toHaveLength(64)
+        await service.save(roleSaveParams(long, null))
+      }
+    })
   })
 })

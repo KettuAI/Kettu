@@ -7,6 +7,7 @@ import type { ApprovedWorkflowNotice } from '@shared/thread'
 import type { AgentId } from '@shared/thread'
 import type { WorkflowEntry, WorkflowProblem } from '@shared/workflow'
 import { HostError } from '../errors'
+import { t } from '../i18n'
 import { unusableText, type WorkflowLibrary } from './library'
 
 export interface AgentApprovalDeps {
@@ -23,7 +24,7 @@ export interface AgentCall {
 
 export interface AgentApproval {
   approved: ApprovedWorkflowNotice[]
-  /** Why each workflow with problems was left as it was, for the agent to read. */
+  /** Why each workflow left as it was waits for the user, for the agent to read. */
   held: string[]
 }
 
@@ -31,9 +32,10 @@ export interface AgentApproval {
  * Approves the version waiting in each workflow `brought` picks, or the workflow itself when it
  * was never approved, if Kettu's gate let the call approve workflows; otherwise nothing is approved.
  * A workflow that does not read or has problems is left for the user, beside the version approved
- * before when there is one, and `held` says why. `version` names the version
- * in the thread when the library does not know it, such as a plugin's; `saved` marks one the call
- * saved, which the thread's Undo removes from the library again.
+ * before when there is one, and so is a version that may replace the user's own edits, or a file
+ * that is not what its source wrote; `held` says why. `version` names the version in the thread
+ * when the library does not know it, such as a plugin's; `saved` marks one the call saved, which
+ * the thread's Undo removes from the library again.
  */
 export async function approveForAgent(
   deps: AgentApprovalDeps,
@@ -52,6 +54,17 @@ export async function approveForAgent(
         held.push(unusableText(entry.name, entry.problems))
         continue
       }
+      if (entry.edited !== false) {
+        held.push(t('workflow.heldUnapproved', { name: entry.name }))
+        continue
+      }
+    } else if (entry.pending.edited !== false) {
+      held.push(
+        t(entry.pending.edited ? 'workflow.heldEdited' : 'workflow.heldMayEdited', {
+          name: entry.name,
+        }),
+      )
+      continue
     }
     let done: WorkflowEntry
     try {

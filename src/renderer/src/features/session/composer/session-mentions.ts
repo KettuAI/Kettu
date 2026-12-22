@@ -14,6 +14,7 @@ import {
   filterMentionableSessions,
   findSessionMentionTokens,
   isMentionableRegularCandidate,
+  resolveParentSession,
   restoreSessionMentionTokens,
   SESSION_MENTION_LIMIT,
   sessionMentionToken,
@@ -309,6 +310,8 @@ function buildLookupMaps() {
   return { hostNames, hostPlatforms, offlineHosts, projects, hostsStatus }
 }
 
+type SessionLookup = Readonly<Record<string, SessionSummary | undefined>>
+
 function summaryToCandidate(
   summary: SessionSummary,
   maps: {
@@ -317,6 +320,7 @@ function summaryToCandidate(
     offlineHosts: ReadonlySet<string>
     projects: ReturnType<typeof useProjectsStore.getState>['projects']
   },
+  sessionsById: SessionLookup,
   botsById?: ReturnType<typeof useBotsStore.getState>['byId'] | null,
 ): BotSessionMentionCandidate {
   const clientHostId = hostOfPath(summary.projectPath)
@@ -324,21 +328,22 @@ function summaryToCandidate(
   const rawOwner = summary.projectOwner ? hostPath(summary.projectOwner) : null
   const projectName = findProjectForSession(maps.projects ?? [], summary)?.name ?? null
   const hostName = clientHostId !== null ? (maps.hostNames.get(clientHostId) ?? null) : null
-  const visibility =
-    summary.origin === 'bot_work'
-      ? botWorkVisibility(
-          summary,
-          summary.bot?.botId
-            ? (botsById ?? useBotsStore.getState().byId)[summary.bot.botId]
-            : undefined,
-        )
-      : null
+  const visibilityOf = (work: SessionSummary) =>
+    botWorkVisibility(
+      work,
+      work.bot?.botId ? (botsById ?? useBotsStore.getState().byId)[work.bot.botId] : undefined,
+    )
 
   return {
     sessionId: summary.id,
     title: summary.title,
     origin: summary.origin,
     parentId: summary.parentId,
+    parent: resolveParentSession(
+      summary,
+      (id) => sessionsById[id],
+      (work) => visibilityOf(work) === 'project',
+    ),
     agentId: summary.agentId,
     status: summary.status,
     attention: summary.attention,
@@ -354,7 +359,7 @@ function summaryToCandidate(
     projectName,
     hostName,
     offline: clientHostId !== null && maps.offlineHosts.has(clientHostId),
-    botWorkVisibility: visibility,
+    botWorkVisibility: summary.origin === 'bot_work' ? visibilityOf(summary) : null,
     platform: inferPlatform(clientHostId, rawPath, maps.hostPlatforms),
   }
 }
@@ -395,7 +400,7 @@ export function ungrantedSessionMentionIds(
   for (const { sessionId } of refs) {
     if (deleted.has(sessionId)) continue
     const summary = byId[sessionId]
-    if (!summary || !botGrantForCandidate(summaryToCandidate(summary, maps), botId)) {
+    if (!summary || !botGrantForCandidate(summaryToCandidate(summary, maps, byId), botId)) {
       out.add(sessionId)
     }
   }
@@ -458,7 +463,7 @@ export function checkComposerSessionEligibility(
   }
 
   const maps = buildLookupMaps()
-  const candidate = summaryToCandidate(summary, maps)
+  const candidate = summaryToCandidate(summary, maps, useSessionsStore.getState().byId)
   if (candidate.offline) {
     const computer = candidate.hostName ?? translate('composer:place.unknownHost')
     return {
@@ -568,13 +573,18 @@ function useLazyArchivedSessions(enabled: boolean): readonly SessionSummary[] {
     }
     if (targets.length === 0) return
     void Promise.allSettled(
-      targets.map(async (hostId) => {
-        const res =
-          hostId === null
-            ? await host('sessions.listArchived', { limit: 100 })
-            : await hostAt(hostId, 'sessions.listArchived', { limit: 100 })
-        return res.items.map((item) => item.summary)
-      }),
+      // The first page leaves out sub-sessions archived with their parent; the second adds them
+      // without taking places from the first.
+      targets.flatMap((hostId) =>
+        [false, true].map(async (includeDescendants) => {
+          const params = { limit: 100, ...(includeDescendants ? { includeDescendants } : {}) }
+          const res =
+            hostId === null
+              ? await host('sessions.listArchived', params)
+              : await hostAt(hostId, 'sessions.listArchived', params)
+          return res.items.map((item) => item.summary)
+        }),
+      ),
     ).then((results) => {
       if (cancelled) return
       const merged: SessionSummary[] = []
@@ -647,16 +657,13 @@ export function useRegularMentionableSessions({
       ? inferPlatform(currentHostId, currentRawPath, hostPlatforms)
       : hostPlatform()
 
-    const byId = new Map<string, SessionSummary>()
-    for (const summary of Object.values(sessionsById)) byId.set(summary.id, summary)
-    for (const summary of lazyArchived) {
-      if (!byId.has(summary.id)) byId.set(summary.id, summary)
-    }
+    const byId: Record<string, SessionSummary> = { ...sessionsById }
+    for (const summary of lazyArchived) byId[summary.id] ??= summary
 
     const maps = { hostNames, hostPlatforms, offlineHosts, projects: projects ?? [] }
     const candidates: BotSessionMentionCandidate[] = []
-    for (const summary of byId.values()) {
-      candidates.push(summaryToCandidate(summary, maps, botsById))
+    for (const summary of Object.values(byId)) {
+      candidates.push(summaryToCandidate(summary, maps, byId, botsById))
     }
 
     const unfiltered = filterMentionableSessions(candidates, {
@@ -756,7 +763,7 @@ export function useBotGrantedSessions(
 
     const maps = { hostNames, hostPlatforms, offlineHosts, projects: projects ?? [] }
     const candidates: BotSessionMentionCandidate[] = Object.values(sessionsById).map((summary) =>
-      summaryToCandidate(summary, maps),
+      summaryToCandidate(summary, maps, sessionsById),
     )
 
     const all = filterGrantedBotSessions(candidates, {

@@ -38,6 +38,7 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/renderer/src/features/session/composer/image-work.test.ts',
   'src/renderer/src/features/session/composer/use-pick.test.ts',
   'src/renderer/src/features/session/composer/use-prompt-stash.test.ts',
+  'src/renderer/src/features/session/link-open.test.ts',
   'src/renderer/src/features/session/markdown/diff-pool.test.ts',
   'src/renderer/src/features/session/markdown/mermaid-render.test.ts',
   'src/renderer/src/features/settings/providers/providers-section.test.ts',
@@ -48,6 +49,7 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/renderer/src/lib/protected-surface-core.test.ts',
   'src/renderer/src/stores/artifacts-isolation.test.ts',
   'src/renderer/src/stores/media-grants.test.ts',
+  'src/renderer/src/stores/routines-isolation.test.ts',
   'src/renderer/src/stores/store-sync.test.ts',
   'src/renderer/src/stores/web-previews.test.ts',
   'src/agent-host/harnesses/sign-in-refresh.test.ts',
@@ -57,7 +59,7 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/agent-host/vendor-usage/kilo.test.ts',
   'src/agent-host/vendor-usage/qoder.test.ts',
   'src/agent-host/vendor-usage/stored-sign-in.test.ts',
-  // The store selector and hook-as-state rules guard against renderer crashes only React reports.
+  // These rules guard against crashes that only show at runtime.
   'tools/lint/eslint-plugin.test.mjs',
 ])
 

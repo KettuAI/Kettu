@@ -2,6 +2,8 @@ import { memo, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { activeBrowserControl } from '@shared/browser'
+import { modelWaitKind } from '@shared/turn-phase'
+import { Trans } from '@renderer/components/trans'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { duration, tokens } from '@renderer/lib/format'
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
@@ -89,6 +91,7 @@ export const TurnStatus = memo(function TurnStatus({
     useShallow((s) => replicaTurnPhase(s.replicas[sessionId])),
   )
   const modelWait = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.modelWait ?? null)
+  const clockOffset = useThreadsStore((s) => s.replicas[sessionId]?.clockOffset ?? 0)
   const writing = useThreadsStore((s) => replicaWritingId(s.replicas[sessionId]) !== null)
   const asked = useThreadsStore((s) => askedStep(s.replicas[sessionId]?.state))
   // The session's page on this computer: the user holds it, or a call of the agent's acts on it.
@@ -143,6 +146,7 @@ export const TurnStatus = memo(function TurnStatus({
     holding === null &&
     !appUsed &&
     device.state !== 'using'
+  const waitKind = modelWaitKind(modelWait)
   const modelWaitLabel = showsModelWait
     ? modelWait.attempt !== undefined
       ? modelWait.maxAttempts !== undefined
@@ -151,7 +155,7 @@ export const TurnStatus = memo(function TurnStatus({
             max: modelWait.maxAttempts,
           })
         : t('thread.modelWait.retrying', { attempt: modelWait.attempt })
-      : t('thread.phase.waiting_model')
+      : t(waitKind === 'preparing' ? 'thread.modelWait.preparing' : 'thread.phase.waiting_model')
     : null
   const text = asked
     ? t(`control:status.asks.${asked}`)
@@ -176,7 +180,7 @@ export const TurnStatus = memo(function TurnStatus({
       {startedAt !== null && (
         <>
           <span aria-live="off">
-            <TurnClock since={startedAt} />
+            <TurnClock since={startedAt + clockOffset} />
           </span>
           {separator}
         </>
@@ -194,7 +198,7 @@ export const TurnStatus = memo(function TurnStatus({
           asked ??
           page ??
           (appHeld ? 'app-held' : holding !== null ? 'held' : appUsed ? 'app' : device.state) ??
-          (showsModelWait ? `waiting_model:${modelWait.attempt ?? 0}` : phase)
+          (showsModelWait ? `waiting_model:${waitKind}:${modelWait.attempt ?? 0}` : phase)
         }
         className={cn(
           'ks-status__label min-w-0 animate-in truncate animation-duration-(--duration-base) fade-in slide-in-from-bottom-1',
@@ -209,8 +213,18 @@ export const TurnStatus = memo(function TurnStatus({
         <>
           {separator}
           <span aria-live="off" className="shrink-0 tabular">
-            {t('thread.modelWait.waitedPrefix')}
-            <TurnClock since={modelWait.since} />
+            {waitKind === 'preparing' ? (
+              <Trans
+                t={t}
+                i18nKey="thread.modelWait.silentFor"
+                components={{ time: <TurnClock since={modelWait.since + clockOffset} /> }}
+              />
+            ) : (
+              <>
+                {t('thread.modelWait.waitedPrefix')}
+                <TurnClock since={modelWait.since + clockOffset} />
+              </>
+            )}
           </span>
         </>
       )}

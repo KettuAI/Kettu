@@ -11,6 +11,7 @@ import {
   YAMLSeq,
   isAlias,
   isMap,
+  isNode,
   isScalar,
   isSeq,
   parseDocument,
@@ -198,18 +199,19 @@ steps:
 `
 }
 
+const PARSE_OPTS = {
+  schema: 'core',
+  uniqueKeys: true,
+  stringKeys: true,
+  prettyErrors: false,
+  logLevel: 'silent',
+} as const
+
 function parseDoc(raw: string): { doc: Document.Parsed | null; error: string | null } {
   if (new TextEncoder().encode(raw).byteLength > WORKFLOW_FILE_BYTES) {
     return { doc: null, error: `File exceeds ${WORKFLOW_FILE_BYTES / 1024} KB limit` }
   }
-  const doc = parseDocument(raw, {
-    schema: 'core',
-    customTags: [],
-    uniqueKeys: true,
-    stringKeys: true,
-    prettyErrors: false,
-    logLevel: 'silent',
-  })
+  const doc = parseDocument(raw, { ...PARSE_OPTS, customTags: [] })
   const issue = doc.errors[0] ?? doc.warnings[0]
   if (issue) {
     return { doc: null, error: issue.message.split('\n')[0] ?? 'Invalid YAML syntax' }
@@ -685,13 +687,40 @@ function reachableFrom(workflow: Workflow, startId: string): Set<string> {
   return seen
 }
 
+/** The steps that cannot be reached or cannot end. */
+function pathProblems(workflow: Workflow): WorkflowProblem[] {
+  const problems: WorkflowProblem[] = []
+  const fromStart = reachableFrom(workflow, workflow.steps[0]!.id)
+  workflow.steps.forEach((step, idx) => {
+    if (!fromStart.has(step.id)) {
+      problems.push({ at: `steps[${idx}]`, message: `step "${step.id}" is unreachable` })
+    }
+  })
+  const endSteps = new Set(
+    workflow.steps.filter((s) => s.outcomes.some((o) => o.end !== null)).map((s) => s.id),
+  )
+  if (endSteps.size === 0) {
+    problems.push({ at: 'steps', message: 'workflow has no end (done or dropped)' })
+    return problems
+  }
+  workflow.steps.forEach((step, idx) => {
+    if (![...reachableFrom(workflow, step.id)].some((id) => endSteps.has(id))) {
+      problems.push({ at: `steps[${idx}]`, message: `step "${step.id}" has no path to an end` })
+    }
+  })
+  return problems
+}
+
+const MAX_SHOWN_PROBLEMS = 50
+
 function validateView(
   raw: Record<string, unknown>,
   view: Omit<WorkflowAstView, 'workflow' | 'problems'>,
+  maxProblems: number,
 ): { workflow: Workflow | null; problems: WorkflowProblem[] } {
   const problems: WorkflowProblem[] = []
   const add = (at: string, message: string) => {
-    if (problems.length < 50) problems.push({ at, message })
+    if (problems.length < maxProblems) problems.push({ at, message })
   }
 
   const isV2 = view.format === WORKFLOW_FORMAT_V2
@@ -1067,21 +1096,7 @@ function validateView(
     })
 
     if (problems.length === 0) {
-      const fromStart = reachableFrom(workflow, workflow.steps[0]!.id)
-      workflow.steps.forEach((step, idx) => {
-        if (!fromStart.has(step.id)) add(`steps[${idx}]`, `step "${step.id}" is unreachable`)
-      })
-      const endSteps = new Set(
-        workflow.steps.filter((s) => s.outcomes.some((o) => o.end !== null)).map((s) => s.id),
-      )
-      if (endSteps.size === 0) {
-        add('steps', 'workflow has no end (done or dropped)')
-      } else {
-        workflow.steps.forEach((step, idx) => {
-          const canEnd = [...reachableFrom(workflow, step.id)].some((id) => endSteps.has(id))
-          if (!canEnd) add(`steps[${idx}]`, `step "${step.id}" has no path to an end`)
-        })
-      }
+      for (const problem of pathProblems(workflow)) add(problem.at, problem.message)
     }
   }
 
@@ -1089,7 +1104,10 @@ function validateView(
 }
 
 /** Parses raw YAML into a structured AST view + safe DAG workflow + real-time graph validation. */
-export function inspectWorkflowYaml(raw: string): WorkflowAstInspection {
+export function inspectWorkflowYaml(
+  raw: string,
+  maxProblems = MAX_SHOWN_PROBLEMS,
+): WorkflowAstInspection {
   const { doc, error } = parseDoc(raw)
   if (!doc || error) {
     return { view: null, syntaxError: error ?? 'Invalid YAML' }
@@ -1280,7 +1298,7 @@ export function inspectWorkflowYaml(raw: string): WorkflowAstInspection {
     hasComments,
     steps,
   }
-  const { workflow, problems } = validateView(plain, baseView)
+  const { workflow, problems } = validateView(plain, baseView, maxProblems)
   return {
     view: {
       ...baseView,
@@ -2172,9 +2190,10 @@ function removeReviewOfTarget(stepMap: YAMLMap, targetId: string): void {
 }
 
 /**
- * 交换相邻步骤的位置，同时保留所有注释、locales 及字段（同时支持 format: 1 与 format: 2）。
+ * Swaps a step with its neighbor, keeping comments, locales and fields. The result may break an
+ * arrow, so everything outside goes through `planWorkflowStepMove`.
  */
-export function moveWorkflowStep(raw: string, stepId: string, dir: -1 | 1): string {
+function swapWorkflowStep(raw: string, stepId: string, dir: -1 | 1): string {
   const { doc } = parseDoc(raw)
   if (!doc || !isMap(doc.contents)) return raw
   const root = doc.contents
@@ -2266,6 +2285,136 @@ export function moveWorkflowStep(raw: string, stepId: string, dir: -1 | 1): stri
   const [moved] = found.seq.items.splice(found.index, 1)
   found.seq.items.splice(nextIndex, 0, moved!)
   return doc.toString(STRINGIFY_OPTS)
+}
+
+/**
+ * Why a step cannot move: `parallel` when the named step would end up after one of the parallel
+ * steps it starts, `links` when the move breaks the routing in another way.
+ */
+export type StepMoveBlock = { reason: 'parallel'; stepName: string } | { reason: 'links' }
+
+export interface StepMovePlan {
+  /** The moved workflow, or the text as given when the step stays where it is. */
+  yaml: string
+  block: StepMoveBlock | null
+}
+
+/** Every problem of a draft, with those `validateView` only looks for once all others are gone. */
+function allProblems({ view }: WorkflowAstInspection): WorkflowProblem[] {
+  if (!view) return []
+  const paths = view.workflow ? pathProblems(view.workflow) : []
+  const listed = new Set(view.problems.map((p) => `${p.at}\n${p.message}`))
+  return [...view.problems, ...paths.filter((p) => !listed.has(`${p.at}\n${p.message}`))]
+}
+
+/**
+ * Works out a step's move and allows it only when it adds no problem. Problems the draft already
+ * has do not count, so an unfinished workflow can still be reordered.
+ */
+export function planWorkflowStepMove(raw: string, stepId: string, dir: -1 | 1): StepMovePlan {
+  const yaml = swapWorkflowStep(raw, stepId, dir)
+  if (yaml === raw) return { yaml, block: null }
+  const before = inspectWorkflowYaml(raw, Infinity)
+  const after = inspectWorkflowYaml(yaml, Infinity)
+  if (!before.view || !after.view) return { yaml: raw, block: { reason: 'links' } }
+
+  // `stepMapById` moves the first step with the id, and so does this.
+  const from = before.view.steps.findIndex((s) => s.id === stepId)
+  // A problem keeps its identity through the swap: its step goes by its old position, and the
+  // indexes inside the step are dropped, since rerouting can remove a branch before it.
+  const keyOf = ({ at, message }: WorkflowProblem, moved: boolean): string => {
+    const match = /^steps\[(\d+)\](.*)$/.exec(at)
+    if (!match) return `${at}\n${message}`
+    const index = Number(match[1])
+    const old = !moved ? index : index === from ? from + dir : index === from + dir ? from : index
+    return `${old}${match[2]!.replace(/\[\d+\]/g, '[]')}\n${message}`
+  }
+  const known = new Map<string, number>()
+  for (const problem of allProblems(before)) {
+    const key = keyOf(problem, false)
+    known.set(key, (known.get(key) ?? 0) + 1)
+  }
+  const added = allProblems(after).filter((problem) => {
+    // Order alone decides which of two equal ids is reported, and a move changes no id.
+    if (/^steps\[\d+\]\.id$/.test(problem.at)) return false
+    const key = keyOf(problem, true)
+    const left = known.get(key) ?? 0
+    known.set(key, left - 1)
+    return left <= 0
+  })
+  if (added.length === 0) return { yaml, block: null }
+
+  const { steps } = after.view
+  for (const { at } of added) {
+    const index = Number(/^steps\[(\d+)\]/.exec(at)?.[1] ?? -1)
+    const step = steps[index]
+    const splitsBack = step?.outcomes.some(
+      (o) => o.to.length > 1 && o.to.some((id) => steps.findIndex((s) => s.id === id) <= index),
+    )
+    if (step && splitsBack) {
+      return { yaml: raw, block: { reason: 'parallel', stepName: step.name.trim() || step.id } }
+    }
+  }
+  return { yaml: raw, block: { reason: 'links' } }
+}
+
+/** Moves a step one place up or down, or returns the text as given when that is not allowed. */
+export function moveWorkflowStep(raw: string, stepId: string, dir: -1 | 1): string {
+  return planWorkflowStepMove(raw, stepId, dir).yaml
+}
+
+function startOf(node: unknown): number | null {
+  return isNode(node) ? (node.range?.[0] ?? null) : null
+}
+
+/** The pair a problem's field names, wherever the file's format keeps it. */
+function problemPair(map: YAMLMap, key: string): Pair | undefined {
+  const own = pairOf(map, key)
+  if (own) return own
+  if (key === 'outcomes') return pairOf(map, 'branches') ?? pairOf(map, 'next')
+  if (key === 'label') return pairOf(map, 'name')
+  // Checks of the flow name `review_of` and `tools` without the `options` of format 2.
+  const options = pairOf(map, 'options')?.value
+  return isMap(options) ? pairOf(options, key) : undefined
+}
+
+/**
+ * Where in the text a problem is, as an offset: the field its path names, or the step it belongs
+ * to when the field is not there. Null when nothing in the text matches or it does not parse.
+ */
+export function locateWorkflowProblem(raw: string, at: string): number | null {
+  if (raw.length > WORKFLOW_FILE_BYTES) return null
+  const doc = parseDocument(raw, { ...PARSE_OPTS, customTags: [] })
+  const issue = doc.errors[0] ?? doc.warnings[0]
+  if (issue) return at === '' || at === 'yaml' ? issue.pos[0] : null
+
+  const path = [...at.matchAll(/\[(\d+)\]|([^.[\]]+)/g)].map((m) =>
+    m[1] !== undefined ? Number(m[1]) : m[2]!,
+  )
+  const inStep = path[0] === 'steps' && typeof path[1] === 'number'
+  let node: unknown = doc.contents
+  let found: number | null = null
+  for (const [depth, part] of path.entries()) {
+    let next: number | null = null
+    if (typeof part === 'number') {
+      const item: unknown = isSeq(node) ? node.items[part] : undefined
+      next = startOf(item)
+      node = item
+    } else if (isMap(node)) {
+      const pair = problemPair(node, part)
+      next = startOf(pair?.key)
+      node = pair?.value
+      // `next` holds the targets themselves, so a path into `outcomes` ends here.
+      if (part === 'outcomes' && isScalar(pair?.key) && pair.key.value === 'next') return next
+    }
+    if (next === null) {
+      if (!inStep || depth < 2) return found
+      const step: unknown = getStepsSeq(doc.contents as YAMLMap)?.items[path[1] as number]
+      return startOf(step)
+    }
+    found = next
+  }
+  return found
 }
 
 /** 生成与现有出口不重名的分支名称。 */

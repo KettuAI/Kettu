@@ -179,6 +179,7 @@ export function SessionHeaderOverflow({
                 sessionId={summary.id}
                 state={planState}
                 open={open}
+                flat
                 onClose={closeAll}
               />
             )}

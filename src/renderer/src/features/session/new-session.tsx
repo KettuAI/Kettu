@@ -170,6 +170,7 @@ import {
   useWorktreeChoice,
   worktreeRequest,
 } from '@renderer/stores/worktree-choice'
+import { readWorktreeSettings, worktreeSettingsSettled } from '@renderer/stores/worktree-settings'
 import {
   applyDefaultPaneAgent,
   chooseNewSessionBot,
@@ -1017,7 +1018,7 @@ function DraftComposer({
       return
     }
     let live = true
-    host('projects.worktreeSettings', { path: ownerProjectPath })
+    readWorktreeSettings(ownerProjectPath)
       .then((settings) => {
         if (!live) return
         keepWorktreeSettings(ownerProjectPath, settings)
@@ -1386,7 +1387,7 @@ function DraftComposer({
   })()
   const rawMode = config?.find((o): o is SelectOption => o.category === 'mode' && isSelect(o))
 
-  const send = async () => {
+  const send = async ({ accountChecked = false } = {}) => {
     if (inBotMode && selectedBot) {
       if (!canSend || sending.current) return
       sending.current = true
@@ -1424,7 +1425,9 @@ function DraftComposer({
     setSubmitting(true)
     box.setError(null)
     try {
-      if (!(await sharedAccount.ready())) return
+      if (!accountChecked && !(await sharedAccount.ready())) return
+      // A branch prefix still being saved names the branch only once the host has confirmed it.
+      if (workingPath) await worktreeSettingsSettled(ownerProjectPath)
       const providerEffortId = providerArg ? providerEffortOptionId(harnessOf(activeAgentId)) : null
       try {
         await settleOptions(
@@ -1752,7 +1755,7 @@ function DraftComposer({
     hostId,
     scope: draftKey,
     agentId: inBotMode || providerArg ? null : agentId,
-    onContinue: () => void send(),
+    onContinue: () => void send({ accountChecked: true }),
   })
 
   const blocked = inBotMode

@@ -111,7 +111,7 @@ function SelectContent({
             data-overlay-layer=""
             data-align-trigger={alignItemWithTrigger}
             className={cn(
-              'relative isolate z-50 max-h-(--available-height) min-w-(--anchor-width) origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-xl bg-popover text-popover-foreground shadow-menu transition-[opacity,transform] duration-(--duration-fast) ease-standard data-[align-trigger=true]:animate-none data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+              'relative isolate z-50 max-h-(--available-height) max-w-(--available-width) min-w-(--anchor-width) origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-xl bg-popover text-popover-foreground shadow-menu transition-[opacity,transform] duration-(--duration-fast) ease-standard data-[align-trigger=true]:animate-none data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
               className,
             )}
             {...props}
@@ -140,10 +140,13 @@ function SelectLabel({ className, ...props }: SelectPrimitive.GroupLabel.Props) 
   )
 }
 
+/** A plain text label ends in an ellipsis before the check mark; its title has it in full. */
 function SelectItem({ className, children, ...props }: SelectPrimitive.Item.Props) {
+  const text = typeof children === 'string' ? children : undefined
   return (
     <SelectPrimitive.Item
       data-slot="select-item"
+      title={text}
       data-kettu-slot="menu-item"
       className={cn(
         "relative flex w-full cursor-default items-center gap-2.5 min-h-row rounded-lg py-1 pr-8 pl-2 text-menu outline-hidden select-none focus:text-accent-foreground not-data-[variant=destructive]:focus:[&_.text-tertiary]:text-accent-foreground not-data-[variant=destructive]:focus:[&_.text-icon]:text-accent-foreground not-data-[variant=destructive]:focus:[&_.text-muted-foreground]:text-accent-foreground not-data-[variant=destructive]:focus:[&_.text-secondary]:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.75 *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2",
@@ -151,8 +154,8 @@ function SelectItem({ className, children, ...props }: SelectPrimitive.Item.Prop
       )}
       {...props}
     >
-      <SelectPrimitive.ItemText className="flex flex-1 shrink-0 items-center gap-2 whitespace-nowrap">
-        {children}
+      <SelectPrimitive.ItemText className="flex min-w-0 flex-1 items-center gap-2 whitespace-nowrap">
+        {text === undefined ? children : <span className="truncate">{text}</span>}
       </SelectPrimitive.ItemText>
       <SelectPrimitive.ItemIndicator
         render={

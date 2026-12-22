@@ -5,6 +5,7 @@ import { CLAUDE_CODE, claudeReleaseUrl, claudeUpdateChannel } from './agents/cla
 import { CODEX, parseCodexReleaseVersion } from './agents/codex'
 import { GEMINI } from './agents/gemini'
 import { GROK } from './agents/grok'
+import { KILO } from './agents/kilo'
 import { OPENCODE } from './agents/opencode'
 import { PI } from './agents/pi'
 import {
@@ -12,10 +13,12 @@ import {
   decodePnpmNativeShimTarget,
   globalInstallOf,
   installMethodOf,
+  otherManagerOf,
   installPlans,
   isAppManagedBinaryPath,
   packageGlobalInstallOf,
   pnpmNativeShimSidecars,
+  printedFailure,
   routeFolder,
   selfUpdatePlan,
   shellShimTarget,
@@ -459,6 +462,49 @@ describe('CODEX and PI native selfUpdate & managed install detection (#5191)', (
       command: 'pi update --self',
       run: { program: '/Users/alice/.local/bin/pi', args: ['update', '--self'] },
     })
+  })
+})
+
+describe('KILO updates by install route (#9272)', () => {
+  const installs = KILO.installs!
+  const mac = { platform: 'darwin', home: '/Users/alice' } as const
+  const windows = { platform: 'win32', home: 'C:\\Users\\alice' } as const
+
+  it('tells its install routes apart, and guesses none for another folder', () => {
+    const npmFile = 'node_modules/@kilocode/cli/bin/kilo'
+    const methodOf = (file: string) => installMethodOf(installs, file, mac)
+    expect(methodOf('/Users/alice/.kilo/bin/kilo')).toBe('script')
+    expect(methodOf('/opt/homebrew/Cellar/kilo/7.10.0/bin/kilo')).toBe('brew')
+    expect(methodOf(`/opt/homebrew/lib/${npmFile}`)).toBe('npm')
+    expect(methodOf(`/Users/alice/Library/pnpm/global/5/${npmFile}`)).toBe('pnpm')
+    expect(methodOf(`/Users/alice/.bun/install/global/${npmFile}`)).toBe('bun')
+    expect(methodOf('/Users/alice/.local/bin/kilo')).toBeNull()
+    expect(installMethodOf(installs, 'C:\\Users\\alice\\.kilo\\bin\\kilo.exe', windows)).toBe(
+      'script',
+    )
+    expect(selfUpdatePlan(installs, '/Users/alice/.local/bin/kilo', 'darwin', true)).toBeNull()
+  })
+
+  it('upgrades a script install to the version found and a formula through brew', async () => {
+    const program = '/Users/alice/.kilo/bin/kilo'
+    const ctx = planContext({ platform: 'darwin', executables: ['/opt/homebrew/bin/brew'] })
+    const script = await updatePlan(installs, 'script', { ...ctx, program, version: '7.10.1' })
+    expect(script).toMatchObject({
+      command: 'kilo upgrade 7.10.1 --method curl',
+      run: { program, args: ['upgrade', '7.10.1', '--method', 'curl'] },
+    })
+    const brew = await updatePlan(installs, 'brew', { ...ctx, program })
+    expect(brew?.run).toEqual({
+      program: '/opt/homebrew/bin/brew',
+      args: ['upgrade', 'Kilo-Org/tap/kilo'],
+    })
+  })
+
+  it('reads a failure from the output, since kilo upgrade exits with 0', () => {
+    const plan = selfUpdatePlan(installs, 'kilo', 'linux')!
+    const failed = 'Upgrading...\nUpgrade failed\nUpgrade failed for curl (exit code 1).\nDone\n'
+    expect(printedFailure(plan, failed)).toBe('Upgrade failed for curl (exit code 1)')
+    expect(printedFailure(plan, 'Upgrading...\nUpgrade complete\nDone\n')).toBeNull()
   })
 })
 
@@ -1323,5 +1369,49 @@ describe('pnpm 12 global install detection across Linux, macOS, and Windows (#70
         '@opencode/cli',
       ],
     })
+  })
+})
+
+describe("installs no package manager of Kettu's updates (#6633)", () => {
+  it('names the manager of a program it has no command for', () => {
+    const cases: [string, 'darwin' | 'linux' | 'win32', string | null][] = [
+      ['/Users/alice/.volta/bin/codex', 'darwin', 'Volta'],
+      ['C:\\Users\\alice\\AppData\\Local\\Volta\\bin\\codex.exe', 'win32', 'Volta'],
+      ['/home/alice/.local/share/mise/shims/codex', 'linux', 'mise'],
+      ['/home/alice/.asdf/shims/codex', 'linux', 'asdf'],
+      ['/nix/store/abc-codex/bin/codex', 'linux', 'Nix'],
+      ['C:\\Users\\alice\\scoop\\shims\\codex.exe', 'win32', 'Scoop'],
+      [
+        '/opt/homebrew/Cellar/other/1.0/libexec/lib/node_modules/@openai/codex/x',
+        'darwin',
+        'Homebrew',
+      ],
+      // npm's own prefixes under a version manager's Node.js stay npm's.
+      [
+        '/home/alice/.local/share/mise/installs/node/24/lib/node_modules/@openai/codex/x',
+        'linux',
+        null,
+      ],
+      ['/Users/alice/.nvm/versions/node/v24/lib/node_modules/@openai/codex/x', 'darwin', null],
+      ['/opt/homebrew/lib/node_modules/@openai/codex/x', 'darwin', null],
+      ['/opt/homebrew/bin/codex', 'darwin', null],
+    ]
+    for (const [file, platform, name] of cases) {
+      expect(otherManagerOf(CODEX.installs!, file, platform), file).toBe(name)
+    }
+  })
+
+  it('takes no npm prefix from a nested tree on Windows', () => {
+    const nested =
+      'C:\\work\\app\\node_modules\\.pnpm\\@openai+codex@1.0.0\\node_modules\\@openai\\codex\\bin\\codex.js'
+    expect(globalInstallOf(nested, '@openai/codex', 'win32')).toEqual({ manager: 'npm', dir: null })
+    const roaming = 'C:\\Users\\alice\\AppData\\Roaming\\npm'
+    expect(
+      globalInstallOf(
+        `${roaming}\\node_modules\\@openai\\codex\\bin\\codex.js`,
+        '@openai/codex',
+        'win32',
+      ),
+    ).toEqual({ manager: 'npm', dir: roaming })
   })
 })

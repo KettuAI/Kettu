@@ -87,17 +87,17 @@
   margin-bottom: 10px;
   padding: 0 8px 0 10px;
   border-radius: calc(var(--radius) * 1.5);
-  background: var(--card);
-  box-shadow: var(--card-shadow);
-  color: var(--muted);
+  background: var(--shell-card);
+  box-shadow: var(--shell-card-shadow);
+  color: var(--shell-muted);
   transition: box-shadow var(--duration-sm) ease;
 }
 
 .mk4-search:focus-within,
 .mk4-search[data-filled] {
   box-shadow:
-    var(--card-shadow),
-    0 0 0 3px var(--accent-soft);
+    var(--shell-card-shadow),
+    0 0 0 3px var(--shell-accent-soft);
 }
 
 .mk4-search > svg {
@@ -112,11 +112,11 @@
   background: none;
   font: inherit;
   font-size: var(--ui-size);
-  color: var(--ink);
+  color: var(--shell-ink);
 }
 
 .mk4-search input::placeholder {
-  color: var(--faint);
+  color: var(--shell-faint);
 }
 
 .mk4-search input::-webkit-search-cancel-button {
@@ -128,7 +128,7 @@
   flex: none;
   font: inherit;
   font-size: calc(11.5px * var(--type-scale-caption));
-  color: var(--faint);
+  color: var(--shell-faint);
 }
 
 .mk4-search__clear {
@@ -141,8 +141,8 @@
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: var(--chip);
-  color: var(--muted);
+  background: var(--shell-chip);
+  color: var(--shell-muted);
   cursor: pointer;
 }
 
@@ -153,7 +153,7 @@
 }
 
 .mk4-search__clear:hover {
-  color: var(--ink);
+  color: var(--shell-ink);
 }
 
 .mk4-rail__list {
@@ -582,6 +582,7 @@
 
 .mk4-head .ui-as-page-sub:has(.mk4-who) {
   max-width: 740px;
+  line-height: 22px;
 }
 
 .mk4-head__end {
@@ -2021,7 +2022,7 @@
 .mk4-hostmenu__search:focus-within,
 .mk4-hostmenu__search[data-filled] {
   color: var(--fill-ink);
-  box-shadow: 0 0 0 2px var(--accent-soft);
+  box-shadow: 0 0 0 2px var(--shell-accent-soft);
 }
 
 .mk4-hostmenu__search > svg {
@@ -2222,12 +2223,19 @@
 
 /* ── Inline computer badge, subtitle cues, card footer, offline bar ───── */
 .mk4-who {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
   font-weight: var(--weight-medium);
   color: var(--fill-ink);
-  vertical-align: -4px;
+  overflow-wrap: anywhere;
+}
+
+/* The name is plain text on the line's own baseline. The tile is centered in a box as tall as the
+   line, so no font's metrics move either of them. */
+.mk4-who__tile {
+  display: inline-flex;
+  align-items: center;
+  height: 1lh;
+  margin-right: 6px;
+  vertical-align: top;
 }
 
 .mk4-sub-warn {

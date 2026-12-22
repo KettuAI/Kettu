@@ -298,6 +298,7 @@
     "deleteTitle": "删除定时任务「{{name}}」？",
     "deleteWithSessions_other": "定时计划和它保留的 {{count}} 个运行会话会一起删掉。",
     "deleteNoSessions": "定时计划会删掉，不再按计划运行。",
+    "deleteSynced": "定时任务同步已开启，其他同步的电脑上也会一起删掉。",
     "deleteConfirm": "删除",
     "deleteFailed": "无法删除定时任务：{{error}}",
     "keptConfirmTitle_other": "移除 {{count}} 个更早的运行会话？"

@@ -102,7 +102,10 @@
     "showAll": "显示全部",
     "showFullDiff": "显示完整差异",
     "mcp": "{{server}}：{{tool}}",
-    "hookFailed": "Hook 失败"
+    "hookFailed": "Hook 失败",
+    "hookName": "{{event}} Hook",
+    "hookNameMatcher": "{{event}} Hook（{{matcher}}）",
+    "hookOrigin": "这个 Hook 来自智能体自己的设置，不是 Kettu 的。"
   },
   "kettuTool": {
     "read_kettu_guide": "读取 Kettu 指南",
@@ -1775,6 +1778,13 @@
     "coldCacheDetailReset": "当前上下文约 {{tokens}} tokens，等待期间提示词缓存已过期，已跳过自动继续以避免高额冷缓存重写。现在可手动继续，或切换智能体、压缩上下文、开启新会话。",
     "coldCacheDetailResetNoTokens": "当前上下文较大，等待期间提示词缓存已过期，已跳过自动继续以避免高额冷缓存重写。现在可手动继续，或切换智能体、压缩上下文、开启新会话。"
   },
+  "continueTurn": {
+    "continue": "继续",
+    "now": "立即继续",
+    "planned": "将在 {{time}} 自动继续",
+    "nowPlanned": "立即继续 · 将在 {{time}} 自动继续",
+    "message": "继续"
+  },
   "protocolConversion": {
     "useAnotherProvider": "换一个 API"
   },
@@ -1814,6 +1824,8 @@
       "working": "处理中"
     },
     "modelWait": {
+      "preparing": "正在准备下一步",
+      "silentFor": "已 <time/>没有新输出",
       "retrying": "等待模型响应 · 第 {{attempt}} 次重试",
       "retryingOf": "等待模型响应 · 第 {{attempt}}/{{max}} 次重试",
       "waitedPrefix": "已等待 ",
@@ -2016,6 +2028,11 @@
     "openImage": "打开图片 {{name}}",
     "openImageMore_other": "打开图片 {{name}}，另有 {{count}} 张",
     "moreBadge": "+{{count}}",
+    "addToComposer": "添加到输入框",
+    "addFailed": "没能添加这张图片。{{message}}",
+    "pictureGone": "图片文件已经不在了。",
+    "pictureUnread": "图片文件读取失败。",
+    "noComposer": "这个会话现在不能添加图片。",
     "pixels": "{{width}} × {{height}}",
     "retryFile": "重试 {{name}}",
     "notFound": "在 {{path}} 找不到。",
@@ -3272,7 +3289,12 @@
       "settledAbortedCanary": "试跑后已中止全量执行",
       "settledDenied": "已取消 SSH 命令执行",
       "settledTimeout": "SSH 命令审批已超时",
-      "settledCancelled": "SSH 命令执行已中断"
+      "settledCancelled": "SSH 命令执行已中断",
+      "rowOk_other": "{{count}} 台全部成功",
+      "rowPartial": "成功 {{succeeded}} 台，失败 {{failed}} 台",
+      "rowSkipped": "成功 {{succeeded}} 台，失败 {{failed}} 台，跳过 {{skipped}} 台",
+      "ran_other": "在 {{servers}}上执行了 {{count}} 条 SSH 命令",
+      "servers_other": "{{count}} 台服务器"
     },
     "canary": {
       "cardLabel": "SSH 试跑结果确认",

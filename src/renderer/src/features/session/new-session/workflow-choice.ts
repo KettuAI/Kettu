@@ -16,7 +16,6 @@ import {
   setProjectAiPlanInput,
   setProjectAiRefineInput,
   settleProjectAiPlanFailure,
-  settleProjectAiPlanSuccess,
   type AiPlannedDraft,
   type AiPlanPendingRequest,
   type AiPlanSource,
@@ -475,6 +474,8 @@ export async function runWorkflowAiPlan(
       projectPath: options.projectPath,
       ...(options.agentId ? { agentId: options.agentId } : {}),
     })
+    // With the workflow parser, which nothing needs before a plan comes back.
+    const { settleProjectAiPlanSuccess } = await import('@shared/workflow-ai-plan-result')
     let outcome: RunWorkflowAiPlanOutcome = { applied: false, ok: false }
     useWorkflowChoice.setState((s) => {
       const sel = s.selections[options.projectPath]

@@ -32711,6 +32711,71 @@ describe('limit cancelContinue and byAgent wakeup (#4766)', () => {
     })
   })
 
+  it('sends once when the user continues before the planned continuation, or just as it goes (#9357)', async () => {
+    const repo = path.join(dir, 'repo-limit-continue-now')
+    await mkdir(repo, { recursive: true })
+    const baseNow = 1_800_000_000_000
+    const resetsAt5h = baseNow + 2 * 3_600_000
+    const harness = createLimitHarness(baseNow)
+    const reached: PlanLimit = {
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 100,
+      resetsAt: resetsAt5h,
+      state: 'reached',
+      observedAt: baseNow,
+    }
+    const limited = async () => {
+      throw new AgentRequestError('agent_error', LIMIT_ERR_5H)
+    }
+    const { sessions } = harness.makeManager(true)
+    await sessions.load()
+    const internals = sessions as unknown as {
+      continues: Map<string, unknown>
+      continueSession: (sessionId: string) => Promise<void>
+    }
+    const stopAtLimit = async (): Promise<string> => {
+      harness.setClock(baseNow)
+      harness.setLimits([reached])
+      harness.setPromptHandler(limited)
+      const { id } = await sessions.create({
+        agentId: 'claude-code',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Long running job' }],
+      })
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.continuesAt).toBe(resetsAt5h))
+      expect(internals.continues.has(id)).toBe(true)
+      return id
+    }
+    const prompt = vi.fn(async () => ({ stopReason: 'end_turn' as const, tokens: null }))
+    const carryOn = (id: string) => sessions.queue(id, [{ type: 'text', text: 'Continue' }])
+
+    // Before the reset: the turn it starts takes the plan with it.
+    const early = await stopAtLimit()
+    harness.setPromptHandler(prompt)
+    await carryOn(early)
+    expect(internals.continues.has(early)).toBe(false)
+    await vi.waitFor(() => expect(sessions.summary(early).lastTurn?.reason).toBe('end_turn'))
+    await internals.continueSession(early)
+    expect(prompt).toHaveBeenCalledTimes(1)
+
+    // Just as the planned one goes out: it is dropped, neither sent nor left in the queue.
+    prompt.mockClear()
+    const late = await stopAtLimit()
+    harness.setPromptHandler(prompt)
+    harness.setClock(resetsAt5h + 60_000)
+    harness.setLimits([])
+    const send = sessions.sendFromKettu.bind(sessions)
+    vi.spyOn(sessions, 'sendFromKettu').mockImplementationOnce(async (...args) => {
+      await carryOn(late)
+      return send(...args)
+    })
+    await internals.continueSession(late)
+    await vi.waitFor(() => expect(sessions.summary(late).lastTurn?.reason).toBe('end_turn'))
+    expect(prompt).toHaveBeenCalledTimes(1)
+    expect((await sessions.open(late)).session.queue).toEqual([])
+  })
+
   it('进入新限额窗口或切换不同限额窗口后清除旧取消态，恢复正常自动继续排期', async () => {
     const repo = path.join(dir, 'repo-limit-new-window')
     await mkdir(repo, { recursive: true })
@@ -52399,6 +52464,108 @@ describe('model wait and Antigravity stream retry visibility (#6811)', () => {
     } finally {
       connection.close()
       await rm(agyHome, RM_TEMP_OPTIONS).catch(() => {})
+    }
+  })
+})
+
+describe('quiet turn after output (#9089)', () => {
+  it('tells a reply that went quiet from a response that has yet to start', async () => {
+    let releasePrompt!: () => void
+    let client!: { notify(method: string, params: unknown): Promise<void> }
+    const app = agent({ name: 'Quiet Agent' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'Quiet Agent', version: '1.0.0' },
+        agentCapabilities: {},
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.new, () => ({ sessionId: 'quiet-1' }))
+      .onRequest(methods.agent.session.prompt, (ctx) => {
+        client = ctx.client as unknown as typeof client
+        return new Promise((resolve) => {
+          releasePrompt = () => resolve({ stopReason: 'end_turn' })
+        })
+      })
+      .onNotification(methods.agent.session.cancel, () => {})
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Quiet Agent',
+    })
+    try {
+      const init = await connection.initialize('1.0.0')
+      const runtime = { agentId: 'antigravity', init, connection }
+      const { sessions } = manager(
+        {},
+        {
+          timings: { modelWaitMs: 60 },
+          agents: {
+            name: () => 'Quiet Agent',
+            signedIn: () => {},
+            authRequired: () => {},
+            offersFullAccess: () => false,
+            status: () => ({ capabilities: init.capabilities, limits: [] }),
+            runtime: () => runtime,
+            ensureReady: async () => runtime,
+          },
+        },
+      )
+      await sessions.load()
+      const { id } = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: dir,
+        prompt: [{ type: 'text', text: 'Write the files' }],
+      })
+      const send = (update: Record<string, unknown>): Promise<void> =>
+        client.notify(methods.client.session.update, { sessionId: 'quiet-1', update })
+      const wait = () => sessions.summary(id).modelWait
+
+      await vi.waitFor(() => expect(wait()).toBeTruthy())
+      expect(wait()?.responded).toBeUndefined()
+
+      const before = Date.now()
+      await send({
+        sessionUpdate: 'agent_thought_chunk',
+        content: { type: 'text', text: 'Five files to write.' },
+      })
+      await vi.waitFor(() => expect(wait()?.responded).toBe(true))
+      const since = wait()!.since
+      expect(since).toBeGreaterThanOrEqual(before)
+      expect(sessions.summary(id).phase).toBe('waiting_model')
+
+      // Opening the session again reads the same start, with the host's clock beside it.
+      const snapshot = await sessions.open(id)
+      expect(snapshot.session.modelWait).toEqual({ since, responded: true })
+      expect(snapshot.hostNow).toBeGreaterThanOrEqual(since)
+
+      await send({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'write-1',
+        title: 'Write a.ts',
+        kind: 'edit',
+        status: 'completed',
+      })
+      await vi.waitFor(() => expect(wait()?.since).toBeGreaterThan(since))
+      expect(wait()?.responded).toBeUndefined()
+
+      // A retry keeps its own wording even after a reply began.
+      await send({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Now the tests.' },
+      })
+      await vi.waitFor(() => expect(wait()?.responded).toBe(true))
+      await send({ sessionUpdate: 'retry', attempt: 1, error: 'upstream timeout' })
+      await vi.waitFor(() => expect(wait()?.attempt).toBe(1))
+      expect(wait()?.responded).toBeUndefined()
+
+      releasePrompt()
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      sessions.shutdown()
+    } finally {
+      connection.close()
     }
   })
 })

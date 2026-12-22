@@ -252,8 +252,8 @@
   --color-destructive-tint: var(--destructive-tint);
   --color-destructive-tint-hover: var(--destructive-tint-hover);
   --color-accent-foreground: var(--accent-foreground);
-  /* The palette itself, not --accent and --muted: App Shell's frame redefines both for its own
-     parts (a blue and a text gray), and every utility inside the frame would read those. */
+  /* The palette itself, not --accent and --muted: App Shell's frame redefines --accent as a blue,
+     which every utility inside the frame would read, and --muted is its text gray everywhere. */
   --color-accent: var(--bg-hover);
   --color-muted-foreground: var(--muted-foreground);
   --color-muted: var(--bg-subtle);
@@ -539,6 +539,9 @@
      and the heads of the sheets that touch it. Main centres the traffic lights on it, and its
      title bar overlay has the same height. */
   --title-row: 44px;
+  /* The tallest a centered dialog may be: it stays clear of the title row, where the window's own
+     buttons are drawn over everything. On a phone, which has no such row, it keeps 16 px. */
+  --dialog-room: calc(100dvh - 2 * max(16px, calc(var(--title-row) + 4px)));
   /* The head of a sheet below another, which a theme may resize; one in the row is as tall as it. */
   --top-bar: 44px;
   --head-height: var(--title-row);

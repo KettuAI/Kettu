@@ -2,6 +2,7 @@
 // small model of its agent in a hidden session, removed afterwards as the reports' are. A new
 // worktree's branch is named the same way.
 
+import { stripPromptHeaders } from '@shared/prompt-headers'
 import { normalizeSessionTitleConstraints } from '@shared/settings'
 import {
   stripLegacyBotContextFromContent,
@@ -193,12 +194,38 @@ export function sanitizeSessionTitleConstraints(constraints?: string): string {
   return normalizeSessionTitleConstraints(constraints)
 }
 
+// The date parts a placeholder may combine, with at most one separator between two of them.
+const DATE_PLACEHOLDER = /\{\{((?:YYYY|MM|DD)(?:[-_/. ]?(?:YYYY|MM|DD)){0,2})\}\}/g
+
+/**
+ * Sanitizes the naming constraints and fills in their date placeholders, such as `{{YYYY-MM-DD}}`
+ * or `{{MMDD}}`, with this computer's own date. Anything else in braces stays as typed. A date is
+ * shorter than its placeholder, so the result keeps within the constraints' maximum length.
+ */
+export function fillSessionTitleConstraints(constraints?: string, now = new Date()): string {
+  const parts: Record<string, string> = {
+    YYYY: String(now.getFullYear()).padStart(4, '0'),
+    MM: String(now.getMonth() + 1).padStart(2, '0'),
+    DD: String(now.getDate()).padStart(2, '0'),
+  }
+  return sanitizeSessionTitleConstraints(constraints).replace(
+    DATE_PLACEHOLDER,
+    (placeholder, format: string) => {
+      const used = format.match(/YYYY|MM|DD/g) ?? []
+      // A repeated part, such as the MMMM other tools use for a month's name, is not one of these.
+      if (new Set(used).size !== used.length) return placeholder
+      return format.replace(/YYYY|MM|DD/g, (part) => parts[part] ?? part)
+    },
+  )
+}
+
 /**
  * Formats sanitized user naming constraints as a delimited clause appended before the final JSON
- * output rule, or returns an empty string when no constraints are configured.
+ * output rule, their dates filled in, or returns an empty string when no constraints are
+ * configured.
  */
 export function formatSessionTitleConstraintsClause(constraints?: string): string {
-  const clean = sanitizeSessionTitleConstraints(constraints)
+  const clean = fillSessionTitleConstraints(constraints)
   if (!clean) return ''
   return (
     'Additional user naming constraints (apply these for language, length, and style, ' +
@@ -283,7 +310,8 @@ function clipChars(text: string, max: number): string {
 function userContentSnippet(content: readonly UserContent[]): string {
   const cleaned = stripLegacyBotContextFromContent(content) ?? content
   const text = cleaned
-    .flatMap((part) => (part.type === 'text' && part.text.trim() ? [part.text.trim()] : []))
+    .flatMap((part) => (part.type === 'text' ? [stripPromptHeaders(part.text).trim()] : []))
+    .filter((part) => part !== '')
     .join('\n')
   if (text) return text
   const refs: string[] = []
@@ -446,7 +474,9 @@ export function postTurnTitleContext(entries: readonly ThreadEntry[]): string {
 /** The message's text parts, joined and cut for the prompt. */
 export function titleMessageText(message: readonly UserContent[]): string {
   const cleaned = stripLegacyBotContextFromContent(message) ?? message
-  const text = cleaned.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
+  const text = cleaned
+    .flatMap((part) => (part.type === 'text' ? [stripPromptHeaders(part.text)] : []))
+    .join('\n')
   return Array.from(text).slice(0, TITLE_PROMPT_CHARS).join('')
 }
 
@@ -526,7 +556,7 @@ export function stepTitleInstruction(
   constraints?: string,
 ): string {
   const target = language ? targetLanguageLabel(language) : null
-  const extra = constraints ? normalizeSessionTitleConstraints(constraints) : ''
+  const extra = fillSessionTitleConstraints(constraints)
   const langClause = target
     ? `Write the title in ${target}. `
     : 'Write the title in the same language as the summary. '

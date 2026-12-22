@@ -20,6 +20,7 @@ import type { HostAttention } from '@shared/remote/host-admin'
 import type { SettingsFile } from '@shared/settings'
 import { sendCommand, sendEvent } from './events'
 import { t } from './i18n'
+import { liveContents } from './live-contents'
 import { createLogger } from './log'
 import { notificationSoundPlayer } from './notification-sound'
 import { appFocused, currentWindow } from './window'
@@ -120,8 +121,7 @@ export async function previewNotificationSound(
 function focusedAppWindow(): BrowserWindow | null {
   if (!appFocused()) return null
   const window = currentWindow()
-  if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return null
-  return window
+  return liveContents(window) ? window : null
 }
 
 /**
@@ -150,7 +150,7 @@ export function notifyAttention(
   const window = focusedAppWindow()
   if (window) {
     const notice = attentionNotice(message, title)
-    if (notice) sendEvent(window.webContents, 'app:attention', notice)
+    if (notice) sendEvent(liveContents(window), 'app:attention', notice)
     playScenarioSound(attentionSoundScenario(message), settings, { focused: true })
     return
   }

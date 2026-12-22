@@ -278,6 +278,7 @@ describe('authorizations an update raised', () => {
   it('stays readable for an earlier version and asks again after that version saved', async () => {
     await write({ grants: [ssh('srv', 'read')] })
     await open()
+    await manager.dispose()
     const file1 = await stored()
     expect(file1.grants).toEqual([ssh('srv', 'exec')])
 
@@ -351,6 +352,8 @@ describe('authorizations an update raised', () => {
     await manager.handleWebhookCall(signedCall(HOOK, SECRET, { run: 1 }, key))
     expect(sessions.created.map((item) => item.level)).toEqual(['full'])
 
+    // The call also saves the Bot without waiting for it; that must not land on the edited file.
+    await manager.dispose()
     const file1 = await stored()
     delete file1.grantsVersion
     await write(file1)
@@ -374,9 +377,9 @@ describe('authorizations an update raised', () => {
     inner.discoverAllTargets = async () => [{ hostId: 'other', name: 'Other', online: true }]
     await manager.moveHome(BOT_ID, 'other')
 
+    await manager.dispose()
     await rm(dir, { recursive: true, force: true })
     await write({ id: 'not-a-bot' })
-    await manager.dispose()
     manager = new BotManager({
       userDataPath: dir,
       platform: 'darwin',

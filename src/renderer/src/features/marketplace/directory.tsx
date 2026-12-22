@@ -2,6 +2,7 @@
 // Workflows, Themes), unified Search results, and Installed view inside the rail layout.
 
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import type { SkillRepository } from '@shared/marketplace'
 import { ArrowLeft01Icon, ArrowRight01Icon, RefreshIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PublishableKind } from '@shared/market-publish'
@@ -46,6 +47,7 @@ import {
   DiscoverSearchView,
   FeaturedRow,
   McpKindPage,
+  PagedRows,
   PluginsKindPage,
   SkillsKindPage,
   SortDropdown,
@@ -531,7 +533,7 @@ function DiscoverBody({
               </span>
             )}
           </div>
-          <DiscoverRowColumns entries={expandedSection.entries} tab="all" />
+          <PagedRows entries={expandedSection.entries} scopeKey={expandedSection.id} tab="all" />
           {expandedSection.hasMorePages && expandedSection.communityScope && (
             <div className="mx-loadmore">
               <Button
@@ -677,6 +679,29 @@ function DiscoverNotes({
         {t('notes.skills', { error: skillsError ?? src.skills?.error })}
       </QuietNote>,
     )
+  }
+  if (showSkills) {
+    // One note for each reason, since a network's trouble or GitHub's limit fails many at once.
+    const failed = new Map<string, SkillRepository[]>()
+    for (const r of src.skills?.repositories ?? []) {
+      if (r.error !== null) failed.set(r.error, [...(failed.get(r.error) ?? []), r])
+    }
+    for (const [error, repositories] of failed) {
+      const [first] = repositories
+      const retry = async () => {
+        await Promise.all(repositories.map((r) => store().loadSkillRepository(r.id, true)))
+      }
+      notes.push(
+        <QuietNote key={`skills:${error}`} action={<Retry onRetry={retry} />}>
+          {repositories.length > 1
+            ? t('notes.skillRepositories', { count: repositories.length, error })
+            : t(first!.read ? 'notes.skillRepositoryStale' : 'notes.skillRepository', {
+                repository: first!.id,
+                error,
+              })}
+        </QuietNote>,
+      )
+    }
   }
   if (showMcp && (catalogError || src.catalog?.error)) {
     const fetchedAt = src.catalog?.fetchedAt ?? null

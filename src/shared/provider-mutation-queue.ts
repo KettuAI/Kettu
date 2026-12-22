@@ -412,10 +412,11 @@ export class HostMutationQueue<T> {
       if (this.isItemProtectedFromHostRead(host, consumerState, token, id)) {
         const item = host.items.get(id)
         const preserved = existing[id] ?? (item ? this.project(item) : undefined)
+        // A change sent before the host's first answer has nothing to keep, so the answer stands.
         if (preserved !== undefined) {
           merged[id] = preserved
+          continue
         }
-        continue
       }
       if (incoming[id] !== undefined) {
         const nextEntry = incoming[id]!

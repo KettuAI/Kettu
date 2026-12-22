@@ -143,6 +143,7 @@ import {
 } from './host-admin'
 import { t } from './i18n'
 import { applyLoginItemChange, loginItemStatus } from './login-item'
+import { liveContents } from './live-contents'
 import { createLogger } from './log'
 import { parseActionBatch } from './action-records'
 import { clearVerboseRecords, dismissUnexpectedExit, unexpectedExitNotice } from './app-log'
@@ -153,7 +154,7 @@ import type { IslandBridge } from './island/bridge'
 import { registerNativePluginIpc, type NativePluginIpcHost } from './native-plugins/ipc'
 import { registerConfigSyncIpc, type ConfigSyncIpcHost } from './sync/ipc'
 import { notifyTest, previewNotificationSound } from './notifications'
-import { openLocalFile, showLocalItem } from './open-file'
+import { locateOutsideItem, openLocalFile, showLocalItem } from './open-file'
 import type { QuitFlow } from './quit'
 import type { HostMedia } from './host-media'
 import type { HostSessions } from './host-sessions'
@@ -342,7 +343,7 @@ export function canReloadWindow(event: IpcMainInvokeEvent | IpcMainEvent): boole
   ) {
     return false
   }
-  return window.webContents === event.sender
+  return liveContents(window) === event.sender
 }
 
 /**
@@ -1476,6 +1477,7 @@ export function registerIpcHandlers({
     }
     shell.showItemInFolder(absolutePath(target))
   })
+  handle('shell:locate-item', 1, (_, target) => locateOutsideItem(target))
   // Opens an existing local regular file in its default app after validating it is not a folder or executable.
   handle('shell:open-file', 2, (_, target, withinRoot) =>
     openLocalFile(target, {

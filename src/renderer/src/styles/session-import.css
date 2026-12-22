@@ -5,9 +5,9 @@
   display: flex;
   flex-direction: column;
   width: min(868px, calc(100vw - 32px));
-  height: min(656px, calc(100svh - 32px));
+  height: min(656px, var(--dialog-room));
   max-width: none;
-  max-height: calc(100svh - 32px);
+  max-height: var(--dialog-room);
   overflow: hidden;
   padding: 0;
   gap: 0;

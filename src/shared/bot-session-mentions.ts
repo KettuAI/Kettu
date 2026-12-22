@@ -91,12 +91,24 @@ export interface MatchedSessionMentionToken {
   label: string
 }
 
+/** What a sub-session's reference needs to know of the session it belongs to. */
+export interface ParentSessionInfo {
+  title: string | null
+  /** Belongs to a Bot chat or to a Bot's private work, at any depth, or that cannot be told. */
+  private: boolean
+}
+
 /** Input candidate representing a known session before regular or Bot grant filtering. */
 export interface BotSessionMentionCandidate {
   sessionId: string
   title: string | null
   origin: SessionSummary['origin']
   parentId?: string | null
+  /**
+   * The session a sub-session belongs to, from `resolveParentSession`. Without it a sub-session
+   * cannot be referenced.
+   */
+  parent?: ParentSessionInfo | null
   agentId?: AgentId
   status: SessionSummary['status']
   attention?: SessionSummary['attention']
@@ -142,6 +154,8 @@ export interface GrantedBotSessionRow {
   archived?: boolean
   offline?: boolean
   scratch?: boolean
+  /** Set on an ordinary sub-session: its parent's title, empty when the parent has none. */
+  parentTitle?: string
   updatedAt: number
   grantLevel: BotGrantLevel
 }
@@ -655,10 +669,46 @@ export function isSameSessionProject(
 }
 
 /**
- * Whether a candidate is eligible to appear in a regular (non-Bot) composer's session list:
- * user's own top-level sessions (including no-project sessions) and Bot work sessions shown in a
- * project. Excludes current session, sub-agents, Bot main chats, Bot-private work, routines,
- * tasks, prepared/missing sessions, and archived sessions unless `includeArchived` is true.
+ * The parent of a sub-session, with whether the sub-session is part of what a Bot keeps to itself.
+ * A Bot's sessions start ordinary sub-sessions, so their own origin does not tell. An ancestor
+ * `lookup` does not know counts as private. Null for a session without a parent.
+ */
+export function resolveParentSession<
+  T extends Pick<SessionSummary, 'title' | 'parentId' | 'origin'>,
+>(
+  session: Pick<SessionSummary, 'parentId'>,
+  lookup: (sessionId: string) => T | undefined,
+  isProjectWork: (work: T) => boolean,
+): ParentSessionInfo | null {
+  if (session.parentId === null) return null
+  const parent = lookup(session.parentId)
+  const title = parent?.title ?? null
+  const seen = new Set<string>()
+  let id: string | null = session.parentId
+  while (id !== null) {
+    const ancestor: T | undefined = seen.has(id) ? undefined : lookup(id)
+    if (!ancestor || ancestor.origin === 'bot_main') return { title, private: true }
+    // Work shown in its project can be referenced itself, whatever chat it was given from.
+    if (ancestor.origin === 'bot_work') return { title, private: !isProjectWork(ancestor) }
+    seen.add(id)
+    id = ancestor.parentId
+  }
+  return { title, private: false }
+}
+
+function subSessionFields(
+  candidate: Pick<BotSessionMentionCandidate, 'origin' | 'parentId' | 'parent'>,
+): Pick<GrantedBotSessionRow, 'parentTitle'> {
+  if (candidate.origin !== 'user' || !candidate.parentId) return {}
+  return { parentTitle: singleLineText(candidate.parent?.title ?? '') }
+}
+
+/**
+ * Whether a candidate is eligible to be referenced from a regular (non-Bot) composer: the user's
+ * own sessions and their sub-sessions (including no-project ones) and Bot work sessions shown in a
+ * project. Excludes current session, sub-agents, Bot main chats, Bot-private work and the
+ * sub-sessions of both, routines, tasks, prepared/missing sessions, and archived sessions unless
+ * `includeArchived` is true.
  */
 export function isMentionableRegularCandidate(
   candidate: BotSessionMentionCandidate,
@@ -668,8 +718,7 @@ export function isMentionableRegularCandidate(
   if (options.excludeSessionId && candidate.sessionId === options.excludeSessionId) return false
   if (candidate.archivedAt !== null && !options.includeArchived) return false
   if (candidate.origin === 'user') {
-    if (candidate.parentId !== undefined && candidate.parentId !== null) return false
-    return true
+    return !candidate.parentId || candidate.parent?.private === false
   }
   if (candidate.origin === 'bot_work' && candidate.botWorkVisibility === 'project') {
     return true
@@ -780,6 +829,7 @@ export function filterMentionableSessions(
       archived: candidate.archivedAt !== null,
       offline,
       scratch: candidate.scratch,
+      ...subSessionFields(candidate),
       updatedAt: candidate.updatedAt,
       grantLevel: 'full',
       isThisProject,
@@ -902,6 +952,7 @@ export function filterGrantedBotSessions(
       archived: false,
       offline,
       scratch: false,
+      ...subSessionFields(candidate),
       updatedAt: candidate.updatedAt,
       grantLevel,
     })

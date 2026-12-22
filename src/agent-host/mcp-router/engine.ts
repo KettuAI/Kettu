@@ -530,7 +530,11 @@ export class Instance {
     return line ? `${message}: ${line}` : message
   }
 
-  /** The opening exchange, in the era the link speaks first and then the other. */
+  /**
+   * The opening exchange, in the era the link speaks first and then the other. A server that lately
+   * turned the new protocol down is opened in the old one at once: over HTTP each try is a failed
+   * request, and a server that ignores it holds the session up for `PROBE_MS`.
+   */
   private async open(
     link: Link | null,
     upstream: Upstream,
@@ -581,8 +585,13 @@ export class Instance {
       this.send({ jsonrpc: '2.0', method: 'notifications/initialized' })
     }
     ensureActive()
-    if (link?.era === 'modern' && !shared) {
-      const kept = this.options.answers.get(this.options.serverId, this.options.spec)
+    const { answers, serverId, spec } = this.options
+    if (link?.era === 'modern' && !shared && !answers.opensLegacy(serverId, spec)) {
+      const acceptLegacy = (result: Record<string, unknown>): void => {
+        accept('legacy', result)
+        answers.refusedModern(serverId, spec)
+      }
+      const kept = answers.get(serverId, spec)
       // A server already known to speak 2026-07-28 gets half the start budget before fallback so
       // slow cold starts do not send a stray `initialize`; unknown servers fall back after PROBE_MS.
       const wait =
@@ -613,7 +622,9 @@ export class Instance {
           { id: init.id, era: 'legacy', promise: init.promise },
         )
         ensureActive()
-        if ('era' in race) return accept(race.era, race.result)
+        if ('era' in race) {
+          return race.era === 'legacy' ? acceptLegacy(race.result) : accept('modern', race.result)
+        }
         if (refusesLegacy(race.second.error) && active()) {
           const discovered = await askModern().promise
           ensureActive(discovered)
@@ -629,7 +640,7 @@ export class Instance {
       if (answer.result) return accept('modern', answer.result)
       const fallback = await askLegacy().promise
       ensureActive(fallback)
-      if (fallback.result) return accept('legacy', fallback.result)
+      if (fallback.result) return acceptLegacy(fallback.result)
       if (refusesLegacy(fallback.error) && active()) {
         const discovered = await askModern().promise
         ensureActive(discovered)

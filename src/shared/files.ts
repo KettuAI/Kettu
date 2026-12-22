@@ -28,6 +28,10 @@ export interface FileList {
   externalSymlinks?: string[]
   /** The project holds more files than FILE_LIST_LIMIT; the list stops there. */
   truncated: boolean
+  /** Names what the list holds, to ask with next time. Absent from a host without it. */
+  digest?: string
+  /** The list the caller asked with is still right, so it is left out and `paths` is empty. */
+  unchanged?: true
 }
 
 /** A folder's own files and folders, by their paths from the project's root. */
@@ -43,10 +47,42 @@ export interface FolderList {
   truncated: boolean
 }
 
+/**
+ * Where a link in a project leads, as `files.linkTarget` tells the user who opened it. Only a folder
+ * outside the project is named; `path` is the link itself, never what lies beyond it.
+ */
+export type ProjectLinkTarget =
+  | { kind: 'outside'; path: string; target: string; add: LinkFolderAdd }
+  | { kind: 'inside' | 'file' | 'missing' | 'loop' }
+
+/** Whether the folder a link leads to can join the project the link is in. */
+export type LinkFolderAdd =
+  | { state: 'ok' }
+  /** `within`, a folder of the project, already is or holds it. */
+  | { state: 'added'; within: string }
+  | { state: 'other-project'; name: string }
+  /** A disk root, a home folder or another folder a link must not bring in. */
+  | { state: 'restricted' }
+  /** The link's folder belongs to no project, as a session's worktree. */
+  | { state: 'no-project' }
+
+/** The link a project folder is added from, with the target the user was shown. */
+export interface ProjectFolderLink {
+  projectPath: string
+  path: string
+  target: string
+}
+
 /** Lightweight existence and kind check for a relative path strictly inside a project root. */
 export interface ProjectPathStat {
   kind: 'file' | 'folder'
   /** Normalized project-relative path with `/` separators. */
+  path: string
+}
+
+/** A file or folder outside the project that exists, by its absolute path in the host's own form. */
+export interface OutsidePathStat {
+  kind: 'file' | 'folder'
   path: string
 }
 
@@ -738,15 +774,26 @@ export function formatExternalSymlinkPreview(
   return { visible, overflow: Math.max(0, paths.length - visible.length) }
 }
 
+function errorReason(error: unknown): unknown {
+  if (typeof error !== 'object' || error === null || !('data' in error)) return undefined
+  const data = (error as { data?: unknown }).data
+  if (typeof data !== 'object' || data === null) return undefined
+  return (data as { reason?: unknown }).reason
+}
+
 /** 判断文件读取错误是否因为目标路径实际为文件夹。 */
 export function isDirectoryReadError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null || !('data' in error)) return false
-  const data = (error as { data?: unknown }).data
-  return (
-    typeof data === 'object' &&
-    data !== null &&
-    (data as { reason?: unknown }).reason === 'is_directory'
-  )
+  return errorReason(error) === 'is_directory'
+}
+
+/** Whether a path was refused because a link leads it out of the project. */
+export function isOutsideProjectError(error: unknown): boolean {
+  return errorReason(error) === 'outside_project'
+}
+
+/** Whether a folder was not added because its link no longer leads where the user was shown. */
+export function isLinkChangedError(error: unknown): boolean {
+  return errorReason(error) === 'link_changed'
 }
 
 /** 主机全盘浏览快速入口目录（主目录、桌面、下载、文档、磁盘根）。 */

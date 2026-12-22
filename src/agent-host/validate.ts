@@ -150,7 +150,7 @@ import {
   type RemoteComputerCaller,
   type RemoteComputerControlAction,
 } from '@shared/computer-use'
-import { FILE_READ_LIMIT, fileReadLimit } from '@shared/files'
+import { FILE_READ_LIMIT, fileReadLimit, type ProjectFolderLink } from '@shared/files'
 import {
   FOLDER_NAME_MAX_CHARS,
   folderNameErrorMessage,
@@ -237,6 +237,7 @@ import {
   isValidTagName,
   MAX_PUSH_TAGS,
   MAX_STASH_MESSAGE_LENGTH,
+  DEFAULT_WORKTREE_SETTINGS,
   type ChangeSelection,
   type CheckRun,
   type ProjectWorktreeSettings,
@@ -1699,6 +1700,20 @@ function worktreeSettings(value: unknown, platform: Platform): ProjectWorktreeSe
     ...(defaultWorkspace === undefined ? {} : { defaultWorkspace }),
     ...(botsOnCurrentBranch === undefined ? {} : { botsOnCurrentBranch }),
   }
+}
+
+/** The worktree settings a client changes, checked as `worktreeSettings` does; at least one. */
+function worktreeSettingsChanges(
+  value: unknown,
+  platform: Platform,
+): Partial<ProjectWorktreeSettings> {
+  const o = fields(value)
+  const checked = worktreeSettings({ ...DEFAULT_WORKTREE_SETTINGS, ...o }, platform)
+  const changes = Object.fromEntries(
+    Object.entries(checked).filter(([key]) => o[key] !== undefined),
+  ) as Partial<ProjectWorktreeSettings>
+  if (Object.keys(changes).length === 0) throw invalidParams('changes must name a setting')
+  return changes
 }
 
 function position(o: Fields, key: string): number {
@@ -4692,6 +4707,15 @@ export function createValidators(platform: Platform): Validators {
           throw invalidParams('groupId must be a valid project group id or null')
         }
       }
+      let folderLink: ProjectFolderLink | undefined
+      if (o.folderLink !== undefined) {
+        const link = fields(o.folderLink)
+        folderLink = {
+          projectPath: absolutePath(link, 'projectPath', platform),
+          path: relativePath(link, 'path', platform),
+          target: absolutePath(link, 'target', platform),
+        }
+      }
       return {
         path,
         ...(name !== undefined ? { name } : {}),
@@ -4700,6 +4724,7 @@ export function createValidators(platform: Platform): Validators {
         ...(ignoreRepositories !== undefined ? { ignoreRepositories } : {}),
         ...(scripts !== undefined ? { scripts } : {}),
         ...(groupId !== undefined ? { groupId } : {}),
+        ...(folderLink !== undefined ? { folderLink } : {}),
       }
     },
     'projects.rescan': folder,
@@ -4890,6 +4915,13 @@ export function createValidators(platform: Platform): Validators {
       return {
         path: absolutePath(o, 'path', platform),
         settings: worktreeSettings(o.settings, platform),
+      }
+    },
+    'projects.updateWorktreeSettings': (params) => {
+      const o = fields(params)
+      return {
+        path: absolutePath(o, 'path', platform),
+        changes: worktreeSettingsChanges(o.changes, platform),
       }
     },
     'projects.mcp': folder,
@@ -5841,7 +5873,10 @@ export function createValidators(platform: Platform): Validators {
     'sessions.toolCatalog': (params) => {
       if (params === undefined || params === null) return {}
       const o = fields(params)
-      return o.agentId === undefined ? {} : { agentId: agentId(o, 'agentId') }
+      return {
+        ...(o.agentId === undefined ? {} : { agentId: agentId(o, 'agentId') }),
+        ...(o.limits === true ? { limits: true as const } : {}),
+      }
     },
     'sessions.toolInspect': session,
     'sessions.recordStepPaths': session,
@@ -6980,6 +7015,16 @@ export function createValidators(platform: Platform): Validators {
       if (!WORKFLOW_HASH.test(hash)) throw invalidParams('hash must be a SHA-256 in hex')
       return { workflowId: workflowId(o), hash }
     },
+    'workflows.keepMine': (params) => {
+      const o = fields(params)
+      const hash = string(o, 'hash', 64)
+      if (!WORKFLOW_HASH.test(hash)) throw invalidParams('hash must be a SHA-256 in hex')
+      return { workflowId: workflowId(o), hash }
+    },
+    'workflows.undoApprove': (params) => {
+      const o = fields(params)
+      return { workflowId: workflowId(o), copyId: string(o, 'copyId', 64) }
+    },
     'workflows.remove': (params) => ({ workflowId: workflowId(fields(params)) }),
     'workflows.pin': (params) => {
       const o = fields(params)
@@ -7577,7 +7622,14 @@ export function createValidators(platform: Platform): Validators {
         }),
       }
     },
-    'files.list': project,
+    'files.list': (params) => {
+      const o = fields(params)
+      const known = optionalString(o, 'known', ID_CHARS)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        ...(known === undefined ? {} : { known }),
+      }
+    },
     'files.watch': project,
     'files.unwatch': project,
     'files.listFolder': (params) => {
@@ -7596,6 +7648,20 @@ export function createValidators(platform: Platform): Validators {
         projectPath: absolutePath(o, 'projectPath', platform),
         path: relativePath(o, 'path', platform),
         ...(sid === undefined ? {} : { sessionId: sid }),
+      }
+    },
+    'files.statOutside': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: hostFsPath(o, 'path', platform),
+      }
+    },
+    'files.linkTarget': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: relativePath(o, 'path', platform),
       }
     },
     'files.read': (params) => {

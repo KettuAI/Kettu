@@ -123,7 +123,7 @@ import {
 import { findClaudeTranscript } from '../prompt-cache'
 import { isOutsideStepAllowedPaths } from '../routines/scope'
 import { readSettings } from '../settings-file'
-import { applyEntrypoint } from './entrypoint'
+import { applyEntrypoint, usesCustomClaudeEndpoint } from './entrypoint'
 import { removeFlagSettings, writeFlagSettings, writeMcpConfig } from './flag-settings'
 import { buildOfficialClaudeIsolationEnv } from '../providers/adapters'
 import { folderHooks, heldEnv, heldHelpers } from './project-hooks'
@@ -1936,7 +1936,26 @@ export class ClaudeConnection implements AgentConnection {
       deleteEnv(env as Env, CLI_VARIABLE, cliPlatform)
       env[CLI_VARIABLE] = cli
     }
-    applyEntrypoint(env as Env, cliPlatform)
+    const effectiveEntrypointEnv: Record<string, unknown> = {}
+    for (const layer of [baseSettingsEnv, flagEnv, providerFlagEnv]) {
+      if (!layer) continue
+      for (const [key, value] of Object.entries(layer)) {
+        if (cliPlatform === 'win32') {
+          const upper = key.toUpperCase()
+          for (const existing of Object.keys(effectiveEntrypointEnv)) {
+            if (existing.toUpperCase() === upper) delete effectiveEntrypointEnv[existing]
+          }
+        }
+        effectiveEntrypointEnv[key] = value
+      }
+    }
+    applyEntrypoint(env as Env, cliPlatform, {
+      customEndpoint: usesCustomClaudeEndpoint(
+        env as Env,
+        { ...settings.values, env: effectiveEntrypointEnv },
+        cliPlatform,
+      ),
+    })
     // Written last, so nothing that could still fail leaves them behind.
     const launchFiles: string[] = []
     let settingsFile: string | null = null

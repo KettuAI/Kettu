@@ -70,6 +70,7 @@ import {
   type MarketplaceTab,
 } from '@renderer/stores/view'
 import { compareVersions } from '@shared/market-publish'
+import { settledVersion } from '@shared/marketplace-updates'
 import { cleanItemCopy } from '@shared/marketplace-item'
 import { ConfirmDialog } from './dialogs'
 import { checkCommunityListingUpdate } from './detail-update-check'
@@ -84,6 +85,7 @@ import { KettuMark, KindTag } from './rows'
 import {
   awaitsApproval,
   backArrowsOf,
+  choosesVersion,
   flowLine,
   githubPage,
   githubRepo,
@@ -105,6 +107,7 @@ import {
 import {
   approveWorkflowVersion,
   duplicateWorkflow,
+  keepMyWorkflow,
   retryWorkflows,
   setWorkflowEnabled,
   useWorkflowStanding,
@@ -253,9 +256,10 @@ export function WorkflowListing({
       {entry.problems.length > 0 && (
         <Problems workflow={entry.workflow} problems={entry.problems} />
       )}
-      {workflow && awaitsApproval(entry) && <Approval entry={entry} name={name} onRemoved={back} />}
-      {workflow && !awaitsApproval(entry) && entry.pending && (
+      {choosesVersion(entry) || (workflow && !awaitsApproval(entry) && entry.pending) ? (
         <VersionApproval entry={entry} name={name} onLater={back} />
+      ) : (
+        workflow && awaitsApproval(entry) && <Approval entry={entry} name={name} onRemoved={back} />
       )}
 
       <Facts entry={entry} />
@@ -336,7 +340,7 @@ function WorkflowMenu({
         await checkCommunityListingUpdate({
           scope,
           listingId: entry.origin.listingId,
-          installedVersion: entry.origin.version,
+          installedVersion: settledVersion(entry) ?? entry.origin.version,
           name,
           cloudOff: catalogOff,
         })
@@ -348,10 +352,18 @@ function WorkflowMenu({
     if (entry.origin?.kind === 'github') {
       setChecking(true)
       try {
-        const { changed } = await scope.request('workflows.update', { workflowId: entry.id })
+        const { changed, entry: now } = await scope.request('workflows.update', {
+          workflowId: entry.id,
+        })
         await retryWorkflows(scope)
         toast(
-          changed ? t('workflow.update.changed', { name }) : t('workflow.update.same', { name }),
+          choosesVersion(now)
+            ? t('workflow.update.edited', { name })
+            : changed || now.pending
+              ? t('workflow.update.changed', { name })
+              : now.kept
+                ? t('workflow.update.kept', { name })
+                : t('workflow.update.same', { name }),
         )
       } catch (error) {
         toast(t('workflow.update.failed', { name, error: errorMessage(error) }), undefined, {
@@ -874,7 +886,8 @@ function FlowCompare({
 /**
  * A new version waiting beside the approved one: both flow charts, what changed in steps, prompts,
  * tools and the steps that wait for the user, and Approve new version for that very file. Tasks
- * keep running the approved version until then.
+ * keep running the approved version until then. Over a file the user may have edited, they take the
+ * new version or keep theirs.
  */
 function VersionApproval({
   entry,
@@ -890,14 +903,33 @@ function VersionApproval({
   const waiting = entry.pending!
   const { read, error, retry } = useWorkflowFile(entry.id, `${entry.hash}:${waiting.hash}`)
   const [notice, setNotice] = useState<string | null>(null)
-  const [showFile, setShowFile] = useState(false)
+  const choosing = choosesVersion(entry)
+  const [showFile, setShowFile] = useState(choosing)
+  const [keeping, setKeeping] = useState(false)
   const pending = read?.pending && read.pending.hash === waiting.hash ? read.pending : null
   const problems = pending?.problems ?? []
   const from = listingOrigin(entry)?.version ?? null
-  const inUse = from ? t('workflow.version.inUseNamed', { version: from }) : undefined
+  const inUse = choosing
+    ? t('workflow.version.yours')
+    : from
+      ? t('workflow.version.inUseNamed', { version: from })
+      : undefined
   const next = waiting.version
     ? t('workflow.version.newNamed', { version: waiting.version })
     : undefined
+
+  const failed = async (
+    failure: unknown,
+    message: 'workflow.approval.failed' | 'workflow.version.keepFailed',
+  ) => {
+    if (errorCode(failure) === 'conflict') {
+      setNotice(t('workflow.approval.changedWhileShown'))
+      await retryWorkflows(scope)
+      retry()
+    } else {
+      setNotice(t(message, { error: errorMessage(failure) }))
+    }
+  }
 
   const approve = async () => {
     setNotice(null)
@@ -908,14 +940,21 @@ function VersionApproval({
     try {
       await approveWorkflowVersion(scope, entry, pending.hash, name)
     } catch (failure) {
-      if (errorCode(failure) === 'conflict') {
-        setNotice(t('workflow.approval.changedWhileShown'))
-        await retryWorkflows(scope)
-        retry()
-      } else {
-        setNotice(t('workflow.approval.failed', { error: errorMessage(failure) }))
-      }
+      await failed(failure, 'workflow.approval.failed')
       throw failure
+    }
+  }
+
+  const keep = async () => {
+    if (keeping) return
+    setNotice(null)
+    setKeeping(true)
+    try {
+      await keepMyWorkflow(scope, entry, waiting.hash, name)
+    } catch (failure) {
+      await failed(failure, 'workflow.version.keepFailed')
+    } finally {
+      setKeeping(false)
     }
   }
 
@@ -923,20 +962,44 @@ function VersionApproval({
     <div className="k-workflow-approve" data-version="">
       <ApprovalCard
         title={
-          waiting.version
-            ? t('workflow.version.titleNamed', { version: waiting.version })
-            : t('workflow.version.title')
+          choosing
+            ? t(waiting.edited ? 'workflow.version.editedTitle' : 'workflow.version.mayEditedTitle')
+            : waiting.version
+              ? t('workflow.version.titleNamed', { version: waiting.version })
+              : t('workflow.version.title')
         }
         description={
-          from ? t('workflow.version.textNamed', { version: from }) : t('workflow.version.text')
+          choosing
+            ? t(
+                awaitsApproval(entry)
+                  ? 'workflow.version.editedTextUnapproved'
+                  : 'workflow.version.editedText',
+              )
+            : from
+              ? t('workflow.version.textNamed', { version: from })
+              : t('workflow.version.text')
         }
         icon={<Icon icon={UserCheck01Icon} size={16} />}
         status="pending"
         allowAlways={false}
         shortcuts={false}
-        approveLabel={t('workflow.version.approveNew')}
+        note={
+          choosing ? (
+            t('workflow.version.useNewNote')
+          ) : waiting.edited === false ? undefined : (
+            <span className="k-workflow-approve__replaces">
+              {t(
+                waiting.edited
+                  ? 'workflow.version.replacesEdits'
+                  : 'workflow.version.mayReplaceEdits',
+              )}
+            </span>
+          )
+        }
+        approveLabel={t(choosing ? 'workflow.version.useNew' : 'workflow.version.approveNew')}
         denyLabel={t('workflow.version.later')}
-        approveDisabled={!pending?.workflow || problems.length > 0}
+        approveDisabled={!pending?.workflow || problems.length > 0 || keeping}
+        {...(choosing && { editLabel: t('workflow.version.keepMine'), onEdit: () => void keep() })}
         onApprove={approve}
         onDeny={onLater}
         preview={
@@ -953,16 +1016,18 @@ function VersionApproval({
               </p>
             ) : !read ? (
               <Skeleton className="k-workflow-file__skeleton" />
-            ) : !pending?.workflow || !entry.workflow ? (
+            ) : !pending?.workflow || (!entry.workflow && !choosing) ? (
               <p className="k-mkt-section-note">{t('workflow.version.unreadable')}</p>
             ) : (
               <>
-                <FlowCompare
-                  before={entry.workflow}
-                  after={pending.workflow}
-                  beforeLabel={inUse}
-                  afterLabel={next}
-                />
+                {entry.workflow && (
+                  <FlowCompare
+                    before={entry.workflow}
+                    after={pending.workflow}
+                    beforeLabel={inUse}
+                    afterLabel={next}
+                  />
+                )}
                 <SecurityDiffSummary
                   prev={entry.workflow}
                   next={pending.workflow}

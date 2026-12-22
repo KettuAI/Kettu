@@ -4,7 +4,7 @@
 .ksi {
   display: flex;
   flex-direction: column;
-  max-height: min(680px, calc(100vh - 64px));
+  max-height: min(680px, calc(100vh - 64px), var(--dialog-room));
   overflow: hidden;
 }
 .ksi-head {

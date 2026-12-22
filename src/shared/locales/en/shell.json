@@ -41,6 +41,8 @@
     "zoomIn": "Zoom in",
     "zoomOut": "Zoom out",
     "resetZoom": "Actual size",
+    "wheelZoom": "Zoom over a conversation",
+    "wheel": "Scroll",
     "showShortcuts": "This list",
     "close": "Close tab or leave session",
     "quit": "Quit Kettu",
@@ -122,7 +124,8 @@
       "marketplace": "Marketplace",
       "marketplaceItem": "Marketplace › {{item}}",
       "settings": "Settings › {{section}}",
-      "settingsItem": "Settings › {{section}} › {{item}}"
+      "settingsItem": "Settings › {{section}} › {{item}}",
+      "botSettings": "{{name}} › Settings › {{page}}"
     }
   },
   "debugMode": {
@@ -186,7 +189,7 @@
         "computer": "While an agent uses it"
       }
     },
-    "reference": "Reference in conversation",
+    "reference": "Mention in conversation",
     "keep": "Keep",
     "uncommitted": "Uncommitted changes",
     "stopSharing": "Stop {{agent}} using it",

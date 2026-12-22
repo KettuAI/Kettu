@@ -79,7 +79,7 @@ import { useBackLayersStore } from '@renderer/stores/back-layers'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useOverlayStore } from '@renderer/stores/overlays'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { closeBotManage, openSession, openSettingsRow } from '@renderer/stores/view'
+import { openSession, openSettingsRow } from '@renderer/stores/view'
 import { Fact, PlainRow, Section } from './channel-entries'
 import { grantedProjects, projectKey } from './channel-view'
 import { PlaceMark } from './grant-rows'
@@ -150,10 +150,7 @@ export function WebhookRows({
           <SetButton
             variant="ghost"
             size="sm"
-            onClick={() => {
-              closeBotManage()
-              openSettingsRow('remote', null, 'webhook-relay')
-            }}
+            onClick={() => openSettingsRow('remote', null, 'webhook-relay')}
           >
             {t('manage.webhookRelayChangeInSettings')}
           </SetButton>
@@ -751,7 +748,6 @@ function DeliveryRow({ delivery, when }: { delivery: BotWebhookDelivery; when: s
           tile={badge}
           name={what}
           onOpen={() => {
-            closeBotManage()
             openSession(sessionId, onHost(request.targetHostId, request.projectPath))
           }}
         >

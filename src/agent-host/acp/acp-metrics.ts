@@ -7,7 +7,7 @@
 // of the prompt.
 
 import type { LastRequest } from '@shared/model-requests'
-import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
+import { addSpeedSample, latestTime, timeRequest, type SpeedSample } from '@shared/output-speed'
 import type { TokenTotals } from '@shared/thread'
 import type { SessionTarget } from '../connection'
 
@@ -24,6 +24,8 @@ interface SessionTiming {
   nextSentAt: number | null
   hadTools: boolean
   stepRecorded: boolean
+  /** The latest call the agent timed itself, to tell a repeated report of it from a new call. */
+  lastCall: SpeedSample | null
 }
 
 function generatedTokens(tokens: TokenTotals): number {
@@ -60,6 +62,7 @@ export class AcpMetrics {
         nextSentAt: null,
         hadTools: false,
         stepRecorded: false,
+        lastCall: null,
       }
       this.states.set(sessionId, state)
     }
@@ -119,6 +122,33 @@ export class AcpMetrics {
     state.firstOutputAt = null
     state.firstToolAt = null
     state.nextSentAt = null
+  }
+
+  /**
+   * Records a model call the agent timed itself (CodeBuddy's `model_calls`). The agent may report
+   * the same call again when its context changes, which counts once.
+   */
+  onTimedCall(sessionId: string, call: SpeedSample): void {
+    const state = this.states.get(sessionId)
+    const ctx = this.host.target(sessionId)?.context()
+    if (!state || !ctx || ctx.replaying || ctx.cancelling) return
+    const last = state.lastCall
+    if (
+      last?.tokens === call.tokens &&
+      last.ms === call.ms &&
+      last.firstTokenMs === call.firstTokenMs
+    ) {
+      return
+    }
+    state.lastCall = call
+    state.stepRecorded = true
+    const { speed: previous, turnStartedAt } = ctx.thread.session
+    const speed = addSpeedSample(previous, call, turnStartedAt)
+    if (!speed) return
+    this.host.target(sessionId)?.apply({
+      patches: [{ op: 'session.update', changes: { speed } }],
+      effects: [],
+    })
   }
 
   /**

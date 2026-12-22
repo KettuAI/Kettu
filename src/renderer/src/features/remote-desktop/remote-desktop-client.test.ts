@@ -7,6 +7,7 @@ import type {
   RemoteDesktopBinaryViewerHandle,
   RemoteDesktopEvent,
   RemoteDesktopHostStatus,
+  RemoteDesktopNoticeCode,
   RemoteDesktopViewerInbound,
   RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
@@ -1044,6 +1045,179 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     changeDisplays(1)
     expect(noticeCode()).toBe('uipi_blocked')
   })
+
+  it('keeps the display-asleep notice until a picture from after it is drawn (#9249)', async () => {
+    const decodes: Deferred<ImageBitmap>[] = []
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(() => {
+        const deferred = createDeferred<ImageBitmap>()
+        decodes.push(deferred)
+        return deferred.promise
+      }),
+    )
+    const opens: ReturnType<typeof createFakeBinaryHandle>[] = []
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => {
+        const fake = createFakeBinaryHandle()
+        opens.push(fake)
+        return fake.handle
+      },
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => false,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+    })
+    const start = fakeNow
+    const noticeCode = () =>
+      useRemoteDesktopSessionsStore.getState().byKey[remoteDesktopSessionKey('host-a')]?.notice
+        ?.code
+    const notify = (code: 'display_asleep' | 'no_active_display'): void =>
+      opens.at(-1)!.emit({ type: 'control', message: { type: 'notice', code, message: code } })
+    let seq = 0
+    /** Delivers a picture now, captured `capturedMs` after the start on the host's own clock. */
+    const deliver = (capturedMs: number): void =>
+      opens.at(-1)!.emit({
+        type: 'video',
+        packet: {
+          kind: 'jpeg',
+          displayIndex: 0,
+          cursorIncluded: true,
+          hardwareEncoded: false,
+          seq: ++seq,
+          timestampUs: 50_000_000 + capturedMs * 1000,
+          width: 1280,
+          height: 720,
+          payload: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+        },
+      })
+    const draw = async (): Promise<void> => {
+      decodes
+        .shift()!
+        .resolve({ width: 1280, height: 720, close: vi.fn() } as unknown as ImageBitmap)
+      await flushMicrotasks()
+    }
+
+    attachRemoteDesktopViewer('host-a', 'Mac', noopCanvasSink)
+    opens[0]!.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+    deliver(0)
+    await draw()
+
+    // One picture is still decoding when the notice comes, and an older one arrives after it.
+    fakeNow = start + 100
+    deliver(100)
+    fakeNow = start + 500
+    notify('display_asleep')
+    await draw()
+    expect(noticeCode()).toBe('display_asleep')
+    deliver(200)
+    await draw()
+    expect(noticeCode()).toBe('display_asleep')
+
+    // A repeated notice counts from its own time; the picture of the woken display ends it.
+    fakeNow = start + 5_000
+    notify('display_asleep')
+    deliver(4_900)
+    await draw()
+    expect(noticeCode()).toBe('display_asleep')
+    fakeNow = start + 6_000
+    deliver(6_000)
+    expect(noticeCode()).toBe('display_asleep')
+    await draw()
+    expect(noticeCode()).toBeUndefined()
+
+    // The later of the two display notices holds, each with its own way to end.
+    notify('display_asleep')
+    notify('no_active_display')
+    fakeNow = start + 7_000
+    deliver(7_000)
+    await draw()
+    expect(noticeCode()).toBe('no_active_display')
+    notify('display_asleep')
+    fakeNow = start + 8_000
+    deliver(8_000)
+    await draw()
+    expect(noticeCode()).toBeUndefined()
+
+    // Capture that starts its clock anew, as for another display, still ends it.
+    notify('display_asleep')
+    fakeNow = start + 9_000
+    deliver(-40_000)
+    await draw()
+    expect(noticeCode()).toBeUndefined()
+
+    // A new connection starts without the notice.
+    notify('display_asleep')
+    reconnectRemoteDesktopSession('host-a', 'Mac')
+    expect(noticeCode()).toBeUndefined()
+  })
+
+  it.each(['binary', 'rpc'] as const)(
+    'ends a restriction notice over the %s path and leaves other notices alone (#7827)',
+    async (path) => {
+      const fake = createFakeBinaryHandle()
+      let emitRpc: ((event: RemoteDesktopEvent) => void) | null = null
+      resetRemoteDesktopSessionsForTest({
+        openBinaryViewer: () => (path === 'binary' ? fake.handle : null),
+        request: vi.fn().mockResolvedValue({
+          viewerId: 'v-1',
+          mode: 'control',
+          displays: [],
+          activeDisplayIndex: 0,
+          codec: 'h264',
+          hardwareEncoder: true,
+          width: 1920,
+          height: 1080,
+          activeController: null,
+        }),
+        subscribe: (_hostId, listener) => {
+          emitRpc = listener
+          return () => {}
+        },
+        supportsWebCodecs: () => true,
+        now: () => fakeNow,
+        monotonicMs: () => fakeNow,
+      })
+      attachRemoteDesktopViewer('host-a', 'Studio PC', noopCanvasSink)
+      await flushMicrotasks()
+      if (path === 'binary') fake.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+
+      const session = () =>
+        useRemoteDesktopSessionsStore.getState().byKey[remoteDesktopSessionKey('host-a')]!
+      const after = (code: string, viewerId = 'v-1') => {
+        const notice = { code: code as RemoteDesktopNoticeCode, message: '' }
+        if (path === 'binary')
+          fake.emit({ type: 'control', message: { type: 'notice', ...notice } })
+        else emitRpc!({ type: 'remoteDesktop.notice', viewerId, ...notice })
+        return session().notice?.code
+      }
+
+      expect(after('uipi_blocked')).toBe('uipi_blocked')
+      if (path === 'rpc') expect(after('uipi_cleared', 'v-other')).toBe('uipi_blocked')
+      expect(after('uipi_cleared')).toBeUndefined()
+      expect(after('uipi_cleared')).toBeUndefined()
+      expect(after('uipi_blocked')).toBe('uipi_blocked')
+
+      expect(after('permission_lost')).toBe('permission_lost')
+      expect(after('uipi_cleared')).toBe('permission_lost')
+      expect(after('screen_saver_cleared')).toBe('permission_lost')
+      // A newer plugin or host can send a code this version does not know.
+      expect(after('something_new')).toBe('permission_lost')
+
+      for (const code of [
+        'screen_saver_view_only',
+        'screen_saver_protected',
+        'screen_saver_active',
+      ]) {
+        expect(after(code)).toBe(code)
+        expect(after('uipi_cleared')).toBe(code)
+        expect(after('screen_saver_cleared')).toBeUndefined()
+      }
+      expect(session().phase).toBe('live')
+      expect(fake.isClosed()).toBe(false)
+    },
+  )
 
   it('auto-disconnects a suspended session after the 5-minute idle timeout expires', () => {
     const fake = createFakeBinaryHandle()

@@ -19,6 +19,7 @@ import type { SessionImportParams } from '@shared/session-import'
 import { botExportZip } from '../bots/export'
 import { HostError } from '../errors'
 import { BuiltinMarkdownDriver } from '../memory/builtin-driver'
+import { MEMORY_INDEX_NOTE } from '../memory/entry-file'
 import { tempFolder } from '../testing/temp'
 import { detectExternalWorkbenches } from './detect'
 import { MigratorCancelledError, MigratorIntegrityError, MigratorRunner } from './migrator-runner'
@@ -1563,5 +1564,260 @@ describe('what a migration could not import (#8873)', () => {
       ['Lost', expect.stringContaining(gone)],
       ['Broken', 'no history'],
     ])
+  })
+})
+
+describe('where a Bot package keeps its files (#9103)', () => {
+  type Files = Record<string, string>
+  const INDEX = `# Memory\n\n${MEMORY_INDEX_NOTE}\n\n- [a] A\n`
+  const inOuter = (files: Files): Files =>
+    Object.fromEntries(Object.entries(files).map(([name, text]) => [`Helper/${name}`, text]))
+
+  async function writeZip(files: Files): Promise<string> {
+    const zip = new JSZip()
+    for (const [name, text] of Object.entries(files)) {
+      zip.file(name, text, { createFolders: false })
+    }
+    const zipPath = path.join(await makeTempDir(), 'package.zip')
+    await writeFile(zipPath, await zip.generateAsync({ type: 'nodebuffer' }))
+    return zipPath
+  }
+
+  async function writeFolder(files: Files): Promise<string> {
+    const folder = path.join(await makeTempDir(), 'package')
+    for (const [name, text] of Object.entries(files)) {
+      const file = path.join(folder, name)
+      await mkdir(path.dirname(file), { recursive: true })
+      await writeFile(file, text)
+    }
+    return folder
+  }
+
+  async function inspect(targetPath: string) {
+    const bot = (await inspectOfflineMigrationTarget(targetPath)).plan.bots[0]!
+    return {
+      name: bot.name,
+      role: bot.roleMarkdown,
+      roleSource: bot.roleSource,
+      memories: Object.fromEntries(bot.memories.map((m) => [m.filename, m.content])),
+    }
+  }
+
+  const BOT: Files = {
+    'bot.json': '{"name":"Real"}',
+    'ROLE.md': '# Real',
+    'MEMORY.md': 'Written by hand.',
+    'memory/a.md': 'A fact.',
+  }
+  const REAL = {
+    name: 'Real',
+    role: '# Real',
+    roleSource: 'ROLE.md',
+    memories: { 'MEMORY.md': 'Written by hand.', 'memory/a.md': 'A fact.' },
+  }
+  const NESTED: Files = {
+    'docs/MEMORY.md': 'Not the memory.',
+    'docs/ROLE.md': '# Not the role',
+    'docs/SOUL.md': '# Not the soul',
+    'docs/bot.json': '{"name":"Wrong"}',
+    'docs/memory/MEMORY.md': 'Not the memory either.',
+  }
+  const DOCS_ONLY = { ...NESTED, 'other/notes.md': 'Notes.' }
+
+  it.each<[string, Files, object]>([
+    ['the root, not a folder in it', { ...NESTED, ...BOT }, REAL],
+    ['the only outer folder, not one in it', inOuter({ ...NESTED, ...BOT }), REAL],
+    [
+      'the outer folder beside what the system adds',
+      { '__MACOSX/Helper/._ROLE.md': 'x', '.DS_Store': 'x', ...inOuter(BOT) },
+      REAL,
+    ],
+    [
+      'the root when the outer folder has them too',
+      { 'Helper/ROLE.md': '# Wrong', 'Helper/MEMORY.md': 'Wrong.', ...BOT },
+      REAL,
+    ],
+    [
+      'names in another case',
+      { 'Bot.json': '{"name":"Real"}', 'role.md': '# Real', 'memory.md': 'By hand.' },
+      { ...REAL, memories: { 'MEMORY.md': 'By hand.' } },
+    ],
+    [
+      'the root without its generated index',
+      { ...NESTED, ...BOT, 'MEMORY.md': INDEX },
+      { ...REAL, memories: { 'memory/a.md': 'A fact.' } },
+    ],
+    [
+      'the outer folder without its generated index',
+      inOuter({ ...BOT, 'MEMORY.md': INDEX }),
+      { ...REAL, memories: { 'memory/a.md': 'A fact.' } },
+    ],
+  ])('reads %s', async (_what, files, expected) => {
+    expect(await inspect(await writeZip(files))).toEqual(expected)
+    expect(await inspect(await writeFolder(files))).toEqual(expected)
+  })
+
+  it.each<[string, Files]>([
+    ['two folders', DOCS_ONLY],
+    ['two folders deep', { 'a/b/ROLE.md': '# Deep', 'a/b/bot.json': '{}' }],
+    ['the workspace folder', { 'space/ROLE.md': '# Workspace' }],
+    ['the memory folder', { 'memory/ROLE.md': '# Memory' }],
+  ])('finds no Bot in %s', async (_what, files) => {
+    for (const target of [await writeZip(files), await writeFolder(files)]) {
+      await expect(inspectOfflineMigrationTarget(target)).rejects.toThrow('does not contain')
+    }
+  })
+
+  it('reads Windows separators and a leading ./ in an archive', async () => {
+    const windows = Object.fromEntries(
+      Object.entries(inOuter({ ...NESTED, ...BOT })).map(([name, text]) => [
+        `.\\${name.replaceAll('/', '\\')}`,
+        text,
+      ]),
+    )
+    expect(await inspect(await writeZip(windows))).toEqual(REAL)
+    const dotted = Object.fromEntries(
+      Object.entries(BOT).map(([name, text]) => [`./${name}`, text]),
+    )
+    expect(await inspect(await writeZip(dotted))).toEqual(REAL)
+  })
+
+  it('restores the workspace from the outer folder it read the Bot from', async () => {
+    const files = inOuter({ ...BOT, 'space/guide.md': '# Guide' })
+    for (const target of [await writeZip(files), await writeFolder(files)]) {
+      const { plan, botSource } = await inspectOfflineMigrationTarget(target)
+      expect(plan.bots[0]?.workspaceFileCount).toBe(1)
+      const extracted = await extractBotWorkspaceFilesFromTarget(botSource!.path, 'Real')
+      expect(extracted.files.map((file) => file.path)).toEqual(['guide.md'])
+    }
+  })
+
+  it('never follows a link out of the chosen folder', async () => {
+    const outside = await writeFolder(BOT)
+    const linkedFolder = await writeFolder({ 'notes.txt': 'x' })
+    await symlink(outside, path.join(linkedFolder, 'Helper'), 'junction')
+    await expect(inspectOfflineMigrationTarget(linkedFolder)).rejects.toThrow('does not contain')
+
+    const linkedFile = await writeFolder({ 'Helper/notes.txt': 'x' })
+    await symlink(path.join(outside, 'ROLE.md'), path.join(linkedFile, 'Helper', 'ROLE.md'))
+    await expect(inspectOfflineMigrationTarget(linkedFile)).rejects.toThrow('does not contain')
+  })
+
+  it.each<[string, (files: Files) => Files]>([
+    ['the root', (files) => files],
+    ['the outer folder', inOuter],
+  ])('takes memories and workspace files only from the Bot in %s (#9336)', async (_what, at) => {
+    const files = {
+      ...at({
+        ...BOT,
+        'space/guide.md': '# Guide',
+        'space/docs/space/deep.md': '# Deep',
+        'space/._guide.md': 'x',
+        'memory/._a.md': 'x',
+        'docs/memory/notes.md': 'Not a memory.',
+        'docs/space/other.md': '# Not the workspace',
+      }),
+      '__MACOSX/Helper/memory/._a.md': 'x',
+      '__MACOSX/Helper/space/._guide.md': 'x',
+      '__MACOSX/Helper/space/guide.md': 'x',
+    }
+    for (const target of [await writeZip(files), await writeFolder(files)]) {
+      expect(await inspect(target)).toEqual(REAL)
+      const { plan, botSource } = await inspectOfflineMigrationTarget(target)
+      expect(plan.bots[0]).toMatchObject({ workspaceFileCount: 2, workspaceMarkdownCount: 2 })
+      const extracted = await extractBotWorkspaceFilesFromTarget(botSource!.path, 'Real')
+      expect(extracted.files.map((file) => file.path).sort()).toEqual([
+        'docs/space/deep.md',
+        'guide.md',
+      ])
+    }
+  })
+
+  it('names the folders when more than one holds a Bot (#9336)', async () => {
+    const files = { 'One/ROLE.md': '# One', 'Two/bot.json': '{}', 'docs/notes.md': 'Notes.' }
+    for (const target of [await writeZip(files), await writeFolder(files)]) {
+      await expect(inspectOfflineMigrationTarget(target)).rejects.toThrow('One, Two')
+    }
+  })
+
+  it('follows no link inside the Bot folder either (#9336)', async () => {
+    const folder = await writeFolder({ ...BOT, 'docs/notes.md': 'x', 'space/guide.md': '# Guide' })
+    await symlink(path.join(folder, 'docs', 'notes.md'), path.join(folder, 'memory', 'notes.md'))
+    await symlink(path.join(folder, 'docs'), path.join(folder, 'space', 'docs'), 'junction')
+    const { plan, botSource } = await inspectOfflineMigrationTarget(folder)
+    expect(plan.bots[0]).toMatchObject({ workspaceFileCount: 1, zipTraversalRejectedCount: 2 })
+    expect((await inspect(folder)).memories).toEqual(REAL.memories)
+    const extracted = await extractBotWorkspaceFilesFromTarget(botSource!.path, 'Real')
+    expect(extracted.files.map((file) => file.path)).toEqual(['guide.md'])
+  })
+})
+
+describe('projects one migration names twice (#9362)', () => {
+  it('previews what it then does, apart from what Kettu already had', async () => {
+    const dir = await realpath(await makeTempDir())
+    const at = (name: string): string => path.join(dir, name)
+    for (const name of ['had', 'new']) await mkdir(at(name))
+    await symlink(at('had'), at('had-alias'), 'junction')
+    await symlink(at('new'), at('new-alias'), 'junction')
+    await symlink(dir, at('all'), 'junction')
+
+    const paths = [
+      at('had-alias'),
+      at('had'),
+      at('new'),
+      at('new-alias'),
+      at('new') + path.sep,
+      at('gone'),
+      at('gone') + path.sep,
+      path.join(at('all'), 'gone'),
+    ]
+    // Only a file system that ignores case finds the folder under this name.
+    const anyCase = await stat(at('NEW')).then(
+      () => true,
+      () => false,
+    )
+    if (anyCase) paths.push(at('NEW'))
+    const plan: MigrationPlanV1 = {
+      schemaVersion: 1,
+      migratorVersion: '0.1.0',
+      generatedAt: '2026-12-21T00:00:00.000Z',
+      sources: [],
+      projects: paths.map((folder, i) => ({
+        id: `p${i}`,
+        source: 'orca',
+        name: `p${i}`,
+        path: folder,
+        worktreePaths: [],
+      })),
+      sessions: [],
+      bots: [],
+      repoInitScripts: [],
+      skipped: [],
+      warnings: [],
+    }
+    const added: string[] = []
+    const { service } = testService(dir, {
+      listProjects: () => [{ name: 'had', path: at('had') } as Project],
+      addProject: async (folder) => {
+        added.push(folder)
+        return { name: 'new', path: folder } as Project
+      },
+    })
+    const projectsRepeated = paths.length - 3
+    expect(await service.buildSummary(plan)).toMatchObject({
+      projectsTotal: 3,
+      projectsNew: 2,
+      projectsAlreadyAdded: 1,
+      projectsRepeated,
+      projectNames: ['p0', 'p2', 'p5'],
+    })
+    const options = { ...BOTS_ONLY, importBots: false, importProjects: true }
+    expect(await service.apply({ plan, options })).toMatchObject({
+      projectsAdded: 1,
+      projectsSkipped: 1,
+      projectsRepeated,
+      projectsFailed: 1,
+    })
+    expect(added).toEqual([at('new')])
   })
 })

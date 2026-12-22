@@ -670,3 +670,20 @@ export function resolveWorkflowEditorRunNow(
   }
   return { kind: 'run', entry: state.entry }
 }
+
+/** What a text field holds while it is typed in, and the step or branch it was typed for. */
+export interface TypedText {
+  owner: string
+  text: string
+}
+
+/**
+ * The text a field shows: as typed, spaces at the ends included, while the document stores the
+ * same text without them. Anything else that changed the document, or another owner, shows what
+ * is stored.
+ */
+export function shownFieldText(typed: TypedText | null, owner: string, stored: string): string {
+  if (!typed || typed.owner !== owner) return stored
+  const clean = (text: string) => text.replace(/[\r\n\u2028\u2029]+/gu, ' ').trim()
+  return clean(typed.text) === clean(stored) ? typed.text : stored
+}

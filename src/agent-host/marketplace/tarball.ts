@@ -61,22 +61,18 @@ export function githubOriginUrl(source: GithubSource, folder: string = source.pa
   return cleanFolder ? `${base}/tree/${ref}/${cleanFolder}` : `${base}/tree/${ref}`
 }
 
-/** What GitHub says of a branch's commit: the one it is at, unchanged since `etag`, or nothing. */
-export type BranchHead =
-  | { kind: 'commit'; commit: string; etag: string | null }
-  | { kind: 'unchanged' }
-  | { kind: 'unknown'; reason: string }
+/** What GitHub says of a branch's commit: the one it is at, or nothing. */
+export type BranchHead = { kind: 'commit'; commit: string } | { kind: 'unknown'; reason: string }
 
 const HEAD_TIMEOUT_MS = 15_000
 
 /**
- * The commit a branch is at, from GitHub's API. Unauthenticated it allows 60 requests an hour, so
- * the last answer's ETag goes back with the next; a refusal or any failure says nothing, and the
- * caller then downloads the tarball instead.
+ * The commit a branch is at, from GitHub's API. Unauthenticated it allows 60 requests an hour for
+ * the whole address, and a 304 counts as one too, so what is read again and again asks
+ * `fetchTarball` with its ETag instead. A refusal or any failure says nothing.
  */
 export async function branchHead(
   source: { owner: string; repo: string; branch: string },
-  etag: string | null,
   fetcher: typeof fetch = fetch,
 ): Promise<BranchHead> {
   const url = `https://api.github.com/repos/${source.owner}/${source.repo}/commits/${encodeURIComponent(source.branch)}`
@@ -88,20 +84,18 @@ export async function branchHead(
         accept: 'application/vnd.github.sha',
         'user-agent': 'Kettu',
         'x-github-api-version': '2022-11-28',
-        ...(etag ? { 'if-none-match': etag } : {}),
       },
     })
   } catch (error) {
     return { kind: 'unknown', reason: (error as Error).message }
   }
-  if (response.status === 304) return { kind: 'unchanged' }
   if (!response.ok) {
     void response.body?.cancel()
     return { kind: 'unknown', reason: `GitHub answered ${response.status}` }
   }
   const commit = (await response.text().catch(() => '')).trim()
   if (!/^[0-9a-f]{40}$/.test(commit)) return { kind: 'unknown', reason: 'GitHub sent no commit' }
-  return { kind: 'commit', commit, etag: response.headers.get('etag') }
+  return { kind: 'commit', commit }
 }
 
 export interface TarLimits {
@@ -126,16 +120,37 @@ export interface Tarball {
   links: string[]
 }
 
+// An entity tag as HTTP writes one, short enough to keep.
+const ETAG = /^(W\/)?"[\x21\x23-\x7e]{1,256}"$/
+
 /** Downloads a tarball, refusing one larger than the limit. */
 export async function downloadTarball(
   url: string,
   limits: TarLimits,
   fetcher: typeof fetch = fetch,
 ): Promise<Buffer> {
+  return (await fetchTarball(url, limits, null, fetcher))!.gz
+}
+
+/**
+ * A tarball with the ETag it came with, refused when it is larger than the limit; null when it is
+ * still the one `etag` came with. That answer has no body, and counts toward no limit of the API.
+ */
+export async function fetchTarball(
+  url: string,
+  limits: TarLimits,
+  etag: string | null,
+  fetcher: typeof fetch = fetch,
+): Promise<{ gz: Buffer; etag: string | null } | null> {
+  const known = etag !== null && ETAG.test(etag) ? etag : null
   const signal = AbortSignal.timeout(limits.timeoutMs)
   let response: Response
   try {
-    response = await fetcher(url, { signal, redirect: 'follow' })
+    response = await fetcher(url, {
+      signal,
+      redirect: 'follow',
+      ...(known ? { headers: { 'if-none-match': known } } : {}),
+    })
   } catch (error) {
     if (signal.aborted) {
       throw new LocalizedError(
@@ -148,6 +163,7 @@ export async function downloadTarball(
       { cause: error },
     )
   }
+  if (known && response.status === 304) return null
   if (response.status === 404) {
     void response.body?.cancel()
     throw new LocalizedError({ key: 'marketSkills.github.notFound' })
@@ -185,7 +201,17 @@ export async function downloadTarball(
     }
     throw error
   }
-  return Buffer.concat(chunks)
+  const given = response.headers.get('etag')
+  return { gz: Buffer.concat(chunks), etag: given !== null && ETAG.test(given) ? given : null }
+}
+
+/** Whether a repository was refused because its archive is over a limit. */
+export function archiveTooLarge(error: unknown): boolean {
+  return (
+    error instanceof LocalizedError &&
+    (error.key === 'marketSkills.github.tooLarge' ||
+      error.key === 'marketSkills.github.unpackedTooLarge')
+  )
 }
 
 function mb(bytes: number): number {
@@ -294,18 +320,28 @@ export interface FolderLimits {
  * link or is past the limits.
  */
 export function folderFiles(tarball: Tarball, folder: string, limits: FolderLimits): TarFile[] {
+  return folderEntries(tarball, folder, limits, (file) => file.data.length)
+}
+
+/** As `folderFiles`, for any list of a repository's files that knows how large each is. */
+export function folderEntries<F extends { path: string }>(
+  archive: { files: readonly F[]; links: readonly string[] },
+  folder: string,
+  limits: FolderLimits,
+  size: (file: F) => number,
+): F[] {
   const prefix = folder === '' ? '' : `${folder}/`
-  const link = tarball.links.find((path) => path.startsWith(prefix))
+  const link = archive.links.find((path) => path.startsWith(prefix))
   if (link !== undefined) {
     throw new LocalizedError({ key: 'marketSkills.link', params: { path: link } })
   }
-  const files = tarball.files
+  const files = archive.files
     .filter((file) => file.path.startsWith(prefix))
     .map((file) => ({ ...file, path: file.path.slice(prefix.length) }))
   if (files.length > limits.files) {
     throw new LocalizedError({ key: 'marketSkills.tooManyFiles', params: { count: limits.files } })
   }
-  const bytes = files.reduce((sum, file) => sum + file.data.length, 0)
+  const bytes = files.reduce((sum, file) => sum + size(file), 0)
   if (bytes > limits.bytes) {
     throw new LocalizedError({ key: 'marketSkills.tooLarge', params: { mb: mb(limits.bytes) } })
   }

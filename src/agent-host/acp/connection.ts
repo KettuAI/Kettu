@@ -337,6 +337,8 @@ import {
 } from './agy-tools'
 import { fromCodeMode } from './code-mode'
 import {
+  CODEBUDDY_CLIENT_META,
+  codebuddyCallSpeed,
   codebuddyModelSelection,
   fromCodebuddy,
   isCodebuddyModelDependentOption,
@@ -615,6 +617,11 @@ const CURSOR_CLIENT_CAPABILITIES = {
   },
 }
 
+const CODEBUDDY_CLIENT_CAPABILITIES = {
+  ...CLIENT_CAPABILITIES,
+  _meta: { ...CLIENT_CAPABILITIES._meta, ...CODEBUDDY_CLIENT_META },
+}
+
 /** Client capabilities advertised during an ACP v1 `initialize` handshake for `agentId`. */
 export function v1ClientCapabilities(agentId?: AgentId): Record<string, unknown> {
   const harness = agentId ? harnessOf(agentId) : undefined
@@ -623,6 +630,7 @@ export function v1ClientCapabilities(agentId?: AgentId): Record<string, unknown>
   if (harness === 'droid') return { ...CLIENT_CAPABILITIES, elicitation: DROID_ELICITATION }
   if (harness === 'goose') return GOOSE_CLIENT_CAPABILITIES
   if (harness === 'cursor') return CURSOR_CLIENT_CAPABILITIES
+  if (harness === 'codebuddy') return CODEBUDDY_CLIENT_CAPABILITIES
   return CLIENT_CAPABILITIES
 }
 
@@ -2701,6 +2709,13 @@ export class AcpConnection implements AgentConnection {
         ) {
           const done = update.status === 'completed' || update.status === 'failed'
           this.acpMetrics.onToolState(sessionId, update.toolCallId, done)
+        } else if (
+          this.codebuddy &&
+          update.sessionUpdate === 'usage_update' &&
+          this.prompting.has(sessionId)
+        ) {
+          const call = codebuddyCallSpeed(update)
+          if (call) this.acpMetrics.onTimedCall(sessionId, call)
         }
       }
       return

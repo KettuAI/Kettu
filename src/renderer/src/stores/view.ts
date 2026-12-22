@@ -299,13 +299,23 @@ export interface SettingsPlace {
   item: string | null
 }
 
-/** What the window showed: Settings' page while it was open, else what the main area showed. */
-export type HistoryPlace = MainView | SettingsPlace
+/** A page of a Bot's settings as a place of the history. */
+export interface BotSettingsPlace {
+  kind: 'bot-settings'
+  botId: string
+  page: BotSettingsPageId
+}
+
+/**
+ * What the window showed: Settings' page while it was open, else a Bot's settings, else what the
+ * main area showed.
+ */
+export type HistoryPlace = MainView | SettingsPlace | BotSettingsPlace
 
 /**
  * A step of the history: what the window showed before a change, as much as the change replaced:
- * the page shown alone, the views of the panes it changed, the pane in focus, and Settings when
- * the change opened, closed or moved it. `place` names what showed, for the history's lists, and
+ * the page shown alone, the settings page a Bot showed on it, the views of the panes it changed,
+ * the pane in focus, and Settings when the change opened, closed or moved it. `place` names what showed, for the history's lists, and
  * `at` is when it was left.
  */
 export interface Step {
@@ -313,6 +323,7 @@ export interface Step {
   panes: { id: string; view: PaneView }[]
   focus: string
   settings?: ViewStore['settings']
+  botManage?: NonNullable<ViewStore['botManage']>
   place: HistoryPlace
   at: number
 }
@@ -1312,14 +1323,19 @@ useViewStore.subscribe((state, previous) => {
     }
   }
   if (agentOpenedPanels.size > 0) {
-    if (state.sidePane !== previous.sidePane) {
-      for (const panel of agentOpenedPanels) {
-        if (state.sidePane[panel] !== 'terminal') agentOpenedPanels.delete(panel)
+    if (
+      state.sidePane !== previous.sidePane ||
+      state.bottomTerminalOpen !== previous.bottomTerminalOpen
+    ) {
+      for (const panel of agentOpenedPanels.keys()) {
+        if (state.sidePane[panel] === 'terminal') continue
+        if (state.bottomTerminalOpen[panel]) keepSidePanelOpen(panel)
+        else agentOpenedPanels.delete(panel)
       }
     }
     if (state.sidePaneMaximized && !previous.sidePaneMaximized) {
       const panel = shownPanel(state)
-      if (panel) agentOpenedPanels.delete(panel)
+      if (panel) keepSidePanelOpen(panel)
     }
   }
   if (state.retainedSidePanel === null) return
@@ -3026,9 +3042,14 @@ export function openBotManage(botId: string, page: BotManagePage = 'role'): void
   const leavesMain = before.main.kind !== 'bot' || before.main.botId !== botId
   guardViewChange(
     () => {
-      const { main, settings } = useViewStore.getState()
-      if (main.kind !== 'bot' || main.botId !== botId || settings.open) openBot(botId)
-      useViewStore.setState({ botManage: { botId, page: normalizeBotManagePage(page) } })
+      // One change, so the history gets no step for the Bot's chat, which never showed.
+      useViewStore.setState((s) => ({
+        ...(s.main.kind === 'bot' && s.main.botId === botId
+          ? {}
+          : { main: { kind: 'bot', botId } }),
+        ...(s.settings.open ? { settings: { ...s.settings, open: false } } : {}),
+        botManage: { botId, page: normalizeBotManagePage(page) },
+      }))
     },
     { leavesMain },
   )
@@ -3044,6 +3065,10 @@ export function clearBotAvatarPick(): void {
   useViewStore.setState((s) => (s.botAvatarPick === null ? s : { botAvatarPick: null }))
 }
 
+/**
+ * Back to the Bot's chat from its settings. What opens another page from there leaves this out: the
+ * page takes the settings' place in one step, and Back returns to them.
+ */
 export function closeBotManage(): void {
   useViewStore.setState({ botManage: null })
 }
@@ -5368,22 +5393,34 @@ export function clearTerminalOpenRequest(panel: string): void {
   explicitTerminalOpenRequests.delete(panel)
 }
 
-// Side panels an agent's terminal opened while they were closed, and that the user has not touched
-// since: they close again with the last such terminal. Showing any other pane ends it too.
-const agentOpenedPanels = new Set<string>()
+// Panels whose terminals an agent's terminal opened, on the side or at the bottom, until they are
+// hidden or the user opens them. True for a side panel that was closed and that the user has not
+// touched since: it closes again with the last such terminal.
+const agentOpenedPanels = new Map<string, boolean>()
 
-/** Opens `panel` on an agent's terminal, remembering a closed side panel to close it again. */
+/**
+ * Opens `panel` on an agent's terminal, remembering that the user did not, and a closed side panel
+ * to close it again.
+ */
 export function openAgentTerminal(panel: string): void {
-  const wasClosed = !useViewStore.getState().sidePane[panel]
+  const before = useViewStore.getState()
   toggleTerminal(panel, true, { explicit: false })
-  if (wasClosed && useViewStore.getState().sidePane[panel] === 'terminal') {
-    agentOpenedPanels.add(panel)
+  const after = useViewStore.getState()
+  if (after.sidePane[panel] !== before.sidePane[panel]) {
+    agentOpenedPanels.set(panel, !before.sidePane[panel])
+  } else if (after.bottomTerminalOpen[panel] !== before.bottomTerminalOpen[panel]) {
+    agentOpenedPanels.set(panel, false)
   }
+}
+
+/** Whether an agent, not the user, opened the terminals `panel` shows. */
+export function agentOpenedTerminals(panel: string): boolean {
+  return agentOpenedPanels.has(panel)
 }
 
 /** The user used `panel` or one of its tabs, so it stays open whoever opened it. */
 export function keepSidePanelOpen(panel: string): void {
-  agentOpenedPanels.delete(panel)
+  if (agentOpenedPanels.has(panel)) agentOpenedPanels.set(panel, false)
 }
 
 /**
@@ -5391,7 +5428,7 @@ export function keepSidePanelOpen(panel: string): void {
  * other tabs and what its button shows as they were before. False when it is not such a panel.
  */
 export function closeAgentOpenedPanel(panel: string): boolean {
-  if (!agentOpenedPanels.has(panel)) return false
+  if (!agentOpenedPanels.get(panel)) return false
   useViewStore.setState((s) => {
     const sidePane = withPane(s.sidePane, panel, null)
     return {
@@ -5408,7 +5445,7 @@ export function toggleTerminal(
   open?: boolean,
   options?: { explicit?: boolean },
 ): void {
-  if (options?.explicit !== false) keepSidePanelOpen(panel)
+  if (options?.explicit !== false) agentOpenedPanels.delete(panel)
   const state = useViewStore.getState()
   const botPanelActive = state.main.kind === 'bot' || isBotBoardPanel(state, panel)
   if ((state.terminalPlacement === 'bottom' && !isPhoneViewport()) || botPanelActive) {
@@ -5549,10 +5586,22 @@ function settingsKey(settings: ViewStore['settings']): string | null {
   return settings.open ? `${settings.section ?? 'general'}/${settings.item ?? ''}` : null
 }
 
+/** The settings page the Bot in the main area shows; `botManage` outlasts leaving that Bot. */
+function shownBotManage(s: Pick<ViewStore, 'main' | 'botManage'>): ViewStore['botManage'] {
+  return s.main.kind === 'bot' && s.main.botId === s.botManage?.botId ? s.botManage : null
+}
+
+function botManageKey(s: Pick<ViewStore, 'main' | 'botManage'>): string | null {
+  const shown = shownBotManage(s)
+  return shown && `${shown.botId}/${shown.page}`
+}
+
 /** What the window shows now, as the history names it. */
-export function placeOf(s: Pick<ViewStore, 'main' | 'settings'>): HistoryPlace {
+export function placeOf(s: Pick<ViewStore, 'main' | 'settings' | 'botManage'>): HistoryPlace {
   const { open, section, item } = s.settings
-  return open ? { kind: 'settings', section: section ?? 'general', item } : s.main
+  if (open) return { kind: 'settings', section: section ?? 'general', item }
+  const manage = shownBotManage(s)
+  return manage ? { kind: 'bot-settings', ...manage } : s.main
 }
 
 /** Shows a view in place of the one it replaces, which stays the same step. */
@@ -5567,7 +5616,7 @@ function inPlace(change: () => void): void {
 
 /**
  * The step back from `after` to `before`, left at `at`: the page and the views of the panes there
- * both times that changed, and Settings when its page changed. Null when nothing that shows
+ * both times that changed, and Settings or a Bot's settings when their page changed. Null when nothing that shows
  * changed, as when only the focus moved.
  */
 function stepBetween(before: ViewStore, after: ViewStore, at: number): Step | null {
@@ -5577,12 +5626,21 @@ function stepBetween(before: ViewStore, after: ViewStore, at: number): Step | nu
     return now && viewKey(now.view) !== viewKey(pane.view) ? [{ id: pane.id, view: pane.view }] : []
   })
   const settings = settingsKey(before.settings) !== settingsKey(after.settings)
-  if (!panes.length && !settings && pageKey(page) === pageKey(pageOf(after.main))) return null
+  const botManage = shownBotManage(before)
+  if (
+    !panes.length &&
+    !settings &&
+    botManageKey(before) === botManageKey(after) &&
+    pageKey(page) === pageKey(pageOf(after.main))
+  ) {
+    return null
+  }
   return {
     page,
     panes,
     focus: before.layout.focus,
     ...(settings && { settings: before.settings }),
+    ...(botManage && { botManage }),
     place: placeOf(before),
     at,
   }
@@ -5596,7 +5654,8 @@ useViewStore.subscribe((state, previous) => {
   if (
     state.main === previous.main &&
     state.layout === previous.layout &&
-    state.settings === previous.settings
+    state.settings === previous.settings &&
+    state.botManage === previous.botManage
   ) {
     return
   }
@@ -5632,8 +5691,8 @@ function sameSlotView(a: PaneView, b: PaneView): boolean {
  * are restored from one snapshot so mutual swaps are not skipped as duplicates. A view that is
  * already shown in a pane outside the step's restoration set redirects focus there instead of
  * duplicating it; a closed pane falls back to the focused pane. Focus follows the recorded focus
- * pane (or its fallback/redirect). Settings shows the page it showed then, and closes for a step
- * taken with it closed.
+ * pane (or its fallback/redirect). Settings and a Bot's settings show the page they showed then,
+ * and close for a step taken with them closed.
  */
 function applyStep(s: ViewStore, step: Step): Partial<ViewStore> {
   let layout = s.layout
@@ -5703,6 +5762,7 @@ function applyStep(s: ViewStore, step: Step): Partial<ViewStore> {
   return {
     ...main,
     settings,
+    botManage: step.botManage ?? null,
     ...(settings !== s.settings ? { archivedFilter: null } : {}),
   }
 }
@@ -5735,10 +5795,12 @@ function stepped(
       : null
   }
   const changes = applyStep(s, step)
+  const botManage = shownBotManage(s)
   const undo = stepBetween(s, { ...s, ...changes }, leftAt) ?? {
     page: pageOf(s.main),
     panes: [],
     focus: s.layout.focus,
+    ...(botManage && { botManage }),
     place: placeOf(s),
     at: leftAt,
   }
@@ -5759,7 +5821,8 @@ function historyMoveScopes(s: ViewStore, changes: Partial<ViewStore>): UnsavedGu
   ) {
     scopes.push('settings')
   }
-  if (changes.main && viewKey(changes.main) !== viewKey(s.main)) {
+  const next = { ...s, ...changes }
+  if (viewKey(next.main) !== viewKey(s.main) || botManageKey(next) !== botManageKey(s)) {
     scopes.push('main')
   }
   return scopes
@@ -5794,7 +5857,8 @@ function showAgain(s: ViewStore, changes: Partial<ViewStore>, shown: boolean): v
 }
 
 /**
- * Back to what the window showed before, a page of Settings or what the main area showed. Steps
+ * Back to what the window showed before, a page of Settings, of a Bot's settings or what the main
+ * area showed. Steps
  * whose view can no longer show are skipped.
  */
 export function goBack(canShow: CanShow): void {
@@ -5852,6 +5916,8 @@ export function stepBackTo(view: HistoryView, canShow: CanShow): boolean {
   const s = useViewStore.getState()
   const step = s.history.back.at(-1)
   if (s.settings.open || !step || step.settings?.open || !stepShows(step, canShow)) return false
+  // A Bot's settings are not the chat a page goes back to.
+  if (step.botManage) return false
   if (viewKey(applyStep(s, step).main ?? s.main) !== viewKey(view)) return false
   move('back', canShow)
   return true

@@ -25,6 +25,7 @@ import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
 import { useViewerStore } from '@renderer/stores/viewer'
 import { DebugRestartDialog } from '@renderer/features/shell/debug-mode'
 import { HostBanner } from '@renderer/features/shell/host-banner'
+import { useHostNoticeShift } from '@renderer/features/shell/host-notice'
 import { LaunchCover } from '@renderer/features/shell/launch-cover'
 import { useLaunchCoverShown } from '@renderer/features/shell/use-launch-cover'
 import { SplitDragProvider } from '@renderer/features/split/session-drag'
@@ -50,6 +51,7 @@ import { HostSwitcher } from '@renderer/features/account/host-switcher'
 import { CompletedSelectionBar } from '@renderer/features/sidebar/completed-pick'
 import { ActivitySidebarBody } from '@renderer/features/sidebar/activity-sidebar'
 import { SidebarList, SidebarNotices } from '@renderer/features/sidebar/app-sidebar'
+import { GroupFolderDialog } from '@renderer/features/sidebar/group-folder-dialog'
 import { SidebarHeadActions } from '@renderer/features/sidebar/sidebar-head-actions'
 import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
 import { useArchiveQuestion } from '@renderer/features/sidebar/archive-confirm-model'
@@ -79,6 +81,7 @@ import { openImportBotDialog, useImportBotStore } from '@renderer/stores/import-
 import { useMigrationStore } from '@renderer/stores/migration'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { usePluginProjectAddsStore } from '@renderer/stores/plugin-project-adds'
+import { useFolderLinkStore } from '@renderer/stores/folder-link'
 import { useReportStore } from '@renderer/stores/report'
 import { useTopologyStore } from '@renderer/stores/topology'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
@@ -94,11 +97,13 @@ import {
   useSessionImportStore,
 } from '@renderer/stores/session-import'
 import { showSearch, useViewStore } from '@renderer/stores/view'
+import { useSignInTerminalStore } from '@renderer/stores/sign-in-terminal'
 import { usePathRequest } from '@renderer/web/host-path-request'
 import { useKeyboardShortcuts } from './shortcuts'
 import { useAttentionNotices } from './attention-notices'
 import { useActionLog, useAppCommands } from './commands'
 import { QuitHint } from './quit-hint'
+import { ZoomHint } from './zoom-hint'
 
 let settingsPageModule: Promise<typeof import('@renderer/features/settings/settings-page')> | null =
   null
@@ -174,6 +179,11 @@ const ImportBotDialogHost = lazy(() =>
     default: m.ImportBotDialogHost,
   })),
 )
+const SignInTerminalDialog = lazy(() =>
+  import('@renderer/features/agents/sign-in-terminal-dialog').then((m) => ({
+    default: m.SignInTerminalDialog,
+  })),
+)
 const ArchiveConfirmDialog = lazy(() =>
   import('@renderer/features/sidebar/archive-confirm').then((m) => ({
     default: m.ArchiveConfirmDialog,
@@ -219,6 +229,11 @@ const FileDragOverlay = lazy(() =>
 const ThemeFailureNotice = lazy(() =>
   import('@renderer/features/marketplace/theme-failure-notice').then((m) => ({
     default: m.ThemeFailureNotice,
+  })),
+)
+const FolderLinkDialog = lazy(() =>
+  import('@renderer/features/files/folder-link-dialog').then((m) => ({
+    default: m.FolderLinkDialog,
   })),
 )
 const PluginProjectAddDialog = lazy(() =>
@@ -290,6 +305,7 @@ export function App() {
   const signInsMounted = useMountedOnce(useSignInsStore((s) => !isWeb && s.dialog !== null))
   const gitDialogsMounted = useMountedOnce(useGitStore((s) => Object.keys(s.dialogs).length > 0))
   const migrationWizardMounted = useMountedOnce(useMigrationStore((s) => s.wizard !== null))
+  const signInTerminalMounted = useMountedOnce(useSignInTerminalStore((s) => s.signIn !== null))
   const importBotMounted = useMountedOnce(useImportBotStore((s) => s.open))
 
   useEffect(() => {
@@ -320,6 +336,7 @@ export function App() {
     useFileDragStore((s) => s.dragging !== null || s.settling !== null),
   )
   const themeFailureMounted = useMountedOnce(useThemesStore((s) => s.state.failed !== null))
+  const folderLinkMounted = useMountedOnce(useFolderLinkStore((s) => s.ask !== null))
   const pluginProjectAddMounted = useMountedOnce(
     usePluginProjectAddsStore((s) => s.asks.length > 0),
   )
@@ -433,6 +450,11 @@ export function App() {
           </Suspense>
         )}
         <ArtifactConsentDialog />
+        {folderLinkMounted && (
+          <Suspense fallback={null}>
+            <FolderLinkDialog />
+          </Suspense>
+        )}
         {pluginProjectAddMounted && (
           <Suspense fallback={null}>
             <PluginProjectAddDialog />
@@ -516,6 +538,11 @@ export function App() {
             <MigrationWizardHost />
           </Suspense>
         )}
+        {signInTerminalMounted && (
+          <Suspense fallback={null}>
+            <SignInTerminalDialog />
+          </Suspense>
+        )}
         {importBotMounted && (
           <Suspense fallback={null}>
             <ImportBotDialogHost />
@@ -533,6 +560,7 @@ export function App() {
             <FileDragOverlay />
           </Suspense>
         )}
+        <GroupFolderDialog />
         <TransferTray />
         {/* The web client asks nobody: offers are answered on the computer that receives them. */}
         {!isWeb && (
@@ -555,6 +583,7 @@ export function App() {
         )}
         <Toaster />
         <QuitHint />
+        <ZoomHint />
         {/* Mounted after Workbench and LaunchCover so Electron's document-order drag regions
             (TopBar, LaunchCover) never override the banner's no-drag hit area. */}
         <HostBanner />
@@ -629,6 +658,7 @@ function WorkbenchFrame({
   useSidebarPeek(frame)
   useToolbarLayout(frame)
   useMobilePanelSwipe(frame)
+  useHostNoticeShift(frame)
   // Desktop narrow drawer suspends window drag regions and freezes native browser views under it.
   useOverlayPresence(!isWeb && drawer, { dismissible: true })
   const [classicInitial, setClassicInitial] = useState(() =>

@@ -9,10 +9,10 @@ import {
   setProjectAiPlanInput,
   setProjectAiRefineInput,
   settleProjectAiPlanFailure,
-  settleProjectAiPlanSuccess,
   WORKFLOW_AI_PLAN_MAX_HISTORY,
   type ProjectAiPlanState,
 } from './workflow-ai-plan'
+import { settleProjectAiPlanSuccess } from './workflow-ai-plan-result'
 
 function sampleWorkflow(name: string): Workflow {
   return {

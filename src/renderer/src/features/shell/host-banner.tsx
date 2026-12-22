@@ -11,25 +11,22 @@ import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { openReport } from '@renderer/stores/report'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { RefreshCacheButton } from '@renderer/web/refresh-cache-action'
 import { Glyph } from './glyph'
-import {
-  isHostReturning,
-  setHostNoticeRoom,
-  useHostAwaySaid,
-  useHostNoticeUnder,
-} from './host-notice'
+import { isHostReturning, setHostNoticeRoom, useHostAwaySaid } from './host-notice'
+import { usePhoneWindow } from './narrow'
 
-/** What the notice keeps free above and below itself under a view's bar, in pixels. */
-const GAP = 8
+/** What is free above and below the notice, in pixels: it centers one line in the title row. */
+const GAP = 9
 
 /**
  * The agent host's state while it is away, and a recording of steps to reproduce: small status
- * pills centred on the title row. They float instead of pushing the window down, so the macOS
- * traffic lights never sit on them. Where a view says itself that the host is away, as the
- * artifact viewer does while it comes back, that is not said again. Over a view with controls in
- * the title row, as the viewer in the main area, the host's state goes under the row instead, in
- * room the view leaves for it.
+ * pills in the title row. While the host's state shows, the shell starts the main area below it, so
+ * it covers none of a page's tabs and buttons, and the window's own buttons and the corner's
+ * controls stay where they are, with the pills centered in the row's free part. Where a view says
+ * itself that the host is away, as the artifact viewer does while it comes back, that is not said
+ * again.
  */
 export function HostBanner() {
   const { t } = useTranslation('shell')
@@ -37,23 +34,19 @@ export function HostBanner() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const said = useHostAwaySaid()
-  const under = useHostNoticeUnder()
+  const phone = usePhoneWindow()
+  const sidebarStyle = useSettingsStore((s) => s.settings.appearance.sidebarStyle)
   const waiting = isHostReturning(state)
   const revoked = state === 'revoked'
   const shown = state !== 'connected' && !(waiting && said)
-  const below = revoked || (under && shown)
   const root = useRef<HTMLDivElement>(null)
   const pill = useRef<HTMLDivElement>(null)
 
   // Measured, since the revoked window's words wrap where the window is narrow.
   useLayoutEffect(() => {
-    const row = root.current
     const el = pill.current
-    if (!row || !el || !below) return
-    const measure = () => {
-      const margin = parseFloat(getComputedStyle(row).marginTop) || 0
-      setHostNoticeRoom(margin + el.offsetHeight + 2 * GAP)
-    }
+    if (!el || !shown) return
+    const measure = () => setHostNoticeRoom(el.offsetHeight + 2 * GAP)
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(el)
@@ -61,7 +54,27 @@ export function HostBanner() {
       observer.disconnect()
       setHostNoticeRoom(0)
     }
-  }, [below, state])
+  }, [shown, state])
+
+  // Beside the sidebar and the corner's controls. On a phone the whole workbench moves down.
+  useLayoutEffect(() => {
+    const row = root.current
+    const main = document.querySelector('[data-kettu-region="main"]')
+    const corner = document.querySelector('.ui-as-corner__tools')
+    if (!row || !main || !corner || !shown || phone) return
+    const place = () => {
+      const left = Math.max(main.getBoundingClientRect().left, corner.getBoundingClientRect().right)
+      row.style.left = `${left}px`
+    }
+    place()
+    const observer = new ResizeObserver(place)
+    observer.observe(main)
+    observer.observe(corner)
+    return () => {
+      observer.disconnect()
+      row.style.left = ''
+    }
+  }, [shown, phone, sidebarStyle])
 
   const restart = async () => {
     setBusy(true)
@@ -78,7 +91,7 @@ export function HostBanner() {
   return (
     <div
       ref={root}
-      className="pointer-events-none fixed inset-x-0 top-[calc((var(--head-height)-26px)/2)] z-[70] flex items-start justify-center gap-2 px-4 phone:mt-2"
+      className="pointer-events-none fixed top-[calc(env(safe-area-inset-top,0px)+9px)] right-(--caption-room) left-0 z-[70] flex items-start justify-center gap-2 px-4"
     >
       <AnimatePresence initial={false}>
         {shown && (
@@ -92,11 +105,9 @@ export function HostBanner() {
             exit={fadeExit}
             className={cn(
               'app-region-no-drag pointer-events-auto flex items-center bg-popover text-xs text-secondary shadow-menu',
-              // On the pill, not the row, so that one fading out stays where it was.
-              below && 'mt-[calc((var(--head-height)+26px)/2+8px)]',
               revoked
                 ? 'min-h-[26px] max-w-full flex-wrap justify-center gap-x-1.5 gap-y-1 rounded-2xl border border-border-default py-1 pr-1.5 pl-3'
-                : 'h-[26px] gap-1.5 rounded-full pr-1 pl-3',
+                : 'min-h-[26px] gap-1.5 rounded-2xl pr-1 pl-3 phone:flex-wrap phone:justify-center phone:py-1',
             )}
           >
             {waiting ? (
@@ -109,7 +120,7 @@ export function HostBanner() {
             ) : revoked ? (
               <>
                 <Glyph icon={Alert02Icon} size={14} className="shrink-0 text-danger" />
-                <span>{t('hostBanner.windowRevoked')}</span>
+                <span className="flex-1 basis-48">{t('hostBanner.windowRevoked')}</span>
                 <Button
                   type="button"
                   variant="default"

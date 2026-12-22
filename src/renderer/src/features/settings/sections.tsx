@@ -25,6 +25,7 @@ import {
   DEFAULT_BROWSER_PROXY,
   DEFAULT_SETTINGS,
   MAX_SESSION_TITLE_CONSTRAINTS_CHARS,
+  SESSION_TITLE_DATE_PLACEHOLDERS,
   NEW_SESSION_LISTS,
   NEW_SESSION_WORKSPACES,
   normalizeNewSessionWorkspace,
@@ -663,6 +664,11 @@ export function SessionTitleConstraintsField({ text, label }: { text: ReactNode;
         className="k-input--full"
         {...inputProps}
       />
+      <p className="k-block-note">
+        {t('general.sessionTitleConstraints.dateHint', {
+          formats: SESSION_TITLE_DATE_PLACEHOLDERS.join(t('harnesses.listSeparator')),
+        })}
+      </p>
     </>
   )
 }
@@ -1268,6 +1274,23 @@ export function ReduceMotion() {
   )
 }
 
+export function BackgroundMotion({ label }: { label: string }) {
+  const { backgroundMotion, reduceMotion } = useSettings().appearance
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={backgroundMotion}
+        // Nothing moves then, in front or not.
+        disabled={reduceMotion === 'always'}
+        onChange={(v) => apply({ appearance: { backgroundMotion: v } })}
+      />
+    </>
+  )
+}
+
 export function AlwaysOnTop({ label }: { label: string }) {
   const checked = useSettings().appearance.alwaysOnTop
   const [apply, error] = useApply()
@@ -1445,6 +1468,14 @@ export function GhTool() {
     )
   }
   if (gh.state === 'signed-out') {
+    // The row's description says what to do about it.
+    if (gh.invalidTokenVariable) {
+      return (
+        <Pill tone="warning">
+          {t('git.gh.invalidToken', { variable: gh.invalidTokenVariable })}
+        </Pill>
+      )
+    }
     return (
       <>
         <code className="k-code">gh auth login</code>

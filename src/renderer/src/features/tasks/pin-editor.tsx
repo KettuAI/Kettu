@@ -85,13 +85,8 @@ function PinSelect({
         <SelectContent className="max-w-88">
           <SelectGroup>
             {options.map((option) => (
-              <SelectItem
-                key={option.value}
-                value={option.value}
-                title={option.label}
-                className="[&>:first-child]:min-w-0 [&>:first-child]:shrink"
-              >
-                <span className="truncate">{option.label}</span>
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
               </SelectItem>
             ))}
           </SelectGroup>

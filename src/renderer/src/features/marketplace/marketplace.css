@@ -287,6 +287,9 @@
 .k-mkt-notes > .k-mkt-stale {
   margin: 0;
 }
+.k-mkt-notes + .mk4-head {
+  margin-top: 24px;
+}
 .ui-as-int-section > .k-mkt-stale {
   margin-top: 12px;
 }
@@ -1468,6 +1471,9 @@
   margin: 10px 0 0;
   font-size: calc(12.5px * var(--type-scale-small));
   line-height: 18px;
+  color: var(--tone-amber);
+}
+.k-workflow-approve__replaces {
   color: var(--tone-amber);
 }
 .k-workflow-file {

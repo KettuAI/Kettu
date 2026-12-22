@@ -39,6 +39,7 @@ import {
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { foldSurface } from '@renderer/stores/surface-tabs'
 import {
+  agentOpenedTerminals,
   clearTerminalOpenRequest,
   closeAgentOpenedPanel,
   consumeTerminalOpenRequest,
@@ -150,8 +151,35 @@ const sinks = new Map<string, Sink>()
 /** Starts a drawn terminal's screen over from a replay of its recent output. */
 const replays = new Map<string, Sink>()
 
+interface SignInWatch {
+  agentId: string
+  hostId: string | null
+  sawBusy: boolean
+  /** The dialog's shell stays after its command, so another try in it is followed too. */
+  keep: boolean
+  /** Its last command was reported, so closing the terminal has nothing to add. */
+  reported: boolean
+}
+
 /** Terminals started to sign in an agent; when their command returns, the session retries. */
-const signIns = new Map<string, { agentId: string; hostId: string | null; sawBusy: boolean }>()
+const signIns = new Map<string, SignInWatch>()
+
+function signInReturned(id: string, watch: SignInWatch): void {
+  if (watch.keep) {
+    watch.sawBusy = false
+    watch.reported = true
+  } else signIns.delete(id)
+  emitAppEvent({ kind: 'sign-in-finished', agentId: watch.agentId, hostId: watch.hostId })
+}
+
+/** The terminal is gone: a sign-in cut short may still have changed the account. */
+function signInGone(id: string): void {
+  const watch = signIns.get(id)
+  if (!watch) return
+  signIns.delete(id)
+  if (watch.reported) return
+  emitAppEvent({ kind: 'sign-in-finished', agentId: watch.agentId, hostId: watch.hostId })
+}
 
 /** The end of each terminal's last output, so an address split across two chunks is found. */
 const urlTails = new Map<string, string>()
@@ -180,8 +208,14 @@ export function orderTerminals<T extends { id: string; createdAt: number }>(
   })
 }
 
-/** The side panel a terminal shows in: its session's, or its project's New session's. */
-export function terminalPanel(t: Pick<TerminalInfo, 'projectPath' | 'sessionId'>): string {
+/**
+ * The side panel a terminal shows in: its session's, or its project's New session's. A home folder
+ * sign-in shows in none, only in the sign-in dialog, so its key names no project.
+ */
+export function terminalPanel(
+  t: Pick<TerminalInfo, 'projectPath' | 'sessionId' | 'signIn'>,
+): string {
+  if (t.signIn) return newSessionPanel('\0sign-in')
   return t.sessionId ?? newSessionPanel(t.projectPath)
 }
 
@@ -240,10 +274,11 @@ function upsert(info: TerminalInfo, announceArrival = true): void {
   replyRunInfo(info.id, info.busy, info.exitCode)
   const signIn = signIns.get(info.id)
   if (signIn) {
-    if (info.busy) signIn.sawBusy = true
-    else if (signIn.sawBusy || info.exitCode !== null) {
-      signIns.delete(info.id)
-      emitAppEvent({ kind: 'sign-in-finished', agentId: signIn.agentId, hostId: signIn.hostId })
+    if (info.busy) {
+      signIn.sawBusy = true
+      signIn.reported = false
+    } else if (signIn.sawBusy || (info.exitCode !== null && !signIn.reported)) {
+      signInReturned(info.id, signIn)
     }
   }
 }
@@ -289,9 +324,10 @@ function agentTerminalArrived(panel: string, id: string, owner: TerminalOwner): 
   useTerminalsStore.setState((s) =>
     s.split[panel] === id ? s : { active: { ...s.active, [panel]: id } },
   )
-  openAgentTerminal(panel)
+  if (!owner.fromReply) return openAgentTerminal(panel)
   // A code block of a reply is the user's to run.
-  if (owner.fromReply) keepSidePanelOpen(panel)
+  keepSidePanelOpen(panel)
+  toggleTerminal(panel, true, { explicit: false })
 }
 
 /**
@@ -369,7 +405,8 @@ export interface TerminalOpenState {
 }
 
 /**
- * Whether this open of the pane was the user's. Consumes any explicit open request bound to
+ * Whether this open of the pane was the user's, which moves the keyboard to it; an agent's terminal
+ * that opened it never does. Consumes any explicit open request bound to
  * `now.panel` (so switching off a retained split side panel preserves the user's open intent),
  * keeps `opening` set for a second run of the same open, and clears when the panel changes
  * passively or the pane closes so a restored or switched session is not taken for one just opened.
@@ -381,7 +418,9 @@ export function trackTerminalOpen(
 ): { opening: boolean; explicitOpen: boolean } {
   if (!now.open) return { opening: false, explicitOpen: false }
   const requested = consumeTerminalOpenRequest(now.panel)
-  const nextOpening = requested || (before.panel === now.panel ? opening || !before.open : false)
+  const nextOpening =
+    requested ||
+    (before.panel === now.panel && !agentOpenedTerminals(now.panel) && (opening || !before.open))
   return { opening: nextOpening, explicitOpen: nextOpening }
 }
 
@@ -419,7 +458,7 @@ export function forgetTerminal(id: string): void {
   replyRunClosed(id)
   sinks.delete(id)
   replays.delete(id)
-  signIns.delete(id)
+  signInGone(id)
   urlTails.delete(id)
   const known = useTerminalsStore.getState().byId[id]
   const removedFrom = known ? terminalPanel(known) : null
@@ -604,6 +643,8 @@ async function startTerminal(
         agentId: options.signInAgent,
         hostId: hostOfPath(projectPath),
         sawBusy: false,
+        keep: false,
+        reported: false,
       })
     }
     upsert(info)
@@ -614,6 +655,25 @@ async function startTerminal(
   } finally {
     endCreate(panel)
   }
+}
+
+/** About what the dialog fits, so a long command is not wrapped twice. */
+const SIGN_IN_SIZE = { cols: 80, rows: 15 }
+
+/**
+ * Runs an agent's sign-in command in the home folder of the host it is on, for the sign-in dialog.
+ * Throws when that host cannot open the terminal.
+ */
+export async function createSignInTerminal(
+  hostId: string | null,
+  agentId: string,
+  command: string,
+): Promise<TerminalInfo> {
+  const info = await terminalsAt(hostId, 'terminals.signIn', { command, ...SIGN_IN_SIZE })
+  signIns.set(info.id, { agentId, hostId, sawBusy: false, keep: true, reported: false })
+  upsert(info, false)
+  useTerminalsStore.setState({ focusing: info.id })
+  return info
 }
 
 /** Gives the terminals New session started in a project to the session it created. */
@@ -877,7 +937,10 @@ function markStale(test: (id: string) => boolean): void {
     }
     return byId === s.byId ? s : { byId, controls }
   })
-  for (const id of ended) replyRunClosed(id)
+  for (const id of ended) {
+    replyRunClosed(id)
+    signInGone(id)
+  }
 }
 
 /** Another host's terminal host stopped or restarted: these terminals ended with it. */

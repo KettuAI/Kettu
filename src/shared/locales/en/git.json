@@ -279,6 +279,7 @@
   "prPart": {
     "installGh": "Install the <cli>GitHub CLI</cli> to see and create pull requests.",
     "signInGh": "Sign in to the GitHub CLI to see pull requests:",
+    "invalidToken": "The GitHub CLI has an account that works, but uses the invalid token in the {{variable}} environment variable instead. Remove {{variable}} from your system’s environment variables or your shell’s startup file, then choose Reload environment in Settings › Harnesses.",
     "copyCommand": "Copy command",
     "create": "Create pull request…",
     "blocked": {
@@ -410,6 +411,13 @@
       "draft": "Open as a draft",
       "action": "Create pull request",
       "notOnGitHub": "The branch isn’t on GitHub yet.",
+      "failure": {
+        "unknown": "Couldn’t create the pull request.",
+        "openPr": "Open pull request #{{number}}",
+        "openLink": "Open {{host}}",
+        "showOutput": "Show full output",
+        "hideOutput": "Hide full output"
+      },
       "pushesFirst": "Pushes first",
       "sameBranchNotice": "Base and head branches are both {{branch}}, so a pull request can’t be created. Choose a different base branch or switch to a feature branch first.",
       "sameBranchTitlePlaceholder": "Base and head branches are identical",
@@ -555,6 +563,7 @@
     "stashedAndPulled": "Stashed changes and pulled",
     "pushRejected": "Push rejected · new commits on {{remote}}",
     "prCreated": "Pull request #{{number}} created",
+    "prExists": "This branch already has pull request #{{number}}",
     "createPr": "Create PR",
     "openPr": "Open",
     "pullAndRetry": "Pull and retry",

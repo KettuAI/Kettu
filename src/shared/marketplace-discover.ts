@@ -28,13 +28,16 @@ export type CatalogSort = 'popular' | 'az'
 
 export type SkillSort = CatalogSort
 
-export type McpCategory = 'development' | 'design' | 'data' | 'productivity' | 'bots'
+export type McpCategory =
+  'development' | 'cloud' | 'data' | 'search' | 'productivity' | 'design' | 'bots'
 
 export const MCP_CATEGORY_ORDER: readonly McpCategory[] = [
   'development',
-  'design',
+  'cloud',
   'data',
+  'search',
   'productivity',
+  'design',
   'bots',
 ]
 
@@ -93,6 +96,36 @@ const CATALOG_PUBLISHERS: Readonly<Record<string, string>> = {
   anthropics: 'Anthropic',
   openai: 'OpenAI',
   expo: 'Expo',
+  sveltejs: 'Svelte',
+  microsoftdocs: 'Microsoft',
+  postmanlabs: 'Postman',
+  'circleci.com': 'CircleCI',
+  buildkite: 'Buildkite',
+  sonarsource: 'SonarSource',
+  snyk: 'Snyk',
+  'huggingface.co': 'Hugging Face',
+  'clerk.com': 'Clerk',
+  resend: 'Resend',
+  'paypal.com': 'PayPal',
+  hashicorp: 'HashiCorp',
+  grafana: 'Grafana Labs',
+  tencentcloudbase: 'Tencent CloudBase',
+  'mongodb-js': 'MongoDB',
+  'planetscale.com': 'PlanetScale',
+  motherduckdb: 'MotherDuck',
+  'amplitude.com': 'Amplitude',
+  firebase: 'Firebase',
+  'exa-labs': 'Exa',
+  firecrawl: 'Firecrawl',
+  apify: 'Apify',
+  brave: 'Brave',
+  'tavily-ai': 'Tavily',
+  'perplexity.ai': 'Perplexity',
+  mondaycom: 'monday.com',
+  yuque: 'Yuque',
+  'sanity-io': 'Sanity',
+  wix: 'Wix',
+  mapbox: 'Mapbox',
   'kettu-labs': 'Kettu',
   kettu: 'Kettu',
 }
@@ -128,9 +161,8 @@ export function formatCatalogPublisher(
 }
 
 /**
- * Classifies an MCP server into one of the five kind-page use categories
- * (`development`, `design`, `data`, `productivity`, `bots`) using its catalog section,
- * explicit category, name, description, and optional tags.
+ * Classifies an MCP server into one of the kind page's use categories: a listed server by the
+ * catalog section it is in, any other by its category, name, description, and optional tags.
  */
 export function inferMcpCategory(input: {
   id?: string | null
@@ -140,7 +172,8 @@ export function inferMcpCategory(input: {
   category?: string | null
   tags?: readonly string[] | null
 }): McpCategory {
-  const sec = (input.sectionId ?? '').toLowerCase()
+  const section = MCP_CATEGORY_ORDER.find((id) => id === input.sectionId)
+  if (section) return section
   const cat = (input.category ?? '').toLowerCase()
   const text =
     `${input.id ?? ''} ${input.title ?? ''} ${input.description ?? ''} ${(input.tags ?? []).join(' ')}`.toLowerCase()
@@ -157,8 +190,9 @@ export function inferMcpCategory(input: {
   ) {
     return 'bots'
   }
+  if (cat === 'cloud' || cat === 'monitoring') return 'cloud'
+  if (cat === 'search') return 'search'
   if (
-    sec === 'design' ||
     cat === 'design' ||
     cat === 'frontend' ||
     cat === 'ui' ||
@@ -167,7 +201,6 @@ export function inferMcpCategory(input: {
     return 'design'
   }
   if (
-    sec === 'data' ||
     cat === 'data' ||
     cat === 'documents' ||
     cat === 'docs' ||
@@ -179,7 +212,6 @@ export function inferMcpCategory(input: {
     return 'data'
   }
   if (
-    sec === 'productivity' ||
     cat === 'productivity' ||
     /\b(notion|linear|atlassian|jira|confluence|airtable|todoist|zapier|calendar|mail|notes)\b/.test(
       text,

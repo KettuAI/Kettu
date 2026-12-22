@@ -3,12 +3,11 @@ import { errorMessage } from '@renderer/lib/host'
 import { closeBotMemoryDoc, setBotRecord } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
 import { guardNavigation } from '@renderer/stores/unsaved-guard'
-import { closeBotManage, openBot } from '@renderer/stores/view'
+import { openBot } from '@renderer/stores/view'
 
 /** 从侧边栏为指定 Bot 创建新对话并直接切入该对话。 */
 export function startNewBotChat(botId: string): void {
   guardNavigation(['settings', 'main'], () => {
-    closeBotManage()
     closeBotMemoryDoc()
     setBotRecord(botId, false)
     openBot(botId)

@@ -83,6 +83,7 @@ function makeHarness(options?: {
     windowsPinnedAppId: null,
     dismissedBrowserExtensionUpdate: options?.dismissed ?? null,
     rolloutSeed: '0'.repeat(32),
+    stableCheck: null,
     versionActiveMinutes: null,
     dismissedBetaPromptVersion: null,
     betaPromptSnooze: null,

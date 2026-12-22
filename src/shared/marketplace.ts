@@ -158,7 +158,7 @@ export interface CatalogServer {
 
 /** A group of the catalog; its title comes from the app's copy by id. */
 export interface CatalogSection {
-  id: string // featured, development, data, productivity, design
+  id: string // featured, development, cloud, data, search, productivity, design
   items: CatalogServer[]
 }
 
@@ -342,6 +342,7 @@ export interface SkillRepository {
   read: boolean // whether the host has a copy; a `cached` answer reads none it lacks
   error: string | null // why the last read failed; the skills then come from the copy before
   stale?: boolean // as MarketCatalog's, for this repository's copy
+  retryAt?: number // when GitHub's limit, which refused the last read, resets
 }
 
 /** One repository of the catalog, read on its own. */

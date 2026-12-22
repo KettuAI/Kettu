@@ -21,6 +21,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { css as modelsCss } from '@renderer/components/affect/settings-models'
 import { css as prefsCss } from '@renderer/components/affect/settings-preferences'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
+import { useHasEnglish } from '@renderer/lib/i18n'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
 import { formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
@@ -28,6 +29,7 @@ import {
   hostScope,
   HostScopeContext,
   LOCAL_SCOPE,
+  retryHostScope,
   useSettingsHostStore,
   type HostScope,
 } from '@renderer/stores/host-scope'
@@ -47,7 +49,7 @@ import {
   type SettingsPart,
 } from '@renderer/stores/view'
 import { guardSettingsNavigation } from '@renderer/stores/unsaved-guard'
-import { Skel } from './controls'
+import { SetButton, Skel } from './controls'
 import { HostPicker } from './host-picker'
 import { HOST_SECTIONS } from './host-sections'
 import {
@@ -59,7 +61,7 @@ import {
   type RowDef,
   type SectionDef,
 } from './model'
-import { GroupLabel, PageHeader, RowFrame, RowGroup, RowText, SectionBody } from './rows'
+import { GroupLabel, Notice, PageHeader, RowFrame, RowGroup, RowText, SectionBody } from './rows'
 import { SettingsDialogFrame } from './settings-dialog'
 import { attachCardGlide, useSettingsNavGlide } from './settings-glide'
 import { SETTINGS_CORE_STYLES } from './settings-styles'
@@ -187,6 +189,7 @@ function SettingsLayout({
   const [query, setQuery] = useState('')
   const needle = query.trim()
   const searching = needle.length > 0
+  const hasEnglish = useHasEnglish()
   // Outside search, the sections' rows are not filtered at all.
   const { hits, hitCount } = useMemo(() => {
     if (!searching) return { hits: [] as SectionDef[], hitCount: 0 }
@@ -198,7 +201,8 @@ function SettingsLayout({
       return { ...s, rows: matched }
     })
     return { hits: filtered, hitCount: count }
-  }, [searching, needle, sections])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the rows' words gain their English names
+  }, [searching, needle, sections, hasEnglish])
   const shown = useViewStore((s) => s.settings.section)
   const active = shown ?? 'general'
   const phone = usePhoneWindow()
@@ -208,6 +212,8 @@ function SettingsLayout({
   const hostPage = HOST_SECTIONS.has(page.id)
   // Another host's values show once it sent them, never the defaults in their place.
   const waiting = scope.useSettingsStore((s) => !s.loaded) && hostPage && scope.hostId !== null
+  const readError = scope.useSettingsStore((s) => s.error ?? null)
+  const unread = hostPage && scope.hostId !== null ? readError : null
   const item = useViewStore((s) => (s.settings.section === active ? s.settings.item : null))
   const scroller = useRef<HTMLDivElement>(null)
   const navList = useRef<HTMLDivElement>(null)
@@ -532,6 +538,8 @@ function SettingsLayout({
                   {item && page.itemPage ? (
                     waiting ? (
                       <SettingsSkeleton />
+                    ) : unread !== null ? (
+                      <SettingsUnread hostId={scope.hostId!} error={unread} />
                     ) : (
                       page.itemPage(item)
                     )
@@ -542,8 +550,14 @@ function SettingsLayout({
                           {page.description}
                         </PageHeader>
                       )}
-                      {waiting ? <SettingsSkeleton /> : <SectionBody section={page} />}
-                      {!waiting && page.footer}
+                      {waiting ? (
+                        <SettingsSkeleton />
+                      ) : unread !== null ? (
+                        <SettingsUnread hostId={scope.hostId!} error={unread} />
+                      ) : (
+                        <SectionBody section={page} />
+                      )}
+                      {!waiting && unread === null && page.footer}
                     </section>
                   )}
                 </div>
@@ -578,6 +592,30 @@ function SettingsSkeleton() {
         </RowGroup>
       </section>
     </div>
+  )
+}
+
+/** In place of another host's settings when it did not send them: why, and trying again. */
+function SettingsUnread({ hostId, error }: { hostId: string; error: string }) {
+  const { t } = useTranslation(['settings', 'common'])
+  const [busy, setBusy] = useState(false)
+  const name = useOtherHost(hostId)?.name ?? ''
+  const retry = () => {
+    setBusy(true)
+    void retryHostScope(hostId).finally(() => setBusy(false))
+  }
+  return (
+    <Notice
+      variant="error"
+      title={t('page.hostUnread', { name })}
+      action={
+        <SetButton size="sm" loading={busy} onClick={retry}>
+          {t('common:actions.retry')}
+        </SetButton>
+      }
+    >
+      {error}
+    </Notice>
   )
 }
 

@@ -502,6 +502,13 @@ export interface GlabHostAuthState {
   account: string | null
 }
 
+/**
+ * The variables gh takes a github.com token from, before any account it stores. Its
+ * `*_ENTERPRISE_TOKEN` ones only reach other hosts, which Kettu never asks gh about.
+ */
+export const GH_TOKEN_VARIABLES = ['GH_TOKEN', 'GITHUB_TOKEN'] as const
+export type GhTokenVariable = (typeof GH_TOKEN_VARIABLES)[number]
+
 /** Whether git and the GitHub/GitLab CLIs are usable, for Settings > Git and the popover. */
 export interface GitTools {
   git: { found: boolean; version: string | null }
@@ -509,6 +516,11 @@ export interface GitTools {
     state: 'not-installed' | 'signed-out' | 'ready'
     version: string | null
     account: string | null
+    /**
+     * With `signed-out`, the variable whose invalid token hides an account gh stores that works.
+     * Older hosts never send it.
+     */
+    invalidTokenVariable?: GhTokenVariable
   }
   glab?: {
     state: 'not-installed' | 'signed-out' | 'ready'
@@ -1140,20 +1152,99 @@ export function isValidBranchName(name: string): boolean {
   return name.split('/').every((part) => !part.startsWith('.') && !part.endsWith('.lock'))
 }
 
+interface GithubRepository {
+  owner: string
+  repo: string
+}
+
+/** Whether two remotes name one GitHub repository; GitHub ignores the case of both parts. */
+export function sameGithubRepository(a: GithubRepository, b: GithubRepository): boolean {
+  return (
+    a.owner.toLowerCase() === b.owner.toLowerCase() && a.repo.toLowerCase() === b.repo.toLowerCase()
+  )
+}
+
+function sameGitlabProject(a: GitLabRepository, b: GitLabRepository): boolean {
+  return a.host === b.host && a.projectPath.toLowerCase() === b.projectPath.toLowerCase()
+}
+
+/** Where the branch is on its remote, also when a plain push would refuse its other name. */
+function pushedBranchOf(
+  status: Pick<GitStatus, 'remote' | 'push'>,
+): Pick<Extract<PushTarget, { kind: 'remote' }>, 'github' | 'gitlab' | 'branch'> | null {
+  const { push, remote } = status
+  if (push?.kind === 'remote') return push
+  if (push?.kind === 'otherName' && remote && push.upstream.startsWith(`${remote.name}/`)) {
+    return {
+      github: remote.github,
+      gitlab: remote.gitlab ?? null,
+      branch: push.upstream.slice(remote.name.length + 1),
+    }
+  }
+  return null
+}
+
+/** The repository a branch's pull request belongs to, and its head there. */
+export interface PullRequestTarget {
+  repository: GithubRepository
+  /** The head as gh and GitHub name it: `branch`, or `owner:branch` from another repository. */
+  head: string
+  headOwner: string
+  branch: string
+  crossRepository: boolean
+}
+
+/**
+ * The pull request target of the checked out branch, for creating one and for finding it alike:
+ * the repository of the branch's remote unless `repository` names another. Null when the branch is
+ * pushed to no GitHub repository.
+ */
+export function pullRequestTargetOf(
+  status: Pick<GitStatus, 'remote' | 'push'>,
+  repository: GithubRepository | null = status.remote?.github ?? null,
+): PullRequestTarget | null {
+  const pushed = pushedBranchOf(status)
+  if (!repository || !pushed?.github) return null
+  const crossRepository = !sameGithubRepository(repository, pushed.github)
+  return {
+    repository,
+    head: crossRepository ? `${pushed.github.owner}:${pushed.branch}` : pushed.branch,
+    headOwner: pushed.github.owner,
+    branch: pushed.branch,
+    crossRepository,
+  }
+}
+
+/** The GitLab counterpart of `PullRequestTarget`. */
+export interface MergeRequestTarget {
+  project: GitLabRepository
+  branch: string
+  /** Whether the source branch is in another project; null when either may be. */
+  crossProject: boolean | null
+}
+
+export function mergeRequestTargetOf(
+  status: Pick<GitStatus, 'remote' | 'push' | 'head'>,
+): MergeRequestTarget | null {
+  const project = status.remote?.gitlab
+  if (!project || status.head.branch === null) return null
+  const pushed = pushedBranchOf(status)
+  if (!pushed?.gitlab) return { project, branch: status.head.branch, crossProject: null }
+  return {
+    project,
+    branch: pushed.branch,
+    crossProject: !sameGitlabProject(project, pushed.gitlab),
+  }
+}
+
 function isCrossRepoForkPush(status: Pick<GitStatus, 'remote' | 'push'>): boolean {
   const target = status.push?.kind === 'remote' ? status.push : null
   if (!target) return false
   if (status.remote?.github && target.github) {
-    return (
-      target.github.owner !== status.remote.github.owner ||
-      target.github.repo !== status.remote.github.repo
-    )
+    return !sameGithubRepository(target.github, status.remote.github)
   }
   if (status.remote?.gitlab && target.gitlab) {
-    return (
-      target.gitlab.host !== status.remote.gitlab.host ||
-      target.gitlab.projectPath !== status.remote.gitlab.projectPath
-    )
+    return !sameGitlabProject(target.gitlab, status.remote.gitlab)
   }
   return false
 }

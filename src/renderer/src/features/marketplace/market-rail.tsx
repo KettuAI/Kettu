@@ -259,7 +259,7 @@ export function MarketRail({
   focusSearchOnMount = false,
 }: MarketRailProps) {
   const { t } = useTranslation('marketplace')
-  const { mode, openDrawer } = useMarketRailContext()
+  const { mode, openDrawer, onFocusSearch } = useMarketRailContext()
   const phone = usePhoneWindow()
   const compact = !overlay && mode === 'compact'
   const listRef = useRef<HTMLDivElement>(null)
@@ -289,6 +289,22 @@ export function MarketRail({
     return () => cancelAnimationFrame(frame)
   }, [compactSearchOpen])
 
+  const focusSearch = useCallback(() => {
+    if (mode === 'wide') {
+      searchInputRef.current?.focus()
+      searchInputRef.current?.select()
+    } else if (mode === 'compact') {
+      setCompactSearchOpen(true)
+    } else {
+      openDrawer({ focusSearch: true })
+    }
+  }, [mode, openDrawer])
+
+  useEffect(() => {
+    if (overlay) return
+    return onFocusSearch(focusSearch)
+  }, [overlay, onFocusSearch, focusSearch])
+
   // Cmd/Ctrl+F from any Marketplace page focuses the rail search.
   useEffect(() => {
     if (overlay) return
@@ -301,18 +317,11 @@ export function MarketRail({
       if (target?.closest('[data-terminal], .cm-editor, [data-overlay-layer]')) return
       event.preventDefault()
       event.stopPropagation()
-      if (mode === 'wide') {
-        searchInputRef.current?.focus()
-        searchInputRef.current?.select()
-      } else if (mode === 'compact') {
-        setCompactSearchOpen(true)
-      } else {
-        openDrawer({ focusSearch: true })
-      }
+      focusSearch()
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [overlay, mode, openDrawer])
+  }, [overlay, focusSearch])
 
   const pickTab = useCallback(
     (tab: MarketplaceTab) => {

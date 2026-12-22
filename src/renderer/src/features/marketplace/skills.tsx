@@ -508,6 +508,12 @@ function ManagedSkillListing({
   const busy = useBusy(busyKey('skill', id))
   const backLabel = backLabelForTab(tab, t)
 
+  // The host reads the rest of the folder now, so installing it from here has no more to wait for.
+  const unread = entry !== null && !kept && !offline
+  useEffect(() => {
+    if (unread) scope.request('market.skillFiles', { id }).catch(() => {})
+  }, [scope, id, unread])
+
   if (!entry && !kept) {
     return (
       <ListingFrame back={back} label={backLabel}>

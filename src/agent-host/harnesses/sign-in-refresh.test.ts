@@ -3,7 +3,9 @@
 import { mkdir, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import type { ModelProvider } from '@shared/agent-host'
+import type { AgentAccount, ModelProvider } from '@shared/agent-host'
+import { agentForReport } from '@shared/log/report-bundle'
+import { collectAccountPlaces, type PlanAccountHostList } from '@shared/plan-accounts'
 import type { Platform } from '@shared/platform'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { AgentManager } from '../agents'
@@ -37,6 +39,7 @@ import type { ProcessDriver } from '../driver'
 import { parseRegistry } from '../registry'
 import { EnvironmentService } from '../shell-env'
 import { tempFolder } from '../testing/temp'
+import { readCodebuddyAccountId } from '../vendor-usage/codebuddy'
 
 const BASE_CAPS: AgentInit['capabilities'] = {
   loadSession: true,
@@ -764,6 +767,7 @@ describe('Cross-harness sign-in callback and refresh flows', () => {
         kind: 'account',
         label: 'Codebuddy Pro',
         email: 'dev@example.com',
+        id: expect.stringMatching(/^[0-9a-f]{64}$/),
       })
       expect(status.limits).toEqual([
         expect.objectContaining({
@@ -787,6 +791,61 @@ describe('Cross-harness sign-in callback and refresh flows', () => {
     } finally {
       fetchSpy.mockRestore()
     }
+  })
+
+  it('tells one CodeBuddy account on several computers by its id and keeps the id out of reports (#9084)', async () => {
+    const accountOf = async (
+      user: { uid: string; enterpriseId?: string },
+      email: string | null = null,
+    ): Promise<AgentAccount> => {
+      const home = await tempFolder('kettu-codebuddy-id-')
+      const place = { env: {}, home, platform: 'linux' as const, now: Date.now() }
+      const file = codebuddyCredentialFile(place.env, home, place.platform)
+      await mkdir(path.dirname(file), { recursive: true })
+      await writeFile(
+        file,
+        JSON.stringify({
+          auth: { accessToken: 'fake-token', domain: 'www.codebuddy.ai' },
+          account: user,
+        }),
+      )
+      const id = await readCodebuddyAccountId(place)
+      expect(id).not.toContain(user.uid)
+      return { kind: 'account', label: 'Codebuddy Pro', email, id: id! }
+    }
+    const host = (hostId: string | null, account: AgentAccount): PlanAccountHostList => ({
+      hostId,
+      agents: [{ id: 'codebuddy', name: 'Codebuddy', harnessId: 'codebuddy', account }],
+    })
+    const groups = (...hosts: PlanAccountHostList[]) =>
+      [...collectAccountPlaces(hosts).values()].map((places) => places.map((p) => p.hostId))
+
+    const named = await accountOf({ uid: 'user-1' }, 'dev@example.com')
+    const unnamed = await accountOf({ uid: 'user-1' })
+    const other = await accountOf({ uid: 'user-2' })
+    const enterprise = await accountOf({ uid: 'user-1', enterpriseId: 'corp' }, 'dev@example.com')
+    const older = { ...named }
+    delete older.id
+
+    expect(groups(host(null, named), host('b', unnamed))).toEqual([[null, 'b']])
+    expect(groups(host(null, unnamed), host('b', unnamed), host('c', other))).toEqual([
+      [null, 'b'],
+      ['c'],
+    ])
+    expect(groups(host(null, named), host('b', enterprise))).toEqual([[null], ['b']])
+    // An older Kettu gives no id: matched by email as before, and never without one.
+    expect(groups(host('old', older), host(null, named), host('b', unnamed))).toEqual([
+      ['old', null, 'b'],
+    ])
+    expect(groups(host('old', { ...older, email: null }), host(null, unnamed))).toEqual([[null]])
+    // An email two accounts share goes with neither.
+    expect(groups(host('old', older), host(null, named), host('b', enterprise))).toHaveLength(3)
+
+    const report = JSON.stringify(
+      agentForReport({ status: { name: 'Codebuddy', account: named } } as never),
+    )
+    expect(report).toContain('Codebuddy Pro')
+    expect(report).not.toContain(named.id)
   })
 
   it('refreshes Grok account and plan limits immediately after browser authenticate()', async () => {

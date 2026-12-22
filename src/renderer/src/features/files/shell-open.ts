@@ -51,3 +51,10 @@ export function showFileInManager(path: string, scope?: LocalFileAccessScope): v
     : shell.showItem(path)
   void run.catch((failure: unknown) => toast(errorMessage(failure)))
 }
+
+/** Selects a file or folder outside any project in the file manager, telling when it is gone. */
+export function locateOutsideFile(path: string): void {
+  void window.kettu.shell
+    .locateItem(path)
+    .catch((failure: unknown) => toast(errorMessage(failure), undefined, { tone: 'warning' }))
+}

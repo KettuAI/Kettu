@@ -59,6 +59,7 @@ import {
   toggleTerminal,
   useViewStore,
 } from '@renderer/stores/view'
+import { showZoomHint } from '@renderer/stores/zoom-hint'
 import { focusedPane, paneOrder } from '@renderer/features/split/layout'
 import { newSession, newSessionNoProject, openProjectDialog } from './actions'
 import { toggleAlwaysOnTop } from './always-on-top'
@@ -66,6 +67,7 @@ import { closeCurrent } from './close'
 import { emitAppEvent } from './events'
 import { back, forward, historyKey, navigateHistory, toggleHistory } from './history'
 import { usedPane } from './used-pane'
+import { attachWheelZoom } from './wheel-zoom'
 
 /**
  * Whether the page handles Mod+O, Mod+N, Mod+Shift+N, Mod+, and Mod+B, and the whole history's
@@ -750,6 +752,9 @@ export function useKeyboardShortcuts(): void {
     window.addEventListener('keydown', onKeyDown, true)
     window.addEventListener('keydown', onHistoryKey)
     window.addEventListener('mouseup', onMouseUp)
+    // A browser zooms its own page with the wheel.
+    const zoomNow = () => useSettingsStore.getState().settings.appearance.zoom
+    const offWheelZoom = client === 'desktop' ? attachWheelZoom(isMac, zoomNow, zoomBy) : undefined
     // An artifact's page keeps the keys typed in it; main passes on the app's own shortcuts.
     const offForwarded = window.kettu.app.onShortcut((key) => {
       const event = new KeyboardEvent('keydown', { ...key, cancelable: true })
@@ -772,6 +777,7 @@ export function useKeyboardShortcuts(): void {
       window.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('keydown', onHistoryKey)
       window.removeEventListener('mouseup', onMouseUp)
+      offWheelZoom?.()
       offForwarded()
     }
   }, [])
@@ -882,7 +888,9 @@ function zoomStep(key: string): ZoomStep | null {
 
 function zoomBy(step: ZoomStep): void {
   const { settings, update } = useSettingsStore.getState()
-  update({ appearance: { zoom: stepZoom(settings.appearance.zoom, step) } }).catch(
+  const zoom = stepZoom(settings.appearance.zoom, step)
+  update({ appearance: { zoom } }).then(
+    () => showZoomHint(zoom),
     (error: unknown) => console.warn(`Could not change the zoom: ${errorMessage(error)}`),
   )
 }

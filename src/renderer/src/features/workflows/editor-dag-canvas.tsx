@@ -2,7 +2,16 @@
 // 支持并排渲染并行分支、汇合圆点、多出口分支与琥珀退回轨道；
 // 融合左上新增/撤销重做悬浮工具条、右上来源轻角标与右下带缩放百分比的适配栏。
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+} from 'react'
 import {
   Background,
   BackgroundVariant,
@@ -41,9 +50,11 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { StepMode, StepOutput, TaskEnd, Workflow } from '@shared/workflow'
-import type { WorkflowAstStep } from '@shared/workflow-ast'
+import type { StepMoveBlock, WorkflowAstStep } from '@shared/workflow-ast'
 import { Button } from '@renderer/components/ui/button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { hostNoticeRoom } from '@renderer/features/shell/host-notice'
 import {
   headOf,
   intoJoin,
@@ -82,6 +93,8 @@ type StepNodeData = {
   selected: boolean
   canMoveUp: boolean
   canMoveDown: boolean
+  moveUpBlock: StepMoveBlock | null
+  moveDownBlock: StepMoveBlock | null
   canDelete: boolean
   localHostLabel: string
   onSelect: (id: string) => void
@@ -131,6 +144,9 @@ export interface EditorDagCanvasProps {
   workflow: Workflow | null
   steps: WorkflowAstStep[]
   selectedStepId: string
+  /** Why the selected step cannot move in a direction, or null when it can. */
+  moveUpBlock: StepMoveBlock | null
+  moveDownBlock: StepMoveBlock | null
   localHostLabel: string
   syntaxError: string | null
   canUndo: boolean
@@ -159,6 +175,8 @@ function CanvasInner({
   workflow,
   steps,
   selectedStepId,
+  moveUpBlock,
+  moveDownBlock,
   localHostLabel,
   syntaxError,
   canUndo,
@@ -214,6 +232,8 @@ function CanvasInner({
           selected: selectedStepId === n.id,
           canMoveUp: entry.index > 0,
           canMoveDown: entry.index < steps.length - 1,
+          moveUpBlock: selectedStepId === n.id ? moveUpBlock : null,
+          moveDownBlock: selectedStepId === n.id ? moveDownBlock : null,
           canDelete,
           localHostLabel,
           onSelect: onSelectStep,
@@ -236,6 +256,8 @@ function CanvasInner({
     stepMap,
     steps.length,
     selectedStepId,
+    moveUpBlock,
+    moveDownBlock,
     canDelete,
     localHostLabel,
     onSelectStep,
@@ -272,12 +294,14 @@ function CanvasInner({
     const el = box.current
     if (!el) return
     let raf = 0
-    const measure = () =>
+    const measure = () => {
+      const height = el.clientHeight + hostNoticeRoom()
       setSize((prev) =>
-        prev.width === el.clientWidth && prev.height === el.clientHeight
+        prev.width === el.clientWidth && prev.height === height
           ? prev
-          : { width: el.clientWidth, height: el.clientHeight },
+          : { width: el.clientWidth, height },
       )
+    }
     measure()
     const observer = new ResizeObserver(() => {
       if (raf) cancelAnimationFrame(raf)
@@ -485,6 +509,67 @@ function CanvasInner({
   )
 }
 
+function MoveButton({
+  icon,
+  label,
+  disabled,
+  block,
+  onMove,
+}: {
+  icon: typeof ArrowUp01Icon
+  label: string
+  disabled: boolean
+  block: StepMoveBlock | null
+  onMove: () => void
+}) {
+  const { t } = useTranslation('tasks')
+  const reasonId = useId()
+  const look =
+    'grid size-5 place-items-center rounded hover:bg-hover disabled:opacity-35 aria-disabled:opacity-35'
+  if (!block || disabled) {
+    return (
+      <button
+        type="button"
+        disabled={disabled}
+        aria-label={label}
+        title={label}
+        onClick={onMove}
+        className={look}
+      >
+        <Glyph icon={icon} size={11} />
+      </button>
+    )
+  }
+  const reason =
+    block.reason === 'parallel'
+      ? t('editor.moveBlockedParallel', { name: block.stepName })
+      : t('editor.moveBlockedLinks')
+  // Not `disabled`: the button keeps its focus and hover, or the reason could not be reached.
+  return (
+    <>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <button
+              type="button"
+              aria-disabled
+              aria-label={label}
+              aria-describedby={reasonId}
+              className={cn(look, 'cursor-default hover:bg-transparent')}
+            />
+          }
+        >
+          <Glyph icon={icon} size={11} />
+        </TooltipTrigger>
+        <TooltipContent>{reason}</TooltipContent>
+      </Tooltip>
+      <span id={reasonId} className="sr-only">
+        {reason}
+      </span>
+    </>
+  )
+}
+
 const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
   const {
     step,
@@ -492,6 +577,8 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
     selected,
     canMoveUp,
     canMoveDown,
+    moveUpBlock,
+    moveDownBlock,
     canDelete,
     localHostLabel,
     onSelect,
@@ -569,24 +656,20 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
             className="nodrag nopan inline-flex shrink-0 items-center gap-0.5"
             onClick={(e) => e.stopPropagation()}
           >
-            <button
-              type="button"
+            <MoveButton
+              icon={ArrowUp01Icon}
+              label={t('editor.moveUp')}
               disabled={!canMoveUp}
-              title={t('editor.moveUp')}
-              onClick={() => onMove(step.id, -1)}
-              className="grid size-5 place-items-center rounded hover:bg-hover disabled:opacity-35"
-            >
-              <Glyph icon={ArrowUp01Icon} size={11} />
-            </button>
-            <button
-              type="button"
+              block={moveUpBlock}
+              onMove={() => onMove(step.id, -1)}
+            />
+            <MoveButton
+              icon={ArrowDown01Icon}
+              label={t('editor.moveDown')}
               disabled={!canMoveDown}
-              title={t('editor.moveDown')}
-              onClick={() => onMove(step.id, 1)}
-              className="grid size-5 place-items-center rounded hover:bg-hover disabled:opacity-35"
-            >
-              <Glyph icon={ArrowDown01Icon} size={11} />
-            </button>
+              block={moveDownBlock}
+              onMove={() => onMove(step.id, 1)}
+            />
             <button
               type="button"
               disabled={!canDelete}

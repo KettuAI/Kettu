@@ -472,10 +472,24 @@ export interface RemoteRoleEntry {
   effort?: string
 }
 
+/** One window of an agent's plan as last read, without anything that names the account or plan. */
+export interface AgentLimitWindow {
+  window: string
+  /** Null when only the window's reset is known. */
+  remainingPercent: number | null
+  resetsAt: number | null
+  readAt: number | null
+}
+
+/** The cached windows of each agent that has any. */
+export type AgentLimitWindows = Partial<Record<AgentId, AgentLimitWindow[]>>
+
 /** A remote host's agents and roles, from `sessions.toolCatalog`. */
 export interface RemoteAgentCatalog {
   agents: RemoteAgentCatalogEntry[]
   roles: RemoteRoleEntry[]
+  /** Only when asked for; still absent then from a host too old to share them. */
+  limits?: AgentLimitWindows
 }
 
 /** A mode or option with its display name. */
@@ -746,7 +760,7 @@ export interface HostBridgeCreateSessionParams {
 /** A cross-host bridge call from the agent host to main or the daemon. */
 export type HostBridgeCall =
   | { kind: 'list_targets' }
-  | { kind: 'list_agents'; hostId: string; agentId?: AgentId }
+  | { kind: 'list_agents'; hostId: string; agentId?: AgentId; limits?: true }
   | { kind: 'list_sessions'; hostId: string; projectPath?: string }
   | { kind: 'inspect_session'; hostId: string; sessionId: string }
   | { kind: 'record_step_paths'; hostId: string; sessionId: string }

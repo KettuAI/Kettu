@@ -28,6 +28,7 @@
     "controlling": "控制中",
     "captureShortcuts": "捕获快捷键",
     "captureShortcutsHint": "将 Cmd/Ctrl+W、Tab、Esc 等系统快捷键转发至远端电脑",
+    "more": "更多",
     "display": "显示器",
     "displayIndex": "显示器 {{index}}",
     "quality": {
@@ -92,6 +93,16 @@
     "noActiveDisplay": {
       "title": "没有可用的显示器",
       "summary": "宿主机当前没有活跃的显示器，因此没有画面可显示。接上显示器后，画面会自动出现。"
+    },
+    "displayAsleep": {
+      "title": "对方电脑的显示器已休眠",
+      "wakeHint": "移动鼠标或按任意键可以唤醒。"
+    },
+    "screenSaver": {
+      "title": "对方电脑正在运行屏幕保护程序",
+      "viewOnly": "当前连接为只读，因此 Kettu 不会关闭它。关闭上方的“只读”即可让它退出，也可以等它结束，画面会自动出现。",
+      "protected": "退出它需要在那台电脑上登录，因此 Kettu 无法关闭它。有人在那边登录后，画面会自动出现。",
+      "active": "Kettu 未能关闭它。它结束后，画面会自动出现。"
     },
     "closed": {
       "host_disconnected": "宿主机已断开远程桌面连接。",

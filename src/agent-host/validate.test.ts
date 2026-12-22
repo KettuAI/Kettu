@@ -1851,6 +1851,11 @@ describe('createValidators', () => {
 
   it('checks the file requests', () => {
     expect(posix['files.list']({ projectPath: '/p', extra: 1 })).toEqual({ projectPath: '/p' })
+    expect(posix['files.list']({ projectPath: '/p', known: 'ab' })).toEqual({
+      projectPath: '/p',
+      known: 'ab',
+    })
+    rejects(() => posix['files.list']({ projectPath: '/p', known: 1 }))
     rejects(() => posix['files.list']({ projectPath: 'p' }))
 
     const listFolder = posix['files.listFolder']
@@ -1895,6 +1900,15 @@ describe('createValidators', () => {
       projectPath: 'C:\\p',
       path: 'docs/报告.md',
     })
+
+    const outside = posix['files.statOutside']
+    expect(outside({ projectPath: '/p', path: '~/a b.md', extra: 1 })).toEqual({
+      projectPath: '/p',
+      path: '~/a b.md',
+    })
+    rejects(() => outside({ projectPath: '/p', path: 'docs/a.md' }))
+    rejects(() => outside({ projectPath: '/p', path: '/a\0b' }))
+    rejects(() => outside({ path: '/tmp/a.md' }))
 
     const read = posix['files.read']
     expect(read({ projectPath: '/p', path: 'src/a.ts', extra: 1 })).toEqual({
@@ -3814,6 +3828,26 @@ describe('worktree requests', () => {
     }
     rejects(() => set({ ...settings, waitForSetup: 'yes' }))
     rejects(() => posix['projects.setWorktreeSettings']({ path: 'repo', settings }))
+
+    const change = (changes: unknown) =>
+      posix['projects.updateWorktreeSettings']({ path: '/repo', changes })
+    expect(change({ branchTemplate: 'alpha/{slug}' })).toEqual({
+      path: '/repo',
+      changes: { branchTemplate: 'alpha/{slug}' },
+    })
+    expect(change({ copy: ['./.env'], setup: null, botsOnCurrentBranch: false })).toEqual({
+      path: '/repo',
+      changes: { copy: ['.env'], setup: null, botsOnCurrentBranch: false },
+    })
+    rejects(() => change({ branchTemplate: '{user}/{slug}' }))
+    rejects(() => change({ copy: ['../secret'] }))
+    rejects(() => change({ setup: 'a\0b' }))
+    rejects(() => change({ waitForSetup: 'yes' }))
+    rejects(() => change({ repositories: ['relative/path'] }))
+    rejects(() => change({ unknown: true }))
+    rejects(() => change({}))
+    rejects(() => change(undefined))
+    rejects(() => posix['projects.updateWorktreeSettings']({ path: 'repo', changes: { copy: [] } }))
   })
 
   it("keeps a queued message's comment summary only when it reads", () => {

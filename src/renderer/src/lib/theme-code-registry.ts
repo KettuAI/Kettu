@@ -1,6 +1,5 @@
 // Registry and async loader for lifted bundled Shiki themes and format 2 package TextMate themes.
 
-import { registerCustomTheme } from '@pierre/diffs'
 import type { BundledTheme, ThemeRegistration } from 'shiki'
 import { bundledThemes, bundledThemesInfo } from 'shiki/themes'
 import {
@@ -46,6 +45,21 @@ export function getResolvedCustomCodeTheme(id: string): ThemeRegistration | unde
   return resolvedCustomThemes.get(id)
 }
 
+type CustomCodeThemeListener = (id: string, registration: ThemeRegistration) => void
+
+const customThemeListeners = new Set<CustomCodeThemeListener>()
+
+/**
+ * Tells `listener` every custom code theme, those already here at once and each later one before
+ * the interface switches to it. The diff views register them this way, so their library loads
+ * with the first diff and not with the app.
+ */
+export function followCustomCodeThemes(listener: CustomCodeThemeListener): () => void {
+  for (const [id, registration] of resolvedCustomThemes) listener(id, registration)
+  customThemeListeners.add(listener)
+  return () => void customThemeListeners.delete(listener)
+}
+
 function hashKey(value: string): string {
   let h = 2166136261
   for (let i = 0; i < value.length; i++) {
@@ -75,7 +89,7 @@ function bgSignature(bg: Rgba): string {
 
 function registerLiftedTheme(id: string, registration: ThemeRegistration): void {
   resolvedCustomThemes.set(id, registration)
-  registerCustomTheme(id, () => Promise.resolve(registration))
+  for (const listener of customThemeListeners) listener(id, registration)
 }
 
 async function resolveModeCodeTheme(

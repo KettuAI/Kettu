@@ -1,4 +1,5 @@
 import { generateKeyPairSync, sign } from 'node:crypto'
+import { createServer } from 'node:http'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -4592,6 +4593,78 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
     })
     expect(r401Html.outcome).toBe('auth_error')
     expect(r401Html.errorKind).toBe('auth_invalid')
+  })
+
+  describe('a gateway that answers the probe with HTTP 500 (#9172)', () => {
+    async function testGateway(chat: string, responses: string) {
+      const server = createServer((req, res) => {
+        const listing = req.url === '/v1/models'
+        res.writeHead(listing ? 200 : 500, { 'content-type': 'application/json' })
+        if (listing) res.end(JSON.stringify({ data: [{ id: 'gpt-5.4' }] }))
+        else if (req.url === '/v1/chat/completions') res.end(chat)
+        else if (req.url === '/v1/responses') res.end(responses)
+        else res.end(JSON.stringify({ error: { message: 'internal error' } }))
+      })
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+      try {
+        const address = server.address()
+        if (!address || typeof address === 'string') throw new Error('no port')
+        const lib = new ProviderLibrary({
+          userDataPath: await makeTempDir(),
+          saveSecretKey: async () => {},
+        })
+        await lib.load()
+        return await lib.test({
+          baseUrl: `http://127.0.0.1:${address.port}`,
+          apiKey: 'test-key-9172',
+          authKind: 'bearer',
+        })
+      } finally {
+        server.closeAllConnections()
+        await new Promise((resolve) => server.close(resolve))
+      }
+    }
+    const failure = JSON.stringify({ error: { message: 'internal error' } })
+
+    it('takes "field messages is required" as a working chat endpoint', async () => {
+      const result = await testGateway(
+        '{"error":{"message":"field messages is required","type":"upstream_error","param":"","code":"invalid_request"}}',
+        failure,
+      )
+      expect(result.outcome).toBe('ok')
+      expect(result.protocols?.chat?.status).toBe('ok')
+      expect(result.protocols?.responses?.status).toBe('error')
+      expect(Object.keys(result.detectedEndpoints ?? {})).toEqual(['chat'])
+    })
+
+    it('takes "input is required" as a working responses endpoint', async () => {
+      const result = await testGateway(
+        failure,
+        '{"error":{"message":"input is required","type":"upstream_error","param":"","code":"invalid_request"}}',
+      )
+      expect(result.outcome).toBe('ok')
+      expect(result.protocols?.responses?.status).toBe('ok')
+      expect(result.protocols?.chat?.status).toBe('error')
+      expect(Object.keys(result.detectedEndpoints ?? {})).toEqual(['responses'])
+    })
+
+    it('still fails sign-in, balance and unreadable errors, and keeps the models it read', async () => {
+      for (const body of [
+        '{"error":{"message":"invalid token","code":"invalid_request"}}',
+        '{"error":{"message":"insufficient balance","code":"invalid_request"}}',
+        'field messages is required',
+      ]) {
+        const result = await testGateway(body, body)
+        expect(result.outcome, body).toBe('error')
+        expect(result.protocols?.chat?.status, body).toBe('error')
+        expect(result.protocols?.responses?.status, body).toBe('error')
+        expect(result.detectedEndpoints, body).toEqual({})
+        expect(
+          result.models.map((m) => m.id),
+          body,
+        ).toEqual(['gpt-5.4'])
+      }
+    })
   })
 
   it('strips trailing endpoint paths consistently for per-protocol endpoints across validation, probing, and persistence (#7915)', async () => {

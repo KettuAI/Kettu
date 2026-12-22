@@ -16,6 +16,7 @@ import {
   type GitOperation,
   type GitStatus,
   type GitHubReference,
+  type GhTokenVariable,
   type GitTools,
   type Issue,
   type PullRequest,
@@ -295,6 +296,14 @@ export function ghStateOf(
   hostId: string | null,
 ): GitTools['gh']['state'] | null {
   return hostGitOf(s, hostId).tools?.gh.state ?? null
+}
+
+/** The variable whose invalid token keeps gh on `hostId` from the account it stores, if any. */
+export function ghInvalidTokenOf(
+  s: Pick<GitStore, 'byHost'>,
+  hostId: string | null,
+): GhTokenVariable | null {
+  return hostGitOf(s, hostId).tools?.gh.invalidTokenVariable ?? null
 }
 
 /**
@@ -1742,15 +1751,18 @@ function send(projectPath: string, request: GitOperationRequest): Promise<GitOpe
   }
 }
 
-/** Opens a pull request with gh; it shows in the popover and the top bar at once. */
+/**
+ * Opens a pull request with gh, or takes the one already open; it shows in the popover and the
+ * top bar at once.
+ */
 export async function createPullRequest(
   projectPath: string,
   draft: { title: string; body: string; base: string; draft: boolean },
-): Promise<PullRequest> {
-  const pr = await host('git.createPullRequest', { projectPath, ...draft })
+): Promise<{ pr: PullRequest; existing: boolean }> {
+  const { existing = false, ...pr } = await host('git.createPullRequest', { projectPath, ...draft })
   receiveCurrentPr(projectPath, pr)
   receivePullRequest(pr, pr.url, hostOfPath(projectPath))
-  return pr
+  return { pr, existing }
 }
 
 /** Reads the project's repository and pull request again, as opening the popover or pane does. */

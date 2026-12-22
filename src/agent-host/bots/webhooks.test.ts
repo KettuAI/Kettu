@@ -26,6 +26,7 @@ import {
   webhookAckFrame,
   webhookData,
   webhookHostId,
+  webhookWorkTitle,
   webhooksFrame,
   type ConnectorSocket,
   type WebhookAnswer,
@@ -539,5 +540,41 @@ describe('the webhook connector socket', () => {
       { type: 'webhooks', entryIds: [A] },
     ])
     connector.dispose()
+  })
+})
+
+describe('webhookWorkTitle', () => {
+  const titled = (body: unknown, headers: Record<string, string> = {}, deliveryId = 'wh_1') =>
+    webhookWorkTitle('Repo events', {
+      deliveryId,
+      entryId: 'entry',
+      method: 'POST',
+      headers,
+      body: Buffer.from(typeof body === 'string' ? body : JSON.stringify(body)),
+      receivedAt: NOW,
+    })
+
+  it('starts with the number of the issue or pull request', () => {
+    expect(titled({ issue: { number: 12 } })).toBe('#12 Repo events')
+    expect(titled({ number: 7, pull_request: { number: 7 } })).toBe('#7 Repo events')
+    expect(titled({ object_kind: 'merge_request', object_attributes: { iid: 5 } })).toBe(
+      '#5 Repo events',
+    )
+    expect(titled({ object_kind: 'note', issue: { iid: 9 } })).toBe('#9 Repo events')
+    expect(
+      titled(new URLSearchParams({ payload: '{"issue":{"number":3}}' }).toString(), {
+        'content-type': 'application/x-www-form-urlencoded',
+      }),
+    ).toBe('#3 Repo events')
+  })
+
+  it('takes nothing but bounded digits from the call, and a short id otherwise', () => {
+    const values = ['../../etc', '1/../2', '12 x', '\uFF11', '12345678901', -1, 0, 1.5, 1e21, [4]]
+    for (const number of values) {
+      expect(titled({ issue: { number } })).toMatch(/^\[[0-9a-f]{6}\] Repo events$/)
+    }
+    expect(titled({ object_kind: 'pipeline', object_attributes: { iid: 5 } })).toMatch(/^\[/)
+    expect(titled('not json')).toMatch(/^\[/)
+    expect(titled({}, {}, 'wh_1')).not.toBe(titled({}, {}, 'wh_2'))
   })
 })

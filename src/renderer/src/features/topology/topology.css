@@ -20,13 +20,25 @@
   transition: transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-/* A full view lower than its graph scrolls. */
+/* A full view lower than its graph scrolls, and one zoomed in does both ways. It scales from the
+   edges it scrolls from, since nothing scrolls to what is beyond them, and at once, since the
+   scroll position moves with it. */
 .topo-stage[data-scroll] {
   overflow-y: auto;
 }
 
+.topo-stage[data-zoomed] {
+  overflow-x: auto;
+}
+
 .topo-stage[data-scroll] .topo-world {
   min-height: var(--topo-least);
+  transform-origin: 50% 0;
+  transition: none;
+}
+
+.topo-stage[data-zoomed] .topo-world {
+  transform-origin: 0 0;
 }
 
 .topo-cloud {
@@ -182,7 +194,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  max-width: min(260px, calc(50% - 46px));
+  max-width: min(260px, calc(50% - 56px));
   padding: 9px 12px 9px 10px;
   border-radius: 12px;
   background: var(--bg-surface);
@@ -443,7 +455,7 @@
 
 /* The card's smaller nodes; a name that does not fit wraps, it is never cut. */
 .topo-stage[data-layout='compact'] .topo-node {
-  max-width: min(168px, calc(50% - 22px));
+  max-width: min(168px, calc(50% - 30px));
   gap: 8px;
   padding: 6px 10px 6px 6px;
   border-radius: 10px;
@@ -959,8 +971,13 @@
 }
 
 /* The full view */
+/* It fills the window but for 24 px, and at the top but for the title row, where the window's own
+   buttons are drawn over everything. */
 .topo-sheet {
+  --topo-top: max(24px, calc(var(--title-row) + 8px));
   display: block;
+  top: calc(50% + (var(--topo-top) - 24px) / 2);
+  height: calc(100dvh - var(--topo-top) - 24px);
   border-radius: 14px;
   background: var(--bg-surface);
 }
@@ -1281,6 +1298,12 @@
 }
 
 .topo-sec__aside {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 500;
   color: var(--text-tertiary);
 }

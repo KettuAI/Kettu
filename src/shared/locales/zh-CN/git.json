@@ -270,6 +270,7 @@
   "prPart": {
     "installGh": "安装 <cli>GitHub CLI</cli> 后即可查看和创建 PR。",
     "signInGh": "登录 GitHub CLI 后即可查看 PR：",
+    "invalidToken": "GitHub CLI 里有可用的账号，但它优先使用了环境变量 {{variable}} 里已失效的令牌。请从系统环境变量或 Shell 启动文件中移除 {{variable}}，再到「设置 › Harness」点「重新加载环境」。",
     "copyCommand": "复制命令",
     "create": "创建 PR…",
     "blocked": {
@@ -396,6 +397,13 @@
       "draft": "作为草稿创建",
       "action": "创建拉取请求",
       "notOnGitHub": "此分支还不在 GitHub 上。",
+      "failure": {
+        "unknown": "未能创建拉取请求。",
+        "openPr": "打开拉取请求 #{{number}}",
+        "openLink": "打开 {{host}}",
+        "showOutput": "显示完整输出",
+        "hideOutput": "收起完整输出"
+      },
       "pushesFirst": "会先推送",
       "sameBranchNotice": "源分支与目标分支相同（{{branch}}），无法创建拉取请求。请切换目标分支，或先新建特性分支后再提交。",
       "sameBranchTitlePlaceholder": "源分支与目标分支相同",
@@ -528,6 +536,7 @@
     "stashedAndPulled": "已暂存更改并完成拉取",
     "pushRejected": "推送被拒绝 · {{remote}} 上有新提交",
     "prCreated": "已创建拉取请求 #{{number}}",
+    "prExists": "此分支已有拉取请求 #{{number}}",
     "createPr": "创建 PR",
     "openPr": "打开",
     "pullAndRetry": "拉取后重试",

@@ -120,6 +120,13 @@ export default defineConfig([
     },
   },
   {
+    // A window outlives its page while it closes, and reading either once destroyed ends the app.
+    files: ['src/main/**/*.ts'],
+    ignores: ['src/main/live-contents.ts', '**/*.test.ts'],
+    plugins: { kettu },
+    rules: { 'kettu/no-unguarded-window-contents': 'error' },
+  },
+  {
     // shadcn/ui components export their variant helpers next to the component.
     files: ['src/renderer/src/components/ui/**/*.tsx'],
     rules: { 'react-refresh/only-export-components': 'off' },

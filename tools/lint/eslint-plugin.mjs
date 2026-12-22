@@ -6,6 +6,8 @@
 //    a returned object, array or collection; with useShallow, which compares one level deep with
 //    Object.is, it is a new reference inside the returned object or array.
 // 3. no-hook-as-state: no hook passed where React calls a function as an initializer or updater.
+// 4. no-unguarded-window-contents: no use of a window's webContents in main without checking that
+//    both are alive, which throws "Object has been destroyed" and ends the app.
 import { colorLiteralMessage, findColorLiterals } from './color-literals.mjs'
 
 /** @type {import('eslint').Rule.RuleModule} */
@@ -780,10 +782,62 @@ const noHookAsState = {
   },
 }
 
+// Registering a listener is plain JavaScript, which a destroyed page does not reject.
+const LISTENER_METHODS = new Set(['on', 'once', 'off', 'setWindowOpenHandler'])
+// A view's page, which is not a window's: the browser's tabs and overlay own and check those.
+const VIEW_NAME_RE = /view$/i
+
+/** @type {import('eslint').Rule.RuleModule} */
+const noUnguardedWindowContents = {
+  meta: {
+    type: 'problem',
+    docs: {
+      description: "Disallow using a window's webContents without checking that both are alive",
+    },
+    schema: [],
+    messages: {
+      unguarded:
+        'A window can outlive its webContents, and using either once destroyed throws and ends the app. Read it with liveContents(window) from src/main/live-contents.ts, or keep it in a const as the window is created.',
+    },
+  },
+  create(context) {
+    return {
+      /** @param {any} node */
+      MemberExpression(node) {
+        if (node.computed || node.property.name !== 'webContents') return
+        const owner = unwrapExpression(node.object)
+        const name = owner?.type === 'MemberExpression' ? owner.property.name : owner?.name
+        if (typeof name === 'string' && VIEW_NAME_RE.test(name)) return
+        let child = node
+        let parent = node.parent
+        while (
+          parent.type === 'ChainExpression' ||
+          parent.type === 'TSNonNullExpression' ||
+          parent.type === 'TSAsExpression'
+        ) {
+          child = parent
+          parent = parent.parent
+        }
+        if (parent.type === 'VariableDeclarator' && parent.init === child) return
+        if (
+          parent.type === 'MemberExpression' &&
+          parent.object === child &&
+          !parent.computed &&
+          LISTENER_METHODS.has(parent.property.name)
+        ) {
+          return
+        }
+        context.report({ node, messageId: 'unguarded' })
+      },
+    }
+  },
+}
+
 export const rules = {
   'no-color-literals': noColorLiterals,
   'no-unstable-store-selector': noUnstableStoreSelector,
   'no-hook-as-state': noHookAsState,
+  'no-unguarded-window-contents': noUnguardedWindowContents,
 }
 
 export default { meta: { name: 'kettu' }, rules }

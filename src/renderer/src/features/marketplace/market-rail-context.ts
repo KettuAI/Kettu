@@ -37,6 +37,10 @@ export interface MarketRailContextValue {
   drawerOpen: boolean
   openDrawer: (options?: { focusSearch?: boolean }) => void
   closeDrawer: () => void
+  /** Puts the cursor in the rail's search field, wherever the window's width has it. */
+  focusSearch: () => void
+  /** Taken by the rail, which has the field. */
+  onFocusSearch: (focus: () => void) => () => void
 }
 
 export const MarketRailContext = createContext<MarketRailContextValue>({
@@ -44,6 +48,8 @@ export const MarketRailContext = createContext<MarketRailContextValue>({
   drawerOpen: false,
   openDrawer: () => {},
   closeDrawer: () => {},
+  focusSearch: () => {},
+  onFocusSearch: () => () => {},
 })
 
 export function useMarketRailContext(): MarketRailContextValue {

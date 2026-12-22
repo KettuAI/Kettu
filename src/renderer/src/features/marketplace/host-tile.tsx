@@ -45,7 +45,9 @@ export function HostInline({
 }) {
   return (
     <b className="mk4-who">
-      <HostTile facts={facts} size="xs" showDot />
+      <span className="mk4-who__tile">
+        <HostTile facts={facts} size="xs" showDot />
+      </span>
       <span>{facts.name}</span>
     </b>
   )

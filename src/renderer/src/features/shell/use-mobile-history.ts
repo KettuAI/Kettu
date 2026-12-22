@@ -7,6 +7,7 @@ import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import {
+  closeBotManage,
   closeSettings,
   closeSidePanel,
   openSettings,
@@ -44,6 +45,8 @@ function readMobileLayers(): MobileLayer[] {
   return resolveMobileLayerStack({
     narrow,
     phone,
+    botSettingsOpen: view.main.kind === 'bot' && view.main.botId === view.botManage?.botId,
+    closeBotSettings: closeBotManage,
     sidePanelOpen: side?.open ?? false,
     closeSidePanel: () => {
       if (side) closeSidePanel(side.panel)

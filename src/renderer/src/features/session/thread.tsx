@@ -51,11 +51,13 @@ import { allPanes } from '@renderer/features/split/layout'
 import { Entry } from './entries/entry'
 import { ReplyFooter } from './entries/message-actions'
 import { RunGroup } from './entries/run-group'
+import { SshRunGroup } from './entries/ssh-run-group'
 import { ToolGroup } from './entries/tool-group'
 import { TurnStepsGroup } from './entries/turn-steps-group'
 import { resetTurnStepsExpanded } from './entries/turn-steps-model'
 import { FindInSession } from './find/find-in-session'
 import { JumpToLatest } from './jump-to-latest'
+import { ContinueTurnRow } from './continue-turn-row'
 import { LimitReachedNotice } from './limit-reached-notice'
 import { MessageOutline } from './outline/message-outline'
 import { RevealTarget } from './outline/reveal-target'
@@ -83,6 +85,7 @@ import {
   buildItems,
   estimateOf,
   findItemForEntry,
+  isSshRun,
   gapSplitIndex,
   lastSent,
   replyKeys,
@@ -346,6 +349,13 @@ const ThreadItem = memo(function ThreadItem({
           toolIds={item.toolIds}
           endId={item.endId}
           latest={item.latest}
+        />
+      ) : item.type === 'run' && isSshRun(item.signature) ? (
+        <SshRunGroup
+          sessionId={sessionId}
+          entryIds={item.ids}
+          projectPath={projectPath}
+          agentName={agentName}
         />
       ) : item.type === 'run' ? (
         <RunGroup
@@ -757,6 +767,8 @@ export const Thread = memo(function Thread({
   working,
   commenting,
   locked = false,
+  continuable,
+  mustSwitch,
 }: {
   sessionId: string
   projectPath: string
@@ -767,6 +779,10 @@ export const Thread = memo(function Thread({
   commenting: boolean
   /** The enclosing page locks messaging (such as a paused Bot). */
   locked?: boolean
+  /** The session's composer is there to carry on a turn that stopped early. */
+  continuable: boolean
+  /** The session's agent is removed or turned off, so another one has to go on. */
+  mustSwitch: boolean
 }) {
   const { t } = useTranslation(['session', 'common'])
   const autoCollapseAfterTurn = useSettingsStore(
@@ -2051,6 +2067,7 @@ export const Thread = memo(function Thread({
                 )
               })}
               <SwarmThreadApprovals sessionId={sessionId} />
+              {continuable && <ContinueTurnRow sessionId={sessionId} mustSwitch={mustSwitch} />}
               <LimitReachedNotice sessionId={sessionId} agentName={agentName} locked={locked} />
               <BotLastSyncLine sessionId={sessionId} />
               <ReplyMarks

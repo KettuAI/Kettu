@@ -32,7 +32,11 @@ export function HistoryDialog() {
   const open = useHistoryDialog((s) => s.open)
   return (
     <Dialog open={open} onOpenChange={showHistory}>
-      <DialogContent size="wide" showCloseButton className="flex max-h-[min(600px,85svh)] flex-col">
+      <DialogContent
+        size="wide"
+        showCloseButton
+        className="flex max-h-[min(600px,85svh,var(--dialog-room))] flex-col"
+      >
         <DialogHeader>
           <DialogTitle>{t('history.title')}</DialogTitle>
         </DialogHeader>

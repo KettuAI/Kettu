@@ -30,6 +30,7 @@ import {
 import type { AgentId, HarnessId } from '@shared/thread'
 import { mediumAgo } from '@renderer/lib/format'
 import type { FleetSidebarState } from '@renderer/stores/fleet-updates'
+import { manualUpdateText } from './manual-update'
 
 export type FleetCardState = 'available' | 'updating' | 'attention' | 'done'
 
@@ -663,9 +664,9 @@ function buildTasks(
       hostLabel: host,
       hostId: item.hostId,
       title: t('fleet.taskManualHarnessTitle', { name: item.name, host }),
-      sub: t('fleet.taskManualHarnessSub'),
+      sub: manualUpdateText(t, item.name, item.manual),
       cardTitle: t('fleet.cardSingleManualHarnessTitle', { host, name: item.name }),
-      cardSub: t('fleet.taskManualHarnessSub'),
+      cardSub: manualUpdateText(t, item.name, item.manual),
       cardActionLabel: t('fleet.openSettings'),
       directOnCard: true,
       focusRow: fleetTaskRowId(id),

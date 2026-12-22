@@ -1197,6 +1197,7 @@ export type ShortcutAction =
   | 'zoomIn'
   | 'zoomOut'
   | 'resetZoom'
+  | 'wheelZoom'
   | 'showShortcuts'
   | 'close'
   | 'quit'
@@ -1292,6 +1293,10 @@ export function buildShortcutList({
     { group: 'general', action: 'zoomIn', keys: 'Mod+=' },
     { group: 'general', action: 'zoomOut', keys: 'Mod+-' },
     { group: 'general', action: 'resetZoom', keys: 'Mod+0' },
+    // A browser zooms its own page with the wheel.
+    ...(desktop
+      ? [{ group: 'general' as const, action: 'wheelZoom' as const, keys: 'Mod+Wheel' }]
+      : []),
     { group: 'general', action: 'close', keys: 'Mod+W' },
     ...(desktop ? [{ group: 'general' as const, action: 'quit' as const, keys: 'Mod+Q' }] : []),
     // Sessions: 4 editable, then 4 fixed.

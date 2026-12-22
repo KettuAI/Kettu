@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   RAW_FOLDED,
   resolveRequestRawView,
@@ -194,7 +194,7 @@ vi.mock('@renderer/lib/host', () => ({
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }))
 
-import { useModelRequests, useRequestRaw } from './use-model-requests'
+import { useModelRequests, useOlderInView, useRequestRaw } from './use-model-requests'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -455,6 +455,173 @@ describe('useRequestRaw regressions (#7094)', () => {
   })
 })
 
+describe('useRequestRaw copy (#9369)', () => {
+  const writeText = vi.fn<(text: string) => Promise<void>>()
+  const wholeText = JSON.stringify(FULL_RESULT.records, null, 2)
+  /** Serves the folded preview, and each whole read from `whole` in order. */
+  function serve(...whole: Promise<ModelRequestRaw>[]): () => number {
+    let reads = 0
+    hostMock.mockImplementation((_method: string, params: { full?: boolean }) =>
+      params.full ? whole[reads++] : Promise.resolve(FOLDED_PREVIEW),
+    )
+    return () => reads
+  }
+  async function open() {
+    const hook = mountHook(() => useRequestRaw('s-1', 'req-1'))
+    await flushMicrotasks()
+    return hook
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    hostMock.mockReset()
+    writeText.mockReset().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('reports a failed read, and copies once retried', async () => {
+    const failed = deferred<ModelRequestRaw>()
+    const reads = serve(failed.promise, Promise.resolve(FULL_RESULT))
+    const hook = await open()
+    hook.current.copy()
+    hook.current.copy()
+    expect(hook.current).toMatchObject({ copying: true, copied: false })
+    failed.reject(new Error('Host stream timeout'))
+    await flushMicrotasks()
+    expect(reads()).toBe(1)
+    expect(writeText).not.toHaveBeenCalled()
+    expect(hook.current).toMatchObject({
+      copying: false,
+      copied: false,
+      copyError: { kind: 'read', error: 'Host stream timeout' },
+      fullError: null,
+      value: FOLDED_PREVIEW,
+    })
+
+    hook.current.copy()
+    expect(hook.current).toMatchObject({ copying: true, copyError: null })
+    await flushMicrotasks()
+    expect(writeText.mock.calls).toEqual([[wholeText]])
+    expect(hook.current).toMatchObject({ copying: false, copied: true, value: FOLDED_PREVIEW })
+    vi.advanceTimersByTime(1500)
+    expect(hook.current.copied).toBe(false)
+    hook.unmount()
+  })
+
+  it('reports a failed clipboard write apart, and retries it without reading again', async () => {
+    const reads = serve(Promise.resolve(FULL_RESULT))
+    writeText.mockRejectedValueOnce(new Error('Document is not focused'))
+    const hook = await open()
+    hook.current.copy()
+    await flushMicrotasks()
+    expect(hook.current).toMatchObject({ copied: false, copyError: { kind: 'write' } })
+
+    hook.current.copy()
+    await flushMicrotasks()
+    expect(reads()).toBe(1)
+    expect(hook.current).toMatchObject({ copied: true, copyError: null })
+    hook.unmount()
+  })
+
+  it('shares one read with showing the full text', async () => {
+    const slow = deferred<ModelRequestRaw>()
+    const reads = serve(slow.promise)
+    const hook = await open()
+    hook.current.copy()
+    hook.current.showFull()
+    expect(hook.current).toMatchObject({ copying: true, loadingFull: true })
+    slow.resolve(FULL_RESULT)
+    await flushMicrotasks()
+    expect(reads()).toBe(1)
+    expect(hook.current).toMatchObject({ copied: true, loadingFull: false, value: FULL_RESULT })
+    hook.unmount()
+  })
+
+  it('copies nothing once the card has closed', async () => {
+    const slow = deferred<ModelRequestRaw>()
+    serve(slow.promise)
+    const hook = await open()
+    hook.current.copy()
+    hook.unmount()
+    slow.resolve(FULL_RESULT)
+    await flushMicrotasks()
+    expect(writeText).not.toHaveBeenCalled()
+  })
+})
+
+describe('useModelRequests whole answers (#9364)', () => {
+  const answer = (ids: string[], more: Partial<ModelRequestsPage> = {}): ModelRequestsPage => ({
+    source: 'acp',
+    turns: ids.map((id) => ({ id, index: null, prompt: id, startedAt: null, requests: [] })),
+    before: null,
+    ...more,
+  })
+  function serve(...answers: (ModelRequestsPage | Promise<ModelRequestsPage>)[]): void {
+    hostMock.mockImplementation((method: string) =>
+      Promise.resolve(method === 'sessions.modelRequests' ? answers.shift() : null),
+    )
+  }
+  const ids = (state: { turns: RequestTurn[] }) => state.turns.map((t) => t.id)
+
+  beforeEach(() => {
+    hostMock.mockReset()
+  })
+
+  it('replaces the turns with what the source still holds', async () => {
+    serve(answer(['t1', 't2'], { whole: true }), answer(['t2', 't3'], { whole: true }))
+    const hook = mountHook(() => useModelRequests('s-1'))
+    await flushMicrotasks()
+    hook.current.retry()
+    await flushMicrotasks()
+    expect(ids(hook.current)).toEqual(['t2', 't3'])
+    hook.unmount()
+  })
+
+  it('merges answers that do not say they are whole, as from an older host', async () => {
+    serve(answer(['t1', 't2']), answer(['t2', 't3']))
+    const hook = mountHook(() => useModelRequests('s-1'))
+    await flushMicrotasks()
+    hook.current.retry()
+    await flushMicrotasks()
+    expect(ids(hook.current)).toEqual(['t1', 't2', 't3'])
+    hook.unmount()
+  })
+
+  it('keeps the latest answer when an earlier one arrives after it', async () => {
+    const slow = deferred<ModelRequestsPage>()
+    serve(slow.promise, answer(['t2'], { whole: true }))
+    const hook = mountHook(() => useModelRequests('s-1'))
+    hook.current.retry()
+    await flushMicrotasks()
+    slow.resolve(answer(['t1'], { whole: true }))
+    await flushMicrotasks()
+    expect(ids(hook.current)).toEqual(['t2'])
+    hook.unmount()
+  })
+
+  it('takes the pages of a source that follows a whole answer', async () => {
+    serve(
+      answer(['turn-1'], { whole: true }),
+      answer(['step-1'], { source: 'antigravity', before: 'c1' }),
+      answer(['step-0'], { source: 'antigravity' }),
+    )
+    const hook = mountHook(() => useModelRequests('s-1'))
+    await flushMicrotasks()
+    hook.current.retry()
+    await flushMicrotasks()
+    expect(ids(hook.current)).toEqual(['step-1'])
+    expect(hook.current.more).toBe(true)
+    hook.current.loadOlder()
+    await flushMicrotasks()
+    expect(ids(hook.current)).toEqual(['step-0', 'step-1'])
+    hook.unmount()
+  })
+})
+
 describe('useModelRequests paging (#6668)', () => {
   const turn = (id: string): RequestTurn => ({
     id,
@@ -538,5 +705,157 @@ describe('useModelRequests paging (#6668)', () => {
     expect(hook.current).toMatchObject({ olderFailed: false, error: 'newest', more: false })
     expect(hook.current.turns.map((t) => t.id)).toEqual(['t1', 't2'])
     hook.unmount()
+  })
+})
+
+describe('useOlderInView (#9130)', () => {
+  const TURNS_PER_PAGE = 3
+  const page = (n: number, before: string | null): ModelRequestsPage => ({
+    source: 'pi',
+    turns: Array.from({ length: TURNS_PER_PAGE }, (_, i) => ({
+      id: `${n}-${i}`,
+      index: null,
+      prompt: '',
+      startedAt: null,
+      requests: [],
+    })),
+    before,
+  })
+
+  /** Whether the end of the list is in view, as the observers see it. */
+  let inView = (): boolean => true
+  const observers = new Set<FakeIntersectionObserver>()
+
+  /** Reports where a target is once it is observed, then only when that changes. */
+  class FakeIntersectionObserver {
+    private seen: boolean | null = null
+    constructor(private readonly callback: (entries: { isIntersecting: boolean }[]) => void) {}
+    observe(): void {
+      observers.add(this)
+    }
+    disconnect(): void {
+      observers.delete(this)
+    }
+    frame(): void {
+      const now = inView()
+      if (now === this.seen) return
+      this.seen = now
+      this.callback([{ isIntersecting: now }])
+    }
+  }
+
+  async function frames(count = 20): Promise<void> {
+    for (let i = 0; i < count; i++) {
+      for (const observer of [...observers]) observer.frame()
+      await flushMicrotasks()
+    }
+  }
+
+  /** Serves the newest page, then `older` by its cursor; returns the cursors asked for. */
+  function serve(older: (before: string) => Promise<ModelRequestsPage | null>): string[] {
+    const asked: string[] = []
+    hostMock.mockImplementation((method: string, params: { before?: string }) => {
+      if (method !== 'sessions.modelRequests') return Promise.resolve(null)
+      if (params.before === undefined) return Promise.resolve(page(9, '8'))
+      asked.push(params.before)
+      return older(params.before)
+    })
+    return asked
+  }
+
+  const element = { current: {} as Element }
+  const mountList = () =>
+    mountHook(() => {
+      const data = useModelRequests('s-1')
+      useOlderInView(element, element, data)
+      return data
+    })
+
+  beforeEach(() => {
+    hostMock.mockReset()
+    observers.clear()
+    inView = () => true
+    vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver)
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+  it('reads a short list on, one page at a time, until none remain', async () => {
+    let reading = 0
+    const asked = serve(async (before) => {
+      expect(++reading).toBe(1)
+      await Promise.resolve()
+      reading--
+      const n = Number(before)
+      return page(n, n > 1 ? String(n - 1) : null)
+    })
+    const hook = mountList()
+    await flushMicrotasks()
+    await frames()
+    expect(asked).toEqual(['8', '7', '6', '5', '4', '3', '2', '1'])
+    expect(hook.current).toMatchObject({ more: false, loadingOlder: false, olderFailed: false })
+    expect(hook.current.turns).toHaveLength(9 * TURNS_PER_PAGE)
+    expect(observers.size).toBe(0)
+    hook.unmount()
+  })
+
+  it('stops once the list is full, and reads on when its end shows again', async () => {
+    const asked = serve((before) => Promise.resolve(page(Number(before), String(+before - 1))))
+    let room = 3 * TURNS_PER_PAGE
+    const hook = mountList()
+    inView = () => hook.current.turns.length < room
+    await flushMicrotasks()
+    await frames()
+    expect(asked).toEqual(['8', '7'])
+    expect(hook.current).toMatchObject({ more: true, loadingOlder: false })
+
+    room += 1
+    await frames()
+    expect(asked).toEqual(['8', '7', '6'])
+    hook.unmount()
+  })
+
+  it('stops at a failed page until it is retried', async () => {
+    let failing = true
+    const asked = serve((before) =>
+      failing ? Promise.reject(new Error('older')) : Promise.resolve(page(+before, null)),
+    )
+    const hook = mountList()
+    await flushMicrotasks()
+    await frames()
+    expect(asked).toEqual(['8'])
+    expect(hook.current).toMatchObject({ olderFailed: true, more: true })
+
+    failing = false
+    hook.current.loadOlder()
+    await frames()
+    expect(asked).toEqual(['8', '8'])
+    expect(hook.current).toMatchObject({ olderFailed: false, more: false })
+    hook.unmount()
+  })
+
+  it('stops at a page that adds nothing', async () => {
+    const asked = serve(() => Promise.resolve(page(9, '8')))
+    const hook = mountList()
+    await flushMicrotasks()
+    await frames()
+    expect(asked).toEqual(['8'])
+    expect(hook.current).toMatchObject({ olderFailed: true, more: true, loadingOlder: false })
+    expect(hook.current.turns).toHaveLength(TURNS_PER_PAGE)
+    hook.unmount()
+  })
+
+  it('reads no more once the pane has gone', async () => {
+    const slow = deferred<ModelRequestsPage>()
+    const asked = serve(() => slow.promise)
+    const hook = mountList()
+    await flushMicrotasks()
+    await frames(1)
+    hook.unmount()
+    slow.resolve(page(8, '7'))
+    await frames()
+    expect(asked).toEqual(['8'])
+    expect(observers.size).toBe(0)
+    expect(hook.current.turns).toHaveLength(TURNS_PER_PAGE)
   })
 })

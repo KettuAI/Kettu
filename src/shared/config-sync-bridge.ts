@@ -3,7 +3,7 @@
 // optional.routines、optional.providers）的快照读取与应用载荷，严格隔离敏感凭据。
 
 import { sha256 } from '@noble/hashes/sha2.js'
-import type { AgentId, HarnessId } from './agents'
+import { harnessOf, isHarnessId, type AgentId, type HarnessId } from './agents'
 import type { Bot, BotAvatar, BotRelocationInfo, BotSyncMode } from './bots'
 import type { MemoryProvidersConfig, MemorySource } from './memory'
 import type { InstalledKettuPlugin, PluginSettingValue } from './plugins'
@@ -26,6 +26,45 @@ import type {
   Schedule,
   TimeLimitMinutes,
 } from './routines'
+
+/**
+ * The one rule for what sync carries per agent: only harnesses' default agents mean the same on
+ * every device. An added agent exists on its own device alone, even when two devices gave theirs
+ * the same id, so what belongs to it is neither sent nor changed by what arrives.
+ */
+export function isPortableAgent(id: string): id is HarnessId {
+  return isHarnessId(id)
+}
+
+/** A synced list of agents as this device keeps it: the cloud's, and its own added ones. */
+export function withLocalAgentIds(
+  synced: readonly AgentId[],
+  local: readonly AgentId[],
+): AgentId[] {
+  return [...synced.filter(isPortableAgent), ...local.filter((id) => !isPortableAgent(id))]
+}
+
+/** `withLocalAgentIds` for a choice of agents that may be all of them. */
+export function withLocalAgents(
+  synced: 'all' | readonly AgentId[],
+  local: 'all' | readonly AgentId[],
+): 'all' | AgentId[] {
+  if (synced === 'all') return 'all'
+  return withLocalAgentIds(synced, local === 'all' ? [] : local)
+}
+
+/**
+ * The agent a synced Bot or routine runs with here. Sync names an added agent by its harness, so
+ * that harness's default agent arriving leaves the added one chosen here, while it still exists.
+ */
+export function withLocalAgentChoice(
+  synced: AgentId,
+  local: AgentId,
+  added: readonly { id: AgentId }[],
+): AgentId {
+  const kept = synced === harnessOf(local) && added.some((agent) => agent.id === local)
+  return kept ? local : synced
+}
 
 /** Scopes temporarily or intentionally excluded from sync snapshots so missing items are never tombstoned. */
 export type SyncUnavailableScope =
