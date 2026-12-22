@@ -590,6 +590,15 @@ describe('the host files', () => {
         sessions: [sourced],
       })
     }
+    const constrained = {
+      ...session,
+      titleSource: 'agent' as const,
+      titleConstrained: true as const,
+    }
+    expect(parseSessionsFile({ sessions: [constrained] })).toEqual({
+      version: 1,
+      sessions: [constrained],
+    })
     expect(parseSessionsFile({ sessions: [{ ...session, titleSource: 'other' }] })).toEqual({
       version: 1,
       sessions: [session],

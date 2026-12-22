@@ -2991,7 +2991,7 @@ export class ClaudeConnection implements AgentConnection {
     }
     if (session.titleText === null) return
     const value = title ? titleWithoutAhead(title).replace(/\s+/g, ' ').trim() : ''
-    if (!value || !this.keepTitle(session, value, asked)) {
+    if (!value || !this.keepTitle(session, value, asked, !generated)) {
       // The same text gets one answer. Text that arrived while asking, after a repeat, is asked.
       if (!value || session.titleRev === rev) session.titleForRev = session.titleRev
       if (generated && !value && session.titleConfig.customGateway) {
@@ -3013,8 +3013,11 @@ export class ClaudeConnection implements AgentConnection {
     }
   }
 
-  /** Whether `value` says more than the message it came from, and so can replace the title. */
-  private keepTitle(session: Session, value: string, asked: string): boolean {
+  /**
+   * Whether `value` says more than the message it came from, and so can replace the title. A
+   * `stored` one is Claude Code's custom title, which a `/rename` gives.
+   */
+  private keepTitle(session: Session, value: string, asked: string, stored: boolean): boolean {
     if (repeatsFirstMessage(value, asked)) return false
     let accepted = false
     this.deliver({
@@ -3031,7 +3034,7 @@ export class ClaudeConnection implements AgentConnection {
         accepted = true
         return {
           patches: [{ op: 'session.update', changes: { title: value, updatedAt: ctx.now } }],
-          effects: [{ kind: 'title', title: value }],
+          effects: [{ kind: 'title', title: value, ...(stored ? { byUser: true as const } : {}) }],
         }
       },
     })

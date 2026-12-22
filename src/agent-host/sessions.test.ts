@@ -4212,6 +4212,149 @@ describe('agent-given session titles', () => {
     await defaultSessions.flush()
   })
 
+  describe("naming constraints on an agent's own title (#9025)", () => {
+    const constraint = 'MMDD｜类型｜主题'
+    const upstream = '生成当前项目功能清单'
+    const rewritten = '1222｜文档｜功能清单'
+    const push = (target: SessionTarget, title: string, byUser?: true) =>
+      target.apply({
+        patches: [{ op: 'session.update', changes: { title } }],
+        effects: [{ kind: 'title', title, ...(byUser ? { byUser } : {}) }],
+      })
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
+
+    async function start(
+      opts: Partial<Parameters<typeof titleAgent>[0]>,
+      settings: Record<string, unknown> = {},
+    ) {
+      const agent = titleAgent({
+        ownTitles: 'sent',
+        writtenTitle: rewritten,
+        onPrompt: (_id, target) => push(target, upstream),
+        ...opts,
+      })
+      const { sessions } = manager(
+        {},
+        {
+          agents: agent.agents,
+          settings: {
+            ...titleSettings,
+            localizeUpstreamTitles: true,
+            locale: 'zh-CN',
+            sessionTitleConstraints: constraint,
+            ...settings,
+          },
+        },
+      )
+      await sessions.load()
+      const { id } = await sessions.create({
+        agentId: 'claude-code',
+        projectPath: '/repo',
+        prompt: [{ type: 'text', text: '把当前项目做个功能清单出来' }],
+        language: 'zh-CN',
+      })
+      return { agent, sessions, id, target: () => agent.targets.get('acp-1')! }
+    }
+
+    it('rewrites a title already in the interface language once', async () => {
+      const { agent, sessions, id, target } = await start({}, { localizeUpstreamTitles: false })
+      await vi.waitFor(() => expect(sessions.summary(id).title).toBe(rewritten))
+      const prompt = agent.collect.mock.calls[0]![1]
+      expect(prompt).toContain(upstream)
+      expect(prompt).toContain(JSON.stringify(constraint))
+      expect(prompt).toContain('in its own language unless they ask for another')
+
+      // The same title, the rewritten one sent back and a new one all leave the rewrite in place.
+      for (const title of [upstream, rewritten, '另一个新标题']) push(target(), title)
+      await settle()
+      expect(sessions.summary(id).title).toBe(rewritten)
+      expect(agent.collect).toHaveBeenCalledTimes(1)
+      await sessions.flush()
+    })
+
+    it('rewrites a listed title, and takes the language the constraints ask for', async () => {
+      const { agent, sessions, id } = await start(
+        {
+          ownTitles: 'listed',
+          onPrompt: () => {},
+          listedTitle: 'Debug port isolation',
+          writtenTitle: 'Fix: debug port isolation',
+        },
+        { sessionTitleConstraints: 'Always English, start with the type' },
+      )
+      await vi.waitFor(() => expect(sessions.summary(id).title).toBe('Fix: debug port isolation'))
+      expect(agent.collect).toHaveBeenCalledTimes(1)
+      await sessions.flush()
+    })
+
+    it('changes nothing without constraints or with title generation off', async () => {
+      for (const settings of [{ sessionTitleConstraints: '  ' }, { sessionTitles: false }]) {
+        const { agent, sessions, id } = await start({}, settings)
+        await vi.waitFor(() => expect(sessions.summary(id).title).toBe(upstream))
+        await settle()
+        expect(agent.collect).not.toHaveBeenCalled()
+        await sessions.flush()
+      }
+    })
+
+    it('keeps the title after a failure and does not ask again, also after a restart', async () => {
+      const { agent, sessions, id, target } = await start({
+        holdWrite: () => Promise.reject(new Error('timeout')),
+      })
+      await vi.waitFor(() => expect(agent.collect).toHaveBeenCalledTimes(1))
+      await settle()
+      push(target(), upstream)
+      await settle()
+      expect(sessions.summary(id).title).toBe(upstream)
+      expect(agent.collect).toHaveBeenCalledTimes(1)
+      await sessions.flush()
+
+      const again = titleAgent({
+        ownTitles: 'sent',
+        writtenTitle: rewritten,
+        onPrompt: (_id, next) => push(next, upstream),
+      })
+      const reloaded = manager(
+        {},
+        {
+          agents: again.agents,
+          settings: { ...titleSettings, locale: 'zh-CN', sessionTitleConstraints: constraint },
+        },
+      )
+      await reloaded.sessions.load()
+      await reloaded.sessions.open(id)
+      await reloaded.sessions.prompt(id, [{ type: 'text', text: '继续' }])
+      await vi.waitFor(() => expect(again.prompt).toHaveBeenCalledTimes(1))
+      await settle()
+      expect(reloaded.sessions.summary(id).title).toBe(upstream)
+      expect(again.collect).not.toHaveBeenCalled()
+      await reloaded.sessions.flush()
+    })
+
+    it('leaves a title the user gave, in Kettu or in the agent, over a rewrite under way', async () => {
+      for (const where of ['kettu', 'agent'] as const) {
+        let release!: (title: string) => void
+        const { agent, sessions, id, target } = await start({
+          holdWrite: () => new Promise<string>((resolve) => (release = resolve)),
+        })
+        await vi.waitFor(() => expect(agent.collect).toHaveBeenCalledTimes(1))
+        if (where === 'kettu') sessions.rename(id, '我的标题')
+        else push(target(), '我的标题', true)
+        release(rewritten)
+        await settle()
+        expect(sessions.summary(id).title).toBe('我的标题')
+        expect(agent.collect).toHaveBeenCalledTimes(1)
+        await sessions.flush()
+      }
+
+      const named = await start({ onPrompt: (_id, target) => push(target, '我的标题', true) })
+      await vi.waitFor(() => expect(named.sessions.summary(named.id).title).toBe('我的标题'))
+      await settle()
+      expect(named.agent.collect).not.toHaveBeenCalled()
+      await named.sessions.flush()
+    })
+  })
+
   it('manually regenerates session title from evolved multi-turn context, respects constraints & UI language, and protects against upstream overwrites (#3827)', async () => {
     const constraint = '始终简体中文，12 字以内'
     let turn = 0

@@ -37,6 +37,7 @@ import {
   messageEntryId,
   rateLimitEffects,
   rawInputText,
+  renamedByMessage,
   repeatsFirstMessage,
   sessionMessageEntryId,
   titleWithoutAhead,
@@ -1659,7 +1660,13 @@ export class ClaudeMapper {
           if (ctx.thread.session.title === title) return output()
           return {
             patches: [{ op: 'session.update', changes: { title, updatedAt: ctx.now } }],
-            effects: [{ kind: 'title', title }],
+            effects: [
+              {
+                kind: 'title',
+                title,
+                ...(renamedByMessage(title, ctx.thread) ? { byUser: true as const } : {}),
+              },
+            ],
           }
         },
       },
